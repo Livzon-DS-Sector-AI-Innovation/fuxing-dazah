@@ -20,6 +20,8 @@ down_revision: Union[str, Sequence[str], None] = (
     "d4e7a1c35b82",
     "de658374847a",
     "e5c4d8a91b72",
+    "b7c9d1e3f5a2",
+    "f8b0d2e4a6c1",
 )
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
