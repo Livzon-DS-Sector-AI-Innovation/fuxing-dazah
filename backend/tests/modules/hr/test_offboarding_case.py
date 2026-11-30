@@ -870,3 +870,95 @@ async def test_api_certificate_preview_escapes_fields(client, db_session: AsyncS
         )
         assert res.status_code == 200, res.text
         assert "李&四部门" not in res.text and "李&amp;四" in res.text
+
+
+# ═══════════════════════════════════════════════════════════════
+# 表单组装：fieldList 明细 / radio 选项解析 / 离职原因归一化
+# ═══════════════════════════════════════════════════════════════
+
+CLEARANCE_FIELDLIST_FORM = [{
+    "id": "fl_staff", "type": "fieldList", "name": "员工栏",
+    "children": [
+        {"id": "c_name", "type": "input", "name": "姓名"},
+        {"id": "c_dept", "type": "input", "name": "部门"},
+        {"id": "c_pos", "type": "input", "name": "岗位"},
+        {"id": "c_submitted", "type": "radioV2", "name": "是否递交离职申请",
+         "option": [{"value": "opt_yes", "text": "是"}, {"value": "opt_no", "text": "否"}]},
+        {"id": "c_reason", "type": "radioV2", "name": "离职原因",
+         "option": [{"value": "r1", "text": "辞职"}, {"value": "r2", "text": "辞退"},
+                    {"value": "r3", "text": "退休"}, {"value": "r4", "text": "其他"}]},
+        {"id": "c_date", "type": "date", "name": "离职日期"},
+        {"id": "c_unknown", "type": "input", "name": "未约定控件"},
+    ],
+}]
+
+
+def test_build_form_fills_fieldlist_row_and_resolves_radio_options():
+    """清退定义是 fieldList 明细：子控件按名称映射成一行；radio 按选项文案解析成选项值。"""
+    values = {
+        "name": "张三", "department": "生产部", "position": "操作工",
+        "offboarding_date": "2026-12-20",
+        "resignation_submitted": "是", "clearance_reason": "辞职",
+    }
+    form = approval.build_form(
+        {"form": CLEARANCE_FIELDLIST_FORM}, values, approval.CLEARANCE_WIDGET_SPECS,
+    )
+    assert len(form) == 1
+    assert form[0]["id"] == "fl_staff"
+    assert form[0]["type"] == "fieldList"
+    rows = form[0]["value"]
+    assert len(rows) == 1
+    assert rows[0] == {
+        "c_name": "张三",
+        "c_dept": "生产部",
+        "c_pos": "操作工",
+        "c_submitted": "opt_yes",   # 文案「是」解析成选项 key
+        "c_reason": "r1",           # 「辞职」解析成选项 key
+        "c_date": "2026-12-20",
+    }
+
+
+def test_build_form_still_supports_flat_widgets():
+    """平铺控件定义保持原行为（存量定义兼容）。"""
+    detail = {"form": [{"id": "w1", "type": "input", "name": "姓名"}]}
+    form = approval.build_form(detail, {"name": "李四"}, approval.RESIGN_WIDGET_SPECS)
+    assert form == [{"id": "w1", "type": "input", "value": "李四"}]
+
+
+@pytest.mark.parametrize(("offboarding_type", "expected"), [
+    ("辞职", "辞职"), ("个人原因", "辞职"),
+    ("辞退", "辞退"), ("部门劝退", "辞退"), ("劝退", "辞退"), ("裁员", "辞退"),
+    ("退休", "退休"),
+    ("合同到期", "其他"), ("实习结束", "其他"), ("调合成公司", "其他"), ("", "其他"),
+])
+def test_clearance_reason_maps_to_definition_options(offboarding_type, expected):
+    assert approval._clearance_reason(offboarding_type) == expected
+
+
+@pytest.mark.asyncio
+async def test_initiate_clearance_builds_fieldlist_form(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    """发起清退交接：fieldList 明细填一行，含「是否递交离职申请=是」与归一化离职原因。"""
+    await _set_settings(db_session, **{"hr_offboarding.clearance_approval_code_staff": "CODE-C"})
+    monkeypatch.setattr(approval, "load_definition", AsyncMock(return_value={
+        "approval_name": "清退交接", "status": "ACTIVE",
+        "form": CLEARANCE_FIELDLIST_FORM,
+        "node_list": [{"node_id": "node_1", "need_approver": True}],
+    }))
+    monkeypatch.setattr(approval, "resolve_approver_open_id", AsyncMock(return_value="ou_approver"))
+    create = AsyncMock(return_value="INST-C")
+    monkeypatch.setattr(approval, "create_instance", create)
+
+    case = await _create_case(db_session, await _make_employee(db_session))
+    case.offboarding_type = "部门劝退"
+    await db_session.flush()
+    result = await approval.initiate_clearance(db_session, case, operator_open_id="ou_hr")
+
+    assert result.ok
+    form = json.loads(create.await_args.kwargs["form"])
+    assert len(form) == 1 and form[0]["id"] == "fl_staff"
+    row = form[0]["value"][0]
+    assert row["c_submitted"] == "opt_yes"
+    assert row["c_reason"] == "r2"   # 部门劝退 → 辞退
+    assert row["c_date"] == case.offboarding_date.isoformat()

@@ -56,16 +56,22 @@ _RECOVERY_MARK_PREFIX = "ob:"
 STAGE_RESIGNATION = "resignation"
 STAGE_CLEARANCE = "clearance"
 
-# 审批定义表单控件约定（人事按名称创建，缺失的控件自动跳过不填）
+# 审批定义表单控件约定（人事按名称创建，缺失的控件自动跳过不填）。
+# 定义可能是平铺控件，也可能是「员工栏/离职申请」fieldList 明细——两种都按名称匹配。
 RESIGN_WIDGET_SPECS: dict[str, str] = {
     "姓名": "name",
+    "离职人": "name",
     "工号": "employee_number",
     "部门": "department",
     "岗位": "position",
     "职级": "level",
+    "层级": "level",
     "离职日期": "offboarding_date",
+    "申请离职时间": "offboarding_date",
     "离职类型": "offboarding_type",
+    "离职类别": "offboarding_type",
     "离职原因": "reason",
+    "您离职的主要原因": "reason",
     "备注": "remark",
 }
 CLEARANCE_WIDGET_SPECS: dict[str, str] = {
@@ -74,8 +80,23 @@ CLEARANCE_WIDGET_SPECS: dict[str, str] = {
     "部门": "department",
     "岗位": "position",
     "离职日期": "offboarding_date",
+    # 定义里的两个必填项：清退在离职审批办结后才发起，「是否递交离职申请」恒为是；
+    # 「离职原因」取离职类型归一化后的四选一（辞职/辞退/退休/其他，与定义选项对齐）
+    "是否递交离职申请": "resignation_submitted",
+    "离职原因": "clearance_reason",
     "备注": "remark",
 }
+
+# 离职类型 → 清退定义「离职原因」四选项（值域比定义宽，未列出的归「其他」）
+_CLEARANCE_REASON_BY_TYPE: dict[str, str] = {
+    "辞职": "辞职", "个人原因": "辞职",
+    "辞退": "辞退", "部门劝退": "辞退", "劝退": "辞退", "裁员": "辞退",
+    "退休": "退休",
+}
+
+
+def _clearance_reason(offboarding_type: str) -> str:
+    return _CLEARANCE_REASON_BY_TYPE.get(offboarding_type or "", "其他")
 
 
 @dataclass(slots=True)
@@ -112,25 +133,69 @@ def _build_values(case: OffboardingCase, *, stage: str) -> dict[str, str]:
         "offboarding_type": case.offboarding_type,
         "reason": case.reason or "-",
     }
+    if stage == STAGE_CLEARANCE:
+        values["resignation_submitted"] = "是"
+        values["clearance_reason"] = _clearance_reason(case.offboarding_type)
     # 备注尾部带恢复标记：uuid 冲突（创建成功但保存前崩溃的窗口）后按标记找回实例
     values["remark"] = f"系统自动发起（离职管理） {_RECOVERY_MARK_PREFIX}{case.id} {stage}"
     return values
 
 
+def _radio_value(widget: dict[str, Any], text: str) -> str:
+    """radio 类控件：按选项文案匹配到选项值提交（定义选项值是内部 key，直接传文案不可靠）。"""
+    for option in widget.get("option") or []:
+        if isinstance(option, dict) and option.get("text") == text:
+            return option.get("value") or text
+    return text
+
+
 def build_form(detail: dict[str, Any], values: dict[str, str],
                specs: dict[str, str]) -> list[dict[str, Any]]:
-    """定义控件 × 值 → 创建实例的 form 数组；定义里没有的控件跳过。"""
+    """定义控件 × 值 → 创建实例的 form 数组；定义里没有的控件跳过。
+
+    支持两种结构：
+    - 平铺控件：按控件名匹配，直接填值；
+    - fieldList 明细（如清退定义的「员工栏」）：按子控件名匹配，组装成一行明细。
+    radio 类控件按选项文案解析成选项值（定义选项是内部 key）。
+    """
     form: list[dict[str, Any]] = []
+
+    def _widget_value(widget: dict[str, Any], key: str) -> Any | None:
+        if key not in values:
+            return None
+        raw = values[key]
+        if widget.get("type") in ("radio", "radioV2"):
+            return _radio_value(widget, raw)
+        return raw
+
     for widget in detail.get("form", []):
         if not isinstance(widget, dict):
             continue
-        key = specs.get(widget.get("name") or "")
-        if not key or key not in values:
+        name = widget.get("name") or ""
+        if widget.get("type") == "fieldList":
+            # 明细控件：子控件按名称映射，命中一行填一行（只填一名员工）
+            row: dict[str, Any] = {}
+            for child in widget.get("children") or []:
+                if not isinstance(child, dict):
+                    continue
+                key = specs.get(child.get("name") or "")
+                value = _widget_value(child, key) if key else None
+                if value is None:
+                    continue
+                child_id = child.get("id")
+                if child_id:
+                    row[child_id] = value
+            if row:
+                form.append({"id": widget.get("id"), "type": "fieldList", "value": [row]})
+            continue
+        key = specs.get(name)
+        value = _widget_value(widget, key) if key else None
+        if value is None:
             continue
         form.append({
             "id": widget.get("id"),
             "type": widget.get("type") or "input",
-            "value": values[key],
+            "value": value,
         })
     return form
 
