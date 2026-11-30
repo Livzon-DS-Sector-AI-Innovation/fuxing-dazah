@@ -270,29 +270,13 @@ function ScrapOutboundModal({
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)
   const [me, setMe] = useState<User | null>(null)
-  const [approverId, setApproverId] = useState<string | undefined>(undefined)
-  const [approverKeyword, setApproverKeyword] = useState('')
+  // 报废审批人固定为陈娇（2026-11-27 拍板）：不提供选择器，后端按工号解析
+  const FIXED_APPROVER_NAME = '陈娇'
 
   useEffect(() => {
     if (!target) return
     getCurrentUser().then(setMe).catch(() => setMe(null))
   }, [target])
-
-  const { data: approvers = [], isFetching: approversLoading } = useQuery({
-    queryKey: ['warehouse', 'hardware', 'scrap-approvers', approverKeyword],
-    queryFn: () =>
-      fetchScrapApproversClient({
-        keyword: approverKeyword || undefined,
-        limit: 50,
-      }),
-    enabled: !!target,
-    staleTime: 60_000,
-  })
-  const approverOptions = approvers.map((a) => ({
-    value: a.user_id,
-    label: `${a.supervisor ? '【主管及以上】' : ''}${a.name}（${a.department || '未匹配部门'} · ${a.position || '—'}）`,
-  }))
-  const selectedApprover = approvers.find((a) => a.user_id === approverId) ?? null
 
   const submitConfirmed = async (values: { quantity: number; reason_note?: string }) => {
     if (!target) return
@@ -307,8 +291,7 @@ function ScrapOutboundModal({
       const created = await createHardwareScrapClient({
         dept_name: me?.department || '未匹配部门',
         requested_by: me?.name || '未知用户',
-        approver_user_id: selectedApprover?.user_id,
-        approver_name: selectedApprover?.name,
+        // approver 由后端按工号固定解析（陈娇），此处不再传
         // 报废条件固定为破损（页面仅提供自由文本说明，2026-11-24 口径）
         scrap_reason: 'damaged',
         reason_note: values.reason_note || undefined,
@@ -318,11 +301,10 @@ function ScrapOutboundModal({
       const submitted = await submitHardwareScrapClient(created.id)
       message.success(
         submitted.approval_channel === 'feishu'
-          ? '已提交（预扣生效），飞书审批单已发给所选审批人；审批通过后由仓管出库'
+          ? `已提交（预扣生效），飞书审批单已发给${FIXED_APPROVER_NAME}；她审批通过并办理后由仓管出库`
           : '已提交（预扣生效），等审批人在「申请单据 → 待审批」点通过',
       )
       form.resetFields()
-      setApproverId(undefined)
       onDone()
       onClose()
     } catch (e) {
@@ -332,7 +314,6 @@ function ScrapOutboundModal({
       )
       if (createdId) {
         form.resetFields()
-        setApproverId(undefined)
         onDone()
         onClose()
       }
@@ -344,10 +325,6 @@ function ScrapOutboundModal({
   const onOk = async () => {
     if (!target) return
     const values = await form.validateFields()
-    if (!selectedApprover) {
-      message.error('请选择审批人（主管及以上）后再提交')
-      return
-    }
     modal.confirm({
       title: '确认发起报废',
       width: 440,
@@ -358,9 +335,9 @@ function ScrapOutboundModal({
         <div className="space-y-1 text-[13px]">
           <div>物资：{target.name}{target.spec ? ` · ${target.spec}` : ''}</div>
           <div>报废数量：{formatQty(Number(values.quantity))} {target.unit}</div>
-          <div>审批人：{selectedApprover?.name ?? '-'}</div>
+          <div>审批人：{FIXED_APPROVER_NAME}（固定）</div>
           <div className="pt-1 text-[12px] text-gray-500">
-            提交后即预扣，报废单进入「申请单据 → 待审批」；审批人通过（飞书或平台）后进待发料，仓管点「出库」才真正扣减库存。
+            提交后即预扣；{FIXED_APPROVER_NAME}在飞书审批通过并办理后，仓管点「出库」才真正扣减库存。
           </div>
         </div>
       ),
@@ -411,20 +388,10 @@ function ScrapOutboundModal({
             addonAfter={target?.unit}
           />
         </Form.Item>
-        <Form.Item label="审批人（主管及以上）" required>
-          <Select
-            showSearch
-            filterOption={false}
-            onSearch={setApproverKeyword}
-            onChange={(v) => setApproverId(v)}
-            value={approverId}
-            placeholder="搜索姓名 / 部门 / 职位选择审批人"
-            options={approverOptions}
-            notFoundContent={
-              approversLoading ? '搜索中…' : '无匹配审批人（主管及以上）'
-            }
-            allowClear
-          />
+        <Form.Item label="审批人">
+          <div className="rounded bg-gray-50 px-3 py-2 text-[13px] text-gray-600">
+            {FIXED_APPROVER_NAME}（固定审批人，不可更改）
+          </div>
         </Form.Item>
         <Form.Item name="reason_note" label="报废原因">
           <Input.TextArea

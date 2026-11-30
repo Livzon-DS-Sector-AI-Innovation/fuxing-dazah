@@ -30,7 +30,9 @@ import logging
 import uuid as _uuid
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -119,7 +121,7 @@ URGENT_VALUE_YES = "mwokm4ng-jf0ljqu7rwb-0"
 URGENT_VALUE_NO = "mwokm4ng-5bvpjhmhs1u-0"
 URGENT_REASON_WIDGET_ID = "widget17951566636350001"
 
-# 平台分支六个顶层控件（id, 名称, 类型, 取值键）——普通控件，API 可写
+# 平台分支顶层控件（id, 名称, 类型, 取值键）——普通控件，API 可写
 PLATFORM_WIDGETS: tuple[tuple[str, str, str, str], ...] = (
     ("widget17950811346260001", "类别", "input", "category"),
     ("widget17950811558710001", "名称", "input", "material_name"),
@@ -127,11 +129,40 @@ PLATFORM_WIDGETS: tuple[tuple[str, str, str, str], ...] = (
     ("widget17950811760340001", "单位", "input", "unit"),
     ("widget17950811860230001", "可领量", "number", "available"),
     ("widget17950812036890001", "领料量", "number", "need_qty"),
+    # 位号（默认存放位，2026-11-30 新增；物资目录镜像同名列）
+    ("widget17960025436550001", "位号", "input", "location_no"),
 )
+
+# 三平台分支共用的基础四列（类别/名称/规格/单位，2026-11-30 统一口径后
+# 报废出库与退料-平台与领料-平台共用同一批控件，显示条件已勾全部三分支）
+SHARED_BASE_WIDGETS: tuple[tuple[str, str, str], ...] = (
+    ("widget17950811346260001", "类别", "category"),
+    ("widget17950811558710001", "名称", "material_name"),
+    ("widget17950811686580001", "规格", "spec"),
+    ("widget17950811760340001", "单位", "unit"),
+)
+LOCATION_NO_WIDGET_ID = "widget17960025436550001"
+
+# 报废出库分支的量值 / 原因控件（2026-11-30 新增，input 类型——传数字字符串）
+SCRAP_AVAILABLE_WIDGET_ID = "widget17960080698910001"  # 可报废量
+SCRAP_QTY_WIDGET_ID = "widget17960080984100001"        # 报废量
+SCRAP_REASON_WIDGET_ID = "widget17960081708740001"     # 报废原因
+
+# 退料-平台分支的量值控件（2026-11-30 新增，input 类型）
+RETURN_AVAILABLE_WIDGET_ID = "widget17960082268590001"  # 可退量
+RETURN_QTY_WIDGET_ID = "widget17960082453220001"        # 退料量
+# 退料说明（2026-11-30 新控件；旧 widget17956539706960001 已删）
+RETURN_REASON_WIDGET_ID = "widget17960206111630001"
 
 # 「主管及以上审批」节点（发起人自选）：创建实例时必须指定审批人，
 # 否则节点无人可批。节点 id 可被 HARDWARE_APPROVAL_NODE_ID 覆盖（定义改版）。
 APPROVER_NODE_ID = "043453bb3477199c9dd17bd7d0ccba3b"
+
+# 报废出库固定审批人（2026-11-27 拍板）：陈娇（仓储部经理，工号 111000217）。
+# 报废单不走发起人自选，审批人恒为她；飞书审批定义「主管及以上审批」节点用
+# 仓储应用作用域 open_id 赋值，由 _to_open_id 按 feishu_user_id 动态换出。
+SCRAP_FIXED_APPROVER_EMPLOYEE_NO = "111000217"
+SCRAP_FIXED_APPROVER_NAME = "陈娇"
 
 
 def build_platform_form(
@@ -170,6 +201,69 @@ def build_platform_form(
     return form
 
 
+async def _available_of_material(db: AsyncSession, material_id: UUID) -> Decimal:
+    """物料实时可用量（on_hand − reserved；报废/退料表单的「可数量」列用）。"""
+    from app.modules.warehouse.hardware.service import available_of_material
+
+    return await available_of_material(db, material_id)
+
+
+async def _widget_exists(approval_code: str, widget_id: str) -> bool:
+    """审批定义里是否存在指定控件（可选字段防御：控件被删时跳过而非整单 60022）。
+
+    定义详情查询失败时按「存在」处理（宁可报原错，也不静默丢字段）。
+    """
+    try:
+        from app.platform.integrations.feishu.approval import get_approval_detail
+
+        app_id, app_secret = FeishuApprovalChannel._credentials()
+        detail = await get_approval_detail(
+            approval_code, app_id=app_id, app_secret=app_secret
+        )
+        return any(
+            str(w.get("id") or "") == widget_id for w in (detail.get("form") or [])
+        )
+    except Exception:  # noqa: BLE001 — 查不到就按存在处理，交由创建实例报真实错误
+        logger.warning("审批定义控件探测失败，按存在处理: %s", widget_id, exc_info=True)
+        return True
+
+
+def build_branch_form(    kind_value: str,
+    item: dict[str, Any],
+    *,
+    qty_widget_id: str,
+    available_widget_id: str,
+    extra: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """报废出库 / 退料-平台分支表单：与领料-平台同一套明细列（单物资）。
+
+    2026-11-30 统一口径：三分支共用 类别/名称/规格/单位/位号 五列控件；
+    分歧只在量值列（可领量/领料量 vs 可报废量/报废量 vs 可退量/退料量）
+    ���各自分支特有控件（报废原因）。量值控件为 input 类型，传数字字符串。
+
+    `item` 键：category / material_name / spec / unit / location_no /
+    qty（本分支数量）。`extra` 为分支特有控件（如报废原因）。
+    """
+    form: list[dict[str, Any]] = [
+        {"id": KIND_WIDGET_ID, "type": "radioV2", "value": kind_value},
+    ]
+    for widget_id, _name, key in SHARED_BASE_WIDGETS:
+        form.append({"id": widget_id, "type": "input", "value": str(item.get(key) or "")})
+    # 量值控件为 input 文本：用 fmt_qty 去掉多余小数（100.0 → 100）
+    from app.modules.warehouse.hardware.service import fmt_qty as _fmt_qty
+
+    form.append(
+        {"id": available_widget_id, "type": "input", "value": _fmt_qty(item.get("available") or 0)}
+    )
+    form.append({"id": qty_widget_id, "type": "input", "value": _fmt_qty(item.get("qty") or 0)})
+    form.append(
+        {"id": LOCATION_NO_WIDGET_ID, "type": "input", "value": str(item.get("location_no") or "")}
+    )
+    if extra:
+        form.extend(extra)
+    return form
+
+
 async def _resolve_starter_user_id(db: AsyncSession, req: HardwareRequisition) -> str:
     """领用人 → 飞书 user_id（创建审批实例的发起人锚点）。
 
@@ -181,8 +275,7 @@ async def _resolve_starter_user_id(db: AsyncSession, req: HardwareRequisition) -
 
     if req.applicant_user_id is not None:
         row = (
-            await db.execute(
-                text(
+            await db.execute(                text(
                     "select feishu_user_id from identity.users "
                     "where id = :uid and is_deleted = false limit 1"
                 ),
@@ -205,6 +298,156 @@ async def _resolve_starter_user_id(db: AsyncSession, req: HardwareRequisition) -
             return str(row[0])
         return str(req.applicant_open_id)
     return ""
+
+
+# ── 平台审批 API 适配（main 版 create_instance 用 open_id 体系）──
+
+
+async def _resolve_starter_open_id(db: AsyncSession, req: HardwareRequisition) -> str:
+    """领用人 → **仓储应用作用域** open_id（create_instance 的 initiator_open_id）。
+
+    同 _to_open_id：identity.feishu_open_id 是它应用作用域，审批实例归仓储应用，
+    必须用仓储凭证换出仓储作用域 open_id；换不到才回退 identity 值。
+    """
+    from sqlalchemy import text
+
+    feishu_user_id = ""
+    if req.applicant_user_id is not None:
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_user_id from identity.users "
+                    "where id = :uid and is_deleted = false limit 1"
+                ),
+                {"uid": req.applicant_user_id},
+            )
+        ).first()
+        if row and row[0]:
+            feishu_user_id = str(row[0])
+    if not feishu_user_id and req.applicant_open_id:
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_user_id from identity.users "
+                    "where feishu_open_id = :oid and is_deleted = false limit 1"
+                ),
+                {"oid": str(req.applicant_open_id)},
+            )
+        ).first()
+        if row and row[0]:
+            feishu_user_id = str(row[0])
+
+    candidate = feishu_user_id or str(req.applicant_open_id or "")
+    resolved = await _resolve_warehouse_scope_open_id(candidate)
+    if resolved:
+        return resolved
+    # 兜底：identity 里的 open_id（或原值）
+    if req.applicant_open_id and str(req.applicant_open_id).startswith("ou_"):
+        return str(req.applicant_open_id)
+    return ""
+
+
+async def _to_open_id(db: AsyncSession, user_id_or_open_id: str) -> str:
+    """审批人标识 → **仓储应用作用域**的 open_id（审批实例归属仓储应用）。
+
+    飞书 open_id 按应用隔离：identity.users.feishu_open_id 是「库存/平台应用」
+    作用域，直接拿去创建仓储应用的审批实例会报 99991672。此函数先按
+    feishu_user_id / id 反查 identity 拿到 user_id，再用仓储应用凭证调
+    contact API 换出仓储作用域的 open_id；换不到才回退 identity 的 open_id。
+    """
+    from sqlalchemy import text
+
+    value = str(user_id_or_open_id or "").strip()
+    if not value:
+        return ""
+
+    # 1) 先解析出 feishu user_id（contact API 用 user_id 查最稳）
+    feishu_user_id = ""
+    if not value.startswith("ou_"):
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_user_id from identity.users "
+                    "where (feishu_user_id = :v or id::text = :v) and is_deleted = false limit 1"
+                ),
+                {"v": value},
+            )
+        ).first()
+        if row and row[0]:
+            feishu_user_id = str(row[0])
+    else:
+        # 传进来的可能是他应用作用域 open_id，反查对应 feishu_user_id
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_user_id from identity.users "
+                    "where feishu_open_id = :v and is_deleted = false limit 1"
+                ),
+                {"v": value},
+            )
+        ).first()
+        if row and row[0]:
+            feishu_user_id = str(row[0])
+
+    # 2) 用仓储应用凭证换仓储作用域 open_id（user_id 查不到则按他应用 open_id 兜底换）
+    resolved = await _resolve_warehouse_scope_open_id(feishu_user_id or value)
+    if resolved:
+        return resolved
+
+    # 3) 兜底：identity 里存的 open_id（绝大多数场景前两步已命中，此处只防 API 抖动）
+    if value.startswith("ou_"):
+        return value
+    if feishu_user_id:
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_open_id from identity.users "
+                    "where feishu_user_id = :v and is_deleted = false limit 1"
+                ),
+                {"v": feishu_user_id},
+            )
+        ).first()
+        if row and row[0]:
+            return str(row[0])
+    return ""
+
+
+async def _resolve_warehouse_scope_open_id(user_id: str) -> str:
+    """用仓储应用凭证调 contact API，把 user_id 换成仓储应用作用域的 open_id。
+
+    失败（无凭证/无通讯录权限/人员不存在）返回空串，由调用方走兜底。
+    """
+    try:
+        from app.modules.warehouse.feishu.client import (
+            get_warehouse_feishu_app_id,
+            get_warehouse_tenant_token,
+        )
+        from app.platform.integrations.feishu.http import feishu_request
+
+        if not user_id:
+            return ""
+        app_id = get_warehouse_feishu_app_id()
+        if not app_id:
+            return ""
+        token = await get_warehouse_tenant_token()
+        data = await feishu_request(
+            "GET",
+            f"https://open.feishu.cn/open-apis/contact/v3/users/{user_id}",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"user_id_type": "user_id"},
+        )
+        user = (data.get("data") or {}).get("user") or {}
+        return str(user.get("open_id") or "")
+    except Exception:  # noqa: BLE001 — 换不到就走兜底，不阻断主流程
+        logger.warning("仓储作用域 open_id 解析失败: user_id=%s", user_id, exc_info=True)
+        return ""
+
+
+def _form_json(form: list[dict[str, Any]]) -> str:
+    """表单控件列表 → 压缩 JSON 字符串（main 版 create_instance 的 form 参数）。"""
+    import json as _json
+
+    return _json.dumps(form, ensure_ascii=False, separators=(",", ":"))
 
 
 class FeishuApprovalChannel(ApprovalChannel):
@@ -239,10 +482,10 @@ class FeishuApprovalChannel(ApprovalChannel):
                 "仓储应用审批凭证未配置（WAREHOUSE_FEISHU_APP_ID/SECRET）"
             )
 
-        user_id = await _resolve_starter_user_id(db, req)
-        if not user_id:
+        starter_open_id = await _resolve_starter_open_id(db, req)
+        if not starter_open_id:
             raise ApprovalChannelError(
-                "发起人飞书 user_id 未解析（identity.users.feishu_user_id 缺失），无法代发起审批"
+                "发起人飞书 open_id 未解析（identity.users.feishu_open_id 缺失），无法代发起审批"
             )
 
         # 平台分支：分流键 + 是否紧急/紧急原因 + 六个普通控件（API 可写；人工
@@ -256,18 +499,23 @@ class FeishuApprovalChannel(ApprovalChannel):
         approver_uid = str(req.approver_user_id or "").strip()
         if not approver_uid:
             raise ApprovalChannelError("未选择审批人（主管及以上），请重新提交并选择审批人")
+        approver_open_id = await _to_open_id(db, approver_uid)
+        if not approver_open_id:
+            raise ApprovalChannelError(
+                f"审批人飞书 open_id 未解析（user_id={approver_uid}），请确认人员已同步"
+            )
         node_id = get_approver_node_id() or APPROVER_NODE_ID
         # uuid 幂等：req.id 派生（重试不重单）
         idempotency = str(_uuid.uuid5(_uuid.NAMESPACE_URL, f"hardware-requisition:{req.id}"))
         try:
             instance_code = await create_instance(
                 self.approval_code,
-                user_id,
-                form,
+                initiator_open_id=starter_open_id,
+                form=_form_json(form),
                 app_id=app_id,
                 app_secret=app_secret,
-                uuid_idempotency=idempotency,
-                node_approver_user_id_list={node_id: [approver_uid]},
+                uuid=idempotency,
+                node_approver_open_id_list=[{"key": node_id, "value": [approver_open_id]}],
             )
         except ApprovalAPIError as exc:
             raise ApprovalChannelError(f"飞书审批实例创建失败: {exc}") from exc
@@ -348,7 +596,10 @@ def feishu_channel_configured() -> bool:
 #    与领料共用 definition code/仓储凭证/「主管及以上审批」节点，不改领料语义）──
 
 # 报废分支配置就绪判定键（kind_value + 五控件 id 全齐 = 分支可用）
-_SCRAP_FORM_KEYS = ("kind_value", "dept", "starter", "reason", "items", "doc_no")
+# 2026-11-30 统一口径后，报废/退料表单改用代码内硬编码的共享控件常量
+# （SHARED_BASE_WIDGETS / SCRAP_* / RETURN_*），不再依赖 env 里的控件 id 映射。
+# 只保留 kind_value（分流键选项 value）；原因控件亦为硬编码。
+_SCRAP_FORM_KEYS = ("kind_value",)
 
 
 def _scrap_form_config() -> dict[str, str]:
@@ -414,6 +665,44 @@ async def _resolve_scrap_starter_user_id(db: AsyncSession, scrap: HardwareScrap)
     return ""
 
 
+async def _resolve_scrap_starter_open_id(db: AsyncSession, scrap: HardwareScrap) -> str:
+    """报废发起人 → **仓储应用作用域** open_id（口径同 _resolve_starter_open_id）。"""
+    from sqlalchemy import text
+
+    feishu_user_id = ""
+    if scrap.requested_by_user_id is not None:
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_user_id from identity.users "
+                    "where id = :uid and is_deleted = false limit 1"
+                ),
+                {"uid": scrap.requested_by_user_id},
+            )
+        ).first()
+        if row and row[0]:
+            feishu_user_id = str(row[0])
+    oid = str(getattr(scrap, "requested_by_open_id", "") or "").strip()
+    if not feishu_user_id and oid:
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_user_id from identity.users "
+                    "where feishu_open_id = :oid and is_deleted = false limit 1"
+                ),
+                {"oid": oid},
+            )
+        ).first()
+        if row and row[0]:
+            feishu_user_id = str(row[0])
+
+    candidate = feishu_user_id or oid
+    resolved = await _resolve_warehouse_scope_open_id(candidate)
+    if resolved:
+        return resolved
+    return oid if oid.startswith("ou_") else ""
+
+
 class _ScrapFeishuApprovalChannel(FeishuApprovalChannel):
     """报废 feishu 审批通道：共用领料 definition + 「主管及以上审批」节点。
 
@@ -446,56 +735,71 @@ class _ScrapFeishuApprovalChannel(FeishuApprovalChannel):
                 "仓储应用审批凭证未配置（WAREHOUSE_FEISHU_APP_ID/SECRET）"
             )
 
-        user_id = await _resolve_scrap_starter_user_id(db, scrap)
-        if not user_id:
+        starter_open_id = await _resolve_scrap_starter_open_id(db, scrap)
+        if not starter_open_id:
             raise ApprovalChannelError(
-                "发起人飞书 user_id 未解析（identity.users.feishu_user_id 缺失），无法代发起审批"
+                "发起人飞书 open_id 未解析（identity.users.feishu_open_id 缺失），无法代发起审批"
             )
 
         # 审批人为发起人自选（主管及以上）：必须随实例指定，否则节点无人可批
         approver_uid = str(scrap.approver_user_id or "").strip()
         if not approver_uid:
             raise ApprovalChannelError("未选择审批人（主管及以上），请重新提交并选择审批人")
+        approver_open_id = await _to_open_id(db, approver_uid)
+        if not approver_open_id:
+            raise ApprovalChannelError(
+                f"审批人飞书 open_id 未解析（user_id={approver_uid}），请确认人员已同步"
+            )
         node_id = get_approver_node_id() or APPROVER_NODE_ID
 
         from app.modules.warehouse.hardware.scrap import SCRAP_REASON_LABELS
 
-        form = [
-            # 分流键指向报废分支（value=选项 value，写接口口径）
-            {"id": KIND_WIDGET_ID, "type": "radioV2", "value": cfg["kind_value"]},
-            {"id": cfg["dept"], "type": "input", "value": scrap.dept_name},
-            {"id": cfg["starter"], "type": "input", "value": scrap.requested_by},
-            {
-                "id": cfg["reason"],
-                "type": "textarea",
-                "value": (
-                    f"{SCRAP_REASON_LABELS.get(scrap.scrap_reason, scrap.scrap_reason)}"
-                    f"：{scrap.reason_note or '-'}"
-                ),
-            },
-            # 物料明细（多行汇总；报废支持一单多物资）
-            {
-                "id": cfg["items"],
-                "type": "textarea",
-                "value": "\n".join(
-                    f"{it['material_name']} {it.get('spec') or ''} × {it['quantity']}"
-                    f" {it.get('unit') or ''}"
-                    for it in items
-                ),
-            },
-            {"id": cfg["doc_no"], "type": "input", "value": scrap.scrap_no},  # 回溯键
-        ]
+        # 2026-11-30 统一口径：报废出库表单改为与领料-平台同构的单物资明细
+        # （类别/名称/规格/单位/可报废量/报废量/位号 + 报废原因），不再是
+        # 部门/发起人/单号/多行汇总的旧结构。
+        if len(items) != 1:
+            raise ApprovalChannelError(
+                f"报废审批仅支持单物资（当前 {len(items)} 行），请拆单后提交"
+            )
+        it = items[0]
+        # 可报废量 = 实时可用（报废单为 draft，未计入预扣，取 available 即可）
+        live_available = await _available_of_material(db, UUID(str(it["material_id"])))
+        item_payload = {
+            "category": it.get("category"),
+            "material_name": it.get("material_name"),
+            "spec": it.get("spec"),
+            "unit": it.get("unit"),
+            "location_no": it.get("location_no"),
+            "available": float(live_available),
+            "qty": it.get("quantity"),
+        }
+        form = build_branch_form(
+            cfg["kind_value"],
+            item_payload,
+            qty_widget_id=SCRAP_QTY_WIDGET_ID,
+            available_widget_id=SCRAP_AVAILABLE_WIDGET_ID,
+            extra=[
+                {
+                    "id": SCRAP_REASON_WIDGET_ID,
+                    "type": "textarea",
+                    "value": (
+                        f"{SCRAP_REASON_LABELS.get(scrap.scrap_reason, scrap.scrap_reason)}"
+                        f"：{scrap.reason_note or '-'}"
+                    ),
+                },
+            ],
+        )
         # uuid 幂等：scrap.id 派生（重试不重单）
         idempotency = str(_uuid.uuid5(_uuid.NAMESPACE_URL, f"hardware-scrap:{scrap.id}"))
         try:
             instance_code = await create_instance(
                 self.approval_code,
-                user_id,
-                form,
+                initiator_open_id=starter_open_id,
+                form=_form_json(form),
                 app_id=app_id,
                 app_secret=app_secret,
-                uuid_idempotency=idempotency,
-                node_approver_user_id_list={node_id: [approver_uid]},
+                uuid=idempotency,
+                node_approver_open_id_list=[{"key": node_id, "value": [approver_open_id]}],
             )
         except ApprovalAPIError as exc:
             raise ApprovalChannelError(f"飞书报废审批实例创建失败: {exc}") from exc
@@ -543,7 +847,7 @@ def get_scrap_approval_channel() -> _ScrapFeishuApprovalChannel | None:
 # ── 退料审批（2026-11-26：从已发料领料单发起退料，复用「五金库退料-平台」
 #    普通控件分支——明细表 fieldList API 不可写，同领料平台分支口径）──
 
-_RETURN_FORM_KEYS = ("kind_value", "dept", "starter", "source_req_no", "items", "return_no", "reason")
+_RETURN_FORM_KEYS = ("kind_value",)
 
 
 def _return_form_config() -> dict[str, str]:
@@ -606,45 +910,77 @@ class _ReturnFeishuApprovalChannel(FeishuApprovalChannel):
                 "仓储应用审批凭证未配置（WAREHOUSE_FEISHU_APP_ID/SECRET）"
             )
 
-        user_id = await _resolve_return_starter_user_id(db, ret)
-        if not user_id:
+        # 退料人 → 仓储应用作用域 open_id（飞书 open_id 按应用隔离）
+        starter_open_id = await _resolve_warehouse_scope_open_id(
+            str(getattr(ret, "returned_by_open_id", "") or "").strip()
+        ) or str(getattr(ret, "returned_by_open_id", "") or "").strip()
+        if not starter_open_id:
             raise ApprovalChannelError(
-                "退料人飞书 user_id 未解析（identity.users.feishu_user_id 缺失），无法代发起审批"
+                "退料人飞书 open_id 未解析（hardware_returns.returned_by_open_id 缺失），无法代发起审批"
             )
 
         approver_uid = str(ret.approver_user_id or "").strip()
         if not approver_uid:
             raise ApprovalChannelError("未选择审批人（主管及以上），请重新提交并选择审批人")
+        approver_open_id = await _to_open_id(db, approver_uid)
+        if not approver_open_id:
+            raise ApprovalChannelError(
+                f"审批人飞书 open_id 未解析（user_id={approver_uid}），请确认人员已同步"
+            )
         node_id = get_approver_node_id() or APPROVER_NODE_ID
 
-        detail = "\n".join(
-            f"{row.get('name') or '?'} {row.get('spec') or ''} × {row.get('quantity')}"
-            f" {row.get('unit') or ''}"
-            for row in ret.items or []
+        # 2026-11-30 统一口径：退料-平台表单改为与领料-平台同构的单物资明细
+        # （类别/名称/规格/单位/可退量/退料量/位号），不再用部门/退料人/
+        # 原领料单号/多行汇总的旧结构。
+        rows = list(ret.items or [])
+        if len(rows) != 1:
+            raise ApprovalChannelError(
+                f"退料审批仅支持单物资（当前 {len(rows)} 行），请拆单后提交"
+            )
+        row0 = rows[0]
+        mid = row0.get("material_id")
+        material = await db.get(HardwareMaterial, UUID(str(mid))) if mid else None
+        live_available = (
+            await _available_of_material(db, UUID(str(mid))) if mid else Decimal("0")
         )
-        form = [
-            {"id": KIND_WIDGET_ID, "type": "radioV2", "value": cfg["kind_value"]},
-            {"id": cfg["dept"], "type": "input", "value": ret.dept_name},
-            {"id": cfg["starter"], "type": "input", "value": ret.returned_by},
-            {"id": cfg["source_req_no"], "type": "input", "value": req.req_no},
-            {"id": cfg["items"], "type": "textarea", "value": detail},
-            {"id": cfg["return_no"], "type": "input", "value": ret.return_no},
-            {
-                "id": cfg["reason"],
-                "type": "textarea",
-                "value": (ret.remark or "").strip() or "-",
-            },
-        ]
+        item_payload = {
+            "category": material.category if material else "",
+            "material_name": row0.get("name") or (material.name if material else ""),
+            "spec": row0.get("spec") or (material.spec if material else ""),
+            "unit": row0.get("unit") or (material.unit if material else ""),
+            "location_no": getattr(material, "location_no", None) or "",
+            "available": float(live_available),
+            "qty": row0.get("quantity"),
+        }
+        form = build_branch_form(
+            cfg["kind_value"],
+            item_payload,
+            qty_widget_id=RETURN_QTY_WIDGET_ID,
+            available_widget_id=RETURN_AVAILABLE_WIDGET_ID,
+            # 退料说明控件在飞书后台可能被删（60022 控件不存在会整单失败）；
+            # 仅当该控件确实存在于审批定义时才附带，否则跳过——说明仍存平台库。
+            extra=(
+                [
+                    {
+                        "id": RETURN_REASON_WIDGET_ID,
+                        "type": "textarea",
+                        "value": (ret.remark or "").strip() or "-",
+                    }
+                ]
+                if await _widget_exists(self.approval_code, RETURN_REASON_WIDGET_ID)
+                else None
+            ),
+        )
         idempotency = str(_uuid.uuid5(_uuid.NAMESPACE_URL, f"hardware-return:{ret.id}"))
         try:
             instance_code = await create_instance(
                 self.approval_code,
-                user_id,
-                form,
+                initiator_open_id=starter_open_id,
+                form=_form_json(form),
                 app_id=app_id,
                 app_secret=app_secret,
-                uuid_idempotency=idempotency,
-                node_approver_user_id_list={node_id: [approver_uid]},
+                uuid=idempotency,
+                node_approver_open_id_list=[{"key": node_id, "value": [approver_open_id]}],
             )
         except ApprovalAPIError as exc:
             raise ApprovalChannelError(f"飞书退料审批实例创建失败: {exc}") from exc
@@ -792,6 +1128,7 @@ async def _load_items(db: AsyncSession, req: HardwareRequisition) -> list[dict[s
                 "unit": material.unit if material else None,
                 "category": material.category if material else None,
                 "code": material.code if material else None,
+                "location_no": (getattr(material, "location_no", None) or "") if material else "",
                 "need_qty": float(row.need_qty),
                 "available": float(available),
             }
@@ -809,6 +1146,19 @@ async def cancel_approval(db: AsyncSession, req: HardwareRequisition) -> bool:
     失败（定义未开「允许撤销」/已审批）不阻断本地取消，只留备注。成功后
     approval_status 落 cancelled，轮询/事件不再把它当待审单。
     """
+    import traceback
+
+    # 诊断留痕：飞书实例出现"发起人自动撤回"且平台无显式取消操作时，
+    # 靠这条栈定位是谁触发的（DEBUG 级；format_stack 有开销，需按级别门控）。
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "[撤回诊断] cancel_approval 被调用: req=%s status=%s approval_status=%s\n%s",
+            getattr(req, "req_no", "?"),
+            getattr(req, "status", "?"),
+            getattr(req, "approval_status", "?"),
+            "".join(traceback.format_stack(limit=10)),
+        )
+
     from app.platform.integrations.feishu.approval import cancel_instance
 
     if getattr(req, "approval_channel", None) != "feishu":

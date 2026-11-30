@@ -1645,6 +1645,29 @@ async def create_scrap(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("warehouse:hardware:scrap:manage")),
 ) -> JSONResponse:
+    # 报废审批人固定为陈娇（2026-11-27 拍板）：不采信前端传值，统一按工号解析。
+    from sqlalchemy import text as sa_text
+
+    from app.modules.warehouse.hardware.approval_channel import (
+        SCRAP_FIXED_APPROVER_EMPLOYEE_NO,
+        SCRAP_FIXED_APPROVER_NAME,
+    )
+
+    approver_user_id = None
+    approver_name = SCRAP_FIXED_APPROVER_NAME
+    row = (
+        await db.execute(
+            sa_text(
+                "select feishu_user_id, name from identity.users "
+                "where employee_no = :no and is_deleted = false limit 1"
+            ),
+            {"no": SCRAP_FIXED_APPROVER_EMPLOYEE_NO},
+        )
+    ).first()
+    if row and row[0]:
+        approver_user_id = str(row[0])
+        approver_name = str(row[1] or SCRAP_FIXED_APPROVER_NAME)
+
     scrap = await scrap_service.create_scrap(
         db,
         dept_name=payload.dept_name,
@@ -1655,8 +1678,8 @@ async def create_scrap(
         items=[i.model_dump() for i in payload.items],
         attachments=payload.attachments,
         remark=payload.remark,
-        approver_user_id=payload.approver_user_id,
-        approver_name=payload.approver_name,
+        approver_user_id=approver_user_id,
+        approver_name=approver_name,
         user=user,
     )
     items = await scrap_service.list_scrap_items(db, scrap.id)
