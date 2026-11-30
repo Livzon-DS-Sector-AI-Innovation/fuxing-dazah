@@ -39,6 +39,43 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.modules.warehouse.bitable_cells import unwrap
 
+# ── 平台 bitable 客户端缺口的本地补位（2026-11-30）──
+# main 重构后 app.platform.integrations.feishu.bitable 只剩只读 + 创建/更新，
+# 删掉了 delete_record / create_field（仓储镜像同步依赖）。为不改平台公共模块，
+# 在仓储侧用其 _request 直接拼同等调用（同一 token/错误包装链路）。
+
+
+async def _delete_record(
+    app_token: str, table_id: str, record_id: str, *,
+    app_id: str | None = None, app_secret: str | None = None,
+) -> None:
+    """删除单条记录（镜像孤儿清理用）。"""
+    from app.platform.integrations.feishu.bitable import BITABLE_BASE, _request
+
+    await _request(
+        "DELETE",
+        f"{BITABLE_BASE}/apps/{app_token}/tables/{table_id}/records/{record_id}",
+        app_id=app_id,
+        app_secret=app_secret,
+    )
+
+
+async def _create_field(
+    app_token: str, table_id: str, field_name: str, field_type: int, *,
+    app_id: str | None = None, app_secret: str | None = None,
+) -> dict[str, Any]:
+    """创建字段（位号列补建用），返回 data 段（含 field_id）。"""
+    from app.platform.integrations.feishu.bitable import BITABLE_BASE, _request
+
+    return await _request(
+        "POST",
+        f"{BITABLE_BASE}/apps/{app_token}/tables/{table_id}/fields",
+        json_body={"field_name": field_name, "type": field_type},
+        app_id=app_id,
+        app_secret=app_secret,
+    )
+
+
 logger = logging.getLogger(__name__)
 
 # 镜像表列（2026-11-17 list_fields 实测字段名；2026-11-25 清单翻新增「位号」）
@@ -65,10 +102,14 @@ _record_map: dict[str, str] | None = None
 
 
 def _mirror_target() -> tuple[str, str] | None:
-    """镜像表坐标（base, table）；任一未配置返回 None（同步自空转）。"""
-    s = get_settings()
-    base = str(getattr(s, "HARDWARE_MIRROR_BASE_TOKEN", "") or "").strip()
-    table = str(getattr(s, "HARDWARE_MIRROR_TABLE_ID", "") or "").strip()
+    """镜像表坐标（base, table）；任一未配置返回 None（同步自空转）。
+
+    2026-11-30 起走运行参数（页面可改，60s 生效），DB 缺行回落同名 env。
+    """
+    from app.modules.warehouse.ops_config.runtime_store import runtime_store
+
+    base = str(runtime_store.get_value("hardware_mirror_base_token") or "").strip()
+    table = str(runtime_store.get_value("hardware_mirror_table_id") or "").strip()
     return (base, table) if base and table else None
 
 
@@ -136,14 +177,14 @@ async def ensure_location_no_field() -> bool:
     app_id, app_secret = _credentials()
     if not (app_id and app_secret):
         return False
-    from app.platform.integrations.feishu.bitable import create_field, list_fields
+    from app.platform.integrations.feishu.bitable import list_fields
 
     existing = await list_fields(
         base, table, app_id=app_id, app_secret=app_secret
     )
     if any(f.get("field_name") == F_LOCATION_NO for f in existing):
         return True
-    field = await create_field(
+    field = await _create_field(
         base, table, F_LOCATION_NO, FIELD_TYPE_TEXT,
         app_id=app_id, app_secret=app_secret,
     )
@@ -329,7 +370,6 @@ async def reconcile_mirror(db: AsyncSession) -> dict[str, int]:
     from app.platform.integrations.feishu.bitable import (
         BitableAPIError,
         batch_create_records,
-        delete_record,
         list_all_records,
         update_record,
     )
@@ -352,12 +392,19 @@ async def reconcile_mirror(db: AsyncSession) -> dict[str, int]:
         base, table, app_id=app_id, app_secret=app_secret
     )
     stats["mirror"] = len(records)
+    # mirror_rows 按平台ID 建索引（同 ID 多行时留首条做更新锚点）；
+    # all_records 保留逐行展开——孤儿清理必须遍历它，否则同 ID 的重复行
+    # 只删掉一条、其余残留（2026-11-30 实测：944 行重复数据只删掉 19 行）。
     mirror_rows: dict[str, tuple[str, dict[str, Any]]] = {}
+    all_records: list[tuple[str, str]] = []  # (record_id, pid)
     for rec in records:
         fields = rec.get("fields") or {}
         pid = str(unwrap(fields.get(F_PLATFORM_ID)) or "").strip()
-        if pid:
-            mirror_rows[pid] = (str(rec.get("record_id") or ""), fields)
+        if not pid:
+            continue
+        rid = str(rec.get("record_id") or "")
+        all_records.append((rid, pid))
+        mirror_rows.setdefault(pid, (rid, fields))
 
     values = await _stock_values(db, platform_ids)
     to_create: list[dict[str, Any]] = []
@@ -388,16 +435,50 @@ async def reconcile_mirror(db: AsyncSession) -> dict[str, int]:
         )
         stats["created"] = len(created_ids)
 
+    # 孤儿清理：遍历逐行记录（不是 mirror_rows 字典）——同平台ID 的多余重复行
+    # 也要删干净。delete 走飞书限流保护（并发/密集删会 1254607 Data not ready）。
     platform_set = set(platform_ids)
-    for pid, (record_id, _fields) in mirror_rows.items():
-        if pid not in platform_set:
-            await delete_record(
-                base, table, record_id, app_id=app_id, app_secret=app_secret
-            )
-            stats["deleted"] += 1
+    seen_pid: set[str] = set()
+    for record_id, pid in all_records:
+        keep = pid in platform_set and pid not in seen_pid
+        if keep:
+            seen_pid.add(pid)
+            continue
+        # 孤儿，或同 ID 的第 2+ 条重复行 —— 都删
+        await _delete_record_throttled(
+            base, table, record_id, app_id=app_id, app_secret=app_secret
+        )
+        stats["deleted"] += 1
 
     invalidate_record_map()  # 下轮重拉（增删后缓存已失真）
     return stats
+
+
+async def _delete_record_throttled(
+    base: str, table: str, record_id: str, *,
+    app_id: str | None = None, app_secret: str | None = None,
+    retries: int = 3,
+) -> None:
+    """删除单条记录（带限流退避重试：飞书密集删会 1254607 Data not ready）。"""
+    import asyncio
+
+    from app.platform.integrations.feishu.bitable import BitableAPIError
+
+    for attempt in range(retries):
+        try:
+            await _delete_record(
+                base, table, record_id, app_id=app_id, app_secret=app_secret
+            )
+            return
+        except BitableAPIError as exc:
+            msg = str(exc)
+            # 1254607 数据未就绪 / 限流：短暂等待后重试；1254043 记录已不存在：视为成功
+            if "1254043" in msg:
+                return
+            if ("1254607" in msg or "too many" in msg.lower()) and attempt < retries - 1:
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            raise
 
 
 def _fields_diff(current: dict[str, Any], expected: dict[str, Any]) -> bool:
