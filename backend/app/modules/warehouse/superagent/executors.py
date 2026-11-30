@@ -19,8 +19,8 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app.platform.superagent.models import AgentInput, AgentTask
-from app.platform.superagent.tasks import derive_stage
+from app.modules.warehouse.superagent.models import AgentInput, AgentTask
+from app.modules.warehouse.superagent.tasks import derive_stage
 
 logger = logging.getLogger(__name__)
 

@@ -14,8 +14,11 @@ logger = logging.getLogger(__name__)
 
 def register_hardware_superagent() -> None:
     """注册五金库事件源 kind + 三执行器（重复调用幂等）。"""
-    from app.platform.superagent.executors import get_executor, register_executor
-    from app.platform.superagent.sources import source_registry
+    from app.modules.warehouse.superagent.executors import (
+        get_executor,
+        register_executor,
+    )
+    from app.modules.warehouse.superagent.sources import source_registry
 
     if source_registry.get("hardware_alert_scan") is None:
         from app.modules.warehouse.hardware.superagent.scan_source import (
@@ -42,7 +45,7 @@ def register_hardware_superagent() -> None:
     # 群（WAREHOUSE_HARDWARE_ALERT_CHAT_ID/WAREHOUSE_TEST_CHAT_ID）只有仓储
     # 机器人在群（2026-11-06 启用验证实测 230002 Bot NOT in chat）——独立
     # 通道类型走仓储凭证发送。
-    from app.platform.superagent.effects import register_outbox_sender
+    from app.modules.warehouse.superagent.effects import register_outbox_sender
 
     async def _warehouse_card_sender(channel: dict, body: dict) -> bool:
         from app.modules.warehouse.feishu.notification import send_card_to_target

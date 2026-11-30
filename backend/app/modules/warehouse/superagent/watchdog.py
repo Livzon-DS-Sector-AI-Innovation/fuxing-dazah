@@ -18,9 +18,13 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from app.platform.superagent.effects import enqueue_effect, report_state
-from app.platform.superagent.models import AgentDecision, AgentTask
-from app.platform.superagent.tasks import STAGE_BLOCKED, STAGE_QUEUED, derive_stage
+from app.modules.warehouse.superagent.effects import enqueue_effect, report_state
+from app.modules.warehouse.superagent.models import AgentDecision, AgentTask
+from app.modules.warehouse.superagent.tasks import (
+    STAGE_BLOCKED,
+    STAGE_QUEUED,
+    derive_stage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,8 +146,8 @@ async def build_needs_human_snapshot(session: Any, *, days: int = 1) -> dict[str
     """待验收 + 待回答 + 受阻超时 + observe 回放摘要（stage 现算为口径源）。"""
     from sqlalchemy import or_
 
-    from app.platform.superagent.models import AgentTrigger
-    from app.platform.superagent.tasks import (
+    from app.modules.warehouse.superagent.models import AgentTrigger
+    from app.modules.warehouse.superagent.tasks import (
         STAGE_AWAIT_ACCEPT,
         STAGE_AWAIT_ANSWER,
         STAGE_BLOCKED,

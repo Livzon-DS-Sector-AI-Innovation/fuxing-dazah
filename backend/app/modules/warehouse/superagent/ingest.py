@@ -18,13 +18,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from app.platform.superagent.models import (
+from app.modules.warehouse.superagent.models import (
     AgentSource,
     AgentSourceCursor,
     AgentThread,
     AgentTrigger,
 )
-from app.platform.superagent.sources import (
+from app.modules.warehouse.superagent.sources import (
     SourceRegistry,
     TriggerDraft,
     fastpath_reason,
@@ -193,7 +193,9 @@ async def ingest_source_once(
         if outcome != "stored":
             continue
         # 订阅直通优先（1b）：同 Thread 有任务订阅 → Input 送达，不经研判/直派生
-        from app.platform.superagent.tasks import route_trigger_to_subscriptions
+        from app.modules.warehouse.superagent.tasks import (
+            route_trigger_to_subscriptions,
+        )
 
         routed = await route_trigger_to_subscriptions(session, trigger)
         if routed:
@@ -201,7 +203,7 @@ async def ingest_source_once(
             continue
         # Slow Path 研判（1c）：源声明 evaluate=true → Gate+规则引擎+observe/auto
         if (source_row.config or {}).get("evaluate"):
-            from app.platform.superagent.policy import (
+            from app.modules.warehouse.superagent.policy import (
                 evaluate_trigger,
                 get_current_policy,
             )
@@ -219,7 +221,7 @@ async def ingest_source_once(
                 counts["evaluated"] = counts.get("evaluated", 0) + 1
             continue
         if effect_kind:
-            from app.platform.superagent.effects import enqueue_effect
+            from app.modules.warehouse.superagent.effects import enqueue_effect
 
             await enqueue_effect(
                 session,

@@ -14,13 +14,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from app.platform.superagent.models import (
+from app.modules.warehouse.superagent.models import (
     AgentInput,
     AgentTask,
     AgentTaskSubscription,
     AgentTrigger,
 )
-from app.platform.superagent.sources import make_disposition_step
+from app.modules.warehouse.superagent.sources import make_disposition_step
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +171,7 @@ async def route_trigger_to_subscriptions(
             task.ended_at = None
             task.stage_facts = {**(task.stage_facts or {}), "latest_report": None}
         if trigger.human:
-            from app.platform.superagent.executors import note_human_message
+            from app.modules.warehouse.superagent.executors import note_human_message
 
             note_human_message(task)  # 受阻→工作的钥匙（阶段表 human_after_report）
         routed += 1

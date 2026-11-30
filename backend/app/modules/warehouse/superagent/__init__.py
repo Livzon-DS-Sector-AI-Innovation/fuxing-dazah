@@ -16,7 +16,7 @@
 进程模型：运行于现有 backend 进程，复用 SchedulerEngine（不新起裸 asyncio 循环）。
 """
 
-from app.platform.superagent.sources import (
+from app.modules.warehouse.superagent.sources import (
     PollResult,
     Source,
     SourceRegistry,

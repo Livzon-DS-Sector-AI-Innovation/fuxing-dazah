@@ -20,8 +20,8 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter  # type: ignore[import-untyped]
 
+from app.modules.warehouse.superagent.models import AgentSource
 from app.platform.scheduler import ScheduleConfig, ScheduleStrategy
-from app.platform.superagent.models import AgentSource
 
 logger = logging.getLogger(__name__)
 
@@ -286,7 +286,7 @@ def register_builtin_sources(registry: SourceRegistry | None = None) -> SourceRe
     target = registry if registry is not None else source_registry
     if target.get(CronTickSource.kind) is None:
         target.register(CronTickSource())
-    from app.platform.superagent.bitable_poll import BitablePollSource
+    from app.modules.warehouse.superagent.bitable_poll import BitablePollSource
 
     if target.get(BitablePollSource.kind) is None:
         target.register(BitablePollSource())

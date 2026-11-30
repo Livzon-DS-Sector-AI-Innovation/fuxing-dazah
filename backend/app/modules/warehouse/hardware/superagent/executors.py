@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from datetime import datetime
 from typing import Any
@@ -25,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
-from app.platform.superagent.executors import Report
+from app.modules.warehouse.superagent.executors import Report
 
 logger = logging.getLogger(__name__)
 
@@ -37,16 +36,23 @@ def _now() -> datetime:
 
 
 def _urge_chat_id() -> str:
-    """催办目标群：专用配置优先，测试群兜底；空=静默跳过。"""
+    """催办目标群：专用配置优先，测试群兜底；空=静默跳过。
+
+    2026-11-30：改读 Settings + 运行参数（os.environ 拿不到 .env 文件值）。
+    """
+    from app.core.config import get_settings
+    from app.modules.warehouse.ops_config.runtime_store import runtime_store
+
     return (
-        os.environ.get("WAREHOUSE_HARDWARE_ALERT_CHAT_ID", "").strip()
-        or os.environ.get("WAREHOUSE_TEST_CHAT_ID", "").strip()
+        str(get_settings().WAREHOUSE_HARDWARE_ALERT_CHAT_ID or "").strip()
+        or str(runtime_store.get_value("warehouse_test_chat_id") or "").strip()
+        or str(get_settings().WAREHOUSE_TEST_CHAT_ID or "").strip()
     )
 
 
 async def _origin_payload(session: Any, task_dict: dict[str, Any]) -> dict[str, Any]:
     """origin Trigger payload（权威快照；mandate 只带身份键）——R1 同款。"""
-    from app.platform.superagent.models import AgentTask, AgentTrigger
+    from app.modules.warehouse.superagent.models import AgentTask, AgentTrigger
 
     task = await session.get(AgentTask, uuid.UUID(str(task_dict["id"])))
     trigger = (
@@ -110,7 +116,7 @@ def _build_urge_body(payload: dict[str, Any]) -> dict[str, str]:
 async def hardware_urge(task_dict: dict[str, Any], inputs: list[dict[str, Any]]) -> Report:
     """催办卡执行器：payload→卡→outbox（chat_id 行内权威；空配置跳过）。"""
     from app.core.database import async_session_factory
-    from app.platform.superagent.effects import enqueue_outbox_message
+    from app.modules.warehouse.superagent.effects import enqueue_outbox_message
 
     task_id = uuid.UUID(str(task_dict["id"]))
     async with async_session_factory() as session:

@@ -22,7 +22,7 @@ from typing import Any, Protocol
 
 from sqlalchemy import func, select
 
-from app.platform.superagent.models import (
+from app.modules.warehouse.superagent.models import (
     AgentDecision,
     AgentInput,
     AgentPolicy,
@@ -378,7 +378,7 @@ async def evaluate_trigger(
     # 防重复开工（§4.2 口径=该 Thread 现存任务）：同 Thread 已有 open 订阅任务
     # → 各规则 unavailable（正常情况订阅直通已消化此类 Trigger，此处兜
     # 手工建任务等无订阅路径）
-    from app.platform.superagent.models import AgentTaskSubscription
+    from app.modules.warehouse.superagent.models import AgentTaskSubscription
 
     existing_open = (
         await session.execute(
@@ -432,7 +432,7 @@ async def _open_task_for_decision(
     session: Any, trigger: AgentTrigger, policy: AgentPolicy,
     rule_id: str, reason: dict[str, Any], gate: str,
 ) -> AgentTask:
-    from app.platform.superagent.tasks import create_task
+    from app.modules.warehouse.superagent.tasks import create_task
 
     mandate = {
         "policy_version": policy.version_hash,
@@ -479,7 +479,7 @@ async def resolve_decision(
     trigger = await session.get(AgentTrigger, decision.trigger_id)
     task: AgentTask | None = None
     if resolution == "promoted" and trigger is not None:
-        from app.platform.superagent.tasks import create_task
+        from app.modules.warehouse.superagent.tasks import create_task
 
         mandate = {
             "policy_version": decision.policy_version,

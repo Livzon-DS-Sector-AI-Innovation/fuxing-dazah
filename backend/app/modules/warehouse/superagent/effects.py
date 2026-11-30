@@ -26,7 +26,11 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from app.platform.superagent.models import AgentEffect, AgentHealth, AgentOutboxMessage
+from app.modules.warehouse.superagent.models import (
+    AgentEffect,
+    AgentHealth,
+    AgentOutboxMessage,
+)
 
 logger = logging.getLogger(__name__)
 

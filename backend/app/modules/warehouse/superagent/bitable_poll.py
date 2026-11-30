@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from app.platform.superagent.sources import PollResult, Source, TriggerDraft
+from app.modules.warehouse.superagent.sources import PollResult, Source, TriggerDraft
 
 logger = logging.getLogger(__name__)
 

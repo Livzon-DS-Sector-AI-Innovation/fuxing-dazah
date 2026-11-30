@@ -13,22 +13,22 @@ from typing import Any
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.platform.scheduler import (
-    ScheduleConfig,
-    SchedulerRegistry,
-    ScheduleStrategy,
-    TaskGenerator,
-)
-from app.platform.superagent.effects import (
+from app.modules.warehouse.superagent.effects import (
     claim_component,
     execute_claimed_effect,
     find_active_conversations,
     find_due_effect_ids,
     send_conversation_head,
 )
-from app.platform.superagent.ingest import ingest_source_once
-from app.platform.superagent.models import AgentSource
-from app.platform.superagent.sources import register_builtin_sources
+from app.modules.warehouse.superagent.ingest import ingest_source_once
+from app.modules.warehouse.superagent.models import AgentSource
+from app.modules.warehouse.superagent.sources import register_builtin_sources
+from app.platform.scheduler import (
+    ScheduleConfig,
+    SchedulerRegistry,
+    ScheduleStrategy,
+    TaskGenerator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -183,13 +183,13 @@ class TaskRunner(TaskGenerator):
     async def find_due(self, session: Any) -> list[Any]:
         if await engine_test_paused(session):
             return []
-        from app.platform.superagent.executors import find_runnable_task_ids
+        from app.modules.warehouse.superagent.executors import find_runnable_task_ids
 
         return await find_runnable_task_ids(session, limit=10)
 
     async def execute_one(self, session: Any, task_id: Any) -> None:
         from app.core.database import async_session_factory
-        from app.platform.superagent.executors import run_task_once
+        from app.modules.warehouse.superagent.executors import run_task_once
 
         async with async_session_factory() as own:
             try:
@@ -225,7 +225,7 @@ class WatchdogGenerator(TaskGenerator):
 
     async def execute_one(self, session: Any, item: Any) -> None:
         from app.core.database import async_session_factory
-        from app.platform.superagent.watchdog import run_watchdog_round
+        from app.modules.warehouse.superagent.watchdog import run_watchdog_round
 
         async with async_session_factory() as own:
             try:
@@ -283,7 +283,7 @@ async def bootstrap_superagent(scheduler_registry: SchedulerRegistry) -> bool:
 
     # 健康条目认领（一组件一行；被他人活跃认领仅告警不阻塞——SKIP LOCKED 保证工作互斥）
     from app.core.database import async_session_factory
-    from app.platform.superagent.effects import OWNER_ID
+    from app.modules.warehouse.superagent.effects import OWNER_ID
 
     try:
         async with async_session_factory() as session:

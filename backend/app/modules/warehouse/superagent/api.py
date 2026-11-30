@@ -15,8 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.response import success_response
+from app.modules.warehouse.superagent.models import (
+    AgentSource,
+    AgentThread,
+    AgentTrigger,
+)
 from app.platform.permission.deps import RequireAdmin, RequireUser
-from app.platform.superagent.models import AgentSource, AgentThread, AgentTrigger
 
 router = APIRouter()
 
@@ -142,8 +146,8 @@ async def list_tasks(
     *,
     _user: RequireUser,
 ) -> JSONResponse:
-    from app.platform.superagent.models import AgentTask
-    from app.platform.superagent.tasks import STAGE_LABELS, derive_stage
+    from app.modules.warehouse.superagent.models import AgentTask
+    from app.modules.warehouse.superagent.tasks import STAGE_LABELS, derive_stage
 
     limit = max(1, min(limit, 200))
     base = select(AgentTask).order_by(AgentTask.created_at.desc())
@@ -165,7 +169,7 @@ async def list_tasks(
     else:
         rows = (await db.execute(base.limit(limit).offset(offset))).scalars().all()
 
-    from app.platform.superagent.models import AgentTaskSubscription
+    from app.modules.warehouse.superagent.models import AgentTaskSubscription
 
     data = []
     for row in rows:
@@ -206,12 +210,12 @@ async def get_task(
     from uuid import UUID
 
     from app.core.exceptions import NotFoundException
-    from app.platform.superagent.models import (
+    from app.modules.warehouse.superagent.models import (
         AgentInput,
         AgentTask,
         AgentTaskSubscription,
     )
-    from app.platform.superagent.tasks import STAGE_LABELS, derive_stage
+    from app.modules.warehouse.superagent.tasks import STAGE_LABELS, derive_stage
 
     try:
         tid = UUID(task_id)
@@ -274,7 +278,7 @@ async def get_state(
     _user: RequireUser,
 ) -> JSONResponse:
     from app.core.config import get_settings
-    from app.platform.superagent.models import (
+    from app.modules.warehouse.superagent.models import (
         AgentEffect,
         AgentHealth,
         AgentOutboxMessage,
@@ -367,7 +371,7 @@ async def get_thread_history(
     _user: RequireUser,
 ) -> JSONResponse:
     from app.core.exceptions import NotFoundException
-    from app.platform.superagent.models import AgentTask, AgentTaskSubscription
+    from app.modules.warehouse.superagent.models import AgentTask, AgentTaskSubscription
 
     thread = (
         await db.execute(
@@ -443,7 +447,7 @@ async def list_decisions(
     *,
     _user: RequireUser,
 ) -> JSONResponse:
-    from app.platform.superagent.models import AgentDecision, AgentTrigger
+    from app.modules.warehouse.superagent.models import AgentDecision, AgentTrigger
 
     limit = max(1, min(limit, 200))
     stmt = (
@@ -495,8 +499,8 @@ async def promote_decision(
     from uuid import UUID
 
     from app.core.exceptions import AppException, NotFoundException
-    from app.platform.superagent.models import AgentDecision
-    from app.platform.superagent.policy import resolve_decision
+    from app.modules.warehouse.superagent.models import AgentDecision
+    from app.modules.warehouse.superagent.policy import resolve_decision
 
     try:
         did = UUID(decision_id)
@@ -535,8 +539,8 @@ async def dismiss_decision(
     from uuid import UUID
 
     from app.core.exceptions import AppException, NotFoundException
-    from app.platform.superagent.models import AgentDecision
-    from app.platform.superagent.policy import resolve_decision
+    from app.modules.warehouse.superagent.models import AgentDecision
+    from app.modules.warehouse.superagent.policy import resolve_decision
 
     try:
         did = UUID(decision_id)
@@ -565,7 +569,7 @@ async def get_needs_human(
     *,
     _user: RequireUser,
 ) -> JSONResponse:
-    from app.platform.superagent.watchdog import build_needs_human_snapshot
+    from app.modules.warehouse.superagent.watchdog import build_needs_human_snapshot
 
     snapshot = await build_needs_human_snapshot(db)
     return success_response(data=snapshot)
@@ -584,7 +588,7 @@ async def toggle_source(
     from uuid import UUID
 
     from app.core.exceptions import NotFoundException
-    from app.platform.superagent.models import AgentSource
+    from app.modules.warehouse.superagent.models import AgentSource
 
     try:
         sid = UUID(source_id)

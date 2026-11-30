@@ -30,15 +30,15 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
-from app.platform.scheduler import ScheduleConfig
-from app.platform.superagent.models import AgentSource
-from app.platform.superagent.sources import (
+from app.modules.warehouse.superagent.models import AgentSource
+from app.modules.warehouse.superagent.sources import (
     DEFAULT_MAX_CATCHUP_SECONDS,
     PollResult,
     Source,
     TriggerDraft,
     due_fire_times,
 )
+from app.platform.scheduler import ScheduleConfig
 
 logger = logging.getLogger(__name__)
 
