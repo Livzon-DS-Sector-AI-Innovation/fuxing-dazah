@@ -255,6 +255,7 @@ export const moduleMenus: ModuleMenu[] = [
           { key: "onboarding", label: "入职台账", path: "/hr/onboarding", permissions: ["hr:onboarding:read"] },
           { key: "departure", label: "离职台账", path: "/hr/departure", permissions: ["hr:departure:read"] },
           { key: "hr-incidents", label: "工伤/纠纷台账", path: "/hr/incidents", permissions: ["hr:incident:read"] },
+          { key: "notifications", label: "通知记录", path: "/hr/notifications", permissions: ["hr:profile:read"] },
         ],
       },
       {
