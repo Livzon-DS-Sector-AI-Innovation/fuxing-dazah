@@ -55,6 +55,9 @@ def _base_fks() -> list:
 
 
 def upgrade() -> None:
+    # 空库部署防御：本迁移是 branch 上首个建 warehouse.* 表的节点（父 = merge
+    # 节点 975eb9dfed82），autogenerate 不会写 CREATE SCHEMA，须手动补。
+    op.execute("CREATE SCHEMA IF NOT EXISTS warehouse")
     # ── AI 模型配置 ──
     op.create_table('ai_model_profiles',
         sa.Column('profile', sa.String(length=32), nullable=False, comment='profile key（registry 注册，如 agent/agent_backup）'),
