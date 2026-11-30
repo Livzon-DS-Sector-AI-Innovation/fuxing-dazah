@@ -241,8 +241,23 @@ class PushConfigStore:
         return bool(row.enabled), schedule, targets, "db"
 
     def _env_targets(self, info: registry.PushTaskInfo) -> tuple[str, ...]:
+        """目标回退：运行参数（页面可改）→ env → 空。
+
+        2026-11-30：WAREHOUSE_ALERT_CHAT_ID / WAREHOUSE_TEST_CHAT_ID 已迁入
+        运行参数（warehouse_alert_chat_id / warehouse_test_chat_id），DB 缺行
+        时 store 自身回落同名 env，行为与迁移前一致。
+        """
         if not info.target_env_var:
             return ()
+        from app.modules.warehouse.ops_config.runtime_registry import RUNTIME_REGISTRY
+        from app.modules.warehouse.ops_config.runtime_store import runtime_store
+
+        for key, meta in RUNTIME_REGISTRY.items():
+            if meta.env_var == info.target_env_var:
+                value = runtime_store.get_value(key)
+                if value:
+                    return split_targets(str(value))
+                break
         value = getattr(get_settings(), info.target_env_var, None)
         return split_targets(value)
 

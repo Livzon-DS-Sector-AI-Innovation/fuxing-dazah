@@ -51,12 +51,14 @@ OTHER_DEPT = "其他部门"
 
 
 def _usage_target() -> tuple[str, str] | None:
-    """管控表坐标（base, table）；表未配置返回 None（同步自空转，默认关）。"""
-    from app.core.config import get_settings
+    """管控表坐标（base, table）；表未配置返回 None（同步自空转，默认关）。
 
-    s = get_settings()
-    base = str(getattr(s, "HARDWARE_MIRROR_BASE_TOKEN", "") or "").strip()
-    table = str(getattr(s, "HARDWARE_USAGE_TABLE_ID", "") or "").strip()
+    2026-11-30 起走运行参数（页面可改，60s 生效），DB 缺行回落同名 env。
+    """
+    from app.modules.warehouse.ops_config.runtime_store import runtime_store
+
+    base = str(runtime_store.get_value("hardware_mirror_base_token") or "").strip()
+    table = str(runtime_store.get_value("hardware_usage_table_id") or "").strip()
     return (base, table) if base and table else None
 
 

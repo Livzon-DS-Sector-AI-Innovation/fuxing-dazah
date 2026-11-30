@@ -442,6 +442,96 @@ _RUNTIME_KEYS: tuple[RuntimeKeyInfo, ...] = (
             "非法 JSON 按未配置处理"
         ),
     ),
+    # ── 仓储运营配置（2026-11-30 从 env 迁入，运维可在页面改，60s 生效）──
+    RuntimeKeyInfo(
+        key="hardware_mirror_base_token",
+        label="五金目录镜像 Base token",
+        group="多维表格",
+        value_type="str",
+        default="",
+        env_var="HARDWARE_MIRROR_BASE_TOKEN",
+        min_value=None,
+        max_value=None,
+        max_length=64,
+        description=(
+            "五金物资目录镜像表所属 Base token（平台→Bitable 单向同步）。"
+            "与 table_id 任一为空 = 同步自空转。⚠️ 平台物料未导入前请留空，"
+            "否则定时对账会删除镜像表现有行"
+        ),
+    ),
+    RuntimeKeyInfo(
+        key="hardware_mirror_table_id",
+        label="五金目录镜像 table_id",
+        group="多维表格",
+        value_type="str",
+        default="",
+        env_var="HARDWARE_MIRROR_TABLE_ID",
+        min_value=None,
+        max_value=None,
+        max_length=64,
+        description="五金物资目录镜像表 table_id（与 base_token 配对使用）",
+    ),
+    RuntimeKeyInfo(
+        key="hardware_usage_table_id",
+        label="月度用量管控 table_id",
+        group="多维表格",
+        value_type="str",
+        default="",
+        env_var="HARDWARE_USAGE_TABLE_ID",
+        min_value=None,
+        max_value=None,
+        max_length=64,
+        description=(
+            "Bitable「月度用量管控」表 table_id（Base 复用镜像 base_token）。"
+            "空 = 每日 06:00 用量回填任务自空转"
+        ),
+    ),
+    RuntimeKeyInfo(
+        key="warehouse_alert_chat_id",
+        label="系统告警群 chat_id",
+        group="五金库",
+        value_type="str",
+        default="",
+        env_var="WAREHOUSE_ALERT_CHAT_ID",
+        min_value=None,
+        max_value=None,
+        max_length=64,
+        description=(
+            "系统告警与晨报/周报/月报/呆滞清单等推送默认目标群。"
+            "空 = 回落同名 env（再空则该类推送跳过）"
+        ),
+    ),
+    RuntimeKeyInfo(
+        key="warehouse_test_chat_id",
+        label="测试/兜底群 chat_id",
+        group="五金库",
+        value_type="str",
+        default="",
+        env_var="WAREHOUSE_TEST_CHAT_ID",
+        min_value=None,
+        max_value=None,
+        max_length=64,
+        description=(
+            "多数推送任务与 QA 确认门的默认目标群（测试群）。"
+            "生产应逐任务在「推送任务」页配置真实群，此项作兜底"
+        ),
+    ),
+    RuntimeKeyInfo(
+        key="hardware_urgent_notify_targets",
+        label="紧急领料加急卡目标",
+        group="五金库",
+        value_type="str",
+        default="",
+        env_var="HARDWARE_URGENT_NOTIFY_TARGETS",
+        min_value=None,
+        max_value=None,
+        max_length=256,
+        description=(
+            "紧急领料加急卡接收人：逗号分隔的 open_id（ou_）/群 chat_id（oc_）。"
+            "⚠️ open_id 必须是仓储应用作用域（用仓储凭证查 contact API 得到），"
+            "否则跨应用发送报 99991672。空 = 回落同名 env"
+        ),
+    ),
 )
 
 RUNTIME_REGISTRY: dict[str, RuntimeKeyInfo] = {k.key: k for k in _RUNTIME_KEYS}

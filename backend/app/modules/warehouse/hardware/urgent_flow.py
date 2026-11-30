@@ -17,7 +17,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.modules.warehouse.feishu.notification import send_card_to_target
 from app.modules.warehouse.hardware.models import (
     HardwareMaterial,
@@ -29,8 +28,13 @@ logger = logging.getLogger(__name__)
 
 
 def get_urgent_notify_targets() -> list[str]:
-    """仓管通知目标（env 逗号分隔 open_id/chat_id；默认许康福）。"""
-    raw = get_settings().HARDWARE_URGENT_NOTIFY_TARGETS or ""
+    """仓管通知目标（逗号分隔 open_id/chat_id；DB 运行参数优先，回落 env）。
+
+    2026-11-30 起走运行参数 hardware_urgent_notify_targets（页面可改，60s 生效）。
+    """
+    from app.modules.warehouse.ops_config.runtime_store import runtime_store
+
+    raw = str(runtime_store.get_value("hardware_urgent_notify_targets") or "")
     return [t.strip() for t in raw.split(",") if t.strip()]
 
 
