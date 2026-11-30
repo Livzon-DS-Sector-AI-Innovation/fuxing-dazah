@@ -218,17 +218,34 @@ async def _mark_scrap_stock_dirty(db: AsyncSession, scrap_id: UUID) -> None:
 
 
 async def _approval_payload(db: AsyncSession, scrap_id: UUID) -> list[dict[str, Any]]:
+    """报废明细 → 审批表单行（2026-11-30 起补齐类别/位号：审批表单与领料-平台同构）。"""
+    from app.modules.warehouse.hardware.models import HardwareMaterial
+
     items = await list_scrap_items(db, scrap_id)
-    return [
-        {
-            "material_id": str(i.material_id),
-            "material_name": i.name,
-            "spec": i.spec,
-            "unit": i.unit,
-            "quantity": float(i.quantity),
-        }
-        for i in items
-    ]
+    ids = {i.material_id for i in items}
+    mats: dict[Any, HardwareMaterial] = {}
+    if ids:
+        rows = (
+            await db.execute(
+                select(HardwareMaterial).where(HardwareMaterial.id.in_(ids))
+            )
+        ).scalars().all()
+        mats = {m.id: m for m in rows}
+    out: list[dict[str, Any]] = []
+    for i in items:
+        m = mats.get(i.material_id)
+        out.append(
+            {
+                "material_id": str(i.material_id),
+                "material_name": i.name,
+                "spec": i.spec,
+                "unit": i.unit,
+                "category": m.category if m else "",
+                "location_no": (getattr(m, "location_no", None) or "") if m else "",
+                "quantity": float(i.quantity),
+            }
+        )
+    return out
 
 
 async def submit_scrap(
@@ -261,7 +278,7 @@ async def submit_scrap(
             material = await db.get(HardwareMaterial, material_id)
             raise hw.HardwareError(
                 f"可报废量不足：{material.name if material else material_id} "
-                f"可领 {available.normalize()}，报废 {need.normalize()}"
+                f"可领 {hw.fmt_qty(available)}，报废 {hw.fmt_qty(need)}"
             )
 
     channel = get_scrap_approval_channel()
@@ -394,8 +411,8 @@ async def _consume_scrap_lots(
             raise hw.HardwareError(f"指定批次无效，不可报废：{row.name}（批次不存在或非 accepted）")
         if lot.remaining_quantity < qty:
             raise hw.HardwareError(
-                f"指定批次余额不足：{row.name} 余 {lot.remaining_quantity.normalize()}，"
-                f"报废 {qty.normalize()}"
+                f"指定批次余额不足：{row.name} 余 {hw.fmt_qty(lot.remaining_quantity)}，"
+                f"报废 {hw.fmt_qty(qty)}"
             )
         lot.remaining_quantity = lot.remaining_quantity - qty
         allocs.append((lot, qty, "preferred"))

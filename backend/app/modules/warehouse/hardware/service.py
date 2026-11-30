@@ -105,6 +105,23 @@ def build_lot_no(item_id: UUID) -> str:
     return f"LOT{item_id.hex[:10].upper()}"
 
 
+def fmt_qty(value: Any) -> str:
+    """数量的人类可读格式（错误提示/导出/日志用）。
+
+    不要直接用 Decimal.normalize()：它把整十数转成科学计数法
+    （Decimal('20').normalize() == Decimal('2E+1')），用户看到「需求 2E+1」。
+    这里先按定点展开再剥尾零，保证 20 → "20"、20.50 → "20.5"、0 → "0"。
+    """
+    try:
+        d = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return str(value)
+    if d == d.to_integral_value():
+        return str(int(d))
+    # 小数：定点展开后剥尾零，避免 2E+1 / 1.500 这类形态
+    return format(d.normalize(), "f").rstrip("0").rstrip(".")
+
+
 # ── 库存口径查询 ──
 
 
@@ -421,7 +438,7 @@ def _consume_fifo(
         allocs.append((lot, take))
         remain -= take
     if remain > ZERO:
-        raise HardwareError(f"批次余额不足，缺口 {remain.normalize()}")
+        raise HardwareError(f"批次余额不足，缺口 {fmt_qty(remain)}")
     return allocs
 
 
@@ -964,7 +981,7 @@ async def submit_requisition(
             material = await db.get(HardwareMaterial, material_id)
             name = material.name if material else str(material_id)
             raise HardwareError(
-                f"{name} 可用量不足：可用 {available.normalize()}，需求 {need.normalize()}"
+                f"{name} 可用量不足：可用 {fmt_qty(available)}，需求 {fmt_qty(need)}"
             )
     req.status = "pending"
     req.submitted_at = _now()
