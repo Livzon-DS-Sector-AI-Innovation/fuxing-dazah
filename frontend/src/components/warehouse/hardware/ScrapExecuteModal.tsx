@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Modal, Table } from 'antd'
 import type { TableColumnsType } from 'antd'
 
-import { fetchHardwareScrapClient, fetchHardwareStockDetailClient } from '@/lib/api/warehouse-hardware'
+import { fetchHardwareScrapClient, fetchHardwareStockDetailClient } from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_SCRAP_REASON_LABEL,
   type HardwareScrapRecord,

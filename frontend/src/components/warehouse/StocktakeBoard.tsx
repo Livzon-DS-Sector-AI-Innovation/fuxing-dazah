@@ -33,7 +33,7 @@ import {
   updateStocktake,
 } from '@/actions/warehouse'
 import type { LocationRecord } from '@/types/warehouse'
-import { EmptyGuide, PageHeader, StatusTag } from '@/components/ui-kit'
+import { EmptyGuide, PageHeader, StatusTag } from '@/components/warehouse/ui-kit'
 
 export function StocktakeBoard() {
   const { message } = App.useApp()

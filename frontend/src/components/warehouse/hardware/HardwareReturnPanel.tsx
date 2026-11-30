@@ -27,7 +27,7 @@ import {
   rejectHardwareReturnClient,
   signHardwareReturnClient,
   submitHardwareReturnClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_RETURN_STATUS_LABEL,
   type HardwareReturnRecord,

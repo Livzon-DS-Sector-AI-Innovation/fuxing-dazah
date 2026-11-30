@@ -34,7 +34,7 @@ import {
   fetchMovementsClient,
 } from '@/lib/api/warehouse'
 import { createMovement, deleteMovement } from '@/actions/warehouse'
-import { PageHeader, StatusTag, type Tone } from '@/components/ui-kit'
+import { PageHeader, StatusTag, type Tone } from '@/components/warehouse/ui-kit'
 import { DirectModeBadge } from './DirectModeBadge'
 
 const DIRECTION_TONE: Record<MovementDirection, Tone> = {

@@ -31,7 +31,7 @@ import {
   parseHardwareReceiptExcelClient,
   photoScreenHardwareReceiptClient,
   rejectHardwareReceiptClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_MANAGED_CLASS_LABEL,
   HARDWARE_RECEIPT_SOURCE_LABEL,

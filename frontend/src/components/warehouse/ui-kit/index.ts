@@ -1,5 +1,7 @@
-// 仓库级 UI 套件（ui-kit）：从仓储 2.0 驾驶舱底座抽出，安全 3.0 面板与仓储共用。
-// 消费方一律 `import { ... } from '@/components/ui-kit'`，禁止跨模块引用对方命名空间。
+// 仓储模块级 UI 套件（ui-kit）：仓储页面共用。
+// 消费方一律 `import { ... } from '@/components/warehouse/ui-kit'`。
+// 2026-11-30 从 components/ui-kit 收敛入模块目录（唯一消费方是仓储；
+// 若未来出现第二个模块复用，再上提到 components/ui-kit）。
 export { StatCard, StatDelta } from './StatCard'
 export { EmptyGuide } from './EmptyGuide'
 export { StatusTag } from './StatusTag'

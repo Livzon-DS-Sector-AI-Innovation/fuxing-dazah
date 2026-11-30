@@ -20,8 +20,8 @@ import {
   fetchAnalysisReportsClient,
   runAnalysisClient,
   type AnalysisReportItem,
-} from '@/lib/api/warehouse-intelligence'
-import { EmptyGuide, StatCard } from '@/components/ui-kit'
+} from '@/lib/api/warehouse/intelligence'
+import { EmptyGuide, StatCard } from '@/components/warehouse/ui-kit'
 
 const CATEGORY_LABEL: Record<string, string> = {
   raw: '原辅料',

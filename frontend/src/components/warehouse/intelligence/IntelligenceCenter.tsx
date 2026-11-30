@@ -12,7 +12,7 @@ import {
   fetchAlertsClient,
   fetchIntelligenceRulesClient,
   fetchSuggestionsClient,
-} from '@/lib/api/warehouse-intelligence'
+} from '@/lib/api/warehouse/intelligence'
 import {
   resolveIntelligenceAlert,
   runIntelligenceScanAction,
@@ -25,7 +25,7 @@ import type {
   ReplenishmentSuggestionItem,
 } from '@/types/warehouse'
 import { DataTable } from '../DataTable'
-import { EmptyGuide, PageHeader, StatCard, StatusTag, type Tone } from '@/components/ui-kit'
+import { EmptyGuide, PageHeader, StatCard, StatusTag, type Tone } from '@/components/warehouse/ui-kit'
 import { AnalysisSection } from './AnalysisSection'
 
 const RULE_LABEL: Record<string, string> = {

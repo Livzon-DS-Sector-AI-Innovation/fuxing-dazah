@@ -20,7 +20,7 @@ import {
   hardwareMovementsExportUrl,
   markHardwareMovementsEnteredClient,
   reconcileHardwareReceiptClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_MOVEMENT_BIZ_LABEL,
   HARDWARE_RECEIPT_STATUS_LABEL,

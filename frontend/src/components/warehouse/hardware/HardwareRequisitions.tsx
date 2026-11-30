@@ -34,7 +34,7 @@ import {
   rejectHardwareRequisitionClient,
   submitHardwareRequisitionClient,
   submitHardwareScrapClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_REQ_STATUS_LABEL,
   HARDWARE_REQ_TYPE_LABEL,

@@ -6,7 +6,7 @@ import { App, Button, DatePicker, Input, Modal, Select, Space, Table, Typography
 import type { TableColumnsType } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import { Download, Sparkles } from 'lucide-react'
-import { PageHeader, RankBarChart, SectionCard, StatCard, TONE_HEX } from '@/components/ui-kit'
+import { PageHeader, RankBarChart, SectionCard, StatCard, TONE_HEX } from '@/components/warehouse/ui-kit'
 
 const BASE = '/api/v1/warehouse/reports'
 

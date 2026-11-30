@@ -21,7 +21,7 @@ import {
   generateHardwarePlanClient,
   hardwarePlanExportUrl,
   updateHardwarePlanItemClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import type { HardwarePlanItemRecord, HardwarePlanRecord } from '@/types/warehouse-hardware'
 import { usePermission } from '@/hooks/usePermission'
 import { EmptyGuide, PageHeader, SectionCard, StatusTag } from '@/components/warehouse'

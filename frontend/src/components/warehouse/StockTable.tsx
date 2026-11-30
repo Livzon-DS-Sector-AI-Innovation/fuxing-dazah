@@ -36,9 +36,9 @@ import {
   fetchStocksClient,
 } from '@/lib/api/warehouse'
 import { changeStockStatus } from '@/actions/warehouse'
-import { expiryTone } from '@/lib/warehouse-expiry'
+import { expiryTone } from '@/lib/warehouse/expiry'
 import { QueryFilter } from './QueryFilter'
-import { StatusTag } from '@/components/ui-kit'
+import { StatusTag } from '@/components/warehouse/ui-kit'
 
 const DIRECTION_COLOR: Record<string, string> = {
   inbound: 'green',

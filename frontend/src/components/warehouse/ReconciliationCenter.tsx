@@ -6,7 +6,7 @@ import { App as AntdApp, Button, Drawer, Input, Space, Table, Typography } from 
 import type { TableColumnsType } from 'antd'
 import { PlayCircle } from 'lucide-react'
 import dayjs from 'dayjs'
-import { EmptyGuide, PageHeader, StatCard, StatusTag, type Tone } from '@/components/ui-kit'
+import { EmptyGuide, PageHeader, StatCard, StatusTag, type Tone } from '@/components/warehouse/ui-kit'
 
 const BASE = '/api/v1/warehouse/reconciliation'
 

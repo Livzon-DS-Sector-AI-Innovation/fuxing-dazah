@@ -9,7 +9,7 @@ import {
   createReturnFromRequisitionClient,
   fetchReturnApproversClient,
   fetchReturnableQtyClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import type {
   HardwareRequisitionRecord,
   HardwareReturnableRow,

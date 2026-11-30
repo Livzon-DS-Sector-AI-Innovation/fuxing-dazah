@@ -26,7 +26,7 @@ import {
   fillHardwareStocktakeItemClient,
   hardwareStocktakeExportUrl,
   reviewHardwareStocktakeClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_STOCKTAKE_STATUS_LABEL,
   HARDWARE_STOCKTAKE_TYPE_LABEL,

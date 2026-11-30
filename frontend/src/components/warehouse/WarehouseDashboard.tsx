@@ -43,7 +43,7 @@ import {
   TONE_HEX,
   TrendAreaChart,
   type Tone,
-} from '@/components/ui-kit'
+} from '@/components/warehouse/ui-kit'
 
 const LOCATION_TYPE_LABEL: Record<string, string> = {
   normal: '常温',

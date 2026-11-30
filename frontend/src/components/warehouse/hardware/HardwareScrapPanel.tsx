@@ -11,7 +11,7 @@ import {
   fetchHardwareScrapsClient,
   fetchScrapApproversClient,
   submitHardwareScrapClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_SCRAP_REASON_LABEL,
   HARDWARE_SCRAP_STATUS_LABEL,

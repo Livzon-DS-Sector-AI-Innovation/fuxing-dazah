@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Drawer, Segmented, Spin, Table } from 'antd'
 import type { TableColumnsType } from 'antd'
-import { PageHeader, SectionCard, StatusTag, type Tone } from '@/components/ui-kit'
+import { PageHeader, SectionCard, StatusTag, type Tone } from '@/components/warehouse/ui-kit'
 
 const BASE = '/api/v1/warehouse'
 

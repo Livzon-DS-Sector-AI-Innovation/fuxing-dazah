@@ -35,7 +35,7 @@ import {
   generatePlanMovementAction,
   startMovementPlan,
 } from '@/actions/warehouse'
-import { EmptyGuide, PageHeader, StatusTag, type Tone } from '@/components/ui-kit'
+import { EmptyGuide, PageHeader, StatusTag, type Tone } from '@/components/warehouse/ui-kit'
 
 const STATUS_META: Record<PlanStatus, { label: string; tone: Tone }> = {
   planned: { label: '待执行', tone: 'warn' },

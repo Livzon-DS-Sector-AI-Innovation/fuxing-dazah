@@ -5,7 +5,7 @@ import { Descriptions, Drawer, Table } from 'antd'
 import type { TableColumnsType } from 'antd'
 import dayjs from 'dayjs'
 
-import { fetchHardwareScrapClient } from '@/lib/api/warehouse-hardware'
+import { fetchHardwareScrapClient } from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_SCRAP_REASON_LABEL,
   HARDWARE_SCRAP_STATUS_LABEL,

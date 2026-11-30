@@ -9,7 +9,7 @@ import {
   executeHardwareScrapClient,
   rejectHardwareScrapClient,
   submitHardwareScrapClient,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import { usePermission } from '@/hooks/usePermission'
 
 /**

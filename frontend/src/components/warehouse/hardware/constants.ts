@@ -1,4 +1,4 @@
-import type { Tone } from '@/components/ui-kit'
+import type { Tone } from '@/components/warehouse/ui-kit'
 import type {
   HardwareManagedClass,
   HardwareMovementDirection,

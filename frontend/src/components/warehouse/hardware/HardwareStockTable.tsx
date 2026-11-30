@@ -12,7 +12,7 @@ import {
   fetchHardwareStockSummaryClient,
   exportHardwareStockUrl,
   importHardwareMaterials,
-} from '@/lib/api/warehouse-hardware'
+} from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_MANAGED_CLASS_LABEL,
   type HardwareStockRow,
