@@ -442,6 +442,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/training-evaluations", "hr:training:document"),
     (r"/training-evaluation", "hr:training:document"),
     (r"/training-assessment-scores/export", "hr:training:export"),
+    # 邮件通知记录（offer / 离职证明发送日志）
+    (r"/notification-logs", {"GET": "hr:profile:read"}),
     # 培训登记表
     (r"/training-registration", "hr:roster:read"),
     # 员工异动

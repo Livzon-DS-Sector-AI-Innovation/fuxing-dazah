@@ -35,19 +35,43 @@ async def list_job_reqs(
 
 
 @router.post("/job-requirements", summary="创建岗位需求")
-async def create_job_req(payload: JobRequirementCreate, service: JobRequirementService = Depends(get_service)):
+async def create_job_req(
+    payload: JobRequirementCreate,
+    service: JobRequirementService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+):
+    # 数据范围：范围受限的招聘管理员只能在授权部门建需求（列表按范围收敛，写接口同样要守）
+    hr_scope.ensure_dept_writable([payload.department])
     r = await service.create(payload)
     return success_response(data=JobRequirementResponse.model_validate(r).model_dump(mode="json"), message="创建成功", status_code=201)
 
 
 @router.put("/job-requirements/{req_id}", summary="更新岗位需求")
-async def update_job_req(req_id: UUID, payload: JobRequirementUpdate, service: JobRequirementService = Depends(get_service)):
+async def update_job_req(
+    req_id: UUID,
+    payload: JobRequirementUpdate,
+    service: JobRequirementService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+):
+    # 数据范围：现有记录部门 + 变更后的新部门（若有）都必须在授权范围内
+    current = await service.get(req_id)
+    departments = [current.department]
+    if "department" in payload.model_fields_set and payload.department:
+        departments.append(payload.department)
+    hr_scope.ensure_dept_writable(departments)
     r = await service.update(req_id, payload)
     return success_response(data=JobRequirementResponse.model_validate(r).model_dump(mode="json"), message="已更新")
 
 
 @router.delete("/job-requirements/{req_id}", summary="删除岗位需求（仅限已关闭，级联清理未入职候选人）")
-async def delete_job_req(req_id: UUID, service: JobRequirementService = Depends(get_service)):
+async def delete_job_req(
+    req_id: UUID,
+    service: JobRequirementService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+):
+    # 数据范围：删除会级联清理候选人，先校验记录部门在授权范围内
+    current = await service.get(req_id)
+    hr_scope.ensure_dept_writable([current.department])
     try:
         result = await service.delete(req_id)
     except ValueError as e:

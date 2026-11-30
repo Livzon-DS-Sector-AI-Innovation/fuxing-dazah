@@ -5955,6 +5955,7 @@ async def upload_dept_training_personnel(
 async def delete_sop_catalog_item(
     item_id: UUID,
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
     from app.modules.hr.models import SopCatalog
     item = (await session.execute(
@@ -5962,6 +5963,8 @@ async def delete_sop_catalog_item(
     )).scalar_one_or_none()
     if not item:
         raise HTTPException(404, "SOP条目不存在")
+    # 数据范围：删除会连带软删同部门岗位培训行，先校验条目部门在授权范围内
+    hr_scope.ensure_dept_writable([item.department])
     # 软删除目录条目；仅软删除与该条目直接关联的岗位培训行（按 SOP 编号/文件名匹配），
     # 不动手工维护的同岗位其他培训内容
     from app.modules.hr.models import PositionTraining
@@ -6012,12 +6015,21 @@ async def list_sop_catalog(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
     from app.core.response import paginated_response
     from app.modules.hr.models import SopCatalog
 
     query = select(SopCatalog).where(SopCatalog.is_deleted == False)
     count_q = select(func.count()).select_from(SopCatalog).where(SopCatalog.is_deleted == False)
+    # 数据范围：范围受限的培训管理员只看到授权部门的目录（与删除/上传同口径）
+    if not hr_scope.is_unrestricted:
+        if not hr_scope.scoped_departments:
+            return paginated_response(data=[], page=page, page_size=page_size, total=0)
+        if department and department not in hr_scope.scoped_departments:
+            raise ForbiddenException("数据范围限制：仅可查看授权部门")
+        query = query.where(SopCatalog.department.in_(hr_scope.scoped_departments))
+        count_q = count_q.where(SopCatalog.department.in_(hr_scope.scoped_departments))
     if department:
         query = query.where(SopCatalog.department == department)
         count_q = count_q.where(SopCatalog.department == department)
@@ -6047,16 +6059,22 @@ async def list_sop_catalog(
 @router.get("/sop-catalog/departments", summary="SOP目录部门列表")
 async def list_sop_catalog_departments(
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """返回 SOP 目录中所有不重复的部门名称。"""
+    """返回 SOP 目录中所有不重复的部门名称（范围受限用户只返回授权部门）。"""
     from app.modules.hr.models import SopCatalog
 
-    result = await session.execute(
+    stmt = (
         select(SopCatalog.department)
         .where(SopCatalog.is_deleted == False, SopCatalog.department.isnot(None))
         .distinct()
         .order_by(SopCatalog.department)
     )
+    if not hr_scope.is_unrestricted:
+        if not hr_scope.scoped_departments:
+            return success_response(data=[])
+        stmt = stmt.where(SopCatalog.department.in_(hr_scope.scoped_departments))
+    result = await session.execute(stmt)
     departments = [row[0] for row in result.all()]
     return success_response(data=departments)
 
@@ -6065,8 +6083,9 @@ async def list_sop_catalog_departments(
 async def list_sop_catalog_categories(
     department: str | None = Query(None, description="按部门筛选"),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """返回 SOP 目录中所有不重复的分类名称，可按部门筛选。"""
+    """返回 SOP 目录中所有不重复的分类名称，可按部门筛选（范围受限用户只返回授权部门）。"""
     from app.modules.hr.models import SopCatalog
 
     stmt = (
@@ -6075,11 +6094,52 @@ async def list_sop_catalog_categories(
         .distinct()
         .order_by(SopCatalog.category)
     )
+    if not hr_scope.is_unrestricted:
+        if not hr_scope.scoped_departments:
+            return success_response(data=[])
+        if department and department not in hr_scope.scoped_departments:
+            raise ForbiddenException("数据范围限制：仅可查看授权部门")
+        stmt = stmt.where(SopCatalog.department.in_(hr_scope.scoped_departments))
     if department:
         stmt = stmt.where(SopCatalog.department == department)
     result = await session.execute(stmt)
     categories = [row[0] for row in result.all()]
     return success_response(data=categories)
+
+
+@router.get("/notification-logs", summary="邮件通知记录（offer / 离职证明发送日志）")
+async def list_notification_logs(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    session: AsyncSession = Depends(get_db),
+):
+    """通知记录页：email_logs 里 offer 与离职证明的发送结果（含失败原因）。"""
+    from app.core.response import paginated_response
+    from app.modules.hr.models import EmailLog
+
+    total = (await session.execute(
+        select(func.count()).select_from(EmailLog).where(EmailLog.is_deleted.is_(False))
+    )).scalar() or 0
+    rows = (await session.execute(
+        select(EmailLog)
+        .where(EmailLog.is_deleted.is_(False))  # noqa: E712
+        .order_by(EmailLog.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )).scalars().all()
+    return paginated_response(
+        data=[{
+            "id": str(r.id),
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "employee_name": r.employee_name,
+            "recipient": r.recipient,
+            "email_type": r.email_type,
+            "subject": r.subject,
+            "status": r.status,
+            "error_message": r.error_message,
+        } for r in rows],
+        page=page, page_size=page_size, total=total,
+    )
 
 
 @router.post("/training-evaluations/upsert", summary="同步评估补录的记录（培训内容+部门+应到人数）")

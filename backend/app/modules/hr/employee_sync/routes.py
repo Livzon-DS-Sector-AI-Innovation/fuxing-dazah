@@ -312,9 +312,15 @@ async def update_training_roster(
     """编辑名单条目（编辑结果不被员工档案同步覆盖；受限用户仅可编辑授权部门）。"""
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
+    data = payload.model_dump(exclude_unset=True)
+    # 姓名/体现部门/职位是名单 NOT NULL 列：前端把空串转成 null，直接写库会 500
+    # （NotNullViolation 且整笔更新回滚），在这里拦成带字段名的 400
+    for field, label in (("name", "姓名"), ("department", "体现部门"), ("position", "职位")):
+        if field in data and not str(data.get(field) or "").strip():
+            raise HTTPException(400, f"{label}不能为空")
     try:
         await service.update_roster_entry(
-            employee_number, payload.model_dump(exclude_unset=True),
+            employee_number, data,
             scoped_departments=scoped, updated_by=hr_scope.user.id,
         )
     except ValueError as exc:
