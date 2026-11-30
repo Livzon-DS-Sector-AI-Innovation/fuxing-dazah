@@ -2513,6 +2513,18 @@ async def create_position(
     hr_scope.ensure_dept_writable([payload.department])
     from app.modules.hr.models import HrPosition
 
+    # 服务端唯一性校验：客户端校验基于过期列表，两个管理员并发/删除后重建
+    # 都可能产生第二行活跃同名岗位，按名删除/改编制会 MultipleResultsFound
+    existing = (await session.execute(
+        select(HrPosition).where(
+            HrPosition.department == payload.department,
+            HrPosition.name == payload.name,
+            HrPosition.is_deleted == False,  # noqa: E712
+        )
+    )).scalars().first()
+    if existing:
+        raise HTTPException(409, "该部门下已存在同名职位")
+
     pos = HrPosition(department=payload.department, name=payload.name, headcount=payload.headcount)
     session.add(pos)
     await session.flush()
@@ -2535,13 +2547,14 @@ async def update_position_headcount(
     hr_scope.ensure_dept_writable([department])
     from app.modules.hr.models import HrPosition
 
+    # 历史数据可能存在重复活跃行：取一行即可，避免 MultipleResultsFound 500
     pos = (await session.execute(
         select(HrPosition).where(
             HrPosition.department == department,
             HrPosition.name == position_name,
-            HrPosition.is_deleted == False,
-        )
-    )).scalar_one_or_none()
+            HrPosition.is_deleted == False,  # noqa: E712  # noqa: E712
+        ).limit(1)
+    )).scalars().first()
     if not pos:
         raise HTTPException(404, "职位不存在")
     pos.headcount = payload.headcount
@@ -2563,14 +2576,16 @@ async def delete_position_by_name(
     hr_scope.ensure_dept_writable([department])
     from app.modules.hr.models import HrPosition
 
-    pos = (await session.execute(
+    # 历史数据可能存在重复活跃行：全部软删（关联清理本来就是按名全量），
+    # 不用 scalar_one_or_none 以免 MultipleResultsFound 500
+    positions = (await session.execute(
         select(HrPosition).where(
             HrPosition.department == department,
             HrPosition.name == position_name,
-            HrPosition.is_deleted == False,
+            HrPosition.is_deleted == False,  # noqa: E712
         )
-    )).scalar_one_or_none()
-    if not pos:
+    )).scalars().all()
+    if not positions:
         raise HTTPException(404, "职位不存在")
     # 软删除职位及关联培训内容（不做物理删除，保留历史可恢复）
     await session.execute(
@@ -2581,7 +2596,8 @@ async def delete_position_by_name(
         text("UPDATE hr.sop_catalog SET is_deleted = true WHERE department = :d AND position_name = :p AND is_deleted = false"),
         {"d": department, "p": position_name},
     )
-    pos.is_deleted = True
+    for pos in positions:
+        pos.is_deleted = True
     await session.flush()
     return success_response(message="删除成功")
 

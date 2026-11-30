@@ -224,7 +224,7 @@ async def test_create_employee_no_duplicate_training_sync(db_session: AsyncSessi
     from app.modules.hr.models import TrainingLedgerPage
 
     emp_no = _rand("NODUP")
-    emp = await _make_employee(db_session, employee_number=emp_no, name="不重复测试")
+    await _make_employee(db_session, employee_number=emp_no, name="不重复测试")
 
     # 查询确认只创建了一条页面记录
     result = await db_session.execute(
@@ -613,6 +613,21 @@ async def test_api_create_position(client):
     })
     assert resp.status_code == 201
     assert resp.json()["data"]["name"] == "测试岗位"
+
+
+@pytest.mark.asyncio
+async def test_api_create_position_rejects_duplicate(client):
+    """服务端唯一性：同部门同名活跃职位重复创建 → 409（客户端校验基于过期列表，服务端兜底）。"""
+    dept = _rand("POSDUP")
+    payload = {"department": dept, "name": "重复岗位"}
+    assert (await client.post("/api/v1/hr/positions", json=payload)).status_code == 201
+    dup = await client.post("/api/v1/hr/positions", json=payload)
+    assert dup.status_code == 409
+
+    # 删除后重新创建不受影响（软删除行不占用活跃唯一性）
+    del_resp = await client.delete(f"/api/v1/hr/positions/by-name/{payload['name']}", params={"department": dept})
+    assert del_resp.status_code == 200
+    assert (await client.post("/api/v1/hr/positions", json=payload)).status_code == 201
 
 
 @pytest.mark.asyncio
