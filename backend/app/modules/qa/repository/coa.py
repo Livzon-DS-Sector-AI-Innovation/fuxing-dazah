@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy import delete, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -45,6 +45,20 @@ async def get_product(db: AsyncSession, product_id: uuid.UUID) -> CoaProduct | N
         .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
+
+
+async def list_products_by_ids(
+    db: AsyncSession, product_ids: list[uuid.UUID]
+) -> list[CoaProduct]:
+    """按 id 批量取产品（出具检索结果拼装用）。"""
+    if not product_ids:
+        return []
+    result = await db.execute(
+        select(CoaProduct).where(
+            CoaProduct.id.in_(product_ids), CoaProduct.is_deleted.is_(False)
+        )
+    )
+    return list(result.scalars())
 
 
 async def find_product_by_code(
@@ -160,6 +174,20 @@ async def get_standard(db: AsyncSession, standard_id: uuid.UUID) -> CoaStandard 
         .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
+
+
+async def list_standards_by_ids(
+    db: AsyncSession, standard_ids: list[uuid.UUID]
+) -> list[CoaStandard]:
+    """按 id 批量取客户标准（出具检索结果拼装用）。"""
+    if not standard_ids:
+        return []
+    result = await db.execute(
+        select(CoaStandard).where(
+            CoaStandard.id.in_(standard_ids), CoaStandard.is_deleted.is_(False)
+        )
+    )
+    return list(result.scalars())
 
 
 async def find_standard_by_code(
@@ -346,6 +374,55 @@ async def count_reports_by_product(db: AsyncSession, product_id: uuid.UUID) -> i
     return int(result.scalar_one())
 
 
+async def list_reports_by_batch(db: AsyncSession, batch_no: str) -> list[CoaReport]:
+    """批号精确命中（大小写不敏感）：同批号在多个模板下各一份报告。"""
+    result = await db.execute(
+        select(CoaReport)
+        .where(
+            func.lower(CoaReport.batch_no) == batch_no.lower(),
+            CoaReport.is_deleted.is_(False),
+        )
+        .order_by(CoaReport.created_at.desc())
+    )
+    return list(result.scalars())
+
+
+async def list_reports_by_serial(db: AsyncSession, serial_no: str) -> list[CoaReport]:
+    """流水号精确命中（大小写不敏感）；流水号业务上唯一，通常只回一条。"""
+    result = await db.execute(
+        select(CoaReport)
+        .where(
+            func.lower(CoaReport.serial_no) == serial_no.lower(),
+            CoaReport.is_deleted.is_(False),
+        )
+        .order_by(CoaReport.created_at.desc())
+    )
+    return list(result.scalars())
+
+
+async def list_reports_like(
+    db: AsyncSession, keyword: str, *, limit: int
+) -> list[CoaReport]:
+    """批号或流水号包含关键词（相似匹配，最近登记在前）。
+
+    关键词里的 ``%`` / ``_`` 按字面匹配（autoescape），不让它变成通配符；
+    调用方多取一条判断是否被截断。
+    """
+    result = await db.execute(
+        select(CoaReport)
+        .where(
+            or_(
+                CoaReport.batch_no.icontains(keyword, autoescape=True),
+                CoaReport.serial_no.icontains(keyword, autoescape=True),
+            ),
+            CoaReport.is_deleted.is_(False),
+        )
+        .order_by(CoaReport.created_at.desc())
+        .limit(limit)
+    )
+    return list(result.scalars())
+
+
 # ───────────────────────── 结果值 ─────────────────────────
 
 
@@ -368,6 +445,26 @@ async def list_values_of_reports(
         select(CoaReportValue).where(CoaReportValue.report_id.in_(report_ids))
     )
     return list(result.scalars())
+
+
+async def count_values_by_report(
+    db: AsyncSession, report_ids: list[uuid.UUID], item_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    """报告 id → 当前项目上已登记的结果数；项目被移除后遗留的值不计入。
+
+    出具检索只用来算填写进度，计数交给数据库，不把值行整行拉回应用层。
+    """
+    if not report_ids or not item_ids:
+        return {}
+    result = await db.execute(
+        select(CoaReportValue.report_id, func.count())
+        .where(
+            CoaReportValue.report_id.in_(report_ids),
+            CoaReportValue.item_id.in_(item_ids),
+        )
+        .group_by(CoaReportValue.report_id)
+    )
+    return {report_id: int(count) for report_id, count in result}
 
 
 async def replace_report_values(

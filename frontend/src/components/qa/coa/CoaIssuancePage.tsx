@@ -52,6 +52,7 @@ import type {
   CoaReport,
   CoaReportImportPreview,
   CoaReportInput,
+  CoaReportSearchItem,
   CoaStandard,
   CoaStandardItem,
   CoaValueInput,
@@ -86,6 +87,7 @@ import {
   tallyLimitHits,
 } from './coaSpecLimit'
 import type { CoaItemLimitHit } from './coaSpecLimit'
+import { CoaBatchLookupPanel } from './CoaBatchLookup'
 import { CoaCopyModal } from './CoaCopyModal'
 import { CoaEnterDatePicker } from './CoaEnterDatePicker'
 import { CoaRenderModal } from './CoaRenderModal'
@@ -1587,6 +1589,8 @@ export function CoaIssuancePage() {
   const searchParams = useSearchParams()
   const productParam = searchParams.get('product')
   const standardParam = searchParams.get('standard')
+  // 批号检索词也进 URL（?q=）：查出来的结果可以跟着链接一起转给同事
+  const lookupParam = searchParams.get('q') ?? ''
   const [pickedProductId, setPickedProductId] = useState<string | null>(null)
   const [pickedStandardId, setPickedStandardId] = useState<string | null>(null)
   const [importOpen, setImportOpen] = useState(false)
@@ -1644,7 +1648,8 @@ export function CoaIssuancePage() {
     enabled: !!activeProduct && !!activeStandard,
   })
   const matrix = matrixQuery.data ?? null
-  const rows = matrix?.rows ?? []
+  // 保持引用稳定：检索定位的滚动 effect 要按行数据变化重跑，新数组会每渲染都触发
+  const rows = useMemo(() => matrix?.rows ?? [], [matrix])
   const matrixStandard = matrix?.standards.find((s) => s.id === activeStandard?.id) ?? null
   const items = matrixStandard?.items ?? []
   const batchFields = matrixStandard?.batch_fields ?? []
@@ -1677,12 +1682,45 @@ export function CoaIssuancePage() {
   const [flashKey, setFlashKey] = useState<string | null>(null)
   const [listOpen, setListOpen] = useState(false)
   const flashTimer = useRef<number | null>(null)
+  // 从批号检索跳过来的那一条报告：切到它的产品/模板后把台账里那一行标出来
+  const [flashReportId, setFlashReportId] = useState<string | null>(null)
+  const rowFlashTimer = useRef<number | null>(null)
   useEffect(
     () => () => {
       if (flashTimer.current !== null) window.clearTimeout(flashTimer.current)
+      if (rowFlashTimer.current !== null) window.clearTimeout(rowFlashTimer.current)
     },
     [],
   )
+  // 矩阵数据到位（切换产品/模板要等新一轮查询）后再滚动到那一行。
+  // 计时放在这里开始：目标行真的出现之后才倒计时，接口慢了也不会先过期。
+  useEffect(() => {
+    if (!flashReportId) return
+    const row = document.querySelector<HTMLElement>(`[data-row-key="${flashReportId}"]`)
+    if (!row) return
+    row.scrollIntoView({
+      block: 'center',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    })
+    if (rowFlashTimer.current !== null) window.clearTimeout(rowFlashTimer.current)
+    rowFlashTimer.current = window.setTimeout(
+      () => setFlashReportId((current) => (current === flashReportId ? null : current)),
+      2400,
+    )
+  }, [flashReportId, rows])
+
+  const openSearchRecord = (item: CoaReportSearchItem) => {
+    const { product, standard } = item
+    if (!product || !standard) return
+    if (!products.some((candidate) => candidate.id === product.id)) {
+      message.warning('产品已不在启用的产品列表里，请刷新后重试')
+      return
+    }
+    setPickedProductId(product.id)
+    setPickedStandardId(standard.id)
+    syncUrl({ product: product.code, standard: standard.code })
+    setFlashReportId(item.id)
+  }
   const jumpToLimitCell = (cell: CoaLimitCell) => {
     document.getElementById(limitCellDomId(cell.key))?.scrollIntoView({
       block: 'center',
@@ -1831,6 +1869,12 @@ export function CoaIssuancePage() {
             ) : null}
           </div>
         }
+      />
+
+      <CoaBatchLookupPanel
+        initialQuery={lookupParam}
+        onOpenRecord={openSearchRecord}
+        onQueryCommit={(query) => syncUrl({ q: query })}
       />
 
       {!activeProduct ? (
@@ -2046,8 +2090,15 @@ export function CoaIssuancePage() {
                 tableLayout="auto"
                 scroll={{ x: 'max-content' }}
                 locale={{ emptyText: emptySheet }}
-                // 有越界结果的报告整行染极淡的底色
-                rowClassName={(record) => (limitReportIds.has(record.id) ? styles.rowHit : '')}
+                // 有越界结果的报告整行染极淡的底色；从批号检索跳过来的那一行闪一下
+                rowClassName={(record) =>
+                  [
+                    limitReportIds.has(record.id) ? styles.rowHit : '',
+                    record.id === flashReportId ? styles.rowJump : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                }
                 columns={[
                   {
                     title: '批号',

@@ -50,6 +50,7 @@ from app.modules.qa.schemas.coa import (
     CoaTemplateSlotIn,
     CoaValueIn,
     check_date_pattern,
+    clean_text,
 )
 from app.modules.qa.schemas.deviation import (
     CapaActionIn,
@@ -133,6 +134,7 @@ __all__ = [
     "CoaTemplateSlotIn",
     "CoaValueIn",
     "check_date_pattern",
+    "clean_text",
     "AprProductCreate",
     "AprProductUpdate",
     "AprSectionCopyIn",
