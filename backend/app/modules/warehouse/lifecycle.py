@@ -11,8 +11,12 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from app.platform.module_lifecycle import ModuleExtension, ModuleHost
+
+if TYPE_CHECKING:
+    import asyncio
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +25,9 @@ class WarehouseExtension(ModuleExtension):
     """仓储模块对进程生命周期的声明。"""
 
     code = "warehouse"
+
+    # 仓储飞书 WS 长循环任务（start 创建、stop 取消；模块自托管，见 start 注释）
+    _ws_task: "asyncio.Task[None] | None" = None
 
     def register(self, host: ModuleHost) -> None:
         from app.modules.warehouse import scheduled as wh_scheduled
@@ -58,14 +65,31 @@ class WarehouseExtension(ModuleExtension):
 
         if not get_settings().WAREHOUSE_FEISHU_WS_ENABLED:
             return
+        # 不走 host.add_background_loop：框架在 ext.start() 之前已调用过
+        # _start_loops()，此处声明的循环不会被启动（列表已遍历完毕）。
+        # 仓储侧自行 create_task 托管该长循环，stop() 里取消，效果等价。
+        import asyncio
+
         from app.modules.warehouse.feishu import event_client as wh_event_client
 
-        host.add_background_loop("warehouse_feishu_ws", wh_event_client.start_ws)
+        self._ws_task = asyncio.create_task(
+            wh_event_client.start_ws(), name="warehouse_feishu_ws"
+        )
+        logger.info("仓储飞书 WS 长循环已启动（模块自托管任务）")
 
     async def stop(self) -> None:
         from app.modules.warehouse.feishu import event_client as wh_event_client
 
-        await wh_event_client.stop_ws()
+        task = getattr(self, "_ws_task", None)
+        if task is not None and not task.done():
+            await wh_event_client.stop_ws()
+            import asyncio
+
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
 
 
 WAREHOUSE_EXTENSION = WarehouseExtension()
