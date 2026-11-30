@@ -2371,10 +2371,6 @@ export interface OffboardingCase {
   mail_recipient?: string | null
   mail_sent_at?: string | null
   mail_status?: string | null
-  sms_phone?: string | null
-  /** manual = HR 用手机 / 飞书发出后登记（短信通道未接服务商） */
-  sms_status?: string | null
-  sms_sent_at?: string | null
   /** 签收方式：handwriting 当面手写签名 / paper 纸质签收登记（存量 mail 为早期线上签字） */
   delivery_channel?: string | null
   paper_signed_at?: string | null
@@ -2394,8 +2390,6 @@ export interface OffboardingCaseDetail extends OffboardingCase {
   /** 档案手机号 / 入职台账登记的邮箱：送达缺省值，HR 不必手填 */
   employee_phone?: string | null
   employee_email?: string | null
-  /** 短信文案模板（占位符 {联系人}；只做通知，不带链接）与联系人 */
-  sms_template?: string
   contact?: string
   /** 关联的台账行来自飞书同步：离职日期 / 类型以飞书表为准，平台只读 */
   ledger_synced?: boolean

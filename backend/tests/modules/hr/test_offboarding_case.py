@@ -385,19 +385,14 @@ async def test_paper_template_signs_in_person(
     assert record.cert_sign_image is None  # 纸质签字不留签名图
 
 
-async def test_register_sms_records_send_and_resend_mail(
+async def test_resend_mail(
     db_session: AsyncSession, object_store: dict, no_mail: AsyncMock,
 ):
-    """短信闭环（通道未真接）：登记短信 = 记下号码与发送时间；补发邮件只带证明附件、
-    邮件失败时把原因带回（面板顶部逐条提醒）。"""
+    """补发邮件只带证明附件、邮件失败时把原因带回（面板顶部逐条提醒）。"""
     case = await _to_cert_issuing(db_session, await _create_case(
         db_session, await _make_employee(db_session),
     ))
     case, _note = await service.issue_certificate(db_session, case)
-
-    case = await service.register_sms_sent(db_session, case, phone="13800000000")
-    assert case.sms_phone == "13800000000" and case.sms_status == "manual"
-    assert case.sms_sent_at is not None
 
     case, note = await service.resend_delivery(db_session, case, mail_recipient="a@b.com")
     assert note == "" and case.mail_status == "sent" and no_mail.await_count == 1
@@ -858,7 +853,6 @@ async def test_api_office_signature_and_no_public_sign_routes(
     detail = (await client.get(f"/api/v1/hr/offboarding-cases/{case.id}")).json()["data"]
     assert detail["sign_state"]["cert_sign_status"] == "signed"
     assert detail["sign_state"]["has_sign_image"] is True
-    assert "{联系人}" in detail["sms_template"] and "{链接}" not in detail["sms_template"]
 
 
 async def test_api_certificate_preview_escapes_fields(client, db_session: AsyncSession):

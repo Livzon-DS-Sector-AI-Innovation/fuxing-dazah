@@ -114,9 +114,6 @@ def _case_dict(case: OffboardingCase, *, items: list[OffboardingClearanceItem] |
         "mail_recipient": case.mail_recipient,
         "mail_sent_at": _iso(case.mail_sent_at),
         "mail_status": case.mail_status,
-        "sms_phone": case.sms_phone,
-        "sms_status": case.sms_status,
-        "sms_sent_at": _iso(case.sms_sent_at),
         "delivery_channel": case.delivery_channel,
         "paper_signed_at": _iso(case.paper_signed_at),
         "paper_signed_by": case.paper_signed_by,
@@ -273,7 +270,6 @@ async def get_case(
         "employee_phone": employee.phone if employee else None,
         "employee_email": await repo.find_employee_email(db, case.employee_number),
         # 短信文案模板与联系人：前端替换 {联系人} 后供 HR 复制发送（只做通知，不带链接）
-        "sms_template": offboarding_settings.sms_template(kv),
         "contact": offboarding_settings.contact_info(kv),
     }
     record = await service.linked_record(db, case)
@@ -543,7 +539,7 @@ async def issue_certificate(
     )
 
 
-@router.post("/offboarding-cases/{case_id}/resend-delivery", summary="送达补发（邮件重发；短信登记）")
+@router.post("/offboarding-cases/{case_id}/resend-delivery", summary="送达补发（邮件重发）")
 async def resend_delivery(
     case_id: UUID,
     payload: SendDeliveryRequest,
@@ -553,13 +549,10 @@ async def resend_delivery(
     case = await service.get_or_404(db, case_id)
     await _ensure_in_scope(ctx, case)
     case, note = await service.resend_delivery(
-        db, case, mail_recipient=payload.mail_recipient,
-        sms_phone=payload.sms_phone, user_id=ctx.user.id,
+        db, case, mail_recipient=payload.mail_recipient, user_id=ctx.user.id,
     )
     # 没成的事不能笼统说「处理完成」：成了什么、没成什么逐条说清（note 里是没成的原因）
     done: list[str] = []
-    if payload.sms_phone:
-        done.append("已登记短信发送")
     if payload.mail_recipient and case.mail_status == "sent":
         done.append("邮件已发送")
     return success_response(
