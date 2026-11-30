@@ -2473,15 +2473,16 @@ export interface RosterFollowException {
   department: string | null
 }
 
-/** 按部门的例外：对名单上体现部门为该部门的所有人生效（低于人员例外）。
- *  count 是名单上当前该部门的人数；为 0 说明已匹配不到人（部门改名 / 人员调走），规则暂不生效 */
+/** 按部门的例外：对员工档案里属于该部门的所有名单人员生效（低于人员例外）。
+ *  部门以员工档案为准（组织架构的源头），不是名单上显示的部门名。
+ *  count 是名单上属于该部门的人数；为 0 说明已匹配不到人（档案里部门改名 / 人员调走），规则暂不生效 */
 export interface RosterFollowDepartmentException {
   department: string
   mode: 'follow' | 'manual'
   count: number
 }
 
-/** 名单上出现过的体现部门及人数（不含兜底占位「未分类」） */
+/** 员工档案里出现过的部门及名单上属于该部门的人数（不含兜底占位「未分类」） */
 export interface RosterFollowDepartmentOption {
   name: string
   count: number

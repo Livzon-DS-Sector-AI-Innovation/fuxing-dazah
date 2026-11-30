@@ -106,7 +106,9 @@ _LEVEL_LABEL = "级别（报表用职级）"
 ROSTER_FOLLOW_MODE_ALL = "follow"   # 全部可跟随字段都跟随档案
 ROSTER_FOLLOW_MODE_NONE = "manual"  # 全部手动（人员状态仍跟随）
 _ROSTER_FOLLOW_MODES = (ROSTER_FOLLOW_MODE_ALL, ROSTER_FOLLOW_MODE_NONE)
-# 部门例外按名单上的「体现部门」名称匹配（与培训模块「按部门取人」同口径）；
+# 部门例外按**员工档案**里的体现部门名称匹配（组织架构的源头）。不能用名单上的体现部门：
+# 名单部门名可能还是旧架构（档案里部门已拆分/合并/改名），而且「体现部门」一旦设为跟随，
+# 名单值就会被改成档案值——按名单部门匹配的规则应用一次后就再也匹配不到人。
 # 「未分类」是同步兜底占位、不算部门，不出现在可选清单里
 ROSTER_FOLLOW_SOURCE_MEMBER = "member"
 ROSTER_FOLLOW_SOURCE_DEPARTMENT = "department"
@@ -124,30 +126,37 @@ class RosterFollowConfig:
     member_modes: Mapping[str, str] = field(default_factory=dict)
     department_modes: Mapping[str, str] = field(default_factory=dict)
 
-    def mode_of(self, employee_number: str, department: str | None = None) -> str:
-        """某人生效的例外模式（人员例外优先于部门例外）；空串 = 跟随全局字段。"""
+    def mode_of(
+        self, employee_number: str, employee_department: str | None = None,
+    ) -> str:
+        """某人生效的例外模式（人员例外优先于部门例外）；空串 = 跟随全局字段。
+
+        employee_department 是该人**员工档案**里的体现部门，不是名单上的。
+        """
         return (
             self.member_modes.get(employee_number)
-            or self.department_modes.get(department or "")
+            or self.department_modes.get(employee_department or "")
             or ""
         )
 
     def fields_for(
-        self, employee_number: str, department: str | None = None,
+        self, employee_number: str, employee_department: str | None = None,
     ) -> tuple[str, ...]:
         """某人实际跟随档案的字段（不含恒跟随的人员状态）。"""
-        mode = self.mode_of(employee_number, department)
+        mode = self.mode_of(employee_number, employee_department)
         if mode == ROSTER_FOLLOW_MODE_ALL:
             return ROSTER_FOLLOWABLE_FIELDS
         if mode == ROSTER_FOLLOW_MODE_NONE:
             return ()
         return tuple(f for f in ROSTER_FOLLOWABLE_FIELDS if f in self.fields)
 
-    def source_of(self, employee_number: str, department: str | None = None) -> str:
+    def source_of(
+        self, employee_number: str, employee_department: str | None = None,
+    ) -> str:
         """例外来自哪里（member / department）；空串 = 无例外，跟随全局字段。"""
         if employee_number in self.member_modes:
             return ROSTER_FOLLOW_SOURCE_MEMBER
-        if department and department in self.department_modes:
+        if employee_department and employee_department in self.department_modes:
             return ROSTER_FOLLOW_SOURCE_DEPARTMENT
         return ""
 

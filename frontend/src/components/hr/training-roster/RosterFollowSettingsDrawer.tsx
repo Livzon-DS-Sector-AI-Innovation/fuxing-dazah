@@ -3,7 +3,7 @@
 // 培训人员名单「跟随设置」抽屉（系统配置权限）。名单人员始终随员工档案进出，
 // 这里配置名单上的信息在多大程度上跟随档案，三层规则按优先级从低到高：
 // ① 字段跟随（对所有人生效）：打开的字段每轮同步用档案值覆盖，名单上不可手改；
-// ② 部门例外：按名单上的体现部门，把整个部门设为「全部跟随档案」或「全部手动」；
+// ② 部门例外：按员工档案里的部门（组织架构的源头），把整个部门设为「全部跟随档案」或「全部手动」；
 // ③ 人员例外：个别人单独设置，优先于部门例外。
 // 保存前先预览影响（覆盖多少人、各字段多少个值），确认后才落库。
 // 父级按打开状态条件渲染本组件：每次打开都是干净状态，关闭即卸载。
@@ -148,7 +148,7 @@ export default function RosterFollowSettingsDrawer({
     apply,
   })
 
-  // ── 部门例外：从名单上出现过的体现部门里选 ──
+  // ── 部门例外：从员工档案里出现过的部门里选（带名单上属于该部门的人数） ──
   // 可选清单 = 接口下发的可选部门 ∪ 已配置的部门（后者移除规则后要能重新选到）
   const allDepartments = useMemo(() => {
     const counts = new Map<string, number>()
@@ -172,10 +172,10 @@ export default function RosterFollowSettingsDrawer({
   const deptColumns: ColumnsType<RosterFollowDepartmentException> = [
     { title: '部门', dataIndex: 'department' },
     {
-      title: '名单当前人数', dataIndex: 'count', width: 200,
-      // 体现部门改名或人员调走后规则会匹配不到人：人数为 0 时点明「不生效」
+      title: '名单上的人数', dataIndex: 'count', width: 200,
+      // 档案里部门改名或人员调走后规则会匹配不到人：人数为 0 时点明「不生效」
       render: (count: number) => (count > 0 ? `${count} 人` : (
-        <Tooltip title="名单上已没有体现部门为该部门的人（部门改名或人员调走），这条规则目前不生效">
+        <Tooltip title="名单上已没有属于该部门的人（档案里部门改名或人员调走），这条规则目前不生效">
           <Text type="warning">0 人 · 规则不生效</Text>
         </Tooltip>
       )),
@@ -390,11 +390,11 @@ export default function RosterFollowSettingsDrawer({
         <section>
           <h4 className="mb-1 text-[14px] font-semibold text-[var(--color-ink)]">部门例外（优先于字段开关，低于人员例外）</h4>
           <p className="mb-3 text-[13px] leading-relaxed text-[var(--color-steel)]">
-            按名单上的「体现部门」匹配，对整个部门的人生效（如「某部门全部跟随档案」）。同一个人在下方人员例外里另有设置时，以人员例外为准。
+            按「员工档案」里的部门匹配（组织架构以档案为准，名单上显示的部门名可能还是旧的），对该部门的整个人生效（如「某部门全部跟随档案」）。同一个人在下方人员例外里另有设置时，以人员例外为准。
           </p>
           <Select<string, { value: string; label: string }>
             showSearch={{ filterOption: (input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase()) }}
-            placeholder="选择部门（括号内为名单上当前人数）"
+            placeholder="选择部门（括号内为名单上属于该部门的人数）"
             style={{ width: '100%' }}
             // 受控空值：选中即加入例外并清空（传 undefined 会被当成非受控，残留选中项）
             value={null}

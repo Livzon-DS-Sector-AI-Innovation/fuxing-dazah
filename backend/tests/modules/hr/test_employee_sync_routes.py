@@ -3,12 +3,14 @@
 bitable 飞书调用与 Redis 锁全部 monkeypatch（与 test_employee_sync.py 同策略）。
 """
 
+from datetime import date
 from unittest.mock import AsyncMock, patch
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
+from app.modules.hr import models as hr_models
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.employee_sync import config as sync_config
 from app.modules.hr.employee_sync.service import (
@@ -251,10 +253,19 @@ async def test_roster_follow_config_preview_save_and_validate(
     """apply=false 只预览不保存；apply=true 保存并立即生效（名单 meta/行带跟随信息）；非法入参 400。
 
     断言一律相对「保存前」比较：KV 与开发库共享，不假设初始未配置。
-    测试行所在部门是随机名，部门规则扫不到真实名单。
+    测试行的部门是随机名，部门规则扫不到真实名单。
     """
     dept = _rand("跟随部")
     profile = await _add_roster(db_session, dept)
+    # 部门例外按员工档案的部门匹配、人数也按档案部门统计：给测试行配一个同部门的档案
+    db_session.add(hr_models.Employee(
+        name="名单员工", employee_number=profile.employee_number, department=dept,
+        position="操作工", status="在职", hire_date=date(2024, 1, 1),
+    ))
+    # 只有名单行、档案里没有这个部门的旧部门名：不应出现在可选清单里
+    stale = _rand("名单旧部")
+    await _add_roster(db_session, stale)
+    await db_session.flush()
     number = profile.employee_number
     original = await sync_config.load_roster_follow_config(db_session)
     try:
@@ -262,20 +273,27 @@ async def test_roster_follow_config_preview_save_and_validate(
         assert [o["attr"] for o in before["followable"]] \
             == list(sync_config.ROSTER_FOLLOWABLE_FIELDS)
         assert [o["attr"] for o in before["locked"]] == ["status"]
-        # 可选部门清单：名单上出现过的体现部门、带人数、不含兜底占位「未分类」
+        # 可选部门清单：员工档案里出现过的部门、带名单人数、不含兜底占位「未分类」，
+        # 也不含只在名单上残留的旧部门名
         dept_names = {d["name"] for d in before["departments"]}
         assert all(d["count"] > 0 for d in before["departments"])
         assert "未分类" not in dept_names
         assert dept in dept_names
+        assert stale not in dept_names
 
-        # 预览：返回影响统计，规则不落库
+        # 预览：返回影响统计，规则不落库（例外映射必填，全量传入现有值）
         preview = await client.put(_FOLLOW_URL, json={
-            "fields": sorted(set(before["fields"]) | {"level"}), "apply": False,
+            "fields": sorted(set(before["fields"]) | {"level"}),
+            "member_modes": before["member_modes"],
+            "department_modes": before["department_modes"],
+            "apply": False,
         })
         assert preview.status_code == 200, preview.text
         stats = preview.json()["data"]["preview"]
         assert stats["dry_run"] is True
-        assert set(stats["field_changes"]) <= {"level"}
+        # 相对断言：共享库已持久化的全局字段（及名单与档案的既有漂移）会一并
+        # 出现在预览统计里，不能假设只有 level；只保证不出现入参之外的字段
+        assert set(stats["field_changes"]) <= set(before["fields"]) | {"level"}
         after_preview = (await client.get(_FOLLOW_URL)).json()["data"]
         assert after_preview["fields"] == before["fields"]
 
@@ -321,13 +339,45 @@ async def test_roster_follow_config_preview_save_and_validate(
         assert res.json()["data"][0]["follow_source"] == "member"
 
         # 人员状态不开放配置；未知字段 / 未知部门模式 400
-        bad = await client.put(_FOLLOW_URL, json={"fields": ["status"], "apply": False})
+        bad = await client.put(_FOLLOW_URL, json={
+            "fields": ["status"], "member_modes": {}, "department_modes": {}, "apply": False,
+        })
         assert bad.status_code == 400
         assert "不可配置" in bad.json()["message"]
         bad_mode = await client.put(_FOLLOW_URL, json={
+            "fields": [], "member_modes": {},
             "department_modes": {"研发部": "whatever"}, "apply": False,
         })
         assert bad_mode.status_code == 400
         assert "未知的部门跟随模式" in bad_mode.json()["message"]
+        # 例外映射必填：缺省会静默清空整份例外清单，接口层直接 422
+        missing_maps = await client.put(_FOLLOW_URL, json={"fields": ["department"], "apply": False})
+        assert missing_maps.status_code == 422
     finally:
         await sync_config.save_roster_follow_config(db_session, original)
+
+
+async def test_roster_follow_config_requires_full_scope(
+    db_session: AsyncSession, test_user: User,
+) -> None:
+    """跟随规则全局生效（含全公司部门人数与例外人员姓名）：范围受限的管理员读写 403。"""
+    import pytest
+
+    from app.core.exceptions import ForbiddenException
+    from app.modules.hr.employee_sync.routes import (
+        RosterFollowConfigInput,
+        get_roster_follow_config,
+        save_roster_follow_config_route,
+    )
+
+    ctx = HrAccessContext(
+        user=test_user, data_scope="department", department="研发部",
+        employee_number=test_user.employee_no, scoped_departments=frozenset({"研发部"}),
+    )
+    with pytest.raises(ForbiddenException):
+        await get_roster_follow_config(db_session, ctx)
+    with pytest.raises(ForbiddenException):
+        await save_roster_follow_config_route(
+            RosterFollowConfigInput(fields=[], member_modes={}, department_modes={}, apply=False),
+            db_session, ctx,
+        )

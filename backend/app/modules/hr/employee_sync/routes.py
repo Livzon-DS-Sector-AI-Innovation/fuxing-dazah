@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.exceptions import ForbiddenException
 from app.core.response import success_response
 from app.modules.hr.deps import (
     HrAccessContext,
@@ -39,6 +40,12 @@ logger = logging.getLogger(__name__)
 # 管理动作统一权限；读取状态仅要求 HR 访问（员工档案页要给普通用户显示同步条）
 router = APIRouter(prefix="/employee-sync", tags=["HR-员工档案同步"])
 _MANAGE = Depends(require_hr_access("hr:settings:manage"))
+
+
+def _require_full_scope(ctx: HrAccessContext) -> None:
+    """跟随规则全局生效（影响全公司名单），仅全量数据权限可读写。"""
+    if not ctx.is_unrestricted:
+        raise ForbiddenException("数据范围限制：名单跟随规则影响全公司，仅全量数据权限可配置")
 
 # 名单分页上限：选人/通知等场景按部门取全员且无翻页 UI，放宽到 500
 # （当前全员 1300+，按部门筛选远小于该值；前端取全量另有翻页循环兜底）
@@ -201,18 +208,21 @@ async def export_training_roster(
 # 跟随规则路由必须注册在 PUT /training-roster/{employee_number} 之前：
 # 否则 "follow-config" 会被当成工号匹配走（FastAPI 按注册顺序取首个命中）
 class RosterFollowConfigInput(BaseModel):
-    """名单跟随档案规则入参（apply=false 只预览影响，不保存）。"""
+    """名单跟随档案规则入参（apply=false 只预览影响，不保存）。
+
+    member_modes/department_modes 为必填：缺省为空的"方便写法"会把整份
+    例外清单当成全量替换静默清空（脚本/旧客户端按 OpenAPI 只传 fields 时），
+    规则覆盖不可恢复，因此必须显式传完整映射（清空例外就传空 dict）。
+    """
 
     fields: list[str] = Field(
         default_factory=list, description="全局跟随档案的字段名（ORM 属性名）",
     )
     member_modes: dict[str, str] = Field(
-        default_factory=dict,
-        description="按工号的例外：follow=全部跟随档案 / manual=全部手动（人员状态仍跟随）",
+        ..., description="按工号的例外：follow=全部跟随档案 / manual=全部手动（人员状态仍跟随）",
     )
     department_modes: dict[str, str] = Field(
-        default_factory=dict,
-        description="按名单体现部门的例外（对整个部门生效，低于人员例外）：follow / manual",
+        ..., description="按员工档案体现部门的例外（对整个部门生效，低于人员例外）：follow / manual",
     )
     apply: bool = Field(False, description="true=保存并立即应用；false=只预览影响")
 
@@ -220,9 +230,13 @@ class RosterFollowConfigInput(BaseModel):
 @router.get("/training-roster/follow-config", summary="培训人员名单跟随档案规则")
 async def get_roster_follow_config(
     session: AsyncSession = Depends(get_db),
-    _ctx: HrAccessContext = _MANAGE,
+    ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
 ) -> JSONResponse:
-    """名单字段的跟随规则：全局字段 + 部门例外 + 按工号例外 + 可选部门清单与候选项。"""
+    """名单字段的跟随规则：全局字段 + 部门例外 + 按工号例外 + 可选部门清单与候选项。
+
+    规则全局生效（影响全公司名单，含部门人数与例外人员姓名），仅全量数据权限可读。
+    """
+    _require_full_scope(ctx)
     cfg = await load_roster_follow_config(session)
     return success_response(data=await roster_follow_payload(session, cfg))
 
@@ -234,9 +248,10 @@ async def get_roster_follow_config(
 async def save_roster_follow_config_route(
     payload: RosterFollowConfigInput,
     session: AsyncSession = Depends(get_db),
-    _ctx: HrAccessContext = _MANAGE,
+    ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
 ) -> JSONResponse:
     """apply=false 只返回预览统计不落库；apply=true 保存规则并立即按规则覆盖一遍。"""
+    _require_full_scope(ctx)
     try:
         cfg = parse_roster_follow_config(
             payload.fields, payload.member_modes, payload.department_modes,

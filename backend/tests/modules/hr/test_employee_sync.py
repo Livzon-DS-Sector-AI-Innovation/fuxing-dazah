@@ -1566,17 +1566,23 @@ class TestRosterFollow:
         assert profile.education == "本科"
         assert profile.team == "一班"          # 档案无此字段：保留名单值
 
-    async def test_department_rule_scope_and_member_override(
+    async def test_department_rule_matches_profile_department(
         self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """部门例外对整个名单体现部门生效；人员例外覆盖部门例外；别的部门不受影响。"""
+        """部门例外按**员工档案**里的部门匹配，不按名单上的体现部门。
+
+        真实数据里名单上的部门名常是旧架构（档案里已拆分/合并/改名）：按名单部门匹配的
+        规则在「体现部门」跟随一次后就再也匹配不到人。另验：人员例外覆盖部门例外；
+        别的部门不受影响。
+        """
         dept, other = _rand("跟随部"), _rand("别部")
+        stale = _rand("名单旧部门")   # 名单上残留的旧部门名
         e1, p1 = await self._seed(db_session)
         e2, p2 = await self._seed(db_session)
         e3, p3 = await self._seed(db_session)
-        # 前两人同属一个（随机命名的）部门；第三人在别的部门
-        for obj in (e1, e2, p1, p2):
-            obj.department = dept
+        # 前两人档案里同属一个部门，名单上还挂着旧部门名；第三人档案与名单都在别的部门
+        e1.department = e2.department = dept
+        p1.department = p2.department = stale
         e3.department = p3.department = other
         await db_session.flush()
         service = sync_service.EmployeeSyncService(db_session)
@@ -1593,12 +1599,21 @@ class TestRosterFollow:
         for profile in (p1, p2, p3):
             await db_session.refresh(profile)
         assert p1.name == "档案名"        # 部门例外：全部跟随档案
+        assert p1.department == dept      # 体现部门也跟随 → 名单部门名与档案一致
         assert p2.name == "名单名"        # 人员例外覆盖部门例外
+        assert p2.department == stale
         assert p3.name == "名单名"        # 别的部门不受影响
         row1, _ = await service.training_roster(keyword=e1.employee_number)
         assert (row1[0]["follow_mode"], row1[0]["follow_source"]) == ("follow", "department")
         row2, _ = await service.training_roster(keyword=e2.employee_number)
         assert (row2[0]["follow_mode"], row2[0]["follow_source"]) == ("manual", "member")
+
+        # 名单上的旧部门名配了规则也不生效（规则只认档案部门）
+        stale_cfg = sync_config.RosterFollowConfig(department_modes={stale: "follow"})
+        stats = await service.sync_roster_follow_fields(
+            stale_cfg, employee_numbers={e2.employee_number},
+        )
+        assert stats["changed"] == 0
 
         # 部门例外设为「全部手动」：全局设了跟随也不动这个部门，别的部门照常跟随。
         # 全局字段非空时必须限定人员范围——不限定会按全局规则扫到共享库里的真实名单
@@ -1789,3 +1804,27 @@ class TestRosterFollow:
         await db_session.refresh(profile)
         assert profile.name == "对账新名"
         assert profile.department == "对账部"
+
+    async def test_refresh_org_fields_skips_manual_exceptions(
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """一次性组织刷新不覆盖「全部手动」例外（借调/兼任名单本地维护）；无例外时按原口径刷新。"""
+        employee, profile = await self._seed(db_session)
+        service = sync_service.EmployeeSyncService(db_session)
+
+        manual = sync_config.RosterFollowConfig(
+            member_modes={employee.employee_number: "manual"},
+        )
+        self._stub_config(monkeypatch, manual)
+        await service.refresh_roster_org_fields(dry_run=False)
+        await db_session.refresh(profile)
+        assert profile.department == "名单部"   # 手动例外：刷新不碰
+        assert profile.position == "名单岗"
+        assert profile.education == "硕士"
+
+        self._stub_config(monkeypatch, sync_config.RosterFollowConfig())
+        await service.refresh_roster_org_fields(dry_run=False)
+        await db_session.refresh(profile)
+        assert profile.department == "档案部"   # 无例外：按端点口径覆盖
+        assert profile.position == "档案岗"
+        assert profile.education == "本科"
