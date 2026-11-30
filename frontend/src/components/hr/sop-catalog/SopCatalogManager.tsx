@@ -92,6 +92,9 @@ export default function SopCatalogManager() {
   const [activeDept, setActiveDept] = useState<string | null>(null)
   const [deptKeyword, setDeptKeyword] = useState('')
   const [keyword, setKeyword] = useState('')
+  // 搜索表受控分页：筛选一变回到第 1 页，而不是靠 key 重挂载（key 带关键词
+  // 会每敲一个字符销毁重建整张表，滚动与状态全丢）
+  const [searchPage, setSearchPage] = useState(1)
   const [expandedKeys, setExpandedKeys] = useState<string[]>([])
   const [deletingIds, setDeletingIds] = useState<string[]>([])
   const [clearingKey, setClearingKey] = useState<string | null>(null)
@@ -210,6 +213,7 @@ export default function SopCatalogManager() {
   const selectDept = (name: string | null) => {
     setActiveDept(name)
     setKeyword('')
+    setSearchPage(1)
   }
 
   // 新增弹窗的岗位、部门选项是首屏加载的：这期间可能在「岗位管理」里加过岗位，
@@ -369,19 +373,20 @@ export default function SopCatalogManager() {
           icon={<SearchOutlined className="text-xl text-[var(--color-brand-purple)]" />}
           title={`没有找到与「${keyword.trim()}」匹配的 SOP`}
           description="可以按岗位、培训类别、文件名称或 SOP 编号搜索"
-          action={<Button onClick={() => setKeyword('')}>清除搜索</Button>}
+          action={<Button onClick={() => { setKeyword(''); setSearchPage(1) }}>清除搜索</Button>}
         />,
       )
       : (
         <div className="px-4 py-3">
-          {/* key 带上搜索范围：换词或换部门时表格重新挂载，页码回到第一页 */}
+          {/* 受控分页：换词/换部门时页码复位到 1，表格本身不重挂载 */}
           <SopSearchTable
-            key={`${activeDept ?? ''}|${kw}`}
             items={matched}
             keyword={kw}
             showDepartment={!activeDept}
             canManage={canManage}
             deletingIds={deletingIds}
+            page={searchPage}
+            onPageChange={setSearchPage}
             onDelete={(item) => { void handleDelete(item) }}
           />
         </div>
@@ -496,7 +501,7 @@ export default function SopCatalogManager() {
               placeholder="搜索岗位 / 类别 / 文件名 / SOP 编号"
               style={{ width: 'min(320px, 100%)' }}
               value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
+              onChange={(e) => { setKeyword(e.target.value); setSearchPage(1) }}
             />
           </header>
 

@@ -87,6 +87,14 @@ export default function PositionFormModal({
       onCancel={guardClose}
       destroyOnHidden
       width={440}
+      afterOpenChange={(opened) => {
+        // destroyOnHidden 只销毁表单内容，useForm 的 store 仍保留上一次的值，
+        // 重挂载后 initialValues 会被旧 store 覆盖——打开时显式复位
+        if (opened) {
+          form.resetFields()
+          setDirty(false)
+        }
+      }}
     >
       <Form<PositionFormValues>
         form={form}

@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { App, Form, Input, Modal, Select } from 'antd'
 import type { DefaultOptionType } from 'antd/es/select'
 
@@ -58,6 +58,10 @@ export default function SopItemFormModal({
   const [form] = Form.useForm<SopItemFormValues>()
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
+  // 「文件名称跟随培训类别」的自动填充标记：isFieldTouched 会被 setFieldValue
+  // 自己置 true（首次自动填充后就不再跟随），改为记录「上一次自动填充的类别」——
+  // 只有文件名称仍等于该值（或还没填过）时才继续跟随，手动改过就不再动
+  const lastAutoCategoryRef = useRef<string | null>(null)
 
   const department = Form.useWatch('department', form)
 
@@ -157,6 +161,15 @@ export default function SopItemFormModal({
       destroyOnHidden
       mask={{ closable: false }}
       width={520}
+      afterOpenChange={(opened) => {
+        // destroyOnHidden 只销毁表单内容，useForm 的 store 仍保留上一次的值，
+        // 重挂载后 initialValues 会被旧 store 覆盖——打开时显式复位
+        if (opened) {
+          form.resetFields()
+          setDirty(false)
+          lastAutoCategoryRef.current = null
+        }
+      }}
     >
       <Form<SopItemFormValues>
         form={form}
@@ -165,9 +178,17 @@ export default function SopItemFormModal({
         initialValues={{ department: defaultDepartment || undefined }}
         onValuesChange={(changed) => {
           setDirty(true)
-          // 文件名称没被单独填过时，跟着培训类别走
-          if ('training_category' in changed && !form.isFieldTouched('file_name')) {
-            form.setFieldValue('file_name', changed.training_category)
+          // 文件名称没被手动填过时，跟着培训类别走
+          if ('training_category' in changed) {
+            const current = form.getFieldValue('file_name') as string | undefined
+            const nextCategory = changed.training_category ?? ''
+            const stillFollowing = lastAutoCategoryRef.current === null
+              ? !current
+              : current === lastAutoCategoryRef.current
+            if (stillFollowing) {
+              lastAutoCategoryRef.current = nextCategory || null
+              form.setFieldValue('file_name', nextCategory)
+            }
           }
           // 换了部门，原先选的岗位就不属于这个部门了
           if ('department' in changed) {

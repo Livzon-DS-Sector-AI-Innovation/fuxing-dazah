@@ -1,14 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { App, Button, Input, Popconfirm, Popover, Select, Skeleton, Spin, Table } from 'antd'
+import { App, Button, Input, InputNumber, Popconfirm, Popover, Select, Skeleton, Spin, Table } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
   PlusOutlined, SearchOutlined, TeamOutlined, WarningOutlined,
 } from '@ant-design/icons'
 
 import {
-  deletePositionByName, fetchDepartmentsAction, fetchPositions,
+  deletePositionByName, fetchDepartmentsAction, fetchPositions, updatePositionHeadcount,
 } from '@/actions/hr'
 import { useHasPermission } from '@/hooks/hr'
 import type { PositionOption } from '@/types/hr'
@@ -272,7 +272,27 @@ export default function PositionManager() {
     if (highlightTimer.current) window.clearTimeout(highlightTimer.current)
   }, [])
 
-  // 编制人数不归这个页面维护（接口里的 headcount 只带不显示），所以只有名称、培训大类和操作
+  // 编制人数是人事看板编制达成率的兜底数据源（定编表未绑定时用 hr.positions.headcount），
+  // 必须在本页可维护：失焦保存，空 = 未设置
+  const handleHeadcountSave = async (row: PositionRow, value: string) => {
+    const text = value.trim()
+    const num = text === '' ? null : Number(text)
+    if (num !== null && (Number.isNaN(num) || num < 0)) {
+      message.warning('请输入非负整数')
+      void refresh()
+      return
+    }
+    if (num === (row.headcount ?? null)) return
+    try {
+      await updatePositionHeadcount(row.department, row.name, num)
+      message.success('编制人数已更新')
+    } catch {
+      message.error('编制人数更新失败')
+    } finally {
+      void refresh()
+    }
+  }
+
   const columns: ColumnsType<PositionRow> = []
   if (!activeDept) {
     columns.push({
@@ -289,6 +309,23 @@ export default function PositionManager() {
       title: '岗位名称',
       dataIndex: 'name',
       render: (name: string) => <span className="font-medium text-[var(--color-ink)]">{name}</span>,
+    },
+    {
+      title: '编制人数',
+      dataIndex: 'headcount',
+      width: 130,
+      render: (value: number | null, row) => canManage ? (
+        <InputNumber
+          size="small"
+          min={0}
+          precision={0}
+          placeholder="未设置"
+          value={value ?? null}
+          onBlur={(e) => { void handleHeadcountSave(row, e.target.value) }}
+        />
+      ) : (
+        value ?? <span className="text-[var(--color-stone)]">—</span>
+      ),
     },
     {
       title: '关联培训大类',

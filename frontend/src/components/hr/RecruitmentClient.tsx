@@ -142,6 +142,10 @@ export default function RecruitmentClient() {
     filledFromRef.current = id
     setFilledFromIdState(id)
   }
+  // 描述字段是否「被使用过」（自动带出过 / 用户改过 / 套用过）：
+  // 用过之后保存必须显式传两个字段（含空串），否则后端把「未传」当「按岗位库带出」，
+  // 用户删掉的文字会复活
+  const descEngagedRef = useRef(false)
   // 读取招聘信息的序号守卫：连着换岗位时，慢的旧响应不得覆盖新选的岗位
   const positionInfoSeq = useRef(0)
   // 选中岗位还没配置招聘信息时，就地配置
@@ -408,6 +412,7 @@ export default function RecruitmentClient() {
     positionInfoSeq.current += 1
     setSelectedPosition(null)
     setFilledFromId(null)
+    descEngagedRef.current = false
   }
 
   /** 读取岗位库里该岗位的招聘信息。
@@ -435,6 +440,7 @@ export default function RecruitmentClient() {
     if (mode === 'apply' || (mode === 'select' && hasInfo)) {
       reqForm.setFieldsValue({ duties, requirements })
       setFilledFromId(hasInfo ? target.id : null)
+      if (hasInfo) descEngagedRef.current = true
     } else if (mode === 'select' && filledFromRef.current) {
       reqForm.setFieldsValue({ duties: '', requirements: '' })
       setFilledFromId(null)
@@ -471,6 +477,7 @@ export default function RecruitmentClient() {
   const handleInfoSaved = (info: RecruitmentPositionInfo) => {
     reqForm.setFieldsValue({ duties: info.duties || '', requirements: info.requirements || '' })
     setFilledFromId(info.position_id)
+    descEngagedRef.current = true
     positionInfoSeq.current += 1
     setSelectedPosition((prev) => (prev && prev.id === info.position_id
       ? { ...prev, info: info.configured ? 'configured' : 'missing' }
@@ -497,8 +504,10 @@ export default function RecruitmentClient() {
       urgency: v.urgency || undefined,
       owner: v.owner || undefined,
       deadline: v.deadline ? dayjs(v.deadline).format('YYYY-MM-DD') : undefined,
-      // 两个描述字段显式传，编辑时清空才能生效。新建时两项都空就不传，由后端按岗位库里配置的招聘信息带出
-      ...(editingReq || duties || requirements ? { duties, requirements } : {}),
+      // 描述字段被使用过（自动带出/改过/套用过）就必须显式传：两项都空时省略 key
+      // 会被后端当成「按岗位库带出」，用户删掉的文字会复活。从未用过的全新表单
+      // 才省略，由后端按岗位库里配置的招聘信息带出
+      ...(editingReq || duties || requirements || descEngagedRef.current ? { duties, requirements } : {}),
     }
     if (editingReq) {
       payload.status = v.status || undefined
@@ -1117,6 +1126,7 @@ export default function RecruitmentClient() {
                   onValuesChange={(changed) => {
                     // 用户动了描述字段：之后换岗位就不再自动清掉或覆盖它
                     if (filledFromRef.current && ('duties' in changed || 'requirements' in changed)) setFilledFromId(null)
+                    if ('duties' in changed || 'requirements' in changed) descEngagedRef.current = true
                   }}>
                   <Form.Item name="position_name" label="岗位名称" rules={[{ required: true }]}>
                     <Select showSearch placeholder="选择岗位（含部门）" options={posOptions}
@@ -1126,8 +1136,8 @@ export default function RecruitmentClient() {
                   <Form.Item name="department" hidden><Input /></Form.Item>
                   <Form.Item name="headcount" label="招聘人数" className="mb-3"><InputNumber min={1} /></Form.Item>
                   {positionInfoHint}
-                  <Form.Item name="requirements" label="岗位要求"><Input.TextArea rows={5} /></Form.Item>
-                  <Form.Item name="duties" label="岗位职责"><Input.TextArea rows={5} placeholder="可选，胜任度分析报告「岗位要求回顾」使用" /></Form.Item>
+                  <Form.Item name="requirements" label="岗位要求"><Input.TextArea rows={5} disabled={selectedPosition?.info === 'loading'} /></Form.Item>
+                  <Form.Item name="duties" label="岗位职责"><Input.TextArea rows={5} placeholder="可选，胜任度分析报告「岗位要求回顾」使用" disabled={selectedPosition?.info === 'loading'} /></Form.Item>
                   <Form.Item name="owner" label="用人部门负责人" tooltip="推送审核时默认发给此人">
                     <Select
                       showSearch

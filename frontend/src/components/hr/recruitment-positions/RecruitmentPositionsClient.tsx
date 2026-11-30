@@ -33,6 +33,10 @@ export default function RecruitmentPositionsClient() {
   const [department, setDepartment] = useState<string | undefined>()
   const [keyword, setKeyword] = useState('')
   const [onlyMissing, setOnlyMissing] = useState(false)
+  // 受控分页：筛选一变回到第 1 页，而不是靠 key 重挂载表格
+  // （key 带关键词会每个字符销毁重建一次表格，翻页大小与滚动位置全丢）
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
   const [open, setOpen] = useState(false)
   const [target, setTarget] = useState<RecruitmentPositionTarget | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
@@ -208,7 +212,7 @@ export default function RecruitmentPositionsClient() {
             optionFilterProp="label"
             placeholder="全部部门"
             value={department}
-            onChange={(value: string | undefined) => setDepartment(value)}
+            onChange={(value: string | undefined) => { setDepartment(value); setPage(1) }}
             options={departmentOptions}
           />
           <Input
@@ -218,11 +222,11 @@ export default function RecruitmentPositionsClient() {
             placeholder="搜索岗位或部门"
             style={{ width: 'min(220px, 100%)' }}
             value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
+            onChange={(e) => { setKeyword(e.target.value); setPage(1) }}
           />
           <Checkbox
             checked={onlyMissing}
-            onChange={(e) => setOnlyMissing(e.target.checked)}
+            onChange={(e) => { setOnlyMissing(e.target.checked); setPage(1) }}
           >
             仅看未配置
           </Checkbox>
@@ -245,9 +249,8 @@ export default function RecruitmentPositionsClient() {
             <Button className="mt-2" onClick={() => setReloadTick((n) => n + 1)}>重试</Button>
           </div>
         ) : (
-          // key 带上筛选条件：筛选一变表格重建，页码回到第 1 页
+          // 受控分页：筛选变化时在控件里把页码复位到 1，不再靠 key 重挂载
           <Table<Row>
-            key={`${department ?? ''}|${keyword.trim()}|${onlyMissing}`}
             className={styles.table}
             rowKey="position_id"
             size="middle"
@@ -258,10 +261,18 @@ export default function RecruitmentPositionsClient() {
             scroll={{ x: 860 }}
             locale={{ emptyText }}
             pagination={{
-              defaultPageSize: 20,
+              current: page,
+              pageSize,
               showSizeChanger: true,
               pageSizeOptions: [20, 50, 100],
               showTotal: (total) => `共 ${total} 个岗位${filtered ? '（已筛选）' : ''}`,
+              onChange: (nextPage, nextSize) => {
+                if (nextPage !== page) setPage(nextPage)
+                if (nextSize !== pageSize) {
+                  setPageSize(nextSize)
+                  setPage(1)
+                }
+              },
             }}
           />
         )}

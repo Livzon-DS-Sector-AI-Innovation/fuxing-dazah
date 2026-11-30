@@ -29,6 +29,9 @@ interface SopSearchTableProps {
   showDepartment: boolean
   canManage: boolean
   deletingIds: string[]
+  /** 受控分页（父组件在筛选变化时复位到 1，避免每敲一个字符重挂载整表） */
+  page: number
+  onPageChange: (page: number) => void
   onDelete: (item: SopCatalogItem) => void
 }
 
@@ -39,6 +42,8 @@ export default function SopSearchTable({
   showDepartment,
   canManage,
   deletingIds,
+  page,
+  onPageChange,
   onDelete,
 }: SopSearchTableProps) {
   const columns: ColumnsType<SopCatalogItem> = []
@@ -123,9 +128,11 @@ export default function SopSearchTable({
       columns={columns}
       dataSource={items}
       pagination={{
-        defaultPageSize: 20,
+        current: page,
+        pageSize: 20,
         showSizeChanger: false,
         showTotal: (total) => `共 ${total} 条`,
+        onChange: onPageChange,
       }}
     />
   )
