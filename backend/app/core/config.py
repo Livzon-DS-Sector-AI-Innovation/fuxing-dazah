@@ -148,82 +148,65 @@ class Settings(BaseSettings):
     # 密码只放部署环境，不出现在前端代码（git 历史泄露过一次，待轮换）。
     QUALITY_LC_EXCEL_PASSWORD: str = ""
 
-    # ── Warehouse 仓储模块专属飞书应用（仓库管理机器人）与 Agent 模型 ──
+    # ── Warehouse 仓储模块 ──
+    # 分两类：
+    # 1) 真密钥 / 启动开关 —— 只能 env（下方 A 段）；
+    # 2) 运营可调参数 —— **运行参数页为准**（runtime_configs，60s 生效 + 审计）。
+    #    B 段字段仅为 runtime_store 的 env 兜底层（DB 空值时读 env），
+    #    新部署请全部在「仓储 → 系统 → 运行参数」页面配置，不要写 env。
+
+    # ── A. 密钥 / 启动开关（只能 env）──
+    # 仓储专属飞书应用（仓库管理机器人）：与全局 FEISHU_APP 隔离
     WAREHOUSE_FEISHU_APP_ID: str = ""
     WAREHOUSE_FEISHU_APP_SECRET: str = ""
-    # 仓储机器人专属飞书事件 WS 长连接开关（main.py 门控，独立于平台/安全模块连接）
+    # 仓储机器人事件 WS 长连接开关（lifecycle 门控；启动期读取，改后需重启）
     WAREHOUSE_FEISHU_WS_ENABLED: bool = False
-    # V1.0 数据面：4 个测试版 Base token
-    WAREHOUSE_FEISHU_BITABLE_MATERIAL_APP_TOKEN: str = ""
-    WAREHOUSE_FEISHU_BITABLE_GMP_APP_TOKEN: str = ""
-    WAREHOUSE_FEISHU_BITABLE_PROD_APP_TOKEN: str = ""
-    WAREHOUSE_FEISHU_BITABLE_SALES_APP_TOKEN: str = ""
+    # 仓库机器人自身 open_id（gateway 去重排除自身消息；空=回退代码常量）
+    WAREHOUSE_FEISHU_BOT_OPEN_ID: str = ""
     # Agent 单模型位（视觉 + function calling，DeepSeek 兼容网关）
     WAREHOUSE_AGENT_BASE_URL: str = ""
     WAREHOUSE_AGENT_API_KEY: str = ""
     WAREHOUSE_AGENT_MODEL: str = ""
-    WAREHOUSE_AGENT_TIMEOUT: int = 120
     # Agent 备用模型（主模型 401/429/5xx/超时自动降级；三项齐备才启用）
     WAREHOUSE_AGENT_BACKUP_API_KEY: str = ""
     WAREHOUSE_AGENT_BACKUP_BASE_URL: str = ""
     WAREHOUSE_AGENT_BACKUP_MODEL: str = ""
-    # 系统提示词追加段（runtime_configs.system_prompt_override 缺行时兜底）
-    WAREHOUSE_AGENT_SYSTEM_PROMPT: str = ""
-    # 系统告警目标群（scheduler_task_configs.system_alert.target 缺行时兜底）
+    # 通知静默总闸（true=全部飞书发送只落日志；启动期读取，改后需重启）
+    WAREHOUSE_NOTIFY_DRY_RUN: bool = False
+    # 五金催办群（superagent 催办专用；其余推送走运行参数页）
+    WAREHOUSE_HARDWARE_ALERT_CHAT_ID: str = ""
+
+    # ── B. 运行参数的 env 兜底层（页面未配时生效；新部署勿用）──
+    # V1.0 数据面 4 个 Base token（bitable_config 的 DB 环境行/DB 行亦优先）
+    WAREHOUSE_FEISHU_BITABLE_MATERIAL_APP_TOKEN: str = ""
+    WAREHOUSE_FEISHU_BITABLE_GMP_APP_TOKEN: str = ""
+    WAREHOUSE_FEISHU_BITABLE_PROD_APP_TOKEN: str = ""
+    WAREHOUSE_FEISHU_BITABLE_SALES_APP_TOKEN: str = ""
+    # 模型调用超时秒数（ai_config registry 的 env_map 兜底）
+    WAREHOUSE_AGENT_TIMEOUT: int = 120
+    # 审批卡片里的 Base 记录链接域名
+    FEISHU_BASE_URL: str = "https://livzon.feishu.cn"
+    # 以下 7 项与 runtime 键一一对应，仅作 DB 空值时的 env 回退
     WAREHOUSE_ALERT_CHAT_ID: str = ""
-    # 冒烟测试目标群（可选；配置后 test_live_smoke 真发一条卡片）
     WAREHOUSE_TEST_CHAT_ID: str = ""
-    # 五金库领料审批通道（M3，设计 §五）：feishu=提交即代发起「福兴电子领/
-    # 退料单审批」（需配 HARDWARE_APPROVAL_CODE，未配置自动落 manual）；
-    # manual=部门主管在领用中心点确认（审批结果代录）。状态机对通道无感。
     HARDWARE_APPROVAL_CHANNEL: str = "manual"
     HARDWARE_APPROVAL_CODE: str = ""
-    # 审批实例对账任务开关（每小时拉近 2h 实例补摄取）：本地联调置 false——
-    # 防生产真实实例被摄取进本地库污染测试数据（轮询/WS 事件不受影响）。
     HARDWARE_APPROVAL_RECONCILE_ENABLED: bool = True
-    # 「主管及以上审批」节点 id（发起人自选）：定义改版后节点 id 变化时覆盖；
-    # 空=使用 approval_channel.APPROVER_NODE_ID 默认值。
     HARDWARE_APPROVAL_NODE_ID: str = ""
-    # 发起人口径（已弃用）：2026-11-19 起统一按 identity.users.feishu_user_id
-    # 解析创建审批实例的 user_id；此键保留仅为兼容历史 env。
     HARDWARE_APPROVAL_USER_KEY: str = "user_id"
-    # 五金库报废审批（2026-11-25：报废出库并入申领出库路径，发起自选审批人）：
-    # 复用「福兴电子领/退料单审批」的报废分支——业务部门在飞书后台给定义加
-    # 分流选项「报废」+五个控件（发起部门/发起人/报废条件及说明/报废明细/
-    # 报废单号）后，把选项 value 填 KIND_VALUE、控件 id 填 WIDGETS，提交时即把
-    # 飞书审批单发给所选审批人；未配置=审批人在平台「申请单据 → 待审批」点通过。
     HARDWARE_SCRAP_KIND_VALUE: str = ""
     HARDWARE_SCRAP_FORM_WIDGETS: str = ""
-    # 五金库退料审批（2026-11-26：从已发料领料单发起退料）：复用同一审批定义的
-    # 「五金库退料-平台」分支（退料部门/退料人/原领料单号/退料明细/退库单号/
-    # 退料说明六个普通控件——明细表 fieldList API 不可写，同领料平台分支口径）。
-    # 配齐即启用：提交退料单时把飞书审批单发给所选审批人；未配置=平台点通过。
     HARDWARE_RETURN_KIND_VALUE: str = ""
     HARDWARE_RETURN_FORM_WIDGETS: str = ""
-    # 五金库 direct 类高置信自动入账（M9 observe→auto 阶段1，默认关；§9.3
-    # 红线：仅 direct 类、全部行置信≥阈值、无照片初筛异常标记才自动 accepted；
-    # stocked 类永不自动。env/runtime 双通道——runtime_configs 键优先）。
     HARDWARE_OCR_AUTO_DIRECT_ENABLED: bool = False
     HARDWARE_OCR_AUTO_DIRECT_MIN_CONFIDENCE: float = 0.9
-    # 五金库物资目录镜像（平台→Bitable 单向同步；「五金库物资目录（平台镜像·
-    # 单向）」base/table，领/退料审批表单的引用数据源。清空任一值=同步自空转）。
-    HARDWARE_MIRROR_BASE_TOKEN: str = "U8h6b5puUaHH7Hsf7focp9fGnze"
-    HARDWARE_MIRROR_TABLE_ID: str = "tblK7MkjceniZOjX"
-    # 五金库月度用量管控表（部门×月份×物资 需求vs用量比对行自动回填；Base
-    # 复用镜像 BASE_TOKEN，本值=「月度用量管控」table。默认空=任务自空转）。
+    # 镜像/用量表坐标（真实值只在运行参数页或部署 env，代码默认留空）
+    HARDWARE_MIRROR_BASE_TOKEN: str = ""
+    HARDWARE_MIRROR_TABLE_ID: str = ""
     HARDWARE_USAGE_TABLE_ID: str = ""
-    # 五金库紧急领料（2026-11-20 改版：审批打标+先发后批）仓管加急卡通知
-    # 目标：逗号分隔 open_id/chat_id（send_card_to_target 按前缀分流私发/群
-    # 发）。默认胡永晟+姚薇娜（2026-11-23 拍板：五金劳保仓管员/组长；ou_ 为
-    # 仓储应用作用域——identity.feishu_open_id 是库存作用域，跨应用发送会
-    # 99991672，须以仓储凭证 contact API 解析为准）。
-    HARDWARE_URGENT_NOTIFY_TARGETS: str = (
-        "ou_32d59e1f55f87d5405fca52711f8534b,"  # 胡永晟（五金劳保组组长）
-        "ou_7ed75f21cab0ed89c545563f3ca4bc70"  # 姚薇娜（五金劳保仓管员）
-    )
-    # 仓库机器人 open_id（部署身份：gateway 去重排除自身消息；未配置回退 gateway 代码常量）
-    WAREHOUSE_FEISHU_BOT_OPEN_ID: str = ""
-    # Runner tool-calling 循环上限 / 会话历史注入轮数（S1 ticket 03）
+    # 加急卡接收人（真实 open_id 只放运行参数页或部署 env）
+    HARDWARE_URGENT_NOTIFY_TARGETS: str = ""
+    WAREHOUSE_AGENT_SYSTEM_PROMPT: str = ""
     WAREHOUSE_AGENT_MAX_TURNS: int = 10
     WAREHOUSE_AGENT_SESSION_ROUNDS: int = 12
 

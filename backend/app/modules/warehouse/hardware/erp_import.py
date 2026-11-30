@@ -146,7 +146,6 @@ def _read_html_table(data: bytes) -> tuple[list[str], list[list[Any]]]:
     兼容 mso 样式/嵌套标签/&nbsp; 实体；列数按表头对齐（短行右侧补空）。
     """
     import re as _re
-
     from html import unescape as _unescape
 
     html = data.decode("utf-8", errors="replace")

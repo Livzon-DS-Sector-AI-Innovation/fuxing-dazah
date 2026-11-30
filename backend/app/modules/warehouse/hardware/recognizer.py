@@ -13,17 +13,16 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.modules.warehouse.ai_audit.context import set_audit_resource
 from app.modules.warehouse.agent.pipeline.recognizer import (
     build_vision_message,
     detect_rotation,
     parse_receipt_payload,
 )
+from app.modules.warehouse.ai_audit.context import set_audit_resource
 
 logger = logging.getLogger(__name__)
 

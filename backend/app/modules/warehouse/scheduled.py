@@ -246,8 +246,8 @@ async def _run_direct_cache_warmup() -> None:
         return
     _direct_warmup_running = True
     try:
-        from app.modules.warehouse.direct import reader as direct_reader
         from app.modules.warehouse.direct import config as direct_config
+        from app.modules.warehouse.direct import reader as direct_reader
         from app.modules.warehouse.direct import service as direct_service
 
         if not direct_config.direct_read_enabled():

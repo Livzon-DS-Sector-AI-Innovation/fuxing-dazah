@@ -20,6 +20,7 @@ from app.modules.warehouse import morning_report as morning_report_service
 from app.modules.warehouse import plans as plans_service
 from app.modules.warehouse import reports as reports_service
 from app.modules.warehouse import service
+from app.modules.warehouse.hardware.api import router as hardware_router
 from app.modules.warehouse.models import WarehouseMovement
 from app.modules.warehouse.schemas import (
     AlertRecordResponse,
@@ -53,7 +54,6 @@ from app.modules.warehouse.web_stock_status import (
 from app.modules.warehouse.web_stock_status import (
     router as web_stock_status_router,
 )
-from app.modules.warehouse.hardware.api import router as hardware_router
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission
 from app.shared.module_api import create_module_router

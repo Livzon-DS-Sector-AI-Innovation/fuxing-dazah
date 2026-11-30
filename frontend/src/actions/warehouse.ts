@@ -58,7 +58,7 @@ import {
   resolveAlertRecord as apiResolveAlertRecord,
   runIntelligenceScan as apiRunIntelligenceScan,
   setSuggestionStatus as apiSetSuggestionStatus,
-} from '@/lib/api/warehouse-intelligence'
+} from '@/lib/api/warehouse/intelligence'
 import {
   MaterialCreate,
   MaterialFilter,

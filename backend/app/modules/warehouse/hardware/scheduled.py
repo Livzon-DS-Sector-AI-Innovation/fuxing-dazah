@@ -11,14 +11,17 @@ TaskDefinition 模式照 warehouse/scheduled.py；main.py lifespan 注册。
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
 from app.core.database import async_session_factory
-from app.platform.scheduler.registry import ScheduleConfig, ScheduleStrategy, TaskDefinition
-from sqlalchemy.ext.asyncio import AsyncSession
+from app.platform.scheduler.registry import (
+    ScheduleConfig,
+    ScheduleStrategy,
+    TaskDefinition,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +73,9 @@ async def _run_scheduled_approval_reconcile() -> None:
     enabled = runtime_store.get_value("hardware_approval_reconcile_enabled")
     if int(0 if enabled is None else enabled) != 1:
         return
-    from app.modules.warehouse.hardware.approval_ingest import reconcile_recent_instances
+    from app.modules.warehouse.hardware.approval_ingest import (
+        reconcile_recent_instances,
+    )
 
     async with async_session_factory() as session:
         stats = await reconcile_recent_instances(session)
@@ -190,7 +195,6 @@ HARDWARE_STALE_SCAN_TASK = TaskDefinition(
 
 async def _run_scheduled_env_remind() -> None:
     """每日 17:00 温湿度日检提醒（当天未填才推，幂等）。"""
-    from app.modules.warehouse.hardware import planning as pl
     from app.modules.warehouse.hardware.models import HardwareEnvLog
     from app.modules.warehouse.push_center.events import fire_push_event
 

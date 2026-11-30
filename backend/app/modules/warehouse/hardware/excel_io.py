@@ -40,7 +40,6 @@ class ExcelParseError(Exception):
 def _read_html_table(data: bytes) -> tuple[list[str], list[list[Any]]]:
     """ERP 导出「伪 xls」解析（实为 HTML 表格，与 erp_import._read_html_table 同款）。"""
     import re as _re
-
     from html import unescape as _unescape
 
     html = data.decode("utf-8", errors="replace")

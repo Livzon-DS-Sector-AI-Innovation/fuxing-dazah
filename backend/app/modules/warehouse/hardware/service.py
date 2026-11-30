@@ -16,8 +16,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -27,7 +27,6 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.warehouse.hardware.models import (
-    DEMAND_DEPARTMENTS,
     HardwareLocation,
     HardwareMaterial,
     HardwareMovement,

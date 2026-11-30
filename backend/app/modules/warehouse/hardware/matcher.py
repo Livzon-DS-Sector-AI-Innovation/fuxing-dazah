@@ -11,10 +11,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from difflib import SequenceMatcher
-from typing import Any, Iterable, Protocol
+from typing import Any, Protocol
 
 # 匹配方式枚举（与 models.MATCH_METHODS 对齐）
 METHOD_ERP_CODE = "erp_code"

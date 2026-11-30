@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Any
 
 from app.modules.warehouse.feishu import media
 
@@ -107,6 +108,7 @@ async def process_hardware_excel(
 
             # ② 解析 → source=excel 草稿（红线：只产 draft 不动账）
             from app.modules.warehouse.hardware import matcher as hw_matcher
+            from app.modules.warehouse.hardware import service as hw_service
             from app.modules.warehouse.hardware.excel_io import (
                 ExcelParseError,
                 parse_receipt_excel,
@@ -118,7 +120,6 @@ async def process_hardware_excel(
                 ReceiptCreate,
                 ReceiptItemIn,
             )
-            from app.modules.warehouse.hardware import service as hw_service
 
             parsed = parse_receipt_excel(file_bytes, file_name)
             materials = await load_active_materials(db)

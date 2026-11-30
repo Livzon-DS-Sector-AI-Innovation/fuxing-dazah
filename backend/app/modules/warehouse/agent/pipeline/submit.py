@@ -1155,11 +1155,15 @@ async def _fire_express_notify(
 def _receipt_record_url(meta: dict[str, str], record_id: str) -> str:
     """material_receipt 记录链接（手机一键打开台账行填取样/出报）。
 
-    域名与安全模块一致走 env FEISHU_BASE_URL（默认 livzon 租户域）。
+    2026-11-30：域名收进仓储自己的 Settings（FEISHU_BASE_URL）。此前原注释
+    「与安全模块一致」是抄已独立摘除模块的孤儿变量，且 os.getenv 读不到
+    .env.{env} 文件值，生产会静默失效。
     """
-    import os
+    from app.core.config import get_settings
 
-    base_url = os.getenv("FEISHU_BASE_URL", "https://livzon.feishu.cn").rstrip("/")
+    base_url = str(
+        getattr(get_settings(), "FEISHU_BASE_URL", "") or "https://livzon.feishu.cn"
+    ).rstrip("/")
     app_token = meta.get("base_token") or ""
     table_id = meta.get("table_id") or ""
     return f"{base_url}/base/{app_token}?table={table_id}&record={record_id}"

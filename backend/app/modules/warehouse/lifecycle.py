@@ -27,7 +27,7 @@ class WarehouseExtension(ModuleExtension):
     code = "warehouse"
 
     # 仓储飞书 WS 长循环任务（start 创建、stop 取消；模块自托管，见 start 注释）
-    _ws_task: "asyncio.Task[None] | None" = None
+    _ws_task: asyncio.Task[None] | None = None
 
     def register(self, host: ModuleHost) -> None:
         from app.modules.warehouse import scheduled as wh_scheduled

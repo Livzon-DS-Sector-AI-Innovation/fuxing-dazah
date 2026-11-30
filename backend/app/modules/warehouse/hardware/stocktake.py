@@ -30,7 +30,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.warehouse.hardware import service as hw
 from app.modules.warehouse.hardware.models import (
     HardwareMaterial,
-    HardwareMovement,
     HardwareReceipt,
     HardwareReceiptItem,
     HardwareReturn,

@@ -29,7 +29,6 @@ from app.modules.warehouse.agent.llm_client import get_llm_client
 from app.modules.warehouse.ai_audit.context import warehouse_audit_scope
 from app.modules.warehouse.ai_config.scenario_store import scenario_store
 from app.modules.warehouse.hardware import service as hw_service
-from app.modules.warehouse.hardware.models import HardwareReceiptItem
 
 logger = logging.getLogger(__name__)
 

@@ -133,7 +133,8 @@ async def materials_page(
         kw = keyword.strip()
         out = [v for v in out if kw in v.code or kw in v.name]
     page_rows, total = query.paginate(out, page, page_size)
-    from datetime import UTC, datetime as _dt
+    from datetime import UTC
+    from datetime import datetime as _dt
 
     now_iso = _dt.now(UTC).isoformat()
     # 单位列：master 无「单位」列——从库存域首见单位回填（展示口径）

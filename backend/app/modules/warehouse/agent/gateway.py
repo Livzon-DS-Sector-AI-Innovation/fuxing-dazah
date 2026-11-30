@@ -704,7 +704,7 @@ async def _patch_confirm_card(draft: Any, state: str) -> None:
 
 
 async def _run_submit_background(
-    draft_id: uuid.UUID, *, after: "asyncio.Task[None] | None" = None
+    draft_id: uuid.UUID, *, after: asyncio.Task[None] | None = None
 ) -> None:
     """后台执行登记提交（submit 类场景确认后）：回调 → 回执按原渠道发送。
 

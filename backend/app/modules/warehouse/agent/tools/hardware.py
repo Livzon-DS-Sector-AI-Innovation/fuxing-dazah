@@ -15,14 +15,9 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.warehouse.hardware import service as hw_service
-from app.modules.warehouse.hardware.models import (
-    HardwareMaterial,
-    HardwareMovement,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -172,10 +167,10 @@ async def export_hardware_requisitions(
     try:
         from datetime import datetime as _dt
 
+        from app.modules.warehouse.feishu import media
         from app.modules.warehouse.hardware import service as hw
         from app.modules.warehouse.hardware.excel_io import export_requisitions_excel
         from app.modules.warehouse.hardware.models import HardwareMaterial
-        from app.modules.warehouse.feishu import media
 
         limit = max(1, min(int(limit or 200), 2000))
         async with _db_session() as db:

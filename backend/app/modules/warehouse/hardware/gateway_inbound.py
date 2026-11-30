@@ -13,7 +13,6 @@ from __future__ import annotations
 import base64
 import logging
 import time
-from typing import Any
 
 from app.modules.warehouse.agent.cards import build_card
 from app.modules.warehouse.agent.pipeline import draft_flow

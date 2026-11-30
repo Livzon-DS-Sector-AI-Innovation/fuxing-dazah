@@ -6,9 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import BeforeValidator
-
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 StrUUID = Annotated[str, BeforeValidator(lambda v: str(v) if v is not None else v)]
 
@@ -338,7 +336,7 @@ class RequisitionCreate(BaseModel):
     items: list[RequisitionItemIn] = Field(..., min_length=1)
 
     @model_validator(mode="after")
-    def _urgent_reason_required(self) -> "RequisitionCreate":
+    def _urgent_reason_required(self) -> RequisitionCreate:
         if self.req_type == "urgent" and not (self.urgent_reason or "").strip():
             raise ValueError("紧急申领必须填写紧急原因")
         return self

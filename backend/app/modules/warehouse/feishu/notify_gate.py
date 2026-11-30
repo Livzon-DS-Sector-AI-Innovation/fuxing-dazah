@@ -36,11 +36,12 @@ def apply_env_notify_gate() -> None:
     WAREHOUSE_NOTIFY_DRY_RUN=true → 全部未显式传参的发送（卡片/文本/文件）
     只落日志不真发。用户拍板：五金功能全部测试完成前机器人不发任何通知；
     测试期设 true，上线时移除该 env 即恢复。
-    """
-    import os
 
-    if str(os.environ.get("WAREHOUSE_NOTIFY_DRY_RUN", "")).strip().lower() in (
-        "1", "true", "yes",
-    ):
+    2026-11-30：改读 Settings（pydantic-settings 按 APP_ENV 加载 .env.{env}
+    文件）；os.environ 拿不到文件值，生产部署会静默失效。
+    """
+    from app.core.config import get_settings
+
+    if get_settings().WAREHOUSE_NOTIFY_DRY_RUN:
         set_dry_run(True)
         logger.info("仓储通知总闸已启用（WAREHOUSE_NOTIFY_DRY_RUN=true）：全部发送仅落日志")

@@ -26,9 +26,7 @@ from app.modules.warehouse.feishu.client import (
 # notification 与 media 两模块经 notify_gate 共享模块级 _dry_run；此处保留
 # 原函数签名做薄委托（既有测试 monkeypatch notification.set_dry_run 不破）。
 from app.modules.warehouse.feishu.notify_gate import (  # noqa: E402
-    apply_env_notify_gate,
     is_dry_run,
-    set_dry_run,
 )
 
 logger = logging.getLogger(__name__)

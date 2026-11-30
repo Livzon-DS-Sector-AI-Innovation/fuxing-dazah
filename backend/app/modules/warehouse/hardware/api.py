@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -17,10 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenException
 from app.core.response import paginated_response, success_response
-from app.modules.warehouse.hardware import approval_docs
-from app.modules.warehouse.hardware import service
+from app.modules.warehouse.hardware import approval_docs, service
+from app.modules.warehouse.hardware import planning as planning_service
+from app.modules.warehouse.hardware import scrap as scrap_service
+from app.modules.warehouse.hardware import stocktake as stocktake_service
 from app.modules.warehouse.hardware.schemas import (
     CodeBackfillStatsResponse,
+    EnvLogResponse,
+    EnvLogUpsert,
     ImportStatsResponse,
     LocationCreate,
     LocationResponse,
@@ -28,15 +31,13 @@ from app.modules.warehouse.hardware.schemas import (
     MaterialResponse,
     MaterialStockDetailResponse,
     MaterialUpdate,
-    EnvLogResponse,
-    EnvLogUpsert,
     MovementErpMark,
     MovementResponse,
+    PhotoScreeningBody,
     PlanGenerate,
     PlanItemResponse,
     PlanItemUpdate,
     PlanResponse,
-    PhotoScreeningBody,
     ReceiptAccept,
     ReceiptCreate,
     ReceiptParseDocument,
@@ -69,9 +70,6 @@ from app.modules.warehouse.hardware.schemas import (
     StocktakeResponse,
     StocktakeReview,
 )
-from app.modules.warehouse.hardware import planning as planning_service
-from app.modules.warehouse.hardware import scrap as scrap_service
-from app.modules.warehouse.hardware import stocktake as stocktake_service
 from app.platform.identity.models import User
 from app.platform.permission import deps as permission_deps
 from app.platform.permission.deps import require_permission, require_user
@@ -408,8 +406,9 @@ async def list_receipts(
 
 async def _receipt_with_items(db: AsyncSession, receipt: Any) -> Any:
     """组装响应（items + 物料名冗余，避免前端二次查询）。"""
-    from app.modules.warehouse.hardware.models import HardwareMaterial
     from sqlalchemy import select
+
+    from app.modules.warehouse.hardware.models import HardwareMaterial
 
     items = await service.list_receipt_items(db, receipt.id)
     material_ids = {i.material_id for i in items if i.material_id}
@@ -555,6 +554,8 @@ async def ocr_receipt(
 
     from app.modules.warehouse.hardware.receipt_pipeline import (
         ScenarioDisabled as HwScenarioDisabled,
+    )
+    from app.modules.warehouse.hardware.receipt_pipeline import (
         build_ocr_draft,
     )
 
@@ -694,9 +695,10 @@ async def export_requisitions(
     from datetime import datetime as _dt
     from urllib.parse import quote
 
+    from fastapi.responses import Response
+
     from app.modules.warehouse.hardware.excel_io import export_requisitions_excel
     from app.modules.warehouse.hardware.models import HardwareMaterial
-    from fastapi.responses import Response
 
     reqs, _total = await service.list_requisitions(
         db, status=_clean(status), dept_name=_clean(dept_name),
@@ -1864,7 +1866,6 @@ async def import_erp_file(
     user: User = Depends(require_permission("warehouse:hardware:erp:import")),
 ) -> JSONResponse:
     import os
-    import tempfile
 
     from app.modules.warehouse.hardware.erp_import import import_erp_file as do_import
 
