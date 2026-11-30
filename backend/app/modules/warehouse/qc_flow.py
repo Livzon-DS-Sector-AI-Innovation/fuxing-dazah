@@ -84,15 +84,14 @@ def qa_confirm_target() -> str:
     群 chat_id 或 ou_ 开头个人 open_id；空值回落 env WAREHOUSE_TEST_CHAT_ID
     （开发/验收即测试群；生产在配置中心指向真实 QA 群/人）。
     """
-    from app.core.config import get_settings
     from app.modules.warehouse.ops_config.runtime_store import runtime_store
 
     try:
         value = str(runtime_store.get_value("qa_confirm_target") or "").strip()
-    except Exception:  # noqa: BLE001 — 读不到回落 env
-        logger.warning("QA 确认门目标读取失败，回落 env", exc_info=True)
+    except Exception:  # noqa: BLE001 — 读不到回落默认
+        logger.warning("QA 确认门目标读取失败", exc_info=True)
         value = ""
-    return value or str(get_settings().WAREHOUSE_TEST_CHAT_ID or "")
+    return value
 
 
 # QC 链路确认门业务类型（confirm_request 确认闸门按此挂钩独立开关）

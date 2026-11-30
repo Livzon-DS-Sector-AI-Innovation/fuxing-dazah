@@ -21,7 +21,6 @@ from typing import Any, Literal, cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.modules.warehouse.models import (
     WarehousePushTask,
     WarehousePushTaskAudit,
@@ -240,26 +239,28 @@ class PushConfigStore:
         targets = split_targets(row.targets) or self._env_targets(info)
         return bool(row.enabled), schedule, targets, "db"
 
-    def _env_targets(self, info: registry.PushTaskInfo) -> tuple[str, ...]:
-        """目标回退：运行参数（页面可改）→ env → 空。
+    #: 推送任务的 target_env_var → 运行参数键（2026-11-30 env 收口到页面）
+    _TARGET_KEY_MAP: dict[str, str] = {
+        "WAREHOUSE_ALERT_CHAT_ID": "warehouse_alert_chat_id",
+        "WAREHOUSE_TEST_CHAT_ID": "warehouse_test_chat_id",
+        "WAREHOUSE_HARDWARE_ALERT_CHAT_ID": "warehouse_test_chat_id",
+    }
 
-        2026-11-30：WAREHOUSE_ALERT_CHAT_ID / WAREHOUSE_TEST_CHAT_ID 已迁入
-        运行参数（warehouse_alert_chat_id / warehouse_test_chat_id），DB 缺行
-        时 store 自身回落同名 env，行为与迁移前一致。
+    def _env_targets(self, info: registry.PushTaskInfo) -> tuple[str, ...]:
+        """目标回退：运行参数（页面可改）→ 空。
+
+        2026-11-30：推送群已收口到运行参数页（warehouse_alert_chat_id /
+        warehouse_test_chat_id），本文件不再读 env。
         """
         if not info.target_env_var:
             return ()
-        from app.modules.warehouse.ops_config.runtime_registry import RUNTIME_REGISTRY
         from app.modules.warehouse.ops_config.runtime_store import runtime_store
 
-        for key, meta in RUNTIME_REGISTRY.items():
-            if meta.env_var == info.target_env_var:
-                value = runtime_store.get_value(key)
-                if value:
-                    return split_targets(str(value))
-                break
-        value = getattr(get_settings(), info.target_env_var, None)
-        return split_targets(value)
+        key = self._TARGET_KEY_MAP.get(info.target_env_var)
+        if not key:
+            return ()
+        value = runtime_store.get_value(key)
+        return split_targets(str(value)) if value else ()
 
     @staticmethod
     def _validate_payload(payload: dict[str, Any]) -> dict[str, Any]:

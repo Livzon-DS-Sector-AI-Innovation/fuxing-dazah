@@ -46,7 +46,6 @@ def _urge_chat_id() -> str:
     return (
         str(get_settings().WAREHOUSE_HARDWARE_ALERT_CHAT_ID or "").strip()
         or str(runtime_store.get_value("warehouse_test_chat_id") or "").strip()
-        or str(get_settings().WAREHOUSE_TEST_CHAT_ID or "").strip()
     )
 
 

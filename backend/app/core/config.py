@@ -176,7 +176,7 @@ class Settings(BaseSettings):
     # 五金催办群（superagent 催办专用；其余推送走运行参数页）
     WAREHOUSE_HARDWARE_ALERT_CHAT_ID: str = ""
 
-    # ── B. 运行参数的 env 兜底层（页面未配时生效；新部署勿用）──
+    # ── B. 仍有独立配置页/兜底用途的少数项 ──
     # V1.0 数据面 4 个 Base token（bitable_config 的 DB 环境行/DB 行亦优先）
     WAREHOUSE_FEISHU_BITABLE_MATERIAL_APP_TOKEN: str = ""
     WAREHOUSE_FEISHU_BITABLE_GMP_APP_TOKEN: str = ""
@@ -186,29 +186,10 @@ class Settings(BaseSettings):
     WAREHOUSE_AGENT_TIMEOUT: int = 120
     # 审批卡片里的 Base 记录链接域名
     FEISHU_BASE_URL: str = "https://livzon.feishu.cn"
-    # 以下 7 项与 runtime 键一一对应，仅作 DB 空值时的 env 回退
-    WAREHOUSE_ALERT_CHAT_ID: str = ""
-    WAREHOUSE_TEST_CHAT_ID: str = ""
-    HARDWARE_APPROVAL_CHANNEL: str = "manual"
-    HARDWARE_APPROVAL_CODE: str = ""
-    HARDWARE_APPROVAL_RECONCILE_ENABLED: bool = True
-    HARDWARE_APPROVAL_NODE_ID: str = ""
-    HARDWARE_APPROVAL_USER_KEY: str = "user_id"
-    HARDWARE_SCRAP_KIND_VALUE: str = ""
-    HARDWARE_SCRAP_FORM_WIDGETS: str = ""
-    HARDWARE_RETURN_KIND_VALUE: str = ""
-    HARDWARE_RETURN_FORM_WIDGETS: str = ""
-    HARDWARE_OCR_AUTO_DIRECT_ENABLED: bool = False
-    HARDWARE_OCR_AUTO_DIRECT_MIN_CONFIDENCE: float = 0.9
-    # 镜像/用量表坐标（真实值只在运行参数页或部署 env，代码默认留空）
-    HARDWARE_MIRROR_BASE_TOKEN: str = ""
-    HARDWARE_MIRROR_TABLE_ID: str = ""
-    HARDWARE_USAGE_TABLE_ID: str = ""
-    # 加急卡接收人（真实 open_id 只放运行参数页或部署 env）
-    HARDWARE_URGENT_NOTIFY_TARGETS: str = ""
-    WAREHOUSE_AGENT_SYSTEM_PROMPT: str = ""
-    WAREHOUSE_AGENT_MAX_TURNS: int = 10
-    WAREHOUSE_AGENT_SESSION_ROUNDS: int = 12
+    # 注：审批通道/编码、镜像坐标、用量表、推送群、加急目标、OCR 阈值、
+    # Agent 轮次/提示词等运营参数**已全部收口到运行参数页**
+    # （「仓储 → 系统 → 运行参数」，runtime_configs 表，60s 生效 + 审计）。
+    # 本文件不再声明这些字段；未在页面配置时走 registry 默认值。
 
     # JWT
     JWT_EXPIRE_SECONDS: int = 86400  # 24 hours
