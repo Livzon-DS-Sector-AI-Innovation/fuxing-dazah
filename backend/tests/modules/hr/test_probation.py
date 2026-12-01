@@ -529,7 +529,9 @@ async def test_reminder_scan_runs_silently(db_session, monkeypatch):
         direct_manager_name="王直属", direct_manager_open_id="ou_dm",
     ))
     await db_session.flush()
-    await run_probation_reminder()  # 无接收人，静默通过
+    # 注入测试会话（NullPool）：全局 session factory 的连接池跨测试事件循环复用
+    # 会报 "Future attached to a different loop"，全量跑必现的 flaky 来源
+    await run_probation_reminder(db_session)  # 无接收人，静默通过
 
 
 # ─── API ───

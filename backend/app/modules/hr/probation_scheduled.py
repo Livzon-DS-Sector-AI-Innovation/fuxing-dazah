@@ -290,15 +290,23 @@ async def _remind_leader_30d(db: AsyncSession) -> None:
         await db.commit()
 
 
-async def run_probation_reminder() -> None:
-    async with async_session_factory() as db:
-        from app.modules.hr.probation_config import reload_probation_config
+async def run_probation_reminder(db: AsyncSession | None = None) -> None:
+    """执行三段扫描；调度器不传 session（自建），测试注入测试会话避免跨事件循环连接。"""
+    if db is not None:
+        await _run_probation_reminder(db)
+        return
+    async with async_session_factory() as session:
+        await _run_probation_reminder(session)
 
-        await reload_probation_config(db)
-        receivers = await _load_reminder_open_ids(db)
-        await _remind_hr_due_soon(db, receivers)
-        await _remind_safety_exam_60d(db, receivers)
-        await _remind_leader_30d(db)
+
+async def _run_probation_reminder(db: AsyncSession) -> None:
+    from app.modules.hr.probation_config import reload_probation_config
+
+    await reload_probation_config(db)
+    receivers = await _load_reminder_open_ids(db)
+    await _remind_hr_due_soon(db, receivers)
+    await _remind_safety_exam_60d(db, receivers)
+    await _remind_leader_30d(db)
 
 
 PROBATION_REMINDER_TASK = TaskDefinition(
