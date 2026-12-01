@@ -79,10 +79,17 @@ class HardwareError(HTTPException):
 async def generate_doc_no(
     db: AsyncSession, model: type, prefix: str, *, column: Any = None
 ) -> str:
-    """按当日同前缀计数生成连续单号（仿 safety _gen_hazard_no 模式）。
+    """按当日同前缀序号生成连续单号（仿 safety _gen_hazard_no 模式）。
 
     column 缺省按模型三分支（一期三表）；二期表显式传列（如
     HardwareStocktake.take_no / HardwareReturn.return_no）。
+
+    **取当日最大序号 +1，不是 count(*)+1**（2026-12-01 修）：
+    历史实现用 count 推算下一个号，一旦中间有记录被物理删除（清理测试
+    数据、手工修正）或软删（若列参与 count），次日/当日序号就会回退，
+    生成一个**已存在**的单号 → 插入撞 uq_*_no 唯一约束 → 整个摄取事务
+    回滚，用户看到的是「审批通过但平台没单据、库存没动」。
+    取 max 后即使用行被删，序号也只会单调递增，不会重复。
     """
     if column is None:
         column = (
@@ -93,10 +100,16 @@ async def generate_doc_no(
             else model.movement_no
         )
     head = f"{prefix}-{_now().strftime('%y%m%d')}-"
-    count = await db.scalar(
-        select(func.count()).select_from(model).where(column.like(f"{head}%"))
+    last = await db.scalar(
+        select(func.max(column)).where(column.like(f"{head}%"))
     )
-    return f"{head}{(count or 0) + 1:03d}"
+    seq = 0
+    if last:
+        try:
+            seq = int(str(last).rsplit("-", 1)[-1])
+        except (TypeError, ValueError):
+            seq = 0
+    return f"{head}{seq + 1:03d}"
 
 
 def build_lot_no(item_id: UUID) -> str:
