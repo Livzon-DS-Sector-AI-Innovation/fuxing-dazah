@@ -400,10 +400,18 @@ async def summary(
         default=None, description="生产数据/检验结果"
     ),
     market: str | None = Query(default=None, description="US/EP/Ch.P"),
+    include_inactive: bool = Query(
+        default=False, description="是否包含已停用列（查看历史值）"
+    ),
 ) -> Any:
     return success_response(
         data=await service.summary(
-            db, product_id, year=year, data_kind=data_kind, market=market
+            db,
+            product_id,
+            year=year,
+            data_kind=data_kind,
+            market=market,
+            include_inactive=include_inactive,
         )
     )
 
@@ -417,8 +425,13 @@ async def section_export(
     user: User = Depends(apr_export),
     db: AsyncSession = Depends(get_db),
     year: int = Query(ge=2000, le=2100),
+    include_inactive: bool = Query(
+        default=False, description="是否包含已停用列（历史值）"
+    ),
 ) -> StreamingResponse:
-    wb, filename = await service.build_section_export(db, section_id, year=year)
+    wb, filename = await service.build_section_export(
+        db, section_id, year=year, include_inactive=include_inactive
+    )
     buf = io.BytesIO()
     wb.save(buf)
     encoded = quote(filename)
@@ -443,8 +456,13 @@ async def section_report(
     user: User = Depends(apr_export),
     db: AsyncSession = Depends(get_db),
     year: int = Query(ge=2000, le=2100),
+    include_inactive: bool = Query(
+        default=False, description="是否包含已停用列（历史值）"
+    ),
 ) -> StreamingResponse:
-    content, filename = await service.build_section_report(db, section_id, year=year)
+    content, filename = await service.build_section_report(
+        db, section_id, year=year, include_inactive=include_inactive
+    )
     encoded = quote(filename)
     return StreamingResponse(
         io.BytesIO(content),

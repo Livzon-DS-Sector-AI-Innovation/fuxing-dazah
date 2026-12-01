@@ -603,8 +603,10 @@ export function CoaStandardsPage() {
     if (file) setKeptDocx(null)
   }
 
-  // 低频且危险的操作收进 ⋯：产品管理、删除标准不该常驻在首屏最亮的位置
+  // 低频操作收进 ⋯：新建标准一个月用几次，产品管理更低频，都不该占首屏按钮位；
+  // 「导入 docx」留在明面——从历史 COA 建标准是这里最常用的入口
   const scopeMenu: MenuProps['items'] = [
+    { key: 'create', label: '新建标准', icon: <PlusOutlined /> },
     { key: 'products', label: '产品管理', icon: <SettingOutlined /> },
   ]
   const templateStatusOf = detail?.template_status ?? currentStandard?.template_status
@@ -705,18 +707,21 @@ export function CoaStandardsPage() {
 
             {canManage && (
               <div className={styles.scopeActions}>
-                <Button size="small" icon={<PlusOutlined />} onClick={handleOpenCreate}>
-                  新建标准
-                </Button>
                 <Button size="small" type="primary" icon={<FileAddOutlined />} onClick={() => setImportOpen(true)}>
                   导入 docx
                 </Button>
                 <Dropdown
-                  menu={{ items: scopeMenu, onClick: () => setProductModalOpen(true) }}
+                  menu={{
+                    items: scopeMenu,
+                    onClick: ({ key }) => {
+                      if (key === 'create') handleOpenCreate()
+                      if (key === 'products') setProductModalOpen(true)
+                    },
+                  }}
                   trigger={['click']}
                   placement="bottomRight"
                 >
-                  <Button size="small" type="text" icon={<MoreOutlined />} aria-label="产品与标准管理" />
+                  <Button size="small" type="text" icon={<MoreOutlined />} aria-label="标准与产品管理" />
                 </Dropdown>
               </div>
             )}

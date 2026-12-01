@@ -11,6 +11,7 @@ from __future__ import annotations
 import enum
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -411,7 +412,7 @@ class AprValue(BaseModel):
 
 
 class AprAnnualReview(BaseModel):
-    """PQR 年度锁定：产品×年度定稿后冻结数据，录入/修改按此拦截。"""
+    """PQR 年度锁定：产品×年度定稿后冻结数据，历年回顾按锁定快照渲染。"""
 
     __tablename__ = "apr_annual_reviews"
     __table_args__ = (
@@ -447,4 +448,10 @@ class AprAnnualReview(BaseModel):
         Uuid(as_uuid=True),
         nullable=True,
         comment="锁定人（逻辑引用 identity.users.id）",
+    )
+    snapshot: Mapped[dict[str, Any] | None] = mapped_column(
+        # none_as_null：解锁时写 SQL NULL，避免落成 jsonb 'null'（迁移回填按 IS NULL 找行）。
+        JSONB(none_as_null=True),
+        nullable=True,
+        comment="锁定时的模板配置快照（产品/段/列定义），历年回顾与导出按此渲染",
     )

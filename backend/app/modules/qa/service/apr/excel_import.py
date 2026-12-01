@@ -638,6 +638,14 @@ async def import_section_values(
     cells_written = 0
     product = await _get_product_or_404(db, section.product_id)
     items_all = {i.id: i for i in items}
+    # replace 是整批替换：导入文件只含启用列，停用列历史值必须保留。
+    keep_item_ids: list[uuid.UUID] = []
+    if mode == "replace":
+        keep_item_ids = [
+            i.id
+            for i in await repo.list_items(db, section_id, active_only=False)
+            if not i.is_active
+        ]
     for batch, bn, values in write_ops:
         if batch is None:
             batch = AprBatch(
@@ -663,9 +671,17 @@ async def import_section_values(
             continue  # 全空白批次：merge 无事可做
         # 操作日志：写入前取旧值逐格 diff（merge 只看本次写入的格）。
         old_values = await repo.list_values_of_batch(db, batch.id)
+        if mode == "replace" and keep_item_ids:
+            # 停用列值被保留、不参与替换，也不能在日志里记成「被清空」。
+            keep = set(keep_item_ids)
+            old_values = [v for v in old_values if v.item_id not in keep]
         if mode == "replace":
             count = await repo.replace_batch_values(
-                db, batch.id, values, actor_id=_actor_id(user)
+                db,
+                batch.id,
+                values,
+                actor_id=_actor_id(user),
+                keep_item_ids=keep_item_ids,
             )
             diff_rows = values
         else:

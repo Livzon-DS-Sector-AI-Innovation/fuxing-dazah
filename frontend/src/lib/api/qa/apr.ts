@@ -44,6 +44,7 @@ export async function fetchAprSummary(params: {
   year: number
   data_kind?: AprDataKind
   market?: string
+  include_inactive?: boolean
 }): Promise<AprSummary> {
   return apiGet<AprSummary>(`${APR_BASE}/summary${qs({ ...params })}`)
 }
@@ -53,8 +54,12 @@ export async function fetchAprAnnualReviews(productId: string): Promise<AprAnnua
 }
 
 /** 段级汇总导出直链（该段模板数据+全量统计，浏览器同源 cookie 鉴权）。 */
-export function aprSectionExportUrl(sectionId: string, year: number): string {
-  return `${APR_BASE}/sections/${sectionId}/export${qs({ year })}`
+export function aprSectionExportUrl(
+  sectionId: string,
+  year: number,
+  includeInactive = false
+): string {
+  return `${APR_BASE}/sections/${sectionId}/export${qs({ year, include_inactive: includeInactive || undefined })}`
 }
 
 /** 录入导入模板直链（同上，<a download> 下载）。 */
@@ -63,8 +68,12 @@ export function aprImportTemplateUrl(sectionId: string, year: number): string {
 }
 
 /** 段级年度回顾 Word 报告直链（趋势图+CPK 结论）。 */
-export function aprSectionReportUrl(sectionId: string, year: number): string {
-  return `${APR_BASE}/sections/${sectionId}/report${qs({ year })}`
+export function aprSectionReportUrl(
+  sectionId: string,
+  year: number,
+  includeInactive = false
+): string {
+  return `${APR_BASE}/sections/${sectionId}/report${qs({ year, include_inactive: includeInactive || undefined })}`
 }
 
 /** Excel 批量导入录入值。客户端直传 FormData（Server Action 有 1MB body 限制）。 */

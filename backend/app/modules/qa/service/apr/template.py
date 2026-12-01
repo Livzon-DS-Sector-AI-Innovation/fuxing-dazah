@@ -34,9 +34,6 @@ from app.modules.qa.service.apr.common import (
 )
 from app.platform.identity.models import User
 
-# 列定义的限度字段：改写历史 OOS/OOT 判定，锁定年度有值时冻结。
-_LIMIT_FIELDS = ("spec_min", "spec_max", "oot_min", "oot_max")
-
 
 def _validate_limit_pairs(
     *,
@@ -495,30 +492,35 @@ async def update_item(
     if "nd_policy" in data and data["nd_policy"] is not None:
         data["nd_policy"] = data["nd_policy"].value
     if "value_type" in data and data["value_type"] is not None:
-        new_type = data["value_type"]
-        if new_type != row.value_type and await repo.has_numeric_values(db, item_id):
+        data["value_type"] = (
+            data["value_type"].value
+            if isinstance(data["value_type"], AprValueType)
+            else data["value_type"]
+        )
+    # 值类型换向会改变既有值的解释口径：数值列改文字列会让历史数值失去
+    # 标准限判定；文字列改数值列会把旧文字值按「未检出」计入统计（zero
+    # 口径记 0）。两个方向都在有值时拒绝，引导新建列定义。
+    new_type = data.get("value_type")
+    if new_type is not None and new_type != row.value_type:
+        if (
+            new_type == AprValueType.TEXT.value
+            and await repo.has_numeric_values(db, item_id)
+        ):
             raise AppException(
                 status_code=422,
                 message="该项已录入数值，不能改为文字型；请新建列定义。",
             )
-        data["value_type"] = (
-            new_type.value if isinstance(new_type, AprValueType) else new_type
-        )
-    # 限度（spec/oot）改写历史值的 OOS/OOT 判定：该列在已锁定年度已有
-    # 录入值时冻结限度，改名/单位/排序等其余字段不受影响。
-    touched_limits = {
-        field
-        for field in _LIMIT_FIELDS
-        if field in data and data[field] != getattr(row, field)
-    }
-    if touched_limits and await repo.count_values_in_locked_years(db, item_id):
-        raise AppException(
-            status_code=422,
-            message=(
-                "该列在已锁定年度有录入值，不能修改标准/预警限度"
-                "（会改写历史 OOS/OOT 判定）；请先解锁相关年度。"
-            ),
-        )
+        if (
+            new_type == AprValueType.NUMBER.value
+            and await repo.has_text_values(db, item_id)
+        ):
+            raise AppException(
+                status_code=422,
+                message=(
+                    "该项已录入文字值，不能改为数值型"
+                    "（旧文字值会被按未检出计入统计）；请新建列定义。"
+                ),
+            )
     # PATCH 只带单边限度时 schema 层校验不到，合并现值后兜底一次，
     # 避免落库时撞 CheckConstraint 变 500。
     _validate_limit_pairs(
@@ -537,7 +539,11 @@ async def update_item(
 async def delete_item(
     db: AsyncSession, item_id: uuid.UUID, user: User | None
 ) -> dict[str, Any]:
-    """有历史值时转为停用（保历史可解释），无值时软删。"""
+    """有历史值时转为停用（保历史可解释），无值时软删。
+
+    已锁定年度的历史展示由锁定快照负责，这里的停用/删除只影响后续年度的
+    录入与实时视图，不会改变定稿年度的样子。
+    """
     row = await _get_item_or_404(db, item_id)
     if await repo.count_values_of_item(db, item_id) > 0:
         row.is_active = False

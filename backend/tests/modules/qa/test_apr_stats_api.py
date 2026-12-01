@@ -32,6 +32,7 @@ READ = {"qa:apr:read"}
 MANAGE = READ | {"qa:apr:manage"}
 ENTER = READ | {"qa:apr:enter"}
 EXPORT = READ | {"qa:apr:export"}
+LOCK = READ | {"qa:apr:lock"}
 
 # 表尾统计行完整清单（对齐 qa_year_review STAT_KEYS_CN 22 项 + 未检出透明行）
 FULL_STAT_ROWS = [
@@ -702,6 +703,43 @@ async def test_section_report_docx_smoke() -> None:
         with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
             media = [n for n in zf.namelist() if n.startswith("word/media/")]
         assert media
+
+
+async def test_section_report_uses_lock_snapshot() -> None:
+    """锁定年度报告按快照：锁定后改列名/段名，报告文件名与正文仍是定稿时的名称。"""
+    async with _client(MANAGE | ENTER | EXPORT | LOCK) as (ac, _):
+        seeded = await _seed_report_section(ac)
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{seeded['product']['id']}/2025/lock"
+        )
+        assert resp.status_code == 200, resp.text
+        # 锁定后改名：模板允许调整，但报告必须按快照
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{seeded['ids'][1]}",
+            json={"name_cn": "酸碱度（新）"},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/sections/{seeded['section']['id']}",
+            json={"name": "检验段（新）"},
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await ac.get(
+            f"/api/v1/qa/apr/sections/{seeded['section']['id']}/report?year=2025"
+        )
+        assert resp.status_code == 200, resp.text
+        from urllib.parse import unquote
+
+        filename = unquote(
+            resp.headers["content-disposition"].split("filename*=UTF-8''")[-1]
+        )
+        assert seeded["product"]["name"] in filename
+        assert seeded["section"]["name"] in filename
+        assert "检验段（新）" not in filename
+        text = _read_docx_text(resp.content)
+        assert "酸碱度" in text
+        assert "酸碱度（新）" not in text
 
 
 async def test_section_report_escapes_special_characters() -> None:
