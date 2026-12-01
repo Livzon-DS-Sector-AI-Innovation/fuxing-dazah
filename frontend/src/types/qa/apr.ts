@@ -25,6 +25,10 @@ export interface AprItem {
   id: string
   section_id: string
   code: string
+  /** 多值字段分组 id（同组各取值共用）；空/缺省=单值列（老快照没有该字段）。 */
+  series_group_id?: string | null
+  /** 多值字段的取值名，如 最低/最高/第1次；空/缺省=单值列。 */
+  series_label?: string | null
   group_name: string | null
   category: AprItemCategory
   name_cn: string
@@ -87,6 +91,8 @@ export interface AprTrendPoint {
 
 export interface AprTrendStats {
   count: number
+  /** 有值的批次数（含一批多行时按行计），趋势元信息「N 批 × M 值」用。 */
+  batch_count?: number
   /** 未检出批次数（两种口径都返回，透明口径）。 */
   nd_count?: number
   mean?: number
@@ -112,12 +118,30 @@ export interface AprTrendStats {
   action_min?: number
 }
 
+export type AprTrendPointOrGap = AprTrendPoint | null
+
+export interface AprTrendCategory {
+  batch_id: string
+  batch_no: string
+  seq: number | null
+  year: number
+  row_seq: number
+}
+
+export interface AprTrendSeries {
+  item_id: string
+  label: string
+  /** 与 categories 等长；缺值的批次为 null（图上断点，不补 0）。 */
+  points: AprTrendPointOrGap[]
+}
+
 export interface AprTrend {
   item: AprItem
   section: AprSection
   product: AprProduct
   year: number | null
-  points: AprTrendPoint[]
+  categories: AprTrendCategory[]
+  series: AprTrendSeries[]
   stats: AprTrendStats
 }
 
@@ -211,6 +235,12 @@ export interface AprSectionInput {
   remark?: string | null
 }
 
+/** 多值字段对账的一项：带 id 是现有取值（可改名），不带 id 是新增。 */
+export interface AprSeriesInput {
+  id?: string
+  label: string
+}
+
 export interface AprItemInput {
   section_id: string
   code?: string | null
@@ -219,6 +249,10 @@ export interface AprItemInput {
   name_cn: string
   name_en?: string | null
   value_type?: AprValueType
+  /** 建组用：0 个=单值，2..5 个=多值（仅数值列）。 */
+  series_labels?: string[]
+  /** 编辑多值字段用：完整期望列表（带 id 保留/改名，无 id 新增）。 */
+  series?: AprSeriesInput[]
   unit?: string | null
   spec_text?: string | null
   spec_min?: number | null
@@ -234,9 +268,6 @@ export interface AprItemInput {
   sort_order?: number
   remark?: string | null
 }
-
-/** 批量建列的单行入参（所属段由接口路径给定）。 */
-export type AprItemDraft = Omit<AprItemInput, 'section_id'>
 
 export interface AprBatchInput {
   section_id: string

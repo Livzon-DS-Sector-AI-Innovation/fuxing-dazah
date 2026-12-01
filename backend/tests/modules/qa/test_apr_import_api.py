@@ -208,7 +208,7 @@ async def test_import_template_download_and_auth() -> None:
         flat = [c for r in rows[:6] for c in r if c is not None]
         assert "批号" in flat
         assert "酸碱度" in flat
-        assert "低值 MIN" in flat  # #min 成对列在模板里带 MIN 后缀
+        assert "低值" in flat  # 不再按 code 的 #min 后缀显示；多值由 series_label 决定
         ref = [list(r) for r in wb["已登记批号"].iter_rows(values_only=True)]
         assert any(cell == "DT2501001" for r in ref for cell in r if cell)
     async with _client(READ) as (ac, _):
@@ -703,3 +703,69 @@ async def test_import_replace_keeps_inactive_item_values() -> None:
         vals = await _values(ac, batch["id"])
         assert vals[(legacy["id"], 1)]["value_num"] == pytest.approx(4.1)
         assert vals[(live["id"], 1)]["value_num"] == pytest.approx(4.4)
+
+
+# ───────────────────────── 多值字段导入 ─────────────────────────
+
+
+async def test_import_multi_value_requires_all_columns() -> None:
+    """多值字段模板出 N 列；只给一列在表头阶段拒绝，两列齐全落到对应成员。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        anchor = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            unit="℃",
+            spec_text="26-28℃",
+            spec_min=26.0,
+            spec_max=28.0,
+            series_labels=["最低", "最高"],
+        )
+        resp = await ac.get(
+            f"/api/v1/qa/apr/sections/{section['id']}/import-template",
+            params={"year": 2025},
+        )
+        assert resp.status_code == 200, resp.text
+        wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+        header = list(wb["数据录入"].iter_rows(min_row=2, max_row=2, values_only=True))[0]
+        assert "培养温度（最低）" in header
+        assert "培养温度（最高）" in header
+
+        partial = _xlsx(
+            [["批号", "培养温度（最高）"], ["MV2601001", 27.2]]
+        )
+        resp = await _import(ac, section["id"], partial)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["ok"] is False
+        assert "子值列必须齐全" in _err_texts(data)
+
+        full = _xlsx(
+            [
+                ["批号", "培养温度（最低）", "培养温度（最高）"],
+                ["MV2601001", 26.8, 27.2],
+            ]
+        )
+        resp = await _import(ac, section["id"], full)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["ok"] is True, _err_texts(data)
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        low, high = [
+            item for item in items if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        batches = await ac.get(
+            "/api/v1/qa/apr/batches",
+            params={"section_id": section["id"], "year": 2025},
+        )
+        batch = batches.json()["data"][0]
+        values = await _values(ac, batch["id"])
+        assert values[(low["id"], 1)]["value_num"] == pytest.approx(26.8)
+        assert values[(high["id"], 1)]["value_num"] == pytest.approx(27.2)

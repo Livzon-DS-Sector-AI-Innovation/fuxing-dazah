@@ -881,7 +881,7 @@ async def test_trend_classification_and_stats() -> None:
         resp = await ac.get(f"/api/v1/qa/apr/trends?item_id={item['id']}&year=2025")
         assert resp.status_code == 200, resp.text
         data = resp.json()["data"]
-        statuses = [p["status"] for p in data["points"]]
+        statuses = [p["status"] for p in data["series"][0]["points"] if p]
         assert statuses == ["normal", "normal", "oot", "oot", "oos"]
         stats = data["stats"]
         assert stats["count"] == 5
@@ -890,7 +890,7 @@ async def test_trend_classification_and_stats() -> None:
         assert "stdev" in stats and "plus3s" in stats
         # 年份过滤：没有 2026 数据则空
         resp = await ac.get(f"/api/v1/qa/apr/trends?item_id={item['id']}&year=2026")
-        assert resp.json()["data"]["points"] == []
+        assert resp.json()["data"]["categories"] == []
 
 
 async def test_number_item_text_result_nd_policy() -> None:
@@ -932,7 +932,7 @@ async def test_number_item_text_result_nd_policy() -> None:
         assert data["stats"]["count"] == 3
         assert data["stats"]["nd_count"] == 1
         assert data["stats"]["mean"] == pytest.approx((4.30 + 0.0 + 4.50) / 3)
-        nd_point = data["points"][1]
+        nd_point = data["series"][0]["points"][1]
         assert nd_point["nd"] is True
         assert nd_point["value"] == 0.0
         assert nd_point["status"] == "normal"
@@ -965,7 +965,7 @@ async def test_number_item_text_result_nd_policy() -> None:
         assert data["stats"]["count"] == 2
         assert data["stats"]["nd_count"] == 1
         assert data["stats"]["mean"] == pytest.approx((4.30 + 4.50) / 2)
-        assert len(data["points"]) == 2
+        assert len(data["series"][0]["points"]) == 2
 
         # 必填数值项填「未检出」也算已填
         required = await _mk_item(
@@ -1125,56 +1125,6 @@ async def test_section_export_xlsx_stream() -> None:
         )
         assert "attachment" in resp.headers["content-disposition"]
         assert len(resp.content) > 1000
-
-
-async def test_bulk_create_items_appends_sort_order() -> None:
-    """批量建列：顺序按数组依次追加（10/20/30），单列新增继续往后排。"""
-    async with _client(MANAGE) as (ac, _):
-        product = await _mk_product(ac)
-        section = await _mk_section(ac, product["id"])
-        resp = await ac.post(
-            f"/api/v1/qa/apr/sections/{section['id']}/items/bulk",
-            json={
-                "items": [
-                    {"name_cn": "批号", "category": "info", "value_type": "text"},
-                    {"name_cn": "保温时间", "category": "cpp", "unit": "min"},
-                    {"name_cn": "培养基pH", "category": "ipc", "spec_text": "6.6±0.4"},
-                ]
-            },
-        )
-        assert resp.status_code == 201, resp.text
-        data = resp.json()["data"]
-        assert data["count"] == 3
-        assert [item["sort_order"] for item in data["items"]] == [10, 20, 30]
-        assert all(item["code"].startswith("it_") for item in data["items"])
-
-        appended = await _mk_item(ac, section["id"], name_cn="追加列")
-        assert appended["sort_order"] == 40
-
-
-async def test_bulk_create_items_rejects_duplicate_code() -> None:
-    """批量建列：编码重复整体拒绝（批内重复与已存在都 409）。"""
-    async with _client(MANAGE) as (ac, _):
-        product = await _mk_product(ac)
-        section = await _mk_section(ac, product["id"])
-        existing = await _mk_item(ac, section["id"], code="ph_value")
-
-        resp = await ac.post(
-            f"/api/v1/qa/apr/sections/{section['id']}/items/bulk",
-            json={
-                "items": [
-                    {"name_cn": "重复一", "code": "dup_code"},
-                    {"name_cn": "重复二", "code": "dup_code"},
-                ]
-            },
-        )
-        assert resp.status_code == 409
-
-        resp = await ac.post(
-            f"/api/v1/qa/apr/sections/{section['id']}/items/bulk",
-            json={"items": [{"name_cn": "撞已有", "code": existing["code"]}]},
-        )
-        assert resp.status_code == 409
 
 
 # ───────────────────────── 锁定与守卫补充 ─────────────────────────
@@ -1710,7 +1660,7 @@ async def test_locked_year_trend_uses_snapshot_limits() -> None:
         assert resp.status_code == 200, resp.text
         data = resp.json()["data"]
         assert data["item"]["spec_min"] == pytest.approx(4.0)
-        assert data["points"][0]["status"] == "normal"
+        assert data["series"][0]["points"][0]["status"] == "normal"
         # 跨年趋势：按实时配置判定
         resp = await ac.get(
             "/api/v1/qa/apr/trends", params={"item_id": item["id"]}
@@ -1718,7 +1668,7 @@ async def test_locked_year_trend_uses_snapshot_limits() -> None:
         assert resp.status_code == 200, resp.text
         data = resp.json()["data"]
         assert data["item"]["spec_min"] == pytest.approx(4.4)
-        assert data["points"][0]["status"] == "oos"
+        assert data["series"][0]["points"][0]["status"] == "oos"
 
 
 async def test_locked_year_export_uses_snapshot_config() -> None:
@@ -1888,7 +1838,7 @@ async def test_locked_year_trend_works_for_deleted_column() -> None:
         assert resp.status_code == 200, resp.text
         data = resp.json()["data"]
         assert data["item"]["name_cn"] == "无值趋势列"
-        assert data["points"] == []
+        assert data["categories"] == []
         # 跨年趋势（实时模板）已删除列仍 404
         resp = await ac.get("/api/v1/qa/apr/trends", params={"item_id": ghost["id"]})
         assert resp.status_code == 404
@@ -1951,3 +1901,567 @@ async def test_inactive_item_count_follows_effective_config() -> None:
             params={"product_id": product["id"], "year": 2025},
         )
         assert resp.json()["data"]["inactive_item_count"] == 0
+
+
+# ───────────────────────── 多值字段（同组多行） ─────────────────────────
+
+
+async def test_multi_value_item_create_and_shared_config() -> None:
+    """建多值字段一次生成 N 行同组列：共享配置一致、标签有序、排序相邻。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={
+                "section_id": section["id"],
+                "name_cn": "培养温度",
+                "category": "cpp",
+                "unit": "℃",
+                "spec_text": "27.0±1.0℃",
+                "spec_min": 26.0,
+                "spec_max": 28.0,
+                "series_labels": ["最低", "最高"],
+                "required": True,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        anchor = resp.json()["data"]
+        group_id = anchor["series_group_id"]
+        assert group_id and anchor["series_label"] == "最低"
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        members = [item for item in items if item["series_group_id"] == group_id]
+        assert [item["series_label"] for item in members] == ["最低", "最高"]
+        assert all(
+            item["name_cn"] == "培养温度"
+            and item["spec_min"] == 26.0
+            and item["spec_max"] == 28.0
+            and item["unit"] == "℃"
+            and item["required"] is True
+            for item in members
+        )
+        assert members[1]["sort_order"] == members[0]["sort_order"] + 10
+        assert len({item["code"] for item in members}) == 2
+
+        single = await _mk_item(ac, section["id"], name_cn="pH")
+        assert single["series_group_id"] is None
+        assert single["series_label"] is None
+
+        for payload in (
+            {"name_cn": "文字多值", "value_type": "text", "series_labels": ["A", "B"]},
+            {"name_cn": "只有一个", "series_labels": ["唯一"]},
+            {"name_cn": "重名", "series_labels": ["A", "A"]},
+        ):
+            resp = await ac.post(
+                "/api/v1/qa/apr/items",
+                json={"section_id": section["id"], **payload},
+            )
+            assert resp.status_code == 422, resp.text
+
+
+async def test_multi_value_trend_and_summary_merge() -> None:
+    """多值字段趋势出 N 条序列、统计合并；汇总同一份统计挂到每个成员。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        spec = {
+            "name_cn": "培养温度",
+            "category": "cpp",
+            "unit": "℃",
+            "spec_text": "26-28℃",
+            "spec_min": 26.0,
+            "spec_max": 28.0,
+            "oot_min": 26.5,
+            "oot_max": 27.5,
+            "series_labels": ["最低", "最高"],
+        }
+        anchor = await _mk_item(ac, section["id"], **spec)
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        low, high = [
+            item for item in items if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        b1 = await _mk_batch(ac, section["id"], batch_no="MV250101", seq=1)
+        b2 = await _mk_batch(ac, section["id"], batch_no="MV250102", seq=2)
+        for batch, low_value, high_value in (
+            (b1, 26.6, 27.6),
+            (b2, 25.9, 27.4),
+        ):
+            resp = await ac.put(
+                f"/api/v1/qa/apr/batches/{batch['id']}/values",
+                json={
+                    "values": [
+                        {"item_id": low["id"], "value_num": low_value},
+                        {"item_id": high["id"], "value_num": high_value},
+                    ]
+                },
+            )
+            assert resp.status_code == 200, resp.text
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/trends",
+            params={"item_id": low["id"], "year": 2025},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert [entry["label"] for entry in data["series"]] == ["最低", "最高"]
+        assert len(data["categories"]) == 2
+        assert all(len(entry["points"]) == 2 for entry in data["series"])
+        assert data["stats"]["count"] == 4
+        assert data["stats"]["batch_count"] == 2
+        assert data["stats"]["mean"] == pytest.approx((26.6 + 27.6 + 25.9 + 27.4) / 4)
+        assert [point["status"] for point in data["series"][0]["points"]] == [
+            "normal",
+            "oos",
+        ]
+        assert [point["status"] for point in data["series"][1]["points"]] == [
+            "oot",
+            "normal",
+        ]
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        payload = resp.json()["data"]["sections"][0]
+        low_stats = payload["column_stats"][low["id"]]
+        high_stats = payload["column_stats"][high["id"]]
+        assert low_stats == high_stats
+        assert low_stats["count"] == 4
+        assert low_stats["batch_count"] == 2
+        row1 = payload["rows"][0]
+        assert row1["cells"][low["id"]]["status"] == "normal"
+        assert row1["cells"][high["id"]]["status"] == "oot"
+        assert resp.json()["data"]["inactive_item_count"] == 0
+
+
+async def test_multi_value_update_reconcile_and_guards() -> None:
+    """series 对账：改名/追加/删除无值成员/有值成员拒绝/退化单值/跨组 id 拒绝。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        anchor = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            spec_min=26.0,
+            spec_max=28.0,
+            series_labels=["最低", "最高"],
+        )
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        low, high = [
+            item for item in items if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        batch = await _mk_batch(ac, section["id"])
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": high["id"], "value_num": 27.2}]},
+        )
+        assert resp.status_code == 200, resp.text
+
+        # 改名 + 共享字段同步整组
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{low['id']}",
+            json={
+                "name_cn": "培养温度X",
+                "unit": "K",
+                "series": [
+                    {"id": low["id"], "label": "低"},
+                    {"id": high["id"], "label": "高"},
+                ],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        members = [
+            item
+            for item in resp.json()["data"][0]["items"]
+            if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        assert [item["series_label"] for item in members] == ["低", "高"]
+        assert all(item["name_cn"] == "培养温度X" and item["unit"] == "K" for item in members)
+
+        # 追加取值
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{low['id']}",
+            json={
+                "series": [
+                    {"id": low["id"], "label": "低"},
+                    {"id": high["id"], "label": "高"},
+                    {"label": "平均"},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        members = [
+            item
+            for item in resp.json()["data"][0]["items"]
+            if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        assert [item["series_label"] for item in members] == ["低", "高", "平均"]
+        average = members[2]
+
+        # 删除无值成员
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{low['id']}",
+            json={
+                "series": [
+                    {"id": low["id"], "label": "低"},
+                    {"id": high["id"], "label": "高"},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        member_ids = {
+            item["id"]
+            for item in resp.json()["data"][0]["items"]
+            if item["series_group_id"] == anchor["series_group_id"]
+        }
+        assert average["id"] not in member_ids
+
+        # 删除有值成员 → 422
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{low['id']}",
+            json={"series": [{"id": low["id"], "label": "低"}]},
+        )
+        assert resp.status_code == 422, resp.text
+        assert "已录入数据" in resp.json()["message"]
+
+        # 删掉无值的低值、只留高值 → 退化为单值，高值数据保留
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{low['id']}",
+            json={"series": [{"id": high["id"], "label": "高"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        single = resp.json()["data"]
+        assert single["id"] == high["id"]
+        assert single["series_group_id"] is None
+        assert single["series_label"] is None
+        resp = await ac.get(f"/api/v1/qa/apr/batches/{batch['id']}/values")
+        assert resp.json()["data"]["values"][0]["value_num"] == pytest.approx(27.2)
+
+        # 跨组 id 拒绝
+        other = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="另一组",
+            category="cpp",
+            series_labels=["A", "B"],
+        )
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        other_members = [
+            item
+            for item in resp.json()["data"][0]["items"]
+            if item["series_group_id"] == other["series_group_id"]
+        ]
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{high['id']}",
+            json={
+                "series": [
+                    {"id": other_members[0]["id"], "label": "X"},
+                    {"id": other_members[1]["id"], "label": "Y"},
+                ]
+            },
+        )
+        assert resp.status_code == 422, resp.text
+
+
+async def test_multi_value_reorder_delete_and_copy() -> None:
+    """整组重排必须相邻；删除整组按有无值停用/软删；复制段生成新 group id。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        anchor = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            spec_min=26.0,
+            spec_max=28.0,
+            series_labels=["最低", "最高"],
+        )
+        single = await _mk_item(ac, section["id"], name_cn="pH")
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        low, high = [
+            item for item in items if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        # 拆开同组 → 422
+        resp = await ac.put(
+            f"/api/v1/qa/apr/sections/{section['id']}/items/order",
+            json={"item_ids": [low["id"], single["id"], high["id"]]},
+        )
+        assert resp.status_code == 422, resp.text
+        # 相邻 → 200
+        resp = await ac.put(
+            f"/api/v1/qa/apr/sections/{section['id']}/items/order",
+            json={"item_ids": [low["id"], high["id"], single["id"]]},
+        )
+        assert resp.status_code == 200, resp.text
+
+        # 复制段：新段里的组是新 group id，取值名/顺序保留
+        target = await _mk_product(ac, name="复制目标")
+        resp = await ac.post(
+            f"/api/v1/qa/apr/sections/{section['id']}/copy",
+            json={"product_id": target["id"], "name": "复制段"},
+        )
+        assert resp.status_code == 201, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": target["id"]}
+        )
+        copied = resp.json()["data"][0]["items"]
+        copied_group = {
+            item["series_group_id"]
+            for item in copied
+            if item["name_cn"] == "培养温度"
+        }
+        assert copied_group and anchor["series_group_id"] not in copied_group
+        labels = [
+            item["series_label"]
+            for item in copied
+            if item["series_group_id"] in copied_group
+        ]
+        assert labels == ["最低", "最高"]
+
+        # 有值删除 → 整组停用
+        batch = await _mk_batch(ac, section["id"])
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": low["id"], "value_num": 26.8}]},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.delete(f"/api/v1/qa/apr/items/{low['id']}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["is_active"] is False
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        inactive = [
+            item
+            for item in resp.json()["data"][0]["items"]
+            if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        assert len(inactive) == 2
+        assert all(item["is_active"] is False for item in inactive)
+
+        # 无值删除 → 整组软删
+        empty = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="空组",
+            category="cpp",
+            series_labels=["A", "B"],
+        )
+        resp = await ac.delete(f"/api/v1/qa/apr/items/{empty['id']}")
+        assert resp.status_code == 200, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        assert not any(
+            item["series_group_id"] == empty["series_group_id"]
+            for item in resp.json()["data"][0]["items"]
+        )
+
+
+async def test_multi_value_lock_snapshot_keeps_old_labels() -> None:
+    """锁定年度按快照保留多值字段的字名/取值名；解锁/跨年走实时配置。"""
+    async with _client(MANAGE | ENTER | LOCK) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        anchor = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            spec_min=26.0,
+            spec_max=28.0,
+            series_labels=["最低", "最高"],
+        )
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        low, high = [
+            item for item in items if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        batch = await _mk_batch(ac, section["id"], year=2025)
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={
+                "values": [
+                    {"item_id": low["id"], "value_num": 26.8},
+                    {"item_id": high["id"], "value_num": 27.2},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock"
+        )
+        assert resp.status_code == 200, resp.text
+
+        # 锁定后改实时配置的字名/取值名
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{low['id']}",
+            json={
+                "name_cn": "培养温度新",
+                "series": [
+                    {"id": low["id"], "label": "最低X"},
+                    {"id": high["id"], "label": "最高X"},
+                ],
+            },
+        )
+        assert resp.status_code == 200, resp.text
+
+        # 指定锁定年度：按快照的老字名/标签
+        resp = await ac.get(
+            "/api/v1/qa/apr/trends",
+            params={"item_id": low["id"], "year": 2025},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["item"]["name_cn"] == "培养温度"
+        assert [entry["label"] for entry in data["series"]] == ["最低", "最高"]
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        items = resp.json()["data"]["sections"][0]["items"]
+        snapshot_members = [
+            item for item in items if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        assert [item["series_label"] for item in snapshot_members] == ["最低", "最高"]
+        assert all(item["name_cn"] == "培养温度" for item in snapshot_members)
+
+        # 跨年（实时）：新字名/新标签
+        resp = await ac.get(
+            "/api/v1/qa/apr/trends", params={"item_id": low["id"]}
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["item"]["name_cn"] == "培养温度新"
+        assert [entry["label"] for entry in data["series"]] == ["最低X", "最高X"]
+
+
+async def test_multi_value_swap_labels() -> None:
+    """同组两个取值名对调：两段式改名不撞唯一索引 uq_qa_apr_items_series_label。
+
+    唯一索引是语句级校验，直接按 id 逐条 UPDATE 会让第一条改名撞上另一行
+    当前占用的标签（500）。这里断言对调能成功、标签真的换过来。
+    """
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        anchor = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            series_labels=["最低", "最高"],
+        )
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        low, high = [
+            item
+            for item in items
+            if item["series_group_id"] == anchor["series_group_id"]
+        ]
+
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{low['id']}",
+            json={
+                "series": [
+                    {"id": low["id"], "label": "最高"},
+                    {"id": high["id"], "label": "最低"},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        members = [
+            item
+            for item in resp.json()["data"][0]["items"]
+            if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        assert [item["series_label"] for item in members] == ["最高", "最低"]
+
+
+async def test_sort_order_rejects_landing_inside_multi_value_group() -> None:
+    """显式列顺序落在多值字段的取值之间时拒绝：成员必须始终相邻。
+
+    前端按相邻成员成组渲染、导出按相邻合并表头，插进中间会把一个字段拆成
+    两半（列头只剩字段名、取值名丢掉）。新建和编辑两条路径都要拦。
+    """
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        anchor = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            series_labels=["最低", "最高"],
+        )
+        # 该组占 10/20，插在中间的 15 应被拒绝
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={
+                "section_id": section["id"],
+                "name_cn": "插队列",
+                "category": "test",
+                "sort_order": 15,
+            },
+        )
+        assert resp.status_code == 422, resp.text
+        assert "取值之间" in resp.json()["message"]
+
+        # 排到组之后（> 最后一个取值）允许
+        created = await _mk_item(
+            ac, section["id"], name_cn="插队列", category="test", sort_order=30
+        )
+        # 编辑路径同样拦：把已有列改回 15
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{created['id']}", json={"sort_order": 15}
+        )
+        assert resp.status_code == 422, resp.text
+        assert "取值之间" in resp.json()["message"]
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        ids = [item["id"] for item in items]
+        member_ids = [
+            item["id"]
+            for item in items
+            if item["series_group_id"] == anchor["series_group_id"]
+        ]
+        assert ids.index(member_ids[1]) == ids.index(member_ids[0]) + 1

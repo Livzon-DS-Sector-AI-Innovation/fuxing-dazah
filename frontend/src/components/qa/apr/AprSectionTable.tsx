@@ -7,6 +7,7 @@ import clsx from 'clsx'
 import { LineChartOutlined } from '@ant-design/icons'
 import { EmptyState } from '@/components/qa/deviation/shared'
 import type { AprItem, AprSummaryRow, AprSummarySection, AprTrendStats } from '@/types/qa'
+import { groupSeriesItems, type AprFieldGroup } from './AprEntryShared'
 import { AprChromeStyles, AprValue } from './AprChrome'
 
 /** 汇总表格子里给越界清单跳转用的 DOM id（section + 批号 + 行号 + 指标唯一）。 */
@@ -53,58 +54,64 @@ function toSingleLine(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, '')
 }
 
-/** 相邻同 group_name 的列聚合成一级表头（columnGroup）。 */
+/** 相邻同 group_name 的字段聚合成一级表头；多值字段再按取值拆子列。 */
 function buildItemColumns(
   section: AprSummarySection,
   onTrend: (item: AprItem) => void,
   flashCellId: string | null,
 ): ColumnsType<AprSummaryRow> {
   const items = section.items
-  const leaf = (item: AprItem, groupStart: boolean): ColumnType<AprSummaryRow> => {
-    const numeric = item.value_type === 'number'
-    // 停用列只在「含停用列」视图出现：整列压暗一档 + 列头标记，避免和现行列混读。
+
+  const header = (item: AprItem) => (
+    <div className={AprChromeStyles.colHead}>
+      <div className={AprChromeStyles.colNameRow}>
+        <span className={AprChromeStyles.colName}>{item.name_cn}</span>
+        {item.trend_enabled && item.value_type === 'number' && (
+          <Tooltip title={`看 ${item.name_cn} 随批次的走势`}>
+            <button
+              type="button"
+              className={AprChromeStyles.trendButton}
+              aria-label={`看 ${item.name_cn} 的趋势`}
+              onClick={(e) => {
+                e.stopPropagation()
+                onTrend(item)
+              }}
+            >
+              <LineChartOutlined />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      <div
+        className={AprChromeStyles.colSpec}
+        title={item.spec_text || item.unit || undefined}
+      >
+        {item.spec_text || (item.unit ?? '')}
+      </div>
+      {!item.is_active && (
+        <div className={AprChromeStyles.colFlagRow}>
+          <Tooltip title="该字段已停用：不可再录入，仅展示历史值">
+            <span className={AprChromeStyles.colFlag}>停用</span>
+          </Tooltip>
+        </div>
+      )}
+    </div>
+  )
+
+  const leaf = (
+    item: AprItem,
+    groupStart: boolean,
+    slotLabel?: string | null,
+  ): ColumnType<AprSummaryRow> => {
     const inactive = !item.is_active
     return {
       key: item.id,
-      title: (
-        <div className={AprChromeStyles.colHead}>
-          <div className={AprChromeStyles.colNameRow}>
-            <span className={AprChromeStyles.colName}>
-              {item.name_cn}
-              {item.code.endsWith('#min') ? ' MIN' : item.code.endsWith('#max') ? ' MAX' : ''}
-            </span>
-            {item.trend_enabled && numeric && (
-              <Tooltip title={`看 ${item.name_cn} 随批次的走势`}>
-                <button
-                  type="button"
-                  className={AprChromeStyles.trendButton}
-                  aria-label={`看 ${item.name_cn} 的趋势`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onTrend(item)
-                  }}
-                >
-                  <LineChartOutlined />
-                </button>
-              </Tooltip>
-            )}
-          </div>
-          <div
-            className={AprChromeStyles.colSpec}
-            title={item.spec_text || item.unit || undefined}
-          >
-            {item.spec_text || (item.unit ?? '')}
-          </div>
-          {inactive && (
-            <div className={AprChromeStyles.colFlagRow}>
-              <Tooltip title="该列已停用：不可再录入，仅展示历史值">
-                <span className={AprChromeStyles.colFlag}>停用</span>
-              </Tooltip>
-            </div>
-          )}
-        </div>
+      title: slotLabel ? (
+        <span className={AprChromeStyles.colName}>{slotLabel}</span>
+      ) : (
+        header(item)
       ),
-      width: 128,
+      width: slotLabel ? 112 : 128,
       // 汇总矩阵按列读：文字判定与数值都居中，纵向扫列时不会左右跳。
       align: 'center',
       // 组界只画在组与组之间；第一组紧贴冻结批号列，加线会和冻结列阴影叠成双线。
@@ -147,26 +154,51 @@ function buildItemColumns(
     }
   }
 
+  const fieldColumn = (
+    field: AprFieldGroup,
+    groupStart: boolean,
+  ): ColumnsType<AprSummaryRow>[number] => {
+    const anchor = field.anchor
+    if (!field.multi) return leaf(anchor, groupStart)
+    const inactive = !anchor.is_active
+    return {
+      key: field.key,
+      title: header(anchor),
+      align: 'center',
+      onHeaderCell: () => ({
+        className:
+          clsx(groupStart && AprChromeStyles.groupStart, inactive && AprChromeStyles.colInactiveHead) ||
+          undefined,
+      }),
+      children: field.members.map((member, index) =>
+        leaf(member, groupStart && index === 0, member.series_label ?? member.name_cn),
+      ),
+    }
+  }
+
+  const fields = groupSeriesItems(items)
   const columns: ColumnsType<AprSummaryRow> = []
   let i = 0
-  while (i < items.length) {
-    const group = items[i].group_name
+  while (i < fields.length) {
+    const group = fields[i].anchor.group_name
     if (group) {
       const groupStart = i > 0
       let j = i
-      while (j < items.length && items[j].group_name === group) j++
-      // 单列组也保留组名：分组是模板里的结构，不能因为只有一列就被铺平
+      while (j < fields.length && fields[j].anchor.group_name === group) j++
+      // 单字段组也保留组名：分组是模板里的结构，不能因为只有一列就被铺平
       columns.push({
         title: group,
         onHeaderCell: () => ({
           className: clsx(AprChromeStyles.groupHeadCell, groupStart && AprChromeStyles.groupStart),
         }),
-        children: items.slice(i, j).map((item, index) => leaf(item, groupStart && index === 0)),
+        children: fields
+          .slice(i, j)
+          .map((field, index) => fieldColumn(field, groupStart && index === 0)),
       })
       i = j
       continue
     }
-    columns.push(leaf(items[i], false))
+    columns.push(fieldColumn(fields[i], false))
     i++
   }
   return columns
@@ -186,6 +218,7 @@ export function SectionTable({
   const scrollY =
     section.rows.length > TABLE_INNER_SCROLL_MIN_ROWS ? TABLE_SCROLL_Y : undefined
   const [showAllStats, setShowAllStats] = useState(() => !scrollY)
+  const fields = groupSeriesItems(section.items)
   const baseColumns: ColumnsType<AprSummaryRow> = [
     // 序号只是行号：seq 仅用于排序（含导出），不在矩阵里露出，避免和行号混成两种口径。
     {
@@ -264,28 +297,36 @@ export function SectionTable({
                   <Table.Summary.Cell index={0} colSpan={labelSpan}>
                     <span className={AprChromeStyles.statLabel}>{label}</span>
                   </Table.Summary.Cell>
-                  {section.items.map((item, index) => {
-                    const value =
-                      source === 'item'
-                        ? item[key as 'spec_min' | 'spec_max']
-                        : section.column_stats[item.id]?.[key as keyof AprTrendStats]
-                    const display = fmtStat(item, value)
-                    return (
-                      <Table.Summary.Cell
-                        key={item.id}
-                        index={labelSpan + index}
-                        // 与数据列同轴居中；N/A 和数值都落在列中心。
-                        align="center"
-                        className={
-                          item.is_active ? undefined : AprChromeStyles.colInactiveCell
-                        }
-                      >
-                        <span className={clsx(AprChromeStyles.num, AprChromeStyles.statValue)}>
-                          {display}
-                        </span>
-                      </Table.Summary.Cell>
-                    )
-                  })}
+                  {(() => {
+                    let columnIndex = labelSpan
+                    return fields.map((field) => {
+                      const item = field.anchor
+                      const value =
+                        source === 'item'
+                          ? item[key as 'spec_min' | 'spec_max']
+                          : section.column_stats[item.id]?.[key as keyof AprTrendStats]
+                      const display = fmtStat(item, value)
+                      const span = field.members.length
+                      const cell = (
+                        <Table.Summary.Cell
+                          key={field.key}
+                          index={columnIndex}
+                          colSpan={span}
+                          // 与数据列同轴居中；N/A 和数值都落在列中心。
+                          align="center"
+                          className={
+                            item.is_active ? undefined : AprChromeStyles.colInactiveCell
+                          }
+                        >
+                          <span className={clsx(AprChromeStyles.num, AprChromeStyles.statValue)}>
+                            {display}
+                          </span>
+                        </Table.Summary.Cell>
+                      )
+                      columnIndex += span
+                      return cell
+                    })
+                  })()}
                 </Table.Summary.Row>
               ))}
               {hasNd && (
@@ -293,20 +334,30 @@ export function SectionTable({
                   <Table.Summary.Cell index={0} colSpan={labelSpan}>
                     <span className={AprChromeStyles.statLabel}>未检出</span>
                   </Table.Summary.Cell>
-                  {section.items.map((item, index) => (
-                    <Table.Summary.Cell
-                      key={item.id}
-                      index={labelSpan + index}
-                      align="center"
-                      className={
-                        item.is_active ? undefined : AprChromeStyles.colInactiveCell
-                      }
-                    >
-                      <span className={AprChromeStyles.statNote}>
-                        {ndOf(item) > 0 ? `${ndOf(item)} 批` : ''}
-                      </span>
-                    </Table.Summary.Cell>
-                  ))}
+                  {(() => {
+                    let columnIndex = labelSpan
+                    return fields.map((field) => {
+                      const item = field.anchor
+                      const span = field.members.length
+                      const cell = (
+                        <Table.Summary.Cell
+                          key={field.key}
+                          index={columnIndex}
+                          colSpan={span}
+                          align="center"
+                          className={
+                            item.is_active ? undefined : AprChromeStyles.colInactiveCell
+                          }
+                        >
+                          <span className={AprChromeStyles.statNote}>
+                            {ndOf(item) > 0 ? `${ndOf(item)} 批` : ''}
+                          </span>
+                        </Table.Summary.Cell>
+                      )
+                      columnIndex += span
+                      return cell
+                    })
+                  })()}
                 </Table.Summary.Row>
               )}
             </Table.Summary>

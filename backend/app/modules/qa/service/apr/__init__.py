@@ -1,20 +1,22 @@
 """QA 年度产品回顾（PQR）业务编排：模板配置 / 批次录入 / 趋势 / 汇总 / 年度锁定。
 
-按域拆成子模块（common/template/entry/analysis/export/excel_import/lock），
-对外整包 re-export——api 层仍以 ``service.apr.X`` 方式调用，导入面由
-test_package_surface 兜底。
+按域拆成子模块（common/template/entry/analysis/export/excel_import/report/
+lock/snapshot），对外整包 re-export——api 层仍以 ``service.apr.X`` 方式调用，
+导入面由 test_package_surface 兜底。
 
 领域口径（全模块一致）：
 - 统计量（均值/极值/±3σ）一律本层查询时计算；数值列允许录入文字结果
   （未检出等），原始记录保留文字，统计口径由列定义 nd_policy 决定。
 - 值保存为全量替换（硬删+插入）；Excel 导入另有 merge（非空覆盖）模式。
-- 锁定口径：产品×年度 locked 后拦截批次与值的全部写操作；列定义的限度
-  （spec/oot）在锁定年度已有录入值时同样冻结（防改写历史 OOS/OOT 判定），
-  其余模板字段（名称/单位/排序等）不随年度锁定。
+- 锁定口径：产品×年度 locked 后拦截批次与值的全部写操作；锁定瞬间保存
+  模板配置快照，历年回顾/导出/报告按快照渲染，之后模板怎么调整都不改写
+  历史（多值字段的取值名也随快照冻结）。
 """
 
 from app.modules.qa.service.apr.analysis import (
     MIN_STATS_SAMPLES,
+    align_series,
+    build_series_payload,
     build_trend_points,
     classify_point,
     compute_column_stats,
@@ -52,8 +54,14 @@ from app.modules.qa.service.apr.report import (
     build_report_rows,
     build_section_report,
 )
+from app.modules.qa.service.apr.snapshot import (
+    build_config_snapshot,
+    find_snapshot_series,
+    load_config,
+    load_section_config,
+    snapshot_of,
+)
 from app.modules.qa.service.apr.template import (
-    bulk_create_items,
     copy_section,
     copy_template,
     create_item,
@@ -76,13 +84,15 @@ __all__ = [
     "APR_LOG_ACTION_IMPORTED",
     "APR_LOG_ACTION_SAVED",
     "MIN_STATS_SAMPLES",
+    "align_series",
     "batch_values",
+    "build_config_snapshot",
     "build_export_workbook",
     "build_import_template",
     "build_report_rows",
     "build_section_export",
     "build_section_report",
-    "bulk_create_items",
+    "build_series_payload",
     "build_trend_points",
     "classify_point",
     "compute_column_stats",
@@ -96,15 +106,19 @@ __all__ = [
     "delete_item",
     "delete_product",
     "delete_section",
+    "find_snapshot_series",
     "get_cpk_level",
     "import_section_values",
     "list_annual_reviews",
     "list_batches",
     "list_products",
     "list_sections",
+    "load_config",
+    "load_section_config",
     "reorder_items",
     "save_batch_values",
     "set_annual_review_lock",
+    "snapshot_of",
     "summary",
     "trend",
     "update_batch",

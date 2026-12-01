@@ -49,6 +49,7 @@ import {
 import { confirmAsync, DATA_KIND_LABEL } from './AprConfigShared'
 import { AprExceptions, collectExceptions, type AprException } from './AprExceptions'
 import { SectionTable, cellDomId } from './AprSectionTable'
+import { groupSeriesItems } from './AprEntryShared'
 
 // ═════════════════════════ 页面 ═════════════════════════
 
@@ -313,13 +314,13 @@ export function AprSummaryPage() {
               ]}
             />
             {showInactiveToggle && (
-              <Tooltip title="停用列已不可录入，勾选后只读展示其历史值；导出/报告同口径">
+              <Tooltip title="停用字段已不可录入，勾选后只读展示其历史值；导出/报告同口径">
                 <Checkbox
                   className={AprChromeStyles.scopeCheck}
                   checked={includeInactive}
                   onChange={(event) => handleIncludeInactiveChange(event.target.checked)}
                 >
-                  含停用列
+                  含停用字段
                 </Checkbox>
               </Tooltip>
             )}
@@ -419,7 +420,7 @@ export function AprSummaryPage() {
                   `${batchCount} 行批值`,
                   missingCount > 0 ? `${missingCount} 个必填格未填` : false,
                   dataKind === 'all' ? '生产与检验' : DATA_KIND_LABEL[dataKind as 'production' | 'inspection'],
-                  includeInactive ? '含停用列（只读）' : false,
+                  includeInactive ? '含停用字段（只读）' : false,
                   summary?.locked ? '按锁定快照展示' : false,
                 ]}
               />
@@ -427,7 +428,7 @@ export function AprSummaryPage() {
             footer={
               <span>
                 列头「趋势」看单指标随批次的走势；越界值带语义色，OOS 红、OOT 橙。
-                {includeInactive && ' 灰底列为已停用项，仅展示历史值，不可再录入。'}
+                {includeInactive && ' 灰底字段为已停用项，仅展示历史值，不可再录入。'}
                 {summary?.locked && ' 本年度已定稿，按锁定时的模板快照展示，模板后续调整不影响历史。'}
               </span>
             }
@@ -453,10 +454,10 @@ export function AprSummaryPage() {
                       section.market,
                       section.multi_row ? '一批多行' : '一批一行',
                       `${section.rows.length} 批`,
-                      `${section.items.length} 个质量属性`,
+                      `${groupSeriesItems(section.items).length} 个质量属性`,
                       includeInactive &&
                         section.items.some((item) => !item.is_active) &&
-                        `含 ${section.items.filter((item) => !item.is_active).length} 个停用列`,
+                        `含 ${groupSeriesItems(section.items.filter((item) => !item.is_active)).length} 个停用字段`,
                     ]}
                   />
                 }
@@ -464,7 +465,7 @@ export function AprSummaryPage() {
                   canExport ? (
                     <Space size={6}>
                       <Tooltip
-                        title={`下载 ${section.name} ${year} 汇总（模板数据 + 全量统计${includeInactive ? '，含停用列' : ''}）`}
+                        title={`下载 ${section.name} ${year} 汇总（模板数据 + 全量统计${includeInactive ? '，含停用字段' : ''}）`}
                       >
                         <Button
                           size="small"
@@ -475,7 +476,7 @@ export function AprSummaryPage() {
                         </Button>
                       </Tooltip>
                       <Tooltip
-                        title={`下载 ${section.name} ${year} 年度回顾 Word 报告（趋势图 + CPK 结论${includeInactive ? '，含停用列' : ''}）`}
+                        title={`下载 ${section.name} ${year} 年度回顾 Word 报告（趋势图 + CPK 结论${includeInactive ? '，含停用字段' : ''}）`}
                       >
                         <Button
                           size="small"

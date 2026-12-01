@@ -21,6 +21,7 @@ from app.modules.qa.service.apr.common import (
     APR_LOG_ACTION_BATCH_DELETED,
     _actor_id,
     _batch_dict,
+    _display_name,
     _ensure_year_open,
     _get_batch_or_404,
     _get_product_or_404,
@@ -245,7 +246,7 @@ async def save_batch_values(
         if key in seen:
             raise AppException(
                 status_code=422,
-                message=f"列「{item.name_cn}」第 {v.row_seq} 行重复提交。",
+                message=f"列「{_display_name(item)}」第 {v.row_seq} 行重复提交。",
             )
         seen.add(key)
         if v.value_num is None and v.value_text is None and not v.remark:
@@ -258,7 +259,7 @@ async def save_batch_values(
                 raise AppException(
                     status_code=422,
                     message=(
-                        f"列「{item.name_cn}」为数值型，"
+                        f"列「{_display_name(item)}」为数值型，"
                         "须填写数值或文字结果（如 未检出）。"
                     ),
                 )
@@ -268,7 +269,7 @@ async def save_batch_values(
                     raise AppException(
                         status_code=422,
                         message=(
-                            f"列「{item.name_cn}」为数值型，"
+                            f"列「{_display_name(item)}」为数值型，"
                             f"{_quick_values_hint(item.quick_values)}"
                         ),
                     )
@@ -287,7 +288,7 @@ async def save_batch_values(
             if v.value_text is None:
                 raise AppException(
                     status_code=422,
-                    message=f"列「{item.name_cn}」为文字型，必须填写文字结果。",
+                    message=f"列「{_display_name(item)}」为文字型，必须填写文字结果。",
                 )
             rows.append(
                 {
@@ -314,9 +315,9 @@ async def save_batch_values(
                 if (item.id, row_seq) in filled:
                     continue
                 missing.append(
-                    f"第 {row_seq} 行「{item.name_cn}」"
+                    f"第 {row_seq} 行「{_display_name(item)}」"
                     if section.multi_row
-                    else f"「{item.name_cn}」"
+                    else f"「{_display_name(item)}」"
                 )
         if missing:
             raise AppException(

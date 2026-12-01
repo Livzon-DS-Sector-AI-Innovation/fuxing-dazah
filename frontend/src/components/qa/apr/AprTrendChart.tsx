@@ -60,7 +60,13 @@ type LegendItem = {
   border?: 'solid' | 'dashed' | 'dotted'
 }
 
-/** 单列趋势图：批次折线 + 标准/OOT/均值参考线（与导出报告同口径，恒画），OOS/OOT 点分色。 */
+function categoryLabel(category: AprTrend['categories'][number]): string {
+  return category.row_seq > 1
+    ? `${category.batch_no}·${category.row_seq}`
+    : category.batch_no
+}
+
+/** 单字段趋势图：多值字段画 N 条曲线，共用标准/OOT/均值参考线（与 Word 同口径）。 */
 export function AprTrendChart({
   trend,
   loading = false,
@@ -75,11 +81,14 @@ export function AprTrendChart({
   height?: number
 }) {
   const chart = useMemo(() => {
-    if (!trend || trend.points.length === 0) return null
-    const { item, stats, points } = trend
-    const values = points.map((p) => p.value)
+    if (!trend) return null
+    const { item, stats, categories, series } = trend
+    const points = series.flatMap((entry) => entry.points).filter((point) => point != null)
+    if (categories.length === 0 || points.length === 0) return null
+    const values = points.map((point) => point!.value)
     const dataMin = Math.min(...values)
     const dataMax = Math.max(...values)
+    const multi = series.length > 1
 
     // 标准/OOT/均值参考线与导出报告同口径：配置了就恒画（不做贴近过滤），
     // y 轴范围随之扩展到限度线——两边看到的图一致。
@@ -157,15 +166,56 @@ export function AprTrendChart({
     const axisFloor = Math.floor(rawMin / axisStep) * axisStep
     const axisCeil = Math.ceil(rawMax / axisStep) * axisStep
 
-    const many = points.length > 15
-    const sparse = points.length > 8
-    const showYear = new Set(points.map((p) => p.year)).size > 1
+    const many = categories.length > 15
+    const sparse = categories.length > 8
+    const showYear = new Set(categories.map((category) => category.year)).size > 1
     // 38 个长批号全标必然叠在一起；按弹窗宽度定标签数量，每隔几个标一次，悬停仍能看全量。
     const viewport = typeof window === 'undefined' ? 1440 : window.innerWidth
     const chartWidth = Math.min(1180, viewport - 32) - 96
     const targetLabels = Math.max(3, Math.min(8, Math.floor(chartWidth / 110)))
-    const labelInterval = Math.max(0, Math.ceil(points.length / targetLabels) - 1)
+    const labelInterval = Math.max(0, Math.ceil(categories.length / targetLabels) - 1)
     const rotate = sparse ? 30 : 0
+
+    const seriesOption = series.map((entry, index) => ({
+      type: 'line' as const,
+      name: entry.label,
+      symbol: 'circle',
+      symbolSize: 9,
+      showSymbol: true,
+      // 多值曲线和单值曲线保持同一套颜色/点形状，取值差异不靠配色区分。
+      lineStyle: { color: LINE_COLOR, width: 2.5 },
+      itemStyle: { color: LINE_COLOR, borderColor: '#ffffff', borderWidth: 1 },
+      emphasis: { scale: 1.6 },
+      data: entry.points.map((point) => {
+        if (!point) return null
+        const statusColor = STATUS_COLOR[point.status]
+        return {
+          value: point.value,
+          // 未检出点画空心：位置是口径映射的 0，不是实测值
+          itemStyle: point.nd
+            ? { color: '#ffffff', borderColor: statusColor, borderWidth: 2 }
+            : {
+                color: statusColor,
+                borderColor: '#ffffff',
+                borderWidth: 1,
+              },
+        }
+      }),
+      ...(index === 0
+        ? {
+            markLine: {
+              symbol: 'none',
+              label: { position: 'insideEndTop' as const, fontSize: 11, color: T.stone },
+              data: markLines.map((m) => ({
+                name: m.name,
+                yAxis: m.yAxis,
+                lineStyle: { color: m.color, type: m.type, width: 1 },
+                label: { show: m.labelled !== false, formatter: m.name, color: m.color },
+              })),
+            },
+          }
+        : {}),
+    }))
 
     const option: EChartsOption = {
       grid: {
@@ -180,20 +230,25 @@ export function AprTrendChart({
           const list = Array.isArray(params) ? params : [params]
           const first = list[0] as { dataIndex?: number }
           const idx = first?.dataIndex ?? 0
-          const p = points[idx]
-          if (!p) return ''
-          return [
-            `批号：${p.batch_no}${showYear ? `（${p.year} 年）` : ''}${p.row_seq > 1 ? `（第 ${p.row_seq} 行）` : ''}`,
-            p.nd
-              ? `数值：${p.text ?? '未检出'}（按 0 计入统计）`
-              : `数值：${p.value}${item.unit ?? ''}`,
-            `状态：${STATUS_LABEL[p.status]}`,
-          ].join('<br/>')
+          const category = categories[idx]
+          if (!category) return ''
+          const header = `批号：${category.batch_no}${showYear ? `（${category.year} 年）` : ''}${
+            category.row_seq > 1 ? `（第 ${category.row_seq} 行）` : ''
+          }`
+          const rows = series.map((entry) => {
+            const point = entry.points[idx]
+            if (!point) return `${entry.label}：—`
+            const value = point.nd
+              ? `${point.text ?? '未检出'}（按 0 计入统计）`
+              : `${point.value}${item.unit ?? ''}`
+            return `${entry.label}：${value}　${STATUS_LABEL[point.status]}`
+          })
+          return [header, ...rows].join('<br/>')
         },
       },
       xAxis: {
         type: 'category',
-        data: points.map((p) => (p.row_seq > 1 ? `${p.batch_no}·${p.row_seq}` : p.batch_no)),
+        data: categories.map(categoryLabel),
         axisLabel: {
           color: T.stone,
           fontSize: 12,
@@ -248,42 +303,9 @@ export function AprTrendChart({
             ],
           }
         : {}),
-      series: [
-        {
-          type: 'line',
-          name: item.name_cn,
-          // 显式实心圆：line 系列默认的 emptyCircle 在部分顶点会露出空心，像未检出点。
-          symbol: 'circle',
-          symbolSize: 9,
-          showSymbol: true,
-          lineStyle: { color: LINE_COLOR, width: 2.5 },
-          itemStyle: { color: LINE_COLOR, borderColor: '#ffffff', borderWidth: 1 },
-          emphasis: { scale: 1.6 },
-          data: points.map((p) => ({
-            value: p.value,
-            // 未检出点画空心：位置是口径映射的 0，不是实测值
-            itemStyle: p.nd
-              ? { color: '#ffffff', borderColor: STATUS_COLOR[p.status], borderWidth: 2 }
-              : {
-                  color: STATUS_COLOR[p.status],
-                  borderColor: '#ffffff',
-                  borderWidth: 1,
-                },
-          })),
-          markLine: {
-            symbol: 'none',
-            label: { position: 'insideEndTop', fontSize: 11, color: T.stone },
-            data: markLines.map((m) => ({
-              name: m.name,
-              yAxis: m.yAxis,
-              lineStyle: { color: m.color, type: m.type, width: 1 },
-              label: { show: m.labelled !== false, formatter: m.name, color: m.color },
-            })),
-          },
-        },
-      ],
+      series: seriesOption,
     }
-    return { option, refs }
+    return { option, refs, multi }
   }, [trend])
 
   if (loading)
@@ -299,12 +321,23 @@ export function AprTrendChart({
       </div>
     )
   }
-  if (!trend) return <Empty description="选择一个数值列查看趋势" style={{ padding: 24 }} />
-  if (!chart) return <Empty description="该列暂无数据点" style={{ padding: 24 }} />
+  if (!trend) return <Empty description="选择一个数值字段查看趋势" style={{ padding: 24 }} />
+  if (!chart) return <Empty description="该字段暂无数据点" style={{ padding: 24 }} />
 
   const { stats } = trend
+  const multi = trend.series.length > 1
   const legendItems: LegendItem[] = [
-    { key: 'normal', label: '正常', kind: 'line', color: LINE_COLOR },
+    ...(multi
+      ? trend.series.map((entry) => ({
+          key: `series-${entry.item_id}`,
+          label: entry.label,
+          kind: 'line' as const,
+          color: LINE_COLOR,
+        }))
+      : []),
+    ...(multi
+      ? []
+      : [{ key: 'normal', label: '正常', kind: 'line' as const, color: LINE_COLOR }]),
     { key: 'oot', label: 'OOT 预警', kind: 'dot', color: OOT_COLOR },
     { key: 'oos', label: 'OOS 超标', kind: 'dot', color: SPEC_COLOR },
   ]
@@ -323,7 +356,9 @@ export function AprTrendChart({
       <div className={AprChromeStyles.trendMeta}>
         <AprMeta
           items={[
-            `n = ${stats.count}`,
+            multi && stats.batch_count != null
+              ? `n = ${stats.count}（覆盖 ${stats.batch_count} 批）`
+              : `n = ${stats.count}`,
             stats.nd_count != null && stats.nd_count > 0
               ? `未检出 ${stats.nd_count}`
               : false,
