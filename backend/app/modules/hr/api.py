@@ -2454,13 +2454,23 @@ async def delete_department(
 async def list_positions(
     department: str | None = Query(None, description="部门名称筛选"),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """返回职位列表，可按部门筛选，包含关联的培训大类。"""
+    """返回职位列表，可按部门筛选，包含关联的培训大类（受限用户仅见授权部门）。"""
     from app.modules.hr.models import HrPosition, PositionTraining
 
-    q = select(HrPosition).where(HrPosition.is_deleted == False)
+    q = select(HrPosition).where(HrPosition.is_deleted.is_(False))
     if department:
         q = q.where(HrPosition.department == department)
+    elif not hr_scope.is_unrestricted:
+        # 数据范围收敛：受限用户只看到授权部门的岗位（否则岗位管理页
+        # 能浏览全公司岗位/编制，写操作却被 403）
+        if hr_scope.scoped_departments:
+            q = q.where(HrPosition.department.in_(hr_scope.scoped_departments))
+        elif hr_scope.department:
+            q = q.where(HrPosition.department == hr_scope.department)
+        else:
+            q = q.where(HrPosition.id.is_(None))  # self_only 等无部门口径：空列表
     q = q.order_by(HrPosition.sort_order)
 
     result = await session.execute(q)
@@ -2547,20 +2557,23 @@ async def update_position_headcount(
     hr_scope.ensure_dept_writable([department])
     from app.modules.hr.models import HrPosition
 
-    # 历史数据可能存在重复活跃行：取一行即可，避免 MultipleResultsFound 500
-    pos = (await session.execute(
+    # 历史数据可能存在重复活跃行：全部行统一更新（只改任意一行会让
+    # 岗位管理页按 id 分行展示的重复行出现「改了 A 行刷新看 B 行变了」）
+    positions = (await session.execute(
         select(HrPosition).where(
             HrPosition.department == department,
             HrPosition.name == position_name,
             HrPosition.is_deleted == False,  # noqa: E712  # noqa: E712
-        ).limit(1)
-    )).scalars().first()
-    if not pos:
+        )
+    )).scalars().all()
+    if not positions:
         raise HTTPException(404, "职位不存在")
-    pos.headcount = payload.headcount
+    for pos in positions:
+        pos.headcount = payload.headcount
     await session.flush()
+    first = positions[0]
     return success_response(
-        data={"department": pos.department, "name": pos.name, "headcount": pos.headcount},
+        data={"department": first.department, "name": first.name, "headcount": first.headcount},
         message="编制人数已更新",
     )
 
@@ -5968,18 +5981,22 @@ async def delete_sop_catalog_item(
     # 软删除目录条目；仅软删除与该条目直接关联的岗位培训行（按 SOP 编号/文件名匹配），
     # 不动手工维护的同岗位其他培训内容
     from app.modules.hr.models import PositionTraining
-    pt_conds = [PositionTraining.department == item.department]
-    if item.position_name:
-        pt_conds.append(PositionTraining.position_name == item.position_name)
-    if item.sop_number:
-        pt_conds.append(PositionTraining.sop_number == item.sop_number)
-    elif item.file_name:
-        pt_conds.append(PositionTraining.file_name == item.file_name)
-    linked = (await session.execute(
-        select(PositionTraining).where(
-            *pt_conds, PositionTraining.is_deleted == False  # noqa: E712
-        )
-    )).scalars().all()
+    linked: list = []
+    if item.sop_number or item.file_name:
+        # 两个标识都为空时不联动删除：按部门（+岗位）退化匹配会把
+        # 该部门下全部手工维护的岗位培训行误删
+        pt_conds = [PositionTraining.department == item.department]
+        if item.position_name:
+            pt_conds.append(PositionTraining.position_name == item.position_name)
+        if item.sop_number:
+            pt_conds.append(PositionTraining.sop_number == item.sop_number)
+        else:
+            pt_conds.append(PositionTraining.file_name == item.file_name)
+        linked = (await session.execute(
+            select(PositionTraining).where(
+                *pt_conds, PositionTraining.is_deleted == False  # noqa: E712
+            )
+        )).scalars().all()
     for pt in linked:
         pt.is_deleted = True
     item.is_deleted = True
@@ -6112,21 +6129,13 @@ async def list_notification_logs(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
     """通知记录页：email_logs 里 offer 与离职证明的发送结果（含失败原因）。"""
     from app.core.response import paginated_response
-    from app.modules.hr.models import EmailLog
+    from app.modules.hr.repository import EmailLogRepository
 
-    total = (await session.execute(
-        select(func.count()).select_from(EmailLog).where(EmailLog.is_deleted.is_(False))
-    )).scalar() or 0
-    rows = (await session.execute(
-        select(EmailLog)
-        .where(EmailLog.is_deleted.is_(False))  # noqa: E712
-        .order_by(EmailLog.created_at.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )).scalars().all()
+    total, rows = await EmailLogRepository.list_logs(session, page, page_size, hr_scope)
     return paginated_response(
         data=[{
             "id": str(r.id),

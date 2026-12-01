@@ -65,6 +65,30 @@ from app.modules.hr.service import EmployeeService
 
 logger = logging.getLogger(__name__)
 
+
+async def sync_roster_follow_fields_best_effort(
+    db: AsyncSession,
+    *,
+    employee_numbers: Iterable[str],
+) -> bool:
+    """档案直写路径的跟随同步兜底：savepoint 隔离 + 失败仅记日志。
+
+    档案编辑 / 转正生效 / 离职办结三条业务路径直接写员工档案，跟随同步若
+    遇锁超时或连接故障，不应把业务操作整体回滚成 500（定时对账会兜底修复）。
+    """
+    try:
+        async with db.begin_nested():
+            await EmployeeSyncService(db).sync_roster_follow_fields(
+                employee_numbers=employee_numbers,
+            )
+        return True
+    except Exception:
+        logger.exception(
+            "名单跟随同步失败（业务操作不回滚，等定时对账兜底）：%s",
+            sorted(set(employee_numbers)),
+        )
+        return False
+
 _LOCK_KEY = "employee_sync:reconcile_lock"
 _LOCK_TTL = 900  # 与定时任务 timeout 一致；批量对账后单轮远小于该值
 _ERROR_CAP = 20  # 错误列表上限（防超大 payload）

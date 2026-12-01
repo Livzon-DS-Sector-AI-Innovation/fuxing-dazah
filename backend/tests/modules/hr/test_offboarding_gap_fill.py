@@ -1,11 +1,13 @@
 """离职管理缺口补齐 — 业务规则测试（对照《员工离职管理需求说明》）。
 
 覆盖：清退默认清单与可配置、清退交接发起时点（离职日前 2 天）、M5 及以上审批轨、
-短信闭环（文案模板 / 登记发送，不带链接）、交接人与部门办事员、从台账行带出建单与
-「以飞书表为准」、证明版式对齐公司现行样式、当面手写签名与签名图调取、办结联动终止劳动合同。
+交接人与部门办事员、从台账行带出建单与「以飞书表为准」、证明版式对齐公司现行样式、
+当面手写签名与签名图调取、办结联动终止劳动合同。
 走 service 层 + API（真实 DB 回滚）；飞书 / 邮件 / 对象存储一律打桩。
+（短信通道已下线：文案与登记相关用例随 af5806d3 一并删除。）
 """
 
+import json
 from datetime import date, timedelta
 from unittest.mock import AsyncMock
 
@@ -15,9 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException
 from app.modules.hr.employee_sync import service as sync_service
 from app.modules.hr.models import DepartureRecord, OnboardingRecord
+from app.modules.hr.offboarding import approval, clearance, service
 from app.modules.hr.offboarding import certificate as cert_gen
 from app.modules.hr.offboarding import repository as repo
-from app.modules.hr.offboarding import service
+from app.modules.hr.offboarding import settings as offboarding_settings
 from app.modules.hr.offboarding.ledger import query as ledger_query
 from app.modules.hr.offboarding.models import OffboardingCase
 from tests.modules.hr.conftest import _ALL_HR_PERMS, _rand
@@ -360,3 +363,169 @@ async def test_close_terminates_labor_contracts_right_away(
     closed = await service.close_case(db_session, case)
     assert closed.status == OffboardingCase.STATUS_CLOSED
     assert calls == [(case.employee_number, case.offboarding_date)]
+
+
+# ─── 以下用例自 af5806d3（短信通道下线）恢复：删除短信时误删了覆盖仍在使用
+#     生产逻辑的回归测试（清退清单口径/发起时点/M5 轨道/无飞书定义提示）───
+
+
+REQUIREMENT_ITEMS = {
+    "admin": ["宿舍钥匙", "寝室个人物品", "饭卡余额", "通信补贴", "车辆通行证", "办公室钥匙", "工本费"],
+    "finance": ["电脑等电子设备", "U盘", "个人欠款"],
+    "hr": ["社保医保公积金", "厂牌考勤卡", "培训费", "违约金", "工资结算至"],
+    "work": ["业务往来", "考勤统计", "劳保用品", "工作服", "岗位技术资料"],
+}
+
+def test_default_clearance_items_cover_every_item_in_requirement():
+    """默认清退清单 = 需求列明的四部门 20 项，顺序与需求一致。"""
+    assert {key: list(value) for key, value in clearance.DEFAULT_ITEMS.items()} == REQUIREMENT_ITEMS
+
+
+
+
+def test_clearance_items_setting_overrides_default_and_falls_back_on_bad_value():
+    key = "hr_offboarding.clearance_items"
+    configured = {"finance": ["电脑"], "admin": ["门禁卡"]}
+    assert offboarding_settings.clearance_items(
+        {key: json.dumps(configured, ensure_ascii=False)},
+    ) == configured
+    # 未配置 / 不是 JSON / 空清单 → 回落默认，不让一条坏配置把清退单清空
+    for bad in ({}, {key: "{坏 JSON"}, {key: json.dumps({"admin": []})}, {key: "  "}):
+        assert offboarding_settings.clearance_items(bad) == REQUIREMENT_ITEMS
+
+
+
+
+async def test_seeded_clearance_list_follows_system_setting(db_session: AsyncSession):
+    """系统配置里改了清退清单：进入清退阶段落的默认清单跟着变。"""
+    configured = {"finance": ["电脑等电子设备", "U盘"], "hr": ["工资结算至"]}
+    await _set_settings(db_session, **{
+        "hr_offboarding.clearance_items": json.dumps(configured, ensure_ascii=False),
+    })
+    case = await _to_clearing(db_session, await _create_case(
+        db_session, await _make_employee(db_session),
+    ))
+    items = await repo.list_clearance_items(db_session, case.id)
+    assert sorted((i.category, i.item_name) for i in items) == sorted(
+        (category, name) for category, names in configured.items() for name in names
+    )
+
+
+# ═══════════════════════════════════════════════════════════════
+# 清退交接发起时点（离职日前 2 天）
+# ═══════════════════════════════════════════════════════════════
+
+
+
+def test_clearance_is_due_two_days_before_departure():
+    case = OffboardingCase(offboarding_date=date(2026, 12, 10))
+    assert clearance.clearance_due_date(case) == date(2026, 12, 8)
+    assert clearance.should_defer_clearance(case, today=date(2026, 12, 6)) is True
+    assert clearance.should_defer_clearance(case, today=date(2026, 12, 8)) is False
+    assert clearance.should_defer_clearance(case, today=date(2026, 12, 9)) is False
+
+
+
+
+def _stub_feishu_clearance(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """清退交接接上飞书（定义可用、负责人可解析），返回被创建的实例 uuid 列表。"""
+    created: list[str] = []
+
+    async def fake_create(approval_code, *, initiator_open_id, form, node_approver_open_id_list,
+                          uuid, app_id, app_secret):
+        created.append(uuid)
+        return f"INST-{len(created)}"
+
+    monkeypatch.setattr(approval, "load_definition", AsyncMock(return_value=FEISHU_DEFINITION))
+    monkeypatch.setattr(approval, "create_instance", fake_create)
+    monkeypatch.setattr(approval, "resolve_approver_open_id", AsyncMock(return_value="ou_manager"))
+    return created
+
+
+
+
+async def test_clearance_waits_for_due_date_when_resignation_approved_early(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    """离职审批办结时还没到「离职日前 2 天」：不立即发起清退交接，挂起到期由轮询自动发起。"""
+    created = _stub_feishu_clearance(monkeypatch)
+    await _set_settings(db_session, **{"hr_offboarding.clearance_approval_code_staff": "CODE-C"})
+    case = await _to_clearing(db_session, await _create_case(
+        db_session, await _make_employee(db_session), days_ahead=30,
+    ))
+
+    assert case.status == OffboardingCase.STATUS_CLEARING
+    assert case.clearance_pending is True and case.clearance_instance_code is None
+    assert created == []
+
+    due = case.offboarding_date - timedelta(days=2)
+    launched = await approval.initiate_deferred_clearance(db_session, today=due - timedelta(days=1))
+    assert launched == 0 and created == []  # 还没到建议发起日
+    launched = await approval.initiate_deferred_clearance(db_session, today=due)
+    await db_session.flush()
+    assert launched == 1 and created == [f"ob-clearance-{case.id}-1"]
+    case = await repo.get_case(db_session, case.id)
+    assert case.clearance_instance_code == "INST-1" and case.clearance_pending is False
+
+
+
+
+async def test_clearance_starts_immediately_once_due_date_reached(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    """到了建议发起日（距离职日 ≤ 2 天）：登记审批办结时直接发起清退交接，不挂起。"""
+    created = _stub_feishu_clearance(monkeypatch)
+    await _set_settings(db_session, **{"hr_offboarding.clearance_approval_code_staff": "CODE-C"})
+    case = await _to_clearing(db_session, await _create_case(
+        db_session, await _make_employee(db_session), days_ahead=2,
+    ))
+
+    assert created == [f"ob-clearance-{case.id}-1"]
+    assert case.clearance_instance_code == "INST-1" and case.clearance_pending is False
+
+
+
+
+async def test_hr_can_start_clearance_early_by_hand(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+):
+    """没到建议发起日但情况需要提前办：HR 可手动发起清退交接，挂起标记随之清除。"""
+    created = _stub_feishu_clearance(monkeypatch)
+    await _set_settings(db_session, **{"hr_offboarding.clearance_approval_code_staff": "CODE-C"})
+    case = await _to_clearing(db_session, await _create_case(
+        db_session, await _make_employee(db_session), days_ahead=30,
+    ))
+    assert case.clearance_pending is True
+
+    case = await service.submit_clearance(db_session, case)
+    assert created == [f"ob-clearance-{case.id}-1"]
+    assert case.clearance_instance_code == "INST-1" and case.clearance_pending is False
+
+
+
+
+async def test_submit_clearance_without_feishu_definition_tells_hr_to_register(
+    db_session: AsyncSession,
+):
+    """没接飞书清退审批：没有可发起的实例，提示直接登记各部门清退情况。"""
+    case = await _to_clearing(db_session, await _create_case(
+        db_session, await _make_employee(db_session),
+    ))
+    with pytest.raises(AppException) as exc:
+        await service.submit_clearance(db_session, case)
+    assert "未配置" in str(exc.value)
+
+
+# ═══════════════════════════════════════════════════════════════
+# 审批轨：M5 及以上走总监级
+# ═══════════════════════════════════════════════════════════════
+
+@pytest.mark.parametrize(("level", "track"), [
+    ("M4", "staff"), ("M5", "director"), ("M9", "director"), ("M12", "director"),
+    ("S9", "staff"), ("P3", "staff"), ("", "staff"), (None, "staff"),
+])
+
+
+def test_director_track_means_m5_and_above(level: str | None, track: str):
+    assert offboarding_settings.resolve_track({}, level) == track
+

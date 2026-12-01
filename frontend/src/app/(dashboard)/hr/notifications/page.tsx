@@ -1,6 +1,7 @@
 'use client'
 
 import PageHeader from '@/components/hr/PageHeader'
+import dayjs from 'dayjs'
 import { useEffect, useState } from 'react'
 import { App, Card, Table, Tag } from 'antd'
 
@@ -42,7 +43,7 @@ export default function NotificationsPage() {
       <Card>
         <Table rowKey="id" loading={loading} dataSource={logs} pagination={{ pageSize: 20 }}
           columns={[
-            { title: '时间', dataIndex: 'created_at', width: 170, render: (v: string | null) => v?.replace('T', ' ').substring(0, 19) },
+            { title: '时间', dataIndex: 'created_at', width: 170, render: (v: string | null) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '—') },
             { title: '员工', dataIndex: 'employee_name', width: 100 },
             { title: '收件邮箱', dataIndex: 'recipient', width: 200 },
             { title: '类型', dataIndex: 'email_type', width: 100, render: (v: string) => (v === 'offer' ? '录用通知' : v === 'departure_cert' ? '离职证明' : (v ?? '—')) },

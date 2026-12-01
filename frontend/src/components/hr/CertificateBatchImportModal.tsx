@@ -126,6 +126,10 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
       setSummary(r.data.summary ?? null)
       setEmployeePool({})
       setStage('review')
+    } catch (e) {
+      // action 结构化返回覆盖业务失败；此处兜底传输层失败
+      //（超 200MB 被 Next 拒绝 / 断网等，action 内部 try/catch 不会执行）
+      msg.error(e instanceof Error ? e.message : '预检失败')
     } finally {
       setPrechecking(false)
     }
@@ -153,6 +157,8 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
       setResult(r.data)
       setStage('result')
       onImported()
+    } catch (e) {
+      msg.error(e instanceof Error ? e.message : '导入失败')
     } finally {
       setCommitting(false)
     }
@@ -244,23 +250,33 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
   const employeeName = (r: CertificateImportCommitResult['results'][number]) =>
     r.employee_name || '-'
 
+  const handleClose = () => {
+    // 关闭即复位：destroyOnHidden 只销毁 Modal 内容，组件 state 仍保留，
+    // 不复位则再次打开会停在上一次导入的结果页、无法上传新 ZIP
+    setStage('upload')
+    setRows([])
+    setSummary(null)
+    setResult(null)
+    onClose()
+  }
+
   return (
     <Modal
       title="证件批量导入"
       open={open}
       width={1200}
       destroyOnHidden
-      onCancel={onClose}
+      onCancel={handleClose}
       footer={stage === 'review'
         ? [
-            <Button key="cancel" onClick={onClose}>取消</Button>,
+            <Button key="cancel" onClick={handleClose}>取消</Button>,
             <Button key="ok" type="primary" loading={committing}
               disabled={selectedRows.length === 0} onClick={() => void handleCommit()}>
               确认导入（{selectedRows.length} 件）
             </Button>,
           ]
         : [
-            <Button key="close" type="primary" onClick={onClose}>
+            <Button key="close" type="primary" onClick={handleClose}>
               {stage === 'result' ? '完成' : '取消'}
             </Button>,
           ]}

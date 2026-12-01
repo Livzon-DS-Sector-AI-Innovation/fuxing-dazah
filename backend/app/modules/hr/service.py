@@ -681,9 +681,12 @@ class EmployeeService:
         from app.modules.hr.employee_sync.config import ROSTER_FOLLOWABLE_FIELDS
 
         if any(field in ROSTER_FOLLOWABLE_FIELDS for field in update_data):
-            from app.modules.hr.employee_sync.service import EmployeeSyncService
+            from app.modules.hr.employee_sync.service import (
+                sync_roster_follow_fields_best_effort,
+            )
 
-            await EmployeeSyncService(self.repo.session).sync_roster_follow_fields(
+            await sync_roster_follow_fields_best_effort(
+                self.repo.session,
                 employee_numbers={employee.employee_number},
             )
         return result

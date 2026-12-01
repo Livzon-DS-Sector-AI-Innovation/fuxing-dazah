@@ -342,9 +342,12 @@ async def _effectuate_employee(session: AsyncSession, review: ProbationReview, e
     if review.conclusion in ("通过", "延长") and employee.employee_number:
         # 已设为「跟随档案」的名单字段即时跟随（用工性质等）：转正生效直接写档案，
         # 同步未启用时没有定时对账兜底（与 update_employee 同口径）
-        from app.modules.hr.employee_sync.service import EmployeeSyncService
+        from app.modules.hr.employee_sync.service import (
+            sync_roster_follow_fields_best_effort,
+        )
 
-        await EmployeeSyncService(session).sync_roster_follow_fields(
+        await sync_roster_follow_fields_best_effort(
+            session,
             employee_numbers={employee.employee_number},
         )
     return extended_to

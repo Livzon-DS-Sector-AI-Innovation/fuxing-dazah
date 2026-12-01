@@ -20,6 +20,7 @@ import {
 import type { TrainingRosterRow } from '@/actions/hr/employeeSync'
 import { usePermission } from '@/hooks/usePermission'
 import { useHasPermission, useUnsavedConfirm } from '@/hooks/hr'
+import { usePermissionStore } from '@/stores/permission'
 import { downloadBase64File, EMPLOYEE_STATUS_TAG_COLORS, classificationChipColors, ORPHAN_TAG_CHIP_COLOR } from '@/lib/hr'
 import type { Department, EmployeeClassification } from '@/types/hr'
 import PageHeader from './PageHeader'
@@ -146,7 +147,9 @@ export default function TrainingRosterClient() {
   const { hasPermission } = usePermission()
   const canManage = hasPermission('hr:training:manage')
   // 跟随设置是影响全员的规则，走系统配置权限；订阅 store 的版本做条件渲染（水合安全）
-  const canConfigure = useHasPermission('hr:settings:manage')
+  // 后端 _require_full_scope 只放行全量范围：受限管理员点开会立即 403，按钮按范围隐藏
+  const hrDataScope = usePermissionStore((s) => s.dataScopes['hr'])
+  const canConfigure = useHasPermission('hr:settings:manage') && hrDataScope === 'all'
 
   // ── 跟随员工档案的字段（全局规则）；行上的 follow_mode 是按人例外，优先于全局 ──
   const [followFields, setFollowFields] = useState<string[]>([])

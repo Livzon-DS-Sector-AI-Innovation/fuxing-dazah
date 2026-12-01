@@ -147,7 +147,11 @@ class HrAccessContext:
         if not scoped:
             raise ForbiddenException("数据范围限制：仅可操作本人相关数据")
         for d in departments:
-            if d and d not in scoped:
+            # 空部门不放行：falsy 跳过会让 department=NULL/'' 的记录对受限用户
+            # 完全绕过写守卫（SOP 条目删除、岗位需求创建等路径）
+            if not d:
+                raise ForbiddenException("数据范围限制：记录未归属部门，无法操作")
+            if d not in scoped:
                 raise ForbiddenException(f"数据范围限制：您无权操作部门 '{d}' 的数据")
 
     def resolve_export_department(self, requested: str | None) -> str | None:

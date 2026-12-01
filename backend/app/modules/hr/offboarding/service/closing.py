@@ -46,9 +46,12 @@ async def close_case(
         employee.departure_reason = case.reason or case.offboarding_type
         # 已设为「跟随档案」的名单字段即时跟随（离职日期等）：同步未启用时没有
         # 定时对账兜底，必须在直接写档案字段的路径同步（与 update_employee 同口径）
-        from app.modules.hr.employee_sync.service import EmployeeSyncService
+        from app.modules.hr.employee_sync.service import (
+            sync_roster_follow_fields_best_effort,
+        )
 
-        await EmployeeSyncService(db).sync_roster_follow_fields(
+        await sync_roster_follow_fields_best_effort(
+            db,
             employee_numbers={employee.employee_number},
         )
 
