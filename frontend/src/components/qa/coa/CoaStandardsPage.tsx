@@ -4,8 +4,17 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Button, Form, Input, Modal, Select, Skeleton, Space, Table, Tag } from 'antd'
-import { AimOutlined, FileAddOutlined, PlusOutlined, SettingOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Dropdown, Form, Input, Modal, Select, Skeleton, Space, Table, Tag } from 'antd'
+import type { MenuProps } from 'antd'
+import {
+  AimOutlined,
+  DeleteOutlined,
+  FileAddOutlined,
+  LinkOutlined,
+  MoreOutlined,
+  PlusOutlined,
+  SettingOutlined,
+} from '@ant-design/icons'
 import { actionError, EmptyState, qaPageStyle } from '@/components/qa/deviation/shared'
 import { PageHeading } from '@/components/shared/PageHeading'
 import { usePermission } from '@/hooks/usePermission'
@@ -399,6 +408,8 @@ export function CoaStandardsPage() {
   const { hasPermission } = usePermission()
   // 无 manage 权限整页只读提示（配置页几乎全是写操作，apr 同口径）
   const canManage = hasPermission('qa:coa:manage')
+  // 出具登记的反向入口：没有 issue 的人跳过去只能看，不给按钮
+  const canIssue = hasPermission('qa:coa:issue')
   const router = useRouter()
   // 选择状态同步进 URL（?product=产品代码&standard=模板码），刷新/分享链接恢复
   // 现场。APR 录入页同款两层结构：picked* 只存显式切换的 ID，URL 字符在渲染期
@@ -573,11 +584,45 @@ export function CoaStandardsPage() {
     setCreateOpen(true)
   }
 
+  /** 快捷跳转：带着当前产品与模板码去出具登记页，落地就是同一套标准。 */
+  const openIssuance = () => {
+    if (!activeProduct || !currentStandard) return
+    router.push(
+      `/qa/coa/issuance?product=${encodeURIComponent(activeProduct.code)}&standard=${encodeURIComponent(currentStandard.code)}`
+    )
+  }
+
+  /** 打开模板标注抽屉：导入时留着的那份 docx 还在就直接用，不用再传一次。 */
+  const openBinding = (standard: CoaStandard) => {
+    const file = keptDocx?.standardId === standard.id ? keptDocx.file : null
+    setBindingTarget({
+      standardId: standard.id,
+      label: `${standard.code} ${standard.name}`,
+      file,
+    })
+    if (file) setKeptDocx(null)
+  }
+
+  // 低频操作收进 ⋯：新建标准一个月用几次，产品管理更低频，都不该占首屏按钮位；
+  // 「导入 docx」留在明面——从历史 COA 建标准是这里最常用的入口
+  const scopeMenu: MenuProps['items'] = [
+    { key: 'create', label: '新建标准', icon: <PlusOutlined /> },
+    { key: 'products', label: '产品管理', icon: <SettingOutlined /> },
+  ]
+  const templateStatusOf = detail?.template_status ?? currentStandard?.template_status
+  const standardMenu: MenuProps['items'] = [
+    ...(templateStatusOf === 'bound'
+      ? [{ key: 'annotate', label: '模板标注', icon: <AimOutlined /> }]
+      : []),
+    { type: 'divider' as const },
+    { key: 'delete', label: '删除标准', icon: <DeleteOutlined />, danger: true },
+  ]
+
   return (
-    <div style={qaPageStyle} data-coa-standards>
+    <div className={styles.page} style={qaPageStyle} data-coa-standards>
       <PageHeading
         title="COA 客户标准配置"
-        subtitle="一个产品多套客户标准；docx 导入生成草稿，人工确认落库"
+        subtitle="一个产品多套客户标准；按模板维护批次信息字段与检测项目。"
       />
 
       {!canManage && (
@@ -616,6 +661,7 @@ export function CoaStandardsPage() {
               </label>
               <Select
                 id="coa-standard-product"
+                size="small"
                 className={styles.scopeSelect}
                 aria-label="当前产品"
                 placeholder="选择产品"
@@ -633,9 +679,6 @@ export function CoaStandardsPage() {
                 }}
               />
             </div>
-            <Button type="text" size="small" icon={<SettingOutlined />} onClick={() => setProductModalOpen(true)}>
-              产品管理
-            </Button>
 
             <div className={styles.scopeFieldStandard}>
               <label className={styles.scopeLabel} htmlFor="coa-standard-choice">
@@ -643,6 +686,7 @@ export function CoaStandardsPage() {
               </label>
               <Select
                 id="coa-standard-choice"
+                size="small"
                 className={styles.scopeSelect}
                 aria-label="客户标准"
                 placeholder={standards.length === 0 ? '该产品暂无标准' : '选择客户标准'}
@@ -663,12 +707,22 @@ export function CoaStandardsPage() {
 
             {canManage && (
               <div className={styles.scopeActions}>
-                <Button size="small" icon={<PlusOutlined />} onClick={handleOpenCreate}>
-                  新建标准
-                </Button>
                 <Button size="small" type="primary" icon={<FileAddOutlined />} onClick={() => setImportOpen(true)}>
                   导入 docx
                 </Button>
+                <Dropdown
+                  menu={{
+                    items: scopeMenu,
+                    onClick: ({ key }) => {
+                      if (key === 'create') handleOpenCreate()
+                      if (key === 'products') setProductModalOpen(true)
+                    },
+                  }}
+                  trigger={['click']}
+                  placement="bottomRight"
+                >
+                  <Button size="small" type="text" icon={<MoreOutlined />} aria-label="标准与产品管理" />
+                </Dropdown>
               </div>
             )}
           </div>
@@ -681,68 +735,87 @@ export function CoaStandardsPage() {
                     <div className={styles.sheetTopline}>
                       <span className={styles.sheetCode}>模板 {currentStandard.code}</span>
                       <SourcePill source={currentStandard.source} />
-                      <TemplateStatusTag
-                        status={detail?.template_status ?? currentStandard.template_status}
-                      />
+                      <TemplateStatusTag status={templateStatusOf} />
                     </div>
                     <h2 className={styles.sheetTitle} title={currentStandard.name}>
                       {currentStandard.name}
                     </h2>
                     <dl className={styles.sheetMeta}>
-                      <MetaItem label="客户">
-                        {currentStandard.customer || <span className={styles.muted}>未指定</span>}
-                      </MetaItem>
-                      <MetaItem label="药典">
-                        {currentStandard.market || <span className={styles.muted}>未指定</span>}
-                      </MetaItem>
-                      <MetaItem label="版本">
-                        {currentStandard.version || <span className={styles.muted}>未指定</span>}
-                      </MetaItem>
+                      {/* 三项都没填时收成一句，不再并排三个"未指定" */}
+                      {currentStandard.customer && (
+                        <MetaItem label="客户">{currentStandard.customer}</MetaItem>
+                      )}
+                      {currentStandard.market && (
+                        <MetaItem label="药典">{currentStandard.market}</MetaItem>
+                      )}
+                      {currentStandard.version && (
+                        <MetaItem label="版本">{currentStandard.version}</MetaItem>
+                      )}
+                      {!currentStandard.customer &&
+                        !currentStandard.market &&
+                        !currentStandard.version && (
+                          <span className={styles.metaEmpty}>客户 / 药典 / 版本 未填写</span>
+                        )}
                       <MetaItem label="已出具 COA">{currentStandard.report_count ?? 0} 份</MetaItem>
                     </dl>
                   </div>
-                  {canManage && (
+                  {(canIssue || canManage) && (
                     <div className={styles.sheetActions}>
-                      <Button
-                        size="small"
-                        icon={<AimOutlined />}
-                        onClick={() => {
-                          // 导入时留着的那份 docx 还在：直接用它，不用再传一次
-                          const file =
-                            keptDocx?.standardId === currentStandard.id ? keptDocx.file : null
-                          setBindingTarget({
-                            standardId: currentStandard.id,
-                            label: `${currentStandard.code} ${currentStandard.name}`,
-                            file,
-                          })
-                          if (file) setKeptDocx(null)
-                        }}
-                      >
-                        模板标注
-                      </Button>
-                      <Button size="small" onClick={() => setEditingStandard(currentStandard)}>
-                        编辑信息
-                      </Button>
-                      <Button size="small" type="text" danger onClick={() => handleDeleteStandard(currentStandard)}>
-                        删除标准
-                      </Button>
+                      {canIssue && (
+                        <Button
+                          size="small"
+                          icon={<LinkOutlined />}
+                          title="跳到这套模板的出具登记"
+                          onClick={openIssuance}
+                        >
+                          出具登记
+                        </Button>
+                      )}
+                      {canManage && (
+                        <>
+                          {/* 还没标注/需重新核对时才把它提到明面：这是挡住"生成 COA"的那一步 */}
+                          {templateStatusOf !== 'bound' && (
+                            <Button
+                              size="small"
+                              icon={<AimOutlined />}
+                              onClick={() => openBinding(currentStandard)}
+                            >
+                              {templateStatusOf === 'stale' ? '去核对模板标注' : '去标注模板'}
+                            </Button>
+                          )}
+                          <Button
+                            size="small"
+                            onClick={() => setEditingStandard(currentStandard)}
+                          >
+                            编辑信息
+                          </Button>
+                          <Dropdown
+                            menu={{
+                              items: standardMenu,
+                              onClick: ({ key }) => {
+                                if (key === 'annotate') openBinding(currentStandard)
+                                if (key === 'delete') handleDeleteStandard(currentStandard)
+                              },
+                            }}
+                            trigger={['click']}
+                            placement="bottomRight"
+                          >
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<MoreOutlined />}
+                              aria-label="更多模板操作"
+                            />
+                          </Dropdown>
+                        </>
+                      )}
                     </div>
                   )}
                 </header>
 
                 <div className={styles.itemsSection}>
                   <div className={styles.sectionHead}>
-                    <h3 className={styles.sectionTitle}>
-                      批次信息字段
-                      {detail?.batch_fields_custom && (
-                        <Tag color="orange" style={{ marginInlineStart: 8 }}>
-                          自定义
-                        </Tag>
-                      )}
-                    </h3>
-                    <span className={styles.sectionHint}>
-                      该模板 COA 要记录的批次信息
-                    </span>
+                    <h3 className={styles.sectionTitle}>批次信息字段</h3>
                   </div>
                   {detail?.batch_fields ? (
                     <CoaStandardFieldsSection
@@ -760,17 +833,13 @@ export function CoaStandardsPage() {
                 </div>
 
                 <div className={styles.itemsSection}>
-                  <div className={styles.sectionHead}>
-                    <h3 className={styles.sectionTitle}>检测项目</h3>
-                    <span className={styles.sectionHint}>
-                      顺序即 COA 报告中的项目顺序，共 {detail?.items?.length ?? currentStandard.item_count ?? 0} 项
-                    </span>
-                  </div>
                   {detail ? (
                     <CoaStandardItemsEditor
                       key={detail.id + String(detail.item_count)}
                       initialItems={detail.items ?? []}
                       canManage={canManage}
+                      title="检测项目"
+                      hint={`共 ${detail.items?.length ?? currentStandard.item_count ?? 0} 项，顺序即 COA 报告顺序`}
                       saving={savingItems}
                       onSave={async (items) => {
                         setSavingItems(true)

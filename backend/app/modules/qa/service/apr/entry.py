@@ -33,6 +33,7 @@ from app.modules.qa.service.apr.common import (
     _section_dict,
     _value_log_extra,
 )
+from app.modules.qa.service.apr.snapshot import snapshot_of
 from app.platform.audit.service import record_audit_log
 from app.platform.identity.models import User
 
@@ -150,20 +151,50 @@ async def delete_batch(
 
 
 async def batch_values(db: AsyncSession, batch_id: uuid.UUID) -> dict[str, Any]:
-    """录入表单渲染数据：批次 + 段内列定义 + 现有值 + 锁定状态。"""
+    """录入表单渲染数据：批次 + 段内列定义 + 现有值 + 锁定状态。
+
+    已定稿年度按锁定快照返回列定义与段/产品信息，外部调用方（Agent/工具）
+    看到的也是定稿那一刻的样子。
+    """
     batch = await _get_batch_or_404(db, batch_id)
     section = await _get_section_or_404(db, batch.section_id)
     product = await _get_product_or_404(db, batch.product_id)
-    items = [
-        _item_dict(i)
-        for i in await repo.list_items(db, batch.section_id, active_only=True)
-    ]
-    values = await repo.list_values_of_batch(db, batch_id)
     review = await repo.get_annual_review(db, batch.product_id, batch.year)
+    snapshot = snapshot_of(review)
+    snap_section = (
+        next(
+            (
+                s
+                for s in snapshot["sections"]
+                if s.get("id") == str(batch.section_id)
+            ),
+            None,
+        )
+        if snapshot is not None
+        else None
+    )
+    if snapshot is not None and snap_section is not None:
+        items = [
+            dict(item)
+            for item in snap_section.get("items") or []
+            if item.get("is_active", True)
+        ]
+        section_data = {
+            key: value for key, value in snap_section.items() if key != "items"
+        }
+        product_data = dict(snapshot["product"])
+    else:
+        items = [
+            _item_dict(i)
+            for i in await repo.list_items(db, batch.section_id, active_only=True)
+        ]
+        section_data = _section_dict(section)
+        product_data = _product_dict(product)
+    values = await repo.list_values_of_batch(db, batch_id)
     return {
         "batch": _batch_dict(batch),
-        "section": _section_dict(section),
-        "product": _product_dict(product),
+        "section": section_data,
+        "product": product_data,
         "items": items,
         "values": [
             {
@@ -292,14 +323,20 @@ async def save_batch_values(
                 status_code=422,
                 message="以下必填项未填写：" + "、".join(missing),
             )
-    # 操作日志：替换前先取旧值做逐格 diff（含停用列——被清掉的旧值也要留痕）。
+    # 操作日志：替换前先取旧值做逐格 diff（被替换的启用列，含被清空的格）。
     old_values = await repo.list_values_of_batch(db, batch_id)
     items_all = {
         i.id: i for i in await repo.list_items(db, batch.section_id, active_only=False)
     }
+    # 停用列不在录入表单里，不能当成被清空的格：整批替换时保留其历史值，
+    # 否则「停用保历史」会在下一次保存时被静默删掉。
+    keep_item_ids = [i.id for i in items_all.values() if not i.is_active]
     count = await repo.replace_batch_values(
-        db, batch_id, rows, actor_id=_actor_id(user)
+        db, batch_id, rows, actor_id=_actor_id(user), keep_item_ids=keep_item_ids
     )
+    # 被保留的停用列值不参与本次替换，也不能在操作日志里记成「被清空」。
+    keep_ids = set(keep_item_ids)
+    replaced_old_values = [v for v in old_values if v.item_id not in keep_ids]
     await _record_value_changes(
         db,
         user=user,
@@ -307,7 +344,7 @@ async def save_batch_values(
         section=section,
         product=await _get_product_or_404(db, batch.product_id),
         items_by_id=items_all,
-        old_values=old_values,
+        old_values=replaced_old_values,
         new_rows=rows,
         touched_only=False,
         source="entry",

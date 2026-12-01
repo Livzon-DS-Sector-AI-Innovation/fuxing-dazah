@@ -7,12 +7,15 @@ patch 权限集合，整条用例共用一个最终回滚的会话。产品短�
 
 from __future__ import annotations
 
+import io
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import unquote
 from uuid import uuid4
 
+import openpyxl
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
@@ -1277,40 +1280,37 @@ async def test_single_row_section_rejects_row_seq_over_one() -> None:
         assert resp.status_code == 200
 
 
-async def test_item_limit_edit_frozen_in_locked_year() -> None:
-    """列限度在锁定年度有录入值时冻结；名称等其他字段不受影响。"""
+async def test_item_config_editable_after_lock() -> None:
+    """锁定只冻结值：列限度/名称/未检出口径/停用在锁定后仍可改，历史展示由快照负责。"""
     async with _client(MANAGE | ENTER | LOCK) as (ac, _):
         product = await _mk_product(ac)
         section = await _mk_section(ac, product["id"])
         item = await _mk_item(ac, section["id"])
         batch = await _mk_batch(ac, section["id"], year=2025)
-        await ac.put(
+        resp = await ac.put(
             f"/api/v1/qa/apr/batches/{batch['id']}/values",
             json={"values": [{"item_id": item["id"], "value_num": 4.3}]},
         )
-        await ac.post(f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock")
-        # 改限度 → 422
-        resp = await ac.patch(
-            f"/api/v1/qa/apr/items/{item['id']}", json={"spec_max": 4.8}
+        assert resp.status_code == 200, resp.text
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock"
         )
-        assert resp.status_code == 422
-        assert "锁定" in resp.json()["message"]
-        # 改名称（限度不动）→ 200
-        resp = await ac.patch(
-            f"/api/v1/qa/apr/items/{item['id']}", json={"name_cn": "酸碱度（新）"}
-        )
-        assert resp.status_code == 200
-        # 未锁定年度（2026）有值时改限度仍允许
-        item2 = await _mk_item(ac, section["id"], name_cn="水分")
-        batch2 = await _mk_batch(ac, section["id"], year=2026)
-        await ac.put(
-            f"/api/v1/qa/apr/batches/{batch2['id']}/values",
-            json={"values": [{"item_id": item2["id"], "value_num": 3.0}]},
-        )
-        resp = await ac.patch(
-            f"/api/v1/qa/apr/items/{item2['id']}", json={"spec_min": 2.0}
-        )
-        assert resp.status_code == 200
+        assert resp.status_code == 200, resp.text
+        # 锁定后改配置：不再按锁定年度拦截
+        for payload in (
+            {"spec_max": 4.8},
+            {"nd_policy": "exclude"},
+            {"name_cn": "酸碱度（新）"},
+            {"is_active": False},
+        ):
+            resp = await ac.patch(
+                f"/api/v1/qa/apr/items/{item['id']}", json=payload
+            )
+            assert resp.status_code == 200, (payload, resp.text)
+        # 有值列删除仍走「转停用」，锁定年度同样允许
+        resp = await ac.delete(f"/api/v1/qa/apr/items/{item['id']}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["is_active"] is False
 
 
 async def test_item_limit_interval_validated() -> None:
@@ -1460,3 +1460,494 @@ async def test_operation_logs_reject_unknown_source_and_legacy_isolated() -> Non
         # 旧版审计（主数据 create 等）不在来源注册表词表内，读不到
         rows, _ = await _operation_logs(ac, resource_type="qa.apr_batch")
         assert all(r["resource_type"] == "qa.apr_batch" for r in rows)
+
+
+async def test_save_values_preserves_inactive_item_values() -> None:
+    """停用列不在录入表单里：整批保存只替换启用列，停用列历史值必须保留。
+
+    回归点：录入保存是「硬删+插入」的全量替换，停用列不随表单提交，
+    若不排除停用列的历史值，下一次保存会把它们静默删掉；操作日志也不能
+    把这次「保留」误记成「清空」。
+    """
+    async with _client(MANAGE | ENTER | {"qa:audit:read"}) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        legacy = await _mk_item(ac, section["id"], name_cn="旧标准")
+        live = await _mk_item(ac, section["id"], name_cn="现行标准")
+        batch = await _mk_batch(ac, section["id"])
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={
+                "values": [
+                    {"item_id": legacy["id"], "value_num": 4.2},
+                    {"item_id": live["id"], "value_num": 4.3},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        # 停用旧列（未锁定年度有值允许停用）
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{legacy['id']}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+        # 录入表单只渲染启用列
+        resp = await ac.get(f"/api/v1/qa/apr/batches/{batch['id']}/values")
+        assert resp.status_code == 200
+        rendered = {i["id"] for i in resp.json()["data"]["items"]}
+        assert legacy["id"] not in rendered
+        assert live["id"] in rendered
+        # 模拟前端整批保存：只提交启用列
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": live["id"], "value_num": 4.5}]},
+        )
+        assert resp.status_code == 200, resp.text
+        # 停用列的值仍在（只读保留），启用列按提交值替换
+        resp = await ac.get(f"/api/v1/qa/apr/batches/{batch['id']}/values")
+        values = {
+            (v["item_id"], v["row_seq"]): v for v in resp.json()["data"]["values"]
+        }
+        assert values[(legacy["id"], 1)]["value_num"] == pytest.approx(4.2)
+        assert values[(live["id"], 1)]["value_num"] == pytest.approx(4.5)
+        # 操作日志记的是「现行标准 4.3→4.5」，被保留的停用列不能记成清空
+        rows, _ = await _operation_logs(ac, product_id=product["id"])
+        entries = [r for r in rows if r["action"] == "values_saved"]
+        post_deactivation = [
+            r
+            for r in entries
+            if (r["new_value"] or {}).get("现行标准", {}).get("值") == 4.5
+        ]
+        assert len(post_deactivation) == 1
+        snapshot = post_deactivation[0]
+        assert "旧标准" not in snapshot["old_value"]
+        assert "旧标准" not in snapshot["new_value"]
+        assert snapshot["old_value"]["现行标准"]["值"] == pytest.approx(4.3)
+
+
+async def test_item_type_change_guards_both_directions() -> None:
+    """值类型换向双向守卫：文字列有录入值时不能改数值型，空列可以改。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        text_item = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="性状",
+            value_type="text",
+            spec_min=None,
+            spec_max=None,
+            oot_min=None,
+            oot_max=None,
+            spec_text="白色粉末",
+        )
+        batch = await _mk_batch(ac, section["id"])
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": text_item["id"], "value_text": "符合规定"}]},
+        )
+        assert resp.status_code == 200, resp.text
+        # 有文字值时改数值型 → 422（旧文字值会被按未检出计入统计）
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{text_item['id']}", json={"value_type": "number"}
+        )
+        assert resp.status_code == 422
+        assert "文字值" in resp.json()["message"]
+        # 没录入过值的文字列可以正常改数值型
+        empty_item = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="外观",
+            value_type="text",
+            spec_min=None,
+            spec_max=None,
+            oot_min=None,
+            oot_max=None,
+        )
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{empty_item['id']}", json={"value_type": "number"}
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["value_type"] == "number"
+
+
+async def test_locked_year_uses_lock_snapshot() -> None:
+    """定稿年度按锁定快照渲染：段/列改名、调限度、停用、新增列都不改历史，解锁后跟随实时模板。"""
+    async with _client(MANAGE | ENTER | LOCK) as (ac, _):
+        product = await _mk_product(ac, name="达托霉素")
+        section = await _mk_section(ac, product["id"])
+        item = await _mk_item(ac, section["id"])
+        retiring = await _mk_item(ac, section["id"], name_cn="待停用项")
+        batch = await _mk_batch(ac, section["id"], year=2025)
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={
+                "values": [
+                    {"item_id": item["id"], "value_num": 4.3},
+                    {"item_id": retiring["id"], "value_num": 5.1},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock"
+        )
+        assert resp.status_code == 200, resp.text
+
+        # 锁定后继续改配置：改名/限度/口径、停用旧列、新增列、改段名、改产品名
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{item['id']}",
+            json={"name_cn": "酸碱度（新）", "spec_max": 4.8, "nd_policy": "exclude"},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{retiring['id']}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+        await _mk_item(ac, section["id"], name_cn="锁定后新增")
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/sections/{section['id']}",
+            json={"name": "成品检验-USP（新）"},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/products/{product['id']}", json={"name": "达托霉素（新）"}
+        )
+        assert resp.status_code == 200, resp.text
+
+        # 外部读取（Agent/工具）走的批次明细同样按快照返回列定义
+        resp = await ac.get(f"/api/v1/qa/apr/batches/{batch['id']}/values")
+        assert resp.status_code == 200, resp.text
+        batch_values = resp.json()["data"]
+        assert batch_values["section"]["name"] == "成品检验-USP"
+        assert batch_values["product"]["name"] == product["name"]
+        assert [i["name_cn"] for i in batch_values["items"]] == [
+            "酸碱度",
+            "待停用项",
+        ]
+
+        def section_of(payload: dict[str, Any]) -> dict[str, Any]:
+            return next(s for s in payload["sections"] if s["id"] == section["id"])
+
+        # 锁定年度：仍然是定稿那一刻的产品/段/列/限度/口径
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        data = resp.json()["data"]
+        assert data["locked"] is True
+        assert data["product"]["name"] == product["name"]
+        snap_section = section_of(data)
+        assert snap_section["name"] == "成品检验-USP"
+        assert [i["name_cn"] for i in snap_section["items"]] == ["酸碱度", "待停用项"]
+        assert all(i["is_active"] for i in snap_section["items"])
+        assert snap_section["items"][0]["spec_max"] == pytest.approx(4.6)
+        assert snap_section["items"][0]["nd_policy"] == "zero"
+        assert snap_section["column_stats"][item["id"]]["count"] == 1
+
+        # 解锁：实时模板立即生效（停用列默认不展示、新增列出现）
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/unlock"
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        data = resp.json()["data"]
+        live_section = section_of(data)
+        assert data["product"]["name"] == "达托霉素（新）"
+        assert live_section["name"] == "成品检验-USP（新）"
+        assert [i["name_cn"] for i in live_section["items"]] == [
+            "酸碱度（新）",
+            "锁定后新增",
+        ]
+        assert live_section["items"][0]["spec_max"] == pytest.approx(4.8)
+        assert live_section["items"][0]["nd_policy"] == "exclude"
+
+        # 重新锁定：快照按当前配置重建
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock"
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        relocked = section_of(resp.json()["data"])
+        assert [i["name_cn"] for i in relocked["items"]] == [
+            "酸碱度（新）",
+            "锁定后新增",
+        ]
+        assert relocked["items"][0]["spec_max"] == pytest.approx(4.8)
+
+
+async def test_locked_year_trend_uses_snapshot_limits() -> None:
+    """趋势判定口径：指定锁定年度时用快照限度，跨年趋势仍用实时配置。"""
+    async with _client(MANAGE | ENTER | LOCK) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        item = await _mk_item(ac, section["id"])
+        batch = await _mk_batch(ac, section["id"], year=2025)
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": item["id"], "value_num": 4.3}]},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock"
+        )
+        assert resp.status_code == 200, resp.text
+        # 锁定后把下限抬到 4.4：实时口径下 4.3 会变 OOS
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{item['id']}", json={"spec_min": 4.4}
+        )
+        assert resp.status_code == 200, resp.text
+        # 指定 2025：按快照（4.0 下限）判定，仍为正常
+        resp = await ac.get(
+            "/api/v1/qa/apr/trends",
+            params={"item_id": item["id"], "year": 2025},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["item"]["spec_min"] == pytest.approx(4.0)
+        assert data["points"][0]["status"] == "normal"
+        # 跨年趋势：按实时配置判定
+        resp = await ac.get(
+            "/api/v1/qa/apr/trends", params={"item_id": item["id"]}
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["item"]["spec_min"] == pytest.approx(4.4)
+        assert data["points"][0]["status"] == "oos"
+
+
+async def test_locked_year_export_uses_snapshot_config() -> None:
+    """锁定年度导出用快照：文件名与表头保持定稿时的产品/段/列名。"""
+    async with _client(MANAGE | ENTER | LOCK | EXPORT) as (ac, _):
+        product = await _mk_product(ac, name="达托霉素")
+        section = await _mk_section(ac, product["id"])
+        item = await _mk_item(ac, section["id"])
+        batch = await _mk_batch(ac, section["id"], year=2025)
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": item["id"], "value_num": 4.3}]},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock"
+        )
+        assert resp.status_code == 200, resp.text
+        # 锁定后改名
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{item['id']}", json={"name_cn": "酸碱度（新）"}
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/sections/{section['id']}",
+            json={"name": "成品检验-USP（新）"},
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await ac.get(
+            f"/api/v1/qa/apr/sections/{section['id']}/export", params={"year": 2025}
+        )
+        assert resp.status_code == 200, resp.text
+        disposition = unquote(resp.headers["content-disposition"])
+        assert (
+            f"{product['name']}成品检验-USP2025年度审核汇总.xlsx" in disposition
+        )
+        assert "成品检验-USP（新）" not in disposition
+        wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+        ws = wb[wb.sheetnames[0]]
+        headers = [cell.value for cell in next(ws.iter_rows(min_row=2, max_row=2))]
+        assert "酸碱度" in headers
+        assert "酸碱度（新）" not in headers
+
+
+async def test_summary_include_inactive_shows_deactivated_column() -> None:
+    """汇总默认不含停用列；include_inactive=true 带出停用列及其历史值。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        item = await _mk_item(ac, section["id"], name_cn="停用列")
+        batch = await _mk_batch(ac, section["id"], year=2025)
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": item["id"], "value_num": 4.3}]},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{item['id']}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+
+        def section_of(payload: dict[str, Any]) -> dict[str, Any]:
+            return next(
+                s
+                for s in payload["sections"]
+                if s["id"] == section["id"]
+            )
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        assert resp.status_code == 200, resp.text
+        default_section = section_of(resp.json()["data"])
+        assert item["id"] not in {i["id"] for i in default_section["items"]}
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={
+                "product_id": product["id"],
+                "year": 2025,
+                "include_inactive": "true",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        full_section = section_of(resp.json()["data"])
+        shown = next(i for i in full_section["items"] if i["id"] == item["id"])
+        assert shown["is_active"] is False
+        cell = full_section["rows"][0]["cells"][item["id"]]
+        assert cell["num"] == pytest.approx(4.3)
+
+
+async def test_section_export_include_inactive_column() -> None:
+    """导出默认只含启用列；include_inactive=true 带出停用列（表头标「（停用）」+历史值）。"""
+    async with _client(MANAGE | ENTER | EXPORT) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        item = await _mk_item(ac, section["id"], name_cn="旧标准")
+        batch = await _mk_batch(ac, section["id"], batch_no="DT2501001")
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": item["id"], "value_num": 4.3}]},
+        )
+        assert resp.status_code == 200, resp.text
+        # 未锁定年度有值时允许停用
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{item['id']}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+
+        def headers_of(content: bytes) -> list[Any]:
+            wb = openpyxl.load_workbook(io.BytesIO(content))
+            ws = wb[wb.sheetnames[0]]
+            return [cell.value for cell in next(ws.iter_rows(min_row=2, max_row=2))]
+
+        resp = await ac.get(
+            f"/api/v1/qa/apr/sections/{section['id']}/export", params={"year": 2025}
+        )
+        assert resp.status_code == 200, resp.text
+        assert all("旧标准" not in str(h) for h in headers_of(resp.content))
+
+        resp = await ac.get(
+            f"/api/v1/qa/apr/sections/{section['id']}/export",
+            params={"year": 2025, "include_inactive": "true"},
+        )
+        assert resp.status_code == 200, resp.text
+        headers = headers_of(resp.content)
+        assert any("旧标准" in str(h) and "停用" in str(h) for h in headers)
+        # 停用列的历史值随导出带出
+        wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+        ws = wb[wb.sheetnames[0]]
+        assert 4.3 in [cell.value for cell in next(ws.iter_rows(min_row=4, max_row=4))]
+
+
+async def test_locked_year_trend_works_for_deleted_column() -> None:
+    """锁定年度里被删掉的无值列：冻结视图仍展示，趋势按快照返回而不是 404。"""
+    async with _client(MANAGE | ENTER | LOCK) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        ghost = await _mk_item(ac, section["id"], name_cn="无值趋势列")
+        keeper = await _mk_item(ac, section["id"], name_cn="有值列")
+        batch = await _mk_batch(ac, section["id"], year=2025)
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": keeper["id"], "value_num": 4.3}]},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock"
+        )
+        assert resp.status_code == 200, resp.text
+        # 无值列可以硬删；快照里仍保留，冻结视图继续展示
+        resp = await ac.delete(f"/api/v1/qa/apr/items/{ghost['id']}")
+        assert resp.status_code == 200, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        names = [i["name_cn"] for i in resp.json()["data"]["sections"][0]["items"]]
+        assert "无值趋势列" in names
+        # 指定锁定年度：按快照返回空点集，而不是 404
+        resp = await ac.get(
+            "/api/v1/qa/apr/trends",
+            params={"item_id": ghost["id"], "year": 2025},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["item"]["name_cn"] == "无值趋势列"
+        assert data["points"] == []
+        # 跨年趋势（实时模板）已删除列仍 404
+        resp = await ac.get("/api/v1/qa/apr/trends", params={"item_id": ghost["id"]})
+        assert resp.status_code == 404
+
+
+async def test_inactive_item_count_follows_effective_config() -> None:
+    """停用列计数按生效配置：锁定年度取快照（锁定前停用、锁定后启用仍计数），解锁后取实时。"""
+    async with _client(MANAGE | ENTER | LOCK) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        legacy = await _mk_item(ac, section["id"], name_cn="锁定前停用")
+        live = await _mk_item(ac, section["id"], name_cn="在用列")
+        # 锁定前停用 old 列；锁定时快照记录 is_active=false
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{legacy['id']}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+        batch = await _mk_batch(ac, section["id"], year=2025)
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": live["id"], "value_num": 4.3}]},
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/lock"
+        )
+        assert resp.status_code == 200, resp.text
+        # 锁定后重新启用：实时配置已无停用列，但快照里仍停用
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{legacy['id']}", json={"is_active": True}
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        data = resp.json()["data"]
+        assert data["inactive_item_count"] == 1
+        assert [i["name_cn"] for i in data["sections"][0]["items"]] == ["在用列"]
+        # 含停用列视图按快照带出
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={
+                "product_id": product["id"],
+                "year": 2025,
+                "include_inactive": "true",
+            },
+        )
+        items = resp.json()["data"]["sections"][0]["items"]
+        assert {i["name_cn"] for i in items} == {"锁定前停用", "在用列"}
+        assert next(i for i in items if i["name_cn"] == "锁定前停用")["is_active"] is False
+        # 解锁后按实时配置：该列已启用，计数归零
+        resp = await ac.post(
+            f"/api/v1/qa/apr/annual-reviews/{product['id']}/2025/unlock"
+        )
+        assert resp.status_code == 200, resp.text
+        resp = await ac.get(
+            "/api/v1/qa/apr/summary",
+            params={"product_id": product["id"], "year": 2025},
+        )
+        assert resp.json()["data"]["inactive_item_count"] == 0

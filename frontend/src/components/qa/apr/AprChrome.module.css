@@ -33,6 +33,21 @@
   margin-left: auto;
 }
 
+/* 册条里的轻量勾选项：跟筛选控件同排，但比按钮安静（12px、次一级文字色）。 */
+.scopeCheck {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--color-slate);
+}
+
+.scopeCheck:hover {
+  color: var(--color-charcoal);
+}
+
+.scopeCheck :global(.ant-checkbox + span) {
+  padding-inline-start: 6px;
+}
+
 /* ── 元信息：用 1px 竖线分隔同类事实，不用「·」串起来 ───────────────── */
 
 .meta {
@@ -402,6 +417,43 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--color-charcoal);
+}
+
+/* 停用列整列压暗：表头实一档、数据格浅一档，读作「历史页」而不是现行数据。 */
+.sheet :global(.ant-table-thead > tr > th).colInactiveHead {
+  background: var(--color-tint-gray) !important;
+  color: var(--color-stone) !important;
+}
+
+.sheet :global(.ant-table-tbody > tr > td).colInactiveCell,
+.sheet :global(.ant-table-summary > tr > td).colInactiveCell {
+  background: var(--color-surface);
+  background: color-mix(in srgb, var(--color-tint-gray) 45%, var(--color-canvas));
+}
+
+/* 行悬停时停用列保持自己的底色，避免整列在鼠标划过时跳回白色。 */
+.sheet :global(.ant-table-tbody > tr.ant-table-row:hover > td).colInactiveCell {
+  background: color-mix(in srgb, var(--color-tint-gray) 75%, var(--color-canvas));
+}
+
+/* 停用列标记：单独一行居中，不参与列名的宽度分配，避免挤压字段文字。 */
+.colFlagRow {
+  display: flex;
+  justify-content: center;
+  margin-top: 2px;
+}
+
+.colFlag {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 4px;
+  background: var(--color-canvas);
+  color: var(--color-slate);
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 400;
+  white-space: nowrap;
 }
 
 .colSpec {

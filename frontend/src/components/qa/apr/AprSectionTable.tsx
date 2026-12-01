@@ -62,6 +62,8 @@ function buildItemColumns(
   const items = section.items
   const leaf = (item: AprItem, groupStart: boolean): ColumnType<AprSummaryRow> => {
     const numeric = item.value_type === 'number'
+    // 停用列只在「含停用列」视图出现：整列压暗一档 + 列头标记，避免和现行列混读。
+    const inactive = !item.is_active
     return {
       key: item.id,
       title: (
@@ -93,13 +95,24 @@ function buildItemColumns(
           >
             {item.spec_text || (item.unit ?? '')}
           </div>
+          {inactive && (
+            <div className={AprChromeStyles.colFlagRow}>
+              <Tooltip title="该列已停用：不可再录入，仅展示历史值">
+                <span className={AprChromeStyles.colFlag}>停用</span>
+              </Tooltip>
+            </div>
+          )}
         </div>
       ),
       width: 128,
       // 汇总矩阵按列读：文字判定与数值都居中，纵向扫列时不会左右跳。
       align: 'center',
       // 组界只画在组与组之间；第一组紧贴冻结批号列，加线会和冻结列阴影叠成双线。
-      onHeaderCell: () => (groupStart ? { className: AprChromeStyles.groupStart } : {}),
+      onHeaderCell: () => ({
+        className:
+          clsx(groupStart && AprChromeStyles.groupStart, inactive && AprChromeStyles.colInactiveHead) ||
+          undefined,
+      }),
       onCell: (row) => {
         const id = cellDomId(section.id, row.batch_id, row.row_seq, item.id)
         return {
@@ -107,6 +120,7 @@ function buildItemColumns(
           className:
             clsx(
               groupStart && AprChromeStyles.groupStart,
+              inactive && AprChromeStyles.colInactiveCell,
               flashCellId === id && AprChromeStyles.cellFlash,
             ) || undefined,
         }
@@ -262,6 +276,9 @@ export function SectionTable({
                         index={labelSpan + index}
                         // 与数据列同轴居中；N/A 和数值都落在列中心。
                         align="center"
+                        className={
+                          item.is_active ? undefined : AprChromeStyles.colInactiveCell
+                        }
                       >
                         <span className={clsx(AprChromeStyles.num, AprChromeStyles.statValue)}>
                           {display}
@@ -281,6 +298,9 @@ export function SectionTable({
                       key={item.id}
                       index={labelSpan + index}
                       align="center"
+                      className={
+                        item.is_active ? undefined : AprChromeStyles.colInactiveCell
+                      }
                     >
                       <span className={AprChromeStyles.statNote}>
                         {ndOf(item) > 0 ? `${ndOf(item)} 批` : ''}

@@ -184,11 +184,15 @@ async def list_items(
     return list(result.scalars())
 
 
-async def get_item(db: AsyncSession, item_id: uuid.UUID) -> AprItem | None:
+async def get_item(
+    db: AsyncSession, item_id: uuid.UUID, *, include_deleted: bool = False
+) -> AprItem | None:
+    """按 id 取列定义；include_deleted 供锁定年度按快照读取已删除列（趋势）。"""
+    conditions: list[ColumnElement[bool]] = [AprItem.id == item_id]
+    if not include_deleted:
+        conditions.append(AprItem.is_deleted.is_(False))
     result = await db.execute(
-        select(AprItem)
-        .where(AprItem.id == item_id, AprItem.is_deleted.is_(False))
-        .execution_options(populate_existing=True)
+        select(AprItem).where(*conditions).execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 
@@ -357,14 +361,18 @@ async def replace_batch_values(
     rows: Sequence[dict[str, Any]],
     *,
     actor_id: uuid.UUID | None,
+    keep_item_ids: Sequence[uuid.UUID] = (),
 ) -> int:
-    """全量替换某批次的值：硬删旧值 + 批量插入（网格单元格非审计对象）。"""
-    await db.execute(
-        delete(AprValue).where(
-            AprValue.batch_id == batch_id,
-            # 软删残留一并清掉，避免部分唯一索引埋雷。
-        )
-    )
+    """全量替换某批次的值：硬删旧值 + 批量插入（网格单元格非审计对象）。
+
+    ``keep_item_ids`` 用于保留「不在本次表单里」的列：录入页只渲染启用列，
+    停用列的历史值必须先留下，否则整批替换会把它们静默删掉（软删残留也
+    一并清掉，避免部分唯一索引埋雷）。
+    """
+    stmt = delete(AprValue).where(AprValue.batch_id == batch_id)
+    if keep_item_ids:
+        stmt = stmt.where(AprValue.item_id.not_in(list(keep_item_ids)))
+    await db.execute(stmt)
     if not rows:
         return 0
     payload = [
@@ -510,22 +518,19 @@ async def has_numeric_values(db: AsyncSession, item_id: uuid.UUID) -> bool:
     return int(result.scalar_one()) > 0
 
 
-async def count_values_in_locked_years(db: AsyncSession, item_id: uuid.UUID) -> int:
-    """该列落在「已锁定年度」里的已录值行数（列限度编辑守卫用）。"""
+async def has_text_values(db: AsyncSession, item_id: uuid.UUID) -> bool:
+    """该列是否已有文字值（文字列的全部录入都落在 value_text）。"""
     result = await db.execute(
         select(func.count())
         .select_from(AprValue)
-        .join(AprBatch, AprValue.batch_id == AprBatch.id)
-        .join(
-            AprAnnualReview,
-            (AprAnnualReview.product_id == AprBatch.product_id)
-            & (AprAnnualReview.year == AprBatch.year)
-            & (AprAnnualReview.status == "locked")
-            & (AprAnnualReview.is_deleted.is_(False)),
+        .where(
+            AprValue.item_id == item_id,
+            AprValue.is_deleted.is_(False),
+            AprValue.value_text.is_not(None),
         )
-        .where(AprValue.item_id == item_id, AprValue.is_deleted.is_(False))
+        .limit(1)
     )
-    return int(result.scalar_one())
+    return int(result.scalar_one()) > 0
 
 
 # ───────────────────────── 年度锁定 ─────────────────────────

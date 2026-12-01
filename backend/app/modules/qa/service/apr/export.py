@@ -31,8 +31,9 @@ def _excel_sheet_name(section_name: str, market: str | None, used: set[str]) -> 
 
 
 def _item_display_name(item: dict[str, Any]) -> str:
-    """summary/export 的 item dict 视图取显示名。"""
-    return _display_name(str(item["name_cn"]), item["code"])
+    """summary/export 的 item dict 视图取显示名；停用列带标记区分。"""
+    name = _display_name(str(item["name_cn"]), item["code"])
+    return name if item.get("is_active", True) else f"{name}（停用）"
 
 
 # 表尾统计行清单（对齐年度回顾工具 qa_year_review 的 STAT_KEYS_CN 22 项）：
@@ -65,14 +66,21 @@ _STAT_ROWS: list[tuple[str, str, str]] = [
 
 
 async def build_section_export(
-    db: AsyncSession, section_id: uuid.UUID, *, year: int
+    db: AsyncSession,
+    section_id: uuid.UUID,
+    *,
+    year: int,
+    include_inactive: bool = False,
 ) -> tuple[Any, str]:
     """段级汇总导出：该段一个 sheet（模板数据矩阵+全量统计表尾）。
 
     汇总仍走 summary（查询时统计）；按段过滤 sections 后复用整本渲染器。
+    ``include_inactive`` 把停用列及其历史值一并导出（默认只导启用列）。
     """
     section = await _get_section_or_404(db, section_id)
-    data = await summary(db, section.product_id, year=year)
+    data = await summary(
+        db, section.product_id, year=year, include_inactive=include_inactive
+    )
     data["sections"] = [
         s for s in data["sections"] if s["id"] == str(section_id)
     ]
@@ -84,7 +92,12 @@ async def build_section_export(
             ),
         )
     wb = build_export_workbook(data)
-    filename = f"{data['product']['name']}{section.name}{year}年度审核汇总.xlsx"
+    # 文件名用本次渲染实际使用的段名（锁定年度取快照名，模板改名不影响历史文件）。
+    exported_section = data["sections"][0]
+    filename = (
+        f"{data['product']['name']}{exported_section['name']}"
+        f"{year}年度审核汇总.xlsx"
+    )
     return wb, filename
 
 

@@ -1,0 +1,38 @@
+/* 检测项目区块头：标题 / 说明 / 操作同一行——标题、说明、按钮各占一行会把
+   32 行的表往下推 60px，首屏看不到第 8 行。 */
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 32px;
+  margin-block: 2px 8px;
+}
+
+.title {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.hint {
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dirty {
+  color: var(--color-warning);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}

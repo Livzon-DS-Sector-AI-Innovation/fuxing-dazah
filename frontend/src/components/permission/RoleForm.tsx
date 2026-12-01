@@ -213,7 +213,7 @@ export function RoleForm({ open, onClose, onSuccess, role, permissionGroups, dep
 
         <Form.Item
           name="group_feishu_department_id"
-          label="分组（飞书部门）"
+          label="看板分组"
           help="按部门分区展示角色看板，可不选（归入「未分组」）"
         >
           <Select

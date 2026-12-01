@@ -291,6 +291,33 @@ export interface CoaMatrix {
   rows: CoaReport[]
 }
 
+// ─────────────────────── 出具检索（批号 / 流水号） ───────────────────────
+
+/** 检索命中方式：批号精确（该批次全部模板）/ 流水号精确 / 包含匹配 / 没有记录。 */
+export type CoaReportSearchMode = 'batch' | 'serial' | 'fuzzy' | 'none'
+
+/** 一条检索结果：登记报告 + 它属于哪个产品的哪个模板，以及结果填写进度。 */
+export interface CoaReportSearchItem extends CoaReport {
+  /** 产品被删掉时为 null（历史报告还在，但产品目录里查不到）。 */
+  product: CoaProduct | null
+  standard: CoaStandard | null
+  /** 模板项目数（结果进度的分母）。 */
+  item_count: number
+  /** 已登记结果数（分子）。 */
+  value_count: number
+}
+
+export interface CoaReportSearchResult {
+  /** 归一后的检索词（前端原样回显用）。 */
+  query: string
+  mode: CoaReportSearchMode
+  /** 本次返回条数；相似匹配被 limit 截断时小于总数。 */
+  total: number
+  /** 相似匹配超过 limit：还有更多没显示。 */
+  truncated: boolean
+  items: CoaReportSearchItem[]
+}
+
 // ─────────────────────── 模板标注与回填 ───────────────────────
 
 /** none=没上传模板；unbound=已上传未确认标注；bound=标注已确认；

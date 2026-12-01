@@ -7,6 +7,7 @@ import {
   Alert,
   App,
   Button,
+  Checkbox,
   Select,
   Skeleton,
   Space,
@@ -72,15 +73,20 @@ export function AprSummaryPage() {
     const raw = searchParams.get('kind')
     return raw === 'production' || raw === 'inspection' ? raw : 'all'
   })
+  // 停用列默认不展示（它们在录入页已不可编辑）；勾选后带出历史值只读查看。
+  const [includeInactive, setIncludeInactive] = useState<boolean>(
+    () => searchParams.get('inactive') === '1'
+  )
   const [trendItem, setTrendItem] = useState<AprItem | null>(null)
   const [trendScope, setTrendScope] = useState<'year' | 'all'>('year')
   const [locking, setLocking] = useState(false)
   const [flashCellId, setFlashCellId] = useState<string | null>(null)
   const flashTimer = useRef<number | null>(null)
 
+  // 汇总页把停用产品也列出来：产品停用后历年回顾仍要能查，只是不能再录数据。
   const productsQuery = useQuery({
-    queryKey: ['qa', 'apr', 'products', 'active'],
-    queryFn: () => fetchAprProducts(true),
+    queryKey: ['qa', 'apr', 'products', 'all'],
+    queryFn: () => fetchAprProducts(false),
   })
   const products = productsQuery.data ?? []
   // 显式选择 > URL 产品短码 > 第一个启用产品；派生而非 state，不写回 URL。
@@ -90,18 +96,30 @@ export function AprSummaryPage() {
   const urlProduct = productParam
     ? products.find((product) => product.code === productParam) ?? null
     : null
-  const productId = pickedProduct ?? urlProduct?.id ?? products[0]?.id ?? null
+  const productId =
+    pickedProduct ??
+    urlProduct?.id ??
+    products.find((product) => product.is_active)?.id ??
+    products[0]?.id ??
+    null
   const productCode = products.find((product) => product.id === productId)?.code ?? null
 
   /** 用本次意图值直接重建 URL：连续切换时 searchParams 可能还没提交，按它合并会丢参数。 */
-  const syncUrl = (patch: { product?: string | null; year?: number; kind?: string }) => {
+  const syncUrl = (patch: {
+    product?: string | null
+    year?: number
+    kind?: string
+    inactive?: boolean
+  }) => {
     const nextProduct = patch.product === undefined ? productCode : patch.product
     const nextYear = patch.year ?? year
     const nextKind = patch.kind === undefined ? dataKind : patch.kind
+    const nextInactive = patch.inactive === undefined ? includeInactive : patch.inactive
     const params = new URLSearchParams()
     if (nextProduct) params.set('product', nextProduct)
     params.set('year', String(nextYear))
     if (nextKind !== 'all') params.set('kind', nextKind)
+    if (nextInactive) params.set('inactive', '1')
     router.replace(`/qa/apr/summary?${params.toString()}`, { scroll: false })
   }
 
@@ -122,18 +140,29 @@ export function AprSummaryPage() {
     syncUrl({ kind: nextKind })
   }
 
+  const handleIncludeInactiveChange = (next: boolean) => {
+    setIncludeInactive(next)
+    syncUrl({ inactive: next })
+  }
+
   const summaryQuery = useQuery({
-    queryKey: ['qa', 'apr', 'summary', productId, year, dataKind],
+    queryKey: ['qa', 'apr', 'summary', productId, year, dataKind, includeInactive],
     queryFn: () =>
       fetchAprSummary({
         product_id: productId!,
         year,
         data_kind: dataKind === 'all' ? undefined : (dataKind as 'production' | 'inspection'),
+        include_inactive: includeInactive,
       }),
     enabled: !!productId,
     placeholderData: keepPreviousData,
   })
   const summary = summaryQuery.data ?? null
+
+  // 停用列计数跟汇总同一份生效配置（锁定年度=快照）：为零时不显示开关，
+  // 免得勾了没有任何变化；锁定后重新启用的列也能靠快照计数找回开关。
+  const showInactiveToggle =
+    includeInactive || (summary?.inactive_item_count ?? 0) > 0
 
   const trendQuery = useQuery({
     queryKey: ['qa', 'apr', 'trend', trendItem?.id, trendScope, year],
@@ -156,7 +185,8 @@ export function AprSummaryPage() {
     for (const section of sections) {
       for (const row of section.rows) {
         for (const item of section.items) {
-          if (!item.required) continue
+          // 停用列已不可录入，不能算进定稿完整性（含停用列查看时尤其要跳过）。
+          if (!item.required || !item.is_active) continue
           const cell = row.cells[item.id]
           if (cell && (cell.num != null || cell.text?.trim())) continue
           count += 1
@@ -220,8 +250,8 @@ export function AprSummaryPage() {
     confirmAsync(modal, {
       title: locked ? `锁定 ${year} 年度` : `解锁 ${year} 年度`,
       content: locked
-        ? `${missingCount > 0 ? `当前还有 ${missingCount} 个必填格未填写。` : ''}锁定后该年度所有批次与录入值不可修改（年终定稿）。`
-        : '解锁后该年度数据可继续修改。',
+        ? `${missingCount > 0 ? `当前还有 ${missingCount} 个必填格未填写。` : ''}锁定后该年度所有批次与录入值不可修改（年终定稿），并按当前模板生成快照，之后改模板不影响本年度展示。`
+        : '解锁后该年度数据可继续修改；再次锁定会按当时的模板重新生成快照。',
       okText: locked ? '锁定' : '解锁',
       cancelText: '取消',
       onOk: async () => {
@@ -259,7 +289,10 @@ export function AprSummaryPage() {
             value={productId}
             onChange={handleProductChange}
             loading={productsQuery.isLoading}
-            options={products.map((p) => ({ value: p.id, label: `${p.code} ${p.name}` }))}
+            options={products.map((p) => ({
+              value: p.id,
+              label: `${p.code} ${p.name}${p.is_active ? '' : '（停用）'}`,
+            }))}
           />
         }
         tail={
@@ -279,13 +312,30 @@ export function AprSummaryPage() {
                 { value: 'inspection', label: '检验' },
               ]}
             />
+            {showInactiveToggle && (
+              <Tooltip title="停用列已不可录入，勾选后只读展示其历史值；导出/报告同口径">
+                <Checkbox
+                  className={AprChromeStyles.scopeCheck}
+                  checked={includeInactive}
+                  onChange={(event) => handleIncludeInactiveChange(event.target.checked)}
+                >
+                  含停用列
+                </Checkbox>
+              </Tooltip>
+            )}
             {fetching && (
               <span className={AprChromeStyles.fetching} role="status">
                 更新中…
               </span>
             )}
             {productId && canLock && summaryReady && (
-              <Tooltip title={summary?.locked ? '解除锁定后可继续修改' : '定稿后冻结该年度数据'}>
+              <Tooltip
+                title={
+                  summary?.locked
+                    ? '解锁后该年度可继续修改'
+                    : '定稿后按当前模板生成快照，模板后续调整不影响本年度'
+                }
+              >
                 <Button
                   size="small"
                   icon={summary?.locked ? <UnlockOutlined /> : <LockOutlined />}
@@ -369,11 +419,17 @@ export function AprSummaryPage() {
                   `${batchCount} 行批值`,
                   missingCount > 0 ? `${missingCount} 个必填格未填` : false,
                   dataKind === 'all' ? '生产与检验' : DATA_KIND_LABEL[dataKind as 'production' | 'inspection'],
+                  includeInactive ? '含停用列（只读）' : false,
+                  summary?.locked ? '按锁定快照展示' : false,
                 ]}
               />
             }
             footer={
-              <span>列头「趋势」看单指标随批次的走势；越界值带语义色，OOS 红、OOT 橙。</span>
+              <span>
+                列头「趋势」看单指标随批次的走势；越界值带语义色，OOS 红、OOT 橙。
+                {includeInactive && ' 灰底列为已停用项，仅展示历史值，不可再录入。'}
+                {summary?.locked && ' 本年度已定稿，按锁定时的模板快照展示，模板后续调整不影响历史。'}
+              </span>
             }
           >
             <AprExceptions
@@ -398,26 +454,33 @@ export function AprSummaryPage() {
                       section.multi_row ? '一批多行' : '一批一行',
                       `${section.rows.length} 批`,
                       `${section.items.length} 个质量属性`,
+                      includeInactive &&
+                        section.items.some((item) => !item.is_active) &&
+                        `含 ${section.items.filter((item) => !item.is_active).length} 个停用列`,
                     ]}
                   />
                 }
                 actions={
                   canExport ? (
                     <Space size={6}>
-                      <Tooltip title={`下载 ${section.name} ${year} 汇总（模板数据 + 全量统计）`}>
+                      <Tooltip
+                        title={`下载 ${section.name} ${year} 汇总（模板数据 + 全量统计${includeInactive ? '，含停用列' : ''}）`}
+                      >
                         <Button
                           size="small"
                           icon={<DownloadOutlined />}
-                          href={aprSectionExportUrl(section.id, year)}
+                          href={aprSectionExportUrl(section.id, year, includeInactive)}
                         >
                           导出 Excel
                         </Button>
                       </Tooltip>
-                      <Tooltip title={`下载 ${section.name} ${year} 年度回顾 Word 报告（趋势图 + CPK 结论）`}>
+                      <Tooltip
+                        title={`下载 ${section.name} ${year} 年度回顾 Word 报告（趋势图 + CPK 结论${includeInactive ? '，含停用列' : ''}）`}
+                      >
                         <Button
                           size="small"
                           icon={<FileWordOutlined />}
-                          href={aprSectionReportUrl(section.id, year)}
+                          href={aprSectionReportUrl(section.id, year, includeInactive)}
                         >
                           导出报告
                         </Button>
