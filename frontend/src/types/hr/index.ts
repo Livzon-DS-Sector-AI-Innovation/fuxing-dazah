@@ -1089,7 +1089,7 @@ export interface RecruitmentStats {
 // ─── 问答/实操考核 ───
 
 export interface QaQuestion {
-  file_no: string
+  file_no: string | null
   question: string
   answer: string
   score: number
@@ -1143,7 +1143,7 @@ export interface QaScoreSaveInput {
 
 export interface QuestionBankItem {
   id: string
-  file_no: string
+  file_no: string | null
   subject?: string | null
   question: string
   answer: string

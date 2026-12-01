@@ -82,7 +82,7 @@ export default function QuestionBankClient() {
               return false
             }}
           >
-            <Button icon={<UploadOutlined />}>导入历史记录表</Button>
+            <Button icon={<UploadOutlined />}>导入题库文档</Button>
           </Upload>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>手工添加</Button>
         </Space>

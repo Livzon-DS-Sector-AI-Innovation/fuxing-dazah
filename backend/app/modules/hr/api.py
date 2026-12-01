@@ -3787,12 +3787,12 @@ async def delete_question_bank_item(
     return success_response(message="已删除")
 
 
-@router.post("/question-bank/import-docx", summary="从培训记录 docx 导入题库")
+@router.post("/question-bank/import-docx", summary="从培训记录/问答题库 docx 导入题库")
 async def qbank_import_docx(
     file: UploadFile,
     session: AsyncSession = Depends(get_db),
 ):
-    """上传培训记录 .docx，自动提取问答题目并导入题库。"""
+    """上传 .docx（培训记录表或段落式问答题库），自动提取问答题目并导入题库。"""
     if not file.filename or not file.filename.endswith(".docx"):
         raise HTTPException(400, "仅支持 .docx 格式")
     try:
@@ -3800,28 +3800,28 @@ async def qbank_import_docx(
     except Exception:
         raise HTTPException(400, "读取文件失败")
 
-    from app.modules.hr.qa_docx_importer import parse_training_record
+    from app.modules.hr.qa_docx_importer import parse_qbank_docx
 
     try:
-        subject, questions = parse_training_record(content, file.filename or "")
+        subject, questions = parse_qbank_docx(content, file.filename or "")
     except Exception as e:
         raise HTTPException(400, f"解析文档失败: {e}")
 
     if not questions:
-        raise HTTPException(400, "未从文档中提取到问答题目，请确认文件包含问答记录表")
+        raise HTTPException(400, "未从文档中提取到问答题目，请确认文件为培训记录表或问答题库格式")
 
     imported = 0
     for q in questions:
-        # 检查去重：同 file_no + question
+        # 检查去重：同 file_no + question（file_no 为空时用 IS NOT DISTINCT FROM 匹配 NULL）
         existing = (await session.execute(
-            text("SELECT 1 FROM hr.question_bank WHERE file_no = :fn AND question = :q AND is_deleted = false"),
+            text("SELECT 1 FROM hr.question_bank WHERE file_no IS NOT DISTINCT FROM :fn AND question = :q AND is_deleted = false"),
             {"fn": q["file_no"], "q": q["question"]},
         )).first()
         if existing:
             continue
         await session.execute(
-            text("INSERT INTO hr.question_bank (id, file_no, question, answer, score, source) VALUES (gen_random_uuid(), :fn, :q, :a, :s, :src)"),
-            {"fn": q["file_no"], "q": q["question"], "a": q["answer"], "s": q["score"], "src": "docx_import"},
+            text("INSERT INTO hr.question_bank (id, file_no, question, answer, score, subject, source) VALUES (gen_random_uuid(), :fn, :q, :a, :s, :subj, :src)"),
+            {"fn": q["file_no"], "q": q["question"], "a": q["answer"], "s": q["score"], "subj": q.get("subject"), "src": "docx_import"},
         )
         imported += 1
 
