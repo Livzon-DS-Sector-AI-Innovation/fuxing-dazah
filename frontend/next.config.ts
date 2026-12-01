@@ -25,7 +25,9 @@ const nextConfig: NextConfig = {
     // 否则 10-100MB 的文档上传会被 Next.js 在到达后端前以 413 拒绝。
     // 默认仅 1MB，不足以传输手机拍照图片（通常 3-8MB）
     serverActions: {
-      bodySizeLimit: '100mb',
+      // 与证件批量导入 ZIP 上限（certificate_batch_import.py MAX_ZIP_SIZE=200MB）对齐，
+      // 否则 100–200MB 的 ZIP 会被 Next 在到达后端前以英文报错拒绝且被生产构建脱敏
+      bodySizeLimit: '200mb',
     },
   },
 

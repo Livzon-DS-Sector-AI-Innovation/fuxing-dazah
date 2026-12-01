@@ -113,17 +113,19 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
     setPrechecking(true)
     try {
       const r = await precheckCertificateBatchImport(file)
-      setRows((r.data?.rows || []).map(row => ({
+      if (!r.ok) {
+        msg.error(r.error)
+        return
+      }
+      setRows((r.data.rows || []).map(row => ({
         ...row,
         is_permanent: false,
         // 自动匹配的行默认勾选；重名/未匹配需人工选人后再勾
         selected: row.status === 'ok' && !row.dup_in_batch,
       })))
-      setSummary(r.data?.summary ?? null)
+      setSummary(r.data.summary ?? null)
       setEmployeePool({})
       setStage('review')
-    } catch (e) {
-      msg.error(e instanceof Error ? e.message : '预检失败')
     } finally {
       setPrechecking(false)
     }
@@ -144,11 +146,13 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
     setCommitting(true)
     try {
       const r = await commitCertificateBatchImport(payload)
+      if (!r.ok) {
+        msg.error(r.error)
+        return
+      }
       setResult(r.data)
       setStage('result')
       onImported()
-    } catch (e) {
-      msg.error(e instanceof Error ? e.message : '导入失败')
     } finally {
       setCommitting(false)
     }
