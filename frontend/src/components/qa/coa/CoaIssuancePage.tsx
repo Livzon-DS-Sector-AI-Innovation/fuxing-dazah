@@ -28,6 +28,7 @@ import {
   FileWordOutlined,
   InboxOutlined,
   LeftOutlined,
+  LinkOutlined,
   LoadingOutlined,
   PlusOutlined,
   RightOutlined,
@@ -1581,6 +1582,8 @@ export function CoaIssuancePage() {
   const queryClient = useQueryClient()
   const { hasPermission } = usePermission()
   const canIssue = hasPermission('qa:coa:issue')
+  // 客户标准配置的反向入口：只给能维护模板的人，纯登记权限的人过去只能看
+  const canManage = hasPermission('qa:coa:manage')
   const router = useRouter()
   // 选择状态同步进 URL（?product=产品代码&standard=模板码），刷新/分享链接恢复现场。
   // APR 录入页同款两层结构：picked* 只存显式切换的 ID，URL 字符在渲染期解析成
@@ -1660,6 +1663,14 @@ export function CoaIssuancePage() {
   const templateStatus = matrixStandard?.template_status ?? activeStandard?.template_status
   const templateBound = templateStatus === 'bound'
   const templateStale = templateStatus === 'stale'
+  // 回跳客户标准配置的快捷入口：未标注时 issue 也能去补标注；已标注时只给
+  // manage（纯登记权限的人到配置页只能看，不挂按钮）
+  const canOpenStandards = templateBound ? canManage : canIssue || canManage
+  const openStandardsLabel = templateBound
+    ? '标准配置'
+    : templateStale
+      ? '去核对模板标注'
+      : '去标注模板'
 
   // 越界判定（读时派生、不落库）：每格按所属项目的限度现算，标准的上下限改了
   // 历史数据的标记自动跟着变
@@ -1720,6 +1731,14 @@ export function CoaIssuancePage() {
     setPickedStandardId(standard.id)
     syncUrl({ product: product.code, standard: standard.code })
     setFlashReportId(item.id)
+  }
+
+  /** 回跳客户标准配置：带上当前产品与模板码，落地就是同一套标准。 */
+  const openStandards = () => {
+    if (!activeProduct || !activeStandard) return
+    router.push(
+      `/qa/coa/standards?product=${encodeURIComponent(activeProduct.code)}&standard=${encodeURIComponent(activeStandard.code)}`
+    )
   }
   const jumpToLimitCell = (cell: CoaLimitCell) => {
     document.getElementById(limitCellDomId(cell.key))?.scrollIntoView({
@@ -2000,16 +2019,9 @@ export function CoaIssuancePage() {
                     手工登记
                   </Button>
                 )}
-                {canIssue && activeStandard && activeProduct && !templateBound && (
-                  <Button
-                    size="small"
-                    onClick={() =>
-                      router.push(
-                        `/qa/coa/standards?product=${encodeURIComponent(activeProduct.code)}&standard=${encodeURIComponent(activeStandard.code)}`
-                      )
-                    }
-                  >
-                    {templateStale ? '去核对模板标注' : '去标注模板'}
+                {canOpenStandards && activeStandard && activeProduct && (
+                  <Button size="small" icon={<LinkOutlined />} onClick={openStandards}>
+                    {openStandardsLabel}
                   </Button>
                 )}
               </div>

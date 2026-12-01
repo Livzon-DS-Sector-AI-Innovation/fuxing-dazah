@@ -63,8 +63,9 @@ export function CoaStandardFieldsSection({
 }) {
   const { message, modal } = App.useApp()
   const [editing, setEditing] = useState(false)
-  // 产品默认集在各模板间一样，默认收起省版面；自定义集是差异，默认展开
-  const [showTable, setShowTable] = useState(custom)
+  // 摘要行（chips）已经说清有哪些字段，明细表默认收起：
+  // 展开是看字段键/英文/类型的细节，编辑是另一条路
+  const [showTable, setShowTable] = useState(false)
   const [saving, setSaving] = useState(false)
 
   const handleSave = async (rows: CoaBatchFieldRow[]) => {
@@ -126,14 +127,40 @@ export function CoaStandardFieldsSection({
         />
       ) : (
         <>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-            <span style={{ color: 'var(--color-steel)', fontSize: 12.5 }}>
-              {custom
-                ? `自定义字段集：较产品默认 新增 ${added} / 修改 ${changed} / 移除 ${removed.length}`
-                : `产品默认字段集（共 ${fields.length} 个），产品下各模板共用，可在产品管理中调整`}
-              {!custom && !showTable && fields.length > 0 && `：${fields.map((f) => f.label_cn).join('、')}`}
-            </span>
-            <span style={{ display: 'inline-flex', gap: 8, flex: 'none' }}>
+          {/* 摘要一行：字段清单用 chips 表达，表格是展开后才看的细节（低频的批次字段
+              不该占掉首屏三分之一） */}
+          <div className={styles.strip}>
+            <div className={styles.chips}>
+              <span className={custom ? styles.badgeCustom : styles.badgeDefault}>
+                {custom ? '自定义' : '产品默认'}
+              </span>
+              {fields.map((f) => {
+                const mark = custom ? marks[f.key.trim()] : undefined
+                return (
+                  <span
+                    key={f.key}
+                    className={styles.chip}
+                    title={`${f.label_cn}${f.label_en ? ` · ${f.label_en}` : ''}`}
+                  >
+                    {f.label_cn}
+                    {mark && (
+                      // 差异只用一个点表达：颜色之外还有无障碍名，读屏能听到「新增/已修改」
+                      <i
+                        role="img"
+                        className={mark.text === '新增' ? styles.dotAdd : styles.dotEdit}
+                        aria-label={mark.text}
+                      />
+                    )}
+                  </span>
+                )
+              })}
+              {custom && (
+                <span className={styles.diffNote}>
+                  较默认 新增 {added} / 修改 {changed} / 移除 {removed.length}
+                </span>
+              )}
+            </div>
+            <div className={styles.stripActions}>
               <Button
                 size="small"
                 type="text"
@@ -144,21 +171,10 @@ export function CoaStandardFieldsSection({
               </Button>
               {canManage && (
                 <Button size="small" onClick={() => setEditing(true)}>
-                  自定义
+                  编辑字段
                 </Button>
               )}
-              {custom && canManage && (
-                <Button
-                  size="small"
-                  type="text"
-                  danger
-                  loading={saving}
-                  onClick={handleRestore}
-                >
-                  恢复默认
-                </Button>
-              )}
-            </span>
+            </div>
           </div>
           <div
             className={`${styles.collapse} ${showTable ? '' : styles.collapsed}`}
@@ -170,13 +186,20 @@ export function CoaStandardFieldsSection({
               editable={false}
               marks={custom ? marks : undefined}
             />
+            {custom && removed.length > 0 && (
+              <p className={styles.removed}>
+                产品默认还有、该模板未用的字段：
+                {removed.map((f) => `${f.label_cn}（${f.key}）`).join('、')}
+              </p>
+            )}
+            {custom && canManage && (
+              <div className={styles.restore}>
+                <Button size="small" type="text" danger loading={saving} onClick={handleRestore}>
+                  恢复产品默认
+                </Button>
+              </div>
+            )}
           </div>
-          {custom && removed.length > 0 && (
-            <p style={{ margin: '8px 0 0', color: 'var(--color-steel)', fontSize: 12 }}>
-              产品默认还有、该模板未用的字段：
-              {removed.map((f) => `${f.label_cn}（${f.key}）`).join('、')}
-            </p>
-          )}
         </>
       )}
     </div>
