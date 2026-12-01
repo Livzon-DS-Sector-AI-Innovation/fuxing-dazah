@@ -1629,8 +1629,10 @@ async def reconcile_recent_instances(
                     stats["skipped"] += 1
                 else:
                     stats["ingested"] += 1
-        except IngestError:
-            logger.warning("[对账] 实例不可摄取: %s", code, exc_info=True)
+        except IngestError as exc:
+            # 常见于「实例还在飞书、平台单据已人工清理」：不需要完整栈，
+            # 每 5 分钟刷一次 traceback 只会淹没真正的问题。
+            logger.info("[对账] 实例不可摄取（跳过）: %s — %s", code, str(exc)[:160])
     return stats
 
 
