@@ -321,6 +321,7 @@ export const moduleMenus: ModuleMenu[] = [
         permissions: ["hr:performance:read"],
         children: [
           { key: "performance-list", label: "考核列表", path: "/hr/performance" },
+          { key: "performance-score", label: "考核项目评分", path: "/hr/performance/score", permissions: ["hr:performance:read"] },
           { key: "performance-categories", label: "项目配置", path: "/hr/performance/categories", permissions: ["hr:performance:manage"] },
         ],
       },
