@@ -47,6 +47,7 @@ from app.modules.production.lifecycle import PRODUCTION_EXTENSION  # noqa: E402
 from app.modules.qa.lifecycle import QA_EXTENSION  # noqa: E402
 from app.modules.quality.lifecycle import QUALITY_EXTENSION  # noqa: E402
 from app.modules.toolbox.registry import TOOL_IMAGE_URL_PREFIX  # noqa: E402
+from app.modules.warehouse.lifecycle import WAREHOUSE_EXTENSION  # noqa: E402
 from app.platform.identity import (  # noqa: E402
     mcp_tools as identity_mcp_tools,  # noqa: F401 触发 @mcp.tool() 注册
 )
@@ -71,6 +72,7 @@ MODULE_EXTENSIONS: tuple[ModuleExtension, ...] = (
     QUALITY_EXTENSION,
     QA_EXTENSION,
     HR_EXTENSION,
+    WAREHOUSE_EXTENSION,
 )
 
 mcp_middleware = build_mcp_middleware()
@@ -84,6 +86,9 @@ platform_mcp_asgi = get_mcp_app(
     get_module_mcp("platform"), path="/", middleware=mcp_middleware
 )
 hr_mcp_asgi = get_mcp_app(get_module_mcp("hr"), path="/", middleware=mcp_middleware)
+warehouse_mcp_asgi = get_mcp_app(
+    get_module_mcp("warehouse"), path="/", middleware=mcp_middleware
+)
 
 
 @asynccontextmanager
@@ -112,6 +117,7 @@ app = FastAPI(
         production_mcp_asgi.lifespan,
         equipment_mcp_asgi.lifespan,
         platform_mcp_asgi.lifespan,
+        warehouse_mcp_asgi.lifespan,
     ),
     docs_url="/docs" if not settings.is_production else None,
     redoc_url="/redoc" if not settings.is_production else None,
@@ -170,8 +176,9 @@ app.mount("/mcp/production", production_mcp_asgi, name="mcp-production")
 app.mount("/mcp/equipment", equipment_mcp_asgi, name="mcp-equipment")
 app.mount("/mcp/platform", platform_mcp_asgi, name="mcp-platform")
 app.mount("/mcp/hr", hr_mcp_asgi, name="mcp-hr")
+app.mount("/mcp/warehouse", warehouse_mcp_asgi, name="mcp-warehouse")
 logger.info(
-    "MCP servers mounted at /mcp/production, /mcp/equipment, /mcp/platform, /mcp/hr"
+    "MCP servers mounted at /mcp/production, /mcp/equipment, /mcp/platform, /mcp/hr, /mcp/warehouse"
 )
 
 

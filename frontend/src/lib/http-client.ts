@@ -119,6 +119,15 @@ export async function apiDelete<T>(url: string, options?: RequestInit): Promise<
   return unwrapApiData(json)
 }
 
+export async function apiPatch<T>(url: string, body?: unknown, options?: RequestInit): Promise<T> {
+  const json = await request<T | ApiDataEnvelope<T>>(url, {
+    ...options,
+    method: 'PATCH',
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  return unwrapApiData(json)
+}
+
 // ── 分页请求（兼容后端 { data, meta } 格式） ──
 
 export async function apiFetchPaginated<T>(

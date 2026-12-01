@@ -345,9 +345,50 @@ export const moduleMenus: ModuleMenu[] = [
     path: "/warehouse",
     permissions: ["warehouse:*:read"],
     children: [
-      { key: "inventory", label: "库存管理", path: "/warehouse/inventory" },
-      { key: "inout", label: "出入库记录", path: "/warehouse/inout" },
-      { key: "stocktake", label: "库存盘点", path: "/warehouse/stocktake" },
+      {
+        key: "wh-workspace", label: "工作台", path: "/warehouse/board", group: true,
+        children: [
+          { key: "board", label: "驾驶舱", path: "/warehouse/board" },
+          { key: "quick-register", label: "快速登记", path: "/warehouse/quick-register" },
+        ],
+      },
+      {
+        key: "wh-stock", label: "库存", path: "/warehouse/inventory", group: true,
+        children: [
+          { key: "inventory", label: "库存管理", path: "/warehouse/inventory" },
+          { key: "location-map", label: "库位地图", path: "/warehouse/location-map" },
+          { key: "stocktake", label: "库存盘点", path: "/warehouse/stocktake" },
+        ],
+      },
+      {
+        key: "wh-flow", label: "流转", path: "/warehouse/inout", group: true,
+        children: [
+          { key: "inout", label: "出入库记录", path: "/warehouse/inout" },
+          { key: "reconciliation", label: "对账中心", path: "/warehouse/reconciliation" },
+        ],
+      },
+      {
+        key: "wh-analysis", label: "分析", path: "/warehouse/intelligence", group: true,
+        children: [
+          { key: "intelligence", label: "智能中心", path: "/warehouse/intelligence" },
+          { key: "reports", label: "报表中心", path: "/warehouse/reports" },
+        ],
+      },
+      {
+        key: "wh-hardware", label: "五金库", path: "/warehouse/hardware", group: true,
+        children: [
+          { key: "hw-stock", label: "五金库存", path: "/warehouse/hardware", permissions: ["warehouse:hardware:stock:read"] },
+          { key: "hw-inout", label: "五金出入库", path: "/warehouse/hardware/inout", permissions: ["warehouse:hardware:stock:read"] },
+          { key: "hw-ledger", label: "五金盘点台账", path: "/warehouse/hardware/ledger", permissions: ["warehouse:hardware:stock:read"] },
+          { key: "hw-plans", label: "五金采购计划", path: "/warehouse/hardware/plans", permissions: ["warehouse:hardware:plan:read"] },
+        ],
+      },
+      {
+        key: "wh-system", label: "系统", path: "/warehouse/system", group: true,
+        children: [
+          { key: "system", label: "系统配置", path: "/warehouse/system" },
+        ],
+      },
     ],
   },
   {
