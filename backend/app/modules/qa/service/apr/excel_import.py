@@ -123,7 +123,7 @@ def _map_columns(
     by_code = {_normalize_header_cell(i.code): i for i in items}
     by_name: dict[str, list[AprItem]] = {}
     for i in items:
-        key = _normalize_header_cell(_display_name(i.name_cn, i.code))
+        key = _normalize_header_cell(_display_name(i))
         by_name.setdefault(key, []).append(i)
 
     batch_col: int | None = None
@@ -187,6 +187,28 @@ def _map_columns(
             continue
         seen_item_cols.add(item.id)
         col_items[col] = item
+    # 多值字段的物理列必须齐全：replace 模式下少一列会整批清掉那个取值的
+    # 历史值，merge 模式下也会留下不完整的字段；在表头阶段直接拒绝。
+    present_ids = {item.id for item in col_items.values()}
+    by_group: dict[uuid.UUID, list[AprItem]] = {}
+    for item in items:
+        if item.series_group_id is not None:
+            by_group.setdefault(item.series_group_id, []).append(item)
+    for members in by_group.values():
+        if not any(member.id in present_ids for member in members):
+            continue
+        missing = [member for member in members if member.id not in present_ids]
+        if missing:
+            errors.append(
+                {
+                    "row": header_row_idx + 1,
+                    "column": None,
+                    "message": (
+                        f"多值字段「{members[0].name_cn}」的子值列必须齐全，"
+                        f"缺少：{'、'.join(_display_name(member) for member in missing)}。"
+                    ),
+                }
+            )
     if batch_col is None:
         errors.append(
             {"row": header_row_idx + 1, "column": None, "message": "未找到「批号」列。"}
@@ -376,9 +398,9 @@ def _plan_write_ops(
                     if (item.id, row_seq) in filled:
                         continue
                     missing.append(
-                        f"第 {row_seq} 行「{item.name_cn}」"
+                        f"第 {row_seq} 行「{_display_name(item)}」"
                         if multi_row
-                        else f"「{item.name_cn}」"
+                        else f"「{_display_name(item)}」"
                     )
             if missing:
                 errors.append(
@@ -448,7 +470,7 @@ async def build_import_template(
         cell = ws.cell(
             row=2,
             column=data_col_offset + 1 + idx,
-            value=_display_name(item.name_cn, item.code),
+            value=_display_name(item),
         )
         cell.font = bold
         cell.alignment = center
@@ -634,6 +656,7 @@ async def import_section_values(
         return _fail(errors)
 
     registered_new = 0
+    next_seq = max((batch.seq or 0 for batch in registered.values()), default=0) + 1
     batches_written = 0
     cells_written = 0
     product = await _get_product_or_404(db, section.product_id)
@@ -653,9 +676,11 @@ async def import_section_values(
                 product_id=section.product_id,
                 year=year,
                 batch_no=bn,
+                seq=next_seq,
                 created_by=_actor_id(user),
                 updated_by=_actor_id(user),
             )
+            next_seq += 1
             try:
                 # 预检后并发仍可能撞 uq_qa_apr_batches_section_year_no，转 409。
                 async with db.begin_nested():
@@ -683,7 +708,7 @@ async def import_section_values(
                 actor_id=_actor_id(user),
                 keep_item_ids=keep_item_ids,
             )
-            diff_rows = values
+            diff_rows: list[Any] = values
         else:
             count = await repo.merge_batch_values(
                 db, batch.id, values, actor_id=_actor_id(user)

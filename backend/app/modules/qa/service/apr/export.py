@@ -32,8 +32,27 @@ def _excel_sheet_name(section_name: str, market: str | None, used: set[str]) -> 
 
 def _item_display_name(item: dict[str, Any]) -> str:
     """summary/export 的 item dict 视图取显示名；停用列带标记区分。"""
-    name = _display_name(str(item["name_cn"]), item["code"])
+    name = _display_name(item)
     return name if item.get("is_active", True) else f"{name}（停用）"
+
+
+def _field_spans(items: list[dict[str, Any]]) -> list[int]:
+    """每个字段占的连续列数：多值组第一行为 N，其余成员为 0。
+
+    表头 r3 标准行、表尾统计/未检出行按这个 span 合并；单值字段为 1。
+    """
+    spans = [0] * len(items)
+    index = 0
+    while index < len(items):
+        key = items[index].get("series_group_id") or items[index]["id"]
+        end = index + 1
+        while end < len(items) and (
+            items[end].get("series_group_id") or items[end]["id"]
+        ) == key:
+            end += 1
+        spans[index] = end - index
+        index = end
+    return spans
 
 
 # 表尾统计行清单（对齐年度回顾工具 qa_year_review 的 STAT_KEYS_CN 22 项）：
@@ -128,6 +147,7 @@ def build_export_workbook(
             title=_excel_sheet_name(section["name"], section["market"], used_names)
         )
         items = section["items"]
+        spans = _field_spans(items)
         # 列布局：序号 | 批号 | [行标签] | 数据列…
         data_col_offset = 3 if section["multi_row"] else 2
         n_cols = data_col_offset + len(items)
@@ -169,11 +189,21 @@ def build_export_workbook(
             )
             name_cell.font = bold
             name_cell.alignment = center
-            ws.cell(
-                row=3,
-                column=data_col_offset + 1 + idx,
-                value=item["spec_text"] or "",
-            ).alignment = center
+            span = spans[idx]
+            if span:
+                spec_cell = ws.cell(
+                    row=3,
+                    column=data_col_offset + 1 + idx,
+                    value=item["spec_text"] or "",
+                )
+                spec_cell.alignment = center
+                if span > 1:
+                    ws.merge_cells(
+                        start_row=3,
+                        start_column=data_col_offset + 1 + idx,
+                        end_row=3,
+                        end_column=data_col_offset + idx + span,
+                    )
         # 数据行（默认居中）
         for ridx, row in enumerate(section["rows"], start=1):
             excel_row = 3 + ridx
@@ -211,6 +241,9 @@ def build_export_workbook(
             row_idx = base_row + offset
             ws.cell(row=row_idx, column=1, value=label).font = bold
             for idx, item in enumerate(items):
+                span = spans[idx]
+                if not span:
+                    continue  # 已被组内首列的合并单元格覆盖
                 stats = stats_by_id.get(item["id"])
                 if source == "item":
                     value = item.get(key)
@@ -227,9 +260,17 @@ def build_export_workbook(
                         if isinstance(value, str)
                         else round(value, _item_precision(item))
                     )
-                ws.cell(
+                footer_cell = ws.cell(
                     row=row_idx, column=data_col_offset + 1 + idx, value=cell_value
-                ).alignment = cell_center
+                )
+                footer_cell.alignment = cell_center
+                if span > 1:
+                    ws.merge_cells(
+                        start_row=row_idx,
+                        start_column=data_col_offset + 1 + idx,
+                        end_row=row_idx,
+                        end_column=data_col_offset + idx + span,
+                    )
         # 列宽
         ws.column_dimensions["A"].width = 8
         ws.column_dimensions["B"].width = 20

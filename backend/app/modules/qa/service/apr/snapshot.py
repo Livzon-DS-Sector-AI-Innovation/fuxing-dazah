@@ -137,20 +137,33 @@ async def load_section_config(
     return _product_dict(product), _section_dict(section, items=items)
 
 
-def find_snapshot_item(
+def find_snapshot_series(
     snapshot: dict[str, Any], item_id: uuid.UUID
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None:
-    """按列 id 在快照里定位 (产品, 段, 列定义)。
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]] | None:
+    """按列 id 在快照里定位整组（多值字段返回全部成员，按显示顺序）。
 
-    段返回时去掉 items：趋势接口只用到段名/市场等，不能把整段列配置塞进
-    响应（未锁定年度也没有 items）。
+    老快照没有 series_group_id/series_label，按单值返回该列本身；同组成员
+    在锁定瞬间是相邻的，这里按 sort_order 排序兜底历史数据/手工调整。
     """
     for section in snapshot["sections"]:
-        for item in section.get("items") or []:
-            if item.get("id") == str(item_id):
-                return (
-                    dict(snapshot["product"]),
-                    {key: value for key, value in section.items() if key != "items"},
-                    dict(item),
-                )
+        items = section.get("items") or []
+        anchor = next(
+            (dict(item) for item in items if item.get("id") == str(item_id)),
+            None,
+        )
+        if anchor is None:
+            continue
+        section_cfg = {
+            key: value for key, value in section.items() if key != "items"
+        }
+        group_id = anchor.get("series_group_id")
+        if not group_id:
+            return dict(snapshot["product"]), section_cfg, [anchor]
+        members = [
+            dict(item)
+            for item in items
+            if item.get("series_group_id") == group_id
+        ]
+        members.sort(key=lambda item: (item.get("sort_order") or 0, item["id"]))
+        return dict(snapshot["product"]), section_cfg, members or [anchor]
     return None

@@ -20,7 +20,7 @@ from app.modules.qa.service.apr.common import (
     _section_dict,
 )
 from app.modules.qa.service.apr.snapshot import (
-    find_snapshot_item,
+    find_snapshot_series,
     load_config,
     snapshot_of,
 )
@@ -177,12 +177,131 @@ def build_trend_points(
     return points, values, nd_count
 
 
+def _field_key(item: dict[str, Any]) -> str:
+    """同一多值字段的成员共用一个键：group id，单值列退回 item id。"""
+    return str(item.get("series_group_id") or item["id"])
+
+
+def _group_items(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """按字段归并平铺的列定义（保持段内顺序，组内保持显示顺序）。"""
+    groups: list[list[dict[str, Any]]] = []
+    index: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        key = _field_key(item)
+        group = index.get(key)
+        if group is None:
+            group = []
+            index[key] = group
+            groups.append(group)
+        group.append(item)
+    return groups
+
+
+def align_series(
+    item_series: list[tuple[dict[str, Any], list[dict[str, Any]]]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """把各取值的点集对齐到同一 x 轴（批次·行），缺的点留 None。
+
+    页面趋势图与 Word 报告共用：x 轴按第一条序列的批次顺序取并集，后续
+    序列只补前一条没有的批次；同一批号跨年出现时用 batch_id 区分。
+    """
+    categories: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    for _member, points in item_series:
+        for point in points:
+            key = (point["batch_id"], point["row_seq"])
+            if key in seen:
+                continue
+            seen.add(key)
+            categories.append(
+                {
+                    "batch_id": point["batch_id"],
+                    "batch_no": point["batch_no"],
+                    "seq": point["seq"],
+                    "year": point["year"],
+                    "row_seq": point["row_seq"],
+                }
+            )
+    series: list[dict[str, Any]] = []
+    for member, points in item_series:
+        point_map = {
+            (point["batch_id"], point["row_seq"]): point for point in points
+        }
+        series.append(
+            {
+                "item_id": member["id"],
+                "label": member.get("series_label") or member["name_cn"],
+                "points": [
+                    point_map.get((category["batch_id"], category["row_seq"]))
+                    for category in categories
+                ],
+            }
+        )
+    return categories, series
+
+
+async def build_series_payload(
+    db: AsyncSession,
+    members: list[dict[str, Any]],
+    *,
+    year: int | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """加载一个字段（单值或 N 个取值）的趋势序列与合并统计。
+
+    所有成员共用锚点的标准限/OOT/未检出口径；统计在合并样本上算一次。
+    页面趋势接口与 Word 报告共用本函数，保证两边曲线和数字一致。
+    """
+    anchor = members[0]
+    item_series: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    values: list[float] = []
+    nd_count = 0
+    batch_keys: set[tuple[str, int]] = set()
+    for member in members:
+        series = await repo.load_numeric_series(
+            db, uuid.UUID(member["id"]), year=year
+        )
+        points, member_values, member_nd = build_trend_points(
+            series,
+            nd_policy=anchor["nd_policy"],
+            spec_min=anchor["spec_min"],
+            spec_max=anchor["spec_max"],
+            oot_min=anchor["oot_min"],
+            oot_max=anchor["oot_max"],
+        )
+        item_series.append((member, points))
+        values.extend(member_values)
+        nd_count += member_nd
+        batch_keys.update((point["batch_id"], point["row_seq"]) for point in points)
+    stats = compute_column_stats(
+        values, spec_min=anchor["spec_min"], spec_max=anchor["spec_max"]
+    )
+    if nd_count:
+        stats["nd_count"] = nd_count
+    stats["batch_count"] = len(batch_keys)
+    categories, series_payload = align_series(item_series)
+    return categories, series_payload, stats
+
+
+async def _live_group_members(
+    db: AsyncSession, item: Any
+) -> list[Any]:
+    """实时配置下取当前列所在组（按显示顺序）；单值返回自身。"""
+    if item.series_group_id is None:
+        return [item]
+    members = await repo.list_series_members(
+        db, item.section_id, item.series_group_id
+    )
+    return members or [item]
+
+
 async def trend(
     db: AsyncSession, item_id: uuid.UUID, *, year: int | None = None
 ) -> dict[str, Any]:
-    """列趋势：锁定年度按定稿快照的限度/口径判定，其余按实时配置。"""
-    # 指定锁定年度时列可能已被删除（无值列可硬删，但仍在快照里）：先按快照
-    # 解析，只有未锁定年度才要求列定义仍然存在。
+    """字段趋势：一张图 N 条曲线，共用标准/OOT/均值，统计合并计算。
+
+    指定锁定年度时按定稿快照取整组成员，否则按实时配置；跨年（year=None）
+    与单值列一样走实时配置。
+    """
     item = await repo.get_item(db, item_id, include_deleted=year is not None)
     if item is None:
         raise NotFoundException("列定义", str(item_id))
@@ -195,44 +314,34 @@ async def trend(
     )
     snapshot = snapshot_of(review)
     if snapshot is not None:
-        found = find_snapshot_item(snapshot, item_id)
+        found = find_snapshot_series(snapshot, item_id)
         if found is None:
             raise AppException(
                 status_code=422,
                 message=f"该列不在 {year} 年度锁定快照中，无法查看趋势。",
             )
-        product_cfg, section_cfg, item_cfg = found
+        product_cfg, section_cfg, members = found
     elif item.is_deleted:
-        # 解锁年度按实时模板：已删除列不可再查趋势
         raise NotFoundException("列定义", str(item_id))
     else:
         product_cfg = _product_dict(product)
         section_cfg = _section_dict(section)
-        item_cfg = _item_dict(item)
-    if not item_cfg["trend_enabled"]:
-        raise AppException(status_code=422, message="该列未启用趋势分析。")
-    if item_cfg["value_type"] != AprValueType.NUMBER.value:
-        raise AppException(status_code=422, message="文字型列不支持趋势分析。")
-    series = await repo.load_numeric_series(db, item_id, year=year)
-    points, values, nd_count = build_trend_points(
-        series,
-        nd_policy=item_cfg["nd_policy"],
-        spec_min=item_cfg["spec_min"],
-        spec_max=item_cfg["spec_max"],
-        oot_min=item_cfg["oot_min"],
-        oot_max=item_cfg["oot_max"],
+        members = [_item_dict(member) for member in await _live_group_members(db, item)]
+    anchor = members[0]
+    if not anchor["trend_enabled"]:
+        raise AppException(status_code=422, message="该字段未启用趋势分析。")
+    if anchor["value_type"] != AprValueType.NUMBER.value:
+        raise AppException(status_code=422, message="文字型字段不支持趋势分析。")
+    categories, series_payload, stats = await build_series_payload(
+        db, members, year=year
     )
-    stats: dict[str, Any] = compute_column_stats(
-        values, spec_min=item_cfg["spec_min"], spec_max=item_cfg["spec_max"]
-    )
-    if nd_count:
-        stats["nd_count"] = nd_count
     return {
-        "item": item_cfg,
+        "item": anchor,
         "section": section_cfg,
         "product": product_cfg,
         "year": year,
-        "points": points,
+        "categories": categories,
+        "series": series_payload,
         "stats": stats,
     }
 
@@ -246,22 +355,24 @@ async def summary(
     market: str | None = None,
     include_inactive: bool = False,
 ) -> dict[str, Any]:
-    """年终汇总矩阵：每段 = 动态列定义 + 批次行 + 单元格值 + 数值列统计。
+    """年终汇总矩阵：每段 = 动态列定义 + 批次行 + 单元格值 + 字段统计。
 
-    配置来源由锁定状态决定：已定稿年度按锁定快照渲染（模板之后怎么改都不
-    影响历年回顾），未锁定年度读实时模板。``include_inactive`` 供「查看停用
-    列历史值」：停用列不再进录入表单，但历史值仍留在库里，汇总/导出需要能
-    显式把它们带出来；默认 False，录入页靠同一接口取列定义。
+    配置来源由锁定状态决定：已定稿年度按锁定快照渲染，未锁定年度读实时
+    模板。多值字段在 items 里仍是平铺的 N 行（前端按 series_group_id 分组），
+    但 column_stats 按字段合并算一次，同一份统计写到每个成员 id 下；单元格
+    OOS/OOT 判定统一用锚点（组内第一行）的配置，避免组内配置漂移时点与
+    统计口径不一致。
     """
     review = await repo.get_annual_review(db, product_id, year)
     product, sections = await load_config(db, product_id, review)
-    # 停用列计数取「本次实际生效的配置」（锁定年度 = 快照），前端据此决定
-    # 是否显示「含停用列」开关，避免锁定年度用快照、开关用实时而错位。
-    inactive_item_count = sum(
-        1
-        for section in sections
-        for item in section["items"]
-        if not item["is_active"]
+    # 停用字段数按字段计（多值组只算 1），前端「含停用列」开关用。
+    inactive_item_count = len(
+        {
+            _field_key(item)
+            for section in sections
+            for item in section["items"]
+            if not item["is_active"]
+        }
     )
     section_payloads: list[dict[str, Any]] = []
     for section in sections:
@@ -276,6 +387,8 @@ async def summary(
         items: list[dict[str, Any]] = section["items"]
         if not include_inactive:
             items = [item for item in items if item["is_active"]]
+        groups = _group_items(items)
+        anchors = {_field_key(group[0]): group[0] for group in groups}
         item_ids = [uuid.UUID(item["id"]) for item in items]
         raw_values = (
             await repo.load_section_values(
@@ -312,12 +425,13 @@ async def summary(
                     )
                     status = None
                     if num is not None:
+                        anchor = anchors[_field_key(item)]
                         status = classify_point(
                             num,
-                            spec_min=item["spec_min"],
-                            spec_max=item["spec_max"],
-                            oot_min=item["oot_min"],
-                            oot_max=item["oot_max"],
+                            spec_min=anchor["spec_min"],
+                            spec_max=anchor["spec_max"],
+                            oot_min=anchor["oot_min"],
+                            oot_max=anchor["oot_max"],
                         )
                     row_cells[item["id"]] = {
                         "num": num,
@@ -334,31 +448,39 @@ async def summary(
                         "cells": row_cells,
                     }
                 )
-        # 数值列统计：文字结果行（未检出等）按列口径映射，exclude 不进样本。
+        # 字段统计：组内所有成员的值合并算一次；未检出按锚点口径处理。
         column_stats: dict[str, Any] = {}
-        for item in items:
-            if item["value_type"] != AprValueType.NUMBER.value:
+        for group in groups:
+            anchor = group[0]
+            if anchor["value_type"] != AprValueType.NUMBER.value:
                 continue
-            item_id = uuid.UUID(item["id"])
             nums: list[float] = []
             nd_count = 0
-            for per in cells.values():
-                num, text = per.get(item_id, (None, None))
-                if num is not None:
-                    nums.append(num)
-                elif text is not None:
-                    nd_count += 1
-                    if item["nd_policy"] == AprNdPolicy.ZERO.value:
-                        nums.append(0.0)
-            if nums or nd_count:
-                stats = compute_column_stats(
-                    nums,
-                    spec_min=item["spec_min"],
-                    spec_max=item["spec_max"],
-                )
-                if nd_count:
-                    stats["nd_count"] = nd_count
-                column_stats[item["id"]] = stats
+            batch_keys: set[tuple[uuid.UUID, int]] = set()
+            for member in group:
+                member_id = uuid.UUID(member["id"])
+                for batch_key, per in cells.items():
+                    num, text = per.get(member_id, (None, None))
+                    if num is not None:
+                        nums.append(num)
+                        batch_keys.add(batch_key)
+                    elif text is not None:
+                        nd_count += 1
+                        batch_keys.add(batch_key)
+                        if anchor["nd_policy"] == AprNdPolicy.ZERO.value:
+                            nums.append(0.0)
+            if not nums and not nd_count:
+                continue
+            stats = compute_column_stats(
+                nums,
+                spec_min=anchor["spec_min"],
+                spec_max=anchor["spec_max"],
+            )
+            if nd_count:
+                stats["nd_count"] = nd_count
+            stats["batch_count"] = len(batch_keys)
+            for member in group:
+                column_stats[member["id"]] = stats
         section_payloads.append(
             {
                 **section,

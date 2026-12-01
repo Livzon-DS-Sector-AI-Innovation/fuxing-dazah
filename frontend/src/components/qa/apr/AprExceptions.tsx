@@ -3,6 +3,7 @@
 import { Button } from 'antd'
 import { AprChromeStyles, AprStamp } from './AprChrome'
 import type { AprSummary } from '@/types/qa'
+import { itemDisplayName } from './AprEntryShared'
 
 export type ExceptionKind = 'oos' | 'oot'
 
@@ -42,7 +43,7 @@ export function collectExceptions(summary: AprSummary | null): AprException[] {
           rowSeq: row.row_seq,
           rowLabel: section.multi_row ? row.row_label || `第 ${row.row_seq} 行` : null,
           itemId: item.id,
-          itemName: `${item.name_cn}${item.code.endsWith('#min') ? ' MIN' : item.code.endsWith('#max') ? ' MAX' : ''}`,
+          itemName: itemDisplayName(item),
           value: String(cell.num ?? cell.text ?? ''),
           unit: item.unit,
           status: cell.status,

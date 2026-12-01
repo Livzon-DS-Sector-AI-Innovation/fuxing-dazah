@@ -57,10 +57,12 @@ import {
   cellStatus,
   cellTextInvalid,
   focusRowSibling,
+  groupSeriesItems,
   itemDisplayName,
   omitByPrefix,
   reverseByBatch,
   stripRowEdits,
+  type AprFieldGroup,
   type EditKey,
   type EntryRow,
   type GridValue,
@@ -639,9 +641,15 @@ export function AprEntryPage() {
     )
   }
 
-  const itemColumn = (item: AprItem, groupStart = false): ColumnType<EntryRow> => ({
+  const itemColumn = (
+    item: AprItem,
+    groupStart = false,
+    slotLabel?: string | null,
+  ): ColumnType<EntryRow> => ({
     key: item.id,
-    title: (
+    title: slotLabel ? (
+      <span style={{ fontSize: 12, whiteSpace: 'normal' }}>{slotLabel}</span>
+    ) : (
       <div style={{ lineHeight: 1.35 }} title={item.required ? '必填项' : undefined}>
         <span style={{ whiteSpace: 'normal' }}>
           {item.required && (
@@ -656,10 +664,20 @@ export function AprEntryPage() {
         </div>
       </div>
     ),
-    width: 140,
+    width: slotLabel ? 100 : 140,
     align: 'center',
-    // 组界放在列左侧：表头、表体都不画逐格竖线，只留分组结构线
-    onHeaderCell: groupStart ? () => ({ className: AprChromeStyles.groupStart }) : undefined,
+    // 组界放在列左侧：表头、表体都不画逐格竖线，只留分组结构线；
+    // 多值子表头不铺底色，避免出现一条灰色取值行。
+    onHeaderCell:
+      groupStart || slotLabel
+        ? () => ({
+            className:
+              clsx(
+                groupStart && AprChromeStyles.groupStart,
+                slotLabel && AprChromeStyles.multiHeadCell,
+              ) || undefined,
+          })
+        : undefined,
     // 有未保存编辑的格子铺淡琥珀底，与操作列「保存」呼应；保存失败时按 id 定位错误格
     onCell: (row) => {
       const key = `${row.batchId}|${item.id}|${row.rowSeq}`
@@ -677,27 +695,62 @@ export function AprEntryPage() {
     render: (_v, row) => renderCell(item, row),
   })
 
-  /** 相邻同组列合并成二级表头，保持模板里的原始顺序；单列组也保留组名。 */
+  /** 多值字段：父表头是参数名+标准（一列一组），子表头是取值名。 */
+  const fieldColumn = (
+    field: AprFieldGroup,
+    groupStart = false,
+  ): ColumnsType<EntryRow>[number] => {
+    const item = field.anchor
+    if (!field.multi) return itemColumn(item, groupStart)
+    return {
+      key: field.key,
+      title: (
+        <div style={{ lineHeight: 1.35 }} title={item.required ? '必填项' : undefined}>
+          <span style={{ whiteSpace: 'normal' }}>
+            {item.required && (
+              <span aria-hidden style={{ marginRight: 2, color: 'var(--color-error)' }}>
+                *
+              </span>
+            )}
+            {item.name_cn}
+          </span>
+          <div style={{ fontSize: 11, color: 'var(--color-steel)', whiteSpace: 'normal' }}>
+            {item.spec_text || (item.unit ?? '')}
+          </div>
+        </div>
+      ),
+      align: 'center',
+      onHeaderCell: groupStart ? () => ({ className: AprChromeStyles.groupStart }) : undefined,
+      children: field.members.map((member, index) =>
+        itemColumn(member, groupStart && index === 0, member.series_label ?? member.name_cn),
+      ),
+    }
+  }
+
+  /** 相邻同组字段合并成二级表头，保持模板里的原始顺序；单字段组也保留组名。 */
   const buildItemColumns = (cols: AprItem[]): ColumnsType<EntryRow> => {
+    const fields = groupSeriesItems(cols)
     const result: ColumnsType<EntryRow> = []
     let i = 0
-    while (i < cols.length) {
-      const group = cols[i].group_name
-      const groupStart = i > 0 && group !== cols[i - 1].group_name
+    while (i < fields.length) {
+      const group = fields[i].anchor.group_name
+      const groupStart = i > 0 && group !== fields[i - 1].anchor.group_name
       if (group) {
         let j = i
-        while (j < cols.length && cols[j].group_name === group) j++
+        while (j < fields.length && fields[j].anchor.group_name === group) j++
         result.push({
           title: group,
           // 组名统一贴组首：居中的宽组会被右侧固定列压住，看不到组名
           align: 'left',
           onHeaderCell: groupStart ? () => ({ className: AprChromeStyles.groupStart }) : undefined,
-          children: cols.slice(i, j).map((item, offset) => itemColumn(item, offset === 0 && groupStart)),
+          children: fields
+            .slice(i, j)
+            .map((field, offset) => fieldColumn(field, offset === 0 && groupStart)),
         })
         i = j
         continue
       }
-      result.push(itemColumn(cols[i], groupStart))
+      result.push(fieldColumn(fields[i], groupStart))
       i += 1
     }
     return result
@@ -853,7 +906,12 @@ export function AprEntryPage() {
     },
   ]
 
-  const scrollX = (multiRow ? 470 : 362) + items.length * 140
+  const scrollX =
+    (multiRow ? 470 : 362) +
+    groupSeriesItems(items).reduce(
+      (sum, field) => sum + (field.multi ? field.members.length * 100 : 140),
+      0,
+    )
 
   return (
     <div style={hasDirty ? { ...qaPageStyle, paddingBottom: 76 } : qaPageStyle}>

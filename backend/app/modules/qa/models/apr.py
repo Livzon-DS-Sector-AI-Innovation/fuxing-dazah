@@ -180,8 +180,13 @@ class AprSection(BaseModel):
 class AprItem(BaseModel):
     """PQR 列定义：工艺参数/检验项目及其标准限。
 
-    不可硬删只能停用（is_active），保证历史值可解释；MIN/MAX 子列建模为
-    同名成对 item（code 带 ``#min``/``#max`` 后缀），录入界面渲染成双格。
+    多值字段（同一参数一次取多个值，如培养温度的最低/最高、多次取样）
+    用 ``series_group_id`` 把 N 行列定义串成一个逻辑字段：组内每行只保存
+    一个取值的 ``series_label``，名称/单位/标准限/OOT/未检出口径/精度/
+    趋势开关/必填等共享配置由服务层保证整组一致（``sort_order`` 最小的
+    成员是锚点，读路径以锚点配置为准）。单值列两个字段均为空。
+
+    不可硬删只能停用（is_active），保证历史值可解释。
     """
 
     __tablename__ = "apr_items"
@@ -210,6 +215,11 @@ class AprItem(BaseModel):
             "stat_precision IS NULL OR stat_precision BETWEEN 0 AND 6",
             name="ck_qa_apr_items_stat_precision",
         ),
+        CheckConstraint(
+            "(series_group_id IS NULL AND series_label IS NULL)"
+            " OR (series_group_id IS NOT NULL AND series_label IS NOT NULL)",
+            name="ck_qa_apr_items_series_pair",
+        ),
         Index(
             "uq_qa_apr_items_section_code",
             "section_id",
@@ -217,7 +227,18 @@ class AprItem(BaseModel):
             unique=True,
             postgresql_where=text("is_deleted = false"),
         ),
+        Index(
+            "uq_qa_apr_items_series_label",
+            "section_id",
+            "series_group_id",
+            "series_label",
+            unique=True,
+            postgresql_where=text(
+                "is_deleted = false AND series_group_id IS NOT NULL"
+            ),
+        ),
         Index("ix_qa_apr_items_section", "section_id", "sort_order"),
+        Index("ix_qa_apr_items_series_group", "series_group_id", "sort_order"),
         {"schema": "qa"},
     )
 
@@ -226,6 +247,16 @@ class AprItem(BaseModel):
     )
     code: Mapped[str] = mapped_column(
         String(64), nullable=False, comment="段内稳定标识，导出列匹配/趋势接口用"
+    )
+    series_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+        comment="多值字段分组 id（同组各取值共用）；空表示单值列",
+    )
+    series_label: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+        comment="多值字段的取值名，如 最低/最高/第1次；空表示单值列",
     )
     group_name: Mapped[str | None] = mapped_column(
         String(100), nullable=True, comment="表头第一层分组，如 解吸/脱钙/纳滤"

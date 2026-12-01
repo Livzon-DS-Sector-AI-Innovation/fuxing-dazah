@@ -94,14 +94,19 @@ async def count_batches_of_product(db: AsyncSession, product_id: uuid.UUID) -> i
 async def count_sections_and_items_by_product(
     db: AsyncSession,
 ) -> dict[uuid.UUID, tuple[int, int]]:
-    """一次查出每个产品的段数与列定义数（配置页展示「已配置多少」用）。"""
+    """一次查出每个产品的段数与字段数（配置页展示「已配置多少」用）。
+
+    多值字段在库里是 N 行（同一 series_group_id），对外按 1 个字段计：
+    用 COALESCE(series_group_id, id) 去重，避免配置页把 2 个取值显示成 2 列。
+    """
     section_rows = await db.execute(
         select(AprSection.product_id, func.count())
         .where(AprSection.is_deleted.is_(False))
         .group_by(AprSection.product_id)
     )
+    field_key = func.coalesce(AprItem.series_group_id, AprItem.id)
     item_rows = await db.execute(
-        select(AprSection.product_id, func.count(AprItem.id))
+        select(AprSection.product_id, func.count(func.distinct(field_key)))
         .select_from(AprSection)
         .join(AprItem, AprItem.section_id == AprSection.id)
         .where(AprSection.is_deleted.is_(False), AprItem.is_deleted.is_(False))
@@ -210,8 +215,34 @@ async def find_item_by_code(
     return result.scalar_one_or_none()
 
 
+async def list_series_members(
+    db: AsyncSession,
+    section_id: uuid.UUID,
+    series_group_id: uuid.UUID,
+    *,
+    include_deleted: bool = False,
+) -> list[AprItem]:
+    """取同一多值字段的全部成员（按显示顺序）。
+
+    锁定年度的趋势可能引用已删除成员（快照里仍有），此时
+    ``include_deleted=True``；实时配置默认只看未删除成员。
+    """
+    conditions: list[ColumnElement[bool]] = [
+        AprItem.section_id == section_id,
+        AprItem.series_group_id == series_group_id,
+    ]
+    if not include_deleted:
+        conditions.append(AprItem.is_deleted.is_(False))
+    result = await db.execute(
+        select(AprItem)
+        .where(*conditions)
+        .order_by(AprItem.sort_order, AprItem.created_at)
+    )
+    return list(result.scalars())
+
+
 async def list_item_codes(db: AsyncSession, section_id: uuid.UUID) -> set[str]:
-    """段内已占用的列编码集合（批量建列查重用）。"""
+    """段内已占用的列编码集合（建列查重用）。"""
     result = await db.execute(
         select(AprItem.code).where(
             AprItem.section_id == section_id,
@@ -237,6 +268,23 @@ async def count_values_of_item(db: AsyncSession, item_id: uuid.UUID) -> int:
         select(func.count())
         .select_from(AprValue)
         .where(AprValue.item_id == item_id, AprValue.is_deleted.is_(False))
+    )
+    return int(result.scalar_one())
+
+
+async def count_values_of_items(
+    db: AsyncSession, item_ids: Sequence[uuid.UUID]
+) -> int:
+    """整组值数量：多值字段任一成员有值即视为整组有历史数据。"""
+    if not item_ids:
+        return 0
+    result = await db.execute(
+        select(func.count())
+        .select_from(AprValue)
+        .where(
+            AprValue.item_id.in_(list(item_ids)),
+            AprValue.is_deleted.is_(False),
+        )
     )
     return int(result.scalar_one())
 
@@ -269,7 +317,11 @@ async def list_batches(
         ).scalar_one()
     )
     result = await db.execute(
-        base.order_by(AprBatch.seq.nulls_last(), AprBatch.created_at)
+        base.order_by(
+            AprBatch.seq.nulls_last(),
+            AprBatch.created_at,
+            AprBatch.batch_no,
+        )
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
@@ -289,7 +341,11 @@ async def list_batches_of_section(
     result = await db.execute(
         select(AprBatch)
         .where(*conditions)
-        .order_by(AprBatch.seq.nulls_last(), AprBatch.created_at)
+        .order_by(
+            AprBatch.seq.nulls_last(),
+            AprBatch.created_at,
+            AprBatch.batch_no,
+        )
     )
     return list(result.scalars())
 
@@ -498,6 +554,7 @@ async def load_numeric_series(
             AprBatch.year,
             AprBatch.seq.nulls_last(),
             AprBatch.created_at,
+            AprBatch.batch_no,
             AprValue.row_seq,
         )
     )

@@ -7,6 +7,7 @@ import { actionError } from '@/components/qa/deviation/shared'
 import { copyAprSection } from '@/actions/qa'
 import { fetchAprSections } from '@/lib/api/qa'
 import type { AprProduct, AprSection } from '@/types/qa'
+import { groupSeriesItems } from './AprEntryShared'
 
 interface AprCopySectionModalProps {
   products: AprProduct[]
@@ -71,7 +72,7 @@ export function AprCopySectionModal({
         return
       }
       message.success(
-        `已复制 ${result.data.items} 个列定义${
+        `已复制 ${groupSeriesItems((sourceSection.items ?? []).filter((item) => item.is_active)).length} 个字段${
           result.data.skipped > 0 ? `，跳过 ${result.data.skipped} 个停用列` : ''
         }`,
       )
@@ -106,7 +107,7 @@ export function AprCopySectionModal({
         showIcon
         className="mb-4"
         title="只复制模板结构"
-        description="列定义、标准限与 OOT/趋势标记会一起复制；批次数据不会被复制，停用的列会跳过。"
+        description="字段定义、标准限与 OOT/趋势标记会一起复制；批次数据不会被复制，停用的字段会跳过。"
       />
       <div className="grid grid-cols-2 gap-3">
         <div>
@@ -137,7 +138,7 @@ export function AprCopySectionModal({
             onChange={handleSourceSectionChange}
             options={sourceSections.map((section) => ({
               value: section.id,
-              label: `${section.name}（${section.items?.length ?? 0} 列）`,
+              label: `${section.name}（${groupSeriesItems(section.items ?? []).length} 个字段）`,
             }))}
           />
         </div>

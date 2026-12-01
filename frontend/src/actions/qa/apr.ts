@@ -7,7 +7,6 @@ import type {
   AprBatch,
   AprBatchInput,
   AprItem,
-  AprItemDraft,
   AprItemInput,
   AprProduct,
   AprProductInput,
@@ -86,18 +85,6 @@ export async function createAprItem(input: AprItemInput): Promise<ActionResult<A
   const result = await actionFetch<AprItem>(`${BASE}/items`, {
     method: 'POST',
     body: JSON.stringify(input),
-  })
-  if (result.success) revalidateApr()
-  return result
-}
-
-export async function createAprItemsBulk(
-  sectionId: string,
-  items: AprItemDraft[],
-): Promise<ActionResult<{ count: number }>> {
-  const result = await actionFetch<{ count: number }>(`${BASE}/sections/${sectionId}/items/bulk`, {
-    method: 'POST',
-    body: JSON.stringify({ items }),
   })
   if (result.success) revalidateApr()
   return result

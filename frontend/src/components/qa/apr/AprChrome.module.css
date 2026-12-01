@@ -485,6 +485,11 @@
   text-align: left !important;
 }
 
+/* 多值子表头不铺底色：和父字段/普通列头一样留白，避免出现一条灰色取值行。 */
+.matrix :global(.ant-table-thead > tr > th).multiHeadCell {
+  background: var(--color-canvas) !important;
+}
+
 /* 组界只画在组与组之间，像账页的分栏线。 */
 .groupStart {
   border-inline-start: 1px solid var(--color-hairline) !important;

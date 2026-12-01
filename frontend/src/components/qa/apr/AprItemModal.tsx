@@ -4,6 +4,7 @@ import { useState } from 'react'
 import {
   App,
   AutoComplete,
+  Button,
   Checkbox,
   Collapse,
   ConfigProvider,
@@ -14,6 +15,7 @@ import {
   Segmented,
   Select,
 } from 'antd'
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { actionError } from '@/components/qa/deviation/shared'
 import { createAprItem, updateAprItem } from '@/actions/qa'
 import type {
@@ -56,6 +58,8 @@ interface ItemFormValues {
 
 interface AprItemModalProps {
   section: AprSection
+  /** 段内全部列定义：编辑多值字段时用来取组内成员与取值顺序。 */
+  sectionItems?: AprItem[]
   item: AprItem | null
   /** 段内已有表头分组，用于自动补全，避免同一分组写法不一致。 */
   groups: string[]
@@ -72,13 +76,32 @@ const ITEM_STYLE = { marginBottom: 10 }
  * 单列定义表单：按「基本信息 / 标准与预警 / 标记与高级」三段组织，
  * 值类型为文字时自动隐藏数值限，减少无关字段干扰。
  */
-export function AprItemModal({ section, item, groups, defaultGroup, onClose, onSaved }: AprItemModalProps) {
+export function AprItemModal({
+  section,
+  sectionItems,
+  item,
+  groups,
+  defaultGroup,
+  onClose,
+  onSaved,
+}: AprItemModalProps) {
   const { message, modal } = App.useApp()
   const [form] = Form.useForm<ItemFormValues>()
   const valueType = Form.useWatch('value_type', form) ?? item?.value_type ?? 'number'
   const isNumber = valueType === 'number'
   const [saving, setSaving] = useState(false)
   const [parsedHint, setParsedHint] = useState<string | null>(null)
+  const [isMulti, setIsMulti] = useState(Boolean(item?.series_group_id))
+  const [preset, setPreset] = useState<string | undefined>(undefined)
+  const [seriesRows, setSeriesRows] = useState<{ id?: string; label: string }[]>(() => {
+    if (!item?.series_group_id) return []
+    const all = sectionItems ?? section.items ?? []
+    const rows = all
+      .filter((member) => member.series_group_id === item.series_group_id)
+      .sort((a, b) => a.sort_order - b.sort_order)
+      .map((member) => ({ id: member.id, label: member.series_label ?? '' }))
+    return rows.length ? rows : [{ id: item.id, label: item.series_label ?? '' }]
+  })
 
   const initialValues: ItemFormValues = item
     ? {
@@ -150,6 +173,46 @@ export function AprItemModal({ section, item, groups, defaultGroup, onClose, onS
     )
   }
 
+  const applyPreset = (value: string) => {
+    const labels =
+      value === 'minmax'
+        ? ['最低', '最高']
+        : value === 'run2'
+          ? ['第1次', '第2次']
+          : value === 'run3'
+            ? ['第1次', '第2次', '第3次']
+            : null
+    if (!labels) return
+    // 按位置套用：保留现有成员的 id（改名不会丢值），多出的行追加、少的行删除。
+    setSeriesRows((rows) =>
+      labels.map((label, index) => ({ id: rows[index]?.id, label })),
+    )
+  }
+
+  const toggleMulti = (value: string | number) => {
+    const multi = String(value) === 'multi'
+    setIsMulti(multi)
+    if (!multi) return
+    if (valueType === 'text') form.setFieldsValue({ value_type: 'number' })
+    if (seriesRows.length === 0) {
+      setSeriesRows([
+        { id: item?.id, label: '最低' },
+        { label: '最高' },
+      ])
+    }
+  }
+
+  const validateSeriesRows = (): string | null => {
+    const labels = seriesRows.map((row) => row.label.trim())
+    if (labels.length < 2) return '多值字段至少需要 2 个取值'
+    if (labels.length > 5) return '一个字段最多 5 个取值'
+    if (labels.some((label) => !label)) return '取值名称不能为空'
+    if (labels.some((label) => label.length > 32)) return '取值名称不能超过 32 个字符'
+    if (labels.some((label) => /[（）()#]/.test(label))) return '取值名称不能包含括号或 #'
+    if (new Set(labels).size !== labels.length) return '取值名称不能重复'
+    return null
+  }
+
   const handleSubmit = async () => {
     let values: ItemFormValues
     try {
@@ -159,6 +222,14 @@ export function AprItemModal({ section, item, groups, defaultGroup, onClose, onS
     }
     const text = (value?: string) => value?.trim() || null
     const isNumberValue = values.value_type === 'number'
+    if (isMulti) {
+      const seriesError = validateSeriesRows()
+      if (seriesError) {
+        message.error(seriesError)
+        return
+      }
+    }
+    const seriesLabels = seriesRows.map((row) => row.label.trim())
     const input: AprItemInput = {
       section_id: section.id,
       name_cn: values.name_cn.trim(),
@@ -177,17 +248,35 @@ export function AprItemModal({ section, item, groups, defaultGroup, onClose, onS
       stat_precision: isNumberValue ? (values.stat_precision ?? null) : null,
       trend_enabled: isNumberValue ? Boolean(values.trend_enabled) : false,
       required: Boolean(values.required),
-      // 编码留空时：新增由后端生成，编辑保持原编码不变
-      code: values.code?.trim() || undefined,
-      sort_order: values.sort_order ?? undefined,
+      // 多值字段的编码/排序由整组维护，弹窗里不提交这两个字段
+      code: isMulti ? undefined : values.code?.trim() || undefined,
+      sort_order: isMulti ? undefined : values.sort_order ?? undefined,
     }
 
     const doSubmit = async () => {
       setSaving(true)
       try {
-        const result = item
-          ? await updateAprItem(item.id, { ...input, is_active: values.is_active })
-          : await createAprItem(input)
+        let result
+        if (item) {
+          const payload: AprItemInput = { ...input, is_active: values.is_active }
+          if (isMulti) {
+            payload.series = seriesRows.map((row) => ({
+              id: row.id,
+              label: row.label.trim(),
+            }))
+          } else if (item.series_group_id) {
+            // 多值退化为单值：保留当前这一行，其余成员由后端校验是否有值
+            payload.series = [
+              { id: item.id, label: item.series_label ?? item.name_cn },
+            ]
+          }
+          result = await updateAprItem(item.id, payload)
+        } else {
+          result = await createAprItem({
+            ...input,
+            series_labels: isMulti ? seriesLabels : [],
+          })
+        }
         if (!result.success) {
           message.error(actionError(result))
           return
@@ -274,7 +363,7 @@ export function AprItemModal({ section, item, groups, defaultGroup, onClose, onS
               block
               options={[
                 { value: 'number', label: '数值（带标准限）' },
-                { value: 'text', label: '文字判定' },
+                { value: 'text', label: '文字判定', disabled: isMulti },
               ]}
             />
           </Form.Item>
@@ -287,6 +376,96 @@ export function AprItemModal({ section, item, groups, defaultGroup, onClose, onS
             <Input maxLength={32} disabled={!isNumber} placeholder="如 ℃ / rpm / %" />
           </Form.Item>
         </div>
+
+        {isNumber && (
+          <div className="mb-3 rounded-md border border-[var(--color-hairline)] px-3 py-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[12px] font-semibold text-[var(--color-ink)]">值形态</div>
+                <div className="mt-0.5 text-[11px] leading-[1.5] text-[var(--color-steel)]">
+                  同一参数一次取多个值（最低/最高、多次取样）时，配成一个字段：
+                  共用一套标准限/OOT，汇总统计合并算，趋势图画 N 条曲线。
+                </div>
+              </div>
+              <Segmented
+                value={isMulti ? 'multi' : 'single'}
+                onChange={toggleMulti}
+                options={[
+                  { value: 'single', label: '单值' },
+                  { value: 'multi', label: '多值' },
+                ]}
+              />
+            </div>
+            {isMulti && (
+              <div className="mt-3 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    size="small"
+                    placeholder="常用取值"
+                    style={{ width: 150 }}
+                    value={preset}
+                    allowClear
+                    onChange={(value) => {
+                      setPreset(undefined)
+                      if (value) applyPreset(value)
+                    }}
+                    options={[
+                      { value: 'minmax', label: '最低 / 最高' },
+                      { value: 'run2', label: '第1次 / 第2次' },
+                      { value: 'run3', label: '第1次 / 第2次 / 第3次' },
+                    ]}
+                  />
+                  <span className="text-[11px] text-[var(--color-steel)]">
+                    最多 5 个取值；名称不要带括号或 #
+                  </span>
+                </div>
+                {seriesRows.map((row, index) => (
+                  <div key={row.id ?? `new-${index}`} className="flex items-center gap-2">
+                    <span className="w-6 text-[12px] text-[var(--color-steel)]">{index + 1}</span>
+                    <Input
+                      maxLength={32}
+                      value={row.label}
+                      placeholder="如 最低 / 最高 / 第1次"
+                      onChange={(event) =>
+                        setSeriesRows((rows) =>
+                          rows.map((current, currentIndex) =>
+                            currentIndex === index
+                              ? { ...current, label: event.target.value }
+                              : current,
+                          ),
+                        )
+                      }
+                    />
+                    <Button
+                      type="text"
+                      danger
+                      icon={<DeleteOutlined />}
+                      aria-label={`删除第 ${index + 1} 个取值`}
+                      disabled={seriesRows.length <= 2}
+                      onClick={() =>
+                        setSeriesRows((rows) =>
+                          rows.filter((_, currentIndex) => currentIndex !== index),
+                        )
+                      }
+                    />
+                  </div>
+                ))}
+                <Button
+                  type="dashed"
+                  size="small"
+                  icon={<PlusOutlined />}
+                  disabled={seriesRows.length >= 5}
+                  onClick={() => setSeriesRows((rows) => [...rows, { label: '' }])}
+                >
+                  添加取值
+                </Button>
+                <div className="text-[11px] leading-[1.5] text-[var(--color-steel)]">
+                  已录入数据后只能改名或末尾追加；删除/调整顺序请先清空该取值的数据。
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className={BLOCK_LABEL}>标准与预警</div>
         <Form.Item
@@ -415,6 +594,7 @@ export function AprItemModal({ section, item, groups, defaultGroup, onClose, onS
             </Form.Item>
           )}
         </div>
+        {!isMulti && (
         <Collapse
           ghost
           size="small"
@@ -434,7 +614,7 @@ export function AprItemModal({ section, item, groups, defaultGroup, onClose, onS
                     name="code"
                     label="列编码"
                     style={ITEM_STYLE}
-                    tooltip="导入导出匹配时使用；留空自动生成。MIN/MAX 成对列用 #min / #max 后缀"
+                    tooltip="导入导出匹配时使用；留空自动生成"
                   >
                     <Input maxLength={64} placeholder="留空自动生成" />
                   </Form.Item>
@@ -451,9 +631,12 @@ export function AprItemModal({ section, item, groups, defaultGroup, onClose, onS
             },
           ]}
         />
+        )}
         <div className="mt-3 text-[12px] leading-[1.6] text-[var(--color-steel)]">
           {isNumber
-            ? '录入时填数字，也可填「未检出」等文字结果（按上面口径参与统计）；数值超标准限判 OOS，超 OOT 线判预警。'
+            ? isMulti
+              ? '多值字段每个取值各占一列；录入时填数字，汇总/趋势/报告按一个字段合并统计。数值超标准限判 OOS，超 OOT 线判预警。'
+              : '录入时填数字，也可填「未检出」等文字结果（按上面口径参与统计）；数值超标准限判 OOS，超 OOT 线判预警。'
             : '文字列只记录结论，不设标准限；需要标准限请改为数值类型。'}
         </div>
       </Form>

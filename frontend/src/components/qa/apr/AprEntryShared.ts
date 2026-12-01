@@ -1,14 +1,43 @@
 // 录入矩阵的纯函数与类型：从 AprEntryPage 拆出，无 React 依赖（除事件类型），
-// 便于单测与复用（汇总页的 #min/#max 展示口径也来自这里）。
+// 便于单测与复用（汇总页/配置页的多值字段分组也来自这里）。
 
 import type { KeyboardEvent } from 'react'
 import type { AprItem, AprSummaryRow } from '@/types/qa'
 
-/** #min/#max 成对列的名称后缀展示。 */
+/** 多值成员的显示名：「名称（取值）」；单值列就是名称。老快照缺字段按单值。 */
 export function itemDisplayName(item: AprItem): string {
-  if (item.code.endsWith('#min')) return `${item.name_cn} MIN`
-  if (item.code.endsWith('#max')) return `${item.name_cn} MAX`
-  return item.name_cn
+  return item.series_label ? `${item.name_cn}（${item.series_label}）` : item.name_cn
+}
+
+/** 一个逻辑字段：单值 = 1 个成员；多值 = 相邻同 series_group_id 的 N 个成员。 */
+export type AprFieldGroup = {
+  key: string
+  anchor: AprItem
+  members: AprItem[]
+  multi: boolean
+}
+
+/** 把平铺的列定义按「相邻同组」切成字段列表（组内保持显示顺序）。 */
+export function groupSeriesItems(items: AprItem[]): AprFieldGroup[] {
+  const groups: AprFieldGroup[] = []
+  let index = 0
+  while (index < items.length) {
+    const anchor = items[index]
+    const groupId = anchor.series_group_id ?? null
+    let end = index + 1
+    if (groupId) {
+      while (end < items.length && items[end].series_group_id === groupId) end += 1
+    }
+    const members = items.slice(index, end)
+    groups.push({
+      key: groupId ?? anchor.id,
+      anchor,
+      members,
+      multi: members.length > 1,
+    })
+    index = end
+  }
+  return groups
 }
 
 /** 数值列只接受纯数字（允许负号、小数点与首尾空格），非法输入返回 null。 */

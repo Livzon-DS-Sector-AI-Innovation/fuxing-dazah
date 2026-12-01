@@ -1,8 +1,9 @@
-"""PQR 年度锁定快照迁移：回填 payload 必须与在线快照同构。
+"""PQR 年度锁定快照迁移：回填 payload 必须与在线快照同构（旧字段子集）。
 
 迁移为了自包含抄了一份产品/段/列字段清单。这里用 SimpleNamespace 造行，
-断言回填输出与在线构建 helper 逐键一致，避免键名漂移导致存量锁定年度
-列名为空或读取时 500。
+断言回填输出与在线构建 helper 的旧字段逐键一致，避免键名漂移导致存量
+锁定年度列名为空或读取时 500。多值字段是后加的，历史快照不回填这两个
+字段，读取侧按单值处理；这里显式断言该版本差是预期行为。
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ def test_backfill_payload_matches_online_shape() -> None:
         id=uuid.uuid4(),
         section_id=uuid.uuid4(),
         code="ph",
+        series_group_id=None,
+        series_label=None,
         group_name="分组",
         category="test",
         name_cn="酸碱度",
@@ -62,7 +65,14 @@ def test_backfill_payload_matches_online_shape() -> None:
     )
     expected_item = _item_dict(item)
     item_row = {**vars(item), "quick_values": json.dumps(item.quick_values)}
-    assert module._item_payload(item_row) == expected_item
+    # 历史迁移的 payload 是当前 schema 的旧子集：多值字段是后加的，迁移不回填，
+    # 老快照缺 series_group_id/series_label 时由读取侧按单值处理。
+    old_item = module._item_payload(item_row)
+    assert old_item == {
+        key: value for key, value in expected_item.items() if key in old_item
+    }
+    assert "series_group_id" not in old_item
+    assert "series_label" not in old_item
 
     section = SimpleNamespace(
         id=uuid.uuid4(),
@@ -75,8 +85,8 @@ def test_backfill_payload_matches_online_shape() -> None:
         sort_order=10,
         remark=None,
     )
-    assert module._section_payload(vars(section), [expected_item]) == _section_dict(
-        section, items=[expected_item]
+    assert module._section_payload(vars(section), [old_item]) == _section_dict(
+        section, items=[old_item]
     )
 
     product = SimpleNamespace(

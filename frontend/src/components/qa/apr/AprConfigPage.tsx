@@ -37,6 +37,7 @@ import { AprMeta, AprSheet } from './AprChrome'
 import { AprConfigTree } from './AprConfigTree'
 import { AprCopySectionModal } from './AprCopySectionModal'
 import { confirmAsync, DANGER_OK_PROPS, DATA_KIND_OPTIONS } from './AprConfigShared'
+import { groupSeriesItems } from './AprEntryShared'
 
 const FORM_ITEM = { marginBottom: 12 }
 
@@ -430,7 +431,7 @@ function SectionFormModal({
   const [form] = Form.useForm<SectionFormValues>()
   const [saving, setSaving] = useState(false)
   // 数据类型决定列在汇总里的分组口径；段内已有列定义后不允许再改（后端同样拦批次）。
-  const itemCount = section?.items?.length ?? 0
+  const itemCount = groupSeriesItems(section?.items ?? []).length
   const kindLocked = itemCount > 0
 
   const initialValues: SectionFormValues = section
@@ -519,7 +520,7 @@ function SectionFormModal({
             style={FORM_ITEM}
             tooltip={
               kindLocked
-                ? `该段已有 ${itemCount} 个列定义，不能切换数据类型（会改变汇总分组口径）；请新建模板段，或先清空列定义。`
+                ? `该段已有 ${itemCount} 个字段，不能切换数据类型（会改变汇总分组口径）；请新建模板段，或先清空列定义。`
                 : undefined
             }
           >
@@ -642,13 +643,13 @@ function CopyTemplateModal({
         onChange={setSourceId}
         options={candidates.map((product) => ({
           value: product.id,
-          label: `${product.code} ${product.name}（${product.section_count ?? 0} 段 / ${product.item_count ?? 0} 列）`,
+          label: `${product.code} ${product.name}（${product.section_count ?? 0} 段 / ${product.item_count ?? 0} 字段）`,
         }))}
       />
       {source && (
         <div className="mt-3 rounded-md bg-[var(--color-surface)] px-3 py-2 text-[12px] leading-[1.6] text-[var(--color-steel)]">
           将复制「{source.name}」的 {source.section_count ?? 0} 个模板段、
-          {source.item_count ?? 0} 个列定义到「{target.name}」。
+          {source.item_count ?? 0} 个字段到「{target.name}」。
         </div>
       )}
     </Modal>

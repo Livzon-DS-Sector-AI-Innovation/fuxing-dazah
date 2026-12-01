@@ -32,6 +32,7 @@ import { actionError, PILL } from '@/components/qa/deviation/shared'
 import { createAprItem, deleteAprItem, reorderAprItems, updateAprItem } from '@/actions/qa'
 import type { AprItem, AprProduct, AprSection } from '@/types/qa'
 import { AprMeta, AprSheet } from './AprChrome'
+import { groupSeriesItems, type AprFieldGroup } from './AprEntryShared'
 import { AprItemModal } from './AprItemModal'
 import {
   CATEGORY_LABEL,
@@ -86,6 +87,7 @@ export function AprColumnWorkspace({
   const [busyItemId, setBusyItemId] = useState<string | null>(null)
 
   const items = useMemo(() => section?.items ?? [], [section])
+  const fields = useMemo(() => groupSeriesItems(items), [items])
 
   const groups = useMemo(() => {
     const seen = new Set<string>()
@@ -96,37 +98,47 @@ export function AprColumnWorkspace({
     return Array.from(seen)
   }, [items])
 
-  const numberCount = items.filter((item) => item.value_type === 'number').length
-  const textCount = items.length - numberCount
-  const missingCount = items.filter(itemMissingSpec).length
-  const inactiveCount = items.filter((item) => !item.is_active).length
+  const numberCount = fields.filter((field) => field.anchor.value_type === 'number').length
+  const textCount = fields.length - numberCount
+  const missingCount = fields.filter((field) => itemMissingSpec(field.anchor)).length
+  const inactiveCount = fields.filter((field) => !field.anchor.is_active).length
 
   const filtering = filter !== 'all' || keyword.trim().length > 0
 
-  const visibleItems = useMemo(() => {
+  const visibleFields = useMemo(() => {
     const text = keyword.trim().toLowerCase()
-    return items.filter((item) => {
+    return fields.filter((field) => {
+      const item = field.anchor
       if (filter === 'number' && item.value_type !== 'number') return false
       if (filter === 'text' && item.value_type !== 'text') return false
       if (filter === 'missing' && !itemMissingSpec(item)) return false
       if (!text) return true
-      return [item.name_cn, item.name_en, item.group_name, item.code]
+      return [
+        item.name_cn,
+        item.name_en,
+        item.group_name,
+        item.code,
+        ...field.members.map((member) => member.series_label ?? ''),
+      ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
         .includes(text)
     })
-  }, [items, keyword, filter])
+  }, [fields, keyword, filter])
 
-  /** 相邻同分组的行合并成 Excel 式的一格；空白分组不合并。 */
+  /** 相邻同分组的字段合并成 Excel 式的一格；空白分组不合并。 */
   const groupSpans = useMemo(() => {
-    const spans = visibleItems.map(() => 1)
+    const spans = visibleFields.map(() => 1)
     let cursor = 0
-    while (cursor < visibleItems.length) {
-      const group = visibleItems[cursor].group_name?.trim()
+    while (cursor < visibleFields.length) {
+      const group = visibleFields[cursor].anchor.group_name?.trim()
       let next = cursor + 1
       if (group) {
-        while (next < visibleItems.length && visibleItems[next].group_name?.trim() === group) {
+        while (
+          next < visibleFields.length &&
+          visibleFields[next].anchor.group_name?.trim() === group
+        ) {
           next += 1
         }
       }
@@ -135,14 +147,18 @@ export function AprColumnWorkspace({
       cursor = next
     }
     return spans
-  }, [visibleItems])
+  }, [visibleFields])
 
   const clearFilters = () => {
     setKeyword('')
     setFilter('all')
   }
 
-  const handleDuplicate = async (item: AprItem) => {
+  const handleDuplicate = async (field: AprFieldGroup) => {
+    const item = field.anchor
+    const labels = field.multi
+      ? field.members.map((member) => member.series_label ?? '').filter(Boolean)
+      : []
     setBusyItemId(item.id)
     try {
       const result = await createAprItem({
@@ -162,35 +178,34 @@ export function AprColumnWorkspace({
         quick_values: item.value_type === 'number' ? item.quick_values : undefined,
         trend_enabled: item.trend_enabled,
         required: item.required,
-        // 排到原列后面；编码交给后端生成
-        sort_order: item.sort_order + 1,
+        series_labels: labels,
+        // 多值字段不支持指定 sort_order；统一追加到段尾再上移/下移
       })
       if (!result.success) {
         message.error(actionError(result))
         return
       }
-      message.success('已复制为新列，可直接修改名称与标准')
+      message.success('已复制为新字段，可直接修改名称与标准')
       onChanged()
     } finally {
       setBusyItemId(null)
     }
   }
 
-  /** 上移/下移：整段顺序一次提交（后端单事务重赋 sort_order），
-   *  替代旧的逐列 PATCH——中途失败会乱序且无原子性。 */
-  const handleMove = async (item: AprItem, direction: -1 | 1) => {
-    const index = items.findIndex((row) => row.id === item.id)
+  /** 上移/下移：整个字段块一起移动，整段顺序一次提交（后端单事务重赋 sort_order）。 */
+  const handleMove = async (field: AprFieldGroup, direction: -1 | 1) => {
+    const index = fields.findIndex((row) => row.key === field.key)
     const targetIndex = index + direction
-    if (index < 0 || targetIndex < 0 || targetIndex >= items.length) return
-    const next = [...items]
+    if (index < 0 || targetIndex < 0 || targetIndex >= fields.length) return
+    const next = [...fields]
     const [moved] = next.splice(index, 1)
     next.splice(targetIndex, 0, moved)
 
-    setBusyItemId(item.id)
+    setBusyItemId(field.anchor.id)
     try {
       const result = await reorderAprItems(
         section!.id,
-        next.map((row) => row.id),
+        next.flatMap((row) => row.members.map((member) => member.id)),
       )
       if (!result.success) {
         message.error(actionError(result))
@@ -202,7 +217,8 @@ export function AprColumnWorkspace({
     }
   }
 
-  const handleToggleActive = async (item: AprItem) => {
+  const handleToggleActive = async (field: AprFieldGroup) => {
+    const item = field.anchor
     setBusyItemId(item.id)
     try {
       const result = await updateAprItem(item.id, { is_active: !item.is_active })
@@ -217,10 +233,13 @@ export function AprColumnWorkspace({
     }
   }
 
-  const handleDelete = (item: AprItem) => {
+  const handleDelete = (field: AprFieldGroup) => {
+    const item = field.anchor
     confirmAsync(modal, {
-      title: `删除列「${item.name_cn}」？`,
-      content: '没有录入过值的列会直接删除；已录入过值的列会转为「停用」，历史数据仍可查看。',
+      title: `删除字段「${item.name_cn}」？`,
+      content: field.multi
+        ? `该字段有 ${field.members.length} 个取值。任一取值录入过值，整组会转为「停用」；都没有值时整组删除，历史数据仍可查看。`
+        : '没有录入过值的列会直接删除；已录入过值的列会转为「停用」，历史数据仍可查看。',
       okText: '删除',
       cancelText: '取消',
       okButtonProps: DANGER_OK_PROPS,
@@ -230,19 +249,22 @@ export function AprColumnWorkspace({
           message.error(actionError(result))
           return
         }
-        // 后端规则：有值的列删除时转为停用；本来就停用的列无法再从返回值区分，按已删除提示
+        // 后端规则：有值时整组转停用；本来就停用的字段无法从返回值区分，按已删除提示
         const deactivated = item.is_active && result.data?.is_active === false
-        message.success(deactivated ? '该列已录入过值，已转为停用，历史保留' : '列定义已删除')
+        message.success(
+          deactivated ? '该字段已录入过值，已转为停用，历史保留' : '字段定义已删除',
+        )
         onChanged()
       },
     })
   }
 
-  const rowMenu = (item: AprItem): MenuProps => {
-    const position = items.findIndex((row) => row.id === item.id)
+  const rowMenu = (field: AprFieldGroup): MenuProps => {
+    const item = field.anchor
+    const position = fields.findIndex((row) => row.key === field.key)
     return {
       items: [
-        { key: 'copy', label: '复制为新列', icon: <CopyOutlined /> },
+        { key: 'copy', label: '复制为新字段', icon: <CopyOutlined /> },
         { type: 'divider' },
         {
           key: 'up',
@@ -254,49 +276,56 @@ export function AprColumnWorkspace({
           key: 'down',
           label: '下移',
           icon: <ArrowDownOutlined />,
-          disabled: filtering || position < 0 || position >= items.length - 1,
+          disabled: filtering || position < 0 || position >= fields.length - 1,
         },
         { type: 'divider' },
         {
           key: 'toggle',
-          label: item.is_active ? '停用此列' : '启用此列',
+          label: item.is_active ? '停用此字段' : '启用此字段',
           icon: item.is_active ? <StopOutlined /> : <CheckCircleOutlined />,
         },
         { key: 'delete', label: '删除', icon: <DeleteOutlined />, danger: true },
       ],
       onClick: ({ key, domEvent }) => {
         domEvent.stopPropagation()
-        if (key === 'copy') void handleDuplicate(item)
-        if (key === 'up') void handleMove(item, -1)
-        if (key === 'down') void handleMove(item, 1)
-        if (key === 'toggle') void handleToggleActive(item)
-        if (key === 'delete') handleDelete(item)
+        if (key === 'copy') void handleDuplicate(field)
+        if (key === 'up') void handleMove(field, -1)
+        if (key === 'down') void handleMove(field, 1)
+        if (key === 'toggle') void handleToggleActive(field)
+        if (key === 'delete') handleDelete(field)
       },
     }
   }
 
-  const columns: ColumnsType<AprItem> = [
+  const columns: ColumnsType<AprFieldGroup> = [
     {
       title: '分组',
-      dataIndex: 'group_name',
+      key: 'group',
       width: 108,
       onCell: (_, index) => ({
         rowSpan: groupSpans[index ?? 0] ?? 1,
         style: { verticalAlign: 'top' },
       }),
-      render: (value: string | null) =>
-        value ? (
-          <span className="text-[12px] leading-[18px] text-[var(--color-slate)]">{value}</span>
+      render: (_, field) =>
+        field.anchor.group_name ? (
+          <span className="text-[12px] leading-[18px] text-[var(--color-slate)]">
+            {field.anchor.group_name}
+          </span>
         ) : (
           <span className="text-[var(--color-hairline-strong)]">—</span>
         ),
     },
     {
-      title: '名称',
+      title: '名称 / 取值',
       key: 'name',
-      width: 208,
-      render: (_, item) => {
+      width: 240,
+      render: (_, field) => {
+        const item = field.anchor
         const meta = [item.name_en, !isAutoCode(item.code) ? item.code : null]
+          .filter(Boolean)
+          .join(' / ')
+        const labels = field.members
+          .map((member) => member.series_label)
           .filter(Boolean)
           .join(' / ')
         return (
@@ -311,6 +340,11 @@ export function AprColumnWorkspace({
               >
                 {item.name_cn}
               </span>
+              {field.multi && (
+                <span className="shrink-0 rounded bg-[var(--color-surface)] px-1.5 py-0.5 text-[11px] leading-[16px] text-[var(--color-steel)]">
+                  {field.members.length} 值
+                </span>
+              )}
               {item.value_type === 'number' && item.trend_enabled && (
                 <Tooltip title="纳入趋势图">
                   <LineChartOutlined style={{ color: 'var(--color-brand-purple)', fontSize: 11 }} />
@@ -323,6 +357,14 @@ export function AprColumnWorkspace({
               )}
               {!item.is_active && <span style={PILL.muted}>停用</span>}
             </div>
+            {field.multi && labels && (
+              <div
+                className="mt-0.5 truncate text-[11px] leading-[16px] text-[var(--color-steel)]"
+                title={labels}
+              >
+                {labels}
+              </div>
+            )}
             {meta && (
               <div className="mt-0.5 truncate text-[11px] leading-[16px] text-[var(--color-steel)]" title={meta}>
                 {meta}
@@ -334,31 +376,39 @@ export function AprColumnWorkspace({
     },
     {
       title: '类别',
-      dataIndex: 'category',
+      key: 'category',
       width: 98,
-      render: (value: AprItem['category']) => (
-        <span style={CATEGORY_PILL[value]}>{CATEGORY_LABEL[value]}</span>
+      render: (_, field) => (
+        <span style={CATEGORY_PILL[field.anchor.category]}>
+          {CATEGORY_LABEL[field.anchor.category]}
+        </span>
       ),
     },
     {
       title: '值类型',
       key: 'value_type',
       width: 150,
-      render: (_, item) =>
-        item.value_type === 'number' ? (
+      render: (_, field) => {
+        const item = field.anchor
+        return item.value_type === 'number' ? (
           <span className="text-[12px]">
             数值
+            {field.multi && (
+              <span className="text-[var(--color-steel)]">（{field.members.length} 值）</span>
+            )}
             {item.unit && <span className="text-[var(--color-steel)]">（{item.unit}）</span>}
           </span>
         ) : (
           <span className="text-[12px] text-[var(--color-steel)]">文字</span>
-        ),
+        )
+      },
     },
     {
       title: '标准',
       key: 'spec',
       width: 176,
-      render: (_, item) => {
+      render: (_, field) => {
+        const item = field.anchor
         if (itemMissingSpec(item)) {
           return <span style={PILL.warning}>未设标准限</span>
         }
@@ -383,28 +433,31 @@ export function AprColumnWorkspace({
       title: '操作',
       key: 'actions',
       width: 96,
-      render: (_, item) => (
-        <div className="flex items-center gap-1">
-          <Button
-            type="link"
-            size="small"
-            style={{ padding: 0 }}
-            disabled={busyItemId === item.id}
-            onClick={() => setItemModal({ item })}
-          >
-            编辑
-          </Button>
-          <Dropdown menu={rowMenu(item)} trigger={['click']} placement="bottomRight">
+      render: (_, field) => {
+        const item = field.anchor
+        return (
+          <div className="flex items-center gap-1">
             <Button
-              type="text"
+              type="link"
               size="small"
-              icon={<MoreOutlined />}
-              loading={busyItemId === item.id}
-              aria-label="列操作"
-            />
-          </Dropdown>
-        </div>
-      ),
+              style={{ padding: 0 }}
+              disabled={busyItemId === item.id}
+              onClick={() => setItemModal({ item })}
+            >
+              编辑
+            </Button>
+            <Dropdown menu={rowMenu(field)} trigger={['click']} placement="bottomRight">
+              <Button
+                type="text"
+                size="small"
+                icon={<MoreOutlined />}
+                loading={busyItemId === item.id}
+                aria-label="字段操作"
+              />
+            </Dropdown>
+          </div>
+        )
+      },
     },
   ]
 
@@ -444,7 +497,7 @@ export function AprColumnWorkspace({
   }
 
   const filterChips: { key: ItemFilter; label: string; count: number }[] = [
-    { key: 'all', label: '全部', count: items.length },
+    { key: 'all', label: '全部', count: fields.length },
     { key: 'number', label: '数值', count: numberCount },
     { key: 'text', label: '文字', count: textCount },
     { key: 'missing', label: '未设标准', count: missingCount },
@@ -459,10 +512,10 @@ export function AprColumnWorkspace({
             DATA_KIND_LABEL[section.data_kind],
             section.market,
             section.multi_row ? '一批多行' : '一批一行',
-            `${items.length} 列`,
+            `${fields.length} 个字段`,
             `数值 ${numberCount} / 文字 ${textCount}`,
             missingCount > 0 ? (
-              <span style={{ color: 'var(--color-warning)' }}>{missingCount} 列未设标准限</span>
+              <span style={{ color: 'var(--color-warning)' }}>{missingCount} 个字段未设标准限</span>
             ) : (
               '标准齐全'
             ),
@@ -512,7 +565,7 @@ export function AprColumnWorkspace({
               value={keyword}
               onChange={(event) => setKeyword(event.target.value)}
               prefix={<SearchOutlined style={{ color: 'var(--color-stone)' }} />}
-              placeholder="搜索列名称或分组"
+              placeholder="搜索字段、取值或分组"
               style={{ width: 190 }}
             />
             <Button
@@ -535,18 +588,18 @@ export function AprColumnWorkspace({
               className="cursor-pointer text-[var(--color-warning)] underline-offset-2 hover:underline"
               onClick={() => setFilter('missing')}
             >
-              查看未设标准限的 {missingCount} 列
+              查看未设标准限的 {missingCount} 个字段
             </button>
           )}
         </>
       }
       className="mt-0"
     >
-      <Table<AprItem>
-        rowKey="id"
+      <Table<AprFieldGroup>
+        rowKey={(row) => row.key}
         size="small"
         columns={columns}
-        dataSource={visibleItems}
+        dataSource={visibleFields}
         pagination={false}
         scroll={{ x: 766 }}
         locale={{
@@ -555,12 +608,12 @@ export function AprColumnWorkspace({
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
                 description={
-                  items.length === 0
+                  fields.length === 0
                     ? '这个段还没有列定义'
-                    : '没有匹配的列定义，换个关键词或清除筛选'
+                    : '没有匹配的字段，换个关键词或清除筛选'
                 }
               >
-                {items.length === 0 ? (
+                {fields.length === 0 ? (
                   <Space wrap>
                     <Button
                       size="small"
@@ -585,6 +638,7 @@ export function AprColumnWorkspace({
       {itemModal && (
         <AprItemModal
           section={section}
+          sectionItems={items}
           item={itemModal.item}
           groups={groups}
           defaultGroup={items.length > 0 ? items[items.length - 1].group_name : null}
