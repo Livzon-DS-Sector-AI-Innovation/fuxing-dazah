@@ -45,6 +45,7 @@ from app.modules.qa.service.coa.render_archive import (
     read_render_file,
     verify_docx,
 )
+from app.modules.qa.service.coa.search import search_reports
 from app.modules.qa.service.coa.standards import (
     create_product,
     create_standard,
@@ -102,6 +103,7 @@ __all__ = [
     "list_reports",
     "matrix",
     "read_render_file",
+    "search_reports",
     "update_report",
     "verify_docx",
     "create_product",

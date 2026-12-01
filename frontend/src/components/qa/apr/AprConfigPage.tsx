@@ -143,7 +143,7 @@ export function AprConfigPage() {
     <div style={qaPageStyle}>
       <PageHeading
         title="模板配置"
-        subtitle="维护回顾表的结构：一个产品下有哪些段，每段有哪些质量属性与标准限度。数据录入按这里的结构生成表单。"
+        subtitle="维护回顾表的结构：一个产品下有哪些段，每段有哪些质量属性与标准限度。数据录入按这里的结构生成表单；已锁定年度按定稿时的快照展示，调整模板不会改写历史。"
         actions={
           canManage ? (
             <Button

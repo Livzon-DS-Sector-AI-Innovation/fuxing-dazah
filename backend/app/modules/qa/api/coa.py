@@ -312,6 +312,26 @@ async def report_matrix(
     )
 
 
+@router.get(
+    "/coa/reports/search",
+    summary="按批号/流水号检索出具记录（跨产品、跨模板）",
+)
+async def search_reports(
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+    q: str = Query(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="批号或流水号；批号返回该批次全部模板记录，流水号通常只回一条",
+    ),
+    limit: int = Query(
+        default=50, ge=1, le=200, description="相似匹配最多返回条数"
+    ),
+) -> Any:
+    return success_response(data=await service.search_reports(db, q, limit=limit))
+
+
 @router.get("/coa/reports/{report_id}", summary="COA 报告详情（含结果值）")
 async def get_report(
     report_id: uuid.UUID,

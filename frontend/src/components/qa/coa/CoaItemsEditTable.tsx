@@ -2,8 +2,9 @@
 
 import { Button, Input, InputNumber, Popconfirm, Select, Table } from 'antd'
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons'
-import type { CoaItemInput, CoaStandardItem, CoaValueType } from '@/types/qa'
-import { VALUE_TYPE_OPTIONS } from './CoaShared'
+import type { CoaItemInput, CoaStandardItem } from '@/types/qa'
+import { VALUE_TYPE_LABEL, VALUE_TYPE_OPTIONS } from './CoaShared'
+import styles from './CoaDataTable.module.css'
 
 /** 编辑行：入参形态 + 本地行键（新建行无 id）。 */
 export interface CoaItemRow extends CoaItemInput {
@@ -50,10 +51,22 @@ export function validateItemRows(rows: CoaItemRow[]): string | null {
   return null
 }
 
+/** 读态限值文案：上下限原文照排，不做四舍五入/换算。 */
+function formatLimit(
+  min: number | null | undefined,
+  max: number | null | undefined
+): string | null {
+  if (min != null && max != null) return `限度 ${min}～${max}`
+  if (min != null) return `限度 ≥${min}`
+  if (max != null) return `限度 ≤${max}`
+  return null
+}
+
 /**
- * 标准项目受控行内编辑表格：新增/删除/上下移/双语名/类型/单位/标准原文/
- * 默认值（text 型登记预填用）。全量替换语义由调用方提交（带 id=保留更新；
- * 不在表中的既有项目由后端软删让号——项目必然启用，无停用态）。
+ * 标准项目表：读态是文档（一屏看全 32 项的标准要求），编辑态才展开成表单。
+ *
+ * 六列而不是十列——中文名/英文名同格两行、类型与单位同格、标准原文与限度同格；
+ * 全量替换语义由调用方提交（带 id=保留更新；不在表中的既有项目由后端软删让号）。
  */
 export function CoaItemsEditTable({
   rows,
@@ -90,162 +103,173 @@ export function CoaItemsEditTable({
     <Table<CoaItemRow>
       rowKey="key"
       size="small"
+      className={styles.table}
       dataSource={rows}
       pagination={false}
-      // x 滚动：列按自然宽度渲染；窄容器（导入弹窗）横向滚动，避免「标准原文」被挤成 0 宽
-      scroll={{ x: 1234, ...(scrollY ? { y: scrollY } : {}) }}
+      // 百分比列宽：读态与编辑态都不再靠横向滚动，窄容器（导入抽屉）自动收窄
+      tableLayout="fixed"
+      // 编辑态给一版最小宽度：窄屏（1024）字段会摊成 60px，宁可横向滚也不要挤碎输入框；
+      // 读态不加 x，表头 sticky 才能贴住页面滚动
+      scroll={
+        editable
+          ? { x: 980, ...(scrollY ? { y: scrollY } : {}) }
+          : scrollY
+            ? { y: scrollY }
+            : undefined
+      }
       columns={[
         {
           title: '#',
-          width: 40,
-          align: 'center',
-          render: (_v, _row, index) => index + 1,
+          width: 44,
+          align: 'right',
+          render: (_v, _row, index) => <span className={styles.index}>{index + 1}</span>,
         },
         {
-          title: '项目（中文）',
-          dataIndex: 'name_cn',
-          width: 170,
-          render: (v: string, row) =>
+          title: '项目',
+          width: editable ? '30%' : '34%',
+          render: (_v, row) =>
             editable ? (
-              <Input
-                size="small"
-                value={v}
-                autoFocus={row.key === focusRowKey}
-                onChange={(e) => updateRow(row.key, { name_cn: e.target.value })}
-              />
+              <div className={styles.stack}>
+                <Input
+                  size="small"
+                  value={row.name_cn}
+                  placeholder="项目中文名"
+                  aria-label="项目中文名"
+                  autoFocus={row.key === focusRowKey}
+                  onChange={(e) => updateRow(row.key, { name_cn: e.target.value })}
+                />
+                <Input
+                  size="small"
+                  value={row.name_en ?? ''}
+                  placeholder="English name"
+                  aria-label="项目英文名"
+                  onChange={(e) => updateRow(row.key, { name_en: e.target.value })}
+                />
+              </div>
             ) : (
-              v
-            ),
-        },
-        {
-          title: '项目（英文）',
-          dataIndex: 'name_en',
-          width: 180,
-          render: (v: string | null, row) =>
-            editable ? (
-              <Input
-                size="small"
-                value={v ?? ''}
-                onChange={(e) => updateRow(row.key, { name_en: e.target.value })}
-              />
-            ) : (
-              v ?? '—'
+              <div className={styles.nameCell}>
+                <div className={styles.name} title={row.name_cn}>
+                  {row.name_cn}
+                </div>
+                {row.name_en && (
+                  <div className={styles.nameEn} title={row.name_en}>
+                    {row.name_en}
+                  </div>
+                )}
+              </div>
             ),
         },
         {
           title: '类型',
-          dataIndex: 'value_type',
-          width: 112,
-          render: (v: CoaValueType, row) =>
+          width: editable ? 176 : 96,
+          render: (_v, row) =>
             editable ? (
-              <Select
-                size="small"
-                style={{ width: '100%' }}
-                value={v}
-                options={VALUE_TYPE_OPTIONS}
-                // 切到数值型时清掉默认值（默认值仅文本型可用，后端同口径 422）
-                onChange={(next) =>
-                  updateRow(row.key, {
-                    value_type: next,
-                    ...(next === 'number' ? { default_value: null } : {}),
-                  })
-                }
-              />
+              <div className={styles.pair}>
+                <Select
+                  size="small"
+                  style={{ flex: '1 1 0', minWidth: 0 }}
+                  value={row.value_type}
+                  options={VALUE_TYPE_OPTIONS}
+                  aria-label="值类型"
+                  // 切到数值型时清掉默认值（默认值仅文本型可用，后端同口径 422）
+                  onChange={(next) =>
+                    updateRow(row.key, {
+                      value_type: next,
+                      ...(next === 'number' ? { default_value: null } : {}),
+                    })
+                  }
+                />
+                <Input
+                  size="small"
+                  className={styles.unitInput}
+                  value={row.unit ?? ''}
+                  placeholder="单位"
+                  aria-label="单位"
+                  onChange={(e) => updateRow(row.key, { unit: e.target.value })}
+                />
+              </div>
             ) : (
-              v === 'number' ? '数值' : '文字'
+              <span className={styles.type}>
+                {VALUE_TYPE_LABEL[row.value_type]}
+                {row.unit && <span className={styles.unit}>（{row.unit}）</span>}
+              </span>
             ),
         },
         {
-          title: '单位',
-          dataIndex: 'unit',
-          width: 80,
-          render: (v: string | null, row) =>
+          title: '标准要求',
+          render: (_v, row) =>
             editable ? (
-              <Input
-                size="small"
-                value={v ?? ''}
-                onChange={(e) => updateRow(row.key, { unit: e.target.value })}
-              />
+              <div className={styles.stack}>
+                <Input
+                  size="small"
+                  value={row.spec_text ?? ''}
+                  placeholder="≤3.0% / 2.5～4.5 / 白色粉末"
+                  aria-label="标准原文"
+                  onChange={(e) => updateRow(row.key, { spec_text: e.target.value })}
+                />
+                <div className={styles.pair}>
+                  <InputNumber
+                    size="small"
+                    value={row.spec_min}
+                    placeholder="下限"
+                    aria-label="下限"
+                    onChange={(next) => updateRow(row.key, { spec_min: next })}
+                  />
+                  <InputNumber
+                    size="small"
+                    value={row.spec_max}
+                    placeholder="上限"
+                    aria-label="上限"
+                    onChange={(next) => updateRow(row.key, { spec_max: next })}
+                  />
+                </div>
+              </div>
             ) : (
-              v ?? '—'
-            ),
-        },
-        {
-          title: '标准原文',
-          dataIndex: 'spec_text',
-          width: 240,
-          render: (v: string | null, row) =>
-            editable ? (
-              <Input
-                size="small"
-                value={v ?? ''}
-                placeholder="≤3.0% / 2.5～4.5 / 白色粉末"
-                onChange={(e) => updateRow(row.key, { spec_text: e.target.value })}
-              />
-            ) : (
-              v ?? '—'
-            ),
-        },
-        {
-          title: '下限',
-          dataIndex: 'spec_min',
-          width: 76,
-          render: (v: number | null, row) =>
-            editable ? (
-              <InputNumber
-                size="small"
-                style={{ width: '100%' }}
-                value={v}
-                onChange={(next) => updateRow(row.key, { spec_min: next })}
-              />
-            ) : (
-              v ?? '—'
-            ),
-        },
-        {
-          title: '上限',
-          dataIndex: 'spec_max',
-          width: 76,
-          render: (v: number | null, row) =>
-            editable ? (
-              <InputNumber
-                size="small"
-                style={{ width: '100%' }}
-                value={v}
-                onChange={(next) => updateRow(row.key, { spec_max: next })}
-              />
-            ) : (
-              v ?? '—'
-            ),
-        },
-        {
-          title: '默认值',
-          dataIndex: 'default_value',
-          width: 120,
-          render: (v: string | null, row) =>
-            row.value_type !== 'text' ? (
-              '—'
-            ) : editable ? (
-              <Input
-                size="small"
-                value={v ?? ''}
-                placeholder="符合规定"
-                title="登记 COA 时预填该文字（可改）"
-                onChange={(e) => updateRow(row.key, { default_value: e.target.value })}
-              />
-            ) : (
-              v ?? '—'
+              <div>
+                {row.spec_text ? (
+                  <div className={styles.specText} title={row.spec_text}>
+                    {row.spec_text}
+                  </div>
+                ) : (
+                  <span className={styles.empty}>—</span>
+                )}
+                {row.value_type === 'number' &&
+                  (() => {
+                    const limit = formatLimit(row.spec_min, row.spec_max)
+                    // 数值型却没有可判限度：明确标出来，免得读成"没写=合格"
+                    return limit ? (
+                      <div className={styles.limit}>{limit}</div>
+                    ) : (
+                      <div className={styles.noLimit}>未设限度</div>
+                    )
+                  })()}
+              </div>
             ),
         },
         ...(editable
           ? [
               {
+                title: '默认值',
+                width: 96,
+                render: (_v: unknown, row: CoaItemRow) =>
+                  row.value_type === 'text' ? (
+                    <Input
+                      size="small"
+                      value={row.default_value ?? ''}
+                      placeholder="符合规定"
+                      aria-label="登记默认值"
+                      title="登记 COA 时预填该文字（可改）"
+                      onChange={(e) => updateRow(row.key, { default_value: e.target.value })}
+                    />
+                  ) : (
+                    <span className={styles.empty}>—</span>
+                  ),
+              },
+              {
                 title: '操作',
-                width: 140,
-                // 固定在滚动区右端：窄容器横向滚动时上移/下移/删除不离开视野
-                fixed: 'end' as const,
+                width: 136,
                 render: (_v: unknown, row: CoaItemRow) => (
-                  <>
+                  <span className={styles.rowOps}>
                     <Button
                       type="text"
                       size="small"
@@ -265,7 +289,7 @@ export function CoaItemsEditTable({
                         删除
                       </Button>
                     </Popconfirm>
-                  </>
+                  </span>
                 ),
               },
             ]

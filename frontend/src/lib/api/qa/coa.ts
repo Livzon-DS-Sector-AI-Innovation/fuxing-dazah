@@ -8,6 +8,7 @@ import type {
   CoaRenderRecord,
   CoaReport,
   CoaReportImportPreview,
+  CoaReportSearchResult,
   CoaRenderCheck,
   CoaStandard,
   CoaStandardImportPreview,
@@ -71,6 +72,14 @@ export async function fetchCoaMatrix(
   return apiGet<CoaMatrix>(
     `${COA_BASE}/reports/matrix${qs({ product_id: productId, standard_id: standardIds })}`
   )
+}
+
+/** 按批号 / 流水号跨产品、跨模板检索出具记录；批号命中该批次全部模板，流水号唯一。 */
+export async function searchCoaReports(
+  keyword: string,
+  limit?: number
+): Promise<CoaReportSearchResult> {
+  return apiGet<CoaReportSearchResult>(`${COA_BASE}/reports/search${qs({ q: keyword, limit })}`)
 }
 
 /** docx → 客户标准草稿预览（不落库）。客户端直传 FormData（Server Action 有 1MB 限制）。 */

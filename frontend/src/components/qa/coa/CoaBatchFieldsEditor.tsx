@@ -2,6 +2,7 @@
 
 import { Button, Input, Popconfirm, Select, Table, Tag } from 'antd'
 import type { CoaProductFieldInput, CoaFieldType } from '@/types/qa'
+import styles from './CoaDataTable.module.css'
 
 /**
  * 内置批次字段（与后端 service/coa/common.py BUILTIN_BATCH_FIELDS 同表）：
@@ -193,59 +194,57 @@ export function CoaBatchFieldsEditor({
     <Table<CoaBatchFieldRow>
       rowKey="rowKey"
       size="small"
+      className={styles.table}
       dataSource={[...BUILTIN_ROWS, ...rows]}
       pagination={false}
+      // 百分比列宽 + 固定布局：剩余宽度只落在真正会变长的「标签（中文）」上，
+      // 不再被 auto 布局整列撑成空白
+      tableLayout="fixed"
       {...(scrollY ? { scroll: { y: scrollY } } : {})}
       columns={[
         {
           title: '#',
           width: 40,
-          align: 'center',
-          render: (_v, _row, index) => index + 1,
+          align: 'right',
+          render: (_v, _row, index) => <span className={styles.index}>{index + 1}</span>,
         },
-        ...(marks
-          ? [
-              {
-                title: '对比默认',
-                width: 76,
-                render: (_v: unknown, row: CoaBatchFieldRow) => {
-                  const mark = marks[row.key.trim()]
-                  return mark ? (
-                    <Tag color={mark.color} style={{ marginInlineEnd: 0 }}>
-                      {mark.text}
-                    </Tag>
-                  ) : null
-                },
-              },
-            ]
-          : []),
         {
           title: '字段键',
           dataIndex: 'key',
-          width: 200,
-          render: (v: string, row) =>
-            row.builtin ? (
-              <span>
-                {v}{' '}
-                <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                  {v === 'serial_no' ? '内置 · 选填' : '内置 · 必填'}
-                </Tag>
-              </span>
-            ) : editable && !row.persisted ? (
-              <Input
-                size="small"
-                value={v}
-                placeholder="retest_date"
-                onChange={(e) => updateRow(row.rowKey, { key: e.target.value })}
-              />
-            ) : (
-              <span>
-                {v}
-                {editable && row.persisted && (
-                  <Tag style={{ marginInlineStart: 6, marginInlineEnd: 0 }}>已保存</Tag>
+          width: '26%',
+          render: (v: string, row) => {
+            const mark = row.builtin ? undefined : marks?.[row.key.trim()]
+            return (
+              <span className={styles.keyCell}>
+                {row.builtin ? (
+                  <>
+                    {v}
+                    <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                      {v === 'serial_no' ? '内置 · 选填' : '内置 · 必填'}
+                    </Tag>
+                  </>
+                ) : editable && !row.persisted ? (
+                  <Input
+                    size="small"
+                    value={v}
+                    placeholder="retest_date"
+                    aria-label="字段键"
+                    onChange={(e) => updateRow(row.rowKey, { key: e.target.value })}
+                  />
+                ) : (
+                  <>
+                    {v}
+                    {mark ? (
+                      <Tag color={mark.color} style={{ marginInlineEnd: 0 }}>
+                        {mark.text}
+                      </Tag>
+                    ) : null}
+                    {editable && row.persisted && <Tag style={{ marginInlineEnd: 0 }}>已保存</Tag>}
+                  </>
                 )}
               </span>
-            ),
+            )
+          },
         },
         {
           title: '标签（中文）',
@@ -256,6 +255,7 @@ export function CoaBatchFieldsEditor({
                 size="small"
                 value={v}
                 placeholder="复验期"
+                aria-label="中文标签"
                 onChange={(e) => updateRow(row.rowKey, { label_cn: e.target.value })}
               />
             ) : (
@@ -265,23 +265,24 @@ export function CoaBatchFieldsEditor({
         {
           title: '标签（英文）',
           dataIndex: 'label_en',
-          width: 200,
+          width: '24%',
           render: (v: string | null, row) =>
             !row.builtin && editable ? (
               <Input
                 size="small"
                 value={v ?? ''}
                 placeholder="Retest Date"
+                aria-label="英文标签"
                 onChange={(e) => updateRow(row.rowKey, { label_en: e.target.value })}
               />
             ) : (
-              v ?? '—'
+              (v ?? <span className={styles.empty}>—</span>)
             ),
         },
         {
           title: '类型',
           dataIndex: 'field_type',
-          width: 96,
+          width: 88,
           render: (v: CoaFieldType, row) =>
             !row.builtin && editable ? (
               <Select
@@ -289,10 +290,11 @@ export function CoaBatchFieldsEditor({
                 style={{ width: '100%' }}
                 value={v}
                 options={FIELD_TYPE_OPTIONS}
+                aria-label="字段类型"
                 onChange={(next) => updateRow(row.rowKey, { field_type: next })}
               />
             ) : (
-              v === 'date' ? '日期' : '文本'
+              (v === 'date' ? '日期' : '文本')
             ),
         },
         ...(editable

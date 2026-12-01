@@ -29,10 +29,10 @@ from app.modules.qa.repository import apr as repo
 from app.modules.qa.service.apr.analysis import build_trend_points, compute_column_stats
 from app.modules.qa.service.apr.common import (
     _display_name,
-    _get_product_or_404,
     _get_section_or_404,
     _item_precision,
 )
+from app.modules.qa.service.apr.snapshot import load_section_config
 
 _TEMPLATE_RELPATH = "qa/apr/templates/pqr_report_template.docx"
 
@@ -344,32 +344,44 @@ def _render_report_sync(
 
 
 async def build_section_report(
-    db: AsyncSession, section_id: uuid.UUID, *, year: int
+    db: AsyncSession,
+    section_id: uuid.UUID,
+    *,
+    year: int,
+    include_inactive: bool = False,
 ) -> tuple[bytes, str]:
     """段级年度回顾 Word 报告：返回 (docx 字节, 下载文件名)。
 
     图表与 docx 渲染是同步 CPU 工作（单段十几列毫秒~秒级），放线程池
-    避免阻塞事件循环；统计仍查询时计算。
+    避免阻塞事件循环；统计仍查询时计算。配置按年度是否锁定取快照或实时
+    模板，锁定年度的报告与当时定稿的列名/限度/口径一致；``include_inactive``
+    把停用列及其历史值一并写进报告（默认只含启用列）。
     """
-    section = await _get_section_or_404(db, section_id)
-    product = await _get_product_or_404(db, section.product_id)
-    items = await repo.list_items(db, section_id, active_only=True)
+    section_row = await _get_section_or_404(db, section_id)
+    review = await repo.get_annual_review(db, section_row.product_id, year)
+    product, section = await load_section_config(
+        db, section_id, review, include_inactive=include_inactive
+    )
+    items: list[dict[str, Any]] = section["items"]
     batches = await repo.list_batches_of_section(db, section_id, year=year)
     if not batches:
         raise AppException(
             status_code=422,
             message=(
-                f"模板段「{section.name}」在 {year} 年度还没有登记批次，"
+                f"模板段「{section['name']}」在 {year} 年度还没有登记批次，"
                 "无法生成报告。"
             ),
         )
     # 数值列点集与页面趋势同一条管线（load_numeric_series + build_trend_points）：
     # 同查询同排序同 ND 口径，图内数据与页面趋势图恒一致。
     # 文字列只收结论文字，走段级取值查询。
-    text_items = [i for i in items if i.value_type != AprValueType.NUMBER.value]
+    text_items = [
+        item for item in items if item["value_type"] != AprValueType.NUMBER.value
+    ]
+    text_item_ids = [uuid.UUID(item["id"]) for item in text_items]
     raw_values = (
         await repo.load_section_values(
-            db, section_id, year=year, item_ids=[i.id for i in text_items]
+            db, section_id, year=year, item_ids=text_item_ids
         )
         if text_items
         else []
@@ -389,15 +401,16 @@ async def build_section_report(
 
     payload_items: list[dict[str, Any]] = []
     for item in items:
-        if item.value_type == AprValueType.NUMBER.value:
-            series = await repo.load_numeric_series(db, item.id, year=year)
+        item_id = uuid.UUID(item["id"])
+        if item["value_type"] == AprValueType.NUMBER.value:
+            series = await repo.load_numeric_series(db, item_id, year=year)
             trend_points, _values, _nd = build_trend_points(
                 series,
-                nd_policy=item.nd_policy,
-                spec_min=item.spec_min,
-                spec_max=item.spec_max,
-                oot_min=item.oot_min,
-                oot_max=item.oot_max,
+                nd_policy=item["nd_policy"],
+                spec_min=item["spec_min"],
+                spec_max=item["spec_max"],
+                oot_min=item["oot_min"],
+                oot_max=item["oot_max"],
             )
             # 标签规则与前端 AprTrendChart 一致：row_seq>1 拼「批号·行号」；
             # ND 点带原文（build_report_rows 按口径映 0 并用于最小值展示）
@@ -413,24 +426,30 @@ async def build_section_report(
                 for p in trend_points
             ]
         else:
-            cells = text_cells.get(item.id, {})
+            cells = text_cells.get(item_id, {})
             points = [(label, v) for (label, _rs), v in sorted(cells.items())]
         payload_items.append(
             {
-                "id": str(item.id),
-                "code": item.code,
-                "name_cn": item.name_cn,
-                "value_type": item.value_type,
-                "unit": item.unit,
-                "spec_text": item.spec_text,
-                "spec_min": item.spec_min,
-                "spec_max": item.spec_max,
-                "oot_min": item.oot_min,
-                "oot_max": item.oot_max,
-                "stat_precision": item.stat_precision,
+                "id": item["id"],
+                "code": item["code"],
+                "name_cn": (
+                    f"{item['name_cn']}（停用）"
+                    if not item["is_active"]
+                    else item["name_cn"]
+                ),
+                "value_type": item["value_type"],
+                "unit": item["unit"],
+                "spec_text": item["spec_text"],
+                "spec_min": item["spec_min"],
+                "spec_max": item["spec_max"],
+                "oot_min": item["oot_min"],
+                "oot_max": item["oot_max"],
+                "stat_precision": item["stat_precision"],
                 "points": points,
             }
         )
-    content = await asyncio.to_thread(_render_report_sync, payload_items, product.name)
-    filename = f"{product.name}{section.name}{year}年度回顾报告.docx"
+    content = await asyncio.to_thread(
+        _render_report_sync, payload_items, product["name"]
+    )
+    filename = f"{product['name']}{section['name']}{year}年度回顾报告.docx"
     return content, filename

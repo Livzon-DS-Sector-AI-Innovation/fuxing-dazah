@@ -1,0 +1,464 @@
+/* COA 批号检索：一条检索带 + 它的结果。
+   结果按「批号」成条：批号是这份数据的身份，生产日期/有效期只写一次；
+   同一批出过的每个模板是一条可点的「模板条」，并排在同一张卡片里。 */
+
+.lookup {
+  overflow: hidden;
+  /* 下接产品/客户标准带：两块之间留一口气，别糊成一块 */
+  margin-bottom: 14px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 12px;
+  background: var(--color-canvas);
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.03);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 16px;
+}
+
+/* 与台账标题同款的主色竖条：一眼看出这是本页的工具条 */
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  color: var(--color-charcoal);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.label::before {
+  content: '';
+  flex: none;
+  width: 3px;
+  height: 15px;
+  border-radius: 2px;
+  background: var(--color-primary);
+}
+
+.field {
+  flex: 1 1 320px;
+  min-width: 220px;
+  max-width: 480px;
+}
+
+.hint {
+  flex: 1 1 240px;
+  min-width: 180px;
+  margin: 0;
+  color: var(--color-steel);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* ===== 结果 ===== */
+
+.results {
+  border-top: 1px solid var(--color-hairline);
+  animation: reveal 200ms ease-out;
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.resultsHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--color-hairline-soft);
+  background: var(--color-surface-soft);
+}
+
+.modeChip {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.modeBatch {
+  background: var(--color-primary-bg);
+  color: var(--color-primary-deep);
+}
+
+.modeSerial {
+  background: var(--color-tint-mint);
+  color: var(--color-success-deep);
+}
+
+.modeFuzzy {
+  background: var(--color-tint-peach);
+  color: var(--color-warning);
+}
+
+.modeNone {
+  background: var(--color-tint-gray);
+  color: var(--color-steel);
+}
+
+.resultSummary {
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.truncated {
+  color: var(--color-stone);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clearBtn {
+  margin-left: auto;
+}
+
+/* ===== 一个批号 = 一条结果 ===== */
+
+.group + .group {
+  border-top: 1px solid var(--color-hairline);
+}
+
+.groupHead {
+  display: flex;
+  align-items: baseline;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  padding: 10px 16px 7px;
+}
+
+.batchIdentity {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* 批号是这条结果的标题：数字等宽、字号比周围大一档 */
+.groupBatch {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.groupProduct {
+  overflow: hidden;
+  color: var(--color-steel);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 批级事实：同批各模板共享，只在批号这一层写一次 */
+.batchFacts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 16px;
+  margin: 0;
+}
+
+.batchFact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.batchFact dt {
+  color: var(--color-stone);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.batchFact dd {
+  margin: 0;
+  color: var(--color-charcoal);
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.groupCount {
+  margin-left: auto;
+  color: var(--color-stone);
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ===== 模板条：一个模板一颗，点进台账 ===== */
+
+.templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 16px 12px;
+}
+
+.pillWrap {
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 6px;
+  background: var(--color-canvas);
+  color: var(--color-charcoal);
+  font: inherit;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.pill:hover:not(:disabled) {
+  border-color: var(--color-hairline-strong);
+  background: var(--color-surface-soft);
+}
+
+.pill:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.pill:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.pillCode {
+  color: var(--color-charcoal);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 同一批号跨产品时才出现：给每条一个产品短码，别让人猜这行属于谁 */
+.pillProduct {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 3px;
+  background: var(--color-surface);
+  color: var(--color-slate);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.7;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pillCustomer {
+  max-width: 110px;
+  overflow: hidden;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--color-surface);
+  color: var(--color-slate);
+  font-size: 10.5px;
+  line-height: 1.7;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pillFact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding-left: 9px;
+  border-left: 1px solid var(--color-hairline-soft);
+  white-space: nowrap;
+}
+
+.pillLabel {
+  color: var(--color-stone);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.pillValue {
+  color: var(--color-charcoal);
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.pillProgress {
+  font-weight: 600;
+}
+
+.pillProgressTotal {
+  color: var(--color-stone);
+  font-weight: 400;
+}
+
+/* 可点的最后一点暗示：悬停时轻微右移，不做花哨动效 */
+.pillChevron {
+  flex: none;
+  color: var(--color-muted);
+  font-size: 9px;
+  transition: transform 140ms ease, color 140ms ease;
+}
+
+.pill:hover:not(:disabled) .pillChevron {
+  color: var(--color-steel);
+  transform: translateX(1px);
+}
+
+/* ===== 模板条的悬浮说明 ===== */
+
+.tip {
+  max-width: 260px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.tipName {
+  margin-bottom: 3px;
+  color: var(--color-on-dark);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tipRow {
+  display: flex;
+  gap: 8px;
+  color: var(--color-on-dark-muted);
+}
+
+.tipRow b {
+  color: var(--color-on-dark);
+  font-weight: 500;
+}
+
+.tipHint {
+  margin-top: 5px;
+  color: var(--color-on-dark-muted);
+  opacity: 0.8;
+}
+
+/* ===== 空结果 / 加载 / 出错 ===== */
+
+.empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 16px 20px;
+}
+
+.emptyIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 10px;
+  background: var(--color-surface-soft);
+  color: var(--color-steel);
+  font-size: 16px;
+}
+
+.emptyBody {
+  min-width: 0;
+}
+
+.emptyTitle {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.emptyHint {
+  max-width: 72ch;
+  margin: 3px 0 0;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.stateRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-hairline-soft);
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.stateErrorIcon {
+  flex: none;
+  color: var(--color-error);
+}
+
+.stateText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ===== 窄屏：检索带换行，模板条自然折行 ===== */
+
+@media (max-width: 1080px) {
+  .bar {
+    flex-wrap: wrap;
+    gap: 8px 14px;
+  }
+
+  .hint {
+    flex-basis: 100%;
+  }
+
+  .batchIdentity {
+    flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .results {
+    animation: none;
+  }
+
+  .pill,
+  .pillChevron {
+    transition: none;
+  }
+}

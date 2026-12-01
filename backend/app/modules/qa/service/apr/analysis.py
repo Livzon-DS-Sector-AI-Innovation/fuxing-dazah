@@ -9,16 +9,20 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppException
+from app.core.exceptions import AppException, NotFoundException
 from app.modules.qa.models import AprNdPolicy, AprValueType
 from app.modules.qa.repository import apr as repo
 from app.modules.qa.service.apr.common import (
-    _get_item_or_404,
     _get_product_or_404,
     _get_section_or_404,
     _item_dict,
     _product_dict,
     _section_dict,
+)
+from app.modules.qa.service.apr.snapshot import (
+    find_snapshot_item,
+    load_config,
+    snapshot_of,
 )
 
 # 趋势/汇总统计最少样本数：低于该值不给 ±3σ（单点无意义）。
@@ -176,31 +180,57 @@ def build_trend_points(
 async def trend(
     db: AsyncSession, item_id: uuid.UUID, *, year: int | None = None
 ) -> dict[str, Any]:
-    item = await _get_item_or_404(db, item_id)
-    if not item.trend_enabled:
-        raise AppException(status_code=422, message="该列未启用趋势分析。")
-    if item.value_type != AprValueType.NUMBER.value:
-        raise AppException(status_code=422, message="文字型列不支持趋势分析。")
+    """列趋势：锁定年度按定稿快照的限度/口径判定，其余按实时配置。"""
+    # 指定锁定年度时列可能已被删除（无值列可硬删，但仍在快照里）：先按快照
+    # 解析，只有未锁定年度才要求列定义仍然存在。
+    item = await repo.get_item(db, item_id, include_deleted=year is not None)
+    if item is None:
+        raise NotFoundException("列定义", str(item_id))
     section = await _get_section_or_404(db, item.section_id)
     product = await _get_product_or_404(db, section.product_id)
+    review = (
+        await repo.get_annual_review(db, product.id, year)
+        if year is not None
+        else None
+    )
+    snapshot = snapshot_of(review)
+    if snapshot is not None:
+        found = find_snapshot_item(snapshot, item_id)
+        if found is None:
+            raise AppException(
+                status_code=422,
+                message=f"该列不在 {year} 年度锁定快照中，无法查看趋势。",
+            )
+        product_cfg, section_cfg, item_cfg = found
+    elif item.is_deleted:
+        # 解锁年度按实时模板：已删除列不可再查趋势
+        raise NotFoundException("列定义", str(item_id))
+    else:
+        product_cfg = _product_dict(product)
+        section_cfg = _section_dict(section)
+        item_cfg = _item_dict(item)
+    if not item_cfg["trend_enabled"]:
+        raise AppException(status_code=422, message="该列未启用趋势分析。")
+    if item_cfg["value_type"] != AprValueType.NUMBER.value:
+        raise AppException(status_code=422, message="文字型列不支持趋势分析。")
     series = await repo.load_numeric_series(db, item_id, year=year)
     points, values, nd_count = build_trend_points(
         series,
-        nd_policy=item.nd_policy,
-        spec_min=item.spec_min,
-        spec_max=item.spec_max,
-        oot_min=item.oot_min,
-        oot_max=item.oot_max,
+        nd_policy=item_cfg["nd_policy"],
+        spec_min=item_cfg["spec_min"],
+        spec_max=item_cfg["spec_max"],
+        oot_min=item_cfg["oot_min"],
+        oot_max=item_cfg["oot_max"],
     )
     stats: dict[str, Any] = compute_column_stats(
-        values, spec_min=item.spec_min, spec_max=item.spec_max
+        values, spec_min=item_cfg["spec_min"], spec_max=item_cfg["spec_max"]
     )
     if nd_count:
         stats["nd_count"] = nd_count
     return {
-        "item": _item_dict(item),
-        "section": _section_dict(section),
-        "product": _product_dict(product),
+        "item": item_cfg,
+        "section": section_cfg,
+        "product": product_cfg,
         "year": year,
         "points": points,
         "stats": stats,
@@ -214,24 +244,43 @@ async def summary(
     year: int,
     data_kind: str | None = None,
     market: str | None = None,
+    include_inactive: bool = False,
 ) -> dict[str, Any]:
-    """年终汇总矩阵：每段 = 动态列定义 + 批次行 + 单元格值 + 数值列统计。"""
-    product = await _get_product_or_404(db, product_id)
+    """年终汇总矩阵：每段 = 动态列定义 + 批次行 + 单元格值 + 数值列统计。
+
+    配置来源由锁定状态决定：已定稿年度按锁定快照渲染（模板之后怎么改都不
+    影响历年回顾），未锁定年度读实时模板。``include_inactive`` 供「查看停用
+    列历史值」：停用列不再进录入表单，但历史值仍留在库里，汇总/导出需要能
+    显式把它们带出来；默认 False，录入页靠同一接口取列定义。
+    """
     review = await repo.get_annual_review(db, product_id, year)
-    sections = await repo.list_sections(db, product_id)
+    product, sections = await load_config(db, product_id, review)
+    # 停用列计数取「本次实际生效的配置」（锁定年度 = 快照），前端据此决定
+    # 是否显示「含停用列」开关，避免锁定年度用快照、开关用实时而错位。
+    inactive_item_count = sum(
+        1
+        for section in sections
+        for item in section["items"]
+        if not item["is_active"]
+    )
     section_payloads: list[dict[str, Any]] = []
-    for s in sections:
-        if data_kind and s.data_kind != data_kind:
+    for section in sections:
+        if data_kind and section["data_kind"] != data_kind:
             continue
-        if market and (s.market or "") != market:
+        if market and (section.get("market") or "") != market:
             continue
-        batches = await repo.list_batches_of_section(db, s.id, year=year)
+        section_id = uuid.UUID(section["id"])
+        batches = await repo.list_batches_of_section(db, section_id, year=year)
         if not batches:
             continue
-        items = [i for i in await repo.list_items(db, s.id, active_only=True)]
-        item_ids = [i.id for i in items]
+        items: list[dict[str, Any]] = section["items"]
+        if not include_inactive:
+            items = [item for item in items if item["is_active"]]
+        item_ids = [uuid.UUID(item["id"]) for item in items]
         raw_values = (
-            await repo.load_section_values(db, s.id, year=year, item_ids=item_ids)
+            await repo.load_section_values(
+                db, section_id, year=year, item_ids=item_ids
+            )
             if item_ids
             else []
         )
@@ -256,18 +305,21 @@ async def summary(
         for b in batches:
             for row_seq in row_meta[b.id]:
                 row_cells: dict[str, dict[str, Any]] = {}
-                for i in items:
-                    num, text = cells.get((b.id, row_seq), {}).get(i.id, (None, None))
+                for item in items:
+                    item_id = uuid.UUID(item["id"])
+                    num, text = cells.get((b.id, row_seq), {}).get(
+                        item_id, (None, None)
+                    )
                     status = None
                     if num is not None:
                         status = classify_point(
                             num,
-                            spec_min=i.spec_min,
-                            spec_max=i.spec_max,
-                            oot_min=i.oot_min,
-                            oot_max=i.oot_max,
+                            spec_min=item["spec_min"],
+                            spec_max=item["spec_max"],
+                            oot_min=item["oot_min"],
+                            oot_max=item["oot_max"],
                         )
-                    row_cells[str(i.id)] = {
+                    row_cells[item["id"]] = {
                         "num": num,
                         "text": text,
                         "status": status,
@@ -284,38 +336,42 @@ async def summary(
                 )
         # 数值列统计：文字结果行（未检出等）按列口径映射，exclude 不进样本。
         column_stats: dict[str, Any] = {}
-        for i in items:
-            if i.value_type != AprValueType.NUMBER.value:
+        for item in items:
+            if item["value_type"] != AprValueType.NUMBER.value:
                 continue
+            item_id = uuid.UUID(item["id"])
             nums: list[float] = []
             nd_count = 0
             for per in cells.values():
-                num, text = per.get(i.id, (None, None))
+                num, text = per.get(item_id, (None, None))
                 if num is not None:
                     nums.append(num)
                 elif text is not None:
                     nd_count += 1
-                    if i.nd_policy == AprNdPolicy.ZERO.value:
+                    if item["nd_policy"] == AprNdPolicy.ZERO.value:
                         nums.append(0.0)
             if nums or nd_count:
                 stats = compute_column_stats(
-                    nums, spec_min=i.spec_min, spec_max=i.spec_max
+                    nums,
+                    spec_min=item["spec_min"],
+                    spec_max=item["spec_max"],
                 )
                 if nd_count:
                     stats["nd_count"] = nd_count
-                column_stats[str(i.id)] = stats
+                column_stats[item["id"]] = stats
         section_payloads.append(
             {
-                **_section_dict(s),
-                "items": [_item_dict(i) for i in items],
+                **section,
+                "items": items,
                 "rows": rows,
                 "column_stats": column_stats,
             }
         )
     return {
-        "product": _product_dict(product),
+        "product": product,
         "year": year,
         "locked": review is not None and review.status == "locked",
+        "inactive_item_count": inactive_item_count,
         "batch_years": await repo.distinct_batch_years(db, product_id),
         "sections": section_payloads,
     }

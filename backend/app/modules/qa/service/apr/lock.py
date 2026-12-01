@@ -1,4 +1,7 @@
-"""PQR 年度锁定：产品×年度定稿后冻结数据，写入方按此拦截。"""
+"""PQR 年度锁定：产品×年度定稿后冻结数据，写入方按此拦截。
+
+锁定时同时保存模板配置快照：之后模板怎么调整，历年回顾都按快照渲染。
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ from app.core.exceptions import AppException
 from app.modules.qa.models import AprAnnualReview
 from app.modules.qa.repository import apr as repo
 from app.modules.qa.service.apr.common import _actor_id, _get_product_or_404
+from app.modules.qa.service.apr.snapshot import build_config_snapshot
 from app.platform.identity.models import User
 
 
@@ -66,6 +70,10 @@ async def set_annual_review_lock(
             message=f"{product.name} {year} 年度当前已是"
             f"{'锁定' if locked else '开放'}状态。",
         )
+    # 锁定瞬间拍下模板配置快照：之后模板怎么改，历年回顾都按这份快照渲染。
+    review.snapshot = (
+        await build_config_snapshot(db, product_id) if locked else None
+    )
     repo.touch_lock_state(review, locked=locked, actor_id=_actor_id(user))
     review.updated_by = _actor_id(user)
     await db.flush()

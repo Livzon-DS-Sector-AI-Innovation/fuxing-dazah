@@ -1,10 +1,37 @@
 /* COA 客户标准工作台：产品/标准是一条导航行，标准单页占满整行。
-   全宽是必要的——检测项目表有 10 列，分栏会把「标准原文」挤成 0 宽。 */
+   全宽是必要的——检测项目表要放「标准原文」，分栏会把长句挤成一个词。 */
+
+/* 本页排版基线：正文 13px（12px 中文偏小），数字统一等宽，焦点环用品牌色。
+   控件尺寸/边框收在 CoaDataTable.module.css（表格内），这里只管页面级文本。 */
+.page {
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.page :global(.ant-btn:focus-visible),
+.page :global(.ant-dropdown-trigger:focus-visible) {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* 打印/截图给客户看时：操作与工具条不该出现在纸上 */
+@media print {
+  .page :global(.ant-btn) {
+    display: none;
+  }
+
+  .sheet {
+    border-color: #ddd;
+    box-shadow: none;
+  }
+}
 
 .workspace {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 /* 导航行只负责切换：标准身份（客户/药典/版本/出具数）交给下方单页头，避免重复占高。
@@ -13,11 +40,11 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 10px 12px;
-  background: var(--color-canvas);
-  border: 1px solid var(--color-hairline);
-  border-radius: 12px;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  background: var(--color-surface);
+  border: 1px solid transparent;
+  border-radius: 10px;
 }
 
 .scopeFieldProduct,
@@ -107,8 +134,8 @@
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px 24px;
-  padding: 20px 24px 16px;
+  gap: 8px 16px;
+  padding: 14px 20px 12px;
   border-block-end: 1px solid var(--color-hairline-soft);
 }
 
@@ -137,12 +164,12 @@
 }
 
 .sheetTitle {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   color: var(--color-ink);
-  font-size: 21px;
-  font-weight: 650;
-  letter-spacing: -.015em;
-  line-height: 1.3;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -.005em;
+  line-height: 24px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -151,8 +178,15 @@
 .sheetMeta {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 24px;
-  margin: 10px 0 0;
+  align-items: baseline;
+  gap: 4px 16px;
+  margin: 6px 0 0;
+}
+
+.metaEmpty {
+  color: var(--color-stone);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .metaItem {
@@ -181,7 +215,12 @@
 }
 
 .itemsSection {
-  padding: 16px 24px 24px;
+  padding: 14px 20px 18px;
+}
+
+/* 两个区块相接时只留一道 10px 的缝，首屏才有第 8 行检测项目 */
+.itemsSection + .itemsSection {
+  padding-block-start: 10px;
 }
 
 .sectionHead {
@@ -189,19 +228,15 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  margin-block-end: 12px;
+  margin-block-end: 4px;
 }
 
 .sectionTitle {
   margin: 0;
   color: var(--color-ink);
   font-size: 14px;
-  font-weight: 650;
-}
-
-.sectionHint {
-  color: var(--color-steel);
-  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
 }
 
 .sheetLoading,

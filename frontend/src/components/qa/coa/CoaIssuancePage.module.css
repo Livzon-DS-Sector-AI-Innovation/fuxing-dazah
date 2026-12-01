@@ -372,6 +372,20 @@
   background: #fdf1f4 !important;
 }
 
+/* 从批号检索打开的那一行：整行切到主色底 + 左缘一道主色竖条，2.4s 后类被移除。
+   越界行的玫瑰底是 !important，固定列白底也是同一层级的 !important，所以这里
+   必须同样用 !important，并写在 .rowHit 之后——同等权重下后写的赢；悬停态还要
+   再压一条，免得鼠标一碰高亮就没了。 */
+.matrix :global(.ant-table-tbody) > .rowJump > td,
+.matrix :global(.ant-table-tbody) > .rowJump:hover > td {
+  background: var(--color-primary-bg) !important;
+}
+
+/* 左缘竖条：底色被其它标记盖住时，那条边也还在 */
+.matrix :global(.ant-table-tbody) > .rowJump > td:first-child {
+  box-shadow: inset 3px 0 0 0 var(--color-primary);
+}
+
 /* 批号 + 越界计数标记 */
 .batchCell {
   display: inline-flex;

@@ -665,3 +665,41 @@ async def test_import_blank_area_limit_returns_message_not_500() -> None:
         data = resp.json()["data"]
         assert data["ok"] is False
         assert data["errors"][0]["message"].startswith("表格空白区域超过")
+
+
+async def test_import_replace_keeps_inactive_item_values() -> None:
+    """replace 整批替换只覆盖启用列：停用列的历史值保留，不被导入文件清掉。
+
+    导入文件按模板只含启用列，停用列不参与映射；替换前必须把它们排除在
+    删除范围外，否则每次导入都会静默丢掉停用列的历史值。
+    """
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        legacy = await _mk_item(ac, section["id"], name_cn="旧标准")
+        live = await _mk_item(ac, section["id"], name_cn="酸碱度")
+        batch = await _mk_batch(ac, section["id"], batch_no="DT2501001")
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={
+                "values": [
+                    {"item_id": legacy["id"], "value_num": 4.1},
+                    {"item_id": live["id"], "value_num": 4.3},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        # 停用旧列（未锁定年度有值允许停用）
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{legacy['id']}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+        # replace 导入只含启用列
+        content = _xlsx([["批号", "酸碱度"], ["DT2501001", 4.4]])
+        resp = await _import(ac, section["id"], content, mode="replace")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["ok"] is True, _err_texts(data)
+        vals = await _values(ac, batch["id"])
+        assert vals[(legacy["id"], 1)]["value_num"] == pytest.approx(4.1)
+        assert vals[(live["id"], 1)]["value_num"] == pytest.approx(4.4)

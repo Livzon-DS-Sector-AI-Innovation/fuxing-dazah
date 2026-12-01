@@ -152,6 +152,8 @@ export interface AprSummary {
   product: AprProduct
   year: number
   locked: boolean
+  /** 本次实际生效配置（锁定年度=快照）里的停用列数量，决定是否显示「含停用列」。 */
+  inactive_item_count: number
   batch_years: number[]
   sections: AprSummarySection[]
 }

@@ -28,6 +28,7 @@ import {
   FileWordOutlined,
   InboxOutlined,
   LeftOutlined,
+  LinkOutlined,
   LoadingOutlined,
   PlusOutlined,
   RightOutlined,
@@ -52,6 +53,7 @@ import type {
   CoaReport,
   CoaReportImportPreview,
   CoaReportInput,
+  CoaReportSearchItem,
   CoaStandard,
   CoaStandardItem,
   CoaValueInput,
@@ -86,6 +88,7 @@ import {
   tallyLimitHits,
 } from './coaSpecLimit'
 import type { CoaItemLimitHit } from './coaSpecLimit'
+import { CoaBatchLookupPanel } from './CoaBatchLookup'
 import { CoaCopyModal } from './CoaCopyModal'
 import { CoaEnterDatePicker } from './CoaEnterDatePicker'
 import { CoaRenderModal } from './CoaRenderModal'
@@ -1579,6 +1582,8 @@ export function CoaIssuancePage() {
   const queryClient = useQueryClient()
   const { hasPermission } = usePermission()
   const canIssue = hasPermission('qa:coa:issue')
+  // 客户标准配置的反向入口：只给能维护模板的人，纯登记权限的人过去只能看
+  const canManage = hasPermission('qa:coa:manage')
   const router = useRouter()
   // 选择状态同步进 URL（?product=产品代码&standard=模板码），刷新/分享链接恢复现场。
   // APR 录入页同款两层结构：picked* 只存显式切换的 ID，URL 字符在渲染期解析成
@@ -1587,6 +1592,8 @@ export function CoaIssuancePage() {
   const searchParams = useSearchParams()
   const productParam = searchParams.get('product')
   const standardParam = searchParams.get('standard')
+  // 批号检索词也进 URL（?q=）：查出来的结果可以跟着链接一起转给同事
+  const lookupParam = searchParams.get('q') ?? ''
   const [pickedProductId, setPickedProductId] = useState<string | null>(null)
   const [pickedStandardId, setPickedStandardId] = useState<string | null>(null)
   const [importOpen, setImportOpen] = useState(false)
@@ -1644,7 +1651,8 @@ export function CoaIssuancePage() {
     enabled: !!activeProduct && !!activeStandard,
   })
   const matrix = matrixQuery.data ?? null
-  const rows = matrix?.rows ?? []
+  // 保持引用稳定：检索定位的滚动 effect 要按行数据变化重跑，新数组会每渲染都触发
+  const rows = useMemo(() => matrix?.rows ?? [], [matrix])
   const matrixStandard = matrix?.standards.find((s) => s.id === activeStandard?.id) ?? null
   const items = matrixStandard?.items ?? []
   const batchFields = matrixStandard?.batch_fields ?? []
@@ -1655,6 +1663,14 @@ export function CoaIssuancePage() {
   const templateStatus = matrixStandard?.template_status ?? activeStandard?.template_status
   const templateBound = templateStatus === 'bound'
   const templateStale = templateStatus === 'stale'
+  // 回跳客户标准配置的快捷入口：未标注时 issue 也能去补标注；已标注时只给
+  // manage（纯登记权限的人到配置页只能看，不挂按钮）
+  const canOpenStandards = templateBound ? canManage : canIssue || canManage
+  const openStandardsLabel = templateBound
+    ? '标准配置'
+    : templateStale
+      ? '去核对模板标注'
+      : '去标注模板'
 
   // 越界判定（读时派生、不落库）：每格按所属项目的限度现算，标准的上下限改了
   // 历史数据的标记自动跟着变
@@ -1677,12 +1693,53 @@ export function CoaIssuancePage() {
   const [flashKey, setFlashKey] = useState<string | null>(null)
   const [listOpen, setListOpen] = useState(false)
   const flashTimer = useRef<number | null>(null)
+  // 从批号检索跳过来的那一条报告：切到它的产品/模板后把台账里那一行标出来
+  const [flashReportId, setFlashReportId] = useState<string | null>(null)
+  const rowFlashTimer = useRef<number | null>(null)
   useEffect(
     () => () => {
       if (flashTimer.current !== null) window.clearTimeout(flashTimer.current)
+      if (rowFlashTimer.current !== null) window.clearTimeout(rowFlashTimer.current)
     },
     [],
   )
+  // 矩阵数据到位（切换产品/模板要等新一轮查询）后再滚动到那一行。
+  // 计时放在这里开始：目标行真的出现之后才倒计时，接口慢了也不会先过期。
+  useEffect(() => {
+    if (!flashReportId) return
+    const row = document.querySelector<HTMLElement>(`[data-row-key="${flashReportId}"]`)
+    if (!row) return
+    row.scrollIntoView({
+      block: 'center',
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    })
+    if (rowFlashTimer.current !== null) window.clearTimeout(rowFlashTimer.current)
+    rowFlashTimer.current = window.setTimeout(
+      () => setFlashReportId((current) => (current === flashReportId ? null : current)),
+      2400,
+    )
+  }, [flashReportId, rows])
+
+  const openSearchRecord = (item: CoaReportSearchItem) => {
+    const { product, standard } = item
+    if (!product || !standard) return
+    if (!products.some((candidate) => candidate.id === product.id)) {
+      message.warning('产品已不在启用的产品列表里，请刷新后重试')
+      return
+    }
+    setPickedProductId(product.id)
+    setPickedStandardId(standard.id)
+    syncUrl({ product: product.code, standard: standard.code })
+    setFlashReportId(item.id)
+  }
+
+  /** 回跳客户标准配置：带上当前产品与模板码，落地就是同一套标准。 */
+  const openStandards = () => {
+    if (!activeProduct || !activeStandard) return
+    router.push(
+      `/qa/coa/standards?product=${encodeURIComponent(activeProduct.code)}&standard=${encodeURIComponent(activeStandard.code)}`
+    )
+  }
   const jumpToLimitCell = (cell: CoaLimitCell) => {
     document.getElementById(limitCellDomId(cell.key))?.scrollIntoView({
       block: 'center',
@@ -1833,6 +1890,12 @@ export function CoaIssuancePage() {
         }
       />
 
+      <CoaBatchLookupPanel
+        initialQuery={lookupParam}
+        onOpenRecord={openSearchRecord}
+        onQueryCommit={(query) => syncUrl({ q: query })}
+      />
+
       {!activeProduct ? (
         <section className={styles.sheet}>
           <div className={styles.emptySheet}>
@@ -1956,16 +2019,9 @@ export function CoaIssuancePage() {
                     手工登记
                   </Button>
                 )}
-                {canIssue && activeStandard && activeProduct && !templateBound && (
-                  <Button
-                    size="small"
-                    onClick={() =>
-                      router.push(
-                        `/qa/coa/standards?product=${encodeURIComponent(activeProduct.code)}&standard=${encodeURIComponent(activeStandard.code)}`
-                      )
-                    }
-                  >
-                    {templateStale ? '去核对模板标注' : '去标注模板'}
+                {canOpenStandards && activeStandard && activeProduct && (
+                  <Button size="small" icon={<LinkOutlined />} onClick={openStandards}>
+                    {openStandardsLabel}
                   </Button>
                 )}
               </div>
@@ -2046,8 +2102,15 @@ export function CoaIssuancePage() {
                 tableLayout="auto"
                 scroll={{ x: 'max-content' }}
                 locale={{ emptyText: emptySheet }}
-                // 有越界结果的报告整行染极淡的底色
-                rowClassName={(record) => (limitReportIds.has(record.id) ? styles.rowHit : '')}
+                // 有越界结果的报告整行染极淡的底色；从批号检索跳过来的那一行闪一下
+                rowClassName={(record) =>
+                  [
+                    limitReportIds.has(record.id) ? styles.rowHit : '',
+                    record.id === flashReportId ? styles.rowJump : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                }
                 columns={[
                   {
                     title: '批号',

@@ -148,6 +148,49 @@ class Settings(BaseSettings):
     # 密码只放部署环境，不出现在前端代码（git 历史泄露过一次，待轮换）。
     QUALITY_LC_EXCEL_PASSWORD: str = ""
 
+    # ── Warehouse 仓储模块 ──
+    # 分两类：
+    # 1) 真密钥 / 启动开关 —— 只能 env（下方 A 段）；
+    # 2) 运营可调参数 —— **运行参数页为准**（runtime_configs，60s 生效 + 审计）。
+    #    B 段字段仅为 runtime_store 的 env 兜底层（DB 空值时读 env），
+    #    新部署请全部在「仓储 → 系统 → 运行参数」页面配置，不要写 env。
+
+    # ── A. 密钥 / 启动开关（只能 env）──
+    # 仓储专属飞书应用（仓库管理机器人）：与全局 FEISHU_APP 隔离
+    WAREHOUSE_FEISHU_APP_ID: str = ""
+    WAREHOUSE_FEISHU_APP_SECRET: str = ""
+    # 仓储机器人事件 WS 长连接开关（lifecycle 门控；启动期读取，改后需重启）
+    WAREHOUSE_FEISHU_WS_ENABLED: bool = False
+    # 仓库机器人自身 open_id（gateway 去重排除自身消息；空=回退代码常量）
+    WAREHOUSE_FEISHU_BOT_OPEN_ID: str = ""
+    # Agent 单模型位（视觉 + function calling，DeepSeek 兼容网关）
+    WAREHOUSE_AGENT_BASE_URL: str = ""
+    WAREHOUSE_AGENT_API_KEY: str = ""
+    WAREHOUSE_AGENT_MODEL: str = ""
+    # Agent 备用模型（主模型 401/429/5xx/超时自动降级；三项齐备才启用）
+    WAREHOUSE_AGENT_BACKUP_API_KEY: str = ""
+    WAREHOUSE_AGENT_BACKUP_BASE_URL: str = ""
+    WAREHOUSE_AGENT_BACKUP_MODEL: str = ""
+    # 通知静默总闸（true=全部飞书发送只落日志；启动期读取，改后需重启）
+    WAREHOUSE_NOTIFY_DRY_RUN: bool = False
+    # 五金催办群（superagent 催办专用；其余推送走运行参数页）
+    WAREHOUSE_HARDWARE_ALERT_CHAT_ID: str = ""
+
+    # ── B. 仍有独立配置页/兜底用途的少数项 ──
+    # V1.0 数据面 4 个 Base token（bitable_config 的 DB 环境行/DB 行亦优先）
+    WAREHOUSE_FEISHU_BITABLE_MATERIAL_APP_TOKEN: str = ""
+    WAREHOUSE_FEISHU_BITABLE_GMP_APP_TOKEN: str = ""
+    WAREHOUSE_FEISHU_BITABLE_PROD_APP_TOKEN: str = ""
+    WAREHOUSE_FEISHU_BITABLE_SALES_APP_TOKEN: str = ""
+    # 模型调用超时秒数（ai_config registry 的 env_map 兜底）
+    WAREHOUSE_AGENT_TIMEOUT: int = 120
+    # 审批卡片里的 Base 记录链接域名
+    FEISHU_BASE_URL: str = "https://livzon.feishu.cn"
+    # 注：审批通道/编码、镜像坐标、用量表、推送群、加急目标、OCR 阈值、
+    # Agent 轮次/提示词等运营参数**已全部收口到运行参数页**
+    # （「仓储 → 系统 → 运行参数」，runtime_configs 表，60s 生效 + 审计）。
+    # 本文件不再声明这些字段；未在页面配置时走 registry 默认值。
+
     # JWT
     JWT_EXPIRE_SECONDS: int = 86400  # 24 hours
 

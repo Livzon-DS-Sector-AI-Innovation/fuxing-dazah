@@ -1,0 +1,202 @@
+/* 检测项目表：读态是文档，编辑态才是表单。
+   两条原则落在这里：正文 13px（12px 中文偏小）、控件 28px（36px 方框会把一行撑成表单墙）。 */
+
+.table :global(.ant-table) {
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* globals.css 给 .ant-table-small 的单元格留了 `!important` 的 padding/字号，
+   所以这里的覆盖也必须带 !important + 高一级选择器，否则会被静默吃掉 */
+.table :global(.ant-table-small .ant-table-thead > tr > th) {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  padding: 8px 10px !important;
+  border-block-end: 1px solid var(--color-hairline-strong);
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.table :global(.ant-table-small .ant-table-tbody > tr > td) {
+  padding: 4px 10px !important;
+  border-block-end: 1px solid var(--color-hairline-soft);
+  font-size: 13px;
+  vertical-align: middle;
+}
+
+.table :global(.ant-table-tbody > tr:last-child > td) {
+  border-block-end: none;
+}
+
+/* 行悬停只染极淡底色，读态靠它提示"这一行可以点" */
+.table :global(.ant-table-tbody > tr:hover > td) {
+  background: var(--color-surface-soft);
+}
+
+/* 表格里的控件收小：高度 36→28、圆角 8→6、字号并到正文档 */
+.table :global(.ant-input),
+.table :global(.ant-input-number),
+.table :global(.ant-select) {
+  font-size: 13px;
+}
+
+.table :global(.ant-input-sm),
+.table :global(.ant-input-number-sm) {
+  block-size: 28px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  border-color: var(--color-hairline);
+}
+
+.table :global(.ant-select-single.ant-select-sm) {
+  block-size: 28px;
+}
+
+.table :global(.ant-select-single.ant-select-sm .ant-select-selector) {
+  block-size: 28px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  border-color: var(--color-hairline);
+}
+
+.table :global(.ant-select-single.ant-select-sm .ant-select-selection-item),
+.table :global(.ant-select-single.ant-select-sm .ant-select-selection-placeholder) {
+  font-size: 13px;
+  line-height: 26px;
+}
+
+.table :global(.ant-input-sm:hover),
+.table :global(.ant-input-number-sm:hover),
+.table :global(.ant-select-single.ant-select-sm:hover .ant-select-selector) {
+  border-color: var(--color-hairline-strong);
+}
+
+.table :global(.ant-input-sm:focus),
+.table :global(.ant-input-number-sm-focused) {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px rgba(86, 69, 212, 0.12);
+}
+
+/* ===== 读态单元格 ===== */
+
+.index {
+  color: var(--color-stone);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.nameCell {
+  min-inline-size: 0;
+}
+
+.name {
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nameEn {
+  overflow: hidden;
+  margin-block-start: 1px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.type {
+  color: var(--color-charcoal);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.unit {
+  color: var(--color-steel);
+  font-size: 12px;
+}
+
+/* 标准原文：最多两行，长句不再被单行输入框切掉半句 */
+.specText {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 20px;
+  word-break: break-word;
+}
+
+.limit {
+  margin-block-start: 1px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.noLimit {
+  margin-block-start: 1px;
+  color: var(--color-warning);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.empty {
+  color: var(--color-stone);
+}
+
+/* ===== 编辑态：同一格内部竖排，列数不再翻倍 ===== */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.pair > :global(.ant-input-number) {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+.unitInput {
+  /* EU/mg、cfu/g 这类单位要至少放得下 6 个字符，48px 会把 mg 切掉 */
+  flex: 0 0 62px;
+  padding-inline: 6px !important;
+}
+
+.rowOps {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 批次字段表：字段键是拉丁下划线串，等宽感更整齐；差异标记跟在键后 */
+.keyCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  color: var(--color-charcoal);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}

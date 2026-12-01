@@ -22,8 +22,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 _INVISIBLE_RE = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202f\u2060-\u206f\ufeff]")
 
 
-def _clean_text(value: str) -> str:
-    """NFKC（全角→半角等兼容归一）+ 去不可见字符 + 去首尾空白。"""
+def clean_text(value: str) -> str:
+    """NFKC（全角→半角等兼容归一）+ 去不可见字符 + 去首尾空白。
+
+    写入与检索共用这一条规则：从 PDF/Excel 复制来的批号带零宽字符时，
+    存进去是干净的，查的时候也得先洗干净才对得上。
+    """
     return _INVISIBLE_RE.sub("", _nfkc("NFKC", value)).strip()
 
 
@@ -31,7 +35,7 @@ def _clean_required(value: str | None) -> str | None:
     """必填文本：None 直通（Update 语义=不改），清洗后为空报 422。"""
     if value is None:
         return None
-    text = _clean_text(value)
+    text = clean_text(value)
     if not text:
         raise ValueError("不能为空白")
     return text
@@ -41,7 +45,7 @@ def _clean_optional(value: str | None) -> str | None:
     """可空文本：清洗后为空归一为 None。"""
     if value is None:
         return None
-    return _clean_text(value) or None
+    return clean_text(value) or None
 
 
 def _clean_batch_data_dict(value: dict[str, str] | None) -> dict[str, str] | None:
@@ -50,10 +54,10 @@ def _clean_batch_data_dict(value: dict[str, str] | None) -> dict[str, str] | Non
         return None
     cleaned: dict[str, str] = {}
     for key, raw in value.items():
-        key_clean = _clean_text(key)
+        key_clean = clean_text(key)
         if not key_clean:
             raise ValueError("批次字段键不能为空白")
-        text = _clean_text(raw)
+        text = clean_text(raw)
         if text:
             cleaned[key_clean] = text
     return cleaned
