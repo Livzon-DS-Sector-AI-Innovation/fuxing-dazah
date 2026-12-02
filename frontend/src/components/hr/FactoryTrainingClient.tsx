@@ -116,6 +116,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   const [rosterOptions, setRosterOptions] = useState<RosterPersonOption[]>([])
   const [recordEdit, setRecordEdit] = useState<FactoryDeptRecord | null>(null)
   const [recordForm] = Form.useForm()
+  // 登记弹窗：该部门在培训名单里的在职人员（已排除一级名单成员），供直接勾选
+  const [recordRoster, setRecordRoster] = useState<RosterPersonOption[]>([])
   const [uploadTarget, setUploadTarget] = useState<FactoryDeptRecord | null>(null)
   const [uploading, setUploading] = useState<UploadFile | null>(null)
   const [parseReport, setParseReport] = useState<{
@@ -338,15 +340,26 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     if (!recordEdit || !batch) return
     try {
       const values = await recordForm.validateFields()
-      await updateFactoryDeptRecord(batch.id, recordEdit.id, {
+      // 参训人员姓名映射：部门名单 + 已登记人员（附件解析带来的跨部门人）
+      const numberToName = new Map<string, string>()
+      for (const t of recordEdit.trainees || []) numberToName.set(t.employee_number, t.name)
+      for (const o of recordRoster) numberToName.set(o.employee_number, o.name)
+      const trainees = ((values.trainees as string[]) || []).map((n) => ({
+        employee_number: n,
+        name: numberToName.get(n) || n,
+      }))
+      const res = await updateFactoryDeptRecord(batch.id, recordEdit.id, {
         trainer_employee_number: values.trainer_employee_number || null,
         trainer_name:
           rosterOptions.find((o) => o.employee_number === values.trainer_employee_number)?.name ??
           recordEdit.trainer_name,
         training_date: values.training_date ? values.training_date.format('YYYY-MM-DD') : null,
         status: values.status,
+        trainees,
       })
-      message.success('二级转训记录已更新')
+      message.success(
+        res.traineesDropped ? `已更新（${res.traineesDropped} 人因已在一级名单/重复被剔除）` : '二级转训登记已保存',
+      )
       setRecordEdit(null)
       await loadDetail(batch.id)
       loadBatches()
@@ -524,8 +537,18 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
               trainer_employee_number: row.trainer_employee_number,
               training_date: row.training_date ? dayjs(row.training_date) : null,
               status: row.status,
+              trainees: (row.trainees || []).map((t) => t.employee_number),
             })
-          }}>编辑</Button>
+            // 从培训人员名单取该部门在职人员，排除已参加一级培训的
+            const lvl1 = new Set((batch?.level1_roster || []).map((r) => r.employee_number))
+            fetchAllTrainingRoster({ department: row.department })
+              .then((res) => {
+                setRecordRoster((res.data || [])
+                  .filter((e: any) => e.status === '在职' && e.employee_number && !lvl1.has(e.employee_number))
+                  .map((e: any) => ({ employee_number: e.employee_number, name: e.name, department: e.department || '' })))
+              })
+              .catch(() => message.error('加载部门培训名单失败'))
+          }}>登记</Button>
           <Popconfirm
             title={`把 ${row.department} 的 ${(row.trainees || []).length} 人写入培训台账（方式=转训）？`}
             onConfirm={() => handleWriteLedgers(row)}
@@ -893,9 +916,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         </Form>
       </Modal>
 
-      {/* 编辑二级记录弹窗 */}
+      {/* 登记二级转训弹窗：附件解析结果 + 从培训人员名单直接勾选 */}
       <Modal
-        title={recordEdit ? `编辑二级转训：${recordEdit.department}` : ''}
+        title={recordEdit ? `登记二级转训：${recordEdit.department}` : ''}
         open={!!recordEdit}
         onOk={handleSaveRecord}
         onCancel={() => setRecordEdit(null)}
@@ -930,6 +953,31 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
               ]}
             />
           </Form.Item>
+          <Form.Item
+            name="trainees"
+            label="二级参训人员（来自培训人员名单）"
+            extra="仅列该部门在册在职人员，已自动排除参加一级培训的人；上传 Excel 名单后解析结果会同步到这里，可再手动增删"
+          >
+            <Select
+              mode="multiple"
+              showSearch
+              optionFilterProp="label"
+              placeholder="勾选参加二级转训的人员"
+              options={(() => {
+                const opts = recordRoster.map((o) => ({
+                  label: `${o.name} (${o.employee_number})`,
+                  value: o.employee_number,
+                }))
+                // 附件解析带来的跨部门人员不在部门名单里，补进选项保证回显
+                for (const t of recordEdit?.trainees || []) {
+                  if (!opts.some((o) => o.value === t.employee_number)) {
+                    opts.push({ label: `${t.name} (${t.employee_number})`, value: t.employee_number })
+                  }
+                }
+                return opts
+              })()}
+            />
+          </Form.Item>
         </Form>
       </Modal>
 
@@ -956,7 +1004,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           >
             <p className="ant-upload-text">点击或拖拽上传名单附件</p>
             <p className="ant-upload-hint">
-              Excel（.xlsx）自动解析人员并去重；签到表扫描件/照片仅存档（旧版 .xls 请另存为 .xlsx）
+              Excel（.xlsx）自动解析人员并去重；签到表扫描件/照片仅存档，人员用「登记」从培训名单勾选（旧版 .xls 请另存为 .xlsx）
             </p>
           </Upload.Dragger>
           {parseReport && (parseReport.excluded.length > 0 || parseReport.unmatched.length > 0 || parseReport.errors.length > 0) && (

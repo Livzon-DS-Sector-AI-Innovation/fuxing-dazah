@@ -158,12 +158,12 @@ export async function updateFactoryDeptRecord(
     trainees?: { employee_number: string; name: string }[]
     status?: string
   },
-): Promise<{ message: string }> {
-  const res = await fetchHrApi<{ code: number; message: string }>(
+): Promise<{ message: string; traineesDropped: number }> {
+  const res = await fetchHrApi<{ code: number; message: string; data: { trainees_dropped?: number } }>(
     `/hr/factory-training/batches/${batchId}/records/${recordId}`,
     { method: 'PUT', body: JSON.stringify(data), errorMessage: '更新二级转训记录失败' },
   )
-  return { message: res.message }
+  return { message: res.message, traineesDropped: res.data?.trainees_dropped ?? 0 }
 }
 
 /** 上传二级名单附件：.xlsx 自动解析并去重（剔除一级人员），图片/PDF 仅存档 */
