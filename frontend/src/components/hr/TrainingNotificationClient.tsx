@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -18,6 +19,7 @@ import {
   Tooltip,
   Upload,
 } from 'antd'
+import Link from 'next/link'
 import {
   DownloadOutlined,
   BellOutlined,
@@ -36,6 +38,7 @@ import {
   fetchDepartmentsAction,
   fetchAllTrainingRoster,
   fetchEmployeeVarieties,
+  fetchFactoryLevel1Suggestions,
   fetchTrainingLedgerPages,
   generateTrainingNotification,
   generateTrainingSignInSheet,
@@ -45,6 +48,7 @@ import {
   exportQaRecord,
   saveExamPaper,
   fetchTrainers,
+  previewFactoryLevel1Roster,
   upsertTrainingEvaluation,
   generateAssessmentQuestions,
   fetchQuestionBank,
@@ -126,6 +130,9 @@ export default function TrainingNotificationClient() {
   const [varieties, setVarieties] = useState<string[]>([])
   const [nameToNumberMap, setNameToNumberMap] = useState<Record<string, string>>({})
   const [nameToDeptMap, setNameToDeptMap] = useState<Record<string, string>>({})
+  // 厂级两级培训：受训部门含「厂级」时名单改取一级合成名单（发起部门全员+勾选部门全员+三角色）
+  const [level1Suggestions, setLevel1Suggestions] = useState<string[]>([])
+  const [level1Loading, setLevel1Loading] = useState(false)
   const [submittingWord, setSubmittingWord] = useState(false)
   const [submittingExcel, setSubmittingExcel] = useState(false)
   const [addingToLedger, setAddingToLedger] = useState(false)
@@ -173,6 +180,9 @@ export default function TrainingNotificationClient() {
       const list = (res.data || []).map((d: any) => ({ value: d.name, label: d.name }))
       setDepartments(list)
     })
+    fetchFactoryLevel1Suggestions()
+      .then((res) => setLevel1Suggestions(res.suggested_departments || []))
+      .catch(() => { /* 建议加载失败不阻塞 */ })
   }, [])
 
   // 从年度计划跳转过来时，自动填入
@@ -209,6 +219,12 @@ export default function TrainingNotificationClient() {
     if (dept) {
       const deptName = decodeURIComponent(dept)
       setTrainerDept(deptName)
+      // 厂级计划跳转：受训部门=厂级，名单走一级合成（需要主办部门就绪后再加载）
+      if (deptName === '厂级') {
+        form.setFieldsValue({ trainee_departments: ['厂级'] })
+        setTimeout(() => { loadEmployees(['厂级']) }, 0)
+        return
+      }
       fetchAllTrainingRoster({ department: deptName }).then(res => {
         const emps = pickTrainees(res.data).map((e: any) => ({
           value: e.name, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
@@ -252,34 +268,64 @@ export default function TrainingNotificationClient() {
       form.setFieldsValue({ employee_names: [], variety_filter: [] })
       return
     }
-    const allFull: any[] = []
-    const numberMap: Record<string, string> = {}
-    const deptMap: Record<string, string> = {}
-    for (const dept of depts) {
-      try {
-        const res = await fetchAllTrainingRoster({ department: dept })
-        // 部门口径由名单接口保证（只认体现部门），这里剔除不可出席状态
-        const activeList = pickTrainees(res.data)
-        allFull.push(...activeList)
-        for (const e of activeList) {
-          if (e.name && e.employee_number) numberMap[e.name] = e.employee_number
-          if (e.name && e.department) deptMap[e.name] = e.department
-        }
-      } catch { /* ignore */ }
+    const applyRoster = (activeList: any[]) => {
+      const numberMap: Record<string, string> = {}
+      const deptMap: Record<string, string> = {}
+      for (const e of activeList) {
+        if (e.name && e.employee_number) numberMap[e.name] = e.employee_number
+        if (e.name && e.department) deptMap[e.name] = e.department
+      }
+      // 按「姓名+工号」去重：兼任部门重叠时同一人只保留一条，同名不同工号视为两人
+      const dedupeKey = (e: any) => `${e.name}::${e.employee_number || ''}`
+      const uniqueFull = Array.from(new Map(activeList.map((e) => [dedupeKey(e), e])).values())
+      const uniqueList = uniqueFull.map((e) => ({
+        value: e.name,
+        label: `${e.name} - ${e.department || ''} (${e.employee_number || ''})`,
+      }))
+      setEmployees(uniqueList)
+      setAllDeptEmployees(uniqueFull)
+      setNameToNumberMap(numberMap)
+      setNameToDeptMap(deptMap)
+      const names = uniqueList.map((e) => e.value)
+      form.setFieldsValue({ employee_names: names, variety_filter: [] })
     }
-    // 按「姓名+工号」去重：兼任部门重叠时同一人只保留一条，同名不同工号视为两人
-    const dedupeKey = (e: any) => `${e.name}::${e.employee_number || ''}`
-    const uniqueFull = Array.from(new Map(allFull.map((e) => [dedupeKey(e), e])).values())
-    const uniqueList = uniqueFull.map((e) => ({
-      value: e.name,
-      label: `${e.name} - ${e.department || ''} (${e.employee_number || ''})`,
-    }))
-    setEmployees(uniqueList)
-    setAllDeptEmployees(uniqueFull)
-    setNameToNumberMap(numberMap)
-    setNameToDeptMap(deptMap)
-    const names = uniqueList.map((e) => e.value)
-    form.setFieldsValue({ employee_names: names, variety_filter: [] })
+    // 厂级两级培训：不再取全厂一次性名单，改取一级合成名单
+    // （发起部门全员 + 勾选「全员参加一级」部门全员 + 一级培训师/部门负责人/安全员，后端按工号去重）
+    if (depts.includes('厂级')) {
+      const initiator = form.getFieldValue('department')
+      if (!initiator) {
+        message.warning('厂级培训请先选择主办部门（发起部门），再加载一级名单')
+        applyRoster([])
+        return
+      }
+      setLevel1Loading(true)
+      try {
+        const res = await previewFactoryLevel1Roster({
+          initiator_department: initiator,
+          level1_all_departments: form.getFieldValue('level1_all_departments') || [],
+        })
+        // 后端已按工号去重并剔除离职/病假等不可出席状态；再补 status 字段以复用下游逻辑
+        applyRoster(res.rows.map((e) => ({ ...e, status: '在职' })))
+        if (res.warnings.length) {
+          message.warning(`一级名单合成有 ${res.warnings.length} 条提示，请在「厂级培训」页核对`)
+        }
+      } catch (err: any) {
+        message.error(err.message || '合成一级名单失败')
+        applyRoster([])
+      } finally {
+        setLevel1Loading(false)
+      }
+    } else {
+      const allFull: any[] = []
+      for (const dept of depts) {
+        try {
+          const res = await fetchAllTrainingRoster({ department: dept })
+          // 部门口径由名单接口保证（只认体现部门），这里剔除不可出席状态
+          allFull.push(...pickTrainees(res.data))
+        } catch { /* ignore */ }
+      }
+      applyRoster(allFull)
+    }
     // 加载品种列表：汇总全部受训部门（含兼任部门）的品种
     const varietySet = new Set<string>()
     for (const dept of depts) {
@@ -322,6 +368,11 @@ export default function TrainingNotificationClient() {
 
     setSubmittingWord(true)
     try {
+      // 厂级一级培训：病假/产假按当前合成名单统计（工号口径），培训对象群体词用一级语义
+      const isFactoryLevel = traineeDepts.includes('厂级')
+      const employeeNumbers = (values.employee_names || [])
+        .map((n: string) => nameToNumberMap[n])
+        .filter(Boolean)
       const payload = {
         department: values.department,
         training_date: firstDate ? firstDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
@@ -336,6 +387,12 @@ export default function TrainingNotificationClient() {
         trainee_names: (values.employee_names && values.employee_names.length)
           ? values.employee_names
           : traineeDepts,
+        ...(isFactoryLevel
+          ? {
+              trainee_group: '一级培训参训人员',
+              employee_numbers: employeeNumbers.length ? employeeNumbers : undefined,
+            }
+          : {}),
         issuer_department: values.issuer_department || values.department,
         issue_date: values.issue_date
           ? values.issue_date.format('YYYY-MM-DD')
@@ -365,6 +422,11 @@ export default function TrainingNotificationClient() {
         : (firstDate ? firstDate.format('YYYY-MM-DD') : '')
       if (!trainDate) throw new Error('请选择培训日期')
       const topic = [values.subject, values.content].filter(Boolean).join(' ')
+      // 厂级一级培训：病假/产假按当前合成名单统计（工号口径）
+      const isFactoryLevel = traineeDepts.includes('厂级')
+      const employeeNumbers = (values.employee_names || [])
+        .map((n: string) => nameToNumberMap[n])
+        .filter(Boolean)
       const payload = {
         training_date: trainDate,
         ...buildTimeFields(values),
@@ -376,6 +438,9 @@ export default function TrainingNotificationClient() {
         assessment_method: values.assessment_method,
         employee_names: values.employee_names || [],
         employee_departments: values.employee_names?.length ? Object.fromEntries(values.employee_names.map((n: string) => [n, nameToDeptMap[n] || ''])) : {},
+        ...(isFactoryLevel && employeeNumbers.length
+          ? { employee_numbers: employeeNumbers, trainee_group: '一级培训参训人员' }
+          : {}),
       }
       const r = await generateTrainingSignInSheet(payload)
       downloadBase64File(r.base64, r.filename || '培训签到表.docx')
@@ -758,6 +823,12 @@ export default function TrainingNotificationClient() {
                 className="w-full"
                 onChange={async (dept: string) => {
                   if (!dept) return
+                  // 厂级模式：受训部门勾选保持不动，名单随发起部门重新合成
+                  const currentDepts: string[] = form.getFieldValue('trainee_departments') || []
+                  if (currentDepts.includes('厂级')) {
+                    await loadEmployees(currentDepts)
+                    return
+                  }
                   // 自动加载该部门员工作为受训人员
                   try {
                     const res = await fetchAllTrainingRoster({ department: dept })
@@ -971,6 +1042,47 @@ export default function TrainingNotificationClient() {
               onChange={(value: string[]) => loadEmployees(value)}
             />
           </Form.Item>
+
+          {traineeDepts.includes('厂级') && (
+            <>
+              <Alert
+                className="mb-4"
+                type="info"
+                showIcon
+                message="厂级培训按两级开展：本次导出为一级培训材料（发起部门与勾选部门全员 + 一级培训师/部门负责人/安全员，按工号去重）；其余部门由一级培训师回部门转训，转训名单请在「厂级培训」页登记。"
+                action={
+                  <Link href="/hr/training/factory">
+                    <Button size="small">去登记二级转训</Button>
+                  </Link>
+                }
+              />
+              <Form.Item
+                name="level1_all_departments"
+                label="全员参加一级培训的部门（其余部门走二级转训）"
+                tooltip="已预勾「无在职一级培训师」的部门（无法开展二级转训），可手动调整；调整后名单自动重新合成"
+              >
+                <Select
+                  mode="multiple"
+                  showSearch
+                  optionFilterProp="label"
+                  loading={level1Loading}
+                  placeholder="选择全员集中参加一级培训的部门"
+                  options={departments
+                    .filter((d) => d.value !== '厂级')
+                    .map((d) => ({
+                      label: level1Suggestions.includes(d.value) ? `${d.label}（建议）` : d.label,
+                      value: d.value,
+                    }))}
+                  className="w-full"
+                  onChange={(vals: string[]) => {
+                    // 勾选变化 → 一级名单需要重新合成
+                    const depts: string[] = form.getFieldValue('trainee_departments') || []
+                    if (depts.includes('厂级')) loadEmployees(depts)
+                  }}
+                />
+              </Form.Item>
+            </>
+          )}
 
           <Form.Item
             name="variety_filter"

@@ -287,6 +287,7 @@ export const moduleMenus: ModuleMenu[] = [
             key: "training-execution", label: "培训执行", path: "/hr/training", group: true,
             children: [
               { key: "training-notification", label: "培训通知", path: "/hr/training/notification", permissions: ["hr:training:document"] },
+              { key: "training-factory", label: "厂级培训", path: "/hr/training/factory", permissions: ["hr:training:factory"] },
               { key: "onboarding-training", label: "新员工入职培训", path: "/hr/training/onboarding", permissions: ["hr:training:document"] },
             ],
           },

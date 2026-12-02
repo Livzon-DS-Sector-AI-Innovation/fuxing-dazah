@@ -100,8 +100,10 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
         <div className="flex justify-center py-20"><Spin size="large" /></div>
       ) : (
         <>
-          {/* 厂级培训：固定卡片常显（无计划时点击进入创建） */}
-          <div className="mb-2 text-sm font-medium text-[var(--color-charcoal)]">厂级培训（全体员工，所有部门可见）</div>
+          {/* 厂级培训：固定卡片常显（无计划时点击进入创建）；两级口径见 /hr/training/factory */}
+          <div className="mb-2 text-sm font-medium text-[var(--color-charcoal)]">
+            厂级培训（一级集中培训 + 部门二级转训，所有部门可见）
+          </div>
           <Row gutter={[16, 16]} className="mb-6">
             <Col xs={24} sm={12} lg={8}>
               <Card hoverable className="h-full border-blue-300"
