@@ -46,7 +46,7 @@ export async function previewFactoryLevel1Roster(params: {
 
 // ─── 批次管理（hr:training:factory） ───
 
-export async function fetchFactoryBatches(params?: { year?: number }): Promise<FactoryBatchDetail[]> {
+export async function fetchFactoryBatches(params?: { year?: number; plan_item_id?: string }): Promise<FactoryBatchDetail[]> {
   const qs = buildQueryString({ ...params })
   const res = await fetchHrApi<{ code: number; data: FactoryBatchDetail[] }>(
     `/hr/factory-training/batches${qs}`,

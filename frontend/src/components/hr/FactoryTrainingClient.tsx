@@ -76,12 +76,24 @@ interface RosterPersonOption {
 /**
  * @param year 嵌入年度计划厂级板块时传入：批次列表按该年过滤、新建默认该年
  * @param embedded 嵌入模式（去掉独立页的说明，配合外层页签使用）
+ * @param planItems 计划明细驱动的嵌入模式：培训执行页签直接列计划明细条目，
+ *                  每条「执行」发起一个批次（一条明细=一场培训），不再单独新建批次
  */
-export default function FactoryTrainingClient({ year: yearProp, embedded = false }: {
+export interface PlanItemLite {
+  id: string
+  month?: string | null
+  content_and_textbook?: string | null
+  training_method?: string | null
+  confirm_date?: string | null
+}
+
+export default function FactoryTrainingClient({ year: yearProp, embedded = false, planItems }: {
   year?: number
   embedded?: boolean
+  planItems?: PlanItemLite[]
 } = {}) {
   const { message, modal } = App.useApp()
+  const planMode = !!(embedded && planItems)
 
   // ─── 列表态 ───
   const [batches, setBatches] = useState<FactoryBatchDetail[]>([])
@@ -94,6 +106,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
 
   // ─── 详情态 ───
   const [batch, setBatch] = useState<FactoryBatchDetail | null>(null)
+  const [itemsView, setItemsView] = useState(true) // 计划模式：条目列表 ↔ 批次详情
+  const [createItem, setCreateItem] = useState<PlanItemLite | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [coverage, setCoverage] = useState<FactoryCoverageResult | null>(null)
   const [coverageLoading, setCoverageLoading] = useState(false)
@@ -189,6 +203,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       setCreating(true)
       const res = await createFactoryBatch({
         year: values.year,
+        plan_item_id: createItem?.id ?? null,
         subject: values.subject.trim(),
         initiator_department: values.initiator_department,
         level1_date: values.level1_date ? values.level1_date.format('YYYY-MM-DD') : null,
@@ -212,7 +227,13 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         })
       }
       setCreateOpen(false)
+      setCreateItem(null)
       loadBatches()
+      if (planMode) {
+        // 从计划明细发起：直接进入批次详情继续登记二级转训
+        openDetail(res.batch.id)
+        setItemsView(false)
+      }
     } catch (err: any) {
       if (err?.errorFields) return // 表单校验错误
       message.error(err.message || '创建失败')
@@ -521,14 +542,74 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
 
   const warnings = batch?.level1_meta?.warnings || []
 
+  // 计划模式：批次按条目索引（每条明细=一场培训）
+  const batchByItem = useMemo(() => {
+    const map: Record<string, FactoryBatchDetail> = {}
+    for (const b of batches) {
+      if (b.plan_item_id) map[b.plan_item_id] = b
+    }
+    return map
+  }, [batches])
+
+  // 从某条计划明细发起执行：预填培训内容/日期/年份
+  const executeItem = (item: PlanItemLite) => {
+    createForm.resetFields()
+    setCreateItem(item)
+    createForm.setFieldsValue({
+      year: yearProp ?? dayjs().year(),
+      subject: item.content_and_textbook || undefined,
+      level1_date: item.confirm_date ? dayjs(item.confirm_date) : undefined,
+      level1_all_departments: suggested.filter((d) => !!d),
+    })
+    setCreateOpen(true)
+  }
+
+  const itemColumns = [
+    { title: '月份', dataIndex: 'month', width: 90 },
+    {
+      title: '培训内容（这场培训）',
+      dataIndex: 'content_and_textbook',
+      ellipsis: true,
+    },
+    { title: '培训方式', dataIndex: 'training_method', width: 100 },
+    { title: '实施日期', dataIndex: 'confirm_date', width: 100, render: (v: string | null) => v || '—' },
+    {
+      title: '执行状态',
+      key: 'status',
+      width: 170,
+      render: (_: unknown, item: PlanItemLite) => {
+        const b = batchByItem[item.id]
+        if (!b) return <Tag>未执行</Tag>
+        if (b.status === '已完成') return <Tag color="green">已完成</Tag>
+        return <Tag color="blue">执行中 {b.level2_done ?? 0}/{b.level2_total ?? 0} 部门转训</Tag>
+      },
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 100,
+      render: (_: unknown, item: PlanItemLite) => {
+        const b = batchByItem[item.id]
+        if (!b) {
+          return <Button type="primary" size="small" onClick={() => executeItem(item)}>执行</Button>
+        }
+        return (
+          <Button size="small" onClick={() => { openDetail(b.id); setItemsView(false) }}>
+            进入
+          </Button>
+        )
+      },
+    },
+  ]
+
   return (
     <div className="p-4 space-y-4">
       {batch ? (
         // ─────────── 批次详情 ───────────
         <div className="space-y-4">
           <Space>
-            <Button icon={<ArrowLeftOutlined />} onClick={() => { setBatch(null); loadBatches() }}>
-              返回列表
+            <Button icon={<ArrowLeftOutlined />} onClick={() => { setBatch(null); setCreateItem(null); loadBatches(); if (planMode) setItemsView(true) }}>
+              {planMode ? '返回计划明细' : '返回列表'}
             </Button>
             <Button icon={<ReloadOutlined />} onClick={handleRefreshRoster} loading={detailLoading}>
               刷新一级名单
@@ -672,8 +753,26 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             ]}
           />
         </div>
+      ) : planMode ? (
+        // ─────────── 计划模式：培训执行 = 计划明细条目 ───────────
+        <Card
+          title={undefined}
+          extra={
+            <span className="text-gray-400 text-sm">执行入口在每条明细行「执行」，一条明细 = 一场培训</span>
+          }
+        >
+          <Table
+            size="small"
+            rowKey="id"
+            loading={loading}
+            columns={itemColumns}
+            dataSource={planItems}
+            pagination={false}
+            locale={{ emptyText: '厂级计划还没有明细，先在「计划明细」页签添加' }}
+          />
+        </Card>
       ) : (
-        // ─────────── 批次列表 ───────────
+        // ─────────── 批次列表（独立模式） ───────────
         <Card
           title={embedded ? undefined : "厂级培训（一级集中 + 部门二级转训）"}
           extra={
@@ -694,16 +793,16 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         </Card>
       )}
 
-      {/* 新建批次弹窗 */}
+      {/* 新建批次弹窗（计划模式由条目行「执行」触发，预填培训内容/日期） */}
       <Modal
-        title="新建厂级培训批次"
+        title={createItem ? `发起执行：${createItem.content_and_textbook || '厂级培训'}` : '新建厂级培训批次'}
         open={createOpen}
         onOk={handleCreate}
-        onCancel={() => setCreateOpen(false)}
         confirmLoading={creating}
         destroyOnHidden
         width={640}
-        okText="创建"
+        okText={createItem ? '发起执行' : '创建'}
+        onCancel={() => { setCreateOpen(false); setCreateItem(null) }}
       >
         <Form form={createForm} layout="vertical" className="mt-2">
           <Row gutter={12}>

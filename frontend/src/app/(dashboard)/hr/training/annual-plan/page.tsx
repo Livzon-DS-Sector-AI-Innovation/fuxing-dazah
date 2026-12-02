@@ -356,7 +356,17 @@ function PlanDetailView({ planId }: { planId: string }) {
               key: 'factory',
               label: '培训执行（一级 + 二级转训）',
               children: planInfo ? (
-                <FactoryTrainingClient year={planInfo.year} embedded />
+                <FactoryTrainingClient
+                  year={planInfo.year}
+                  embedded
+                  planItems={items.map((it: any) => ({
+                    id: it.id,
+                    month: it.month,
+                    content_and_textbook: it.content_and_textbook,
+                    training_method: it.training_method,
+                    confirm_date: it.confirm_date,
+                  }))}
+                />
               ) : null,
             },
           ]}

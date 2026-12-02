@@ -24,6 +24,7 @@ export interface FactoryLevel1RosterResult {
 export interface FactoryTrainingBatch {
   id: string
   year: number
+  plan_item_id: string | null
   subject: string
   initiator_department: string
   level1_date: string | null
@@ -78,6 +79,7 @@ export interface FactoryCoverageResult {
 
 export interface FactoryBatchCreateInput {
   year: number
+  plan_item_id?: string | null
   subject: string
   initiator_department: string
   level1_date?: string | null
