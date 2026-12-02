@@ -109,6 +109,7 @@ from app.modules.hr.service import (
 )
 from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
 from app.modules.hr.sop_training_routes import router as sop_training_router
+from app.modules.hr.factory_training_routes import router as factory_training_router
 from app.modules.hr.system_settings_routes import router as system_settings_router
 from app.modules.hr.title_review.routes import router as title_review_router
 from app.modules.hr.training_template_routes import router as training_template_router
@@ -140,6 +141,7 @@ router.include_router(probation_router)
 router.include_router(analysis_router)
 router.include_router(sop_training_router)
 router.include_router(training_template_router)
+router.include_router(factory_training_router)
 router.include_router(title_review_router)
 router.include_router(employee_sync_router)
 router.include_router(reminder_router)

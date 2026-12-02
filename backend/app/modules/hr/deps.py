@@ -333,6 +333,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/roster", "hr:roster:read"),
     # 培训导出模板管理（用户自维护 docx 模板）
     (r"/training-export-templates.*", "hr:training:template"),
+    # 厂级培训两级管理（批次/一级名单/二级转训；只读计算接口在路由内用 hr:training:read）
+    (r"/factory-training.*", "hr:training:factory"),
     # 组织架构
     (r"/departments/", {"GET": "hr:org:read", "POST": "hr:org:manage",
                         "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),

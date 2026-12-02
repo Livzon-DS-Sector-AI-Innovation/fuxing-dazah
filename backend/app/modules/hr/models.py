@@ -957,6 +957,90 @@ class DeptTrainingPersonnel(BaseModel):
     )
 
 
+# ─── 厂级培训（一级集中 + 部门二级转训） ───
+
+
+class FactoryTrainingBatch(BaseModel):
+    """厂级培训批次：一级培训的场次登记，含参训名单快照，二级转训记录挂在其下。
+
+    level1_roster 为生成时刻的名单快照（发起部门全员 + 勾选部门全员 +
+    一级培训师/部门负责人/安全员，按工号去重），人员/角色配置变化后可刷新；
+    level1_extras 是 HR 手动补充的人员，刷新时保留。
+    """
+
+    __tablename__ = "factory_training_batches"
+    __table_args__ = (
+        Index("ix_factory_batch_year", "year"),
+        Index("ix_factory_batch_status", "status"),
+        {"schema": "hr"},
+    )
+
+    year: Mapped[int] = mapped_column(Integer, nullable=False, comment="年度")
+    subject: Mapped[str] = mapped_column(String(256), nullable=False, comment="培训主题")
+    initiator_department: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment="发起（主办）部门"
+    )
+    level1_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="一级培训日期")
+    level1_all_departments: Mapped[list | None] = mapped_column(
+        JSON, nullable=True, comment="全员参加一级培训的部门（HR 发起时手动勾选）"
+    )
+    level1_roster: Mapped[list | None] = mapped_column(
+        JSON, nullable=True,
+        comment="一级名单快照 [{employee_number,name,department,roles,reasons}]",
+    )
+    level1_meta: Mapped[dict | None] = mapped_column(
+        JSON, nullable=True,
+        comment="快照元信息 {warnings:[], dept_plan:{}, computed_at}",
+    )
+    level1_extras: Mapped[list | None] = mapped_column(
+        JSON, nullable=True, comment="手动补充的一级人员 [{employee_number,name}]"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="进行中", server_default="进行中",
+        comment="进行中/已完成",
+    )
+    remark: Mapped[str | None] = mapped_column(String(512), nullable=True, comment="备注")
+
+
+class FactoryTrainingDeptRecord(BaseModel):
+    """厂级二级培训（部门转训）记录：由该部门一级培训师转训，名单附件为凭证。"""
+
+    __tablename__ = "factory_training_dept_records"
+    __table_args__ = (
+        Index("ix_factory_rec_batch", "batch_id"),
+        Index("ix_factory_rec_department", "department"),
+        Index("ix_factory_rec_status", "status"),
+        UniqueConstraint("batch_id", "department", name="uq_factory_rec_batch_dept"),
+        {"schema": "hr"},
+    )
+
+    batch_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, comment="厂级培训批次 ID"
+    )
+    department: Mapped[str] = mapped_column(String(128), nullable=False, comment="转训部门")
+    trainer_employee_number: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, comment="转训人工号（默认该部门一级培训师）"
+    )
+    trainer_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="转训人姓名")
+    training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="二级转训日期")
+    attachment_key: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="名单附件对象存储 key"
+    )
+    attachment_name: Mapped[str | None] = mapped_column(String(255), nullable=True, comment="名单附件文件名")
+    attachment_content_type: Mapped[str | None] = mapped_column(String(100), nullable=True, comment="附件 MIME")
+    attachment_size: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="附件大小（字节）")
+    trainees: Mapped[list | None] = mapped_column(
+        JSON, nullable=True, comment="二级参训名单 [{employee_number,name}]（已按工号去重、剔除一级人员）"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="待转训", server_default="待转训",
+        comment="待转训/已完成",
+    )
+    ledgers_written_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="最近一次写入培训台账时间"
+    )
+
+
 # ─── SOP Catalog ───
 
 class SopCatalog(BaseModel):
