@@ -2,39 +2,27 @@
 
 一级培训 = 发起部门全员 + HR 勾选部门全员 + 一级培训师/部门负责人/安全员，
 名单在批次创建时合成快照（可刷新、可手动补充）；
-二级培训 = 其余部门由一级培训师转训，上传名单附件（.xlsx 可解析）→
-按工号去重并剔除一级人员 → 可一键写入培训台账；覆盖核查点名漏训的人。
+二级培训 = 其余部门由一级培训师转训，参训人员直接从培训人员名单勾选
+（服务端按工号去重并剔除一级人员）→ 可一键写入培训台账；覆盖核查点名
+漏训的人。
 
 权限：管理接口 hr:training:factory（deps._HR_PATH_PERMISSIONS 同步登记）；
 只读计算接口（通知页合成一级名单/建议勾选部门）走 hr:training:read。
 批次级操作（全厂性质）仅全量数据权限可操作；部门二级记录按数据范围校验。
 """
 import logging
-import uuid
 from datetime import date as date_type
-from io import BytesIO
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenException
-from app.core.file_storage import (
-    cleanup_object,
-    content_disposition,
-    read_object,
-    store_object,
-    validate_upload,
-)
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.factory_training_service import (
-    _ATTACHMENT_ALLOWED,
-    _ATTACHMENT_MAX_SIZE,
-    _XLSX_EXTENSIONS,
     apply_extras,
     compute_coverage,
     compute_level1_roster,
@@ -42,8 +30,6 @@ from app.modules.hr.factory_training_service import (
     get_batch_or_404,
     get_record_or_404,
     load_active_profiles,
-    match_trainees,
-    parse_roster_xlsx,
     sync_dept_records,
     write_ledgers_for_record,
 )
@@ -52,9 +38,6 @@ from app.modules.hr.models import FactoryTrainingBatch, FactoryTrainingDeptRecor
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/factory-training", tags=["HR-厂级培训"])
-
-_STORAGE_MODULE = "hr"
-_ATTACHMENT_KEY_PREFIX = "factory-training-attachments"
 
 
 # ─── 请求体 ───
@@ -145,10 +128,6 @@ def _record_response(record: FactoryTrainingDeptRecord) -> dict:
         "trainer_employee_number": record.trainer_employee_number,
         "trainer_name": record.trainer_name,
         "training_date": record.training_date.isoformat() if record.training_date else None,
-        "attachment_name": record.attachment_name,
-        "attachment_content_type": record.attachment_content_type,
-        "attachment_size": record.attachment_size,
-        "has_attachment": bool(record.attachment_key),
         "trainees": record.trainees or [],
         "status": record.status,
         "ledgers_written_at": (
@@ -189,21 +168,6 @@ async def _recompute_snapshot(session: AsyncSession, batch: FactoryTrainingBatch
         "level2_created": sync_result["created"],
         "level2_removed": sync_result["removed"],
     }
-
-
-def _validate_upload_or_422(filename: str | None, content: bytes) -> tuple[str, str, str]:
-    try:
-        return validate_upload(
-            filename,
-            content,
-            allowed=_ATTACHMENT_ALLOWED,
-            max_size=_ATTACHMENT_MAX_SIZE,
-            kind_label="名单附件（.xlsx / PDF / 图片）",
-            default_name="二级转训名单",
-        )
-    except Exception as exc:
-        message = getattr(exc, "message", None) or str(exc)
-        raise HTTPException(422, message) from exc
 
 
 # ─── 只读计算接口（通知页复用） ───
@@ -382,8 +346,6 @@ async def delete_batch(
     records = await _list_records(session, batch_id)
     for record in records:
         record.is_deleted = True
-        if record.attachment_key:
-            cleanup_object(_STORAGE_MODULE, record.attachment_key)
     await session.commit()
     return success_response(message="删除成功")
 
@@ -481,88 +443,6 @@ async def update_record(
     data = _record_response(record)
     data["trainees_dropped"] = trainees_dropped
     return success_response(data=data, message="更新成功")
-
-
-@router.post("/batches/{batch_id}/records/{record_id}/attachment", summary="上传二级名单附件")
-async def upload_record_attachment(
-    batch_id: str,
-    record_id: str,
-    file: UploadFile,
-    session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
-):
-    """上传部门转训名单：.xlsx 解析人员（工号优先）并自动去重、剔除一级人员；
-    图片/PDF 仅存档，人员需手动勾选。旧版 .xls/.doc 按平台口径拒收。"""
-    batch = await get_batch_or_404(session, batch_id)
-    record = await get_record_or_404(session, batch_id, record_id)
-    _ensure_record_in_scope(hr_scope, record)
-
-    content = await file.read()
-    safe_name, extension, mime = _validate_upload_or_422(file.filename, content)
-
-    parse_report: dict = {"entries": [], "errors": [], "excluded": [], "unmatched": []}
-    if extension in _XLSX_EXTENSIONS:
-        parsed = parse_roster_xlsx(content)
-        matched = await match_trainees(
-            session,
-            department=record.department,
-            entries=parsed["entries"],
-            level1_numbers=effective_level1_numbers(batch),
-        )
-        record.trainees = matched["trainees"]
-        parse_report = {
-            "entries": parsed["entries"],
-            "errors": parsed["errors"],
-            "excluded": matched["excluded"],
-            "unmatched": matched["unmatched"],
-        }
-
-    if record.attachment_key:
-        cleanup_object(_STORAGE_MODULE, record.attachment_key)
-    storage_key = f"{_ATTACHMENT_KEY_PREFIX}/{batch_id}/{record_id}/{uuid.uuid4().hex}.{extension}"
-    store_object(_STORAGE_MODULE, storage_key, content, mime)
-    record.attachment_key = storage_key
-    record.attachment_name = safe_name
-    record.attachment_content_type = mime
-    record.attachment_size = len(content)
-    await session.commit()
-
-    data = _record_response(record)
-    data["parse"] = parse_report
-    message = "附件已保存"
-    if extension in _XLSX_EXTENSIONS:
-        message = f"已解析 {len(record.trainees or [])} 人"
-        if parse_report["excluded"]:
-            message += f"，剔除 {len(parse_report['excluded'])} 人"
-        if parse_report["unmatched"]:
-            message += f"，未匹配 {len(parse_report['unmatched'])} 人"
-    return success_response(data=data, message=message)
-
-
-@router.get("/batches/{batch_id}/records/{record_id}/attachment", summary="下载二级名单附件")
-async def download_record_attachment(
-    batch_id: str,
-    record_id: str,
-    session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
-):
-    record = await get_record_or_404(session, batch_id, record_id)
-    _ensure_record_in_scope(hr_scope, record)
-    if not record.attachment_key:
-        raise HTTPException(404, "该记录没有名单附件")
-    obj = read_object(_STORAGE_MODULE, record.attachment_key)
-    if not obj:
-        raise HTTPException(404, "附件文件丢失，请重新上传")
-    data, mime = obj
-    return StreamingResponse(
-        BytesIO(data),
-        media_type=mime,
-        headers={
-            "Content-Disposition": content_disposition(
-                "attachment", record.attachment_name or "名单附件"
-            ),
-        },
-    )
 
 
 @router.post("/batches/{batch_id}/records/{record_id}/write-ledger", summary="二级名单写入培训台账")

@@ -1,14 +1,13 @@
 'use server'
 
 import type {
-  FactoryAttachmentParseReport,
   FactoryBatchCreateInput,
   FactoryBatchDetail,
   FactoryBatchUpdateInput,
   FactoryCoverageResult,
   FactoryLevel1RosterResult,
 } from '@/types/hr/factoryTraining'
-import { fetchHrApi, fetchHrDownload } from './_helpers'
+import { fetchHrApi } from './_helpers'
 import { buildQueryString } from './_utils'
 
 // ─── 只读计算（培训通知页复用，hr:training:read） ───
@@ -164,35 +163,6 @@ export async function updateFactoryDeptRecord(
     { method: 'PUT', body: JSON.stringify(data), errorMessage: '更新二级转训记录失败' },
   )
   return { message: res.message, traineesDropped: res.data?.trainees_dropped ?? 0 }
-}
-
-/** 上传二级名单附件：.xlsx 自动解析并去重（剔除一级人员），图片/PDF 仅存档 */
-export async function uploadFactoryRecordAttachment(
-  batchId: string,
-  recordId: string,
-  formData: FormData,
-): Promise<{ message: string; parse: FactoryAttachmentParseReport }> {
-  const res = await fetchHrApi<{
-    code: number
-    message: string
-    data: { parse: FactoryAttachmentParseReport }
-  }>(`/hr/factory-training/batches/${batchId}/records/${recordId}/attachment`, {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传名单附件失败',
-  })
-  return { message: res.message, parse: res.data.parse }
-}
-
-export async function downloadFactoryRecordAttachment(
-  batchId: string,
-  recordId: string,
-  fallbackName: string,
-): Promise<{ base64: string; filename: string | null }> {
-  const { base64, filename } = await fetchHrDownload(
-    `/hr/factory-training/batches/${batchId}/records/${recordId}/attachment`,
-  )
-  return { base64, filename: filename || fallbackName }
 }
 
 export async function writeFactoryRecordLedgers(

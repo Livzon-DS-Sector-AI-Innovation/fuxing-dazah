@@ -51,10 +51,6 @@ export interface FactoryDeptRecord {
   trainer_employee_number: string | null
   trainer_name: string | null
   training_date: string | null
-  attachment_name: string | null
-  attachment_content_type: string | null
-  attachment_size: number | null
-  has_attachment: boolean
   trainees: { employee_number: string; name: string }[]
   status: string
   ledgers_written_at: string | null
@@ -62,13 +58,6 @@ export interface FactoryDeptRecord {
 
 export interface FactoryBatchDetail extends FactoryTrainingBatch {
   records: FactoryDeptRecord[]
-}
-
-export interface FactoryAttachmentParseReport {
-  entries: { name: string; employee_number: string }[]
-  errors: string[]
-  excluded: { name: string; employee_number: string; reason: string }[]
-  unmatched: string[]
 }
 
 export interface FactoryCoverageResult {

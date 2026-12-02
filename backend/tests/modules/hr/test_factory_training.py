@@ -19,8 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr.factory_training_service import (
     apply_extras,
     compute_level1_roster,
-    match_trainees,
-    parse_roster_xlsx,
     split_role_names,
 )
 from app.modules.hr.models import (
@@ -96,41 +94,6 @@ class TestSplitRoleNames:
         assert split_role_names("张三，李四、王五;张三") == ["张三", "李四", "王五"]
         assert split_role_names(None) == []
         assert split_role_names("  ") == []
-
-
-class TestParseRosterXlsx:
-    def _xlsx_bytes(self, rows: list[list]) -> bytes:
-        wb = Workbook()
-        ws = wb.active
-        for row in rows:
-            ws.append(row)
-        buf = io.BytesIO()
-        wb.save(buf)
-        return buf.getvalue()
-
-    def test_parse_with_header_name_and_number_columns(self):
-        """标准名单（姓名/工号表头）：按表头取列，空行跳过、缺姓名报错。"""
-        content = self._xlsx_bytes([
-            ["序号", "姓名", "工号"],
-            ["1", "张三", "1001"],
-            ["2", "", "", ""],
-            ["3", "李四", "1002.0"],
-        ])
-        result = parse_roster_xlsx(content)
-        assert result["entries"] == [
-            {"name": "张三", "employee_number": "1001"},
-            {"name": "李四", "employee_number": "1002"},
-        ]
-        assert result["errors"] == ["第3行缺少姓名，已跳过"]
-
-    def test_parse_without_header_falls_back_to_first_column(self):
-        """无表头名单：首列按姓名兜底解析。"""
-        content = self._xlsx_bytes([["张三"], ["李四"]])
-        result = parse_roster_xlsx(content)
-        assert result["entries"] == [
-            {"name": "张三", "employee_number": ""},
-            {"name": "李四", "employee_number": ""},
-        ]
 
 
 # ─── 一级名单合成 ───
@@ -273,55 +236,6 @@ class TestApplyExtras:
         assert by_number["1002"]["roles"] == ["手动补充"]
         assert by_number["1001"]["reasons"] == ["发起部门全员"]
         assert any(w.startswith("手动补充的「已有」已在一级名单") for w in warnings)
-
-
-# ─── 附件名单对齐与去重 ───
-
-
-class TestMatchTrainees:
-    async def test_level1_members_and_duplicates_excluded(self, db_session: AsyncSession):
-        """名单对齐：已参加一级的人剔除、名单内部重复按工号去重、仅姓名按部门解析。"""
-        d = _unique_dept("提炼")
-        p1 = await _add_profile(db_session, name=f"张三{_rand()}", department=d)
-        p2 = await _add_profile(db_session, name=f"李四{_rand()}", department=d)
-        p3 = await _add_profile(db_session, name=f"王五{_rand()}", department=d)
-        level1 = {p1.employee_number}
-
-        result = await match_trainees(
-            db_session, department=d,
-            entries=[
-                {"name": p1.name, "employee_number": p1.employee_number},
-                {"name": p2.name, "employee_number": p2.employee_number},
-                {"name": p2.name, "employee_number": p2.employee_number},
-                {"name": p3.name, "employee_number": ""},
-                {"name": f"陌生人{_rand()}", "employee_number": ""},
-            ],
-            level1_numbers=level1,
-        )
-        assert result["trainees"] == sorted(
-            [
-                {"employee_number": p2.employee_number, "name": p2.name},
-                {"employee_number": p3.employee_number, "name": p3.name},
-            ],
-            key=lambda t: t["employee_number"],
-        )
-        reasons = {e["reason"] for e in result["excluded"]}
-        assert "已参加一级培训" in reasons
-        assert "名单内重复" in reasons
-        assert len(result["unmatched"]) == 1
-
-    async def test_name_mismatch_still_matches_by_number_with_note(
-        self, db_session: AsyncSession
-    ):
-        """附件姓名与工号档案不一致时以工号为准，并给提示。"""
-        p = await _add_profile(db_session, name=f"赵一{_rand()}", department=_unique_dept("仓储"))
-        result = await match_trainees(
-            db_session, department=p.department,
-            entries=[{"name": "完全不同的名字", "employee_number": p.employee_number}],
-            level1_numbers=set(),
-        )
-        assert result["trainees"] == [{"employee_number": p.employee_number, "name": p.name}]
-        assert any("以工号为准" in e["reason"] for e in result["excluded"])
 
 
 # ─── 批次 API ───
@@ -525,75 +439,6 @@ class TestBatchApi:
             json={"trainer_employee_number": outsider.employee_number},
         )
         assert res2.status_code == 422
-
-
-# ─── 附件上传 ───
-
-
-class TestAttachmentUpload:
-    async def test_xlsx_attachment_parsed_and_deduped(self, db_session: AsyncSession, client):
-        """上传 .xlsx 名单：解析人员、剔除一级人员与重复，返回解析报告且附件可回读。"""
-        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
-        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
-        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
-        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
-        res = await client.post("/api/v1/hr/factory-training/batches", json={
-            "year": 2026, "subject": f"年度培训{_rand()}", "initiator_department": d_init,
-        })
-        batch_id = res.json()["data"]["id"]
-        detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
-        record_id = next(r["id"] for r in detail["records"] if r["department"] == d_train)
-
-        wb = Workbook()
-        ws = wb.active
-        ws.append(["姓名", "工号"])
-        ws.append([trainer.name, trainer.employee_number])  # 一级已训 → 剔除
-        ws.append([member.name, member.employee_number])
-        ws.append([member.name, member.employee_number])    # 重复 → 剔除
-        buf = io.BytesIO()
-        wb.save(buf)
-
-        res2 = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}/attachment",
-            files={"file": ("转训名单.xlsx", buf.getvalue(),
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
-        )
-        assert res2.status_code == 200, res2.text
-        data = res2.json()["data"]
-        assert data["trainees"] == [{"employee_number": member.employee_number, "name": member.name}]
-        reasons = {e["reason"] for e in data["parse"]["excluded"]}
-        assert "已参加一级培训" in reasons
-        assert data["has_attachment"] is True
-
-        res3 = await client.get(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}/attachment"
-        )
-        assert res3.status_code == 200
-        assert res3.content[:2] == b"PK"
-
-    async def test_non_excel_attachment_stored_without_parsing(
-        self, db_session: AsyncSession, client
-    ):
-        """图片附件仅存档：名单不变、无解析条目。"""
-        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
-        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
-        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
-        res = await client.post("/api/v1/hr/factory-training/batches", json={
-            "year": 2026, "subject": f"年度培训{_rand()}", "initiator_department": d_init,
-        })
-        batch_id = res.json()["data"]["id"]
-        detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
-        record_id = next(r["id"] for r in detail["records"] if r["department"] == d_train)
-        png = bytes.fromhex(
-            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-            "0000000a49444154789c6360000002000148afa2720000000049454e44ae426082"
-        )
-        res2 = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}/attachment",
-            files={"file": ("签到表.png", png, "image/png")},
-        )
-        assert res2.status_code == 200, res2.text
-        assert res2.json()["data"]["parse"]["entries"] == []
 
 
 # ─── 写台账 ───

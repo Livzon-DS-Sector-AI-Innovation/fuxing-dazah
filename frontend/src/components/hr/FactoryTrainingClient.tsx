@@ -5,8 +5,9 @@
  *
  * 一级名单 = 发起部门全员 + 勾选「全员参加一级」的部门全员 + 一级培训师/部门负责人/安全员，
  * 按工号去重（一人身兼数职只算一次）；勾选部门默认预勾「无在职一级培训师」的建议值，可改。
- * 二级转训 = 其余部门由一级培训师回部门转训，上传名单附件（.xlsx 自动解析）→
- * 去重（剔除一级人员）→ 一键写台账；覆盖核查点名漏训的人。
+ * 二级转训 = 其余部门由一级培训师回部门转训，「登记」弹窗直接从培训
+ * 人员名单勾选参训人员（自动排除一级人员）→ 一键写台账；覆盖核查点名
+ * 漏训的人。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
@@ -29,14 +30,10 @@ import {
   Table,
   Tabs,
   Tag,
-  Upload,
 } from 'antd'
-import type { UploadFile } from 'antd'
 import {
   ArrowLeftOutlined,
-  DownloadOutlined,
   EditOutlined,
-  FileExcelOutlined,
   PlusOutlined,
   ReloadOutlined,
   UserAddOutlined,
@@ -45,7 +42,6 @@ import dayjs from 'dayjs'
 import {
   createFactoryBatch,
   deleteFactoryBatch,
-  downloadFactoryRecordAttachment,
   fetchAllTrainingRoster,
   fetchDepartmentsAction,
   fetchFactoryBatch,
@@ -55,7 +51,6 @@ import {
   refreshFactoryBatchRoster,
   setFactoryBatchExtras,
   updateFactoryDeptRecord,
-  uploadFactoryRecordAttachment,
   writeFactoryRecordLedgers,
 } from '@/actions/hr'
 import type {
@@ -118,14 +113,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   const [recordForm] = Form.useForm()
   // 登记弹窗：该部门在培训名单里的在职人员（已排除一级名单成员），供直接勾选
   const [recordRoster, setRecordRoster] = useState<RosterPersonOption[]>([])
-  const [uploadTarget, setUploadTarget] = useState<FactoryDeptRecord | null>(null)
-  const [uploading, setUploading] = useState<UploadFile | null>(null)
-  const [parseReport, setParseReport] = useState<{
-    excluded: { name: string; employee_number: string; reason: string }[]
-    unmatched: string[]
-    errors: string[]
-    added: number
-  } | null>(null)
+
 
   const loadBatches = useCallback(async () => {
     setLoading(true)
@@ -183,7 +171,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
 
   const openDetail = (batchId: string) => {
     setCoverage(null)
-    setParseReport(null)
     loadDetail(batchId)
   }
 
@@ -314,28 +301,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     }
   }
 
-  const handleUploadAttachment = async () => {
-    if (!uploadTarget || !batch || !uploading) return
-    const file = uploading.originFileObj as File | undefined
-    if (!file) return
-    setUploading(null)
-    try {
-      const formData = new FormData()
-      formData.append('file', file)
-      const res = await uploadFactoryRecordAttachment(batch.id, uploadTarget.id, formData)
-      message.success(res.message || '附件已保存')
-      setParseReport({
-        excluded: res.parse?.excluded || [],
-        unmatched: res.parse?.unmatched || [],
-        errors: res.parse?.errors || [],
-        added: 0,
-      })
-      await loadDetail(batch.id)
-    } catch (err: any) {
-      message.error(err.message || '上传失败')
-    }
-  }
-
   const handleSaveRecord = async () => {
     if (!recordEdit || !batch) return
     try {
@@ -377,27 +342,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       await loadDetail(batch.id)
     } catch (err: any) {
       message.error(err.message || '写台账失败')
-    }
-  }
-
-  const handleDownloadAttachment = async (record: FactoryDeptRecord) => {
-    try {
-      const { base64, filename } = await downloadFactoryRecordAttachment(
-        batch!.id,
-        record.id,
-        record.attachment_name || '名单附件',
-      )
-      const binary = atob(base64)
-      const bytes = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-      const url = URL.createObjectURL(new Blob([bytes]))
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename || '名单附件'
-      a.click()
-      URL.revokeObjectURL(url)
-    } catch (err: any) {
-      message.error(err.message || '下载失败')
     }
   }
 
@@ -491,21 +435,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       width: 110,
       render: (v: string | null) => v || '—',
     },
-    {
-      title: '名单附件',
-      key: 'attachment',
-      width: 200,
-      render: (_: unknown, row: FactoryDeptRecord) =>
-        row.has_attachment ? (
-          <Button
-            size="small"
-            icon={<DownloadOutlined />}
-            onClick={() => handleDownloadAttachment(row)}
-          >
-            {row.attachment_name}
-          </Button>
-        ) : '—',
-    },
     { title: '参训人数', key: 'trainees', width: 90, render: (_: unknown, r: FactoryDeptRecord) => (r.trainees || []).length },
     {
       title: '状态',
@@ -527,10 +456,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       width: 260,
       render: (_: unknown, row: FactoryDeptRecord) => (
         <Space size={4}>
-          <Button size="small" icon={<FileExcelOutlined />} onClick={() => {
-            setUploadTarget(row)
-            setUploading(null)
-          }}>传名单</Button>
           <Button size="small" icon={<EditOutlined />} onClick={() => {
             setRecordEdit(row)
             recordForm.setFieldsValue({
@@ -1008,54 +933,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         </Form>
       </Modal>
 
-      {/* 上传名单附件弹窗 */}
-      <Modal
-        title={uploadTarget ? `上传转训名单：${uploadTarget.department}` : ''}
-        open={!!uploadTarget}
-        onOk={handleUploadAttachment}
-        onCancel={() => { setUploadTarget(null); setParseReport(null) }}
-        width={560}
-        okText="上传并解析"
-        okButtonProps={{ disabled: !uploading }}
-      >
-        <div className="space-y-3">
-          <Upload.Dragger
-            maxCount={1}
-            beforeUpload={(file) => {
-              setUploading(file)
-              return false
-            }}
-            onRemove={() => setUploading(null)}
-            fileList={uploading ? [uploading] : []}
-            accept=".xlsx,.pdf,.jpg,.jpeg,.png"
-          >
-            <p className="ant-upload-text">点击或拖拽上传名单附件</p>
-            <p className="ant-upload-hint">
-              Excel（.xlsx）自动解析人员并去重；签到表扫描件/照片仅存档，人员用「登记」从培训名单勾选（旧版 .xls 请另存为 .xlsx）
-            </p>
-          </Upload.Dragger>
-          {parseReport && (parseReport.excluded.length > 0 || parseReport.unmatched.length > 0 || parseReport.errors.length > 0) && (
-            <Alert
-              type="warning"
-              showIcon
-              message="上次解析有剔除/未匹配人员"
-              description={
-                <div className="max-h-48 overflow-auto text-sm">
-                  {parseReport.excluded.map((e, i) => (
-                    <div key={`e${i}`}>{e.name}（{e.employee_number}）：{e.reason}</div>
-                  ))}
-                  {parseReport.unmatched.map((n, i) => (
-                    <div key={`u${i}`}>未在培训名单中找到：{n}</div>
-                  ))}
-                  {parseReport.errors.map((e, i) => (
-                    <div key={`r${i}`}>{e}</div>
-                  ))}
-                </div>
-              }
-            />
-          )}
-        </div>
-      </Modal>
     </div>
   )
 }

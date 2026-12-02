@@ -3,8 +3,9 @@
 一级培训 = 发起部门在职全员 + HR 勾选的「全员参加一级」部门在职全员
 + 全部一级培训师/部门负责人/安全员（部门培训人员配置表，培训师兜底内训师台账
 is_level1），按工号去重——一人身兼数职只保留一条，roles/reasons 合并。
-二级培训 = 未全员参加一级的部门由其一级培训师转训，名单附件上传后按工号
-去重并剔除已在一级名单的人，确保全厂一人有且仅一条参训记录。
+二级培训 = 未全员参加一级的部门由其一级培训师转训，参训人员从培训
+人员名单直接勾选，服务端按工号去重并剔除已在一级名单的人，确保全厂
+一人有且仅一条参训记录。
 
 名单口径与培训通知一致：只认体现部门、剔除离职/待审批/病假/产假，
 「未分类」不是体现部门、不参与。
@@ -39,23 +40,6 @@ ROLE_TRAINER = "一级培训师"
 NOT_ATTENDEE_STATUSES = {"离职", "待审批", "病假", "产假"}
 # HrTrainer.is_level1 的历史存量取值兼容（与 sop_training_routes 归一化口径一致）
 _LEVEL1_TRAINER_VALUES = ["一级培训师", "是", "1", "true", "True"]
-
-# 名单附件上传允许的类型：.xlsx 可解析生成参训名单；其余仅存档（扫描件/照片）。
-# 旧版 .doc/.xls/.xlsm 按平台口径一律拒收（提示另存为 .xlsx）
-_ATTACHMENT_ALLOWED = {
-    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".pdf": "application/pdf",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-    ".bmp": "image/bmp",
-    ".gif": "image/gif",
-}
-_ATTACHMENT_MAX_SIZE = 20 * 1024 * 1024
-
-# validate_upload 返回的扩展名不带点（如 "xlsx"）
-_XLSX_EXTENSIONS = {"xlsx"}
 
 
 def split_role_names(raw: str | None) -> list[str]:
@@ -400,102 +384,6 @@ async def compute_coverage(session: AsyncSession, batch: FactoryTrainingBatch) -
         "covered_count": len(profiles) - len(uncovered),
         "uncovered": uncovered,
     }
-
-
-def parse_roster_xlsx(content: bytes) -> dict[str, Any]:
-    """解析二级转训名单附件（.xlsx）：识别「姓名/工号」列，尽力提取人员。
-
-    无表头时按首列姓名兜底；返回 {entries: [{name, employee_number}], errors: []}。
-    """
-    from app.modules.hr.xlsx_utils import read_first_sheet_rows
-
-    rows = read_first_sheet_rows(content)
-    if not rows:
-        return {"entries": [], "errors": ["文件没有数据"]}
-
-    header = rows[0]
-    name_idx = number_idx = None
-    for idx, cell in enumerate(header or ()):
-        text_value = str(cell).strip() if cell is not None else ""
-        if text_value == "姓名" or text_value.endswith("姓名"):
-            name_idx = name_idx if name_idx is not None else idx
-        elif "工号" in text_value or text_value in ("员工编号", "员工号"):
-            number_idx = number_idx if number_idx is not None else idx
-    data_rows = rows[1:] if name_idx is not None or number_idx is not None else rows
-    if name_idx is None:
-        name_idx = 0  # 无表头：首列按姓名兜底
-
-    entries: list[dict[str, str]] = []
-    errors: list[str] = []
-    for row_idx, row in enumerate(data_rows, start=2):
-        name = ""
-        if len(row) > name_idx and row[name_idx] is not None:
-            name = str(row[name_idx]).strip()
-        number = ""
-        if number_idx is not None and len(row) > number_idx and row[number_idx] is not None:
-            number = str(row[number_idx]).strip().split(".")[0]  # Excel 数字列可能读成 123.0
-        if not name:
-            row_has_content = any(
-                str(cell).strip() for cell in row if cell is not None
-            )
-            if not row_has_content:
-                continue  # 整行空白静默跳过
-            errors.append(f"第{row_idx}行缺少姓名，已跳过")
-            continue
-        entries.append({"name": name, "employee_number": number})
-    return {"entries": entries, "errors": errors}
-
-
-async def match_trainees(
-    session: AsyncSession,
-    *,
-    department: str,
-    entries: list[dict[str, str]],
-    level1_numbers: set[str],
-) -> dict[str, Any]:
-    """把附件解析出的人员对齐到培训名单并去重：
-    工号优先（姓名不符仍以工号为准并提示）、姓名按部门优先全厂兜底；
-    剔除已参加一级培训的人、名单内部按工号去重。"""
-    profiles = await load_active_profiles(session)
-    by_number = {p.employee_number: p for p in profiles}
-    by_name: dict[str, list[TrainingRosterProfile]] = {}
-    for p in profiles:
-        by_name.setdefault(p.name, []).append(p)
-
-    trainees: dict[str, dict[str, str]] = {}
-    excluded: list[dict[str, str]] = []
-    unmatched: list[str] = []
-
-    for entry in entries:
-        name = entry.get("name", "").strip()
-        number = entry.get("employee_number", "").strip()
-        profile: TrainingRosterProfile | None = None
-        warning: str | None = None
-        if number:
-            profile = by_number.get(number)
-            if profile is None:
-                unmatched.append(f"{name}（工号 {number}）")
-                continue
-            if name and name != profile.name:
-                warning = f"工号 {number} 档案姓名为「{profile.name}」，与附件「{name}」不一致，以工号为准"
-        else:
-            profile, warning = _resolve_person(name, department, "名单人员", by_name)
-            if profile is None:
-                unmatched.append(name)
-                continue
-        number = profile.employee_number
-        if number in level1_numbers:
-            excluded.append({"name": profile.name, "employee_number": number, "reason": "已参加一级培训"})
-            continue
-        if number in trainees:
-            excluded.append({"name": profile.name, "employee_number": number, "reason": "名单内重复"})
-            continue
-        trainees[number] = {"employee_number": number, "name": profile.name}
-        if warning:
-            excluded.append({"name": profile.name, "employee_number": number, "reason": warning})
-
-    ordered = sorted(trainees.values(), key=lambda t: t["employee_number"])
-    return {"trainees": ordered, "excluded": excluded, "unmatched": unmatched}
 
 
 async def write_ledgers_for_record(
