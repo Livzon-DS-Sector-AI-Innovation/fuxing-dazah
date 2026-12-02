@@ -963,6 +963,33 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
               showSearch
               optionFilterProp="label"
               placeholder="勾选参加二级转训的人员"
+              popupRender={(menu) => (
+                <>
+                  <div
+                    className="px-2 py-1 flex gap-3 border-b border-gray-100"
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
+                    <Button
+                      type="link"
+                      size="small"
+                      onClick={() => recordForm.setFieldsValue({ trainees: recordRoster.map((o) => o.employee_number) })}
+                    >
+                      全选本部门
+                    </Button>
+                    <Button
+                      type="link"
+                      size="small"
+                      onClick={() => recordForm.setFieldsValue({ trainees: [] })}
+                    >
+                      清空
+                    </Button>
+                    <span className="text-gray-400 text-xs leading-6">
+                      共 {recordRoster.length} 人（已排除一级名单）
+                    </span>
+                  </div>
+                  {menu}
+                </>
+              )}
               options={(() => {
                 const opts = recordRoster.map((o) => ({
                   label: `${o.name} (${o.employee_number})`,
