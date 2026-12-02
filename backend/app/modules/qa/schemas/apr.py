@@ -44,6 +44,38 @@ def _normalize_quick_values(values: list[str] | None) -> list[str] | None:
     return result
 
 
+MAX_SERIES_LABELS = 5
+
+
+def _normalize_series_label(value: str) -> str:
+    """多值字段的取值名：去空白、限长、禁止括号/#（避免 Excel 表头歧义）。"""
+    text = _nfkc("NFKC", value).strip()
+    if not text:
+        raise ValueError("取值名称不能为空")
+    if len(text) > 32:
+        raise ValueError("取值名称不能超过 32 个字符")
+    if any(char in text for char in "（）()#"):
+        raise ValueError("取值名称不能包含括号或 #（会与 Excel 表头冲突）")
+    return text
+
+
+def _normalize_series_labels(values: list[str] | None) -> list[str]:
+    """建组时的一次性标签列表：0 个=单值，2..5 个=多值；1 个无意义直接拒。"""
+    if not values:
+        return []
+    result: list[str] = []
+    for raw in values:
+        text = _normalize_series_label(raw)
+        if text in result:
+            raise ValueError(f"取值名称 {text} 重复")
+        result.append(text)
+    if len(result) == 1:
+        raise ValueError("多值字段至少需要 2 个取值；单值请留空")
+    if len(result) > MAX_SERIES_LABELS:
+        raise ValueError(f"一个字段最多 {MAX_SERIES_LABELS} 个取值")
+    return result
+
+
 # ───────────────────────── 产品 ─────────────────────────
 
 
@@ -196,6 +228,7 @@ class AprItemBase(BaseModel):
     name_cn: str = Field(min_length=1, max_length=200)
     name_en: str | None = Field(default=None, max_length=200)
     value_type: AprValueType = AprValueType.NUMBER
+    series_labels: list[str] = Field(default_factory=list, max_length=MAX_SERIES_LABELS)
     unit: str | None = Field(default=None, max_length=32)
     spec_text: str | None = Field(default=None, max_length=200)
     spec_min: float | None = None
@@ -228,9 +261,14 @@ class AprItemBase(BaseModel):
     def _check_quick_values(cls, value: list[str]) -> list[str]:
         return _normalize_quick_values(value) or []
 
+    @field_validator("series_labels")
+    @classmethod
+    def _check_series_labels(cls, value: list[str]) -> list[str]:
+        return _normalize_series_labels(value)
+
     @model_validator(mode="after")
     def _check_limit_pairs(self) -> AprItemBase:
-        # 下限不得大于上限（DB CheckConstraint 同口径，提前到 422；
+        # 下游不得大于上限（DB CheckConstraint 同口径，提前到 422；
         # PATCH 单边修改的合并校验在 service.update_item 兜底）。
         if self.spec_min is not None and self.spec_max is not None:
             if self.spec_min > self.spec_max:
@@ -238,23 +276,27 @@ class AprItemBase(BaseModel):
         if self.oot_min is not None and self.oot_max is not None:
             if self.oot_min > self.oot_max:
                 raise ValueError("oot_min 不能大于 oot_max")
+        if self.value_type != AprValueType.NUMBER and self.series_labels:
+            raise ValueError("只有数值列支持多值")
         return self
 
 
 class AprItemCreate(AprItemBase):
-    """新增列定义。"""
+    """新增列定义；series_labels 0 个=单值，2..5 个=多值（仅数值列）。"""
 
     section_id: uuid.UUID
 
 
-class AprItemDraft(AprItemBase):
-    """批量建列的单项；所属段由路径参数给定。"""
+class AprSeriesUpdate(BaseModel):
+    """多值字段对账的一项：带 id 是现有成员（可改名），不带 id 是新增取值。"""
 
+    id: uuid.UUID | None = None
+    label: str = Field(min_length=1, max_length=32)
 
-class AprItemsBulkCreate(BaseModel):
-    """批量建列（从 Excel 粘贴）。按数组顺序依次落到段尾。"""
-
-    items: list[AprItemDraft] = Field(min_length=1, max_length=300)
+    @field_validator("label")
+    @classmethod
+    def _check_label(cls, value: str) -> str:
+        return _normalize_series_label(value)
 
 
 class AprSectionCopyIn(BaseModel):
@@ -291,6 +333,9 @@ class AprItemUpdate(BaseModel):
     name_cn: str | None = Field(default=None, min_length=1, max_length=200)
     name_en: str | None = Field(default=None, max_length=200)
     value_type: AprValueType | None = None
+    series: list[AprSeriesUpdate] | None = Field(
+        default=None, min_length=1, max_length=MAX_SERIES_LABELS
+    )
     unit: str | None = Field(default=None, max_length=32)
     spec_text: str | None = Field(default=None, max_length=200)
     spec_min: float | None = None
@@ -326,6 +371,21 @@ class AprItemUpdate(BaseModel):
     def _check_quick_values(cls, value: list[str] | None) -> list[str] | None:
         return _normalize_quick_values(value)
 
+    @field_validator("series")
+    @classmethod
+    def _check_series(
+        cls, value: list[AprSeriesUpdate] | None
+    ) -> list[AprSeriesUpdate] | None:
+        if value is None:
+            return None
+        labels = [item.label for item in value]
+        if len(set(labels)) != len(labels):
+            raise ValueError("取值名称重复")
+        ids = [item.id for item in value if item.id is not None]
+        if len(set(ids)) != len(ids):
+            raise ValueError("取值 id 重复")
+        return value
+
     @model_validator(mode="after")
     def _check_limit_pairs(self) -> AprItemUpdate:
         # PATCH 未传的一侧是 None、无法与现值比较：这里只拦「同一请求里
@@ -336,6 +396,12 @@ class AprItemUpdate(BaseModel):
         if self.oot_min is not None and self.oot_max is not None:
             if self.oot_min > self.oot_max:
                 raise ValueError("oot_min 不能大于 oot_max")
+        if (
+            self.series is not None
+            and self.value_type is not None
+            and self.value_type != AprValueType.NUMBER
+        ):
+            raise ValueError("只有数值列支持多值")
         return self
 
 

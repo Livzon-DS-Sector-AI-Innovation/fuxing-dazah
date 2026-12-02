@@ -32,7 +32,6 @@ from app.modules.qa.schemas import (
     AprBatchValuesIn,
     AprImportResult,
     AprItemCreate,
-    AprItemsBulkCreate,
     AprItemsOrderIn,
     AprItemUpdate,
     AprProductCreate,
@@ -150,23 +149,6 @@ async def create_item(
 ) -> Any:
     return success_response(
         data=await service.create_item(db, payload, user), status_code=201
-    )
-
-
-@router.post(
-    "/apr/sections/{section_id}/items/bulk",
-    summary="批量新增列定义（从 Excel 粘贴）",
-    status_code=201,
-)
-async def bulk_create_items(
-    section_id: uuid.UUID,
-    payload: AprItemsBulkCreate,
-    user: User = Depends(apr_manage),
-    db: AsyncSession = Depends(get_db),
-) -> Any:
-    return success_response(
-        data=await service.bulk_create_items(db, section_id, payload, user),
-        status_code=201,
     )
 
 

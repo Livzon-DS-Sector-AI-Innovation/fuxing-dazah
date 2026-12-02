@@ -31,7 +31,6 @@ Thumbs.db
 .next
 
 .claude
-CLAUDE.local.md
 uploads
 .superpowers
 docs
@@ -40,6 +39,3 @@ uploads/
 lark-auth-qrcode.png
 temp/
 
-# 质量报告模板与生成文件（本地运行时目录，同 uploads）
-报告模板/
-质量附件/ 

@@ -1,4 +1,4 @@
-"""PQR 模板配置域：产品 / 段 / 列定义（含批量粘贴）/ 跨产品模板复制。"""
+"""PQR 模板配置域：产品 / 段 / 列定义（含多值字段成组维护）/ 跨产品模板复制。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from app.modules.qa.repository import apr as repo
 from app.modules.qa.schemas.apr import (
     AprItemBase,
     AprItemCreate,
-    AprItemsBulkCreate,
     AprItemsOrderIn,
     AprItemUpdate,
     AprProductCreate,
@@ -335,11 +334,23 @@ def _clone_item_row(
     *,
     section_id: uuid.UUID,
     actor_id: uuid.UUID | None,
+    group_id_map: dict[uuid.UUID, uuid.UUID],
 ) -> AprItem:
-    """列定义字段克隆（is_active 等标记随源列，code 沿用——唯一作用域是段）。"""
+    """列定义字段克隆（is_active 等标记随源列，code 沿用——唯一作用域是段）。
+
+    group_id_map 保证同一个多值字段的成员在副本里仍共用一个新 group id，
+    而不是每个成员各生成一个、把整组拆散。
+    """
+    new_group_id = None
+    if source.series_group_id is not None:
+        new_group_id = group_id_map.setdefault(
+            source.series_group_id, uuid.uuid4()
+        )
     return AprItem(
         section_id=section_id,
         code=source.code,
+        series_group_id=new_group_id,
+        series_label=source.series_label,
         group_name=source.group_name,
         category=source.category,
         name_cn=source.name_cn,
@@ -371,10 +382,56 @@ async def _generate_item_code(db: AsyncSession, section_id: uuid.UUID) -> str:
             return code
 
 
-def _item_columns(payload: AprItemBase, code: str, sort_order: int) -> dict[str, Any]:
+_SHARED_ITEM_FIELDS = (
+    "group_name",
+    "category",
+    "name_cn",
+    "name_en",
+    "value_type",
+    "unit",
+    "spec_text",
+    "spec_min",
+    "spec_max",
+    "oot_min",
+    "oot_max",
+    "nd_policy",
+    "quick_values",
+    "stat_precision",
+    "trend_enabled",
+    "required",
+    "is_active",
+    "remark",
+)
+
+# PATCH 里显式传 null 表示「清空」的字段；其余字段的 null 视为未传，
+# 避免把 category/value_type 这类 NOT NULL 列写成 null 变 500。
+_NULLABLE_ITEM_FIELDS = {
+    "group_name",
+    "name_en",
+    "unit",
+    "spec_text",
+    "spec_min",
+    "spec_max",
+    "oot_min",
+    "oot_max",
+    "stat_precision",
+    "remark",
+}
+
+
+def _item_columns(
+    payload: AprItemBase,
+    code: str,
+    sort_order: int,
+    *,
+    series_group_id: uuid.UUID | None = None,
+    series_label: str | None = None,
+) -> dict[str, Any]:
     """把列定义入参摊平成 AprItem 字段（不含段与审计字段）。"""
     return {
         "code": code,
+        "series_group_id": series_group_id,
+        "series_label": series_label,
         "group_name": payload.group_name,
         "category": payload.category.value,
         "name_cn": payload.name_cn,
@@ -396,97 +453,13 @@ def _item_columns(payload: AprItemBase, code: str, sort_order: int) -> dict[str,
     }
 
 
-async def create_item(
-    db: AsyncSession, payload: AprItemCreate, user: User | None
-) -> dict[str, Any]:
-    await _get_section_or_404(db, payload.section_id)
-    code = payload.code
-    if code:
-        if await repo.find_item_by_code(db, payload.section_id, code) is not None:
-            raise AppException(status_code=409, message=f"列编码 {code} 在该段内已存在")
-    else:
-        code = await _generate_item_code(db, payload.section_id)
-    # 未显式给顺序时追加到段尾，避免新建列全部挤在 sort_order=0/10
-    sort_order = (
-        payload.sort_order
-        if payload.sort_order is not None
-        else await repo.max_sort_order(db, payload.section_id) + 10
-    )
-    row = AprItem(
-        section_id=payload.section_id,
-        **_item_columns(payload, code, sort_order),
-        created_by=_actor_id(user),
-        updated_by=_actor_id(user),
-    )
-    db.add(row)
-    await db.flush()
-    return _item_dict(row)
-
-
-async def bulk_create_items(
-    db: AsyncSession,
-    section_id: uuid.UUID,
-    payload: AprItemsBulkCreate,
-    user: User | None,
-) -> dict[str, Any]:
-    """从 Excel 粘贴的列定义一次性建好：段内编码查重、顺序依次追加到段尾。
-
-    任何一行的编码重复都会整体拒绝（不半截成功），便于用户改完再提交。
-    """
-    await _get_section_or_404(db, section_id)
-    taken = await repo.list_item_codes(db, section_id)
-    sort_order = await repo.max_sort_order(db, section_id)
-
-    seen: set[str] = set()
-    for index, draft in enumerate(payload.items, start=1):
-        code = draft.code
-        if not code:
-            continue
-        if code in taken or code in seen:
-            raise AppException(
-                status_code=409,
-                message=f"第 {index} 行（{draft.name_cn}）列编码 {code} 在该段内已存在",
-            )
-        seen.add(code)
-
-    rows: list[AprItem] = []
-    for draft in payload.items:
-        code = draft.code or await _generate_item_code(db, section_id)
-        while code in taken:
-            code = await _generate_item_code(db, section_id)
-        taken.add(code)
-        sort_order += 10
-        row = AprItem(
-            section_id=section_id,
-            **_item_columns(draft, code, sort_order),
-            created_by=_actor_id(user),
-            updated_by=_actor_id(user),
-        )
-        db.add(row)
-        rows.append(row)
-
-    await db.flush()
-    return {
-        "section_id": str(section_id),
-        "count": len(rows),
-        "items": [_item_dict(row) for row in rows],
+def _normalize_item_data(data: dict[str, Any]) -> dict[str, Any]:
+    """PATCH 入参的枚举转字符串；过滤非可空字段的显式 null。"""
+    data = {
+        key: value
+        for key, value in data.items()
+        if value is not None or key in _NULLABLE_ITEM_FIELDS
     }
-
-
-async def update_item(
-    db: AsyncSession,
-    item_id: uuid.UUID,
-    payload: AprItemUpdate,
-    user: User | None,
-) -> dict[str, Any]:
-    row = await _get_item_or_404(db, item_id)
-    data = payload.model_dump(exclude_unset=True)
-    if "code" in data and data["code"] and data["code"] != row.code:
-        existing = await repo.find_item_by_code(db, row.section_id, data["code"])
-        if existing is not None and existing.id != row.id:
-            raise AppException(
-                status_code=409, message=f"列编码 {data['code']} 在该段内已存在"
-            )
     if "category" in data and data["category"] is not None:
         data["category"] = data["category"].value
     if "nd_policy" in data and data["nd_policy"] is not None:
@@ -497,30 +470,195 @@ async def update_item(
             if isinstance(data["value_type"], AprValueType)
             else data["value_type"]
         )
-    # 值类型换向会改变既有值的解释口径：数值列改文字列会让历史数值失去
-    # 标准限判定；文字列改数值列会把旧文字值按「未检出」计入统计（zero
-    # 口径记 0）。两个方向都在有值时拒绝，引导新建列定义。
-    new_type = data.get("value_type")
-    if new_type is not None and new_type != row.value_type:
-        if (
-            new_type == AprValueType.TEXT.value
-            and await repo.has_numeric_values(db, item_id)
-        ):
+    return data
+
+
+async def _group_members(db: AsyncSession, row: AprItem) -> list[AprItem]:
+    """当前列所在多值字段的全部成员（按显示顺序）；单值列返回自身。"""
+    if row.series_group_id is None:
+        return [row]
+    members = await repo.list_series_members(
+        db, row.section_id, row.series_group_id
+    )
+    return members or [row]
+
+
+def _shared_config(source: AprItem, data: dict[str, Any]) -> dict[str, Any]:
+    """共享配置：现值 + 本次 PATCH 覆盖，用于整组同步与新建成员。"""
+    return {
+        field: (data[field] if field in data else getattr(source, field))
+        for field in _SHARED_ITEM_FIELDS
+    }
+
+
+def _apply_shared(
+    member: AprItem, config: dict[str, Any], actor_id: uuid.UUID | None
+) -> None:
+    for field in _SHARED_ITEM_FIELDS:
+        value = config[field]
+        if field == "quick_values":
+            value = list(value or [])
+        setattr(member, field, value)
+    member.updated_by = actor_id
+
+
+async def _ensure_type_change_allowed(
+    db: AsyncSession, members: list[AprItem], new_type: str
+) -> None:
+    """值类型换向会改变既有值的解释口径；多值字段只允许数值列。"""
+    if new_type == AprValueType.TEXT.value:
+        if len(members) > 1:
             raise AppException(
                 status_code=422,
-                message="该项已录入数值，不能改为文字型；请新建列定义。",
+                message="多值字段只支持数值列；请先删除多余取值再改文字型。",
             )
-        if (
-            new_type == AprValueType.NUMBER.value
-            and await repo.has_text_values(db, item_id)
-        ):
+        if await repo.has_numeric_values(db, members[0].id):
+            raise AppException(
+                status_code=422,
+                message="该字段已录入数值，不能改为文字型；请新建列定义。",
+            )
+        return
+    for member in members:
+        if await repo.has_text_values(db, member.id):
             raise AppException(
                 status_code=422,
                 message=(
-                    "该项已录入文字值，不能改为数值型"
+                    "该字段已录入文字值，不能改为数值型"
                     "（旧文字值会被按未检出计入统计）；请新建列定义。"
                 ),
             )
+
+
+async def _ensure_sort_order_outside_group(
+    db: AsyncSession,
+    section_id: uuid.UUID,
+    sort_order: int,
+    *,
+    exclude_id: uuid.UUID | None = None,
+) -> None:
+    """显式列顺序不能落在多值字段的两个取值之间。
+
+    录入页/汇总页按「相邻同组」切字段，导出按相邻合并表头：一条单值列插进
+    字段内部会把一个字段拆成两半，列头只剩字段名、取值名丢掉，所以直接拒绝。
+    """
+    items = [
+        item
+        for item in await repo.list_items(db, section_id)
+        if item.id != exclude_id
+    ]
+    # 新列排在 sort_order 相同的旧列之后（created_at 更大），插入点即 <= 的条数
+    position = sum(1 for item in items if item.sort_order <= sort_order)
+    if not 0 < position < len(items):
+        return
+    group_id = items[position - 1].series_group_id
+    if group_id is None or items[position].series_group_id != group_id:
+        return
+    members = [item for item in items if item.series_group_id == group_id]
+    raise AppException(
+        status_code=422,
+        message=(
+            f"列顺序 {sort_order} 落在多值字段「{members[0].name_cn}」的取值之间"
+            f"（{members[0].sort_order}–{members[-1].sort_order}）；"
+            "请改用列表里的上移/下移，或换一个列顺序。"
+        ),
+    )
+
+
+async def create_item(
+    db: AsyncSession, payload: AprItemCreate, user: User | None
+) -> dict[str, Any]:
+    """新增列定义；series_labels 非空时一次建 N 行同组字段（仅数值列）。"""
+    await _get_section_or_404(db, payload.section_id)
+    labels = list(payload.series_labels)
+    if labels and payload.value_type != AprValueType.NUMBER:
+        raise AppException(status_code=422, message="只有数值列支持多值。")
+    if labels and payload.sort_order is not None:
+        raise AppException(
+            status_code=422,
+            message="多值字段不支持指定列顺序；请创建后在列表中上移/下移整组。",
+        )
+    base_code = payload.code
+    if base_code and await repo.find_item_by_code(
+        db, payload.section_id, base_code
+    ) is not None:
+        raise AppException(
+            status_code=409, message=f"列编码 {base_code} 在该段内已存在"
+        )
+    if payload.sort_order is not None:
+        await _ensure_sort_order_outside_group(
+            db, payload.section_id, payload.sort_order
+        )
+    base_sort = (
+        payload.sort_order
+        if payload.sort_order is not None
+        else await repo.max_sort_order(db, payload.section_id) + 10
+    )
+    group_id = uuid.uuid4() if labels else None
+    rows: list[AprItem] = []
+    for index, label in enumerate(labels or [None]):
+        code = base_code if index == 0 and base_code else (
+            await _generate_item_code(db, payload.section_id)
+        )
+        row = AprItem(
+            section_id=payload.section_id,
+            **_item_columns(
+                payload,
+                code,
+                base_sort + index * 10,
+                series_group_id=group_id,
+                series_label=label,
+            ),
+            created_by=_actor_id(user),
+            updated_by=_actor_id(user),
+        )
+        db.add(row)
+        rows.append(row)
+    await db.flush()
+    return _item_dict(rows[0])
+
+
+async def update_item(
+    db: AsyncSession,
+    item_id: uuid.UUID,
+    payload: AprItemUpdate,
+    user: User | None,
+) -> dict[str, Any]:
+    """编辑列定义：共享字段同步整组；series 按期望列表对账成员。"""
+    row = await _get_item_or_404(db, item_id)
+    members = await _group_members(db, row)
+    desired = payload.series
+    data = _normalize_item_data(
+        payload.model_dump(exclude_unset=True, exclude={"series"})
+    )
+    actor = _actor_id(user)
+
+    new_code = data.get("code")
+    if new_code and new_code != row.code:
+        existing = await repo.find_item_by_code(db, row.section_id, new_code)
+        if existing is not None and existing.id != row.id:
+            raise AppException(
+                status_code=409, message=f"列编码 {new_code} 在该段内已存在"
+            )
+    new_sort = data.get("sort_order")
+    if new_sort is not None and (
+        desired is not None or row.series_group_id is not None
+    ):
+        raise AppException(
+            status_code=422,
+            message="多值字段请用列表上移/下移调整整段顺序，不要单独改列顺序。",
+        )
+    if new_sort is not None:
+        await _ensure_sort_order_outside_group(
+            db, row.section_id, new_sort, exclude_id=row.id
+        )
+
+    new_type = data.get("value_type", row.value_type)
+    if new_type != row.value_type:
+        await _ensure_type_change_allowed(db, members, new_type)
+    if desired is not None:
+        if new_type != AprValueType.NUMBER.value:
+            raise AppException(status_code=422, message="只有数值列支持多值。")
+
     # PATCH 只带单边限度时 schema 层校验不到，合并现值后兜底一次，
     # 避免落库时撞 CheckConstraint 变 500。
     _validate_limit_pairs(
@@ -529,29 +667,171 @@ async def update_item(
         oot_min=data.get("oot_min", row.oot_min),
         oot_max=data.get("oot_max", row.oot_max),
     )
-    for field, value in data.items():
-        setattr(row, field, value)
-    row.updated_by = _actor_id(user)
+
+    if desired is None:
+        config = _shared_config(row, data)
+        for member in members:
+            _apply_shared(member, config, actor)
+        if new_code and new_code != row.code:
+            row.code = new_code
+        if new_sort is not None:
+            row.sort_order = new_sort
+        await db.flush()
+        return _item_dict(row)
+
+    response = await _reconcile_series(
+        db,
+        row=row,
+        members=members,
+        desired=desired,
+        data=data,
+        new_code=new_code,
+        actor=actor,
+    )
+    return _item_dict(response)
+
+
+async def _reconcile_series(
+    db: AsyncSession,
+    *,
+    row: AprItem,
+    members: list[AprItem],
+    desired: list[Any],
+    data: dict[str, Any],
+    new_code: str | None,
+    actor: uuid.UUID | None,
+) -> AprItem:
+    """按 PATCH.series 完整期望列表对账一个多值字段。
+
+    带 id 的成员保留并改名，不带 id 的新增，未出现的删除；删除前先整单
+    校验「有值则拒绝」，避免删到一半才 422。成员数不足 2 时退化为单值列。
+    """
+    current_by_id = {member.id: member for member in members}
+    desired_ids = [spec.id for spec in desired if spec.id is not None]
+    for member_id in desired_ids:
+        if member_id not in current_by_id:
+            raise AppException(
+                status_code=422,
+                message="series 里包含不属于该多值字段的取值 id。",
+            )
+    kept_ids = set(desired_ids)
+    if new_code and row.id not in kept_ids:
+        raise AppException(
+            status_code=422,
+            message="不能删除当前列的同时修改列编码。",
+        )
+    if len(desired) == 1 and desired[0].id is None:
+        raise AppException(
+            status_code=422,
+            message="多值字段至少需要 2 个取值；单值请保留原列。",
+        )
+    removed = [member for member in members if member.id not in kept_ids]
+    for member in removed:
+        if await repo.count_values_of_item(db, member.id) > 0:
+            label = member.series_label or member.name_cn
+            raise AppException(
+                status_code=422,
+                message=(
+                    f"取值「{label}」已录入数据，不能删除；"
+                    "请先清空该取值的数据。"
+                ),
+            )
+
+    # 先取当前整段顺序，避免后面新增成员 autoflush 后又出现在查询结果里。
+    current_items = await repo.list_items(db, row.section_id)
+    group_ids = {member.id for member in members}
+    position = next(
+        (
+            index
+            for index, item in enumerate(current_items)
+            if item.id in group_ids
+        ),
+        len(current_items),
+    )
+
+    group_id = row.series_group_id or uuid.uuid4()
+    single = len(desired) == 1
+    config = _shared_config(row, data)
+    config["quick_values"] = list(config["quick_values"] or [])
+    used_codes = await repo.list_item_codes(db, row.section_id)
+    # 取值名改走两段式：唯一索引 uq_qa_apr_items_series_label 是语句级校验，
+    # 一次请求里把「最低/最高」对调时，第一条 UPDATE 就会撞上另一行当前的名字。
+    # 先把要改名的成员腾成临时唯一值并 flush，再在下面写最终名字。
+    renaming = [
+        current_by_id[spec.id]
+        for spec in desired
+        if spec.id is not None and current_by_id[spec.id].series_label != spec.label
+    ]
+    for member in renaming:
+        member.series_label = f"~{uuid.uuid4().hex[:12]}"
+    if renaming:
+        await db.flush()
+    desired_members: list[AprItem] = []
+    for spec in desired:
+        if spec.id is not None:
+            member = current_by_id[spec.id]
+            _apply_shared(member, config, actor)
+            member.series_group_id = None if single else group_id
+            member.series_label = None if single else spec.label
+            if member.id == row.id and new_code:
+                member.code = new_code
+                used_codes.add(new_code)
+            desired_members.append(member)
+            continue
+        code = await _generate_item_code(db, row.section_id)
+        while code in used_codes:
+            code = await _generate_item_code(db, row.section_id)
+        used_codes.add(code)
+        member = AprItem(
+            section_id=row.section_id,
+            code=code,
+            series_group_id=group_id,
+            series_label=spec.label,
+            sort_order=0,
+            **config,
+            created_by=actor,
+            updated_by=actor,
+        )
+        db.add(member)
+        desired_members.append(member)
+
+    for member in removed:
+        member.is_deleted = True
+        member.updated_by = actor
+
+    remaining = [
+        item
+        for item in current_items
+        if item.id not in group_ids
+        and item.id not in {member.id for member in desired_members}
+    ]
+    ordered = remaining[:position] + desired_members + remaining[position:]
+    for index, item in enumerate(ordered, start=1):
+        sort_order = index * 10
+        if item.sort_order == sort_order:
+            continue  # 顺序没变就别碰审计字段，否则改一个字段会把整段都标成本人修改
+        item.sort_order = sort_order
+        item.updated_by = actor
     await db.flush()
-    return _item_dict(row)
+    return desired_members[0]
 
 
 async def delete_item(
     db: AsyncSession, item_id: uuid.UUID, user: User | None
 ) -> dict[str, Any]:
-    """有历史值时转为停用（保历史可解释），无值时软删。
-
-    已锁定年度的历史展示由锁定快照负责，这里的停用/删除只影响后续年度的
-    录入与实时视图，不会改变定稿年度的样子。
-    """
+    """整组删除：任一成员有历史值则整组停用，否则整组软删。"""
     row = await _get_item_or_404(db, item_id)
-    if await repo.count_values_of_item(db, item_id) > 0:
-        row.is_active = False
-        row.updated_by = _actor_id(user)
-        await db.flush()
-        return _item_dict(row)
-    row.is_deleted = True
-    row.updated_by = _actor_id(user)
+    members = await _group_members(db, row)
+    has_values = (
+        await repo.count_values_of_items(db, [member.id for member in members])
+        > 0
+    )
+    for member in members:
+        if has_values:
+            member.is_active = False
+        else:
+            member.is_deleted = True
+        member.updated_by = _actor_id(user)
     await db.flush()
     return _item_dict(row)
 
@@ -584,8 +864,16 @@ async def copy_template(
         db.add(new_section)
         await db.flush()
         copied_sections += 1
+        group_id_map: dict[uuid.UUID, uuid.UUID] = {}
         for i in await repo.list_items(db, s.id):
-            db.add(_clone_item_row(i, section_id=new_section.id, actor_id=actor))
+            db.add(
+                _clone_item_row(
+                    i,
+                    section_id=new_section.id,
+                    actor_id=actor,
+                    group_id_map=group_id_map,
+                )
+            )
             copied_items += 1
     await db.flush()
     return {
@@ -635,8 +923,16 @@ async def copy_section(
         ) from None
     source_items = await repo.list_items(db, section_id)
     items_to_copy = [i for i in source_items if i.is_active]
+    group_id_map: dict[uuid.UUID, uuid.UUID] = {}
     for i in items_to_copy:
-        db.add(_clone_item_row(i, section_id=new_section.id, actor_id=actor))
+        db.add(
+            _clone_item_row(
+                i,
+                section_id=new_section.id,
+                actor_id=actor,
+                group_id_map=group_id_map,
+            )
+        )
     await db.flush()
     return {
         "section": _section_dict(new_section),
@@ -677,6 +973,18 @@ async def reorder_items(
             ),
         )
     by_id = {i.id: i for i in items}
+    # 多值字段的成员必须作为一个连续块移动，否则前端按相邻成员分组会拆散。
+    group_positions: dict[uuid.UUID, list[int]] = {}
+    for position, item_id in enumerate(payload.item_ids):
+        group_id = by_id[item_id].series_group_id
+        if group_id is not None:
+            group_positions.setdefault(group_id, []).append(position)
+    for positions in group_positions.values():
+        if positions != list(range(positions[0], positions[0] + len(positions))):
+            raise AppException(
+                status_code=422,
+                message="同一多值字段的取值列必须相邻；请整体上移/下移该字段。",
+            )
     for position, item_id in enumerate(payload.item_ids):
         row = by_id[item_id]
         row.sort_order = (position + 1) * 10

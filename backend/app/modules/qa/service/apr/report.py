@@ -26,9 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException
 from app.modules.qa.models import AprValueType
 from app.modules.qa.repository import apr as repo
-from app.modules.qa.service.apr.analysis import build_trend_points, compute_column_stats
+from app.modules.qa.service.apr.analysis import (
+    _group_items,
+    build_series_payload,
+    compute_column_stats,
+)
 from app.modules.qa.service.apr.common import (
-    _display_name,
     _get_section_or_404,
     _item_precision,
 )
@@ -136,28 +139,71 @@ def _range_text(item: dict[str, Any], prec: int, unit: str) -> str:
     return str(item.get("spec_text") or "—")
 
 
+def _iter_series_points(series: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把 N 个取值的点摊平成一维（均值/未检出统计用）。"""
+    return [
+        point
+        for entry in series
+        for point in (entry.get("points") or [])
+        if point is not None
+    ]
+
+
+def _series_points(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """把 payload 的 series（多值）或 points（文字/旧单值）摊平成点列表。"""
+    return _iter_series_points(item.get("series") or [])
+
+
 def build_report_rows(
     items: list[dict[str, Any]], *, product: str
 ) -> list[dict[str, Any]]:
-    """把段内各列的年度数据点分类成模板渲染行（纯函数，图与 docx 无关）。
+    """把段内各字段的年度数据点分类成模板渲染行（纯函数，图与 docx 无关）。
 
     items 每项：{id, code, name_cn, value_type, unit, spec_text, spec_min,
-    spec_max, stat_precision, points: [(批号标签, 数值或文字结果)]}；
-    数值列的文字点（未检出等）按 0 进统计（exclude 口径的行由加载侧过滤）。
-    输出行：t1=常数结论（文字项/恒值数值项）、t2=均值+极值+CPK（photo 由
-    渲染层补）。无数据点的列跳过。
+    spec_max, stat_precision, series?: [{label, points}], points?: [(标签, 值)],
+    stats?}。多值字段的 series 已按 x 轴对齐，stats 是合并样本的统计；没有
+    stats 时用 series 点现算（测试/旧调用）。多值字段即使恒值也走 t2，
+    保证 Word 里始终有 N 条曲线；单值恒值仍走 t1。
     """
     rows: list[dict[str, Any]] = []
     for item in items:
-        points: list[tuple[str, float | str]] = item.get("points") or []
-        if not points:
-            continue
-        name = _display_name(str(item["name_cn"]), str(item.get("code") or ""))
+        name = str(item["name_cn"])
         prec = _item_precision(item)
         unit = str(item.get("unit") or "")
+        series = item.get("series") or []
+        if series:
+            points = _series_points(item)
+            values = [float(point["value"]) for point in points]
+            nd_texts = [
+                str(point["text"])
+                for point in points
+                if point.get("nd") and point.get("text")
+            ]
+            stats = item.get("stats") or compute_column_stats(
+                values,
+                spec_min=item.get("spec_min"),
+                spec_max=item.get("spec_max"),
+            )
+        else:
+            points = item.get("points") or []
+            values = [
+                float(v) if not isinstance(v, str) else 0.0 for _, v in points
+            ]
+            nd_texts = [str(v) for _, v in points if isinstance(v, str)]
+            if not points:
+                continue
+            stats = item.get("stats") or compute_column_stats(
+                values,
+                spec_min=item.get("spec_min"),
+                spec_max=item.get("spec_max"),
+            )
+        if not points:
+            continue
+        if not values and not nd_texts:
+            continue
 
         if item.get("value_type") != "number":
-            # 文字项：结论句写最常出现的文字结果
+            # 文字项只可能是单值；结论句写最常出现的文字结果。
             const = Counter(v for _, v in points).most_common(1)[0][0]
             rows.append(
                 {
@@ -171,13 +217,9 @@ def build_report_rows(
             )
             continue
 
-        values = [float(v) if not isinstance(v, str) else 0.0 for _, v in points]
-        nd_texts = [v for _, v in points if isinstance(v, str)]
-        stats = compute_column_stats(
-            values, spec_min=item.get("spec_min"), spec_max=item.get("spec_max")
-        )
         range_ = _range_text(item, prec, unit)
-        if stats["max"] == stats["min"]:
+        is_multi = bool(item.get("series_group_id")) or len(series) > 1
+        if stats.get("max") == stats.get("min") and not is_multi:
             # 恒值数值项：免图，结论句直接写结果值；全列未检出（按 0 计）时
             # 写原文（如 未检出），与下面 t2 最小值的处理同口径。
             const = (
@@ -196,9 +238,8 @@ def build_report_rows(
                 }
             )
             continue
-        # 最小值为 0 且列有未检出文字：按原始文字展示（如 未检出/<1）
         if nd_texts and stats["min"] == 0.0:
-            min_text: str = str(nd_texts[0])
+            min_text: str = nd_texts[0]
         else:
             min_text = _fmt(stats["min"], prec, unit)
         cpk = stats.get("cpk")
@@ -220,39 +261,70 @@ def build_report_rows(
 
 
 def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
-    """单列趋势图（版式复刻 qa_year_review charts.py）。"""
+    """字段趋势图：多值字段画 N 条曲线，标准/OOT/均值线各一套。"""
     import matplotlib.pyplot as plt
     from matplotlib.ticker import FuncFormatter
 
-    name = _display_name(str(item["name_cn"]), str(item.get("code") or ""))
+    name = str(item["name_cn"])
     prec = _item_precision(item)
     unit = str(item.get("unit") or "")
-    labels = [label for label, _ in item["points"]]
-    values = [0.0 if isinstance(v, str) else float(v) for _, v in item["points"]]
-    nd_texts = [v for _, v in item["points"] if isinstance(v, str)]
+    categories = item.get("categories") or []
+    series = item.get("series") or []
+    labels = [
+        (
+            f"{category['batch_no']}·{category['row_seq']}"
+            if category.get("row_seq", 1) > 1
+            else str(category.get("batch_no") or "")
+        )
+        for category in categories
+    ]
     x_axis = list(range(len(labels)))
-    avg = sum(values) / len(values)
+    stats = item.get("stats") or {}
+    avg = stats.get("mean")
+    if avg is None:
+        all_values = [
+            float(point["value"]) for point in _iter_series_points(series)
+        ]
+        avg = sum(all_values) / len(all_values) if all_values else 0.0
+    nd_texts = [
+        str(point["text"])
+        for point in _iter_series_points(series)
+        if point.get("nd") and point.get("text")
+    ]
     spec_min, spec_max = item.get("spec_min"), item.get("spec_max")
     oot_min, oot_max = item.get("oot_min"), item.get("oot_max")
 
     fig, ax = plt.subplots(figsize=_FIG_SIZE, constrained_layout=True)
-    # 数据线：深蓝 1 磅（图例只列标准/平均值/OOT，不含数据线）
-    ax.plot(x_axis, values, marker="o", markersize=3, linewidth=1, color=_DATA_COLOR)
+    for entry in series:
+        points = entry.get("points") or []
+        values = [
+            float(point["value"]) if point is not None else None
+            for point in points
+        ]
+        ax.plot(
+            x_axis,
+            # matplotlib 支持 None 表示断点，但类型存根只收 float。
+            values,  # type: ignore[arg-type]
+            marker="o",
+            markersize=3,
+            linewidth=1,
+            color=_DATA_COLOR,
+        )
 
-    legend_entries: list[tuple[float, Any, str]] = []
+    limit_entries: list[tuple[float, Any, str]] = []
     # 平均值线：黑 0.25 磅；均值恰为 0 且列有未检出文字时按文字展示
-    avg_s = _fmt(avg, prec, unit) if avg != 0 or not nd_texts else str(nd_texts[0])
+    avg_s = _fmt(avg, prec, unit) if avg != 0 or not nd_texts else nd_texts[0]
     avg_line = ax.axhline(y=avg, color=_AVG_COLOR, linewidth=0.25)
-    legend_entries.append((avg, avg_line, f"平均值={avg_s}"))
+    limit_entries.append((avg, avg_line, f"平均值={avg_s}"))
     # 标准上/下限：红 2 磅；只有上限时 y 轴从 0 起（杂质类列惯例）
     if spec_max is not None:
         line = ax.axhline(y=float(spec_max), color=_SPEC_COLOR, linewidth=2)
-        legend_entries.append(
+        limit_entries.append(
             (float(spec_max), line, f"标准上限={spec_max:.{prec}f}{unit}")
         )
     if spec_min is not None:
         line = ax.axhline(y=float(spec_min), color=_SPEC_COLOR, linewidth=2)
-        legend_entries.append(
+        limit_entries.append(
             (float(spec_min), line, f"标准下限={spec_min:.{prec}f}{unit}")
         )
     else:
@@ -260,34 +332,37 @@ def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
     # OOT/警戒线：棕 1.5 磅
     if oot_max is not None:
         line = ax.axhline(y=float(oot_max), color=_OOT_COLOR, linewidth=1.5)
-        legend_entries.append(
+        limit_entries.append(
             (float(oot_max), line, f"OOT上限={oot_max:.{prec}f}{unit}")
         )
     if oot_min is not None:
         line = ax.axhline(y=float(oot_min), color=_OOT_COLOR, linewidth=1.5)
-        legend_entries.append(
+        limit_entries.append(
             (float(oot_min), line, f"OOT下限={oot_min:.{prec}f}{unit}")
         )
 
     ax.set_title(f"{name}趋势图", fontsize=18, fontweight="bold")
     ax.set_xlabel("批号", fontsize=11, fontweight="bold")
-    ax.set_ylabel(name, fontsize=11, fontweight="bold")
+    # 单位跟在 Y 轴标签后（如「培养温度℃」），刻度只留数字，避免每个刻度重复单位。
+    ax.set_ylabel(f"{name}{unit}" if unit else name, fontsize=11, fontweight="bold")
     ax.tick_params(axis="y", labelsize=10)
     ax.tick_params(axis="x", labelsize=9)
-    # y 轴刻度统一拼单位；% 列加一位精度是既有约定
+    # 刻度只显示数值；% 列加一位精度是既有约定，单位已放到 Y 轴标签上。
     decimals = prec + 1 if unit == "%" else prec
     ax.yaxis.set_major_formatter(
-        FuncFormatter(lambda x, _p: f"{x:.{decimals}f}{unit}")
+        FuncFormatter(lambda x, _p: f"{x:.{decimals}f}")
     )
     ax.set_xticks(x_axis)
     # ha=center 让竖排批号中线正对刻度（ha=right 会整体左偏约一个字高）
     ax.set_xticklabels(labels, rotation=90, ha="center")
 
-    # 图例：右侧外置、按限值自上而下、文字颜色与线一致
-    legend_entries.sort(key=lambda e: e[0], reverse=True)
+    # 图例：右侧外置，只列限值/均值；多值的数据线不列「最低/最高」等取值名。
+    legend_entries = sorted(
+        limit_entries, key=lambda entry: entry[0], reverse=True
+    )
     legend = fig.legend(
-        [e[1] for e in legend_entries],
-        [e[2] for e in legend_entries],
+        [entry[1] for entry in legend_entries],
+        [entry[2] for entry in legend_entries],
         loc="outside right center",
         fontsize=_LEGEND_FONTSIZE,
         frameon=False,
@@ -298,7 +373,7 @@ def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
     from matplotlib.lines import Line2D
 
     for handle, text in zip(legend.legend_handles, legend.get_texts()):
-        # 图例句柄静态类型是 Artist：这里全是水平线，收窄后取颜色
+        # 图例句柄静态类型是 Artist：这里全是线，收窄后取颜色
         if isinstance(handle, Line2D):
             text.set_color(handle.get_color())
 
@@ -400,54 +475,42 @@ async def build_section_report(
             text_cells.setdefault(item_id, {})[(batch_no, row_seq)] = value
 
     payload_items: list[dict[str, Any]] = []
-    for item in items:
-        item_id = uuid.UUID(item["id"])
-        if item["value_type"] == AprValueType.NUMBER.value:
-            series = await repo.load_numeric_series(db, item_id, year=year)
-            trend_points, _values, _nd = build_trend_points(
-                series,
-                nd_policy=item["nd_policy"],
-                spec_min=item["spec_min"],
-                spec_max=item["spec_max"],
-                oot_min=item["oot_min"],
-                oot_max=item["oot_max"],
+    # 多值字段按字段组装一个 payload：一张图 N 条曲线、一套合并统计；
+    # 文字列只可能是单值，仍走原来的 points。
+    for group in _group_items(items):
+        anchor = group[0]
+        item_id = uuid.UUID(anchor["id"])
+        payload: dict[str, Any] = {
+            "id": anchor["id"],
+            "code": anchor["code"],
+            "series_group_id": anchor.get("series_group_id"),
+            "name_cn": (
+                f"{anchor['name_cn']}（停用）"
+                if not anchor["is_active"]
+                else anchor["name_cn"]
+            ),
+            "value_type": anchor["value_type"],
+            "unit": anchor["unit"],
+            "spec_text": anchor["spec_text"],
+            "spec_min": anchor["spec_min"],
+            "spec_max": anchor["spec_max"],
+            "oot_min": anchor["oot_min"],
+            "oot_max": anchor["oot_max"],
+            "stat_precision": anchor["stat_precision"],
+        }
+        if anchor["value_type"] == AprValueType.NUMBER.value:
+            categories, series, stats = await build_series_payload(
+                db, group, year=year
             )
-            # 标签规则与前端 AprTrendChart 一致：row_seq>1 拼「批号·行号」；
-            # ND 点带原文（build_report_rows 按口径映 0 并用于最小值展示）
-            points: list[tuple[str, float | str]] = [
-                (
-                    (
-                        f"{p['batch_no']}·{p['row_seq']}"
-                        if p["row_seq"] > 1
-                        else p["batch_no"]
-                    ),
-                    p["text"] if p["nd"] else p["value"],
-                )
-                for p in trend_points
-            ]
+            payload["categories"] = categories
+            payload["series"] = series
+            payload["stats"] = stats
         else:
             cells = text_cells.get(item_id, {})
-            points = [(label, v) for (label, _rs), v in sorted(cells.items())]
-        payload_items.append(
-            {
-                "id": item["id"],
-                "code": item["code"],
-                "name_cn": (
-                    f"{item['name_cn']}（停用）"
-                    if not item["is_active"]
-                    else item["name_cn"]
-                ),
-                "value_type": item["value_type"],
-                "unit": item["unit"],
-                "spec_text": item["spec_text"],
-                "spec_min": item["spec_min"],
-                "spec_max": item["spec_max"],
-                "oot_min": item["oot_min"],
-                "oot_max": item["oot_max"],
-                "stat_precision": item["stat_precision"],
-                "points": points,
-            }
-        )
+            payload["points"] = [
+                (label, value) for (label, _rs), value in sorted(cells.items())
+            ]
+        payload_items.append(payload)
     content = await asyncio.to_thread(
         _render_report_sync, payload_items, product["name"]
     )

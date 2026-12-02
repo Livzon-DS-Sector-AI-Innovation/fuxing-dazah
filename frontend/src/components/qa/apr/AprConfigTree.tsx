@@ -24,6 +24,7 @@ import {
   DATA_KIND_DOT,
   DATA_KIND_LABEL,
 } from './AprConfigShared'
+import { groupSeriesItems } from './AprEntryShared'
 
 interface AprConfigTreeProps {
   products: AprProduct[]
@@ -183,7 +184,7 @@ export function AprConfigTree(props: AprConfigTreeProps) {
                     {sectionCount === 0 ? (
                       <span style={{ color: 'var(--color-warning)' }}>未配置</span>
                     ) : (
-                      `${sectionCount} 段 / ${itemCount} 列`
+                      `${sectionCount} 段 / ${itemCount} 字段`
                     )}
                   </span>
                   <Dropdown menu={productMenu} trigger={['click']} placement="bottomRight">
@@ -210,7 +211,7 @@ export function AprConfigTree(props: AprConfigTreeProps) {
                     ) : (
                       sections.map((section) => {
                         const active = section.id === selectedSectionId
-                        const itemTotal = section.items?.length ?? 0
+                        const itemTotal = groupSeriesItems(section.items ?? []).length
                         const sectionMenu: MenuProps = {
                           items: [
                             { key: 'edit', label: '编辑段', icon: <EditOutlined /> },
@@ -264,9 +265,9 @@ export function AprConfigTree(props: AprConfigTreeProps) {
                             )}
                             <span
                               className={AprChromeStyles.railCount}
-                              title={`${itemTotal} 个列定义`}
+                              title={`${itemTotal} 个字段`}
                             >
-                              {itemTotal} 列
+                              {itemTotal} 字段
                             </span>
                             <Dropdown menu={sectionMenu} trigger={['click']} placement="bottomRight">
                               <button

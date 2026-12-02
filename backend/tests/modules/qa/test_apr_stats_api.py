@@ -254,17 +254,6 @@ async def test_item_stat_precision_roundtrip() -> None:
             f"/api/v1/qa/apr/items/{item['id']}", json={"stat_precision": 7}
         )
         assert resp.status_code == 422
-        # 批量建列透传
-        resp = await ac.post(
-            f"/api/v1/qa/apr/sections/{section['id']}/items/bulk",
-            json={
-                "items": [
-                    {"name_cn": "残留溶剂", "category": "test", "stat_precision": 0}
-                ]
-            },
-        )
-        assert resp.status_code == 201, resp.text
-        assert resp.json()["data"]["items"][0]["stat_precision"] == 0
 
 
 # ───────────────────── 统计口径（CPK 家族） ─────────────────────
@@ -862,3 +851,77 @@ def test_report_row_classification_and_formatting() -> None:
     assert varying_row["min"] == "未检出"
     assert isinstance(varying_row["cpk"], float)
     assert varying_row["cpk_level"] in {"特优", "优", "良", "一般", "差"}
+
+
+def test_build_report_rows_multi_series_uses_merged_stats() -> None:
+    """多值字段 Word 只出一行/一张图：test_name 用字段名，统计用合并样本。"""
+    from app.modules.qa.service.apr.report import build_report_rows
+
+    items = [
+        {
+            "id": "anchor",
+            "code": "temp",
+            "series_group_id": "group-1",
+            "name_cn": "培养温度",
+            "value_type": "number",
+            "unit": "℃",
+            "spec_text": "26-28℃",
+            "spec_min": 26.0,
+            "spec_max": 28.0,
+            "stat_precision": 2,
+            "categories": [
+                {
+                    "batch_id": "b1",
+                    "batch_no": "KA2501001",
+                    "seq": 1,
+                    "year": 2025,
+                    "row_seq": 1,
+                }
+            ],
+            "series": [
+                {
+                    "item_id": "low",
+                    "label": "最低",
+                    "points": [
+                        {
+                            "value": 26.8,
+                            "nd": False,
+                            "text": None,
+                            "status": "normal",
+                        }
+                    ],
+                },
+                {
+                    "item_id": "high",
+                    "label": "最高",
+                    "points": [
+                        {
+                            "value": 27.2,
+                            "nd": False,
+                            "text": None,
+                            "status": "normal",
+                        }
+                    ],
+                },
+            ],
+            "stats": {
+                "count": 2,
+                "mean": 27.0,
+                "max": 27.2,
+                "min": 26.8,
+                "stdev": 0.2828,
+                "cpk": 1.18,
+                "cpk_level": "良",
+            },
+        }
+    ]
+    rows = build_report_rows(items, product="卡那霉素")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["tpl"] == "t2"
+    assert row["test_name"] == "培养温度"
+    assert row["avg"] == "27.00℃"
+    assert row["max"] == "27.20℃"
+    assert row["min"] == "26.80℃"
+    assert row["cpk"] == 1.18
+    assert row["range"] == "26.00℃~28.00℃"

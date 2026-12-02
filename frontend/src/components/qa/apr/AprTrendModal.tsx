@@ -54,6 +54,9 @@ export function AprTrendModal({
             <AprMeta
               items={[
                 item.unit,
+                trend && trend.series.length > 1
+                  ? `取值：${trend.series.map((entry) => entry.label).join(' / ')}`
+                  : false,
                 item.spec_text ? `标准 ${item.spec_text}` : false,
                 item.oot_min != null || item.oot_max != null ? '含 OOT 预警限' : false,
               ]}
@@ -70,7 +73,7 @@ export function AprTrendModal({
           </div>
           <AprTrendChart trend={trend} loading={loading} error={error} height={440} />
           <p className={AprChromeStyles.trendHint}>
-            {trend && trend.points.length > 15
+            {trend && trend.categories.length > 15
               ? '横轴只标出部分批号；悬停任意点查看完整批号与数值，拖拽下方滑块可缩放区间。'
               : '横轴只标出部分批号；悬停任意点查看完整批号与数值。'}
           </p>
