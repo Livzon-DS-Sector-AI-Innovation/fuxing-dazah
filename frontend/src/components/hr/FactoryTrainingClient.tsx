@@ -15,6 +15,7 @@ import {
   App,
   Button,
   Card,
+  Checkbox,
   Col,
   DatePicker,
   Descriptions,
@@ -61,6 +62,8 @@ import type {
 } from '@/types/hr/factoryTraining'
 
 const PAGE_SIZE = 50
+// 一级名单可带出的角色分类（与后端 ROLE_* 常量对应，默认全部）
+const ROLE_OPTIONS = ['一级培训师', '部门负责人', '安全员']
 
 interface RosterPersonOption {
   employee_number: string
@@ -182,6 +185,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       year: yearProp ?? dayjs().year(),
       initiator_department: undefined,
       level1_all_departments: suggested,
+      include_roles: [...ROLE_OPTIONS],
     })
     setCreateOpen(true)
   }
@@ -193,6 +197,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       const res = await createFactoryBatch({
         year: values.year,
         plan_item_id: createItem?.id ?? null,
+        include_roles: values.include_roles ?? null,
         subject: values.subject.trim(),
         initiator_department: values.initiator_department,
         level1_date: values.level1_date ? values.level1_date.format('YYYY-MM-DD') : null,
@@ -508,6 +513,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       subject: item.content_and_textbook || undefined,
       level1_date: item.confirm_date ? dayjs(item.confirm_date) : undefined,
       level1_all_departments: suggested.filter((d) => !!d),
+      include_roles: [...ROLE_OPTIONS],
     })
     setCreateOpen(true)
   }
@@ -784,6 +790,12 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
               options={departments.map((d) => ({ label: d, value: d }))}
               onChange={handleInitiatorChange}
             />
+          </Form.Item>
+          <Form.Item
+            name="include_roles"
+            label="一级名单带出的角色（按分类取舍，避免一股脑全带）"
+          >
+            <Checkbox.Group options={ROLE_OPTIONS.map((r) => ({ label: r, value: r }))} />
           </Form.Item>
           <Form.Item
             name="level1_all_departments"

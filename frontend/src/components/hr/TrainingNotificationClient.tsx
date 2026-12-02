@@ -7,6 +7,7 @@ import {
   App,
   Button,
   Card,
+  Checkbox,
   DatePicker,
   Form,
   Input,
@@ -303,6 +304,7 @@ export default function TrainingNotificationClient() {
         const res = await previewFactoryLevel1Roster({
           initiator_department: initiator,
           level1_all_departments: form.getFieldValue('level1_all_departments') || [],
+          include_roles: form.getFieldValue('include_roles') ?? null,
         })
         // 后端已按工号去重并剔除离职/病假等不可出席状态；再补 status 字段以复用下游逻辑
         applyRoster(res.rows.map((e) => ({ ...e, status: '在职' })))
@@ -1056,6 +1058,20 @@ export default function TrainingNotificationClient() {
                   </Link>
                 }
               />
+              <Form.Item
+                name="include_roles"
+                label="一级名单带出的角色（按分类取舍）"
+                initialValue={['一级培训师', '部门负责人', '安全员']}
+                className="mb-4"
+              >
+                <Checkbox.Group
+                  options={['一级培训师', '部门负责人', '安全员'].map((r) => ({ label: r, value: r }))}
+                  onChange={() => {
+                    const depts: string[] = form.getFieldValue('trainee_departments') || []
+                    if (depts.includes('厂级')) loadEmployees(depts)
+                  }}
+                />
+              </Form.Item>
               <Form.Item
                 name="level1_all_departments"
                 label="全员参加一级培训的部门（其余部门走二级转训）"

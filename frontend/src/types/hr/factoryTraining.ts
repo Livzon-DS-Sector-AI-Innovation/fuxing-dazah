@@ -29,6 +29,7 @@ export interface FactoryTrainingBatch {
   initiator_department: string
   level1_date: string | null
   level1_all_departments: string[]
+  level1_include_roles: string[] | null
   level1_roster: FactoryLevel1RosterRow[]
   level1_meta: {
     warnings?: string[]
@@ -69,6 +70,7 @@ export interface FactoryCoverageResult {
 export interface FactoryBatchCreateInput {
   year: number
   plan_item_id?: string | null
+  include_roles?: string[] | null
   subject: string
   initiator_department: string
   level1_date?: string | null
@@ -78,6 +80,7 @@ export interface FactoryBatchCreateInput {
 
 export interface FactoryBatchUpdateInput {
   year?: number
+  include_roles?: string[] | null
   subject?: string
   initiator_department?: string
   level1_date?: string | null

@@ -143,8 +143,13 @@ async def compute_level1_roster(
     *,
     initiator_department: str,
     level1_all_departments: list[str],
+    include_roles: list[str] | None = None,
 ) -> dict[str, Any]:
     """合成一级培训名单（不落库），同时给出部门两级归属与建议勾选部门。
+
+    include_roles：要带出的角色分类（ROLE_HEAD/ROLE_SAFETY/ROLE_TRAINER 子集），
+    None = 全部三类；只决定哪些角色人进一级名单，dept_plan 的部门两级归属
+    不受影响（有培训师的部门仍走二级转训）。
 
     返回 {
       rows: [{employee_number,name,department,roles,reasons}]（按部门+工号排序、已去重）,
@@ -196,16 +201,18 @@ async def compute_level1_roster(
         if not members and dept != initiator_department:
             warnings.append(f"勾选部门「{dept}」在培训名单中没有在职人员（部门名是否与名单一致？）")
 
-    # 3) 三类角色（跨部门带人：负责人/安全员/培训师按配置部门解析）
+    # 3) 角色人（跨部门带人：负责人/安全员/培训师按配置部门解析）；
+    #    分类可勾选（include_roles），未勾的分类不带入名单
+    included = set(include_roles) if include_roles is not None else {ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER}
     trainer_by_dept: dict[str, list[str]] = {}
     for dept in sorted(set(role_config) | set(fallback)):
         dept_roles = role_config.get(dept, {})
         trainers = list(dept_roles.get(ROLE_TRAINER, [])) or list(fallback.get(dept, []))
         trainer_by_dept[dept] = trainers
         role_specs = [
-            (ROLE_TRAINER, trainers),
-            (ROLE_HEAD, dept_roles.get(ROLE_HEAD, [])),
-            (ROLE_SAFETY, dept_roles.get(ROLE_SAFETY, [])),
+            (ROLE_TRAINER, trainers if ROLE_TRAINER in included else []),
+            (ROLE_HEAD, dept_roles.get(ROLE_HEAD, []) if ROLE_HEAD in included else []),
+            (ROLE_SAFETY, dept_roles.get(ROLE_SAFETY, []) if ROLE_SAFETY in included else []),
         ]
         for role, names in role_specs:
             for name in names:

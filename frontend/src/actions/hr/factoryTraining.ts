@@ -28,6 +28,7 @@ export async function fetchFactoryLevel1Suggestions(): Promise<{
 export async function previewFactoryLevel1Roster(params: {
   initiator_department: string
   level1_all_departments?: string[]
+  include_roles?: string[] | null
 }): Promise<FactoryLevel1RosterResult> {
   const res = await fetchHrApi<{ code: number; data: FactoryLevel1RosterResult }>(
     '/hr/factory-training/level1-roster',
@@ -36,6 +37,7 @@ export async function previewFactoryLevel1Roster(params: {
       body: JSON.stringify({
         initiator_department: params.initiator_department,
         level1_all_departments: params.level1_all_departments || [],
+        include_roles: params.include_roles ?? null,
       }),
       errorMessage: '合成一级名单失败',
     },

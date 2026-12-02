@@ -215,6 +215,60 @@ class TestComputeLevel1Roster:
         assert result["dept_plan"][d]["trainers"] == [trainer.name]
 
 
+# ─── 角色分类勾选 ───
+
+
+class TestIncludeRoles:
+    async def test_include_roles_subset_filters_roster(self, db_session: AsyncSession):
+        """勾选部分角色分类：未勾选的分类人不进一级名单；不传=三类全带。"""
+        d_train, d_head_dept, d_init = _unique_dept("发酵"), _unique_dept("质保"), _unique_dept("菌种")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        head = await _add_profile(db_session, name=f"负责人{_rand()}", department=d_head_dept)
+        safety = await _add_profile(db_session, name=f"安全员{_rand()}", department=d_head_dept)
+        await _add_role_config(
+            db_session, display_department=d_train, trainer=trainer.name,
+        )
+        await _add_role_config(
+            db_session, display_department=d_head_dept, head=head.name, safety=safety.name,
+        )
+
+        result = await compute_level1_roster(
+            db_session, initiator_department=d_init, level1_all_departments=[],
+            include_roles=["部门负责人"],
+        )
+        numbers = _rows_by_number(result["rows"])
+        assert head.employee_number in numbers
+        assert trainer.employee_number not in numbers   # 未勾选一级培训师
+        assert safety.employee_number not in numbers    # 未勾选安全员
+        # dept_plan 不受影响：有培训师的部门仍走二级
+        assert result["dept_plan"][d_train]["mode"] == "level2"
+
+    async def test_batch_persists_include_roles_and_refresh_keeps(
+        self, db_session: AsyncSession, client
+    ):
+        """创建批次存角色分类；刷新快照仍按存储的分类合成。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"年度培训{_rand()}",
+            "initiator_department": d_init,
+            "include_roles": ["部门负责人"],
+        })
+        assert res.status_code == 201, res.text
+        data = res.json()["data"]
+        assert data["level1_include_roles"] == ["部门负责人"]
+        numbers = _rows_by_number(data["level1_roster"])
+        assert trainer.employee_number not in numbers
+
+        refreshed = (await client.post(
+            f"/api/v1/hr/factory-training/batches/{data['id']}/roster/refresh"
+        )).json()["data"]
+        assert refreshed["level1_include_roles"] == ["部门负责人"]
+        assert trainer.employee_number not in _rows_by_number(refreshed["level1_roster"])
+
+
 # ─── 手动补充合并 ───
 
 

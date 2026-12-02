@@ -23,6 +23,9 @@ from app.core.exceptions import ForbiddenException
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.factory_training_service import (
+    ROLE_HEAD,
+    ROLE_SAFETY,
+    ROLE_TRAINER,
     apply_extras,
     compute_coverage,
     compute_level1_roster,
@@ -48,11 +51,13 @@ class Level1RosterPreviewBody(BaseModel):
 
     initiator_department: str = Field(..., description="发起（主办）部门")
     level1_all_departments: list[str] = Field(default_factory=list, description="全员参加一级的部门")
+    include_roles: list[str] | None = Field(None, description="带出的角色分类（部门负责人/安全员/一级培训师）；null=全部三类")
 
 
 class FactoryBatchCreateBody(BaseModel):
     year: int = Field(..., ge=2000, le=2100)
     plan_item_id: str | None = Field(None, max_length=36, description="关联的年度计划明细 ID（厂级计划明细发起执行时必带）")
+    include_roles: list[str] | None = Field(None, description="一级名单带出的角色分类；null=全部三类")
     subject: str = Field(..., max_length=256)
     initiator_department: str = Field(..., max_length=128)
     level1_date: date_type | None = None
@@ -62,6 +67,7 @@ class FactoryBatchCreateBody(BaseModel):
 
 class FactoryBatchUpdateBody(BaseModel):
     year: int | None = Field(None, ge=2000, le=2100)
+    include_roles: list[str] | None = None
     subject: str | None = Field(None, max_length=256)
     initiator_department: str | None = Field(None, max_length=128)
     level1_date: date_type | None = None
@@ -83,6 +89,16 @@ class FactoryRecordUpdateBody(BaseModel):
 
 
 # ─── 工具 ───
+
+
+_KNOWN_ROLES = {ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER}
+
+
+def _normalize_include_roles(roles: list[str] | None) -> list[str] | None:
+    """角色分类取值收敛到已知三类；None 原样返回（=默认全部）。未知值忽略。"""
+    if roles is None:
+        return None
+    return [r for r in roles if r in _KNOWN_ROLES]
 
 
 def _ensure_batch_manage_scope(hr_scope: HrAccessContext) -> None:
@@ -110,6 +126,7 @@ def _batch_response(batch: FactoryTrainingBatch) -> dict:
         "initiator_department": batch.initiator_department,
         "level1_date": batch.level1_date.isoformat() if batch.level1_date else None,
         "level1_all_departments": batch.level1_all_departments or [],
+        "level1_include_roles": batch.level1_include_roles or [ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER],
         "level1_roster": batch.level1_roster or [],
         "level1_meta": batch.level1_meta or {},
         "level1_extras": batch.level1_extras or [],
@@ -154,6 +171,7 @@ async def _recompute_snapshot(session: AsyncSession, batch: FactoryTrainingBatch
         session,
         initiator_department=batch.initiator_department,
         level1_all_departments=batch.level1_all_departments or [],
+        include_roles=batch.level1_include_roles,
     )
     profiles_by_number = {p.employee_number: p for p in await load_active_profiles(session)}
     merged_rows, extras_warnings = apply_extras(
@@ -200,6 +218,7 @@ async def preview_level1_roster(
         session,
         initiator_department=payload.initiator_department,
         level1_all_departments=payload.level1_all_departments,
+        include_roles=_normalize_include_roles(payload.include_roles),
     )
     return success_response(data=result)
 
@@ -269,6 +288,7 @@ async def create_batch(
     batch = FactoryTrainingBatch(
         year=payload.year,
         plan_item_id=payload.plan_item_id,
+        level1_include_roles=_normalize_include_roles(payload.include_roles),
         subject=payload.subject,
         initiator_department=payload.initiator_department,
         level1_date=payload.level1_date,
@@ -320,7 +340,13 @@ async def update_batch(
     updates = payload.model_dump(exclude_unset=True)
     if payload.status and payload.status not in ("进行中", "已完成"):
         raise HTTPException(422, "状态仅支持 进行中/已完成")
-    resync = "level1_all_departments" in updates or "initiator_department" in updates
+    if updates.get("include_roles") is not None:
+        updates["include_roles"] = _normalize_include_roles(updates["include_roles"])
+    resync = (
+        "level1_all_departments" in updates
+        or "initiator_department" in updates
+        or "include_roles" in updates
+    )
     for field, value in updates.items():
         setattr(batch, field, value)
     await session.flush()

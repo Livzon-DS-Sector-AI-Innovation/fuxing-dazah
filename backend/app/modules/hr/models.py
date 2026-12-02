@@ -989,6 +989,10 @@ class FactoryTrainingBatch(BaseModel):
     level1_all_departments: Mapped[list | None] = mapped_column(
         JSON, nullable=True, comment="全员参加一级培训的部门（HR 发起时手动勾选）"
     )
+    level1_include_roles: Mapped[list | None] = mapped_column(
+        JSON, nullable=True,
+        comment="一级名单带出的角色分类（部门负责人/安全员/一级培训师；null=默认全部三类）",
+    )
     level1_roster: Mapped[list | None] = mapped_column(
         JSON, nullable=True,
         comment="一级名单快照 [{employee_number,name,department,roles,reasons}]",
