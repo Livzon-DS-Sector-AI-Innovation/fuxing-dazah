@@ -16,7 +16,11 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 from alembic import op
-from app.modules.warehouse.ai_config import scenario_registry
+
+# 注意：不要在模块顶层 import 业务包——这些注册表模块的导入链会触发
+# get_settings().check()，而 Alembic 在 CI/空库环境加载迁移图时没有 .env，
+# 直接 RuntimeError 会导致整张迁移图加载失败（表现为 Multiple head revisions）。
+# 业务包一律在 upgrade()/downgrade() 内部按需导入。
 
 # revision identifiers, used by Alembic.
 revision: str = 'a9d4e7f2c6b8'
@@ -28,6 +32,7 @@ PHASE_SCENARIO = "finished_receipt_recognition"
 
 
 def upgrade() -> None:
+    from app.modules.warehouse.ai_config import scenario_registry
     now = datetime.now(UTC)
     scenario_rows = sa.table(
         'ai_scenario_configs',
