@@ -5770,6 +5770,7 @@ async def list_dept_training_personnel(
                 DeptTrainingPersonnel.display_department.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.training_admin.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.department_head.ilike(f"%{keyword}%"),
+                DeptTrainingPersonnel.safety_officer.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.level1_trainer.ilike(f"%{keyword}%"),
             )
         )
@@ -5778,6 +5779,7 @@ async def list_dept_training_personnel(
                 DeptTrainingPersonnel.display_department.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.training_admin.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.department_head.ilike(f"%{keyword}%"),
+                DeptTrainingPersonnel.safety_officer.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.level1_trainer.ilike(f"%{keyword}%"),
             )
         )
@@ -5805,6 +5807,7 @@ class DeptTrainingPersonnelCreateBody(BaseModel):
     department: str
     training_admin: str | None = None
     department_head: str | None = None
+    safety_officer: str | None = None
     level1_trainer: str | None = None
 
 
@@ -5880,6 +5883,36 @@ async def delete_dept_training_personnel(
     return success_response(message="删除成功")
 
 
+def _map_dept_personnel_columns(header_row: tuple) -> dict[str, int] | None:
+    """按表头文字识别部门培训人员表的列序，返回 {字段名: 列下标}。
+
+    兼容两种列序：完整模板（含部门/培训管理员）与三角色简表
+    （序号/体现部门/品种/安全员/部门负责人/一级培训师，部门缺省取体现部门）。
+    「部门」「负责人」只做整词匹配，避免吃掉「体现部门」「部门负责人」；
+    识别不出体现部门列则返回 None，由调用方走旧版位置式解析兜底。
+    """
+    field_by_header = {
+        "体现部门": "display_department",
+        "品种": "variety",
+        "部门": "department",
+        "培训管理员": "training_admin",
+        "安全员": "safety_officer",
+        "部门负责人": "department_head",
+        "负责人": "department_head",
+        "一级培训师": "level1_trainer",
+        "培训师": "level1_trainer",
+    }
+    by_field: dict[str, int] = {}
+    for idx, cell in enumerate(header_row or ()):
+        text_value = str(cell).strip() if cell is not None else ""
+        field = field_by_header.get(text_value)
+        if field:
+            by_field.setdefault(field, idx)
+    if "display_department" in by_field:
+        return by_field
+    return None
+
+
 @router.post("/dept-training-personnel/upload", summary="上传部门培训人员表")
 async def upload_dept_training_personnel(
     file: UploadFile,
@@ -5894,18 +5927,33 @@ async def upload_dept_training_personnel(
         content = await file.read()
         from app.modules.hr.xlsx_utils import read_first_sheet_rows
 
-        rows = read_first_sheet_rows(content)[1:]  # skip header
+        all_rows = read_first_sheet_rows(content)
+        if not all_rows:
+            raise HTTPException(400, "上传文件没有数据行")
+
+        colmap = _map_dept_personnel_columns(all_rows[0])
+        rows = all_rows[1:]  # 首行是表头（可识别与否都跳过）
+        if colmap is None:
+            # 旧版位置式格式兜底：表头不可识别，row[1..6]=体现部门/品种/部门/培训管理员/负责人/一级培训师
+            colmap = {"display_department": 1, "variety": 2, "department": 3,
+                      "training_admin": 4, "department_head": 5, "level1_trainer": 6}
 
         created = 0
         updated = 0
         skipped = 0
 
+        def _cell(row: tuple, idx: int | None) -> str | None:
+            if idx is None or len(row) <= idx or row[idx] is None:
+                return None
+            value = str(row[idx]).strip()
+            return value or None
+
         for row in rows:
-            display_dept = str(row[1]).strip() if row[1] else None
+            display_dept = _cell(row, colmap.get("display_department"))
             if not display_dept:
                 continue
-            variety = str(row[2]).strip() if len(row) > 2 and row[2] else None
-            department = str(row[3]).strip() if len(row) > 3 and row[3] else display_dept
+            variety = _cell(row, colmap.get("variety"))
+            department = _cell(row, colmap.get("department")) or display_dept
             # 本部门数据范围：非本部门行跳过
             if not hr_scope.is_unrestricted:
                 try:
@@ -5913,9 +5961,10 @@ async def upload_dept_training_personnel(
                 except Exception:
                     skipped += 1
                     continue
-            training_admin = str(row[4]).strip() if len(row) > 4 and row[4] else None
-            department_head = str(row[5]).strip() if len(row) > 5 and row[5] else None
-            level1_trainer = str(row[6]).strip() if len(row) > 6 and row[6] else None
+            training_admin = _cell(row, colmap.get("training_admin"))
+            department_head = _cell(row, colmap.get("department_head"))
+            safety_officer = _cell(row, colmap.get("safety_officer"))
+            level1_trainer = _cell(row, colmap.get("level1_trainer"))
 
             from app.modules.hr.models import DeptTrainingPersonnel
 
@@ -5935,6 +5984,7 @@ async def upload_dept_training_personnel(
                 existing.department = department
                 existing.training_admin = training_admin
                 existing.department_head = department_head
+                existing.safety_officer = safety_officer
                 existing.level1_trainer = level1_trainer
                 updated += 1
             else:
@@ -5944,6 +5994,7 @@ async def upload_dept_training_personnel(
                     department=department,
                     training_admin=training_admin,
                     department_head=department_head,
+                    safety_officer=safety_officer,
                     level1_trainer=level1_trainer,
                 )
                 session.add(t)

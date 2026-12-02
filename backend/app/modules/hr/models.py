@@ -925,7 +925,7 @@ class HrTrainer(BaseModel):
 
 
 class DeptTrainingPersonnel(BaseModel):
-    """部门培训人员配置表：按部门配置培训管理员、部门负责人、一级培训师"""
+    """部门培训人员配置表：按部门配置培训管理员、部门负责人、安全员、一级培训师"""
 
     __tablename__ = "dept_training_personnel"
     __table_args__ = (
@@ -947,10 +947,13 @@ class DeptTrainingPersonnel(BaseModel):
         String(256), nullable=True, comment="培训管理员（逗号分隔多人）"
     )
     department_head: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, comment="部门负责人"
+        String(256), nullable=True, comment="部门负责人（逗号分隔多人）"
+    )
+    safety_officer: Mapped[str | None] = mapped_column(
+        String(256), nullable=True, comment="安全员（逗号分隔多人）"
     )
     level1_trainer: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, comment="一级培训师"
+        String(256), nullable=True, comment="一级培训师（逗号分隔多人）"
     )
 
 

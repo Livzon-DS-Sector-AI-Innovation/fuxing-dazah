@@ -775,6 +775,7 @@ class DeptTrainingPersonnelResponse(BaseModel):
     department: str
     training_admin: str | None = None
     department_head: str | None = None
+    safety_officer: str | None = None
     level1_trainer: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -785,8 +786,9 @@ class DeptTrainingPersonnelCreate(BaseModel):
     variety: str | None = Field(None, max_length=64)
     department: str = Field(..., max_length=128)
     training_admin: str | None = Field(None, max_length=256)
-    department_head: str | None = Field(None, max_length=64)
-    level1_trainer: str | None = Field(None, max_length=64)
+    department_head: str | None = Field(None, max_length=256)
+    safety_officer: str | None = Field(None, max_length=256)
+    level1_trainer: str | None = Field(None, max_length=256)
 
 
 class DeptTrainingPersonnelUpdate(BaseModel):
@@ -794,8 +796,9 @@ class DeptTrainingPersonnelUpdate(BaseModel):
     variety: str | None = Field(None, max_length=64)
     department: str | None = Field(None, max_length=128)
     training_admin: str | None = Field(None, max_length=256)
-    department_head: str | None = Field(None, max_length=64)
-    level1_trainer: str | None = Field(None, max_length=64)
+    department_head: str | None = Field(None, max_length=256)
+    safety_officer: str | None = Field(None, max_length=256)
+    level1_trainer: str | None = Field(None, max_length=256)
 
 
 class DeptTrainingPersonnelListResponse(BaseModel):

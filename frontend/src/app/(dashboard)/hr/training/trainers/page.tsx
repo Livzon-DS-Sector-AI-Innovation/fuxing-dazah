@@ -317,6 +317,7 @@ function DeptPersonnelTab() {
                 v ? v.split(',').map((n: string) => <Tag key={n}>{n.trim()}</Tag>) : '-',
             },
             { title: '部门负责人', dataIndex: 'department_head', width: 100 },
+            { title: '安全员', dataIndex: 'safety_officer', width: 100 },
             { title: '一级培训师', dataIndex: 'level1_trainer', width: 100 },
             {
               title: '操作', width: 100,
@@ -348,8 +349,9 @@ function DeptPersonnelTab() {
             <Select options={depts} showSearch placeholder="选择部门" />
           </Form.Item>
           <Form.Item name="training_admin" label="培训管理员"><Input placeholder="多人用逗号分隔" /></Form.Item>
-          <Form.Item name="department_head" label="部门负责人"><Input /></Form.Item>
-          <Form.Item name="level1_trainer" label="一级培训师"><Input /></Form.Item>
+          <Form.Item name="department_head" label="部门负责人"><Input placeholder="多人用逗号分隔" /></Form.Item>
+          <Form.Item name="safety_officer" label="安全员"><Input placeholder="多人用逗号分隔" /></Form.Item>
+          <Form.Item name="level1_trainer" label="一级培训师"><Input placeholder="多人用逗号分隔" /></Form.Item>
         </Form>
       </Modal>
     </div>
