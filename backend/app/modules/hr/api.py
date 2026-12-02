@@ -1941,24 +1941,43 @@ async def list_employee_varieties(
     return success_response(data=sorted(varieties))
 
 
-async def _query_leave_counts(session: AsyncSession, department: str) -> tuple[int, int]:
+async def _query_leave_counts(
+    session: AsyncSession,
+    department: str,
+    employee_numbers: list[str] | None = None,
+) -> tuple[int, int]:
     """统计部门病假/产假人数（无则 0），供通知/签到表人数栏展示。
 
     人员口径 = 培训人员名单（脱敏独立数据集），只认体现部门；
     「厂级」= 全厂培训，取写了真实体现部门的人（「未分类」不是体现部门、不算）。
+    employee_numbers 提供时只统计名单内的人——厂级一级培训的应出席名单是
+    合成名单（勾选部门全员+三角色），按全厂统计口径不再适用。
     """
     sick = maternity = 0
     try:
-        result = await session.execute(
-            text(
-                "SELECT status, count(*) FROM hr.training_roster_profiles "
-                "WHERE ((:dept = '厂级' AND department IS NOT NULL "
-                "AND department NOT IN ('', '未分类')) OR department = :dept) "
-                "AND is_deleted = false "
-                "AND status IN ('病假', '产假') GROUP BY status"
-            ),
-            {"dept": department},
-        )
+        if employee_numbers:
+            from app.modules.hr.models import TrainingRosterProfile
+
+            result = await session.execute(
+                select(TrainingRosterProfile.status, func.count())
+                .where(
+                    TrainingRosterProfile.is_deleted == False,  # noqa: E712
+                    TrainingRosterProfile.employee_number.in_(employee_numbers),
+                    TrainingRosterProfile.status.in_(("病假", "产假")),
+                )
+                .group_by(TrainingRosterProfile.status)
+            )
+        else:
+            result = await session.execute(
+                text(
+                    "SELECT status, count(*) FROM hr.training_roster_profiles "
+                    "WHERE ((:dept = '厂级' AND department IS NOT NULL "
+                    "AND department NOT IN ('', '未分类')) OR department = :dept) "
+                    "AND is_deleted = false "
+                    "AND status IN ('病假', '产假') GROUP BY status"
+                ),
+                {"dept": department},
+            )
         for row in result.fetchall():
             if row[0] == "病假":
                 sick = row[1]
@@ -1978,7 +1997,9 @@ async def export_training_sign_in_sheet(
 
     超过一页（20人）时自动分页，所有页面合并在一个 docx 中。
     """
-    sick, maternity = await _query_leave_counts(session, payload.department)
+    sick, maternity = await _query_leave_counts(
+        session, payload.department, employee_numbers=payload.employee_numbers or None
+    )
     payload.sick_count = sick
     payload.maternity_count = maternity
     safe_date = str(payload.training_date).replace("-", "")
@@ -2043,7 +2064,9 @@ async def export_training_notification(
     session: AsyncSession = Depends(get_db),
 ):
     """根据填写的培训信息生成培训通知 Word 文档。培训台账需通过「添加到培训台账」按钮手动录入。"""
-    sick, maternity = await _query_leave_counts(session, payload.department)
+    sick, maternity = await _query_leave_counts(
+        session, payload.department, employee_numbers=payload.employee_numbers or None
+    )
     payload.sick_count = sick
     payload.maternity_count = maternity
     try:
