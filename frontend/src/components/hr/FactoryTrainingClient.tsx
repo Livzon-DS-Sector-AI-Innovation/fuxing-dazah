@@ -73,7 +73,14 @@ interface RosterPersonOption {
   department: string
 }
 
-export default function FactoryTrainingClient() {
+/**
+ * @param year 嵌入年度计划厂级板块时传入：批次列表按该年过滤、新建默认该年
+ * @param embedded 嵌入模式（去掉独立页的说明，配合外层页签使用）
+ */
+export default function FactoryTrainingClient({ year: yearProp, embedded = false }: {
+  year?: number
+  embedded?: boolean
+} = {}) {
   const { message, modal } = App.useApp()
 
   // ─── 列表态 ───
@@ -107,7 +114,7 @@ export default function FactoryTrainingClient() {
   const loadBatches = useCallback(async () => {
     setLoading(true)
     try {
-      const data = await fetchFactoryBatches()
+      const data = await fetchFactoryBatches(yearProp ? { year: yearProp } : undefined)
       setBatches(data || [])
     } catch (err: any) {
       message.error(err.message || '加载批次失败')
@@ -115,7 +122,7 @@ export default function FactoryTrainingClient() {
       setLoading(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [yearProp])
 
   const loadDetail = useCallback(async (batchId: string) => {
     setDetailLoading(true)
@@ -169,7 +176,7 @@ export default function FactoryTrainingClient() {
   const openCreate = () => {
     createForm.resetFields()
     createForm.setFieldsValue({
-      year: dayjs().year(),
+      year: yearProp ?? dayjs().year(),
       initiator_department: undefined,
       level1_all_departments: suggested,
     })
@@ -668,7 +675,7 @@ export default function FactoryTrainingClient() {
       ) : (
         // ─────────── 批次列表 ───────────
         <Card
-          title="厂级培训（一级集中 + 部门二级转训）"
+          title={embedded ? undefined : "厂级培训（一级集中 + 部门二级转训）"}
           extra={
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
               新建批次
