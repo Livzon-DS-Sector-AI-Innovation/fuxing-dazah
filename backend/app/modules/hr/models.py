@@ -972,10 +972,15 @@ class FactoryTrainingBatch(BaseModel):
     __table_args__ = (
         Index("ix_factory_batch_year", "year"),
         Index("ix_factory_batch_status", "status"),
+        Index("ix_factory_batch_plan_item", "plan_item_id"),
         {"schema": "hr"},
     )
 
     year: Mapped[int] = mapped_column(Integer, nullable=False, comment="年度")
+    plan_item_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True,
+        comment="关联的年度计划明细 ID（厂级计划里每条明细=一场培训，执行入口从明细发起）",
+    )
     subject: Mapped[str] = mapped_column(String(256), nullable=False, comment="培训主题")
     initiator_department: Mapped[str] = mapped_column(
         String(128), nullable=False, comment="发起（主办）部门"

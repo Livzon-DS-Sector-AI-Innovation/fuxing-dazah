@@ -69,6 +69,7 @@ class Level1RosterPreviewBody(BaseModel):
 
 class FactoryBatchCreateBody(BaseModel):
     year: int = Field(..., ge=2000, le=2100)
+    plan_item_id: str | None = Field(None, max_length=36, description="关联的年度计划明细 ID（厂级计划明细发起执行时必带）")
     subject: str = Field(..., max_length=256)
     initiator_department: str = Field(..., max_length=128)
     level1_date: date_type | None = None
@@ -121,6 +122,7 @@ def _batch_response(batch: FactoryTrainingBatch) -> dict:
     return {
         "id": str(batch.id),
         "year": batch.year,
+        "plan_item_id": batch.plan_item_id,
         "subject": batch.subject,
         "initiator_department": batch.initiator_department,
         "level1_date": batch.level1_date.isoformat() if batch.level1_date else None,
@@ -244,12 +246,15 @@ async def preview_level1_roster(
 @router.get("/batches", summary="厂级培训批次列表")
 async def list_batches(
     year: int | None = Query(None),
+    plan_item_id: str | None = Query(None),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
 ):
     query = select(FactoryTrainingBatch).where(FactoryTrainingBatch.is_deleted == False)  # noqa: E712
     if year:
         query = query.where(FactoryTrainingBatch.year == year)
+    if plan_item_id:
+        query = query.where(FactoryTrainingBatch.plan_item_id == plan_item_id)
     batches = (
         await session.execute(
             query.order_by(FactoryTrainingBatch.year.desc(), FactoryTrainingBatch.created_at.desc())
@@ -274,8 +279,32 @@ async def create_batch(
 ):
     """创建批次并合成一级名单快照；走二级转训的部门自动生成待转训记录。"""
     _ensure_batch_manage_scope(hr_scope)
+    if payload.plan_item_id:
+        from app.modules.hr.models import AnnualTrainingPlanItem
+
+        item = (
+            await session.execute(
+                select(AnnualTrainingPlanItem).where(
+                    AnnualTrainingPlanItem.id == payload.plan_item_id,
+                    AnnualTrainingPlanItem.is_deleted == False,  # noqa: E712
+                )
+            )
+        ).scalar_one_or_none()
+        if not item:
+            raise HTTPException(404, "关联的年度计划明细不存在")
+        dup = (
+            await session.execute(
+                select(FactoryTrainingBatch).where(
+                    FactoryTrainingBatch.plan_item_id == payload.plan_item_id,
+                    FactoryTrainingBatch.is_deleted == False,  # noqa: E712
+                )
+            )
+        ).scalar_one_or_none()
+        if dup:
+            raise HTTPException(422, "该计划明细已发起过执行（一个条目对应一个批次）")
     batch = FactoryTrainingBatch(
         year=payload.year,
+        plan_item_id=payload.plan_item_id,
         subject=payload.subject,
         initiator_department=payload.initiator_department,
         level1_date=payload.level1_date,

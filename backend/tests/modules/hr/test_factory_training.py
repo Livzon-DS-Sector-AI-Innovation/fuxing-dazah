@@ -24,6 +24,8 @@ from app.modules.hr.factory_training_service import (
     split_role_names,
 )
 from app.modules.hr.models import (
+    AnnualTrainingPlan,
+    AnnualTrainingPlanItem,
     DeptTrainingPersonnel,
     TrainingLedger,
     TrainingRosterProfile,
@@ -635,6 +637,80 @@ class TestWriteLedgers:
             f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}/write-ledger"
         )
         assert res2.status_code == 422
+
+
+# ─── 批次关联年度计划明细 ───
+
+
+class TestBatchPlanItemBinding:
+    async def test_create_with_plan_item_binds_and_dedups(
+        self, db_session: AsyncSession, client
+    ):
+        """从计划明细发起执行：批次绑定 plan_item_id；同一条目重复发起被 422 拦截。"""
+        d_init = _unique_dept("安环")
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        plan = AnnualTrainingPlan(year=2026, department="厂级", status="已确认")
+        db_session.add(plan)
+        await db_session.flush()
+        item = AnnualTrainingPlanItem(
+            plan_id=str(plan.id), month="2026-12",
+            content_and_textbook="安全生产培训", trainee_count=100,
+        )
+        db_session.add(item)
+        await db_session.flush()
+
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": "安全生产培训",
+            "initiator_department": d_init,
+            "plan_item_id": str(item.id),
+        })
+        assert res.status_code == 201, res.text
+        assert res.json()["data"]["plan_item_id"] == str(item.id)
+
+        res2 = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": "安全生产培训",
+            "initiator_department": d_init,
+            "plan_item_id": str(item.id),
+        })
+        assert res2.status_code == 422
+        assert "已发起过执行" in res2.json()["message"]
+
+    async def test_list_filter_by_plan_item(self, db_session: AsyncSession, client):
+        """列表按 plan_item_id 过滤，能查到该条目关联的批次。"""
+        d_init = _unique_dept("安环")
+        await _add_profile(db_session, name=f"发二{_rand()}", department=d_init)
+        plan = AnnualTrainingPlan(year=2026, department="厂级", status="已确认")
+        db_session.add(plan)
+        await db_session.flush()
+        item = AnnualTrainingPlanItem(
+            plan_id=str(plan.id), month="2026-11",
+            content_and_textbook="消防安全培训", trainee_count=50,
+        )
+        db_session.add(item)
+        await db_session.flush()
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": "消防安全培训",
+            "initiator_department": d_init,
+            "plan_item_id": str(item.id),
+        })
+        assert res.status_code == 201, res.text
+
+        res2 = await client.get(
+            f"/api/v1/hr/factory-training/batches?plan_item_id={item.id}"
+        )
+        assert res2.status_code == 200
+        rows = res2.json()["data"]
+        assert len(rows) == 1
+        assert rows[0]["plan_item_id"] == str(item.id)
+
+    async def test_create_with_unknown_plan_item_404(self, client):
+        """关联不存在的计划明细 ID 创建批次返回 404。"""
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": "年度培训",
+            "initiator_department": "安全工程中心",
+            "plan_item_id": "00000000-0000-0000-0000-000000000000",
+        })
+        assert res.status_code == 404
 
 
 # ─── 部门培训人员表上传（安全员列） ───
