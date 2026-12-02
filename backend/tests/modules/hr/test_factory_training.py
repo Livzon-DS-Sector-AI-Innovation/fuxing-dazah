@@ -482,6 +482,32 @@ class TestBatchApi:
             app.dependency_overrides.clear()
             app.dependency_overrides.update(original)
 
+    async def test_manual_trainees_dedup_against_level1(self, db_session: AsyncSession, client):
+        """手动从培训名单勾选的二级人员：已参加一级的人被服务端剔除，工号重复去重。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"年度培训{_rand()}", "initiator_department": d_init,
+        })
+        batch_id = res.json()["data"]["id"]
+        record_id = (
+            (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]["records"][0]["id"]
+        )
+        res2 = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}",
+            json={"trainees": [
+                {"employee_number": trainer.employee_number, "name": trainer.name},  # 一级已训 → 剔
+                {"employee_number": member.employee_number, "name": member.name},
+                {"employee_number": member.employee_number, "name": member.name},    # 重复 → 剔
+            ]},
+        )
+        assert res2.status_code == 200, res2.text
+        data = res2.json()["data"]
+        assert data["trainees"] == [{"employee_number": member.employee_number, "name": member.name}]
+        assert data["trainees_dropped"] == 2
+
     async def test_trainer_must_have_attended_level1(self, db_session: AsyncSession, client):
         """转训人必须在一级名单里：换成一个没参加一级的人会被 422 拦截。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")

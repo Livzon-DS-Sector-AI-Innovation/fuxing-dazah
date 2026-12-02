@@ -461,10 +461,26 @@ async def update_record(
             raise HTTPException(
                 422, "转训人须已参加一级培训（不在一级名单中，可先在批次详情手动补充）"
             )
+    trainees_dropped = 0
+    if updates.get("trainees") is not None:
+        # 手动勾选的名单同样保证一人有且仅一次：剔一级成员、按工号去重（前端预过滤后的兜底）
+        level1_numbers = effective_level1_numbers(batch)
+        seen: set[str] = set()
+        cleaned: list[dict] = []
+        for t in updates["trainees"] or []:
+            number = str(t.get("employee_number") or "").strip()
+            if not number or number in level1_numbers or number in seen:
+                trainees_dropped += 1
+                continue
+            seen.add(number)
+            cleaned.append({"employee_number": number, "name": str(t.get("name") or "").strip()})
+        updates["trainees"] = cleaned
     for field, value in updates.items():
         setattr(record, field, value)
     await session.commit()
-    return success_response(data=_record_response(record), message="更新成功")
+    data = _record_response(record)
+    data["trainees_dropped"] = trainees_dropped
+    return success_response(data=data, message="更新成功")
 
 
 @router.post("/batches/{batch_id}/records/{record_id}/attachment", summary="上传二级名单附件")
