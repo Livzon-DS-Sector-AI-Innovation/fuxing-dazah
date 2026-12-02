@@ -82,6 +82,21 @@ class WarehouseBitableAdapter:
 
     # ── 内部工具 ──
 
+    # ── 内部工具 ──
+
+    def table_ready(self, table_key: str) -> bool:
+        """该表是否具备读取条件（凭证 + Base token + 未被停用）。
+
+        供**定时任务**做前置判定：缺配置时应静默跳过而不是每轮抛异常刷
+        traceback（实测 on-prem 无 Base token 的环境里 qc_scan /
+        analysis_report / direct_cache_warmup 每 5~60 分钟各报一次错）。
+        """
+        try:
+            self._base_token(table_key)
+        except WarehouseBitableError:
+            return False
+        return True
+
     def _table(self, table_key: str) -> TableMeta:
         meta = _TABLES.get(table_key)
         if meta is None:
@@ -324,3 +339,22 @@ class WarehouseBitableAdapter:
                 for name, fm in parsed.items()
             },
         }
+
+
+def bitable_table_ready(table_key: str) -> bool:
+    """该表当前是否可读（凭证齐全 + Base token 有值 + 未被停用）。
+
+    不抛异常：任何缺失都返回 False。定时任务用它在开跑前做前置判定，
+    避免在未配置 Base 的环境里每轮刷一条 traceback。
+
+    用法::
+
+        if not bitable_table_ready("material_receipt"):
+            logger.info("xxx 跳过：未配置 Base 坐标")
+            return
+    """
+    try:
+        adapter = WarehouseBitableAdapter()
+    except WarehouseBitableError:
+        return False
+    return adapter.table_ready(table_key)

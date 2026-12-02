@@ -186,9 +186,14 @@ async def _run_scheduled_qc_scan() -> None:
     material_receipt 未闭环记录，镜像 QC 状态并驱动提醒/建门/生成。
 
     拉取/幂等/去重在 qc_flow 内实现；本包装只负责会话与提交。
+    未配置 Base 坐标时静默跳过（否则每轮抛 missing_credentials 刷 traceback）。
     """
+    from app.modules.warehouse.bitable_adapter import bitable_table_ready
     from app.modules.warehouse.qc_flow import run_qc_scan
 
+    if not bitable_table_ready("material_receipt"):
+        logger.info("warehouse qc scan skipped: Base 坐标未配置")
+        return
     now_cn = datetime.now(ZoneInfo("Asia/Shanghai"))
     async with async_session_factory() as session:
         summary = await run_qc_scan(session, now_cn)
@@ -210,9 +215,16 @@ QC_SCAN_TASK = TaskDefinition(
 
 
 async def _run_scheduled_analysis_report() -> None:
-    """每日库存分析定档（直读取数；00:30 在效期冻结后、晨报前）。"""
-    from app.modules.warehouse.analysis import run_inventory_analysis
+    """每日库存分析定档（直读取数；00:30 在效期冻结后、晨报前）。
 
+    直读依赖 MATERIAL Base；未配置坐标时静默跳过。
+    """
+    from app.modules.warehouse.analysis import run_inventory_analysis
+    from app.modules.warehouse.bitable_adapter import bitable_table_ready
+
+    if not bitable_table_ready("material_stock"):
+        logger.info("warehouse analysis report skipped: Base 坐标未配置")
+        return
     async with async_session_factory() as session:
         row = await run_inventory_analysis(session, trigger="scheduled")
         await session.commit()
@@ -246,11 +258,16 @@ async def _run_direct_cache_warmup() -> None:
         return
     _direct_warmup_running = True
     try:
+        from app.modules.warehouse.bitable_adapter import bitable_table_ready
         from app.modules.warehouse.direct import config as direct_config
         from app.modules.warehouse.direct import reader as direct_reader
         from app.modules.warehouse.direct import service as direct_service
 
         if not direct_config.direct_read_enabled():
+            return
+        # 未配置 Base 坐标时预热必然失败，直接跳过（否则每 5 分钟一条 traceback）
+        if not bitable_table_ready("material_stock"):
+            logger.info("warehouse direct cache warmup skipped: Base 坐标未配置")
             return
         stocks = await direct_service.stock_cache.get(direct_reader.fetch_stocks, force=True)
         movements = await direct_service.movement_cache.get(direct_reader.fetch_movements, force=True)
