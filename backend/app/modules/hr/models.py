@@ -2155,9 +2155,9 @@ class ProbationReview(BaseModel):
         Integer, nullable=False, default=1, server_default="1",
         comment="当前审批级: 1直属上级/2部门经理/3分管领导",
     )
-    # ── 三级审批人（发起时解析保存）──
-    direct_manager_name: Mapped[str] = mapped_column(String(64), nullable=False, comment="直属上级姓名")
-    direct_manager_open_id: Mapped[str] = mapped_column(String(64), nullable=False, comment="直属上级飞书open_id")
+    # ── 三级审批人（平台卡流程发起时解析保存；飞书原生发起时留空）──
+    direct_manager_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="直属上级姓名")
+    direct_manager_open_id: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="直属上级飞书open_id")
     dept_manager_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="部门经理姓名")
     dept_manager_open_id: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="部门经理飞书open_id")
     leader_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="分管领导姓名")
@@ -2197,6 +2197,40 @@ class ProbationReview(BaseModel):
     hr_note: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="HR 附注/生效回写重试说明")
     reviewed_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="HR 操作人（兜底生效/取消）")
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, comment="HR 操作时间")
+    # ── 员工飞书原生发起（转正申请审批流程）──
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="platform", server_default="platform",
+        comment="流程来源: platform 平台三级卡片 / feishu 员工飞书原生审批发起",
+    )
+    feishu_instance_code: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="飞书原生审批实例码（source=feishu）",
+    )
+    current_node: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="飞书审批当前节点名（approval_task 事件同步）",
+    )
+    employee_summary: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="员工个人总结（飞书表单回读）",
+    )
+    safety_exam_note: Mapped[str | None] = mapped_column(
+        String(256), nullable=True, comment="安全考试情况（飞书表单回读，重点岗位跟进用）",
+    )
+    extend_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="部门经理建议延长试用期（并行补充卡片，不阻塞飞书审批）",
+    )
+    extend_card_sent: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="延长建议卡片已私发（approval_task 事件重复到达防重发）",
+    )
+    extend_to: Mapped[date | None] = mapped_column(
+        Date, nullable=True, comment="建议延长至",
+    )
+    extend_by: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="延长建议人（部门经理）",
+    )
+    extend_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="延长建议提交时间",
+    )
 
 
 # ─── 员工证件资料库 ───

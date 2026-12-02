@@ -20,6 +20,16 @@ export async function createProbationReview(employeeId: string): Promise<{
   })
 }
 
+/** 推送「请发起转正申请」通知卡片给员工本人（员工在飞书审批里发起转正申请） */
+export async function notifyProbationStart(employeeId: string): Promise<{
+  code: number; message: string
+}> {
+  return fetchHrApi(`/hr/employees/${employeeId}/notify-probation-start`, {
+    method: 'POST',
+    errorMessage: '推送转正发起通知失败',
+  })
+}
+
 /** HR 确认生效（兜底：源表回写失败重试 / 线下沟通完毕直接生效） */
 export async function finalizeProbationReview(id: string, hrNote?: string): Promise<{ code: number; message: string }> {
   return fetchHrApi(`/hr/probation-reviews/${id}/finalize`, {

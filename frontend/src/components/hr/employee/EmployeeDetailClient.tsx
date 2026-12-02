@@ -96,7 +96,7 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
         <span className="text-sm text-[var(--color-steel)]">{employee.department} · {employee.position}</span>
         {canEditProfile && employee.status === '试用期' && (
           <Button type="primary" icon={<AuditOutlined />} onClick={() => setProbationOpen(true)}>
-            发起转正评估
+            通知发起转正
           </Button>
         )}
         {/* 页级操作：在职员工可以直接从这里发起离职（跳到「离职材料」页签） */}

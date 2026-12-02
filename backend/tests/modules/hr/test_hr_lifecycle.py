@@ -70,6 +70,7 @@ def test_register_declares_every_hr_task_exactly_once(
         "hr.offboarding.approval_sync",
         "hr.offboarding.clearance_due_reminder",
         "hr.offboarding.lead_reminder",
+        "hr.probation.approval_sync",
         "hr.probation.reminder",
         "hr.title_review.reconcile",
     ]

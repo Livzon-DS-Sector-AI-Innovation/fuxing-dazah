@@ -316,3 +316,23 @@ PROBATION_REMINDER_TASK = TaskDefinition(
     timeout_seconds=120,
     module="hr",
 )
+
+
+async def run_probation_approval_sync() -> None:
+    """每 15 分钟：飞书转正审批结果轮询兜底（事件偶发丢失时按实例码回写）。"""
+    from app.modules.hr.probation_approval import sync_pending_reviews
+
+    try:
+        stats = await sync_pending_reviews()
+        if any(stats.values()):
+            logger.info("转正审批轮询回写: %s", stats)
+    except Exception:  # noqa: BLE001
+        logger.exception("转正审批轮询失败（本轮跳过）")
+
+
+PROBATION_APPROVAL_SYNC_TASK = TaskDefinition(
+    name="hr.probation.approval_sync",
+    schedule=ScheduleConfig(strategy=ScheduleStrategy.INTERVAL, interval_seconds=900),
+    coro=run_probation_approval_sync,
+    module="hr",
+)

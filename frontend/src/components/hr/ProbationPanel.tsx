@@ -5,7 +5,7 @@ import { App, Badge, Button, Card, Descriptions, Drawer, Empty, Form, Modal, Pop
 import { AuditOutlined, CheckOutlined } from '@ant-design/icons'
 import { usePermission } from '@/hooks/usePermission'
 import {
-  cancelProbationReview, createProbationReview, fetchProbationReviews, finalizeProbationReview,
+  cancelProbationReview, fetchProbationReviews, finalizeProbationReview, notifyProbationStart,
 } from '@/actions/hr'
 import { fetchEmployeesAction } from '@/actions/hr'
 import { useDebouncedCallback } from '@/hooks/hr'
@@ -15,15 +15,16 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
   pending_step1: { label: '直属上级待评', color: 'processing' },
   pending_step2: { label: '部门经理待审', color: 'processing' },
   pending_step3: { label: '分管领导待审', color: 'processing' },
+  pending: { label: '飞书审批中', color: 'processing' },
+  extend_pending: { label: '建议延长待HR处理', color: 'warning' },
   effective: { label: '已生效', color: 'success' },
   rejected: { label: '未通过/退回', color: 'red' },
   cancelled: { label: '已取消', color: 'default' },
 }
 
-const ACTIVE_STATUSES = ['pending_step1', 'pending_step2', 'pending_step3']
+const ACTIVE_STATUSES = ['pending_step1', 'pending_step2', 'pending_step3', 'pending', 'extend_pending']
 
 const CONCLUSION_COLOR: Record<string, string> = { 通过: 'green', 延长: 'orange', 不通过: 'red' }
-const DECISION_COLOR: Record<string, string> = { 同意: 'green', 退回: 'red' }
 
 /** 转正管理面板：入口按钮 + Drawer（三级审批链发起 / 进行中 / 记录） */
 export default function ProbationPanel() {
@@ -95,10 +96,10 @@ export default function ProbationPanel() {
     const v = await sendForm.validateFields()
     setSending(true)
     try {
-      const r = await createProbationReview(v.employee_id)
-      msg.success(r.message || '评估卡片已发送给直属上级')
+      const r = await notifyProbationStart(v.employee_id)
+      msg.success(r.message || '已推送转正发起通知')
       setSendOpen(false); sendForm.resetFields(); load()
-    } catch (e) { msg.error(e instanceof Error ? e.message : '发起失败') }
+    } catch (e) { msg.error(e instanceof Error ? e.message : '推送失败') }
     finally { setSending(false) }
   }
 
@@ -158,7 +159,7 @@ export default function ProbationPanel() {
                 确认{item.conclusion === '通过' ? '转正' : item.conclusion === '延长' ? '延长' : '结果'}
               </Button>
             )}
-            {ACTIVE_STATUSES.includes(item.status) && canManage && (
+            {ACTIVE_STATUSES.includes(item.status) && canManage && item.source !== 'feishu' && (
               // 撤回不可恢复（已填意见作废），须二次确认；按钮此前叫「取消」，易被当成关闭抽屉
               <Popconfirm
                 title="撤回这次转正评估？"
@@ -171,12 +172,21 @@ export default function ProbationPanel() {
                 <Button size="small" danger>撤回</Button>
               </Popconfirm>
             )}
+            {item.source === 'feishu' && item.feishu_url && (
+              <Button size="small" href={item.feishu_url} target="_blank" rel="noreferrer">
+                打开飞书审批单 ↗
+              </Button>
+            )}
           </div>
         </div>
         <div className="text-xs text-gray-500 mt-2 pl-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {item.source === 'feishu' ? (
+            <span className="text-gray-400">飞书审批 · 当前节点：{item.current_node || '流转中'}</span>
+          ) : (<>
           <span className="text-gray-400">①{item.direct_manager_name}</span>
           <span className="text-gray-400">②{item.dept_manager_name || '未配置'}</span>
           <span className="text-gray-400">③{item.leader_name || '未配置'}</span>
+          </>)}
           {item.comment && (
             <span className="min-w-0">
               <span className="text-gray-400">{item.direct_manager_name}评语：</span>{item.comment}
@@ -224,22 +234,22 @@ export default function ProbationPanel() {
         extra={canManage && (
           <Button type="primary" size="small" icon={<AuditOutlined />}
             onClick={() => { searchEmployees(''); setSendOpen(true) }}>
-            发起评估
+            通知发起转正
           </Button>
         )}
       >
         <div className="text-xs text-gray-400 mb-3">
-          三级审批链：直属上级评估 → 部门经理审批 → 分管领导审批，全部同意后自动转正生效（写源表「员工性质=正式」）。
-          审批人自动解析：直属上级取员工档案，部门经理/分管领导取部门管理配置；转正前 30 天会提醒部门负责人，
-          重点岗位须先有安全考试合格记录。试用期时长：一般岗位 3 个月 / 重点岗位 6 个月（系统设置可调）。
+          转正申请由员工本人在飞书审批发起（填写个人总结），系统实时同步审批进度、办结后自动转正生效。
+          HR 从这里推送「请发起转正申请」通知给待转正员工；重点岗位须先有安全考试合格记录（系统跟进提醒）。
+          试用期时长：一般岗位 3 个月 / 重点岗位 6 个月（系统设置可调）。
         </div>
         <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
       </Drawer>
 
-      <Modal title="发起转正评估" open={sendOpen} onCancel={() => { setSendOpen(false); sendForm.resetFields() }}
-        onOk={handleSend} okText="发送评估卡片" confirmLoading={sending}>
+      <Modal title="通知发起转正" open={sendOpen} onCancel={() => { setSendOpen(false); sendForm.resetFields() }}
+        onOk={handleSend} okText="推送通知" confirmLoading={sending}>
         <div className="text-xs text-gray-400 mt-1 mb-2">
-          发起后评估卡依次私发直属上级 → 部门经理 → 分管领导；无需再手动选择评估人。
+          推送后员工在飞书工作台「审批 → 发起申请」发起转正申请；审批进度自动同步到这里。
         </div>
         <Form form={sendForm} layout="vertical" className="mt-2">
           <Form.Item name="employee_id" label="试用期员工" rules={[{ required: true, message: '请选择员工' }]}>
@@ -255,7 +265,23 @@ export default function ProbationPanel() {
         {detailTarget && (
           <Descriptions size="small" column={1} bordered items={[
             { key: 'e', label: '员工', children: `${detailTarget.employee_name}（${detailTarget.employee_number || '-'}）` },
-            { key: 's', label: '状态', children: `${detailTarget.status_label}（当前第 ${detailTarget.current_step} 级）` },
+            ...(detailTarget.source === 'feishu'
+              ? [
+                  { key: 'fs', label: '流程', children: <span>员工飞书原生发起 {detailTarget.current_node ? `· 当前节点：${detailTarget.current_node}` : ''}</span> },
+                  ...(detailTarget.feishu_url
+                    ? [{ key: 'fu', label: '飞书审批单', children: <a href={detailTarget.feishu_url} target="_blank" rel="noreferrer">打开飞书审批单 ↗</a> }]
+                    : []),
+                  ...(detailTarget.employee_summary
+                    ? [{ key: 'sum', label: '员工个人总结', children: <span style={{ whiteSpace: 'pre-wrap' }}>{detailTarget.employee_summary}</span> }]
+                    : []),
+                  ...(detailTarget.safety_exam_note
+                    ? [{ key: 'safe', label: '安全考试情况', children: detailTarget.safety_exam_note }]
+                    : []),
+                  ...(detailTarget.extend_requested
+                    ? [{ key: 'ext', label: '延长建议', children: `${detailTarget.extend_by || '部门经理'} 建议延长${detailTarget.extend_to ? `至 ${detailTarget.extend_to}` : ''}` }]
+                    : []),
+                ]
+              : [{ key: 's', label: '状态', children: `${detailTarget.status_label}（当前第 ${detailTarget.current_step} 级）` }]),
             { key: 's1', label: `① 直属上级 ${detailTarget.direct_manager_name}`,
               children: detailTarget.conclusion ? `${detailTarget.conclusion}：${detailTarget.comment || '—'}` : '待评估' },
             { key: 's2', label: `② 部门经理 ${detailTarget.dept_manager_name || '-'}`,

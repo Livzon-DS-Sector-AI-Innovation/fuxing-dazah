@@ -1,11 +1,12 @@
 'use client'
 
-// 转正评估发起弹窗（三级审批链）：直属上级 → 部门经理 → 分管领导，审批人由系统自动解析。
-// 从 EmployeeTable 拆出；syncMode 下仍开放——发送评估卡片不改写本地档案。
+// 转正发起通知弹窗：转正申请由员工本人在飞书审批里发起，
+// HR 从这里推送提醒卡片给待转正员工（含发起入口说明）。
+// 从 EmployeeTable 拆出；syncMode 下仍开放——推送通知不改写本地档案。
 
 import { useState } from 'react'
 import { App, Modal } from 'antd'
-import { createProbationReview } from '@/actions/hr'
+import { notifyProbationStart } from '@/actions/hr'
 import { Employee } from '@/types/hr'
 
 interface ProbationReviewModalProps {
@@ -22,17 +23,17 @@ export default function ProbationReviewModal({ open, employee, onClose }: Probat
     if (!employee) return
     setSending(true)
     try {
-      const r = await createProbationReview(employee.id)
-      message.success(r.message || '评估卡片已发送给直属上级')
+      const r = await notifyProbationStart(employee.id)
+      message.success(r.message || '已推送转正发起通知')
       onClose()
-    } catch (e) { message.error(e instanceof Error ? e.message : '发起失败') }
+    } catch (e) { message.error(e instanceof Error ? e.message : '推送失败') }
     finally { setSending(false) }
   }
 
   return (
-    <Modal title={`发起转正评估 — ${employee?.name || ''}`} open={open}
+    <Modal title={`通知发起转正 — ${employee?.name || ''}`} open={open}
       onCancel={onClose}
-      onOk={handleSend} okText="发送评估卡片" confirmLoading={sending}>
+      onOk={handleSend} okText="推送通知" confirmLoading={sending}>
       {employee && (
         <div className="text-xs text-gray-500 mb-3">
           {employee.department} · {employee.position} ｜ 入职 {employee.hire_date?.slice(0, 10)}
@@ -41,9 +42,10 @@ export default function ProbationReviewModal({ open, employee, onClose }: Probat
         </div>
       )}
       <div className="rounded-md border border-[var(--color-hairline)] p-3 text-xs text-gray-600 space-y-1">
-        <div>① 直属上级评估：{employee?.direct_manager_name || <span className="text-red-500">档案未登记直属上级，请先补录</span>}</div>
-        <div>② 部门经理审批、③ 分管领导审批：按部门管理中配置的负责人/分管领导自动解析</div>
-        <div className="text-gray-400">三级全部同意后自动转正生效（写源表「员工性质=正式」）。</div>
+        <div>推送后，员工在<b>飞书工作台 → 审批 → 发起申请</b>搜索「试用期员工转正申请」发起：</div>
+        <div>① 填写个人总结（表单自动带姓名/部门/职务/安全考试情况）</div>
+        <div>② 依次经直接上级、分管领导、部门经理、HR、部门总监审批</div>
+        <div className="text-gray-400">审批进度实时同步到系统转正管理面板；办结后自动转正生效。</div>
       </div>
     </Modal>
   )

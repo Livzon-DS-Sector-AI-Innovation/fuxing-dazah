@@ -1641,9 +1641,9 @@ export interface ProbationReviewItem {
   probation_end: string | null
   days_left: number | null
   current_step: number
-  status: 'pending_step1' | 'pending_step2' | 'pending_step3' | 'effective' | 'rejected' | 'cancelled'
+  status: 'pending_step1' | 'pending_step2' | 'pending_step3' | 'pending' | 'extend_pending' | 'effective' | 'rejected' | 'cancelled'
   status_label: string
-  direct_manager_name: string
+  direct_manager_name: string | null
   dept_manager_name: string | null
   leader_name: string | null
   conclusion: '通过' | '延长' | '不通过' | null
@@ -1660,6 +1660,17 @@ export interface ProbationReviewItem {
   reviewed_by: string | null
   reviewed_at: string | null
   created_at: string | null
+  /** 员工飞书原生发起流程 */
+  source: 'platform' | 'feishu'
+  feishu_instance_code: string | null
+  feishu_url: string | null
+  current_node: string | null
+  employee_summary: string | null
+  safety_exam_note: string | null
+  extend_requested: boolean
+  extend_to: string | null
+  extend_by: string | null
+  extend_at: string | null
 }
 
 // ─── 员工证件资料库 ───

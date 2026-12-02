@@ -4,7 +4,9 @@ from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -55,7 +57,33 @@ async def list_probation_reviews(
     session: AsyncSession = Depends(get_db),
 ):
     rows = await list_reviews(session, status=status)
+    from app.modules.hr.probation_approval import feishu_instance_url
+
+    for row in rows:
+        row["feishu_url"] = feishu_instance_url(row.get("feishu_instance_code"))
     return success_response(data=rows)
+
+
+@router.post("/employees/{employee_id}/notify-probation-start", summary="推送「请发起转正申请」通知给员工本人")
+async def notify_probation_start(
+    employee_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """转正流程由员工在飞书发起：HR 从这里推送提醒卡片给待转正员工。"""
+    from app.modules.hr.models import Employee
+    from app.modules.hr.probation_approval import notify_start_regularization
+
+    employee = (await session.execute(
+        select(Employee).where(Employee.id == employee_id, Employee.is_deleted.is_(False))
+    )).scalars().first()
+    if employee is None:
+        raise HTTPException(404, "员工不存在")
+    hr_scope.ensure_can_access_employee(employee)
+    failure = await notify_start_regularization(session, employee)
+    if failure:
+        raise HTTPException(400, failure)
+    return success_response(message=f"已推送转正发起通知给 {employee.name}")
 
 
 @router.post("/probation-reviews/{review_id}/finalize", summary="HR 确认生效（兜底：源表回写失败重试 / 线下沟通完毕直接生效）")

@@ -46,12 +46,17 @@ STATUS_STEP3 = "pending_step3"
 STATUS_EFFECTIVE = "effective"
 STATUS_REJECTED = "rejected"
 STATUS_CANCELLED = "cancelled"
+# 飞书原生发起流程专用状态
+STATUS_FEISHU_PENDING = "pending"
+STATUS_EXTEND_PENDING = "extend_pending"
 ACTIVE_STATUSES = (STATUS_STEP1, STATUS_STEP2, STATUS_STEP3)
 
 STATUS_LABELS = {
     STATUS_STEP1: "直属上级待评",
     STATUS_STEP2: "部门经理待审",
     STATUS_STEP3: "分管领导待审",
+    STATUS_FEISHU_PENDING: "飞书审批中",
+    STATUS_EXTEND_PENDING: "建议延长待HR处理",
     STATUS_EFFECTIVE: "已生效",
     STATUS_REJECTED: "未通过/退回",
     STATUS_CANCELLED: "已取消",
@@ -521,6 +526,10 @@ def register_feishu_callbacks() -> None:
 
     register_card_action_handler(CARD_ACTION_SUBMIT, handle_review_submit)
     register_card_action_handler(CARD_ACTION_START, handle_review_start)
+    # 员工飞书原生发起转正申请的事件接入（approval_instance / approval_task + 延长卡片）
+    from app.modules.hr import probation_approval
+
+    probation_approval.register_feishu_callbacks()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -567,6 +576,16 @@ async def list_reviews(session: AsyncSession, status: str | None = None) -> list
         "reviewed_by": r.reviewed_by,
         "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
         "created_at": r.created_at.isoformat() if r.created_at else None,
+        # 员工飞书原生发起流程
+        "source": r.source,
+        "feishu_instance_code": r.feishu_instance_code,
+        "current_node": r.current_node,
+        "employee_summary": r.employee_summary,
+        "safety_exam_note": r.safety_exam_note,
+        "extend_requested": r.extend_requested,
+        "extend_to": r.extend_to.isoformat() if r.extend_to else None,
+        "extend_by": r.extend_by,
+        "extend_at": r.extend_at.isoformat() if r.extend_at else None,
     } for r, e in rows]
 
 
