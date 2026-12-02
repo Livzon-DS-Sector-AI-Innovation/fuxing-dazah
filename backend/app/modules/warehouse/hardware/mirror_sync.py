@@ -60,6 +60,30 @@ async def _delete_record(
     )
 
 
+async def _batch_delete_records(
+    app_token: str, table_id: str, record_ids: list[str], *,
+    app_id: str | None = None, app_secret: str | None = None,
+) -> int:
+    """批量删除记录（单次上限 500）。返回成功条数。
+
+    逐条 DELETE 每个要一次 HTTP 往返（约 1s），孤儿一多就必然撞上调度器
+    600s 超时（2026-12-01 实测：183 条孤儿把任务卡死，且超时杀进程时
+    删除只做了一半，留下半脏表）。批量接口一次 500 条。
+    """
+    from app.platform.integrations.feishu.bitable import BITABLE_BASE, _request
+
+    if not record_ids:
+        return 0
+    data = await _request(
+        "POST",
+        f"{BITABLE_BASE}/apps/{app_token}/tables/{table_id}/records/batch_delete",
+        json_body={"records": record_ids},
+        app_id=app_id,
+        app_secret=app_secret,
+    )
+    return len((data or {}).get("records") or [])
+
+
 async def _create_field(
     app_token: str, table_id: str, field_name: str, field_type: int, *,
     app_id: str | None = None, app_secret: str | None = None,
@@ -100,6 +124,22 @@ _pending_stock_ids: set[str] = set()
 # 平台ID → record_id 映射缓存（进程内；None=未加载，出错置失效重拉）
 _record_map: dict[str, str] | None = None
 
+# 全量对账互斥锁（2026-12-01）：对账的「删旧建新」与即时刷新的「按映射更新」
+# 并发执行会互相踩——即时刷新拿着旧 record_id 去 update 已删行，1254043 后
+# 降级新建，于是同一平台ID 出现两行、表持续膨胀（实测 394→793）。
+# 用一把进程内锁把两者串行化：谁拿到锁谁做，另一个等或跳过。
+_reconcile_lock: Any = None
+
+
+def _get_reconcile_lock() -> Any:
+    """惰性创建 asyncio.Lock（必须在有事件循环时创建）。"""
+    global _reconcile_lock
+    if _reconcile_lock is None:
+        import asyncio
+
+        _reconcile_lock = asyncio.Lock()
+    return _reconcile_lock
+
 
 def _mirror_target() -> tuple[str, str] | None:
     """镜像表坐标（base, table）；任一未配置返回 None（同步自空转）。
@@ -126,9 +166,56 @@ def invalidate_record_map() -> None:
 
 
 def mark_stock_dirty(*material_ids: UUID | str) -> None:
-    """库存变动钩子：登记待刷三值的物料（service/stocktake 各动账点调用）。"""
+    """库存变动钩子：登记待刷三值的物料（service/stocktake 各动账点调用）。
+
+    除登记外，还会**安排一次延迟数秒的即时刷新**（2026-12-01 新增）：
+    飞书审批表单的「可领量」列读的就是镜像表，仅靠定时轮询（现 1 分钟）
+    用户填单时仍可能看到旧值。这里在动账后 ~3 秒触发一次快刷，把常见
+    「审批通过后立刻去填下一张单」的场景压到接近实时。定时任务仍是兜底。
+    """
     for mid in material_ids:
         _pending_stock_ids.add(str(mid))
+    _schedule_immediate_flush()
+
+
+#: 即时刷新去抖窗口（秒）：动账很密集时不要每次都打飞书 API
+_IMMEDIATE_FLUSH_DELAY = 3.0
+_immediate_flush_task: Any = None
+
+
+def _schedule_immediate_flush() -> None:
+    """安排一次延迟 3 秒的 dirty 快刷（已有未执行的则不重复排）。
+
+    只在事件循环可用时生效（service 在异步请求/事件处理中调用）；
+    无运行循环（纯单测/同步上下文）时静默跳过，交给定时任务。
+    """
+    global _immediate_flush_task
+    try:
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _immediate_flush_task is not None and not _immediate_flush_task.done():
+        return  # 已排了一个，等它跑完即可（dirty 集合会累积）
+
+    async def _flush() -> None:
+        await asyncio.sleep(_IMMEDIATE_FLUSH_DELAY)
+        try:
+            from app.core.database import async_session_factory
+
+            ids = take_dirty_ids()
+            if not ids:
+                return
+            async with async_session_factory() as session:
+                n = await refresh_stock_values(session, sorted(ids))
+                await session.commit()
+            if n:
+                logger.info("五金镜像三值即时刷新: %d 行", n)
+        except Exception:  # noqa: BLE001 — 即时刷失败由定时任务兜底
+            logger.warning("五金镜像即时刷新失败（定时任务兜底）", exc_info=True)
+
+    _immediate_flush_task = loop.create_task(_flush())
 
 
 def take_dirty_ids() -> set[str]:
@@ -315,10 +402,31 @@ async def sync_material(db: AsyncSession, material_id: UUID | str) -> str:
 
 
 async def refresh_stock_values(db: AsyncSession, material_ids: list[str]) -> int:
-    """批量刷三值（库存变动 dirty 队列路径）；镜像无该行则跳过（对账补建）。"""
+    """批量刷三值（库存变动 dirty 队列路径）；镜像无该行则跳过（对账补建）。
+
+    2026-12-01：record_map 命中不到时**强制重拉一次**再试。原因：全量对账
+    删旧建新后 record_id 全变，若进程内有陈旧缓存，本函数会把所有 dirty 行
+    都当「镜像无该行」静默跳过，Bitable 的可领量就永远停在旧值（实测表现：
+    平台库存 350、飞书表单显示 0）。
+
+    与 ``reconcile_mirror`` 共用进程内锁：对账正在删旧建新时，本函数等着
+    （而不是拿着旧 record_id 去 update 撞 1254043 再降级新建）。
+    """
     if not material_ids:
         return 0
+    lock = _get_reconcile_lock()
+    async with lock:  # 等对账做完再刷，避免映射错位
+        return await _refresh_stock_values_locked(db, material_ids)
+
+
+async def _refresh_stock_values_locked(db: AsyncSession, material_ids: list[str]) -> int:
+    """刷三值实现（调用方必须持有 _get_reconcile_lock）。"""
     mapping = await _load_record_map()
+    missing = [mid for mid in material_ids if mid not in mapping]
+    if missing:
+        # 缓存可能指向已被全量对账删掉的行 → 失效重拉一次
+        invalidate_record_map()
+        mapping = await _load_record_map()
     values = await _stock_values(db, material_ids)
     from app.platform.integrations.feishu.bitable import update_record
 
@@ -346,27 +454,59 @@ async def refresh_stock_values(db: AsyncSession, material_ids: list[str]) -> int
 
 
 async def _platform_rows(db: AsyncSession) -> list[Any]:
-    """平台在册共用类全集（镜像范围；测试可 monkeypatch 本函数圈定合成行）。"""
+    """平台在册共用类全集（镜像范围；测试可 monkeypatch 本函数圈定合成行）。
+
+    **位号为空的行不进镜像表**（2026-12-01 拍板）：飞书审批表单的「位号」
+    控件是必填的多维表格引用，候选项来自这张镜像表的「位号」列。没有位号的
+    物资即使进了镜像表，用户在表单上也选不到位号、提交必然失败，反而把
+    下拉撑长（触发「加载数据过多请精准输入后查询」）。因此镜像范围收窄为
+    「有效 ∧ 未删 ∧ stocked ∧ 有位号」。
+
+    实现注意：**不要用 func.trim()/upper() 包裹列**——那会让 PostgreSQL 放弃
+    索引走全表扫描，本任务每分钟跑一次、还要逐行比对 Bitable，实测会超时
+    （2026-12-01 12:01 出现 600s timeout）。改用「非 NULL + 非空串」两个
+    可下推的条件，空白字符串在 Python 侧再过滤一遍。
+
+    代价：无位号物资在飞书上无法申领。新增物资请先在平台补齐位号（或同步
+    修订 Excel 清单）后再上线。
+    """
     from app.modules.warehouse.hardware.models import HardwareMaterial
 
-    return list(
+    rows = list(
         (
             await db.execute(
                 select(HardwareMaterial).where(
                     HardwareMaterial.is_deleted.is_(False),
                     HardwareMaterial.active.is_(True),
                     HardwareMaterial.managed_class == "stocked",
+                    HardwareMaterial.location_no.is_not(None),
+                    HardwareMaterial.location_no != "",
                 )
             )
         ).scalars().all()
     )
+    # 纯空白（"   "）在 SQL 里不好判等，Python 侧廉价过滤
+    return [m for m in rows if str(getattr(m, "location_no", "") or "").strip()]
 
 
 async def reconcile_mirror(db: AsyncSession) -> dict[str, int]:
     """全量对账：补建缺失行 + 更正漂移行 + 删除孤儿行（幂等，30 分钟兜底）。
 
     孤儿行 = 镜像平台ID不在平台在册集合（软删/停用/direct 的行，表单不可选）。
+
+    与 ``refresh_stock_values`` 共用进程内锁串行执行（见 ``_get_reconcile_lock``）：
+    两者的「删旧建新」与「按缓存映射更新」并发会互相踩出重复行。
     """
+    lock = _get_reconcile_lock()
+    if lock.locked():
+        logger.info("镜像全量对账跳过：即时刷新正在执行")
+        return {"created": 0, "updated": 0, "deleted": 0, "platform": 0, "mirror": 0}
+    async with lock:
+        return await _reconcile_mirror_locked(db)
+
+
+async def _reconcile_mirror_locked(db: AsyncSession) -> dict[str, int]:
+    """全量对账实现（调用方必须持有 _get_reconcile_lock）。"""
     from app.platform.integrations.feishu.bitable import (
         BitableAPIError,
         batch_create_records,
@@ -425,10 +565,28 @@ async def reconcile_mirror(db: AsyncSession) -> dict[str, int]:
             except BitableAPIError as exc:
                 if "1254043" not in str(exc):  # RecordIdNotFound
                     raise
-                # 并发窗口：对账期间该行被外部删除（如另一实例同时在对账）——
-                # 映射已失真，降级为新建（下轮全量对账收敛）
-                to_create.append(fields)
-                logger.warning("镜像行已被并发删除，转新建: pid=%s", pid)
+                # 记录不存在：**先重拉一次定位，不要直接新建**（2026-12-01 修）。
+                # 直接新建会在「同一平台ID 已被别的路径重建过」时留下重复行，
+                # 这正是 Bitable 记录数反复膨胀（394→793）的主因。
+                fresh = await list_all_records(
+                    base, table, app_id=app_id, app_secret=app_secret
+                )
+                fresh_rid = ""
+                for rec in fresh:
+                    f2 = rec.get("fields") or {}
+                    if str(unwrap(f2.get(F_PLATFORM_ID)) or "").strip() == pid:
+                        fresh_rid = str(rec.get("record_id") or "")
+                        break
+                if fresh_rid:
+                    await update_record(
+                        base, table, fresh_rid, fields,
+                        app_id=app_id, app_secret=app_secret,
+                    )
+                    stats["updated"] += 1
+                    logger.info("镜像行重建后已按新 record_id 更新: pid=%s", pid)
+                else:
+                    to_create.append(fields)
+                    logger.warning("镜像行确不存在，转新建: pid=%s", pid)
     if to_create:
         created_ids = await batch_create_records(
             base, table, to_create, app_id=app_id, app_secret=app_secret
@@ -436,19 +594,37 @@ async def reconcile_mirror(db: AsyncSession) -> dict[str, int]:
         stats["created"] = len(created_ids)
 
     # 孤儿清理：遍历逐行记录（不是 mirror_rows 字典）——同平台ID 的多余重复行
-    # 也要删干净。delete 走飞书限流保护（并发/密集删会 1254607 Data not ready）。
+    # 也要删干净。走**批量删除**（2026-12-01）：逐条 DELETE 时孤儿一多就撞
+    # 调度器 600s 超时，而且超时杀进程会让删除只做一半，留下位号被清空的半脏表
+    # （实测 394 条被搞成 577 条 / 539 条无位号）。
     platform_set = set(platform_ids)
     seen_pid: set[str] = set()
+    orphan_ids: list[str] = []
     for record_id, pid in all_records:
         keep = pid in platform_set and pid not in seen_pid
         if keep:
             seen_pid.add(pid)
             continue
         # 孤儿，或同 ID 的第 2+ 条重复行 —— 都删
-        await _delete_record_throttled(
-            base, table, record_id, app_id=app_id, app_secret=app_secret
-        )
-        stats["deleted"] += 1
+        orphan_ids.append(record_id)
+
+    if orphan_ids:
+        deleted = 0
+        for i in range(0, len(orphan_ids), 500):
+            chunk = orphan_ids[i:i + 500]
+            try:
+                deleted += await _batch_delete_records(
+                    base, table, chunk, app_id=app_id, app_secret=app_secret
+                )
+            except BitableAPIError as exc:
+                # 批量失败降级为逐条（限流 1254607 时退避；单条 1254043 视为已删）
+                logger.warning("镜像批量删除失败，降级逐条: %s", exc)
+                for rid in chunk:
+                    await _delete_record_throttled(
+                        base, table, rid, app_id=app_id, app_secret=app_secret
+                    )
+                    deleted += 1
+        stats["deleted"] = deleted
 
     invalidate_record_map()  # 下轮重拉（增删后缓存已失真）
     return stats

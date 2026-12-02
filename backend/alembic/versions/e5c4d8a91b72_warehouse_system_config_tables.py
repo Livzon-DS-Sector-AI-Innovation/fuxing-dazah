@@ -21,11 +21,12 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
+# 注意：不要在模块顶层 import 业务包——这些注册表模块的导入链会触发
+# get_settings().check()，而 Alembic 在 CI/空库环境加载迁移图时没有 .env，
+# 直接 RuntimeError 会导致整张迁移图加载失败（表现为 Multiple head revisions）。
+# 业务包一律在 upgrade()/downgrade() 内部按需导入。
+
 # registry 单向导出播种（禁止手抄，防双份常量漂移）
-from app.modules.warehouse.ai_config import registry as ai_registry
-from app.modules.warehouse.ai_config import scenario_registry as ai_scenario_registry
-from app.modules.warehouse.bitable_config import registry as bitable_registry
-from app.modules.warehouse.ops_config import runtime_registry, scheduler_registry
 
 # revision identifiers, used by Alembic.
 revision: str = 'e5c4d8a91b72'
@@ -55,6 +56,12 @@ def _base_fks() -> list:
 
 
 def upgrade() -> None:
+    from app.modules.warehouse.ai_config import registry as ai_registry
+    from app.modules.warehouse.ai_config import (
+        scenario_registry as ai_scenario_registry,
+    )
+    from app.modules.warehouse.bitable_config import registry as bitable_registry
+    from app.modules.warehouse.ops_config import runtime_registry, scheduler_registry
     # 空库部署防御：本迁移是 branch 上首个建 warehouse.* 表的节点（父 = merge
     # 节点 975eb9dfed82），autogenerate 不会写 CREATE SCHEMA，须手动补。
     op.execute("CREATE SCHEMA IF NOT EXISTS warehouse")

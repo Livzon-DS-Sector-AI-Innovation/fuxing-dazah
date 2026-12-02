@@ -18,9 +18,12 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
+# 注意：不要在模块顶层 import 业务包——这些注册表模块的导入链会触发
+# get_settings().check()，而 Alembic 在 CI/空库环境加载迁移图时没有 .env，
+# 直接 RuntimeError 会导致整张迁移图加载失败（表现为 Multiple head revisions）。
+# 业务包一律在 upgrade()/downgrade() 内部按需导入。
+
 # registry 单向导出播种（禁止手抄，防双份常量漂移）
-from app.modules.warehouse.ops_config import runtime_registry
-from app.modules.warehouse.push_center import registry as push_registry
 
 # revision identifiers, used by Alembic.
 revision: str = 'd1f6b8a4c2e9'
@@ -63,6 +66,8 @@ def _base_fks() -> list:
 
 
 def upgrade() -> None:
+    from app.modules.warehouse.ops_config import runtime_registry
+    from app.modules.warehouse.push_center import registry as push_registry
     # ── QC 状态镜像（Base 为权威，本表只读展示 + 变迁检测）──
     op.create_table('qc_status',
         sa.Column('record_id', sa.String(length=64), nullable=False, comment='material_receipt record_id（唯一，幂等键）'),

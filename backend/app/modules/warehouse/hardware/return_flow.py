@@ -123,6 +123,47 @@ async def collect_requisition_quota(
     }
 
 
+async def _default_return_lot_id(
+    db: AsyncSession, requisition: HardwareRequisition, material_id: UUID
+) -> UUID | None:
+    """该领料单给这个物资实发时用的批次（退料优先回原批次）。
+
+    从发料流水反查 lot_no → 批次行。前端不传 preferred_lot_id 时用它兜底，
+    否则退料会新建一个 return 批次，原批次的余量永远对不上。
+    """
+    from app.modules.warehouse.hardware.models import (
+        HardwareMovement,
+        HardwareReceiptItem,
+    )
+
+    lot_no = (
+        await db.execute(
+            select(HardwareMovement.lot_no)
+            .where(
+                HardwareMovement.ref_table == "hardware_requisitions",
+                HardwareMovement.ref_id == requisition.id,
+                HardwareMovement.material_id == material_id,
+                HardwareMovement.direction == "outbound",
+                HardwareMovement.lot_no.is_not(None),
+            )
+            .order_by(HardwareMovement.created_at.desc())
+            .limit(1)
+        )
+    ).scalar()
+    if not lot_no:
+        return None
+    lot_id = (
+        await db.execute(
+            select(HardwareReceiptItem.id).where(
+                HardwareReceiptItem.lot_no == lot_no,
+                HardwareReceiptItem.material_id == material_id,
+                HardwareReceiptItem.is_deleted.is_(False),
+            )
+        )
+    ).scalar()
+    return lot_id
+
+
 async def validate_return_quota(
     db: AsyncSession,
     requisition: HardwareRequisition,
@@ -203,6 +244,9 @@ async def create_return_from_requisition(
         material = await db.get(HardwareMaterial, UUID(str(raw.get("material_id"))))
         if material is None:
             raise hw.HardwareError(f"物料不存在: {raw.get('material_id')}", status_code=404)
+        preferred = raw.get("preferred_lot_id") or await _default_return_lot_id(
+            db, req, material.id
+        )
         rows.append({
             "material_id": str(material.id),
             "code": material.code,
@@ -210,8 +254,8 @@ async def create_return_from_requisition(
             "spec": material.spec,
             "unit": material.unit,
             "quantity": float(qty),
-            # 预填发料批次（可退回原批次）；空=验收时新建 return 批次
-            "preferred_lot_id": raw.get("preferred_lot_id"),
+            # 预填发料批次（可退回原批次）；推断不到=验收时新建 return 批次
+            "preferred_lot_id": str(preferred) if preferred else None,
             "linked_code": req.approval_instance_code or str(req.id),
         })
     if not rows:
