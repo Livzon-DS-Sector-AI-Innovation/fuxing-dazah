@@ -612,10 +612,16 @@ function StdCurveForm({ cfg, inputs, set }: {
   const stdMass = num(inputs.std_mass)
   const stdAreas = cfg.dilutions.map((_, i) => num(inputs[`std_area_${i + 1}`]))
   const concs = cfg.dilutions.map((d) => (stdMass != null ? stdMass / cfg.volume / cfg.conc_factor / d * 1000 : null))
+  // 回归点：先按稀释度下标配对，再剔除任一侧缺失的点。
+  // 此前面积、浓度各自过滤后才按下标配对，中间某个稀释度留空时后面的点会错位（面积 3 配到浓度 2）
+  const pairs = cfg.dilutions
+    .map((_, i) => ({ x: stdAreas[i], y: concs[i] }))
+    .filter((p): p is { x: number; y: number } => p.x != null && p.y != null)
+    .map((p) => [Math.log10(p.x), Math.log10(p.y)] as const)
+  const xs = pairs.map((p) => p[0])
+  const ys = pairs.map((p) => p[1])
   const b = (() => {
-    const xs = stdAreas.filter((v): v is number => v != null).map((v) => Math.log10(v))
-    const ys = concs.filter((v): v is number => v != null).map((v) => Math.log10(v))
-    if (xs.length < 2 || ys.length < 2) return null
+    if (xs.length < 2) return null
     const xm = xs.reduce((a, c) => a + c, 0) / xs.length
     const ym = ys.reduce((a, c) => a + c, 0) / ys.length
     const denom = xs.reduce((a, c) => a + (c - xm) ** 2, 0)
@@ -624,8 +630,6 @@ function StdCurveForm({ cfg, inputs, set }: {
   })()
   const aInt = (() => {
     if (b == null) return null
-    const xs = stdAreas.filter((v): v is number => v != null).map((v) => Math.log10(v))
-    const ys = concs.filter((v): v is number => v != null).map((v) => Math.log10(v))
     return ys.reduce((a, c) => a + c, 0) / ys.length - b * xs.reduce((a, c) => a + c, 0) / xs.length
   })()
   const result = (key: string) => {
@@ -731,9 +735,10 @@ function GroupRrfForm({ cfg, inputs, set }: {
             onChange={(v) => set('main_total', v)} />
         </span>
       )}
-      <Table<{ key: string; label: string; isRrf: boolean }>
+      {/* 行数据必须带 sum_of：否则下面的求和项判断恒为假，成员面积输入框永远不渲染 */}
+      <Table<{ key: string; label: string; isRrf: boolean; sum_of?: string[] }>
         rowKey="key" size="small" pagination={false}
-        dataSource={cfg.items.map((it) => ({ key: it.key, label: it.label, isRrf: cfg.rrf_group.includes(it.key) }))}
+        dataSource={cfg.items.map((it) => ({ key: it.key, label: it.label, isRrf: cfg.rrf_group.includes(it.key), sum_of: it.sum_of }))}
         scroll={{ x: 520 }}
         columns={[
           { title: '组分', dataIndex: 'label', width: 150, render: (v: string, r) => (
@@ -741,11 +746,11 @@ function GroupRrfForm({ cfg, inputs, set }: {
           ) },
           {
             title: '峰面积', key: 'area', width: 200,
-            render: (_: unknown, r: { key: string; sum_of?: string[] }) => (
+            render: (_: unknown, r) => (
               r.sum_of ? (
                 <Space size={4}>
                   {r.sum_of.map((k) => (
-                    <InputNumber key={k} size="small" style={{ width: 88 }} placeholder={k}
+                    <InputNumber key={k} size="small" style={{ width: 88 }} placeholder={cfg.items.find((it) => it.key === k)?.label ?? k}
                       value={inputs[`area_${k}`]}
                       onChange={(v) => set(`area_${k}`, v)} />
                   ))}
@@ -758,7 +763,7 @@ function GroupRrfForm({ cfg, inputs, set }: {
           },
           {
             title: '结果%', key: 'v', width: 130,
-            render: (_: unknown, r: { key: string; isRrf: boolean }) => {
+            render: (_: unknown, r) => {
               const a = resolved[r.key] ?? 0
               if (denom <= 0) return '-'
               const v = (r.isRrf ? cfg.rrf * a : a) / denom * 100
