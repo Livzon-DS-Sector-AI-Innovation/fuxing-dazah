@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { useHasPermission } from '@/hooks/quality'
 import type { InspectionRecordListItem } from '@/types/quality'
 import { fetchInspectionRecords, deleteInspectionRecord } from '@/actions/quality'
+import { unwrap } from '@/lib/quality'
 
 export default function LcHistoryList() {
   const router = useRouter()
@@ -29,11 +30,11 @@ export default function LcHistoryList() {
   const load = useCallback(async (p: number) => {
     setLoading(true)
     try {
-      const res = await fetchInspectionRecords(
+      const res = await unwrap(fetchInspectionRecords(
         productSearch || undefined,
         batchSearch || undefined,
         p,
-      )
+      ))
       setData(res.data)
       setTotal(res.meta.total)
     } catch {
@@ -47,7 +48,7 @@ export default function LcHistoryList() {
 
   const handleDelete = async (id: string) => {
     try {
-      await deleteInspectionRecord(id)
+      await unwrap(deleteInspectionRecord(id))
       message.success('已删除')
       load(page)
     } catch {

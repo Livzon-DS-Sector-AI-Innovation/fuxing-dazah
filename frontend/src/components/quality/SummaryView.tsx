@@ -9,7 +9,7 @@ import { TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskStatus, SummaryMatrix, SummaryMatrixRow, SummaryTrend } from '@/types/quality'
 import { fetchSummaryMatrix, fetchSummaryProducts, fetchItemTrend, exportSummaryMatrix } from '@/actions/quality'
 import TrendChart from './TrendChart'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 const { RangePicker } = DatePicker
@@ -34,18 +34,18 @@ export default function SummaryView() {
   const [trendReloadKey, setTrendReloadKey] = useState(0)
 
   useEffect(() => {
-    fetchSummaryProducts().then(setProducts).catch(() => message.warning('产品列表加载失败，请刷新重试'))
+    unwrap(fetchSummaryProducts()).then(setProducts).catch(() => message.warning('产品列表加载失败，请刷新重试'))
   }, [message])
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchSummaryMatrix(
+      const res = await unwrap(fetchSummaryMatrix(
         selectedProduct,
         dateRange?.[0],
         dateRange?.[1],
         includeInProgress,
-      )
+      ))
       setMatrix(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '加载汇总失败')
@@ -63,7 +63,7 @@ export default function SummaryView() {
       setTrendError(null)
       const entries = await Promise.all(trendItems.map(async (item) => {
         try {
-          const res = await fetchItemTrend(item, selectedProduct)
+          const res = await unwrap(fetchItemTrend(item, selectedProduct))
           return [item, res.data] as const
         } catch {
           return [item, null] as const
@@ -76,12 +76,12 @@ export default function SummaryView() {
 
   const handleExport = async () => {
     try {
-      const blob = await exportSummaryMatrix(
+      const blob = await unwrap(exportSummaryMatrix(
         selectedProduct,
         dateRange?.[0],
         dateRange?.[1],
         includeInProgress,
-      )
+      ))
       downloadBlob(blob, 'QC汇总表.xlsx')
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '导出失败')

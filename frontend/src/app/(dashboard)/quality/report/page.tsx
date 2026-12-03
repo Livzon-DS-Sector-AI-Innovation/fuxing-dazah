@@ -11,7 +11,7 @@ import { useHasPermission } from '@/hooks/quality'
 import { REPORT_AUDIT_META } from '@/types/quality'
 import type { ReportAuditStatus } from '@/types/quality'
 import { auditReport, fetchReportConsistency } from '@/actions/quality'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -60,7 +60,7 @@ function ReportPageInner() {
   const load = useCallback(async (p: number) => {
     setLoading(true)
     try {
-      const res = await fetchReportRecords(search || undefined, batchSearch || undefined, p, auditFilter)
+      const res = await unwrap(fetchReportRecords(search || undefined, batchSearch || undefined, p, auditFilter))
       setData(res.data)
       setTotal(res.meta.total)
     } catch { message.error('加载失败') }
@@ -74,7 +74,7 @@ function ReportPageInner() {
     if (!auditTarget) return
     setAuditing(true)
     try {
-      await auditReport(auditTarget.id, action, auditComment || undefined)
+      await unwrap(auditReport(auditTarget.id, action, auditComment || undefined))
       message.success(action === 'approve' ? '审核已通过' : '报告单已退回')
       setAuditTarget(null)
       setAuditComment('')
@@ -89,7 +89,7 @@ function ReportPageInner() {
 
   const handleDownload = async (r: ReportRecord) => {
     try {
-      const blob = await downloadReportFile(r.id)
+      const blob = await unwrap(downloadReportFile(r.id))
       downloadBlob(blob, `COA-${r.batch_number}.docx`)
     } catch {
       message.error('下载失败')
@@ -120,7 +120,7 @@ function ReportPageInner() {
                 setAuditTarget(r)
                 setAuditComment('')
                 try {
-                  const res = await fetchReportConsistency(r.id)
+                  const res = await unwrap(fetchReportConsistency(r.id))
                   setConsistency(res.data)
                 } catch {
                   setConsistency(null)

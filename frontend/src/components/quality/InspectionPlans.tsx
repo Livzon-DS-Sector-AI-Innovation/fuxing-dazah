@@ -10,7 +10,7 @@ import {
   fetchInspectionPlans, createInspectionPlan, updateInspectionPlanStatus,
   importInspectionPlans, downloadInspectionPlanTemplate,
 } from '@/actions/quality'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch: string, product: string) => void } = {}) {
   const { message } = App.useApp()
@@ -28,7 +28,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchInspectionPlans(dateFilter)
+      const res = await unwrap(fetchInspectionPlans(dateFilter))
       setData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取请检计划失败')
@@ -43,10 +43,10 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
     const values = await form.validateFields()
     setSaving(true)
     try {
-      await createInspectionPlan({
+      await unwrap(createInspectionPlan({
         ...values,
         plan_time: values.plan_time.format('YYYY-MM-DD HH:mm'),
-      })
+      }))
       message.success('计划已新增')
       setCreateOpen(false)
       form.resetFields()
@@ -60,7 +60,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
 
   const onToggleStatus = async (item: InspectionPlan) => {
     try {
-      await updateInspectionPlanStatus(item.id, item.status === 'pending' ? 'inspected' : 'pending')
+      await unwrap(updateInspectionPlanStatus(item.id, item.status === 'pending' ? 'inspected' : 'pending'))
       message.success('状态已更新')
       load()
     } catch (err: unknown) {
@@ -73,7 +73,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
     if (!reschedule) return
     setRescheduling(true)
     try {
-      await updateInspectionPlanStatus(reschedule.id, reschedule.status, values.plan_time.format('YYYY-MM-DD HH:mm'))
+      await unwrap(updateInspectionPlanStatus(reschedule.id, reschedule.status, values.plan_time.format('YYYY-MM-DD HH:mm')))
       message.success('已改期')
       setReschedule(null)
       load()
@@ -86,7 +86,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
 
   const onImport = async (file: File) => {
     try {
-      const res = await importInspectionPlans(file)
+      const res = await unwrap(importInspectionPlans(file))
       message.success(res.message)
       if (res.data.skipped.length) {
         message.warning(`跳过 ${res.data.skipped.length} 条：${res.data.skipped.slice(0, 3).join('；')}`)
@@ -100,7 +100,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
 
   const onDownloadTemplate = async () => {
     try {
-      const blob = await downloadInspectionPlanTemplate()
+      const blob = await unwrap(downloadInspectionPlanTemplate())
       downloadBlob(blob, '请检计划导入模板.xlsx')
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '模板下载失败')

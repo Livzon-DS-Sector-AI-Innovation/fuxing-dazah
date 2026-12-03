@@ -14,7 +14,7 @@ import {
   deleteRetainedSample,
   exportRetainedSamples,
 } from '@/actions/quality'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const TYPE_META: Record<string, { label: string; color: string }> = {
   product: { label: '成品', color: 'blue' },
@@ -44,7 +44,7 @@ export default function RetainedSamples() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchRetainedSamples({ sourceType: typeFilter, batchNo: batchFilter, status: statusFilter })
+      const res = await unwrap(fetchRetainedSamples({ sourceType: typeFilter, batchNo: batchFilter, status: statusFilter }))
       setData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取留样台账失败')
@@ -112,10 +112,10 @@ export default function RetainedSamples() {
     setSaving(true)
     try {
       if (editing) {
-        await updateRetainedSample(editing.id, payload)
+        await unwrap(updateRetainedSample(editing.id, payload))
         message.success('留样登记已更新')
       } else {
-        await createRetainedSample(payload)
+        await unwrap(createRetainedSample(payload))
         message.success('留样登记已保存')
       }
       setEditOpen(false)
@@ -143,10 +143,10 @@ export default function RetainedSamples() {
     }
     setDestroySaving(true)
     try {
-      const res = await destroyRetainedSample(destroyOpen.id, {
+      const res = await unwrap(destroyRetainedSample(destroyOpen.id, {
         destroyed_at: destroyed.format('YYYY-MM-DD'),
         remark: values.remark,
-      })
+      }))
       message.success(res.message)
       setDestroyOpen(null)
       load()
@@ -159,7 +159,7 @@ export default function RetainedSamples() {
 
   const onExport = async () => {
     try {
-      const blob = await exportRetainedSamples({ sourceType: typeFilter, batchNo: batchFilter, status: statusFilter })
+      const blob = await unwrap(exportRetainedSamples({ sourceType: typeFilter, batchNo: batchFilter, status: statusFilter }))
       downloadBlob(blob, '留样台账.xlsx')
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '导出失败')
@@ -296,7 +296,7 @@ export default function RetainedSamples() {
                     </Button>
                   )}
                   <Popconfirm title="确认删除该登记？" onConfirm={async () => {
-                    try { await deleteRetainedSample(item.id); message.success('已删除'); load() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
+                    try { await unwrap(deleteRetainedSample(item.id)); message.success('已删除'); load() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
                   }}>
                     <Button size="small" type="link" danger>删除</Button>
                   </Popconfirm>

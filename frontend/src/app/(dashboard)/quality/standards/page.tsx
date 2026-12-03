@@ -13,17 +13,11 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import { useHasPermission } from '@/hooks/quality'
 
-import {
-  fetchStandardDocuments, createStandardDocument, updateStandardDocument, deleteStandardDocument,
-  fetchStandardItems, createStandardItem, updateStandardItem, deleteStandardItem,
-  importStandardDocPreview, importStandardDocConfirm, bindTemplate,
-  type StandardDocument, type StandardItem, type StandardImportDraft, type StandardImportDraftItem,
-  unbindDocCoaBinding,
-  fetchTemplatePaths,
-} from '@/actions/quality'
+import { fetchStandardDocuments, createStandardDocument, updateStandardDocument, deleteStandardDocument, fetchStandardItems, createStandardItem, updateStandardItem, deleteStandardItem, importStandardDocPreview, importStandardDocConfirm, bindTemplate, unbindDocCoaBinding, fetchTemplatePaths } from '@/actions/quality'
+import type { StandardDocument, StandardItem, StandardImportDraft, StandardImportDraftItem } from '@/types/quality'
 import { ImportConfirmModal } from '@/components/quality'
 import type { ImportDraftDocument } from '@/components/quality/ImportConfirmModal'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -84,7 +78,7 @@ export default function StandardsPage() {
 
   const loadDocs = useCallback(async (): Promise<StandardDocument[]> => {
     try {
-      const res = await fetchStandardDocuments()
+      const res = await unwrap(fetchStandardDocuments())
       setDocs(res.data || [])
       return res.data || []
     } catch (err: unknown) {
@@ -100,7 +94,7 @@ export default function StandardsPage() {
     const seq = ++itemsSeqRef.current
     setItemsLoading(true)
     try {
-      const res = await fetchStandardItems(docId)
+      const res = await unwrap(fetchStandardItems(docId))
       if (seq !== itemsSeqRef.current) return
       setItems(res.data || [])
     } catch (err: unknown) {
@@ -218,10 +212,10 @@ export default function StandardsPage() {
     const values = await docForm.validateFields()
     try {
       if (editingDoc) {
-        await updateStandardDocument(editingDoc.id, values)
+        await unwrap(updateStandardDocument(editingDoc.id, values))
         message.success('标准文档已更新')
       } else {
-        const res = await createStandardDocument(values)
+        const res = await unwrap(createStandardDocument(values))
         message.success('标准文档已创建')
         setActiveCode(values.product_code || undefined)
         setActiveDocId(res.data.id)
@@ -235,7 +229,7 @@ export default function StandardsPage() {
 
   const handleDocDelete = async (id: string) => {
     try {
-      await deleteStandardDocument(id)
+      await unwrap(deleteStandardDocument(id))
       message.success('已删除')
       if (activeDocId === id) setActiveDocId(undefined)
       loadDocs()
@@ -248,7 +242,7 @@ export default function StandardsPage() {
     const fd = new FormData()
     fd.append('file', file)
     try {
-      const res = await importStandardDocPreview(fd)
+      const res = await unwrap(importStandardDocPreview(fd))
       message.info(res.message || '解析完成，请核对')
       setImportDraft(res.data)
       setImportKey((k) => k + 1)
@@ -262,7 +256,7 @@ export default function StandardsPage() {
   const handleImportConfirm = async (document: ImportDraftDocument, draftItems: StandardImportDraftItem[]) => {
     setConfirming(true)
     try {
-      const res = await importStandardDocConfirm(document, draftItems)
+      const res = await unwrap(importStandardDocConfirm(document, draftItems))
       message.success(res.message || '导入完成')
       setImportOpen(false)
       setImportDraft(null)
@@ -289,10 +283,10 @@ export default function StandardsPage() {
     const values = await itemForm.validateFields()
     try {
       if (editingItem) {
-        await updateStandardItem(editingItem.id, values)
+        await unwrap(updateStandardItem(editingItem.id, values))
         message.success('标准行已更新')
       } else {
-        await createStandardItem(activeDoc.id, values)
+        await unwrap(createStandardItem(activeDoc.id, values))
         message.success('标准行已添加')
       }
       setItemModalOpen(false)
@@ -304,7 +298,7 @@ export default function StandardsPage() {
 
   const handleItemDelete = async (id: string) => {
     try {
-      await deleteStandardItem(id)
+      await unwrap(deleteStandardItem(id))
       message.success('已删除')
       if (activeDoc) loadItems(activeDoc.id)
     } catch (err: unknown) {
@@ -319,7 +313,7 @@ export default function StandardsPage() {
     setBindValue(doc.coa_binding?.template_path ?? undefined)
     setBindOpen(true)
     try {
-      const res = await fetchTemplatePaths()
+      const res = await unwrap(fetchTemplatePaths())
       const sorted = res.data
         .map((x) => ({ p: x.path, s: similarityScore(doc, x.path), owner: x.bound_sop_no }))
         .sort((a, b) => b.s - a.s)
@@ -346,10 +340,10 @@ export default function StandardsPage() {
       // COA 侧绑定：模板路径 标准文档（一份 COA 唯一绑定一份 SOP）；
       // 选择「（不绑定模板）」即解绑
       if (bindValue) {
-        await bindTemplate(bindValue, bindDoc.id, true, bindDoc.coa_binding?.description ?? undefined)
+        await unwrap(bindTemplate(bindValue, bindDoc.id, true, bindDoc.coa_binding?.description ?? undefined))
         message.success('模板绑定已保存')
       } else {
-        await unbindDocCoaBinding(bindDoc.id)
+        await unwrap(unbindDocCoaBinding(bindDoc.id))
         message.success('已解绑')
       }
       setBindOpen(false)

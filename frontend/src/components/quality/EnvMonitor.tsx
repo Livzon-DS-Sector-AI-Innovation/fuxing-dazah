@@ -16,7 +16,7 @@ import {
   handleEnvRecord, importEnvPoints, importEnvRecords, downloadEnvImportTemplate,
 } from '@/actions/quality'
 import { EnvTrendChart } from '@/components/quality'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const TYPE_META: Record<string, { label: string; color: string }> = {
   settle: { label: '沉降菌', color: 'green' },
@@ -54,7 +54,7 @@ export default function EnvMonitor() {
   const loadPoints = useCallback(async () => {
     setPointsLoading(true)
     try {
-      const res = await fetchEnvPoints()
+      const res = await unwrap(fetchEnvPoints())
       setPoints(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取监测点失败')
@@ -91,10 +91,10 @@ export default function EnvMonitor() {
     setPointSaving(true)
     try {
       if (editingPoint) {
-        await updateEnvPoint(editingPoint.id, values)
+        await unwrap(updateEnvPoint(editingPoint.id, values))
         message.success('监测点已更新')
       } else {
-        await createEnvPoint(values)
+        await unwrap(createEnvPoint(values))
         message.success('监测点已保存')
       }
       setPointEditOpen(false)
@@ -119,12 +119,12 @@ export default function EnvMonitor() {
   const loadRecords = useCallback(async () => {
     setRecordsLoading(true)
     try {
-      const res = await fetchEnvRecords({
+      const res = await unwrap(fetchEnvRecords({
         judge: judgeFilter,
         handleStatus: handleStatusFilter,
         dateFrom: dateRange?.[0]?.format('YYYY-MM-DD'),
         dateTo: dateRange?.[1]?.format('YYYY-MM-DD'),
-      })
+      }))
       setRecords(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取监测记录失败')
@@ -137,7 +137,7 @@ export default function EnvMonitor() {
 
   const onDownloadTemplate = async (type: 'points' | 'records') => {
     try {
-      const blob = await downloadEnvImportTemplate(type)
+      const blob = await unwrap(downloadEnvImportTemplate(type))
       downloadBlob(blob, type === 'points' ? '环境监测点导入模板.xlsx' : '环境监测记录导入模板.xlsx')
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '模板下载失败')
@@ -146,7 +146,7 @@ export default function EnvMonitor() {
 
   const onImportPoints = async (file: File) => {
     try {
-      const res = await importEnvPoints(file)
+      const res = await unwrap(importEnvPoints(file))
       const errTail = res.data.errors.length
         ? `，失败 ${res.data.errors.length} 行：${res.data.errors.slice(0, 3).map((e) => `第${e.row}行 ${e.reason}`).join('；')}`
         : ''
@@ -160,7 +160,7 @@ export default function EnvMonitor() {
 
   const onImportRecords = async (file: File) => {
     try {
-      const res = await importEnvRecords(file)
+      const res = await unwrap(importEnvRecords(file))
       const errTail = res.data.errors.length
         ? `，失败 ${res.data.errors.length} 行：${res.data.errors.slice(0, 3).map((e) => `第${e.row}行 ${e.reason}`).join('；')}`
         : ''
@@ -193,7 +193,7 @@ export default function EnvMonitor() {
     const values = await handleForm.validateFields()
     setHandleSaving(true)
     try {
-      const res = await handleEnvRecord(handleOpen.id, { handled_remark: values.handled_remark })
+      const res = await unwrap(handleEnvRecord(handleOpen.id, { handled_remark: values.handled_remark }))
       message.success(res.message)
       setHandleOpen(null)
       loadRecords()
@@ -212,7 +212,7 @@ export default function EnvMonitor() {
   const loadPlans = useCallback(async (date: Dayjs) => {
     setPlansLoading(true)
     try {
-      const res = await fetchEnvPlans(date.format('YYYY-MM-DD'))
+      const res = await unwrap(fetchEnvPlans(date.format('YYYY-MM-DD')))
       setPlans(res.data.items)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取周期计划失败')
@@ -239,7 +239,7 @@ export default function EnvMonitor() {
     const seq = ++trendSeqRef.current
     setTrendLoading(true)
     try {
-      const res = await fetchEnvTrend(pointId, days)
+      const res = await unwrap(fetchEnvTrend(pointId, days))
       if (seq !== trendSeqRef.current) return
       setTrend(res.data)
     } catch (err: unknown) {
@@ -265,12 +265,12 @@ export default function EnvMonitor() {
     const values = await recordForm.validateFields()
     setRecordSaving(true)
     try {
-      const res = await createEnvRecord({
+      const res = await unwrap(createEnvRecord({
         point_id: values.point_id,
         record_date: (values.record_date as Dayjs).format('YYYY-MM-DD'),
         result_value: values.result_value ?? null,
         remark: values.remark,
-      })
+      }))
       message.success(res.message)
       setRecordOpen(false)
       loadRecords()
@@ -283,13 +283,13 @@ export default function EnvMonitor() {
 
   const onExportRecords = async () => {
     try {
-      const blob = await exportEnvRecords({
+      const blob = await unwrap(exportEnvRecords({
         judge: judgeFilter,
         // 与列表查询同口径：此前漏了处理状态，导出内容与屏幕上看到的列表不一致
         handleStatus: handleStatusFilter,
         dateFrom: dateRange?.[0]?.format('YYYY-MM-DD'),
         dateTo: dateRange?.[1]?.format('YYYY-MM-DD'),
-      })
+      }))
       downloadBlob(blob, '环境监测记录.xlsx')
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '导出失败')
@@ -325,7 +325,7 @@ export default function EnvMonitor() {
           <Space size="small">
             <Button size="small" type="link" onClick={() => openPointEdit(item)}>编辑</Button>
             <Popconfirm title="确认删除该监测点？" onConfirm={async () => {
-              try { await deleteEnvPoint(item.id); message.success('已删除'); loadPoints() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
+              try { await unwrap(deleteEnvPoint(item.id)); message.success('已删除'); loadPoints() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
             }}>
               <Button size="small" type="link" danger>删除</Button>
             </Popconfirm>
@@ -376,7 +376,7 @@ export default function EnvMonitor() {
               <Button size="small" type="link" danger onClick={() => openHandle(item)}>标记已处理</Button>
             )}
             <Popconfirm title="确认删除该记录？（填报纠错用）" onConfirm={async () => {
-              try { await deleteEnvRecord(item.id); message.success('已删除'); loadRecords() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
+              try { await unwrap(deleteEnvRecord(item.id)); message.success('已删除'); loadRecords() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
             }}>
               <Button size="small" type="link" danger>删除</Button>
             </Popconfirm>

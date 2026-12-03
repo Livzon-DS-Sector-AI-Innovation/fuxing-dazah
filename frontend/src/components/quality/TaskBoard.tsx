@@ -12,7 +12,7 @@ import {
   fetchShiftTeams, createShiftTeam, updateShiftTeam, deleteShiftTeam,
   fetchShiftConfig, saveShiftConfig, fetchShiftGroups, saveShiftItemGroups,
 } from '@/actions/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -65,10 +65,10 @@ export default function TaskBoard() {
     setLoading(true)
     try {
       const [boardRes, personRes, teamsRes, groupsRes] = await Promise.all([
-        fetchPlanBoard(),
-        fetchPersonnel(),
-        fetchShiftTeams().catch(() => null),
-        fetchShiftGroups().catch(() => null),
+        unwrap(fetchPlanBoard()),
+        unwrap(fetchPersonnel()),
+        unwrap(fetchShiftTeams()).catch(() => null),
+        unwrap(fetchShiftGroups()).catch(() => null),
       ])
       setPlans(boardRes.data)
       setScopeGroups(boardRes.meta?.scope_groups ?? [])
@@ -114,7 +114,7 @@ export default function TaskBoard() {
   }
 
   const openShiftConfig = () => {
-    void Promise.all([fetchShiftTeams(), fetchShiftGroups(), fetchShiftConfig()]).then(([t, g, c]) => {
+    void Promise.all([unwrap(fetchShiftTeams()), unwrap(fetchShiftGroups()), unwrap(fetchShiftConfig())]).then(([t, g, c]) => {
       setShiftTeams(t.data)
       setGroups(g.data.groups)
       setMapping(g.data.mapping)
@@ -140,16 +140,16 @@ export default function TaskBoard() {
     const values = await shiftForm.validateFields()
     setShiftSaving(true)
     try {
-      await saveShiftConfig({
+      await unwrap(saveShiftConfig({
         start_date: (values.start_date as Dayjs).format('YYYY-MM-DD'),
         period_days: values.period_days ?? 3,
         duty_teams: values.duty_teams ?? 2,
         team_order: teamOrder,
-      })
+      }))
       message.success('轮换配置已保存')
       // 只刷新今日当班预览，保留未保存的映射草稿；刷新失败不改变「已保存」的事实
       try {
-        setGroups((await fetchShiftGroups()).data.groups)
+        setGroups((await unwrap(fetchShiftGroups())).data.groups)
       } catch { /* 预览刷新失败，下次打开配置会重新拉取 */ }
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '保存失败')
@@ -162,11 +162,11 @@ export default function TaskBoard() {
     const name = (newTeamNames[group] ?? '').trim()
     if (!name) { message.warning('请输入班组名'); return }
     try {
-      await createShiftTeam({ name, group_key: group, member_ids: [], seq: shiftTeams.filter((t) => t.group_key === group).length })
+      await unwrap(createShiftTeam({ name, group_key: group, member_ids: [], seq: shiftTeams.filter((t) => t.group_key === group).length }))
       message.success('班组已创建')
       setNewTeamNames((m) => ({ ...m, [group]: '' }))
       try {
-        setShiftTeams((await fetchShiftTeams()).data)
+        setShiftTeams((await unwrap(fetchShiftTeams())).data)
       } catch { /* 创建已成功，刷新失败下次打开会带上 */ }
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '创建失败')
@@ -175,7 +175,7 @@ export default function TaskBoard() {
 
   const onDeleteTeam = async (team: { id: string; name: string }) => {
     try {
-      await deleteShiftTeam(team.id)
+      await unwrap(deleteShiftTeam(team.id))
       setShiftTeams((ts) => ts.filter((x) => x.id !== team.id))
       message.success('已删除')
     } catch (err: unknown) {
@@ -189,7 +189,7 @@ export default function TaskBoard() {
       mappingOut[k] = v.split(/[、,，\s]+/).filter(Boolean)
     }
     try {
-      await saveShiftItemGroups(mappingOut)
+      await unwrap(saveShiftItemGroups(mappingOut))
       message.success('项目组别映射已保存')
       setMapping(mappingOut)
     } catch (err: unknown) {
@@ -204,7 +204,7 @@ export default function TaskBoard() {
       .map((a) => ({ sop_no: a.sop_no, assignee_id: a.assignee_id }))
     if (assigneeId) existing.push({ sop_no: sopNo, assignee_id: assigneeId })
     try {
-      const res = await savePlanAssignments(plan.plan_id, existing)
+      const res = await unwrap(savePlanAssignments(plan.plan_id, existing))
       message.success(res.message)
       load()
     } catch (err: unknown) {
@@ -220,7 +220,7 @@ export default function TaskBoard() {
       okText: '确认下发',
       onOk: async () => {
         try {
-          const res = await notifyPlanAssignments(plan.plan_id)
+          const res = await unwrap(notifyPlanAssignments(plan.plan_id))
           message.success(res.message)
           load()
         } catch (err: unknown) {
@@ -396,9 +396,9 @@ export default function TaskBoard() {
                         placeholder="选择班组成员"
                         value={team.member_ids}
                         onChange={(v) => {
-                          void updateShiftTeam(team.id, {
+                          void unwrap(updateShiftTeam(team.id, {
                             name: team.name, group_key: g, seq: team.seq, member_ids: v,
-                          }).then(() => {
+                          })).then(() => {
                             setShiftTeams((ts) => ts.map((x) => x.id === team.id ? { ...x, member_ids: v } : x))
                             message.success(`${team.name} 成员已更新`)
                           }).catch((e: unknown) => message.error(getErrMsg(e) || '更新失败'))

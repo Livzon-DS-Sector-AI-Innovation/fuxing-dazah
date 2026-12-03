@@ -24,7 +24,7 @@ import {
   downloadImportTemplate, importMaterialDict, importMaterialContainers,
   fetchSlowMoving, updateContainerLocation, fetchMaterialRequests,
 } from '@/actions/quality'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const STATUS_ORDER: MaterialContainerStatus[] = ['labeled', 'in_warehouse', 'qualified', 'issued', 'returned', 'void']
 
@@ -124,7 +124,7 @@ export default function MaterialContainers() {
   const load = useCallback(async (p: number, status?: string, batch?: string, materialCode?: string) => {
     setLoading(true)
     try {
-      const res = await fetchMaterialContainers(p, status, batch, materialCode)
+      const res = await unwrap(fetchMaterialContainers(p, status, batch, materialCode))
       setData(res.data)
       setTotal(res.meta.total)
     } catch (err: unknown) {
@@ -136,7 +136,7 @@ export default function MaterialContainers() {
 
   const loadSummary = useCallback(async () => {
     try {
-      const res = await fetchMaterialSummary()
+      const res = await unwrap(fetchMaterialSummary())
       setSummary(res.data)
     } catch {
       // 概览失败静默（列表仍可用）
@@ -145,7 +145,7 @@ export default function MaterialContainers() {
 
   const loadDict = useCallback(async (q?: string) => {
     try {
-      const res = await fetchMaterialDict(q, 1)
+      const res = await unwrap(fetchMaterialDict(q, 1))
       setDict(res.data)
     } catch {
       // 字典失败静默
@@ -154,7 +154,7 @@ export default function MaterialContainers() {
 
   const loadSuppliers = useCallback(async (q?: string) => {
     try {
-      const res = await fetchSuppliers(q)
+      const res = await unwrap(fetchSuppliers(q))
       setSupData(res.data)
     } catch {
       // 供应商失败静默
@@ -163,7 +163,7 @@ export default function MaterialContainers() {
 
   const loadTodayStats = useCallback(async () => {
     try {
-      const res = await fetchMaterialTodayStats()
+      const res = await unwrap(fetchMaterialTodayStats())
       setTodayStats(res.data)
     } catch {
       // 统计失败静默
@@ -207,7 +207,7 @@ export default function MaterialContainers() {
 
   const openDetail = async (no: string) => {
     try {
-      const res = await fetchContainerDetail(no)
+      const res = await unwrap(fetchContainerDetail(no))
       setDetailData(res.data)
       setDetailOpen(true)
     } catch (err: unknown) {
@@ -229,7 +229,7 @@ export default function MaterialContainers() {
     } catch { /* 忽略 */ }
     setGenerateOpen(true)
     // 挂单候选：未结单的请验单（放行/拒收/让步/作废后不可挂）
-    void fetchMaterialRequests().then((res) => {
+    void unwrap(fetchMaterialRequests()).then((res) => {
       setGenRequests(res.data.filter((r) => ['pending_sample', 'sampled', 'in_test'].includes(r.status)))
     }).catch(() => { /* 请验单拉取失败不影响赋码 */ })
   }
@@ -238,7 +238,7 @@ export default function MaterialContainers() {
     const values = await genForm.validateFields()
     setGenLoading(true)
     try {
-      const res = await generateMaterialContainers({
+      const res = await unwrap(generateMaterialContainers({
         material_code: values.material_code,
         material_name: values.material_name,
         vendor_code: values.vendor_code || undefined,
@@ -246,9 +246,9 @@ export default function MaterialContainers() {
         expiry_date: values.expiry_date ? values.expiry_date.format('YYYY-MM-DD') : undefined,
         count: values.count,
         material_request_id: values.material_request_id || undefined,
-      })
+      }))
       const nos = res.data.map((c) => c.container_no)
-      const blob = await downloadContainerLabels(nos)
+      const blob = await unwrap(downloadContainerLabels(nos))
       downloadBlob(blob, `物料标签-${values.material_code}-${nos.length}张.pdf`)
       message.success(`${res.message}，标签已开始下载`)
       try {
@@ -270,7 +270,7 @@ export default function MaterialContainers() {
 
   const onMove = async (row: MaterialContainerItem, op: 'in' | 'out' | 'return') => {
     try {
-      const res = await moveMaterialContainer(row.container_no, op)
+      const res = await unwrap(moveMaterialContainer(row.container_no, op))
       message.success(res.message)
       load(page, statusFilter, batchFilter, materialFilter)
       loadSummary()
@@ -282,7 +282,7 @@ export default function MaterialContainers() {
   /** 返回是否成功：作废弹窗据此决定关不关，失败时保留已填写的原因 */
   const onStatus = async (row: MaterialContainerItem, status: 'in_warehouse' | 'qualified' | 'void', remark?: string): Promise<boolean> => {
     try {
-      const res = await updateMaterialContainerStatus(row.container_no, status, remark)
+      const res = await unwrap(updateMaterialContainerStatus(row.container_no, status, remark))
       message.success(res.message)
       load(page, statusFilter, batchFilter, materialFilter)
       loadSummary()
@@ -295,7 +295,7 @@ export default function MaterialContainers() {
 
   const onBatchMove = async (op: 'in' | 'out') => {
     try {
-      const res = await batchMoveMaterialContainers(selectedKeys, op)
+      const res = await unwrap(batchMoveMaterialContainers(selectedKeys, op))
       message.success(res.message)
       if (res.data?.failed) {
         const details = res.data.results.filter((r) => !r.ok).slice(0, 3)
@@ -316,7 +316,7 @@ export default function MaterialContainers() {
     }
     setLabelLoading(true)
     try {
-      const blob = await downloadContainerLabels(selectedKeys, true)
+      const blob = await unwrap(downloadContainerLabels(selectedKeys, true))
       downloadBlob(blob, `物料标签-${selectedKeys.length}张.pdf`)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '标签生成失败')
@@ -330,10 +330,10 @@ export default function MaterialContainers() {
     const values = await dictForm.validateFields()
     try {
       if (editingDict) {
-        await updateMaterialDict(editingDict.id, values)
+        await unwrap(updateMaterialDict(editingDict.id, values))
         message.success('物料已更新')
       } else {
-        await createMaterialDict(values)
+        await unwrap(createMaterialDict(values))
         message.success('物料已新增')
       }
       dictForm.resetFields()
@@ -347,7 +347,7 @@ export default function MaterialContainers() {
 
   const onDeleteDict = async (item: MaterialDictItem) => {
     try {
-      await deleteMaterialDict(item.id)
+      await unwrap(deleteMaterialDict(item.id))
       message.success('已删除')
       loadDict()
     } catch (err: unknown) {
@@ -359,7 +359,7 @@ export default function MaterialContainers() {
     if (!code) { setTrendData(null); return }
     setTrendLoading(true)
     try {
-      const res = await fetchMaterialTrend(code, 6)
+      const res = await unwrap(fetchMaterialTrend(code, 6))
       setTrendData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取领用趋势失败')
@@ -378,10 +378,10 @@ export default function MaterialContainers() {
     const values = await supForm.validateFields()
     try {
       if (editingSup) {
-        await updateSupplier(editingSup.id, values)
+        await unwrap(updateSupplier(editingSup.id, values))
         message.success('供应商已更新')
       } else {
-        await createSupplier(values)
+        await unwrap(createSupplier(values))
         message.success('供应商已新增')
       }
       supForm.resetFields()
@@ -394,7 +394,7 @@ export default function MaterialContainers() {
 
   const onDeleteSupplier = async (item: SupplierItem) => {
     try {
-      await deleteSupplier(item.id)
+      await unwrap(deleteSupplier(item.id))
       message.success('已删除')
       loadSuppliers()
     } catch (err: unknown) {
@@ -404,7 +404,7 @@ export default function MaterialContainers() {
 
   const loadStocktakes = useCallback(async () => {
     try {
-      const res = await fetchStocktakes()
+      const res = await unwrap(fetchStocktakes())
       setStSheets(res.data)
     } catch {
       // 静默
@@ -418,7 +418,7 @@ export default function MaterialContainers() {
 
   const onCreateStocktake = async () => {
     try {
-      const res = await createStocktake({ scope_material_code: stScope, remark: '扫码盘点' })
+      const res = await unwrap(createStocktake({ scope_material_code: stScope, remark: '扫码盘点' }))
       message.success(res.message)
       setStCreateOpen(false)
       setStScope(undefined)
@@ -430,7 +430,7 @@ export default function MaterialContainers() {
 
   const openStDetail = async (sheet: StocktakeSheet) => {
     try {
-      const res = await fetchStocktakeDetail(sheet.id)
+      const res = await unwrap(fetchStocktakeDetail(sheet.id))
       setStDetail(res.data as never)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取盘点详情失败')
@@ -439,7 +439,7 @@ export default function MaterialContainers() {
 
   const onExportStocktake = async (sheet: StocktakeSheet) => {
     try {
-      const blob = await exportStocktake(sheet.id)
+      const blob = await unwrap(exportStocktake(sheet.id))
       downloadBlob(blob, `盘点差异-${sheet.sheet_no}.xlsx`)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '盘点导出失败')
@@ -448,7 +448,7 @@ export default function MaterialContainers() {
 
   const loadMonthlyReport = async (month: string) => {
     try {
-      const res = await fetchMonthlyReport(month)
+      const res = await unwrap(fetchMonthlyReport(month))
       setMrData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取月度报表失败')
@@ -462,7 +462,7 @@ export default function MaterialContainers() {
 
   const onExportMonthly = async () => {
     try {
-      const blob = await exportMonthlyReport(mrMonth)
+      const blob = await unwrap(exportMonthlyReport(mrMonth))
       downloadBlob(blob, `物料月度汇总-${mrMonth}.xlsx`)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '月度报表导出失败')
@@ -471,7 +471,7 @@ export default function MaterialContainers() {
 
   const onDownloadImportTemplate = async (kind: 'dict' | 'containers') => {
     try {
-      const blob = await downloadImportTemplate(kind)
+      const blob = await unwrap(downloadImportTemplate(kind))
       downloadBlob(blob, `导入模板-${kind === 'dict' ? '物料字典' : '容器'}.xlsx`)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '模板下载失败')
@@ -480,7 +480,7 @@ export default function MaterialContainers() {
 
   const onImportDict = async (file: File) => {
     try {
-      const res = await importMaterialDict(file)
+      const res = await unwrap(importMaterialDict(file))
       message.success(res.message)
       if (res.data.skipped.length) {
         message.warning(`跳过 ${res.data.skipped.length} 条：${res.data.skipped.slice(0, 3).join('；')}${res.data.skipped.length > 3 ? '…' : ''}`)
@@ -495,7 +495,7 @@ export default function MaterialContainers() {
 
   const onImportContainers = async (file: File) => {
     try {
-      const res = await importMaterialContainers(file)
+      const res = await unwrap(importMaterialContainers(file))
       message.success(res.message)
       if (res.data.skipped.length) {
         message.warning(`跳过 ${res.data.skipped.length} 条：${res.data.skipped.slice(0, 3).join('；')}${res.data.skipped.length > 3 ? '…' : ''}`)
@@ -511,7 +511,7 @@ export default function MaterialContainers() {
   const openSlowMoving = async () => {
     setSlowOpen(true)
     try {
-      const res = await fetchSlowMoving(30)
+      const res = await unwrap(fetchSlowMoving(30))
       setSlowData(res.data.items)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取呆滞库存失败')
@@ -520,7 +520,7 @@ export default function MaterialContainers() {
 
   const onSaveLocation = async (no: string) => {
     try {
-      await updateContainerLocation(no, locValue.trim())
+      await unwrap(updateContainerLocation(no, locValue.trim()))
       message.success('库位已更新')
       setLocEditing(null)
       load(page, statusFilter, batchFilter, materialFilter)
@@ -539,7 +539,7 @@ export default function MaterialContainers() {
     const hit = dict.find((d) => d.code === trendCode)
     if (!hit) { message.warning('该物料不在字典中，无法应用阈值'); return }
     try {
-      await updateMaterialDict(hit.id, { min_stock: trendData.suggested_min_stock })
+      await unwrap(updateMaterialDict(hit.id, { min_stock: trendData.suggested_min_stock }))
       message.success(`已将 ${hit.name} 安全库存阈值更新为 ${trendData.suggested_min_stock} 瓶`)
       loadDict()
       loadSummary()
@@ -551,7 +551,7 @@ export default function MaterialContainers() {
   // ── 台账 ──
   const loadMovements = useCallback(async (p: number, q?: string, opType?: string) => {
     try {
-      const res = await fetchMaterialMovements(p, q, opType)
+      const res = await unwrap(fetchMaterialMovements(p, q, opType))
       setMvData(res.data)
       setMvTotal(res.meta.total)
     } catch (err: unknown) {
@@ -565,7 +565,7 @@ export default function MaterialContainers() {
 
   const onExportMovements = async () => {
     try {
-      const blob = await exportMaterialMovements(mvQ, mvOpType)
+      const blob = await unwrap(exportMaterialMovements(mvQ, mvOpType))
       downloadBlob(blob, '物料出入库台账.xlsx')
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '台账导出失败')
@@ -576,7 +576,7 @@ export default function MaterialContainers() {
   const openPurchase = async () => {
     setPurOpen(true)
     try {
-      const res = await fetchPurchaseSuggestions()
+      const res = await unwrap(fetchPurchaseSuggestions())
       setPurData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取采购建议失败')
@@ -585,7 +585,7 @@ export default function MaterialContainers() {
 
   const onExportPurchase = async () => {
     try {
-      const blob = await exportPurchaseSuggestions()
+      const blob = await unwrap(exportPurchaseSuggestions())
       downloadBlob(blob, '采购建议清单.xlsx')
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '采购建议导出失败')

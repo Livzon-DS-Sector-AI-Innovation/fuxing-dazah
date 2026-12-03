@@ -7,7 +7,7 @@ import dayjs from 'dayjs'
 import { useHasPermission } from '@/hooks/quality'
 import type { MicroRecord } from '@/types/quality'
 import { fetchMicroRecords, createMicroRecord, updateMicroRecord, deleteMicroRecord, uploadMicroPhotos, exportMicroRecords, fetchMicroPhotoDataUrl } from '@/actions/quality'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const JUDGE_META: Record<string, { label: string; color: string }> = {
   pass: { label: '合格', color: 'green' },
@@ -32,7 +32,7 @@ export default function MicroRecords() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchMicroRecords(batchFilter)
+      const res = await unwrap(fetchMicroRecords(batchFilter))
       setData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取登记失败')
@@ -58,7 +58,7 @@ export default function MicroRecords() {
     setPhotoUrls({})
     await Promise.all((item.photo_keys ?? []).map(async (key) => {
       try {
-        const url = await fetchMicroPhotoDataUrl(item.id, key)
+        const url = await unwrap(fetchMicroPhotoDataUrl(item.id, key))
         if (seq === photoSeqRef.current) setPhotoUrls((m) => ({ ...m, [key]: url }))
       } catch { /* 单张失败跳过 */ }
     }))
@@ -88,10 +88,10 @@ export default function MicroRecords() {
     setSaving(true)
     try {
       if (editing) {
-        await updateMicroRecord(editing.id, payload)
+        await unwrap(updateMicroRecord(editing.id, payload))
         message.success('登记已更新')
       } else {
-        await createMicroRecord(payload)
+        await unwrap(createMicroRecord(payload))
         message.success('登记已保存')
       }
       setEditOpen(false)
@@ -106,7 +106,7 @@ export default function MicroRecords() {
   const onUploadPhotos = async (file: File) => {
     if (!photosOpen) return false
     try {
-      const res = await uploadMicroPhotos(photosOpen.id, [file])
+      const res = await unwrap(uploadMicroPhotos(photosOpen.id, [file]))
       message.success(res.message)
       load()
     } catch (err: unknown) {
@@ -117,7 +117,7 @@ export default function MicroRecords() {
 
   const onExport = async () => {
     try {
-      const blob = await exportMicroRecords(batchFilter)
+      const blob = await unwrap(exportMicroRecords(batchFilter))
       downloadBlob(blob, '微生物登记表.xlsx')
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '导出失败')
@@ -174,7 +174,7 @@ export default function MicroRecords() {
                 <Space size="small">
                   <Button size="small" type="link" onClick={() => openEdit(item)}>编辑</Button>
                   <Popconfirm title="确认删除该登记？" onConfirm={async () => {
-                    try { await deleteMicroRecord(item.id); message.success('已删除'); load() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
+                    try { await unwrap(deleteMicroRecord(item.id)); message.success('已删除'); load() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
                   }}>
                     <Button size="small" type="link" danger>删除</Button>
                   </Popconfirm>

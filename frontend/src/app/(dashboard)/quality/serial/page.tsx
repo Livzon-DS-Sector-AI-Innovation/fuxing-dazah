@@ -10,7 +10,7 @@ import type { DailyReportItem, MonthlyReportSummary, ReportAuditStatus } from '@
 import { fetchDailyReports, fetchMonthlyReports, downloadReportFile } from '@/actions/quality'
 import { CoaPreviewModal } from '@/components/quality'
 import { useHasPermission } from '@/hooks/quality'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph } = Typography
 
@@ -36,10 +36,10 @@ export default function SerialRegistryPage() {
     setLoading(true)
     try {
       if (viewMode === 'day') {
-        const res = await fetchDailyReports(date.format('YYYY-MM-DD'), productSearch || undefined)
+        const res = await unwrap(fetchDailyReports(date.format('YYYY-MM-DD'), productSearch || undefined))
         setData(res.data || [])
       } else {
-        const res = await fetchMonthlyReports(month.format('YYYY-MM'), productSearch || undefined)
+        const res = await unwrap(fetchMonthlyReports(month.format('YYYY-MM'), productSearch || undefined))
         setMonthly(res.data)
       }
     } catch (err: unknown) {
@@ -58,7 +58,7 @@ export default function SerialRegistryPage() {
 
   const handleDownload = async (r: DailyReportItem) => {
     try {
-      const blob = await downloadReportFile(r.report_id)
+      const blob = await unwrap(downloadReportFile(r.report_id))
       downloadBlob(blob, `COA-${r.batch_number}.docx`)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '下载失败')

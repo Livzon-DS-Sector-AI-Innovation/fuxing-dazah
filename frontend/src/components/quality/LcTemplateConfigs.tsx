@@ -15,7 +15,7 @@ import {
   autoCreateTemplate,
 } from '@/actions/quality'
 import { CalcForm } from '@/components/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -48,7 +48,7 @@ export default function LcTemplateConfigs() {
     setAutoDetect(null)
     setAutoPick(null)
     try {
-      const res = await autoDetectTemplate(file, autoPassword || undefined)
+      const res = await unwrap(autoDetectTemplate(file, autoPassword || undefined))
       setAutoDetect(res.data)
       if (res.data.candidates.length) setAutoPick(res.data.candidates[0].template_table_no)
       if (!res.data.candidates.length) message.warning('未找到同版式模板（全新版式请联系管理员配置）')
@@ -66,11 +66,11 @@ export default function LcTemplateConfigs() {
     setAutoCreating(true)
     try {
       // 版式偏移随候选一起传给后端，偏移版式才能生成正确的取值配置
-      await autoCreateTemplate(autoDetect.table_no, autoPick, picked ? {
+      await unwrap(autoCreateTemplate(autoDetect.table_no, autoPick, picked ? {
         name_shift: picked.name_shift,
         value_shift: picked.value_shift,
         step: picked.step ?? undefined,
-      } : undefined)
+      } : undefined))
       message.success(`配置 ${autoDetect.table_no} 已生成，可用「测试计算」验证后启用`)
       setAutoOpen(false)
       load()
@@ -94,7 +94,7 @@ export default function LcTemplateConfigs() {
     if (!testCfg || testing) return
     setTesting(true)
     try {
-      const res = await testCalc(testCfg.table_no, testSection, testInputs)
+      const res = await unwrap(testCalc(testCfg.table_no, testSection, testInputs))
       setTestResult(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '测试计算失败')
@@ -106,7 +106,7 @@ export default function LcTemplateConfigs() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchLcTemplateConfigs()
+      const res = await unwrap(fetchLcTemplateConfigs())
       setItems(res.data || [])
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '加载失败')
@@ -153,21 +153,21 @@ export default function LcTemplateConfigs() {
     setSaving(true)
     try {
       if (editing) {
-        await updateLcTemplateConfig(editing.id, {
+        await unwrap(updateLcTemplateConfig(editing.id, {
           product_name: values.product_name,
           sop_no: values.sop_no || null,
           description: values.description || null,
           config,
-        })
+        }))
         message.success('配置已更新')
       } else {
-        await createLcTemplateConfig({
+        await unwrap(createLcTemplateConfig({
           table_no: values.table_no.trim(),
           product_name: values.product_name,
           sop_no: values.sop_no || undefined,
           description: values.description || undefined,
           config,
-        })
+        }))
         message.success('配置已创建')
       }
       setEditOpen(false)
@@ -181,7 +181,7 @@ export default function LcTemplateConfigs() {
 
   const handleDelete = async (id: string) => {
     try {
-      await deleteLcTemplateConfig(id)
+      await unwrap(deleteLcTemplateConfig(id))
       message.success('已删除')
       load()
     } catch (err: unknown) {

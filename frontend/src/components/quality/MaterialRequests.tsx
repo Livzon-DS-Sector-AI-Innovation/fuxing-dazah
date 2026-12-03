@@ -14,7 +14,7 @@ import {
   createMaterialInspectionTask, releaseMaterialRequest,
   fetchMaterialDict, createMaterialStandard, fetchMaterialStandards, fetchMaterialStandardItems, createMaterialStandardItem,
 } from '@/actions/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const VERDICT_LABEL: Record<string, { label: string; color: string }> = {
   release: { label: '放行', color: 'green' },
@@ -63,7 +63,7 @@ export default function MaterialRequests() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchMaterialRequests(statusFilter, batchFilter)
+      const res = await unwrap(fetchMaterialRequests(statusFilter, batchFilter))
       setData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '加载请验单失败')
@@ -74,7 +74,7 @@ export default function MaterialRequests() {
 
   const loadDict = useCallback(async () => {
     try {
-      const res = await fetchMaterialDict()
+      const res = await unwrap(fetchMaterialDict())
       setDict(res.data)
     } catch { /* 静默 */ }
   }, [])
@@ -83,7 +83,7 @@ export default function MaterialRequests() {
   const loadStandards = useCallback(async () => {
     setStdLoading(true)
     try {
-      const res = await fetchMaterialStandards()
+      const res = await unwrap(fetchMaterialStandards())
       setStdRows(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '加载物料标准失败')
@@ -101,13 +101,13 @@ export default function MaterialRequests() {
     if (!values) return
     setSaving(true)
     try {
-      const res = await createMaterialRequest({
+      const res = await unwrap(createMaterialRequest({
         material_code: values.material_code,
         vendor_code: values.vendor_code || undefined,
         inbound_batch_no: values.inbound_batch_no,
         inbound_qty: values.inbound_qty || 1,
         inbound_date: values.inbound_date ? values.inbound_date.format('YYYY-MM-DD') : undefined,
-      })
+      }))
       message.success(res.message)
       setCreateOpen(false)
       reqForm.resetFields()
@@ -125,10 +125,10 @@ export default function MaterialRequests() {
     if (!values) return
     setSaving(true)
     try {
-      const res = await sampleMaterialRequest(sampleTarget.id, {
+      const res = await unwrap(sampleMaterialRequest(sampleTarget.id, {
         sampled_qty: values.sampled_qty,
         sampled_at: values.sampled_at ? values.sampled_at.format('YYYY-MM-DD') : undefined,
-      })
+      }))
       message.success(res.message)
       setSampleTarget(null)
       sampleForm.resetFields()
@@ -142,7 +142,7 @@ export default function MaterialRequests() {
 
   const onCreateTask = async (item: MaterialRequestItem) => {
     try {
-      const res = await createMaterialInspectionTask(item.id)
+      const res = await unwrap(createMaterialInspectionTask(item.id))
       message.success(res.message)
       load()
       router.push(`/quality/task/${res.data.task_id}`)
@@ -159,7 +159,7 @@ export default function MaterialRequests() {
     }
     setSaving(true)
     try {
-      const res = await releaseMaterialRequest(releaseTarget.id, releaseVerdict, releaseRemark.trim() || undefined)
+      const res = await unwrap(releaseMaterialRequest(releaseTarget.id, releaseVerdict, releaseRemark.trim() || undefined))
       message.success(res.message)
       setReleaseTarget(null)
       setReleaseRemark('')
@@ -174,7 +174,7 @@ export default function MaterialRequests() {
   // ── 物料标准库 ──
   const loadStdItems = useCallback(async (sid: string) => {
     try {
-      const res = await fetchMaterialStandardItems(sid)
+      const res = await unwrap(fetchMaterialStandardItems(sid))
       setStdItems(res.data)
     } catch { /* 静默 */ }
   }, [])
@@ -184,7 +184,7 @@ export default function MaterialRequests() {
     if (!values) return
     setSaving(true)
     try {
-      const res = await createMaterialStandard({ material_code: values.material_code, vendor_code: values.vendor_code || undefined })
+      const res = await unwrap(createMaterialStandard({ material_code: values.material_code, vendor_code: values.vendor_code || undefined }))
       setStdRows((prev) => [res.data, ...prev])
       message.success(res.message)
       setStdCreateOpen(false)
@@ -202,7 +202,7 @@ export default function MaterialRequests() {
     if (!values) return
     setSaving(true)
     try {
-      await createMaterialStandardItem(activeStdId, values)
+      await unwrap(createMaterialStandardItem(activeStdId, values))
       message.success('项目行已添加')
       setStdItemOpen(false)
       stdItemForm.resetFields()

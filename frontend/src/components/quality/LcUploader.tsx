@@ -6,7 +6,7 @@ import { InboxOutlined, FileExcelOutlined } from '@ant-design/icons'
 import type { UploadFile } from 'antd'
 import { uploadLcExcel } from '@/actions/quality'
 import type { UploadLcResponse } from '@/types/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Dragger } = Upload
 const { Text } = Typography
@@ -29,7 +29,7 @@ export default function LcUploader({ onResult }: Props) {
       formData.append('file', file)
       if (password) formData.append('password', password)
 
-      const result = await uploadLcExcel(formData)
+      const result = await unwrap(uploadLcExcel(formData))
       if (result.task_link) {
         message.success(
           `解析成功并已自动关联检验任务：填入 ${result.task_link.filled.length} 项` +

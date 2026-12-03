@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Modal, Spin, Result, Button } from 'antd'
 import { fetchReportPreviewHtml } from '@/actions/quality'
+import { unwrap } from '@/lib/quality'
 
 interface Props {
   open: boolean
@@ -34,7 +35,7 @@ export default function CoaPreviewModal({ open, reportId, title, onClose }: Prop
       setError('')
       setHtml('')
       try {
-        const value = await fetchReportPreviewHtml(reportId)
+        const value = await unwrap(fetchReportPreviewHtml(reportId))
         if (!cancelled) setHtml(value)
       } catch {
         if (!cancelled) setError('预览加载失败，请重试或下载查看')

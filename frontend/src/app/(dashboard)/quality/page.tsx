@@ -9,7 +9,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { LcUploader, LcReportView, LcHistoryList } from '@/components/quality'
 import { confirmTaskResult } from '@/actions/quality'
 import type { UploadLcResponse } from '@/types/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph } = Typography
 
@@ -61,7 +61,7 @@ function QualityPageInner() {
 
   const doConfirm = async (item: ConfirmItem) => {
     if (!result?.task_link?.task_id) return
-    await confirmTaskResult(result.task_link.task_id, item.result_id, item.draft ?? undefined)
+    await unwrap(confirmTaskResult(result.task_link.task_id, item.result_id, item.draft ?? undefined))
     setConfirmItems((prev) => prev.map((x) => (x.result_id === item.result_id ? { ...x, done: true } : x)))
   }
 

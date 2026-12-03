@@ -14,7 +14,7 @@ import {
   downloadTemplateFile,
 } from '@/actions/quality'
 import LcTemplateConfigs from './LcTemplateConfigs'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -66,7 +66,7 @@ export default function TemplatesManager() {
 
   const handleDownload = async (path: string, filename: string) => {
     try {
-      const blob = await downloadTemplateFile(path)
+      const blob = await unwrap(downloadTemplateFile(path))
       downloadBlob(blob, filename)
     } catch {
       message.error('下载失败')
@@ -76,7 +76,7 @@ export default function TemplatesManager() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const t = await fetchTemplates()
+      const t = await unwrap(fetchTemplates())
       setFiles(flattenTree(t))
       setFolders((t || []).filter((x) => x.type === 'folder').map((x) => x.name ?? ''))
     } catch (err: unknown) {
@@ -92,7 +92,7 @@ export default function TemplatesManager() {
     const fd = new FormData()
     fd.append('file', file)
     try {
-      const res = await uploadTemplate(uploadFolder, fd)
+      const res = await unwrap(uploadTemplate(uploadFolder, fd))
       if (res.bound && res.matched) {
         message.success(`模板已上传，并自动绑定 SOP：${res.matched.file_no}（${res.matched.product_code}）`)
       } else if (res.matched) {
@@ -111,7 +111,7 @@ export default function TemplatesManager() {
   const handleCreateFolder = async () => {
     if (!newFolderName.trim()) return
     try {
-      await createTemplateFolder(newFolderName.trim())
+      await unwrap(createTemplateFolder(newFolderName.trim()))
       message.success('文件夹已创建')
       setNewFolderName('')
       load()
@@ -122,7 +122,7 @@ export default function TemplatesManager() {
 
   const handleDeleteFolder = async (name: string) => {
     try {
-      await deleteTemplateFolder(name)
+      await unwrap(deleteTemplateFolder(name))
       message.success('已删除')
       load()
     } catch (err: unknown) {
@@ -132,7 +132,7 @@ export default function TemplatesManager() {
 
   const handleDeleteFile = async (path: string) => {
     try {
-      await deleteTemplateFile(path)
+      await unwrap(deleteTemplateFile(path))
       message.success('已删除')
       load()
     } catch (err: unknown) {

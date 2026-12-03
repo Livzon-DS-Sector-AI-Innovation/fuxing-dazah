@@ -11,7 +11,7 @@ import dayjs from 'dayjs'
 import { TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskStatus, QualityDashboard, DailyReportItem, QualityAlerts } from '@/types/quality'
 import { fetchQualityDashboard, fetchDailyReports, fetchReportRecords, fetchDashboardTrend, fetchDashboardAlerts } from '@/actions/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -92,11 +92,11 @@ export default function QualityDashboardPage() {
   const load = useCallback(async (silent = false) => {
     try {
       const [res, reports, pendingAudit, trendRes, alertsRes] = await Promise.all([
-        fetchQualityDashboard(),
-        fetchDailyReports(),
-        fetchReportRecords(undefined, undefined, 1, 'pending').catch(() => null),
-        fetchDashboardTrend(7).catch(() => null),
-        fetchDashboardAlerts().catch(() => null),
+        unwrap(fetchQualityDashboard()),
+        unwrap(fetchDailyReports()),
+        unwrap(fetchReportRecords(undefined, undefined, 1, 'pending')).catch(() => null),
+        unwrap(fetchDashboardTrend(7)).catch(() => null),
+        unwrap(fetchDashboardAlerts()).catch(() => null),
       ])
       setData(res.data)
       setDailyReports(reports.data || [])

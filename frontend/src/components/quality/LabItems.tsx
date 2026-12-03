@@ -8,7 +8,7 @@ import { useHasPermission } from '@/hooks/quality'
 import { LAB_ITEM_TYPE_META } from '@/types/quality'
 import type { LabItem, LabItemType } from '@/types/quality'
 import { fetchLabItems, createLabItem, updateLabItem, deleteLabItem } from '@/actions/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 export default function LabItems() {
   const { message } = App.useApp()
@@ -26,7 +26,7 @@ export default function LabItems() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchLabItems(typeFilter, qFilter)
+      const res = await unwrap(fetchLabItems(typeFilter, qFilter))
       setData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取台账失败')
@@ -67,10 +67,10 @@ export default function LabItems() {
     setSaving(true)
     try {
       if (editing) {
-        await updateLabItem(editing.id, payload)
+        await unwrap(updateLabItem(editing.id, payload))
         message.success('已更新')
       } else {
-        await createLabItem(payload)
+        await unwrap(createLabItem(payload))
         message.success('已新增')
       }
       setEditOpen(false)
@@ -84,7 +84,7 @@ export default function LabItems() {
 
   const onDelete = async (item: LabItem) => {
     try {
-      await deleteLabItem(item.id)
+      await unwrap(deleteLabItem(item.id))
       message.success('已删除')
       load()
     } catch (err: unknown) {

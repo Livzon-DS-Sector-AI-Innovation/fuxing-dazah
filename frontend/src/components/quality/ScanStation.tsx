@@ -9,7 +9,7 @@ import { moveMaterialContainer, fetchStocktakes, scanStocktake, finishStocktake 
 import { broadcastSignal } from '@/hooks/quality'
 import type { InputRef } from 'antd'
 import type { StocktakeSheet } from '@/types/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 type ScanResult = { no: string; ok: boolean; detail: string; at: string }
 
@@ -30,7 +30,7 @@ export default function ScanStation() {
 
   const loadStocktakes = async () => {
     try {
-      const res = await fetchStocktakes('in_progress')
+      const res = await unwrap(fetchStocktakes('in_progress'))
       setStSheets(res.data)
     } catch {
       // 静默
@@ -60,7 +60,7 @@ export default function ScanStation() {
         return
       }
       try {
-        const res = await scanStocktake(stActive, no)
+        const res = await unwrap(scanStocktake(stActive, no))
         setStStats((p) => ({ scanned: p.scanned + 1, extra: p.extra + (res.data.result !== 'matched' ? 1 : 0) }))
         // 此前盘点成功不计入「成功」统计，只有失败路径在计数
         setOkCount((n) => n + 1)
@@ -79,7 +79,7 @@ export default function ScanStation() {
       return
     }
     try {
-      const res = await moveMaterialContainer(no, scanMode)
+      const res = await unwrap(moveMaterialContainer(no, scanMode))
       setOkCount((n) => n + 1)
       setResults((prev) => [{
         no,
@@ -106,7 +106,7 @@ export default function ScanStation() {
   const onFinishStocktake = async () => {
     if (!stActive) return
     try {
-      const res = await finishStocktake(stActive)
+      const res = await unwrap(finishStocktake(stActive))
       message.success(res.message)
       broadcastSignal('material-changed')
       setStStats({ scanned: 0, extra: 0 })

@@ -6,7 +6,7 @@ import { CheckCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import { useHasPermission } from '@/hooks/quality'
 import type { BatchRelease, TestTaskListItem } from '@/types/quality'
 import { fetchBatchReleases, createBatchRelease, releaseBatchRecord, fetchTestTasks } from '@/actions/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -29,7 +29,7 @@ export default function BatchReleases() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetchBatchReleases({ status: statusFilter })
+      const res = await unwrap(fetchBatchReleases({ status: statusFilter }))
       setData(res.data)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取放行记录失败')
@@ -49,11 +49,11 @@ export default function BatchReleases() {
       try {
         const PAGE_SIZE = 20
         const MAX_PAGES = 10
-        const first = await fetchTestTasks(undefined, 'completed', 1)
+        const first = await unwrap(fetchTestTasks(undefined, 'completed', 1))
         const all = [...first.data]
         const pages = Math.min(Math.ceil((first.meta.total ?? 0) / PAGE_SIZE), MAX_PAGES)
         for (let p = 2; p <= pages; p++) {
-          all.push(...(await fetchTestTasks(undefined, 'completed', p)).data)
+          all.push(...(await unwrap(fetchTestTasks(undefined, 'completed', p))).data)
         }
         setTasks(all)
       } catch { /* 任务拉取失败 */ }
@@ -67,7 +67,7 @@ export default function BatchReleases() {
     }
     setCreating(true)
     try {
-      const res = await createBatchRelease({ task_id: taskId, remark: createRemark || undefined })
+      const res = await unwrap(createBatchRelease({ task_id: taskId, remark: createRemark || undefined }))
       message.success(res.message)
       setCreateOpen(false)
       load()
@@ -82,7 +82,7 @@ export default function BatchReleases() {
   const onRelease = async (r: BatchRelease, remark: string) => {
     setReleasing(r.id)
     try {
-      const res = await releaseBatchRecord(r.id, { release_remark: remark.trim() || undefined })
+      const res = await unwrap(releaseBatchRecord(r.id, { release_remark: remark.trim() || undefined }))
       message.success(res.message)
       setReleaseRemark('')
       setDetail(null)

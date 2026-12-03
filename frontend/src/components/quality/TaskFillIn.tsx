@@ -10,16 +10,10 @@ import {
 import { useRouter, useSearchParams } from 'next/navigation'
 import dayjs from 'dayjs'
 import { useHasPermission } from '@/hooks/quality'
-import { TASK_STATUS_META } from '@/types/quality'
+import { type StandardDocument, TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskListItem, TestTaskStatus } from '@/types/quality'
-import {
-  fetchTestTasks, createTestTask, updateTestTaskStatus, deleteTestTask,
-  updateTestTaskReportDate,
-  fetchStandardDocuments, fetchStandardItems,
-  resolveBatchStandard,
-  type StandardDocument,
-} from '@/actions/quality'
-import { getErrMsg } from '@/lib/quality'
+import { fetchTestTasks, createTestTask, updateTestTaskStatus, deleteTestTask, updateTestTaskReportDate, fetchStandardDocuments, fetchStandardItems, resolveBatchStandard } from '@/actions/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 /** 批号解析结果（后端统一收敛点） */
 interface ResolvedBatch {
@@ -58,7 +52,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
     let ok = 0
     for (const id of selectedKeys) {
       try {
-        await updateTestTaskStatus(id, 'void')
+        await unwrap(updateTestTaskStatus(id, 'void'))
         ok += 1
       } catch { /* 单条失败继续 */ }
     }
@@ -106,7 +100,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
     // 静默刷新不置 loading：否则表格每 30 秒闪一次遮罩
     if (!silent) setLoading(true)
     try {
-      const res = await fetchTestTasks(productSearch || undefined, statusFilter, p, reportDateFilter, fileNoFilter)
+      const res = await unwrap(fetchTestTasks(productSearch || undefined, statusFilter, p, reportDateFilter, fileNoFilter))
       if (seq !== loadSeqRef.current) return
       setData(res.data)
       setTotal(res.meta.total)
@@ -139,7 +133,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
     setSopOptions([])
     setCreateOpen(true)
     try {
-      const res = await fetchStandardDocuments()
+      const res = await unwrap(fetchStandardDocuments())
       setProductDocs(res.data || [])
     } catch { message.warning('标准文档加载失败，建任务时可能无法选择项目') }
   }
@@ -190,7 +184,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
       ;(async () => {
         setResolving(true)
         try {
-          const res = await resolveBatchStandard(product, batch)
+          const res = await unwrap(resolveBatchStandard(product, batch))
           if (!cancelled) {
             const next: ResolvedBatch = { key: `${product}|${batch}`, ...res.data }
             setResolved((prev) => (prev && sameResolved(prev, next) ? prev : next))
@@ -311,7 +305,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
       try {
         const opts: { label: string; value: string }[] = []
         for (const docId of matchedDocIds) {
-          const res = await fetchStandardItems(docId)
+          const res = await unwrap(fetchStandardItems(docId))
           for (const it of res.data || []) {
             opts.push({ label: `${it.sop_no || '无SOP号'} ${it.item_name}`, value: it.id })
           }
@@ -339,7 +333,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
     }
     setCreating(true)
     try {
-      await createTestTask({
+      await unwrap(createTestTask({
         product_name: values.product_name,
         batch_number: values.batch_number,
         production_date: values.production_date ? values.production_date.format('YYYY-MM-DD') : undefined,
@@ -348,7 +342,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
         culture_days: values.culture_days,
         standard_document_ids: values.standard_document_ids,
         standard_item_ids: values.sop_ids,
-      })
+      }))
       message.success(`任务创建成功，已收录 ${values.sop_ids.length} 个检验项目`)
       setCreateOpen(false)
       setPage(1)
@@ -362,7 +356,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
 
   const handleStatus = async (id: string, status: TestTaskStatus, tip: string) => {
     try {
-      await updateTestTaskStatus(id, status)
+      await unwrap(updateTestTaskStatus(id, status))
       message.success(tip)
       load(page)
     } catch (err: unknown) {
@@ -372,7 +366,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
 
   const handleDelete = async (id: string) => {
     try {
-      await deleteTestTask(id)
+      await unwrap(deleteTestTask(id))
       message.success('已删除')
       load(page)
     } catch (err: unknown) {
@@ -395,7 +389,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
           placeholder="补录"
           onChange={async (d) => {
             try {
-              await updateTestTaskReportDate(r.id, d ? d.format('YYYY-MM-DD') : null)
+              await unwrap(updateTestTaskReportDate(r.id, d ? d.format('YYYY-MM-DD') : null))
               message.success(d ? '出报日期已更新' : '出报日期已清空')
               load(page)
             } catch (err: unknown) {

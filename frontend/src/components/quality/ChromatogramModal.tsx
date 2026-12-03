@@ -8,7 +8,7 @@ import dayjs, { type Dayjs } from 'dayjs'
 import { fetchLcTemplateConfigs, parseChromatogram, submitCalcFill } from '@/actions/quality'
 import { mapPeaksToInputs } from '@/lib/quality/peak-mapping'
 import type { ChromatogramPeak, LcTemplateConfig } from '@/types/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 interface Props {
   open: boolean
@@ -42,7 +42,7 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
 
   useEffect(() => {
     if (open && !configs.length) {
-      fetchLcTemplateConfigs()
+      unwrap(fetchLcTemplateConfigs())
         .then((res) => setConfigs(res.data))
         .catch(() => { /* 表号拉取失败仍可直填 */ })
     }
@@ -72,7 +72,7 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
   const onUpload = async (file: File, slot: Slot) => {
     setParsingSlot(slot)
     try {
-      const res = await parseChromatogram(file, taskId)
+      const res = await unwrap(parseChromatogram(file, taskId))
       const peaks = res.data.peaks.map((p) => ({ ...p }))
       if (slot === 1) setPeaks1(peaks)
       else setPeaks2(peaks)
@@ -122,11 +122,11 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
     }
     setSubmitting(true)
     try {
-      const res = await submitCalcFill(taskId, {
+      const res = await unwrap(submitCalcFill(taskId, {
         table_no: tableNo,
         record_date: recordDate.format('YYYY-MM-DD'),
         values,
-      })
+      }))
       if (res.data.unmatched.length) {
         message.warning(`已填入 ${res.data.filled.length} 项；未匹配：${res.data.unmatched.join('、')}（可在峰名里改成任务项目名后重试）`)
       } else {

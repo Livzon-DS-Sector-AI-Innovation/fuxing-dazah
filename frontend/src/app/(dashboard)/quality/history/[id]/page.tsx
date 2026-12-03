@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation'
 import { LcReportView } from '@/components/quality'
 import type { InspectionRecordDetail } from '@/types/quality'
 import { fetchInspectionRecord } from '@/actions/quality'
+import { unwrap } from '@/lib/quality'
 
 export default function RecordDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
@@ -18,7 +19,7 @@ export default function RecordDetailPage({ params }: { params: Promise<{ id: str
 
   useEffect(() => {
     let cancelled = false
-    fetchInspectionRecord(id)
+    unwrap(fetchInspectionRecord(id))
       .then((detail) => { if (!cancelled) setState({ id, detail }) })
       .catch(() => {
         if (cancelled) return

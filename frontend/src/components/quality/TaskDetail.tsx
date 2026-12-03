@@ -30,7 +30,7 @@ import {
   submitCalcFill,
 } from '@/actions/quality'
 import { CoaPreviewModal, CalcForm, ChromatogramModal } from '@/components/quality'
-import { downloadBlob, getErrMsg } from '@/lib/quality'
+import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -110,14 +110,14 @@ export default function TaskDetail({ id }: { id: string }) {
     setLoading(true)
     setLoadError(null)
     try {
-      const d = await fetchTestTaskDetail(id)
+      const d = await unwrap(fetchTestTaskDetail(id))
       setDetail(d)
       // 附属数据逐个容错：任一失败不拖垮其余区块（此前 Promise.all 原子失败
       // 会导致附件/复核/报告单三块全空且无任何提示）
       const [atts, revs, reps] = await Promise.all([
-        fetchTaskAttachments(id).catch(() => null),
-        fetchTaskReviews(id).catch(() => null),
-        fetchTaskReports(id).catch(() => null),
+        unwrap(fetchTaskAttachments(id)).catch(() => null),
+        unwrap(fetchTaskReviews(id)).catch(() => null),
+        unwrap(fetchTaskReports(id)).catch(() => null),
       ])
       setAttachments(atts?.data || [])
       setReviews(revs?.data || [])
@@ -157,11 +157,11 @@ export default function TaskDetail({ id }: { id: string }) {
     const values = await retainForm.validateFields()
     setRetainSaving(true)
     try {
-      await createRetainedSample({
+      await unwrap(createRetainedSample({
         ...values,
         retained_at: values.retained_at ? (values.retained_at as Dayjs).format('YYYY-MM-DD') : undefined,
         destroy_due_date: values.destroy_due_date ? (values.destroy_due_date as Dayjs).format('YYYY-MM-DD') : undefined,
-      })
+      }))
       message.success('留样登记已保存，销毁到期前飞书群会每日提醒')
       setRetainOpen(false)
     } catch (err: unknown) {
@@ -191,7 +191,7 @@ export default function TaskDetail({ id }: { id: string }) {
     setCalcTableNo(undefined)
     setCalcDate(dayjs())
     setCalcOpen(true)
-    void fetchLcTemplateConfigs().then((res) => setCalcConfigs(res.data)).catch(() => { /* 表号拉取失败仍可无表号填报 */ })
+    void unwrap(fetchLcTemplateConfigs()).then((res) => setCalcConfigs(res.data)).catch(() => { /* 表号拉取失败仍可无表号填报 */ })
   }
 
   const onCalcSubmit = async () => {
@@ -228,7 +228,7 @@ export default function TaskDetail({ id }: { id: string }) {
     }
     setCalcSaving(true)
     try {
-      const res = await submitCalcFill(id, payload)
+      const res = await unwrap(submitCalcFill(id, payload))
       message.success(res.message)
       setCalcOpen(false)
       loadDetail()
@@ -287,7 +287,7 @@ export default function TaskDetail({ id }: { id: string }) {
     }
     setSaving(true)
     try {
-      const res = await updateTestResults(id, results)
+      const res = await unwrap(updateTestResults(id, results))
       setDetail(res.data)
       setEdits({})
       message.success('已保存')
@@ -300,7 +300,7 @@ export default function TaskDetail({ id }: { id: string }) {
 
   const handleStatus = async (status: 'in_progress' | 'pending_review' | 'completed' | 'void', tip: string) => {
     try {
-      const res = await updateTestTaskStatus(id, status)
+      const res = await unwrap(updateTestTaskStatus(id, status))
       setDetail(res.data)
       message.success(tip)
     } catch (err: unknown) {
@@ -312,7 +312,7 @@ export default function TaskDetail({ id }: { id: string }) {
     const values = await addForm.validateFields()
     setAdding(true)
     try {
-      await addTestResult(id, values)
+      await unwrap(addTestResult(id, values))
       message.success('已追加项目行')
       setAddOpen(false)
       addForm.resetFields()
@@ -333,9 +333,9 @@ export default function TaskDetail({ id }: { id: string }) {
     }
     setSaving(true)
     try {
-      const res = await updateTestResults(id, rows.map((r) => ({
+      const res = await unwrap(updateTestResults(id, rows.map((r) => ({
         result_id: r.id, result_text: '符合规定', is_pass: true,
-      })))
+      }))))
       setDetail(res.data)
       setEdits({})
       message.success(`已批量填入 ${rows.length} 个文字型项目（符合规定）`)
@@ -348,7 +348,7 @@ export default function TaskDetail({ id }: { id: string }) {
 
   const handleDeleteRow = async (resultId: string) => {
     try {
-      await deleteTestResult(id, resultId)
+      await unwrap(deleteTestResult(id, resultId))
       message.success('已删除')
       loadDetail()
     } catch (err: unknown) {
@@ -360,7 +360,7 @@ export default function TaskDetail({ id }: { id: string }) {
     const fd = new FormData()
     fd.append('file', file)
     try {
-      const res = await parseLcIntoTask(id, fd)
+      const res = await unwrap(parseLcIntoTask(id, fd))
       setDetail(res.data)
       setEdits({})
       message.success(res.message || '解析填入完成')
@@ -375,7 +375,7 @@ export default function TaskDetail({ id }: { id: string }) {
   // 单份 COA 下载：自己处理错误并返回是否成功（此前调用方不 try/catch，下载失败没有任何提示）
   const downloadCoaOne = async (f: { report_id: string; filename: string }): Promise<boolean> => {
     try {
-      const blob = await downloadReportFile(f.report_id)
+      const blob = await unwrap(downloadReportFile(f.report_id))
       downloadBlob(blob, f.filename)
       return true
     } catch (err: unknown) {
@@ -387,7 +387,7 @@ export default function TaskDetail({ id }: { id: string }) {
   const handleGenerateCoa = async () => {
     setGeneratingCoa(true)
     try {
-      const res = await generateTaskReports(id)
+      const res = await unwrap(generateTaskReports(id))
       const files = res.data || []
       message.success(files.length
         ? `已按标准文件逐份生成 ${files.length} 份 COA：${files.map((f) => f.file_no).join('、')}`
@@ -401,7 +401,7 @@ export default function TaskDetail({ id }: { id: string }) {
       }
       // 刷新本任务报告单列表（主链路闭环：生成即见）；刷新失败不影响成功提示
       try {
-        const reps = await fetchTaskReports(id)
+        const reps = await unwrap(fetchTaskReports(id))
         setTaskReports(reps.data || [])
       } catch { /* 忽略刷新失败 */ }
     } catch (err: unknown) {
@@ -416,7 +416,7 @@ export default function TaskDetail({ id }: { id: string }) {
     const formData = new FormData()
     formData.append('file', file)
     try {
-      await uploadTaskAttachment(id, formData)
+      await unwrap(uploadTaskAttachment(id, formData))
       message.success('附件已归档')
       loadDetail()
     } catch (err: unknown) {
@@ -427,7 +427,7 @@ export default function TaskDetail({ id }: { id: string }) {
 
   const handleAttDownload = async (att: TaskAttachment) => {
     try {
-      const blob = await downloadTaskAttachment(id, att.id)
+      const blob = await unwrap(downloadTaskAttachment(id, att.id))
       downloadBlob(blob, att.filename)
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '下载失败')
@@ -436,7 +436,7 @@ export default function TaskDetail({ id }: { id: string }) {
 
   const handleAttPreview = async (att: TaskAttachment) => {
     try {
-      const blob = await downloadTaskAttachment(id, att.id)
+      const blob = await unwrap(downloadTaskAttachment(id, att.id))
       // 释放上一个预览的 ObjectURL（此前只在关闭弹窗时释放，连续预览会泄漏）
       setAttPreview((prev) => {
         if (prev) URL.revokeObjectURL(prev.url)
@@ -449,7 +449,7 @@ export default function TaskDetail({ id }: { id: string }) {
 
   const handleAttDelete = async (att: TaskAttachment) => {
     try {
-      await deleteTaskAttachment(id, att.id)
+      await unwrap(deleteTaskAttachment(id, att.id))
       message.success('已删除')
       loadDetail()
     } catch (err: unknown) {
@@ -460,7 +460,7 @@ export default function TaskDetail({ id }: { id: string }) {
   // 双人复核：两名不同复核人通过后任务完成
   const handleApprove = async (thenGenerateCoa: boolean) => {
     try {
-      const res = await approveTaskReview(id)
+      const res = await unwrap(approveTaskReview(id))
       const count = res.data?.approved_count ?? 0
       const required = res.data?.review_required ?? 2
       if (res.data?.status === 'completed') {
@@ -570,7 +570,7 @@ export default function TaskDetail({ id }: { id: string }) {
         <Button icon={<ArrowLeftOutlined />} onClick={() => router.push('/quality/task')}>返回列表</Button>
         <Button icon={<FileTextOutlined />} onClick={async () => {
           try {
-            const res = await fetchTaskHandover(id)
+            const res = await unwrap(fetchTaskHandover(id))
             setHandover(res.data)
             setHandoverOpen(true)
           } catch (err: unknown) { message.error(getErrMsg(err) || '获取交接汇总失败') }
@@ -1041,7 +1041,7 @@ export default function TaskDetail({ id }: { id: string }) {
         onOk={async () => {
           if (!confirmRow) return
           try {
-            await confirmTaskResult(id, confirmRow.id, confirmValue ?? undefined)
+            await unwrap(confirmTaskResult(id, confirmRow.id, confirmValue ?? undefined))
             message.success('已确认归入')
             setConfirmRow(null)
             loadDetail()

@@ -6,7 +6,7 @@ import { FileSearchOutlined, FormOutlined } from '@ant-design/icons'
 import { useRouter } from 'next/navigation'
 import type { SopSummaryItem, SopSummaryBatch } from '@/types/quality'
 import { fetchTaskSopSummary } from '@/actions/quality'
-import { getErrMsg } from '@/lib/quality'
+import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -25,7 +25,7 @@ export default function SopSummary() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const data = await fetchTaskSopSummary(productSearch || undefined)
+      const data = await unwrap(fetchTaskSopSummary(productSearch || undefined))
       setItems(data)
       // selected 用函数式更新 + 移出依赖：此前依赖自身写回导致每次请求后重跑
       setSelected((prev) => {
