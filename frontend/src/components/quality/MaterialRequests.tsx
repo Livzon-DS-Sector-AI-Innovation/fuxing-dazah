@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Table, Tag, Input, Space, Button, App, Select, Modal, Form, InputNumber, DatePicker, Typography, Tabs, Popconfirm,
 } from 'antd'
@@ -8,12 +8,18 @@ import { PlusOutlined, ExperimentOutlined, CheckCircleOutlined, StopOutlined } f
 import { useRouter } from 'next/navigation'
 import { usePermission } from '@/hooks/usePermission'
 import { REQUEST_STATUS_META } from '@/types/quality'
-import type { MaterialRequestItem, MaterialRequestStatus, MaterialStandardItemRow, MaterialStandardRow } from '@/types/quality'
+import type { MaterialDictItem, MaterialRequestItem, MaterialRequestStatus, MaterialStandardItemRow, MaterialStandardRow } from '@/types/quality'
 import {
   fetchMaterialRequests, createMaterialRequest, sampleMaterialRequest,
   createMaterialInspectionTask, releaseMaterialRequest,
-  fetchMaterialDict, createMaterialStandard, fetchMaterialStandardItems, createMaterialStandardItem,
+  fetchMaterialDict, createMaterialStandard, fetchMaterialStandards, fetchMaterialStandardItems, createMaterialStandardItem,
 } from '@/actions/quality'
+
+const VERDICT_LABEL: Record<string, { label: string; color: string }> = {
+  release: { label: '放行', color: 'green' },
+  reject: { label: '拒收', color: 'red' },
+  concede: { label: '让步', color: 'orange' },
+}
 
 export default function MaterialRequests() {
   const router = useRouter()
@@ -23,13 +29,20 @@ export default function MaterialRequests() {
   const canRelease = hasPermission('quality:material:release')
   const canCreateTask = hasPermission('quality:task:create')
   const [data, setData] = useState<MaterialRequestItem[]>([])
+  const [loading, setLoading] = useState(false)
   const [statusFilter, setStatusFilter] = useState<string | undefined>()
   const [batchDraft, setBatchDraft] = useState('')
   const [batchFilter, setBatchFilter] = useState<string | undefined>()
+  // 写操作进行中：同一时刻只会有一个弹窗打开，各弹窗共用，防止重复提交
+  const [saving, setSaving] = useState(false)
   // 新建请验
   const [createOpen, setCreateOpen] = useState(false)
   const [reqForm] = Form.useForm()
-  const [dictOptions, setDictOptions] = useState<{ value: string; label: string; name: string; vendor: string | null }[]>([])
+  const [dict, setDict] = useState<MaterialDictItem[]>([])
+  const dictOptions = useMemo(
+    () => dict.map((d) => ({ value: d.code, label: `${d.code} · ${d.name}` })),
+    [dict],
+  )
   // 取样
   const [sampleTarget, setSampleTarget] = useState<MaterialRequestItem | null>(null)
   const [sampleForm] = Form.useForm()
@@ -40,6 +53,7 @@ export default function MaterialRequests() {
   // 物料标准库
   const [stdItems, setStdItems] = useState<MaterialStandardItemRow[]>([])
   const [stdRows, setStdRows] = useState<MaterialStandardRow[]>([])
+  const [stdLoading, setStdLoading] = useState(false)
   const [stdCreateOpen, setStdCreateOpen] = useState(false)
   const [stdForm] = Form.useForm()
   const [stdItemOpen, setStdItemOpen] = useState(false)
@@ -47,26 +61,45 @@ export default function MaterialRequests() {
   const [activeStdId, setActiveStdId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const res = await fetchMaterialRequests(statusFilter, batchFilter)
       setData(res.data)
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '加载请验单失败')
+    } finally {
+      setLoading(false)
     }
   }, [message, statusFilter, batchFilter])
 
   const loadDict = useCallback(async () => {
     try {
       const res = await fetchMaterialDict()
-      setDictOptions(res.data.map((d) => ({ value: d.code, label: `${d.code} · ${d.name}`, name: d.name, vendor: d.vendor_code })))
+      setDict(res.data)
     } catch { /* 静默 */ }
   }, [])
 
+  // 标准库列表：此前从不拉取，只在新建成功时前插，页面一刷新就永远为空
+  const loadStandards = useCallback(async () => {
+    setStdLoading(true)
+    try {
+      const res = await fetchMaterialStandards()
+      setStdRows(res.data)
+    } catch (err: unknown) {
+      message.error((err instanceof Error ? err.message : String(err)) || '加载物料标准失败')
+    } finally {
+      setStdLoading(false)
+    }
+  }, [message])
+
   useEffect(() => { (async () => { await load() })() }, [load])
   useEffect(() => { (async () => { await loadDict() })() }, [loadDict])
+  useEffect(() => { (async () => { await loadStandards() })() }, [loadStandards])
 
   const onCreate = async () => {
-    const values = await reqForm.validateFields()
+    const values = await reqForm.validateFields().catch(() => null)
+    if (!values) return
+    setSaving(true)
     try {
       const res = await createMaterialRequest({
         material_code: values.material_code,
@@ -81,12 +114,16 @@ export default function MaterialRequests() {
       load()
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '创建请验单失败')
+    } finally {
+      setSaving(false)
     }
   }
 
   const onSample = async () => {
     if (!sampleTarget) return
-    const values = await sampleForm.validateFields()
+    const values = await sampleForm.validateFields().catch(() => null)
+    if (!values) return
+    setSaving(true)
     try {
       const res = await sampleMaterialRequest(sampleTarget.id, {
         sampled_qty: values.sampled_qty,
@@ -98,6 +135,8 @@ export default function MaterialRequests() {
       load()
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '取样登记失败')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -118,6 +157,7 @@ export default function MaterialRequests() {
       message.warning('拒收/让步需填写原因')
       return
     }
+    setSaving(true)
     try {
       const res = await releaseMaterialRequest(releaseTarget.id, releaseVerdict, releaseRemark.trim() || undefined)
       message.success(res.message)
@@ -126,6 +166,8 @@ export default function MaterialRequests() {
       load()
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '放行操作失败')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -138,7 +180,9 @@ export default function MaterialRequests() {
   }, [])
 
   const onCreateStd = async () => {
-    const values = await stdForm.validateFields()
+    const values = await stdForm.validateFields().catch(() => null)
+    if (!values) return
+    setSaving(true)
     try {
       const res = await createMaterialStandard({ material_code: values.material_code, vendor_code: values.vendor_code || undefined })
       setStdRows((prev) => [res.data, ...prev])
@@ -147,12 +191,16 @@ export default function MaterialRequests() {
       stdForm.resetFields()
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '创建物料标准失败')
+    } finally {
+      setSaving(false)
     }
   }
 
   const onAddStdItem = async () => {
     if (!activeStdId) return
-    const values = await stdItemForm.validateFields()
+    const values = await stdItemForm.validateFields().catch(() => null)
+    if (!values) return
+    setSaving(true)
     try {
       await createMaterialStandardItem(activeStdId, values)
       message.success('项目行已添加')
@@ -161,6 +209,8 @@ export default function MaterialRequests() {
       loadStdItems(activeStdId)
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '添加项目行失败')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -202,7 +252,10 @@ export default function MaterialRequests() {
               拒收
             </Button>
           )}
-          {item.verdict && <Tag color={REQUEST_STATUS_META[item.status as MaterialRequestStatus]?.color}>{item.verdict === 'release' ? '放行' : item.verdict === 'reject' ? '拒收' : '让步'}</Tag>}
+          {item.verdict && (
+            // 结论标签用结论自身的语义色（此前借用状态色）
+            <Tag color={VERDICT_LABEL[item.verdict]?.color}>{VERDICT_LABEL[item.verdict]?.label ?? item.verdict}</Tag>
+          )}
         </Space>
       ),
     },
@@ -231,6 +284,8 @@ export default function MaterialRequests() {
     { title: '上限', dataIndex: 'limit_max', width: 80, render: (v: number | null) => v ?? '-' },
   ]
 
+  const releaseAction = releaseVerdict === 'release' ? '放行' : releaseVerdict === 'reject' ? '拒收' : '让步接收'
+
   return (
     <>
       <Tabs
@@ -257,7 +312,7 @@ export default function MaterialRequests() {
                     <Button type="primary" icon={<PlusOutlined />} onClick={() => { reqForm.resetFields(); setCreateOpen(true) }}>新建请验单</Button>
                   )}
                 </Space>
-                <Table rowKey="id" size="small" scroll={{ x: 1150 }} dataSource={data} pagination={{ pageSize: 20 }} columns={requestColumns} />
+                <Table rowKey="id" size="small" scroll={{ x: 1150 }} dataSource={data} loading={loading} pagination={{ pageSize: 20 }} columns={requestColumns} />
               </>
             ),
           },
@@ -271,14 +326,14 @@ export default function MaterialRequests() {
                     <Button type="primary" icon={<PlusOutlined />} onClick={() => { stdForm.resetFields(); setStdCreateOpen(true) }}>新建物料标准</Button>
                   )}
                 </Space>
-                <Table rowKey="id" size="small" scroll={{ x: 700 }} dataSource={stdRows} pagination={false} columns={stdColumns} />
+                <Table rowKey="id" size="small" scroll={{ x: 700 }} dataSource={stdRows} loading={stdLoading} pagination={{ pageSize: 20 }} columns={stdColumns} />
                 {activeStdId && (
                   <>
                     <Typography.Title level={5} style={{ marginTop: 16 }}>
                       检验项目行
                       {canManage && <Button size="small" type="link" icon={<PlusOutlined />} onClick={() => { stdItemForm.resetFields(); setStdItemOpen(true) }}>添加项目行</Button>}
                     </Typography.Title>
-                    <Table rowKey="id" size="small" scroll={{ x: 750 }} dataSource={stdItems} pagination={false} columns={stdItemColumns} />
+                    <Table rowKey="id" size="small" scroll={{ x: 750 }} dataSource={stdItems} pagination={{ pageSize: 20 }} columns={stdItemColumns} />
                   </>
                 )}
               </>
@@ -288,7 +343,7 @@ export default function MaterialRequests() {
       />
 
       {/* 新建请验弹窗 */}
-      <Modal title="新建请验单" open={createOpen} onCancel={() => setCreateOpen(false)} onOk={onCreate} okText="创建" width={480}>
+      <Modal title="新建请验单" open={createOpen} onCancel={() => setCreateOpen(false)} onOk={onCreate} confirmLoading={saving} okText="创建" width={480}>
         <Form form={reqForm} layout="vertical">
           <Form.Item name="material_code" label="物料" rules={[{ required: true, message: '请选择物料' }]}>
             <Select showSearch placeholder="选择物料（字典）" options={dictOptions} filterOption={(input, option) => (option?.label as string).toLowerCase().includes(input.toLowerCase())} />
@@ -309,7 +364,7 @@ export default function MaterialRequests() {
       </Modal>
 
       {/* 取样弹窗 */}
-      <Modal title={`取样登记 ${sampleTarget?.request_no ?? ''}`} open={!!sampleTarget} onCancel={() => setSampleTarget(null)} onOk={onSample} okText="登记" width={420}>
+      <Modal title={`取样登记 ${sampleTarget?.request_no ?? ''}`} open={!!sampleTarget} onCancel={() => setSampleTarget(null)} onOk={onSample} confirmLoading={saving} okText="登记" width={420}>
         <Form form={sampleForm} layout="vertical">
           <Form.Item name="sampled_qty" label="取样数量" initialValue={1}>
             <InputNumber min={1} style={{ width: '100%' }} />
@@ -320,13 +375,14 @@ export default function MaterialRequests() {
         </Form>
       </Modal>
 
-      {/* 放行弹窗 */}
+      {/* 放行 / 拒收 / 让步弹窗 */}
       <Modal
-        title={`放行 ${releaseTarget?.request_no ?? ''}`}
+        title={`${releaseAction} ${releaseTarget?.request_no ?? ''}`}
         open={!!releaseTarget}
         onCancel={() => setReleaseTarget(null)}
         onOk={onRelease}
-        okText={releaseVerdict === 'release' ? '确认放行' : releaseVerdict === 'reject' ? '确认拒收' : '确认让步接收'}
+        confirmLoading={saving}
+        okText={`确认${releaseAction}`}
         okButtonProps={{ danger: releaseVerdict === 'reject' }}
         width={460}
       >
@@ -349,7 +405,7 @@ export default function MaterialRequests() {
       </Modal>
 
       {/* 新建物料标准弹窗 */}
-      <Modal title="新建物料标准" open={stdCreateOpen} onCancel={() => setStdCreateOpen(false)} onOk={onCreateStd} okText="创建" width={440}>
+      <Modal title="新建物料标准" open={stdCreateOpen} onCancel={() => setStdCreateOpen(false)} onOk={onCreateStd} confirmLoading={saving} okText="创建" width={440}>
         <Form form={stdForm} layout="vertical">
           <Form.Item name="material_code" label="物料" rules={[{ required: true, message: '请选择物料' }]}>
             <Select showSearch placeholder="选择物料（字典）" options={dictOptions} filterOption={(input, option) => (option?.label as string).toLowerCase().includes(input.toLowerCase())} />
@@ -364,7 +420,7 @@ export default function MaterialRequests() {
       </Modal>
 
       {/* 添加项目行弹窗 */}
-      <Modal title="添加检验项目行" open={stdItemOpen} onCancel={() => setStdItemOpen(false)} onOk={onAddStdItem} okText="添加" width={520}>
+      <Modal title="添加检验项目行" open={stdItemOpen} onCancel={() => setStdItemOpen(false)} onOk={onAddStdItem} confirmLoading={saving} okText="添加" width={520}>
         <Form form={stdItemForm} layout="vertical">
           <Form.Item name="item_name" label="项目名称" rules={[{ required: true, message: '必填' }]}>
             <Input placeholder="如 水分" />

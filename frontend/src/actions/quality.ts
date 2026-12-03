@@ -1427,6 +1427,21 @@ export async function createMaterialStandard(input: { material_code: string; ven
   return res.json()
 }
 
+/** 物料质量标准列表。此前没有这个接口：标准库页签只认「新建成功」的回填，一刷新就为空。 */
+export async function fetchMaterialStandards(q?: string): Promise<{ data: MaterialStandardRow[] }> {
+  const params = new URLSearchParams()
+  if (q) params.set('q', q)
+  const qs = params.toString() ? `?${params}` : ''
+  const res = await fetch(`${API_BASE_URL}/api/v1/quality/material/standards${qs}`, {
+    headers: await _authHeaders(), cache: 'no-store',
+  })
+  if (!res.ok) {
+    const err: ApiErrorBody = await res.json().catch(() => ({}))
+    throw new Error(err.detail || '获取物料标准失败')
+  }
+  return res.json()
+}
+
 export async function fetchMaterialStandardItems(standardId: string): Promise<{ data: MaterialStandardItemRow[] }> {
   const res = await fetch(`${API_BASE_URL}/api/v1/quality/material/standards/${standardId}/items`, {
     headers: await _authHeaders(), cache: 'no-store',
