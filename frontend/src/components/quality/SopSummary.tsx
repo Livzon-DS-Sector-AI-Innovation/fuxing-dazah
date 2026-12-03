@@ -93,7 +93,7 @@ export default function SopSummary() {
         />
         {current && (
           <Text type="secondary">
-            标准：{current.standard_text || '-'}（{current.operator || ''} {current.limit_min ?? ''}{current.limit_max ?? ''}）；共 {current.batches.length} 批
+            标准：{current.standard_text || '-'}（{current.operator || ''} {[current.limit_min, current.limit_max].filter((v) => v != null).join(' ~ ')}）；共 {current.batches.length} 批
           </Text>
         )}
       </Space>

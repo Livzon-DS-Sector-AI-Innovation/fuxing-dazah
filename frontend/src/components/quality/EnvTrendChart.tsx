@@ -110,8 +110,8 @@ export default function EnvTrendChart({ trend }: { trend: EnvTrend }) {
             </circle>
           )
         })}
-        {/* X 轴日期标签（首/中/尾） */}
-        {[0, Math.floor((pts.length - 1) / 2), pts.length - 1].map((i) => (
+        {/* X 轴日期标签（首/中/尾）；去重：恰好 2 个点时首、中重合，会产生重复 key */}
+        {[...new Set([0, Math.floor((pts.length - 1) / 2), pts.length - 1])].map((i) => (
           <text
             key={`x-${i}`}
             x={xOf(i)}

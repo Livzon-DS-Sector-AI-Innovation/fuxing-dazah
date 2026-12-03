@@ -54,7 +54,6 @@ export default function TemplatesManager() {
   const { message } = App.useApp()
   const { hasPermission } = usePermission()
   const canManage = hasPermission('quality:template:manage')
-  const [, setTree] = useState<TemplateNode[]>([])
   const [files, setFiles] = useState<FlatTemplate[]>([])
   const [folders, setFolders] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
@@ -83,7 +82,6 @@ export default function TemplatesManager() {
     setLoading(true)
     try {
       const t = await fetchTemplates()
-      setTree(t)
       setFiles(flattenTree(t))
       setFolders((t || []).filter((x) => x.type === 'folder').map((x) => x.name ?? ''))
     } catch (err: unknown) {
@@ -229,7 +227,16 @@ export default function TemplatesManager() {
         <Text type="secondary">文件夹：</Text>
         {folders.length === 0 && <Text type="secondary">（无，模板将存根目录）</Text>}
         {folders.map((f) => (
-          <Tag key={f} closable onClose={(e) => { e.preventDefault(); handleDeleteFolder(f) }} color="blue">{f}</Tag>
+          // 删除文件夹须二次确认，且与其它删除入口一样受模板管理权限约束（此前点 × 即删）
+          <Popconfirm
+            key={f}
+            title={`确认删除文件夹「${f}」？`}
+            description="文件夹须为空"
+            disabled={!canManage}
+            onConfirm={() => { void handleDeleteFolder(f) }}
+          >
+            <Tag color="blue" closable={canManage} onClose={(e) => e.preventDefault()}>{f}</Tag>
+          </Popconfirm>
         ))}
       </Space>
 

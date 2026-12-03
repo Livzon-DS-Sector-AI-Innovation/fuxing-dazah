@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Typography, Table, Button, Modal, Form, Input, InputNumber, Select,
   Space, App, Popconfirm, Upload, Card, Row, Col, Empty, Badge,
@@ -11,7 +11,6 @@ import {
   FileTextOutlined, LinkOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
-import type { TemplateNode } from '@/types/quality'
 import { usePermission } from '@/hooks/usePermission'
 
 import {
@@ -27,7 +26,6 @@ import type { ImportDraftDocument } from '@/components/quality/ImportConfirmModa
 
 const { Title, Paragraph, Text } = Typography
 
-/** 展平模板树为路径列表。 */
 /** 提取文本中的数字串（号码片段）。 */
 function numberTokens(...texts: (string | null | undefined)[]): string[] {
   const tokens: string[] = []
@@ -64,7 +62,7 @@ export default function StandardsPage() {
   const [activeDocId, setActiveDocId] = useState<string | undefined>()
   const [productSearch, setProductSearch] = useState('')
   const [items, setItems] = useState<StandardItem[]>([])
-  const [loading, setLoading] = useState(false)
+  // 项目行表格自己的 loading（文档列表三栏导航不展示 loading）
 
   const [docModalOpen, setDocModalOpen] = useState(false)
   const [editingDoc, setEditingDoc] = useState<StandardDocument | null>(null)
@@ -85,7 +83,6 @@ export default function StandardsPage() {
   const [confirming, setConfirming] = useState(false)
 
   const loadDocs = useCallback(async (): Promise<StandardDocument[]> => {
-    setLoading(true)
     try {
       const res = await fetchStandardDocuments()
       setDocs(res.data || [])
@@ -93,17 +90,25 @@ export default function StandardsPage() {
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '加载标准文档失败')
       return []
-    } finally {
-      setLoading(false)
     }
   }, [message])
 
+  // 请求序号：快速切换文档时丢弃过期响应，避免上一份文档的项目行显示在当前文档下
+  const itemsSeqRef = useRef(0)
+  const [itemsLoading, setItemsLoading] = useState(false)
   const loadItems = useCallback(async (docId: string) => {
+    const seq = ++itemsSeqRef.current
+    setItemsLoading(true)
     try {
       const res = await fetchStandardItems(docId)
+      if (seq !== itemsSeqRef.current) return
       setItems(res.data || [])
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载标准行失败')
+      if (seq === itemsSeqRef.current) {
+        message.error((err instanceof Error ? err.message : String(err)) || '加载标准行失败')
+      }
+    } finally {
+      if (seq === itemsSeqRef.current) setItemsLoading(false)
     }
   }, [message])
 
@@ -518,7 +523,7 @@ export default function StandardsPage() {
                 <Table
                   rowKey="id"
                   size="small"
-                  loading={loading}
+                  loading={itemsLoading}
                   columns={itemColumns}
                   dataSource={items}
                   pagination={false}

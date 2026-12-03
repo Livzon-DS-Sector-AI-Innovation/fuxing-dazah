@@ -12,15 +12,24 @@ export default function RecordDetailPage({ params }: { params: Promise<{ id: str
   const { id } = use(params)
   const router = useRouter()
   const { message } = App.useApp()
-  const [loading, setLoading] = useState(true)
-  const [detail, setDetail] = useState<InspectionRecordDetail | null>(null)
+  // 结果连同所属 id 一起存：同路由切换 id 时，旧 id 的结果自动视为「加载中」
+  //（此前 loading 只会从 true 变 false，换 id 后会先显示上一条记录）
+  const [state, setState] = useState<{ id: string; detail: InspectionRecordDetail | null } | null>(null)
 
   useEffect(() => {
+    let cancelled = false
     fetchInspectionRecord(id)
-      .then(setDetail)
-      .catch(() => message.error('加载失败'))
-      .finally(() => setLoading(false))
+      .then((detail) => { if (!cancelled) setState({ id, detail }) })
+      .catch(() => {
+        if (cancelled) return
+        message.error('加载失败')
+        setState({ id, detail: null })
+      })
+    return () => { cancelled = true }
   }, [id, message])
+
+  const loading = state?.id !== id
+  const detail = loading ? null : state.detail
 
   if (loading) return <Spin size="large" style={{ marginTop: 100 }} />
 

@@ -82,6 +82,8 @@ export default function QualityDashboardPage() {
   const [pendingAuditCount, setPendingAuditCount] = useState(0)
   const [trend, setTrend] = useState<{ date: string; reports: number; completed_tasks: number }[]>([])
   const [alerts, setAlerts] = useState<QualityAlerts | null>(null)
+  // 预警块请求是否已结束（无论成败）：此前请求失败后 alerts 一直是 null，卡片永远显示「加载中…」
+  const [alertsSettled, setAlertsSettled] = useState(false)
 
   const today = dayjs().format('YYYY-MM-DD')
   const tomorrow = dayjs().add(1, 'day').format('YYYY-MM-DD')
@@ -105,6 +107,7 @@ export default function QualityDashboardPage() {
       if (!silent) message.error((err instanceof Error ? err.message : String(err)) || '加载总览失败')
     } finally {
       setLoading(false)
+      setAlertsSettled(true)
     }
   }, [message])
 
@@ -273,6 +276,8 @@ export default function QualityDashboardPage() {
                 `${p.department} ${p.product_name}${p.batch_no ? `（批号 ${p.batch_no}）` : ''} 计划 ${p.plan_time.slice(11)}`)}
             />
           </Space>
+        ) : alertsSettled ? (
+          <Text type="secondary">预警信息暂不可用，页面会自动重试</Text>
         ) : (
           <Text type="secondary">加载中…</Text>
         )}

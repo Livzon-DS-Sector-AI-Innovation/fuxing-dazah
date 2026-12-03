@@ -89,13 +89,17 @@ export default function LcTemplateConfigs() {
     setTestOpen(true)
   }
 
+  const [testing, setTesting] = useState(false)
   const runTest = async () => {
-    if (!testCfg) return
+    if (!testCfg || testing) return
+    setTesting(true)
     try {
       const res = await testCalc(testCfg.table_no, testSection, testInputs)
       setTestResult(res.data)
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '测试计算失败')
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -226,7 +230,7 @@ export default function LcTemplateConfigs() {
       title="液相计算表模板配置（表号 取值位置）"
       extra={canManage ? (
         <Space>
-          <Button size="small" icon={<ThunderboltOutlined />} onClick={() => { setAutoOpen(true); setAutoDetect(null); setAutoPick(null) }}>上传文件自动生成</Button>
+          <Button size="small" icon={<ThunderboltOutlined />} onClick={() => { setAutoOpen(true); setAutoDetect(null); setAutoPick(null); setAutoPassword('') }}>上传文件自动生成</Button>
           <Button size="small" icon={<PlusOutlined />} onClick={openCreate}>新增配置</Button>
         </Space>
       ) : null}
@@ -330,7 +334,7 @@ export default function LcTemplateConfigs() {
           return (
             <Space orientation="vertical" style={{ width: '100%' }} size={10}>
               <CalcForm cfg={cfg} inputs={testInputs} onChange={setTestInputs} />
-              <Button type="primary" onClick={runTest}>运行计算</Button>
+              <Button type="primary" onClick={() => { void runTest() }} loading={testing}>运行计算</Button>
               {testResult && (
                 <Table
                   rowKey="std_name" size="small" pagination={false}
