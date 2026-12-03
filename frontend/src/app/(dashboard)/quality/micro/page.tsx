@@ -1,20 +1,19 @@
-'use client'
+import { PageHeading } from '@/components/shared/PageHeading'
+import { PageGuideButton } from '@/components/quality/shared/PageGuideButton'
+import MicroRecords from '@/components/quality/lab/MicroRecords'
 
-import { Typography } from 'antd'
-import { MicroRecords } from '@/components/quality'
-
-const { Title, Paragraph } = Typography
+// 页头是服务端组件渲染的（含当前日期等），保持按请求渲染
+export const dynamic = 'force-dynamic'
 
 export default function MicroPage() {
   return (
-    <div className="space-y-4">
-      <div>
-        <Title level={3}>微生物登记</Title>
-        <Paragraph type="secondary">
-          微生物限度/平板菌落计数登记：人工确认数判定（超警戒线/超标准限），平皿照片归档为原始证据，一键导出 Excel 登记表。AI 自动计数为预留插件（需照片样本）。
-        </Paragraph>
-      </div>
+    <>
+      <PageHeading
+        title="微生物登记"
+        subtitle="微生物限度 / 平板菌落计数登记：人工确认计数、按警戒线与标准限自动判定，平皿照片归档。"
+        actions={<PageGuideButton />}
+      />
       <MicroRecords />
-    </div>
+    </>
   )
 }

@@ -4,7 +4,7 @@
 // 竞态防护、静默刷新不闪 loading、轮询、失败提示都由这里兜底，组件里不再手写
 // useState + useCallback + useEffect 三件套。
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useQuery, keepPreviousData, type QueryKey } from '@tanstack/react-query'
 import { App } from 'antd'
 import { getErrMsg, unwrap } from '@/lib/quality'
@@ -40,10 +40,13 @@ export function useQualityQuery<T>(key: QueryKey, action: () => Promise<ActionRe
     placeholderData: options.keepPreviousData ? keepPreviousData : undefined,
     retry: 1,
   })
-  // React Query v5 的 useQuery 没有 onError 回调了：订阅 error 字段，每次新的失败弹一次提示
-  const error = result.error
+  // React Query v5 的 useQuery 没有 onError 回调了，改为在 effect 里提示。
+  // 只在「从非失败态进入失败态」时弹：轮询/自动刷新连续失败不重复提示，避免每 30 秒弹一条
+  const { status, error } = result
+  const prevStatusRef = useRef(status)
   useEffect(() => {
-    if (error && !silent) message.error(getErrMsg(error))
-  }, [error, silent, message])
+    if (status === 'error' && prevStatusRef.current !== 'error' && !silent) message.error(getErrMsg(error))
+    prevStatusRef.current = status
+  }, [status, error, silent, message])
   return result
 }

@@ -3,3 +3,4 @@
 export { getErrMsg } from './error'
 export { unwrap } from './unwrap'
 export { downloadBlob } from './download'
+export { exportDailyReportsXlsx, exportMonthlyReportsXlsx } from './serial-export'

@@ -1,20 +1,19 @@
-'use client'
+import { PageHeading } from '@/components/shared/PageHeading'
+import { PageGuideButton } from '@/components/quality/shared/PageGuideButton'
+import BatchReleases from '@/components/quality/release/BatchReleases'
 
-import { Typography } from 'antd'
-import { BatchReleases } from '@/components/quality'
-
-const { Title, Paragraph } = Typography
+// 页头是服务端组件渲染的（含当前日期等），保持按请求渲染
+export const dynamic = 'force-dynamic'
 
 export default function ReleasePage() {
   return (
-    <div className="space-y-4">
-      <div>
-        <Title level={3}>批放行</Title>
-        <Paragraph type="secondary">
-          已完成检验任务的批放行记录：发起时快照判定/复核/报告单/留样状态，专员放行留痕。偏差/CAPA 联动检查由对应模块接入。
-        </Paragraph>
-      </div>
+    <>
+      <PageHeading
+        title="批放行"
+        subtitle="已完成检验任务的批放行记录：发起时快照判定、复核、报告单与留样状态，放行操作留痕。"
+        actions={<PageGuideButton />}
+      />
       <BatchReleases />
-    </div>
+    </>
   )
 }

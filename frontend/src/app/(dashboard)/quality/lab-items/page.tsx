@@ -1,20 +1,19 @@
-'use client'
+import { PageHeading } from '@/components/shared/PageHeading'
+import { PageGuideButton } from '@/components/quality/shared/PageGuideButton'
+import LabItems from '@/components/quality/lab/LabItems'
 
-import { Typography } from 'antd'
-import { LabItems } from '@/components/quality'
-
-const { Title, Paragraph } = Typography
+// 页头是服务端组件渲染的（含当前日期等），保持按请求渲染
+export const dynamic = 'force-dynamic'
 
 export default function LabItemsPage() {
   return (
-    <div className="space-y-4">
-      <div>
-        <Title level={3}>试剂/仪器台账</Title>
-        <Paragraph type="secondary">
-          实验室试剂/对照品/滴定液与仪器校验台账，效期临期 30 天内标黄、过期标红，每日 08:15 飞书推送提醒。
-        </Paragraph>
-      </div>
+    <>
+      <PageHeading
+        title="试剂/仪器台账"
+        subtitle="实验室试剂、对照品、滴定液与仪器校验台账，临期 30 天内标黄、过期标红。"
+        actions={<PageGuideButton />}
+      />
       <LabItems />
-    </div>
+    </>
   )
 }

@@ -1,20 +1,19 @@
-'use client'
+import { PageHeading } from '@/components/shared/PageHeading'
+import { PageGuideButton } from '@/components/quality/shared/PageGuideButton'
+import TaskBoard from '@/components/quality/task/TaskBoard'
 
-import { Typography } from 'antd'
-import { TaskBoard } from '@/components/quality'
-
-const { Title, Paragraph } = Typography
+// 页头是服务端组件渲染的（含当前日期等），保持按请求渲染
+export const dynamic = 'force-dynamic'
 
 export default function BoardPage() {
   return (
-    <div className="space-y-4">
-      <div>
-        <Title level={3}>任务看板</Title>
-        <Paragraph type="secondary">
-          今天及以后的请检任务排班看板：按计划展示待检 SOP，逐 SOP 选择负责人员，分配后人员名字显示在任务下方；建任务后分工自动带到检验任务。
-        </Paragraph>
-      </div>
+    <>
+      <PageHeading
+        title="任务看板"
+        subtitle="今天及以后的请检任务排班看板：逐 SOP 选择负责人员，建任务后分工自动带到检验任务。"
+        actions={<PageGuideButton />}
+      />
       <TaskBoard />
-    </div>
+    </>
   )
 }

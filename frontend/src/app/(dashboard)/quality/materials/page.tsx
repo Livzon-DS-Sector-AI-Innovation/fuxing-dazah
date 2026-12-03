@@ -1,20 +1,19 @@
-'use client'
+import { PageHeading } from '@/components/shared/PageHeading'
+import { PageGuideButton } from '@/components/quality/shared/PageGuideButton'
+import MaterialContainers from '@/components/quality/material/MaterialContainers'
 
-import { Typography } from 'antd'
-import { MaterialContainers } from '@/components/quality'
-
-const { Title, Paragraph } = Typography
+// 页头是服务端组件渲染的（含当前日期等），保持按请求渲染
+export const dynamic = 'force-dynamic'
 
 export default function MaterialsPage() {
   return (
-    <div className="space-y-4">
-      <div>
-        <Title level={3}>物料赋码</Title>
-        <Paragraph type="secondary">
-          每瓶（桶）物料唯一二维码赋码管理：批量生成容器号（MC-物料代码-日期-流水）与不干胶标签，入库登记、领料出库全流程扫码留痕。
-        </Paragraph>
-      </div>
+    <>
+      <PageHeading
+        title="物料赋码"
+        subtitle="每瓶（桶）物料一个唯一二维码：批量赋码并打印不干胶标签，入库、领料出库全流程扫码留痕。"
+        actions={<PageGuideButton />}
+      />
       <MaterialContainers />
-    </div>
+    </>
   )
 }

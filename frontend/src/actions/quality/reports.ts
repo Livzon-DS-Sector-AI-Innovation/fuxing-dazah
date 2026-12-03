@@ -1,7 +1,7 @@
 'use server'
 
 import { qualityFetch, qualityFetchBlob } from './_http'
-import type { ActionResult, ReportRecord, TaskReportItem } from '@/types/quality'
+import type { ActionResult, ReportConsistency, ReportRecord, TaskReportItem } from '@/types/quality'
 
 /** 报告单历史列表 */
 export async function fetchReportRecords(product_name?: string, batch_number?: string, page = 1, auditStatus?: string): Promise<ActionResult<{ data: ReportRecord[]; meta: { total: number } }>> {
@@ -44,10 +44,6 @@ export async function auditReport(reportId: string, action: 'approve' | 'reject'
 }
 
 /** 报告单一致性校验（解析值 vs 填报值、快照 vs 现行标准）。 */
-export async function fetchReportConsistency(reportId: string): Promise<ActionResult<{
-  data: { parsed_mismatches: { item_name: string; report_value: number; parsed_value: number }[]; standard_drifts: { item_name: string; snapshot_text: string | null; current_text: string | null }[] }
-}>> {
-  return qualityFetch<{
-  data: { parsed_mismatches: { item_name: string; report_value: number; parsed_value: number }[]; standard_drifts: { item_name: string; snapshot_text: string | null; current_text: string | null }[] }
-}>(`/api/v1/quality/report/records/${reportId}/consistency`, { fallback: '获取一致性校验失败' })
+export async function fetchReportConsistency(reportId: string): Promise<ActionResult<{ data: ReportConsistency }>> {
+  return qualityFetch<{ data: ReportConsistency }>(`/api/v1/quality/report/records/${reportId}/consistency`, { fallback: '获取一致性校验失败' })
 }

@@ -41,3 +41,11 @@ export interface TaskCoaReportItem {
   file_no: string
   template_path: string
 }
+
+/** 报告单一致性校验结果：填报值 vs 解析记录、任务快照 vs 现行标准、图谱链路复算、计算表峰面积 vs 图谱峰表。 */
+export interface ReportConsistency {
+  parsed_mismatches: { item_name: string; report_value: number; parsed_value: number }[]
+  standard_drifts: { item_name: string; snapshot_text: string | null; current_text: string | null }[]
+  calc_mismatches?: { item_name: string; report_value: number; recomputed_value: number }[]
+  peak_area_mismatches?: { input_key: string; input_value: number }[]
+}
