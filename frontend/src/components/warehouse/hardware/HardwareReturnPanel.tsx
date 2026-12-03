@@ -499,7 +499,7 @@ function ReturnLineEditor({
         title="选择优先回加批次（可跳过=自动回原批次）"
         open={!!lotDrawerFor}
         onClose={() => setLotDrawerFor(null)}
-        width={380}
+        size={380}
       >
         <Table
           rowKey="lot_id"

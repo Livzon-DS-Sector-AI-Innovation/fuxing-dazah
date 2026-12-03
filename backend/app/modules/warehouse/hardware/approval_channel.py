@@ -878,6 +878,65 @@ def return_branch_configured() -> bool:
     return all(cfg.get(k) for k in _RETURN_FORM_KEYS)
 
 
+async def _resolve_return_starter_open_id(
+    db: AsyncSession, ret: Any, req: Any = None
+) -> str:
+    """退料发起人 → **仓储应用作用域** open_id（口径同 _resolve_starter_open_id）。
+
+    依次按 ret.returned_by_open_id / req.applicant_user_id / ret.created_by 反查
+    identity.users 拿到 feishu_user_id，再用仓储应用凭证换仓储作用域 open_id，
+    避免把其他应用作用域的 open_id 直接传给审批 create_instance 触发 cross-app。
+    """
+    from sqlalchemy import text
+
+    feishu_user_id = ""
+    raw_oid = str(getattr(ret, "returned_by_open_id", "") or "").strip()
+    if raw_oid:
+        if raw_oid.startswith("ou_"):
+            row = (
+                await db.execute(
+                    text(
+                        "select feishu_user_id from identity.users "
+                        "where feishu_open_id = :oid and is_deleted = false limit 1"
+                    ),
+                    {"oid": raw_oid},
+                )
+            ).first()
+            if row and row[0]:
+                feishu_user_id = str(row[0])
+        else:
+            feishu_user_id = raw_oid
+
+    if not feishu_user_id:
+        for uid in (
+            getattr(req, "applicant_user_id", None) if req is not None else None,
+            getattr(ret, "created_by", None),
+        ):
+            if uid is None:
+                continue
+            row = (
+                await db.execute(
+                    text(
+                        "select feishu_user_id from identity.users "
+                        "where id = :uid and is_deleted = false limit 1"
+                    ),
+                    {"uid": uid},
+                )
+            ).first()
+            if row and row[0]:
+                feishu_user_id = str(row[0])
+                break
+
+    if feishu_user_id:
+        resolved = await _resolve_warehouse_scope_open_id(feishu_user_id)
+        if resolved:
+            return resolved
+    # 兜底：若 raw_oid 本身已是仓储应用作用域的 ou_（如飞书自建领料单带回）
+    if raw_oid.startswith("ou_"):
+        return raw_oid
+    return ""
+
+
 class _ReturnFeishuApprovalChannel(FeishuApprovalChannel):
     """退料 feishu 审批通道：共用领料 definition + 「主管及以上审批」节点。
 
@@ -911,12 +970,10 @@ class _ReturnFeishuApprovalChannel(FeishuApprovalChannel):
             )
 
         # 退料人 → 仓储应用作用域 open_id（飞书 open_id 按应用隔离）
-        starter_open_id = await _resolve_warehouse_scope_open_id(
-            str(getattr(ret, "returned_by_open_id", "") or "").strip()
-        ) or str(getattr(ret, "returned_by_open_id", "") or "").strip()
+        starter_open_id = await _resolve_return_starter_open_id(db, ret, req=req)
         if not starter_open_id:
             raise ApprovalChannelError(
-                "退料人飞书 open_id 未解析（hardware_returns.returned_by_open_id 缺失），无法代发起审批"
+                "退料人飞书 open_id 未解析（请确认申请人或当前登录人已同步飞书账号），无法代发起审批"
             )
 
         approver_uid = str(ret.approver_user_id or "").strip()
@@ -940,16 +997,34 @@ class _ReturnFeishuApprovalChannel(FeishuApprovalChannel):
         row0 = rows[0]
         mid = row0.get("material_id")
         material = await db.get(HardwareMaterial, UUID(str(mid))) if mid else None
-        live_available = (
-            await _available_of_material(db, UUID(str(mid))) if mid else Decimal("0")
-        )
+        # 可退量：优先按原领料单可退额度（实发 − 已退/在退，排除本单自身占用），
+        # 与退料弹窗展示口径一致；无关联领料单时才回退物料库存可用量。
+        returnable_qty: float
+        if req is not None and mid:
+            from app.modules.warehouse.hardware import return_flow
+
+            quota = await return_flow.collect_requisition_quota(db, req)
+            base = quota.get(str(mid))
+            if base is not None:
+                own_qty = (
+                    float(row0.get("quantity") or 0)
+                    if ret.status in return_flow._RESERVING_STATUSES
+                    else 0.0
+                )
+                returnable_qty = max(base["issued"] - (base["returned"] - own_qty), 0.0)
+            else:
+                returnable_qty = float(await _available_of_material(db, UUID(str(mid))))
+        else:
+            returnable_qty = (
+                float(await _available_of_material(db, UUID(str(mid)))) if mid else 0.0
+            )
         item_payload = {
             "category": material.category if material else "",
             "material_name": row0.get("name") or (material.name if material else ""),
             "spec": row0.get("spec") or (material.spec if material else ""),
             "unit": row0.get("unit") or (material.unit if material else ""),
             "location_no": getattr(material, "location_no", None) or "",
-            "available": float(live_available),
+            "available": returnable_qty,
             "qty": row0.get("quantity"),
         }
         form = build_branch_form(
@@ -1027,25 +1102,46 @@ def get_return_approval_channel() -> _ReturnFeishuApprovalChannel | None:
 
 async def _resolve_return_starter_user_id(db: AsyncSession, ret: Any) -> str:
     """退料发起人 → 飞书 user_id（撤回实例的发起人锚点）：returned_by_open_id
-    按 identity 反查 feishu_user_id；查不到回退原值（创建时也用的同一解析链路，
-    一致即成功）。"""
+    按 identity 反查 feishu_user_id；查不到时兜底查 created_by / 原领料单申请人。"""
     from sqlalchemy import text
 
-    oid = getattr(ret, "returned_by_open_id", None)
-    if not oid:
-        return ""
-    row = (
-        await db.execute(
-            text(
-                "select feishu_user_id from identity.users "
-                "where feishu_open_id = :oid and is_deleted = false limit 1"
-            ),
-            {"oid": oid},
-        )
-    ).first()
-    if row and row[0]:
-        return str(row[0])
-    return str(oid)
+    oid = str(getattr(ret, "returned_by_open_id", "") or "").strip()
+    if oid:
+        if not oid.startswith("ou_"):
+            return oid
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_user_id from identity.users "
+                    "where feishu_open_id = :oid and is_deleted = false limit 1"
+                ),
+                {"oid": oid},
+            )
+        ).first()
+        if row and row[0]:
+            return str(row[0])
+
+    uid_candidates: list[Any] = [getattr(ret, "created_by", None)]
+    req_id = getattr(ret, "requisition_id", None)
+    if req_id is not None:
+        req = await db.get(HardwareRequisition, req_id)
+        if req is not None and req.applicant_user_id is not None:
+            uid_candidates.insert(0, req.applicant_user_id)
+    for uid in uid_candidates:
+        if uid is None:
+            continue
+        row = (
+            await db.execute(
+                text(
+                    "select feishu_user_id from identity.users "
+                    "where id = :uid and is_deleted = false limit 1"
+                ),
+                {"uid": uid},
+            )
+        ).first()
+        if row and row[0]:
+            return str(row[0])
+    return oid
 
 
 async def cancel_return_approval(db: AsyncSession, ret: Any) -> bool:

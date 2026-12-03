@@ -60,6 +60,7 @@ class MaterialUpdate(BaseModel):
     unit: str | None = Field(default=None, min_length=1, max_length=20)
     category: str | None = Field(default=None, max_length=20)
     location_no: str | None = Field(default=None, max_length=100)
+    managed_class: ManagedClass | None = None
     code: str | None = Field(default=None, max_length=50)
     direct_dept: str | None = Field(default=None, max_length=100)
     inspect_class: str | None = Field(default=None, max_length=20)

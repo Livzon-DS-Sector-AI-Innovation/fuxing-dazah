@@ -1,12 +1,33 @@
 'use client'
 
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, App, Button, Drawer, Input, Segmented, Select, Table, Upload } from 'antd'
+import {
+  Alert,
+  App,
+  Button,
+  Drawer,
+  Input,
+  Popconfirm,
+  Segmented,
+  Select,
+  Space,
+  Table,
+  Tooltip,
+  Upload,
+} from 'antd'
 import type { TableColumnsType } from 'antd'
-import { DownloadOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons'
+import {
+  DeleteOutlined,
+  DownloadOutlined,
+  EditOutlined,
+  PlusOutlined,
+  SearchOutlined,
+  UploadOutlined,
+} from '@ant-design/icons'
 import dayjs from 'dayjs'
 import {
+  deleteHardwareMaterialClient,
   fetchHardwareStockClient,
   fetchHardwareStockDetailClient,
   fetchHardwareStockSummaryClient,
@@ -15,21 +36,18 @@ import {
 } from '@/lib/api/warehouse/hardware'
 import {
   HARDWARE_MANAGED_CLASS_LABEL,
+  type HardwareMaterialRecord,
   type HardwareStockRow,
 } from '@/types/warehouse-hardware'
 import { usePermission } from '@/hooks/usePermission'
 import { EmptyGuide, QueryFilter, SectionCard, StatCard, StatusTag } from '@/components/warehouse'
 import { MOVEMENT_DIRECTION_LABEL, MOVEMENT_DIRECTION_TONE } from './constants'
 import { formatQty } from './format'
-
-const CATEGORIES = [
-  '金属管道', '金属管件', '金属阀门', '食品级垫片',
-  '金属轴承', 'UPVC管件', 'ABS管件',
-  '仪器仪表', '化玻试剂', '劳保用品', '耗材', '其他',
-]
+import { HARDWARE_CATEGORY_OPTIONS, MaterialFormModal } from './MaterialFormModal'
 
 export function HardwareStockTable() {
   const { message } = App.useApp()
+  const queryClient = useQueryClient()
   const { hasPermission } = usePermission()
   const canManage = hasPermission('warehouse:hardware:material:manage')
 
@@ -41,6 +59,39 @@ export function HardwareStockTable() {
   const [lowOnly, setLowOnly] = useState(false)
   const [detailId, setDetailId] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
+  const [modalOpen, setModalOpen] = useState(false)
+  const [editingMaterial, setEditingMaterial] = useState<HardwareMaterialRecord | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  const invalidateStock = () => {
+    queryClient.invalidateQueries({ queryKey: ['warehouse', 'hardware', 'stock'] })
+    queryClient.invalidateQueries({ queryKey: ['warehouse', 'hardware', 'summary'] })
+    queryClient.invalidateQueries({ queryKey: ['warehouse', 'hardware', 'stock-detail'] })
+  }
+
+  const handleOpenCreate = () => {
+    setEditingMaterial(null)
+    setModalOpen(true)
+  }
+
+  const handleOpenEdit = (material: HardwareMaterialRecord) => {
+    setEditingMaterial(material)
+    setModalOpen(true)
+  }
+
+  const handleDelete = async (material: HardwareMaterialRecord) => {
+    setDeletingId(material.id)
+    try {
+      await deleteHardwareMaterialClient(material.id)
+      message.success(`已删除「${material.name}」，并实时从飞书多维表移除`)
+      if (detailId === material.id) setDetailId(null)
+      invalidateStock()
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '删除物料失败')
+    } finally {
+      setDeletingId(null)
+    }
+  }
 
   const { data: summary } = useQuery({
     queryKey: ['warehouse', 'hardware', 'summary'],
@@ -122,14 +173,6 @@ export function HardwareStockTable() {
       ),
     },
     {
-      title: '安全库存',
-      dataIndex: 'safety_stock',
-      width: 86,
-      align: 'right',
-      className: 'tabular-nums',
-      render: (v: unknown) => formatQty(v),
-    },
-    {
       title: '状态',
       dataIndex: 'is_low',
       width: 92,
@@ -145,6 +188,57 @@ export function HardwareStockTable() {
           <StatusTag tone="ok" label="正常" />
         ),
     },
+    ...(canManage
+      ? [
+          {
+            title: '操作',
+            key: 'actions',
+            fixed: 'right' as const,
+            width: 118,
+            render: (_: unknown, r: HardwareStockRow) => {
+              const hasActiveStock = Number(r.on_hand) > 0 || Number(r.reserved) > 0
+              return (
+                <Space size={2}>
+                  <Button
+                    type="link"
+                    size="small"
+                    icon={<EditOutlined />}
+                    onClick={() => handleOpenEdit(r.material)}
+                  >
+                    编辑
+                  </Button>
+                  {hasActiveStock ? (
+                    <Tooltip title="仍有在手库存或预扣量，请先清零后再删除">
+                      <Button type="link" size="small" danger icon={<DeleteOutlined />} disabled>
+                        删除
+                      </Button>
+                    </Tooltip>
+                  ) : (
+                    <Popconfirm
+                      title={`确认删除「${r.material.name}」？`}
+                      description="删除后将从库存明细移除，并实时从飞书多维表镜像中删除。"
+                      okText="确认删除"
+                      okButtonProps={{ danger: true }}
+                      cancelText="取消"
+                      onConfirm={() => handleDelete(r.material)}
+                    >
+                      <Button
+                        type="link"
+                        size="small"
+                        danger
+                        icon={<DeleteOutlined />}
+                        loading={deletingId === r.material.id}
+                      >
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  )}
+                </Space>
+              )
+            },
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -183,7 +277,7 @@ export function HardwareStockTable() {
               <Input
                 allowClear
                 prefix={<SearchOutlined style={{ color: '#999' }} />}
-                placeholder="名称 / 规格 / 编码关键词（如 DN25 阀门）"
+                placeholder="名称 / 规格 / 编码 / 位号（如 DN25、G-3）"
                 style={{ width: 280 }}
                 value={keyword}
                 onChange={(e) => {
@@ -200,7 +294,7 @@ export function HardwareStockTable() {
                   setCategory(v)
                   setPage(1)
                 }}
-                options={CATEGORIES.map((c) => ({ value: c, label: c }))}
+                options={HARDWARE_CATEGORY_OPTIONS.map((c) => ({ value: c, label: c }))}
               />
               <Segmented
                 value={scope}
@@ -224,6 +318,11 @@ export function HardwareStockTable() {
                   { value: 'low', label: '仅看预警' },
                 ]}
               />
+              {canManage ? (
+                <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenCreate}>
+                  新增物料
+                </Button>
+              ) : null}
               <Button icon={<DownloadOutlined />} href={exportHardwareStockUrl()} target="_blank">
                 导出库存
               </Button>
@@ -242,7 +341,7 @@ export function HardwareStockTable() {
                       message.success(
                         `导入完成：新建 ${stats.created} / 更新 ${stats.updated} / 跳过 ${stats.skipped}`,
                       )
-                      refetch()
+                      invalidateStock()
                     } catch (e) {
                       message.error(e instanceof Error ? e.message : '导入失败')
                     } finally {
@@ -266,7 +365,7 @@ export function HardwareStockTable() {
           loading={isLoading}
           columns={columns}
           dataSource={rows}
-          locale={{ emptyText: <EmptyGuide compact title="暂无库存数据" description="导入物资清单或调整筛选条件" /> }}
+          locale={{ emptyText: <EmptyGuide compact title="暂无库存数据" description="导入物资清单、新增物料或调整筛选条件" /> }}
           pagination={{
             current: page,
             pageSize,
@@ -278,20 +377,40 @@ export function HardwareStockTable() {
               setPageSize(ps)
             },
           }}
-          scroll={{ x: 920 }}
+          scroll={{ x: canManage ? 980 : 840 }}
         />
       </SectionCard>
 
-      <HardwareStockDrawer materialId={detailId} onClose={() => setDetailId(null)} />
+      <HardwareStockDrawer
+        materialId={detailId}
+        canManage={canManage}
+        onEdit={(m) => handleOpenEdit(m)}
+        onClose={() => setDetailId(null)}
+      />
+
+      <MaterialFormModal
+        key={modalOpen ? (editingMaterial?.id ?? 'create') : 'closed'}
+        open={modalOpen}
+        material={editingMaterial}
+        onClose={() => setModalOpen(false)}
+        onDone={() => {
+          invalidateStock()
+          refetch()
+        }}
+      />
     </div>
   )
 }
 
 function HardwareStockDrawer({
   materialId,
+  canManage,
+  onEdit,
   onClose,
 }: {
   materialId: string | null
+  canManage: boolean
+  onEdit: (material: HardwareMaterialRecord) => void
   onClose: () => void
 }) {
   const { data, isLoading } = useQuery({
@@ -313,6 +432,13 @@ function HardwareStockDrawer({
       onClose={onClose}
       size={640}
       title={m ? `${m.name}${m.spec ? ` · ${m.spec}` : ''}` : '物料库存'}
+      extra={
+        canManage && m ? (
+          <Button size="small" icon={<EditOutlined />} onClick={() => onEdit(m)}>
+            编辑物料
+          </Button>
+        ) : null
+      }
       loading={isLoading}
     >
       {data && m && (

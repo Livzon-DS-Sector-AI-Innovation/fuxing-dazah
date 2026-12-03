@@ -11,6 +11,7 @@ TaskDefinition 模式照 warehouse/scheduled.py；main.py lifespan 注册。
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -99,26 +100,39 @@ HARDWARE_APPROVAL_RECONCILE_TASK = TaskDefinition(
 )
 
 
-# 镜像任务节拍：dirty 三值快刷 1 分钟一轮；每 30 轮（≈30 分钟）插一次全量对账
+# 镜像任务节拍：dirty 三值快刷 1 分钟一轮；全量对账每 30 分钟一次。
 # 2026-12-01 由 5 分钟改为 1 分钟：飞书审批表单的「可领量」列读的就是这张
 # 镜像表，5 分钟滞后会让用户填单时看到过期库存（实测填单显示 1100、实际 900）。
-# dirty 快刷只更新被业务改动过的行（take_dirty_ids），成本与行数相关、很轻；
-# 全量对账仍保持 30 分钟节拍，避免频繁全表比对。
-_MIRROR_FULL_RECONCILE_EVERY = 30
-_mirror_tick = 0
+# dirty 快刷只更新被业务改动过的行（take_dirty_ids），成本与行数相关、很轻。
+#
+# 2026-12-02 修：全量对账的触发由「每 N 轮计数」改为「距上次执行的墙钟间隔」。
+# 原实现用模块级 _mirror_tick 累加，**每次进程重启归零**——开发期一天重启十
+# 几次，计数器永远数不到 30，全量对账一次都没跑过，Bitable 里的孤儿行一路
+# 堆积（实测 394 条平台物资 vs 924 条镜像记录）。改为时间戳后重启只会让
+# 「距上次对账」继续累加，绝不会因为重启而无限推迟。
+_MIRROR_FULL_RECONCILE_INTERVAL_SECONDS = 1800  # 30 分钟
+_last_full_reconcile_at: float = 0.0  # monotonic 时间戳；0=进程启动后首轮即对账
+
+
+def _should_run_full_reconcile() -> bool:
+    """距上次全量对账是否已超过间隔（进程启动后首轮返回 True）。"""
+    global _last_full_reconcile_at
+    now = time.monotonic()
+    if now - _last_full_reconcile_at < _MIRROR_FULL_RECONCILE_INTERVAL_SECONDS:
+        return False
+    _last_full_reconcile_at = now
+    return True
 
 
 async def _run_scheduled_mirror_reconcile() -> None:
-    """物资目录镜像同步（1 分钟）：清 dirty 三值队列；每 30 轮全量对账兜底。
+    """物资目录镜像同步（1 分钟）：清 dirty 三值队列；每 30 分钟全量对账兜底。
 
     平台→Bitable 单向；软删/停用行的镜像清理由全量对账承担（无即时删钩子）。
     HARDWARE_MIRROR_BASE_TOKEN/TABLE_ID 清空或仓储凭证缺失时自空转。
     """
-    global _mirror_tick
     from app.modules.warehouse.hardware import mirror_sync
 
-    _mirror_tick += 1
-    full = _mirror_tick % _MIRROR_FULL_RECONCILE_EVERY == 0
+    full = _should_run_full_reconcile()
     stats: dict[str, int] = {}
     async with async_session_factory() as session:
         dirty = mirror_sync.take_dirty_ids()
