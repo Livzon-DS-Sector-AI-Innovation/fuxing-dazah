@@ -20,12 +20,37 @@ import {
   type StandardDocument,
 } from '@/actions/quality'
 
-export default function TaskFillIn() {
+/** 批号解析结果（后端统一收敛点） */
+interface ResolvedBatch {
+  key: string
+  product_code: string | null
+  known_codes: string[]
+  documents: { id: string; file_no: string; product_code: string | null; specification: string | null; valid_years: string | null }[]
+}
+
+/** 两份解析结果是否等价：等价时保留旧对象，避免下游 memo 身份变化触发级联重置 */
+function sameResolved(a: ResolvedBatch, b: ResolvedBatch): boolean {
+  return a.key === b.key
+    && a.product_code === b.product_code
+    && a.known_codes.join('|') === b.known_codes.join('|')
+    && a.documents.map((d) => d.id).join('|') === b.documents.map((d) => d.id).join('|')
+}
+
+/** 建任务弹窗的预填内容（请检计划「建任务」入口传入） */
+export interface CreateTaskPreset {
+  product_name?: string
+  batch_number?: string
+}
+
+export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
+  /** 变化时自动打开建任务弹窗并预填；消费后由子组件回调通知父级清空 */
+  createPreset?: (CreateTaskPreset & { nonce: number }) | null
+  onCreatePresetConsumed?: () => void
+} = {}) {
   const router = useRouter()
   const { message } = App.useApp()
   const { hasPermission } = usePermission()
   const canCreate = hasPermission('quality:task:create')
-  const canFill = hasPermission('quality:task:fill')
   const canReview = hasPermission('quality:task:review')
 
   const onBatchVoid = async () => {
@@ -70,25 +95,27 @@ export default function TaskFillIn() {
   const [sopLoading, setSopLoading] = useState(false)
   const [sopOptions, setSopOptions] = useState<{ label: string; value: string }[]>([])
   // 批号解析结果（后端统一收敛点，替代本地 productCodes 前缀匹配）
-  const [resolved, setResolved] = useState<{
-    key: string
-    product_code: string | null
-    known_codes: string[]
-    documents: { id: string; file_no: string; product_code: string | null; specification: string | null; valid_years: string | null }[]
-  } | null>(null)
+  const [resolved, setResolved] = useState<ResolvedBatch | null>(null)
   const [resolving, setResolving] = useState(false)
   const [createForm] = Form.useForm()
 
+  // 请求序号：静默刷新与筛选请求并发时丢弃过期响应，避免旧数据覆盖新筛选结果
+  const loadSeqRef = useRef(0)
   const load = useCallback(async (p: number, silent = false) => {
-    setLoading(true)
+    const seq = ++loadSeqRef.current
+    // 静默刷新不置 loading：否则表格每 30 秒闪一次遮罩
+    if (!silent) setLoading(true)
     try {
       const res = await fetchTestTasks(productSearch || undefined, statusFilter, p, reportDateFilter, fileNoFilter)
+      if (seq !== loadSeqRef.current) return
       setData(res.data)
       setTotal(res.meta.total)
     } catch (err: unknown) {
-      if (!silent) message.error((err instanceof Error ? err.message : String(err)) || '加载失败')
+      if (!silent && seq === loadSeqRef.current) {
+        message.error((err instanceof Error ? err.message : String(err)) || '加载失败')
+      }
     } finally {
-      setLoading(false)
+      if (!silent && seq === loadSeqRef.current) setLoading(false)
     }
   }, [productSearch, statusFilter, reportDateFilter, fileNoFilter, message])
 
@@ -102,14 +129,13 @@ export default function TaskFillIn() {
     return () => clearInterval(timer)
   }, [load, page, createOpen])
 
-  const openCreateModal = async (preset?: { product_name?: string; batch_number?: string }) => {
+  // 弹窗首次打开前表单尚未挂载，此时 setFieldsValue 不生效：初始值同时经 initialValues 传入（挂载时生效）
+  const [createInit, setCreateInit] = useState<CreateTaskPreset>({})
+  const openCreateModal = async (preset?: CreateTaskPreset) => {
+    setCreateInit(preset ?? {})
     createForm.resetFields()
-    if (preset) {
-      createForm.setFieldsValue({
-        product_name: preset.product_name,
-        batch_number: preset.batch_number,
-      })
-    }
+    // 表单已挂载时直接写入（不传预填则写 undefined，清掉上一次的预填）；未挂载时由 initialValues 兜底
+    createForm.setFieldsValue({ product_name: preset?.product_name, batch_number: preset?.batch_number })
     setSopOptions([])
     setCreateOpen(true)
     try {
@@ -117,6 +143,20 @@ export default function TaskFillIn() {
       setProductDocs(res.data || [])
     } catch { message.warning('标准文档加载失败，建任务时可能无法选择项目') }
   }
+
+  // 请检计划「建任务」入口：外部传入预填时打开建任务弹窗，一次性消费后通知父级清空。
+  // 函数与回调都用 ref 持有最新值，下面的 effect 只依赖 createPreset（React Compiler 下不做手工 useCallback）
+  const openCreateModalRef = useRef(openCreateModal)
+  const consumePresetRef = useRef(onCreatePresetConsumed)
+  useEffect(() => {
+    openCreateModalRef.current = openCreateModal
+    consumePresetRef.current = onCreatePresetConsumed
+  })
+  useEffect(() => {
+    if (!createPreset) return
+    ;(async () => { await openCreateModalRef.current(createPreset) })()
+    consumePresetRef.current?.()
+  }, [createPreset])
 
   // 产品名归一化（忽略空白差异，与后端匹配规则一致）
   const nameKey = (n: string) => n.replace(/\s+/g, '')
@@ -151,7 +191,10 @@ export default function TaskFillIn() {
         setResolving(true)
         try {
           const res = await resolveBatchStandard(product, batch)
-          if (!cancelled) setResolved({ key: `${product}|${batch}`, ...res.data })
+          if (!cancelled) {
+            const next: ResolvedBatch = { key: `${product}|${batch}`, ...res.data }
+            setResolved((prev) => (prev && sameResolved(prev, next) ? prev : next))
+          }
         } catch (err: unknown) {
           if (!cancelled) {
             // 本地兜底：后端解析不可用（网络/权限/后端异常）时，
@@ -163,7 +206,7 @@ export default function TaskFillIn() {
               .sort((a, b) => b.length - a.length)
             const b = batch.toUpperCase()
             const code = codes.find((c) => b.startsWith(c)) ?? null
-            setResolved({
+            const next: ResolvedBatch = {
               key: `${product}|${batch}`,
               product_code: code,
               known_codes: codes,
@@ -178,7 +221,8 @@ export default function TaskFillIn() {
                       valid_years: d.valid_years,
                     }))
                 : [],
-            })
+            }
+            setResolved((prev) => (prev && sameResolved(prev, next) ? prev : next))
             message.warning(
               (err instanceof Error ? err.message : String(err)) || '批号解析失败',
             )
@@ -484,7 +528,7 @@ export default function TaskFillIn() {
         confirmLoading={creating}
         width="min(560px, 92vw)"
       >
-        <Form form={createForm} layout="vertical" className="mt-4">
+        <Form form={createForm} layout="vertical" initialValues={createInit} className="mt-4">
           <Form.Item name="product_name" label="产品名称" rules={[{ required: true, message: '请选择产品' }]}>
             <Select
               showSearch
