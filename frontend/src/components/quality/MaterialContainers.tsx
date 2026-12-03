@@ -8,7 +8,7 @@ import { PlusOutlined, SearchOutlined, DownloadOutlined, ScanOutlined, BookOutli
 import dayjs from 'dayjs'
 import { usePermission } from '@/hooks/usePermission'
 import { theme } from 'antd'
-import { useCrossTabSignal } from './useCrossTabSignal'
+import { useCrossTabSignal } from '@/hooks/quality'
 import { MATERIAL_CONTAINER_STATUS_META } from '@/types/quality'
 import type { MaterialContainerItem, MaterialContainerStatus, MaterialDictItem, MaterialMovementItem, MaterialRequestItem, MaterialSummaryItem, MonthlyReportItem, PurchaseSuggestion, SlowMovingItem, StocktakeSheet, SupplierItem } from '@/types/quality'
 import {

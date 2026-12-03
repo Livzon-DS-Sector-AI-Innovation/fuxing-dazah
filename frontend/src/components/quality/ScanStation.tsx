@@ -6,7 +6,7 @@ import { ScanOutlined, ClearOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { usePermission } from '@/hooks/usePermission'
 import { moveMaterialContainer, fetchStocktakes, scanStocktake, finishStocktake } from '@/actions/quality'
-import { broadcastSignal } from './useCrossTabSignal'
+import { broadcastSignal } from '@/hooks/quality'
 import type { InputRef } from 'antd'
 import type { StocktakeSheet } from '@/types/quality'
 
