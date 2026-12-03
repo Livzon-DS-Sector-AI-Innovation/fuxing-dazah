@@ -6,6 +6,7 @@ import { FileSearchOutlined, FormOutlined } from '@ant-design/icons'
 import { useRouter } from 'next/navigation'
 import type { SopSummaryItem, SopSummaryBatch } from '@/types/quality'
 import { fetchTaskSopSummary } from '@/actions/quality'
+import { getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -34,7 +35,7 @@ export default function SopSummary() {
         return prev
       })
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载按 SOP 汇总失败')
+      message.error(getErrMsg(err) || '加载按 SOP 汇总失败')
     } finally {
       setLoading(false)
     }

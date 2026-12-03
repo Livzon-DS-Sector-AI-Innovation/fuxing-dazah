@@ -11,7 +11,7 @@ import {
   FileTextOutlined, LinkOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 
 import {
   fetchStandardDocuments, createStandardDocument, updateStandardDocument, deleteStandardDocument,
@@ -23,6 +23,7 @@ import {
 } from '@/actions/quality'
 import { ImportConfirmModal } from '@/components/quality'
 import type { ImportDraftDocument } from '@/components/quality/ImportConfirmModal'
+import { getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -53,9 +54,8 @@ function similarityScore(doc: StandardDocument, templatePath: string): number {
 export default function StandardsPage() {
   const { message } = App.useApp()
   const { token } = theme.useToken()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:standard:manage')
-  const canBindTemplate = hasPermission('quality:template:manage')
+  const canManage = useHasPermission('quality:standard:manage')
+  const canBindTemplate = useHasPermission('quality:template:manage')
   const [docs, setDocs] = useState<StandardDocument[]>([])
   const [activeProduct, setActiveProduct] = useState<string | undefined>()
   const [activeCode, setActiveCode] = useState<string | undefined>()
@@ -88,7 +88,7 @@ export default function StandardsPage() {
       setDocs(res.data || [])
       return res.data || []
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载标准文档失败')
+      message.error(getErrMsg(err) || '加载标准文档失败')
       return []
     }
   }, [message])
@@ -105,7 +105,7 @@ export default function StandardsPage() {
       setItems(res.data || [])
     } catch (err: unknown) {
       if (seq === itemsSeqRef.current) {
-        message.error((err instanceof Error ? err.message : String(err)) || '加载标准行失败')
+        message.error(getErrMsg(err) || '加载标准行失败')
       }
     } finally {
       if (seq === itemsSeqRef.current) setItemsLoading(false)
@@ -229,7 +229,7 @@ export default function StandardsPage() {
       setDocModalOpen(false)
       loadDocs()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     }
   }
 
@@ -240,7 +240,7 @@ export default function StandardsPage() {
       if (activeDocId === id) setActiveDocId(undefined)
       loadDocs()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 
@@ -254,7 +254,7 @@ export default function StandardsPage() {
       setImportKey((k) => k + 1)
       setImportOpen(true)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '解析失败')
+      message.error(getErrMsg(err) || '解析失败')
     }
     return false
   }
@@ -271,7 +271,7 @@ export default function StandardsPage() {
       const fresh = await loadDocs()
       setActiveDocId(fresh.find((d) => d.file_no === document.file_no)?.id)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '导入失败')
+      message.error(getErrMsg(err) || '导入失败')
     } finally {
       setConfirming(false)
     }
@@ -298,7 +298,7 @@ export default function StandardsPage() {
       setItemModalOpen(false)
       loadItems(activeDoc.id)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     }
   }
 
@@ -308,7 +308,7 @@ export default function StandardsPage() {
       message.success('已删除')
       if (activeDoc) loadItems(activeDoc.id)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 
@@ -355,7 +355,7 @@ export default function StandardsPage() {
       setBindOpen(false)
       loadDocs()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '绑定保存失败')
+      message.error(getErrMsg(err) || '绑定保存失败')
     }
   }
 

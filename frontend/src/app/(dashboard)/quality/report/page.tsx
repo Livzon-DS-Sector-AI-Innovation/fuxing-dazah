@@ -7,10 +7,11 @@ import { FileTextOutlined, DownloadOutlined, SearchOutlined, EyeOutlined } from 
 import type { ReportRecord } from '@/types/quality'
 import { fetchReportRecords, downloadReportFile } from '@/actions/quality'
 import { CoaPreviewModal } from '@/components/quality'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import { REPORT_AUDIT_META } from '@/types/quality'
 import type { ReportAuditStatus } from '@/types/quality'
 import { auditReport, fetchReportConsistency } from '@/actions/quality'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -28,8 +29,7 @@ function ReportPageInner() {
   const searchParams = useSearchParams()
   const { message } = App.useApp()
   const { token } = theme.useToken()
-  const { hasPermission } = usePermission()
-  const canAudit = hasPermission('quality:report:audit')
+  const canAudit = useHasPermission('quality:report:audit')
   const [auditTarget, setAuditTarget] = useState<ReportRecord | null>(null)
   const [auditComment, setAuditComment] = useState('')
   const [auditing, setAuditing] = useState(false)
@@ -80,7 +80,7 @@ function ReportPageInner() {
       setAuditComment('')
       load(page)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '审核提交失败')
+      message.error(getErrMsg(err) || '审核提交失败')
     } finally {
       setAuditing(false)
     }
@@ -90,12 +90,7 @@ function ReportPageInner() {
   const handleDownload = async (r: ReportRecord) => {
     try {
       const blob = await downloadReportFile(r.id)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `COA-${r.batch_number}.docx`
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, `COA-${r.batch_number}.docx`)
     } catch {
       message.error('下载失败')
     }

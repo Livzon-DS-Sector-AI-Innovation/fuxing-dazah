@@ -11,6 +11,7 @@ import dayjs from 'dayjs'
 import { TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskStatus, QualityDashboard, DailyReportItem, QualityAlerts } from '@/types/quality'
 import { fetchQualityDashboard, fetchDailyReports, fetchReportRecords, fetchDashboardTrend, fetchDashboardAlerts } from '@/actions/quality'
+import { getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph, Text } = Typography
 
@@ -104,7 +105,7 @@ export default function QualityDashboardPage() {
       setAlerts(alertsRes?.data ?? null)
     } catch (err: unknown) {
       // 自动刷新静默失败（此前后端异常时每 30 秒弹一条错误轰炸）
-      if (!silent) message.error((err instanceof Error ? err.message : String(err)) || '加载总览失败')
+      if (!silent) message.error(getErrMsg(err) || '加载总览失败')
     } finally {
       setLoading(false)
       setAlertsSettled(true)

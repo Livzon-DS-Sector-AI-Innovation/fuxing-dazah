@@ -6,6 +6,7 @@ import { InboxOutlined, FileExcelOutlined } from '@ant-design/icons'
 import type { UploadFile } from 'antd'
 import { uploadLcExcel } from '@/actions/quality'
 import type { UploadLcResponse } from '@/types/quality'
+import { getErrMsg } from '@/lib/quality'
 
 const { Dragger } = Upload
 const { Text } = Typography
@@ -40,7 +41,7 @@ export default function LcUploader({ onResult }: Props) {
       }
       onResult(result)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '解析失败')
+      message.error(getErrMsg(err) || '解析失败')
     } finally {
       setUploading(false)
     }

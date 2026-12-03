@@ -6,7 +6,7 @@ import {
 } from 'antd'
 import { PlusOutlined, SearchOutlined, DownloadOutlined, ScanOutlined, BookOutlined, HistoryOutlined, ShoppingCartOutlined, CheckOutlined, ImportOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import { theme } from 'antd'
 import { useCrossTabSignal } from '@/hooks/quality'
 import { MATERIAL_CONTAINER_STATUS_META } from '@/types/quality'
@@ -24,6 +24,7 @@ import {
   downloadImportTemplate, importMaterialDict, importMaterialContainers,
   fetchSlowMoving, updateContainerLocation, fetchMaterialRequests,
 } from '@/actions/quality'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const STATUS_ORDER: MaterialContainerStatus[] = ['labeled', 'in_warehouse', 'qualified', 'issued', 'returned', 'void']
 
@@ -46,8 +47,7 @@ const toCodeOptions = (summary: MaterialSummaryItem[]) => {
 export default function MaterialContainers() {
   const { message } = App.useApp()
   const { token } = theme.useToken()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:material:manage')
+  const canManage = useHasPermission('quality:material:manage')
   const [loading, setLoading] = useState(false)
   const [data, setData] = useState<MaterialContainerItem[]>([])
   const [page, setPage] = useState(1)
@@ -128,7 +128,7 @@ export default function MaterialContainers() {
       setData(res.data)
       setTotal(res.meta.total)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载失败')
+      message.error(getErrMsg(err) || '加载失败')
     } finally {
       setLoading(false)
     }
@@ -211,7 +211,7 @@ export default function MaterialContainers() {
       setDetailData(res.data)
       setDetailOpen(true)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取容器详情失败')
+      message.error(getErrMsg(err) || '获取容器详情失败')
     }
   }
 
@@ -249,12 +249,7 @@ export default function MaterialContainers() {
       })
       const nos = res.data.map((c) => c.container_no)
       const blob = await downloadContainerLabels(nos)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `物料标签-${values.material_code}-${nos.length}张.pdf`
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, `物料标签-${values.material_code}-${nos.length}张.pdf`)
       message.success(`${res.message}，标签已开始下载`)
       try {
         localStorage.setItem('material-gen-memory', JSON.stringify({
@@ -267,7 +262,7 @@ export default function MaterialContainers() {
       load(page, statusFilter, batchFilter, materialFilter)
       loadSummary()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '赋码失败')
+      message.error(getErrMsg(err) || '赋码失败')
     } finally {
       setGenLoading(false)
     }
@@ -280,7 +275,7 @@ export default function MaterialContainers() {
       load(page, statusFilter, batchFilter, materialFilter)
       loadSummary()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '操作失败')
+      message.error(getErrMsg(err) || '操作失败')
     }
   }
 
@@ -293,7 +288,7 @@ export default function MaterialContainers() {
       loadSummary()
       return true
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '状态变更失败')
+      message.error(getErrMsg(err) || '状态变更失败')
       return false
     }
   }
@@ -310,7 +305,7 @@ export default function MaterialContainers() {
       load(page, statusFilter, batchFilter, materialFilter)
       loadSummary()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '批量操作失败')
+      message.error(getErrMsg(err) || '批量操作失败')
     }
   }
 
@@ -322,14 +317,9 @@ export default function MaterialContainers() {
     setLabelLoading(true)
     try {
       const blob = await downloadContainerLabels(selectedKeys, true)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `物料标签-${selectedKeys.length}张.pdf`
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, `物料标签-${selectedKeys.length}张.pdf`)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '标签生成失败')
+      message.error(getErrMsg(err) || '标签生成失败')
     } finally {
       setLabelLoading(false)
     }
@@ -351,7 +341,7 @@ export default function MaterialContainers() {
       loadDict()
       loadSummary()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     }
   }
 
@@ -361,7 +351,7 @@ export default function MaterialContainers() {
       message.success('已删除')
       loadDict()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 
@@ -372,7 +362,7 @@ export default function MaterialContainers() {
       const res = await fetchMaterialTrend(code, 6)
       setTrendData(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取领用趋势失败')
+      message.error(getErrMsg(err) || '获取领用趋势失败')
     } finally {
       setTrendLoading(false)
     }
@@ -398,7 +388,7 @@ export default function MaterialContainers() {
       setEditingSup(null)
       loadSuppliers()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     }
   }
 
@@ -408,7 +398,7 @@ export default function MaterialContainers() {
       message.success('已删除')
       loadSuppliers()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 
@@ -434,7 +424,7 @@ export default function MaterialContainers() {
       setStScope(undefined)
       loadStocktakes()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '创建盘点单失败')
+      message.error(getErrMsg(err) || '创建盘点单失败')
     }
   }
 
@@ -443,21 +433,16 @@ export default function MaterialContainers() {
       const res = await fetchStocktakeDetail(sheet.id)
       setStDetail(res.data as never)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取盘点详情失败')
+      message.error(getErrMsg(err) || '获取盘点详情失败')
     }
   }
 
   const onExportStocktake = async (sheet: StocktakeSheet) => {
     try {
       const blob = await exportStocktake(sheet.id)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `盘点差异-${sheet.sheet_no}.xlsx`
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, `盘点差异-${sheet.sheet_no}.xlsx`)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '盘点导出失败')
+      message.error(getErrMsg(err) || '盘点导出失败')
     }
   }
 
@@ -466,7 +451,7 @@ export default function MaterialContainers() {
       const res = await fetchMonthlyReport(month)
       setMrData(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取月度报表失败')
+      message.error(getErrMsg(err) || '获取月度报表失败')
     }
   }
 
@@ -478,28 +463,18 @@ export default function MaterialContainers() {
   const onExportMonthly = async () => {
     try {
       const blob = await exportMonthlyReport(mrMonth)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `物料月度汇总-${mrMonth}.xlsx`
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, `物料月度汇总-${mrMonth}.xlsx`)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '月度报表导出失败')
+      message.error(getErrMsg(err) || '月度报表导出失败')
     }
   }
 
   const onDownloadImportTemplate = async (kind: 'dict' | 'containers') => {
     try {
       const blob = await downloadImportTemplate(kind)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `导入模板-${kind === 'dict' ? '物料字典' : '容器'}.xlsx`
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, `导入模板-${kind === 'dict' ? '物料字典' : '容器'}.xlsx`)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '模板下载失败')
+      message.error(getErrMsg(err) || '模板下载失败')
     }
   }
 
@@ -513,7 +488,7 @@ export default function MaterialContainers() {
       loadDict()
       loadSummary()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '物料字典导入失败')
+      message.error(getErrMsg(err) || '物料字典导入失败')
     }
     return false
   }
@@ -528,7 +503,7 @@ export default function MaterialContainers() {
       load(page, statusFilter, batchFilter, materialFilter)
       loadSummary()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '容器导入失败')
+      message.error(getErrMsg(err) || '容器导入失败')
     }
     return false
   }
@@ -539,7 +514,7 @@ export default function MaterialContainers() {
       const res = await fetchSlowMoving(30)
       setSlowData(res.data.items)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取呆滞库存失败')
+      message.error(getErrMsg(err) || '获取呆滞库存失败')
     }
   }
 
@@ -550,7 +525,7 @@ export default function MaterialContainers() {
       setLocEditing(null)
       load(page, statusFilter, batchFilter, materialFilter)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '库位更新失败')
+      message.error(getErrMsg(err) || '库位更新失败')
     }
   }
 
@@ -569,7 +544,7 @@ export default function MaterialContainers() {
       loadDict()
       loadSummary()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '应用阈值失败')
+      message.error(getErrMsg(err) || '应用阈值失败')
     }
   }
 
@@ -580,7 +555,7 @@ export default function MaterialContainers() {
       setMvData(res.data)
       setMvTotal(res.meta.total)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取台账失败')
+      message.error(getErrMsg(err) || '获取台账失败')
     }
   }, [message])
 
@@ -591,14 +566,9 @@ export default function MaterialContainers() {
   const onExportMovements = async () => {
     try {
       const blob = await exportMaterialMovements(mvQ, mvOpType)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = '物料出入库台账.xlsx'
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, '物料出入库台账.xlsx')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '台账导出失败')
+      message.error(getErrMsg(err) || '台账导出失败')
     }
   }
 
@@ -609,21 +579,16 @@ export default function MaterialContainers() {
       const res = await fetchPurchaseSuggestions()
       setPurData(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取采购建议失败')
+      message.error(getErrMsg(err) || '获取采购建议失败')
     }
   }
 
   const onExportPurchase = async () => {
     try {
       const blob = await exportPurchaseSuggestions()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = '采购建议清单.xlsx'
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, '采购建议清单.xlsx')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '采购建议导出失败')
+      message.error(getErrMsg(err) || '采购建议导出失败')
     }
   }
 

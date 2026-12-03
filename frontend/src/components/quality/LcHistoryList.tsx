@@ -4,15 +4,14 @@ import { useState, useEffect, useCallback } from 'react'
 import { Table, Tag, Input, Space, Button, App, Popconfirm, Empty, Typography } from 'antd'
 import { SearchOutlined, DeleteOutlined, EyeOutlined, ExperimentOutlined } from '@ant-design/icons'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import type { InspectionRecordListItem } from '@/types/quality'
 import { fetchInspectionRecords, deleteInspectionRecord } from '@/actions/quality'
 
 export default function LcHistoryList() {
   const router = useRouter()
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canDelete = hasPermission('quality:lc:upload')
+  const canDelete = useHasPermission('quality:lc:upload')
   const [loading, setLoading] = useState(false)
   const [data, setData] = useState<InspectionRecordListItem[]>([])
   const [total, setTotal] = useState(0)

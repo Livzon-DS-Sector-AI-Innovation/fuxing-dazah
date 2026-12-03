@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import { Card, Table, Button, Space, App, Modal, Form, Input, Popconfirm, Tag, Typography, Upload, Radio } from 'antd'
 import { PlusOutlined, DeleteOutlined, EditOutlined, ExperimentOutlined, ThunderboltOutlined, InboxOutlined } from '@ant-design/icons'
 import type { LcTemplateConfig } from '@/types/quality'
@@ -15,14 +15,14 @@ import {
   autoCreateTemplate,
 } from '@/actions/quality'
 import { CalcForm } from '@/components/quality'
+import { getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
 /** 液相计算表模板配置维护：表号（EX-xx-xxxx-vvv）取值配置 JSON。 */
 export default function LcTemplateConfigs() {
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:standard:manage')
+  const canManage = useHasPermission('quality:standard:manage')
   const [items, setItems] = useState<LcTemplateConfig[]>([])
   const [loading, setLoading] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
@@ -53,7 +53,7 @@ export default function LcTemplateConfigs() {
       if (res.data.candidates.length) setAutoPick(res.data.candidates[0].template_table_no)
       if (!res.data.candidates.length) message.warning('未找到同版式模板（全新版式请联系管理员配置）')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '自动识别失败')
+      message.error(getErrMsg(err) || '自动识别失败')
     } finally {
       setAutoDetecting(false)
     }
@@ -75,7 +75,7 @@ export default function LcTemplateConfigs() {
       setAutoOpen(false)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '生成配置失败')
+      message.error(getErrMsg(err) || '生成配置失败')
     } finally {
       setAutoCreating(false)
     }
@@ -97,7 +97,7 @@ export default function LcTemplateConfigs() {
       const res = await testCalc(testCfg.table_no, testSection, testInputs)
       setTestResult(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '测试计算失败')
+      message.error(getErrMsg(err) || '测试计算失败')
     } finally {
       setTesting(false)
     }
@@ -109,7 +109,7 @@ export default function LcTemplateConfigs() {
       const res = await fetchLcTemplateConfigs()
       setItems(res.data || [])
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载失败')
+      message.error(getErrMsg(err) || '加载失败')
     } finally {
       setLoading(false)
     }
@@ -173,7 +173,7 @@ export default function LcTemplateConfigs() {
       setEditOpen(false)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     } finally {
       setSaving(false)
     }
@@ -185,7 +185,7 @@ export default function LcTemplateConfigs() {
       message.success('已删除')
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, App, Button, DatePicker, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Table, Tag, Typography } from 'antd'
 import { DownloadOutlined, PlusOutlined, SearchOutlined, WarningOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import type { RetainedSample } from '@/types/quality'
 import {
   fetchRetainedSamples,
@@ -14,6 +14,7 @@ import {
   deleteRetainedSample,
   exportRetainedSamples,
 } from '@/actions/quality'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const TYPE_META: Record<string, { label: string; color: string }> = {
   product: { label: '成品', color: 'blue' },
@@ -24,8 +25,7 @@ const today = () => dayjs().startOf('day')
 
 export default function RetainedSamples() {
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:material:manage')
+  const canManage = useHasPermission('quality:material:manage')
   const [data, setData] = useState<RetainedSample[]>([])
   const [loading, setLoading] = useState(false)
   const [batchDraft, setBatchDraft] = useState('')
@@ -47,7 +47,7 @@ export default function RetainedSamples() {
       const res = await fetchRetainedSamples({ sourceType: typeFilter, batchNo: batchFilter, status: statusFilter })
       setData(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取留样台账失败')
+      message.error(getErrMsg(err) || '获取留样台账失败')
     } finally {
       setLoading(false)
     }
@@ -121,7 +121,7 @@ export default function RetainedSamples() {
       setEditOpen(false)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     } finally {
       setSaving(false)
     }
@@ -151,7 +151,7 @@ export default function RetainedSamples() {
       setDestroyOpen(null)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '销毁登记失败')
+      message.error(getErrMsg(err) || '销毁登记失败')
     } finally {
       setDestroySaving(false)
     }
@@ -160,14 +160,9 @@ export default function RetainedSamples() {
   const onExport = async () => {
     try {
       const blob = await exportRetainedSamples({ sourceType: typeFilter, batchNo: batchFilter, status: statusFilter })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = '留样台账.xlsx'
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, '留样台账.xlsx')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '导出失败')
+      message.error(getErrMsg(err) || '导出失败')
     }
   }
 
@@ -301,7 +296,7 @@ export default function RetainedSamples() {
                     </Button>
                   )}
                   <Popconfirm title="确认删除该登记？" onConfirm={async () => {
-                    try { await deleteRetainedSample(item.id); message.success('已删除'); load() } catch (err: unknown) { message.error((err instanceof Error ? err.message : String(err)) || '删除失败') }
+                    try { await deleteRetainedSample(item.id); message.success('已删除'); load() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
                   }}>
                     <Button size="small" type="link" danger>删除</Button>
                   </Popconfirm>

@@ -4,9 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Table, Tag, Input, Space, Button, App, Modal, Form, InputNumber, DatePicker, Upload, Popconfirm, Typography, Image } from 'antd'
 import { PlusOutlined, DownloadOutlined, SearchOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import type { MicroRecord } from '@/types/quality'
 import { fetchMicroRecords, createMicroRecord, updateMicroRecord, deleteMicroRecord, uploadMicroPhotos, exportMicroRecords, fetchMicroPhotoDataUrl } from '@/actions/quality'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const JUDGE_META: Record<string, { label: string; color: string }> = {
   pass: { label: '合格', color: 'green' },
@@ -16,8 +17,7 @@ const JUDGE_META: Record<string, { label: string; color: string }> = {
 
 export default function MicroRecords() {
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:material:manage')
+  const canManage = useHasPermission('quality:material:manage')
   const [data, setData] = useState<MicroRecord[]>([])
   const [loading, setLoading] = useState(false)
   const [batchDraft, setBatchDraft] = useState('')
@@ -35,7 +35,7 @@ export default function MicroRecords() {
       const res = await fetchMicroRecords(batchFilter)
       setData(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取登记失败')
+      message.error(getErrMsg(err) || '获取登记失败')
     } finally {
       setLoading(false)
     }
@@ -97,7 +97,7 @@ export default function MicroRecords() {
       setEditOpen(false)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     } finally {
       setSaving(false)
     }
@@ -110,7 +110,7 @@ export default function MicroRecords() {
       message.success(res.message)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '照片上传失败')
+      message.error(getErrMsg(err) || '照片上传失败')
     }
     return false
   }
@@ -118,14 +118,9 @@ export default function MicroRecords() {
   const onExport = async () => {
     try {
       const blob = await exportMicroRecords(batchFilter)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = '微生物登记表.xlsx'
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, '微生物登记表.xlsx')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '导出失败')
+      message.error(getErrMsg(err) || '导出失败')
     }
   }
 
@@ -179,7 +174,7 @@ export default function MicroRecords() {
                 <Space size="small">
                   <Button size="small" type="link" onClick={() => openEdit(item)}>编辑</Button>
                   <Popconfirm title="确认删除该登记？" onConfirm={async () => {
-                    try { await deleteMicroRecord(item.id); message.success('已删除'); load() } catch (err: unknown) { message.error((err instanceof Error ? err.message : String(err)) || '删除失败') }
+                    try { await deleteMicroRecord(item.id); message.success('已删除'); load() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
                   }}>
                     <Button size="small" type="link" danger>删除</Button>
                   </Popconfirm>

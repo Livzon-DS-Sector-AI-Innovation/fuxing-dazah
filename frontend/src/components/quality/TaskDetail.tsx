@@ -12,7 +12,7 @@ import {
 } from '@ant-design/icons'
 import { useRouter } from 'next/navigation'
 import dayjs, { type Dayjs } from 'dayjs'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import { REPORT_AUDIT_META, TASK_STATUS_META } from '@/types/quality'
 import type { ReportAuditStatus, TestResultItem, TestTaskDetail, TaskAttachment,
   TaskReportItem, TaskReviewRecord, LcTemplateConfig } from '@/types/quality'
@@ -30,6 +30,7 @@ import {
   submitCalcFill,
 } from '@/actions/quality'
 import { CoaPreviewModal, CalcForm, ChromatogramModal } from '@/components/quality'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -122,7 +123,7 @@ export default function TaskDetail({ id }: { id: string }) {
       setReviews(revs?.data || [])
       setTaskReports(reps?.data || [])
     } catch (err: unknown) {
-      setLoadError((err instanceof Error ? err.message : String(err)) || '加载失败')
+      setLoadError(getErrMsg(err) || '加载失败')
     } finally {
       setLoading(false)
     }
@@ -131,11 +132,11 @@ export default function TaskDetail({ id }: { id: string }) {
   useEffect(() => { (async () => { await loadDetail() })() }, [loadDetail])
 
   // 填报中可填；待复核时专员可改结果（不留痕）
-  const { hasPermission } = usePermission()
-  const canFill = hasPermission('quality:task:fill')
-  const canViewReport = hasPermission('quality:report:read')
-  const canReview = hasPermission('quality:task:review')
-  const canManageMaterial = hasPermission('quality:material:manage')
+  const canFill = useHasPermission('quality:task:fill')
+  const canViewReport = useHasPermission('quality:report:read')
+  const canReview = useHasPermission('quality:task:review')
+  const canManageMaterial = useHasPermission('quality:material:manage')
+  const canGenerateReport = useHasPermission('quality:report:generate')
 
   const openRetain = () => {
     if (!detail) return
@@ -164,7 +165,7 @@ export default function TaskDetail({ id }: { id: string }) {
       message.success('留样登记已保存，销毁到期前飞书群会每日提醒')
       setRetainOpen(false)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '留样登记失败')
+      message.error(getErrMsg(err) || '留样登记失败')
     } finally {
       setRetainSaving(false)
     }
@@ -232,7 +233,7 @@ export default function TaskDetail({ id }: { id: string }) {
       setCalcOpen(false)
       loadDetail()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '计算表提交失败')
+      message.error(getErrMsg(err) || '计算表提交失败')
     } finally {
       setCalcSaving(false)
     }
@@ -291,7 +292,7 @@ export default function TaskDetail({ id }: { id: string }) {
       setEdits({})
       message.success('已保存')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     } finally {
       setSaving(false)
     }
@@ -303,7 +304,7 @@ export default function TaskDetail({ id }: { id: string }) {
       setDetail(res.data)
       message.success(tip)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '操作失败')
+      message.error(getErrMsg(err) || '操作失败')
     }
   }
 
@@ -317,7 +318,7 @@ export default function TaskDetail({ id }: { id: string }) {
       addForm.resetFields()
       loadDetail()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '追加失败')
+      message.error(getErrMsg(err) || '追加失败')
     } finally {
       setAdding(false)
     }
@@ -339,7 +340,7 @@ export default function TaskDetail({ id }: { id: string }) {
       setEdits({})
       message.success(`已批量填入 ${rows.length} 个文字型项目（符合规定）`)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '操作失败')
+      message.error(getErrMsg(err) || '操作失败')
     } finally {
       setSaving(false)
     }
@@ -351,7 +352,7 @@ export default function TaskDetail({ id }: { id: string }) {
       message.success('已删除')
       loadDetail()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 
@@ -364,7 +365,7 @@ export default function TaskDetail({ id }: { id: string }) {
       setEdits({})
       message.success(res.message || '解析填入完成')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '解析填入失败')
+      message.error(getErrMsg(err) || '解析填入失败')
     }
     return false
   }
@@ -375,15 +376,10 @@ export default function TaskDetail({ id }: { id: string }) {
   const downloadCoaOne = async (f: { report_id: string; filename: string }): Promise<boolean> => {
     try {
       const blob = await downloadReportFile(f.report_id)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = f.filename
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, f.filename)
       return true
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '报告单下载失败')
+      message.error(getErrMsg(err) || '报告单下载失败')
       return false
     }
   }
@@ -409,7 +405,7 @@ export default function TaskDetail({ id }: { id: string }) {
         setTaskReports(reps.data || [])
       } catch { /* 忽略刷新失败 */ }
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '生成失败')
+      message.error(getErrMsg(err) || '生成失败')
     } finally {
       setGeneratingCoa(false)
     }
@@ -424,7 +420,7 @@ export default function TaskDetail({ id }: { id: string }) {
       message.success('附件已归档')
       loadDetail()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '上传失败')
+      message.error(getErrMsg(err) || '上传失败')
     }
     return false
   }
@@ -432,14 +428,9 @@ export default function TaskDetail({ id }: { id: string }) {
   const handleAttDownload = async (att: TaskAttachment) => {
     try {
       const blob = await downloadTaskAttachment(id, att.id)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = att.filename
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, att.filename)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '下载失败')
+      message.error(getErrMsg(err) || '下载失败')
     }
   }
 
@@ -452,7 +443,7 @@ export default function TaskDetail({ id }: { id: string }) {
         return { filename: att.filename, url: URL.createObjectURL(blob), type: att.content_type }
       })
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '预览失败')
+      message.error(getErrMsg(err) || '预览失败')
     }
   }
 
@@ -462,7 +453,7 @@ export default function TaskDetail({ id }: { id: string }) {
       message.success('已删除')
       loadDetail()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 
@@ -481,7 +472,7 @@ export default function TaskDetail({ id }: { id: string }) {
         await loadDetail()
       }
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '复核失败')
+      message.error(getErrMsg(err) || '复核失败')
     }
   }
 
@@ -582,7 +573,7 @@ export default function TaskDetail({ id }: { id: string }) {
             const res = await fetchTaskHandover(id)
             setHandover(res.data)
             setHandoverOpen(true)
-          } catch (err: unknown) { message.error((err instanceof Error ? err.message : String(err)) || '获取交接汇总失败') }
+          } catch (err: unknown) { message.error(getErrMsg(err) || '获取交接汇总失败') }
         }}>交接汇总</Button>
         {canManageMaterial && (
           <Button icon={<InboxOutlined />} onClick={openRetain}>留样登记</Button>
@@ -623,7 +614,7 @@ export default function TaskDetail({ id }: { id: string }) {
         {detail.status === 'pending_review' && canReview && (
           <>
             <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => handleApprove(false)}>复核通过（{approvedCount}/2）</Button>
-            {hasPermission('quality:report:generate') && (
+            {canGenerateReport && (
               <Button type="primary" icon={<FileTextOutlined />} loading={generatingCoa}
                 onClick={() => handleApprove(true)}>
                 复核通过并生成 COA
@@ -636,7 +627,7 @@ export default function TaskDetail({ id }: { id: string }) {
         )}
         {detail.status === 'completed' && (
           <>
-            {hasPermission('quality:report:generate') && (
+            {canGenerateReport && (
               <Button type="primary" icon={<FileTextOutlined />} loading={generatingCoa} onClick={handleGenerateCoa}>生成 COA（逐份）</Button>
             )}
             {canReview && (
@@ -1055,7 +1046,7 @@ export default function TaskDetail({ id }: { id: string }) {
             setConfirmRow(null)
             loadDetail()
           } catch (err: unknown) {
-            message.error((err instanceof Error ? err.message : String(err)) || '确认失败')
+            message.error(getErrMsg(err) || '确认失败')
           }
         }}
         okText="确认归入"

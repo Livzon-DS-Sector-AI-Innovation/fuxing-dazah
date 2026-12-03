@@ -6,7 +6,7 @@ import {
 } from 'antd'
 import { PlusOutlined, ExperimentOutlined, CheckCircleOutlined, StopOutlined } from '@ant-design/icons'
 import { useRouter } from 'next/navigation'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import { REQUEST_STATUS_META } from '@/types/quality'
 import type { MaterialDictItem, MaterialRequestItem, MaterialRequestStatus, MaterialStandardItemRow, MaterialStandardRow } from '@/types/quality'
 import {
@@ -14,6 +14,7 @@ import {
   createMaterialInspectionTask, releaseMaterialRequest,
   fetchMaterialDict, createMaterialStandard, fetchMaterialStandards, fetchMaterialStandardItems, createMaterialStandardItem,
 } from '@/actions/quality'
+import { getErrMsg } from '@/lib/quality'
 
 const VERDICT_LABEL: Record<string, { label: string; color: string }> = {
   release: { label: '放行', color: 'green' },
@@ -24,10 +25,9 @@ const VERDICT_LABEL: Record<string, { label: string; color: string }> = {
 export default function MaterialRequests() {
   const router = useRouter()
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:material:manage')
-  const canRelease = hasPermission('quality:material:release')
-  const canCreateTask = hasPermission('quality:task:create')
+  const canManage = useHasPermission('quality:material:manage')
+  const canRelease = useHasPermission('quality:material:release')
+  const canCreateTask = useHasPermission('quality:task:create')
   const [data, setData] = useState<MaterialRequestItem[]>([])
   const [loading, setLoading] = useState(false)
   const [statusFilter, setStatusFilter] = useState<string | undefined>()
@@ -66,7 +66,7 @@ export default function MaterialRequests() {
       const res = await fetchMaterialRequests(statusFilter, batchFilter)
       setData(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载请验单失败')
+      message.error(getErrMsg(err) || '加载请验单失败')
     } finally {
       setLoading(false)
     }
@@ -86,7 +86,7 @@ export default function MaterialRequests() {
       const res = await fetchMaterialStandards()
       setStdRows(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载物料标准失败')
+      message.error(getErrMsg(err) || '加载物料标准失败')
     } finally {
       setStdLoading(false)
     }
@@ -113,7 +113,7 @@ export default function MaterialRequests() {
       reqForm.resetFields()
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '创建请验单失败')
+      message.error(getErrMsg(err) || '创建请验单失败')
     } finally {
       setSaving(false)
     }
@@ -134,7 +134,7 @@ export default function MaterialRequests() {
       sampleForm.resetFields()
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '取样登记失败')
+      message.error(getErrMsg(err) || '取样登记失败')
     } finally {
       setSaving(false)
     }
@@ -147,7 +147,7 @@ export default function MaterialRequests() {
       load()
       router.push(`/quality/task/${res.data.task_id}`)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '建检验任务失败')
+      message.error(getErrMsg(err) || '建检验任务失败')
     }
   }
 
@@ -165,7 +165,7 @@ export default function MaterialRequests() {
       setReleaseRemark('')
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '放行操作失败')
+      message.error(getErrMsg(err) || '放行操作失败')
     } finally {
       setSaving(false)
     }
@@ -190,7 +190,7 @@ export default function MaterialRequests() {
       setStdCreateOpen(false)
       stdForm.resetFields()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '创建物料标准失败')
+      message.error(getErrMsg(err) || '创建物料标准失败')
     } finally {
       setSaving(false)
     }
@@ -208,7 +208,7 @@ export default function MaterialRequests() {
       stdItemForm.resetFields()
       loadStdItems(activeStdId)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '添加项目行失败')
+      message.error(getErrMsg(err) || '添加项目行失败')
     } finally {
       setSaving(false)
     }

@@ -3,17 +3,17 @@
 import { useCallback, useEffect, useState } from 'react'
 import { App, Button, Descriptions, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd'
 import { CheckCircleOutlined, PlusOutlined } from '@ant-design/icons'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import type { BatchRelease, TestTaskListItem } from '@/types/quality'
 import { fetchBatchReleases, createBatchRelease, releaseBatchRecord, fetchTestTasks } from '@/actions/quality'
+import { getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
 /** 批放行记录：已完成检验任务发起放行（快照汇总）→ 专员放行留痕。 */
 export default function BatchReleases() {
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canReview = hasPermission('quality:task:review')
+  const canReview = useHasPermission('quality:task:review')
   const [data, setData] = useState<BatchRelease[]>([])
   const [loading, setLoading] = useState(false)
   const [statusFilter, setStatusFilter] = useState<string | undefined>()
@@ -32,7 +32,7 @@ export default function BatchReleases() {
       const res = await fetchBatchReleases({ status: statusFilter })
       setData(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取放行记录失败')
+      message.error(getErrMsg(err) || '获取放行记录失败')
     } finally {
       setLoading(false)
     }
@@ -72,7 +72,7 @@ export default function BatchReleases() {
       setCreateOpen(false)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '发起放行失败')
+      message.error(getErrMsg(err) || '发起放行失败')
     } finally {
       setCreating(false)
     }
@@ -88,7 +88,7 @@ export default function BatchReleases() {
       setDetail(null)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '放行失败')
+      message.error(getErrMsg(err) || '放行失败')
     } finally {
       setReleasing(null)
     }

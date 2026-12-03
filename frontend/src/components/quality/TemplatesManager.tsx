@@ -7,13 +7,14 @@ import {
 import {
   UploadOutlined, FolderAddOutlined, DownloadOutlined, DeleteOutlined,
 } from '@ant-design/icons'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import type { TemplateNode } from '@/types/quality'
 import {
   fetchTemplates, uploadTemplate, createTemplateFolder, deleteTemplateFolder, deleteTemplateFile,
   downloadTemplateFile,
 } from '@/actions/quality'
 import LcTemplateConfigs from './LcTemplateConfigs'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -52,8 +53,7 @@ function flattenTree(items: TemplateNode[], prefix = ''): FlatTemplate[] {
 
 export default function TemplatesManager() {
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:template:manage')
+  const canManage = useHasPermission('quality:template:manage')
   const [files, setFiles] = useState<FlatTemplate[]>([])
   const [folders, setFolders] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
@@ -67,12 +67,7 @@ export default function TemplatesManager() {
   const handleDownload = async (path: string, filename: string) => {
     try {
       const blob = await downloadTemplateFile(path)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = filename
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, filename)
     } catch {
       message.error('下载失败')
     }
@@ -85,7 +80,7 @@ export default function TemplatesManager() {
       setFiles(flattenTree(t))
       setFolders((t || []).filter((x) => x.type === 'folder').map((x) => x.name ?? ''))
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载模板失败')
+      message.error(getErrMsg(err) || '加载模板失败')
     } finally {
       setLoading(false)
     }
@@ -108,7 +103,7 @@ export default function TemplatesManager() {
       setUploadOpen(false)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '上传失败')
+      message.error(getErrMsg(err) || '上传失败')
     }
     return false
   }
@@ -121,7 +116,7 @@ export default function TemplatesManager() {
       setNewFolderName('')
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '创建失败')
+      message.error(getErrMsg(err) || '创建失败')
     }
   }
 
@@ -131,7 +126,7 @@ export default function TemplatesManager() {
       message.success('已删除')
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败（文件夹须为空）')
+      message.error(getErrMsg(err) || '删除失败（文件夹须为空）')
     }
   }
 
@@ -141,7 +136,7 @@ export default function TemplatesManager() {
       message.success('已删除')
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 

@@ -4,19 +4,19 @@ import { useEffect, useRef, useState } from 'react'
 import { Input, Space, Button, App, Segmented, Tag, Typography, Card, Statistic, Select, theme } from 'antd'
 import { ScanOutlined, ClearOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import { moveMaterialContainer, fetchStocktakes, scanStocktake, finishStocktake } from '@/actions/quality'
 import { broadcastSignal } from '@/hooks/quality'
 import type { InputRef } from 'antd'
 import type { StocktakeSheet } from '@/types/quality'
+import { getErrMsg } from '@/lib/quality'
 
 type ScanResult = { no: string; ok: boolean; detail: string; at: string }
 
 export default function ScanStation() {
   const { message } = App.useApp()
   const { token } = theme.useToken()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:material:manage')
+  const canManage = useHasPermission('quality:material:manage')
   const [scanMode, setScanMode] = useState<'auto' | 'in' | 'out' | 'stocktake'>('auto')
   const [scanValue, setScanValue] = useState('')
   const [scanBusy, setScanBusy] = useState(false)
@@ -67,7 +67,7 @@ export default function ScanStation() {
         setResults((prev) => [{ no, ok: true, detail: res.message, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
         message.success(`${no} ${res.message}`)
       } catch (err: unknown) {
-        const detail = (err instanceof Error ? err.message : String(err)) || '盘点扫码失败'
+        const detail = getErrMsg(err) || '盘点扫码失败'
         setFailCount((n) => n + 1)
         setResults((prev) => [{ no, ok: false, detail, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
         message.error(`${no}：${detail}`)
@@ -91,7 +91,7 @@ export default function ScanStation() {
       // 容器状态已变：通知物料赋码页等其它标签页刷新（此前只有结束盘点才广播）
       broadcastSignal('material-changed')
     } catch (err: unknown) {
-      const detail = (err instanceof Error ? err.message : String(err)) || '操作失败'
+      const detail = getErrMsg(err) || '操作失败'
       setFailCount((n) => n + 1)
       setResults((prev) => [{ no, ok: false, detail, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
       message.error(`${no}：${detail}`)
@@ -112,7 +112,7 @@ export default function ScanStation() {
       setStStats({ scanned: 0, extra: 0 })
       loadStocktakes()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '结束盘点失败')
+      message.error(getErrMsg(err) || '结束盘点失败')
     }
   }
 

@@ -9,6 +9,7 @@ import { TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskStatus, SummaryMatrix, SummaryMatrixRow, SummaryTrend } from '@/types/quality'
 import { fetchSummaryMatrix, fetchSummaryProducts, fetchItemTrend, exportSummaryMatrix } from '@/actions/quality'
 import TrendChart from './TrendChart'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 const { RangePicker } = DatePicker
@@ -47,7 +48,7 @@ export default function SummaryView() {
       )
       setMatrix(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '加载汇总失败')
+      message.error(getErrMsg(err) || '加载汇总失败')
     } finally {
       setLoading(false)
     }
@@ -81,14 +82,9 @@ export default function SummaryView() {
         dateRange?.[1],
         includeInProgress,
       )
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = 'QC汇总表.xlsx'
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, 'QC汇总表.xlsx')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '导出失败')
+      message.error(getErrMsg(err) || '导出失败')
     }
   }
 

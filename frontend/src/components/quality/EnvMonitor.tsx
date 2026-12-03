@@ -7,7 +7,7 @@ import {
 } from 'antd'
 import { DownloadOutlined, ImportOutlined, LineChartOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import type { EnvMonitorType, EnvPlan, EnvPoint, EnvRecord, EnvTrend } from '@/types/quality'
 import {
   fetchEnvPoints, createEnvPoint, updateEnvPoint, deleteEnvPoint,
@@ -16,6 +16,7 @@ import {
   handleEnvRecord, importEnvPoints, importEnvRecords, downloadEnvImportTemplate,
 } from '@/actions/quality'
 import { EnvTrendChart } from '@/components/quality'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const TYPE_META: Record<string, { label: string; color: string }> = {
   settle: { label: '沉降菌', color: 'green' },
@@ -39,8 +40,7 @@ const JUDGE_META: Record<string, { label: string; color: string }> = {
 
 export default function EnvMonitor() {
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:env:manage')
+  const canManage = useHasPermission('quality:env:manage')
   const [tab, setTab] = useState('points')
 
   // ─── 监测点台账 ───
@@ -57,7 +57,7 @@ export default function EnvMonitor() {
       const res = await fetchEnvPoints()
       setPoints(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取监测点失败')
+      message.error(getErrMsg(err) || '获取监测点失败')
     } finally {
       setPointsLoading(false)
     }
@@ -100,7 +100,7 @@ export default function EnvMonitor() {
       setPointEditOpen(false)
       loadPoints()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     } finally {
       setPointSaving(false)
     }
@@ -127,7 +127,7 @@ export default function EnvMonitor() {
       })
       setRecords(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取监测记录失败')
+      message.error(getErrMsg(err) || '获取监测记录失败')
     } finally {
       setRecordsLoading(false)
     }
@@ -138,14 +138,9 @@ export default function EnvMonitor() {
   const onDownloadTemplate = async (type: 'points' | 'records') => {
     try {
       const blob = await downloadEnvImportTemplate(type)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = type === 'points' ? '环境监测点导入模板.xlsx' : '环境监测记录导入模板.xlsx'
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, type === 'points' ? '环境监测点导入模板.xlsx' : '环境监测记录导入模板.xlsx')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '模板下载失败')
+      message.error(getErrMsg(err) || '模板下载失败')
     }
   }
 
@@ -158,7 +153,7 @@ export default function EnvMonitor() {
       message.success(res.message + errTail)
       loadPoints()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '导入失败')
+      message.error(getErrMsg(err) || '导入失败')
     }
     return false
   }
@@ -172,7 +167,7 @@ export default function EnvMonitor() {
       message.success(res.message + errTail)
       loadRecords()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '导入失败')
+      message.error(getErrMsg(err) || '导入失败')
     }
     return false
   }
@@ -203,7 +198,7 @@ export default function EnvMonitor() {
       setHandleOpen(null)
       loadRecords()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '标记处理失败')
+      message.error(getErrMsg(err) || '标记处理失败')
     } finally {
       setHandleSaving(false)
     }
@@ -220,7 +215,7 @@ export default function EnvMonitor() {
       const res = await fetchEnvPlans(date.format('YYYY-MM-DD'))
       setPlans(res.data.items)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取周期计划失败')
+      message.error(getErrMsg(err) || '获取周期计划失败')
       setPlans([])
     } finally {
       setPlansLoading(false)
@@ -249,7 +244,7 @@ export default function EnvMonitor() {
       setTrend(res.data)
     } catch (err: unknown) {
       if (seq !== trendSeqRef.current) return
-      message.error((err instanceof Error ? err.message : String(err)) || '获取趋势失败')
+      message.error(getErrMsg(err) || '获取趋势失败')
       setTrend(null)
     } finally {
       if (seq === trendSeqRef.current) setTrendLoading(false)
@@ -280,7 +275,7 @@ export default function EnvMonitor() {
       setRecordOpen(false)
       loadRecords()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '记录保存失败')
+      message.error(getErrMsg(err) || '记录保存失败')
     } finally {
       setRecordSaving(false)
     }
@@ -295,14 +290,9 @@ export default function EnvMonitor() {
         dateFrom: dateRange?.[0]?.format('YYYY-MM-DD'),
         dateTo: dateRange?.[1]?.format('YYYY-MM-DD'),
       })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = '环境监测记录.xlsx'
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, '环境监测记录.xlsx')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '导出失败')
+      message.error(getErrMsg(err) || '导出失败')
     }
   }
 
@@ -335,7 +325,7 @@ export default function EnvMonitor() {
           <Space size="small">
             <Button size="small" type="link" onClick={() => openPointEdit(item)}>编辑</Button>
             <Popconfirm title="确认删除该监测点？" onConfirm={async () => {
-              try { await deleteEnvPoint(item.id); message.success('已删除'); loadPoints() } catch (err: unknown) { message.error((err instanceof Error ? err.message : String(err)) || '删除失败') }
+              try { await deleteEnvPoint(item.id); message.success('已删除'); loadPoints() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
             }}>
               <Button size="small" type="link" danger>删除</Button>
             </Popconfirm>
@@ -386,7 +376,7 @@ export default function EnvMonitor() {
               <Button size="small" type="link" danger onClick={() => openHandle(item)}>标记已处理</Button>
             )}
             <Popconfirm title="确认删除该记录？（填报纠错用）" onConfirm={async () => {
-              try { await deleteEnvRecord(item.id); message.success('已删除'); loadRecords() } catch (err: unknown) { message.error((err instanceof Error ? err.message : String(err)) || '删除失败') }
+              try { await deleteEnvRecord(item.id); message.success('已删除'); loadRecords() } catch (err: unknown) { message.error(getErrMsg(err) || '删除失败') }
             }}>
               <Button size="small" type="link" danger>删除</Button>
             </Popconfirm>

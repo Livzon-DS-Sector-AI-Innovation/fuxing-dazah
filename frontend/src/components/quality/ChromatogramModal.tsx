@@ -8,6 +8,7 @@ import dayjs, { type Dayjs } from 'dayjs'
 import { fetchLcTemplateConfigs, parseChromatogram, submitCalcFill } from '@/actions/quality'
 import { mapPeaksToInputs } from '@/lib/quality/peak-mapping'
 import type { ChromatogramPeak, LcTemplateConfig } from '@/types/quality'
+import { getErrMsg } from '@/lib/quality'
 
 interface Props {
   open: boolean
@@ -79,7 +80,7 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
         message.warning('未识别到峰表，请确认截图内容为色谱图谱（峰名+面积），或换更清晰的图')
       }
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '图谱解析失败')
+      message.error(getErrMsg(err) || '图谱解析失败')
     } finally {
       setParsingSlot(null)
     }
@@ -134,7 +135,7 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
       onFilled()
       onClose()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '填入失败')
+      message.error(getErrMsg(err) || '填入失败')
     } finally {
       setSubmitting(false)
     }

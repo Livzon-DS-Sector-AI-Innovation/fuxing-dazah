@@ -9,15 +9,15 @@ import { REPORT_AUDIT_META } from '@/types/quality'
 import type { DailyReportItem, MonthlyReportSummary, ReportAuditStatus } from '@/types/quality'
 import { fetchDailyReports, fetchMonthlyReports, downloadReportFile } from '@/actions/quality'
 import { CoaPreviewModal } from '@/components/quality'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph } = Typography
 
 type ViewMode = 'day' | 'month'
 
 export default function SerialRegistryPage() {
-  const { hasPermission } = usePermission()
-  const canView = hasPermission('quality:report:read')
+    const canView = useHasPermission('quality:report:read')
   const { message } = App.useApp()
   const [viewMode, setViewMode] = useState<ViewMode>('day')
   const [date, setDate] = useState(dayjs())
@@ -43,7 +43,7 @@ export default function SerialRegistryPage() {
         setMonthly(res.data)
       }
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '查询失败')
+      message.error(getErrMsg(err) || '查询失败')
     } finally {
       setLoading(false)
     }
@@ -59,14 +59,9 @@ export default function SerialRegistryPage() {
   const handleDownload = async (r: DailyReportItem) => {
     try {
       const blob = await downloadReportFile(r.report_id)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `COA-${r.batch_number}.docx`
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, `COA-${r.batch_number}.docx`)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '下载失败')
+      message.error(getErrMsg(err) || '下载失败')
     }
   }
 

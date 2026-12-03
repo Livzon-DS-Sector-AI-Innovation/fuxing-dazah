@@ -1,7 +1,7 @@
 'use client'
 
 import { Suspense, useState } from 'react'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import { Typography, Divider, Empty, Button, Space, Table, Tag, Modal, InputNumber, App, Tabs, Skeleton } from 'antd'
 import { ExperimentOutlined, FileTextOutlined, HistoryOutlined } from '@ant-design/icons'
 import Link from 'next/link'
@@ -9,6 +9,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { LcUploader, LcReportView, LcHistoryList } from '@/components/quality'
 import { confirmTaskResult } from '@/actions/quality'
 import type { UploadLcResponse } from '@/types/quality'
+import { getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph } = Typography
 
@@ -30,8 +31,7 @@ export default function QualityPage() {
 }
 
 function QualityPageInner() {
-  const { hasPermission } = usePermission()
-  const canUpload = hasPermission('quality:lc:upload')
+    const canUpload = useHasPermission('quality:lc:upload')
   const [result, setResult] = useState<UploadLcResponse | null>(null)
   const [confirmItems, setConfirmItems] = useState<ConfirmItem[]>([])
   const [confirming, setConfirming] = useState(false)
@@ -76,7 +76,7 @@ function QualityPageInner() {
       setConfirmItems([])
       router.push(`/quality/task/${result.task_link.task_id}`)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '归入失败')
+      message.error(getErrMsg(err) || '归入失败')
     } finally {
       setConfirming(false)
     }
@@ -129,7 +129,7 @@ function QualityPageInner() {
                   <Button size="small" type="primary"
                     onClick={async () => {
                       try { await doConfirm(it); message.success('已归入') }
-                      catch (err: unknown) { message.error((err instanceof Error ? err.message : String(err)) || '确认失败') }
+                      catch (err: unknown) { message.error(getErrMsg(err) || '确认失败') }
                     }}>
                     确认归入
                   </Button>

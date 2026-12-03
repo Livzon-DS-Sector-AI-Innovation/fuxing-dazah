@@ -4,17 +4,17 @@ import { useCallback, useEffect, useState } from 'react'
 import { Table, Tag, Space, Button, App, Modal, Form, Input, DatePicker, Upload } from 'antd'
 import { PlusOutlined, DownloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import type { InspectionPlan } from '@/types/quality'
 import {
   fetchInspectionPlans, createInspectionPlan, updateInspectionPlanStatus,
   importInspectionPlans, downloadInspectionPlanTemplate,
 } from '@/actions/quality'
+import { downloadBlob, getErrMsg } from '@/lib/quality'
 
 export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch: string, product: string) => void } = {}) {
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('quality:material:manage')
+  const canManage = useHasPermission('quality:material:manage')
   const [data, setData] = useState<InspectionPlan[]>([])
   const [loading, setLoading] = useState(false)
   const [dateFilter, setDateFilter] = useState<string | undefined>(dayjs().format('YYYY-MM-DD'))
@@ -31,7 +31,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
       const res = await fetchInspectionPlans(dateFilter)
       setData(res.data)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取请检计划失败')
+      message.error(getErrMsg(err) || '获取请检计划失败')
     } finally {
       setLoading(false)
     }
@@ -52,7 +52,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
       form.resetFields()
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '新增失败')
+      message.error(getErrMsg(err) || '新增失败')
     } finally {
       setSaving(false)
     }
@@ -64,7 +64,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
       message.success('状态已更新')
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '状态更新失败')
+      message.error(getErrMsg(err) || '状态更新失败')
     }
   }
 
@@ -78,7 +78,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
       setReschedule(null)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '改期失败')
+      message.error(getErrMsg(err) || '改期失败')
     } finally {
       setRescheduling(false)
     }
@@ -93,7 +93,7 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
       }
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '导入失败')
+      message.error(getErrMsg(err) || '导入失败')
     }
     return false
   }
@@ -101,14 +101,9 @@ export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch:
   const onDownloadTemplate = async () => {
     try {
       const blob = await downloadInspectionPlanTemplate()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = '请检计划导入模板.xlsx'
-      a.click()
-      URL.revokeObjectURL(url)
+      downloadBlob(blob, '请检计划导入模板.xlsx')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '模板下载失败')
+      message.error(getErrMsg(err) || '模板下载失败')
     }
   }
 

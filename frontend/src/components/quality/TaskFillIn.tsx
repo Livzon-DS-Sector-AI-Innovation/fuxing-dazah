@@ -9,7 +9,7 @@ import {
 } from '@ant-design/icons'
 import { useRouter, useSearchParams } from 'next/navigation'
 import dayjs from 'dayjs'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import { TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskListItem, TestTaskStatus } from '@/types/quality'
 import {
@@ -19,6 +19,7 @@ import {
   resolveBatchStandard,
   type StandardDocument,
 } from '@/actions/quality'
+import { getErrMsg } from '@/lib/quality'
 
 /** 批号解析结果（后端统一收敛点） */
 interface ResolvedBatch {
@@ -49,9 +50,8 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
 } = {}) {
   const router = useRouter()
   const { message } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canCreate = hasPermission('quality:task:create')
-  const canReview = hasPermission('quality:task:review')
+  const canCreate = useHasPermission('quality:task:create')
+  const canReview = useHasPermission('quality:task:review')
 
   const onBatchVoid = async () => {
     setVoiding(true)
@@ -112,7 +112,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
       setTotal(res.meta.total)
     } catch (err: unknown) {
       if (!silent && seq === loadSeqRef.current) {
-        message.error((err instanceof Error ? err.message : String(err)) || '加载失败')
+        message.error(getErrMsg(err) || '加载失败')
       }
     } finally {
       if (!silent && seq === loadSeqRef.current) setLoading(false)
@@ -224,7 +224,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
             }
             setResolved((prev) => (prev && sameResolved(prev, next) ? prev : next))
             message.warning(
-              (err instanceof Error ? err.message : String(err)) || '批号解析失败',
+              getErrMsg(err) || '批号解析失败',
             )
           }
         } finally {
@@ -354,7 +354,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
       setPage(1)
       load(1)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '创建失败')
+      message.error(getErrMsg(err) || '创建失败')
     } finally {
       setCreating(false)
     }
@@ -366,7 +366,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
       message.success(tip)
       load(page)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '操作失败')
+      message.error(getErrMsg(err) || '操作失败')
     }
   }
 
@@ -376,7 +376,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
       message.success('已删除')
       load(page)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 
@@ -399,7 +399,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
               message.success(d ? '出报日期已更新' : '出报日期已清空')
               load(page)
             } catch (err: unknown) {
-              message.error((err instanceof Error ? err.message : String(err)) || '更新出报日期失败')
+              message.error(getErrMsg(err) || '更新出报日期失败')
             }
           }}
         />

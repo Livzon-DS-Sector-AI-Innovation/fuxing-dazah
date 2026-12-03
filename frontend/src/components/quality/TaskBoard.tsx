@@ -5,13 +5,14 @@ import { App, Button, Card, DatePicker, Empty, Form, Input, InputNumber, Modal, 
 import { ReloadOutlined, SettingOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useRouter } from 'next/navigation'
-import { usePermission } from '@/hooks/usePermission'
+import { useHasPermission } from '@/hooks/quality'
 import type { PersonnelItem, PlanBoardItem } from '@/types/quality'
 import {
   fetchPlanBoard, fetchPersonnel, savePlanAssignments, notifyPlanAssignments,
   fetchShiftTeams, createShiftTeam, updateShiftTeam, deleteShiftTeam,
   fetchShiftConfig, saveShiftConfig, fetchShiftGroups, saveShiftItemGroups,
 } from '@/actions/quality'
+import { getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography
 
@@ -37,8 +38,7 @@ function itemGroupOf(name: string, mapping: Record<string, string[]>): string {
 export default function TaskBoard() {
   const router = useRouter()
   const { message, modal } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canAssign = hasPermission('quality:task:create')
+  const canAssign = useHasPermission('quality:task:create')
   const [plans, setPlans] = useState<PlanBoardItem[]>([])
   const [personnel, setPersonnel] = useState<PersonnelItem[]>([])
   const [shiftTeams, setShiftTeams] = useState<{ id: string; name: string; group_key: string; member_ids: string[]; member_names: string[]; seq: number }[]>([])
@@ -77,7 +77,7 @@ export default function TaskBoard() {
       setGroups(groupsRes?.data.groups ?? [])
       setMapping(groupsRes?.data.mapping ?? {})
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '获取排班看板失败')
+      message.error(getErrMsg(err) || '获取排班看板失败')
     } finally {
       setLoading(false)
     }
@@ -152,7 +152,7 @@ export default function TaskBoard() {
         setGroups((await fetchShiftGroups()).data.groups)
       } catch { /* 预览刷新失败，下次打开配置会重新拉取 */ }
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
+      message.error(getErrMsg(err) || '保存失败')
     } finally {
       setShiftSaving(false)
     }
@@ -169,7 +169,7 @@ export default function TaskBoard() {
         setShiftTeams((await fetchShiftTeams()).data)
       } catch { /* 创建已成功，刷新失败下次打开会带上 */ }
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '创建失败')
+      message.error(getErrMsg(err) || '创建失败')
     }
   }
 
@@ -179,7 +179,7 @@ export default function TaskBoard() {
       setShiftTeams((ts) => ts.filter((x) => x.id !== team.id))
       message.success('已删除')
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+      message.error(getErrMsg(err) || '删除失败')
     }
   }
 
@@ -193,7 +193,7 @@ export default function TaskBoard() {
       message.success('项目组别映射已保存')
       setMapping(mappingOut)
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '保存映射失败')
+      message.error(getErrMsg(err) || '保存映射失败')
     }
   }
 
@@ -208,7 +208,7 @@ export default function TaskBoard() {
       message.success(res.message)
       load()
     } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '排班保存失败')
+      message.error(getErrMsg(err) || '排班保存失败')
     }
   }
 
@@ -224,7 +224,7 @@ export default function TaskBoard() {
           message.success(res.message)
           load()
         } catch (err: unknown) {
-          message.error((err instanceof Error ? err.message : String(err)) || '通知下发失败')
+          message.error(getErrMsg(err) || '通知下发失败')
         }
       },
     })
@@ -401,7 +401,7 @@ export default function TaskBoard() {
                           }).then(() => {
                             setShiftTeams((ts) => ts.map((x) => x.id === team.id ? { ...x, member_ids: v } : x))
                             message.success(`${team.name} 成员已更新`)
-                          }).catch((e: unknown) => message.error((e instanceof Error ? e.message : String(e)) || '更新失败'))
+                          }).catch((e: unknown) => message.error(getErrMsg(e) || '更新失败'))
                         }}
                         options={personOptions}
                         maxTagCount={5}
