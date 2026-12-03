@@ -35,6 +35,14 @@ const OP_TYPE_META: Record<string, { label: string; color: string }> = {
   status: { label: '状态流转', color: 'default' },
 }
 
+// 概览卡按「编码+名称」分组，同一编码可能对应多个名称；按编码筛选的下拉要去重，否则出现重复 value
+const toCodeOptions = (summary: MaterialSummaryItem[]) => {
+  const seen = new Set<string>()
+  return summary
+    .filter((s) => { if (seen.has(s.material_code)) return false; seen.add(s.material_code); return true })
+    .map((s) => ({ value: s.material_code, label: `${s.material_name}（${s.material_code}）` }))
+}
+
 export default function MaterialContainers() {
   const { message } = App.useApp()
   const { token } = theme.useToken()
@@ -687,7 +695,7 @@ export default function MaterialContainers() {
       {summary.length > 0 && (
         <Row gutter={[12, 12]}>
           {summary.map((s) => (
-            <Col key={s.material_code} xs={24} sm={12} md={8} lg={6}>
+            <Col key={`${s.material_code}|${s.material_name}`} xs={24} sm={12} md={8} lg={6}>
               <Card
                 size="small"
                 title={`${s.material_name}（${s.material_code}）`}
@@ -1171,7 +1179,7 @@ export default function MaterialContainers() {
           placeholder="盘点范围物料（可选）" allowClear style={{ width: '100%' }}
           value={stScope}
           onChange={(v) => setStScope(v)}
-          options={summary.map((sm) => ({ value: sm.material_code, label: `${sm.material_name}（${sm.material_code}）` }))}
+          options={toCodeOptions(summary)}
         />
       </Modal>
 
@@ -1350,7 +1358,7 @@ export default function MaterialContainers() {
             showSearch
             value={trendCode}
             onChange={(v) => { setTrendCode(v); void loadTrend(v) }}
-            options={summary.map((s) => ({ value: s.material_code, label: `${s.material_name}（${s.material_code}）` }))}
+            options={toCodeOptions(summary)}
           />
         </Space>
         {trendLoading && <Typography.Text type="secondary">加载中…</Typography.Text>}
