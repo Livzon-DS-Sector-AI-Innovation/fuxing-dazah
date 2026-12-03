@@ -250,6 +250,7 @@ async def list_stock_rows(
             HardwareMaterial.name.ilike(kw)
             | HardwareMaterial.spec.ilike(kw)
             | func.coalesce(HardwareMaterial.code, "").ilike(kw)
+            | func.coalesce(HardwareMaterial.location_no, "").ilike(kw)
         )
     if low_only:
         # available < safety_stock（负 coalesce 前需表达式过滤）
@@ -374,6 +375,7 @@ async def list_materials(
             HardwareMaterial.name.ilike(kw)
             | HardwareMaterial.spec.ilike(kw)
             | func.coalesce(HardwareMaterial.code, "").ilike(kw)
+            | func.coalesce(HardwareMaterial.location_no, "").ilike(kw)
         )
     total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
     items = (
@@ -1390,69 +1392,214 @@ async def export_movements_excel(
 # ── 物料主数据维护 ──
 
 
-async def create_material_manual(
-    db: AsyncSession, payload: Any, *, user: User | None = None
-) -> HardwareMaterial:
-    """主数据手工新增（管理端）。code 唯一性校验（非空时）。"""
-    if payload.code:
-        dup = await db.scalar(
-            select(func.count()).select_from(HardwareMaterial).where(
-                HardwareMaterial.code == payload.code,
+def _clean_opt_text(value: Any) -> str | None:
+    """可空文本字段归一：去首尾空白，空串转 None（防唯一索引/脏空串）。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+async def _ensure_material_unique(
+    db: AsyncSession,
+    *,
+    code: str | None,
+    name: str,
+    spec: str | None,
+    exclude_id: UUID | None = None,
+) -> None:
+    """校验编码与（名称+规格）在未删除物料中的唯一性。"""
+    if code:
+        code_stmt = (
+            select(func.count())
+            .select_from(HardwareMaterial)
+            .where(
+                HardwareMaterial.code == code,
                 HardwareMaterial.is_deleted.is_(False),
             )
         )
-        if dup:
-            raise HardwareError(f"物料编码已存在: {payload.code}")
+        if exclude_id is not None:
+            code_stmt = code_stmt.where(HardwareMaterial.id != exclude_id)
+        if await db.scalar(code_stmt):
+            raise HardwareError(f"物料编码已存在: {code}", status_code=409)
+
+    spec_cond = (
+        HardwareMaterial.spec == spec
+        if spec is not None
+        else HardwareMaterial.spec.is_(None)
+    )
+    ns_stmt = (
+        select(func.count())
+        .select_from(HardwareMaterial)
+        .where(
+            HardwareMaterial.name == name,
+            spec_cond,
+            HardwareMaterial.is_deleted.is_(False),
+        )
+    )
+    if exclude_id is not None:
+        ns_stmt = ns_stmt.where(HardwareMaterial.id != exclude_id)
+    if await db.scalar(ns_stmt):
+        label = f"{name}（{spec}）" if spec else name
+        raise HardwareError(f"相同名称和规格的物料已存在: {label}", status_code=409)
+
+
+async def create_material_manual(
+    db: AsyncSession, payload: Any, *, user: User | None = None
+) -> HardwareMaterial:
+    """主数据手工新增（管理端）。校验编码与名称+规格唯一性，并实时同步飞书镜像。"""
+    name = str(payload.name).strip()
+    unit = str(payload.unit).strip()
+    category = str(payload.category).strip()
+    if not name or not unit or not category:
+        raise HardwareError("物资名称、计量单位和类别不能为空", status_code=422)
+    code = _clean_opt_text(payload.code)
+    spec = _clean_opt_text(payload.spec)
+    location_no = _clean_opt_text(payload.location_no)
+    await _ensure_material_unique(db, code=code, name=name, spec=spec)
+
     material = HardwareMaterial(
-        code=payload.code or None,
-        name=payload.name,
-        spec=payload.spec,
-        unit=payload.unit,
-        category=payload.category,
-        location_no=payload.location_no,
+        code=code,
+        name=name,
+        spec=spec,
+        unit=unit,
+        category=category,
+        location_no=location_no,
         managed_class=payload.managed_class,
-        direct_dept=payload.direct_dept,
-        inspect_class=payload.inspect_class,
+        direct_dept=_clean_opt_text(payload.direct_dept),
+        inspect_class=_clean_opt_text(payload.inspect_class),
         safety_stock=payload.safety_stock,
         max_stock=payload.max_stock,
         monthly_demands=payload.monthly_demands,
         lead_time_days=payload.lead_time_days,
-        secondary_holder=payload.secondary_holder,
+        secondary_holder=_clean_opt_text(payload.secondary_holder),
         no_expiry=payload.no_expiry,
-        remark=payload.remark,
+        remark=_clean_opt_text(payload.remark),
         created_by=user.id if user else None,
     )
     db.add(material)
     await db.flush()
-    # 镜像同步钩子（fire-and-forget，失败只记日志；软删/停用由对账兜底清理）
+    # 镜像同步钩子（事务提交后实时同步到飞书多维表）
     from app.modules.warehouse.hardware.mirror_sync import hook_material_upserted
 
     hook_material_upserted(db, material.id)
     return material
+
+
+_NULLABLE_TEXT_MATERIAL_FIELDS = frozenset({
+    "spec", "location_no", "code", "direct_dept", "inspect_class",
+    "secondary_holder", "remark",
+})
+_REQUIRED_TEXT_MATERIAL_FIELDS = frozenset({"name", "unit", "category"})
+_OTHER_MATERIAL_FIELDS = (
+    "managed_class", "safety_stock", "max_stock", "monthly_demands",
+    "lead_time_days", "no_expiry", "active",
+)
 
 
 async def update_material(
     db: AsyncSession, material_id: UUID, payload: Any, *, user: User | None = None
 ) -> HardwareMaterial:
-    """主数据编辑（None 字段不动）。"""
+    """主数据编辑：支持显式清空可空字段（编码/位号/规格等），并实时同步飞书镜像。"""
     material = await db.get(HardwareMaterial, material_id)
     if material is None or material.is_deleted:
         raise HardwareError("物料不存在", status_code=404)
-    for field in (
-        "name", "spec", "unit", "category", "location_no", "code", "direct_dept",
-        "inspect_class", "safety_stock", "max_stock", "monthly_demands",
-        "lead_time_days", "secondary_holder", "no_expiry", "active", "remark",
-    ):
-        value = getattr(payload, field, None)
-        if value is not None:
-            setattr(material, field, value)
+
+    fields_set: set[str] | None = getattr(payload, "model_fields_set", None)
+    all_fields = (
+        tuple(_REQUIRED_TEXT_MATERIAL_FIELDS)
+        + tuple(_NULLABLE_TEXT_MATERIAL_FIELDS)
+        + _OTHER_MATERIAL_FIELDS
+    )
+
+    for field in all_fields:
+        if fields_set is not None:
+            if field not in fields_set:
+                continue
+            raw = getattr(payload, field, None)
+        else:
+            raw = getattr(payload, field, None)
+            if raw is None:
+                continue
+
+        if field in _REQUIRED_TEXT_MATERIAL_FIELDS:
+            if raw is None or not str(raw).strip():
+                raise HardwareError(f"字段 {field} 不能为空", status_code=422)
+            setattr(material, field, str(raw).strip())
+        elif field in _NULLABLE_TEXT_MATERIAL_FIELDS:
+            setattr(material, field, _clean_opt_text(raw))
+        elif field in ("managed_class", "safety_stock", "active"):
+            if raw is not None:
+                setattr(material, field, raw)
+        else:
+            setattr(material, field, raw)
+
+    await _ensure_material_unique(
+        db,
+        code=material.code,
+        name=material.name,
+        spec=material.spec,
+        exclude_id=material_id,
+    )
     if user:
         material.updated_by = user.id
     await db.flush()
+    # UPDATE 后 select re-fetch（SQLAlchemy async 铁律，防止 updated_at 懒加载报错）
+    fresh = (
+        await db.execute(
+            select(HardwareMaterial).where(HardwareMaterial.id == material_id)
+        )
+    ).scalar_one()
     from app.modules.warehouse.hardware.mirror_sync import hook_material_upserted
 
-    hook_material_upserted(db, material.id)
-    return material
+    hook_material_upserted(db, fresh.id)
+    return fresh
+
+
+async def delete_material(
+    db: AsyncSession, material_id: UUID, *, user: User | None = None
+) -> HardwareMaterial:
+    """软删除物料（校验在手/预扣均为 0），并实时从飞书多维表镜像移除。"""
+    material = await db.get(HardwareMaterial, material_id)
+    if material is None or material.is_deleted:
+        raise HardwareError("物料不存在", status_code=404)
+
+    on_hand_sq = _on_hand_subquery()
+    reserved_sq = _reserved_subquery()
+    stock_row = (
+        await db.execute(
+            select(
+                func.coalesce(on_hand_sq.c.on_hand, ZERO),
+                func.coalesce(reserved_sq.c.reserved, ZERO),
+            )
+            .select_from(HardwareMaterial)
+            .outerjoin(on_hand_sq, on_hand_sq.c.material_id == HardwareMaterial.id)
+            .outerjoin(reserved_sq, reserved_sq.c.material_id == HardwareMaterial.id)
+            .where(HardwareMaterial.id == material_id)
+        )
+    ).one()
+    on_hand_qty = stock_row[0] or ZERO
+    reserved_qty = stock_row[1] or ZERO
+    if on_hand_qty > ZERO or reserved_qty > ZERO:
+        raise HardwareError(
+            f"该物料仍有在手库存（{fmt_qty(on_hand_qty)}）或预扣量（{fmt_qty(reserved_qty)}），请先清零后再删除",
+            status_code=409,
+        )
+
+    material.is_deleted = True
+    material.active = False
+    if user:
+        material.updated_by = user.id
+    await db.flush()
+    fresh = (
+        await db.execute(
+            select(HardwareMaterial).where(HardwareMaterial.id == material_id)
+        )
+    ).scalar_one()
+    from app.modules.warehouse.hardware.mirror_sync import hook_material_deleted
+
+    hook_material_deleted(db, fresh.id)
+    return fresh
 
 
 # ── 库位 ──

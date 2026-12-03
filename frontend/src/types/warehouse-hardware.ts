@@ -69,10 +69,41 @@ export interface HardwareMaterialRecord {
   managed_class: HardwareManagedClass
   direct_dept?: string | null
   safety_stock: number
+  max_stock?: number | null
   monthly_demands?: Record<string, number> | null
   lead_time_days?: number | null
   secondary_holder?: string | null
   active: boolean
+  remark?: string | null
+}
+
+export interface HardwareMaterialCreateInput {
+  name: string
+  spec?: string | null
+  unit: string
+  category: string
+  location_no?: string | null
+  managed_class: HardwareManagedClass
+  code?: string | null
+  direct_dept?: string | null
+  safety_stock?: number
+  max_stock?: number | null
+  lead_time_days?: number | null
+  remark?: string | null
+}
+
+export interface HardwareMaterialUpdateInput {
+  name?: string
+  spec?: string | null
+  unit?: string
+  category?: string
+  location_no?: string | null
+  managed_class?: HardwareManagedClass
+  code?: string | null
+  direct_dept?: string | null
+  safety_stock?: number
+  max_stock?: number | null
+  lead_time_days?: number | null
   remark?: string | null
 }
 
@@ -504,6 +535,12 @@ export interface HardwareReturnFromRequisitionInput {
   approver_name?: string
   reason_note?: string
   items: Array<{ material_id: string; quantity: number; preferred_lot_id?: string }>
+}
+
+/** 从领料单发起退料返回：兼容单单字段，同时附带多物资自动拆单列表 */
+export interface HardwareReturnCreateResult extends HardwareReturnRecord {
+  split_count?: number
+  returns?: HardwareReturnRecord[]
 }
 
 export interface HardwarePlanItemRecord {

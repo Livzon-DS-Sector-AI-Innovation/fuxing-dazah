@@ -1,9 +1,11 @@
-import { apiGet, apiFetchPaginated, apiPost, apiPut } from '@/lib/http-client'
+import { apiDelete, apiGet, apiFetchPaginated, apiPost, apiPut } from '@/lib/http-client'
 import type {
   HardwareStockRow,
   HardwareStockFilter,
   HardwareStockSummary,
   HardwareMaterialRecord,
+  HardwareMaterialCreateInput,
+  HardwareMaterialUpdateInput,
   HardwareLotRow,
   HardwareMovementRecord,
   HardwareMovementFilter,
@@ -21,6 +23,7 @@ import type {
   HardwareStocktakeRecord,
   HardwareStocktakeItemRecord,
   HardwareReturnRecord,
+  HardwareReturnCreateResult,
   HardwareReturnFromRequisitionInput,
   HardwareReturnableRow,
   HardwarePlanRecord,
@@ -98,6 +101,25 @@ export async function fetchHardwareMaterialsClient(
   sp.set('page', '1')
   sp.set('page_size', String(pageSize))
   return apiFetchPaginated<HardwareMaterialRecord>(`${CLIENT_API}${BASE}/materials?${sp.toString()}`)
+}
+
+export async function createHardwareMaterialClient(
+  payload: HardwareMaterialCreateInput,
+): Promise<HardwareMaterialRecord> {
+  return apiPost<HardwareMaterialRecord>(`${CLIENT_API}${BASE}/materials`, payload)
+}
+
+export async function updateHardwareMaterialClient(
+  materialId: string,
+  payload: HardwareMaterialUpdateInput,
+): Promise<HardwareMaterialRecord> {
+  return apiPut<HardwareMaterialRecord>(`${CLIENT_API}${BASE}/materials/${materialId}`, payload)
+}
+
+export async function deleteHardwareMaterialClient(
+  materialId: string,
+): Promise<HardwareMaterialRecord> {
+  return apiDelete<HardwareMaterialRecord>(`${CLIENT_API}${BASE}/materials/${materialId}`)
 }
 
 export async function fetchHardwareLocationsClient(): Promise<HardwareLocationRecord[]> {
@@ -421,11 +443,11 @@ export async function fetchReturnableQtyClient(
   return apiGet(`${CLIENT_API}${BASE}/requisitions/${requisitionId}/returnable`)
 }
 
-/** 从已发料领料单发起退料：创建并提交审批（同申领「确定即提交」） */
+/** 从已发料领料单发起退料：创建并提交审批（多物资走飞书自动按物料拆单） */
 export async function createReturnFromRequisitionClient(
   payload: HardwareReturnFromRequisitionInput,
-): Promise<HardwareReturnRecord> {
-  return apiPost<HardwareReturnRecord>(
+): Promise<HardwareReturnCreateResult> {
+  return apiPost<HardwareReturnCreateResult>(
     `${CLIENT_API}${BASE}/returns/from-requisition`,
     payload,
   )

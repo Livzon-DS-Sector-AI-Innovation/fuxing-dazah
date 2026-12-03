@@ -769,6 +769,29 @@ function MyRequisitionsPanel({ focusStatus }: { focusStatus?: string }) {
       render: (_: unknown, r) => r.requisition?.applicant ?? r.scrap?.requested_by ?? '',
     },
     {
+      title: '物资明细',
+      width: 190,
+      ellipsis: true,
+      render: (_: unknown, r) => {
+        if (r.requisition) {
+          const items = r.requisition.items ?? []
+          if (!items.length) return '-'
+          const first = items[0]
+          const qty = first.issued_qty ?? first.need_qty
+          const label = `${first.material_name}${first.spec ? ` ${first.spec}` : ''} × ${formatQty(qty)}${first.unit ?? ''}`
+          return items.length > 1 ? `${label} 等 ${items.length} 项` : label
+        }
+        if (r.scrap) {
+          const items = r.scrap.items ?? []
+          if (!items.length) return '-'
+          const first = items[0]
+          const label = `${first.name}${first.spec ? ` ${first.spec}` : ''} × ${formatQty(first.quantity)}${first.unit ?? ''}`
+          return items.length > 1 ? `${label} 等 ${items.length} 项` : label
+        }
+        return '-'
+      },
+    },
+    {
       title: '用途',
       width: 110,
       ellipsis: true,
@@ -879,11 +902,12 @@ function MyRequisitionsPanel({ focusStatus }: { focusStatus?: string }) {
             setPageSize(ps)
           },
         }}
-        scroll={{ x: 1150 }}
+        scroll={{ x: 1340 }}
       />
       <RequisitionDetailModal record={detail} onClose={() => setDetail(null)} />
       <IssueModal requisition={issuing} onClose={() => setIssuing(null)} />
       <ReturnCreateModal
+        key={returning?.id ?? 'closed'}
         requisition={returning}
         onClose={() => setReturning(null)}
         onDone={invalidateAll}
@@ -912,11 +936,11 @@ function RequisitionDetailModal({
   if (!record) return null
   return (
     <Modal
-      title={`${record.req_no}`}
+      title={`${record.req_no}（共 ${record.items.length} 项物资）`}
       open={!!record}
       onCancel={onClose}
       footer={null}
-      width={640}
+      width={740}
     >
       <div className="text-[13px] leading-7">
         <div>部门：{record.dept_name}　申请人：{record.applicant}　类型：{HARDWARE_REQ_TYPE_LABEL[record.req_type]}</div>
@@ -939,13 +963,14 @@ function RequisitionDetailModal({
         dataSource={record.items}
         pagination={false}
         columns={[
-          { title: '物料', dataIndex: 'material_name' },
-          { title: '规格', dataIndex: 'spec', width: 120, render: (v) => v || '-' },
-          { title: '需求数', dataIndex: 'need_qty', width: 90, align: 'right', className: 'tabular-nums', render: (v: unknown) => formatQty(v) },
+          { title: '物料', dataIndex: 'material_name', width: 150 },
+          { title: '规格', dataIndex: 'spec', width: 150, render: (v) => v || '-' },
+          { title: '单位', dataIndex: 'unit', width: 56, render: (v) => v || '-' },
+          { title: '需求数', dataIndex: 'need_qty', width: 84, align: 'right', className: 'tabular-nums', render: (v: unknown) => formatQty(v) },
           {
             title: '实发数',
             dataIndex: 'issued_qty',
-            width: 90,
+            width: 84,
             align: 'right',
             className: 'tabular-nums',
             render: (v: unknown) => (v == null ? '-' : formatQty(v)),

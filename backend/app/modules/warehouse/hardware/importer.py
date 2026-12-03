@@ -25,17 +25,22 @@ from app.modules.warehouse.hardware.models import DEMAND_DEPARTMENTS, HardwareMa
 
 logger = logging.getLogger(__name__)
 
-# 清单列位（0 基）：行2 表头 序号/类别/物资编码/物资名称/规格型号/单位/
+# 清单列位（0 基）：行2 表头 序号/类别/物资编码/物资名称/规格型号/单位/位号/
 # 发酵/提炼一期/提炼二期/精制机修/动力机修/月需求合计/安全库存量/
 # 当月25日库存量/月度采购量/采购周期
+#
+# 2026-12-02：在「单位」与「部门需求」之间插入「位号」列（G/索引 6），
+# 部门需求整体后移一列。位号列**存在合并单元格**——一个位号覆盖连续多行
+# 物资（如 G3:G9 = A-1 覆盖 7 行），非首行读出来是 None，必须展开。
 COL_CATEGORY = 1
 COL_CODE = 2
 COL_NAME = 3
 COL_SPEC = 4
 COL_UNIT = 5
-COL_DEMAND_START = 6  # 5 部门需求列 6..10
-COL_SAFETY = 12
-COL_LEAD_TIME = 15
+COL_LOCATION = 6      # 位号（合并单元格：一个位号覆盖多行物资）
+COL_DEMAND_START = 7  # 5 部门需求列 7..11
+COL_SAFETY = 13
+COL_LEAD_TIME = 16
 DATA_START_ROW = 3
 
 
@@ -66,13 +71,40 @@ def _cell_int(value: Any) -> int | None:
         return None
 
 
+def _expand_location_merges(ws: Any) -> dict[int, str]:
+    """展开「位号」列的合并单元格 → {行号: 位号}。
+
+    清单里位号是**合并单元格**（一个位号覆盖连续多行物资，如 A-1 覆盖 7 行），
+    openpyxl 只在左上角单元格保留值，其余行读出 None。这里把每个合并区域
+    的值铺到它覆盖的每一行。
+
+    注意：不能用 ``read_only=True`` 打开工作簿——只读模式不暴露
+    ``merged_cells``，读不到合并区域（实测 AttributeError）。
+    """
+    merged: dict[int, str] = {}
+    for rng in ws.merged_cells.ranges:
+        if not (rng.min_col <= COL_LOCATION + 1 <= rng.max_col):
+            continue  # 1 基列号比较；只处理覆盖位号列的区域
+        value = _cell_text(ws.cell(rng.min_row, rng.min_col).value)
+        if not value:
+            continue
+        for row_idx in range(rng.min_row, rng.max_row + 1):
+            merged[row_idx] = value
+    return merged
+
+
 def parse_materials_workbook(path: str | Path) -> list[dict[str, Any]]:
     """解析物资清单 xlsx → 行 dict 列表（不落库，供预览/校验/导入）。"""
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    # 不用 read_only：位号列是合并单元格，只读模式拿不到 merged_cells。
+    wb = openpyxl.load_workbook(path, data_only=True)
     try:
         ws = wb.active
+        location_merges = _expand_location_merges(ws)
         rows: list[dict[str, Any]] = []
-        for row in ws.iter_rows(min_row=DATA_START_ROW, values_only=True):
+        for row_idx, row in enumerate(
+            ws.iter_rows(min_row=DATA_START_ROW, values_only=True),
+            start=DATA_START_ROW,
+        ):
             name = _cell_text(row[COL_NAME]) if len(row) > COL_NAME else None
             if not name:
                 continue
@@ -83,6 +115,8 @@ def parse_materials_workbook(path: str | Path) -> list[dict[str, Any]]:
                     demands[dept] = qty
             safety = _cell_decimal(row[COL_SAFETY]) if len(row) > COL_SAFETY else None
             lead = _cell_int(row[COL_LEAD_TIME]) if len(row) > COL_LEAD_TIME else None
+            # 位号：优先本行值（非合并区/合并区首行），否则取合并铺开值
+            own_loc = _cell_text(row[COL_LOCATION]) if len(row) > COL_LOCATION else None
             rows.append(
                 {
                     # code 留空（P2：编码权威在采购部编码表，导入回填）
@@ -91,6 +125,7 @@ def parse_materials_workbook(path: str | Path) -> list[dict[str, Any]]:
                     "spec": _cell_text(row[COL_SPEC]) if len(row) > COL_SPEC else None,
                     "unit": _cell_text(row[COL_UNIT]) if len(row) > COL_UNIT else None,
                     "category": _cell_text(row[COL_CATEGORY]) if len(row) > COL_CATEGORY else None,
+                    "location_no": own_loc or location_merges.get(row_idx),
                     "safety_stock": safety or Decimal("0"),
                     "monthly_demands": demands,
                     "lead_time_days": lead,
@@ -133,6 +168,7 @@ async def import_materials(
                     spec=spec,
                     unit=row["unit"],
                     category=row["category"],
+                    location_no=row.get("location_no"),  # 位号（合并单元格已展开）
                     managed_class="stocked",  # 清单内 492 项=共用类（两类边界=清单本身）
                     safety_stock=row["safety_stock"],
                     monthly_demands=row["monthly_demands"] or None,
@@ -146,6 +182,9 @@ async def import_materials(
             # 幂等重导：只补空不覆盖已填（如已回填 code 不被空值冲掉）
             if row["code"] and not existing.code:
                 existing.code = row["code"]
+            # 位号同理：清单里有值且库里为空才补（不覆盖人工在平台改过的位号）
+            if row.get("location_no") and not existing.location_no:
+                existing.location_no = row["location_no"]
             if row["safety_stock"]:
                 existing.safety_stock = row["safety_stock"]
             if row["monthly_demands"]:

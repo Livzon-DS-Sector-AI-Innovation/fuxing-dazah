@@ -49,7 +49,7 @@ export function ScrapDetailDrawer({
       title={scrap ? `报废单 ${scrap.scrap_no}` : '报废单详情'}
       open={!!scrapId}
       onClose={onClose}
-      width={640}
+      size={640}
       loading={isLoading && !!scrapId}
     >
       {scrap && (

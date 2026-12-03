@@ -101,11 +101,19 @@ export function ReturnCreateModal({
         reason_note: reasonNote || undefined,
         items,
       })
-      message.success(
-        created.approval_channel === 'feishu'
-          ? '退料单已提交，飞书审批单已发给所选审批人；同意后由仓管验收回加'
-          : '退料单已提交（待审批），等审批人在「退料」页签点通过',
-      )
+      const splitCount = created.split_count ?? 1
+      if (splitCount > 1) {
+        const nos = (created.returns ?? []).map((r) => r.return_no).join('、')
+        message.success(
+          `已按物资自动拆分为 ${splitCount} 张退料审批单（${nos}）发给所选审批人；同意并办理后回加库存`,
+        )
+      } else {
+        message.success(
+          created.approval_channel === 'feishu'
+            ? '退料单已提交，飞书审批单已发给所选审批人；同意后由仓管验收回加'
+            : '退料单已提交（待审批），等审批人在「退料」页签点通过',
+        )
+      }
       setOverrides({})
       setApproverId(undefined)
       setReasonNote('')
@@ -128,16 +136,16 @@ export function ReturnCreateModal({
       message.error('请选择审批人（主管及以上）后再提交')
       return
     }
-    const detail = Object.entries(quantities)
-      .filter(([, qty]) => qty > 0)
+    const selectedEntries = Object.entries(quantities).filter(([, qty]) => qty > 0)
+    const detail = selectedEntries
       .map(([mid, qty]) => {
         const row = rows.find((r) => r.material_id === mid)
-        return `${row?.name ?? mid} × ${formatQty(qty)}${row?.unit ?? ''}`
+        return `${row?.name ?? mid}${row?.spec ? `（${row.spec}）` : ''} × ${formatQty(qty)}${row?.unit ?? ''}`
       })
       .join('；')
     modal.confirm({
       title: '确认发起退料',
-      width: 460,
+      width: 480,
       okText: '确认提交',
       cancelText: '再改改',
       content: (
@@ -145,6 +153,11 @@ export function ReturnCreateModal({
           <div>原领料单：{requisition.req_no}</div>
           <div className="text-[12px] text-gray-600">退料：{detail}</div>
           <div>审批人：{selectedApprover?.name ?? '-'}</div>
+          {selectedEntries.length > 1 && (
+            <div className="pt-1 text-[12px] text-amber-600">
+              本次退回 {selectedEntries.length} 种物资，若走飞书审批将自动按物资拆分为 {selectedEntries.length} 张退料审批单发送给审批人。
+            </div>
+          )}
           <div className="pt-1 text-[12px] text-gray-500">
             提交后即占用可退额度；审批人通过（飞书或平台）后进待验收，仓管验收回加后物料回库存。
           </div>
