@@ -61,10 +61,16 @@ HARDWARE_APPROVAL_POLL_TASK = TaskDefinition(
 
 
 async def _run_scheduled_approval_reconcile() -> None:
-    """领/退料审批实例对账兜底：事件丢失补摄取 + pending 单状态对齐（幂等）。
+    """领/退料/报废审批实例对账兜底：事件丢失补摄取 + pending 单状态对齐（幂等）。
 
-    主通道是 approval.instance.* WS 事件（approval_ingest），本任务每小时扫
-    近 2 小时实例防长连接断线漏单；审批定义编码未配置时自空转。
+    主通道是 approval.instance.* WS 事件（approval_ingest），本任务**每 5 分钟**
+    扫近 2 小时实例防长连接丢单；审批定义编码未配置时自空转。
+
+    2026-12-01 由每小时改为每 5 分钟：实测 WS 会偶发丢失 started 事件
+    （15:49 的报废-填报单只收到 approved 事件、没收到 started），原来 1 小时
+    才补一次，用户看到的是「审批通过了但库存没减、平台查不到单」。5 分钟
+    与镜像同步同频，用户几乎无感。扫描范围固定 2 小时，单次成本可控。
+
     系统配置 hardware_approval_reconcile_enabled=0 时整任务自空转（本地
     联调：防生产实例被摄取进本地库污染测试数据；轮询/WS 事件不受影响）。
     """
@@ -81,25 +87,29 @@ async def _run_scheduled_approval_reconcile() -> None:
         stats = await reconcile_recent_instances(session)
         await session.commit()
     if stats.get("enabled"):
-        logger.info("五金领/退料审批对账: %s", stats)
+        logger.info("五金领/退料/报废审批对账: %s", stats)
 
 
 HARDWARE_APPROVAL_RECONCILE_TASK = TaskDefinition(
     name="warehouse.hardware_approval_reconcile",
-    schedule=ScheduleConfig(strategy=ScheduleStrategy.INTERVAL, interval_seconds=3600),
+    schedule=ScheduleConfig(strategy=ScheduleStrategy.INTERVAL, interval_seconds=300),
     coro=_run_scheduled_approval_reconcile,
     timeout_seconds=600,
     module="warehouse",
 )
 
 
-# 镜像任务节拍：dirty 三值快刷 5 分钟一轮；每 6 轮（≈30 分钟）插一次全量对账
-_MIRROR_FULL_RECONCILE_EVERY = 6
+# 镜像任务节拍：dirty 三值快刷 1 分钟一轮；每 30 轮（≈30 分钟）插一次全量对账
+# 2026-12-01 由 5 分钟改为 1 分钟：飞书审批表单的「可领量」列读的就是这张
+# 镜像表，5 分钟滞后会让用户填单时看到过期库存（实测填单显示 1100、实际 900）。
+# dirty 快刷只更新被业务改动过的行（take_dirty_ids），成本与行数相关、很轻；
+# 全量对账仍保持 30 分钟节拍，避免频繁全表比对。
+_MIRROR_FULL_RECONCILE_EVERY = 30
 _mirror_tick = 0
 
 
 async def _run_scheduled_mirror_reconcile() -> None:
-    """物资目录镜像同步（5 分钟）：清 dirty 三值队列；每 6 轮全量对账兜底。
+    """物资目录镜像同步（1 分钟）：清 dirty 三值队列；每 30 轮全量对账兜底。
 
     平台→Bitable 单向；软删/停用行的镜像清理由全量对账承担（无即时删钩子）。
     HARDWARE_MIRROR_BASE_TOKEN/TABLE_ID 清空或仓储凭证缺失时自空转。
@@ -125,7 +135,7 @@ async def _run_scheduled_mirror_reconcile() -> None:
 
 HARDWARE_MIRROR_RECONCILE_TASK = TaskDefinition(
     name="warehouse.hardware_mirror_reconcile",
-    schedule=ScheduleConfig(strategy=ScheduleStrategy.INTERVAL, interval_seconds=300),
+    schedule=ScheduleConfig(strategy=ScheduleStrategy.INTERVAL, interval_seconds=60),
     coro=_run_scheduled_mirror_reconcile,
     timeout_seconds=600,
     module="warehouse",

@@ -21,7 +21,11 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 from alembic import op
-from app.modules.warehouse.ai_config import scenario_registry
+
+# 注意：不要在模块顶层 import 业务包——ai_config.scenario_registry 的导入链会
+# 触发 get_settings().check()，而 Alembic 在 CI/空库环境加载迁移图时没有 .env，
+# 直接 RuntimeError 导致整张迁移图加载失败（表现为「Multiple head revisions」）。
+# 改到 upgrade() 内部按需导入（该迁移的编号已发布，不改 revision 元数据）。
 
 revision: str = "a7b3c9d1e2f4"
 down_revision: str | None = "g4c6e8f0a2b5"
@@ -133,6 +137,8 @@ def upgrade() -> None:
         sa.column("updated_at", sa.DateTime(timezone=True)),
         schema=SCHEMA,
     )
+    from app.modules.warehouse.ai_config import scenario_registry
+
     op.execute(postgresql.insert(scenario_rows).values([
         {"id": uuid4(), "scenario": info.scenario, "enabled": True,
          "model_profile": None, "is_deleted": False, "created_at": now, "updated_at": now}

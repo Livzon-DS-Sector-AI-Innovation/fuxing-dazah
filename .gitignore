@@ -13,3 +13,5 @@ docs/superpowers
 # 飞书授权二维码（临时凭证，勿入库）
 lark-auth-qrcode.png
 temp
+# 本地排查/迁移脚本与数据备份（含业务数据快照，勿入库）
+.scratch/

@@ -79,9 +79,17 @@ async def get_instance(
     app_id: str | None = None,
     app_secret: str | None = None,
 ) -> dict[str, Any]:
-    """获取审批实例详情，返回 {status, start_time, form: [...]}。
+    """获取审批实例详情。
 
+    返回 {status, start_time, end_time, approval_code, user_id, open_id,
+    serial_number, task_list, form: [...]}。
     form 字段为 JSON 字符串（控件列表），在此解析为 list。
+    approval_code 供调用方判断实例是否属于目标审批定义（缺失会让
+    「非目标定义」判定恒为真、真机实例被全部跳过）。
+    user_id / open_id 是**发起人**标识，调用方据此解析申请人姓名与部门；
+    缺了会让单据落成「未知发起人 / 未匹配部门」。
+    task_list 含各审批节点的 {node_name, user_id, status}，调用方据此还原
+    「谁批的」，而不是笼统写「飞书审批」。
     """
     try:
         token = await get_tenant_token(app_id=app_id, app_secret=app_secret)
@@ -104,6 +112,14 @@ async def get_instance(
     return {
         "status": result.get("status"),
         "start_time": result.get("start_time"),
+        "end_time": result.get("end_time"),
+        "approval_code": result.get("approval_code"),
+        # 发起人标识：_starter 优先用 user_id 反查 identity，再用 open_id 兜底
+        "user_id": result.get("user_id"),
+        "open_id": result.get("open_id"),
+        "serial_number": result.get("serial_number"),
+        # 审批节点明细：还原真实审批人（node_name / user_id / status）
+        "task_list": result.get("task_list") or [],
         "form": form,
     }
 
@@ -220,3 +236,13 @@ async def create_instance(
     if not instance_code:
         raise ApprovalAPIError("创建审批实例成功但未返回 instance_code")
     return str(instance_code)
+
+
+__all__ = [
+    "ApprovalAPIError",
+    "create_instance",
+    "get_approval_detail",
+    "get_instance",
+    "form_widgets_to_fields",
+    "list_instance_codes",
+]

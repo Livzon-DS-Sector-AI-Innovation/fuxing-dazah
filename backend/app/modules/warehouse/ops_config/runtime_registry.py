@@ -410,6 +410,23 @@ _RUNTIME_KEYS: tuple[RuntimeKeyInfo, ...] = (
         ),
     ),
     RuntimeKeyInfo(
+        key="hardware_scrap_fill_kind_value",
+        label="报废出库-填报分支选项 value",
+        group="五金库",
+        value_type="str",
+        default="",
+        env_var="",
+        min_value=None,
+        max_value=None,
+        max_length=100,
+        description=(
+            "「五金库报废出库-填报」分支（员工在飞书自助填报废）：分流键的"
+            "该选项 value。**该分支的明细是 fieldList，飞书 API 无法代发，"
+            "只能员工手工填**；配置后平台才会摄取这类实例并建 WJK-BF 报废单。"
+            "留空=该分支不启用（飞书自建报废单仍按原逻辑跳过）"
+        ),
+    ),
+    RuntimeKeyInfo(
         key="hardware_return_kind_value",
         label="退料分支分流键选项 value",
         group="五金库",

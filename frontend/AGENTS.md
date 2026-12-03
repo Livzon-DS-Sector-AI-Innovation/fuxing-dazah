@@ -1,4 +1,4 @@
-@AGENTS.local.md
+阅读目录下AGENTS.local.md
 
 # 项目说明
 
