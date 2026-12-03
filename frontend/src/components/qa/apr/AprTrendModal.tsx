@@ -4,6 +4,7 @@ import { Modal } from 'antd'
 import { LineChartOutlined } from '@ant-design/icons'
 import { AprChromeStyles, AprMeta, AprSegmented } from './AprChrome'
 import { AprTrendChart } from './AprTrendChart'
+import { cppLimitSourceLabel } from './AprTrendShared'
 import type { AprItem, AprTrend } from '@/types/qa'
 
 /**
@@ -58,7 +59,9 @@ export function AprTrendModal({
                   ? `取值：${trend.series.map((entry) => entry.label).join(' / ')}`
                   : false,
                 item.spec_text ? `标准 ${item.spec_text}` : false,
-                item.oot_min != null || item.oot_max != null ? '含 OOT 预警限' : false,
+                // 关键工艺参数图不画 OOT 线，改为说明警戒/行动限的来源
+                cppLimitSourceLabel(item, trend?.limits) ??
+                  (item.oot_min != null || item.oot_max != null ? '含 OOT 预警限' : false),
               ]}
             />
             <AprSegmented

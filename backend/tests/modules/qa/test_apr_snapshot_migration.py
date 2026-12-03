@@ -2,8 +2,9 @@
 
 迁移为了自包含抄了一份产品/段/列字段清单。这里用 SimpleNamespace 造行，
 断言回填输出与在线构建 helper 的旧字段逐键一致，避免键名漂移导致存量
-锁定年度列名为空或读取时 500。多值字段是后加的，历史快照不回填这两个
-字段，读取侧按单值处理；这里显式断言该版本差是预期行为。
+锁定年度列名为空或读取时 500。多值字段与警戒/行动限是后加的，历史快照
+不回填这些字段，读取侧分别按单值处理、回退统计值；这里显式断言该版本差
+是预期行为。
 """
 
 from __future__ import annotations
@@ -54,6 +55,10 @@ def test_backfill_payload_matches_online_shape() -> None:
         spec_max=4.6,
         oot_min=4.2,
         oot_max=4.5,
+        warn_min=4.25,
+        warn_max=4.45,
+        action_min=4.1,
+        action_max=4.5,
         nd_policy="zero",
         quick_values=["未检出", "<1"],
         stat_precision=2,
@@ -65,14 +70,16 @@ def test_backfill_payload_matches_online_shape() -> None:
     )
     expected_item = _item_dict(item)
     item_row = {**vars(item), "quick_values": json.dumps(item.quick_values)}
-    # 历史迁移的 payload 是当前 schema 的旧子集：多值字段是后加的，迁移不回填，
-    # 老快照缺 series_group_id/series_label 时由读取侧按单值处理。
+    # 历史迁移的 payload 是当前 schema 的旧子集：多值字段、警戒/行动限都是后加的，
+    # 迁移不回填。老快照缺 series_group_id/series_label 时读取侧按单值处理；
+    # 缺 warn_*/action_* 时趋势图回退统计值。
     old_item = module._item_payload(item_row)
     assert old_item == {
         key: value for key, value in expected_item.items() if key in old_item
     }
     assert "series_group_id" not in old_item
     assert "series_label" not in old_item
+    assert not {"warn_min", "warn_max", "action_min", "action_max"} & set(old_item)
 
     section = SimpleNamespace(
         id=uuid.uuid4(),

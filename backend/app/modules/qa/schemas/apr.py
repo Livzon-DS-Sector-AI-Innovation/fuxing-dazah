@@ -235,6 +235,11 @@ class AprItemBase(BaseModel):
     spec_max: float | None = None
     oot_min: float | None = None
     oot_max: float | None = None
+    # 警戒/行动限：仅关键工艺参数的数值列生效（其余类别服务端落库置空）
+    warn_min: float | None = None
+    warn_max: float | None = None
+    action_min: float | None = None
+    action_max: float | None = None
     nd_policy: AprNdPolicy = AprNdPolicy.ZERO
     quick_values: list[str] = Field(default_factory=lambda: ["未检出", "<1"])
     stat_precision: int | None = Field(default=None, ge=0, le=6)
@@ -276,6 +281,12 @@ class AprItemBase(BaseModel):
         if self.oot_min is not None and self.oot_max is not None:
             if self.oot_min > self.oot_max:
                 raise ValueError("oot_min 不能大于 oot_max")
+        if self.warn_min is not None and self.warn_max is not None:
+            if self.warn_min > self.warn_max:
+                raise ValueError("warn_min 不能大于 warn_max")
+        if self.action_min is not None and self.action_max is not None:
+            if self.action_min > self.action_max:
+                raise ValueError("action_min 不能大于 action_max")
         if self.value_type != AprValueType.NUMBER and self.series_labels:
             raise ValueError("只有数值列支持多值")
         return self
@@ -342,6 +353,10 @@ class AprItemUpdate(BaseModel):
     spec_max: float | None = None
     oot_min: float | None = None
     oot_max: float | None = None
+    warn_min: float | None = None
+    warn_max: float | None = None
+    action_min: float | None = None
+    action_max: float | None = None
     nd_policy: AprNdPolicy | None = None
     quick_values: list[str] | None = None
     stat_precision: int | None = Field(default=None, ge=0, le=6)
@@ -396,6 +411,12 @@ class AprItemUpdate(BaseModel):
         if self.oot_min is not None and self.oot_max is not None:
             if self.oot_min > self.oot_max:
                 raise ValueError("oot_min 不能大于 oot_max")
+        if self.warn_min is not None and self.warn_max is not None:
+            if self.warn_min > self.warn_max:
+                raise ValueError("warn_min 不能大于 warn_max")
+        if self.action_min is not None and self.action_max is not None:
+            if self.action_min > self.action_max:
+                raise ValueError("action_min 不能大于 action_max")
         if (
             self.series is not None
             and self.value_type is not None
