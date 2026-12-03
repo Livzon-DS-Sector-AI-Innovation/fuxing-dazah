@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { App, Button, Card, DatePicker, Empty, Form, Input, InputNumber, Modal, Select, Space, Tabs, Tag, Typography } from 'antd'
+import { App, Button, Card, DatePicker, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Tabs, Tag, Typography } from 'antd'
 import { ReloadOutlined, SettingOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useRouter } from 'next/navigation'
@@ -50,6 +50,11 @@ export default function TaskBoard() {
   const [shiftSaving, setShiftSaving] = useState(false)
   const [activeGroup, setActiveGroup] = useState('仪器组')
   const [shiftForm] = Form.useForm()
+  // 轮换配置表单的初始值：弹窗关闭即卸载内容，每次打开按接口返回重新挂载
+  //（此前在表单尚未挂载时调 setFieldsValue，开发态报 "not connected to any Form element"）
+  const [shiftInit, setShiftInit] = useState<{ start_date?: Dayjs; period_days: number; duty_teams: number }>({ period_days: 3, duty_teams: 2 })
+  // 各组「新班组名」输入（受控，取代直接读写 DOM）
+  const [newTeamNames, setNewTeamNames] = useState<Record<string, string>>({})
   const [mappingDrafts, setMappingDrafts] = useState<Record<string, string>>({})
   // 自定义轮换顺序：勾选先后即轮换先后（空=按班组创建顺序滑窗）
   const [teamOrder, setTeamOrder] = useState<string[]>([])
@@ -114,7 +119,7 @@ export default function TaskBoard() {
       setGroups(g.data.groups)
       setMapping(g.data.mapping)
       setMappingDrafts(Object.fromEntries(Object.entries(g.data.mapping).map(([k, v]) => [k, v.join('、')])))
-      shiftForm.setFieldsValue({
+      setShiftInit({
         start_date: c.data.start_date ? dayjs(c.data.start_date) : undefined,
         period_days: c.data.period_days ?? 3,
         duty_teams: c.data.duty_teams ?? 2,
@@ -142,12 +147,39 @@ export default function TaskBoard() {
         team_order: teamOrder,
       })
       message.success('轮换配置已保存')
-      // 只刷新今日当班预览，保留未保存的映射草稿
-      setGroups((await fetchShiftGroups()).data.groups)
+      // 只刷新今日当班预览，保留未保存的映射草稿；刷新失败不改变「已保存」的事实
+      try {
+        setGroups((await fetchShiftGroups()).data.groups)
+      } catch { /* 预览刷新失败，下次打开配置会重新拉取 */ }
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '保存失败')
     } finally {
       setShiftSaving(false)
+    }
+  }
+
+  const onCreateTeam = async (group: string) => {
+    const name = (newTeamNames[group] ?? '').trim()
+    if (!name) { message.warning('请输入班组名'); return }
+    try {
+      await createShiftTeam({ name, group_key: group, member_ids: [], seq: shiftTeams.filter((t) => t.group_key === group).length })
+      message.success('班组已创建')
+      setNewTeamNames((m) => ({ ...m, [group]: '' }))
+      try {
+        setShiftTeams((await fetchShiftTeams()).data)
+      } catch { /* 创建已成功，刷新失败下次打开会带上 */ }
+    } catch (err: unknown) {
+      message.error((err instanceof Error ? err.message : String(err)) || '创建失败')
+    }
+  }
+
+  const onDeleteTeam = async (team: { id: string; name: string }) => {
+    try {
+      await deleteShiftTeam(team.id)
+      setShiftTeams((ts) => ts.filter((x) => x.id !== team.id))
+      message.success('已删除')
+    } catch (err: unknown) {
+      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
     }
   }
 
@@ -342,6 +374,7 @@ export default function TaskBoard() {
         onCancel={() => { setShiftOpen(false); load() }}
         footer={null}
         width={760}
+        destroyOnHidden
       >
         <Tabs
           activeKey={activeGroup}
@@ -373,26 +406,21 @@ export default function TaskBoard() {
                         options={personOptions}
                         maxTagCount={5}
                       />
-                      <Button size="small" danger onClick={() => {
-                        void deleteShiftTeam(team.id).then(() => {
-                          setShiftTeams((ts) => ts.filter((x) => x.id !== team.id))
-                          message.success('已删除')
-                        })
-                      }}>删除</Button>
+                      <Popconfirm title={`确认删除班组「${team.name}」？`} onConfirm={() => { void onDeleteTeam(team) }}>
+                        <Button size="small" danger>删除</Button>
+                      </Popconfirm>
                     </Space>
                   </div>
                 ))}
                 <Space size={6}>
-                  <Input placeholder={`新班组名（${g}）`} style={{ width: 150 }} id={`shift-team-name-${g}`} />
-                  <Button onClick={() => {
-                    const name = (document.getElementById(`shift-team-name-${g}`) as HTMLInputElement).value.trim()
-                    if (!name) { message.warning('请输入班组名'); return }
-                    void createShiftTeam({ name, group_key: g, member_ids: [], seq: shiftTeams.filter((t) => t.group_key === g).length }).then(() => {
-                      message.success('班组已创建')
-                      void fetchShiftTeams().then((t) => setShiftTeams(t.data))
-                      ;(document.getElementById(`shift-team-name-${g}`) as HTMLInputElement).value = ''
-                    })
-                  }}>新增班组</Button>
+                  <Input
+                    placeholder={`新班组名（${g}）`}
+                    style={{ width: 150 }}
+                    value={newTeamNames[g] ?? ''}
+                    onChange={(e) => setNewTeamNames((m) => ({ ...m, [g]: e.target.value }))}
+                    onPressEnter={() => { void onCreateTeam(g) }}
+                  />
+                  <Button onClick={() => { void onCreateTeam(g) }}>新增班组</Button>
                 </Space>
               </Space>
             ),
@@ -403,7 +431,7 @@ export default function TaskBoard() {
               children: (
                 <Space orientation="vertical" style={{ width: '100%' }} size={12}>
                   <Card size="small" title="轮换配置（全局，所有组共用）">
-                    <Form form={shiftForm} layout="inline" style={{ marginBottom: 8 }}>
+                    <Form form={shiftForm} layout="inline" initialValues={shiftInit} style={{ marginBottom: 8 }}>
                       <Form.Item name="start_date" label="轮换基准日" rules={[{ required: true, message: '必填' }]}>
                         <DatePicker />
                       </Form.Item>
