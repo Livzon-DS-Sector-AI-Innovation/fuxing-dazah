@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { App, Button, Descriptions, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd'
+import { App, Button, Descriptions, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd'
 import { CheckCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import { usePermission } from '@/hooks/usePermission'
 import type { BatchRelease, TestTaskListItem } from '@/types/quality'
@@ -44,7 +44,20 @@ export default function BatchReleases() {
     setTaskId(undefined)
     setCreateRemark('')
     setCreateOpen(true)
-    void fetchTestTasks(undefined, 'completed', 1).then((res) => setTasks(res.data)).catch(() => { /* 任务拉取失败 */ })
+    // 已完成任务可能不止一页：逐页取完再合并（此前只取首页 20 条，更早的任务在下拉里选不到）
+    void (async () => {
+      try {
+        const PAGE_SIZE = 20
+        const MAX_PAGES = 10
+        const first = await fetchTestTasks(undefined, 'completed', 1)
+        const all = [...first.data]
+        const pages = Math.min(Math.ceil((first.meta.total ?? 0) / PAGE_SIZE), MAX_PAGES)
+        for (let p = 2; p <= pages; p++) {
+          all.push(...(await fetchTestTasks(undefined, 'completed', p)).data)
+        }
+        setTasks(all)
+      } catch { /* 任务拉取失败 */ }
+    })()
   }
 
   const onCreate = async () => {
@@ -65,10 +78,11 @@ export default function BatchReleases() {
     }
   }
 
-  const onRelease = async (r: BatchRelease) => {
+  /** 备注随调用方传入：行内放行不带备注，详情弹窗才带——此前两条路径共用同一个 state，A 的备注可能带到 B */
+  const onRelease = async (r: BatchRelease, remark: string) => {
     setReleasing(r.id)
     try {
-      const res = await releaseBatchRecord(r.id, { release_remark: releaseRemark || undefined })
+      const res = await releaseBatchRecord(r.id, { release_remark: remark.trim() || undefined })
       message.success(res.message)
       setReleaseRemark('')
       setDetail(null)
@@ -130,8 +144,17 @@ export default function BatchReleases() {
               <Space size="small">
                 <Button size="small" type="link" onClick={() => { setDetail(r); setReleaseRemark('') }}>详情</Button>
                 {canReview && r.status === 'pending' && (
-                  <Button size="small" type="link" style={{ color: '#15803d' }} loading={releasing === r.id}
-                    onClick={() => onRelease(r)}>放行</Button>
+                  <Popconfirm
+                    title={`确认放行「${r.product_name}」批号 ${r.batch_no}？`}
+                    description="放行操作将留痕"
+                    okText="确认放行"
+                    onConfirm={() => { void onRelease(r, '') }}
+                  >
+                    <Button size="small" type="link" style={{ color: '#15803d' }}
+                      loading={releasing === r.id} disabled={releasing != null && releasing !== r.id}>
+                      放行
+                    </Button>
+                  </Popconfirm>
                 )}
               </Space>
             ),
@@ -174,8 +197,16 @@ export default function BatchReleases() {
           <Space>
             <Input placeholder="放行备注（可选）" value={releaseRemark} style={{ width: 260 }}
               onChange={(e) => setReleaseRemark(e.target.value)} />
-            <Button type="primary" icon={<CheckCircleOutlined />} loading={releasing === detail.id}
-              onClick={() => onRelease(detail)}>放行</Button>
+            <Popconfirm
+              title={`确认放行「${detail.product_name}」批号 ${detail.batch_no}？`}
+              description="放行操作将留痕"
+              okText="确认放行"
+              onConfirm={() => { void onRelease(detail, releaseRemark) }}
+            >
+              <Button type="primary" icon={<CheckCircleOutlined />} loading={releasing === detail.id}>
+                放行
+              </Button>
+            </Popconfirm>
           </Space>
         ) : null}
         width={560}
