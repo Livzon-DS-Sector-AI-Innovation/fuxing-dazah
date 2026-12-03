@@ -216,7 +216,7 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
       onCancel={onClose}
       width={920}
       centered
-      destroyOnClose
+      destroyOnHidden
       styles={{ body: { maxHeight: 'calc(100vh - 200px)', overflowY: 'auto' } }}
       footer={
         <Space>

@@ -52,7 +52,7 @@ export default function CoaPreviewModal({ open, reportId, title, onClose }: Prop
       onCancel={onClose}
       footer={<Button onClick={onClose}>关闭</Button>}
       width={960}
-      destroyOnClose
+      destroyOnHidden
     >
       {loading && (
         <div style={{ textAlign: 'center', padding: 48 }}>
