@@ -1615,11 +1615,9 @@ export async function fetchMicroPhotoDataUrl(recordId: string, key: string): Pro
   })
   if (!res.ok) throw new Error('照片加载失败')
   const blob = await res.blob()
-  return new Promise((resolve) => {
-    const reader = new FileReader()
-    reader.onloadend = () => resolve(reader.result as string)
-    reader.readAsDataURL(blob)
-  })
+  // Server Action 跑在 Node 里，没有浏览器的 FileReader：此前在这里抛 ReferenceError，
+  // 被调用方静默吞掉，微生物照片预览一直出不来
+  return `data:${blob.type || 'image/jpeg'};base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`
 }
 
 export async function exportMicroRecords(batchNo?: string): Promise<Blob> {

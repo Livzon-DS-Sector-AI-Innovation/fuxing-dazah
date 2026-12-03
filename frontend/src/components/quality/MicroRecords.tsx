@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Table, Tag, Input, Space, Button, App, Modal, Form, InputNumber, DatePicker, Upload, Popconfirm, Typography, Image } from 'antd'
 import { PlusOutlined, DownloadOutlined, SearchOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
@@ -47,6 +47,21 @@ export default function MicroRecords() {
     setEditing(null)
     form.resetFields()
     setEditOpen(true)
+  }
+
+  // 照片预览：并发取各张图，请求序号丢弃过期结果
+  //（此前串行取且无防护，快速切换记录时上一条的后续照片会混进当前这条）
+  const photoSeqRef = useRef(0)
+  const openPhotos = async (item: MicroRecord) => {
+    const seq = ++photoSeqRef.current
+    setPhotosOpen(item)
+    setPhotoUrls({})
+    await Promise.all((item.photo_keys ?? []).map(async (key) => {
+      try {
+        const url = await fetchMicroPhotoDataUrl(item.id, key)
+        if (seq === photoSeqRef.current) setPhotoUrls((m) => ({ ...m, [key]: url }))
+      } catch { /* 单张失败跳过 */ }
+    }))
   }
 
   const openEdit = (item: MicroRecord) => {
@@ -152,16 +167,7 @@ export default function MicroRecords() {
           {
             title: '照片', dataIndex: 'photo_keys', width: 100,
             render: (v: string[] | null, item: MicroRecord) => (
-              <Button size="small" type="link" onClick={async () => {
-                setPhotosOpen(item)
-                setPhotoUrls({})
-                for (const key of item.photo_keys ?? []) {
-                  try {
-                    const url = await fetchMicroPhotoDataUrl(item.id, key)
-                    setPhotoUrls((m) => ({ ...m, [key]: url }))
-                  } catch { /* 单张失败跳过 */ }
-                }
-              }}>
+              <Button size="small" type="link" onClick={() => { void openPhotos(item) }}>
                 {(v ?? []).length} 张
               </Button>
             ),
