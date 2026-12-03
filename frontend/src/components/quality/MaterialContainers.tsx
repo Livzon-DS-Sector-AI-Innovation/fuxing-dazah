@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Table, Tag, Input, Space, Button, App, Select, Modal, Form, DatePicker, Popconfirm, Typography, Card, Row, Col, AutoComplete, Tabs, Upload,
+  Table, Tag, Input, Space, Button, App, Select, Modal, Form, DatePicker, Popconfirm, Typography, Card, Row, Col, AutoComplete, Tabs, Upload, InputNumber,
 } from 'antd'
 import { PlusOutlined, SearchOutlined, DownloadOutlined, ScanOutlined, BookOutlined, HistoryOutlined, ShoppingCartOutlined, CheckOutlined, ImportOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
@@ -162,7 +162,9 @@ export default function MaterialContainers() {
     }
   }, [])
 
-  useEffect(() => { (async () => { await load(1, statusFilter, batchFilter, materialFilter) })() }, [statusFilter, batchFilter, materialFilter, load])
+  // 页码或筛选任一变化都重新取数（筛选处理器里已 setPage(1)）。
+  // 此前这里写死 load(1) 且不依赖 page：翻页只改了页码状态、不发请求，每一页都显示第一页的数据
+  useEffect(() => { (async () => { await load(page, statusFilter, batchFilter, materialFilter) })() }, [page, statusFilter, batchFilter, materialFilter, load])
   // 扫码台/其他标签页操作后自动刷新（跨页面状态同步）
   useCrossTabSignal('material-changed', () => {
     void load(page, statusFilter, batchFilter, materialFilter)
@@ -178,14 +180,15 @@ export default function MaterialContainers() {
     value: d.code,
     label: `${d.code} · ${d.name}`,
     name: d.name,
-    vendor: d.vendor_name,
+    vendorCode: d.vendor_code,
     validMonths: d.valid_months,
   })), [dict])
 
   const onDictSelect = (code: string) => {
     const hit = dictOptions.find((o) => o.value === code)
     if (hit) {
-      const patch: Record<string, unknown> = { material_name: hit.name, vendor_code: hit.vendor ?? undefined }
+      // 供应商字段存的是供应商代码：此前取的是 vendor_name，把名称写进了 vendor_code
+      const patch: Record<string, unknown> = { material_name: hit.name, vendor_code: hit.vendorCode ?? undefined }
       // 字典配置了效期月数且用户未手动选复验期时，自动计算（今天+N月）
       if (hit.validMonths && !genForm.getFieldValue('expiry_date')) {
         patch.expiry_date = dayjs().add(hit.validMonths, 'month')
@@ -273,14 +276,17 @@ export default function MaterialContainers() {
     }
   }
 
-  const onStatus = async (row: MaterialContainerItem, status: 'in_warehouse' | 'qualified' | 'void', remark?: string) => {
+  /** 返回是否成功：作废弹窗据此决定关不关，失败时保留已填写的原因 */
+  const onStatus = async (row: MaterialContainerItem, status: 'in_warehouse' | 'qualified' | 'void', remark?: string): Promise<boolean> => {
     try {
       const res = await updateMaterialContainerStatus(row.container_no, status, remark)
       message.success(res.message)
       load(page, statusFilter, batchFilter, materialFilter)
       loadSummary()
+      return true
     } catch (err: unknown) {
       message.error((err instanceof Error ? err.message : String(err)) || '状态变更失败')
+      return false
     }
   }
 
@@ -570,7 +576,9 @@ export default function MaterialContainers() {
     }
   }, [message])
 
-  useEffect(() => { if (mvOpen) { (async () => { await loadMovements(1, mvQ, mvOpType) })() } }, [mvOpen, mvQ, mvOpType, loadMovements])
+  // 页码或筛选变化时取台账；筛选处理器里已 setMvPage(1)。
+  // 此前只在打开/筛选时取第 1 页，翻页由分页控件另行调用且漏传操作类型，第 2 页起筛选失效
+  useEffect(() => { if (mvOpen) { (async () => { await loadMovements(mvPage, mvQ, mvOpType) })() } }, [mvOpen, mvPage, mvQ, mvOpType, loadMovements])
 
   const onExportMovements = async () => {
     try {
@@ -758,7 +766,7 @@ export default function MaterialContainers() {
         {canManage && (
           <Button icon={<BookOutlined />} onClick={() => { setEditingDict(null); dictForm.resetFields(); setDictOpen(true) }}>物料字典</Button>
         )}
-        <Button icon={<HistoryOutlined />} onClick={() => { setMvPage(1); setMvQ(undefined); setMvOpen(true) }}>出入库台账</Button>
+        <Button icon={<HistoryOutlined />} onClick={() => { setMvPage(1); setMvQ(undefined); setMvOpType(undefined); setMvOpen(true) }}>出入库台账</Button>
         <Button icon={<ShoppingCartOutlined />} onClick={openPurchase}>采购清单</Button>
         <Button onClick={openTrend}>领用趋势</Button>
         <Button onClick={openStocktakes}>盘点</Button>
@@ -831,8 +839,8 @@ export default function MaterialContainers() {
           <Form.Item name="expiry_date" label="复验期（可选）">
             <DatePicker style={{ width: '100%' }} />
           </Form.Item>
-          <Form.Item name="count" label="本批容器数量" rules={[{ required: true }]}>
-            <Input type="number" min={1} max={500} />
+          <Form.Item name="count" label="本批容器数量" rules={[{ required: true, message: '请输入容器数量' }]}>
+            <InputNumber min={1} max={500} precision={0} style={{ width: '100%' }} />
           </Form.Item>
         </Form>
       </Modal>
@@ -862,10 +870,10 @@ export default function MaterialContainers() {
             <Input style={{ width: 110 }} />
           </Form.Item>
           <Form.Item name="min_stock" label="安全库存">
-            <Input type="number" min={0} style={{ width: 80 }} />
+            <InputNumber min={0} precision={0} style={{ width: 80 }} />
           </Form.Item>
           <Form.Item name="valid_months" label="效期月数">
-            <Input type="number" min={1} max={120} style={{ width: 80 }} placeholder="自动算复验期" />
+            <InputNumber min={1} max={120} precision={0} style={{ width: 80 }} placeholder="自动算复验期" />
           </Form.Item>
           <Form.Item>
             <Space>
@@ -940,7 +948,7 @@ export default function MaterialContainers() {
           size="small"
           scroll={{ x: 900 }}
           dataSource={mvData}
-          pagination={{ current: mvPage, pageSize: 50, total: mvTotal, onChange: (p) => { setMvPage(p); loadMovements(p, mvQ) } }}
+          pagination={{ current: mvPage, pageSize: 50, total: mvTotal, onChange: (p) => setMvPage(p) }}
           columns={[
             { title: '时间', dataIndex: 'op_at', width: 150, render: (v: string) => dayjs(v).format('YYYY-MM-DD HH:mm') },
             { title: '容器号', dataIndex: 'container_no', width: 200, render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
@@ -1020,8 +1028,9 @@ export default function MaterialContainers() {
         onOk={async () => {
           if (!voidTarget) return
           if (!voidRemark.trim()) { message.warning('请填写作废原因'); return }
-          await onStatus(voidTarget, 'void', voidRemark.trim())
-          setVoidTarget(null)
+          // 此前无论成败都关弹窗：失败时已填写的原因随之丢失
+          const ok = await onStatus(voidTarget, 'void', voidRemark.trim())
+          if (ok) { setVoidTarget(null); setVoidRemark('') }
         }}
         okText="确认作废"
         okButtonProps={{ danger: true }}
