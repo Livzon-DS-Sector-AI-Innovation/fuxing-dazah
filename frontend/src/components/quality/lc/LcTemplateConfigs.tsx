@@ -14,7 +14,7 @@ import {
   autoDetectTemplate,
   autoCreateTemplate,
 } from '@/actions/quality'
-import { CalcForm } from '@/components/quality'
+import CalcForm from './CalcForm'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography

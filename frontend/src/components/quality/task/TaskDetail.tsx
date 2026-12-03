@@ -29,7 +29,9 @@ import {
   fetchLcTemplateConfigs,
   submitCalcFill,
 } from '@/actions/quality'
-import { CoaPreviewModal, CalcForm, ChromatogramModal } from '@/components/quality'
+import CoaPreviewModal from '../summary/CoaPreviewModal'
+import CalcForm from '../lc/CalcForm'
+import ChromatogramModal from '../lc/ChromatogramModal'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography

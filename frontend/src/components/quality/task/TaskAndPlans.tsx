@@ -2,7 +2,8 @@
 
 import { useCallback, useState } from 'react'
 import { Tabs } from 'antd'
-import { TaskFillIn, InspectionPlans } from '@/components/quality'
+import TaskFillIn from './TaskFillIn'
+import InspectionPlans from '../lab/InspectionPlans'
 import type { CreateTaskPreset } from './TaskFillIn'
 
 export default function TaskAndPlans() {

@@ -15,7 +15,7 @@ import {
   fetchEnvPlans,
   handleEnvRecord, importEnvPoints, importEnvRecords, downloadEnvImportTemplate,
 } from '@/actions/quality'
-import { EnvTrendChart } from '@/components/quality'
+import EnvTrendChart from './EnvTrendChart'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const TYPE_META: Record<string, { label: string; color: string }> = {
