@@ -1810,13 +1810,14 @@ export async function deleteEnvRecord(id: string): Promise<{ message: string }> 
 }
 
 export async function exportEnvRecords(params?: {
-  pointId?: string; judge?: string; dateFrom?: string; dateTo?: string
+  pointId?: string; judge?: string; dateFrom?: string; dateTo?: string; handleStatus?: string
 }): Promise<Blob> {
   const q = new URLSearchParams()
   if (params?.pointId) q.set('point_id', params.pointId)
   if (params?.judge) q.set('judge', params.judge)
   if (params?.dateFrom) q.set('date_from', params.dateFrom)
   if (params?.dateTo) q.set('date_to', params.dateTo)
+  if (params?.handleStatus) q.set('handle_status', params.handleStatus)
   const qs = q.toString() ? `?${q}` : ''
   const res = await fetch(`${API_BASE_URL}/api/v1/quality/env/records/export${qs}`, {
     headers: await _authHeaders(),

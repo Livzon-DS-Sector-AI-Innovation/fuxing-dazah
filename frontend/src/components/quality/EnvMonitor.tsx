@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   App, Button, DatePicker, Form, Input, InputNumber, Modal, Popconfirm,
   Segmented, Select, Space, Spin, Table, Tabs, Tag, Typography, Upload,
@@ -228,7 +228,7 @@ export default function EnvMonitor() {
   }, [message])
 
   useEffect(() => {
-    if (tab === 'plans') { void loadPlans(planDate) }
+    if (tab === 'plans') { (async () => { await loadPlans(planDate) })() }
   }, [tab, planDate, loadPlans])
 
   // ─── 趋势图 ───
@@ -238,16 +238,21 @@ export default function EnvMonitor() {
   const [trend, setTrend] = useState<EnvTrend | null>(null)
   const [trendLoading, setTrendLoading] = useState(false)
 
+  // 请求序号：快速切换点位/天数时丢弃过期响应，避免 A 点位的曲线显示在 B 的选中态下
+  const trendSeqRef = useRef(0)
   const loadTrend = useCallback(async (pointId: string, days: number) => {
+    const seq = ++trendSeqRef.current
     setTrendLoading(true)
     try {
       const res = await fetchEnvTrend(pointId, days)
+      if (seq !== trendSeqRef.current) return
       setTrend(res.data)
     } catch (err: unknown) {
+      if (seq !== trendSeqRef.current) return
       message.error((err instanceof Error ? err.message : String(err)) || '获取趋势失败')
       setTrend(null)
     } finally {
-      setTrendLoading(false)
+      if (seq === trendSeqRef.current) setTrendLoading(false)
     }
   }, [message])
 
@@ -285,6 +290,8 @@ export default function EnvMonitor() {
     try {
       const blob = await exportEnvRecords({
         judge: judgeFilter,
+        // 与列表查询同口径：此前漏了处理状态，导出内容与屏幕上看到的列表不一致
+        handleStatus: handleStatusFilter,
         dateFrom: dateRange?.[0]?.format('YYYY-MM-DD'),
         dateTo: dateRange?.[1]?.format('YYYY-MM-DD'),
       })
