@@ -40,7 +40,6 @@ export default function ScanStation() {
   useEffect(() => { if (scanMode === 'stocktake') { (async () => { await loadStocktakes() })() } }, [scanMode])
 
   const handleScan = async (raw: string) => {
-    // 兼容富文本二维码：从扫描内容中提取容器号（首行 MC-xxx）
     // 兼容富文本二维码：从扫描内容中提取容器号（首行 MC-xxx）；
     // 物料代码可为中文（如 万古），用「非空白/分隔符」匹配而非仅 ASCII
     const matched = raw.match(/MC-[^\s,，;；]+/)
@@ -63,6 +62,8 @@ export default function ScanStation() {
       try {
         const res = await scanStocktake(stActive, no)
         setStStats((p) => ({ scanned: p.scanned + 1, extra: p.extra + (res.data.result !== 'matched' ? 1 : 0) }))
+        // 此前盘点成功不计入「成功」统计，只有失败路径在计数
+        setOkCount((n) => n + 1)
         setResults((prev) => [{ no, ok: true, detail: res.message, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
         message.success(`${no} ${res.message}`)
       } catch (err: unknown) {
@@ -87,6 +88,8 @@ export default function ScanStation() {
         at: dayjs().format('HH:mm:ss'),
       }, ...prev].slice(0, 50))
       message.success(`${no} ${res.message}`)
+      // 容器状态已变：通知物料赋码页等其它标签页刷新（此前只有结束盘点才广播）
+      broadcastSignal('material-changed')
     } catch (err: unknown) {
       const detail = (err instanceof Error ? err.message : String(err)) || '操作失败'
       setFailCount((n) => n + 1)
@@ -114,7 +117,7 @@ export default function ScanStation() {
   }
 
   if (!canManage) {
-    return <Typography.Text type="secondary">无操作权限（需 quality:material:manage）</Typography.Text>
+    return <Typography.Text type="secondary">无操作权限（需物料赋码管理权限）</Typography.Text>
   }
 
   return (
