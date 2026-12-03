@@ -371,14 +371,21 @@ export default function TaskDetail({ id }: { id: string }) {
 
   // 生成 COA：按标准文件逐份生成（一个批号多份标准 多份报告单）。
   // 单份直接下载；多份弹窗列出逐份下载（连续 a.click 会被浏览器拦截）
-  const downloadCoaOne = async (f: { report_id: string; filename: string }) => {
-    const blob = await downloadReportFile(f.report_id)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = f.filename
-    a.click()
-    URL.revokeObjectURL(url)
+  // 单份 COA 下载：自己处理错误并返回是否成功（此前调用方不 try/catch，下载失败没有任何提示）
+  const downloadCoaOne = async (f: { report_id: string; filename: string }): Promise<boolean> => {
+    try {
+      const blob = await downloadReportFile(f.report_id)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = f.filename
+      a.click()
+      URL.revokeObjectURL(url)
+      return true
+    } catch (err: unknown) {
+      message.error((err instanceof Error ? err.message : String(err)) || '报告单下载失败')
+      return false
+    }
   }
 
   const handleGenerateCoa = async () => {
@@ -386,14 +393,16 @@ export default function TaskDetail({ id }: { id: string }) {
     try {
       const res = await generateTaskReports(id)
       const files = res.data || []
+      message.success(files.length
+        ? `已按标准文件逐份生成 ${files.length} 份 COA：${files.map((f) => f.file_no).join('、')}`
+        : 'COA 已生成（见报告单页面）')
+      // 单份直接下载；多份弹窗列出逐份下载（连续 a.click 会被浏览器拦截）。
+      // 下载失败只提示下载问题，不改变「已生成」的事实（此前会误报「生成失败」并跳过列表刷新）
       if (files.length === 1) {
         await downloadCoaOne(files[0])
       } else if (files.length > 1) {
         setCoaFiles(files)
       }
-      message.success(files.length
-        ? `已按标准文件逐份生成 ${files.length} 份 COA：${files.map((f) => f.file_no).join('、')}`
-        : 'COA 已生成（见报告单页面）')
       // 刷新本任务报告单列表（主链路闭环：生成即见）；刷新失败不影响成功提示
       try {
         const reps = await fetchTaskReports(id)
