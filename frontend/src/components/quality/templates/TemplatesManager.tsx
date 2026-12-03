@@ -13,7 +13,7 @@ import {
   fetchTemplates, uploadTemplate, createTemplateFolder, deleteTemplateFolder, deleteTemplateFile,
   downloadTemplateFile,
 } from '@/actions/quality'
-import LcTemplateConfigs from './LcTemplateConfigs'
+import LcTemplateConfigs from '../lc/LcTemplateConfigs'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography

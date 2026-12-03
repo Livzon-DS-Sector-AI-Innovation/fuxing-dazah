@@ -16,7 +16,7 @@ import { useHasPermission } from '@/hooks/quality'
 import { fetchStandardDocuments, createStandardDocument, updateStandardDocument, deleteStandardDocument, fetchStandardItems, createStandardItem, updateStandardItem, deleteStandardItem, importStandardDocPreview, importStandardDocConfirm, bindTemplate, unbindDocCoaBinding, fetchTemplatePaths } from '@/actions/quality'
 import type { StandardDocument, StandardItem, StandardImportDraft, StandardImportDraftItem } from '@/types/quality'
 import { ImportConfirmModal } from '@/components/quality'
-import type { ImportDraftDocument } from '@/components/quality/ImportConfirmModal'
+import type { ImportDraftDocument } from '@/components/quality/standards/ImportConfirmModal'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Title, Paragraph, Text } = Typography
