@@ -49,6 +49,7 @@ from app.modules.quality.repository import (
     list_material_movements,
     list_material_requests,
     list_material_standard_items,
+    list_material_standards,
     list_materials,
     list_micro_records,
     list_plans_board,
@@ -943,6 +944,18 @@ async def create_material_standard_item_endpoint(
     return success_response(
         data=MaterialStandardItemOut.model_validate(item).model_dump(mode="json"),
         message="项目行已添加", status_code=201,
+    )
+
+
+@router.get("/material/standards", summary="物料质量标准列表")
+async def list_material_standards_endpoint(
+    q: str | None = Query(default=None, description="物料代码/名称/供应商代码模糊"),
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(require_permission("quality:material:read")),
+) -> JSONResponse:
+    items = await list_material_standards(db, q=q)
+    return success_response(
+        data=[MaterialStandardOut.model_validate(i).model_dump(mode="json") for i in items]
     )
 
 
