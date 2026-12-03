@@ -2,9 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Table, Tag, Input, Space, Button, App, Select, Modal, Form, DatePicker, Popconfirm, Typography, Card, Row, Col, AutoComplete, Tabs, Upload, InputNumber,
+  Table, Tag, Input, Space, Button, App, Select, Modal, Form, DatePicker, Popconfirm, Typography, Card, AutoComplete, Tabs, Upload, InputNumber, Divider, Empty,
 } from 'antd'
-import { PlusOutlined, SearchOutlined, DownloadOutlined, ScanOutlined, BookOutlined, HistoryOutlined, ShoppingCartOutlined, CheckOutlined, ImportOutlined } from '@ant-design/icons'
+import type { TableColumnsType } from 'antd'
+import {
+  PlusOutlined, DownloadOutlined, ScanOutlined, BookOutlined, HistoryOutlined, ShoppingCartOutlined, CheckOutlined, ImportOutlined,
+  ExportOutlined, RollbackOutlined, StopOutlined,
+} from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { useHasPermission } from '@/hooks/quality'
 import { theme } from 'antd'
@@ -25,6 +29,9 @@ import {
   fetchSlowMoving, updateContainerLocation, fetchMaterialRequests,
 } from '@/actions/quality'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
+import { MaterialStockOverview } from './MaterialStockOverview'
+import { SegmentedFilter } from '../shared/SegmentedFilter'
+import { ToolbarMenu } from '../shared/ToolbarMenu'
 
 const STATUS_ORDER: MaterialContainerStatus[] = ['labeled', 'in_warehouse', 'qualified', 'issued', 'returned', 'void']
 
@@ -592,56 +599,70 @@ export default function MaterialContainers() {
     }
   }
 
-  const columns = [
+  // 各状态的容器总数：库存概览按物料给了分状态计数，加总即可；已作废 = 总数 − 其余状态
+  const statusCounts: Record<MaterialContainerStatus, number> = { labeled: 0, in_warehouse: 0, qualified: 0, issued: 0, returned: 0, void: 0 }
+  let statusAll = 0
+  for (const s of summary) {
+    statusCounts.labeled += s.labeled
+    statusCounts.in_warehouse += s.in_warehouse
+    statusCounts.qualified += s.qualified
+    statusCounts.issued += s.issued
+    statusCounts.returned += s.returned
+    statusCounts.void += Math.max(s.total - (s.labeled + s.in_warehouse + s.qualified + s.issued + s.returned), 0)
+    statusAll += s.total
+  }
+  // 概览没取到时不显示计数，免得一排 0 误导
+  const statusCount = (k: 'all' | MaterialContainerStatus) => (summary.length ? (k === 'all' ? statusAll : statusCounts[k]) : undefined)
+
+  const columns: TableColumnsType<MaterialContainerItem> = [
     { title: '容器号', dataIndex: 'container_no', key: 'container_no', width: 210, render: (v: string) => (
-      <Typography.Text code style={{ cursor: 'pointer' }} onClick={() => openDetail(v)}>{v}</Typography.Text>
+      <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => { void openDetail(v) }}>{v}</Button>
     ) },
-    { title: '物料名称', dataIndex: 'material_name', key: 'material_name' },
-    { title: '物料代码', dataIndex: 'material_code', key: 'material_code', width: 100 },
-    { title: '进厂批号', dataIndex: 'inbound_batch_no', key: 'inbound_batch_no', width: 140 },
+    { title: '物料名称', dataIndex: 'material_name', key: 'material_name', width: 200, ellipsis: true },
+    { title: '物料代码', dataIndex: 'material_code', key: 'material_code', width: 90 },
+    { title: '进厂批号', dataIndex: 'inbound_batch_no', key: 'inbound_batch_no', width: 130 },
     { title: '入库日期', dataIndex: 'inbound_date', key: 'inbound_date', width: 105, render: (v: string | null) => v || '-' },
-    { title: '库位', dataIndex: 'location', key: 'location', width: 100, render: (v: string | null) => v || '-' },
-    { title: '复验期', dataIndex: 'expiry_date', key: 'expiry_date', width: 140, render: (v: string | null) => {
+    { title: '库位', dataIndex: 'location', key: 'location', width: 90, render: (v: string | null) => v || '-' },
+    { title: '复验期', dataIndex: 'expiry_date', key: 'expiry_date', width: 160, render: (v: string | null) => {
       if (!v) return '-'
-      const exp = dayjs(v)
-      const days = exp.diff(dayjs(), 'day')
-      if (days < 0) return <><Typography.Text>{v}</Typography.Text> <Tag color="red">已过期</Tag></>
-      if (days <= 90) return <><Typography.Text>{v}</Typography.Text> <Tag color="orange">临效期 {days} 天</Tag></>
+      const days = dayjs(v).diff(dayjs(), 'day')
+      if (days < 0) return <><Typography.Text type="danger">{v}</Typography.Text> <Tag variant="filled" color="red">已过期</Tag></>
+      if (days <= 90) return <>{v} <Tag variant="filled" color="orange">临效期 {days} 天</Tag></>
       return v
     } },
+    { title: '状态', dataIndex: 'status', key: 'status', width: 90, render: (v: MaterialContainerStatus) => (
+      // 「已作废」和「已赋码」同为灰色，用删除线区分
+      <Tag variant="filled" color={MATERIAL_CONTAINER_STATUS_META[v].color}>
+        {v === 'void' ? <Typography.Text delete type="secondary">{MATERIAL_CONTAINER_STATUS_META[v].label}</Typography.Text> : MATERIAL_CONTAINER_STATUS_META[v].label}
+      </Tag>
+    ) },
     {
-      title: '状态', dataIndex: 'status', key: 'status', width: 95,
-      render: (v: MaterialContainerStatus) => {
-        const meta = MATERIAL_CONTAINER_STATUS_META[v]
-        return <Tag color={meta.color}>{meta.label}</Tag>
-      },
-    },
-    {
-      title: '操作', key: 'actions', width: 240,
+      // 行内操作用文字链：每行都有，实心按钮会压过工具栏；只有「作废」是红色
+      title: '操作', key: 'actions', width: 160,
       render: (_: unknown, row: MaterialContainerItem) => (
-        <Space size="small">
+        <Space size={0}>
           {canManage && row.status === 'labeled' && (
             <Popconfirm title="确认入库登记？" onConfirm={() => onMove(row, 'in')}>
-              <Button size="small" type="primary" icon={<ScanOutlined />}>入库</Button>
+              <Button type="link" size="small" icon={<ScanOutlined />}>入库</Button>
             </Popconfirm>
           )}
           {canManage && row.status === 'in_warehouse' && (
             <Popconfirm title="确认标记合格？（阶段1人工操作，后续放行联动）" onConfirm={() => onStatus(row, 'qualified')}>
-              <Button size="small" type="primary" icon={<CheckOutlined />}>合格</Button>
+              <Button type="link" size="small" icon={<CheckOutlined />}>合格</Button>
             </Popconfirm>
           )}
           {canManage && (row.status === 'in_warehouse' || row.status === 'qualified') && (
             <Popconfirm title="确认领料出库？" onConfirm={() => onMove(row, 'out')}>
-              <Button size="small" danger>出库</Button>
+              <Button type="link" size="small" icon={<ExportOutlined />}>出库</Button>
             </Popconfirm>
           )}
           {canManage && row.status === 'issued' && (
             <Popconfirm title="确认退库登记？（退库后可重新入库）" onConfirm={() => onMove(row, 'return')}>
-              <Button size="small">退库</Button>
+              <Button type="link" size="small" icon={<RollbackOutlined />}>退库</Button>
             </Popconfirm>
           )}
           {canManage && row.status === 'labeled' && (
-            <Button size="small" type="link" danger onClick={() => { setVoidTarget(row); setVoidRemark('') }}>作废</Button>
+            <Button type="link" size="small" danger icon={<StopOutlined />} onClick={() => { setVoidTarget(row); setVoidRemark('') }}>作废</Button>
           )}
         </Space>
       ),
@@ -650,117 +671,94 @@ export default function MaterialContainers() {
 
   return (
     <>
-      {/* 今日出入库统计 */}
-      <Space size={16} style={{ marginBottom: 4 }}>
-        <Typography.Text type="secondary">今日入库 <Typography.Text strong>{todayStats.today_in}</Typography.Text> 笔</Typography.Text>
-        <Typography.Text type="secondary">今日出库 <Typography.Text strong>{todayStats.today_out}</Typography.Text> 笔</Typography.Text>
-      </Space>
+      <div className="space-y-4">
+        {summary.length > 0 && (
+          <MaterialStockOverview
+            summary={summary}
+            todayStats={todayStats}
+            activeCode={materialFilter}
+            onPick={(code) => { setMaterialFilter(code); setPage(1) }}
+          />
+        )}
 
-      {/* 库存概览统计卡 */}
-      {summary.length > 0 && (
-        <Row gutter={[12, 12]}>
-          {summary.map((s) => (
-            <Col key={`${s.material_code}|${s.material_name}`} xs={24} sm={12} md={8} lg={6}>
-              <Card
-                size="small"
-                title={`${s.material_name}（${s.material_code}）`}
-                extra={
-                  <Space size={4}>
-                    {s.below_stock && <Tag color="red">库存不足</Tag>}
-                    {s.expired > 0 && <Tag color="red">过期 {s.expired}</Tag>}
-                    {s.near_expiry > 0 && <Tag color="orange">临效 {s.near_expiry}</Tag>}
-                  </Space>
-                }
-                onClick={() => { setMaterialFilter(s.material_code); setPage(1) }}
-                hoverable
-              >
-                <Space size={8} wrap>
-                  <Typography.Text>可用 <Typography.Text strong>{s.available}</Typography.Text></Typography.Text>
-                  <Typography.Text type="secondary">在库待验 {s.in_warehouse}</Typography.Text>
-                  <Typography.Text type="secondary">合格 {s.qualified}</Typography.Text>
-                  <Typography.Text type="secondary">已领出 {s.issued}</Typography.Text>
-                  {s.min_stock != null && (
-                    <Typography.Text type="secondary">阈值 {s.min_stock}</Typography.Text>
-                  )}
-                </Space>
-              </Card>
-            </Col>
-          ))}
-        </Row>
-      )}
+        <Card
+          size="small"
+          title="容器台账"
+          extra={
+            <Space>
+              <SegmentedFilter
+                value={statusFilter}
+                onChange={(v) => { setStatusFilter(v); setPage(1) }}
+                options={[
+                  { value: undefined, label: '全部', count: statusCount('all') },
+                  ...STATUS_ORDER.map((st) => ({ value: st, label: MATERIAL_CONTAINER_STATUS_META[st].label, count: statusCount(st) })),
+                ]}
+              />
+              {canManage && (
+                <Button type="primary" icon={<PlusOutlined />} onClick={openGenerate}>批量赋码</Button>
+              )}
+            </Space>
+          }
+          styles={{ header: { padding: '0 16px' }, body: { padding: 16 } }}
+        >
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            <Input.Search
+              placeholder="进厂批号" allowClear style={{ width: 240 }}
+              value={batchDraft}
+              onChange={(e) => {
+                setBatchDraft(e.target.value)
+                if (!e.target.value && batchFilter) { setBatchFilter(undefined); setPage(1) }
+              }}
+              onSearch={(v) => { setBatchFilter(v.trim() || undefined); setPage(1) }}
+            />
+            {materialFilter && (
+              <Tag closable variant="filled" color="blue" onClose={() => { setMaterialFilter(undefined); setPage(1) }}>
+                物料 {materialFilter}
+              </Tag>
+            )}
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {selectedKeys.length > 0 && <Typography.Text type="secondary">已选 {selectedKeys.length} 个</Typography.Text>}
+              <Button icon={<DownloadOutlined />} loading={labelLoading} disabled={!selectedKeys.length} onClick={onDownloadSelected}>下载标签</Button>
+              {canManage && (
+                <>
+                  <Popconfirm title={`确认批量入库登记（${selectedKeys.length} 个容器）？`} onConfirm={() => onBatchMove('in')}>
+                    <Button icon={<ScanOutlined />} disabled={!selectedKeys.length}>批量入库</Button>
+                  </Popconfirm>
+                  <Popconfirm title={`确认批量领料出库（${selectedKeys.length} 个容器）？`} onConfirm={() => onBatchMove('out')}>
+                    <Button disabled={!selectedKeys.length}>批量出库</Button>
+                  </Popconfirm>
+                </>
+              )}
+              <Divider orientation="vertical" />
+              <ToolbarMenu label="台账与报表" items={[
+                { key: 'movements', label: '出入库台账', icon: <HistoryOutlined />, onClick: () => { setMvPage(1); setMvQ(undefined); setMvOpType(undefined); setMvOpen(true) } },
+                { key: 'stocktake', label: '盘点', onClick: openStocktakes },
+                { key: 'monthly', label: '月度报表', onClick: openMonthly },
+                { key: 'purchase', label: '采购清单', icon: <ShoppingCartOutlined />, onClick: openPurchase },
+                { key: 'trend', label: '领用趋势', onClick: openTrend },
+                { key: 'slow', label: '呆滞分析', onClick: openSlowMoving },
+              ]} />
+              <ToolbarMenu label="基础数据" items={[
+                ...(canManage ? [{ key: 'dict', label: '物料字典', icon: <BookOutlined />, onClick: () => { setEditingDict(null); dictForm.resetFields(); setDictOpen(true) } }] : []),
+                ...(canManage ? [{ key: 'suppliers', label: '供应商', onClick: openSuppliers }] : []),
+                ...(canManage ? [{ key: 'import', label: '导入', icon: <ImportOutlined />, onClick: () => setImpOpen(true) }] : []),
+              ]} />
+            </div>
+          </div>
 
-      {/* 状态流转图例 */}
-      <Space wrap size={4} style={{ marginBottom: 8 }}>
-        <Typography.Text type="secondary">状态流转：</Typography.Text>
-        {STATUS_ORDER.map((st) => (
-          <Tag key={st} color={MATERIAL_CONTAINER_STATUS_META[st].color}>
-            {MATERIAL_CONTAINER_STATUS_META[st].label}
-          </Tag>
-        ))}
-        <Typography.Text type="secondary">
-          （已赋码→入库→合格→领出；领出可退库；自动判定扫码台按此流转）
-        </Typography.Text>
-      </Space>
-
-      <Space wrap>
-        <Input
-          placeholder="进厂批号搜索" allowClear style={{ width: 160 }}
-          prefix={<SearchOutlined />}
-          value={batchDraft}
-          onChange={(e) => setBatchDraft(e.target.value)}
-          onPressEnter={() => { setBatchFilter(batchDraft || undefined); setPage(1) }}
-        />
-        {materialFilter && (
-          <Tag closable color="blue" onClose={() => { setMaterialFilter(undefined); setPage(1) }}>
-            物料: {materialFilter}
-          </Tag>
-        )}
-        <Select
-          placeholder="状态筛选" allowClear style={{ width: 130 }}
-          value={statusFilter}
-          onChange={(v) => { setStatusFilter(v); setPage(1) }}
-          options={STATUS_ORDER.map((s) => ({ label: MATERIAL_CONTAINER_STATUS_META[s].label, value: s }))}
-        />
-        <Button type="primary" onClick={() => { setBatchFilter(batchDraft || undefined); setPage(1) }}>搜索</Button>
-        {canManage && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => { openGenerate() }}>批量赋码</Button>
-        )}
-        <Button icon={<DownloadOutlined />} loading={labelLoading} onClick={onDownloadSelected}>下载标签</Button>
-        {canManage && (
-          <Popconfirm title={`确认批量入库登记（${selectedKeys.length} 个容器）？`} onConfirm={() => onBatchMove('in')}>
-            <Button type="primary" disabled={!selectedKeys.length}>批量入库</Button>
-          </Popconfirm>
-        )}
-        {canManage && (
-          <Popconfirm title={`确认批量领料出库（${selectedKeys.length} 个容器）？`} onConfirm={() => onBatchMove('out')}>
-            <Button danger disabled={!selectedKeys.length}>批量出库</Button>
-          </Popconfirm>
-        )}
-        {canManage && (
-          <Button icon={<BookOutlined />} onClick={() => { setEditingDict(null); dictForm.resetFields(); setDictOpen(true) }}>物料字典</Button>
-        )}
-        <Button icon={<HistoryOutlined />} onClick={() => { setMvPage(1); setMvQ(undefined); setMvOpType(undefined); setMvOpen(true) }}>出入库台账</Button>
-        <Button icon={<ShoppingCartOutlined />} onClick={openPurchase}>采购清单</Button>
-        <Button onClick={openTrend}>领用趋势</Button>
-        <Button onClick={openStocktakes}>盘点</Button>
-        <Button onClick={openMonthly}>月度报表</Button>
-        {canManage && <Button icon={<ImportOutlined />} onClick={() => setImpOpen(true)}>导入</Button>}
-        <Button onClick={openSlowMoving}>呆滞分析</Button>
-        {canManage && (
-          <Button onClick={openSuppliers}>供应商</Button>
-        )}
-      </Space>
-
-      <Table
-        rowKey="container_no"
-        scroll={{ x: 1250 }}
-        columns={columns}
-        dataSource={data}
-        loading={loading}
-        pagination={{ current: page, pageSize: 20, total, onChange: (p) => setPage(p) }}
-        size="small"
-        rowSelection={{ selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys as string[]) }}
-      />
+          <Table
+            rowKey="container_no"
+            scroll={{ x: 1260 }}
+            columns={columns}
+            dataSource={data}
+            loading={loading}
+            pagination={{ current: page, pageSize: 20, total, onChange: (p) => setPage(p), showSizeChanger: false, showTotal: (t) => `共 ${t} 个容器` }}
+            size="middle"
+            rowSelection={{ selectedRowKeys: selectedKeys, onChange: (keys) => setSelectedKeys(keys as string[]) }}
+            locale={{ emptyText: <Empty description="没有符合条件的容器" /> }}
+          />
+        </Card>
+      </div>
 
       {/* 批量赋码弹窗 */}
       <Modal
