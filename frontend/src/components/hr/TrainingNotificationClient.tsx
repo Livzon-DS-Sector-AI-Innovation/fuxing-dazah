@@ -25,6 +25,7 @@ import {
   DownloadOutlined,
   BellOutlined,
   FileExcelOutlined,
+  FileTextOutlined,
   BookOutlined,
   UploadOutlined,
   RobotOutlined,
@@ -57,9 +58,10 @@ import {
   exportScoreReport,
   exportQaRecordWithScores,
   exportTrainingAssessmentScores,
+  exportTrainingEvaluation,
 } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr'
-import { useUnsavedConfirm } from '@/hooks/hr'
+import { evaluationStatsIssue, useEvaluationStats, useUnsavedConfirm } from '@/hooks/hr'
 import { moduleMenus, type SubMenuItem } from '@/lib/menu-config'
 import EvaluationPreview from './EvaluationPreview'
 import AssessmentFlow from './AssessmentFlow'
@@ -103,6 +105,11 @@ const TD_LABEL = {
 const NOT_ATTENDEE_STATUSES = new Set(['离职', '待审批', '病假', '产假'])
 const pickTrainees = <T extends { status: string }>(rows: T[] | undefined | null) =>
   (rows || []).filter((e) => !NOT_ATTENDEE_STATUSES.has(e.status))
+// 病假/产假的人不进应出席名单，人数记给效果评估表的「缺席原因」栏（与导出通知按部门统计的口径一致）
+const countLeave = (rows: { status?: string }[] | undefined | null) => ({
+  sick: (rows || []).filter((e) => e.status === '病假').length,
+  maternity: (rows || []).filter((e) => e.status === '产假').length,
+})
 
 /** Check whether an employee already has a dedicated training-ledger menu page (static + DB). */
 async function getExistingLedgerNumbers(): Promise<Set<string>> {
@@ -166,6 +173,10 @@ export default function TrainingNotificationClient() {
   const [level1Loading, setLevel1Loading] = useState(false)
   const [submittingWord, setSubmittingWord] = useState(false)
   const [submittingExcel, setSubmittingExcel] = useState(false)
+  const [submittingEval, setSubmittingEval] = useState(false)
+  // 受训部门名单里的病假/产假人数（评估表「缺席原因」栏用；这些人不进应出席名单）。
+  // 厂级一级培训的名单是合成名单（不含病假/产假），恒为 0
+  const [leaveCounts, setLeaveCounts] = useState({ sick: 0, maternity: 0 })
   const [addingToLedger, setAddingToLedger] = useState(false)
   const [trainerDept, setTrainerDept] = useState<string | undefined>(undefined)
   const [trainerEmployees, setTrainerEmployees] = useState<{ value: string; label: string }[]>([])
@@ -322,6 +333,7 @@ export default function TrainingNotificationClient() {
       setVarieties([])
       setNameToNumberMap({})
       setNameToDeptMap({})
+      setLeaveCounts({ sick: 0, maternity: 0 })
       form.setFieldsValue({ employee_names: [], variety_filter: [] })
       return
     }
@@ -331,6 +343,8 @@ export default function TrainingNotificationClient() {
       // 首次进入厂级模式先把建议部门预勾上，再按勾选合成
       prefillLevel1AllDepartments()
       const initiator = form.getFieldValue('department')
+      // 一级合成名单已剔除病假/产假（与导出通知按名单工号统计的口径一致）：评估表上这两项是 0
+      setLeaveCounts({ sick: 0, maternity: 0 })
       if (!initiator) {
         message.warning('厂级培训请先选择主办部门（发起部门），再加载一级名单')
         applyRoster([])
@@ -358,13 +372,18 @@ export default function TrainingNotificationClient() {
       }
     } else {
       const allFull: any[] = []
+      const leave = { sick: 0, maternity: 0 }
       for (const dept of depts) {
         try {
           const res = await fetchAllTrainingRoster({ department: dept })
           // 部门口径由名单接口保证（只认体现部门），这里剔除不可出席状态
           allFull.push(...pickTrainees(res.data))
+          const l = countLeave(res.data)
+          leave.sick += l.sick
+          leave.maternity += l.maternity
         } catch { /* ignore */ }
       }
+      setLeaveCounts(leave)
       applyRoster(allFull)
     }
     await loadVarieties(depts)
@@ -426,6 +445,7 @@ export default function TrainingNotificationClient() {
       }))
       setEmployees(emps)
       setTrainerEmployees(emps)
+      setLeaveCounts(countLeave(res.data))
       const deptMap2: Record<string, string> = {}
       emps.forEach((e: any) => { if (e.value) deptMap2[e.value] = deptName })
       setNameToDeptMap(deptMap2)
@@ -918,6 +938,57 @@ export default function TrainingNotificationClient() {
       : ''
   const evalDurationHours = evalHourCount
 
+  // 效果评估表的统计：名单人员默认全部实到（优秀/合格按比例预填），可在预览上方改、可清空
+  const [evalStats, setEvalStats] = useEvaluationStats(previewNames)
+  const evalIssue = evaluationStatsIssue(evalStats, previewNames.length)
+
+  // 导出效果评估表 Word：内容与页面预览一致（统计原样写入；病假/产假是名单外人数，不占应到）
+  const handleExportEvaluation = async () => {
+    if (previewNames.length === 0) return message.warning('请先选择出席受训人员')
+    if (!topicStr) return message.warning('请先填写培训主题')
+    if (!firstSlotDate) return message.warning('请先选择培训日期')
+    if (evalIssue) return message.warning(evalIssue)
+    setSubmittingEval(true)
+    try {
+      const values = form.getFieldsValue()
+      const traineeDepts: string[] = values.trainee_departments || []
+      const count = previewNames.length
+      const r = await exportTrainingEvaluation({
+        // 模板的「培训内容」= 主题 + 培训内容（与预览同一写法）；生成器字段上限 256 字，超长截断
+        subject: topicStr.slice(0, 256),
+        training_date: firstSlotDate.format('YYYY-MM-DD'),
+        duration_hours: evalDurationHours || undefined,
+        training_method: values.training_method || undefined,
+        trainer: values.trainer || undefined,
+        assessment_method: values.assessment_method || undefined,
+        trainee_names: previewNames,
+        department: docDepartment(traineeDepts, values.department) || undefined,
+        ...(traineeDepts.includes('厂级') ? { trainee_group: '一级培训参训人员' } : {}),
+        expected_count: count,
+        sick_leave: leaveCounts.sick,
+        maternity_leave: leaveCounts.maternity,
+        ...(evalStats
+          ? {
+              actual_count: evalStats.actual_count,
+              exam_count: evalStats.exam_count,
+              excellent_count: evalStats.excellent_count,
+              qualified_count: evalStats.qualified_count,
+              unqualified_count: 0,
+              personal_leave: Math.max(count - evalStats.actual_count, 0),
+              participation_rate: `${Math.round((evalStats.actual_count / count) * 100)}%`,
+              pass_rate: evalStats.exam_count > 0 ? '100%' : undefined,
+            }
+          : {}),
+      })
+      downloadBase64File(r.base64, r.filename || '培训效果评估表.docx')
+      message.success('培训效果评估表已生成')
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '生成失败')
+    } finally {
+      setSubmittingEval(false)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <Card title="填写培训通知">
@@ -950,6 +1021,7 @@ export default function TrainingNotificationClient() {
                     }))
                     setEmployees(emps)
                     setTrainerEmployees(emps)
+                    setLeaveCounts(countLeave(res.data))
                     const map: Record<string, string> = {}
                     const dmap: Record<string, string> = {}
                     emps.forEach((e: any) => { map[e.value] = e.employee_number; dmap[e.value] = e.department || dept })
@@ -1300,6 +1372,13 @@ export default function TrainingNotificationClient() {
                 导出签到表
               </Button>
               <Button
+                icon={<FileTextOutlined />}
+                onClick={handleExportEvaluation}
+                loading={submittingEval}
+              >
+                导出效果评估表
+              </Button>
+              <Button
                 icon={<FormOutlined />}
                 onClick={() => {
                   if (!subjectValue) return message.warning('请先填写培训主题')
@@ -1589,6 +1668,8 @@ export default function TrainingNotificationClient() {
               assessmentMethodValue={assessmentMethodValue} deptValue={deptValue}
               traineeDepts={traineeDepts} previewNames={previewNames}
               evalDurationHours={evalDurationHours}
+              sickLeave={leaveCounts.sick} maternityLeave={leaveCounts.maternity}
+              stats={evalStats} onChange={setEvalStats} issue={evalIssue}
             />
           </Card>
         </div>
@@ -1959,6 +2040,10 @@ export default function TrainingNotificationClient() {
             left: 0;
             top: 0;
             width: 100%;
+          }
+          /* 评估表统计的工具条只在工作页面显示，打印/另存 PDF 时不带 */
+          .eval-stats-editor {
+            display: none !important;
           }
           .ant-card-head {
             border-bottom: 1px solid #000 !important;

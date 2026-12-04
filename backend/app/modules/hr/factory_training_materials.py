@@ -4,9 +4,15 @@
 - 先登记再生成——转训日期和参训名单都填了的部门才出材料，材料上的日期与名单以登记为准；
 - 培训对象写培训群体：「X部门」转训参训人员（N人），与一级的「厂级」一级培训参训人员同一写法；
 - 主办/落款=转训部门，培训方式=转训（与台账一致），授课人=转训人；没有起止时间，课时空；
-- 考核方式沿用年度计划明细的考核方式（只取主方式）；病产假附注按该部门培训名单统计。
+- 考核方式沿用年度计划明细的考核方式（只取主方式）；病产假附注按该部门培训名单统计；
+- 效果评估表默认预填统计（12-04 用户：「名单人员默认全都到」+ 要优秀/合格人数）：全员实到、
+  全员参加考核，优秀占 20%~60% 随机、其余合格、不合格恒 0——口径同 SOP 全套材料；
+  调用方可传入改过的统计，或指定留空。
 """
 from __future__ import annotations
+
+import random
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +48,58 @@ _ASSESSMENT_MAX_LEN = 32
 def is_registered(record: FactoryTrainingDeptRecord) -> bool:
     """二级转训是否已登记：转训日期和参训名单都填了才能出材料。"""
     return bool(record.training_date) and bool(record.trainees or [])
+
+
+def default_evaluation_stats(expected: int) -> dict[str, int]:
+    """评估表默认统计：名单人员全部实到并参加考核，优秀按 20%~60% 随机（至少 1 人），其余合格。"""
+    excellent = (
+        min(max(1, round(expected * random.uniform(0.2, 0.6))), expected) if expected > 0 else 0
+    )
+    return {
+        "actual_count": expected,
+        "exam_count": expected,
+        "excellent_count": excellent,
+        "qualified_count": expected - excellent,
+    }
+
+
+def evaluation_stats_kwargs(stats: dict[str, Any] | None, expected: int) -> dict[str, Any]:
+    """评估表统计 → TrainingEvaluationInput 字段；不预填（stats 为空）或名单为空时返回 {}。
+
+    校验同 SOP 全套材料：不合格恒 0（优秀+合格=参加考核），实到≤应到、考核≤实到。
+    病假/产假不在本次名单里（另行统计），事假 = 应到 − 实到；参与率 = 实到/应到，合格率恒 100%。
+    """
+    if not stats or expected <= 0:
+        return {}
+    try:
+        actual = int(stats.get("actual_count") or 0)
+        exam = int(stats.get("exam_count") or 0)
+        excellent = int(stats.get("excellent_count") or 0)
+        qualified = int(stats.get("qualified_count") or 0)
+    except (TypeError, ValueError) as e:
+        raise AppException(status_code=422, message="评估表统计不是有效数字") from e
+    if min(actual, exam, excellent, qualified) < 0:
+        raise AppException(status_code=422, message="评估表统计不能为负数")
+    if excellent + qualified != exam:
+        raise AppException(
+            status_code=422, message="优秀人数 + 合格人数 必须等于 参加考核人数（不合格恒为 0）"
+        )
+    if actual > expected:
+        raise AppException(status_code=422, message=f"实到人数（{actual}）不能超过应到人数（{expected}）")
+    if exam > actual:
+        raise AppException(
+            status_code=422, message=f"参加考核人数（{exam}）不能超过实到人数（{actual}）"
+        )
+    return {
+        "actual_count": actual,
+        "exam_count": exam,
+        "excellent_count": excellent,
+        "qualified_count": qualified,
+        "unqualified_count": 0,
+        "personal_leave": max(expected - actual, 0),
+        "participation_rate": f"{round(actual / expected * 100)}%",
+        "pass_rate": "100%" if exam else None,
+    }
 
 
 def clean_assessment_method(raw: str | None) -> str | None:
@@ -95,10 +153,13 @@ async def build_level2_documents(
     batch: FactoryTrainingBatch,
     record: FactoryTrainingDeptRecord,
     assessment_method: str | None,
+    evaluation_stats: dict[str, Any] | None = None,
 ) -> list[tuple[str, bytes]]:
     """一个部门的二级转训材料：返回 [(zip 内文件名, docx 字节)]，顺序为 通知/签到表/评估表。
 
     调用方须先确认 is_registered(record)；模板走用户自维护的导出模板（自定义优先）。
+    evaluation_stats：评估表统计 {actual_count, exam_count, excellent_count, qualified_count}；
+    缺省（None）按默认口径预填（全员实到），传 {} 表示统计区留空。
     """
     if len(batch.subject or "") > _SUBJECT_MAX_LEN:
         raise AppException(
@@ -109,6 +170,11 @@ async def build_level2_documents(
     names = [name for name in names if name]
     training_date = record.training_date
     assert training_date is not None and names  # is_registered 已保证
+    # 评估表统计：None=默认全员实到；{}=留空；有值=按传入的（校验不合格恒 0）
+    stats = (
+        default_evaluation_stats(len(names)) if evaluation_stats is None else evaluation_stats
+    )
+    stats_fields = evaluation_stats_kwargs(stats, len(names))
     date_text = training_date.isoformat()
     sick, maternity = await count_leave_by_department(session, record.department)
     # 只写日期：二级转训不登记起止时间，课时空
@@ -175,6 +241,7 @@ async def build_level2_documents(
                 expected_count=len(names),
                 sick_leave=sick,
                 maternity_leave=maternity,
+                **stats_fields,
                 department=record.department,
                 trainee_group=LEVEL2_TRAINEE_GROUP,
             ),

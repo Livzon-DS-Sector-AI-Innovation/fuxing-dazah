@@ -16,7 +16,7 @@ from datetime import date as date_type
 from io import BytesIO
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -100,6 +100,33 @@ class FactoryRecordUpdateBody(BaseModel):
     training_date: date_type | None = None
     trainees: list[dict[str, str]] | None = None
     status: str | None = Field(None, max_length=16)
+
+
+class EvaluationStatsBody(BaseModel):
+    """效果评估表统计（口径同 SOP 全套材料）：不合格恒 0，优秀+合格=参加考核。"""
+
+    actual_count: int = Field(0, ge=0, description="实到人数")
+    exam_count: int = Field(0, ge=0, description="参加考核人数")
+    excellent_count: int = Field(0, ge=0, description="优秀人数")
+    qualified_count: int = Field(0, ge=0, description="合格人数")
+
+
+class RecordMaterialsBody(BaseModel):
+    """单部门生成材料的可选项；不带请求体 = 评估表按默认口径预填（全员实到）。"""
+
+    blank: bool = Field(False, description="True=效果评估表统计区留空（不预填）")
+    evaluation_stats: EvaluationStatsBody | None = Field(
+        None, description="评估表统计；缺省按默认口径预填"
+    )
+
+
+class BatchMaterialsBody(BaseModel):
+    """整批打包的可选项；不带请求体 = 各部门评估表按默认口径预填。"""
+
+    blank: bool = Field(False, description="True=所有部门的效果评估表统计区留空")
+    evaluation_stats: dict[str, EvaluationStatsBody] | None = Field(
+        None, description="按部门名给统计；没给的部门按默认口径预填"
+    )
 
 
 # ─── 工具 ───
@@ -524,14 +551,23 @@ def _zip_response(buf: BytesIO, filename: str) -> StreamingResponse:
     )
 
 
+def _resolve_stats(blank: bool, provided: EvaluationStatsBody | None) -> dict | None:
+    """评估表统计取值：留空 → {}；调用方给了统计 → 字典；否则 None（按默认口径全员实到预填）。"""
+    if blank:
+        return {}
+    return provided.model_dump() if provided is not None else None
+
+
 @router.post("/batches/{batch_id}/materials", summary="打包全部二级转训材料")
 async def export_batch_materials(
     batch_id: str,
+    payload: BatchMaterialsBody | None = Body(default=None),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
 ):
     """已登记（转训日期+参训名单）的部门各出一套 培训通知+签到表+效果评估表，按部门分文件夹打包 zip；
-    未登记的部门跳过。整批打包是全厂名单，仅全量数据权限可操作。"""
+    未登记的部门跳过。评估表默认按全员实到预填统计（优秀 20%~60% 随机、其余合格），可按部门传入
+    改过的统计或整体留空。整批打包是全厂名单，仅全量数据权限可操作。"""
     _ensure_batch_manage_scope(hr_scope)
     batch = await get_batch_or_404(session, batch_id)
     records = [r for r in await _list_records(session, batch_id) if is_registered(r)]
@@ -541,10 +577,17 @@ async def export_batch_materials(
             message="没有已登记的二级转训记录：请先在各部门「登记」里填写转训日期并勾选参训名单",
         )
     assessment_method = await load_plan_assessment_method(session, batch.plan_item_id)
+    stats_by_dept = (payload.evaluation_stats if payload else None) or {}
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for record in records:
-            documents = await build_level2_documents(session, batch, record, assessment_method)
+            documents = await build_level2_documents(
+                session,
+                batch,
+                record,
+                assessment_method,
+                _resolve_stats(bool(payload and payload.blank), stats_by_dept.get(record.department)),
+            )
             for filename, data in documents:
                 zf.writestr(f"{record.department}/{filename}", data)
     return _zip_response(
@@ -558,10 +601,12 @@ async def export_batch_materials(
 async def export_record_materials(
     batch_id: str,
     record_id: str,
+    payload: RecordMaterialsBody | None = Body(default=None),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
 ):
-    """一个部门的 培训通知+签到表+效果评估表 打包成 zip（根目录三份）；须先登记转训日期与参训名单。"""
+    """一个部门的 培训通知+签到表+效果评估表 打包成 zip（根目录三份）；须先登记转训日期与参训名单。
+    评估表默认按全员实到预填统计，可传入改过的统计或留空。"""
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
@@ -573,8 +618,15 @@ async def export_record_materials(
     assessment_method = await load_plan_assessment_method(session, batch.plan_item_id)
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        documents = await build_level2_documents(session, batch, record, assessment_method)
-        for filename, data in documents:
+        for filename, data in await build_level2_documents(
+            session,
+            batch,
+            record,
+            assessment_method,
+            _resolve_stats(
+                bool(payload and payload.blank), payload.evaluation_stats if payload else None
+            ),
+        ):
             zf.writestr(filename, data)
     return _zip_response(
         buf,

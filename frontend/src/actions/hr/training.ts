@@ -190,6 +190,40 @@ export async function generateTrainingNotification(
   return { base64, filename: filename || `培训通知_${data.training_date}.docx` }
 }
 
+/**
+ * 生成培训效果评估表（docx）。统计区按通知页预览的数字原样写入（页面预览 = 导出内容）；
+ * 统计字段都不传 = 统计区留空。参数类型写在内联：'use server' 文件不能导出类型。
+ */
+export async function exportTrainingEvaluation(data: {
+  subject: string
+  training_date?: string
+  duration_hours?: number
+  training_method?: string
+  trainer?: string
+  assessment_method?: string
+  trainee_names: string[]
+  department?: string
+  trainee_group?: string
+  expected_count?: number
+  actual_count?: number
+  exam_count?: number
+  excellent_count?: number
+  qualified_count?: number
+  unqualified_count?: number
+  personal_leave?: number
+  sick_leave?: number
+  maternity_leave?: number
+  participation_rate?: string
+  pass_rate?: string
+}): Promise<{ base64: string; filename: string }> {
+  const { base64, filename } = await fetchHrDownload('/hr/training-evaluation', {
+    method: 'POST',
+    body: JSON.stringify(data),
+    errorMessage: '生成培训效果评估表失败',
+  })
+  return { base64, filename: filename || `培训效果评估表_${data.training_date || ''}.docx` }
+}
+
 /** 导出问答实操记录表（docx，FormData 转发） */
 export async function exportQaRecord(params: {
   training_content: string

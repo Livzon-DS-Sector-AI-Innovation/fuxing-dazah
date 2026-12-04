@@ -3,6 +3,7 @@
 // 生成全套培训材料的评估表统计预填弹窗：培训发起时导出的材料还没有成绩，
 // 统计区默认空白；这里可手动填或一键随机生成「全员合格」的统计（不合格恒为 0）。
 // 由父组件换 key 重新挂载（与 SopQaGenerateModal 同款约定），打开即初始状态，不用 effect 复位。
+// 厂级二级转训的单部门「生成材料」也复用本弹窗：父组件传入 initialStats，打开即预填全员实到。
 
 import { useState } from 'react'
 import { Alert, App, Button, InputNumber, Modal, Space, Typography } from 'antd'

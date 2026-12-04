@@ -268,6 +268,18 @@ class TrainingEvaluationInput(BaseModel):
     assessment_method: str | None = Field(None, max_length=32)
     department: str | None = Field(None, max_length=64, description="培训部门")
     trainee_group: str | None = Field(None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
+    # 训后统计区（通知页「导出效果评估表」按页面预览的数字传入；都不传 = 统计区留空）
+    expected_count: int | None = Field(None, description="应到人数")
+    actual_count: int | None = Field(None, description="实到人数")
+    exam_count: int | None = Field(None, description="参加考核人数")
+    excellent_count: int | None = Field(None, description="优秀人数")
+    qualified_count: int | None = Field(None, description="合格人数")
+    unqualified_count: int | None = Field(None, description="不合格人数")
+    personal_leave: int | None = Field(None, description="事假人数")
+    sick_leave: int | None = Field(None, description="病假人数")
+    maternity_leave: int | None = Field(None, description="产假人数")
+    participation_rate: str | None = Field(None, max_length=16, description="参与率，如 100%")
+    pass_rate: str | None = Field(None, max_length=16, description="合格率，如 100%")
 
 
 # ─── OffboardingRecord Schemas ───

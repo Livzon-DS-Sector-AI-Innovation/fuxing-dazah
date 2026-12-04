@@ -19,7 +19,10 @@ from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.factory_training_materials import clean_assessment_method
+from app.modules.hr.factory_training_materials import (
+    clean_assessment_method,
+    default_evaluation_stats,
+)
 from app.modules.hr.factory_training_service import (
     apply_extras,
     compute_level1_roster,
@@ -793,12 +796,33 @@ class TestLevel1RosterPreviewExtras:
 # ─── 二级转训材料 ───
 
 
-def _docx_text(data: bytes) -> str:
-    """docx 正文文字（去掉 XML 标签），用于断言材料内容。"""
+def _docx_rows(data: bytes) -> list[list[str]]:
+    """docx 表格逐行逐格的文字，用于断言材料里的统计数字。"""
     with zipfile.ZipFile(BytesIO(data)) as zf:
         xml = zf.read("word/document.xml").decode("utf-8")
-    return "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", xml))
+    rows = []
+    for row in re.finditer(r"<w:tr[ >].*?</w:tr>", xml, flags=re.S):
+        cells = [
+            "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", cell.group(0)))
+            for cell in re.finditer(r"<w:tc[ >].*?</w:tc>", row.group(0), flags=re.S)
+        ]
+        rows.append(cells)
+    return rows
 
+
+def _docx_text(data: bytes) -> str:
+    """docx 正文文字（去掉 XML 标签），用于断言材料内容。"""
+    return "".join(cell for row in _docx_rows(data) for cell in row)
+
+
+def _count_after(cells: list[str], label: str) -> int:
+    """表格一行里某个标签后面那一格的数字（标签格的中文/英文与数字在不同格里）。"""
+    for i, cell in enumerate(cells):
+        if cell.startswith(label) and i + 1 < len(cells):
+            value = cells[i + 1].strip()
+            assert value.isdigit(), f"{label} 后面不是数字（{value!r}）：{cells}"
+            return int(value)
+    raise AssertionError(f"没找到 {label} 后面的数字：{cells}")
 
 
 class TestLevel2Materials:
@@ -819,14 +843,14 @@ class TestLevel2Materials:
         record = next(r for r in detail["records"] if r["department"] == d_train)
         return batch_id, record, trainer, member, subject
 
-    async def _register(self, client, batch_id, record_id, member):
-        """登记二级转训：填转训日期并勾选参训名单。"""
+    async def _register(self, client, batch_id, record_id, member, *more_members):
+        """登记二级转训：填转训日期并勾选参训名单（可带多个参训人）。"""
+        trainees = [
+            {"employee_number": m.employee_number, "name": m.name} for m in (member, *more_members)
+        ]
         res = await client.put(
             f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}",
-            json={
-                "training_date": "2026-12-10",
-                "trainees": [{"employee_number": member.employee_number, "name": member.name}],
-            },
+            json={"training_date": "2026-12-10", "trainees": trainees},
         )
         assert res.status_code == 200, res.text
 
@@ -903,3 +927,183 @@ class TestLevel2Materials:
         assert clean_assessment_method("  ") is None
         assert clean_assessment_method(None) is None
 
+
+class TestLevel2EvaluationStats:
+    """二级转训效果评估表的统计预填：默认名单人员全部实到，并给出优秀/合格人数。"""
+
+    async def _registered_zip(self, db_session: AsyncSession, client, json=None):
+        """建批次并给一个部门登记 3 个参训人，返回 (评估表表格行, 参训部门)。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        members = [
+            await _add_profile(db_session, name=f"员{idx}{_rand()}", department=d_train)
+            for idx in range(3)
+        ]
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"转训评估{_rand()}",
+            "initiator_department": d_init, "level1_all_departments": [],
+        })
+        batch_id = res.json()["data"]["id"]
+        record = next(
+            r for r in (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]["records"]
+            if r["department"] == d_train
+        )
+        await TestLevel2Materials()._register(client, batch_id, record["id"], *members)
+        res = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/materials",
+            json=json,
+        )
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(BytesIO(res.content)) as zf:
+            rows = _docx_rows(zf.read("培训效果评估表.docx"))
+        return rows, d_train
+
+    @staticmethod
+    def _result_counts(rows):
+        """从评估表里读出 应到/实到/考核/优秀/合格/不合格 与参与率合格率那句。"""
+
+        def find(label: str) -> list[str]:
+            return next(r for r in rows if any(c.startswith(label) for c in r))
+
+        attend = find("应到人数")
+        result = find("考核结果")
+        sentence = "".join(c for r in rows for c in r if "参与率" in c)
+        return {
+            "expected": _count_after(attend, "应到人数"),
+            "actual": _count_after(attend, "实到人数"),
+            "exam": _count_after(find("考核方式"), "参加考核人数"),
+            "excellent": _count_after(result, "优"),
+            "qualified": _count_after(result, "合格"),
+            "unqualified": _count_after(result, "不合格"),
+            "sentence": sentence,
+        }
+
+    async def test_default_marks_everyone_present_with_excellent_and_qualified(
+        self, db_session: AsyncSession, client
+    ):
+        """不带统计直接生成：3 个参训人默认全部实到并参加考核，优秀+合格=3、不合格 0，参与率合格率 100%。
+
+        业务场景：HR 点「生成材料」没有另填统计——评估表不能留一堆空白，名单上的人默认都到了。
+        """
+        rows, _ = await self._registered_zip(db_session, client)
+        counts = self._result_counts(rows)
+        assert counts["expected"] == 3 and counts["actual"] == 3 and counts["exam"] == 3
+        assert counts["excellent"] + counts["qualified"] == 3
+        assert counts["excellent"] >= 1          # 优秀至少 1 人（20%~60% 随机）
+        assert counts["unqualified"] == 0
+        assert "参与率100%" in counts["sentence"] and "合格率100%" in counts["sentence"]
+
+    async def test_provided_stats_are_used_and_validated(
+        self, db_session: AsyncSession, client
+    ):
+        """弹窗里改过的统计原样写入（优秀 1、合格 2）；优秀+合格≠考核人数的填法被 422 拦下。"""
+        rows, _ = await self._registered_zip(db_session, client, json={
+            "evaluation_stats": {
+                "actual_count": 3, "exam_count": 3, "excellent_count": 1, "qualified_count": 2,
+            },
+        })
+        counts = self._result_counts(rows)
+        assert (counts["actual"], counts["exam"], counts["excellent"], counts["qualified"]) == (3, 3, 1, 2)
+        assert "参与率100%" in counts["sentence"]
+
+        # 优秀 + 合格 ≠ 参加考核人数：被 422 拦下，提示写明差额
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        batch_id = (
+            await client.post("/api/v1/hr/factory-training/batches", json={
+                "year": 2026, "subject": f"转训评估{_rand()}",
+                "initiator_department": d_init, "level1_all_departments": [],
+            })
+        ).json()["data"]["id"]
+        record = next(
+            r for r in (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]["records"]
+            if r["department"] == d_train
+        )
+        await TestLevel2Materials()._register(client, batch_id, record["id"], member)
+        bad = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/materials",
+            json={"evaluation_stats": {
+                "actual_count": 1, "exam_count": 1, "excellent_count": 1, "qualified_count": 1,
+            }},
+        )
+        assert bad.status_code == 422, bad.text
+        assert "优秀人数 + 合格人数" in bad.json()["message"]
+
+    async def test_blank_keeps_statistics_empty(
+        self, db_session: AsyncSession, client
+    ):
+        """弹窗里点「清空」：评估表统计区留空（实到/优秀/合格都不写，也没有参与率那句）。"""
+        rows, _ = await self._registered_zip(db_session, client, json={"blank": True})
+        attend = next(r for r in rows if any(c.startswith("应到人数") for c in r))
+        result = next(r for r in rows if any(c.startswith("考核结果") for c in r))
+        assert _count_after(attend, "应到人数") == 3
+        # 实到一格紧跟着缺席原因的表头（没有数字），_count_after 会找不到数字
+        with pytest.raises(AssertionError):
+            _count_after(attend, "实到人数")
+        assert not any("参与率" in c for r in rows for c in r)
+        assert not any(c.strip().isdigit() for c in result[1:])
+
+    async def test_batch_zip_takes_stats_per_department(
+        self, db_session: AsyncSession, client
+    ):
+        """整批打包可按部门传统计：传了的部门按传入的写，没传的部门按默认全员实到写。
+
+        业务场景：HR 整批打包前只单独调过其中一个部门的评估表（有人请假、没人评优），
+        打包时这个部门要保留她调过的数字，其余部门照默认走。
+        """
+        d_a, d_b, d_init = _unique_dept("提炼"), _unique_dept("结晶"), _unique_dept("安环")
+        for d in (d_a, d_b):
+            trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d)
+            await _add_role_config(db_session, display_department=d, trainer=trainer.name)
+        members_a = [
+            await _add_profile(db_session, name=f"甲{idx}{_rand()}", department=d_a)
+            for idx in range(3)
+        ]
+        member_b = await _add_profile(db_session, name=f"乙{_rand()}", department=d_b)
+        batch_id = (
+            await client.post("/api/v1/hr/factory-training/batches", json={
+                "year": 2026, "subject": f"转训评估{_rand()}",
+                "initiator_department": d_init, "level1_all_departments": [],
+            })
+        ).json()["data"]["id"]
+        records = {
+            r["department"]: r
+            for r in (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]["records"]
+        }
+        helper = TestLevel2Materials()
+        await helper._register(client, batch_id, records[d_a]["id"], *members_a)
+        await helper._register(client, batch_id, records[d_b]["id"], member_b)
+
+        res = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/materials",
+            json={"evaluation_stats": {d_a: {
+                "actual_count": 2, "exam_count": 2, "excellent_count": 0, "qualified_count": 2,
+            }}},
+        )
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(BytesIO(res.content)) as zf:
+            counts_a = self._result_counts(_docx_rows(zf.read(f"{d_a}/培训效果评估表.docx")))
+            counts_b = self._result_counts(_docx_rows(zf.read(f"{d_b}/培训效果评估表.docx")))
+
+        assert (counts_a["expected"], counts_a["actual"], counts_a["exam"]) == (3, 2, 2)
+        assert (counts_a["excellent"], counts_a["qualified"]) == (0, 2)   # 调过的数字原样写入
+        assert "参与率67%" in counts_a["sentence"]                        # 2 ÷ 3
+        assert counts_b["actual"] == 1 and counts_b["excellent"] + counts_b["qualified"] == 1  # 默认
+
+    def test_default_stats_follow_sop_ratio(self):
+        """默认统计的口径：全员实到并考核；优秀占 20%~60%（至少 1 人），其余合格；没人时全 0。"""
+        for expected in (1, 2, 7, 30):
+            stats = default_evaluation_stats(expected)
+            assert stats["actual_count"] == expected and stats["exam_count"] == expected
+            assert 1 <= stats["excellent_count"] <= expected
+            assert stats["excellent_count"] + stats["qualified_count"] == expected
+        assert default_evaluation_stats(0) == {
+            "actual_count": 0, "exam_count": 0, "excellent_count": 0, "qualified_count": 0,
+        }
+        # 人数多时优秀比例落在 20%~60%（至少 1 人）
+        for _ in range(200):
+            excellent = default_evaluation_stats(100)["excellent_count"]
+            assert 20 <= excellent <= 60

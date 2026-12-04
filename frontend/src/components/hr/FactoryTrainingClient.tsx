@@ -58,7 +58,9 @@ import {
   updateFactoryDeptRecord,
   writeFactoryRecordLedgers,
 } from '@/actions/hr'
+import SopMaterialsModal, { randomStats } from '@/components/hr/sop-training/SopMaterialsModal'
 import { downloadBase64File } from '@/lib/hr'
+import type { SopEvaluationStats, SopMaterialsPreview } from '@/types/hr'
 import type {
   FactoryBatchDetail,
   FactoryCoverageResult,
@@ -125,6 +127,14 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   const [recordForm] = Form.useForm()
   // 生成二级转训材料中（单个部门 / 整批打包共用，防止重复点击重复下载）
   const [materialsBusy, setMaterialsBusy] = useState(false)
+  // 单个部门「生成材料」的评估表统计弹窗：点行内按钮时定下基数与默认值，换 key 重挂载
+  const [materialsOpen, setMaterialsOpen] = useState(false)
+  const [materialsTarget, setMaterialsTarget] = useState<{
+    record: FactoryDeptRecord
+    base: SopMaterialsPreview
+    initial: SopEvaluationStats | null
+  } | null>(null)
+  const [materialsSeq, setMaterialsSeq] = useState(0)
   // 登记弹窗：该部门在培训名单里的在职人员（已排除一级名单成员），供直接勾选
   const [recordRoster, setRecordRoster] = useState<RosterPersonOption[]>([])
 
@@ -363,12 +373,27 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
 
   // ─── 二级转训材料（培训通知 + 签到表 + 效果评估表） ───
 
-  const handleExportRecordMaterials = async (record: FactoryDeptRecord) => {
+  // 点「生成材料」先弹评估表统计：名单人员默认全部实到（优秀/合格按比例预填），可改、可清空
+  const openMaterials = (record: FactoryDeptRecord) => {
+    // 病假/产假的人不在二级名单里（评估表上另行列示），应到基数就是参训人数
+    const base: SopMaterialsPreview = {
+      expected_count: (record.trainees || []).length,
+      sick_leave: 0,
+      maternity_leave: 0,
+    }
+    setMaterialsTarget({ record, base, initial: base.expected_count > 0 ? randomStats(base) : null })
+    setMaterialsOpen(true)
+    setMaterialsSeq((n) => n + 1)
+  }
+
+  // stats=null 是弹窗里点了「清空」：评估表统计区留空
+  const handleExportRecordMaterials = async (record: FactoryDeptRecord, stats: SopEvaluationStats | null) => {
     if (!batch) return
     setMaterialsBusy(true)
     try {
-      const r = await exportFactoryRecordMaterials(batch.id, record.id)
+      const r = await exportFactoryRecordMaterials(batch.id, record.id, stats)
       downloadBase64File(r.base64, r.filename)
+      setMaterialsOpen(false)
       message.success(`已生成「${record.department}」的二级转训材料（通知 + 签到表 + 评估表）`)
     } catch (err) {
       message.error(err instanceof Error ? err.message : '生成材料失败')
@@ -395,6 +420,10 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           <div>
             将为 <b>{registered.length}</b> 个已登记的部门各生成一套材料（培训通知 + 培训签到表 +
             培训效果评估表），按部门分文件夹打包成一个 zip。
+          </div>
+          <div>
+            效果评估表按默认口径预填：名单人员全部实到、全部参加考核，优秀/合格按比例填写；
+            要按部门调整（有人请假等），用该部门行内的「生成材料」。
           </div>
           {skipped.length > 0 && (
             <div style={{ color: 'var(--color-warning)' }}>
@@ -556,7 +585,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
               icon={<FileZipOutlined />}
               disabled={!isRegistered(row)}
               loading={materialsBusy}
-              onClick={() => handleExportRecordMaterials(row)}
+              onClick={() => openMaterials(row)}
             >
               生成材料
             </Button>
@@ -1037,6 +1066,18 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           </Form.Item>
         </Form>
       </Modal>
+
+      {materialsTarget && (
+        <SopMaterialsModal
+          key={materialsSeq}
+          open={materialsOpen}
+          base={materialsTarget.base}
+          initialStats={materialsTarget.initial}
+          onClose={() => setMaterialsOpen(false)}
+          onExport={(stats) => { void handleExportRecordMaterials(materialsTarget.record, stats) }}
+          loading={materialsBusy}
+        />
+      )}
 
     </div>
   )
