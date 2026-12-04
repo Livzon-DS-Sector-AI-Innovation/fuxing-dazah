@@ -276,7 +276,7 @@ async def create_material(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("warehouse:hardware:material:manage")),
 ) -> JSONResponse:
-    material = await service.create_material_manual(db, payload, user)
+    material = await service.create_material_manual(db, payload, user=user)
     return success_response(
         MaterialResponse.model_validate(material).model_dump(mode="json"), status_code=201
     )
@@ -289,7 +289,17 @@ async def update_material(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("warehouse:hardware:material:manage")),
 ) -> JSONResponse:
-    material = await service.update_material(db, material_id, payload, user)
+    material = await service.update_material(db, material_id, payload, user=user)
+    return success_response(MaterialResponse.model_validate(material).model_dump(mode="json"))
+
+
+@router.delete("/materials/{material_id}", summary="删除物料（软删除并实时清理飞书镜像）")
+async def delete_material(
+    material_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("warehouse:hardware:material:manage")),
+) -> JSONResponse:
+    material = await service.delete_material(db, material_id, user=user)
     return success_response(MaterialResponse.model_validate(material).model_dump(mode="json"))
 
 
@@ -307,6 +317,7 @@ async def import_materials(
     from pathlib import Path
 
     from app.modules.warehouse.hardware.importer import import_materials
+    from app.modules.warehouse.hardware.mirror_sync import hook_reconcile_mirror
 
     suffix = Path(file.filename or "").suffix or ".xlsx"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
@@ -316,6 +327,8 @@ async def import_materials(
         stats = await import_materials(db, tmp_path, user_id=user.id)
     finally:
         tmp_path.unlink(missing_ok=True)
+    if stats.get("created") or stats.get("updated"):
+        hook_reconcile_mirror(db)
     return success_response(
         ImportStatsResponse(**stats).model_dump(mode="json"), status_code=201
     )
@@ -335,6 +348,7 @@ async def import_codes(
     from pathlib import Path
 
     from app.modules.warehouse.hardware.importer import backfill_codes
+    from app.modules.warehouse.hardware.mirror_sync import hook_reconcile_mirror
 
     suffix = Path(file.filename or "").suffix or ".xlsx"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
@@ -344,6 +358,8 @@ async def import_codes(
         stats = await backfill_codes(db, tmp_path, user_id=user.id)
     finally:
         tmp_path.unlink(missing_ok=True)
+    if stats.get("backfilled") or stats.get("new_materials"):
+        hook_reconcile_mirror(db)
     return success_response(
         CodeBackfillStatsResponse(**stats).model_dump(mode="json"), status_code=201
     )
@@ -1362,7 +1378,7 @@ async def get_returnable_quota(
 @router.post(
     "/returns/from-requisition",
     status_code=201,
-    summary="从已发料领料单发起退料（创建并提交审批；额度校验双卡点）",
+    summary="从已发料领料单发起退料（创建并提交审批；多物资走飞书自动按物料拆单）",
 )
 async def create_return_from_requisition(
     payload: ReturnFromRequisitionCreate,
@@ -1371,7 +1387,7 @@ async def create_return_from_requisition(
 ) -> JSONResponse:
     from app.modules.warehouse.hardware import return_flow
 
-    ret = await return_flow.create_return_from_requisition(
+    submitted_list = await return_flow.create_and_submit_returns_from_requisition(
         db,
         UUID(str(payload.requisition_id)),
         returned_by=payload.returned_by or str(getattr(user, "name", "") or ""),
@@ -1381,11 +1397,11 @@ async def create_return_from_requisition(
         reason_note=payload.reason_note,
         user=user,
     )
-    try:
-        submitted = await return_flow.submit_return(db, ret.id, user=user)
-    except service.HardwareError:
-        raise  # 提交失败：单据留在草稿（错误信息里已说明），前端提示后可重试
-    return success_response(_return_response(submitted), status_code=201)
+    serialized = [_return_response(r) for r in submitted_list]
+    body = dict(serialized[0])
+    body["split_count"] = len(serialized)
+    body["returns"] = serialized
+    return success_response(body, status_code=201)
 
 
 @router.post("/returns/{return_id}/submit", summary="提交退料审批（草稿 → 待审批）")

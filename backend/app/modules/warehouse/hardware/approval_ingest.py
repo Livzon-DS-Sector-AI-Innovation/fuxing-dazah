@@ -593,7 +593,8 @@ async def _validate_return_rows(
         items = (
             await db.execute(
                 select(HardwareRequisitionItem).where(
-                    HardwareRequisitionItem.requisition_id == req.id
+                    HardwareRequisitionItem.requisition_id == req.id,
+                    HardwareRequisitionItem.is_deleted.is_(False),
                 )
             )
         ).scalars().all()
@@ -603,13 +604,15 @@ async def _validate_return_rows(
             issued[key] = issued.get(key, 0) + float(qty or 0)
 
         # 已退量：行级 linked_code 归集（JSONB contains 圈定+行级兜底单据级列）
+        # 与 return_flow._RESERVING_STATUSES 同口径：draft/pending/approved/accepted 全计入
         returned: dict[str, float] = {}
         prior = (
             await db.execute(
                 select(HardwareReturn).where(
-                    HardwareReturn.status.in_(["draft", "accepted"]),
+                    HardwareReturn.status.in_(["draft", "pending", "approved", "accepted"]),
                     HardwareReturn.is_deleted.is_(False),
                     or_(
+                        HardwareReturn.requisition_id == req.id,
                         HardwareReturn.requisition_instance_code == linked_code,
                         text("hardware_returns.items @> :jq"),
                     ),
@@ -622,7 +625,7 @@ async def _validate_return_rows(
             for row in ret.items or []:
                 row_link = str(row.get("linked_code") or "")
                 if row_link != linked_code and not (
-                    not row_link and doc_link == linked_code
+                    not row_link and (ret.requisition_id == req.id or doc_link == linked_code)
                 ):
                     continue
                 key = str(row.get("material_id") or "")
@@ -645,7 +648,7 @@ async def _validate_return_rows(
                     f"{m.name} {m.spec or ''} 退 {q:g} 超 关联可退 {remain:g}"
                     f"（领 {cap:g}，已退/在退 {already:g}，单 {req.req_no}）"
                 )
-            cumulative[key] = already + q
+            cumulative[key] = cumulative.get(key, 0) + q
     return "；".join(problems)
 
 
@@ -793,13 +796,9 @@ async def ingest_instance(
         )
 
     if parsed.kind == KIND_REQUISITION:
-        # 与「-平台」分支对齐：平台分支只有单物资顶层控件，天然一单一物资；
-        # 人工分支的明细表可以填多行，不拦会造成两条链路产出结构不一致。
-        if len(parsed.rows) > 1:
-            raise IngestError(
-                f"人工填单仅支持单物资申领（当前 {len(parsed.rows)} 行）: "
-                f"instance={instance_code}，请拆成多张单后重新发起"
-            )
+        # 人工填单（五金库领料明细 fieldList）天然支持一单申报多种/多行物资；
+        # 平台侧领料单（hardware_requisitions + hardware_requisition_items）、
+        # 预扣校验、FIFO 发料实扣、退料额度与镜像同步均按明细行处理。
         matched = await _match_materials(db, parsed.rows)
         req = await hw_service.create_requisition(
             db,
@@ -819,8 +818,11 @@ async def ingest_instance(
                 ],
             ),
         )
+        if starter["identity_id"]:
+            req.applicant_user_id = UUID(starter["identity_id"])
         req.approval_channel = "feishu"
         req.approval_instance_code = instance_code
+        req.approval_status = "pending"
         await db.flush()
         try:
             await hw_service.submit_requisition(db, req.id)  # 预扣 + 超卖校验
@@ -853,18 +855,37 @@ async def ingest_instance(
     # 退料：先货对板校验（2026-11-19 拍板）——过验建草稿（不动账，审批通过后
     # 仓管系统内 accept 批次回加）；未过验拒收留痕+通知+退回审批（同缺料口径）
     matched = await _match_materials(db, parsed.rows)
+    from app.modules.warehouse.hardware import return_flow
     from app.modules.warehouse.hardware.stocktake import create_return
 
-    def _apply_row_links(ret_: HardwareReturn) -> None:
-        """行级关联落 items JSON；单一关联时冗余记单据级列（查询友好）。"""
+    async def _apply_row_links(ret_: HardwareReturn, *, resolve_lots: bool = False) -> None:
+        """行级关联落 items JSON；单一关联时冗余记单据级列（查询友好），并按需预填原发料批次。"""
         distinct = {str(r.get("linked_code") or "") for r in parsed.rows} - {""}
-        ret_.requisition_instance_code = next(iter(distinct)) if len(distinct) == 1 else None
+        single_code = next(iter(distinct)) if len(distinct) == 1 else None
+        ret_.requisition_instance_code = single_code
+        req_cache: dict[str, HardwareRequisition | None] = {}
+        if single_code:
+            single_req = await _find_requisition(db, single_code)
+            req_cache[single_code] = single_req
+            if single_req is not None:
+                ret_.requisition_id = single_req.id
         if not any("linked_code" in r for r in parsed.rows):
             return
         items = [dict(row) for row in (ret_.items or [])]
         for i, r in enumerate(parsed.rows):
             if "linked_code" in r and i < len(items):
-                items[i]["linked_code"] = r["linked_code"]
+                code = str(r["linked_code"])
+                items[i]["linked_code"] = code
+                if resolve_lots and not items[i].get("preferred_lot_id"):
+                    if code not in req_cache:
+                        req_cache[code] = await _find_requisition(db, code)
+                    linked_req = req_cache[code]
+                    if linked_req is not None and items[i].get("material_id"):
+                        lot_id = await return_flow._default_return_lot_id(
+                            db, linked_req, UUID(str(items[i]["material_id"]))
+                        )
+                        if lot_id is not None:
+                            items[i]["preferred_lot_id"] = str(lot_id)
         ret_.items = items
 
     problem = await _validate_return_rows(db, parsed.rows, matched)
@@ -884,7 +905,7 @@ async def ingest_instance(
             remark=f"飞书退料审批 {instance_code}（校验未过）",
         )
         ret.approval_instance_code = instance_code
-        _apply_row_links(ret)
+        await _apply_row_links(ret)
         ret.status = "rejected"
         ret.rejected_reason = f"货对板校验未过：{problem}"
         await db.flush()
@@ -914,17 +935,17 @@ async def ingest_instance(
         remark=f"飞书退料审批 {instance_code}（审批通过后请确认回加）",
     )
     ret.approval_instance_code = instance_code
-    # ⚠️ 必须显式标记 feishu 通道（2026-12-01 修）：_apply_return_status 用
-    # `approval_channel` 有值与否区分「平台发起链路」和「飞书自建链路」。
-    # 留空会被判成自建链路 → 要求 draft + 已签收才验收，而审批通过时单据
-    # 还是 draft、leader_signed=False，于是什么都不做 → 用户看到「审批通过
-    # 但库存没回补、平台查不到单据状态变化」。
+    # 飞书发起退料：同步置 status="pending" + approval_channel="feishu"，
+    # 与 _apply_return_status 的状态机对齐（审批通过即自动 approve + accept 回加库存）。
     ret.approval_channel = "feishu"
     ret.approval_status = "pending"
-    _apply_row_links(ret)
+    ret.status = "pending"
+    await _apply_row_links(ret, resolve_lots=True)
     await db.flush()
-    logger.info("[摄取] 退库草稿已建: %s instance=%s", ret.return_no, instance_code)
-    return {"action": "ingested", "kind": "退料", "doc_no": ret.return_no}
+    # 迟到状态补偿（对账兜底路径：事件丢失后按当前状态对齐，APPROVED 自动验收回加）
+    await _apply_return_status(db, ret, status, instance=inst)
+    logger.info("[摄取] 退库单已建: %s instance=%s status=%s", ret.return_no, instance_code, ret.status)
+    return {"action": "ingested", "kind": "退料", "doc_no": ret.return_no, "status": ret.status}
 
 
 async def _find_unbound_platform_requisition(
@@ -1064,6 +1085,10 @@ async def _ingest_human_scrap(
     # 校验通过：正式进入待审批（预扣生效）。飞书实例已由员工发起，平台不代发。
     scrap.status = "pending"
     await db.flush()
+    # 镜像三值刷新钩子：报废预扣生效，reserved 上行、available 下行
+    from app.modules.warehouse.hardware.mirror_sync import mark_stock_dirty
+
+    mark_stock_dirty(*(m.id for m, _ in matched))
 
     logger.info(
         "[摄取] 报废单已建（员工填报）: %s instance=%s rows=%d",

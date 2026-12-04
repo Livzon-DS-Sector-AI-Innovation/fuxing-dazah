@@ -1,8 +1,9 @@
 """QA COA HTTP API：产品/客户标准配置、docx 导入预览、出具登记（含复制到其它
-模板）、矩阵透视、模板标注与回填、生成留档与验证。
+模板）、矩阵透视、模板标注与回填、生成留档与验证、扫描件校验报告。
 
 挂在 QA 模块路由下（``/api/v1/qa/coa``）。读取放行模块全域读码
-``qa:all:read``、COA 专用读码或 coa 写码（写权限隐含读）。
+``qa:all:read``、COA 专用读码或 coa 写码（写权限隐含读）；上传文件的验证与
+校验走单独的 ``qa:coa:verify``。
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from app.core.database import get_db
 from app.core.exceptions import AppException
 from app.core.response import paginated_response, success_response
 from app.modules.qa import file_service
-from app.modules.qa.api._deps import coa_issue, coa_manage, coa_read
+from app.modules.qa.api._deps import coa_issue, coa_manage, coa_read, coa_verify
 from app.modules.qa.schemas.coa import (
     CoaCopyReportIn,
     CoaProductCreate,
@@ -503,7 +504,7 @@ def _print_error_page(exc: AppException) -> HTMLResponse:
     )
 
 
-# ───────────────────────── 生成留档与验证 ─────────────────────────
+# ───────────────────────── 生成留档、验证与校验报告 ─────────────────────────
 
 
 @router.get("/coa/renders", summary="COA 生成留档列表（每次生成一条，新的在前）")
@@ -550,7 +551,7 @@ async def download_render_file(
 
 @router.post("/coa/renders/verify", summary="COA 验证：上传一份 docx，比对系统留档")
 async def verify_render(
-    user: User = Depends(coa_read),
+    user: User = Depends(coa_verify),
     db: AsyncSession = Depends(get_db),
     file: UploadFile = File(description="待验证的 COA docx"),
     report_id: uuid.UUID | None = Form(
@@ -562,4 +563,27 @@ async def verify_render(
         data=await service.verify_docx(
             db, data, filename=file.filename, report_id=report_id
         )
+    )
+
+
+@router.post(
+    "/coa/scans/verify",
+    summary="校验报告：上传盖章签字后的 COA 扫描件 PDF，对照客户标准校验（不落库）",
+)
+async def verify_scans(
+    user: User = Depends(coa_verify),
+    db: AsyncSession = Depends(get_db),
+    files: list[UploadFile] = File(description="COA 扫描件 PDF，可多份"),
+    standard_id: uuid.UUID | None = Form(
+        default=None,
+        description="指定客户标准（缺省按报告编号自动匹配）；只允许单份文件",
+    ),
+) -> Any:
+    if standard_id is not None and len(files) != 1:
+        raise AppException(status_code=400, message="指定客户标准时一次只能校验一份文件")
+    batch: list[tuple[str, bytes]] = []
+    for upload in files:
+        batch.append((upload.filename or "scan.pdf", await upload.read()))
+    return success_response(
+        data=await service.verify_scans(db, batch, standard_id=standard_id)
     )

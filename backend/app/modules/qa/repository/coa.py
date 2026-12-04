@@ -208,6 +208,20 @@ async def find_standard_by_code(
     return result.scalar_one_or_none()
 
 
+async def list_standards_by_code(db: AsyncSession, code: str) -> list[CoaStandard]:
+    """按模板编号跨产品查标准（启用的在前）。
+
+    模板编号只在产品内唯一；COA 上印的报告编号不含产品信息，扫描件校验只能
+    拿编号全局找。通常只命中一份，命中多份时由调用方交给人选。
+    """
+    result = await db.execute(
+        select(CoaStandard)
+        .where(CoaStandard.code == code, CoaStandard.is_deleted.is_(False))
+        .order_by(CoaStandard.is_active.desc(), CoaStandard.created_at)
+    )
+    return list(result.scalars())
+
+
 async def count_items_by_standard(db: AsyncSession) -> dict[uuid.UUID, int]:
     result = await db.execute(
         select(CoaStandardItem.standard_id, func.count())

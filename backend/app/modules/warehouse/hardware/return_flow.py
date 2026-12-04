@@ -65,7 +65,7 @@ def can_user_approve_return(ret: HardwareReturn, *, user: Any, perms: set[str]) 
 
 async def collect_requisition_quota(
     db: AsyncSession, requisition: HardwareRequisition
-) -> dict[str, float]:
+) -> dict[str, dict[str, float]]:
     """领料单可退额度底账：{material_id(str): {'issued': Σ实发, 'returned': Σ已退/在退}}。"""
     issued: dict[str, float] = {}
     items = (
@@ -83,6 +83,7 @@ async def collect_requisition_quota(
 
     returned: dict[str, float] = {}
     linked_code = requisition.approval_instance_code
+    expected_link = linked_code or str(requisition.id)
     stmt = select(HardwareReturn).where(
         HardwareReturn.status.in_(_RESERVING_STATUSES),
         HardwareReturn.is_deleted.is_(False),
@@ -96,11 +97,9 @@ async def collect_requisition_quota(
             text("hardware_returns.items @> :jq"),
         ),
     )
-    params: dict[str, Any] = {}
-    if linked_code:
-        params["jq"] = json.dumps([{"linked_code": linked_code}])
-    else:
-        params["jq"] = json.dumps([{"linked_code": requisition.id}])
+    params: dict[str, Any] = {
+        "jq": json.dumps([{"linked_code": expected_link}]),
+    }
     prior = (await db.execute(stmt, params)).scalars().all()
     for ret in prior:
         doc_link_req = ret.requisition_id
@@ -108,9 +107,14 @@ async def collect_requisition_quota(
         for row in ret.items or []:
             row_link = str(row.get("linked_code") or "")
             hit = (
-                row_link == (linked_code or "")
-                or (not row_link and (doc_link_req == requisition.id
-                                      or (bool(linked_code) and doc_link_code == linked_code)))
+                row_link == expected_link
+                or (
+                    not row_link
+                    and (
+                        doc_link_req == requisition.id
+                        or (bool(linked_code) and doc_link_code == linked_code)
+                    )
+                )
             )
             if not hit:
                 continue
@@ -209,7 +213,7 @@ async def validate_return_quota(
                 f"第{i + 1}行 {r.get('name')} 退 {q:g} 超可退 {remain:g}"
                 f"（实发 {base['issued']:g}，已退/在退 {already:g}，单 {requisition.req_no}）"
             )
-        cumulative[key] = already + q
+        cumulative[key] = cumulative.get(key, 0) + q
     return "；".join(problems)
 
 
@@ -275,7 +279,10 @@ async def create_return_from_requisition(
         approver_name=approver_name,
         dept_name=req.dept_name,
         returned_by=returned_by or req.applicant,
-        returned_by_open_id=req.applicant_open_id,
+        returned_by_open_id=(
+            req.applicant_open_id
+            or (getattr(user, "feishu_open_id", None) if user is not None else None)
+        ),
         items=rows,
         status="draft",
         remark=reason_note,
@@ -284,6 +291,118 @@ async def create_return_from_requisition(
     db.add(ret)
     await db.flush()
     return ret
+
+
+def _merge_return_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """同物料行合并数量（保留首次出现的顺序与非空 preferred_lot_id）。"""
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for raw in items or []:
+        qty = Decimal(str(raw.get("quantity")))
+        if qty <= ZERO:
+            raise hw.HardwareError("退料数量必须大于 0", status_code=422)
+        mid = str(raw.get("material_id") or "").strip()
+        if not mid:
+            raise hw.HardwareError("退料行缺少物料 ID", status_code=422)
+        if mid not in merged:
+            merged[mid] = {
+                "material_id": mid,
+                "quantity": qty,
+                "preferred_lot_id": raw.get("preferred_lot_id"),
+            }
+            order.append(mid)
+        else:
+            merged[mid]["quantity"] += qty
+            if not merged[mid].get("preferred_lot_id") and raw.get("preferred_lot_id"):
+                merged[mid]["preferred_lot_id"] = raw.get("preferred_lot_id")
+    return [
+        {
+            "material_id": merged[mid]["material_id"],
+            "quantity": str(merged[mid]["quantity"]),
+            **(
+                {"preferred_lot_id": merged[mid]["preferred_lot_id"]}
+                if merged[mid].get("preferred_lot_id")
+                else {}
+            ),
+        }
+        for mid in order
+    ]
+
+
+async def create_and_submit_returns_from_requisition(
+    db: AsyncSession,
+    requisition_id: UUID,
+    *,
+    returned_by: str,
+    approver_user_id: str | None = None,
+    approver_name: str | None = None,
+    items: list[dict[str, Any]],
+    reason_note: str | None = None,
+    user: Any = None,
+) -> list[HardwareReturn]:
+    """从已发料领料单发起退料并提交审批；多物资走飞书通道时自动按物料拆单。
+
+    飞书「五金库退料-平台」审批分支为单物资顶层控件（API 不可写多维表格
+    明细）。当原领料单包含多种物资且一次退多种物资时，后端自动按物料拆分为
+    N 张独立退料单并逐张发起审批，保证多物资领料单也能顺畅退料；单物资或
+    manual 通道仍保持建 1 张退料单。
+    """
+    from app.modules.warehouse.hardware.approval_channel import (
+        cancel_return_approval,
+        get_return_approval_channel,
+    )
+
+    merged_items = _merge_return_items(items)
+    if not merged_items:
+        raise hw.HardwareError("退料单无明细行", status_code=422)
+
+    req = await db.get(HardwareRequisition, requisition_id)
+    if req is None or req.is_deleted:
+        raise hw.HardwareError("领料单不存在", status_code=404)
+    if req.status != "issued":
+        raise hw.HardwareError(
+            f"领料单 {req.req_no} 状态为 {req.status}（须已发料才可退料）", status_code=422
+        )
+
+    # 先整体做一次额度校验，避免拆单到一半才发现某行超退
+    problem = await validate_return_quota(db, req, merged_items)
+    if problem:
+        raise hw.HardwareError(problem, status_code=422)
+
+    feishu_enabled = get_return_approval_channel() is not None
+    batches = (
+        [[item] for item in merged_items]
+        if feishu_enabled and len(merged_items) > 1
+        else [merged_items]
+    )
+
+    submitted_returns: list[HardwareReturn] = []
+    try:
+        for batch in batches:
+            ret = await create_return_from_requisition(
+                db,
+                requisition_id,
+                returned_by=returned_by,
+                approver_user_id=approver_user_id,
+                approver_name=approver_name,
+                items=batch,
+                reason_note=reason_note,
+                user=user,
+            )
+            submitted = await submit_return(db, ret.id, user=user)
+            submitted_returns.append(submitted)
+    except hw.HardwareError:
+        # 多单拆单中途失败：尽力撤回本次已成功发出的飞书审批实例，避免残留孤儿审批
+        if len(batches) > 1 and submitted_returns:
+            for done in submitted_returns:
+                try:
+                    await cancel_return_approval(db, done)
+                except Exception:  # noqa: BLE001 — 撤回尽力而为，不掩盖原始错误
+                    logger.warning(
+                        "拆单退料回滚撤回飞书实例失败: return=%s", done.return_no, exc_info=True
+                    )
+        raise
+    return submitted_returns
 
 
 async def get_return(db: AsyncSession, return_id: UUID) -> HardwareReturn:

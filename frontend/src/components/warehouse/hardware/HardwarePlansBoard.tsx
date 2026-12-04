@@ -142,7 +142,7 @@ export function HardwarePlansBoard() {
         title={detailMonth ? `${detailMonth} 计划草案` : ''}
         open={!!detailMonth}
         onClose={() => setDetailMonth(null)}
-        width="94%"
+        size="94%"
         styles={{ body: { padding: 12 } }}
       >
         {detail.data && (

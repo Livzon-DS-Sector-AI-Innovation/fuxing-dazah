@@ -54,4 +54,11 @@ PERMISSIONS: list[PermissionDef] = [
     PermissionDef("qa:coa:read", "查看 COA 标准与出具登记", "qa", "coa", "read"),
     PermissionDef("qa:coa:manage", "配置 COA 产品与客户标准", "qa", "coa", "manage"),
     PermissionDef("qa:coa:issue", "COA 出具登记（含导入登记）", "qa", "coa", "issue"),
+    PermissionDef(
+        "qa:coa:verify",
+        "COA 验证与校验报告（上传文件比对留档 / 校验扫描件）",
+        "qa",
+        "coa",
+        "verify",
+    ),
 ]

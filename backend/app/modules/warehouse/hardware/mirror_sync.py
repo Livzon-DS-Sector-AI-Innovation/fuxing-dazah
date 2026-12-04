@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Coroutine
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -230,12 +231,11 @@ def build_material_fields(
 ) -> dict[str, Any]:
     """平台行 → 镜像 fields dict（纯函数，测试直接断言）。
 
-    编码列空值不写键（留空语义与静态快照一致；引用控件「被引用字段空值→
-    该记录检索不到」，表单引用字段不勾编码即可兼容无码物资）；
-    位号是普通文本列，空值写空串（无引用控件检索问题）。
+    编码、规格、位号均为文本列，空值统一写空串：确保平台清空编码/规格/位号
+    时，飞书 PUT 能同步清空对应单元格，而不是保留旧值。
     """
     available = (on_hand or ZERO) - (reserved or ZERO)
-    fields: dict[str, Any] = {
+    return {
         F_NAME: material.name,
         F_PLATFORM_ID: str(material.id),
         F_SPEC: material.spec or "",
@@ -245,10 +245,19 @@ def build_material_fields(
         F_RESERVED: float(reserved or ZERO),
         F_AVAILABLE: float(available),
         F_LOCATION_NO: getattr(material, "location_no", None) or "",
+        F_CODE: getattr(material, "code", None) or "",
     }
-    if material.code:
-        fields[F_CODE] = material.code
-    return fields
+
+
+def _is_mirror_eligible(material: Any) -> bool:
+    """是否属于镜像表范围：未删 ∧ 启用 ∧ 共用类 stocked ∧ 有非空位号。"""
+    return (
+        material is not None
+        and not bool(getattr(material, "is_deleted", False))
+        and bool(getattr(material, "active", False))
+        and getattr(material, "managed_class", None) == "stocked"
+        and bool(str(getattr(material, "location_no", None) or "").strip())
+    )
 
 
 async def ensure_location_no_field() -> bool:
@@ -384,21 +393,67 @@ def _cache_upsert(platform_id: str, record_id: str) -> None:
         _record_map[platform_id] = record_id
 
 
-async def sync_material(db: AsyncSession, material_id: UUID | str) -> str:
-    """单行 upsert（物资增/改钩子即时路径；返回 record_id，空=未配置自空转）。"""
-    from app.modules.warehouse.hardware.models import HardwareMaterial
+def _cache_pop(platform_id: str) -> None:
+    """删除行同步移除映射缓存。"""
+    if _record_map is not None:
+        _record_map.pop(platform_id, None)
 
-    material = await db.get(HardwareMaterial, UUID(str(material_id)))
-    if material is None or material.is_deleted:
+
+async def sync_material(db: AsyncSession, material_id: UUID | str) -> str:
+    """单行实时镜像同步（增/改/删统一入口；返回落位 record_id，删除或未配置返回空串）。
+
+    - 符合镜像准入（未删 ∧ 启用 ∧ stocked ∧ 有非空位号）→ upsert 到飞书多维表；
+    - 不再符合准入（软删、停用、改 direct、清空位号）→ 若飞书已存在该行，立即删除；
+    - 与 ``reconcile_mirror`` / ``refresh_stock_values`` 共用进程内锁串行化，
+      且遇到 1254043（缓存 record_id 失效）自动重拉映射后重试一次。
+    """
+    lock = _get_reconcile_lock()
+    async with lock:
+        return await _sync_material_locked(db, material_id)
+
+
+async def _sync_material_locked(db: AsyncSession, material_id: UUID | str) -> str:
+    """单行同步实现（调用方必须持有 _get_reconcile_lock）。"""
+    from app.modules.warehouse.hardware.models import HardwareMaterial
+    from app.platform.integrations.feishu.bitable import BitableAPIError
+
+    target = _mirror_target()
+    if target is None:
         return ""
+    app_id, app_secret = _credentials()
+    if not app_id or not app_secret:
+        return ""
+    base, table = target
+
+    mid = UUID(str(material_id))
+    pid = str(mid)
+    material = await db.get(HardwareMaterial, mid)
     mapping = await _load_record_map()
-    values = await _stock_values(db, [str(material.id)])
-    on, res = values.get(str(material.id), (ZERO, ZERO))
-    return await _write(
-        mapping.get(str(material.id)),
-        build_material_fields(material, on, res),
-        platform_id=str(material.id),
-    )
+
+    if not _is_mirror_eligible(material):
+        record_id = mapping.get(pid)
+        if not record_id:
+            return ""
+        await _delete_record_throttled(
+            base, table, record_id, app_id=app_id, app_secret=app_secret
+        )
+        _cache_pop(pid)
+        logger.info("五金镜像行已实时删除: pid=%s record_id=%s", pid, record_id)
+        return ""
+
+    values = await _stock_values(db, [pid])
+    on, res = values.get(pid, (ZERO, ZERO))
+    fields = build_material_fields(material, on, res)
+    record_id = mapping.get(pid)
+    try:
+        return await _write(record_id, fields, platform_id=pid)
+    except BitableAPIError as exc:
+        if not record_id or "1254043" not in str(exc):
+            raise
+        # 缓存 record_id 已失效（如刚被全量对账或手工删掉）→ 失效重拉再写一次
+        invalidate_record_map()
+        fresh_map = await _load_record_map()
+        return await _write(fresh_map.get(pid), fields, platform_id=pid)
 
 
 async def refresh_stock_values(db: AsyncSession, material_ids: list[str]) -> int:
@@ -678,27 +733,87 @@ def _fields_diff(current: dict[str, Any], expected: dict[str, Any]) -> bool:
 # ── service/stocktake 动账钩子（best-effort，绝不阻断主流程）──
 
 
-def hook_material_upserted(db: AsyncSession, material_id: UUID | str) -> None:
-    """物资增/改后即时同步（fire-and-forget：自管会话，失败只记日志）。
+def _schedule_after_commit(
+    db: AsyncSession | None,
+    coro_factory: Callable[[], Coroutine[Any, Any, None]],
+    *,
+    label: str,
+) -> None:
+    """在当前 DB 事务提交后再调度后台协程（避免独立会话读到未提交旧值）。
 
-    独立会话避免读到请求事务未提交态——延迟一拍（create_task 调度在当前
-    协程让出后），绝大多数场景请求已 commit；抢先场景由 30 分钟对账兜底。
+    - 事务回滚时取消调度（不向飞书推未生效改动）；
+    - 无活跃事务或测试 mock 会话时直接立即调度；
+    - 无运行事件循环时静默跳过并记告警（由定时对账兜底）。
     """
     import asyncio
+
+    from sqlalchemy import event
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.warning("[镜像] 无事件循环，跳过即时同步: %s", label)
+        return
+
+    def _fire() -> None:
+        if loop.is_closed():
+            return
+        loop.create_task(coro_factory())
+
+    sync_sess = getattr(db, "sync_session", None)
+    if sync_sess is not None and sync_sess.in_transaction():
+        cancelled = False
+
+        def _on_rollback(_sess: Any, _prev_tx: Any) -> None:
+            nonlocal cancelled
+            cancelled = True
+
+        def _on_commit(_sess: Any) -> None:
+            if not cancelled:
+                _fire()
+
+        event.listen(sync_sess, "after_soft_rollback", _on_rollback, once=True)
+        event.listen(sync_sess, "after_commit", _on_commit, once=True)
+        return
+
+    _fire()
+
+
+def hook_material_upserted(db: AsyncSession, material_id: UUID | str) -> None:
+    """物资增/改/删后即时同步（fire-and-forget：事务提交后独立会话执行，失败只记日志）。"""
+    pid = str(material_id)
 
     async def _run() -> None:
         from app.core.database import async_session_factory
 
         try:
             async with async_session_factory() as session:
-                await sync_material(session, material_id)
+                await sync_material(session, pid)
         except Exception:  # noqa: BLE001 — 镜像失败不影响平台主数据操作
             logger.warning(
-                "[镜像] 物资同步失败（对账兜底）: material_id=%s", material_id,
+                "[镜像] 物资实时同步失败（对账兜底）: material_id=%s", pid,
                 exc_info=True,
             )
 
-    try:
-        asyncio.get_running_loop().create_task(_run())
-    except RuntimeError:
-        logger.warning("[镜像] 无事件循环，跳过即时同步: %s", material_id)
+    _schedule_after_commit(db, _run, label=f"material:{pid}")
+
+
+hook_material_deleted = hook_material_upserted
+
+
+def hook_reconcile_mirror(db: AsyncSession | None) -> None:
+    """批量导入/回填编码提交后异步触发一次全量对账，避免苦等 30 分钟定时对账。"""
+
+    async def _run() -> None:
+        from app.core.database import async_session_factory
+
+        try:
+            async with async_session_factory() as session:
+                stats = await reconcile_mirror(session)
+                await session.commit()
+            if stats.get("created") or stats.get("updated") or stats.get("deleted"):
+                logger.info("[镜像] 批量导入后自动对账完成: %s", stats)
+        except Exception:  # noqa: BLE001 — 不影响主导入流程
+            logger.warning("[镜像] 批量导入后自动对账失败（定时任务兜底）", exc_info=True)
+
+    _schedule_after_commit(db, _run, label="reconcile_after_import")
