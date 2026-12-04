@@ -1,10 +1,35 @@
-"""从完整培训记录 .docx 中提取问答记录表题目，供一键导入共享题库。"""
+"""从 .docx 提取问答题目，供一键导入共享题库。
+
+自动识别两种板式：
+
+1. 培训记录表（表格式）：含「培训内容」信息表与 文件编号/考题/答案 问答记录表；
+2. 现场口头问答题库（段落式）：
+
+   第X部分　主题（N 题）
+   1．问：题干
+   考点：……
+   答（要点）：
+   · 要点一
+   · 要点二
+
+段落式中「第X部分」作为题目主题（subject），「考点」并入答案首行（【考点】…），
+要点逐条拼接；「附：」开头的附录段落与表格不参与解析。
+"""
 
 import re
 from pathlib import Path
 from typing import Any
 
 from docx import Document
+
+# 段落式题库的结构行
+_QUESTION_RE = re.compile(r"^\s*(\d+)\s*[．.]\s*问\s*[:：]\s*(.*?)\s*$")
+_EXAM_POINT_RE = re.compile(r"^\s*考点\s*[:：]\s*(.*?)\s*$")
+_ANSWER_HEADER_RE = re.compile(r"^\s*答\s*(?:[（(]要点[)）])?\s*[:：]\s*$")
+_PART_HEADER_RE = re.compile(r"^\s*第[一二三四五六七八九十百0-9]+\s*部分[　\s]*[:：]?\s*(.*?)\s*$")
+_PART_COUNT_SUFFIX_RE = re.compile(r"[（(]\s*\d+\s*题\s*[)）]\s*$")
+_APPENDIX_RE = re.compile(r"^\s*附\s*[:：]")
+_BULLET_RE = re.compile(r"^\s*[·•▪◦●＊*\-—]\s*(.*?)\s*$")
 
 
 def extract_subject(doc: Document) -> str:
@@ -39,7 +64,7 @@ def _is_data_terminator(row_cells: list[Any]) -> bool:
 
 
 def extract_questions(doc: Document) -> list[dict[str, Any]]:
-    """从 docx 的所有表格中提取问答题目。"""
+    """从 docx 的所有表格中提取问答题目（表格式培训记录板式）。"""
     results: list[dict[str, Any]] = []
 
     for table in doc.tables:
@@ -86,11 +111,96 @@ def extract_questions(doc: Document) -> list[dict[str, Any]]:
     return results
 
 
-def parse_training_record(file_bytes: bytes, filename: str = "") -> tuple[str, list[dict[str, Any]]]:
-    """解析完整培训记录 docx，返回 (培训主题, 题目列表)。"""
+def extract_paragraph_questions(doc: Document) -> list[dict[str, Any]]:
+    """从段落式问答题库中提取题目（含 考点 与逐条答案要点）。"""
+    questions: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    part_title = ""
+    in_answer = False
+    in_appendix = False
+
+    for para in doc.paragraphs:
+        text = para.text.strip()
+        if not text:
+            continue
+        if _APPENDIX_RE.match(text):
+            in_appendix = True
+            current = None
+            in_answer = False
+            continue
+        if in_appendix:
+            continue
+
+        m = _PART_HEADER_RE.match(text)
+        if m:
+            part_title = _PART_COUNT_SUFFIX_RE.sub("", m.group(1)).strip()
+            continue
+
+        m = _QUESTION_RE.match(text)
+        if m:
+            current = {
+                "file_no": None,
+                "question": m.group(2).strip(),
+                "exam_point": "",
+                "answer_lines": [],
+                "score": 10,
+                "subject": part_title or None,
+            }
+            questions.append(current)
+            in_answer = False
+            continue
+
+        if current is None:
+            # 题前的标题、使用说明等内容
+            continue
+
+        m = _EXAM_POINT_RE.match(text)
+        if m:
+            current["exam_point"] = m.group(1).strip()
+            in_answer = False
+            continue
+
+        if _ANSWER_HEADER_RE.match(text):
+            in_answer = True
+            continue
+
+        if in_answer:
+            bm = _BULLET_RE.match(text)
+            current["answer_lines"].append((bm.group(1) if bm else text).strip())
+
+    results: list[dict[str, Any]] = []
+    for q in questions:
+        parts: list[str] = []
+        if q["exam_point"]:
+            parts.append(f"【考点】{q['exam_point']}")
+        parts.extend(q["answer_lines"])
+        results.append({
+            "file_no": None,
+            "question": q["question"],
+            "answer": "\n".join(parts) or None,
+            "score": q["score"],
+            "subject": q["subject"],
+        })
+    return results
+
+
+def parse_qbank_docx(file_bytes: bytes, filename: str = "") -> tuple[str, list[dict[str, Any]]]:
+    """解析题库/培训记录 docx，返回 (主题, 题目列表)。表格式与段落式自动识别。"""
     from io import BytesIO
 
     doc = Document(BytesIO(file_bytes))
-    subject = extract_subject(doc) or Path(filename).stem
+    subject = extract_subject(doc)
     questions = extract_questions(doc)
+    if not questions:
+        questions = extract_paragraph_questions(doc)
+    if not subject:
+        # 段落式题库没有「培训内容」表：取文档首个非空段落作为主题
+        for para in doc.paragraphs:
+            if para.text.strip():
+                subject = para.text.strip()
+                break
+    subject = subject or Path(filename).stem
+    for q in questions:
+        if not q.get("subject"):
+            q["subject"] = subject
     return subject, questions

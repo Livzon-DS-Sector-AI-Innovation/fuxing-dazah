@@ -13,7 +13,6 @@
 - hr_offboarding.lead_warn_days_probation            试用期员工须提前天数，缺省 3。
 - hr_offboarding.clearance_items                     四部门清退事项清单（JSON：{"admin": [...], ...}），
   未配置或配置不可用时用需求列明的默认清单。
-- hr_offboarding.sms_template                        离职证明短信文案，占位符 {联系人}。
   系统只部署在公司内网，员工在手机上打不开本系统的链接，所以短信只做通知、不带签署链接。
 
 节点提醒走人事提醒框架的键（reminders.py / scheduled.py）：
@@ -45,18 +44,12 @@ KEY_CONTACT_INFO = "hr_offboarding.contact_info"
 KEY_LEAD_DAYS_RESIGNED = "hr_offboarding.lead_warn_days_resigned"
 KEY_LEAD_DAYS_PROBATION = "hr_offboarding.lead_warn_days_probation"
 KEY_CLEARANCE_ITEMS = "hr_offboarding.clearance_items"
-KEY_SMS_TEMPLATE = "hr_offboarding.sms_template"
 
 DEFAULT_DIRECTOR_LEVELS = "M5,M6,M7,M8"
 DEFAULT_DIRECTOR_MIN_LEVEL = 5
 DEFAULT_CONTACT_INFO = "人力资源部"
 DEFAULT_LEAD_DAYS_RESIGNED = 30
 DEFAULT_LEAD_DAYS_PROBATION = 3
-# 对齐公司现行短信样式的口吻（以人力资源部某位同事的名义）；员工到公司当面签收，不带链接
-DEFAULT_SMS_TEMPLATE = (
-    "你好，我是丽珠福兴人力资源部{联系人}，您的离职证明已经开具，"
-    "请您到人力资源部签收。"
-)
 
 _SETTING_KEYS = (
     KEY_RESIGN_CODE_STAFF,
@@ -69,7 +62,6 @@ _SETTING_KEYS = (
     KEY_LEAD_DAYS_RESIGNED,
     KEY_LEAD_DAYS_PROBATION,
     KEY_CLEARANCE_ITEMS,
-    KEY_SMS_TEMPLATE,
 )
 
 
@@ -166,12 +158,3 @@ def clearance_items(settings: dict[str, str]) -> dict[str, list[str]]:
         and (names := [str(name).strip() for name in raw[category] if str(name).strip()])
     }
     return normalized or default
-
-
-def sms_template(settings: dict[str, str]) -> str:
-    return settings.get(KEY_SMS_TEMPLATE, "").strip() or DEFAULT_SMS_TEMPLATE
-
-
-def render_sms_text(template: str, *, contact: str) -> str:
-    """短信文案：替换 {联系人} 占位符（模板里没写的占位符原样保留）。"""
-    return template.replace("{联系人}", contact)

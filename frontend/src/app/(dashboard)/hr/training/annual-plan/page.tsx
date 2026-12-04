@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useState, useMemo } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
-import { App, Card, Row, Col, Select, Input, Upload, Button, Space, Spin, Table, Popconfirm, Modal, Form, DatePicker, InputNumber, Tooltip } from 'antd'
+import { App, Card, Row, Col, Select, Input, Upload, Button, Space, Spin, Table, Popconfirm, Modal, Form, DatePicker, InputNumber, Tabs, Tooltip } from 'antd'
 import { UploadOutlined, SearchOutlined, ReloadOutlined, DeleteOutlined, ArrowLeftOutlined, BellOutlined, PlusOutlined } from '@ant-design/icons'
 import { logError } from '@/lib/hr'
 import { useDebounce } from '@/hooks/hr'
@@ -17,6 +17,7 @@ import {
   fetchSopDepartments,
   fetchTrainers,
 } from '@/actions/hr'
+import FactoryTrainingClient from '@/components/hr/FactoryTrainingClient'
 
 // ─── 列表视图：按部门卡片 ───
 function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange, onReload }: {
@@ -100,8 +101,10 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
         <div className="flex justify-center py-20"><Spin size="large" /></div>
       ) : (
         <>
-          {/* 厂级培训：固定卡片常显（无计划时点击进入创建） */}
-          <div className="mb-2 text-sm font-medium text-[var(--color-charcoal)]">厂级培训（全体员工，所有部门可见）</div>
+          {/* 厂级培训：固定卡片常显（无计划时点击进入创建）；两级口径见 /hr/training/factory */}
+          <div className="mb-2 text-sm font-medium text-[var(--color-charcoal)]">
+            厂级培训（一级集中培训 + 部门二级转训，所有部门可见）
+          </div>
           <Row gutter={[16, 16]} className="mb-6">
             <Col xs={24} sm={12} lg={8}>
               <Card hoverable className="h-full border-blue-300"
@@ -229,6 +232,7 @@ function PlanDetailView({ planId }: { planId: string }) {
   }
 
   const dept = planInfo?.dept || ''
+  const isFactoryPlan = dept === '厂级'
 
   const goToNotification = (record: any) => {
     const params = new URLSearchParams()
@@ -240,6 +244,12 @@ function PlanDetailView({ planId }: { planId: string }) {
     set('location', record.location)
     set('trainer', record.position_and_count)
     set('confirm_date', record.confirm_date)
+    // 厂级计划：带上计划与明细 ID——通知页据此取这条计划在「培训执行」发起的批次（一条明细=一场培训），
+    // 一级名单与二级转训登记用同一份；没发起执行时再按规则现算
+    if (isFactoryPlan) {
+      set('plan_id', planId)
+      set('plan_item_id', record.id)
+    }
     router.push(`/hr/training/notification?${params.toString()}`)
   }
 
@@ -271,38 +281,16 @@ function PlanDetailView({ planId }: { planId: string }) {
     },
   ]
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title={planInfo ? `${planInfo.dept} · ${planInfo.year}年度培训计划` : '年度培训计划'}
-        description={`共 ${items.length} 条明细`}
-        actions={
-          <Space>
-            <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => router.push('/hr/training/annual-plan')}>返回计划列表</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建计划</Button>
-          </Space>
-        }
-      />
-
-      <Table
-        dataSource={items}
-        rowKey="id"
-        loading={loading}
-        size="small"
-        scroll={{ x: 1050 }}
-        pagination={false}
-        columns={columns}
-      />
-
-      <Modal
-        title="新建培训计划"
-        open={createOpen}
-        onCancel={() => { setCreateOpen(false); createForm.resetFields() }}
-        onOk={handleCreate}
-        confirmLoading={creating}
-        okText="创建"
-        width={600}
-      >
+  const createModal = (
+    <Modal
+      title="新建培训计划"
+      open={createOpen}
+      onCancel={() => { setCreateOpen(false); createForm.resetFields() }}
+      onOk={handleCreate}
+      confirmLoading={creating}
+      okText="创建"
+      width={600}
+    >
         <Form form={createForm} layout="vertical" className="mt-4">
           <div className="grid grid-cols-2 gap-x-4">
             <Form.Item name="month" label="月份"><DatePicker picker="month" className="w-full" /></Form.Item>
@@ -330,7 +318,80 @@ function PlanDetailView({ planId }: { planId: string }) {
           <Form.Item name="notes" label="注意事项"><Input.TextArea rows={2} /></Form.Item>
           <Form.Item name="remarks" label="备注"><Input /></Form.Item>
         </Form>
-      </Modal>
+    </Modal>
+  )
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={planInfo ? `${planInfo.dept} · ${planInfo.year}年度培训计划` : '年度培训计划'}
+        description={`共 ${items.length} 条明细`}
+        actions={
+          <Space>
+            <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => router.push('/hr/training/annual-plan')}>返回计划列表</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建计划</Button>
+          </Space>
+        }
+      />
+
+      {/* 厂级计划：计划明细 + 培训执行（一级集中 + 部门二级转训）同页页签；
+          部门计划保持只有明细。批次按计划年份过滤。 */}
+      {isFactoryPlan ? (
+        <Tabs
+          defaultActiveKey="items"
+          items={[
+            {
+              key: 'items',
+              label: `计划明细（${items.length}）`,
+              children: (
+                <>
+                  <Table
+                    dataSource={items}
+                    rowKey="id"
+                    loading={loading}
+                    size="small"
+                    scroll={{ x: 1050 }}
+                    pagination={false}
+                    columns={columns}
+                  />
+                  {createModal}
+                </>
+              ),
+            },
+            {
+              key: 'factory',
+              label: '培训执行（一级 + 二级转训）',
+              children: planInfo ? (
+                <FactoryTrainingClient
+                  year={planInfo.year}
+                  embedded
+                  planItems={items.map((it: any) => ({
+                    id: it.id,
+                    month: it.month,
+                    content_and_textbook: it.content_and_textbook,
+                    training_method: it.training_method,
+                    confirm_date: it.confirm_date,
+                  }))}
+                />
+              ) : null,
+            },
+          ]}
+        />
+      ) : (
+        <>
+          <Table
+            dataSource={items}
+            rowKey="id"
+            loading={loading}
+            size="small"
+            scroll={{ x: 1050 }}
+            pagination={false}
+            columns={columns}
+          />
+          {createModal}
+        </>
+      )}
+
     </div>
   )
 }

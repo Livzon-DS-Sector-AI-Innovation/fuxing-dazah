@@ -190,6 +190,65 @@ class TestTrainingEvaluationEndpoint:
         res = await client.post("/api/v1/hr/training-evaluation", json={"subject": "测试培训"})
         assert res.status_code == 200, res.text
 
+    @staticmethod
+    def _docx_rows(data: bytes) -> list[list[str]]:
+        """评估表逐行的格子文字；合并单元格在 python-docx 里会按网格列重复，相邻重复只留一个。"""
+        from io import BytesIO
+
+        from docx import Document
+
+        rows = []
+        for row in Document(BytesIO(data)).tables[0].rows:
+            cells: list[str] = []
+            for cell in row.cells:
+                value = cell.text.strip()
+                if not cells or value != cells[-1]:
+                    cells.append(value)
+            rows.append(cells)
+        return rows
+
+    @pytest.mark.asyncio
+    async def test_post_training_stats_are_written(self, client):
+        """通知页「导出效果评估表」：页面上填的统计写进表格（应到/实到/优秀/合格 + 参与率合格率那句）。
+
+        业务场景：一级培训导出评估表时，名单 3 人到了 2 人、1 人优秀 1 人合格——
+        导出的表里这些数字要和页面预览一致，优秀/合格人数不能再是空白。
+        """
+        res = await client.post("/api/v1/hr/training-evaluation", json={
+            "subject": "数据完整性培训", "trainee_names": ["甲", "乙", "丙"],
+            "department": "厂级", "trainee_group": "一级培训参训人员",
+            "expected_count": 3, "actual_count": 2, "exam_count": 2,
+            "excellent_count": 1, "qualified_count": 1, "unqualified_count": 0,
+            "personal_leave": 1, "sick_leave": 0, "maternity_leave": 0,
+            "participation_rate": "67%", "pass_rate": "100%",
+        })
+        assert res.status_code == 200, res.text
+        rows = self._docx_rows(res.content)
+        joined = "\n".join("|".join(r) for r in rows)
+        assert "「厂级」一级培训参训人员（3人）" in joined
+        assert "参与率67%" in joined and "合格率100%" in joined
+
+        def row_starting(label: str) -> list[str]:
+            return next(r for r in rows if any(c.startswith(label) for c in r))
+
+        attend = row_starting("应到人数")
+        assert attend[attend.index(next(c for c in attend if c.startswith("应到人数"))) + 1] == "3"
+        assert attend[attend.index(next(c for c in attend if c.startswith("实到人数"))) + 1] == "2"
+        result = row_starting("考核结果")
+        assert result[result.index(next(c for c in result if c.startswith("优"))) + 1] == "1"
+        assert result[result.index(next(c for c in result if c.startswith("合格"))) + 1] == "1"
+
+    @pytest.mark.asyncio
+    async def test_without_stats_the_statistics_area_stays_blank(self, client):
+        """不传统计（旧调用方只传培训信息）：应到/实到/优秀这些格子保持空白，不写 0 也不写评价句。"""
+        res = await client.post("/api/v1/hr/training-evaluation", json={"subject": "测试培训"})
+        assert res.status_code == 200, res.text
+        joined = "\n".join("|".join(r) for r in self._docx_rows(res.content))
+        assert "参与率" not in joined
+        attend = next(r for r in self._docx_rows(res.content) if any(c.startswith("应到人数") for c in r))
+        idx = next(i for i, c in enumerate(attend) if c.startswith("应到人数"))
+        assert attend[idx + 1] == ""          # 应到人数留空
+
 
 class TestSopBatchMaterials:
     @pytest.mark.asyncio

@@ -36,6 +36,7 @@ from app.modules.hr.labor_contract.models import (
 )
 from app.modules.hr.labor_contract.routes import _ensure_in_scope, _list_scope
 from app.modules.hr.models import DepartureRecord, Employee
+from tests.modules.hr.zip_fixtures import make_zip_unflagged
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
@@ -566,6 +567,38 @@ async def test_batch_import_precheck_and_commit(db_session, client):
         assert [c["id"] for c in options[0]["contracts"]] == [str(first.id)]
     finally:
         await _cleanup(db_session, [first.id, second.id, built_id], keys=staged_keys)
+
+
+@pytest.mark.asyncio
+async def test_batch_import_mac_zip_matches_manifest(db_session, client):
+    """访达「压缩」打的包：中文文件名是不带标记的 UTF-8。清单里写的中文文件名须能对上 ZIP 成员并按清单
+    挂接——文件名乱码时对不上清单、又没有工号数字段，会整批「未识别到工号」；__MACOSX 伴生文件不计入。"""
+    employee = await _employee(db_session)
+    contract = await _contract(db_session, employee)
+    staged_keys: list[str] = []
+    try:
+        scan_name = f"子目录/{employee.name}.pdf"
+        zip_bytes = make_zip_unflagged({
+            "清单.xlsx".encode(): _xlsx(
+                ["工号", "签订次数", "文件名", "备注"],
+                [[employee.employee_number, "", scan_name, "清单行"]],
+            ),
+            scan_name.encode(): PDF,
+            f"__MACOSX/._{employee.name}.pdf".encode(): b"\x00\x05\x16\x07",
+        })
+        res = await client.post(
+            f"{API}/labor-contracts-archive/batch-import/precheck",
+            files={"file": ("scans.zip", zip_bytes, "application/zip")},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()["data"]
+        staged_keys.extend(r["storage_key"] for r in body["rows"] if r["storage_key"])
+        assert [r["filename"] for r in body["rows"]] == [scan_name]
+        row = body["rows"][0]
+        assert row["status"] == "ok" and row["remark"] == "清单行"
+        assert row["contract"]["id"] == str(contract.id)
+    finally:
+        await _cleanup(db_session, [contract.id], keys=staged_keys)
 
 
 @pytest.mark.asyncio

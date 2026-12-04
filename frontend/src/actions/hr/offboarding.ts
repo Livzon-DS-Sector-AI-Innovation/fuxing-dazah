@@ -173,7 +173,7 @@ export async function issueOffboardingCertificate(
   return res
 }
 
-/** 送达阶段补发邮件（附证明 PDF）；只登记短信不走这里（见 registerOffboardingSms） */
+/** 送达阶段补发邮件（附证明 PDF） */
 export async function resendOffboardingDelivery(
   id: string,
   payload: { mail_recipient?: string } = {},
@@ -186,15 +186,6 @@ export async function resendOffboardingDelivery(
   })
 }
 
-/** 登记短信已发送：短信通道未接服务商，HR 复制文案用手机 / 飞书发出后登记号码与时间 */
-export async function registerOffboardingSms(id: string, phone: string) {
-  return fetchHrApi(`/hr/offboarding-cases/${id}/resend-delivery`, {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ sms_phone: phone }),
-    errorMessage: '登记短信失败',
-  })
-}
 
 /** HR 手动发起清退交接飞书审批（没到建议发起日但需要提前办时） */
 export async function submitOffboardingClearance(id: string): Promise<{ code: number; message: string; data: OffboardingCase }> {

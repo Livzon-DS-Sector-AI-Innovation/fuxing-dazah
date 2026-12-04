@@ -27,7 +27,6 @@ const KEYS = {
   leadResigned: 'hr_offboarding.lead_warn_days_resigned',
   leadProbation: 'hr_offboarding.lead_warn_days_probation',
   clearanceItems: 'hr_offboarding.clearance_items',
-  smsTemplate: 'hr_offboarding.sms_template',
   leadEnabled: 'hr_reminder.offboarding_lead.enabled',
   leadReceivers: 'hr_reminder.offboarding_lead.open_ids',
   leadAhead: 'hr_reminder.offboarding_lead.days_ahead',
@@ -48,9 +47,6 @@ const CLEARANCE_DEFAULTS: Record<ClearanceCategory, string> = {
   hr: '社保医保公积金\n厂牌考勤卡\n培训费\n违约金\n工资结算至',
   work: '业务往来\n考勤统计\n劳保用品\n工作服\n岗位技术资料',
 }
-// 短信只做通知、不带链接（员工在手机上打不开本系统的链接）
-const DEFAULT_SMS_TEMPLATE =
-  '你好，我是丽珠福兴人力资源部{联系人}，您的离职证明已经开具，请您到人力资源部签收。'
 
 type TestKind = 'offboarding_lead' | 'offboarding_clearance_due'
 const TEST_LABEL: Record<TestKind, string> = {
@@ -71,7 +67,6 @@ interface FormValues {
   lead_warn_days_resigned: number | null
   lead_warn_days_probation: number | null
   clearance_items: ClearanceItemsText
-  sms_template: string
   lead_enabled: boolean
   lead_receivers: string[]
   lead_days_ahead: number | null
@@ -150,7 +145,6 @@ export default function OffboardingSettingsCard() {
           lead_warn_days_resigned: positiveInt(kv[KEYS.leadResigned], DEFAULTS.resigned),
           lead_warn_days_probation: positiveInt(kv[KEYS.leadProbation], DEFAULTS.probation),
           clearance_items: parseClearanceItems(kv[KEYS.clearanceItems]),
-          sms_template: text(KEYS.smsTemplate),
           lead_enabled: text(KEYS.leadEnabled) !== 'false',
           lead_receivers: splitReceivers(kv[KEYS.leadReceivers]),
           lead_days_ahead: positiveInt(kv[KEYS.leadAhead], DEFAULTS.leadAhead),
@@ -182,7 +176,6 @@ export default function OffboardingSettingsCard() {
         [KEYS.leadResigned]: String(values.lead_warn_days_resigned ?? DEFAULTS.resigned),
         [KEYS.leadProbation]: String(values.lead_warn_days_probation ?? DEFAULTS.probation),
         [KEYS.clearanceItems]: serializeClearanceItems(values.clearance_items),
-        [KEYS.smsTemplate]: values.sms_template.trim(),
         [KEYS.leadEnabled]: values.lead_enabled ? 'true' : 'false',
         [KEYS.leadReceivers]: values.lead_receivers.join(','),
         [KEYS.leadAhead]: String(values.lead_days_ahead ?? DEFAULTS.leadAhead),
@@ -337,18 +330,10 @@ export default function OffboardingSettingsCard() {
           <Form.Item
             name="contact_info"
             label="联系人"
-            extra="写在员工通知和短信里，填具体的人名，如「王琳」；留空只显示「人力资源部」"
+            extra="写在员工通知里，填具体的人名，如「王琳」；留空只显示「人力资源部」"
           >
             <Input maxLength={64} placeholder="王琳" allowClear />
           </Form.Item>
-          <Form.Item
-            name="sms_template"
-            label="离职证明短信文案"
-            extra="短信需要 HR 复制后用手机或飞书发出，只做通知。占位符 {联系人} 会换成上面的联系人；留空用下面的默认文案"
-          >
-            <Input.TextArea rows={3} maxLength={300} placeholder={DEFAULT_SMS_TEMPLATE} allowClear />
-          </Form.Item>
-
           <Divider titlePlacement="left">通知</Divider>
           <Form.Item
             name="hr_copy_open_ids"

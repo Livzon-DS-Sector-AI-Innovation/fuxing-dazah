@@ -9,22 +9,26 @@ export async function fetchProbationReviews(status?: string): Promise<{ data: Pr
   return fetchHrApi(`/hr/probation-reviews${qs}`, { errorMessage: '获取转正评估失败' })
 }
 
-/** 发起转正评估：三级审批（直属上级→部门经理→分管领导），审批人自动解析 */
-export async function createProbationReview(employeeId: string): Promise<{
+/** 推送「请发起转正申请」通知卡片给员工本人（员工在飞书审批里发起转正申请） */
+export async function notifyProbationStart(employeeId: string): Promise<{
   code: number; message: string
 }> {
-  return fetchHrApi('/hr/probation-reviews', {
+  return fetchHrApi(`/hr/employees/${employeeId}/notify-probation-start`, {
     method: 'POST',
-    body: JSON.stringify({ employee_id: employeeId }),
-    errorMessage: '发起转正评估失败',
+    errorMessage: '推送转正发起通知失败',
   })
 }
 
-/** HR 确认生效（兜底：源表回写失败重试 / 线下沟通完毕直接生效） */
-export async function finalizeProbationReview(id: string, hrNote?: string): Promise<{ code: number; message: string }> {
+/**
+ * HR 确认生效（兜底：源表回写失败重试 / 线下沟通完毕直接生效）。
+ * 「建议延长待HR处理」的记录必须传 action：extend 按建议延长 / approve 按通过生效。
+ */
+export async function finalizeProbationReview(
+  id: string, hrNote?: string, action?: 'extend' | 'approve',
+): Promise<{ code: number; message: string }> {
   return fetchHrApi(`/hr/probation-reviews/${id}/finalize`, {
     method: 'POST',
-    body: JSON.stringify({ hr_note: hrNote || null }),
+    body: JSON.stringify({ hr_note: hrNote || null, action: action ?? null }),
     errorMessage: '确认失败',
   })
 }

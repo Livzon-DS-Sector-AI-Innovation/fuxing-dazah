@@ -36,6 +36,7 @@ from app.modules.hr.evaluation_document_generator import (
 from app.modules.hr.interview_routes import router as interview_router
 from app.modules.hr.resume_screening_routes import router as resume_screening_router
 from app.modules.hr.job_requirement_routes import router as job_requirement_router
+from app.modules.hr.recruitment_position_info_routes import router as recruitment_position_info_router
 from app.modules.hr.employee_info_collection_routes import router as employee_info_collection_router
 from app.modules.hr.employee_certificate_routes import router as employee_certificate_router
 from app.modules.hr.labor_contract.archive_routes import router as labor_contract_archive_router
@@ -108,6 +109,7 @@ from app.modules.hr.service import (
 )
 from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
 from app.modules.hr.sop_training_routes import router as sop_training_router
+from app.modules.hr.factory_training_routes import router as factory_training_router
 from app.modules.hr.system_settings_routes import router as system_settings_router
 from app.modules.hr.title_review.routes import router as title_review_router
 from app.modules.hr.training_template_routes import router as training_template_router
@@ -127,6 +129,7 @@ router.include_router(headcount_router)
 router.include_router(interview_router)
 router.include_router(resume_screening_router)
 router.include_router(job_requirement_router)
+router.include_router(recruitment_position_info_router)
 router.include_router(employee_info_collection_router)
 router.include_router(employee_certificate_router)
 router.include_router(labor_contract_router)
@@ -138,6 +141,7 @@ router.include_router(probation_router)
 router.include_router(analysis_router)
 router.include_router(sop_training_router)
 router.include_router(training_template_router)
+router.include_router(factory_training_router)
 router.include_router(title_review_router)
 router.include_router(employee_sync_router)
 router.include_router(reminder_router)
@@ -1937,24 +1941,43 @@ async def list_employee_varieties(
     return success_response(data=sorted(varieties))
 
 
-async def _query_leave_counts(session: AsyncSession, department: str) -> tuple[int, int]:
+async def _query_leave_counts(
+    session: AsyncSession,
+    department: str,
+    employee_numbers: list[str] | None = None,
+) -> tuple[int, int]:
     """统计部门病假/产假人数（无则 0），供通知/签到表人数栏展示。
 
     人员口径 = 培训人员名单（脱敏独立数据集），只认体现部门；
     「厂级」= 全厂培训，取写了真实体现部门的人（「未分类」不是体现部门、不算）。
+    employee_numbers 提供时只统计名单内的人——厂级一级培训的应出席名单是
+    合成名单（勾选部门全员+三角色），按全厂统计口径不再适用。
     """
     sick = maternity = 0
     try:
-        result = await session.execute(
-            text(
-                "SELECT status, count(*) FROM hr.training_roster_profiles "
-                "WHERE ((:dept = '厂级' AND department IS NOT NULL "
-                "AND department NOT IN ('', '未分类')) OR department = :dept) "
-                "AND is_deleted = false "
-                "AND status IN ('病假', '产假') GROUP BY status"
-            ),
-            {"dept": department},
-        )
+        if employee_numbers:
+            from app.modules.hr.models import TrainingRosterProfile
+
+            result = await session.execute(
+                select(TrainingRosterProfile.status, func.count())
+                .where(
+                    TrainingRosterProfile.is_deleted == False,  # noqa: E712
+                    TrainingRosterProfile.employee_number.in_(employee_numbers),
+                    TrainingRosterProfile.status.in_(("病假", "产假")),
+                )
+                .group_by(TrainingRosterProfile.status)
+            )
+        else:
+            result = await session.execute(
+                text(
+                    "SELECT status, count(*) FROM hr.training_roster_profiles "
+                    "WHERE ((:dept = '厂级' AND department IS NOT NULL "
+                    "AND department NOT IN ('', '未分类')) OR department = :dept) "
+                    "AND is_deleted = false "
+                    "AND status IN ('病假', '产假') GROUP BY status"
+                ),
+                {"dept": department},
+            )
         for row in result.fetchall():
             if row[0] == "病假":
                 sick = row[1]
@@ -1974,7 +1997,9 @@ async def export_training_sign_in_sheet(
 
     超过一页（20人）时自动分页，所有页面合并在一个 docx 中。
     """
-    sick, maternity = await _query_leave_counts(session, payload.department)
+    sick, maternity = await _query_leave_counts(
+        session, payload.department, employee_numbers=payload.employee_numbers or None
+    )
     payload.sick_count = sick
     payload.maternity_count = maternity
     safe_date = str(payload.training_date).replace("-", "")
@@ -2039,7 +2064,9 @@ async def export_training_notification(
     session: AsyncSession = Depends(get_db),
 ):
     """根据填写的培训信息生成培训通知 Word 文档。培训台账需通过「添加到培训台账」按钮手动录入。"""
-    sick, maternity = await _query_leave_counts(session, payload.department)
+    sick, maternity = await _query_leave_counts(
+        session, payload.department, employee_numbers=payload.employee_numbers or None
+    )
     payload.sick_count = sick
     payload.maternity_count = maternity
     try:
@@ -2452,13 +2479,23 @@ async def delete_department(
 async def list_positions(
     department: str | None = Query(None, description="部门名称筛选"),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """返回职位列表，可按部门筛选，包含关联的培训大类。"""
+    """返回职位列表，可按部门筛选，包含关联的培训大类（受限用户仅见授权部门）。"""
     from app.modules.hr.models import HrPosition, PositionTraining
 
-    q = select(HrPosition).where(HrPosition.is_deleted == False)
+    q = select(HrPosition).where(HrPosition.is_deleted.is_(False))
     if department:
         q = q.where(HrPosition.department == department)
+    elif not hr_scope.is_unrestricted:
+        # 数据范围收敛：受限用户只看到授权部门的岗位（否则岗位管理页
+        # 能浏览全公司岗位/编制，写操作却被 403）
+        if hr_scope.scoped_departments:
+            q = q.where(HrPosition.department.in_(hr_scope.scoped_departments))
+        elif hr_scope.department:
+            q = q.where(HrPosition.department == hr_scope.department)
+        else:
+            q = q.where(HrPosition.id.is_(None))  # self_only 等无部门口径：空列表
     q = q.order_by(HrPosition.sort_order)
 
     result = await session.execute(q)
@@ -2511,6 +2548,18 @@ async def create_position(
     hr_scope.ensure_dept_writable([payload.department])
     from app.modules.hr.models import HrPosition
 
+    # 服务端唯一性校验：客户端校验基于过期列表，两个管理员并发/删除后重建
+    # 都可能产生第二行活跃同名岗位，按名删除/改编制会 MultipleResultsFound
+    existing = (await session.execute(
+        select(HrPosition).where(
+            HrPosition.department == payload.department,
+            HrPosition.name == payload.name,
+            HrPosition.is_deleted == False,  # noqa: E712
+        )
+    )).scalars().first()
+    if existing:
+        raise HTTPException(409, "该部门下已存在同名职位")
+
     pos = HrPosition(department=payload.department, name=payload.name, headcount=payload.headcount)
     session.add(pos)
     await session.flush()
@@ -2533,19 +2582,23 @@ async def update_position_headcount(
     hr_scope.ensure_dept_writable([department])
     from app.modules.hr.models import HrPosition
 
-    pos = (await session.execute(
+    # 历史数据可能存在重复活跃行：全部行统一更新（只改任意一行会让
+    # 岗位管理页按 id 分行展示的重复行出现「改了 A 行刷新看 B 行变了」）
+    positions = (await session.execute(
         select(HrPosition).where(
             HrPosition.department == department,
             HrPosition.name == position_name,
-            HrPosition.is_deleted == False,
+            HrPosition.is_deleted == False,  # noqa: E712  # noqa: E712
         )
-    )).scalar_one_or_none()
-    if not pos:
+    )).scalars().all()
+    if not positions:
         raise HTTPException(404, "职位不存在")
-    pos.headcount = payload.headcount
+    for pos in positions:
+        pos.headcount = payload.headcount
     await session.flush()
+    first = positions[0]
     return success_response(
-        data={"department": pos.department, "name": pos.name, "headcount": pos.headcount},
+        data={"department": first.department, "name": first.name, "headcount": first.headcount},
         message="编制人数已更新",
     )
 
@@ -2561,14 +2614,16 @@ async def delete_position_by_name(
     hr_scope.ensure_dept_writable([department])
     from app.modules.hr.models import HrPosition
 
-    pos = (await session.execute(
+    # 历史数据可能存在重复活跃行：全部软删（关联清理本来就是按名全量），
+    # 不用 scalar_one_or_none 以免 MultipleResultsFound 500
+    positions = (await session.execute(
         select(HrPosition).where(
             HrPosition.department == department,
             HrPosition.name == position_name,
-            HrPosition.is_deleted == False,
+            HrPosition.is_deleted == False,  # noqa: E712
         )
-    )).scalar_one_or_none()
-    if not pos:
+    )).scalars().all()
+    if not positions:
         raise HTTPException(404, "职位不存在")
     # 软删除职位及关联培训内容（不做物理删除，保留历史可恢复）
     await session.execute(
@@ -2579,7 +2634,8 @@ async def delete_position_by_name(
         text("UPDATE hr.sop_catalog SET is_deleted = true WHERE department = :d AND position_name = :p AND is_deleted = false"),
         {"d": department, "p": position_name},
     )
-    pos.is_deleted = True
+    for pos in positions:
+        pos.is_deleted = True
     await session.flush()
     return success_response(message="删除成功")
 
@@ -3769,12 +3825,12 @@ async def delete_question_bank_item(
     return success_response(message="已删除")
 
 
-@router.post("/question-bank/import-docx", summary="从培训记录 docx 导入题库")
+@router.post("/question-bank/import-docx", summary="从培训记录/问答题库 docx 导入题库")
 async def qbank_import_docx(
     file: UploadFile,
     session: AsyncSession = Depends(get_db),
 ):
-    """上传培训记录 .docx，自动提取问答题目并导入题库。"""
+    """上传 .docx（培训记录表或段落式问答题库），自动提取问答题目并导入题库。"""
     if not file.filename or not file.filename.endswith(".docx"):
         raise HTTPException(400, "仅支持 .docx 格式")
     try:
@@ -3782,28 +3838,28 @@ async def qbank_import_docx(
     except Exception:
         raise HTTPException(400, "读取文件失败")
 
-    from app.modules.hr.qa_docx_importer import parse_training_record
+    from app.modules.hr.qa_docx_importer import parse_qbank_docx
 
     try:
-        subject, questions = parse_training_record(content, file.filename or "")
+        subject, questions = parse_qbank_docx(content, file.filename or "")
     except Exception as e:
         raise HTTPException(400, f"解析文档失败: {e}")
 
     if not questions:
-        raise HTTPException(400, "未从文档中提取到问答题目，请确认文件包含问答记录表")
+        raise HTTPException(400, "未从文档中提取到问答题目，请确认文件为培训记录表或问答题库格式")
 
     imported = 0
     for q in questions:
-        # 检查去重：同 file_no + question
+        # 检查去重：同 file_no + question（file_no 为空时用 IS NOT DISTINCT FROM 匹配 NULL）
         existing = (await session.execute(
-            text("SELECT 1 FROM hr.question_bank WHERE file_no = :fn AND question = :q AND is_deleted = false"),
+            text("SELECT 1 FROM hr.question_bank WHERE file_no IS NOT DISTINCT FROM :fn AND question = :q AND is_deleted = false"),
             {"fn": q["file_no"], "q": q["question"]},
         )).first()
         if existing:
             continue
         await session.execute(
-            text("INSERT INTO hr.question_bank (id, file_no, question, answer, score, source) VALUES (gen_random_uuid(), :fn, :q, :a, :s, :src)"),
-            {"fn": q["file_no"], "q": q["question"], "a": q["answer"], "s": q["score"], "src": "docx_import"},
+            text("INSERT INTO hr.question_bank (id, file_no, question, answer, score, subject, source) VALUES (gen_random_uuid(), :fn, :q, :a, :s, :subj, :src)"),
+            {"fn": q["file_no"], "q": q["question"], "a": q["answer"], "s": q["score"], "subj": q.get("subject"), "src": "docx_import"},
         )
         imported += 1
 
@@ -5739,6 +5795,7 @@ async def list_dept_training_personnel(
                 DeptTrainingPersonnel.display_department.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.training_admin.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.department_head.ilike(f"%{keyword}%"),
+                DeptTrainingPersonnel.safety_officer.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.level1_trainer.ilike(f"%{keyword}%"),
             )
         )
@@ -5747,6 +5804,7 @@ async def list_dept_training_personnel(
                 DeptTrainingPersonnel.display_department.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.training_admin.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.department_head.ilike(f"%{keyword}%"),
+                DeptTrainingPersonnel.safety_officer.ilike(f"%{keyword}%"),
                 DeptTrainingPersonnel.level1_trainer.ilike(f"%{keyword}%"),
             )
         )
@@ -5774,6 +5832,7 @@ class DeptTrainingPersonnelCreateBody(BaseModel):
     department: str
     training_admin: str | None = None
     department_head: str | None = None
+    safety_officer: str | None = None
     level1_trainer: str | None = None
 
 
@@ -5849,6 +5908,36 @@ async def delete_dept_training_personnel(
     return success_response(message="删除成功")
 
 
+def _map_dept_personnel_columns(header_row: tuple) -> dict[str, int] | None:
+    """按表头文字识别部门培训人员表的列序，返回 {字段名: 列下标}。
+
+    兼容两种列序：完整模板（含部门/培训管理员）与三角色简表
+    （序号/体现部门/品种/安全员/部门负责人/一级培训师，部门缺省取体现部门）。
+    「部门」「负责人」只做整词匹配，避免吃掉「体现部门」「部门负责人」；
+    识别不出体现部门列则返回 None，由调用方走旧版位置式解析兜底。
+    """
+    field_by_header = {
+        "体现部门": "display_department",
+        "品种": "variety",
+        "部门": "department",
+        "培训管理员": "training_admin",
+        "安全员": "safety_officer",
+        "部门负责人": "department_head",
+        "负责人": "department_head",
+        "一级培训师": "level1_trainer",
+        "培训师": "level1_trainer",
+    }
+    by_field: dict[str, int] = {}
+    for idx, cell in enumerate(header_row or ()):
+        text_value = str(cell).strip() if cell is not None else ""
+        field = field_by_header.get(text_value)
+        if field:
+            by_field.setdefault(field, idx)
+    if "display_department" in by_field:
+        return by_field
+    return None
+
+
 @router.post("/dept-training-personnel/upload", summary="上传部门培训人员表")
 async def upload_dept_training_personnel(
     file: UploadFile,
@@ -5863,18 +5952,33 @@ async def upload_dept_training_personnel(
         content = await file.read()
         from app.modules.hr.xlsx_utils import read_first_sheet_rows
 
-        rows = read_first_sheet_rows(content)[1:]  # skip header
+        all_rows = read_first_sheet_rows(content)
+        if not all_rows:
+            raise HTTPException(400, "上传文件没有数据行")
+
+        colmap = _map_dept_personnel_columns(all_rows[0])
+        rows = all_rows[1:]  # 首行是表头（可识别与否都跳过）
+        if colmap is None:
+            # 旧版位置式格式兜底：表头不可识别，row[1..6]=体现部门/品种/部门/培训管理员/负责人/一级培训师
+            colmap = {"display_department": 1, "variety": 2, "department": 3,
+                      "training_admin": 4, "department_head": 5, "level1_trainer": 6}
 
         created = 0
         updated = 0
         skipped = 0
 
+        def _cell(row: tuple, idx: int | None) -> str | None:
+            if idx is None or len(row) <= idx or row[idx] is None:
+                return None
+            value = str(row[idx]).strip()
+            return value or None
+
         for row in rows:
-            display_dept = str(row[1]).strip() if row[1] else None
+            display_dept = _cell(row, colmap.get("display_department"))
             if not display_dept:
                 continue
-            variety = str(row[2]).strip() if len(row) > 2 and row[2] else None
-            department = str(row[3]).strip() if len(row) > 3 and row[3] else display_dept
+            variety = _cell(row, colmap.get("variety"))
+            department = _cell(row, colmap.get("department")) or display_dept
             # 本部门数据范围：非本部门行跳过
             if not hr_scope.is_unrestricted:
                 try:
@@ -5882,9 +5986,10 @@ async def upload_dept_training_personnel(
                 except Exception:
                     skipped += 1
                     continue
-            training_admin = str(row[4]).strip() if len(row) > 4 and row[4] else None
-            department_head = str(row[5]).strip() if len(row) > 5 and row[5] else None
-            level1_trainer = str(row[6]).strip() if len(row) > 6 and row[6] else None
+            training_admin = _cell(row, colmap.get("training_admin"))
+            department_head = _cell(row, colmap.get("department_head"))
+            safety_officer = _cell(row, colmap.get("safety_officer"))
+            level1_trainer = _cell(row, colmap.get("level1_trainer"))
 
             from app.modules.hr.models import DeptTrainingPersonnel
 
@@ -5904,6 +6009,7 @@ async def upload_dept_training_personnel(
                 existing.department = department
                 existing.training_admin = training_admin
                 existing.department_head = department_head
+                existing.safety_officer = safety_officer
                 existing.level1_trainer = level1_trainer
                 updated += 1
             else:
@@ -5913,6 +6019,7 @@ async def upload_dept_training_personnel(
                     department=department,
                     training_admin=training_admin,
                     department_head=department_head,
+                    safety_officer=safety_officer,
                     level1_trainer=level1_trainer,
                 )
                 session.add(t)
@@ -5937,6 +6044,7 @@ async def upload_dept_training_personnel(
 async def delete_sop_catalog_item(
     item_id: UUID,
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
     from app.modules.hr.models import SopCatalog
     item = (await session.execute(
@@ -5944,21 +6052,27 @@ async def delete_sop_catalog_item(
     )).scalar_one_or_none()
     if not item:
         raise HTTPException(404, "SOP条目不存在")
+    # 数据范围：删除会连带软删同部门岗位培训行，先校验条目部门在授权范围内
+    hr_scope.ensure_dept_writable([item.department])
     # 软删除目录条目；仅软删除与该条目直接关联的岗位培训行（按 SOP 编号/文件名匹配），
     # 不动手工维护的同岗位其他培训内容
     from app.modules.hr.models import PositionTraining
-    pt_conds = [PositionTraining.department == item.department]
-    if item.position_name:
-        pt_conds.append(PositionTraining.position_name == item.position_name)
-    if item.sop_number:
-        pt_conds.append(PositionTraining.sop_number == item.sop_number)
-    elif item.file_name:
-        pt_conds.append(PositionTraining.file_name == item.file_name)
-    linked = (await session.execute(
-        select(PositionTraining).where(
-            *pt_conds, PositionTraining.is_deleted == False  # noqa: E712
-        )
-    )).scalars().all()
+    linked: list = []
+    if item.sop_number or item.file_name:
+        # 两个标识都为空时不联动删除：按部门（+岗位）退化匹配会把
+        # 该部门下全部手工维护的岗位培训行误删
+        pt_conds = [PositionTraining.department == item.department]
+        if item.position_name:
+            pt_conds.append(PositionTraining.position_name == item.position_name)
+        if item.sop_number:
+            pt_conds.append(PositionTraining.sop_number == item.sop_number)
+        else:
+            pt_conds.append(PositionTraining.file_name == item.file_name)
+        linked = (await session.execute(
+            select(PositionTraining).where(
+                *pt_conds, PositionTraining.is_deleted == False  # noqa: E712
+            )
+        )).scalars().all()
     for pt in linked:
         pt.is_deleted = True
     item.is_deleted = True
@@ -5994,12 +6108,21 @@ async def list_sop_catalog(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
     from app.core.response import paginated_response
     from app.modules.hr.models import SopCatalog
 
     query = select(SopCatalog).where(SopCatalog.is_deleted == False)
     count_q = select(func.count()).select_from(SopCatalog).where(SopCatalog.is_deleted == False)
+    # 数据范围：范围受限的培训管理员只看到授权部门的目录（与删除/上传同口径）
+    if not hr_scope.is_unrestricted:
+        if not hr_scope.scoped_departments:
+            return paginated_response(data=[], page=page, page_size=page_size, total=0)
+        if department and department not in hr_scope.scoped_departments:
+            raise ForbiddenException("数据范围限制：仅可查看授权部门")
+        query = query.where(SopCatalog.department.in_(hr_scope.scoped_departments))
+        count_q = count_q.where(SopCatalog.department.in_(hr_scope.scoped_departments))
     if department:
         query = query.where(SopCatalog.department == department)
         count_q = count_q.where(SopCatalog.department == department)
@@ -6011,7 +6134,14 @@ async def list_sop_catalog(
         count_q = count_q.where(SopCatalog.file_name.ilike(f"%{keyword}%"))
 
     total = (await session.execute(count_q)).scalar() or 0
-    rows = (await session.execute(query.order_by(SopCatalog.category, SopCatalog.file_name).offset((page - 1) * page_size).limit(page_size))).scalars().all()
+    # 排序必须落到唯一键上：类别、文件名称两列大量并列，只按它们排序时分页结果不稳定——
+    # 并列行每次查询先后不同，OFFSET 翻页会漏行、重行（本地库 3011 条实测只翻出 2919 条不重复）
+    rows = (await session.execute(
+        query.order_by(
+            SopCatalog.category, SopCatalog.file_name,
+            SopCatalog.department, SopCatalog.position_name, SopCatalog.id,
+        ).offset((page - 1) * page_size).limit(page_size)
+    )).scalars().all()
 
     return paginated_response(
         data=[SopCatalogResponse.model_validate(r).model_dump(mode="json") for r in rows],
@@ -6022,16 +6152,22 @@ async def list_sop_catalog(
 @router.get("/sop-catalog/departments", summary="SOP目录部门列表")
 async def list_sop_catalog_departments(
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """返回 SOP 目录中所有不重复的部门名称。"""
+    """返回 SOP 目录中所有不重复的部门名称（范围受限用户只返回授权部门）。"""
     from app.modules.hr.models import SopCatalog
 
-    result = await session.execute(
+    stmt = (
         select(SopCatalog.department)
         .where(SopCatalog.is_deleted == False, SopCatalog.department.isnot(None))
         .distinct()
         .order_by(SopCatalog.department)
     )
+    if not hr_scope.is_unrestricted:
+        if not hr_scope.scoped_departments:
+            return success_response(data=[])
+        stmt = stmt.where(SopCatalog.department.in_(hr_scope.scoped_departments))
+    result = await session.execute(stmt)
     departments = [row[0] for row in result.all()]
     return success_response(data=departments)
 
@@ -6040,8 +6176,9 @@ async def list_sop_catalog_departments(
 async def list_sop_catalog_categories(
     department: str | None = Query(None, description="按部门筛选"),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """返回 SOP 目录中所有不重复的分类名称，可按部门筛选。"""
+    """返回 SOP 目录中所有不重复的分类名称，可按部门筛选（范围受限用户只返回授权部门）。"""
     from app.modules.hr.models import SopCatalog
 
     stmt = (
@@ -6050,11 +6187,44 @@ async def list_sop_catalog_categories(
         .distinct()
         .order_by(SopCatalog.category)
     )
+    if not hr_scope.is_unrestricted:
+        if not hr_scope.scoped_departments:
+            return success_response(data=[])
+        if department and department not in hr_scope.scoped_departments:
+            raise ForbiddenException("数据范围限制：仅可查看授权部门")
+        stmt = stmt.where(SopCatalog.department.in_(hr_scope.scoped_departments))
     if department:
         stmt = stmt.where(SopCatalog.department == department)
     result = await session.execute(stmt)
     categories = [row[0] for row in result.all()]
     return success_response(data=categories)
+
+
+@router.get("/notification-logs", summary="邮件通知记录（offer / 离职证明发送日志）")
+async def list_notification_logs(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+):
+    """通知记录页：email_logs 里 offer 与离职证明的发送结果（含失败原因）。"""
+    from app.core.response import paginated_response
+    from app.modules.hr.repository import EmailLogRepository
+
+    total, rows = await EmailLogRepository.list_logs(session, page, page_size, hr_scope)
+    return paginated_response(
+        data=[{
+            "id": str(r.id),
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "employee_name": r.employee_name,
+            "recipient": r.recipient,
+            "email_type": r.email_type,
+            "subject": r.subject,
+            "status": r.status,
+            "error_message": r.error_message,
+        } for r in rows],
+        page=page, page_size=page_size, total=total,
+    )
 
 
 @router.post("/training-evaluations/upsert", summary="同步评估补录的记录（培训内容+部门+应到人数）")

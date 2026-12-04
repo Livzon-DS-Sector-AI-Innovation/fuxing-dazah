@@ -19,7 +19,7 @@ const _resolveAuth = cache(async () => {
   return _tokenGetter()
 })
 
-function formatApiErrorMessage(body: unknown, status: number): string {
+export function formatApiErrorMessage(body: unknown, status: number): string {
   const payload = body && typeof body === 'object'
     ? body as { message?: unknown; detail?: unknown; request_id?: unknown }
     : {}

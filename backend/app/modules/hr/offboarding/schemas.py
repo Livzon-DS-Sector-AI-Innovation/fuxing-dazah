@@ -60,7 +60,6 @@ class IssueCertificateRequest(BaseModel):
 
 class SendDeliveryRequest(BaseModel):
     mail_recipient: str | None = Field(None, max_length=128, description="送达邮箱（重发）")
-    sms_phone: str | None = Field(None, max_length=32, description="短信接收号码（登记已人工发送）")
 
 
 class HandoverIn(BaseModel):

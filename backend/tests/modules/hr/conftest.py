@@ -43,6 +43,7 @@ _ALL_HR_PERMS: set[str] = {
     "hr:departure:manage",
     "hr:training:plan", "hr:training:assessment", "hr:training:questionbank",
     "hr:training:exam", "hr:training:document", "hr:training:manage",
+    "hr:training:factory",
     "hr:training:export", "hr:profile:export", "hr:profile:transfer",
     "hr:recruitment:manage",
     "hr:performance:read", "hr:performance:manage",

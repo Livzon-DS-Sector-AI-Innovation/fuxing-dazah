@@ -1,0 +1,227 @@
+'use server'
+
+import type {
+  FactoryBatchCreateInput,
+  FactoryBatchDetail,
+  FactoryBatchUpdateInput,
+  FactoryCoverageResult,
+  FactoryLevel1RosterResult,
+} from '@/types/hr/factoryTraining'
+import type { SopEvaluationStats } from '@/types/hr'
+import { fetchHrApi, fetchHrDownload } from './_helpers'
+import { buildQueryString } from './_utils'
+
+// ─── 只读计算（培训通知页复用，hr:training:read） ───
+
+/** 建议勾选「全员参加一级」的部门：无在职一级培训师、无法开展二级转训的部门 */
+export async function fetchFactoryLevel1Suggestions(): Promise<{
+  suggested_departments: string[]
+  warnings: string[]
+}> {
+  const res = await fetchHrApi<{ code: number; data: { suggested_departments: string[]; warnings: string[] } }>(
+    '/hr/factory-training/suggest-level1-departments',
+    { errorMessage: '获取建议部门失败' },
+  )
+  return res.data
+}
+
+/** 合成厂级一级培训名单（预览不落库）：发起部门全员+勾选部门全员+三角色，按工号去重 */
+export async function previewFactoryLevel1Roster(params: {
+  initiator_department: string
+  level1_all_departments?: string[]
+  include_roles?: string[] | null
+  /** 关联培训执行批次时传批次的手动补人：改勾选重算后名单口径仍与批次一致 */
+  extras?: { employee_number: string; name: string }[]
+}): Promise<FactoryLevel1RosterResult> {
+  const res = await fetchHrApi<{ code: number; data: FactoryLevel1RosterResult }>(
+    '/hr/factory-training/level1-roster',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        initiator_department: params.initiator_department,
+        level1_all_departments: params.level1_all_departments || [],
+        include_roles: params.include_roles ?? null,
+        extras: params.extras || [],
+      }),
+      errorMessage: '合成一级名单失败',
+    },
+  )
+  return res.data
+}
+
+// ─── 批次管理（hr:training:factory） ───
+
+export async function fetchFactoryBatches(params?: { year?: number; plan_item_id?: string }): Promise<FactoryBatchDetail[]> {
+  const qs = buildQueryString({ ...params })
+  const res = await fetchHrApi<{ code: number; data: FactoryBatchDetail[] }>(
+    `/hr/factory-training/batches${qs}`,
+    { errorMessage: '获取厂级培训批次失败' },
+  )
+  return res.data
+}
+
+export async function fetchFactoryBatch(batchId: string): Promise<FactoryBatchDetail> {
+  const res = await fetchHrApi<{ code: number; data: FactoryBatchDetail }>(
+    `/hr/factory-training/batches/${batchId}`,
+    { errorMessage: '获取批次详情失败' },
+  )
+  return res.data
+}
+
+export async function createFactoryBatch(data: FactoryBatchCreateInput): Promise<{
+  batch: FactoryBatchDetail
+  warnings: string[]
+  level2_created: string[]
+}> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: FactoryBatchDetail & { warnings: string[]; level2_created: string[] }
+  }>('/hr/factory-training/batches', {
+    method: 'POST',
+    body: JSON.stringify(data),
+    errorMessage: '创建批次失败',
+  })
+  const { warnings, level2_created, ...batch } = res.data
+  return { batch: batch as FactoryBatchDetail, warnings, level2_created }
+}
+
+export async function updateFactoryBatch(
+  batchId: string,
+  data: FactoryBatchUpdateInput,
+): Promise<{ batch: FactoryBatchDetail; warnings: string[]; level2_created: string[]; level2_removed: string[] }> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: FactoryBatchDetail & { warnings: string[]; level2_created: string[]; level2_removed: string[] }
+  }>(`/hr/factory-training/batches/${batchId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+    errorMessage: '更新批次失败',
+  })
+  const { warnings, level2_created, level2_removed, ...batch } = res.data
+  return { batch: batch as FactoryBatchDetail, warnings, level2_created, level2_removed }
+}
+
+export async function deleteFactoryBatch(batchId: string): Promise<{ message: string }> {
+  const res = await fetchHrApi<{ code: number; message: string }>(
+    `/hr/factory-training/batches/${batchId}`,
+    { method: 'DELETE', errorMessage: '删除批次失败' },
+  )
+  return { message: res.message }
+}
+
+export async function refreshFactoryBatchRoster(
+  batchId: string,
+): Promise<{ batch: FactoryBatchDetail; warnings: string[] }> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: FactoryBatchDetail & { warnings: string[] }
+  }>(`/hr/factory-training/batches/${batchId}/roster/refresh`, {
+    method: 'POST',
+    errorMessage: '刷新名单失败',
+  })
+  const { warnings, ...batch } = res.data
+  return { batch: batch as FactoryBatchDetail, warnings }
+}
+
+export async function setFactoryBatchExtras(
+  batchId: string,
+  extras: { employee_number: string; name: string }[],
+): Promise<{ batch: FactoryBatchDetail; warnings: string[] }> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: FactoryBatchDetail & { warnings: string[] }
+  }>(`/hr/factory-training/batches/${batchId}/roster/extras`, {
+    method: 'PUT',
+    body: JSON.stringify({ extras }),
+    errorMessage: '保存手动补充失败',
+  })
+  const { warnings, ...batch } = res.data
+  return { batch: batch as FactoryBatchDetail, warnings }
+}
+
+export async function fetchFactoryBatchCoverage(batchId: string): Promise<FactoryCoverageResult> {
+  const res = await fetchHrApi<{ code: number; data: FactoryCoverageResult }>(
+    `/hr/factory-training/batches/${batchId}/coverage`,
+    { errorMessage: '获取覆盖核查失败' },
+  )
+  return res.data
+}
+
+// ─── 二级转训材料（培训通知 + 培训签到表 + 培训效果评估表） ───
+
+/**
+ * 一个部门的材料打包 zip；须先登记转训日期与参训名单（没登记后端返回 422 提示）。
+ * stats 缺省 = 效果评估表按默认口径预填（名单人员全部实到，优秀/合格按比例）；
+ * 传 null = 统计区留空；传具体数字 = 按弹窗里改过的写。
+ */
+export async function exportFactoryRecordMaterials(
+  batchId: string,
+  recordId: string,
+  stats?: SopEvaluationStats | null,
+): Promise<{ base64: string; filename: string }> {
+  const body =
+    stats === undefined ? undefined : stats === null ? { blank: true } : { evaluation_stats: stats }
+  const { base64, filename } = await fetchHrDownload(
+    `/hr/factory-training/batches/${batchId}/records/${recordId}/materials`,
+    {
+      method: 'POST',
+      errorMessage: '生成二级转训材料失败',
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    },
+  )
+  return { base64, filename: filename || '二级转训材料.zip' }
+}
+
+/** 已登记的部门各出一套，按部门分文件夹打包 zip；未登记的部门跳过 */
+export async function exportFactoryBatchMaterials(
+  batchId: string,
+): Promise<{ base64: string; filename: string }> {
+  const { base64, filename } = await fetchHrDownload(
+    `/hr/factory-training/batches/${batchId}/materials`,
+    { method: 'POST', errorMessage: '打包二级转训材料失败' },
+  )
+  return { base64, filename: filename || '二级转训材料.zip' }
+}
+
+// ─── 二级转训记录 ───
+
+export async function updateFactoryDeptRecord(
+  batchId: string,
+  recordId: string,
+  data: {
+    trainer_employee_number?: string | null
+    trainer_name?: string | null
+    training_date?: string | null
+    trainees?: { employee_number: string; name: string }[]
+    status?: string
+  },
+): Promise<{ message: string; traineesDropped: number }> {
+  const res = await fetchHrApi<{ code: number; message: string; data: { trainees_dropped?: number } }>(
+    `/hr/factory-training/batches/${batchId}/records/${recordId}`,
+    { method: 'PUT', body: JSON.stringify(data), errorMessage: '更新二级转训记录失败' },
+  )
+  return { message: res.message, traineesDropped: res.data?.trainees_dropped ?? 0 }
+}
+
+export async function writeFactoryRecordLedgers(
+  batchId: string,
+  recordId: string,
+): Promise<{ message: string; written: number; skipped: number }> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: { written: number; skipped: number }
+  }>(`/hr/factory-training/batches/${batchId}/records/${recordId}/write-ledger`, {
+    method: 'POST',
+    errorMessage: '写入培训台账失败',
+  })
+  return {
+    message: res.message,
+    written: res.data?.written ?? 0,
+    skipped: res.data?.skipped ?? 0,
+  }
+}

@@ -15,15 +15,14 @@ import type { OffboardingCaseDetail } from '@/types/hr'
 import {
   downloadOffboardingCertificate,
   paperSignOffboardingCase,
-  registerOffboardingSms,
   resendOffboardingDelivery,
 } from '@/actions/hr'
-import { copyText, downloadBase64File, renderSmsText, smsStatusMeta } from '@/lib/hr'
+import { downloadBase64File } from '@/lib/hr'
 import CasePanel, { fmtTime } from './CasePanel'
 
 const { Text } = Typography
 
-type Busy = 'mail' | 'sms' | 'paper' | 'download' | null
+type Busy = 'mail' | 'paper' | 'download' | null
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -50,12 +49,8 @@ export default function DeliveryPanel({
   const { message } = AntdApp.useApp()
   // 本面板只在「证明送达中」阶段挂载，初值取自详情即可（状态变化会重新挂载）
   const [mailRecipient, setMailRecipient] = useState(detail.mail_recipient || detail.employee_email || '')
-  const [smsPhone, setSmsPhone] = useState(detail.sms_phone || detail.employee_phone || '')
   const [signedBy, setSignedBy] = useState(detail.name)
   const [busy, setBusy] = useState<Busy>(null)
-
-  const smsText = renderSmsText(detail.sms_template, detail.contact)
-  const sms = smsStatusMeta(detail.sms_status)
 
   const sendMail = async () => {
     const recipient = mailRecipient.trim()
@@ -84,35 +79,6 @@ export default function DeliveryPanel({
     } finally {
       setBusy(null)
     }
-  }
-
-  const registerSms = async () => {
-    const phone = smsPhone.trim()
-    if (!phone) {
-      message.warning('请填写接收短信的手机号')
-      return
-    }
-    setBusy('sms')
-    try {
-      await registerOffboardingSms(detail.id, phone)
-      message.success('已登记短信发送')
-      await onChanged()
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '登记短信失败')
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const copySms = async () => {
-    if (!smsText) {
-      message.warning('短信文案还没配置，请到「系统配置 → 离职管理」填写')
-      return
-    }
-    // 内网的 http 地址不是安全上下文，navigator.clipboard 可能不存在：copyText 自带兜底
-    const ok = await copyText(smsText)
-    if (ok) message.success('短信文案已复制')
-    else message.warning('复制失败，请手动选中短信文案复制')
   }
 
   const paperSign = async () => {
@@ -150,16 +116,12 @@ export default function DeliveryPanel({
     : detail.mail_status === 'sent'
       ? <Tag color="success">已发送 {fmtTime(detail.mail_sent_at)}</Tag>
       : <Tag color="error">发送失败</Tag>
-  const smsTag = sms.sent
-    ? <Tag color="success">{sms.label} {fmtTime(detail.sms_sent_at)}</Tag>
-    : <Tag>{sms.label}</Tag>
-
-  // 两步：交给员工（邮件 / 短信可按需选）→ 员工签收（必做）。办结要等签收完成
+  // 两步：交给员工（邮件或当面递交）→ 员工签收（必做）。办结要等签收完成
   const stepItems: NonNullable<StepsProps['items']> = [
     {
       key: 'deliver',
-      title: '把证明交给员工（邮件、短信按需，也可当面递交）',
-      status: finishOrProcess(detail.mail_status === 'sent' || sms.sent),
+      title: '把证明交给员工（邮件或当面递交）',
+      status: finishOrProcess(detail.mail_status === 'sent'),
       content: (
         <div className="space-y-2 pt-1">
           <Space wrap>
@@ -181,26 +143,6 @@ export default function DeliveryPanel({
           </Space>
           <div className="text-[12px] text-[var(--color-steel)]">
             邮箱取自入职台账登记的本人邮箱，可改；发送失败会在这里说明原因
-          </div>
-          <Space wrap>
-            <span className="text-[13px] text-[var(--color-ink)]">短信</span>
-            {smsTag}
-            <Input
-              value={smsPhone}
-              onChange={(e) => setSmsPhone(e.target.value)}
-              placeholder="员工手机号"
-              maxLength={32}
-              style={{ width: 180 }}
-              allowClear
-              aria-label="短信接收手机号"
-            />
-            <Button onClick={() => void copySms()}>复制短信文案</Button>
-            <Button loading={busy === 'sms'} onClick={() => void registerSms()}>
-              登记已发送
-            </Button>
-          </Space>
-          <div className="text-[12px] text-[var(--color-steel)]">
-            短信需要人工发：复制文案后用手机短信或飞书发给员工，再点「登记已发送」留下发送时间
           </div>
         </div>
       ),

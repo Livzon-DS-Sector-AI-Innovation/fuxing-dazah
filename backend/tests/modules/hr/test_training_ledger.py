@@ -251,6 +251,9 @@ async def test_list_training_ledgers_excludes_departed_employees(db_session: Asy
     # 列表查询 → 不应包含离职员工的培训记录
     svc = TrainingLedgerService(db_session)
     records, _ = await svc.list_records()
+    # 共享库存量行随日期排序，测试行（培训日期=今天）可能在默认 20 条的第一页之外：
+    # 取大页容量，断言只针对本测试创建的两个工号
+    records, _ = await svc.list_records(page_size=5000)
     emp_nos = {rec.employee_number for rec in records}
     assert departed_emp.employee_number not in emp_nos, "离职员工的培训记录不应出现在列表中"
     assert active_emp.employee_number in emp_nos, "在职员工的培训记录应在列表中"

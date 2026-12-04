@@ -22,6 +22,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTrigger,
     P2CardActionTriggerResponse,
 )
+from lark_oapi.event.custom import CustomizedEvent
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,9 @@ CardActionHandler = Callable[[dict[str, Any], str], Awaitable[dict[str, Any] | N
 BitableRecordHandler = Callable[
     [str, str, list[dict[str, Any]]], Awaitable[None],
 ]
+# 审批事件（approval_instance 实例状态变更 / approval_task 任务状态变更）：
+# 广播给所有注册 handler，各 handler 内部按 approval_code 自行过滤。
+ApprovalEventHandler = Callable[[dict[str, Any], str], Awaitable[None]]
 
 
 def set_main_loop(loop: asyncio.AbstractEventLoop) -> None:
@@ -46,6 +50,8 @@ def build_event_handler() -> lark.EventDispatcherHandler:
         .register_p2_im_message_receive_v1(_on_message_receive)
         .register_p2_card_action_trigger(_on_card_action)  # pyright: ignore[reportArgumentType]
         .register_p2_drive_file_bitable_record_changed_v1(_on_bitable_record_changed)
+        .register_p2_customized_event("approval_instance", _on_approval_instance)
+        .register_p2_customized_event("approval_task", _on_approval_task)
         .build()
     )
 
@@ -291,4 +297,82 @@ async def _handle_bitable_record_changed_async(
         except Exception:
             logger.exception(
                 "多维表格事件处理器异常: file_token=%s", file_token,
+            )
+
+
+# ═══════════════════════════════════════════════════════════════
+# 审批事件（approval_instance / approval_task）— 广播注册制
+# ═══════════════════════════════════════════════════════════════
+
+_APPROVAL_EVENT_HANDLERS: list[ApprovalEventHandler] = []
+
+
+def register_approval_event_handler(handler: ApprovalEventHandler) -> None:
+    """业务模块注册审批事件处理器。
+
+    每个审批事件广播给所有已注册 handler（多模块共享全局订阅），
+    各 handler 按 payload["approval_code"] 自行过滤归属。
+    应用启动时调用（见 main.py 接线），重复注册视为配置错误。
+    """
+    if handler in _APPROVAL_EVENT_HANDLERS:
+        raise ValueError("Approval event handler is already registered")
+    _APPROVAL_EVENT_HANDLERS.append(handler)
+
+
+def _on_approval_instance(data: CustomizedEvent) -> None:
+    """审批实例状态变更事件（同步入口，在 WS 线程中调用）。"""
+    event = getattr(data, "event", None)
+    if not isinstance(event, dict):
+        logger.warning("approval_instance 事件载荷为空")
+        return
+    _dispatch_approval_event(event, "approval_instance")
+
+
+def _on_approval_task(data: CustomizedEvent) -> None:
+    """审批任务状态变更事件（同步入口，在 WS 线程中调用）。"""
+    event = getattr(data, "event", None)
+    if not isinstance(event, dict):
+        logger.warning("approval_task 事件载荷为空")
+        return
+    _dispatch_approval_event(event, "approval_task")
+
+
+def _dispatch_approval_event(payload: dict[str, Any], event_type: str) -> None:
+    instance_code = payload.get("instance_code") or ""
+    approval_code = payload.get("approval_code") or ""
+    logger.info(
+        "审批事件: type=%s approval_code=%s instance=%s status=%s",
+        event_type, approval_code, instance_code, payload.get("status"),
+    )
+    if _main_loop is None:
+        logger.error("主 event loop 未设置，无法处理审批事件")
+        return
+    future = asyncio.run_coroutine_threadsafe(
+        _handle_approval_event_async(payload, event_type),
+        _main_loop,
+    )
+    try:
+        future.result(timeout=120)
+    except Exception:
+        logger.exception("异步处理审批事件超时或异常")
+
+
+async def _handle_approval_event_async(
+    payload: dict[str, Any], event_type: str,
+) -> None:
+    """审批事件异步处理（在主 event loop 中运行，广播给已注册 handler）。"""
+    if _main_loop is None:
+        set_main_loop(asyncio.get_running_loop())
+
+    if not _APPROVAL_EVENT_HANDLERS:
+        logger.warning("审批事件未注册处理器: type=%s", event_type)
+        return
+
+    for handler in _APPROVAL_EVENT_HANDLERS:
+        try:
+            await handler(payload, event_type)
+        except Exception:
+            logger.exception(
+                "审批事件处理器异常: type=%s instance=%s",
+                event_type, payload.get("instance_code"),
             )

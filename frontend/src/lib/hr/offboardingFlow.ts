@@ -38,38 +38,12 @@ export const NEXT_STEP_HINT: Record<OffboardingCaseStatus, string> = {
   canceled: '已取消；如仍需办理请重新发起',
 }
 
-const DEFAULT_CONTACT = '人力资源部'
-
 /** 签收方式的展示文案。存量数据里的 mail / 空值是早期线上签字留下的，一律按手写签名展示 */
 export function signWayLabel(channel: string | null | undefined): string {
   return channel === 'paper' ? '纸质签收登记' : '当面手写签名'
 }
 
-/** 短信文案：替换 {联系人}。只做通知、不带链接（员工在手机上打不开本系统的链接）。
- *  模板里写成「…人力资源部{联系人}」而联系人没配具体人（缺省就是「人力资源部」）时只留一个，不重复成叠字 */
-export function renderSmsText(
-  template: string | null | undefined,
-  contact: string | null | undefined,
-): string | null {
-  if (!template) return null
-  const name = contact?.trim() || DEFAULT_CONTACT
-  return template
-    .replace(/人力资源部\{联系人\}/g, name === DEFAULT_CONTACT ? DEFAULT_CONTACT : `${DEFAULT_CONTACT}${name}`)
-    .replace(/\{联系人\}/g, name)
-}
 
-export interface SmsStatusMeta {
-  label: string
-  sent: boolean
-}
-
-/** 短信状态口径：manual 是 HR 用手机 / 飞书发出后登记的；早期残留的 not_configured 视同未发送 */
-export function smsStatusMeta(status: string | null | undefined): SmsStatusMeta {
-  if (status === 'manual') return { label: '已发送（人工登记）', sent: true }
-  if (status === 'sent') return { label: '已发送', sent: true }
-  if (status === 'failed') return { label: '发送失败', sent: false }
-  return { label: '未发送', sent: false }
-}
 
 function cnDate(iso: string): { month: number; day: number } {
   const [, month, day] = iso.split('-').map(Number)

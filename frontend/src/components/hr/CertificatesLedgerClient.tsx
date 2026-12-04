@@ -357,7 +357,10 @@ export default function CertificatesLedgerClient() {
                   { title: '证件类别', dataIndex: 'category', width: 130,
                     render: (v: string | null) => v ? (CERTIFICATE_CATEGORY_LABELS[v as CertificateCategory] || v) : '-' },
                   { title: '版本', dataIndex: 'version_no', width: 70, render: (v: number | null) => v != null ? `v${v}` : '-' },
-                  { title: '操作人ID', dataIndex: 'user_id', ellipsis: true, render: (v: string | null) => v || '机器人通道' },
+                  // user_id 为空 = 飞书机器人通道（员工本人查自己的证件）；有 ID 但查不到用户 = 用户已被删除
+                  { title: '操作人', key: 'operator', ellipsis: true,
+                    render: (_: unknown, r: CertificateAccessLog) =>
+                      r.user_name || (r.user_id ? `用户 ${r.user_id.slice(0, 8)}…` : '机器人通道') },
                 ]} />
             </div>
           ),

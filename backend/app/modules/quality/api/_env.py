@@ -303,6 +303,7 @@ async def export_env_records_endpoint(
     judge: str | None = Query(default=None),
     date_from: str | None = Query(default=None),
     date_to: str | None = Query(default=None),
+    handle_status: str | None = Query(default=None, description="open 未处理 / handled 已处理"),
     db: AsyncSession = Depends(get_db),
     _user: User = Depends(require_permission("quality:env:read")),
 ) -> StreamingResponse:
@@ -312,7 +313,11 @@ async def export_env_records_endpoint(
 
     from app.modules.quality import lc_template_parser
 
-    rows = await list_env_records(db, point_id=point_id, judge=judge, date_from=date_from, date_to=date_to)
+    # 筛选参数与列表接口保持同口径，导出内容才与页面看到的列表一致
+    rows = await list_env_records(
+        db, point_id=point_id, judge=judge, date_from=date_from, date_to=date_to,
+        handle_status=handle_status,
+    )
     wb = openpyxl.Workbook()
     ws = lc_template_parser.active_sheet(wb)
     ws.title = "环境监测记录"

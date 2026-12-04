@@ -59,7 +59,7 @@ function stepNote(d: OffboardingCaseDetail, key: OffboardingCaseDetail['status']
     case 'cert_issuing':
       return short(d.cert_issued_at)
     case 'delivering':
-      return short(d.mail_sent_at || d.sms_sent_at)
+      return short(d.mail_sent_at)
     case 'signed':
       return d.sign_state?.cert_sign_name || d.paper_signed_by || undefined
     case 'closed':

@@ -143,15 +143,27 @@ export async function deleteCertificateRequirement(requirementId: string): Promi
   })
 }
 
-/** 证件批量导入预检（ZIP 上传：文件名解析+员工匹配，附件入服务端暂存） */
-export async function precheckCertificateBatchImport(file: File): Promise<{ data: CertificateImportPrecheck }> {
+/** 证件批量导入预检（ZIP 上传：文件名解析+员工匹配，附件入服务端暂存）
+ *
+ * 失败不抛错而是结构化返回：Server Action 抛出的错误在生产构建里会被 Next 脱敏成
+ * 「An error occurred in the Server Components render…」，后端的中文提示（权限不足/
+ * 非有效 ZIP/超限等）到不了用户眼前。
+ */
+export async function precheckCertificateBatchImport(
+  file: File,
+): Promise<{ ok: true; data: CertificateImportPrecheck } | { ok: false; error: string }> {
   const fd = new FormData()
   fd.append('file', file)
-  return fetchHrApi('/hr/certificates/batch-import/precheck', {
-    method: 'POST',
-    body: fd,
-    errorMessage: '批量导入预检失败',
-  })
+  try {
+    const res = await fetchHrApi<{ data: CertificateImportPrecheck }>('/hr/certificates/batch-import/precheck', {
+      method: 'POST',
+      body: fd,
+      errorMessage: '批量导入预检失败',
+    })
+    return { ok: true, data: res.data }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '批量导入预检失败' }
+  }
 }
 
 /** 批量导入补选员工（姓名/工号模糊搜索，数据范围收敛） */
@@ -162,15 +174,20 @@ export async function fetchBatchImportEmployeeOptions(keyword?: string): Promise
   })
 }
 
-/** 批量导入提交（按确认行归档，版本化同单个上传） */
+/** 批量导入提交（按确认行归档，版本化同单个上传）；结构化返回理由同预检 */
 export async function commitCertificateBatchImport(
   rows: CertificateImportCommitRow[],
-): Promise<{ data: CertificateImportCommitResult }> {
-  return fetchHrApi('/hr/certificates/batch-import/commit', {
-    method: 'POST',
-    body: JSON.stringify({ rows }),
-    errorMessage: '批量导入提交失败',
-  })
+): Promise<{ ok: true; data: CertificateImportCommitResult } | { ok: false; error: string }> {
+  try {
+    const res = await fetchHrApi<{ data: CertificateImportCommitResult }>('/hr/certificates/batch-import/commit', {
+      method: 'POST',
+      body: JSON.stringify({ rows }),
+      errorMessage: '批量导入提交失败',
+    })
+    return { ok: true, data: res.data }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '批量导入提交失败' }
+  }
 }
 
 /** 证件调阅/操作记录（审计） */

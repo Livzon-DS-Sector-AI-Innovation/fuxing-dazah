@@ -147,7 +147,11 @@ class HrAccessContext:
         if not scoped:
             raise ForbiddenException("数据范围限制：仅可操作本人相关数据")
         for d in departments:
-            if d and d not in scoped:
+            # 空部门不放行：falsy 跳过会让 department=NULL/'' 的记录对受限用户
+            # 完全绕过写守卫（SOP 条目删除、岗位需求创建等路径）
+            if not d:
+                raise ForbiddenException("数据范围限制：记录未归属部门，无法操作")
+            if d not in scoped:
                 raise ForbiddenException(f"数据范围限制：您无权操作部门 '{d}' 的数据")
 
     def resolve_export_department(self, requested: str | None) -> str | None:
@@ -313,6 +317,9 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
                         "PUT": "hr:certificate:manage", "DELETE": "hr:certificate:manage"}),
     # 员工证件视图/上传（挂在员工档案路径下，须在通用 /employees 之前）
     (r"/employees/.*/certificates", {"GET": "hr:certificate:read", "POST": "hr:certificate:manage"}),
+    # 推送「请发起转正申请」通知：档案编辑权限即可。子串匹配、首条命中即止，
+    # 必须排在通用 /employees 之前——否则 POST 被当成「新增员工」要求 hr:profile:create
+    (r"/employees/.*/notify-probation-start", "hr:profile:update"),
     (r"/employees/export", "hr:profile:export"),
     (r"/employees/by-number", "hr:profile:read"),
     (r"/employees/.*/onboarding-training-record", "hr:training:document"),
@@ -329,6 +336,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/roster", "hr:roster:read"),
     # 培训导出模板管理（用户自维护 docx 模板）
     (r"/training-export-templates.*", "hr:training:template"),
+    # 厂级培训两级管理（批次/一级名单/二级转训；只读计算接口在路由内用 hr:training:read）
+    (r"/factory-training.*", "hr:training:factory"),
     # 组织架构
     (r"/departments/", {"GET": "hr:org:read", "POST": "hr:org:manage",
                         "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
@@ -442,6 +451,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/training-evaluations", "hr:training:document"),
     (r"/training-evaluation", "hr:training:document"),
     (r"/training-assessment-scores/export", "hr:training:export"),
+    # 邮件通知记录（offer / 离职证明发送日志）
+    (r"/notification-logs", {"GET": "hr:profile:read"}),
     # 培训登记表
     (r"/training-registration", "hr:roster:read"),
     # 员工异动
@@ -457,6 +468,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/candidates/.*/onboard", "hr:recruitment:manage"),
     # 招聘统计/漏斗含全公司数据：数据分析是 HR 专属工具，收紧为管理权限
     # （用人部门仅见"待我审核"，列表类接口另按数据范围收敛）
+    # 招聘岗位信息（岗位库上的岗位职责/任职要求）：招聘域权限，数据范围与岗位需求一致
+    (r"/recruitment/position-infos", {"GET": "hr:recruitment:read", "PUT": "hr:recruitment:manage"}),
     (r"/recruitment/stats", "hr:recruitment:manage"),
     (r"/recruitment", {"GET": "hr:recruitment:read", "POST": "hr:recruitment:manage",
                        "PUT": "hr:recruitment:manage", "DELETE": "hr:recruitment:manage"}),

@@ -45,6 +45,7 @@ PERMISSIONS: list[PermissionDef] = [
     PermissionDef("hr:training:exam", "管理笔试试卷", "hr", "training", "exam"),
     PermissionDef("hr:training:plan", "管理年度培训计划", "hr", "training", "plan"),
     PermissionDef("hr:training:template", "维护培训导出模板", "hr", "training", "template"),
+    PermissionDef("hr:training:factory", "管理厂级培训（批次/一级名单/二级转训）", "hr", "training", "factory"),
     # ── 花名册 ──
     PermissionDef("hr:roster:read", "查看员工花名册", "hr", "roster", "read"),
     # ── 组织架构 ──

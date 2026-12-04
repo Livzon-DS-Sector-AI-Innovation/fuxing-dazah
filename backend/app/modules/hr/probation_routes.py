@@ -4,13 +4,17 @@ from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.probation_service import (
+    FINALIZE_ACTION_APPROVE,
+    FINALIZE_ACTION_EXTEND,
     add_safety_exam,
     cancel_review,
     create_review,
@@ -29,6 +33,11 @@ class CreatePayload(BaseModel):
 
 class FinalizePayload(BaseModel):
     hr_note: str | None = Field(None, max_length=256)
+    # 「建议延长待HR处理」必选：extend=按建议延长试用期 / approve=不采纳、按通过生效
+    action: str | None = Field(
+        None, pattern=f"^({FINALIZE_ACTION_EXTEND}|{FINALIZE_ACTION_APPROVE})$",
+        description="处理方式：extend 按建议延长 / approve 按通过生效",
+    )
 
 
 @router.post("/probation-reviews", summary="发起转正评估（三级审批：直属上级→部门经理→分管领导）")
@@ -49,16 +58,43 @@ async def create_probation_review(
     )
 
 
-@router.get("/probation-reviews", summary="转正评估列表")
+@router.get("/probation-reviews", summary="转正评估列表（按数据范围收敛）")
 async def list_probation_reviews(
-    status: str | None = Query(None, description="pending_step1/pending_step2/pending_step3/effective/rejected/cancelled"),
+    status: str | None = Query(None, description="pending_step1/pending_step2/pending_step3/pending/extend_pending/effective/rejected/cancelled"),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    rows = await list_reviews(session, status=status)
+    rows = await list_reviews(session, status=status, ctx=hr_scope)
+    from app.modules.hr.probation_approval import feishu_instance_url
+
+    for row in rows:
+        row["feishu_url"] = feishu_instance_url(row.get("feishu_instance_code"))
     return success_response(data=rows)
 
 
-@router.post("/probation-reviews/{review_id}/finalize", summary="HR 确认生效（兜底：源表回写失败重试 / 线下沟通完毕直接生效）")
+@router.post("/employees/{employee_id}/notify-probation-start", summary="推送「请发起转正申请」通知给员工本人")
+async def notify_probation_start(
+    employee_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """转正流程由员工在飞书发起：HR 从这里推送提醒卡片给待转正员工。"""
+    from app.modules.hr.models import Employee
+    from app.modules.hr.probation_approval import notify_start_regularization
+
+    employee = (await session.execute(
+        select(Employee).where(Employee.id == employee_id, Employee.is_deleted.is_(False))
+    )).scalars().first()
+    if employee is None:
+        raise HTTPException(404, "员工不存在")
+    hr_scope.ensure_can_access_employee(employee)
+    failure = await notify_start_regularization(session, employee)
+    if failure:
+        raise HTTPException(400, failure)
+    return success_response(message=f"已推送转正发起通知给 {employee.name}")
+
+
+@router.post("/probation-reviews/{review_id}/finalize", summary="HR 确认生效（兜底重试 / 线下沟通完毕直接生效 / 办结「建议延长待处理」）")
 async def finalize_probation_review(
     review_id: UUID,
     payload: FinalizePayload,
@@ -66,13 +102,19 @@ async def finalize_probation_review(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
     try:
-        result = await finalize_review(session, review_id, payload.hr_note, reviewer=hr_scope.user.name)
+        result = await finalize_review(
+            session, review_id, payload.hr_note, reviewer=hr_scope.user.name,
+            action=payload.action,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
     if result["conclusion"] == "通过":
         message = "已转正生效：源表员工性质已改为「正式」，本地状态已更新"
     elif result["conclusion"] == "延长":
-        message = f"已确认延长试用期至 {result['extended_to']}，到期后请重新发起评估"
+        message = (
+            f"已延长试用期至 {result['extended_to']}；到期前系统会再次提醒，"
+            "届时请员工重新在飞书发起转正申请"
+        )
     else:
         message = "已确认不通过（未改动员工状态），请按需走离职流程"
     return success_response(data=result, message=message)
