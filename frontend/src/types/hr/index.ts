@@ -1757,8 +1757,10 @@ export interface CertificateImportEmployeeOption {
   department: string | null
 }
 
-/** 批量导入预检行（一行 = ZIP 内一个文件） */
+/** 批量导入预检行：一行 = 一个文件的一个类别；文件名里写了多类证件的文件会拆成多行（filename 相同） */
 export interface CertificateImportRow {
+  /** 行唯一标识；同一文件拆出的多行 filename 相同，行键/勾选/编辑一律用它 */
+  row_id: string
   filename: string
   /** ok=自动匹配 / unmatched=未匹配 / ambiguous=重名待选 / invalid=不可导入 */
   status: 'ok' | 'unmatched' | 'ambiguous' | 'invalid'
@@ -1784,6 +1786,9 @@ export interface CertificateImportRow {
 export interface CertificateImportPrecheck {
   rows: CertificateImportRow[]
   summary: {
+    /** ZIP 里的文件数 */
+    files: number
+    /** 行数；文件名写了多类证件的按类别拆行后多于文件数 */
     total: number
     ok: number
     unmatched: number

@@ -13,7 +13,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, update
 
+from app.core.file_storage import cleanup_object
+from tests.modules.hr.zip_fixtures import make_zip_unflagged
+
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
 
 _CN_DIGITS = "零壹贰叁肆伍陆柒捌玖金木水火土日"
 
@@ -64,6 +68,27 @@ async def test_batch_import_parse_filename():
     other = parse("IMG_20240101_123456.jpg")
     assert other["category"] == "other" and other["category_matched"] is False
     assert other["name"] is None
+    # 姓名直连多个类别：只摘最长一个关键词后剩余整段超过 4 字，须把类别关键词全摘掉再认姓名
+    assert parse("王伟芳身份证毕业证书.pdf")["name"] == "王伟芳"
+    assert parse("王伟芳身份证毕业证书2.pdf")["name"] == "王伟芳"  # 类别后带序号
+    # 剥完关键词仍超过 4 字的不硬认
+    assert parse("普通高等学校毕业证书.jpg")["name"] is None
+    # 一个扫描件含多类证件：类别全部带出（预检按类别拆行），单值类别取文件名里最先出现的
+    multi = parse("王伟芳身份证毕业证书.pdf")
+    assert multi["categories"] == ["id_card", "graduation"]
+    assert multi["category"] == "id_card"
+    # 毕业证 / 学位证是同一类别，只算一次
+    assert parse("王伟芳身份证毕业证学位证.pdf")["categories"] == ["id_card", "graduation"]
+    # 姓名里自带的「健康」不是健康证：类别只认姓名以外的部分
+    assert parse("张健康毕业证.png")["categories"] == ["graduation"]
+    assert parse("张健康_身份证.png")["categories"] == ["id_card"]
+    assert parse("张健康身份证毕业证.png")["categories"] == ["id_card", "graduation"]
+    # 没有姓名、只写工号的：整段恰好是类别关键词的不当姓名，否则会扣掉一个类别
+    by_number = parse("111000002_身份证毕业证.pdf")
+    assert by_number["name"] is None and by_number["number"] == "111000002"
+    assert by_number["categories"] == ["id_card", "graduation"]
+    assert parse("张三_身份证.png")["categories"] == ["id_card"]
+    assert other["categories"] == []
 
 
 @pytest.mark.asyncio
@@ -117,7 +142,8 @@ async def test_batch_import_precheck_and_commit(db_session, client):
         assert row_txt["status"] == "invalid" and row_txt["storage_key"] is None
 
         assert data["summary"] == {
-            "total": 4, "ok": 2, "unmatched": 1, "ambiguous": 0, "invalid": 1, "replaces": 0,
+            "files": 4, "total": 4, "ok": 2, "unmatched": 1, "ambiguous": 0, "invalid": 1,
+            "replaces": 0,
         }
 
         # 提交：自动匹配两行 + 未匹配行人工补选 emp_a（类别改「其他」）
@@ -148,6 +174,132 @@ async def test_batch_import_precheck_and_commit(db_session, client):
     finally:
         await db_session.execute(
             update(Employee).where(Employee.id.in_([emp_a.id, emp_b.id])).values(is_deleted=True)
+        )
+        await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_batch_import_zip_from_mac_finder(db_session, client):
+    """访达「压缩」打的真实包：中文文件名是不带标记的 UTF-8、姓名直连多个类别、夹带 __MACOSX 伴生文件
+    → 预检须还原出真实文件名并自动匹配（不能显示乱码或整批「未匹配」），多类文件按类别拆行，伴生文件不计入。"""
+    from app.modules.hr import employee_certificate_service as cert_service
+    from app.modules.hr.models import Employee
+
+    name_mac, name_win = f"茜{_cn_tag()}", f"炜{_cn_tag()}"
+    emp_mac = Employee(
+        employee_number=_digit_number(), name=name_mac, department="人力资源部",
+        position="专员", status="在职", hire_date=date.today(),
+    )
+    emp_win = Employee(
+        employee_number=_digit_number(), name=name_win, department="人力资源部",
+        position="专员", status="在职", hire_date=date.today(),
+    )
+    db_session.add_all([emp_mac, emp_win])
+    await db_session.flush()
+
+    zip_bytes = make_zip_unflagged({
+        f"{name_mac}身份证毕业证书.pdf".encode(): PDF,
+        f"__MACOSX/._{name_mac}身份证毕业证书.pdf".encode(): b"\x00\x05\x16\x07",
+        # 同一个包里混一个 Windows 资源管理器命名习惯的 GBK 文件名
+        f"{name_win}_健康证.png".encode("gbk"): PNG,
+    })
+    staged_keys: list[str] = []
+    try:
+        res = await client.post(
+            "/api/v1/hr/certificates/batch-import/precheck",
+            files={"file": ("证件.zip", zip_bytes, "application/zip")},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        staged_keys.extend(r["storage_key"] for r in data["rows"] if r["storage_key"])
+        mac_file = f"{name_mac}身份证毕业证书.pdf"
+        mac_rows = {r["category"]: r for r in data["rows"] if r["filename"] == mac_file}
+        assert set(mac_rows) == {"id_card", "graduation"}  # 一份文件含多类证件 → 按类别拆成两行
+        assert len({r["row_id"] for r in data["rows"]}) == len(data["rows"]), "拆出的行要有各自的行标识"
+        for row_mac in mac_rows.values():
+            assert row_mac["status"] == "ok" and row_mac["employee"]["id"] == str(emp_mac.id)
+        row_win = next(r for r in data["rows"] if r["filename"] == f"{name_win}_健康证.png")
+        assert row_win["status"] == "ok" and row_win["employee"]["id"] == str(emp_win.id)
+        assert data["summary"] == {
+            "files": 2, "total": 3, "ok": 3, "unmatched": 0, "ambiguous": 0, "invalid": 0,
+            "replaces": 0,
+        }
+    finally:
+        # 暂存文件不随测试事务回滚，物理清掉
+        for key in staged_keys:
+            cleanup_object(cert_service.MODULE, key)
+        await db_session.execute(
+            update(Employee).where(Employee.id.in_([emp_mac.id, emp_win.id])).values(is_deleted=True)
+        )
+        await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_batch_import_multi_category_file_splits_per_category(db_session, client):
+    """一个扫描件含多类证件（文件名「姓名身份证毕业证学位证」）：预检按类别拆成两行、各自暂存；
+    确认页可以只勾其中一行，也可以两行都提交——身份证、学历证各归档一份，互不顶版本。"""
+    from app.modules.hr import employee_certificate_service as cert_service
+    from app.modules.hr.models import Employee, EmployeeCertificate
+
+    name = f"多{_cn_tag()}"
+    emp = Employee(
+        employee_number=_digit_number(), name=name, department="人力资源部",
+        position="专员", status="在职", hire_date=date.today(),
+    )
+    db_session.add_all([emp])
+    await db_session.flush()
+    zip_bytes = _make_zip({f"{name}身份证毕业证学位证.pdf": PDF})
+    precheck_url = "/api/v1/hr/certificates/batch-import/precheck"
+    commit_url = "/api/v1/hr/certificates/batch-import/commit"
+    keys_to_clean: list[str] = []
+
+    async def current_categories() -> dict[str, int]:
+        """该员工各类别当前版本：{类别: 版本号}。"""
+        certs = (await db_session.execute(
+            select(EmployeeCertificate).where(
+                EmployeeCertificate.employee_id == emp.id,
+                EmployeeCertificate.is_current.is_(True),
+                EmployeeCertificate.is_deleted.is_(False),
+            )
+        )).scalars().all()
+        keys_to_clean.extend(c.storage_key for c in certs)
+        return {c.category: c.version_no for c in certs}
+
+    try:
+        res = await client.post(precheck_url, files={"file": ("证件.zip", zip_bytes, "application/zip")})
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        rows = data["rows"]
+        keys_to_clean.extend(r["storage_key"] for r in rows)
+        assert [r["category"] for r in rows] == ["id_card", "graduation"]  # 毕业证/学位证同一类别
+        assert len({r["row_id"] for r in rows}) == 2, "拆出的行要有各自的行标识"
+        assert len({r["storage_key"] for r in rows}) == 2, "各行各自暂存一份，不能共用暂存键"
+        assert all(r["status"] == "ok" and r["employee"]["id"] == str(emp.id) for r in rows)
+        assert all(not r["dup_in_batch"] for r in rows)
+        assert data["summary"]["files"] == 1 and data["summary"]["total"] == 2
+
+        # 只勾学历证那一行：只归档学历证
+        res = await client.post(commit_url, json={"rows": [_commit_row(r) for r in rows if r["category"] == "graduation"]})
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["summary"] == {"imported": 1, "failed": 0}
+        assert await current_categories() == {"graduation": 1}
+
+        # 重新预检后两行都提交：身份证新建 v1，学历证升 v2
+        res = await client.post(precheck_url, files={"file": ("证件.zip", zip_bytes, "application/zip")})
+        assert res.status_code == 200, res.text
+        rows = res.json()["data"]["rows"]
+        keys_to_clean.extend(r["storage_key"] for r in rows)
+        assert [r["replaces"]["version_no"] if r["replaces"] else None for r in rows] == [None, 1]
+        res = await client.post(commit_url, json={"rows": [_commit_row(r) for r in rows]})
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["summary"] == {"imported": 2, "failed": 0}
+        assert await current_categories() == {"id_card": 1, "graduation": 2}
+    finally:
+        # 暂存/正式文件不随测试事务回滚，物理清掉
+        for key in keys_to_clean:
+            cleanup_object(cert_service.MODULE, key)
+        await db_session.execute(
+            update(Employee).where(Employee.id == emp.id).values(is_deleted=True)
         )
         await db_session.commit()
 
