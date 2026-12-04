@@ -45,7 +45,8 @@ export default function ProbationReviewModal({ open, employee, onClose }: Probat
         <div>推送后，员工在<b>飞书工作台 → 审批 → 发起申请</b>搜索「试用期员工转正申请」发起：</div>
         <div>① 填写个人总结（表单自动带姓名/部门/职务/安全考试情况）</div>
         <div>② 依次经直接上级、分管领导、部门经理、HR、部门总监审批</div>
-        <div className="text-gray-400">审批进度实时同步到系统转正管理面板；办结后自动转正生效。</div>
+        <div>③ 流转到「部门经理审批」时，部门经理会收到评估意见卡，意见归入员工档案</div>
+        <div className="text-gray-400">审批进度实时同步到系统转正管理面板；办结后自动转正生效（建议延长的转人事处理）。</div>
       </div>
     </Modal>
   )

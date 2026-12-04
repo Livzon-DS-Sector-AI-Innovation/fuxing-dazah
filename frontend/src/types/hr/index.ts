@@ -1671,6 +1671,10 @@ export interface ProbationReviewItem {
   extend_to: string | null
   extend_by: string | null
   extend_at: string | null
+  /** 部门经理评估意见（飞书审批「部门经理审批」节点的补充卡片） */
+  manager_conclusion: 'agree' | 'extend' | null
+  manager_conclusion_label: string | null
+  manager_opinion: string | null
 }
 
 // ─── 员工证件资料库 ───

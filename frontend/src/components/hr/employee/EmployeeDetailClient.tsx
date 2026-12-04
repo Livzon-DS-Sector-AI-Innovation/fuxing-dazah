@@ -282,7 +282,7 @@ function SafetyExamSection({ employeeId, isKeyPosition }: { employeeId: string; 
   )
 }
 
-/** 转正评估历史（三级审批链全记录） */
+/** 转正评估历史：飞书原生流程（个人总结 + 部门经理评估意见）与平台三级卡片流程的全部记录 */
 function ProbationHistorySection({ employeeId }: { employeeId: string }) {
   const [items, setItems] = useState<ProbationReviewItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -306,24 +306,45 @@ function ProbationHistorySection({ employeeId }: { employeeId: string }) {
       {items.map(r => (
         <div key={r.id} className="rounded-md border border-[var(--color-hairline)] p-3">
           <div className="flex items-center gap-2 flex-wrap mb-2">
-            <Tag color={r.status === 'effective' ? 'green' : r.status === 'rejected' ? 'red' : 'processing'}>
+            <Tag color={r.status === 'effective' ? 'green' : r.status === 'rejected' ? 'red'
+              : r.status === 'cancelled' ? 'default' : 'processing'}>
               {r.status_label}
             </Tag>
             {r.conclusion && <Tag color={CONCLUSION_COLOR[r.conclusion]}>{r.conclusion}</Tag>}
             {r.proposed_probation_end && r.conclusion === '延长' && (
               <span className="text-xs text-gray-500">新到期日 {r.proposed_probation_end}</span>
             )}
+            {r.source === 'feishu' && r.feishu_url && (
+              <a href={r.feishu_url} target="_blank" rel="noreferrer" className="text-xs text-[var(--color-anchor)]">
+                飞书审批单 ↗
+              </a>
+            )}
             <span className="text-xs text-gray-400 ml-auto">{r.created_at?.slice(0, 10)} 发起</span>
           </div>
-          <Descriptions size="small" column={1} items={[
-            { key: 's1', label: `① 直属上级 ${r.direct_manager_name}`,
-              children: r.conclusion ? `${r.conclusion}：${r.comment || '—'}` : '待评估' },
-            { key: 's2', label: `② 部门经理 ${r.dept_manager_name || '-'}`,
-              children: r.dept_manager_decision ? `${r.dept_manager_decision}${r.dept_manager_comment ? `：${r.dept_manager_comment}` : ''}` : '待审批' },
-            { key: 's3', label: `③ 分管领导 ${r.leader_name || '-'}`,
-              children: r.leader_decision ? `${r.leader_decision}${r.leader_comment ? `：${r.leader_comment}` : ''}` : '待审批' },
-            ...(r.hr_note ? [{ key: 'n', label: 'HR 附注', children: r.hr_note }] : []),
-          ]} />
+          {r.source === 'feishu' ? (
+            // 飞书流程的评估材料：个人总结 + 部门经理评估意见（审批人意见在飞书审批单里）
+            <Descriptions size="small" column={1} items={[
+              { key: 'node', label: '审批进度', children: r.current_node || '—' },
+              ...(r.employee_summary
+                ? [{ key: 'sum', label: '个人总结', children: <span style={{ whiteSpace: 'pre-wrap' }}>{r.employee_summary}</span> }]
+                : []),
+              { key: 'mo', label: `部门经理评估${r.extend_by ? `（${r.extend_by}）` : ''}`,
+                children: r.manager_opinion
+                  ? <span>{r.manager_conclusion_label ? `${r.manager_conclusion_label}：` : ''}{r.manager_opinion}</span>
+                  : r.extend_requested ? '建议延长试用期（未填评估意见）' : '未提交评估意见' },
+              ...(r.safety_exam_note ? [{ key: 'safe', label: '安全考试情况', children: r.safety_exam_note }] : []),
+            ]} />
+          ) : (
+            <Descriptions size="small" column={1} items={[
+              { key: 's1', label: `① 直属上级 ${r.direct_manager_name}`,
+                children: r.conclusion ? `${r.conclusion}：${r.comment || '—'}` : '待评估' },
+              { key: 's2', label: `② 部门经理 ${r.dept_manager_name || '-'}`,
+                children: r.dept_manager_decision ? `${r.dept_manager_decision}${r.dept_manager_comment ? `：${r.dept_manager_comment}` : ''}` : '待审批' },
+              { key: 's3', label: `③ 分管领导 ${r.leader_name || '-'}`,
+                children: r.leader_decision ? `${r.leader_decision}${r.leader_comment ? `：${r.leader_comment}` : ''}` : '待审批' },
+              ...(r.hr_note ? [{ key: 'n', label: 'HR 附注', children: r.hr_note }] : []),
+            ]} />
+          )}
         </div>
       ))}
       {items.length === 0 && <Empty description="暂无转正评估记录" className="py-6" />}
