@@ -915,7 +915,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           </Form.Item>
           <Form.Item
             name="include_roles"
-            label="一级名单带出的角色（按分类取舍，避免一股脑全带）"
+            label="一级名单带出的角色"
           >
             <Checkbox.Group options={ROLE_OPTIONS.map((r) => ({ label: r, value: r }))} />
           </Form.Item>

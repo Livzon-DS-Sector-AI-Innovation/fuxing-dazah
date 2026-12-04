@@ -1264,7 +1264,7 @@ export default function TrainingNotificationClient() {
               )}
               <Form.Item
                 name="include_roles"
-                label="一级名单带出的角色（按分类取舍）"
+                label="一级名单带出的角色"
                 initialValue={['一级培训师', '部门负责人', '安全员']}
                 className="mb-4"
               >
