@@ -743,6 +743,31 @@ class TestReports:
                 assert resp.status_code == 200, resp.text
                 assert resp.json()["data"]["serial_no"] is None
 
+    async def test_serial_no_required_for_import_only(self):
+        """流水号只有手工登记可以不填：导入登记（raw_extract 有值）缺流水号必须 400，
+        补上流水号后同一份载荷 201 且 source=import。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            product = await _mk_product(ac)
+            std = await _mk_standard(ac, product["id"])
+            base = {
+                "product_id": product["id"],
+                "standard_id": std["id"],
+                "batch_no": _uniq("HAF2604"),
+                "raw_extract": {"source": "ai", "items": []},
+            }
+            for missing in ({}, {"serial_no": " 　"}):
+                resp = await ac.post("/api/v1/qa/coa/reports", json={**base, **missing})
+                assert resp.status_code == 400, resp.text
+                assert "流水号" in resp.json()["message"]
+
+            resp = await ac.post(
+                "/api/v1/qa/coa/reports", json={**base, "serial_no": "26081215"}
+            )
+            assert resp.status_code == 201, resp.text
+            created = resp.json()["data"]
+            assert created["source"] == "import"
+            assert created["serial_no"] == "26081215"
+
 
 async def _mk_product_with_batch_fields(
     ac: AsyncClient,

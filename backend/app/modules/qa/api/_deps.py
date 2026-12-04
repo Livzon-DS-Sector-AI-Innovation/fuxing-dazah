@@ -46,6 +46,7 @@ _COA_READ_CODES = (
     "qa:coa:read",
     "qa:coa:manage",
     "qa:coa:issue",
+    "qa:coa:verify",
 )
 
 knowledge_read = require_permission(*_KNOWLEDGE_READ_CODES)
@@ -86,3 +87,5 @@ apr_lock = require_permission("qa:apr:lock")
 coa_read = require_permission(*_COA_READ_CODES)
 coa_manage = require_permission("qa:coa:manage")
 coa_issue = require_permission("qa:coa:issue")
+# 上传文件的验证与扫描件校验：都要调外部识别服务，单独授权
+coa_verify = require_permission("qa:coa:verify")

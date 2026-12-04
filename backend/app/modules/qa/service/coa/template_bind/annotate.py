@@ -20,7 +20,7 @@ from app.core.exceptions import AppException
 from app.modules.qa.service.coa.ai_parse import (
     _EXTRACT_TIMEOUT,
     _MAX_TOKENS,
-    _require_ai,
+    require_ai,
 )
 from app.modules.qa.service.coa.common import get_standard_or_404
 from app.modules.qa.service.coa.template_bind.fields import FieldDef, build_fields
@@ -176,7 +176,7 @@ async def _chat_json(prompt: str) -> dict[str, Any]:
 
 async def annotate_template(db: AsyncSession, standard_id: uuid.UUID) -> dict[str, Any]:
     """AI 标注：返回给人工核对的提案（不落库）。"""
-    _require_ai()
+    require_ai()
     standard = await get_standard_or_404(db, standard_id)
     doc = await asyncio.to_thread(
         parse_template, await load_template_data(standard)

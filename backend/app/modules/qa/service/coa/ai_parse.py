@@ -16,9 +16,13 @@ OCR 纯文本输入 completion 稳定在 3~5k 且识别更快、token 更省。
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from io import BytesIO
 from typing import Any
 
@@ -53,8 +57,23 @@ COA_AI_PROMPT_VERSION_VALUES = "coa-docx-values-v6"
 # 限 180s（上传+识别+返回），客户端放宽到 200s 防慢文档偶发超时
 _OCR_TIMEOUT = 200.0
 _EXTRACT_TIMEOUT = 300.0
+_VISION_TIMEOUT = 120.0
 # reasoning 占 5~6k token、30 项正文 ~2.5k——留足余量防 finish_reason=length
 _MAX_TOKENS = 16384
+# 看图不走思考模式：签字栏几百 token，整页转写（兜底）约 4k
+_VISION_MAX_TOKENS = 8192
+
+OCR_FINISH_STOP = "stop"
+OCR_FINISH_LENGTH = "length"
+
+
+@dataclass(frozen=True)
+class OcrPage:
+    """OCR 的一页：finish_reason=length 表示输出达到上限，这一页的文本不完整。"""
+
+    index: int  # 从 0 起
+    text: str
+    finish_reason: str
 
 # 结果含比较符时模型给的 value_num 不可信（＜1 ≠ 1），一律作废
 _CMP_RE = re.compile(r"[<>≤≥]")
@@ -139,7 +158,8 @@ json 结构（字段名固定，所有字段必须出现，没有的用 null）�
 9. 所有文本照抄原文，保留全角字符与原文标点（～、℃、＜），禁止规范化改写；日期保留原文格式。"""
 
 
-def _require_ai() -> None:
+def require_ai() -> None:
+    """AI 未配置直接 503：导入、校验都依赖它。"""
     settings = get_settings()
     if not settings.QA_AI_ENABLED or not settings.QA_AI_API_KEY:
         raise AppException(
@@ -147,19 +167,33 @@ def _require_ai() -> None:
         )
 
 
+@asynccontextmanager
+async def ai_client() -> AsyncIterator[httpx.AsyncClient]:
+    """带鉴权的 DeepSeek 客户端，用完即关。"""
+    settings = get_settings()
+    async with httpx.AsyncClient(
+        base_url=settings.QA_AI_BASE_URL.rstrip("/"),
+        headers={"Authorization": f"Bearer {settings.QA_AI_API_KEY}"},
+    ) as client:
+        yield client
+
+
 def _ocr_path(base_url: str) -> str:
     """OCR 端点固定在 /v1 下：base 已带 /v1 时不再重复前缀。"""
     return "/tools/ocr" if base_url.rstrip("/").endswith("/v1") else "/v1/tools/ocr"
 
 
-async def _ocr_recognize(
+async def ocr_pages(
     client: httpx.AsyncClient, filename: str, content: bytes
-) -> str:
-    """OCR 识别 docx（表单 purpose 字段必须在 file 之前），返回分页拼接文本。
+) -> list[OcrPage]:
+    """OCR 识别文档，逐页返回（表单 purpose 字段必须在 file 之前）。
 
-    text_recognition 对无图 Word 走文档层直接抽取：输出 HTML 表格且保留
-    rowspan/colspan，跨行合并结构对 flash 显式可见。注意 rich_layout_
-    recognition 是渲染逐页视觉识别，会丢跨行合并细节、偶丢编号行，勿用。
+    docx 与扫描 PDF 是同一个入口：text_recognition 对无图 Word 走文档层直接
+    抽取，其余文件逐页识别；输出 HTML 表格且保留 rowspan/colspan，跨行合并
+    结构对 flash 显式可见。rich_layout_recognition 是渲染逐页视觉识别，会丢
+    跨行合并细节、偶丢编号行，勿用。
+
+    识别开始后失败的响应 HTTP 状态仍是 200、响应体带 error，要单独认出来。
     """
     resp = await client.post(
         _ocr_path(str(client.base_url)),
@@ -171,11 +205,53 @@ async def _ocr_recognize(
         raise RuntimeError(
             f"OCR 识别失败 HTTP {resp.status_code}: {resp.text[:200]}"
         )
-    pages = resp.json().get("pages") or []
-    text = "\n\n".join(str(page.get("text") or "") for page in pages)
+    body = resp.json()
+    error = body.get("error")
+    if isinstance(error, dict):
+        raise RuntimeError(f"OCR 识别失败: {error.get('message') or error}")
+    return [
+        OcrPage(
+            index=index,
+            text=str(page.get("text") or ""),
+            finish_reason=str(page.get("finish_reason") or OCR_FINISH_STOP),
+        )
+        for index, page in enumerate(body.get("pages") or [])
+    ]
+
+
+async def _ocr_recognize(
+    client: httpx.AsyncClient, filename: str, content: bytes
+) -> str:
+    """docx 导入用：OCR 后拼接全部页的文本（docx 导入不关心单页是否截断）。"""
+    text = "\n\n".join(page.text for page in await ocr_pages(client, filename, content))
     if not text.strip():
         raise RuntimeError("OCR 未识别到文本（pages 为空）")
     return text
+
+
+def _loads_json(content: str) -> dict[str, Any]:
+    """模型输出里的 JSON 对象；偶发被 ```json 围栏包一层，剥掉再解析。"""
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    payload = json.loads(text)
+    if not isinstance(payload, dict):
+        raise ValueError("模型输出不是 JSON 对象")
+    return payload
+
+
+def _completion_json(resp: httpx.Response, what: str) -> dict[str, Any]:
+    """对话接口的 JSON 载荷：HTTP 错误、输出截断、不是 JSON 都抛错。"""
+    if resp.status_code >= 400:
+        raise RuntimeError(f"{what}失败 HTTP {resp.status_code}: {resp.text[:200]}")
+    choice = (resp.json().get("choices") or [{}])[0]
+    if choice.get("finish_reason") != "stop":
+        raise RuntimeError(f"{what}的输出被截断（finish_reason != stop）")
+    try:
+        return _loads_json(str((choice.get("message") or {}).get("content") or ""))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise RuntimeError(f"模型输出不是合法 JSON: {exc}") from exc
 
 
 async def _chat_extract(
@@ -198,19 +274,47 @@ async def _chat_extract(
         },
         timeout=_EXTRACT_TIMEOUT,
     )
-    if resp.status_code >= 400:
-        raise RuntimeError(f"模型提取失败 HTTP {resp.status_code}: {resp.text[:200]}")
-    data = resp.json()
-    if data["choices"][0].get("finish_reason") != "stop":
-        raise RuntimeError("模型输出被截断（finish_reason != stop）")
-    content = str(data["choices"][0]["message"]["content"])
-    try:
-        payload: dict[str, Any] = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"模型输出不是合法 JSON: {exc}") from exc
+    payload = _completion_json(resp, "模型提取")
     if not isinstance(payload.get("items"), list):
         raise RuntimeError("模型输出缺少 items 数组")
     return payload
+
+
+async def chat_vision(
+    client: httpx.AsyncClient, prompt: str, jpegs: Sequence[bytes]
+) -> dict[str, Any]:
+    """deepseek-flash 看图（多模态）回答，返回 JSON 载荷。
+
+    关思考模式（thinking=disabled）：读图是纯感知任务，实测关掉后 2~4 秒；
+    开着要 8~22 秒，推理 token 还常撞满输出上限导致截断。图片 base64 内联，
+    进模型前服务端会缩放，所以交给它的图要事先裁好、够清楚。
+    """
+    if not jpegs:
+        raise ValueError("看图至少要一张图")
+    content: list[dict[str, Any]] = [
+        {
+            "type": "image_url",
+            "image_url": {
+                "url": "data:image/jpeg;base64,"
+                + base64.b64encode(jpeg).decode("ascii")
+            },
+        }
+        for jpeg in jpegs
+    ]
+    content.append({"type": "text", "text": prompt})
+    resp = await client.post(
+        "/chat/completions",
+        json={
+            "model": get_settings().QA_AI_MODEL,
+            "messages": [{"role": "user", "content": content}],
+            "thinking": {"type": "disabled"},
+            "temperature": 0,
+            "max_tokens": _VISION_MAX_TOKENS,
+            "response_format": {"type": "json_object"},
+        },
+        timeout=_VISION_TIMEOUT,
+    )
+    return _completion_json(resp, "模型看图")
 
 
 # ─────────────────────── 载荷装配 + 确定性复判 ───────────────────────
@@ -400,6 +504,44 @@ def _fallback_report_no(data: bytes) -> str | None:
 # ─────────────────────── 对外入口 ───────────────────────
 
 
+async def _extract_with_retries(
+    client: httpx.AsyncClient,
+    document_text: str,
+    prompt: str,
+    *,
+    fixup: Callable[[CoaDocxParse], None] | None = None,
+) -> CoaDocxParse:
+    """模型提取 + 确定性复判；失败按配置重试，总时限兜底。
+
+    总时限防止模型侧一直超时时按次数叠满 3×300s。fixup 在复判之后对结果做
+    确定性修补（docx 导入用它兜底报告编号），修补出错同样计入重试。
+    """
+    last_error: Exception | None = None
+    try:
+        async with asyncio.timeout(_EXTRACT_TIMEOUT * 2):
+            for _ in range(max(1, int(get_settings().QA_AI_MAX_RETRIES) + 1)):
+                try:
+                    parse = _build_parse(await _chat_extract(client, document_text, prompt))
+                    if fixup is not None:
+                        fixup(parse)
+                    return parse
+                except Exception as exc:  # noqa: BLE001 — 逐次记日志再重试
+                    last_error = exc
+                    logger.warning("COA AI 提取尝试失败: %s", exc)
+    except TimeoutError as exc:
+        raise AppException(
+            status_code=502, message="COA AI 解析超时，请稍后重试"
+        ) from exc
+    raise AppException(
+        status_code=502, message=f"COA AI 解析失败，请稍后重试（{last_error}）"
+    )
+
+
+async def extract_values(client: httpx.AsyncClient, document_text: str) -> CoaDocxParse:
+    """值版提取（报告导入与扫描件校验共用）：OCR 文本 → 批次值 + 结果。"""
+    return await _extract_with_retries(client, document_text, _PROMPT_VALUES)
+
+
 async def parse_docx_ai(
     data: bytes, filename: str = "coa.docx", *, mode: str = "values"
 ) -> CoaDocxParse:
@@ -411,13 +553,16 @@ async def parse_docx_ai(
     if mode not in ("structure", "values"):
         raise ValueError(f"未知 COA 解析模式: {mode}")
     prompt = _PROMPT_STRUCTURE if mode == "structure" else _PROMPT_VALUES
-    _require_ai()
-    settings = get_settings()
-    last_error: Exception | None = None
-    async with httpx.AsyncClient(
-        base_url=settings.QA_AI_BASE_URL.rstrip("/"),
-        headers={"Authorization": f"Bearer {settings.QA_AI_API_KEY}"},
-    ) as client:
+    require_ai()
+
+    def _fix_report_no(parse: CoaDocxParse) -> None:
+        """AI 漏提 report_no 时确定性兜底；拿到编号后重跑建议链。"""
+        if not parse.report_no:
+            parse.report_no = _fallback_report_no(data)
+            if parse.report_no:
+                _suggest_codes(parse)
+
+    async with ai_client() as client:
         # OCR 只做一次（重跑同一份长文档没有意义）；失败即 502，不占重试额度
         try:
             document_text = await _ocr_recognize(client, filename, data)
@@ -426,26 +571,6 @@ async def parse_docx_ai(
             raise AppException(
                 status_code=502, message=f"COA 文档识别失败，请稍后重试（{exc}）"
             ) from exc
-        try:
-            # 总时限兜底：模型侧一直超时时不再按次数叠满 3×300s
-            async with asyncio.timeout(_EXTRACT_TIMEOUT * 2):
-                for _ in range(max(1, int(settings.QA_AI_MAX_RETRIES) + 1)):
-                    try:
-                        payload = await _chat_extract(client, document_text, prompt)
-                        parse = _build_parse(payload)
-                        if not parse.report_no:
-                            # AI 漏提时确定性兜底；拿到编号后重跑建议链
-                            parse.report_no = _fallback_report_no(data)
-                            if parse.report_no:
-                                _suggest_codes(parse)
-                        return parse
-                    except Exception as exc:  # noqa: BLE001 — 逐次记日志再重试
-                        last_error = exc
-                        logger.warning("COA AI 提取尝试失败: %s", exc)
-        except TimeoutError as exc:
-            raise AppException(
-                status_code=502, message="COA AI 解析超时，请稍后重试"
-            ) from exc
-    raise AppException(
-        status_code=502, message=f"COA AI 解析失败，请稍后重试（{last_error}）"
-    )
+        return await _extract_with_retries(
+            client, document_text, prompt, fixup=_fix_report_no
+        )
