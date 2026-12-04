@@ -566,6 +566,17 @@ async def list_access_logs(
         resource_type=RESOURCE_TYPE,
         extra_equals={"employee_id": str(employee_id)} if employee_id else None,
     )
+    # 审计日志只存操作人 ID：补一次用户名，否则调阅记录里是一串 UUID，审计看不出是谁
+    user_ids = {UUID(str(log.user_id)) for log in logs if log.user_id}
+    user_names: dict[UUID, str] = {}
+    if user_ids:
+        from app.platform.identity.models import User
+
+        user_names = {
+            uid: name for uid, name in (await session.execute(
+                select(User.id, User.name).where(User.id.in_(user_ids))
+            )).all()
+        }
     items = []
     for log in logs:
         extra = log.extra or {}
@@ -577,6 +588,7 @@ async def list_access_logs(
             "category": extra.get("category"),
             "version_no": extra.get("version_no"),
             "user_id": str(log.user_id) if log.user_id else None,
+            "user_name": user_names.get(log.user_id) if log.user_id else None,
             "created_at": log.created_at.isoformat() if log.created_at else None,
         })
     return items, total

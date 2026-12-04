@@ -1845,6 +1845,7 @@ export interface CertificateAccessLog {
   category: string | null
   version_no: number | null
   user_id: string | null
+  user_name: string | null
   created_at: string | null
 }
 

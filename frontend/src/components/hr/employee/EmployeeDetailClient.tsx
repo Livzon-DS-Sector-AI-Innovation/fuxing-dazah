@@ -48,6 +48,8 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
   const canViewContracts = hasPermission('hr:contract:read')
   // 离职材料页签按离职读权限显隐
   const canViewDeparture = hasPermission('hr:departure:read')
+  // 证件档案页签按证件读权限显隐
+  const canViewCertificates = hasPermission('hr:certificate:read')
   const canStartOffboarding = hasPermission('hr:departure:manage')
   const [employee, setEmployee] = useState<Employee | null>(null)
   const [loading, setLoading] = useState(true)
@@ -83,6 +85,26 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
       </Empty>
     )
   }
+
+  // 页签按权限显隐；默认选中的「证件档案」可能不存在，activeKey 回落到第一个可用页签
+  const tabItems = [
+    // 一人一事一档：证件、合同、离职材料在同一个员工的档案下并排
+    // 证件档案同合同 / 离职材料一样按读权限显隐——页签一挂载就发请求，没权限的人一进档案页就吃两条「缺少权限」
+    ...(canViewCertificates ? [{
+      key: 'certs', label: '证件档案', children: <EmployeeCertificatesPanel employeeId={employeeId} />,
+    }] : []),
+    // 劳动合同页签：需合同读权限，没有的用户不显示，避免点进去 403
+    ...(canViewContracts ? [{
+      key: 'contracts', label: '劳动合同',
+      children: <EmployeeContractsPanel employeeNumber={employee.employee_number} />,
+    }] : []),
+    ...(canViewDeparture ? [{
+      key: 'offboarding', label: '离职材料',
+      children: <EmployeeOffboardingPanel employee={employee} />,
+    }] : []),
+    { key: 'exams', label: '安全考试', children: <SafetyExamSection employeeId={employeeId} isKeyPosition={!!employee.is_key_position} /> },
+    { key: 'probation', label: '转正历史', children: <ProbationHistorySection employeeId={employeeId} /> },
+  ]
 
   return (
     <div className="space-y-4">
@@ -133,23 +155,9 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
 
       <Card size="small">
         <Tabs
-          activeKey={tab}
+          activeKey={tabItems.some((item) => item.key === tab) ? tab : (tabItems[0]?.key ?? '')}
           onChange={setTab}
-          items={[
-            // 一人一事一档：证件、合同、离职材料在同一个员工的档案下并排
-            { key: 'certs', label: '证件档案', children: <EmployeeCertificatesPanel employeeId={employeeId} /> },
-            // 劳动合同页签：需合同读权限，没有的用户不显示，避免点进去 403
-            ...(canViewContracts ? [{
-              key: 'contracts', label: '劳动合同',
-              children: <EmployeeContractsPanel employeeNumber={employee.employee_number} />,
-            }] : []),
-            ...(canViewDeparture ? [{
-              key: 'offboarding', label: '离职材料',
-              children: <EmployeeOffboardingPanel employee={employee} />,
-            }] : []),
-            { key: 'exams', label: '安全考试', children: <SafetyExamSection employeeId={employeeId} isKeyPosition={!!employee.is_key_position} /> },
-            { key: 'probation', label: '转正历史', children: <ProbationHistorySection employeeId={employeeId} /> },
-          ]}
+          items={tabItems}
         />
       </Card>
     </div>
