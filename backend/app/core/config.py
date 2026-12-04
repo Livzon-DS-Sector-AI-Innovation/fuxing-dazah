@@ -99,6 +99,11 @@ class Settings(BaseSettings):
                 self.HR_EMPLOYEE_SYNC_FEISHU_APP_SECRET = self.HR_FEISHU_APP_SECRET
         return self
 
+    # 安全模块专属飞书应用凭证（独立机器人，读写三级培训中转的多维表格）
+    # 与全局应用、HR 应用完全隔离；缺省为空，模块内缺凭证时优雅降级。
+    SAFETY_FEISHU_APP_ID: str = ""
+    SAFETY_FEISHU_APP_SECRET: str = ""
+
     # Upload
     UPLOAD_DIR: str = "./uploads"
     MAX_UPLOAD_SIZE_MB: int = 10

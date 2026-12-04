@@ -1,0 +1,124 @@
+"""模块设置、部门安全员配置、培训内容清单的请求／响应模型。"""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.modules.hr.public_api import normalize_department
+
+# ── 模块设置 ──
+
+
+class SafetySettingsIn(BaseModel):
+    """模块设置的部分更新：没传的字段不动，传 null 表示清空。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    archive_enabled_date: date | None = None
+    archive_gray_departments: list[str] | None = None
+    exam_pass_score: int | None = Field(default=None, ge=0, le=100)
+    exam_pass_score_version: str | None = Field(default=None, max_length=32)
+    followup_remind_days: dict[
+        Literal["company", "department", "team"], int
+    ] | None = None
+    push_enabled: bool | None = None
+    trainer_company_name: str | None = Field(default=None, max_length=64)
+    bitable_app_token: str | None = Field(default=None, max_length=64)
+    bitable_progress_table_id: str | None = Field(default=None, max_length=64)
+    bitable_level_table_id: str | None = Field(default=None, max_length=64)
+    bitable_sign_table_id: str | None = Field(default=None, max_length=64)
+    bitable_progress_field_ids: dict[str, str] | None = None
+    bitable_level_field_ids: dict[str, str] | None = None
+    bitable_sign_field_ids: dict[str, str] | None = None
+
+    @field_validator("followup_remind_days")
+    @classmethod
+    def _remind_days_not_negative(
+        cls, value: dict[str, int] | None
+    ) -> dict[str, int] | None:
+        if value is not None and any(days < 0 for days in value.values()):
+            raise ValueError("催办天数不能为负数")
+        return value
+
+    @field_validator("archive_gray_departments")
+    @classmethod
+    def _normalize_departments(cls, value: list[str] | None) -> list[str] | None:
+        """部门名归一（去首尾空白、全角空格转半角、合并空白）并去重，与 HR 侧一致。"""
+        if value is None:
+            return None
+        names: list[str] = []
+        for entry in value:
+            name = normalize_department(entry)
+            if name and name not in names:
+                names.append(name)
+        return names
+
+
+class SafetySettingsOut(BaseModel):
+    """模块设置的当前值（含默认值兜底）。"""
+
+    archive_enabled_date: date | None
+    archive_gray_departments: list[str]
+    exam_pass_score: int
+    exam_pass_score_version: str
+    followup_remind_days: dict[str, int]
+    push_enabled: bool
+    trainer_company_name: str
+    bitable_app_token: str
+    bitable_progress_table_id: str
+    bitable_level_table_id: str
+    bitable_sign_table_id: str
+    bitable_progress_field_ids: dict[str, str]
+    bitable_level_field_ids: dict[str, str]
+    bitable_sign_field_ids: dict[str, str]
+
+
+# ── 部门安全员配置 ──
+
+
+class DeptOfficerIn(BaseModel):
+    """新增或覆盖一个部门的配置：没传的字段保持原值，传 null 表示清空。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    department_name: str
+    leader_name: str | None = Field(default=None, max_length=64)
+    supervising_leader_name: str | None = Field(default=None, max_length=64)
+    safety_officer_name: str | None = Field(default=None, max_length=64)
+
+    @field_validator("department_name")
+    @classmethod
+    def _department_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("部门名不能为空")
+        return value
+
+
+class DeptOfficerOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    department_name: str
+    leader_name: str | None = None
+    supervising_leader_name: str | None = None
+    safety_officer_name: str | None = None
+
+
+# ── 培训内容清单（只读）──
+
+
+class TrainingContentItemOut(BaseModel):
+    item_no: int
+    text: str
+
+
+class TrainingContentOut(BaseModel):
+    """某一级的培训内容清单。"""
+
+    level_code: str
+    level_name: str
+    required_hours: int
+    version: str | None
+    items: list[TrainingContentItemOut]

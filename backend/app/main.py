@@ -46,6 +46,7 @@ from app.modules.meter.lifecycle import METER_EXTENSION  # noqa: E402
 from app.modules.production.lifecycle import PRODUCTION_EXTENSION  # noqa: E402
 from app.modules.qa.lifecycle import QA_EXTENSION  # noqa: E402
 from app.modules.quality.lifecycle import QUALITY_EXTENSION  # noqa: E402
+from app.modules.safety.lifecycle import SAFETY_EXTENSION  # noqa: E402
 from app.modules.toolbox.registry import TOOL_IMAGE_URL_PREFIX  # noqa: E402
 from app.platform.identity import (  # noqa: E402
     mcp_tools as identity_mcp_tools,  # noqa: F401 触发 @mcp.tool() 注册
@@ -71,6 +72,7 @@ MODULE_EXTENSIONS: tuple[ModuleExtension, ...] = (
     QUALITY_EXTENSION,
     QA_EXTENSION,
     HR_EXTENSION,
+    SAFETY_EXTENSION,
 )
 
 mcp_middleware = build_mcp_middleware()

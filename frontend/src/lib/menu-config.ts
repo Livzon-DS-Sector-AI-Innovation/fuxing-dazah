@@ -336,6 +336,17 @@ export const moduleMenus: ModuleMenu[] = [
     ],
   },
   {
+    key: "safety",
+    label: "安全管理",
+    icon: "shield",
+    path: "/safety",
+    // 权限码与后端 safety/permissions.py 对齐；本里程碑只有档案页，按档案读权限可见
+    permissions: ["safety:archive:read"],
+    children: [
+      { key: "archives", label: "三级培训档案", path: "/safety", permissions: ["safety:archive:read"] },
+    ],
+  },
+  {
     key: "warehouse",
     label: "仓储管理",
     icon: "archive",

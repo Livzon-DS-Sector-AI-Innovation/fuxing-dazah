@@ -136,6 +136,14 @@ BUSINESS_MODULES: tuple[ModuleDefinition, ...] = (
         owner_hint="仪表/计量负责人",
         description="计量器具台账、有毒有害可燃探测器、检测报告和检定到期提醒。",
     ),
+    ModuleDefinition(
+        code="safety",
+        name="安全管理",
+        path="/safety",
+        db_schema="safety",
+        owner_hint="安环科负责人",
+        description="新员工三级安全培训档案的自动建档、培训进度与签字取证入口。",
+    ),
 )
 
 MODULES_BY_CODE = {module.code: module for module in BUSINESS_MODULES}

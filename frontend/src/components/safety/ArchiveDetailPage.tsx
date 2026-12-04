@@ -1,0 +1,225 @@
+'use client'
+
+import { useRouter } from 'next/navigation'
+import { Alert, Button, Card, Space, Spin, Table, Tag } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
+import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
+import { useQuery } from '@tanstack/react-query'
+import { fetchSafetyArchive } from '@/lib/api/safety'
+import { LEVEL_NAMES, type ChangeLog, type LevelProgress, type TrainerCandidate } from '@/types/safety'
+import {
+  ArchiveStatusPill,
+  Field,
+  LevelStatusPill,
+  PILL,
+  TransitPill,
+  fieldGrid,
+  fieldLabel,
+  fmtDate,
+  fmtDateTime,
+  fmtHours,
+  pageStyle,
+} from './shared'
+
+const LEVEL_ORDER = ['company', 'department', 'team']
+const cardStyle = { marginBottom: 16, borderRadius: 12 }
+const sectionStyles = { header: { padding: '8px 20px', minHeight: 52 }, body: { padding: 20 } }
+
+function AccountState({ userId }: { userId: string | null }) {
+  return userId ? <span style={PILL.success}>账号已解析</span> : <span style={PILL.error}>账号未解析</span>
+}
+
+function TrainerField({ label, name, userId }: { label: string; name: string | null; userId: string | null }) {
+  return (
+    <Field label={label}>
+      <Space size={6} wrap>
+        <span>{name ?? '未定'}</span>
+        {name ? <AccountState userId={userId} /> : null}
+      </Space>
+    </Field>
+  )
+}
+
+function Candidates({ candidates }: { candidates: TrainerCandidate[] }) {
+  if (candidates.length === 0) return <span style={{ color: 'var(--color-steel)' }}>没有候选</span>
+  return (
+    <Space size={[8, 8]} wrap>
+      {candidates.map((candidate, index) => (
+        <Tag key={`${candidate.employee_number ?? candidate.name}-${index}`}>
+          {candidate.name}
+          {candidate.position ? `（${candidate.position}）` : ''} · {candidate.source_rule}
+        </Tag>
+      ))}
+    </Space>
+  )
+}
+
+const levelColumns: ColumnsType<LevelProgress> = [
+  { title: '级次', dataIndex: 'level_code', width: 100, render: (value: string) => LEVEL_NAMES[value as keyof typeof LEVEL_NAMES] ?? value },
+  { title: '状态', dataIndex: 'level_status', width: 120, render: (value: string) => <LevelStatusPill status={value} /> },
+  { title: '应修学时', dataIndex: 'required_hours', width: 100, align: 'right' },
+  { title: '实际学时', dataIndex: 'actual_hours', width: 100, align: 'right', render: (value: string | number | null) => fmtHours(value) },
+  { title: '考核结果', dataIndex: 'exam_result', width: 110, render: (value: string | null) => value ?? '—' },
+  { title: '确认培训师', dataIndex: 'trainer_confirmed_name', width: 140, render: (value: string | null) => value ?? '—' },
+  { title: '本级完成日', dataIndex: 'level_completed_date', width: 130, render: (value: string | null) => fmtDate(value) },
+  { title: '内容版本', dataIndex: 'training_content_version', width: 120, render: (value: string | null) => value ?? '—' },
+]
+
+const logColumns: ColumnsType<ChangeLog> = [
+  { title: '时间', dataIndex: 'changed_at', width: 160, render: (value: string) => fmtDateTime(value) },
+  { title: '字段', dataIndex: 'field_name', width: 180, render: (value: string) => fieldLabel(value) },
+  { title: '原值', dataIndex: 'old_value', render: (value: string | null) => value ?? '—' },
+  { title: '新值', dataIndex: 'new_value', render: (value: string | null) => value ?? '—' },
+  { title: '操作人', dataIndex: 'operator_name', width: 120 },
+  { title: '原因', dataIndex: 'reason', width: 180, render: (value: string | null) => value ?? '—' },
+]
+
+export function ArchiveDetailPage({ id }: { id: string }) {
+  const router = useRouter()
+  const detailQuery = useQuery({ queryKey: ['safety', 'archive', id], queryFn: () => fetchSafetyArchive(id) })
+  const detail = detailQuery.data
+
+  if (detailQuery.error) {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        title="档案加载失败"
+        description={detailQuery.error.message}
+        action={
+          <Button icon={<ArrowLeftOutlined />} onClick={() => router.push('/safety')}>
+            返回列表
+          </Button>
+        }
+        style={{ maxWidth: 720, margin: '48px auto' }}
+      />
+    )
+  }
+  if (!detail) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', padding: 96 }}>
+        <Spin />
+      </div>
+    )
+  }
+
+  const issues = detail.issues ?? []
+  const levels = [...detail.levels].sort((a, b) => LEVEL_ORDER.indexOf(a.level_code) - LEVEL_ORDER.indexOf(b.level_code))
+
+  return (
+    <div style={pageStyle}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
+        <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => router.push('/safety')}>
+          培训档案
+        </Button>
+        <span style={{ fontSize: 18, fontWeight: 600 }}>{detail.archive_no}</span>
+        <span style={{ fontSize: 16 }}>{detail.name}</span>
+        <ArchiveStatusPill status={detail.overall_status} />
+        <span style={{ flex: 1 }} />
+        <Button icon={<ReloadOutlined />} onClick={() => detailQuery.refetch()} loading={detailQuery.isFetching}>
+          刷新
+        </Button>
+      </div>
+
+      {issues.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          title={`${issues.length} 项待补正`}
+          description={
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {issues.map((issue) => (
+                <li key={issue.code}>
+                  {issue.message}
+                  {issue.field ? <span style={{ color: 'var(--color-steel)' }}>（{fieldLabel(issue.field)}）</span> : null}
+                </li>
+              ))}
+            </ul>
+          }
+          style={{ marginBottom: 16, borderRadius: 12 }}
+        />
+      )}
+
+      <Card size="small" title="员工信息" style={cardStyle} styles={sectionStyles}>
+        <div style={fieldGrid(4)}>
+          <Field label="姓名">{detail.name}</Field>
+          <Field label="工号">{detail.employee_number}</Field>
+          <Field label="部门">{detail.department}</Field>
+          <Field label="班组">{detail.team}</Field>
+          <Field label="岗位">{detail.position}</Field>
+          <Field label="用工性质">{detail.employment_type}</Field>
+          <Field label="入职日期">{fmtDate(detail.hire_date)}</Field>
+          <Field label="员工飞书账号">
+            <AccountState userId={detail.feishu_user_id} />
+          </Field>
+        </div>
+      </Card>
+
+      <Card size="small" title="培训师与部门经理" style={cardStyle} styles={sectionStyles}>
+        <div style={fieldGrid(2)}>
+          <TrainerField label="公司级培训师" name={detail.company_trainer_name} userId={detail.company_trainer_feishu_user_id} />
+          <TrainerField label="部门级培训师" name={detail.department_trainer_name} userId={detail.department_trainer_feishu_user_id} />
+          <TrainerField label="部门经理" name={detail.department_manager_name} userId={detail.department_manager_feishu_user_id} />
+          <TrainerField label="班组级培训师（拟定，待确认）" name={detail.team_trainer_name} userId={detail.team_trainer_feishu_user_id} />
+        </div>
+      </Card>
+
+      <Card
+        size="small"
+        title="三级培训进度"
+        style={cardStyle}
+        styles={sectionStyles}
+        extra={<span style={{ fontSize: 12, color: 'var(--color-steel)' }}>点开一级查看培训内容清单与班组级候选</span>}
+      >
+        <Table<LevelProgress>
+          rowKey="id"
+          size="small"
+          pagination={false}
+          columns={levelColumns}
+          dataSource={levels}
+          expandable={{
+            expandedRowRender: (row) => (
+              <div style={{ display: 'grid', gridTemplateColumns: '3fr 2fr', gap: 20 }}>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--color-steel)', marginBottom: 4 }}>
+                    培训内容清单（版本 {row.training_content_version ?? '—'}，入档时的快照）
+                  </div>
+                  <ol style={{ margin: 0, paddingLeft: 20 }}>
+                    {(row.training_content_snapshot ?? []).map((item) => (
+                      <li key={item.item_no}>{item.text}</li>
+                    ))}
+                  </ol>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--color-steel)', marginBottom: 4 }}>班组级培训师候选</div>
+                  <Candidates candidates={row.trainer_candidates ?? []} />
+                </div>
+              </div>
+            ),
+          }}
+        />
+      </Card>
+
+      <Card size="small" title="中转表同步" style={cardStyle} styles={sectionStyles}>
+        <div style={fieldGrid(3)}>
+          <Field label="状态"><TransitPill archive={detail} /></Field>
+          <Field label="同步时间">{fmtDateTime(detail.transit_synced_at)}</Field>
+          <Field label="出错信息" span={3}>
+            {detail.transit_sync_error}
+          </Field>
+        </div>
+      </Card>
+
+      <Card size="small" title="变更记录" style={cardStyle} styles={sectionStyles}>
+        <Table<ChangeLog>
+          rowKey="id"
+          size="small"
+          pagination={false}
+          columns={logColumns}
+          dataSource={detail.change_logs}
+          locale={{ emptyText: '入档后没有修改过' }}
+        />
+      </Card>
+    </div>
+  )
+}

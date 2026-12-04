@@ -1,0 +1,67 @@
+"""档案查询：列表（分页、筛选）与详情。"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.safety import repository
+from app.modules.safety.constants import LEVEL_ORDER
+from app.modules.safety.schemas import (
+    ArchiveDetailOut,
+    ArchiveOut,
+    ChangeLogOut,
+    LevelProgressOut,
+)
+
+_LEVEL_INDEX = {level.value: index for index, level in enumerate(LEVEL_ORDER)}
+
+
+async def list_archives(
+    db: AsyncSession,
+    *,
+    status: str | None = None,
+    department: str | None = None,
+    level: str | None = None,
+    keyword: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[ArchiveOut], int]:
+    """按总状态／部门／当前级次／关键字分页查档案，返回 (本页, 总数)。"""
+    rows, total = await repository.list_archives(
+        db,
+        status=status,
+        department=department,
+        level=level,
+        keyword=keyword,
+        offset=(page - 1) * page_size,
+        limit=page_size,
+    )
+    return [ArchiveOut.model_validate(row) for row in rows], total
+
+
+async def get_archive_detail(
+    db: AsyncSession, archive_id: uuid.UUID
+) -> ArchiveDetailOut | None:
+    """档案详情：主表、三级进度、变更记录。找不到返回 None。"""
+    archive = await repository.get_archive(db, archive_id)
+    if archive is None:
+        return None
+    level_rows = sorted(
+        await repository.list_level_progress(db, archive_id),
+        key=lambda row: _LEVEL_INDEX.get(row.level_code, len(_LEVEL_INDEX)),
+    )
+    levels: Sequence[LevelProgressOut] = [
+        LevelProgressOut.model_validate(row) for row in level_rows
+    ]
+    logs: Sequence[ChangeLogOut] = [
+        ChangeLogOut.model_validate(row)
+        for row in await repository.list_change_logs(db, archive_id)
+    ]
+    return ArchiveDetailOut(
+        **ArchiveOut.model_validate(archive).model_dump(),
+        levels=list(levels),
+        change_logs=list(logs),
+    )

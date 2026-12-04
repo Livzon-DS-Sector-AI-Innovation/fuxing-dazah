@@ -1,0 +1,414 @@
+"""safety 模块测试 fixtures。
+
+- 权限 mock：API 测试默认放行全部 safety 权限码（鉴权行为在用例里单独收窄）
+- client：以内存里的测试用户身份调 HTTP（不落库）
+- db_session / shared_session_factory：真实库＋回滚事务；service 每次「开新会话」
+  拿到的都是同一个测试会话，因此测试里造的数据对被测代码可见
+- 造数函数：HR 员工/部门/培训名单、身份账号、模块设置（随机前缀，互不干扰）
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import AbstractAsyncContextManager
+from datetime import date, datetime
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.time import APP_TZ, now
+from app.main import app as fastapi_app
+from app.modules.hr.models import Employee, HrDepartment, TrainingRosterProfile
+from app.modules.safety.models import (
+    DeptSafetyOfficer,
+    TrainingArchive,
+    TrainingLevelProgress,
+)
+from app.modules.safety.permissions import PERMISSIONS
+from app.modules.safety.repository import upsert_raw_settings
+from app.modules.safety.service import settings_admin
+from app.platform.identity.deps import get_current_user
+from app.platform.identity.models import User
+from tests.conftest import _test_session_factory
+
+_ALL_SAFETY_PERMS: frozenset[str] = frozenset(p.code for p in PERMISSIONS)
+
+# service 开会话用的工厂签名；生产是 app.core.database.async_session_factory
+SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
+
+# ── 权限 ──
+
+
+@pytest.fixture(autouse=True)
+def _grant_safety_permissions() -> Iterator[None]:
+    """给测试用户放行全部 safety 权限，绕过 API 层的 require_permission 403。"""
+
+    async def _all_perms(user_id: str, db: object) -> set[str]:
+        return set(_ALL_SAFETY_PERMS)
+
+    with patch(
+        "app.platform.permission.deps.get_user_permissions",
+        new=_all_perms,
+    ):
+        yield
+
+
+@pytest.fixture
+def no_safety_permissions() -> Iterator[None]:
+    """收窄为无任何权限：用于断言 403。"""
+
+    async def _no_perms(user_id: str, db: object) -> set[str]:
+        return set()
+
+    with patch(
+        "app.platform.permission.deps.get_user_permissions",
+        new=_no_perms,
+    ):
+        yield
+
+
+@pytest.fixture
+def read_only_permissions() -> Iterator[None]:
+    """只给两个读权限：用于断言写接口 403。"""
+
+    async def _read_perms(user_id: str, db: object) -> set[str]:
+        return {"safety:archive:read", "safety:config:read"}
+
+    with patch(
+        "app.platform.permission.deps.get_user_permissions",
+        new=_read_perms,
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_feishu() -> Iterator[None]:
+    """用例永不外呼飞书。
+
+    开发库里真跑留下的中转表配置、环境里的凭证都可能存在；这里把凭证一律按「未配置」
+    处理，open_bitable 会直接抛 400 而不是发请求。需要客户端的用例自己注入假件。
+    """
+
+    class _BlankSettings:
+        SAFETY_FEISHU_APP_ID = ""
+        SAFETY_FEISHU_APP_SECRET = ""
+
+    with patch(
+        "app.modules.safety.feishu.bitable_client.get_settings",
+        return_value=_BlankSettings(),
+    ):
+        yield
+
+
+# ── 会话 ──
+
+
+class _LogWindow:
+    """当前用例开始的时间。断言变更记录时只看这之后写的：开发库里真跑留下的记录不算。"""
+
+    since: datetime = datetime(2000, 1, 1, tzinfo=APP_TZ)
+
+
+log_window = _LogWindow()
+
+
+@pytest.fixture(autouse=True)
+def _start_log_window() -> Iterator[None]:
+    log_window.since = now()
+    yield
+
+
+@pytest.fixture
+async def db_session() -> AsyncIterator[AsyncSession]:
+    """回滚式 AsyncSession；被测代码里的 commit 替换为 flush，teardown 统一回滚。"""
+    async with _test_session_factory() as session:
+        original_commit = session.commit
+        session.commit = AsyncMock(side_effect=session.flush)  # type: ignore[method-assign]
+        try:
+            # 模块设置从空开始：开发库里真跑留下的配置（启用日、灰度、中转表 id…）不能影响用例
+            await upsert_raw_settings(
+                session, {key: "" for key in settings_admin.FIELD_KEYS.values()}
+            )
+            yield session
+        finally:
+            session.commit = original_commit  # type: ignore[method-assign]
+            await session.rollback()
+
+
+class _SharedSession:
+    """把同一个测试会话当作 session factory 用：每次开会话都拿到它，且不关闭。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    def __call__(self) -> _SharedSession:
+        return self
+
+    async def __aenter__(self) -> AsyncSession:
+        return self._session
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        return None
+
+
+@pytest.fixture
+def shared_session_factory(db_session: AsyncSession) -> SessionFactory:
+    return _SharedSession(db_session)
+
+
+# ── HTTP ──
+
+
+def make_test_user() -> User:
+    """不落库的测试用户：只用于 get_current_user 覆盖。"""
+    return User(
+        id=uuid.uuid4(),
+        name="safety测试用户",
+        employee_no="SAFETY-TEST-001",
+    )
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    """HTTP 测试客户端：真实 app、登录用户替换为内存测试用户、不开数据库会话。"""
+    test_user = make_test_user()
+
+    async def _override_get_current_user() -> User:
+        return test_user
+
+    fastapi_app.dependency_overrides[get_current_user] = _override_get_current_user
+    transport = ASGITransport(app=fastapi_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    fastapi_app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def db_client(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
+    """带数据库会话的 HTTP 客户端：请求与测试共用同一个回滚事务。"""
+    test_user = make_test_user()
+
+    async def _override_get_db() -> AsyncIterator[AsyncSession]:
+        yield db_session
+
+    async def _override_get_current_user() -> User:
+        return test_user
+
+    fastapi_app.dependency_overrides[get_db] = _override_get_db
+    fastapi_app.dependency_overrides[get_current_user] = _override_get_current_user
+    transport = ASGITransport(app=fastapi_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    fastapi_app.dependency_overrides.clear()
+
+
+# ── 造数 ──
+
+
+def unique_tag() -> str:
+    """每次调用唯一的短标记，拼进工号/部门名，避免共享测试库唯一键冲突。"""
+    return uuid.uuid4().hex[:8].upper()
+
+
+async def add_hr_employee(
+    db: AsyncSession,
+    *,
+    department: str,
+    position: str = "萃取操作工",
+    status: str = "在职",
+    hire_date: date = date(2026, 12, 1),
+    manager: str | None = None,
+    number: str | None = None,
+    name: str | None = None,
+) -> str:
+    """造一名 HR 员工，返回工号；姓名缺省为 M1TEST-加工号。"""
+    employee_number = number or f"M1T-{unique_tag()}"
+    db.add(
+        Employee(
+            employee_number=employee_number,
+            name=name or f"M1TEST-{employee_number}",
+            department=department,
+            position=position,
+            status=status,
+            hire_date=hire_date,
+            direct_manager_name=manager,
+        )
+    )
+    await db.flush()
+    return employee_number
+
+
+async def add_dept_officer(
+    db: AsyncSession,
+    department: str,
+    *,
+    safety_officer: str | None = None,
+    leader: str | None = None,
+    supervisor: str | None = None,
+) -> None:
+    """造一条部门安全员配置。"""
+    db.add(
+        DeptSafetyOfficer(
+            department_name=department,
+            safety_officer_name=safety_officer,
+            leader_name=leader,
+            supervising_leader_name=supervisor,
+        )
+    )
+    await db.flush()
+
+
+async def enable_auto_archive(
+    db: AsyncSession,
+    *,
+    gray_departments: Sequence[str],
+    enabled_date: date = date(2026, 12, 1),
+) -> None:
+    """打开自动建档：启用日期＋灰度部门名单。"""
+    await upsert_raw_settings(
+        db,
+        {
+            "archive.enabled_date": enabled_date.isoformat(),
+            "archive.gray_departments": json.dumps(
+                list(gray_departments), ensure_ascii=False
+            ),
+        },
+    )
+
+
+async def add_hr_department(
+    db: AsyncSession,
+    *,
+    name: str,
+    manager: str | None,
+    supervisor: str | None = None,
+) -> str:
+    """造一个 HR 部门，返回部门名。"""
+    db.add(
+        HrDepartment(
+            name=name,
+            code=f"M1T-{unique_tag()}",
+            department_manager_name=manager,
+            supervising_leader_name=supervisor,
+        )
+    )
+    await db.flush()
+    return name
+
+
+async def add_roster_profile(
+    db: AsyncSession,
+    employee_number: str,
+    *,
+    team: str | None = None,
+    status_category: str | None = None,
+) -> None:
+    """给员工补一条培训名单（班组、用工性质在这里）。"""
+    db.add(
+        TrainingRosterProfile(
+            employee_number=employee_number,
+            name=f"M1TEST-{employee_number}",
+            department="M1TEST-部门",
+            position="萃取操作工",
+            team=team,
+            status_category=status_category,
+        )
+    )
+    await db.flush()
+
+
+async def add_identity_user(
+    db: AsyncSession,
+    *,
+    name: str,
+    feishu_user_id: str | None = None,
+    employee_no: str | None = None,
+    department: str | None = None,
+) -> str:
+    """造一个身份账号（identity.users），返回飞书 user_id。"""
+    user_id = feishu_user_id if feishu_user_id is not None else f"m1u{unique_tag().lower()}"
+    db.add(
+        User(
+            name=name,
+            employee_no=employee_no,
+            department=department,
+            feishu_user_id=user_id,
+        )
+    )
+    await db.flush()
+    return user_id
+
+
+# ── 档案造数 ──
+
+
+type ArchiveFactory = Callable[..., Awaitable[TrainingArchive]]
+
+
+@pytest.fixture
+def archive_factory(db_session: AsyncSession) -> ArchiveFactory:
+    """直接插一份档案（含三行级次进度），返回档案对象。"""
+
+    async def _make(
+        *,
+        tag: str,
+        suffix: str,
+        name: str | None = None,
+        status: str = "待启动",
+        level: str = "company",
+        hire_date: date = date(2026, 12, 5),
+        issues: list[dict[str, Any]] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> TrainingArchive:
+        archive = TrainingArchive(
+            archive_no=f"{hire_date.year}-M1T-{tag}-{suffix}",
+            employee_number=f"M1T-{tag}-{suffix}",
+            name=name or f"M1TEST-{tag}-{suffix}",
+            department=f"M1TEST-{tag}-部门",
+            position="萃取操作工",
+            hire_date=hire_date,
+            overall_status=status,
+            current_level=level,
+            issues=issues,
+            **(extra or {}),
+        )
+        db_session.add(archive)
+        await db_session.flush()
+        for code, hours, candidates in (
+            ("company", 8, None),
+            ("department", 16, None),
+            (
+                "team",
+                48,
+                [
+                    {
+                        "employee_number": "L1",
+                        "name": "M1TEST-班长",
+                        "position": "萃取班长",
+                        "source_rule": "同工序班长",
+                    }
+                ],
+            ),
+        ):
+            db_session.add(
+                TrainingLevelProgress(
+                    archive_id=archive.id,
+                    level_code=code,
+                    level_status="待启动",
+                    required_hours=hours,
+                    training_content_version="2026-12-03",
+                    training_content_snapshot=[{"item_no": 1, "text": "条目"}],
+                    trainer_candidates=candidates,
+                )
+            )
+        await db_session.flush()
+        return archive
+
+    return _make

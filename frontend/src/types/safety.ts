@@ -1,0 +1,155 @@
+/**
+ * 安全模块（新员工三级安全培训档案）的 API 契约类型。
+ * 与后端 app/modules/safety/schemas/ 的 ArchiveOut / LevelProgressOut / ChangeLogOut 对齐。
+ */
+
+/** 三级：公司级 / 部门级 / 班组级 */
+export type LevelCode = 'company' | 'department' | 'team'
+
+/** 档案总状态（后端 constants.STATUS_*） */
+export type ArchiveStatus =
+  | '待建档'
+  | '待启动'
+  | '引导中'
+  | '待签上岗证'
+  | '已归档'
+  | '触达失败'
+  | '停滞'
+  | '已终止'
+
+/** 级次进度状态（后端 constants.LEVEL_*） */
+export type LevelStatus =
+  | '待启动'
+  | '待约课'
+  | '培训中'
+  | '待考试'
+  | '待成绩回流'
+  | '待补考'
+  | '待签字'
+  | '已完成'
+
+export const LEVEL_NAMES: Record<LevelCode, string> = {
+  company: '公司级',
+  department: '部门级',
+  team: '班组级',
+}
+
+const ARCHIVE_STATUSES: ArchiveStatus[] = [
+  '待建档', '待启动', '引导中', '待签上岗证', '已归档', '触达失败', '停滞', '已终止',
+]
+
+export const ARCHIVE_STATUS_OPTIONS: { value: ArchiveStatus; label: string }[] = ARCHIVE_STATUSES.map(
+  (value) => ({ value, label: value }),
+)
+
+export const LEVEL_OPTIONS: { value: LevelCode; label: string }[] = (
+  Object.keys(LEVEL_NAMES) as LevelCode[]
+).map((value) => ({ value, label: LEVEL_NAMES[value] }))
+
+/** 档案上的一条异常标记（如未解析到飞书账号、部门未配安全员） */
+export interface SafetyIssue {
+  code: string
+  message: string
+  field: string | null
+}
+
+/** 班组级培训师的一位候选（M2 确认前只是候选） */
+export interface TrainerCandidate {
+  employee_number: string | null
+  name: string
+  position: string | null
+  source_rule: string
+}
+
+export interface SafetyArchive {
+  id: string
+  archive_no: string
+  employee_number: string
+  name: string
+  department: string
+  team: string | null
+  position: string
+  employment_type: string | null
+  hire_date: string
+  feishu_user_id: string | null
+  company_trainer_name: string | null
+  company_trainer_feishu_user_id: string | null
+  department_trainer_name: string | null
+  department_trainer_feishu_user_id: string | null
+  team_trainer_name: string | null
+  team_trainer_feishu_user_id: string | null
+  department_manager_name: string | null
+  department_manager_feishu_user_id: string | null
+  current_level: LevelCode | null
+  overall_status: ArchiveStatus
+  approved_work_date: string | null
+  archived_at: string | null
+  remark: string | null
+  issues: SafetyIssue[] | null
+  transit_progress_record_id: string | null
+  transit_level_record_ids: Record<string, string> | null
+  transit_synced_at: string | null
+  transit_sync_error: string | null
+  created_at: string
+}
+
+export interface TrainingContentItem {
+  item_no: number
+  text: string
+}
+
+export interface LevelProgress {
+  id: string
+  archive_id: string
+  level_code: LevelCode
+  level_status: LevelStatus
+  required_hours: number
+  /** 十进制数按字符串序列化 */
+  actual_hours: string | number | null
+  training_start_date: string | null
+  training_end_date: string | null
+  level_started_date: string | null
+  level_completed_date: string | null
+  training_content_version: string | null
+  training_content_snapshot: TrainingContentItem[] | null
+  trainer_confirmed_name: string | null
+  trainer_confirmed_feishu_user_id: string | null
+  trainer_confirmed_at: string | null
+  exam_session_no: string | null
+  exam_score: string | number | null
+  exam_result: string | null
+  pass_score_version: string | null
+  trainer_candidates: TrainerCandidate[] | null
+}
+
+export interface ChangeLog {
+  id: string
+  archive_id: string | null
+  entity: string
+  entity_id: string
+  field_name: string
+  old_value: string | null
+  new_value: string | null
+  operator_type: string
+  operator_name: string
+  reason: string | null
+  changed_at: string
+}
+
+export interface SafetyArchiveDetail extends SafetyArchive {
+  levels: LevelProgress[]
+  change_logs: ChangeLog[]
+}
+
+export interface SafetyArchiveListParams {
+  /** 总状态 */
+  status?: string
+  /** 部门全名（精确匹配） */
+  department?: string
+  /** 当前级次：company / department / team */
+  level?: string
+  /** 档案编号、工号或姓名 */
+  keyword?: string
+  page?: number
+  page_size?: number
+}
