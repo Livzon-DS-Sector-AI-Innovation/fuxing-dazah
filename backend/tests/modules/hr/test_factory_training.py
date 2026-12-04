@@ -8,14 +8,18 @@ HR 勾选部门全员 + 一级培训师/部门负责人/安全员）+ 各部门�
 """
 
 import io
+import re
 import uuid
+import zipfile
 from datetime import date
+from io import BytesIO
 
 import pytest
 from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr.factory_training_materials import clean_assessment_method
 from app.modules.hr.factory_training_service import (
     apply_extras,
     compute_level1_roster,
@@ -784,3 +788,118 @@ class TestLevel1RosterPreviewExtras:
         assert rows[member.employee_number]["roles"] == []  # 仍是「发起部门全员」身份
         assert len(data["rows"]) == len(rows)  # 一人一条
         assert any("已在一级名单中" in w for w in data["warnings"])
+
+
+# ─── 二级转训材料 ───
+
+
+def _docx_text(data: bytes) -> str:
+    """docx 正文文字（去掉 XML 标签），用于断言材料内容。"""
+    with zipfile.ZipFile(BytesIO(data)) as zf:
+        xml = zf.read("word/document.xml").decode("utf-8")
+    return "".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", xml))
+
+
+
+class TestLevel2Materials:
+    async def _create_batch_with_level2(self, db_session: AsyncSession, client):
+        """建一个带二级记录的批次（发起部门与转训部门都是随机唯一值），返回批次与二级记录。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        subject = f"数据完整性转训{_rand()}"
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject,
+            "initiator_department": d_init, "level1_all_departments": [],
+        })
+        assert res.status_code == 201, res.text
+        batch_id = res.json()["data"]["id"]
+        detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+        record = next(r for r in detail["records"] if r["department"] == d_train)
+        return batch_id, record, trainer, member, subject
+
+    async def _register(self, client, batch_id, record_id, member):
+        """登记二级转训：填转训日期并勾选参训名单。"""
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}",
+            json={
+                "training_date": "2026-12-10",
+                "trainees": [{"employee_number": member.employee_number, "name": member.name}],
+            },
+        )
+        assert res.status_code == 200, res.text
+
+    async def test_batch_zip_only_registered_departments_and_wording(
+        self, db_session: AsyncSession, client
+    ):
+        """整批打包：只给已登记的部门出材料，未登记的部门不进包；文档按登记信息与转训口径填写。
+
+        业务场景：一个批次下挂着全厂各部门的转训记录，HR 只登记了其中一个部门——
+        打包出来应只有这个部门的一套（通知/签到表/评估表），日期与名单取登记的值。
+        """
+        batch_id, record, trainer, member, subject = await self._create_batch_with_level2(
+            db_session, client
+        )
+        dept = record["department"]
+
+        # 一个部门都没登记：不出空包，提示先登记
+        res = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/materials")
+        assert res.status_code == 422, res.text
+        assert "先" in res.json()["message"] and "登记" in res.json()["message"]
+
+        await self._register(client, batch_id, record["id"], member)
+        res = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/materials")
+        assert res.status_code == 200, res.text
+        assert res.headers["content-type"].startswith("application/zip")
+        with zipfile.ZipFile(BytesIO(res.content)) as zf:
+            assert sorted(zf.namelist()) == sorted([
+                f"{dept}/培训通知.docx", f"{dept}/培训签到表.docx", f"{dept}/培训效果评估表.docx",
+            ])
+            notification = _docx_text(zf.read(f"{dept}/培训通知.docx"))
+            sign_in = _docx_text(zf.read(f"{dept}/培训签到表.docx"))
+            evaluation = _docx_text(zf.read(f"{dept}/培训效果评估表.docx"))
+
+        # 通知与评估表带人数；签到表本身列名单，培训对象不重复写人数
+        for text, label in ((notification, "通知"), (evaluation, "评估表")):
+            assert f"「{dept}」转训参训人员（1人）" in text, f"{label}的培训对象应写转训参训人员：{text[:200]}"
+        assert f"「{dept}」转训参训人员" in sign_in
+        # 通知：主题/方式/授课人/日期都取批次与登记信息
+        assert subject in notification
+        assert "转训" in notification            # 培训方式
+        assert trainer.name in notification      # 授课人=转训人
+        assert "2026-12-10" in notification      # 培训日期=登记的转训日期
+        assert member.name in sign_in            # 签到表列出参训人员
+        assert subject in evaluation
+
+    async def test_single_department_zip_requires_registration(
+        self, db_session: AsyncSession, client
+    ):
+        """单个部门生成：没登记时 422 并点名部门；登记后 zip 根目录是三份文档。"""
+        batch_id, record, _trainer, member, _subject = await self._create_batch_with_level2(
+            db_session, client
+        )
+        url = (
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/materials"
+        )
+        res = await client.post(url)
+        assert res.status_code == 422, res.text
+        assert record["department"] in res.json()["message"]
+
+        await self._register(client, batch_id, record["id"], member)
+        res = await client.post(url)
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(BytesIO(res.content)) as zf:
+            assert sorted(zf.namelist()) == sorted([
+                "培训通知.docx", "培训签到表.docx", "培训效果评估表.docx",
+            ])
+
+    def test_assessment_method_keeps_only_main_method(self):
+        """计划明细的考核方式常带备注：只取主方式；占位符「——」和空值视为没填。"""
+        assert clean_assessment_method("问答，自学时间：2026.07.30（08:00-18:00）") == "问答"
+        assert clean_assessment_method("笔试") == "笔试"
+        assert clean_assessment_method("电子试卷") == "电子试卷"
+        assert clean_assessment_method("——") is None
+        assert clean_assessment_method("  ") is None
+        assert clean_assessment_method(None) is None
+

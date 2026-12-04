@@ -6,8 +6,8 @@
  * 一级名单 = 发起部门全员 + 勾选「全员参加一级」的部门全员 + 一级培训师/部门负责人/安全员，
  * 按工号去重（一人身兼数职只算一次）；勾选部门默认预勾「无在职一级培训师」的建议值，可改。
  * 二级转训 = 其余部门由一级培训师回部门转训，「登记」弹窗直接从培训
- * 人员名单勾选参训人员（自动排除一级人员）→ 一键写台账；覆盖核查点名
- * 漏训的人。
+ * 人员名单勾选参训人员（自动排除一级人员）→ 生成材料（培训通知 + 签到表 + 效果评估表）
+ * → 一键写台账；覆盖核查点名漏训的人。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
@@ -31,10 +31,12 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
 } from 'antd'
 import {
   ArrowLeftOutlined,
   EditOutlined,
+  FileZipOutlined,
   PlusOutlined,
   ReloadOutlined,
   UserAddOutlined,
@@ -43,6 +45,8 @@ import dayjs from 'dayjs'
 import {
   createFactoryBatch,
   deleteFactoryBatch,
+  exportFactoryBatchMaterials,
+  exportFactoryRecordMaterials,
   fetchAllTrainingRoster,
   fetchDepartmentsAction,
   fetchFactoryBatch,
@@ -54,6 +58,7 @@ import {
   updateFactoryDeptRecord,
   writeFactoryRecordLedgers,
 } from '@/actions/hr'
+import { downloadBase64File } from '@/lib/hr'
 import type {
   FactoryBatchDetail,
   FactoryCoverageResult,
@@ -64,6 +69,10 @@ import type {
 const PAGE_SIZE = 50
 // 一级名单可带出的角色分类（与后端 ROLE_* 常量对应，默认全部）
 const ROLE_OPTIONS = ['一级培训师', '部门负责人', '安全员']
+
+// 二级转训「已登记」= 转训日期和参训名单都填了；材料上的日期与名单以登记为准，没登记的部门不出材料
+const isRegistered = (record: FactoryDeptRecord) =>
+  !!record.training_date && (record.trainees || []).length > 0
 
 interface RosterPersonOption {
   employee_number: string
@@ -114,6 +123,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   const [rosterOptions, setRosterOptions] = useState<RosterPersonOption[]>([])
   const [recordEdit, setRecordEdit] = useState<FactoryDeptRecord | null>(null)
   const [recordForm] = Form.useForm()
+  // 生成二级转训材料中（单个部门 / 整批打包共用，防止重复点击重复下载）
+  const [materialsBusy, setMaterialsBusy] = useState(false)
   // 登记弹窗：该部门在培训名单里的在职人员（已排除一级名单成员），供直接勾选
   const [recordRoster, setRecordRoster] = useState<RosterPersonOption[]>([])
 
@@ -350,6 +361,66 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     }
   }
 
+  // ─── 二级转训材料（培训通知 + 签到表 + 效果评估表） ───
+
+  const handleExportRecordMaterials = async (record: FactoryDeptRecord) => {
+    if (!batch) return
+    setMaterialsBusy(true)
+    try {
+      const r = await exportFactoryRecordMaterials(batch.id, record.id)
+      downloadBase64File(r.base64, r.filename)
+      message.success(`已生成「${record.department}」的二级转训材料（通知 + 签到表 + 评估表）`)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '生成材料失败')
+    } finally {
+      setMaterialsBusy(false)
+    }
+  }
+
+  // 整批打包：已登记的部门各出一套、按部门分文件夹；没登记的部门跳过并在确认框里点名
+  const handleExportBatchMaterials = () => {
+    if (!batch) return
+    const records = batch.records || []
+    const registered = records.filter(isRegistered)
+    const skipped = records.filter((r) => !isRegistered(r))
+    if (registered.length === 0) {
+      message.warning('还没有已登记的二级转训：请先在各部门「登记」里填写转训日期并勾选参训名单')
+      return
+    }
+    modal.confirm({
+      title: '打包全部二级转训材料',
+      width: 560,
+      content: (
+        <div className="space-y-2">
+          <div>
+            将为 <b>{registered.length}</b> 个已登记的部门各生成一套材料（培训通知 + 培训签到表 +
+            培训效果评估表），按部门分文件夹打包成一个 zip。
+          </div>
+          {skipped.length > 0 && (
+            <div style={{ color: 'var(--color-warning)' }}>
+              未登记（没填转训日期或没勾参训名单）的 {skipped.length} 个部门会跳过：
+              {skipped.map((r) => r.department).join('、')}
+            </div>
+          )}
+        </div>
+      ),
+      okText: '生成并下载',
+      cancelText: '取消',
+      onOk: async () => {
+        setMaterialsBusy(true)
+        try {
+          const r = await exportFactoryBatchMaterials(batch.id)
+          downloadBase64File(r.base64, r.filename)
+          message.success(`已生成 ${registered.length} 个部门的二级转训材料`)
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : '打包材料失败')
+        } finally {
+          setMaterialsBusy(false)
+        }
+      },
+    })
+  }
+
   // ─── 表格列 ───
 
   const batchColumns = useMemo(
@@ -458,7 +529,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     {
       title: '操作',
       key: 'actions',
-      width: 260,
+      width: 300,
       render: (_: unknown, row: FactoryDeptRecord) => (
         <Space size={4}>
           <Button size="small" icon={<EditOutlined />} onClick={() => {
@@ -479,6 +550,17 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
               })
               .catch(() => message.error('加载部门培训名单失败'))
           }}>登记</Button>
+          <Tooltip title={isRegistered(row) ? undefined : '先登记转训日期和参训名单，才能生成材料'}>
+            <Button
+              size="small"
+              icon={<FileZipOutlined />}
+              disabled={!isRegistered(row)}
+              loading={materialsBusy}
+              onClick={() => handleExportRecordMaterials(row)}
+            >
+              生成材料
+            </Button>
+          </Tooltip>
           <Popconfirm
             title={`把 ${row.department} 的 ${(row.trainees || []).length} 人写入培训台账（方式=转训）？`}
             onConfirm={() => handleWriteLedgers(row)}
@@ -494,6 +576,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   ]
 
   const warnings = batch?.level1_meta?.warnings || []
+  // 已登记（转训日期 + 参训名单）的二级记录数：只有这些部门能生成材料
+  const registeredCount = (batch?.records || []).filter(isRegistered).length
 
   // 计划模式：批次按条目索引（每条明细=一场培训）
   const batchByItem = useMemo(() => {
@@ -624,7 +708,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
                       <Alert
                         type="warning"
                         showIcon
-                        message={`名单合成有 ${warnings.length} 条提示（角色未匹配/同名歧义等，请人工确认）`}
+                        title={`名单合成有 ${warnings.length} 条提示（角色未匹配/同名歧义等，请人工确认）`}
                         description={
                           <ul className="list-disc pl-5 max-h-40 overflow-auto text-sm">
                             {warnings.map((w, i) => <li key={i}>{w}</li>)}
@@ -651,8 +735,17 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
                     <Alert
                       type="info"
                       showIcon
-                      message="二级培训：各部门一级培训师回部门转训，上传参训名单附件；系统自动去重（剔除已参加一级的人），确保一人只参加一次。"
+                      title="二级培训：各部门一级培训师回部门转训。「登记」里填转训日期、勾选参训人员（已自动排除参加一级的人，确保一人只参加一次）后，可生成该部门的材料（培训通知 + 签到表 + 效果评估表）；培训完成后写台账。"
                     />
+                    <div className="flex justify-end">
+                      <Button
+                        icon={<FileZipOutlined />}
+                        loading={materialsBusy}
+                        onClick={handleExportBatchMaterials}
+                      >
+                        打包全部材料（{registeredCount}/{(batch.records || []).length} 已登记）
+                      </Button>
+                    </div>
                     <Table
                       size="small"
                       rowKey="id"
@@ -893,7 +986,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           <Form.Item
             name="trainees"
             label="二级参训人员（来自培训人员名单）"
-            extra="仅列该部门在册在职人员，已自动排除参加一级培训的人；上传 Excel 名单后解析结果会同步到这里，可再手动增删"
+            extra="仅列该部门在册在职人员，已自动排除参加一级培训的人，可再手动增删；保存后即可生成该部门的培训材料"
           >
             <Select
               mode="multiple"

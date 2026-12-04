@@ -7,7 +7,7 @@ import type {
   FactoryCoverageResult,
   FactoryLevel1RosterResult,
 } from '@/types/hr/factoryTraining'
-import { fetchHrApi } from './_helpers'
+import { fetchHrApi, fetchHrDownload } from './_helpers'
 import { buildQueryString } from './_utils'
 
 // ─── 只读计算（培训通知页复用，hr:training:read） ───
@@ -148,6 +148,31 @@ export async function fetchFactoryBatchCoverage(batchId: string): Promise<Factor
     { errorMessage: '获取覆盖核查失败' },
   )
   return res.data
+}
+
+// ─── 二级转训材料（培训通知 + 培训签到表 + 培训效果评估表） ───
+
+/** 一个部门的材料打包 zip；须先登记转训日期与参训名单（没登记后端返回 422 提示） */
+export async function exportFactoryRecordMaterials(
+  batchId: string,
+  recordId: string,
+): Promise<{ base64: string; filename: string }> {
+  const { base64, filename } = await fetchHrDownload(
+    `/hr/factory-training/batches/${batchId}/records/${recordId}/materials`,
+    { method: 'POST', errorMessage: '生成二级转训材料失败' },
+  )
+  return { base64, filename: filename || '二级转训材料.zip' }
+}
+
+/** 已登记的部门各出一套，按部门分文件夹打包 zip；未登记的部门跳过 */
+export async function exportFactoryBatchMaterials(
+  batchId: string,
+): Promise<{ base64: string; filename: string }> {
+  const { base64, filename } = await fetchHrDownload(
+    `/hr/factory-training/batches/${batchId}/materials`,
+    { method: 'POST', errorMessage: '打包二级转训材料失败' },
+  )
+  return { base64, filename: filename || '二级转训材料.zip' }
 }
 
 // ─── 二级转训记录 ───

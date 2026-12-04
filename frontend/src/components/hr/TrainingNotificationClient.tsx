@@ -78,6 +78,11 @@ const DUAL_TRAINING_METHODS = new Set(['面授+自学', '自学+面授'])
 // 一级名单可带出的角色分类（与后端 ROLE_* 常量对应，默认全部）
 const FACTORY_ROLES = ['一级培训师', '部门负责人', '安全员']
 
+// 材料与台账上写的部门：厂级两级培训（受训部门含「厂级」）统一写「厂级」——一级培训是全厂
+// 集中培训，名单来自各部门；主办部门（发起部门）只用于合成一级名单。其余培训就是主办部门。
+const docDepartment = (traineeDepts: string[] | undefined, department?: string) =>
+  traineeDepts?.includes('厂级') ? '厂级' : department || ''
+
 const defaultTimeRange = () => [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')]
 
 // 年度培训计划厂级明细对应的培训执行批次（只用一级名单快照与发起信息）
@@ -463,13 +468,13 @@ export default function TrainingNotificationClient() {
 
     setSubmittingWord(true)
     try {
-      // 厂级一级培训：病假/产假按当前合成名单统计（工号口径），培训对象群体词用一级语义
+      // 厂级一级培训：培训对象写「厂级」一级培训参训人员（材料上不写主办部门）；病假/产假按当前合成名单统计（工号口径）
       const isFactoryLevel = traineeDepts.includes('厂级')
       const employeeNumbers = (values.employee_names || [])
         .map((n: string) => nameToNumberMap[n])
         .filter(Boolean)
       const payload = {
-        department: values.department,
+        department: docDepartment(traineeDepts, values.department),
         training_date: firstDate ? firstDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
         subject: values.subject,
         ...buildTimeFields(values),
@@ -488,7 +493,8 @@ export default function TrainingNotificationClient() {
               employee_numbers: employeeNumbers.length ? employeeNumbers : undefined,
             }
           : {}),
-        issuer_department: values.issuer_department || values.department,
+        // 落款默认同培训部门（厂级培训即「厂级」），可在「落款部门」另选
+        issuer_department: values.issuer_department || docDepartment(traineeDepts, values.department),
         issue_date: values.issue_date
           ? values.issue_date.format('YYYY-MM-DD')
           : (firstDate ? firstDate.format('YYYY-MM-DD') : undefined),
@@ -517,7 +523,7 @@ export default function TrainingNotificationClient() {
         : (firstDate ? firstDate.format('YYYY-MM-DD') : '')
       if (!trainDate) throw new Error('请选择培训日期')
       const topic = [values.subject, values.content].filter(Boolean).join(' ')
-      // 厂级一级培训：病假/产假按当前合成名单统计（工号口径）
+      // 厂级一级培训：培训对象写「厂级」一级培训参训人员；病假/产假按当前合成名单统计（工号口径）
       const isFactoryLevel = traineeDepts.includes('厂级')
       const employeeNumbers = (values.employee_names || [])
         .map((n: string) => nameToNumberMap[n])
@@ -525,7 +531,7 @@ export default function TrainingNotificationClient() {
       const payload = {
         training_date: trainDate,
         ...buildTimeFields(values),
-        department: traineeDepts[0] || values.department,
+        department: docDepartment(traineeDepts, values.department),
         topic,
         instructor: values.trainer,
         location: values.location,
@@ -533,9 +539,8 @@ export default function TrainingNotificationClient() {
         assessment_method: values.assessment_method,
         employee_names: values.employee_names || [],
         employee_departments: values.employee_names?.length ? Object.fromEntries(values.employee_names.map((n: string) => [n, nameToDeptMap[n] || ''])) : {},
-        ...(isFactoryLevel && employeeNumbers.length
-          ? { employee_numbers: employeeNumbers, trainee_group: '一级培训参训人员' }
-          : {}),
+        ...(isFactoryLevel ? { trainee_group: '一级培训参训人员' } : {}),
+        ...(isFactoryLevel && employeeNumbers.length ? { employee_numbers: employeeNumbers } : {}),
       }
       const r = await generateTrainingSignInSheet(payload)
       downloadBase64File(r.base64, r.filename || '培训签到表.docx')
@@ -648,7 +653,8 @@ export default function TrainingNotificationClient() {
         setAddingToLedger(true)
         try {
           const method = values.training_method || ''
-          const department = values.department || ''
+          // 台账与评估补录里的培训部门同材料口径（厂级两级培训记「厂级」）
+          const department = docDepartment(values.trainee_departments, values.department)
           const trainerVal = values.trainer || ''
           const trainerFull = trainerVal
             ? `${department}/${trainerVal}`
@@ -802,7 +808,7 @@ export default function TrainingNotificationClient() {
         training_content: [values.subject, values.content].filter(Boolean).join(' - '),
         training_date: firstDate ? firstDate.format('YYYY-MM-DD') : '',
         training_method: values.training_method || '问答',
-        training_department: values.department || '',
+        training_department: docDepartment(values.trainee_departments, values.department),
         questions: qs,
         trainee_names: values.employee_names || [],
       })
@@ -839,7 +845,14 @@ export default function TrainingNotificationClient() {
   const timeSlotsValue: Array<{ date: any; time: any }> = Form.useWatch('time_slots', form) || []
   const locationValue = formValues?.location || ''
   const contentValue = formValues?.content || ''
-  const issuerValue = formValues?.issuer_department || deptValue
+  const issuerValue = formValues?.issuer_department || docDepartment(traineeDepts, deptValue)
+  // 页面预览的培训对象，与导出同口径：厂级两级培训写「厂级」一级培训参训人员（人数），
+  // 其余培训沿用「受训部门」全体成员
+  const previewTraineeText = traineeDepts.includes('厂级')
+    ? `「厂级」一级培训参训人员（${previewNames.length}人）`
+    : traineeDepts.length
+      ? traineeDepts.map((d) => `「${d}」全体成员`).join('、')
+      : `「${deptValue}」全体成员`
   const firstSlotDate = isDualMode ? (watchedFaceDate || null) : (timeSlotsValue?.[0]?.date || null)
   const issueDateValue = formValues?.issue_date || firstSlotDate
 
@@ -1314,7 +1327,7 @@ export default function TrainingNotificationClient() {
         <Card title="考核矩阵（选题 → 录成绩 → 同步台账）" className="mt-4">
           <AssessmentFlow
             subject={subjectValue}
-            department={deptValue}
+            department={docDepartment(traineeDepts, deptValue)}
             trainingDate={
               firstSlotDate ? firstSlotDate.format('YYYY-MM-DD') : ''
             }
@@ -1385,9 +1398,7 @@ export default function TrainingNotificationClient() {
                       培训对象<br /><span className="text-xs font-normal">Trainees</span>
                     </td>
                     <td className="border border-gray-700 p-2" colSpan={3}>
-                      {traineeDepts.length
-                        ? traineeDepts.map((d) => `「${d}」全体成员`).join('、')
-                        : `「${deptValue}」全体成员`}
+                      {previewTraineeText}
                     </td>
                   </tr>
                   {/* 培训地点 */}
@@ -1485,9 +1496,7 @@ export default function TrainingNotificationClient() {
                           培训对象<br /><span className="text-xs font-normal">Trainees</span>
                         </td>
                         <td className="border border-gray-700 p-2">
-                          {traineeDepts.length
-                            ? traineeDepts.map((d) => `「${d}」全体成员`).join('、')
-                            : `「${deptValue}」全体成员`}
+                          {previewTraineeText}
                         </td>
                         <td className="border border-gray-700 p-2 font-bold bg-gray-50">
                           培训方式<br /><span className="text-xs font-normal">Training method</span>
@@ -1812,7 +1821,7 @@ export default function TrainingNotificationClient() {
                       const questions = (assessmentQuestions?.questions || []).map((q: any) => ({ type: q.type || 'choice', question: q.question || q.content || '', options: q.options || [], answer: q.answer || '', score: q.score || 5 }))
                       const counts: Record<string, number> = {}
                       questions.forEach((q: any) => { counts[q.type] = (counts[q.type] || 0) + 1 })
-                      await saveExamPaper({ subject: [v.subject, v.content].filter(Boolean).join(' - ') || '笔试试卷', department: v.department || undefined, training_date: getTrainingDate(v), training_method: v.training_method, questions, full_score: assessmentQuestions?.total_score || 100, choice_count: counts.choice || 0, true_false_count: counts.true_false || 0, multi_choice_count: counts.multi_choice || 0, fill_blank_count: counts.fill_blank || 0 })
+                      await saveExamPaper({ subject: [v.subject, v.content].filter(Boolean).join(' - ') || '笔试试卷', department: docDepartment(v.trainee_departments, v.department) || undefined, training_date: getTrainingDate(v), training_method: v.training_method, questions, full_score: assessmentQuestions?.total_score || 100, choice_count: counts.choice || 0, true_false_count: counts.true_false || 0, multi_choice_count: counts.multi_choice || 0, fill_blank_count: counts.fill_blank || 0 })
                       message.success('考卷已保存，可在资料下载中查看')
                     } catch (err: any) { message.error(err.message || '保存考卷失败') }
                     finally { setAssessmentBusy(false) }
@@ -1826,13 +1835,13 @@ export default function TrainingNotificationClient() {
                   const maxScore = questions.reduce((s: number, q: any) => s + (q.score || 0), 0)
                   const scores = traineeNames.map((name: string) => {
                     const data = traineeScoreMap[name] || { wrongIndices: [], score: maxScore }
-                    return { name, department: nameToDeptMap[name] || v.department || '', wrong_questions: data.wrongIndices, total_score: maxScore - data.wrongIndices.reduce((s: number, i: number) => s + (questions[i]?.score || 0), 0) }
+                    return { name, department: nameToDeptMap[name] || docDepartment(v.trainee_departments, v.department), wrong_questions: data.wrongIndices, total_score: maxScore - data.wrongIndices.reduce((s: number, i: number) => s + (questions[i]?.score || 0), 0) }
                   })
                   try {
                     const r = await exportScoreReport({
                       training_content: [v.subject, v.content].filter(Boolean).join(' - '),
                       training_date: getTrainingDate(v) || '',
-                      training_department: v.department || '',
+                      training_department: docDepartment(v.trainee_departments, v.department),
                       scores_json: JSON.stringify(scores),
                     })
                     downloadBase64File(r.base64, r.filename)
@@ -1856,7 +1865,7 @@ export default function TrainingNotificationClient() {
                       training_content: [v.subject, v.content].filter(Boolean).join(' - '),
                       training_date: getTrainingDate(v) || '',
                       training_method: v.training_method || '问答',
-                      training_department: v.department || '',
+                      training_department: docDepartment(v.trainee_departments, v.department),
                       questions_json: JSON.stringify(questions),
                       trainee_names_json: JSON.stringify(traineeNames),
                       scores_json: JSON.stringify(scores),

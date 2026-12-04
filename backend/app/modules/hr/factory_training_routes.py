@@ -3,25 +3,34 @@
 一级培训 = 发起部门全员 + HR 勾选部门全员 + 一级培训师/部门负责人/安全员，
 名单在批次创建时合成快照（可刷新、可手动补充）；
 二级培训 = 其余部门由一级培训师转训，参训人员直接从培训人员名单勾选
-（服务端按工号去重并剔除一级人员）→ 可一键写入培训台账；覆盖核查点名
-漏训的人。
+（服务端按工号去重并剔除一级人员）→ 登记后可生成材料（通知/签到表/评估表）
+→ 可一键写入培训台账；覆盖核查点名漏训的人。
 
 权限：管理接口 hr:training:factory（deps._HR_PATH_PERMISSIONS 同步登记）；
 只读计算接口（通知页合成一级名单/建议勾选部门）走 hr:training:read。
 批次级操作（全厂性质）仅全量数据权限可操作；部门二级记录按数据范围校验。
 """
 import logging
+import zipfile
 from datetime import date as date_type
+from io import BytesIO
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.exceptions import ForbiddenException
+from app.core.exceptions import AppException, ForbiddenException
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, require_hr_access
+from app.modules.hr.factory_training_materials import (
+    build_level2_documents,
+    is_registered,
+    load_plan_assessment_method,
+)
 from app.modules.hr.factory_training_service import (
     ROLE_HEAD,
     ROLE_SAFETY,
@@ -495,3 +504,79 @@ async def write_record_ledgers(
     if result["skipped"]:
         message += f"，{result['skipped']} 条已存在跳过"
     return success_response(data={**_record_response(record), **result}, message=message)
+
+
+# ─── 二级转训材料 ───
+
+
+def _safe_filename(text: str, limit: int = 40) -> str:
+    """zip 文件名里的主题/部门：去掉文件名不允许的字符并限长。"""
+    cleaned = "".join("_" if ch in '\\/:*?"<>|\r\n\t' else ch for ch in text).strip(" .")
+    return cleaned[:limit] or "未命名"
+
+
+def _zip_response(buf: BytesIO, filename: str) -> StreamingResponse:
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(filename)}"},
+    )
+
+
+@router.post("/batches/{batch_id}/materials", summary="打包全部二级转训材料")
+async def export_batch_materials(
+    batch_id: str,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+):
+    """已登记（转训日期+参训名单）的部门各出一套 培训通知+签到表+效果评估表，按部门分文件夹打包 zip；
+    未登记的部门跳过。整批打包是全厂名单，仅全量数据权限可操作。"""
+    _ensure_batch_manage_scope(hr_scope)
+    batch = await get_batch_or_404(session, batch_id)
+    records = [r for r in await _list_records(session, batch_id) if is_registered(r)]
+    if not records:
+        raise AppException(
+            status_code=422,
+            message="没有已登记的二级转训记录：请先在各部门「登记」里填写转训日期并勾选参训名单",
+        )
+    assessment_method = await load_plan_assessment_method(session, batch.plan_item_id)
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for record in records:
+            documents = await build_level2_documents(session, batch, record, assessment_method)
+            for filename, data in documents:
+                zf.writestr(f"{record.department}/{filename}", data)
+    return _zip_response(
+        buf,
+        f"二级转训材料_{_safe_filename(batch.subject)}_"
+        f"{date_type.today().strftime('%Y%m%d')}.zip",
+    )
+
+
+@router.post("/batches/{batch_id}/records/{record_id}/materials", summary="生成单个部门的二级转训材料")
+async def export_record_materials(
+    batch_id: str,
+    record_id: str,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+):
+    """一个部门的 培训通知+签到表+效果评估表 打包成 zip（根目录三份）；须先登记转训日期与参训名单。"""
+    batch = await get_batch_or_404(session, batch_id)
+    record = await get_record_or_404(session, batch_id, record_id)
+    _ensure_record_in_scope(hr_scope, record)
+    if not is_registered(record):
+        raise AppException(
+            status_code=422,
+            message=f"「{record.department}」还没有登记二级转训：请先填写转训日期并勾选参训名单",
+        )
+    assessment_method = await load_plan_assessment_method(session, batch.plan_item_id)
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        documents = await build_level2_documents(session, batch, record, assessment_method)
+        for filename, data in documents:
+            zf.writestr(filename, data)
+    return _zip_response(
+        buf,
+        f"二级转训材料_{_safe_filename(record.department)}_{record.training_date}.zip",
+    )
