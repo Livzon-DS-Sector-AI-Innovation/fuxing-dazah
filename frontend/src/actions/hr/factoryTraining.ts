@@ -29,6 +29,8 @@ export async function previewFactoryLevel1Roster(params: {
   initiator_department: string
   level1_all_departments?: string[]
   include_roles?: string[] | null
+  /** 关联培训执行批次时传批次的手动补人：改勾选重算后名单口径仍与批次一致 */
+  extras?: { employee_number: string; name: string }[]
 }): Promise<FactoryLevel1RosterResult> {
   const res = await fetchHrApi<{ code: number; data: FactoryLevel1RosterResult }>(
     '/hr/factory-training/level1-roster',
@@ -38,6 +40,7 @@ export async function previewFactoryLevel1Roster(params: {
         initiator_department: params.initiator_department,
         level1_all_departments: params.level1_all_departments || [],
         include_roles: params.include_roles ?? null,
+        extras: params.extras || [],
       }),
       errorMessage: '合成一级名单失败',
     },

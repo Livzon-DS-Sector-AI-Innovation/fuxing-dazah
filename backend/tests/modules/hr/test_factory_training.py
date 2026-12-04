@@ -740,3 +740,47 @@ class TestLeaveCountsByEmployeeNumbers:
             "employee_numbers": numbers,
         })
         assert res2.status_code == 200, res2.text
+
+
+# ─── 通知页名单合成：关联培训执行批次后重算 ───
+
+
+class TestLevel1RosterPreviewExtras:
+    async def test_preview_merges_manual_extras_like_batch_snapshot(
+        self, db_session: AsyncSession, client
+    ):
+        """通知页带 extras 重算一级名单：手动补充的人并入名单，口径与培训执行批次快照一致。
+
+        业务场景：批次里手动补了一个不在任何规则名单里的人，通知页改了
+        「全员参加一级培训的部门」触发重算——不带 extras 这个人会从通知名单里消失。
+        """
+        d_init, d_extra = _unique_dept("安环"), _unique_dept("仓储")
+        member = await _add_profile(db_session, name=f"发起{_rand()}", department=d_init)
+        extra = await _add_profile(db_session, name=f"补充{_rand()}", department=d_extra)
+
+        plain = await client.post("/api/v1/hr/factory-training/level1-roster", json={
+            "initiator_department": d_init,
+            "level1_all_departments": [],
+        })
+        assert plain.status_code == 200, plain.text
+        assert extra.employee_number not in _rows_by_number(plain.json()["data"]["rows"])
+
+        merged = await client.post("/api/v1/hr/factory-training/level1-roster", json={
+            "initiator_department": d_init,
+            "level1_all_departments": [],
+            "extras": [
+                {"employee_number": extra.employee_number, "name": extra.name},
+                # 已在规则名单里的人重复补充：忽略并提示，名单里不出现第二条
+                {"employee_number": member.employee_number, "name": member.name},
+            ],
+        })
+        assert merged.status_code == 200, merged.text
+        data = merged.json()["data"]
+        rows = _rows_by_number(data["rows"])
+        assert extra.employee_number in rows
+        assert rows[extra.employee_number]["roles"] == ["手动补充"]
+        assert rows[extra.employee_number]["department"] == d_extra  # 按工号对齐档案的体现部门
+        assert member.employee_number in rows
+        assert rows[member.employee_number]["roles"] == []  # 仍是「发起部门全员」身份
+        assert len(data["rows"]) == len(rows)  # 一人一条
+        assert any("已在一级名单中" in w for w in data["warnings"])

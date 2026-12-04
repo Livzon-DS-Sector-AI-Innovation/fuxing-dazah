@@ -33,6 +33,7 @@ from app.modules.hr.factory_training_service import (
     get_batch_or_404,
     get_record_or_404,
     load_active_profiles,
+    merge_extras,
     sync_dept_records,
     write_ledgers_for_record,
 )
@@ -52,6 +53,10 @@ class Level1RosterPreviewBody(BaseModel):
     initiator_department: str = Field(..., description="发起（主办）部门")
     level1_all_departments: list[str] = Field(default_factory=list, description="全员参加一级的部门")
     include_roles: list[str] | None = Field(None, description="带出的角色分类（部门负责人/安全员/一级培训师）；null=全部三类")
+    extras: list[dict[str, str]] | None = Field(
+        None,
+        description="手动补充的一级人员 [{employee_number,name}]；通知页关联培训执行批次后改勾选重算时带上",
+    )
 
 
 class FactoryBatchCreateBody(BaseModel):
@@ -213,13 +218,15 @@ async def preview_level1_roster(
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read")),
 ):
     """培训通知页受训部门选「厂级」时的应出席名单：发起部门全员 + 勾选部门全员
-    + 一级培训师/部门负责人/安全员，按工号去重（一人身兼数职只算一次）。"""
+    + 一级培训师/部门负责人/安全员，按工号去重（一人身兼数职只算一次）；
+    带 extras 时并入手动补充人员，名单口径与培训执行批次快照一致。"""
     result = await compute_level1_roster(
         session,
         initiator_department=payload.initiator_department,
         level1_all_departments=payload.level1_all_departments,
         include_roles=_normalize_include_roles(payload.include_roles),
     )
+    result = await merge_extras(session, result, payload.extras)
     return success_response(data=result)
 
 

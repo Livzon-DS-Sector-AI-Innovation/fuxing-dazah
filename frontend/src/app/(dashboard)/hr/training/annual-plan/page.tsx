@@ -244,6 +244,12 @@ function PlanDetailView({ planId }: { planId: string }) {
     set('location', record.location)
     set('trainer', record.position_and_count)
     set('confirm_date', record.confirm_date)
+    // 厂级计划：带上计划与明细 ID——通知页据此取这条计划在「培训执行」发起的批次（一条明细=一场培训），
+    // 一级名单与二级转训登记用同一份；没发起执行时再按规则现算
+    if (isFactoryPlan) {
+      set('plan_id', planId)
+      set('plan_item_id', record.id)
+    }
     router.push(`/hr/training/notification?${params.toString()}`)
   }
 

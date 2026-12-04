@@ -249,6 +249,23 @@ async def compute_level1_roster(
     }
 
 
+async def merge_extras(
+    session: AsyncSession,
+    roster_result: dict[str, Any],
+    extras: list[dict[str, str]] | None,
+) -> dict[str, Any]:
+    """把手动补充人员并入合成结果（不落库），口径与批次快照一致。
+
+    通知页关联了培训执行批次后改勾选部门/角色重算名单时调用：批次里的手动补人
+    不在规则名单内，不带上的话重算后这些人会从通知名单里悄悄消失。
+    """
+    if not extras:
+        return roster_result
+    profiles_by_number = {p.employee_number: p for p in await load_active_profiles(session)}
+    rows, warnings = apply_extras(roster_result["rows"], extras, profiles_by_number)
+    return {**roster_result, "rows": rows, "warnings": [*roster_result["warnings"], *warnings]}
+
+
 def effective_level1_numbers(batch: FactoryTrainingBatch) -> set[str]:
     """一级名单有效工号集合 = 快照 rows（已含手动补充）。"""
     numbers: set[str] = set()

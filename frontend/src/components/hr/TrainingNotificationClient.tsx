@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import {
   Alert,
@@ -39,6 +39,7 @@ import {
   fetchDepartmentsAction,
   fetchAllTrainingRoster,
   fetchEmployeeVarieties,
+  fetchFactoryBatches,
   fetchFactoryLevel1Suggestions,
   fetchTrainingLedgerPages,
   generateTrainingNotification,
@@ -67,7 +68,20 @@ const TRAINING_METHODS = [
   { value: '面授', label: '面授' },
   { value: '自学', label: '自学' },
   { value: '面授+自学', label: '面授+自学' },
+  { value: '自学+面授', label: '自学+面授' },
 ]
+
+// 年度计划里双模式有「面授+自学」「自学+面授」两种写法，通知页都按双模式处理
+// （面授选日期时间、自学只选日期），否则计划里写「自学+面授」的条目会被当成单模式导出
+const DUAL_TRAINING_METHODS = new Set(['面授+自学', '自学+面授'])
+
+// 一级名单可带出的角色分类（与后端 ROLE_* 常量对应，默认全部）
+const FACTORY_ROLES = ['一级培训师', '部门负责人', '安全员']
+
+const defaultTimeRange = () => [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')]
+
+// 年度培训计划厂级明细对应的培训执行批次（只用一级名单快照与发起信息）
+type FactoryBatchLite = Awaited<ReturnType<typeof fetchFactoryBatches>>[number]
 
 const ASSESSMENT_METHODS = [
   { value: '笔试', label: '笔试' },
@@ -119,7 +133,8 @@ export default function TrainingNotificationClient() {
   const [form] = Form.useForm()
   const watchedNames = Form.useWatch('employee_names', form) as string[] | undefined
   const watchedTrainingMethod = Form.useWatch('training_method', form)
-  const isDualMode = watchedTrainingMethod === '面授+自学'
+  // 面授+自学 / 自学+面授 都是双模式：面授选日期时间、自学只选日期
+  const isDualMode = !!watchedTrainingMethod && DUAL_TRAINING_METHODS.has(watchedTrainingMethod)
   // 自学没有固定培训时间：不显示时间选择器，表单里残留的时间也不参与导出和课时
   const isSelfStudy = watchedTrainingMethod === '自学'
   // 双模式下面授日期（预览/台账/导出统一取此值；单模式走 time_slots）
@@ -133,6 +148,16 @@ export default function TrainingNotificationClient() {
   const [nameToDeptMap, setNameToDeptMap] = useState<Record<string, string>>({})
   // 厂级两级培训：受训部门含「厂级」时名单改取一级合成名单（发起部门全员+勾选部门全员+三角色）
   const [level1Suggestions, setLevel1Suggestions] = useState<string[]>([])
+  // 从年度计划厂级明细跳转时，这条明细的培训执行批次（一条明细=一场培训）的关联情况
+  const [factoryBatchLink, setFactoryBatchLink] = useState<{
+    status: 'idle' | 'loading' | 'linked' | 'none' | 'failed'
+    batch?: FactoryBatchLite
+  }>({ status: 'idle' })
+  // 下面两份放 ref：loadEmployees 会被早先渲染创建的回调（跳转回填、建议部门加载完）调用，
+  // 那些闭包里的 state 是过期值
+  const level1SuggestionsRef = useRef<string[]>([])
+  // 关联批次的手动补人：改勾选部门/角色重算名单时一并带上，口径与批次快照一致
+  const factoryExtrasRef = useRef<{ employee_number: string; name: string }[]>([])
   const [level1Loading, setLevel1Loading] = useState(false)
   const [submittingWord, setSubmittingWord] = useState(false)
   const [submittingExcel, setSubmittingExcel] = useState(false)
@@ -176,75 +201,6 @@ export default function TrainingNotificationClient() {
   const searchParams = useSearchParams()
   const router = useRouter()
 
-  useEffect(() => {
-    fetchDepartmentsAction({ page_size: 100 }).then((res) => {
-      const list = (res.data || []).map((d: any) => ({ value: d.name, label: d.name }))
-      setDepartments(list)
-    })
-    fetchFactoryLevel1Suggestions()
-      .then((res) => setLevel1Suggestions(res.suggested_departments || []))
-      .catch(() => { /* 建议加载失败不阻塞 */ })
-  }, [])
-
-  // 从年度计划跳转过来时，自动填入
-  useEffect(() => {
-    const subject = searchParams.get('subject')
-    const dept = searchParams.get('dept')
-    if (!subject) return
-
-    const get = (k: string) => {
-      const v = searchParams.get(k)
-      return v ? decodeURIComponent(v) : undefined
-    }
-
-    const confirmDate = get('confirm_date')
-    const method = get('method')
-    const dateFields: Record<string, any> = {}
-    if (confirmDate) {
-      const d = dayjs(confirmDate)
-      dateFields.time_slots = [{ date: d, time: [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')] }]
-      dateFields.issue_date = d
-    }
-
-    form.setFieldsValue({
-      subject: get('subject'),
-      training_method: method,
-      assessment_method: get('assessment'),
-      location: get('location'),
-      trainer: get('trainer'),
-      department: get('dept'),
-      trainee_departments: get('dept') ? [get('dept')] : undefined,
-      ...dateFields,
-    })
-
-    if (dept) {
-      const deptName = decodeURIComponent(dept)
-      setTrainerDept(deptName)
-      // 厂级计划跳转：受训部门=厂级，名单走一级合成（需要主办部门就绪后再加载）
-      if (deptName === '厂级') {
-        form.setFieldsValue({ trainee_departments: ['厂级'] })
-        setTimeout(() => { loadEmployees(['厂级']) }, 0)
-        return
-      }
-      fetchAllTrainingRoster({ department: deptName }).then(res => {
-        const emps = pickTrainees(res.data).map((e: any) => ({
-          value: e.name, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
-          employee_number: e.employee_number,
-        }))
-        setEmployees(emps)
-        setTrainerEmployees(emps)
-        const deptMap2: Record<string, string> = {}
-        emps.forEach((e: any) => { if (e.value) deptMap2[e.value] = deptName })
-        setNameToDeptMap(deptMap2)
-        const map: Record<string, string> = {}
-        emps.forEach((e: any) => { map[e.value] = e.employee_number })
-        setNameToNumberMap(map)
-        // 自动全选为出席受训人员
-        form.setFieldsValue({ employee_names: emps.map((e: any) => e.value) })
-      })
-    }
-  }, [searchParams])
-
   // 培训师：从内训师台账加载
   const loadTrainerEmployees = async (dept: string) => {
     setTrainerDept(dept)
@@ -259,6 +215,101 @@ export default function TrainingNotificationClient() {
     } catch { setTrainerEmployees([]) }
   }
 
+  // 把一批名单回填为「应出席受训人员」并全选，同时维护 姓名→工号/部门 映射
+  const applyRoster = (activeList: any[]) => {
+    const numberMap: Record<string, string> = {}
+    const deptMap: Record<string, string> = {}
+    for (const e of activeList) {
+      if (e.name && e.employee_number) numberMap[e.name] = e.employee_number
+      if (e.name && e.department) deptMap[e.name] = e.department
+    }
+    // 按「姓名+工号」去重：兼任部门重叠时同一人只保留一条，同名不同工号视为两人
+    const dedupeKey = (e: any) => `${e.name}::${e.employee_number || ''}`
+    const uniqueFull = Array.from(new Map(activeList.map((e) => [dedupeKey(e), e])).values())
+    const uniqueList = uniqueFull.map((e) => ({
+      value: e.name,
+      label: `${e.name} - ${e.department || ''} (${e.employee_number || ''})`,
+    }))
+    setEmployees(uniqueList)
+    setAllDeptEmployees(uniqueFull)
+    setNameToNumberMap(numberMap)
+    setNameToDeptMap(deptMap)
+    const names = uniqueList.map((e) => e.value)
+    form.setFieldsValue({ employee_names: names, variety_filter: [] })
+  }
+
+  // 加载品种列表：汇总全部受训部门（含兼任部门）的品种
+  const loadVarieties = async (depts: string[]) => {
+    const varietySet = new Set<string>()
+    for (const dept of depts) {
+      try {
+        const vRes = await fetchEmployeeVarieties(dept)
+        ;(vRes.data || []).forEach((v: string) => varietySet.add(v))
+      } catch { /* ignore */ }
+    }
+    setVarieties(Array.from(varietySet))
+  }
+
+  // 厂级模式默认勾选：把「无在职一级培训师」的建议部门预勾为「全员参加一级培训的部门」，
+  // 与年度培训计划「培训执行」弹窗的默认值一致——这些部门开展不了二级转训，不预勾会被整部门漏掉。
+  // 该字段已有值（来自培训执行批次，或用户改过）时不动。
+  const prefillLevel1AllDepartments = () => {
+    const suggested = level1SuggestionsRef.current
+    if (!suggested.length) return
+    if (form.getFieldValue('level1_all_departments') !== undefined) return
+    form.setFieldsValue({
+      level1_all_departments: suggested.filter((d) => d !== form.getFieldValue('department')),
+    })
+  }
+
+  // 培训日期回填：单模式写首个时段（落款日期同日）；双模式写面授日期与时间，自学日期由用户另选
+  const buildDateFields = (dateStr: string, method?: string): Record<string, any> => {
+    const d = dayjs(dateStr)
+    if (method && DUAL_TRAINING_METHODS.has(method)) {
+      return { face_date: d, face_time: defaultTimeRange() }
+    }
+    return { time_slots: [{ date: d, time: defaultTimeRange() }], issue_date: d }
+  }
+
+  // 从年度计划厂级明细跳转：一条明细=一场培训。名单取这条计划在「培训执行」里发起的批次快照
+  // （含手动补人），与二级转训登记用的是同一份一级名单；还没发起执行时，等用户选定
+  // 主办部门（发起部门）后按规则合成。
+  const loadFactoryFromPlan = async (planItemId?: string) => {
+    if (!planItemId) {
+      setFactoryBatchLink({ status: 'none' })
+      loadEmployees(['厂级'])
+      return
+    }
+    setFactoryBatchLink({ status: 'loading' })
+    let batch: FactoryBatchLite | undefined
+    let failed = false
+    try {
+      batch = (await fetchFactoryBatches({ plan_item_id: planItemId }))[0]
+    } catch {
+      failed = true
+      message.warning('读取本条计划的培训执行批次失败，改为按规则合成一级名单')
+    }
+    factoryExtrasRef.current = batch?.level1_extras || []
+    setFactoryBatchLink({ status: batch ? 'linked' : failed ? 'failed' : 'none', batch })
+    if (!batch) {
+      loadEmployees(['厂级'])
+      return
+    }
+    form.setFieldsValue({
+      department: batch.initiator_department,
+      level1_all_departments: batch.level1_all_departments || [],
+      include_roles: batch.level1_include_roles || FACTORY_ROLES,
+      // 主题/日期以批次为准：发起执行时可在计划的基础上改过
+      ...(batch.subject ? { subject: batch.subject } : {}),
+      ...(batch.level1_date
+        ? buildDateFields(batch.level1_date, form.getFieldValue('training_method'))
+        : {}),
+    })
+    // 快照已按工号去重并剔除不可出席状态；补 status 字段以复用下游逻辑
+    applyRoster((batch.level1_roster || []).map((e) => ({ ...e, status: '在职' })))
+    loadVarieties(['厂级'])
+  }
+
   const loadEmployees = async (depts: string[]) => {
     if (!depts || depts.length === 0) {
       setEmployees([])
@@ -269,30 +320,11 @@ export default function TrainingNotificationClient() {
       form.setFieldsValue({ employee_names: [], variety_filter: [] })
       return
     }
-    const applyRoster = (activeList: any[]) => {
-      const numberMap: Record<string, string> = {}
-      const deptMap: Record<string, string> = {}
-      for (const e of activeList) {
-        if (e.name && e.employee_number) numberMap[e.name] = e.employee_number
-        if (e.name && e.department) deptMap[e.name] = e.department
-      }
-      // 按「姓名+工号」去重：兼任部门重叠时同一人只保留一条，同名不同工号视为两人
-      const dedupeKey = (e: any) => `${e.name}::${e.employee_number || ''}`
-      const uniqueFull = Array.from(new Map(activeList.map((e) => [dedupeKey(e), e])).values())
-      const uniqueList = uniqueFull.map((e) => ({
-        value: e.name,
-        label: `${e.name} - ${e.department || ''} (${e.employee_number || ''})`,
-      }))
-      setEmployees(uniqueList)
-      setAllDeptEmployees(uniqueFull)
-      setNameToNumberMap(numberMap)
-      setNameToDeptMap(deptMap)
-      const names = uniqueList.map((e) => e.value)
-      form.setFieldsValue({ employee_names: names, variety_filter: [] })
-    }
-    // 厂级两级培训：不再取全厂一次性名单，改取一级合成名单
+    // 厂级两级培训：不取全厂一次性名单，改取一级合成名单
     // （发起部门全员 + 勾选「全员参加一级」部门全员 + 一级培训师/部门负责人/安全员，后端按工号去重）
     if (depts.includes('厂级')) {
+      // 首次进入厂级模式先把建议部门预勾上，再按勾选合成
+      prefillLevel1AllDepartments()
       const initiator = form.getFieldValue('department')
       if (!initiator) {
         message.warning('厂级培训请先选择主办部门（发起部门），再加载一级名单')
@@ -305,6 +337,8 @@ export default function TrainingNotificationClient() {
           initiator_department: initiator,
           level1_all_departments: form.getFieldValue('level1_all_departments') || [],
           include_roles: form.getFieldValue('include_roles') ?? null,
+          // 关联了培训执行批次时带上批次的手动补人，改勾选重算后名单口径仍与批次一致
+          extras: factoryExtrasRef.current,
         })
         // 后端已按工号去重并剔除离职/病假等不可出席状态；再补 status 字段以复用下游逻辑
         applyRoster(res.rows.map((e) => ({ ...e, status: '在职' })))
@@ -328,16 +362,75 @@ export default function TrainingNotificationClient() {
       }
       applyRoster(allFull)
     }
-    // 加载品种列表：汇总全部受训部门（含兼任部门）的品种
-    const varietySet = new Set<string>()
-    for (const dept of depts) {
-      try {
-        const vRes = await fetchEmployeeVarieties(dept)
-        ;(vRes.data || []).forEach((v: string) => varietySet.add(v))
-      } catch { /* ignore */ }
-    }
-    setVarieties(Array.from(varietySet))
+    await loadVarieties(depts)
   }
+
+  useEffect(() => {
+    fetchDepartmentsAction({ page_size: 100 }).then((res) => {
+      const list = (res.data || []).map((d: any) => ({ value: d.name, label: d.name }))
+      setDepartments(list)
+    })
+    fetchFactoryLevel1Suggestions()
+      .then((res) => {
+        const list = res.suggested_departments || []
+        level1SuggestionsRef.current = list
+        setLevel1Suggestions(list)
+        // 建议部门到了才勾得上：此时已在厂级模式、且「全员参加一级的部门」还没设过的话补上默认勾选
+        prefillLevel1AllDepartments()
+      })
+      .catch(() => { /* 建议加载失败不阻塞 */ })
+  }, [])
+
+  // 从年度计划跳转过来时，自动填入
+  useEffect(() => {
+    const subject = searchParams.get('subject')
+    if (!subject) return
+
+    const get = (k: string) => {
+      const v = searchParams.get(k)
+      return v ? decodeURIComponent(v) : undefined
+    }
+
+    const confirmDate = get('confirm_date')
+    const method = get('method')
+    const deptName = get('dept')
+
+    form.setFieldsValue({
+      subject: get('subject'),
+      training_method: method,
+      assessment_method: get('assessment'),
+      location: get('location'),
+      trainer: get('trainer'),
+      // 厂级计划的主办部门（发起部门）取自培训执行批次或由用户选定——「厂级」不是部门，不能填在这里
+      department: deptName === '厂级' ? undefined : deptName,
+      trainee_departments: deptName ? [deptName] : undefined,
+      ...(confirmDate ? buildDateFields(confirmDate, method) : {}),
+    })
+
+    if (!deptName) return
+    if (deptName === '厂级') {
+      // 厂级计划：名单取这条计划在「培训执行」发起的批次，没有批次再按规则合成
+      setTimeout(() => { loadFactoryFromPlan(searchParams.get('plan_item_id') ?? undefined) }, 0)
+      return
+    }
+    setTrainerDept(deptName)
+    fetchAllTrainingRoster({ department: deptName }).then(res => {
+      const emps = pickTrainees(res.data).map((e: any) => ({
+        value: e.name, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
+        employee_number: e.employee_number,
+      }))
+      setEmployees(emps)
+      setTrainerEmployees(emps)
+      const deptMap2: Record<string, string> = {}
+      emps.forEach((e: any) => { if (e.value) deptMap2[e.value] = deptName })
+      setNameToDeptMap(deptMap2)
+      const map: Record<string, string> = {}
+      emps.forEach((e: any) => { map[e.value] = e.employee_number })
+      setNameToNumberMap(map)
+      // 自动全选为出席受训人员
+      form.setFieldsValue({ employee_names: emps.map((e: any) => e.value) })
+    })
+  }, [searchParams])
 
   const buildTimeFields = (values: any) => {
     if (isDualMode) {
@@ -733,6 +826,10 @@ export default function TrainingNotificationClient() {
   const trainerValue = trainerWatch || ''
 
   const traineeDepts: string[] = Form.useWatch('trainee_departments', form) || []
+  // 从年度计划厂级明细跳转带来的计划/明细 ID：计划 ID 让「去厂级板块」跳回这条计划，
+  // 明细 ID 用于区分「本条计划还没发起执行」的提示
+  const factoryPlanId = searchParams.get('plan_id')
+  const factoryPlanItemId = searchParams.get('plan_item_id')
   // 受训部门补「厂级」选项：厂级培训取全厂名单（后端名单/品种/请假人数接口对「厂级」不下发部门过滤）
   const traineeDeptOptions = [
     ...departments.filter((d) => d.value !== '厂级'),
@@ -893,7 +990,7 @@ export default function TrainingNotificationClient() {
                     <DatePicker placeholder="选择自学日期" style={{ width: 160 }} />
                   </Form.Item>
                 </Space>
-                <p className="text-xs text-gray-400">面授+自学模式：面授选择日期时间，自学只选日期，课时按面授时间计算</p>
+                <p className="text-xs text-gray-400">面授+自学 / 自学+面授：面授选择日期时间，自学只选日期，课时按面授时间计算</p>
               </div>
             ) : (
               <Form.List name="time_slots" initialValue={[{ date: null, time: [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')] }]}>
@@ -1051,13 +1148,35 @@ export default function TrainingNotificationClient() {
                 className="mb-4"
                 type="info"
                 showIcon
-                message="厂级培训按两级开展：本次导出为一级培训材料（发起部门与勾选部门全员 + 一级培训师/部门负责人/安全员，按工号去重）；其余部门由一级培训师回部门转训，转训名单在年度培训计划的厂级板块「培训执行」页签登记。"
+                title="厂级培训按两级开展：本次导出为一级培训材料（发起部门与勾选部门全员 + 一级培训师/部门负责人/安全员，按工号去重）；其余部门由一级培训师回部门转训，转训名单在年度培训计划的厂级板块「培训执行」页签登记。"
                 action={
-                  <Link href="/hr/training/annual-plan">
+                  <Link href={factoryPlanId ? `/hr/training/annual-plan?id=${encodeURIComponent(factoryPlanId)}` : '/hr/training/annual-plan'}>
                     <Button size="small">去厂级板块</Button>
                   </Link>
                 }
               />
+              {factoryBatchLink.status === 'linked' && factoryBatchLink.batch && (
+                <Alert
+                  className="mb-4"
+                  type="success"
+                  showIcon
+                  title={`名单取自本条计划在「培训执行」发起的批次：主办部门「${factoryBatchLink.batch.initiator_department}」一级培训参训人员 ${(factoryBatchLink.batch.level1_roster || []).length} 人${factoryBatchLink.batch.level1_extras?.length ? `（含手动补充 ${factoryBatchLink.batch.level1_extras.length} 人）` : ''}。调整下方勾选会按批次同一口径重新合成。`}
+                />
+              )}
+              {factoryBatchLink.status !== 'linked' && !deptValue && (
+                <Alert
+                  className="mb-4"
+                  type="warning"
+                  showIcon
+                  title={
+                    factoryBatchLink.status === 'failed'
+                      ? '读取本条计划的培训执行批次失败：请先选择主办部门（发起部门），系统按规则合成一级名单。'
+                      : factoryBatchLink.status === 'none' && factoryPlanItemId
+                        ? '本条计划还没有在「培训执行」里发起执行：请先选择主办部门（发起部门），系统按规则合成一级名单。建议先到年度培训计划厂级板块发起执行，让通知名单与二级转训登记用同一份一级名单。'
+                        : '请先选择主办部门（发起部门），系统按规则合成一级培训名单。'
+                  }
+                />
+              )}
               <Form.Item
                 name="include_roles"
                 label="一级名单带出的角色（按分类取舍）"
