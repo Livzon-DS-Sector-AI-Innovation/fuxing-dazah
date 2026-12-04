@@ -29,6 +29,10 @@ const nextConfig: NextConfig = {
       // 否则 100–200MB 的 ZIP 会被 Next 在到达后端前以英文报错拒绝且被生产构建脱敏
       bodySizeLimit: '200mb',
     },
+    // proxy.ts 命中的每个带请求体的请求，Next 都会先把请求体完整克隆一份再交给下游（与 proxy 里
+    // 读不读 body 无关）。克隆缓冲默认只有 10MB，超出部分直接丢弃——被截断的 multipart 到不了
+    // 上面的 bodySizeLimit 检查，直接报「Unexpected end of form」。必须与 bodySizeLimit 同步放大。
+    proxyClientMaxBodySize: '200mb',
   },
 
   // 开发环境代理 API 请求到后端，避免跨端口 cookie 问题

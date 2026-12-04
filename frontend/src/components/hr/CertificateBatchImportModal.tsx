@@ -24,6 +24,9 @@ import {
 const CATEGORY_OPTIONS = (Object.entries(CERTIFICATE_CATEGORY_LABELS) as [CertificateCategory, string][])
   .map(([value, label]) => ({ value, label }))
 
+// 与后端 certificate_batch_import.MAX_ZIP_SIZE 一致
+const MAX_ZIP_SIZE = 200 * 1024 * 1024
+
 const STATUS_META: Record<CertificateImportRow['status'], { color: string; text: string }> = {
   ok: { color: 'green', text: '自动匹配' },
   unmatched: { color: 'red', text: '未匹配' },
@@ -110,6 +113,11 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
   }
 
   const handlePrecheck = async (file: File) => {
+    // 超限不要发出去：请求体会被 Next 按上限截断，用户看到的只会是英文「Unexpected end of form」
+    if (file.size > MAX_ZIP_SIZE) {
+      msg.error(`ZIP 包不能超过 200MB（当前 ${(file.size / 1024 / 1024).toFixed(0)}MB），请分批导入`)
+      return
+    }
     setPrechecking(true)
     try {
       const r = await precheckCertificateBatchImport(file)
