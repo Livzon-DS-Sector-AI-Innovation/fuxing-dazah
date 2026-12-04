@@ -317,6 +317,9 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
                         "PUT": "hr:certificate:manage", "DELETE": "hr:certificate:manage"}),
     # 员工证件视图/上传（挂在员工档案路径下，须在通用 /employees 之前）
     (r"/employees/.*/certificates", {"GET": "hr:certificate:read", "POST": "hr:certificate:manage"}),
+    # 推送「请发起转正申请」通知：档案编辑权限即可。子串匹配、首条命中即止，
+    # 必须排在通用 /employees 之前——否则 POST 被当成「新增员工」要求 hr:profile:create
+    (r"/employees/.*/notify-probation-start", "hr:profile:update"),
     (r"/employees/export", "hr:profile:export"),
     (r"/employees/by-number", "hr:profile:read"),
     (r"/employees/.*/onboarding-training-record", "hr:training:document"),

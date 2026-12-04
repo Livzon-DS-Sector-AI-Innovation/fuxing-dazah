@@ -2235,6 +2235,16 @@ class ProbationReview(BaseModel):
     extend_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="延长建议提交时间",
     )
+    # ── 部门经理评估意见（飞书审批「部门经理审批」节点的并行补充卡片，不阻塞审批）──
+    manager_conclusion: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, comment="评估结论: agree同意转正/extend建议延长",
+    )
+    manager_opinion: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="评估意见（归入员工档案）",
+    )
+    manager_open_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="评估意见提交人 open_id",
+    )
 
 
 # ─── 员工证件资料库 ───

@@ -3,14 +3,17 @@
 1. 7 天到期提醒 HR（原有规则保留兜底）：接收人存 hr.system_settings 键
    probation_reminder.open_ids（逗号分隔 open_id，系统设置界面可直接改），
    未配置仅记日志——前端转正面板/员工列表倒计时始终可见，不依赖推送。
-   去重：以「到期日窗口 + 无进行中评估」为口径，评估发起后自然不再提醒；
+   去重：以「到期日窗口 + 无未办结流程」为口径，员工发起或 HR 发起后自然不再提醒；
    同一员工同一天重复运行由调度器 FIXED_TIME 保证至多一轮。
 2. 重点岗位满 60 天安全考试提醒：提醒员工本人 + 对接 HR 参加安全办考试；
    每员工仅提醒一次（hr.probation_remind_logs 防重复轰炸），考试合格或
-   评估发起后不再触发。
-3. 转正前 30 天提醒部门负责人：关注试用期表现（不胜任须提前一个月书面
-   通知本人），卡片带「发起转正评估」按钮（用人部门发起入口）；每员工
-   仅提醒一次，进行中评估不提醒。
+   发起转正后不再触发。
+3. 转正前 30 天：名单推 HR（由 HR 通知员工在飞书发起转正申请），同时提醒
+   部门负责人关注其试用期表现（不胜任须提前一个月书面通知本人）；
+   每员工仅提醒一次，流程未办结（含飞书审批中）不提醒。
+
+「未办结」统一按 probation_service.IN_FLIGHT_STATUSES 判断：平台三级进行中 +
+飞书审批中 + 建议延长待 HR 处理。
 """
 
 import logging
@@ -63,11 +66,12 @@ def _probation_employees_query():
 
 
 async def _active_review_employee_ids(db: AsyncSession) -> set:
-    from app.modules.hr.probation_service import ACTIVE_STATUSES
+    """流程未办结的员工（平台三级进行中 + 飞书审批中 + 建议延长待处理）。"""
+    from app.modules.hr.probation_service import IN_FLIGHT_STATUSES
 
     return set((await db.execute(
         select(ProbationReview.employee_id).where(
-            ProbationReview.status.in_(ACTIVE_STATUSES),
+            ProbationReview.status.in_(IN_FLIGHT_STATUSES),
             ProbationReview.is_deleted.is_(False),
         )
     )).scalars().all())
@@ -90,12 +94,10 @@ def _record_remind(db: AsyncSession, employee_id, remind_type: str) -> None:
 
 
 async def _resolve_employee_open_id(db: AsyncSession, employee: Employee) -> str | None:
-    """员工本人 open_id：档案直存值优先，否则姓名解析。"""
-    from app.modules.hr.probation_service import _resolve_open_id_by_name
+    """员工本人 open_id：档案值 → 同名平台用户 → 主应用通讯录（见 probation_service）。"""
+    from app.modules.hr.probation_service import resolve_employee_open_id
 
-    if employee.feishu_open_id:
-        return employee.feishu_open_id
-    return await _resolve_open_id_by_name(employee.name)
+    return await resolve_employee_open_id(db, employee)
 
 
 async def _send_user_card(open_id: str, card: dict) -> bool:
@@ -143,7 +145,8 @@ async def _remind_hr_due_soon(db: AsyncSession, receivers: list[str]) -> None:
         "body": {"elements": [
             {"tag": "markdown", "content": (
                 f"以下 **{len(due)}** 名员工试用期 {REMIND_DAYS_AHEAD} 天内到期（或已过期），"
-                f"请在员工档案页发起转正评估：\n\n" + "\n".join(lines)
+                f"请尽快通知员工本人在飞书发起转正申请（人事系统「转正管理」可一键推送通知）：\n\n"
+                + "\n".join(lines)
             )},
         ]},
     }
@@ -207,12 +210,23 @@ async def _remind_safety_exam_60d(db: AsyncSession, hr_receivers: list[str]) -> 
             await _send_user_card(open_id, hr_card)
 
 
-# ─────────────── 3. 转正前 30 天提醒部门负责人（带发起按钮） ───────────────
+# ─────────────── 3. 转正前 30 天：名单推 HR + 部门负责人知悉 ───────────────
 
 
-async def _remind_leader_30d(db: AsyncSession) -> None:
-    from app.modules.hr.probation_service import CARD_ACTION_START
+def _days_left_text(days: int | None) -> str:
+    """剩余天数展示：负数=已过期。"""
+    if days is None:
+        return ""
+    return f"已过期 {abs(days)} 天" if days < 0 else f"剩 {days} 天"
 
+
+async def _remind_30d(db: AsyncSession, hr_receivers: list[str]) -> None:
+    """转正前 30 天：名单推给 HR（由 HR 通知员工在飞书发起），部门负责人同时知悉。
+
+    转正申请由员工本人在飞书发起，平台不再提供「代为发起」入口，所以负责人卡上
+    不再带发起按钮，只提醒关注试用期表现。每员工仅提醒一次：HR 名单或负责人卡片
+    任一发成功即记标记，两边都没发出去（接收人没配、负责人查不到账号）则次日重试。
+    """
     employees = (await db.execute(_probation_employees_query())).scalars().all()
     active_ids = await _active_review_employee_ids(db)
     reminded = await _reminded_employee_ids(db, ProbationRemindLog.TYPE_PROBATION_30D)
@@ -227,7 +241,31 @@ async def _remind_leader_30d(db: AsyncSession) -> None:
     if not due:
         return
 
-    # 部门名 → 部门负责人姓名（hr.departments 配置）
+    notified: set = set()
+
+    # 1) HR 名单：提醒员工发起转正申请的抓手
+    if hr_receivers:
+        lines = [
+            f"- {e.name}（{e.department} · {e.position}，转正到期 {e.computed_probation_end}，"
+            f"{_days_left_text(e.computed_probation_days_left)}）"
+            for e in due
+        ]
+        card = {
+            "schema": "2.0",
+            "header": {"title": {"tag": "plain_text", "content": "试用期转正前提醒（30 天名单）"}, "template": "orange"},
+            "body": {"elements": [{"tag": "markdown", "content": (
+                f"以下 **{len(due)}** 名员工试用期 {DAYS_AHEAD_FOR_LEADER} 天内到期，"
+                "请及时通知员工本人在飞书发起转正申请（工作台 → 审批 → 搜索「试用期员工转正申请」）；"
+                "人事系统「转正管理」可一键推送提醒：\n\n" + "\n".join(lines)
+            )}]},
+        }
+        sent_any = False
+        for open_id in hr_receivers:
+            sent_any = await _send_user_card(open_id, card) or sent_any
+        if sent_any:
+            notified.update(e.id for e in due)
+
+    # 2) 部门负责人知悉：关注试用期表现（不胜任须提前一个月书面通知本人）
     dept_rows = (await db.execute(
         select(HrDepartment.name, HrDepartment.department_manager_name).where(
             HrDepartment.is_deleted.is_(False),
@@ -238,7 +276,6 @@ async def _remind_leader_30d(db: AsyncSession) -> None:
 
     from app.modules.hr.probation_service import _resolve_open_id_by_name
 
-    # 按部门负责人分组发卡（同一负责人的多名员工聚一张卡，每员工一个发起按钮）
     by_manager: dict[str, list[Employee]] = {}
     for e in due:
         manager = manager_by_dept.get(e.department)
@@ -252,39 +289,27 @@ async def _remind_leader_30d(db: AsyncSession) -> None:
         if not open_id:
             logger.warning("30 天提醒跳过负责人 %s（无 open_id）", manager)
             continue
-        lines = []
-        for e in members:
-            days = e.computed_probation_days_left
-            days_text = (
-                f"已过期 {abs(days)} 天" if days is not None and days < 0 else f"剩 {days} 天"
-            )
-            lines.append(
-                f"- **{e.name}**（{e.position} · 转正到期 {e.computed_probation_end}，{days_text}）"
-            )
-        elements = [
-            {"tag": "markdown", "content": (
-                f"以下 **{len(members)}** 名员工试用期 30 天内到期，请关注其试用期表现；"
-                f"经考核不胜任的，须提前一个月书面通知本人：\n\n" + "\n".join(lines)
-            )},
+        lines = [
+            f"- **{e.name}**（{e.position} · 转正到期 {e.computed_probation_end}，"
+            f"{_days_left_text(e.computed_probation_days_left)}）"
+            for e in members
         ]
-        for e in members:
-            elements.append({
-                "tag": "action", "actions": [{
-                    "tag": "button", "type": "primary",
-                    "text": {"tag": "lark_md", "content": f"为 **{e.name}** 发起转正评估"},
-                    "value": {"action": CARD_ACTION_START, "employee_id": str(e.id)},
-                }],
-            })
         card = {
             "schema": "2.0",
             "header": {"title": {"tag": "plain_text", "content": "试用期转正前提醒"}, "template": "orange"},
-            "body": {"elements": elements},
+            "body": {"elements": [{"tag": "markdown", "content": (
+                f"以下 **{len(members)}** 名员工试用期 {DAYS_AHEAD_FOR_LEADER} 天内到期，"
+                f"请关注其试用期表现；经考核不胜任的，须提前一个月书面通知本人"
+                f"（转正申请由员工本人在飞书发起，届时请在审批中给出意见）：\n\n" + "\n".join(lines)
+            )}]},
         }
         if await _send_user_card(open_id, card):
-            for e in members:
-                _record_remind(db, e.id, ProbationRemindLog.TYPE_PROBATION_30D)
+            notified.update(e.id for e in members)
         else:
             logger.warning("30 天提醒发送失败 manager=%s", manager)
+
+    for emp_id in notified:
+        _record_remind(db, emp_id, ProbationRemindLog.TYPE_PROBATION_30D)
     # 仅在有记录时提交
     if db.new:
         await db.commit()
@@ -306,7 +331,7 @@ async def _run_probation_reminder(db: AsyncSession) -> None:
     receivers = await _load_reminder_open_ids(db)
     await _remind_hr_due_soon(db, receivers)
     await _remind_safety_exam_60d(db, receivers)
-    await _remind_leader_30d(db)
+    await _remind_30d(db, receivers)
 
 
 PROBATION_REMINDER_TASK = TaskDefinition(

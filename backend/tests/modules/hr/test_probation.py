@@ -5,11 +5,11 @@
 """
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app.modules.hr import probation_config
 from app.modules.hr.models import Employee, HrDepartment, ProbationReview
@@ -18,7 +18,9 @@ from app.modules.hr.probation_service import (
     cancel_review,
     create_review,
     finalize_review,
+    handle_review_start,
     handle_review_submit,
+    list_reviews,
 )
 from tests.conftest import _test_session_factory
 from tests.modules.hr.conftest import _rand
@@ -507,6 +509,210 @@ async def test_cancel_review(db_session):
     assert r.status == "cancelled"
     with pytest.raises(ValueError, match="进行中"):
         await cancel_review(db_session, r.id, operator="HR张")
+
+
+# ─── 「建议延长待HR处理」的办结（飞书审批通过 + 部门经理建议延长） ───
+
+
+async def _mk_extend_pending(db) -> tuple[ProbationReview, Employee]:
+    """飞书审批通过、部门经理建议延长、待人事处理的评估记录。"""
+    e = _mk_probation_employee(db)
+    await db.flush()
+    r = ProbationReview(
+        employee_id=e.id, source="feishu", status="extend_pending", current_step=0,
+        feishu_instance_code=f"INST-{uuid.uuid4().hex[:8]}",
+        extend_requested=True, extend_to=date.today() + timedelta(days=60),
+        manager_conclusion="extend", manager_opinion="还需再观察", extend_by="李经理",
+    )
+    db.add(r)
+    await db.flush()
+    return r, e
+
+
+async def test_resolve_extend_pending_by_extend_writes_new_end_date(db_session):
+    """人事选「按建议延长」：写入新的转正到期日，员工继续试用期，本轮的提醒标记清掉。"""
+    from app.modules.hr.models import ProbationRemindLog
+
+    r, e = await _mk_extend_pending(db_session)
+    db_session.add(ProbationRemindLog(
+        employee_id=e.id, remind_type=ProbationRemindLog.TYPE_PROBATION_30D,
+        reminded_at=datetime.now(UTC),
+    ))
+    await db_session.flush()
+    with patch("app.modules.hr.probation_service._send_card", new=AsyncMock(return_value=True)):
+        result = await finalize_review(db_session, r.id, None, "HR张", action="extend")
+    assert result["conclusion"] == "延长"
+    assert e.probation_end_date == r.extend_to
+    assert e.status == "试用期"
+    assert r.status == "effective"
+    log = (await db_session.execute(
+        select(ProbationRemindLog).where(ProbationRemindLog.employee_id == e.id)
+    )).scalars().first()
+    assert log.is_deleted is True
+
+
+async def test_resolve_extend_pending_by_approve_converts(db_session):
+    """人事选「按通过生效」：不采纳延长建议，员工转正式，操作人注明未采纳。"""
+    r, e = await _mk_extend_pending(db_session)
+    with (
+        patch("app.modules.hr.employee_sync.config.load_config",
+              new=AsyncMock(return_value=_ready_config())),
+        patch("app.platform.integrations.feishu.bitable.list_fields",
+              new=AsyncMock(return_value=[{"field_name": "员工性质"}])),
+        patch("app.platform.integrations.feishu.bitable.update_record", new=AsyncMock()),
+        patch("app.modules.hr.probation_service._send_card", new=AsyncMock(return_value=True)),
+    ):
+        result = await finalize_review(db_session, r.id, None, "HR张", action="approve")
+    assert result["conclusion"] == "通过"
+    assert e.status_category == "正式" and e.status == "在职"
+    assert r.status == "effective" and "未采纳" in r.reviewed_by
+
+async def test_resolve_extend_pending_requires_action(db_session):
+    """办结延长待处理必须选处理方式；没有有效延长日期不能按建议延长；飞书审批中的不能人工生效。"""
+    r, e = await _mk_extend_pending(db_session)
+    with pytest.raises(ValueError, match="处理方式"):
+        await finalize_review(db_session, r.id, None, "HR张")
+
+    r.extend_to = None
+    await db_session.flush()
+    with pytest.raises(ValueError, match="延长至"):
+        await finalize_review(db_session, r.id, None, "HR张", action="extend")
+
+    e2 = _mk_probation_employee(db_session, department="QC二部")
+    await db_session.flush()
+    r2 = ProbationReview(
+        employee_id=e2.id, source="feishu", status="pending", current_step=0,
+        feishu_instance_code=f"INST-{uuid.uuid4().hex[:8]}",
+    )
+    db_session.add(r2)
+    await db_session.flush()
+    with pytest.raises(ValueError, match="飞书审批进行中"):
+        await finalize_review(db_session, r2.id, None, "HR张")
+
+
+async def test_cancel_extend_pending(db_session):
+    """「建议延长待人事处理」可以撤回（员工离职等场景）；撤回后不能再撤。"""
+    r, e = await _mk_extend_pending(db_session)
+    await cancel_review(db_session, r.id, operator="HR张")
+    assert r.status == "cancelled"
+    with pytest.raises(ValueError, match="进行中"):
+        await cancel_review(db_session, r.id, operator="HR张")
+
+
+# ─── 两套流程并存时的边界 ───
+
+
+async def test_create_review_blocked_when_feishu_approval_in_flight(db_session):
+    """员工已在飞书发起转正（审批中）时，不能再从平台发起三级卡片流程。"""
+    _mk_department(db_session)
+    e = _mk_probation_employee(db_session)
+    await db_session.flush()
+    db_session.add(ProbationReview(
+        employee_id=e.id, source="feishu", status="pending", current_step=0,
+        feishu_instance_code=f"INST-{uuid.uuid4().hex[:8]}",
+    ))
+    await db_session.flush()
+    with _patch_approvers():
+        with pytest.raises(ValueError, match="飞书发起"):
+            await create_review(db_session, e.id, operator="HR")
+
+
+async def test_old_start_card_button_only_returns_guidance():
+    """旧的 30 天提醒卡「发起转正评估」按钮：只回操作指引，不再发起平台三级流程。"""
+    r = await handle_review_start(
+        {"employee_id": str(uuid.uuid4()), "_open_id": "ou_x"}, "u",
+    )
+    assert r["toast"]["type"] == "info"
+    assert "飞书发起" in r["toast"]["content"]
+
+
+async def test_list_reviews_applies_data_scope(db_session):
+    """转正评估列表按数据范围收敛：部门负责人只看到本部门员工的评估记录。"""
+    from app.modules.hr.deps import HrAccessContext
+
+    in_scope = _mk_probation_employee(db_session)  # QC部
+    out_of_scope = _mk_probation_employee(db_session, department="QC三部")
+    await db_session.flush()
+    db_session.add_all([
+        ProbationReview(employee_id=in_scope.id, source="feishu", status="pending",
+                        current_step=0, feishu_instance_code=f"INST-{uuid.uuid4().hex[:8]}"),
+        ProbationReview(employee_id=out_of_scope.id, source="feishu", status="pending",
+                        current_step=0, feishu_instance_code=f"INST-{uuid.uuid4().hex[:8]}"),
+    ])
+    await db_session.flush()
+
+    ctx = HrAccessContext(
+        user=None, data_scope="department", department="QC部", employee_number=None,
+        scoped_departments=frozenset({"QC部"}),
+    )
+    rows = await list_reviews(db_session, ctx=ctx)
+    assert {row["employee_id"] for row in rows} == {str(in_scope.id)}
+    assert rows[0]["manager_conclusion"] is None  # 新字段随列表返回，前端据此展示评估意见
+
+
+# ─── 转正前 30 天：名单推 HR + 部门负责人知悉 ───
+
+
+async def test_remind_30d_pushes_hr_list_and_leader_notice(db_session):
+    """转正前 30 天：名单推给 HR、部门负责人收到知悉卡；卡片不再带「代为发起」按钮；每员工只提醒一次。"""
+    from app.modules.hr import probation_scheduled
+    from app.modules.hr.models import ProbationRemindLog
+
+    _mk_department(db_session)
+    # 入职 62 天、一般岗位 3 个月：约 27 天后到期，落在 30 天窗口内
+    e = _mk_probation_employee(db_session, hire_date=date.today() - timedelta(days=62))
+    await db_session.flush()
+    sent: list[tuple[str, dict]] = []
+
+    async def _capture(open_id, card):
+        sent.append((open_id, card))
+        return True
+
+    # 只扫这一个员工：开发库里的真实试用期人员不参与，避免给他们写提醒标记
+    only_this = select(Employee).where(Employee.id == e.id)
+    with (
+        patch.object(probation_scheduled, "_probation_employees_query", new=lambda: only_this),
+        patch.object(probation_scheduled, "_send_user_card", new=_capture),
+        patch("app.modules.hr.feishu_review_service._lookup_open_id", new=AsyncMock(return_value="ou_dept")),
+    ):
+        await probation_scheduled._remind_30d(db_session, ["ou_hr"])
+        targets = [open_id for open_id, _ in sent]
+        assert "ou_hr" in targets and "ou_dept" in targets
+        for _, card in sent:
+            assert all(el.get("tag") != "action" for el in card["body"]["elements"])
+        hr_card = next(card for open_id, card in sent if open_id == "ou_hr")
+        assert e.name in hr_card["body"]["elements"][0]["content"]
+        logs = (await db_session.execute(
+            select(ProbationRemindLog).where(ProbationRemindLog.employee_id == e.id)
+        )).scalars().all()
+        assert [log.remind_type for log in logs] == [ProbationRemindLog.TYPE_PROBATION_30D]
+
+        # 再跑一轮：已提醒过，不重发
+        sent.clear()
+        await probation_scheduled._remind_30d(db_session, ["ou_hr"])
+        assert sent == []
+
+
+async def test_remind_30d_skips_employee_with_feishu_approval_in_flight(db_session):
+    """员工已在飞书发起转正（审批中）：不再给 HR 和部门负责人发 30 天提醒。"""
+    from app.modules.hr import probation_scheduled
+
+    _mk_department(db_session)
+    e = _mk_probation_employee(db_session, hire_date=date.today() - timedelta(days=62))
+    await db_session.flush()
+    r = ProbationReview(
+        employee_id=e.id, source="feishu", status="pending", current_step=0,
+        feishu_instance_code=f"INST-{uuid.uuid4().hex[:8]}",
+    )
+    db_session.add(r)
+    await db_session.flush()
+    only_this = select(Employee).where(Employee.id == e.id)
+    with (
+        patch.object(probation_scheduled, "_probation_employees_query", new=lambda: only_this),
+        patch.object(probation_scheduled, "_send_user_card", new=AsyncMock(return_value=True)) as send,
+    ):
+        await probation_scheduled._remind_30d(db_session, ["ou_hr"])
+    send.assert_not_awaited()
 
 
 # ─── 提醒扫描 ───
