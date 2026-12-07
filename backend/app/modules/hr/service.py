@@ -787,6 +787,22 @@ class EmployeeService:
         "备注": "remarks",
     }
 
+    # 年度计划「部门」的特殊值：厂级计划对所有部门可见，明细进厂级培训执行页
+    _FACTORY_DEPARTMENT = "厂级"
+    # 培训对象以上面这些词开头的，是面向全厂的培训（公司全体员工 / 公司全员 / 全体员工 / 全员…）；
+    # 带部门名的写法（「仓储部全员」「提炼工程二部全体员工」「部门全体员工」）不以这些词开头，仍是部门级
+    _FACTORY_AUDIENCE_PREFIXES = ("公司", "全公司", "全厂", "全体", "全员")
+
+    @classmethod
+    def _is_factory_level_row(
+        cls, departments: list[str], target_audience: str | None
+    ) -> bool:
+        """这一行是否归属厂级培训：部门列（体现部门 / 部门）任一写了「厂级」，或培训对象是公司全员类写法。"""
+        if any(cls._FACTORY_DEPARTMENT in d for d in departments):
+            return True
+        audience = "".join(str(target_audience or "").split())
+        return audience.startswith(cls._FACTORY_AUDIENCE_PREFIXES)
+
     @staticmethod
     def _parse_combined_quarter_hours(raw: str) -> dict:
         """解析导出格式的"培训季度及课时"列：'1月\n8课时' → {month, duration_hours}"""
@@ -840,6 +856,10 @@ class EmployeeService:
         支持两种 Excel 布局：
         1. 系统导出格式：标题行 → 部门行 → 表头行 → 数据行
         2. 自定义格式：第一行直接为表头，需包含「年度」「部门」列
+
+        厂级行归入「厂级」计划：部门列（体现部门 / 部门）写了「厂级」，或培训对象是
+        公司全员类写法（见 _is_factory_level_row）时，这一行不按「部门」列（主办部门）归，
+        整行进同年度的「厂级」计划。
 
         allowed_departments 非 None 时行级过滤：仅接受授权部门（及全员可见的
         「厂级」）的数据行，越权行计入 errors 跳过。
@@ -901,7 +921,34 @@ class EmployeeService:
         # ── 逐行解析数据（用 begin_nested 做行级 SAVEPOINT 隔离）──
         plan_cache: dict[tuple, AnnualTrainingPlan] = {}
         created, updated, errors = 0, 0, []
+        factory_level, moved_to_factory = 0, 0
         skip_fields = {"year", "department", "_quarter_hours", "_confirmer_date", "variety"}
+
+        async def _load_plan(
+            y: int, name: str, *, create: bool = False
+        ) -> AnnualTrainingPlan | None:
+            """按年度+部门取计划；create=True 时没有就新建（调用处已在行级 SAVEPOINT 内）。"""
+            cached = plan_cache.get((y, name))
+            if cached is not None:
+                return cached
+            found = (await self.repo.session.execute(
+                select(AnnualTrainingPlan).where(
+                    AnnualTrainingPlan.year == y,
+                    AnnualTrainingPlan.department == name,
+                    AnnualTrainingPlan.is_deleted == False,  # noqa: E712
+                )
+            )).scalar_one_or_none()
+            if found is None and create:
+                found = AnnualTrainingPlan(year=y, department=name, status="草稿")
+                self.repo.session.add(found)
+                await self.repo.session.flush()
+            if found is not None:
+                plan_cache[(y, name)] = found
+            return found
+
+        def _same_text(column: Any, value: Any) -> Any:
+            """缺失值入库是 NULL，不能拿空串去比较，否则重传会不断新增重复行。"""
+            return column == value if value else column.is_(None)
 
         data_start = header_row_idx + 1
         for row_idx, row in enumerate(rows[data_start:], start=data_start + 1):
@@ -910,6 +957,8 @@ class EmployeeService:
 
             # ── 先解析数据（无 DB 操作），做预校验 ──
             data: dict = {}
+            # 部门列可能不止一个（体现部门 / 部门），任一写「厂级」整行就归厂级
+            dept_values: list[str] = []
             parse_error = ""
             for ci, fn in col_map.items():
                 v = row[ci] if ci < len(row) else None
@@ -949,6 +998,8 @@ class EmployeeService:
                     else:
                         continue
                 data[fn] = v
+                if fn == "department":
+                    dept_values.append(str(v))
 
             if parse_error:
                 errors.append(f"第{row_idx}行: {parse_error}")
@@ -974,66 +1025,88 @@ class EmployeeService:
                 errors.append(f"第{row_idx}行: 无有效数据")
                 continue
 
-            cache_key = (int(year), str(dept))
+            # 厂级行不按主办部门归，整行进「厂级」计划
+            is_factory = self._is_factory_level_row(
+                [*dept_values, dept], item_data.get("target_audience")
+            )
+            plan_name = self._FACTORY_DEPARTMENT if is_factory else dept
+
+            cache_key = (int(year), str(plan_name))
 
             # ── DB 操作放在嵌套事务内，单行失败不影响其他行 ──
             try:
                 nested = await self.repo.session.begin_nested()
 
                 # 找或创建年度计划
-                plan = plan_cache.get(cache_key)
-                if not plan:
-                    q = select(AnnualTrainingPlan).where(
-                        AnnualTrainingPlan.year == year,
-                        AnnualTrainingPlan.department == dept,
-                        AnnualTrainingPlan.is_deleted == False,  # noqa: E712
-                    )
-                    r = await self.repo.session.execute(q)
-                    plan = r.scalar_one_or_none()
-                    if not plan:
-                        plan = AnnualTrainingPlan(year=int(year), department=str(dept), status="草稿")
-                        self.repo.session.add(plan)
-                        await self.repo.session.flush()
-                    plan_cache[cache_key] = plan
+                plan = await _load_plan(int(year), str(plan_name), create=True)
+                if plan is None:
+                    raise RuntimeError("年度计划创建失败")
 
                 # 添加计划项（去重：同计划+同内容+同月份视为重复，跳过）
-                # 缺失值入库是 NULL，不能拿空串去比较，否则重传会不断新增重复行
                 content = item_data.get("content_and_textbook")
                 month_val = item_data.get("month")
-                content_cond = (
-                    AnnualTrainingPlanItem.content_and_textbook == content
-                    if content else AnnualTrainingPlanItem.content_and_textbook.is_(None)
-                )
-                month_cond = (
-                    AnnualTrainingPlanItem.month == month_val
-                    if month_val else AnnualTrainingPlanItem.month.is_(None)
-                )
+                audience = item_data.get("target_audience")
                 existing_item = (await self.repo.session.execute(
                     select(AnnualTrainingPlanItem).where(
                         AnnualTrainingPlanItem.plan_id == plan.id,
-                        content_cond,
-                        month_cond,
+                        _same_text(AnnualTrainingPlanItem.content_and_textbook, content),
+                        _same_text(AnnualTrainingPlanItem.month, month_val),
                         AnnualTrainingPlanItem.is_deleted == False,  # noqa: E712
                     )
                 )).scalar_one_or_none()
+
+                moved = False
+                if existing_item is None and is_factory and dept != self._FACTORY_DEPARTMENT:
+                    # 厂级归类上线前，厂级行按主办部门归错过：同年度、同内容、同月份、同培训对象的
+                    # 那一条挪进厂级计划（明细 ID 不变，已关联的培训执行批次不断），不另起新行
+                    legacy_plan = await _load_plan(int(year), str(dept))
+                    legacy_item = None
+                    if legacy_plan is not None:
+                        legacy_item = (await self.repo.session.execute(
+                            select(AnnualTrainingPlanItem).where(
+                                AnnualTrainingPlanItem.plan_id == legacy_plan.id,
+                                _same_text(AnnualTrainingPlanItem.content_and_textbook, content),
+                                _same_text(AnnualTrainingPlanItem.month, month_val),
+                                _same_text(AnnualTrainingPlanItem.target_audience, audience),
+                                AnnualTrainingPlanItem.is_deleted == False,  # noqa: E712
+                            )
+                        )).scalar_one_or_none()
+                    if legacy_item is not None:
+                        legacy_item.plan_id = plan.id
+                        existing_item = legacy_item
+                        moved = True
+
                 if existing_item:
                     for k, v in item_data.items():
                         setattr(existing_item, k, v)
+                else:
+                    self.repo.session.add(
+                        AnnualTrainingPlanItem(plan_id=plan.id, **item_data)
+                    )
+                await self.repo.session.flush()
+                await nested.commit()
+
+                # 行级 SAVEPOINT 提交成功后再计数：中途失败的行只计入 errors
+                if existing_item:
                     updated += 1
                 else:
-                    item = AnnualTrainingPlanItem(plan_id=plan.id, **item_data)
-                    self.repo.session.add(item)
                     created += 1
-                await self.repo.session.flush()
-
-                await nested.commit()
+                factory_level += int(is_factory)
+                moved_to_factory += int(moved)
             except Exception as e:
                 await nested.rollback()
                 # 清除可能已失效的缓存（plan 在本次嵌套事务中新建但被回滚了）
                 plan_cache.pop(cache_key, None)
                 errors.append(f"第{row_idx}行: {e}")
 
-        return {"created": created, "updated": updated, "errors": errors}
+        return {
+            "created": created,
+            "updated": updated,
+            "errors": errors,
+            # 归入厂级计划的行数，其中由主办部门计划挪进来的行数（重传归类规则上线前传过的文件时才有）
+            "factory_level": factory_level,
+            "moved_to_factory": moved_to_factory,
+        }
 
 class DepartmentService:
     def __init__(self, session: AsyncSession) -> None:
