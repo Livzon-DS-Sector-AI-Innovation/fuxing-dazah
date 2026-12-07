@@ -514,8 +514,9 @@ export default function SopEntryClient() {
         }}
       />
 
+      {/* 两个弹窗是同级元素，key 带前缀——计数器都从 0 起，光写数字首帧会撞 key */}
       <SopEntryPersonnelModal
-        key={personnelSeq}
+        key={`personnel-${personnelSeq}`}
         open={personnelOpen}
         entry={personnelEntry}
         onClose={() => setPersonnelOpen(false)}
@@ -526,7 +527,7 @@ export default function SopEntryClient() {
       />
 
       <SopMaterialsModal
-        key={materialsSeq}
+        key={`materials-${materialsSeq}`}
         open={materialsOpen}
         base={materialsBase}
         initialStats={materialsInit}
