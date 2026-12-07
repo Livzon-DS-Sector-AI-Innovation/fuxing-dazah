@@ -244,14 +244,14 @@ function ConnectionCard({
             type="success"
             showIcon
             style={{ marginTop: 12 }}
-            message={<span style={{ fontSize: 13 }}>{result.text}</span>}
+            title={<span style={{ fontSize: 13 }}>{result.text}</span>}
           />
         ) : (
           <Alert
             type="error"
             showIcon
             style={{ marginTop: 12 }}
-            message={<span style={{ fontSize: 13 }}>{result.text}</span>}
+            title={<span style={{ fontSize: 13 }}>{result.text}</span>}
             description={
               <span style={{ fontSize: 12, color: UI.muted }}>
                 请确认 base_token / table_id 与多维表格实际坐标一致（测试只读拉取表头字段）。
@@ -355,7 +355,7 @@ export default function BitableTab({ canUpdate }: { canUpdate: boolean }) {
             <Alert
               type="error"
               showIcon
-              message="加载失败"
+              title="加载失败"
               description={<span style={{ fontSize: 12, color: UI.muted }}>{loadError}</span>}
               action={
                 <Button size="small" onClick={() => void load()}>

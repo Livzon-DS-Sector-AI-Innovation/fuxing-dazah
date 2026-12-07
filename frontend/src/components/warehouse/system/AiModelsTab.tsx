@@ -80,7 +80,7 @@ export default function AiModelsTab({ canUpdate }: { canUpdate: boolean }) {
           type="error"
           showIcon
           style={{ ...CARD_STYLE, padding: 16 }}
-          message={<span style={{ fontSize: 13, fontWeight: 600 }}>AI 模型配置加载失败</span>}
+          title={<span style={{ fontSize: 13, fontWeight: 600 }}>AI 模型配置加载失败</span>}
           description={<span style={{ fontSize: 12, color: UI.muted }}>{loadError}</span>}
           action={
             <Button size="small" onClick={() => void load()}>

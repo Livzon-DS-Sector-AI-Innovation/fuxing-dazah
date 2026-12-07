@@ -371,7 +371,7 @@ export default function OnboardingPrejobClient() {
           className="no-print"
           type="warning"
           showIcon
-          message={`该员工于 ${selectedEmployee.transfers[0].effective_date || '—'} 由 ${selectedEmployee.transfers[0].from_department || '—'} / ${selectedEmployee.transfers[0].from_position || '—'} ${selectedEmployee.transfers[0].transfer_type}至 ${selectedEmployee.transfers[0].to_department || '—'} / ${selectedEmployee.transfers[0].to_position || '—'}，按新岗位需重新参加入职培训。`}
+          title={`该员工于 ${selectedEmployee.transfers[0].effective_date || '—'} 由 ${selectedEmployee.transfers[0].from_department || '—'} / ${selectedEmployee.transfers[0].from_position || '—'} ${selectedEmployee.transfers[0].transfer_type}至 ${selectedEmployee.transfers[0].to_department || '—'} / ${selectedEmployee.transfers[0].to_position || '—'}，按新岗位需重新参加入职培训。`}
         />
       )}
 

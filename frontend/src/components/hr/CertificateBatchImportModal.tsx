@@ -322,7 +322,9 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
 
       {stage === 'review' && summary && (
         <div className="space-y-3">
-          <Alert type="info" showIcon message={
+          {/* antd v6 标题属性是 title；message 已弃用，dev 下每次渲染都会 console.error，
+              这条告警会带着这条 <Alert> 的位置进 Next 的报错代码框，直接打崩 dev 服务 */}
+          <Alert type="info" showIcon title={
             <span>
               共 {summary.files} 个文件
               {summary.total !== summary.files && `，含多类证件的已按类别拆行、共 ${summary.total} 行`}
@@ -346,7 +348,7 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
         <div className="space-y-3">
           <Alert showIcon
             type={result.summary.failed === 0 ? 'success' : 'warning'}
-            message={`已导入 ${result.summary.imported} 件${result.summary.failed > 0 ? `，失败 ${result.summary.failed} 件` : ''}`}
+            title={`已导入 ${result.summary.imported} 件${result.summary.failed > 0 ? `，失败 ${result.summary.failed} 件` : ''}`}
             description={result.summary.failed === 0
               ? '证件已按员工+类别归档；同类别已有证件的自动升版本，旧版本可在员工证件视图查看。'
               : '失败行可修正后在员工档案页单独上传。'} />

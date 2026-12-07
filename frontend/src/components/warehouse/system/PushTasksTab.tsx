@@ -243,7 +243,7 @@ function PushLogsSection({ taskName }: { taskName: string | undefined }) {
               {error ? (
                 <Alert
                   type="error" showIcon
-                  message={<span style={{ fontSize: 12 }}>推送日志加载失败</span>}
+                  title={<span style={{ fontSize: 12 }}>推送日志加载失败</span>}
                   description={<span style={{ fontSize: 12, color: UI.muted }}>{error}</span>}
                   action={<Button size="small" onClick={() => void load()}>重试</Button>}
                   style={{ marginBottom: 8 }}
@@ -377,7 +377,7 @@ export default function PushTasksTab({ canUpdate }: { canUpdate: boolean }) {
           <Alert
             type="error"
             showIcon
-            message={<span style={{ fontSize: 13 }}>推送任务加载失败</span>}
+            title={<span style={{ fontSize: 13 }}>推送任务加载失败</span>}
             description={<span style={{ fontSize: 12, color: UI.muted }}>{loadError}</span>}
             action={
               <Button size="small" onClick={() => void load()}>

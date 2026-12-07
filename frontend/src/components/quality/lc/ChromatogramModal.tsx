@@ -277,7 +277,7 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
               style={{ marginTop: 8 }}
               type="warning"
               showIcon
-              message={`未匹配到计算表项目的峰：${mapping.unmatchedNames.join('、')}`}
+              title={`未匹配到计算表项目的峰：${mapping.unmatchedNames.join('、')}`}
               description="这些峰仍计入总峰面积（归一化分母），但不会单独算百分比；峰名若能与计算表项目名对上，改峰名后映射自动更新。"
             />
           )}

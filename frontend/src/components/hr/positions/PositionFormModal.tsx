@@ -111,7 +111,7 @@ export default function PositionFormModal({
       >
         {departments.length === 0 && (
           <Alert type="warning" showIcon
-            message="部门列表未加载，无法选择部门"
+            title="部门列表未加载，无法选择部门"
             description="可能缺少组织架构查看权限，或部门接口请求失败。请刷新重试；仍无选项请联系管理员赋权。" />
         )}
         <Form.Item

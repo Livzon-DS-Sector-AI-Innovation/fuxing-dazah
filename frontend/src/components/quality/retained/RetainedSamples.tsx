@@ -181,7 +181,7 @@ export default function RetainedSamples() {
         <Alert
           type="warning" showIcon icon={<WarningOutlined />}
           style={{ marginBottom: 12 }}
-          message={`销毁到期提醒：${dueStats.expired > 0 ? `${dueStats.expired} 条已到期未销毁` : ''}${dueStats.expired > 0 && dueStats.soon > 0 ? '，' : ''}${dueStats.soon > 0 ? `${dueStats.soon} 条 30 天内到期` : ''}，请安排销毁计划并双人确认登记`}
+          title={`销毁到期提醒：${dueStats.expired > 0 ? `${dueStats.expired} 条已到期未销毁` : ''}${dueStats.expired > 0 && dueStats.soon > 0 ? '，' : ''}${dueStats.soon > 0 ? `${dueStats.soon} 条 30 天内到期` : ''}，请安排销毁计划并双人确认登记`}
         />
       )}
 
@@ -366,12 +366,12 @@ export default function RetainedSamples() {
         {destroyOpen?.destroyed_by ? (
           <Alert
             type="warning" showIcon style={{ marginBottom: 12 }}
-            message={`${destroyOpen.destroyed_by_name ?? '同事'} 已登记销毁（${destroyOpen.destroyed_at ?? ''}），请您作为第二人确认。`}
+            title={`${destroyOpen.destroyed_by_name ?? '同事'} 已登记销毁（${destroyOpen.destroyed_at ?? ''}），请您作为第二人确认。`}
           />
         ) : (
           <Alert
             type="info" showIcon style={{ marginBottom: 12 }}
-            message="登记销毁日期后，需另一位同事再次确认，留样状态才会转为已销毁。"
+            title="登记销毁日期后，需另一位同事再次确认，留样状态才会转为已销毁。"
           />
         )}
         <Form form={destroyForm} layout="vertical">

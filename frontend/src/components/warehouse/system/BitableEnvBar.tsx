@@ -251,7 +251,7 @@ export default function BitableEnvBar({
           type="warning"
           showIcon
           style={{ width: '100%' }}
-          message="当前处于生产版环境：所有读写均指向生产版 Base，请谨慎操作。"
+          title="当前处于生产版环境：所有读写均指向生产版 Base，请谨慎操作。"
         />
       )}
     </div>

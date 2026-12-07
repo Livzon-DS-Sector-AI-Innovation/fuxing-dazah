@@ -197,7 +197,7 @@ const ConfigAuditSection = forwardRef<ConfigAuditHandle, ConfigAuditSectionProps
                   <Alert
                     type="error"
                     showIcon
-                    message={<span style={{ fontSize: 13 }}>审计记录加载失败</span>}
+                    title={<span style={{ fontSize: 13 }}>审计记录加载失败</span>}
                     description={<span style={{ fontSize: 12, color: UI.muted }}>{error}</span>}
                     action={
                       <Button size="small" onClick={() => void load()}>

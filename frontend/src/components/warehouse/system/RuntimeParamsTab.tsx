@@ -255,7 +255,7 @@ export default function RuntimeParamsTab({ canUpdate }: { canUpdate: boolean }) 
           <Alert
             type="error"
             showIcon
-            message={<span style={{ fontSize: 13 }}>运行参数加载失败</span>}
+            title={<span style={{ fontSize: 13 }}>运行参数加载失败</span>}
             description={<span style={{ fontSize: 12, color: UI.muted }}>{loadError}</span>}
             action={
               <Button size="small" onClick={() => void load()}>

@@ -751,7 +751,7 @@ function ReceiptEntryModal({
           type="info"
           showIcon
           className="mb-3"
-          message={
+          title={
             <span>
               上传 <b>ERP 导出的入库流水 Excel</b>（.xls/.xlsx/.csv），系统自动解析并<b>按入库单号分单</b>
               （支持 ERP 列名：物料名称/入库数量/主计量单位/入库单号）——已匹配单据直接建单，

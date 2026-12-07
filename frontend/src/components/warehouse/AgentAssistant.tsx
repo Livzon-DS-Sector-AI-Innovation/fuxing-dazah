@@ -182,7 +182,7 @@ export function AgentAssistant() {
           </Typography.Text>
         )}
         {error && (
-          <Alert type="error" showIcon message={error} style={{ marginTop: 8 }} />
+          <Alert type="error" showIcon title={error} style={{ marginTop: 8 }} />
         )}
         <div ref={bottomRef} />
       </div>

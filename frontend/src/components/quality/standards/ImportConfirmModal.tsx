@@ -162,7 +162,7 @@ export default function ImportConfirmModal({ open, draft, confirming, onCancel, 
           <Alert
             type="warning"
             showIcon
-            message={`该文件编号已导入（产品：${draft.existing.product_name}）——确认后将覆盖更新：文档头与项目行会被替换，绑定模板保留，已建任务不受影响`}
+            title={`该文件编号已导入（产品：${draft.existing.product_name}）——确认后将覆盖更新：文档头与项目行会被替换，绑定模板保留，已建任务不受影响`}
           />
         )}
 

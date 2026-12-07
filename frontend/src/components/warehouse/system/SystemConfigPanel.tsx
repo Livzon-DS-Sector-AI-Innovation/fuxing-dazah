@@ -39,7 +39,7 @@ export default function SystemConfigPanel() {
         <Alert
           type="warning"
           showIcon
-          message="无权访问"
+          title="无权访问"
           description={
             <span style={{ fontSize: 13 }}>
               当前账号缺少 warehouse:system-config:read 权限，无法查看仓库系统配置中心。

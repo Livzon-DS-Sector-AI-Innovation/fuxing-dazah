@@ -366,7 +366,7 @@ export default function AiCallAuditTab() {
           <Alert
             type="error"
             showIcon
-            message={<span style={{ fontSize: 13 }}>审计记录查询失败</span>}
+            title={<span style={{ fontSize: 13 }}>审计记录查询失败</span>}
             description={<span style={{ fontSize: 12, color: UI.muted }}>{listError}</span>}
             action={
               <Button size="small" onClick={() => void loadList(page, pageSize)}>
