@@ -20,8 +20,6 @@ export { default as SummaryView } from './summary/SummaryView'
 export { default as SopSummary } from './summary/SopSummary'
 export { ReportRegistry } from './summary/ReportRegistry'
 export { SerialRegistry } from './summary/SerialRegistry'
-// 批放行
-export { default as BatchReleases } from './release/BatchReleases'
 // 物料
 export { default as MaterialContainers } from './material/MaterialContainers'
 export { default as MaterialRequests } from './material/MaterialRequests'
