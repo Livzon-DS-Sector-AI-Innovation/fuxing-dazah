@@ -1,6 +1,6 @@
 // Quality 模块类型的统一出口（各域文件见同目录）
 export type { ActionResult } from './common'
-export type { CalcCfg, CalcContentMultiCfg, CalcExternalStdCfg, CalcExternalStdContentCfg, CalcGroupRrfCfg, CalcImpurityRrfStdCfg, CalcImpurityStdRatioCfg, CalcImpurityVsStdCfg, CalcNormalizationCfg, CalcStdCurveCfg, CalculatedResult, ChromatogramPeak, ImpurityPeakArea, ImpurityResult, InspectionRecordDetail, InspectionRecordListItem, LcReportData, LcTemplateConfig, QualityStandard, UploadLcResponse } from './lc'
+export type { CalcCfg, CalcContentMultiCfg, CalcExternalStdCfg, CalcExternalStdContentCfg, CalcGroupRrfCfg, CalcImpurityRrfStdCfg, CalcImpurityStdRatioCfg, CalcImpurityVsStdCfg, CalcNormalizationCfg, CalcStdCurveCfg, CalculatedResult, ChromatogramPeak, ImpurityPeakArea, ImpurityResult, InspectionRecordDetail, InspectionRecordListItem, LcReportData, LcTemplateConfig, PeakResultFailure, PeakResultNote, PeakResultPeak, PeakResultSample, PeakResultsResponse, PeakResultsSettings, PeakSummaryRow, QualityStandard, UploadLcResponse } from './lc'
 export type { ReportAuditStatus, ReportConsistency, ReportRecord, TaskCoaReportItem, TaskReportItem } from './reports'
 export { REPORT_AUDIT_META } from './reports'
 export type { DailyReportItem, HistorySummary, MonthlyReportDay, MonthlyReportSummary, ProductSummary, QualityAlerts, QualityDashboard, SopSummaryBatch, SopSummaryItem, SummaryMatrix, SummaryMatrixRow, SummaryTrend, SummaryTrendPoint } from './summary'

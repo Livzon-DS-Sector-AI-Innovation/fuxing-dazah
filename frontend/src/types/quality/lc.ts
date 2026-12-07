@@ -207,3 +207,97 @@ export interface ChromatogramPeak {
   /** 保留时间（分钟，供主峰核对；峰表没有该列时为 null） */
   rt?: number | null
 }
+
+// ─── 峰结果汇总（Empower 导出的 PDF 峰表 → RRT / % 面积；只解析不落库，字段名照后端）───
+
+/** 峰结果汇总的计算设置；解析和导出必须用同一份，否则表里的数和 Excel 对不上。 */
+export interface PeakResultsSettings {
+  /** 主峰名称，可填多个（逗号隔开）；默认「万古霉素B, Vancomycin B」 */
+  mainName: string
+  /** RRT 保留几位小数，默认 2 */
+  rrtDigits: number
+  /** 未命名峰的 RRT 相差不超过多少算同一个峰、并在汇总表同一行，默认 0.03（0～0.5；0 = 要 RRT 完全相同） */
+  rrtTolerance: number
+}
+
+export interface PeakResultNote {
+  /** warn = 警告（需要人核对），info = 提示 */
+  level: 'warn' | 'info'
+  text: string
+}
+
+export interface PeakResultPeak {
+  no: number | null
+  /** 峰名；报告里没命名的峰为空字符串 */
+  name: string
+  /** 主峰 / 已命名峰 / 未命名峰 */
+  category: '主峰' | '已命名峰' | '未命名峰'
+  /** 保留时间（分钟），照抄报告 */
+  rt: number
+  /** 保留时间 / 主峰保留时间 */
+  rrt: number | null
+  /** % 面积；报告里本来就是空的为 null，不补 0 */
+  pct_area: number | null
+  /** 面积；报告里本来就是空的为 null，不补 0 */
+  area: number | null
+}
+
+export interface PeakResultSample {
+  label: string
+  /** 在汇总表里的列名（批号），重名时带 (2)、(3) */
+  column: string
+  filename: string
+  /** 峰表所在的 PDF 页码 */
+  pages: number[]
+  /** 采集时间（ISO 字符串）；认不出时为 null，原文见 collected_raw */
+  collected_at: string | null
+  collected_raw: string | null
+  /** 实际用作主峰的峰名（报告里的写法） */
+  main_name: string
+  /** 主峰保留时间（分钟），即 RRT 的分母 */
+  main_rt: number
+  rrt_digits: number
+  rt_decimals: number
+  pct_decimals: number
+  peak_count: number
+  peak_range: string
+  area_sum: number | null
+  report_total_area: number | null
+  pct_sum: number | null
+  /** OK / 警告（有需要人核对的备注） */
+  status: 'OK' | '警告'
+  notes: PeakResultNote[]
+  peaks: PeakResultPeak[]
+}
+
+export interface PeakResultFailure {
+  filename: string
+  reason: string
+}
+
+/** 汇总表（峰 × 批号）的一行；页面显示的和导出的 Excel 是同一张表。 */
+export interface PeakSummaryRow {
+  /** 行名「RRT 0.76（杂质A）」；未命名峰只有「RRT 0.46」，按容差并了几档 RRT 的带范围「RRT 0.48（0.46~0.51）」 */
+  label: string
+  /** 峰名（各批里出现最多的写法）；未命名峰为空字符串 */
+  name: string
+  /** 各批格子里的 % 面积，顺序同 samples：一个值是数字，没有值是 null（显示为 /），几个值是用「、」连起来的文本 */
+  cells: (number | string | null)[]
+  /** 是不是主峰行 */
+  is_main: boolean
+  /** 同一个峰在报告里的其它写法（不分大小写、空格和标点，已并到这一行） */
+  aliases: string[]
+}
+
+export interface PeakResultsResponse {
+  main_name: string
+  rrt_digits: number
+  /** 未命名峰并行的 RRT 容差；0 = 要 RRT 完全相同 */
+  rrt_tolerance: number
+  /** 汇总表格子里 % 面积的显示位数 */
+  pct_decimals: number
+  samples: PeakResultSample[]
+  /** 汇总表的各行，与导出的 Excel 一致 */
+  summary: PeakSummaryRow[]
+  failures: PeakResultFailure[]
+}

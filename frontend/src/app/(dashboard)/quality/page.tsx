@@ -12,7 +12,7 @@ export default function QualityPage() {
     <>
       <PageHeading
         title="液相解析"
-        subtitle="上传液相计算表 Excel，自动解析峰面积与计算结果并按质量标准判定；解析记录可归入同批号的检验任务。"
+        subtitle="上传液相计算表 Excel，自动解析峰面积与计算结果并按质量标准判定；解析记录可归入同批号的检验任务。「峰结果汇总」页签可把 Empower 导出的 PDF 峰表汇成 RRT / % 面积表并导出 Excel。"
         actions={<PageGuideButton />}
       />
       {/* 工作台用 useSearchParams 读 ?tab=，须挂 Suspense 边界 */}

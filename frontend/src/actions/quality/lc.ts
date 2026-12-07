@@ -1,7 +1,7 @@
 'use server'
 
-import { qualityFetch } from './_http'
-import type { ActionResult, ChromatogramPeak, InspectionRecordDetail, InspectionRecordListItem, LcTemplateConfig, UploadLcResponse } from '@/types/quality'
+import { qualityFetch, qualityFetchBlob } from './_http'
+import type { ActionResult, ChromatogramPeak, InspectionRecordDetail, InspectionRecordListItem, LcTemplateConfig, PeakResultsResponse, UploadLcResponse } from '@/types/quality'
 
 /**
  * 上传液相计算表 Excel 并获取解析结果。
@@ -63,4 +63,14 @@ export async function parseChromatogram(file: File, taskId?: string): Promise<Ac
   form.append('file', file)
   if (taskId) form.append('task_id', taskId)
   return qualityFetch<{ data: { filename: string; peaks: ChromatogramPeak[]; markdown_preview: string; archived: boolean } }>(`/api/v1/quality/chromatograms/parse`, { method: 'POST', body: form, fallback: '图谱解析失败' })
+}
+
+/** 峰结果汇总：上传多份 Empower 导出的 PDF，解析峰表并计算 RRT（只预览，不落库）。FormData 放 files / main_name / rrt_digits。 */
+export async function parsePeakResults(formData: FormData): Promise<ActionResult<PeakResultsResponse>> {
+  return qualityFetch<PeakResultsResponse>(`/api/v1/quality/lc/peak-results/parse`, { method: 'POST', body: formData, pick: 'data', fallback: '峰结果解析失败' })
+}
+
+/** 峰结果汇总：按同一批文件和设置导出 Excel（后端重新解析一遍，不落库）。 */
+export async function exportPeakResults(formData: FormData): Promise<ActionResult<Blob>> {
+  return qualityFetchBlob(`/api/v1/quality/lc/peak-results/export`, { method: 'POST', body: formData, fallback: '导出 Excel 失败' })
 }

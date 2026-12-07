@@ -1,7 +1,7 @@
 // quality 模块 Server Action 的统一出口（各域文件见同目录）
 // 全部返回 ActionResult、不 throw；客户端用 lib/quality 的 unwrap 还原成抛错，或走 hooks/quality。
 
-export { uploadLcExcel, fetchInspectionRecords, fetchInspectionRecord, deleteInspectionRecord, fetchLcTemplateConfigs, createLcTemplateConfig, updateLcTemplateConfig, deleteLcTemplateConfig, testCalc, parseChromatogram } from './lc'
+export { uploadLcExcel, fetchInspectionRecords, fetchInspectionRecord, deleteInspectionRecord, fetchLcTemplateConfigs, createLcTemplateConfig, updateLcTemplateConfig, deleteLcTemplateConfig, testCalc, parseChromatogram, parsePeakResults, exportPeakResults } from './lc'
 export { fetchStandardDocuments, createStandardDocument, updateStandardDocument, deleteStandardDocument, fetchStandardItems, createStandardItem, updateStandardItem, deleteStandardItem, importStandardDocPreview, importStandardDocConfirm } from './standards'
 export { fetchTemplates, uploadTemplate, createTemplateFolder, deleteTemplateFolder, bindTemplate, deleteTemplateFile, downloadTemplateFile, autoDetectTemplate, autoCreateTemplate } from './templates'
 export { createTestTask, updateTestTaskReportDate, fetchTestTasks, fetchTaskSopSummary, fetchTestTaskDetail, updateTestResults, addTestResult, generateTaskReports, parseLcIntoTask, updateTestTaskStatus, deleteTestTask, deleteTestResult, fetchTaskAttachments, uploadTaskAttachment, downloadTaskAttachment, deleteTaskAttachment, fetchTaskReviews, approveTaskReview, resolveBatchStandard, submitCalcFill, confirmTaskResult, fetchTaskHandover } from './tasks'

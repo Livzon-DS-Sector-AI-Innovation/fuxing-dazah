@@ -10,20 +10,22 @@ import type { UploadLcResponse } from '@/types/quality'
 import LcUploader from './LcUploader'
 import LcReportView from './LcReportView'
 import LcHistoryList from './LcHistoryList'
+import { PeakResultsPanel } from './PeakResultsPanel'
 import { LcConfirmModal } from './LcConfirmModal'
 
-/** 液相解析工作台：「液相解析」上传计算表并确认归入任务，「检验历史」查看解析留痕。 */
+/** 液相解析工作台：「液相解析」上传计算表并确认归入任务，「峰结果汇总」把 Empower PDF 的峰表汇成 RRT / % 面积表，「检验历史」查看解析留痕。 */
 export function LcParseWorkbench() {
   const canUpload = useHasPermission('quality:lc:upload')
   const [result, setResult] = useState<UploadLcResponse | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   // Tab 以 URL ?tab= 为准（任务详情「液相解析记录」深链直达检验历史）
   const searchParams = useSearchParams()
-  const activeTab = searchParams.get('tab') === 'history' ? 'history' : 'parse'
+  const tab = searchParams.get('tab')
+  const activeTab = tab === 'history' || tab === 'peaks' ? tab : 'parse'
   const router = useRouter()
 
   const switchTab = (key: string) => {
-    router.replace(key === 'history' ? '/quality?tab=history' : '/quality')
+    router.replace(key === 'parse' ? '/quality' : `/quality?tab=${key}`)
   }
 
   const onUploadResult = (r: UploadLcResponse) => {
@@ -125,6 +127,11 @@ export function LcParseWorkbench() {
                 )}
               </>
             ),
+          },
+          {
+            key: 'peaks',
+            label: '峰结果汇总',
+            children: <PeakResultsPanel />,
           },
           {
             key: 'history',
