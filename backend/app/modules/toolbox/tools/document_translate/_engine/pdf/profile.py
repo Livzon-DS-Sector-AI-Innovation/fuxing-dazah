@@ -93,9 +93,10 @@ def run_profile(api_base_url: str, api_key: str, model: str, text: str,
     if not text.strip():
         raise ValueError("前 N 页未抽取到任何文本，无法生成领域档案（可将 profile_pages 设为 0 关闭）")
     from openai import BadRequestError, OpenAI
+    from openai.types.chat import ChatCompletionMessageParam
 
     client = OpenAI(base_url=api_base_url, api_key=api_key, timeout=timeout)
-    messages = [
+    messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": (
             "以下是某份待翻译文档的开头部分（已剥离页眉页脚与行号），请分析。\n"
@@ -109,6 +110,7 @@ def run_profile(api_base_url: str, api_key: str, model: str, text: str,
     last_err: Exception | None = None
     for attempt in range(max_retries + 1):
         try:
+            resp = None
             if schema_ok:
                 try:
                     resp = client.chat.completions.create(
@@ -119,7 +121,7 @@ def run_profile(api_base_url: str, api_key: str, model: str, text: str,
                     )
                 except BadRequestError:
                     schema_ok = False
-            if not schema_ok:
+            if resp is None:
                 resp = client.chat.completions.create(
                     model=model, messages=messages, temperature=0.1,
                     response_format={"type": "json_object"}, extra_body=extra,

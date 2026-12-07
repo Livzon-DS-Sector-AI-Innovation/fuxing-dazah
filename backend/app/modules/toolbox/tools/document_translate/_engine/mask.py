@@ -68,7 +68,7 @@ def reformat_date(value: str, style: str) -> str:
         if m:
             d, month_name, y = int(m.group(1)), m.group(2).capitalize(), int(m.group(3))
             mo = MONTHS_EN.index(month_name) + 1
-    if y is None or not (1 <= mo <= 12 and 1 <= d <= 31):
+    if y is None or mo is None or d is None or not (1 <= mo <= 12 and 1 <= d <= 31):
         return value
     if style == "iso":
         return f"{y:04d}-{mo:02d}-{d:02d}"

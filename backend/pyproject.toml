@@ -103,6 +103,8 @@ disable_error_code = ["no-untyped-call"]
 module = [
     "tests.modules.toolbox.chromatogram_translate",
     "tests.modules.toolbox.chromatogram_translate.*",
+    "tests.modules.toolbox.document_translate",
+    "tests.modules.toolbox.document_translate.*",
 ]
 ignore_errors = true
 

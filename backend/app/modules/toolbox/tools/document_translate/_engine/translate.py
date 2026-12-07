@@ -108,14 +108,16 @@ class LLMTranslator:
 
     def _request(self, user: str):
         from openai import BadRequestError
+        from openai.types.chat import ChatCompletionMessageParam
+        from openai.types.shared_params import ResponseFormatJSONObject, ResponseFormatJSONSchema
 
-        messages = [
+        messages: list[ChatCompletionMessageParam] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user},
         ]
         extra = {"reasoning_effort": self.thinking_level} if self.thinking_level else None
 
-        def call(fmt: dict[str, Any]) -> Any:
+        def call(fmt: ResponseFormatJSONObject | ResponseFormatJSONSchema) -> Any:
             return self.client.chat.completions.create(
                 model=self.model, messages=messages, temperature=0.1,
                 response_format=fmt, extra_body=extra,

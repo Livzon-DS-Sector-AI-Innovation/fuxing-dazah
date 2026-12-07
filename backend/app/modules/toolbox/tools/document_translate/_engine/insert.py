@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from docx.oxml.ns import qn
-from lxml import etree
+from lxml.etree import Element, _Element
 
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
@@ -33,8 +33,8 @@ _CONTENT_TAGS = {
 }
 
 
-def _el(tag: str, **attrs) -> etree._Element:
-    e = etree.Element(qn(f"w:{tag}"))
+def _el(tag: str, **attrs) -> _Element:
+    e = Element(qn(f"w:{tag}"))
     for k, v in attrs.items():
         e.set(qn(f"w:{k}"), v)
     return e
