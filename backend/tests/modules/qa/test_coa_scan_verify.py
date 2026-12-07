@@ -700,6 +700,30 @@ class TestScanVerifyApi:
             ).json()["data"]
             assert result["status"] == "passed" and result["standard"]["id"] == standard["id"]
 
+    async def test_chosen_standard_conflicting_with_printed_number_is_flagged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """指定标准与 COA 上报告编号对应的标准不一致：仍按指定标准判，但要记一条
+        需核对——机器人把整批报告一起重发时，不能按错标准静默出结论。"""
+        chosen_code = _uniq("HAP-3999-009-")
+        printed_code = _uniq("HAP-3999-010-")
+        monkeypatch.setattr(
+            scan_verify, "parse_scan", _scan_stub({"a.pdf": _scan(printed_code)})
+        )
+        async with _client(MANAGE | VERIFY) as (ac, _):
+            product = await _mk_product(ac)
+            chosen = await _mk_standard(ac, product["id"], code=chosen_code)
+            await _mk_standard(ac, product["id"], code=printed_code)
+            (result,) = (
+                await _verify(ac, [("a.pdf", _blank_pdf(1))], standard_id=chosen["id"])
+            ).json()["data"]
+
+        assert result["standard"]["id"] == chosen["id"]
+        assert result["status"] == "review"
+        assert any(
+            "另一个客户标准" in finding["message"] for finding in result["findings"]
+        )
+
     async def test_batch_keeps_order_and_isolates_failures(self, monkeypatch: pytest.MonkeyPatch):
         """一次传多份：结果与上传同序；不是 PDF 的、识别出错的各报各的，不拖累其它。"""
         code = _uniq("HAP-3999-009-")

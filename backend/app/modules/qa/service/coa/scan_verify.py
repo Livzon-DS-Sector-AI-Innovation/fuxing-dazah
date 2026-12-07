@@ -41,7 +41,12 @@ from app.modules.qa.service.coa.issuance import (
     _legacy_standard_code,
     _report_draft,
 )
-from app.modules.qa.service.coa.scan_parse import ScanParse, parse_scan
+from app.modules.qa.service.coa.scan_parse import (
+    ScanParse,
+    is_image,
+    merge_scan_parts,
+    parse_scan,
+)
 from app.modules.qa.service.coa.scan_rules import (
     SECTION_BATCH,
     SECTION_CONCLUSION,
@@ -77,6 +82,14 @@ SCAN_VERIFY_CONCURRENCY = 3
 # 一次请求的上限：再多的批量由前端分批提交，单次请求不至于拖到代理超时
 SCAN_MAX_FILES = 20
 
+# 机器人一次调用的上限：报告份数、一份报告最多几个部分（照片按张、PDF 按份）、单张照片的大小
+REPORT_MAX_COUNT = 6
+REPORT_MAX_PARTS = 10
+REPORT_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+
+# 一份报告 = 若干 (文件名, 内容)：PDF 部分贡献它的全部页，图片部分一张算一页
+ReportParts = Sequence[tuple[str, bytes]]
+
 STATUS_REVIEW = "review"  # 没有确定问题，但有要人工核对的
 STATUS_UNMATCHED = "unmatched"  # 没对上客户标准，等人工选
 STATUS_FAILED = "failed"  # 没校验成（文件读不了、识别失败等）
@@ -88,34 +101,77 @@ async def verify_scans(
     *,
     standard_id: uuid.UUID | None = None,
 ) -> list[dict[str, Any]]:
-    """批量校验，结果与上传同序；每份文件独立成败，一份出错不拖累其它。
-
-    识别阶段不碰数据库，限并发并行跑；匹配标准与判定要查库，放在识别之后逐份
-    串行做——同一个数据库会话不能并发使用。
-    """
+    """网页端批量校验（每份一个 PDF），结果与上传同序。"""
     if not files:
         return []
     if len(files) > SCAN_MAX_FILES:
         raise AppException(
             status_code=400, message=f"一次最多校验 {SCAN_MAX_FILES} 份文件，请分批上传"
         )
-    chosen = (
-        await get_standard_or_404(db, standard_id) if standard_id is not None else None
-    )
+    chosen = await _chosen_standard(db, standard_id)
+    prepared = [(name, _rejects(name, data) or data) for name, data in files]
+    return await _verify(db, prepared, chosen=chosen)
+
+
+async def verify_reports(
+    db: AsyncSession,
+    reports: Sequence[tuple[str, ReportParts | AppException]],
+    *,
+    standard_id: uuid.UUID | None = None,
+) -> list[dict[str, Any]]:
+    """机器人端批量校验：一份报告可以是「一个 PDF」或「几张照片」，也可以混着来。
+
+    每项是 (报告名, 各部分)；调用方已经解不开的那一份直接带着原因传进来。
+    各部分按顺序合成一个 PDF（照片各占一页 A4），再走同一条校验链路；结果里的
+    filename 是报告名。指定的客户标准对这一批所有报告生效——机器人只在用户为
+    没对上标准的那几份选好标准后才会带它来。
+    """
+    if not reports:
+        return []
+    if len(reports) > REPORT_MAX_COUNT:
+        raise AppException(
+            status_code=400, message=f"一次最多校验 {REPORT_MAX_COUNT} 份报告，请分批发送"
+        )
+    chosen = await _chosen_standard(db, standard_id)
+    prepared: list[tuple[str, bytes | AppException]] = []
+    for name, parts in reports:
+        if isinstance(parts, AppException):
+            prepared.append((name, parts))
+            continue
+        # 合成是 PyMuPDF 的同步活，放进线程；哪一部分不合格就带着原因往下走
+        prepared.append((name, await asyncio.to_thread(prepare_report, parts)))
+    return await _verify(db, prepared, chosen=chosen)
+
+
+async def _chosen_standard(
+    db: AsyncSession, standard_id: uuid.UUID | None
+) -> CoaStandard | None:
+    return await get_standard_or_404(db, standard_id) if standard_id is not None else None
+
+
+async def _verify(
+    db: AsyncSession,
+    prepared: Sequence[tuple[str, bytes | AppException]],
+    *,
+    chosen: CoaStandard | None,
+) -> list[dict[str, Any]]:
+    """识别 + 判定，结果与 prepared 同序；每份独立成败，一份出错不拖累其它。
+
+    识别阶段不碰数据库，限并发并行跑；匹配标准与判定要查库，放在识别之后逐份
+    串行做——同一个数据库会话不能并发使用。
+    """
     semaphore = asyncio.Semaphore(SCAN_VERIFY_CONCURRENCY)
 
     async def recognize(
-        filename: str, data: bytes
+        filename: str, outcome: bytes | AppException
     ) -> tuple[float, ScanParse | AppException]:
         """识别一份文件，连同它开始处理的时刻一起返回（耗时要从识别算起）。"""
-        rejected = _rejects(filename, data)
-        started = time.monotonic()
-        if rejected is not None:
-            return started, rejected
+        if isinstance(outcome, AppException):
+            return time.monotonic(), outcome
         async with semaphore:
             started = time.monotonic()
             try:
-                return started, await parse_scan(data, filename)
+                return started, await parse_scan(outcome, _scan_name(filename))
             except AppException as exc:
                 return started, exc
             except Exception as exc:  # noqa: BLE001 — 单份出错不拖累其它文件
@@ -125,10 +181,10 @@ async def verify_scans(
                 )
 
     recognized = await asyncio.gather(
-        *(recognize(filename, data) for filename, data in files)
+        *(recognize(filename, outcome) for filename, outcome in prepared)
     )
     results: list[dict[str, Any]] = []
-    for (filename, _data), (started, outcome) in zip(files, recognized, strict=True):
+    for (filename, _data), (started, outcome) in zip(prepared, recognized, strict=True):
         try:
             results.append(await _judge(db, filename, started, outcome, chosen))
         except AppException as exc:
@@ -141,17 +197,74 @@ async def verify_scans(
     return results
 
 
+def _scan_name(filename: str) -> str:
+    """交给 OCR 的文件名必须以 .pdf 结尾：机器人传来的报告名常常没有扩展名
+    （「照片 1-2」），而合成后一定是 PDF。结果里展示的报告名不受影响。"""
+    return filename if filename.lower().endswith(".pdf") else f"{filename}.pdf"
+
+
 def _rejects(filename: str, data: bytes) -> AppException | None:
-    """这份文件能不能校验：只收 PDF（扫描件），大小与内容走 QA 文件校验。"""
+    """网页端只收 PDF（扫描件）：扩展名、大小与内容走 QA 文件校验。"""
     if Path(filename).suffix.lower() != ".pdf":
         return AppException(
             status_code=400,
             message="校验报告只支持 PDF 文件（盖章签字后的 COA 扫描件）",
         )
+    return _rejects_pdf(filename, data)
+
+
+def prepare_report(parts: ReportParts) -> bytes | AppException:
+    """一份报告的各部分 → 合成后的 PDF；哪一部分不合格就带着原因返回。"""
+    if not parts:
+        return AppException(status_code=400, message="这份报告没有任何内容")
+    if len(parts) > REPORT_MAX_PARTS:
+        return AppException(
+            status_code=400,
+            message=f"一份报告最多 {REPORT_MAX_PARTS} 个文件（照片按张算），请拆开再发",
+        )
+    for name, data in parts:
+        rejected = _rejects_image(name, data) if is_image(name) else _rejects(name, data)
+        if rejected is not None:
+            return rejected
+    try:
+        merged = merge_scan_parts(parts)
+    except AppException as exc:
+        return exc
+    # 与网页端单份 PDF 同一条上限：逐个部分合格，合成后仍可能超
+    if len(merged) > file_service.MAX_FILE_SIZE:
+        limit_mb = file_service.MAX_FILE_SIZE // (1024 * 1024)
+        return AppException(
+            status_code=400,
+            message=(
+                f"合成后的文件 {len(merged) / (1024 * 1024):.1f}MB，"
+                f"超过 {limit_mb}MB 上限，请压缩照片或拆开再发"
+            ),
+        )
+    return merged
+
+
+def _rejects_pdf(filename: str, data: bytes) -> AppException | None:
     try:
         file_service.validate_file(filename, None, data)
     except file_service.FileValidationError as exc:
         return AppException(status_code=400, message=str(exc))
+    return None
+
+
+def _rejects_image(filename: str, data: bytes) -> AppException | None:
+    """照片只认 JPG / PNG：大小上限 + 魔数，能不能解码留给合成那一步。"""
+    label = Path(filename).name or "图片"
+    if len(data) > REPORT_IMAGE_MAX_BYTES:
+        limit = REPORT_IMAGE_MAX_BYTES // (1024 * 1024)
+        return AppException(
+            status_code=400, message=f"图片 {label} 超过 {limit}MB，请压缩后重发"
+        )
+    is_jpeg = data[:3] == b"\xff\xd8\xff"
+    is_png = data[:8] == b"\x89PNG\r\n\x1a\n"
+    if not (is_jpeg or is_png):
+        return AppException(
+            status_code=400, message=f"图片 {label} 不是 JPG/PNG，或文件已损坏"
+        )
     return None
 
 
@@ -219,6 +332,7 @@ async def _judge(
         )
 
     standard = chosen
+    conflict: CoaStandard | None = None
     if standard is None:
         standard, candidates = await _match_standard(db, scan.parse)
         if standard is None:
@@ -228,6 +342,12 @@ async def _judge(
             result["status"] = STATUS_UNMATCHED
             result["elapsed_ms"] = _elapsed_ms(started)
             return result
+    else:
+        # 指定标准时仍看一眼纸面编号：对得上另一个标准说明这一批混进了已匹配的报告，
+        # 按指定标准判会得出错的结论，至少标出来让人核对
+        matched, _candidates = await _match_standard(db, scan.parse)
+        if matched is not None and matched.id != standard.id:
+            conflict = matched
     product = await repo.get_product(db, standard.product_id)
     items = await repo.list_items(db, standard.id)
     fields, _custom = await resolve_standard_fields(db, standard.id)
@@ -239,6 +359,15 @@ async def _judge(
     result["fields"], field_findings = _check_batch(scan.parse, fields, product)
     result["items"], item_findings = _check_items(scan.parse, items)
     result["conclusion"], conclusion_findings = _check_conclusion(scan.ocr_text)
+    if conflict is not None:
+        findings.append(
+            Finding(
+                SEVERITY_REVIEW,
+                SECTION_REPORT,
+                f"COA 上的报告编号对应另一个客户标准（{conflict.code}），"
+                f"本次按指定的 {standard.code} 判定，请核对是否选错标准",
+            )
+        )
     findings = [*field_findings, *item_findings, *conclusion_findings, *findings]
 
     result["findings"] = [asdict(f) for f in findings]

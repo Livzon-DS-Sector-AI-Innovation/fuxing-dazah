@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from io import BytesIO
+from pathlib import Path
 
 import httpx
 import pymupdf
+from PIL import Image
 
 from app.core.exceptions import AppException
 from app.modules.qa.service.coa.ai_parse import (
@@ -105,6 +109,71 @@ def render_page(data: bytes, index: int, *, dpi: int = _SCAN_DPI) -> bytes:
             raise IndexError(f"页号越界: {index}")
         pixmap = doc[index].get_pixmap(dpi=dpi)
         return bytes(pixmap.tobytes("jpeg", jpg_quality=_JPEG_QUALITY))
+
+
+# 一张照片算一页。手机拍的 COA 走这条：机器人把照片按发送顺序交上来
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
+# A4 纸面尺寸（磅）。照片按比例居中贴上去，和扫描 PDF 的页面一个样
+_A4_LONG = 841.89
+_A4_SHORT = 595.28
+# 照片像素上限：5000 万像素解码一次约 200MB，再大服务端扛不住
+MAX_IMAGE_PIXELS = 50_000_000
+
+
+def is_image(filename: str) -> bool:
+    return Path(filename).suffix.lower() in IMAGE_SUFFIXES
+
+
+def _image_size(data: bytes, filename: str) -> tuple[int, int]:
+    """只读文件头拿宽高，不整张解码——压缩比很高的超大图会先吃掉几百 MB 内存。"""
+    try:
+        with Image.open(BytesIO(data)) as image:
+            return int(image.width), int(image.height)
+    except Exception as exc:  # noqa: BLE001 — 各种损坏归成同一句给人看的提示
+        raise AppException(
+            status_code=400, message=f"图片 {Path(filename).name} 无法读取（可能已损坏）"
+        ) from exc
+
+
+def merge_scan_parts(parts: Sequence[tuple[str, bytes]]) -> bytes:
+    """一份报告的若干部分合成一个 PDF：PDF 部分的全部页原样并入，图片各占一页 A4。
+
+    只有一个 PDF 部分时原样返回（网页端上传的就是这种，行为不变）。
+    图片读不出来或像素过高直接 400，不让它带着半份文档进识别。
+    """
+    if len(parts) == 1 and not is_image(parts[0][0]):
+        return parts[0][1]
+    out = pymupdf.open()  # type: ignore[no-untyped-call]
+    try:
+        for name, data in parts:
+            if not is_image(name):
+                with open_scan(data) as source:
+                    out.insert_pdf(source)  # type: ignore[no-untyped-call]
+                continue
+            width, height = _image_size(data, name)
+            if width * height > MAX_IMAGE_PIXELS:
+                raise AppException(
+                    status_code=400,
+                    message=(
+                        f"图片 {Path(name).name} 分辨率过高（{width}×{height}），"
+                        f"请缩小到 {MAX_IMAGE_PIXELS // 10_000} 万像素以内再发"
+                    ),
+                )
+            try:
+                # 再解码一次确认图片没坏：宽高已从文件头读过，超大图不会走到这里
+                pymupdf.Pixmap(data)  # type: ignore[no-untyped-call]
+            except Exception as exc:  # noqa: BLE001 — 各种损坏归成同一句给人看的提示
+                raise AppException(
+                    status_code=400, message=f"图片 {Path(name).name} 无法读取（可能已损坏）"
+                ) from exc
+            page_width, page_height = (
+                (_A4_SHORT, _A4_LONG) if width <= height else (_A4_LONG, _A4_SHORT)
+            )
+            page = out.new_page(width=page_width, height=page_height)
+            page.insert_image(page.rect, stream=data, keep_proportion=True)  # type: ignore[no-untyped-call]
+        return bytes(out.tobytes(garbage=4, deflate=True))  # type: ignore[no-untyped-call]
+    finally:
+        out.close()  # type: ignore[no-untyped-call]
 
 
 async def parse_scan(data: bytes, filename: str) -> ScanParse:

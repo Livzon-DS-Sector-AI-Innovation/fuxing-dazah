@@ -62,15 +62,17 @@ async def _collect_device_hours(
     adapter: object,
     *,
     use_daily_mode: bool = False,
-) -> tuple[int, float]:
+) -> tuple[int, float, list[str]]:
     """对单台设备拉取指定天 0-23 小时的每小时数据。
 
     日汇总设备（use_daily_mode=True）优先使用 is_daily=True 一次拿全天，
     适配器不支持时回退到逐小时并发调用。
     小时设备直接走逐小时并发调用。
 
-    返回 (成功写入的记录数, 本次写入的值合计)。合计值供日汇总直接使用，
+    返回 (成功写入的记录数, 本次写入的值合计, 采集失败描述)。合计值供日汇总直接使用，
     避免再去数据库 SUM（那里既有旧数据也有刚写入的小时数据）。
+    采集过程中的失败不抛出，而是以描述返回，由调用方写进采集日志——
+    否则页面上只有「部分成功」，原因只留在服务端日志里。
     所有 adapter.fetch_energy_data 调用受平台级 Semaphore 管控。
     """
     sem = _get_platform_semaphore(device.platform_code)
@@ -91,15 +93,17 @@ async def _collect_device_hours(
                     )
                     success_count += 1
                     total_value += float(cr.value)
-            return success_count, total_value
+            return success_count, total_value, []
         except NotImplementedError:
             pass  # 回退到逐小时调用
-        except Exception:
+        except Exception as exc:
             logger.exception("每日采集异常(日模式): device=%s", device.device_name)
-            return 0, 0.0
+            return 0, 0.0, [f"{device.device_name}: {_failure_reason(exc)}"]
 
     # ── 逐小时并发采集 ──
     logger.debug("平台 %s 逐小时并发采集: device=%s", device.platform_code, device.device_name)
+    # 失败原因 → 失败的小时；24 个协程都会往里写，最后由 _format_hour_failures 汇总
+    hour_errors: dict[str, list[int]] = {}
 
     async def _fetch_one_hour(hour: int) -> list:
         target_hour = target_day.replace(hour=hour)
@@ -112,11 +116,12 @@ async def _collect_device_hours(
                 r for r in results
                 if r.device_code == device.platform_device_code
             ]
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "采集异常: device=%s, hour=%s",
                 device.device_name, target_hour.strftime("%Y-%m-%d %H:00"),
             )
+            hour_errors.setdefault(_failure_reason(exc), []).append(hour)
             return []
 
     tasks = [_fetch_one_hour(h) for h in range(24)]
@@ -133,7 +138,30 @@ async def _collect_device_hours(
             success_count += 1
             total_value += float(cr.value)
 
-    return success_count, total_value
+    return (
+        success_count,
+        total_value,
+        _format_hour_failures(device.device_name, hour_errors),
+    )
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """异常的描述文本；消息为空时退回异常类名，避免日志里只剩「设备名: 」。"""
+    return str(exc) or type(exc).__name__
+
+
+def _format_hour_failures(
+    device_name: str, hour_errors: dict[str, list[int]]
+) -> list[str]:
+    """把逐小时失败整理成采集日志里的描述：每种原因一条，写明设备、哪些小时、原因。"""
+    errors: list[str] = []
+    for reason, hours in hour_errors.items():
+        if len(hours) == 24:
+            subject = "全部 24 个小时采集失败"
+        else:
+            subject = "、".join(f"{h:02d}:00" for h in sorted(hours)) + " 采集失败"
+        errors.append(f"{device_name}: {subject}：{reason}")
+    return errors
 
 
 async def _collect_platform_devices(
@@ -189,9 +217,11 @@ async def _collect_platform_devices(
         async with async_session_factory() as db:
             try:
                 is_daily = granularity_map.get(device.energy_type, "hourly") == "daily"
-                count, total_value = await _collect_device_hours(
+                count, total_value, errors = await _collect_device_hours(
                     db, device, yesterday, unit, adapter, use_daily_mode=is_daily
                 )
+                # 适配器层面的失败不会抛到这里，要显式带进采集日志
+                failures.extend(errors)
                 await db.commit()
                 return device, unit, count, total_value
             except Exception as exc:

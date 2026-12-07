@@ -56,13 +56,14 @@ class ZhihengWaterAdapter(BasePlatformAdapter):
         for code in device_codes:
             all_meter_ids.update(parse_formula_ids(code))
 
-        # 2. 构造日期参数：智恒 API 的 endDate 不包含当天（半开区间），需 +1 天
+        # 2. 构造日期参数：智恒 API 按「当天 00:00」取闭区间，要查完整一天 endDate 得写次日；
+        #    多带出来的次日 00:00 那条在 _fetch_meter_data 里按日期排除
         if is_daily:
             # 日汇总模式：只查目标日当天
             beg_date = target_hour.strftime("%Y-%m-%d")
             end_date = (target_hour + timedelta(days=1)).strftime("%Y-%m-%d")
         else:
-            # 小时模式：宽范围拉取，由 _record_matches_hour 精确过滤
+            # 小时模式：宽范围拉取，之后按日期 + 小时过滤
             beg_date = (target_hour - timedelta(days=2)).strftime("%Y-%m-%d")
             end_date = (target_hour + timedelta(days=1)).strftime("%Y-%m-%d")
 
@@ -77,8 +78,9 @@ class ZhihengWaterAdapter(BasePlatformAdapter):
                 try:
                     hour_data[meter_id] = await _fetch_meter_data(
                         client, meter_id, beg_date, end_date,
-                        target_hour=None if is_daily else target_hour,
+                        target_hour=target_hour,
                         api_url=api_url,
+                        is_daily=is_daily,
                     )
                 except Exception:
                     logger.exception(
@@ -148,16 +150,20 @@ async def _fetch_meter_data(
     emtrnum: str,
     beg_date: str,
     end_date: str,
-    target_hour: datetime | None,
+    target_hour: datetime,
     api_url: str,
+    *,
+    is_daily: bool = False,
 ) -> dict[int, float]:
     """分页获取指定水表数据，按小时分组求 AANALOGFLOW 和。
 
-    target_hour 为 None 时返回 {hour(0-23): value} 字典（日汇总模式）；
+    只统计 target_hour 所在那一天的记录。
+    is_daily 为 True 时返回 {hour(0-23): value} 字典（日汇总模式）；
     否则仅返回「日期与小时都与 target_hour 相同」的记录值（键为 target_hour.hour）。
     单页请求失败时记录 warning 并继续下一页。
     """
-    hour_values: dict[int, float] = {h: 0.0 for h in range(24)} if target_hour is None else {}
+    hour_values: dict[int, float] = {h: 0.0 for h in range(24)} if is_daily else {}
+    target_date = target_hour.date()
     page = 1
     fetched = 0
     matched_count = 0
@@ -183,21 +189,25 @@ async def _fetch_meter_data(
 
             for record in records:
                 try:
+                    record_time = _parse_record_time(record)
+                    if record_time is None:
+                        continue
+                    # 智恒的 begDate / endDate 是闭区间：endDate 当天 00:00 那条也会返回。
+                    # 它属于下一天（采下一天时还会再返回一次），不能记进本日。
+                    # 小时模式拉的是 3 天窗口，同理必须按「日期 + 小时」匹配：
+                    # 只比小时会把三天的同一小时累加，使每小时读数约 3 倍虚高。
+                    if record_time.date() != target_date:
+                        continue
                     raw_flow = record.get("AANALOGFLOW")
                     flow_value = float(raw_flow) if raw_flow is not None else 0.0
-                    if target_hour is None:
-                        record_hour = _record_hour(record)
-                        if record_hour is None:
-                            continue
-                        hour_values[record_hour] += flow_value
-                    else:
-                        # 小时模式拉的是 3 天窗口，必须按「日期 + 小时」匹配：
-                        # 只比小时会把三天的同一小时累加，使每小时读数约 3 倍虚高。
-                        if not _record_matches_hour(record, target_hour):
-                            continue
+                    if is_daily:
+                        hour_values[record_time.hour] += flow_value
+                    elif record_time.hour == target_hour.hour:
                         hour_values[target_hour.hour] = (
                             hour_values.get(target_hour.hour, 0.0) + flow_value
                         )
+                    else:
+                        continue
                     matched_count += 1
                 except (ValueError, TypeError) as e:
                     logger.warning(
@@ -228,7 +238,7 @@ async def _fetch_meter_data(
                 break
             continue
 
-    mode = "全天按小时" if target_hour is None else f"小时 {target_hour.isoformat()}"
+    mode = "全天按小时" if is_daily else f"小时 {target_hour.isoformat()}"
     total_val = sum(hour_values.values())
     logger.debug(
         "水表 %s [%s]: %d 条记录, 匹配 %d 条, 合计=%.4f",
@@ -240,9 +250,14 @@ async def _fetch_meter_data(
             "水表 %s [%s] 采集值为 0（匹配 %d 条记录但 AANALOGFLOW 全部为 0），请确认水表读数是否正常。",
             emtrnum, mode, matched_count,
         )
+    elif total_val == 0.0 and fetched == 0:
+        logger.warning(
+            "水表 %s [%s] 平台未返回任何记录，该表可能离线或已停用，请确认表计是否正常上传。",
+            emtrnum, mode,
+        )
     elif total_val == 0.0:
         logger.warning(
-            "水表 %s [%s] 采集值为 0（%d 条记录中无匹配记录），请检查 API 数据时间是否对齐。",
+            "水表 %s [%s] 采集值为 0（共 %d 条记录但没有一条落在目标时间内），请检查 API 数据时间是否对齐。",
             emtrnum, mode, fetched,
         )
 
@@ -257,35 +272,16 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(match.group(1))
 
 
-def _record_hour(record: dict[str, Any]) -> int | None:
-    """从记录中提取小时（0-23），解析失败返回 None。"""
-    time_str = record.get("POSTDATE") or record.get("RecordDate") or record.get("RecordTime")
-    if not time_str:
-        return None
-    for fmt in (
-        "%Y/%m/%d %H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y/%m/%d",
-        "%Y-%m-%d",
-    ):
-        try:
-            return datetime.strptime(time_str, fmt).hour
-        except ValueError:
-            continue
-    return None
+def _parse_record_time(record: dict[str, Any]) -> datetime | None:
+    """解析记录的时间，解析失败返回 None 并记录 debug 日志，便于排查 API 数据格式变更。
 
-
-def _record_matches_hour(record: dict[str, Any], target_hour: datetime) -> bool:
-    """判断记录是否属于目标小时。
-
-    智恒 API 时间字段为 POSTDATE，格式为 "2026/6/25 12:00:00"（斜杠分隔，无前导零）。
-    兼容多种可能的时间字段和格式。
-    解析失败时返回 False 并记录 debug 日志，便于排查 API 数据格式变更。
+    智恒 API 时间字段为 POSTDATE，格式为 "2026/6/25 12:00:00"（斜杠分隔，无前导零）；
+    备选字段 RecordDate / RecordTime，兼容多种格式。
     """
     # 智恒 API 主时间字段：POSTDATE，备选 RecordDate / RecordTime
     time_str = record.get("POSTDATE") or record.get("RecordDate") or record.get("RecordTime")
     if not time_str:
-        return False
+        return None
     for fmt in (
         "%Y/%m/%d %H:%M:%S",   # 智恒格式: 2026/6/25 12:00:00
         "%Y-%m-%d %H:%M:%S",   # 标准格式: 2026-06-25 12:00:00
@@ -293,21 +289,8 @@ def _record_matches_hour(record: dict[str, Any], target_hour: datetime) -> bool:
         "%Y-%m-%d",            # 仅日期（横杠）
     ):
         try:
-            record_time = datetime.strptime(time_str, fmt)
-            break
+            return datetime.strptime(time_str, fmt)
         except ValueError:
             continue
-    else:
-        logger.debug(
-            "无法解析水表记录时间字段: POSTDATE=%s, RecordDate=%s, RecordTime=%s",
-            record.get("POSTDATE"),
-            record.get("RecordDate"),
-            record.get("RecordTime"),
-        )
-        return False
-    return (
-        record_time.year == target_hour.year
-        and record_time.month == target_hour.month
-        and record_time.day == target_hour.day
-        and record_time.hour == target_hour.hour
-    )
+    logger.debug("无法解析水表记录时间字段: record=%s", record)
+    return None

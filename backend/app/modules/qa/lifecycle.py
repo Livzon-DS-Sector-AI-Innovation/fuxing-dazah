@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 
 from app.core.config import get_settings
+from app.modules.qa import mcp_tools  # noqa: F401 — 触发 @mcp.tool() 注册
 from app.modules.qa.scheduler import AI_GENERATOR, GENERATOR
 from app.platform.module_lifecycle import ModuleExtension, ModuleHost
 
