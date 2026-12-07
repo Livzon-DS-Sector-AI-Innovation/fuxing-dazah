@@ -925,7 +925,7 @@ class HrTrainer(BaseModel):
 
 
 class DeptTrainingPersonnel(BaseModel):
-    """部门培训人员配置表：按部门配置培训管理员、部门负责人、一级培训师"""
+    """部门培训人员配置表：按部门配置培训管理员、部门负责人、安全员、一级培训师"""
 
     __tablename__ = "dept_training_personnel"
     __table_args__ = (
@@ -947,10 +947,106 @@ class DeptTrainingPersonnel(BaseModel):
         String(256), nullable=True, comment="培训管理员（逗号分隔多人）"
     )
     department_head: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, comment="部门负责人"
+        String(256), nullable=True, comment="部门负责人（逗号分隔多人）"
+    )
+    safety_officer: Mapped[str | None] = mapped_column(
+        String(256), nullable=True, comment="安全员（逗号分隔多人）"
     )
     level1_trainer: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, comment="一级培训师"
+        String(256), nullable=True, comment="一级培训师（逗号分隔多人）"
+    )
+
+
+# ─── 厂级培训（一级集中 + 部门二级转训） ───
+
+
+class FactoryTrainingBatch(BaseModel):
+    """厂级培训批次：一级培训的场次登记，含参训名单快照，二级转训记录挂在其下。
+
+    level1_roster 为生成时刻的名单快照（发起部门全员 + 勾选部门全员 +
+    一级培训师/部门负责人/安全员，按工号去重），人员/角色配置变化后可刷新；
+    level1_extras 是 HR 手动补充的人员，刷新时保留。
+    """
+
+    __tablename__ = "factory_training_batches"
+    __table_args__ = (
+        Index("ix_factory_batch_year", "year"),
+        Index("ix_factory_batch_status", "status"),
+        Index("ix_factory_batch_plan_item", "plan_item_id"),
+        {"schema": "hr"},
+    )
+
+    year: Mapped[int] = mapped_column(Integer, nullable=False, comment="年度")
+    plan_item_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True,
+        comment="关联的年度计划明细 ID（厂级计划里每条明细=一场培训，执行入口从明细发起）",
+    )
+    subject: Mapped[str] = mapped_column(String(256), nullable=False, comment="培训主题")
+    initiator_department: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment="发起（主办）部门"
+    )
+    level1_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="一级培训日期")
+    level1_all_departments: Mapped[list | None] = mapped_column(
+        JSON, nullable=True, comment="全员参加一级培训的部门（HR 发起时手动勾选）"
+    )
+    level1_include_roles: Mapped[list | None] = mapped_column(
+        JSON, nullable=True,
+        comment="一级名单带出的角色分类（部门负责人/安全员/一级培训师；null=默认全部三类）",
+    )
+    level1_roster: Mapped[list | None] = mapped_column(
+        JSON, nullable=True,
+        comment="一级名单快照 [{employee_number,name,department,roles,reasons}]",
+    )
+    level1_meta: Mapped[dict | None] = mapped_column(
+        JSON, nullable=True,
+        comment="快照元信息 {warnings:[], dept_plan:{}, computed_at}",
+    )
+    level1_extras: Mapped[list | None] = mapped_column(
+        JSON, nullable=True, comment="手动补充的一级人员 [{employee_number,name}]"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="进行中", server_default="进行中",
+        comment="进行中/已完成",
+    )
+    remark: Mapped[str | None] = mapped_column(String(512), nullable=True, comment="备注")
+
+
+class FactoryTrainingDeptRecord(BaseModel):
+    """厂级二级培训（部门转训）记录：由该部门一级培训师转训，名单附件为凭证。"""
+
+    __tablename__ = "factory_training_dept_records"
+    __table_args__ = (
+        Index("ix_factory_rec_batch", "batch_id"),
+        Index("ix_factory_rec_department", "department"),
+        Index("ix_factory_rec_status", "status"),
+        UniqueConstraint("batch_id", "department", name="uq_factory_rec_batch_dept"),
+        {"schema": "hr"},
+    )
+
+    batch_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, comment="厂级培训批次 ID"
+    )
+    department: Mapped[str] = mapped_column(String(128), nullable=False, comment="转训部门")
+    trainer_employee_number: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, comment="转训人工号（默认该部门一级培训师）"
+    )
+    trainer_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="转训人姓名")
+    training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="二级转训日期")
+    attachment_key: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="名单附件对象存储 key"
+    )
+    attachment_name: Mapped[str | None] = mapped_column(String(255), nullable=True, comment="名单附件文件名")
+    attachment_content_type: Mapped[str | None] = mapped_column(String(100), nullable=True, comment="附件 MIME")
+    attachment_size: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="附件大小（字节）")
+    trainees: Mapped[list | None] = mapped_column(
+        JSON, nullable=True, comment="二级参训名单 [{employee_number,name}]（已按工号去重、剔除一级人员）"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="待转训", server_default="待转训",
+        comment="待转训/已完成",
+    )
+    ledgers_written_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="最近一次写入培训台账时间"
     )
 
 
@@ -990,6 +1086,13 @@ class HrPosition(BaseModel):
     )
     headcount: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="编制人数（人力看板编制达成率依据）"
+    )
+    # 招聘岗位信息：每个岗位一份可复用的岗位描述。新建岗位需求时带出到需求上（需求存的是当时的副本，可单独改）
+    recruitment_duties: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="招聘岗位信息：岗位职责"
+    )
+    recruitment_requirements: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="招聘岗位信息：任职要求"
     )
 
 
@@ -2056,9 +2159,9 @@ class ProbationReview(BaseModel):
         Integer, nullable=False, default=1, server_default="1",
         comment="当前审批级: 1直属上级/2部门经理/3分管领导",
     )
-    # ── 三级审批人（发起时解析保存）──
-    direct_manager_name: Mapped[str] = mapped_column(String(64), nullable=False, comment="直属上级姓名")
-    direct_manager_open_id: Mapped[str] = mapped_column(String(64), nullable=False, comment="直属上级飞书open_id")
+    # ── 三级审批人（平台卡流程发起时解析保存；飞书原生发起时留空）──
+    direct_manager_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="直属上级姓名")
+    direct_manager_open_id: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="直属上级飞书open_id")
     dept_manager_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="部门经理姓名")
     dept_manager_open_id: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="部门经理飞书open_id")
     leader_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="分管领导姓名")
@@ -2098,6 +2201,50 @@ class ProbationReview(BaseModel):
     hr_note: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="HR 附注/生效回写重试说明")
     reviewed_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="HR 操作人（兜底生效/取消）")
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, comment="HR 操作时间")
+    # ── 员工飞书原生发起（转正申请审批流程）──
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="platform", server_default="platform",
+        comment="流程来源: platform 平台三级卡片 / feishu 员工飞书原生审批发起",
+    )
+    feishu_instance_code: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="飞书原生审批实例码（source=feishu）",
+    )
+    current_node: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="飞书审批当前节点名（approval_task 事件同步）",
+    )
+    employee_summary: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="员工个人总结（飞书表单回读）",
+    )
+    safety_exam_note: Mapped[str | None] = mapped_column(
+        String(256), nullable=True, comment="安全考试情况（飞书表单回读，重点岗位跟进用）",
+    )
+    extend_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="部门经理建议延长试用期（并行补充卡片，不阻塞飞书审批）",
+    )
+    extend_card_sent: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="延长建议卡片已私发（approval_task 事件重复到达防重发）",
+    )
+    extend_to: Mapped[date | None] = mapped_column(
+        Date, nullable=True, comment="建议延长至",
+    )
+    extend_by: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="延长建议人（部门经理）",
+    )
+    extend_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="延长建议提交时间",
+    )
+    # ── 部门经理评估意见（飞书审批「部门经理审批」节点的并行补充卡片，不阻塞审批）──
+    manager_conclusion: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, comment="评估结论: agree同意转正/extend建议延长",
+    )
+    manager_opinion: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="评估意见（归入员工档案）",
+    )
+    manager_open_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="评估意见提交人 open_id",
+    )
 
 
 # ─── 员工证件资料库 ───

@@ -109,6 +109,70 @@ async def test_import_docx_extracts_questions(client: AsyncClient):
     assert res2.json()["data"]["skipped"] == 2
 
 
+def _build_paragraph_bank_docx(subject: str) -> bytes:
+    """构造段落式问答题库 docx：第X部分 + N．问：/考点/答（要点）/要点，附记录表。"""
+    doc = Document()
+    doc.add_paragraph(f"{subject} 培训现场口头问答题库")
+    doc.add_paragraph("使用说明")
+    doc.add_paragraph("1. 本题库共 2 题，供培训现场口头问答使用。")
+    doc.add_paragraph(f"第一部分　{subject}（2 题）")
+    doc.add_paragraph("1．问：法律上是怎么要求企业遵守商业道德的？")
+    doc.add_paragraph("考点：商业道德的法律依据")
+    doc.add_paragraph("答（要点）：")
+    doc.add_paragraph("· 《反不正当竞争法》第二条")
+    doc.add_paragraph("· 商业道德是道德的法律化")
+    doc.add_paragraph("2．问：什么是商业贿赂？")
+    doc.add_paragraph("考点：商业贿赂定义")
+    doc.add_paragraph("答（要点）：")
+    doc.add_paragraph("· 为谋取交易机会给予不当利益")
+    doc.add_paragraph("附：现场问答记录表")
+    record = doc.add_table(rows=2, cols=3)  # 记录表无考题/答案表头，不应被解析
+    record.rows[0].cells[0].text = "姓名"
+    record.rows[0].cells[1].text = "抽答题号"
+    record.rows[0].cells[2].text = "回答情况"
+
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+async def test_import_docx_paragraph_bank(client: AsyncClient):
+    """上传段落式问答题库 docx：按「第X部分」设主题、考点并入答案、无编号可去重。"""
+    subject = _rand("主题")
+    content = _build_paragraph_bank_docx(subject)
+
+    res = await client.post(
+        "/api/v1/hr/question-bank/import-docx",
+        files={"file": (f"{subject}.docx", content, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert res.status_code == 201, res.text
+    data = res.json()["data"]
+    assert data["total"] == 2
+    assert data["imported"] == 2
+    assert data["skipped"] == 0
+
+    # 主题可检索；file_no 为空；答案含考点与要点
+    by_kw = await client.get("/api/v1/hr/question-bank", params={"keyword": subject})
+    assert by_kw.status_code == 200
+    rows = by_kw.json()["data"]
+    assert len(rows) == 2
+    assert all(r["file_no"] is None for r in rows)
+    assert all(r["source"] == "docx_import" for r in rows)
+    assert any("【考点】" in r["answer"] for r in rows)
+    first = next(r for r in rows if "商业道德" in r["question"])
+    assert "《反不正当竞争法》第二条" in first["answer"]
+    assert first["score"] == 10
+
+    # 重复导入：file_no 为空也能按题干去重
+    res2 = await client.post(
+        "/api/v1/hr/question-bank/import-docx",
+        files={"file": (f"{subject}.docx", content, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert res2.status_code == 201
+    assert res2.json()["data"]["imported"] == 0
+    assert res2.json()["data"]["skipped"] == 2
+
+
 async def test_import_docx_rejects_bad_inputs(client: AsyncClient):
     """非 .docx 文件 → 400；无问答表的 docx → 400。"""
     res = await client.post(

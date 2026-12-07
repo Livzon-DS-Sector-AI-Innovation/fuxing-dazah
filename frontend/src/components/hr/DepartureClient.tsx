@@ -38,6 +38,7 @@ import { downloadBase64File } from '@/lib/hr'
 import { LedgerImportModal, OffboardingCaseDrawer } from '@/components/hr'
 import { useHasPermission } from '@/hooks/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 import OffboardingNewCaseModal, { type OffboardingCasePrefill } from './OffboardingNewCaseModal'
 import styles from './lifecycleTable.module.css'
 import { DEPARTURE_TYPE_OPTIONS, DEPARTURE_TYPE_TAG_COLORS, OFFBOARDING_STATUS_TAG_COLORS } from '@/lib/hr'
@@ -607,6 +608,7 @@ export default function DepartureClient({
         description={syncMode
           ? `数据来源：飞书「${syncInfo!.departure_table_name}」单向同步 · 每小时自动对账 · 上次同步：${formatSyncTime(syncInfo!.last_sync_at)}。离职日期、离职类型以飞书表为准；要在系统里走离职流程的，点该行「发起办理」。`
           : undefined}
+        actions={<PageGuideButton />}
       />
 
       <div className="flex flex-wrap items-center gap-3">

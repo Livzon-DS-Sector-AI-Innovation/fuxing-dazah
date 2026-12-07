@@ -2,15 +2,19 @@
 
 事件处理器在 WebSocket 线程中同步调用，
 通过 asyncio.run_coroutine_threadsafe 桥接到主 async event loop。
+审批事件只排队、不在 WS 线程里等处理结果（主 loop 按到达顺序逐条处理）。
 
 事件到业务模块的分发全部采用注册制：
 - 卡片按钮回调按 action 查表分发（register_card_action_handler）
 - 多维表格事件广播给所有已注册 handler（register_bitable_record_handler），
   各 handler 内部自行过滤归属
+- 审批事件广播给所有已注册 handler（register_approval_event_handler），
+  各 handler 内部自行过滤归属
 平台层不内含任何业务逻辑。
 """
 
 import asyncio
+import concurrent.futures
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -22,6 +26,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
     P2CardActionTrigger,
     P2CardActionTriggerResponse,
 )
+from lark_oapi.event.custom import CustomizedEvent
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +36,9 @@ CardActionHandler = Callable[[dict[str, Any], str], Awaitable[dict[str, Any] | N
 BitableRecordHandler = Callable[
     [str, str, list[dict[str, Any]]], Awaitable[None],
 ]
+# 审批事件（approval_instance 实例状态变更 / approval_task 任务状态变更）：
+# 广播给所有注册 handler，各 handler 内部按 approval_code 自行过滤。
+ApprovalEventHandler = Callable[[dict[str, Any], str], Awaitable[None]]
 
 
 def set_main_loop(loop: asyncio.AbstractEventLoop) -> None:
@@ -46,6 +54,8 @@ def build_event_handler() -> lark.EventDispatcherHandler:
         .register_p2_im_message_receive_v1(_on_message_receive)
         .register_p2_card_action_trigger(_on_card_action)  # pyright: ignore[reportArgumentType]
         .register_p2_drive_file_bitable_record_changed_v1(_on_bitable_record_changed)
+        .register_p2_customized_event("approval_instance", _on_approval_instance)
+        .register_p2_customized_event("approval_task", _on_approval_task)
         .build()
     )
 
@@ -291,4 +301,140 @@ async def _handle_bitable_record_changed_async(
         except Exception:
             logger.exception(
                 "多维表格事件处理器异常: file_token=%s", file_token,
+            )
+
+
+# ═══════════════════════════════════════════════════════════════
+# 审批事件（approval_instance / approval_task）— 广播注册制
+# ═══════════════════════════════════════════════════════════════
+
+_APPROVAL_EVENT_HANDLERS: list[ApprovalEventHandler] = []
+# 审批事件串行队列的队尾（上一条事件的处理）。WS 线程只把新事件接在队尾就返回、不等处理结果；
+# 主 loop 按到达顺序逐条处理，同一时刻只有一个审批事件在跑——同一实例的 instance / task 事件
+# 会同时到达，业务 handler 里「查不到就建」这类写法靠的是这个串行前提。
+_approval_queue_tail: concurrent.futures.Future[None] | None = None
+# 单条事件的处理时限：超时即取消这一条，后面的审批事件继续，免得一个卡死的 handler 把队列堵死
+_APPROVAL_EVENT_TIMEOUT_SECONDS = 120.0
+
+
+def register_approval_event_handler(handler: ApprovalEventHandler) -> None:
+    """业务模块注册审批事件处理器。
+
+    每个审批事件广播给所有已注册 handler（多模块共享全局订阅），
+    各 handler 按 payload["approval_code"] 自行过滤归属。
+    应用启动时调用（见 main.py 接线），重复注册视为配置错误。
+    """
+    if handler in _APPROVAL_EVENT_HANDLERS:
+        raise ValueError("Approval event handler is already registered")
+    _APPROVAL_EVENT_HANDLERS.append(handler)
+
+
+def _on_approval_instance(data: CustomizedEvent) -> None:
+    """审批实例状态变更事件（同步入口，在 WS 线程中调用）。"""
+    event = getattr(data, "event", None)
+    if not isinstance(event, dict):
+        logger.warning("approval_instance 事件载荷为空")
+        return
+    _dispatch_approval_event(event, "approval_instance")
+
+
+def _on_approval_task(data: CustomizedEvent) -> None:
+    """审批任务状态变更事件（同步入口，在 WS 线程中调用）。"""
+    event = getattr(data, "event", None)
+    if not isinstance(event, dict):
+        logger.warning("approval_task 事件载荷为空")
+        return
+    _dispatch_approval_event(event, "approval_task")
+
+
+def _dispatch_approval_event(
+    payload: dict[str, Any], event_type: str,
+) -> concurrent.futures.Future[None] | None:
+    """把审批事件排进主 loop 的串行队列后立即返回，不在 WS 线程里等处理结果。
+
+    返回本次处理的 future（主 loop 未设置时排不进队列，返回 None）。
+    在这里等结果会拖住 WS 线程：慢 handler 跑完之前，所有飞书事件（消息、卡片回调、
+    多维表格）都收不了，卡片回调还会因为回不了响应而超时。
+    """
+    global _approval_queue_tail
+
+    instance_code = payload.get("instance_code") or ""
+    approval_code = payload.get("approval_code") or ""
+    logger.info(
+        "审批事件: type=%s approval_code=%s instance=%s status=%s",
+        event_type, approval_code, instance_code, payload.get("status"),
+    )
+    if _main_loop is None:
+        logger.error("主 event loop 未设置，无法处理审批事件")
+        return None
+    job: concurrent.futures.Future[None] = asyncio.run_coroutine_threadsafe(
+        _process_approval_event(_approval_queue_tail, payload, event_type),
+        _main_loop,
+    )
+    _approval_queue_tail = job
+    job.add_done_callback(_log_approval_event_failure)
+    return job
+
+
+async def _process_approval_event(
+    previous: concurrent.futures.Future[None] | None,
+    payload: dict[str, Any],
+    event_type: str,
+) -> None:
+    """处理一条审批事件：等上一条结束（它失败、超时或被取消都不影响本条），再广播给 handler。"""
+    if previous is not None and not previous.done():
+        await _settle(previous)
+    try:
+        await asyncio.wait_for(
+            _handle_approval_event_async(payload, event_type),
+            timeout=_APPROVAL_EVENT_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.error(
+            "审批事件处理超时（%.0f 秒，已取消，后面的审批事件继续处理）: type=%s instance=%s",
+            _APPROVAL_EVENT_TIMEOUT_SECONDS, event_type, payload.get("instance_code"),
+        )
+
+
+async def _settle(previous: concurrent.futures.Future[None]) -> None:
+    """等队列里的上一条处理结束。它的异常 / 超时由它自己的兜底记录，这里只管轮到自己。"""
+    try:
+        await asyncio.wrap_future(previous)
+    except asyncio.CancelledError:
+        # 上一条被取消不关本条的事；本条自己被取消（应用关闭）时照常往外抛
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _log_approval_event_failure(job: concurrent.futures.Future[None]) -> None:
+    """fire-and-forget 的兜底：WS 线程不再等结果，处理协程里没被接住的异常只在这里看得到。"""
+    if job.cancelled():
+        logger.warning("审批事件处理被取消（应用关闭时队列里还有没处理完的事件）")
+        return
+    exc = job.exception()
+    if exc is not None:
+        logger.error("审批事件处理异常: %s", exc, exc_info=exc)
+
+
+async def _handle_approval_event_async(
+    payload: dict[str, Any], event_type: str,
+) -> None:
+    """审批事件异步处理（在主 event loop 中运行，广播给已注册 handler）。"""
+    if _main_loop is None:
+        set_main_loop(asyncio.get_running_loop())
+
+    if not _APPROVAL_EVENT_HANDLERS:
+        logger.warning("审批事件未注册处理器: type=%s", event_type)
+        return
+
+    for handler in _APPROVAL_EVENT_HANDLERS:
+        try:
+            await handler(payload, event_type)
+        except Exception:
+            logger.exception(
+                "审批事件处理器异常: type=%s instance=%s",
+                event_type, payload.get("instance_code"),
             )

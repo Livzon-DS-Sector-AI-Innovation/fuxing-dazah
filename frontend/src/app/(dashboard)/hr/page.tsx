@@ -12,6 +12,7 @@ import {
 
 import { usePermission } from '@/hooks/usePermission'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 
 /**
  * 功能入口卡片：仅作部分权限角色的落地导航（如纯培训角色进不了看板）。
@@ -52,7 +53,7 @@ export default function HrPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="人事管理" description="人员、岗位、培训等人事业务数据管理" />
+      <PageHeader title="人事管理" description="人员、岗位、培训等人事业务数据管理" actions={<PageGuideButton />} />
 
       <Row gutter={[16, 16]}>
         {visible.map((mod) => (

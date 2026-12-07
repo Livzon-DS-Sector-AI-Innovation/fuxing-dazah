@@ -12,6 +12,7 @@ export * from './system'
 export * from './titleReview'
 export * from './employeeSync'
 export * from './headcount'
+export * from './factoryTraining'
 
 export * from './incidents'
 export * from './ledgerImport'

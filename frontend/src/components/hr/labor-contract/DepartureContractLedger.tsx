@@ -36,6 +36,7 @@ import { downloadBase64File } from '@/lib/hr/download'
 import { useDebouncedCallback } from '@/hooks/hr'
 import { usePermission } from '@/hooks/usePermission'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import ContractDetailDrawer from '@/components/hr/ContractDetailDrawer'
 import type {
   DepartureContractFilterOptions,
@@ -254,9 +255,12 @@ export default function DepartureContractLedger() {
         title="离职合同台账"
         description="离职人员的合同终止记录、原件与材料单独管理，与在职台账分开；离职人员合同不再参与到期预警"
         actions={
-          <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void handleExport()}>
-            导出合同情况说明
-          </Button>
+          <>
+            <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void handleExport()}>
+              导出合同情况说明
+            </Button>
+            <PageGuideButton />
+          </>
         }
       />
 

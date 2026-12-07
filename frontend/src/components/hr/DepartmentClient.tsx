@@ -12,6 +12,7 @@ import { EMPLOYEE_STATUS_TAG_COLORS } from '@/lib/hr'
 import { useDebouncedCallback } from '@/hooks/hr'
 import DepartmentForm from './DepartmentForm'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 /** 账号未就绪的三种原因：标签文案 + 给 HR 的处理说明 */
 const MANAGER_ISSUE_META: Record<
@@ -323,9 +324,12 @@ export default function DepartmentClient({
         title="部门管理"
         description="维护组织架构；部门负责人接收劳动合同到期续签审批提醒，与分管领导同为转正评估第二、三级审批人（均需登录过系统）。收不到提醒的会在姓名旁标出原因"
         actions={
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
-            新增部门
-          </Button>
+          <>
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+              新增部门
+            </Button>
+            <PageGuideButton />
+          </>
         }
       />
 

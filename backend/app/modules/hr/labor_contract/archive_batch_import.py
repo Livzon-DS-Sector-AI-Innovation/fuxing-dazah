@@ -40,6 +40,7 @@ from app.modules.hr.labor_contract import archive_service, departure_service
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import ContractArchiveVersion, LaborContract
 from app.modules.hr.models import DepartureRecord, Employee
+from app.modules.hr.zip_utils import member_name
 
 logger = logging.getLogger(__name__)
 
@@ -72,17 +73,6 @@ _SEQ_RE = re.compile(r"第\s*(\d{1,2})\s*次")
 # ═══════════════════════════════════════════════════════════════
 # ZIP / Excel 清单 / 文件名解析
 # ═══════════════════════════════════════════════════════════════
-
-def _member_name(info: zipfile.ZipInfo) -> str:
-    """ZIP 成员名：未打 UTF-8 标记（Windows 简中常见 GBK）时尝试转码。"""
-    name = info.filename
-    if not (info.flag_bits & 0x800):
-        try:
-            name = name.encode("cp437").decode("gbk")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            pass
-    return name
-
 
 def _is_junk_member(name: str) -> bool:
     parts = PurePosixPath(name.replace("\\", "/")).parts
@@ -270,13 +260,13 @@ async def precheck_import(db: AsyncSession, *, zip_bytes: bytes) -> dict[str, An
 
     members = [
         i for i in zf.infolist()
-        if not i.is_dir() and not _is_junk_member(i.filename)
+        if not i.is_dir() and not _is_junk_member(member_name(i))
     ]
-    manifests = [i for i in members if _is_manifest(_member_name(i))]
+    manifests = [i for i in members if _is_manifest(member_name(i))]
     if len(manifests) > 1:
         raise ValueError("ZIP 内只能有一个 Excel 清单文件")
-    scans = [i for i in members if not _is_manifest(_member_name(i))]
-    scan_count = sum(1 for i in scans if _is_scan_like(_member_name(i)))
+    scans = [i for i in members if not _is_manifest(member_name(i))]
+    scan_count = sum(1 for i in scans if _is_scan_like(member_name(i)))
     if not scan_count:
         raise ValueError("ZIP 内没有可导入的扫描件（图片/PDF）")
     if scan_count > MAX_BATCH_FILES:
@@ -301,8 +291,8 @@ async def precheck_import(db: AsyncSession, *, zip_bytes: bytes) -> dict[str, An
 
     # 第一遍：确定每个文件的工号/签订次数，再一次性取合同，避免逐文件查库
     parsed: list[tuple[zipfile.ZipInfo, str, str | None, int | None, str]] = []
-    for info in sorted(scans, key=_member_name):
-        filename = _member_name(info)
+    for info in sorted(scans, key=member_name):
+        filename = member_name(info)
         entry = _find_manifest_entry(manifest_entries, filename)
         if entry is not None:
             number = entry["number"] or None

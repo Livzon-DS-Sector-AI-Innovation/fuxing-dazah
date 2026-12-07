@@ -25,6 +25,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import (
     Employee,
     HrDepartment,
@@ -46,12 +47,25 @@ STATUS_STEP3 = "pending_step3"
 STATUS_EFFECTIVE = "effective"
 STATUS_REJECTED = "rejected"
 STATUS_CANCELLED = "cancelled"
+# 飞书原生发起流程专用状态
+STATUS_FEISHU_PENDING = "pending"
+STATUS_EXTEND_PENDING = "extend_pending"
 ACTIVE_STATUSES = (STATUS_STEP1, STATUS_STEP2, STATUS_STEP3)
+# 「流程未办结」口径：平台三级进行中 + 飞书审批中 + 建议延长待 HR 处理。
+# 发起去重与到期提醒都用它——否则飞书审批还在走的人会被当成「没有进行中的评估」，
+# 再发起一条平台流程、或继续被提醒发起。
+IN_FLIGHT_STATUSES = ACTIVE_STATUSES + (STATUS_FEISHU_PENDING, STATUS_EXTEND_PENDING)
+# 部门经理评估意见卡的结论取值与展示文案
+CONCLUSION_AGREE = "agree"
+CONCLUSION_EXTEND = "extend"
+MANAGER_CONCLUSION_LABELS = {CONCLUSION_AGREE: "同意转正", CONCLUSION_EXTEND: "建议延长试用期"}
 
 STATUS_LABELS = {
     STATUS_STEP1: "直属上级待评",
     STATUS_STEP2: "部门经理待审",
     STATUS_STEP3: "分管领导待审",
+    STATUS_FEISHU_PENDING: "飞书审批中",
+    STATUS_EXTEND_PENDING: "建议延长待HR处理",
     STATUS_EFFECTIVE: "已生效",
     STATUS_REJECTED: "未通过/退回",
     STATUS_CANCELLED: "已取消",
@@ -187,6 +201,59 @@ async def _resolve_open_id_by_name(name: str) -> str | None:
     return await _lookup_open_id(name)
 
 
+# 主应用通讯录的进程内缓存（工号→open_id / 姓名→[open_id]），1 小时过期
+_CONTACT_DIR_TTL_SECONDS = 3600
+_contact_dir_cache: dict[str, Any] = {"at": 0.0, "by_no": {}, "by_name": {}}
+
+
+async def _feishu_contact_directory() -> tuple[dict[str, str], dict[str, list[str]]]:
+    """主应用通讯录（缓存 1 小时）。可见范围由飞书后台的通讯录权限决定，读失败按空处理。"""
+    import time
+
+    now = time.monotonic()
+    cache = _contact_dir_cache
+    if cache["by_no"] and now - cache["at"] < _CONTACT_DIR_TTL_SECONDS:
+        return cache["by_no"], cache["by_name"]
+    try:
+        from app.platform.integrations.feishu.contact import get_all_users
+
+        users = await get_all_users()
+    except Exception:  # noqa: BLE001 — 通讯录兜底失败不能拖垮提醒/通知
+        logger.warning("读取飞书通讯录失败，跳过通讯录兜底", exc_info=True)
+        return {}, {}
+    by_no: dict[str, str] = {}
+    by_name: dict[str, list[str]] = {}
+    for u in users:
+        open_id = u.get("open_id") or ""
+        if not open_id:
+            continue
+        number = (u.get("employee_no") or "").strip()
+        if number:
+            by_no[number] = open_id
+        by_name.setdefault((u.get("name") or "").strip(), []).append(open_id)
+    cache.update(at=now, by_no=by_no, by_name=by_name)
+    return by_no, by_name
+
+
+async def resolve_employee_open_id(db: AsyncSession, employee: Employee) -> str | None:
+    """员工本人 open_id，三级回落：档案登记值 → 平台登录用户（同名唯一）→ 主应用通讯录。
+
+    一线员工入职即有飞书账号，但档案的 feishu_open_id 只从员工信息表「员工账号」列同步，
+    那列没填就一直是空（2026-12 实测 1286 条全空），提醒和通知都发不到人。
+    通讯录兜底按工号优先、姓名唯一次之；通讯录与发卡片同为主应用，open_id 同域。
+    """
+    if employee.feishu_open_id:
+        return employee.feishu_open_id
+    found = await _resolve_open_id_by_name(employee.name)
+    if found:
+        return found
+    by_no, by_name = await _feishu_contact_directory()
+    if employee.employee_number and employee.employee_number in by_no:
+        return by_no[employee.employee_number]
+    hits = by_name.get((employee.name or "").strip()) or []
+    return hits[0] if len(hits) == 1 else None
+
+
 async def _resolve_department_approvers(
     session: AsyncSession, employee: Employee,
 ) -> tuple[str | None, str | None]:
@@ -234,11 +301,16 @@ async def create_review(session: AsyncSession, employee_id: UUID, operator: str)
     active = (await session.execute(
         select(ProbationReview).where(
             ProbationReview.employee_id == employee_id,
-            ProbationReview.status.in_(ACTIVE_STATUSES),
+            ProbationReview.status.in_(IN_FLIGHT_STATUSES),
             ProbationReview.is_deleted.is_(False),
         )
     )).scalar_one_or_none()
     if active is not None:
+        if active.source == "feishu":
+            raise ValueError(
+                f"{employee.name} 已在飞书发起转正申请"
+                + ("（建议延长试用期，待人事处理）" if active.status == STATUS_EXTEND_PENDING else "，审批进行中")
+            )
         raise ValueError(f"{employee.name} 已有进行中的转正评估")
     if employee.is_key_position and not await has_passed_safety_exam(session, employee_id):
         raise ValueError(
@@ -339,6 +411,17 @@ async def _effectuate_employee(session: AsyncSession, review: ProbationReview, e
         extended_to = review.proposed_probation_end or employee.computed_probation_end
         employee.probation_end_date = extended_to
     # 不通过：不改状态，提示走离职流程
+    if review.conclusion in ("通过", "延长") and employee.employee_number:
+        # 已设为「跟随档案」的名单字段即时跟随（用工性质等）：转正生效直接写档案，
+        # 同步未启用时没有定时对账兜底（与 update_employee 同口径）
+        from app.modules.hr.employee_sync.service import (
+            sync_roster_follow_fields_best_effort,
+        )
+
+        await sync_roster_follow_fields_best_effort(
+            session,
+            employee_numbers={employee.employee_number},
+        )
     return extended_to
 
 
@@ -450,57 +533,15 @@ async def handle_review_submit(payload: dict[str, Any], user_id: str) -> dict[st
 
 
 async def handle_review_start(payload: dict[str, Any], user_id: str) -> dict[str, Any] | None:
-    """30 天提醒卡上的「发起转正评估」按钮：校验点击人身份后发起。
+    """旧的 30 天提醒卡「发起转正评估」按钮回调：只回操作指引，不再发起平台三级流程。
 
-    允许：该员工部门的部门负责人（收卡人）或拥有 hr:profile:update 的 HR。
+    转正申请已改为员工本人在飞书发起（2026-12 调整），平台不再发起三级卡片流程。
+    已经发出去的旧卡片仍可能被点，保留回调入口是为了别让点击人看到「处理失败」。
     """
-    from app.core.database import async_session_factory
-
-    def toast(kind: str, content: str) -> dict[str, Any]:
-        return {"toast": {"type": kind, "content": content}}
-
-    open_id = payload.get("_open_id") or ""
-    employee_id = payload.get("employee_id") or ""
-    if not employee_id:
-        return toast("error", "卡片数据缺失")
-
-    async with async_session_factory() as session:
-        employee = (await session.execute(
-            select(Employee).where(Employee.id == UUID(employee_id), Employee.is_deleted.is_(False))
-        )).scalar_one_or_none()
-        if employee is None:
-            return toast("error", "员工不存在")
-
-        # 身份校验：点击人是本部门负责人，或有档案编辑权限的 HR
-        allowed = False
-        operator = "部门负责人"
-        if open_id:
-            dept_manager_name, _ = await _resolve_department_approvers(session, employee)
-            if dept_manager_name:
-                manager_open_id = await _resolve_open_id_by_name(dept_manager_name)
-                if manager_open_id and manager_open_id == open_id:
-                    allowed = True
-                    operator = f"部门负责人 {dept_manager_name}"
-        if not allowed and open_id:
-            from app.platform.identity.models import User
-            from app.platform.permission.deps import get_user_permissions
-
-            user = (await session.execute(
-                select(User).where(User.feishu_open_id == open_id)
-            )).scalar_one_or_none()
-            if user is not None:
-                perms = await get_user_permissions(str(user.id), session)
-                if "hr:profile:update" in perms:
-                    allowed = True
-                    operator = f"HR {user.name}"
-        if not allowed:
-            return toast("error", "仅本部门负责人或人事可发起转正评估")
-
-        try:
-            review = await create_review(session, UUID(employee_id), operator=operator)
-        except ValueError as e:
-            return toast("error", str(e))
-        return toast("success", f"已发起（评估卡已发送给直属上级 {review.direct_manager_name}）")
+    return {"toast": {"type": "info", "content": (
+        "转正申请已改为由员工本人在飞书发起：请通知员工在「飞书工作台 → 审批 → 发起申请」"
+        "搜索「试用期员工转正申请」；人事可在人事系统「转正管理」一键推送提醒。"
+    )}}
 
 
 def register_feishu_callbacks() -> None:
@@ -510,19 +551,32 @@ def register_feishu_callbacks() -> None:
 
     register_card_action_handler(CARD_ACTION_SUBMIT, handle_review_submit)
     register_card_action_handler(CARD_ACTION_START, handle_review_start)
+    # 员工飞书原生发起转正申请的事件接入（approval_instance / approval_task + 延长卡片）
+    from app.modules.hr import probation_approval
+
+    probation_approval.register_feishu_callbacks()
 
 
 # ═══════════════════════════════════════════════════════════════
 # 列表 / HR 兜底生效 / 取消 / 安全考试
 # ═══════════════════════════════════════════════════════════════
 
-async def list_reviews(session: AsyncSession, status: str | None = None) -> list[dict[str, Any]]:
+async def list_reviews(
+    session: AsyncSession, status: str | None = None,
+    ctx: HrAccessContext | None = None,
+) -> list[dict[str, Any]]:
+    """转正评估列表。传 ctx 时按数据范围收敛（部门负责人只见本部门、员工只见本人）。
+
+    评估意见和个人总结是敏感内容：不做范围就等于对任何有档案读权限的人全公司可见。
+    """
     stmt = (
         select(ProbationReview, Employee)
         .join(Employee, Employee.id == ProbationReview.employee_id)
         .where(ProbationReview.is_deleted.is_(False))
         .order_by(ProbationReview.updated_at.desc())
     )
+    if ctx is not None:
+        stmt = ctx.apply_list_scope(stmt, Employee)
     if status:
         stmt = stmt.where(ProbationReview.status == status)
     rows = (await session.execute(stmt)).all()
@@ -556,6 +610,20 @@ async def list_reviews(session: AsyncSession, status: str | None = None) -> list
         "reviewed_by": r.reviewed_by,
         "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
         "created_at": r.created_at.isoformat() if r.created_at else None,
+        # 员工飞书原生发起流程
+        "source": r.source,
+        "feishu_instance_code": r.feishu_instance_code,
+        "current_node": r.current_node,
+        "employee_summary": r.employee_summary,
+        "safety_exam_note": r.safety_exam_note,
+        "extend_requested": r.extend_requested,
+        "extend_to": r.extend_to.isoformat() if r.extend_to else None,
+        "extend_by": r.extend_by,
+        "extend_at": r.extend_at.isoformat() if r.extend_at else None,
+        # 部门经理评估意见（并行补充卡片）
+        "manager_conclusion": r.manager_conclusion,
+        "manager_conclusion_label": MANAGER_CONCLUSION_LABELS.get(r.manager_conclusion or ""),
+        "manager_opinion": r.manager_opinion,
     } for r, e in rows]
 
 
@@ -569,9 +637,17 @@ def _sync_creds() -> tuple[str | None, str | None]:
     )
 
 
-async def finalize_review(session: AsyncSession, review_id: UUID, hr_note: str | None, reviewer: str) -> dict[str, Any]:
-    """HR 兜底确认生效（三级审批通过但源表回写失败的重试入口；也可对
-    进行中记录直接生效——HR 判断场景，如线下已沟通完毕）。"""
+async def finalize_review(
+    session: AsyncSession, review_id: UUID, hr_note: str | None, reviewer: str,
+    *, action: str | None = None,
+) -> dict[str, Any]:
+    """HR 确认生效。
+
+    - 平台三级流程：兜底生效（源表回写失败的重试入口；也可对进行中记录直接生效）。
+    - 飞书流程「建议延长待HR处理」（extend_pending）：必须选处理方式——
+      action=extend 采纳延长建议，写入新的转正到期日，员工继续试用期，到期后重新发起；
+      action=approve 不采纳延长建议，按审批通过转正。
+    """
     review = (await session.execute(
         select(ProbationReview).where(
             ProbationReview.id == review_id, ProbationReview.is_deleted.is_(False),
@@ -579,6 +655,10 @@ async def finalize_review(session: AsyncSession, review_id: UUID, hr_note: str |
     )).scalar_one_or_none()
     if review is None:
         raise ValueError("评估记录不存在")
+    if review.status == STATUS_EXTEND_PENDING:
+        return await _resolve_extend_pending(session, review, hr_note, reviewer, action)
+    if review.status == STATUS_FEISHU_PENDING:
+        raise ValueError("飞书审批进行中，办结后系统自动生效，无需人工确认")
     if review.status not in ACTIVE_STATUSES:
         raise ValueError("仅进行中的评估可确认生效")
     if review.current_step == 1 and not review.conclusion:
@@ -588,6 +668,8 @@ async def finalize_review(session: AsyncSession, review_id: UUID, hr_note: str |
     )).scalar_one()
 
     extended_to = await _effectuate_employee(session, review, employee)
+    if review.conclusion == "延长":
+        await _reset_round_reminders(session, employee.id)
     review.status = STATUS_EFFECTIVE
     review.hr_note = hr_note or review.hr_note
     review.reviewed_by = reviewer
@@ -596,6 +678,70 @@ async def finalize_review(session: AsyncSession, review_id: UUID, hr_note: str |
 
     await _send_card(review.direct_manager_open_id, _build_result_notice(review, employee, extended_to=extended_to))
     return {"conclusion": review.conclusion, "extended_to": extended_to.isoformat() if extended_to else None}
+
+
+# 「建议延长待HR处理」的处理方式
+FINALIZE_ACTION_EXTEND = "extend"
+FINALIZE_ACTION_APPROVE = "approve"
+
+
+async def _resolve_extend_pending(
+    session: AsyncSession, review: ProbationReview, hr_note: str | None,
+    reviewer: str, action: str | None,
+) -> dict[str, Any]:
+    """办结飞书流程的「建议延长待HR处理」：采纳延长 or 按通过生效。
+
+    没有这两个入口之前，飞书审批通过 + 部门经理建议延长的记录会永远停在待处理：
+    确认生效与取消都只收三级状态，面板上也没有按钮。
+    """
+    employee = (await session.execute(
+        select(Employee).where(Employee.id == review.employee_id)
+    )).scalar_one()
+    if action == FINALIZE_ACTION_EXTEND:
+        extend_to = review.extend_to
+        if extend_to is None or extend_to <= date.today():
+            raise ValueError(
+                f"{employee.name} 的延长建议没有有效的「延长至」日期，无法按建议延长；"
+                "请先线下办妥延期手续后选择「按通过生效」，或联系部门经理补充"
+            )
+        review.conclusion = "延长"
+        review.proposed_probation_end = extend_to
+    elif action == FINALIZE_ACTION_APPROVE:
+        review.conclusion = "通过"
+        # 保留延长建议原文留痕；reviewed_by 注明未采纳
+        reviewer = f"{reviewer}（未采纳延长建议）"
+    else:
+        raise ValueError("请选择处理方式：按建议延长试用期，或按通过生效")
+
+    extended_to = await _effectuate_employee(session, review, employee)
+    if review.conclusion == "延长":
+        await _reset_round_reminders(session, employee.id)
+    review.status = STATUS_EFFECTIVE
+    review.hr_note = hr_note or review.hr_note
+    review.reviewed_by = reviewer
+    review.reviewed_at = datetime.now(UTC)
+    await session.commit()
+
+    await _send_card(review.direct_manager_open_id, _build_result_notice(review, employee, extended_to=extended_to))
+    return {"conclusion": review.conclusion, "extended_to": extended_to.isoformat() if extended_to else None}
+
+
+async def _reset_round_reminders(session: AsyncSession, employee_id: UUID) -> None:
+    """试用期延长 = 重走一轮：清掉「转正前 30 天」的已提醒标记，新到期日前的提醒才会再发。
+
+    安全考试（60 天）是一次性节点，标记保留。
+    """
+    from app.modules.hr.models import ProbationRemindLog
+
+    await session.execute(
+        ProbationRemindLog.__table__.update()
+        .where(
+            ProbationRemindLog.employee_id == employee_id,
+            ProbationRemindLog.remind_type == ProbationRemindLog.TYPE_PROBATION_30D,
+            ProbationRemindLog.is_deleted.is_(False),
+        )
+        .values(is_deleted=True)
+    )
 
 
 async def _write_source_category(session: AsyncSession, employee: Employee, value: str) -> None:
@@ -630,7 +776,10 @@ async def _write_source_category(session: AsyncSession, employee: Employee, valu
 
 
 async def cancel_review(session: AsyncSession, review_id: UUID, operator: str) -> None:
-    """取消进行中的评估（发错人/重复发起等场景）。"""
+    """取消评估（发错人/重复发起/员工已离职等场景）。
+
+    「建议延长待HR处理」也算可取消：它是流程未办结的分支，HR 不一定非得选延长或通过。
+    """
     review = (await session.execute(
         select(ProbationReview).where(
             ProbationReview.id == review_id, ProbationReview.is_deleted.is_(False),
@@ -638,8 +787,8 @@ async def cancel_review(session: AsyncSession, review_id: UUID, operator: str) -
     )).scalar_one_or_none()
     if review is None:
         raise ValueError("评估记录不存在")
-    if review.status not in ACTIVE_STATUSES:
-        raise ValueError("仅进行中的评估可取消")
+    if review.status not in ACTIVE_STATUSES + (STATUS_EXTEND_PENDING,):
+        raise ValueError("仅进行中或待人事处理的评估可取消")
     review.status = STATUS_CANCELLED
     review.reviewed_by = operator
     review.reviewed_at = datetime.now(UTC)

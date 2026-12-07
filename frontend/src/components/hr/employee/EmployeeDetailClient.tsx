@@ -48,6 +48,8 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
   const canViewContracts = hasPermission('hr:contract:read')
   // 离职材料页签按离职读权限显隐
   const canViewDeparture = hasPermission('hr:departure:read')
+  // 证件档案页签按证件读权限显隐
+  const canViewCertificates = hasPermission('hr:certificate:read')
   const canStartOffboarding = hasPermission('hr:departure:manage')
   const [employee, setEmployee] = useState<Employee | null>(null)
   const [loading, setLoading] = useState(true)
@@ -84,6 +86,26 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
     )
   }
 
+  // 页签按权限显隐；默认选中的「证件档案」可能不存在，activeKey 回落到第一个可用页签
+  const tabItems = [
+    // 一人一事一档：证件、合同、离职材料在同一个员工的档案下并排
+    // 证件档案同合同 / 离职材料一样按读权限显隐——页签一挂载就发请求，没权限的人一进档案页就吃两条「缺少权限」
+    ...(canViewCertificates ? [{
+      key: 'certs', label: '证件档案', children: <EmployeeCertificatesPanel employeeId={employeeId} />,
+    }] : []),
+    // 劳动合同页签：需合同读权限，没有的用户不显示，避免点进去 403
+    ...(canViewContracts ? [{
+      key: 'contracts', label: '劳动合同',
+      children: <EmployeeContractsPanel employeeNumber={employee.employee_number} />,
+    }] : []),
+    ...(canViewDeparture ? [{
+      key: 'offboarding', label: '离职材料',
+      children: <EmployeeOffboardingPanel employee={employee} />,
+    }] : []),
+    { key: 'exams', label: '安全考试', children: <SafetyExamSection employeeId={employeeId} isKeyPosition={!!employee.is_key_position} /> },
+    { key: 'probation', label: '转正历史', children: <ProbationHistorySection employeeId={employeeId} /> },
+  ]
+
   return (
     <div className="space-y-4">
       {/* 页头：返回 ｜ 姓名 · 工号 · 状态 · 部门岗位 ｜ 右侧操作区（此前只有一个「返回」按钮，没有页级操作） */}
@@ -96,7 +118,7 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
         <span className="text-sm text-[var(--color-steel)]">{employee.department} · {employee.position}</span>
         {canEditProfile && employee.status === '试用期' && (
           <Button type="primary" icon={<AuditOutlined />} onClick={() => setProbationOpen(true)}>
-            发起转正评估
+            通知发起转正
           </Button>
         )}
         {/* 页级操作：在职员工可以直接从这里发起离职（跳到「离职材料」页签） */}
@@ -133,23 +155,9 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
 
       <Card size="small">
         <Tabs
-          activeKey={tab}
+          activeKey={tabItems.some((item) => item.key === tab) ? tab : (tabItems[0]?.key ?? '')}
           onChange={setTab}
-          items={[
-            // 一人一事一档：证件、合同、离职材料在同一个员工的档案下并排
-            { key: 'certs', label: '证件档案', children: <EmployeeCertificatesPanel employeeId={employeeId} /> },
-            // 劳动合同页签：需合同读权限，没有的用户不显示，避免点进去 403
-            ...(canViewContracts ? [{
-              key: 'contracts', label: '劳动合同',
-              children: <EmployeeContractsPanel employeeNumber={employee.employee_number} />,
-            }] : []),
-            ...(canViewDeparture ? [{
-              key: 'offboarding', label: '离职材料',
-              children: <EmployeeOffboardingPanel employee={employee} />,
-            }] : []),
-            { key: 'exams', label: '安全考试', children: <SafetyExamSection employeeId={employeeId} isKeyPosition={!!employee.is_key_position} /> },
-            { key: 'probation', label: '转正历史', children: <ProbationHistorySection employeeId={employeeId} /> },
-          ]}
+          items={tabItems}
         />
       </Card>
     </div>
@@ -274,7 +282,7 @@ function SafetyExamSection({ employeeId, isKeyPosition }: { employeeId: string; 
   )
 }
 
-/** 转正评估历史（三级审批链全记录） */
+/** 转正评估历史：飞书原生流程（个人总结 + 部门经理评估意见）与平台三级卡片流程的全部记录 */
 function ProbationHistorySection({ employeeId }: { employeeId: string }) {
   const [items, setItems] = useState<ProbationReviewItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -298,24 +306,45 @@ function ProbationHistorySection({ employeeId }: { employeeId: string }) {
       {items.map(r => (
         <div key={r.id} className="rounded-md border border-[var(--color-hairline)] p-3">
           <div className="flex items-center gap-2 flex-wrap mb-2">
-            <Tag color={r.status === 'effective' ? 'green' : r.status === 'rejected' ? 'red' : 'processing'}>
+            <Tag color={r.status === 'effective' ? 'green' : r.status === 'rejected' ? 'red'
+              : r.status === 'cancelled' ? 'default' : 'processing'}>
               {r.status_label}
             </Tag>
             {r.conclusion && <Tag color={CONCLUSION_COLOR[r.conclusion]}>{r.conclusion}</Tag>}
             {r.proposed_probation_end && r.conclusion === '延长' && (
               <span className="text-xs text-gray-500">新到期日 {r.proposed_probation_end}</span>
             )}
+            {r.source === 'feishu' && r.feishu_url && (
+              <a href={r.feishu_url} target="_blank" rel="noreferrer" className="text-xs text-[var(--color-anchor)]">
+                飞书审批单 ↗
+              </a>
+            )}
             <span className="text-xs text-gray-400 ml-auto">{r.created_at?.slice(0, 10)} 发起</span>
           </div>
-          <Descriptions size="small" column={1} items={[
-            { key: 's1', label: `① 直属上级 ${r.direct_manager_name}`,
-              children: r.conclusion ? `${r.conclusion}：${r.comment || '—'}` : '待评估' },
-            { key: 's2', label: `② 部门经理 ${r.dept_manager_name || '-'}`,
-              children: r.dept_manager_decision ? `${r.dept_manager_decision}${r.dept_manager_comment ? `：${r.dept_manager_comment}` : ''}` : '待审批' },
-            { key: 's3', label: `③ 分管领导 ${r.leader_name || '-'}`,
-              children: r.leader_decision ? `${r.leader_decision}${r.leader_comment ? `：${r.leader_comment}` : ''}` : '待审批' },
-            ...(r.hr_note ? [{ key: 'n', label: 'HR 附注', children: r.hr_note }] : []),
-          ]} />
+          {r.source === 'feishu' ? (
+            // 飞书流程的评估材料：个人总结 + 部门经理评估意见（审批人意见在飞书审批单里）
+            <Descriptions size="small" column={1} items={[
+              { key: 'node', label: '审批进度', children: r.current_node || '—' },
+              ...(r.employee_summary
+                ? [{ key: 'sum', label: '个人总结', children: <span style={{ whiteSpace: 'pre-wrap' }}>{r.employee_summary}</span> }]
+                : []),
+              { key: 'mo', label: `部门经理评估${r.extend_by ? `（${r.extend_by}）` : ''}`,
+                children: r.manager_opinion
+                  ? <span>{r.manager_conclusion_label ? `${r.manager_conclusion_label}：` : ''}{r.manager_opinion}</span>
+                  : r.extend_requested ? '建议延长试用期（未填评估意见）' : '未提交评估意见' },
+              ...(r.safety_exam_note ? [{ key: 'safe', label: '安全考试情况', children: r.safety_exam_note }] : []),
+            ]} />
+          ) : (
+            <Descriptions size="small" column={1} items={[
+              { key: 's1', label: `① 直属上级 ${r.direct_manager_name}`,
+                children: r.conclusion ? `${r.conclusion}：${r.comment || '—'}` : '待评估' },
+              { key: 's2', label: `② 部门经理 ${r.dept_manager_name || '-'}`,
+                children: r.dept_manager_decision ? `${r.dept_manager_decision}${r.dept_manager_comment ? `：${r.dept_manager_comment}` : ''}` : '待审批' },
+              { key: 's3', label: `③ 分管领导 ${r.leader_name || '-'}`,
+                children: r.leader_decision ? `${r.leader_decision}${r.leader_comment ? `：${r.leader_comment}` : ''}` : '待审批' },
+              ...(r.hr_note ? [{ key: 'n', label: 'HR 附注', children: r.hr_note }] : []),
+            ]} />
+          )}
         </div>
       ))}
       {items.length === 0 && <Empty description="暂无转正评估记录" className="py-6" />}

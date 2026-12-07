@@ -36,21 +36,23 @@ def _clone_row_after(table, tpl_tr, after_tr) -> None:
 
 
 def _row_fill_mapping(entry: dict) -> dict[str, str]:
+    # or '' 归一 None：段落式题库导入的题目 file_no/answer 可能为 null，
+    # 直接传给替换函数会抛 "replace() argument 2 must be str, not None"
     return {
-        "{$index+1}": str(entry.get("seq", "")),
-        "{文件编号}": entry.get("file_no", ""),
-        "{题目}": entry.get("question", ""),
-        "{正确答案}": entry.get("answer", ""),
-        "{分值}": str(entry.get("score", "")),
+        "{$index+1}": str(entry.get("seq") or ""),
+        "{文件编号}": entry.get("file_no") or "",
+        "{题目}": entry.get("question") or "",
+        "{正确答案}": entry.get("answer") or "",
+        "{分值}": str(entry.get("score") or ""),
     }
 
 
 def _trainee_fill_mapping(entry: dict) -> dict[str, str]:
     return {
-        "{姓名}": entry.get("name", ""),
-        "{答题结果}": entry.get("result_text", ""),
-        "{考核日期}": entry.get("assessed_date", ""),
-        "{总分}": entry.get("total_score", ""),
+        "{姓名}": entry.get("name") or "",
+        "{答题结果}": entry.get("result_text") or "",
+        "{考核日期}": entry.get("assessed_date") or "",
+        "{总分}": str(entry.get("total_score") or ""),
     }
 
 

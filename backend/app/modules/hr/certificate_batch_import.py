@@ -9,7 +9,10 @@
   避免一版双文件互相顶成历史版本
 - 文件名约定：<姓名><分隔符><证件类别关键词>，分隔符/顺序随意、支持中文名直连，
   如「张三_身份证.jpg」「李四-特种作业操作证.pdf」「王五健康证.png」；
-  ZIP 支持子文件夹（取文件名解析）；Windows 简中打包的 GBK 文件名自动转码
+  一个扫描件里含多类证件的，文件名把类别都写上，如「王伟芳身份证毕业证书.pdf」：
+  预检按类别拆成多行（同一份文件分别归档），不需要的类别在确认页取消勾选
+  ZIP 支持子文件夹（取文件名解析）；没打 UTF-8 标记的文件名按真实编码还原
+  （macOS 访达压缩存 UTF-8、Windows 简中打包存 GBK），见 zip_utils.member_name
 """
 
 import io
@@ -37,6 +40,7 @@ from app.core.file_storage import (
 from app.modules.hr import employee_certificate_service as cert_service
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import Employee, EmployeeCertificate
+from app.modules.hr.zip_utils import member_name
 
 logger = logging.getLogger(__name__)
 
@@ -56,17 +60,16 @@ _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 _FILENAME_SEPS = re.compile(r"[_\-–—\s.·()（）\[\]【】,，、;；]+")
 _CHINESE_NAME_RE = re.compile(r"^[\u4e00-\u9fff]{2,4}$")
+_ALL_CATEGORY_KEYWORDS = frozenset(kw for _cat, kws in _CATEGORY_KEYWORDS for kw in kws)
 
 
-def _member_name(info: zipfile.ZipInfo) -> str:
-    """ZIP 成员名：未打 UTF-8 标记（Windows 简中常见 GBK）时尝试转码。"""
-    name = info.filename
-    if not (info.flag_bits & 0x800):
-        try:
-            name = name.encode("cp437").decode("gbk")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            pass
-    return name
+def _is_name_candidate(segment: str) -> bool:
+    """像姓名的段：2~4 个纯汉字，且不是类别关键词本身。
+
+    「111000002_身份证毕业证」里没有姓名，「毕业证」这段不能被当成姓名——
+    否则按「类别只认姓名以外的部分」会把学历证这一类扣掉。
+    """
+    return bool(_CHINESE_NAME_RE.fullmatch(segment)) and segment not in _ALL_CATEGORY_KEYWORDS
 
 
 def _is_junk_member(name: str) -> bool:
@@ -75,30 +78,57 @@ def _is_junk_member(name: str) -> bool:
         parts[-1].startswith(".")
 
 
-def match_category(stem: str) -> tuple[str | None, str | None]:
-    """从文件名主干提取证件类别，返回 (类别, 命中关键词)。"""
-    best: tuple[str, str] | None = None
-    for cat, keywords in _CATEGORY_KEYWORDS:
+def match_categories(stem: str) -> list[tuple[str, str]]:
+    """从文件名主干提取全部证件类别：[(类别, 命中的最长关键词), …]，按关键词在文件名里出现的先后排序。
+
+    「王伟芳身份证毕业证书」→ [("id_card", "身份证"), ("graduation", "毕业证书")]；
+    同一类别的多个关键词（毕业证 / 学位证）只算一次。
+    """
+    best: dict[str, str] = {}
+    for category, keywords in _CATEGORY_KEYWORDS:
         for kw in keywords:
-            if kw in stem and (best is None or len(kw) > len(best[1])):
-                best = (cat, kw)
-    return best if best else (None, None)
+            if kw in stem and len(kw) > len(best.get(category, "")):
+                best[category] = kw
+    return sorted(best.items(), key=lambda item: stem.index(item[1]))
+
+
+def _strip_category_keywords(stem: str) -> str:
+    """把文件名主干里出现的全部类别关键词换成空格。"""
+    for _category, keywords in _CATEGORY_KEYWORDS:
+        for kw in keywords:
+            stem = stem.replace(kw, " ")
+    return stem
 
 
 def parse_certificate_filename(filename: str) -> dict[str, Any]:
-    """文件名 → {姓名提示, 工号提示, 类别}。姓名取首个 2~4 字纯中文段。"""
+    """文件名 → {姓名提示, 工号提示, 类别, 全部类别}。姓名取首个 2~4 字纯中文段。"""
     stem = PurePosixPath(filename.replace("\\", "/")).name
     stem = stem.rsplit(".", 1)[0].strip()
-    category, keyword = match_category(stem)
+    # 姓名提取只摘掉最长的一个关键词：姓名里本身带关键词的（「张健康毕业证」）不能被摘掉
+    keyword = max(
+        (kw for _c, kw in match_categories(stem)), key=len, default=None,
+    )
     rest = stem.replace(keyword, " ", 1) if keyword else stem
     segments = [s for s in _FILENAME_SEPS.split(rest) if s]
-    name = next((s for s in segments if _CHINESE_NAME_RE.fullmatch(s)), None)
+    name = next((s for s in segments if _is_name_candidate(s)), None)
+    if name is None and keyword:
+        # 姓名直连多个类别（「王伟芳身份证毕业证书」）：上面只摘掉最长的一个关键词，
+        # 剩下的整段超过 4 字认不出。把类别关键词全摘掉再取一次；
+        # 姓名里本身带关键词的（「张健康毕业证」）上面那轮已认出，不会走到这里
+        stripped = [s for s in _FILENAME_SEPS.split(_strip_category_keywords(stem)) if s]
+        name = next((s for s in stripped if _is_name_candidate(s)), None)
     number = next((s for s in segments if s.isdigit() and len(s) >= 4), None)
+    # 类别只认姓名以外的部分：姓名里自带的「健康」（张健康毕业证）不是健康证
+    categories = [
+        category for category, _kw in match_categories(stem.replace(name, "", 1) if name else stem)
+    ]
     return {
         "name": name,
         "number": number,
-        "category": category or EmployeeCertificate.CATEGORY_OTHER,
-        "category_matched": category is not None,
+        # 单值类别取文件名里最先出现的那个；按类别拆行在预检里按 categories 做
+        "category": categories[0] if categories else EmployeeCertificate.CATEGORY_OTHER,
+        "categories": categories,
+        "category_matched": bool(categories),
     }
 
 
@@ -169,23 +199,17 @@ async def precheck_import(
     batch_id = uuid_mod.uuid4().hex
     rows: list[dict[str, Any]] = []
 
-    for info in sorted(members, key=lambda i: _member_name(i)):
-        filename = _member_name(info)
-        row: dict[str, Any] = {
-            "filename": filename, "status": "ok", "error": None,
-            "name_hint": None, "employee_number_hint": None,
+    for file_no, info in enumerate(sorted(members, key=member_name), start=1):
+        filename = member_name(info)
+        parsed = parse_certificate_filename(filename)
+        base: dict[str, Any] = {
+            "row_id": str(file_no), "filename": filename, "status": "ok", "error": None,
+            "name_hint": parsed["name"], "employee_number_hint": parsed["number"],
             "employee": None, "candidates": [],
-            "category": EmployeeCertificate.CATEGORY_OTHER, "category_matched": False,
+            "category": parsed["category"], "category_matched": parsed["category_matched"],
             "storage_key": None, "content_type": None, "size": 0,
             "replaces": None, "dup_in_batch": False,
         }
-        parsed = parse_certificate_filename(filename)
-        row.update({
-            "name_hint": parsed["name"],
-            "employee_number_hint": parsed["number"],
-            "category": parsed["category"],
-            "category_matched": parsed["category_matched"],
-        })
 
         try:
             data = zf.read(info)
@@ -196,12 +220,10 @@ async def precheck_import(
                 kind_label="图片/PDF 扫描件", default_name="certificate",
             )
         except AppException as e:
-            row["status"], row["error"] = "invalid", str(e.message)
-            rows.append(row)
+            rows.append(base | {"status": "invalid", "error": str(e.message)})
             continue
         except Exception:
-            row["status"], row["error"] = "invalid", "文件读取失败，可能已损坏"
-            rows.append(row)
+            rows.append(base | {"status": "invalid", "error": "文件读取失败，可能已损坏"})
             continue
 
         # 员工匹配：工号精确命中 > 姓名唯一命中 > 重名待选 > 未匹配
@@ -211,24 +233,29 @@ async def precheck_import(
             if len(hits) == 1:
                 emp = hits[0]
             elif len(hits) > 1:
-                row["status"] = "ambiguous"
-                row["candidates"] = [
+                base["status"] = "ambiguous"
+                base["candidates"] = [
                     {"id": str(r.id), "name": r.name, "employee_number": r.employee_number,
                      "department": r.department}
                     for r in hits[:MAX_OPTIONS]
                 ]
-        if emp is None and row["status"] == "ok":
-            row["status"] = "unmatched"
+        if emp is None and base["status"] == "ok":
+            base["status"] = "unmatched"
         if emp is not None:
-            row["employee"] = {
+            base["employee"] = {
                 "id": str(emp.id), "name": emp.name,
                 "employee_number": emp.employee_number, "department": emp.department,
             }
 
-        key = f"{STAGING_PREFIX}{batch_id}/{uuid_mod.uuid4().hex}.{ext}"
-        store_object(cert_service.MODULE, key, data, mime)
-        row.update({"storage_key": key, "content_type": mime, "size": len(data)})
-        rows.append(row)
+        # 一个扫描件含多类证件（「王伟芳身份证毕业证书」）：同一份文件按类别拆成多行分别归档。
+        # 每行各暂存一份——提交按行处理、暂存件搬完即删，共用一个键会被第一行删掉
+        for category in parsed["categories"] or [base["category"]]:
+            key = f"{STAGING_PREFIX}{batch_id}/{uuid_mod.uuid4().hex}.{ext}"
+            store_object(cert_service.MODULE, key, data, mime)
+            rows.append(base | {
+                "row_id": f"{file_no}-{category}", "category": category,
+                "storage_key": key, "content_type": mime, "size": len(data),
+            })
 
     # 已有当前版本的「员工×类别」标注换证提示
     matched = [r for r in rows if r["employee"]]
@@ -264,6 +291,7 @@ async def precheck_import(
             seen.add(pair)
 
     summary = {
+        "files": len({r["filename"] for r in rows}),
         "total": len(rows),
         "ok": sum(r["status"] == "ok" for r in rows),
         "unmatched": sum(r["status"] == "unmatched" for r in rows),

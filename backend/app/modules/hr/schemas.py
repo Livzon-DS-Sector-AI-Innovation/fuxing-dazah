@@ -3,7 +3,7 @@
 from datetime import date, datetime, time
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # ─── Department Schemas ───
 
@@ -219,6 +219,7 @@ class TrainingSignInSheetInput(BaseModel):
     training_method: str | None = Field(None, max_length=32, description="培训方式")
     assessment_method: str | None = Field(None, max_length=32, description="考核方式")
     employee_names: list[str] = Field(default_factory=list, description="应出席受训人员姓名列表")
+    employee_numbers: list[str] | None = Field(None, description="应出席人员工号列表（提供时病假/产假按名单统计，厂级一级名单场景使用）")
     employee_departments: dict[str, str] = Field(default_factory=dict, description="员工姓名→部门映射")
     sick_count: int | None = Field(None, description="病假人数（无则0，后端自动统计）")
     maternity_count: int | None = Field(None, description="产假人数（无则0，后端自动统计）")
@@ -246,6 +247,7 @@ class TrainingNotificationInput(BaseModel):
     assessment_method: str | None = Field(None, max_length=32, description="考核方式")
     content: str | None = Field(None, max_length=512, description="培训内容")
     trainee_names: list[str] = Field(default_factory=list, description="培训人员姓名列表")
+    employee_numbers: list[str] | None = Field(None, description="培训人员工号列表（提供时病假/产假按名单统计，厂级一级名单场景使用）")
     sick_count: int | None = Field(None, description="病假人数（无则0，后端自动统计）")
     maternity_count: int | None = Field(None, description="产假人数（无则0，后端自动统计）")
     trainee_group: str | None = Field(None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
@@ -266,6 +268,18 @@ class TrainingEvaluationInput(BaseModel):
     assessment_method: str | None = Field(None, max_length=32)
     department: str | None = Field(None, max_length=64, description="培训部门")
     trainee_group: str | None = Field(None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
+    # 训后统计区（通知页「导出效果评估表」按页面预览的数字传入；都不传 = 统计区留空）
+    expected_count: int | None = Field(None, description="应到人数")
+    actual_count: int | None = Field(None, description="实到人数")
+    exam_count: int | None = Field(None, description="参加考核人数")
+    excellent_count: int | None = Field(None, description="优秀人数")
+    qualified_count: int | None = Field(None, description="合格人数")
+    unqualified_count: int | None = Field(None, description="不合格人数")
+    personal_leave: int | None = Field(None, description="事假人数")
+    sick_leave: int | None = Field(None, description="病假人数")
+    maternity_leave: int | None = Field(None, description="产假人数")
+    participation_rate: str | None = Field(None, max_length=16, description="参与率，如 100%")
+    pass_rate: str | None = Field(None, max_length=16, description="合格率，如 100%")
 
 
 # ─── OffboardingRecord Schemas ───
@@ -775,6 +789,7 @@ class DeptTrainingPersonnelResponse(BaseModel):
     department: str
     training_admin: str | None = None
     department_head: str | None = None
+    safety_officer: str | None = None
     level1_trainer: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -785,8 +800,9 @@ class DeptTrainingPersonnelCreate(BaseModel):
     variety: str | None = Field(None, max_length=64)
     department: str = Field(..., max_length=128)
     training_admin: str | None = Field(None, max_length=256)
-    department_head: str | None = Field(None, max_length=64)
-    level1_trainer: str | None = Field(None, max_length=64)
+    department_head: str | None = Field(None, max_length=256)
+    safety_officer: str | None = Field(None, max_length=256)
+    level1_trainer: str | None = Field(None, max_length=256)
 
 
 class DeptTrainingPersonnelUpdate(BaseModel):
@@ -794,8 +810,9 @@ class DeptTrainingPersonnelUpdate(BaseModel):
     variety: str | None = Field(None, max_length=64)
     department: str | None = Field(None, max_length=128)
     training_admin: str | None = Field(None, max_length=256)
-    department_head: str | None = Field(None, max_length=64)
-    level1_trainer: str | None = Field(None, max_length=64)
+    department_head: str | None = Field(None, max_length=256)
+    safety_officer: str | None = Field(None, max_length=256)
+    level1_trainer: str | None = Field(None, max_length=256)
 
 
 class DeptTrainingPersonnelListResponse(BaseModel):
@@ -885,6 +902,50 @@ class JobRequirementResponse(BaseModel):
     owner: str | None = None
     deadline: date | None = None
     created_at: datetime | None = None
+
+
+# ─── Recruitment: 招聘岗位信息（存放在岗位库，每个岗位一份） ───
+
+# 岗位描述是给人和 AI 筛简历读的短文本，不是文档；留足余量即可
+RECRUITMENT_INFO_MAX_LENGTH = 20000
+
+
+class RecruitmentPositionInfoUpdate(BaseModel):
+    """保存招聘岗位信息。两项都可不填；传空串或 null 表示清空该项。"""
+    duties: str | None = Field(None, max_length=RECRUITMENT_INFO_MAX_LENGTH, description="岗位职责")
+    requirements: str | None = Field(None, max_length=RECRUITMENT_INFO_MAX_LENGTH, description="任职要求")
+
+    @field_validator("duties", "requirements")
+    @classmethod
+    def _blank_to_none(cls, value: str | None) -> str | None:
+        return (value.strip() or None) if value else None
+
+
+class RecruitmentPositionInfoResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    position_id: UUID
+    department: str
+    position_name: str
+    duties: str | None = None
+    requirements: str | None = None
+    configured: bool = False
+    updated_at: datetime | None = None
+    updated_by_name: str | None = None
+
+
+class RecruitmentPositionInfoSummary(BaseModel):
+    """列表用的概要：不带描述正文，只有是否已配置、字数和最后修改信息。"""
+    position_id: UUID
+    department: str
+    position_name: str
+    configured: bool
+    duties_length: int
+    requirements_length: int
+    # 描述开头的一小段（职责优先，换行压成空格），列表里一眼认出是哪份描述
+    excerpt: str | None = None
+    updated_at: datetime | None = None
+    updated_by_name: str | None = None
 
 
 # ─── Recruitment: Candidate Schemas ───

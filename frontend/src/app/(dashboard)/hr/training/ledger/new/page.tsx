@@ -1,4 +1,5 @@
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { Suspense } from 'react'
 import { Spin } from 'antd'
 import TrainingLedgerNewClient from '@/components/hr/TrainingLedgerNewClient'
@@ -6,7 +7,7 @@ import TrainingLedgerNewClient from '@/components/hr/TrainingLedgerNewClient'
 export default function TrainingLedgerNewPage() {
   return (
     <div className="space-y-6">
-      <PageHeader title="新建培训台账" description="选择部门与人员后创建个人培训台账" />
+      <PageHeader title="新建培训台账" description="选择部门与人员后创建个人培训台账" actions={<PageGuideButton />} />
 
       <Suspense
         fallback={

@@ -76,6 +76,10 @@ class HrExtension(ModuleExtension):
         # 人事提醒任务聚合注册（转正 09:00 / 合同到期 09:10；接收人未配置时仅日志，
         # 配置存 hr.system_settings）。转正提醒任务也由它登记，此处不要再单独注册——重名会抛错。
         register_reminder_tasks(host.scheduler)
+        # 飞书转正审批结果轮询兜底（15min，事件订阅主路径的补充）
+        from app.modules.hr.probation_scheduled import PROBATION_APPROVAL_SYNC_TASK
+
+        host.scheduler.register_task(PROBATION_APPROVAL_SYNC_TASK)
         # 劳动合同续签流程（公告期扫描 09:05 / 飞书审批结果轮询 15min；
         # 新流程启用后旧合同到期提醒自动退出，开关在 hr_contract.* 配置）
         register_labor_contract_tasks(host.scheduler)

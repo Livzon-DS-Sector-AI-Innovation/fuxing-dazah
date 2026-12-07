@@ -36,6 +36,7 @@ import { downloadBase64File, SOP_CHANGE_TYPE_META } from '@/lib/hr'
 import { useHasPermission } from '@/hooks/hr'
 import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingRecord } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import SopRecordFormModal from './SopRecordFormModal'
 import SopQaGenerateModal from './SopQaGenerateModal'
 import SopMaterialsModal, { randomStats } from './SopMaterialsModal'
@@ -594,6 +595,7 @@ export default function SopMasterClient() {
                 新增登记
               </Button>
             )}
+            <PageGuideButton />
           </Space>
         }
       />

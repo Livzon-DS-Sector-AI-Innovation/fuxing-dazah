@@ -6,9 +6,7 @@ export {
   NEXT_STEP_HINT,
   STEPPER_STAGES,
   clearanceTimingText,
-  renderSmsText,
   signWayLabel,
-  smsStatusMeta,
   stepperIndex,
 } from './offboardingFlow'
 export {

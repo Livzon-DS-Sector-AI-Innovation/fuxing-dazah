@@ -1,11 +1,13 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import {
+  Alert,
   App,
   Button,
   Card,
+  Checkbox,
   DatePicker,
   Form,
   Input,
@@ -18,10 +20,12 @@ import {
   Tooltip,
   Upload,
 } from 'antd'
+import Link from 'next/link'
 import {
   DownloadOutlined,
   BellOutlined,
   FileExcelOutlined,
+  FileTextOutlined,
   BookOutlined,
   UploadOutlined,
   RobotOutlined,
@@ -36,6 +40,8 @@ import {
   fetchDepartmentsAction,
   fetchAllTrainingRoster,
   fetchEmployeeVarieties,
+  fetchFactoryBatches,
+  fetchFactoryLevel1Suggestions,
   fetchTrainingLedgerPages,
   generateTrainingNotification,
   generateTrainingSignInSheet,
@@ -45,15 +51,17 @@ import {
   exportQaRecord,
   saveExamPaper,
   fetchTrainers,
+  previewFactoryLevel1Roster,
   upsertTrainingEvaluation,
   generateAssessmentQuestions,
   fetchQuestionBank,
   exportScoreReport,
   exportQaRecordWithScores,
   exportTrainingAssessmentScores,
+  exportTrainingEvaluation,
 } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr'
-import { useUnsavedConfirm } from '@/hooks/hr'
+import { evaluationStatsIssue, useEvaluationStats, useUnsavedConfirm } from '@/hooks/hr'
 import { moduleMenus, type SubMenuItem } from '@/lib/menu-config'
 import EvaluationPreview from './EvaluationPreview'
 import AssessmentFlow from './AssessmentFlow'
@@ -62,7 +70,25 @@ const TRAINING_METHODS = [
   { value: '面授', label: '面授' },
   { value: '自学', label: '自学' },
   { value: '面授+自学', label: '面授+自学' },
+  { value: '自学+面授', label: '自学+面授' },
 ]
+
+// 年度计划里双模式有「面授+自学」「自学+面授」两种写法，通知页都按双模式处理
+// （面授选日期时间、自学只选日期），否则计划里写「自学+面授」的条目会被当成单模式导出
+const DUAL_TRAINING_METHODS = new Set(['面授+自学', '自学+面授'])
+
+// 一级名单可带出的角色分类（与后端 ROLE_* 常量对应，默认全部）
+const FACTORY_ROLES = ['一级培训师', '部门负责人', '安全员']
+
+// 材料与台账上写的部门：厂级两级培训（受训部门含「厂级」）统一写「厂级」——一级培训是全厂
+// 集中培训，名单来自各部门；主办部门（发起部门）只用于合成一级名单。其余培训就是主办部门。
+const docDepartment = (traineeDepts: string[] | undefined, department?: string) =>
+  traineeDepts?.includes('厂级') ? '厂级' : department || ''
+
+const defaultTimeRange = () => [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')]
+
+// 年度培训计划厂级明细对应的培训执行批次（只用一级名单快照与发起信息）
+type FactoryBatchLite = Awaited<ReturnType<typeof fetchFactoryBatches>>[number]
 
 const ASSESSMENT_METHODS = [
   { value: '笔试', label: '笔试' },
@@ -79,6 +105,11 @@ const TD_LABEL = {
 const NOT_ATTENDEE_STATUSES = new Set(['离职', '待审批', '病假', '产假'])
 const pickTrainees = <T extends { status: string }>(rows: T[] | undefined | null) =>
   (rows || []).filter((e) => !NOT_ATTENDEE_STATUSES.has(e.status))
+// 病假/产假的人不进应出席名单，人数记给效果评估表的「缺席原因」栏（与导出通知按部门统计的口径一致）
+const countLeave = (rows: { status?: string }[] | undefined | null) => ({
+  sick: (rows || []).filter((e) => e.status === '病假').length,
+  maternity: (rows || []).filter((e) => e.status === '产假').length,
+})
 
 /** Check whether an employee already has a dedicated training-ledger menu page (static + DB). */
 async function getExistingLedgerNumbers(): Promise<Set<string>> {
@@ -114,7 +145,8 @@ export default function TrainingNotificationClient() {
   const [form] = Form.useForm()
   const watchedNames = Form.useWatch('employee_names', form) as string[] | undefined
   const watchedTrainingMethod = Form.useWatch('training_method', form)
-  const isDualMode = watchedTrainingMethod === '面授+自学'
+  // 面授+自学 / 自学+面授 都是双模式：面授选日期时间、自学只选日期
+  const isDualMode = !!watchedTrainingMethod && DUAL_TRAINING_METHODS.has(watchedTrainingMethod)
   // 自学没有固定培训时间：不显示时间选择器，表单里残留的时间也不参与导出和课时
   const isSelfStudy = watchedTrainingMethod === '自学'
   // 双模式下面授日期（预览/台账/导出统一取此值；单模式走 time_slots）
@@ -126,8 +158,25 @@ export default function TrainingNotificationClient() {
   const [varieties, setVarieties] = useState<string[]>([])
   const [nameToNumberMap, setNameToNumberMap] = useState<Record<string, string>>({})
   const [nameToDeptMap, setNameToDeptMap] = useState<Record<string, string>>({})
+  // 厂级两级培训：受训部门含「厂级」时名单改取一级合成名单（发起部门全员+勾选部门全员+三角色）
+  const [level1Suggestions, setLevel1Suggestions] = useState<string[]>([])
+  // 从年度计划厂级明细跳转时，这条明细的培训执行批次（一条明细=一场培训）的关联情况
+  const [factoryBatchLink, setFactoryBatchLink] = useState<{
+    status: 'idle' | 'loading' | 'linked' | 'none' | 'failed'
+    batch?: FactoryBatchLite
+  }>({ status: 'idle' })
+  // 下面两份放 ref：loadEmployees 会被早先渲染创建的回调（跳转回填、建议部门加载完）调用，
+  // 那些闭包里的 state 是过期值
+  const level1SuggestionsRef = useRef<string[]>([])
+  // 关联批次的手动补人：改勾选部门/角色重算名单时一并带上，口径与批次快照一致
+  const factoryExtrasRef = useRef<{ employee_number: string; name: string }[]>([])
+  const [level1Loading, setLevel1Loading] = useState(false)
   const [submittingWord, setSubmittingWord] = useState(false)
   const [submittingExcel, setSubmittingExcel] = useState(false)
+  const [submittingEval, setSubmittingEval] = useState(false)
+  // 受训部门名单里的病假/产假人数（评估表「缺席原因」栏用；这些人不进应出席名单）。
+  // 厂级一级培训的名单是合成名单（不含病假/产假），恒为 0
+  const [leaveCounts, setLeaveCounts] = useState({ sick: 0, maternity: 0 })
   const [addingToLedger, setAddingToLedger] = useState(false)
   const [trainerDept, setTrainerDept] = useState<string | undefined>(undefined)
   const [trainerEmployees, setTrainerEmployees] = useState<{ value: string; label: string }[]>([])
@@ -168,66 +217,6 @@ export default function TrainingNotificationClient() {
   const searchParams = useSearchParams()
   const router = useRouter()
 
-  useEffect(() => {
-    fetchDepartmentsAction({ page_size: 100 }).then((res) => {
-      const list = (res.data || []).map((d: any) => ({ value: d.name, label: d.name }))
-      setDepartments(list)
-    })
-  }, [])
-
-  // 从年度计划跳转过来时，自动填入
-  useEffect(() => {
-    const subject = searchParams.get('subject')
-    const dept = searchParams.get('dept')
-    if (!subject) return
-
-    const get = (k: string) => {
-      const v = searchParams.get(k)
-      return v ? decodeURIComponent(v) : undefined
-    }
-
-    const confirmDate = get('confirm_date')
-    const method = get('method')
-    const dateFields: Record<string, any> = {}
-    if (confirmDate) {
-      const d = dayjs(confirmDate)
-      dateFields.time_slots = [{ date: d, time: [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')] }]
-      dateFields.issue_date = d
-    }
-
-    form.setFieldsValue({
-      subject: get('subject'),
-      training_method: method,
-      assessment_method: get('assessment'),
-      location: get('location'),
-      trainer: get('trainer'),
-      department: get('dept'),
-      trainee_departments: get('dept') ? [get('dept')] : undefined,
-      ...dateFields,
-    })
-
-    if (dept) {
-      const deptName = decodeURIComponent(dept)
-      setTrainerDept(deptName)
-      fetchAllTrainingRoster({ department: deptName }).then(res => {
-        const emps = pickTrainees(res.data).map((e: any) => ({
-          value: e.name, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
-          employee_number: e.employee_number,
-        }))
-        setEmployees(emps)
-        setTrainerEmployees(emps)
-        const deptMap2: Record<string, string> = {}
-        emps.forEach((e: any) => { if (e.value) deptMap2[e.value] = deptName })
-        setNameToDeptMap(deptMap2)
-        const map: Record<string, string> = {}
-        emps.forEach((e: any) => { map[e.value] = e.employee_number })
-        setNameToNumberMap(map)
-        // 自动全选为出席受训人员
-        form.setFieldsValue({ employee_names: emps.map((e: any) => e.value) })
-      })
-    }
-  }, [searchParams])
-
   // 培训师：从内训师台账加载
   const loadTrainerEmployees = async (dept: string) => {
     setTrainerDept(dept)
@@ -242,34 +231,17 @@ export default function TrainingNotificationClient() {
     } catch { setTrainerEmployees([]) }
   }
 
-  const loadEmployees = async (depts: string[]) => {
-    if (!depts || depts.length === 0) {
-      setEmployees([])
-      setAllDeptEmployees([])
-      setVarieties([])
-      setNameToNumberMap({})
-      setNameToDeptMap({})
-      form.setFieldsValue({ employee_names: [], variety_filter: [] })
-      return
-    }
-    const allFull: any[] = []
+  // 把一批名单回填为「应出席受训人员」并全选，同时维护 姓名→工号/部门 映射
+  const applyRoster = (activeList: any[]) => {
     const numberMap: Record<string, string> = {}
     const deptMap: Record<string, string> = {}
-    for (const dept of depts) {
-      try {
-        const res = await fetchAllTrainingRoster({ department: dept })
-        // 部门口径由名单接口保证（只认体现部门），这里剔除不可出席状态
-        const activeList = pickTrainees(res.data)
-        allFull.push(...activeList)
-        for (const e of activeList) {
-          if (e.name && e.employee_number) numberMap[e.name] = e.employee_number
-          if (e.name && e.department) deptMap[e.name] = e.department
-        }
-      } catch { /* ignore */ }
+    for (const e of activeList) {
+      if (e.name && e.employee_number) numberMap[e.name] = e.employee_number
+      if (e.name && e.department) deptMap[e.name] = e.department
     }
     // 按「姓名+工号」去重：兼任部门重叠时同一人只保留一条，同名不同工号视为两人
     const dedupeKey = (e: any) => `${e.name}::${e.employee_number || ''}`
-    const uniqueFull = Array.from(new Map(allFull.map((e) => [dedupeKey(e), e])).values())
+    const uniqueFull = Array.from(new Map(activeList.map((e) => [dedupeKey(e), e])).values())
     const uniqueList = uniqueFull.map((e) => ({
       value: e.name,
       label: `${e.name} - ${e.department || ''} (${e.employee_number || ''})`,
@@ -280,7 +252,10 @@ export default function TrainingNotificationClient() {
     setNameToDeptMap(deptMap)
     const names = uniqueList.map((e) => e.value)
     form.setFieldsValue({ employee_names: names, variety_filter: [] })
-    // 加载品种列表：汇总全部受训部门（含兼任部门）的品种
+  }
+
+  // 加载品种列表：汇总全部受训部门（含兼任部门）的品种
+  const loadVarieties = async (depts: string[]) => {
     const varietySet = new Set<string>()
     for (const dept of depts) {
       try {
@@ -290,6 +265,197 @@ export default function TrainingNotificationClient() {
     }
     setVarieties(Array.from(varietySet))
   }
+
+  // 厂级模式默认勾选：把「无在职一级培训师」的建议部门预勾为「全员参加一级培训的部门」，
+  // 与年度培训计划「培训执行」弹窗的默认值一致——这些部门开展不了二级转训，不预勾会被整部门漏掉。
+  // 该字段已有值（来自培训执行批次，或用户改过）时不动。
+  const prefillLevel1AllDepartments = () => {
+    const suggested = level1SuggestionsRef.current
+    if (!suggested.length) return
+    if (form.getFieldValue('level1_all_departments') !== undefined) return
+    form.setFieldsValue({
+      level1_all_departments: suggested.filter((d) => d !== form.getFieldValue('department')),
+    })
+  }
+
+  // 培训日期回填：单模式写首个时段（落款日期同日）；双模式写面授日期与时间，自学日期由用户另选
+  const buildDateFields = (dateStr: string, method?: string): Record<string, any> => {
+    const d = dayjs(dateStr)
+    if (method && DUAL_TRAINING_METHODS.has(method)) {
+      return { face_date: d, face_time: defaultTimeRange() }
+    }
+    return { time_slots: [{ date: d, time: defaultTimeRange() }], issue_date: d }
+  }
+
+  // 从年度计划厂级明细跳转：一条明细=一场培训。名单取这条计划在「培训执行」里发起的批次快照
+  // （含手动补人），与二级转训登记用的是同一份一级名单；还没发起执行时，等用户选定
+  // 主办部门（发起部门）后按规则合成。
+  const loadFactoryFromPlan = async (planItemId?: string) => {
+    if (!planItemId) {
+      setFactoryBatchLink({ status: 'none' })
+      loadEmployees(['厂级'])
+      return
+    }
+    setFactoryBatchLink({ status: 'loading' })
+    let batch: FactoryBatchLite | undefined
+    let failed = false
+    try {
+      batch = (await fetchFactoryBatches({ plan_item_id: planItemId }))[0]
+    } catch {
+      failed = true
+      message.warning('读取本条计划的培训执行批次失败，改为按规则合成一级名单')
+    }
+    factoryExtrasRef.current = batch?.level1_extras || []
+    setFactoryBatchLink({ status: batch ? 'linked' : failed ? 'failed' : 'none', batch })
+    if (!batch) {
+      loadEmployees(['厂级'])
+      return
+    }
+    form.setFieldsValue({
+      department: batch.initiator_department,
+      level1_all_departments: batch.level1_all_departments || [],
+      include_roles: batch.level1_include_roles || FACTORY_ROLES,
+      // 主题/日期以批次为准：发起执行时可在计划的基础上改过
+      ...(batch.subject ? { subject: batch.subject } : {}),
+      ...(batch.level1_date
+        ? buildDateFields(batch.level1_date, form.getFieldValue('training_method'))
+        : {}),
+    })
+    // 快照已按工号去重并剔除不可出席状态；补 status 字段以复用下游逻辑
+    applyRoster((batch.level1_roster || []).map((e) => ({ ...e, status: '在职' })))
+    loadVarieties(['厂级'])
+  }
+
+  const loadEmployees = async (depts: string[]) => {
+    if (!depts || depts.length === 0) {
+      setEmployees([])
+      setAllDeptEmployees([])
+      setVarieties([])
+      setNameToNumberMap({})
+      setNameToDeptMap({})
+      setLeaveCounts({ sick: 0, maternity: 0 })
+      form.setFieldsValue({ employee_names: [], variety_filter: [] })
+      return
+    }
+    // 厂级两级培训：不取全厂一次性名单，改取一级合成名单
+    // （发起部门全员 + 勾选「全员参加一级」部门全员 + 一级培训师/部门负责人/安全员，后端按工号去重）
+    if (depts.includes('厂级')) {
+      // 首次进入厂级模式先把建议部门预勾上，再按勾选合成
+      prefillLevel1AllDepartments()
+      const initiator = form.getFieldValue('department')
+      // 一级合成名单已剔除病假/产假（与导出通知按名单工号统计的口径一致）：评估表上这两项是 0
+      setLeaveCounts({ sick: 0, maternity: 0 })
+      if (!initiator) {
+        message.warning('厂级培训请先选择主办部门（发起部门），再加载一级名单')
+        applyRoster([])
+        return
+      }
+      setLevel1Loading(true)
+      try {
+        const res = await previewFactoryLevel1Roster({
+          initiator_department: initiator,
+          level1_all_departments: form.getFieldValue('level1_all_departments') || [],
+          include_roles: form.getFieldValue('include_roles') ?? null,
+          // 关联了培训执行批次时带上批次的手动补人，改勾选重算后名单口径仍与批次一致
+          extras: factoryExtrasRef.current,
+        })
+        // 后端已按工号去重并剔除离职/病假等不可出席状态；再补 status 字段以复用下游逻辑
+        applyRoster(res.rows.map((e) => ({ ...e, status: '在职' })))
+        if (res.warnings.length) {
+          message.warning(`一级名单合成有 ${res.warnings.length} 条提示，请在年度培训计划的厂级培训执行页核对`)
+        }
+      } catch (err: any) {
+        message.error(err.message || '合成一级名单失败')
+        applyRoster([])
+      } finally {
+        setLevel1Loading(false)
+      }
+    } else {
+      const allFull: any[] = []
+      const leave = { sick: 0, maternity: 0 }
+      for (const dept of depts) {
+        try {
+          const res = await fetchAllTrainingRoster({ department: dept })
+          // 部门口径由名单接口保证（只认体现部门），这里剔除不可出席状态
+          allFull.push(...pickTrainees(res.data))
+          const l = countLeave(res.data)
+          leave.sick += l.sick
+          leave.maternity += l.maternity
+        } catch { /* ignore */ }
+      }
+      setLeaveCounts(leave)
+      applyRoster(allFull)
+    }
+    await loadVarieties(depts)
+  }
+
+  useEffect(() => {
+    fetchDepartmentsAction({ page_size: 100 }).then((res) => {
+      const list = (res.data || []).map((d: any) => ({ value: d.name, label: d.name }))
+      setDepartments(list)
+    })
+    fetchFactoryLevel1Suggestions()
+      .then((res) => {
+        const list = res.suggested_departments || []
+        level1SuggestionsRef.current = list
+        setLevel1Suggestions(list)
+        // 建议部门到了才勾得上：此时已在厂级模式、且「全员参加一级的部门」还没设过的话补上默认勾选
+        prefillLevel1AllDepartments()
+      })
+      .catch(() => { /* 建议加载失败不阻塞 */ })
+  }, [])
+
+  // 从年度计划跳转过来时，自动填入
+  useEffect(() => {
+    const subject = searchParams.get('subject')
+    if (!subject) return
+
+    const get = (k: string) => {
+      const v = searchParams.get(k)
+      return v ? decodeURIComponent(v) : undefined
+    }
+
+    const confirmDate = get('confirm_date')
+    const method = get('method')
+    const deptName = get('dept')
+
+    form.setFieldsValue({
+      subject: get('subject'),
+      training_method: method,
+      assessment_method: get('assessment'),
+      location: get('location'),
+      trainer: get('trainer'),
+      // 厂级计划的主办部门（发起部门）取自培训执行批次或由用户选定——「厂级」不是部门，不能填在这里
+      department: deptName === '厂级' ? undefined : deptName,
+      trainee_departments: deptName ? [deptName] : undefined,
+      ...(confirmDate ? buildDateFields(confirmDate, method) : {}),
+    })
+
+    if (!deptName) return
+    if (deptName === '厂级') {
+      // 厂级计划：名单取这条计划在「培训执行」发起的批次，没有批次再按规则合成
+      setTimeout(() => { loadFactoryFromPlan(searchParams.get('plan_item_id') ?? undefined) }, 0)
+      return
+    }
+    setTrainerDept(deptName)
+    fetchAllTrainingRoster({ department: deptName }).then(res => {
+      const emps = pickTrainees(res.data).map((e: any) => ({
+        value: e.name, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
+        employee_number: e.employee_number,
+      }))
+      setEmployees(emps)
+      setTrainerEmployees(emps)
+      setLeaveCounts(countLeave(res.data))
+      const deptMap2: Record<string, string> = {}
+      emps.forEach((e: any) => { if (e.value) deptMap2[e.value] = deptName })
+      setNameToDeptMap(deptMap2)
+      const map: Record<string, string> = {}
+      emps.forEach((e: any) => { map[e.value] = e.employee_number })
+      setNameToNumberMap(map)
+      // 自动全选为出席受训人员
+      form.setFieldsValue({ employee_names: emps.map((e: any) => e.value) })
+    })
+  }, [searchParams])
 
   const buildTimeFields = (values: any) => {
     if (isDualMode) {
@@ -322,8 +488,13 @@ export default function TrainingNotificationClient() {
 
     setSubmittingWord(true)
     try {
+      // 厂级一级培训：培训对象写「厂级」一级培训参训人员（材料上不写主办部门）；病假/产假按当前合成名单统计（工号口径）
+      const isFactoryLevel = traineeDepts.includes('厂级')
+      const employeeNumbers = (values.employee_names || [])
+        .map((n: string) => nameToNumberMap[n])
+        .filter(Boolean)
       const payload = {
-        department: values.department,
+        department: docDepartment(traineeDepts, values.department),
         training_date: firstDate ? firstDate.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
         subject: values.subject,
         ...buildTimeFields(values),
@@ -336,7 +507,14 @@ export default function TrainingNotificationClient() {
         trainee_names: (values.employee_names && values.employee_names.length)
           ? values.employee_names
           : traineeDepts,
-        issuer_department: values.issuer_department || values.department,
+        ...(isFactoryLevel
+          ? {
+              trainee_group: '一级培训参训人员',
+              employee_numbers: employeeNumbers.length ? employeeNumbers : undefined,
+            }
+          : {}),
+        // 落款默认同培训部门（厂级培训即「厂级」），可在「落款部门」另选
+        issuer_department: values.issuer_department || docDepartment(traineeDepts, values.department),
         issue_date: values.issue_date
           ? values.issue_date.format('YYYY-MM-DD')
           : (firstDate ? firstDate.format('YYYY-MM-DD') : undefined),
@@ -365,10 +543,15 @@ export default function TrainingNotificationClient() {
         : (firstDate ? firstDate.format('YYYY-MM-DD') : '')
       if (!trainDate) throw new Error('请选择培训日期')
       const topic = [values.subject, values.content].filter(Boolean).join(' ')
+      // 厂级一级培训：培训对象写「厂级」一级培训参训人员；病假/产假按当前合成名单统计（工号口径）
+      const isFactoryLevel = traineeDepts.includes('厂级')
+      const employeeNumbers = (values.employee_names || [])
+        .map((n: string) => nameToNumberMap[n])
+        .filter(Boolean)
       const payload = {
         training_date: trainDate,
         ...buildTimeFields(values),
-        department: traineeDepts[0] || values.department,
+        department: docDepartment(traineeDepts, values.department),
         topic,
         instructor: values.trainer,
         location: values.location,
@@ -376,6 +559,8 @@ export default function TrainingNotificationClient() {
         assessment_method: values.assessment_method,
         employee_names: values.employee_names || [],
         employee_departments: values.employee_names?.length ? Object.fromEntries(values.employee_names.map((n: string) => [n, nameToDeptMap[n] || ''])) : {},
+        ...(isFactoryLevel ? { trainee_group: '一级培训参训人员' } : {}),
+        ...(isFactoryLevel && employeeNumbers.length ? { employee_numbers: employeeNumbers } : {}),
       }
       const r = await generateTrainingSignInSheet(payload)
       downloadBase64File(r.base64, r.filename || '培训签到表.docx')
@@ -488,7 +673,8 @@ export default function TrainingNotificationClient() {
         setAddingToLedger(true)
         try {
           const method = values.training_method || ''
-          const department = values.department || ''
+          // 台账与评估补录里的培训部门同材料口径（厂级两级培训记「厂级」）
+          const department = docDepartment(values.trainee_departments, values.department)
           const trainerVal = values.trainer || ''
           const trainerFull = trainerVal
             ? `${department}/${trainerVal}`
@@ -642,7 +828,7 @@ export default function TrainingNotificationClient() {
         training_content: [values.subject, values.content].filter(Boolean).join(' - '),
         training_date: firstDate ? firstDate.format('YYYY-MM-DD') : '',
         training_method: values.training_method || '问答',
-        training_department: values.department || '',
+        training_department: docDepartment(values.trainee_departments, values.department),
         questions: qs,
         trainee_names: values.employee_names || [],
       })
@@ -666,6 +852,10 @@ export default function TrainingNotificationClient() {
   const trainerValue = trainerWatch || ''
 
   const traineeDepts: string[] = Form.useWatch('trainee_departments', form) || []
+  // 从年度计划厂级明细跳转带来的计划/明细 ID：计划 ID 让「去厂级板块」跳回这条计划，
+  // 明细 ID 用于区分「本条计划还没发起执行」的提示
+  const factoryPlanId = searchParams.get('plan_id')
+  const factoryPlanItemId = searchParams.get('plan_item_id')
   // 受训部门补「厂级」选项：厂级培训取全厂名单（后端名单/品种/请假人数接口对「厂级」不下发部门过滤）
   const traineeDeptOptions = [
     ...departments.filter((d) => d.value !== '厂级'),
@@ -675,7 +865,14 @@ export default function TrainingNotificationClient() {
   const timeSlotsValue: Array<{ date: any; time: any }> = Form.useWatch('time_slots', form) || []
   const locationValue = formValues?.location || ''
   const contentValue = formValues?.content || ''
-  const issuerValue = formValues?.issuer_department || deptValue
+  const issuerValue = formValues?.issuer_department || docDepartment(traineeDepts, deptValue)
+  // 页面预览的培训对象，与导出同口径：厂级两级培训写「厂级」一级培训参训人员（人数），
+  // 其余培训沿用「受训部门」全体成员
+  const previewTraineeText = traineeDepts.includes('厂级')
+    ? `「厂级」一级培训参训人员（${previewNames.length}人）`
+    : traineeDepts.length
+      ? traineeDepts.map((d) => `「${d}」全体成员`).join('、')
+      : `「${deptValue}」全体成员`
   const firstSlotDate = isDualMode ? (watchedFaceDate || null) : (timeSlotsValue?.[0]?.date || null)
   const issueDateValue = formValues?.issue_date || firstSlotDate
 
@@ -741,6 +938,57 @@ export default function TrainingNotificationClient() {
       : ''
   const evalDurationHours = evalHourCount
 
+  // 效果评估表的统计：名单人员默认全部实到（优秀/合格按比例预填），可在预览上方改、可清空
+  const [evalStats, setEvalStats] = useEvaluationStats(previewNames)
+  const evalIssue = evaluationStatsIssue(evalStats, previewNames.length)
+
+  // 导出效果评估表 Word：内容与页面预览一致（统计原样写入；病假/产假是名单外人数，不占应到）
+  const handleExportEvaluation = async () => {
+    if (previewNames.length === 0) return message.warning('请先选择出席受训人员')
+    if (!topicStr) return message.warning('请先填写培训主题')
+    if (!firstSlotDate) return message.warning('请先选择培训日期')
+    if (evalIssue) return message.warning(evalIssue)
+    setSubmittingEval(true)
+    try {
+      const values = form.getFieldsValue()
+      const traineeDepts: string[] = values.trainee_departments || []
+      const count = previewNames.length
+      const r = await exportTrainingEvaluation({
+        // 模板的「培训内容」= 主题 + 培训内容（与预览同一写法）；生成器字段上限 256 字，超长截断
+        subject: topicStr.slice(0, 256),
+        training_date: firstSlotDate.format('YYYY-MM-DD'),
+        duration_hours: evalDurationHours || undefined,
+        training_method: values.training_method || undefined,
+        trainer: values.trainer || undefined,
+        assessment_method: values.assessment_method || undefined,
+        trainee_names: previewNames,
+        department: docDepartment(traineeDepts, values.department) || undefined,
+        ...(traineeDepts.includes('厂级') ? { trainee_group: '一级培训参训人员' } : {}),
+        expected_count: count,
+        sick_leave: leaveCounts.sick,
+        maternity_leave: leaveCounts.maternity,
+        ...(evalStats
+          ? {
+              actual_count: evalStats.actual_count,
+              exam_count: evalStats.exam_count,
+              excellent_count: evalStats.excellent_count,
+              qualified_count: evalStats.qualified_count,
+              unqualified_count: 0,
+              personal_leave: Math.max(count - evalStats.actual_count, 0),
+              participation_rate: `${Math.round((evalStats.actual_count / count) * 100)}%`,
+              pass_rate: evalStats.exam_count > 0 ? '100%' : undefined,
+            }
+          : {}),
+      })
+      downloadBase64File(r.base64, r.filename || '培训效果评估表.docx')
+      message.success('培训效果评估表已生成')
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '生成失败')
+    } finally {
+      setSubmittingEval(false)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <Card title="填写培训通知">
@@ -758,6 +1006,12 @@ export default function TrainingNotificationClient() {
                 className="w-full"
                 onChange={async (dept: string) => {
                   if (!dept) return
+                  // 厂级模式：受训部门勾选保持不动，名单随发起部门重新合成
+                  const currentDepts: string[] = form.getFieldValue('trainee_departments') || []
+                  if (currentDepts.includes('厂级')) {
+                    await loadEmployees(currentDepts)
+                    return
+                  }
                   // 自动加载该部门员工作为受训人员
                   try {
                     const res = await fetchAllTrainingRoster({ department: dept })
@@ -767,6 +1021,7 @@ export default function TrainingNotificationClient() {
                     }))
                     setEmployees(emps)
                     setTrainerEmployees(emps)
+                    setLeaveCounts(countLeave(res.data))
                     const map: Record<string, string> = {}
                     const dmap: Record<string, string> = {}
                     emps.forEach((e: any) => { map[e.value] = e.employee_number; dmap[e.value] = e.department || dept })
@@ -820,7 +1075,7 @@ export default function TrainingNotificationClient() {
                     <DatePicker placeholder="选择自学日期" style={{ width: 160 }} />
                   </Form.Item>
                 </Space>
-                <p className="text-xs text-gray-400">面授+自学模式：面授选择日期时间，自学只选日期，课时按面授时间计算</p>
+                <p className="text-xs text-gray-400">面授+自学 / 自学+面授：面授选择日期时间，自学只选日期，课时按面授时间计算</p>
               </div>
             ) : (
               <Form.List name="time_slots" initialValue={[{ date: null, time: [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')] }]}>
@@ -972,6 +1227,83 @@ export default function TrainingNotificationClient() {
             />
           </Form.Item>
 
+          {traineeDepts.includes('厂级') && (
+            <>
+              <Alert
+                className="mb-4"
+                type="info"
+                showIcon
+                title="厂级培训按两级开展：本次导出为一级培训材料（发起部门与勾选部门全员 + 一级培训师/部门负责人/安全员，按工号去重）；其余部门由一级培训师回部门转训，转训名单在年度培训计划的厂级板块培训执行页登记。"
+                action={
+                  <Link href={factoryPlanId ? `/hr/training/annual-plan?id=${encodeURIComponent(factoryPlanId)}` : '/hr/training/annual-plan'}>
+                    <Button size="small">去厂级板块</Button>
+                  </Link>
+                }
+              />
+              {factoryBatchLink.status === 'linked' && factoryBatchLink.batch && (
+                <Alert
+                  className="mb-4"
+                  type="success"
+                  showIcon
+                  title={`名单取自本条计划在「培训执行」发起的批次：主办部门「${factoryBatchLink.batch.initiator_department}」一级培训参训人员 ${(factoryBatchLink.batch.level1_roster || []).length} 人${factoryBatchLink.batch.level1_extras?.length ? `（含手动补充 ${factoryBatchLink.batch.level1_extras.length} 人）` : ''}。调整下方勾选会按批次同一口径重新合成。`}
+                />
+              )}
+              {factoryBatchLink.status !== 'linked' && !deptValue && (
+                <Alert
+                  className="mb-4"
+                  type="warning"
+                  showIcon
+                  title={
+                    factoryBatchLink.status === 'failed'
+                      ? '读取本条计划的培训执行批次失败：请先选择主办部门（发起部门），系统按规则合成一级名单。'
+                      : factoryBatchLink.status === 'none' && factoryPlanItemId
+                        ? '本条计划还没有在「培训执行」里发起执行：请先选择主办部门（发起部门），系统按规则合成一级名单。建议先到年度培训计划厂级板块发起执行，让通知名单与二级转训登记用同一份一级名单。'
+                        : '请先选择主办部门（发起部门），系统按规则合成一级培训名单。'
+                  }
+                />
+              )}
+              <Form.Item
+                name="include_roles"
+                label="一级名单带出的角色"
+                initialValue={['一级培训师', '部门负责人', '安全员']}
+                className="mb-4"
+              >
+                <Checkbox.Group
+                  options={['一级培训师', '部门负责人', '安全员'].map((r) => ({ label: r, value: r }))}
+                  onChange={() => {
+                    const depts: string[] = form.getFieldValue('trainee_departments') || []
+                    if (depts.includes('厂级')) loadEmployees(depts)
+                  }}
+                />
+              </Form.Item>
+              <Form.Item
+                name="level1_all_departments"
+                label="全员参加一级培训的部门（其余部门走二级转训）"
+                tooltip="已预勾「无在职一级培训师」的部门（无法开展二级转训），可手动调整；调整后名单自动重新合成"
+              >
+                <Select
+                  mode="multiple"
+                  showSearch
+                  optionFilterProp="label"
+                  loading={level1Loading}
+                  placeholder="选择全员集中参加一级培训的部门"
+                  options={departments
+                    .filter((d) => d.value !== '厂级')
+                    .map((d) => ({
+                      label: level1Suggestions.includes(d.value) ? `${d.label}（建议）` : d.label,
+                      value: d.value,
+                    }))}
+                  className="w-full"
+                  onChange={(vals: string[]) => {
+                    // 勾选变化 → 一级名单需要重新合成
+                    const depts: string[] = form.getFieldValue('trainee_departments') || []
+                    if (depts.includes('厂级')) loadEmployees(depts)
+                  }}
+                />
+              </Form.Item>
+            </>
+          )}
+
           <Form.Item
             name="variety_filter"
             label="品种关键词筛选（可选，多选）"
@@ -1040,6 +1372,13 @@ export default function TrainingNotificationClient() {
                 导出签到表
               </Button>
               <Button
+                icon={<FileTextOutlined />}
+                onClick={handleExportEvaluation}
+                loading={submittingEval}
+              >
+                导出效果评估表
+              </Button>
+              <Button
                 icon={<FormOutlined />}
                 onClick={() => {
                   if (!subjectValue) return message.warning('请先填写培训主题')
@@ -1067,7 +1406,7 @@ export default function TrainingNotificationClient() {
         <Card title="考核矩阵（选题 → 录成绩 → 同步台账）" className="mt-4">
           <AssessmentFlow
             subject={subjectValue}
-            department={deptValue}
+            department={docDepartment(traineeDepts, deptValue)}
             trainingDate={
               firstSlotDate ? firstSlotDate.format('YYYY-MM-DD') : ''
             }
@@ -1138,9 +1477,7 @@ export default function TrainingNotificationClient() {
                       培训对象<br /><span className="text-xs font-normal">Trainees</span>
                     </td>
                     <td className="border border-gray-700 p-2" colSpan={3}>
-                      {traineeDepts.length
-                        ? traineeDepts.map((d) => `「${d}」全体成员`).join('、')
-                        : `「${deptValue}」全体成员`}
+                      {previewTraineeText}
                     </td>
                   </tr>
                   {/* 培训地点 */}
@@ -1238,9 +1575,7 @@ export default function TrainingNotificationClient() {
                           培训对象<br /><span className="text-xs font-normal">Trainees</span>
                         </td>
                         <td className="border border-gray-700 p-2">
-                          {traineeDepts.length
-                            ? traineeDepts.map((d) => `「${d}」全体成员`).join('、')
-                            : `「${deptValue}」全体成员`}
+                          {previewTraineeText}
                         </td>
                         <td className="border border-gray-700 p-2 font-bold bg-gray-50">
                           培训方式<br /><span className="text-xs font-normal">Training method</span>
@@ -1333,6 +1668,8 @@ export default function TrainingNotificationClient() {
               assessmentMethodValue={assessmentMethodValue} deptValue={deptValue}
               traineeDepts={traineeDepts} previewNames={previewNames}
               evalDurationHours={evalDurationHours}
+              sickLeave={leaveCounts.sick} maternityLeave={leaveCounts.maternity}
+              stats={evalStats} onChange={setEvalStats} issue={evalIssue}
             />
           </Card>
         </div>
@@ -1565,7 +1902,7 @@ export default function TrainingNotificationClient() {
                       const questions = (assessmentQuestions?.questions || []).map((q: any) => ({ type: q.type || 'choice', question: q.question || q.content || '', options: q.options || [], answer: q.answer || '', score: q.score || 5 }))
                       const counts: Record<string, number> = {}
                       questions.forEach((q: any) => { counts[q.type] = (counts[q.type] || 0) + 1 })
-                      await saveExamPaper({ subject: [v.subject, v.content].filter(Boolean).join(' - ') || '笔试试卷', department: v.department || undefined, training_date: getTrainingDate(v), training_method: v.training_method, questions, full_score: assessmentQuestions?.total_score || 100, choice_count: counts.choice || 0, true_false_count: counts.true_false || 0, multi_choice_count: counts.multi_choice || 0, fill_blank_count: counts.fill_blank || 0 })
+                      await saveExamPaper({ subject: [v.subject, v.content].filter(Boolean).join(' - ') || '笔试试卷', department: docDepartment(v.trainee_departments, v.department) || undefined, training_date: getTrainingDate(v), training_method: v.training_method, questions, full_score: assessmentQuestions?.total_score || 100, choice_count: counts.choice || 0, true_false_count: counts.true_false || 0, multi_choice_count: counts.multi_choice || 0, fill_blank_count: counts.fill_blank || 0 })
                       message.success('考卷已保存，可在资料下载中查看')
                     } catch (err: any) { message.error(err.message || '保存考卷失败') }
                     finally { setAssessmentBusy(false) }
@@ -1579,13 +1916,13 @@ export default function TrainingNotificationClient() {
                   const maxScore = questions.reduce((s: number, q: any) => s + (q.score || 0), 0)
                   const scores = traineeNames.map((name: string) => {
                     const data = traineeScoreMap[name] || { wrongIndices: [], score: maxScore }
-                    return { name, department: nameToDeptMap[name] || v.department || '', wrong_questions: data.wrongIndices, total_score: maxScore - data.wrongIndices.reduce((s: number, i: number) => s + (questions[i]?.score || 0), 0) }
+                    return { name, department: nameToDeptMap[name] || docDepartment(v.trainee_departments, v.department), wrong_questions: data.wrongIndices, total_score: maxScore - data.wrongIndices.reduce((s: number, i: number) => s + (questions[i]?.score || 0), 0) }
                   })
                   try {
                     const r = await exportScoreReport({
                       training_content: [v.subject, v.content].filter(Boolean).join(' - '),
                       training_date: getTrainingDate(v) || '',
-                      training_department: v.department || '',
+                      training_department: docDepartment(v.trainee_departments, v.department),
                       scores_json: JSON.stringify(scores),
                     })
                     downloadBase64File(r.base64, r.filename)
@@ -1609,7 +1946,7 @@ export default function TrainingNotificationClient() {
                       training_content: [v.subject, v.content].filter(Boolean).join(' - '),
                       training_date: getTrainingDate(v) || '',
                       training_method: v.training_method || '问答',
-                      training_department: v.department || '',
+                      training_department: docDepartment(v.trainee_departments, v.department),
                       questions_json: JSON.stringify(questions),
                       trainee_names_json: JSON.stringify(traineeNames),
                       scores_json: JSON.stringify(scores),
@@ -1703,6 +2040,10 @@ export default function TrainingNotificationClient() {
             left: 0;
             top: 0;
             width: 100%;
+          }
+          /* 评估表统计的工具条只在工作页面显示，打印/另存 PDF 时不带 */
+          .eval-stats-editor {
+            display: none !important;
           }
           .ant-card-head {
             border-bottom: 1px solid #000 !important;

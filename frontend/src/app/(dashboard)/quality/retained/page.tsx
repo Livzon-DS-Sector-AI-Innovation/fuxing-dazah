@@ -1,20 +1,19 @@
-'use client'
+import { PageHeading } from '@/components/shared/PageHeading'
+import { PageGuideButton } from '@/components/quality/shared/PageGuideButton'
+import RetainedSamples from '@/components/quality/retained/RetainedSamples'
 
-import { Typography } from 'antd'
-import { RetainedSamples } from '@/components/quality'
-
-const { Title, Paragraph } = Typography
+// 保持按请求渲染：页面里有按当前日期渲染的内容，构建期静态化会与浏览器水合结果不一致
+export const dynamic = 'force-dynamic'
 
 export default function RetainedPage() {
   return (
-    <div className="space-y-4">
-      <div>
-        <Title level={3}>留样台账</Title>
-        <Paragraph type="secondary">
-          成品/物料批留样登记：记录留样量、贮存位置与销毁到期日；到期前系统在飞书群每日提醒，销毁需双人确认登记。也可在飞书发「留样 批号 X 量 N 柜 A 到期 YYYY-MM-DD」手机登记。
-        </Paragraph>
-      </div>
+    <>
+      <PageHeading
+        title="留样台账"
+        subtitle="成品 / 物料批留样登记：记录留样量、贮存位置与销毁到期日，到期提醒、销毁双人确认。"
+        actions={<PageGuideButton />}
+      />
       <RetainedSamples />
-    </div>
+    </>
   )
 }

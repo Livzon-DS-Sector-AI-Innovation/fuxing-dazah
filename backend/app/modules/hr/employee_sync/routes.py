@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.exceptions import ForbiddenException
 from app.core.response import success_response
 from app.modules.hr.deps import (
     HrAccessContext,
@@ -20,11 +21,18 @@ from app.modules.hr.deps import (
     require_hr_basic,
 )
 from app.modules.hr.employee_sync.bitable_client import clean_app_token, clean_table_id
-from app.modules.hr.employee_sync.config import load_config
+from app.modules.hr.employee_sync.config import (
+    ROSTER_FOLLOWABLE_FIELDS,
+    load_config,
+    load_roster_follow_config,
+    parse_roster_follow_config,
+    save_roster_follow_config,
+)
 from app.modules.hr.employee_sync.service import (
     EmployeeSyncService,
     SyncInProgressError,
     config_payload,
+    roster_follow_payload,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,6 +40,12 @@ logger = logging.getLogger(__name__)
 # 管理动作统一权限；读取状态仅要求 HR 访问（员工档案页要给普通用户显示同步条）
 router = APIRouter(prefix="/employee-sync", tags=["HR-员工档案同步"])
 _MANAGE = Depends(require_hr_access("hr:settings:manage"))
+
+
+def _require_full_scope(ctx: HrAccessContext) -> None:
+    """跟随规则全局生效（影响全公司名单），仅全量数据权限可读写。"""
+    if not ctx.is_unrestricted:
+        raise ForbiddenException("数据范围限制：名单跟随规则影响全公司，仅全量数据权限可配置")
 
 # 名单分页上限：选人/通知等场景按部门取全员且无翻页 UI，放宽到 500
 # （当前全员 1300+，按部门筛选远小于该值；前端取全量另有翻页循环兜底）
@@ -109,18 +123,23 @@ async def get_training_roster(
 
     身份证/学校/专业/出生/联系方式等个人敏感字段在这里根本不存在。
     按用户数据范围过滤（与员工档案共用「用户多部门访问授权」）；meta 带
-    scoped_departments 供前端收敛部门页签（null=不受限）。
+    scoped_departments 供前端收敛部门页签（null=不受限），follow_fields 为
+    已设为跟随档案的字段、followable_fields 为可跟随的字段范围，行上的
+    follow_mode 为按人例外（编辑弹窗据此判定哪些字段置只读）。
     """
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
+    follow_cfg = await load_roster_follow_config(session)
     rows, total = await service.training_roster(
         department=department, keyword=keyword,
         page=max(page, 1), page_size=min(max(page_size, 1), _ROSTER_PAGE_SIZE_CAP),
-        scoped_departments=scoped,
+        scoped_departments=scoped, follow_cfg=follow_cfg,
     )
     return success_response(data=rows, meta={
         "total": total, "page": page, "page_size": page_size,
         "scoped_departments": sorted(scoped) if scoped is not None else None,
+        "follow_fields": sorted(follow_cfg.fields),
+        "followable_fields": list(ROSTER_FOLLOWABLE_FIELDS),
     })
 
 
@@ -186,6 +205,70 @@ async def export_training_roster(
     )
 
 
+# 跟随规则路由必须注册在 PUT /training-roster/{employee_number} 之前：
+# 否则 "follow-config" 会被当成工号匹配走（FastAPI 按注册顺序取首个命中）
+class RosterFollowConfigInput(BaseModel):
+    """名单跟随档案规则入参（apply=false 只预览影响，不保存）。
+
+    member_modes/department_modes 为必填：缺省为空的"方便写法"会把整份
+    例外清单当成全量替换静默清空（脚本/旧客户端按 OpenAPI 只传 fields 时），
+    规则覆盖不可恢复，因此必须显式传完整映射（清空例外就传空 dict）。
+    """
+
+    fields: list[str] = Field(
+        default_factory=list, description="全局跟随档案的字段名（ORM 属性名）",
+    )
+    member_modes: dict[str, str] = Field(
+        ..., description="按工号的例外：follow=全部跟随档案 / manual=全部手动（人员状态仍跟随）",
+    )
+    department_modes: dict[str, str] = Field(
+        ..., description="按员工档案体现部门的例外（对整个部门生效，低于人员例外）：follow / manual",
+    )
+    apply: bool = Field(False, description="true=保存并立即应用；false=只预览影响")
+
+
+@router.get("/training-roster/follow-config", summary="培训人员名单跟随档案规则")
+async def get_roster_follow_config(
+    session: AsyncSession = Depends(get_db),
+    ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
+) -> JSONResponse:
+    """名单字段的跟随规则：全局字段 + 部门例外 + 按工号例外 + 可选部门清单与候选项。
+
+    规则全局生效（影响全公司名单，含部门人数与例外人员姓名），仅全量数据权限可读。
+    """
+    _require_full_scope(ctx)
+    cfg = await load_roster_follow_config(session)
+    return success_response(data=await roster_follow_payload(session, cfg))
+
+
+@router.put(
+    "/training-roster/follow-config",
+    summary="保存名单跟随档案规则（先预览影响，确认后保存并立即应用）",
+)
+async def save_roster_follow_config_route(
+    payload: RosterFollowConfigInput,
+    session: AsyncSession = Depends(get_db),
+    ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
+) -> JSONResponse:
+    """apply=false 只返回预览统计不落库；apply=true 保存规则并立即按规则覆盖一遍。"""
+    _require_full_scope(ctx)
+    try:
+        cfg = parse_roster_follow_config(
+            payload.fields, payload.member_modes, payload.department_modes,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    service = EmployeeSyncService(session)
+    if payload.apply:
+        await save_roster_follow_config(session, cfg)
+    stats = await service.sync_roster_follow_fields(cfg, dry_run=not payload.apply)
+    if payload.apply:
+        await session.commit()
+    data = {**await roster_follow_payload(session, cfg), "preview": stats}
+    message = "规则已保存并生效" if payload.apply else "预览完成（未保存）"
+    return success_response(data=data, message=message)
+
+
 class TrainingRosterUpdateInput(BaseModel):
     """名单编辑入参（仅白名单字段；工号不可改）。"""
 
@@ -229,9 +312,15 @@ async def update_training_roster(
     """编辑名单条目（编辑结果不被员工档案同步覆盖；受限用户仅可编辑授权部门）。"""
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
+    data = payload.model_dump(exclude_unset=True)
+    # 姓名/体现部门/职位是名单 NOT NULL 列：前端把空串转成 null，直接写库会 500
+    # （NotNullViolation 且整笔更新回滚），在这里拦成带字段名的 400
+    for field, label in (("name", "姓名"), ("department", "体现部门"), ("position", "职位")):
+        if field in data and not str(data.get(field) or "").strip():
+            raise HTTPException(400, f"{label}不能为空")
     try:
         await service.update_roster_entry(
-            employee_number, payload.model_dump(exclude_unset=True),
+            employee_number, data,
             scoped_departments=scoped, updated_by=hr_scope.user.id,
         )
     except ValueError as exc:

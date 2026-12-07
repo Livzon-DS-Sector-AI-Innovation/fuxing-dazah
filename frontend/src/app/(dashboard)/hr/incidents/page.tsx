@@ -1,6 +1,7 @@
 'use client'
 
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { IncidentLedger } from '@/components/hr'
 
 export default function IncidentsPage() {
@@ -10,6 +11,7 @@ export default function IncidentsPage() {
       <PageHeader
         title="工伤/纠纷台账"
         description="工伤与劳动纠纷记录维护（人力看板「用工风险」指标数据源），支持按类型筛选、状态跟踪（处理中/已结案）。"
+        actions={<PageGuideButton />}
       />
       <IncidentLedger />
     </div>

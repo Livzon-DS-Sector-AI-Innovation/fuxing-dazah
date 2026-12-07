@@ -147,10 +147,10 @@ async def issue_certificate(
 
 async def resend_delivery(
     db: AsyncSession, case: OffboardingCase, *,
-    mail_recipient: str | None = None, sms_phone: str | None = None,
+    mail_recipient: str | None = None,
     user_id: UUID | None = None,
 ) -> tuple[OffboardingCase, str]:
-    """送达阶段补发：传邮箱重发邮件（附证明 PDF）；传手机号登记短信已人工发送。
+    """送达阶段补发：传邮箱重发邮件（附证明 PDF）。
 
     返回 (case, 没办成的事)。
     """
@@ -166,33 +166,9 @@ async def resend_delivery(
         case.mail_status = result.status
         if not result.ok:
             notes.append(f"邮件发送失败：{result.error or '未知原因'}")
-    if sms_phone:
-        _mark_sms_sent(case, phone=sms_phone)
     case.updated_by = user_id
     await db.commit()
     return await refetch(db, case.id), "；".join(notes)
-
-
-def _mark_sms_sent(case: OffboardingCase, *, phone: str) -> None:
-    """短信发送留痕：接收号码 + 发送时间（通道未接服务商，由 HR 人工发出后登记）。"""
-    case.sms_phone = phone.strip()[:32]
-    case.sms_status = "manual"
-    case.sms_sent_at = now()
-
-
-async def register_sms_sent(
-    db: AsyncSession, case: OffboardingCase, *, phone: str, user_id: UUID | None = None,
-) -> OffboardingCase:
-    """登记「离职证明短信已发给员工」：留存接收号码与发送时间。"""
-    phone = (phone or "").strip()
-    if not phone:
-        raise AppException(message="请填写接收短信的手机号")
-    if case.status != OffboardingCase.STATUS_DELIVERING:
-        raise AppException(message="仅「证明送达中」可登记短信发送")
-    _mark_sms_sent(case, phone=phone)
-    case.updated_by = user_id
-    await db.commit()
-    return await refetch(db, case.id)
 
 
 # ─── 签收 ───

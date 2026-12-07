@@ -1,6 +1,7 @@
 'use client'
 
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { Card, Row, Col } from 'antd'
 import {
   FileTextOutlined,
@@ -144,7 +145,7 @@ const zones = [
 export default function TrainingPage() {
   return (
     <div className="space-y-6">
-      <PageHeader title="培训管理" description="计划 → 执行 → 记录 → 资源 → 配置，与左侧菜单五区一致" />
+      <PageHeader title="培训管理" description="计划 → 执行 → 记录 → 资源 → 配置，与左侧菜单五区一致" actions={<PageGuideButton />} />
 
       {zones.map((zone) => (
         <section key={zone.key} className="space-y-3">

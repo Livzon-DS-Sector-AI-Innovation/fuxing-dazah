@@ -16,6 +16,7 @@ import { downloadBase64File } from '@/lib/hr'
 import { usePermission } from '@/hooks/usePermission'
 import type { HeadcountData, HeadcountPlanRow } from '@/types/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 const { Text } = Typography
 
@@ -187,6 +188,7 @@ export default function HeadcountClient({ initialData, syncInfo }: HeadcountClie
       <PageHeader
         title="编制管理"
         description="各部门定编与在编对账；定编数随员工档案同步拉取，在编按员工档案实时统计"
+        actions={<PageGuideButton />}
       />
 
       {/* 同步状态条 */}

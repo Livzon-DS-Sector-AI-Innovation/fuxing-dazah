@@ -9,6 +9,7 @@ import { App, Button, Input, Segmented, Select, Space, Table, Tag, Tooltip } fro
 import { DownloadOutlined, InboxOutlined, ReloadOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import ContractDetailDrawer from '@/components/hr/ContractDetailDrawer'
 import ContractArchiveBatchImportModal from '@/components/hr/labor-contract/ContractArchiveBatchImportModal'
 import {
@@ -236,6 +237,7 @@ export default function ContractArchiveClient({ refreshKey = 0, onChanged }: Pro
       <PageHeader
         title="电子档案库"
         description="劳动合同扫描件归档视角：未归档筛选、补扫清单导出、存量电子档批量挂接（一人一事一档）。落地顺序：先补本科及以上人员，再逐步补齐一般员工。"
+        actions={<PageGuideButton />}
       />
 
       <div className="flex flex-wrap gap-3 items-center">

@@ -171,8 +171,6 @@ export const moduleMenus: ModuleMenu[] = [
           { key: "quality-templates", label: "报告模板", path: "/quality/templates", permissions: ["quality:report:read"] },
           { key: "quality-report", label: "报告单", path: "/quality/report", permissions: ["quality:report:read"] },
           { key: "quality-serial", label: "报告单流水", path: "/quality/serial", permissions: ["quality:report:read"] },
-          // 批放行：检验→报告链路末端，列表读口径与报告单一致（放行/退回操作按 task:review 在页内 gate）
-          { key: "quality-release", label: "批放行", path: "/quality/release", permissions: ["quality:report:read"] },
         ],
       },
     ],
@@ -256,9 +254,21 @@ export const moduleMenus: ModuleMenu[] = [
           { key: "onboarding", label: "入职台账", path: "/hr/onboarding", permissions: ["hr:onboarding:read"] },
           { key: "headcount", label: "编制管理", path: "/hr/headcount", permissions: ["hr:profile:read"] },
           { key: "hr-incidents", label: "工伤/纠纷台账", path: "/hr/incidents", permissions: ["hr:incident:read"] },
+          { key: "notifications", label: "通知记录", path: "/hr/notifications", permissions: ["hr:profile:read"] },
         ],
       },
-      { key: "recruitment", label: "招聘管理", path: "/hr/recruitment", permissions: ["hr:recruitment:read"] },
+      {
+        // 招聘业务一区：需求管理 + 岗位信息库（用户拍板：不再单独页面，折叠为子菜单）
+        key: "recruitment",
+        label: "招聘管理",
+        path: "/hr/recruitment",
+        permissions: ["hr:recruitment:read"],
+        children: [
+          { key: "recruitment-board", label: "招聘管理", path: "/hr/recruitment", permissions: ["hr:recruitment:read"] },
+          // 岗位库里每个岗位保存一份岗位职责/任职要求，新建岗位需求时带出
+          { key: "recruitment-position-infos", label: "招聘岗位信息", path: "/hr/recruitment/positions", permissions: ["hr:recruitment:read"] },
+        ],
+      },
       {
         // 培训五区按业务动线：计划 → 执行 → 记录 → 资源 → 配置（分组标题式，页面项平铺不折叠）
         key: "training",
@@ -309,6 +319,7 @@ export const moduleMenus: ModuleMenu[] = [
         permissions: ["hr:performance:read"],
         children: [
           { key: "performance-list", label: "考核列表", path: "/hr/performance" },
+          { key: "performance-score", label: "考核项目评分", path: "/hr/performance/score", permissions: ["hr:performance:read"] },
           { key: "performance-categories", label: "项目配置", path: "/hr/performance/categories", permissions: ["hr:performance:manage"] },
         ],
       },

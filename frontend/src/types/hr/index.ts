@@ -582,6 +582,20 @@ export interface TrainingLedgerListResponse {
   }
 }
 
+// ─── SOP 目录 ───
+
+/** SOP 目录条目：某部门、某岗位需要培训的一份 SOP/文件，新员工入职培训的培训内容从这里取。
+ *  position_name 为空 = GMP 文件目录 Word 文档解析出的条目，只挂在部门下。
+ *  导入的岗位名多带部门前缀（如「提炼工程一部精制操作工」），组织架构岗位表里对不上 */
+export interface SopCatalogItem {
+  id: string
+  file_name: string
+  sop_number: string | null
+  category: string | null
+  department: string | null
+  position_name: string | null
+}
+
 // ─── SOP 培训文件登记表 / 二级表 ───
 
 export interface SopTrainingRecord {
@@ -786,6 +800,8 @@ export interface JobRequirement {
   headcount: number
   hired_count: number
   requirements?: string
+  /** 岗位职责（胜任度分析报告、AI 简历初筛用） */
+  duties?: string
   status: string
   urgency?: string
   owner?: string
@@ -798,20 +814,50 @@ export interface JobRequirementCreateInput {
   department: string
   headcount?: number
   requirements?: string
+  duties?: string
   urgency?: string
   owner?: string
   deadline?: string
 }
 
+/** 更新时没传的字段不会改；岗位描述两个传空串表示清空 */
 export interface JobRequirementUpdateInput {
   position_name?: string
   department?: string
   headcount?: number
   requirements?: string
+  duties?: string
   status?: string
   urgency?: string
   owner?: string
   deadline?: string
+}
+
+// ─── 招聘岗位信息（岗位库上每个岗位保存一份，新建岗位需求时带出） ───
+
+/** 列表概要：不带描述正文 */
+export interface RecruitmentPositionInfoSummary {
+  position_id: string
+  department: string
+  position_name: string
+  /** 岗位职责或任职要求任一有内容 */
+  configured: boolean
+  duties_length: number
+  requirements_length: number
+  /** 描述开头的一小段 */
+  excerpt: string | null
+  updated_at: string | null
+  updated_by_name: string | null
+}
+
+export interface RecruitmentPositionInfo extends RecruitmentPositionInfoSummary {
+  duties: string | null
+  requirements: string | null
+}
+
+export interface RecruitmentPositionInfoInput {
+  duties?: string | null
+  requirements?: string | null
 }
 
 export interface Candidate {
@@ -1043,7 +1089,7 @@ export interface RecruitmentStats {
 // ─── 问答/实操考核 ───
 
 export interface QaQuestion {
-  file_no: string
+  file_no: string | null
   question: string
   answer: string
   score: number
@@ -1097,7 +1143,7 @@ export interface QaScoreSaveInput {
 
 export interface QuestionBankItem {
   id: string
-  file_no: string
+  file_no: string | null
   subject?: string | null
   question: string
   answer: string
@@ -1595,9 +1641,9 @@ export interface ProbationReviewItem {
   probation_end: string | null
   days_left: number | null
   current_step: number
-  status: 'pending_step1' | 'pending_step2' | 'pending_step3' | 'effective' | 'rejected' | 'cancelled'
+  status: 'pending_step1' | 'pending_step2' | 'pending_step3' | 'pending' | 'extend_pending' | 'effective' | 'rejected' | 'cancelled'
   status_label: string
-  direct_manager_name: string
+  direct_manager_name: string | null
   dept_manager_name: string | null
   leader_name: string | null
   conclusion: '通过' | '延长' | '不通过' | null
@@ -1614,6 +1660,21 @@ export interface ProbationReviewItem {
   reviewed_by: string | null
   reviewed_at: string | null
   created_at: string | null
+  /** 员工飞书原生发起流程 */
+  source: 'platform' | 'feishu'
+  feishu_instance_code: string | null
+  feishu_url: string | null
+  current_node: string | null
+  employee_summary: string | null
+  safety_exam_note: string | null
+  extend_requested: boolean
+  extend_to: string | null
+  extend_by: string | null
+  extend_at: string | null
+  /** 部门经理评估意见（飞书审批「部门经理审批」节点的补充卡片） */
+  manager_conclusion: 'agree' | 'extend' | null
+  manager_conclusion_label: string | null
+  manager_opinion: string | null
 }
 
 // ─── 员工证件资料库 ───
@@ -1700,8 +1761,10 @@ export interface CertificateImportEmployeeOption {
   department: string | null
 }
 
-/** 批量导入预检行（一行 = ZIP 内一个文件） */
+/** 批量导入预检行：一行 = 一个文件的一个类别；文件名里写了多类证件的文件会拆成多行（filename 相同） */
 export interface CertificateImportRow {
+  /** 行唯一标识；同一文件拆出的多行 filename 相同，行键/勾选/编辑一律用它 */
+  row_id: string
   filename: string
   /** ok=自动匹配 / unmatched=未匹配 / ambiguous=重名待选 / invalid=不可导入 */
   status: 'ok' | 'unmatched' | 'ambiguous' | 'invalid'
@@ -1727,6 +1790,9 @@ export interface CertificateImportRow {
 export interface CertificateImportPrecheck {
   rows: CertificateImportRow[]
   summary: {
+    /** ZIP 里的文件数 */
+    files: number
+    /** 行数；文件名写了多类证件的按类别拆行后多于文件数 */
     total: number
     ok: number
     unmatched: number
@@ -1783,6 +1849,7 @@ export interface CertificateAccessLog {
   category: string | null
   version_no: number | null
   user_id: string | null
+  user_name: string | null
   created_at: string | null
 }
 
@@ -2325,10 +2392,6 @@ export interface OffboardingCase {
   mail_recipient?: string | null
   mail_sent_at?: string | null
   mail_status?: string | null
-  sms_phone?: string | null
-  /** manual = HR 用手机 / 飞书发出后登记（短信通道未接服务商） */
-  sms_status?: string | null
-  sms_sent_at?: string | null
   /** 签收方式：handwriting 当面手写签名 / paper 纸质签收登记（存量 mail 为早期线上签字） */
   delivery_channel?: string | null
   paper_signed_at?: string | null
@@ -2348,8 +2411,6 @@ export interface OffboardingCaseDetail extends OffboardingCase {
   /** 档案手机号 / 入职台账登记的邮箱：送达缺省值，HR 不必手填 */
   employee_phone?: string | null
   employee_email?: string | null
-  /** 短信文案模板（占位符 {联系人}；只做通知，不带链接）与联系人 */
-  sms_template?: string
   contact?: string
   /** 关联的台账行来自飞书同步：离职日期 / 类型以飞书表为准，平台只读 */
   ledger_synced?: boolean
@@ -2503,4 +2564,72 @@ export interface DepartureExportLog {
 export interface DepartureLedgerQueryParams extends DepartureLedgerFilters, DepartureLedgerSort {
   page?: number
   page_size?: number
+}
+
+/** 培训人员名单「跟随员工档案」：生效的例外模式（空串 = 跟随全局字段规则） */
+export type RosterFollowMode = '' | 'follow' | 'manual'
+
+/** 例外来自哪里：member 按工号 / department 按名单体现部门；空串 = 无例外 */
+export type RosterFollowSource = '' | 'member' | 'department'
+
+export interface RosterFollowOption {
+  /** 后端 ORM 字段名 */
+  attr: string
+  label: string
+}
+
+/** 按工号的例外；已移出名单的人姓名/部门为 null（例外保留，重新进名单仍生效） */
+export interface RosterFollowException {
+  employee_number: string
+  mode: 'follow' | 'manual'
+  name: string | null
+  department: string | null
+}
+
+/** 按部门的例外：对员工档案里属于该部门的所有名单人员生效（低于人员例外）。
+ *  部门以员工档案为准（组织架构的源头），不是名单上显示的部门名。
+ *  count 是名单上属于该部门的人数；为 0 说明已匹配不到人（档案里部门改名 / 人员调走），规则暂不生效 */
+export interface RosterFollowDepartmentException {
+  department: string
+  mode: 'follow' | 'manual'
+  count: number
+}
+
+/** 员工档案里出现过的部门及名单上属于该部门的人数（不含兜底占位「未分类」） */
+export interface RosterFollowDepartmentOption {
+  name: string
+  count: number
+}
+
+export interface RosterFollowConfig {
+  /** 全局跟随档案的字段（ORM 字段名） */
+  fields: string[]
+  department_modes: Record<string, 'follow' | 'manual'>
+  department_exceptions: RosterFollowDepartmentException[]
+  /** 可选部门清单（已配置的不在其中） */
+  departments: RosterFollowDepartmentOption[]
+  member_modes: Record<string, 'follow' | 'manual'>
+  exceptions: RosterFollowException[]
+  /** 可配置为跟随的字段 */
+  followable: RosterFollowOption[]
+  /** 恒跟随、不开放配置的字段（人员状态） */
+  locked: RosterFollowOption[]
+  /** 员工档案没有来源、只能在名单维护的字段 */
+  unsupported: RosterFollowOption[]
+}
+
+export interface RosterFollowConfigInput {
+  fields: string[]
+  member_modes: Record<string, 'follow' | 'manual'>
+  department_modes: Record<string, 'follow' | 'manual'>
+  /** true=保存并立即应用；false=只预览影响，不落库 */
+  apply: boolean
+}
+
+/** 保存前的影响预览：将用档案覆盖多少人、各字段多少个值 */
+export interface RosterFollowPreview {
+  total: number
+  changed: number
+  field_changes: Record<string, number>
+  dry_run: boolean
 }

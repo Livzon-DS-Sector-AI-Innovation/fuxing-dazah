@@ -24,6 +24,9 @@ import {
 const CATEGORY_OPTIONS = (Object.entries(CERTIFICATE_CATEGORY_LABELS) as [CertificateCategory, string][])
   .map(([value, label]) => ({ value, label }))
 
+// 与后端 certificate_batch_import.MAX_ZIP_SIZE 一致
+const MAX_ZIP_SIZE = 200 * 1024 * 1024
+
 const STATUS_META: Record<CertificateImportRow['status'], { color: string; text: string }> = {
   ok: { color: 'green', text: '自动匹配' },
   unmatched: { color: 'red', text: '未匹配' },
@@ -62,8 +65,9 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
   const [employeePool, setEmployeePool] = useState<Record<string, CertificateImportEmployeeOption>>({})
   const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
-  const patchRow = (filename: string, patch: Partial<EditRow>) =>
-    setRows(prev => prev.map(r => (r.filename === filename ? { ...r, ...patch } : r)))
+  // 同一文件按类别拆出的多行 filename 相同：行键、勾选、编辑一律认后端给的行标识
+  const patchRow = (rowId: string, patch: Partial<EditRow>) =>
+    setRows(prev => prev.map(r => (r.row_id === rowId ? { ...r, ...patch } : r)))
 
   const searchEmployees = (kw: string) => {
     clearTimeout(searchTimer.current)
@@ -79,22 +83,29 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
     }, 300)
   }
 
-  // 同批同「员工×类别」多个文件：只允许勾选第一个，其余提示合并/改类别
-  const dupFiles = useMemo(() => {
+  // 同批同「员工×类别」出现多行：只允许勾选第一行，其余提示合并/改类别
+  const dupRows = useMemo(() => {
     const seen = new Set<string>()
     const dup = new Set<string>()
     for (const r of rows) {
       const empId = r.employee?.id ?? r.employee_id
       if (!empId || r.status === 'invalid') continue
       const pair = `${empId}|${r.category}`
-      if (seen.has(pair)) dup.add(r.filename)
+      if (seen.has(pair)) dup.add(r.row_id)
       seen.add(pair)
     }
     return dup
   }, [rows])
 
+  // 文件名里写了多类证件的文件被拆成多行：标出来，解释同一个文件名为什么重复出现
+  const splitFileNames = useMemo(() => {
+    const count = new Map<string, number>()
+    for (const r of rows) count.set(r.filename, (count.get(r.filename) ?? 0) + 1)
+    return new Set([...count].filter(([, n]) => n > 1).map(([name]) => name))
+  }, [rows])
+
   const isSelectable = (r: EditRow) =>
-    r.status !== 'invalid' && !!r.storage_key && !!(r.employee?.id ?? r.employee_id) && !dupFiles.has(r.filename)
+    r.status !== 'invalid' && !!r.storage_key && !!(r.employee?.id ?? r.employee_id) && !dupRows.has(r.row_id)
 
   const selectedRows = rows.filter(r => r.selected && isSelectable(r))
 
@@ -110,19 +121,30 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
   }
 
   const handlePrecheck = async (file: File) => {
+    // 超限不要发出去：请求体会被 Next 按上限截断，用户看到的只会是英文「Unexpected end of form」
+    if (file.size > MAX_ZIP_SIZE) {
+      msg.error(`ZIP 包不能超过 200MB（当前 ${(file.size / 1024 / 1024).toFixed(0)}MB），请分批导入`)
+      return
+    }
     setPrechecking(true)
     try {
       const r = await precheckCertificateBatchImport(file)
-      setRows((r.data?.rows || []).map(row => ({
+      if (!r.ok) {
+        msg.error(r.error)
+        return
+      }
+      setRows((r.data.rows || []).map(row => ({
         ...row,
         is_permanent: false,
         // 自动匹配的行默认勾选；重名/未匹配需人工选人后再勾
         selected: row.status === 'ok' && !row.dup_in_batch,
       })))
-      setSummary(r.data?.summary ?? null)
+      setSummary(r.data.summary ?? null)
       setEmployeePool({})
       setStage('review')
     } catch (e) {
+      // action 结构化返回覆盖业务失败；此处兜底传输层失败
+      //（超 200MB 被 Next 拒绝 / 断网等，action 内部 try/catch 不会执行）
       msg.error(e instanceof Error ? e.message : '预检失败')
     } finally {
       setPrechecking(false)
@@ -144,6 +166,10 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
     setCommitting(true)
     try {
       const r = await commitCertificateBatchImport(payload)
+      if (!r.ok) {
+        msg.error(r.error)
+        return
+      }
       setResult(r.data)
       setStage('result')
       onImported()
@@ -158,8 +184,12 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
     {
       title: '文件名', dataIndex: 'filename', width: 220, ellipsis: true,
       render: (v: string, r: EditRow) => (
-        <Tooltip title={r.status === 'invalid' ? `${v}（${r.error}）` : v}>
-          <span className={r.status === 'invalid' ? 'text-[var(--color-steel)] line-through' : ''}>{v}</span>
+        <Tooltip title={r.status === 'invalid' ? `${v}（${r.error}）`
+          : (splitFileNames.has(v) ? `${v}（一个扫描件含多类证件，已按类别拆成多行）` : v)}>
+          <span className={r.status === 'invalid' ? 'text-[var(--color-steel)] line-through' : ''}>
+            {v}
+            {splitFileNames.has(v) && <Tag style={{ marginInlineStart: 4, marginInlineEnd: 0 }}>多类</Tag>}
+          </span>
         </Tooltip>
       ),
     },
@@ -190,7 +220,7 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
             placeholder="搜索姓名/工号选员工" style={{ width: '100%' }}
             value={r.employee?.id ?? r.employee_id ?? undefined}
             onSearch={searchEmployees}
-            onChange={v => patchRow(r.filename, { employee_id: v ?? null, selected: v ? r.selected : false })}
+            onChange={v => patchRow(r.row_id, { employee_id: v ?? null, selected: v ? r.selected : false })}
             options={optionsFor(r)} />
         )
       },
@@ -200,14 +230,14 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
       render: (v: CertificateCategory, r: EditRow) => (
         <Select style={{ width: '100%' }} status={r.category_matched ? undefined : 'warning'}
           value={v} options={CATEGORY_OPTIONS}
-          onChange={val => patchRow(r.filename, { category: val })} />
+          onChange={val => patchRow(r.row_id, { category: val })} />
       ),
     },
     {
       title: '证号', key: 'certificate_no', width: 150,
       render: (_: unknown, r: EditRow) => (
         <Input maxLength={64} allowClear placeholder="可空" value={r.certificate_no ?? ''}
-          onChange={e => patchRow(r.filename, { certificate_no: e.target.value })} />
+          onChange={e => patchRow(r.row_id, { certificate_no: e.target.value })} />
       ),
     },
     {
@@ -215,14 +245,14 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
       render: (_: unknown, r: EditRow) => (
         <DatePicker style={{ width: '100%' }} value={r.expiry_date ?? null}
           disabled={r.is_permanent}
-          onChange={d => patchRow(r.filename, { expiry_date: d })} />
+          onChange={d => patchRow(r.row_id, { expiry_date: d })} />
       ),
     },
     {
       title: '长期', key: 'is_permanent', width: 55, align: 'center' as const,
       render: (_: unknown, r: EditRow) => (
         <Checkbox checked={r.is_permanent}
-          onChange={e => patchRow(r.filename, { is_permanent: e.target.checked, expiry_date: null })} />
+          onChange={e => patchRow(r.row_id, { is_permanent: e.target.checked, expiry_date: null })} />
       ),
     },
     {
@@ -231,7 +261,7 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
         <Tooltip title={`该员工该类别已有 v${r.replaces.version_no}（有效期 ${r.replaces.is_permanent ? '长期' : r.replaces.expiry_date || '-'}），导入后旧版本转历史`}>
           <Tag color="orange">替换 v{r.replaces.version_no}</Tag>
         </Tooltip>
-      ) : (dupFiles.has(r.filename)
+      ) : (dupRows.has(r.row_id)
         ? <Tooltip title="同批内该员工该类别有多个文件，只能导入其一，其余请改类别或删除文件后重新打包"><Tag color="red">同批重复</Tag></Tooltip>
         : '-'),
     },
@@ -240,23 +270,33 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
   const employeeName = (r: CertificateImportCommitResult['results'][number]) =>
     r.employee_name || '-'
 
+  const handleClose = () => {
+    // 关闭即复位：destroyOnHidden 只销毁 Modal 内容，组件 state 仍保留，
+    // 不复位则再次打开会停在上一次导入的结果页、无法上传新 ZIP
+    setStage('upload')
+    setRows([])
+    setSummary(null)
+    setResult(null)
+    onClose()
+  }
+
   return (
     <Modal
       title="证件批量导入"
       open={open}
       width={1200}
       destroyOnHidden
-      onCancel={onClose}
+      onCancel={handleClose}
       footer={stage === 'review'
         ? [
-            <Button key="cancel" onClick={onClose}>取消</Button>,
+            <Button key="cancel" onClick={handleClose}>取消</Button>,
             <Button key="ok" type="primary" loading={committing}
               disabled={selectedRows.length === 0} onClick={() => void handleCommit()}>
               确认导入（{selectedRows.length} 件）
             </Button>,
           ]
         : [
-            <Button key="close" type="primary" onClick={onClose}>
+            <Button key="close" type="primary" onClick={handleClose}>
               {stage === 'result' ? '完成' : '取消'}
             </Button>,
           ]}
@@ -266,7 +306,9 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
           <div className="text-sm text-[var(--color-steel)] mb-3">
             把证件扫描件打包成一个 ZIP 上传，文件名写「<b>姓名_证件类别</b>」即可自动匹配，
             如 <code>张三_身份证.jpg</code>、<code>李四-特种作业操作证.pdf</code>、<code>王五健康证.png</code>；
-            支持按员工分文件夹打包。类别识别不出的会归入「其他」，未匹配/重名的在下一步人工处理。
+            支持按员工分文件夹打包。一个扫描件里放了几类证件的，文件名把类别都写上
+            （如 <code>王伟芳身份证毕业证书.pdf</code>），会按类别拆成多行分别归档。
+            类别识别不出的会归入「其他」，未匹配/重名的在下一步人工处理。
           </div>
           <Upload.Dragger accept=".zip" maxCount={1} showUploadList={false}
             disabled={prechecking}
@@ -282,18 +324,20 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
         <div className="space-y-3">
           <Alert type="info" showIcon message={
             <span>
-              共 {summary.total} 个文件：自动匹配 {summary.ok} · 未匹配 {summary.unmatched} ·
+              共 {summary.files} 个文件
+              {summary.total !== summary.files && `，含多类证件的已按类别拆行、共 ${summary.total} 行`}
+              ：自动匹配 {summary.ok} · 未匹配 {summary.unmatched} ·
               重名待选 {summary.ambiguous} · 无法导入 {summary.invalid}
               {summary.replaces > 0 && ` · 将换证 ${summary.replaces}`}
-              ；未识别类别默认「其他」，请在下方核对修正后再导入。
+              ；未识别类别默认「其他」，请在下方核对修正后再导入，不需要的类别取消勾选即可。
             </span>
           } />
-          <Table size="small" rowKey="filename" dataSource={rows} columns={columns}
+          <Table size="small" rowKey="row_id" dataSource={rows} columns={columns}
             scroll={{ x: 1130 }} pagination={false}
             rowSelection={{
-              selectedRowKeys: rows.filter(r => r.selected).map(r => r.filename),
+              selectedRowKeys: rows.filter(r => r.selected).map(r => r.row_id),
               getCheckboxProps: r => ({ disabled: !isSelectable(r as EditRow) }),
-              onChange: keys => setRows(prev => prev.map(r => ({ ...r, selected: keys.includes(r.filename) }))),
+              onChange: keys => setRows(prev => prev.map(r => ({ ...r, selected: keys.includes(r.row_id) }))),
             }} />
         </div>
       )}
@@ -307,7 +351,7 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
               ? '证件已按员工+类别归档；同类别已有证件的自动升版本，旧版本可在员工证件视图查看。'
               : '失败行可修正后在员工档案页单独上传。'} />
           {result.summary.failed > 0 && (
-            <Table size="small" rowKey="filename" pagination={false}
+            <Table size="small" rowKey={r => `${r.filename}|${r.category_label}`} pagination={false}
               dataSource={result.results.filter(r => !r.ok)}
               columns={[
                 { title: '文件名', dataIndex: 'filename', ellipsis: true },

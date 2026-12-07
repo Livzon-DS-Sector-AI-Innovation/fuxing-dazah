@@ -9,6 +9,7 @@ import { App, Alert, Button, Card, Drawer, Empty, Popconfirm, Space, Spin, Table
 import { DownloadOutlined, HistoryOutlined, UploadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 import TrainingTemplateUploadModal from './TrainingTemplateUploadModal'
 import { downloadBase64File } from '@/lib/hr'
 import {
@@ -202,9 +203,12 @@ export default function TrainingTemplatesClient() {
         title="导出模板"
         description="培训各类导出文档的 Word 模板自助维护：在 Word 里改样式文字后上传换版，导出即时生效"
         actions={
-          <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>
-            上传新模板
-          </Button>
+          <>
+            <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>
+              上传新模板
+            </Button>
+            <PageGuideButton />
+          </>
         }
       />
 

@@ -29,6 +29,7 @@ import { fetchEmployeeFilterOptionsAction } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr'
 import { usePermission } from '@/hooks/usePermission'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 const CATEGORY_OPTIONS = (Object.entries(CERTIFICATE_CATEGORY_LABELS) as [CertificateCategory, string][])
   .map(([value, label]) => ({ value, label }))
@@ -230,7 +231,7 @@ export default function CertificatesLedgerClient() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="证件资料库" description="员工电子证件集中归档：按人建档、版本可溯、缺件催收、调阅留痕" />
+      <PageHeader title="证件资料库" description="员工电子证件集中归档：按人建档、版本可溯、缺件催收、调阅留痕" actions={<PageGuideButton />} />
 
       <Tabs activeKey={activeTab} onChange={onTabChange} items={[
         {
@@ -357,7 +358,10 @@ export default function CertificatesLedgerClient() {
                   { title: '证件类别', dataIndex: 'category', width: 130,
                     render: (v: string | null) => v ? (CERTIFICATE_CATEGORY_LABELS[v as CertificateCategory] || v) : '-' },
                   { title: '版本', dataIndex: 'version_no', width: 70, render: (v: number | null) => v != null ? `v${v}` : '-' },
-                  { title: '操作人ID', dataIndex: 'user_id', ellipsis: true, render: (v: string | null) => v || '机器人通道' },
+                  // user_id 为空 = 飞书机器人通道（员工本人查自己的证件）；有 ID 但查不到用户 = 用户已被删除
+                  { title: '操作人', key: 'operator', ellipsis: true,
+                    render: (_: unknown, r: CertificateAccessLog) =>
+                      r.user_name || (r.user_id ? `用户 ${r.user_id.slice(0, 8)}…` : '机器人通道') },
                 ]} />
             </div>
           ),

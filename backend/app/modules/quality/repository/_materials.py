@@ -4,7 +4,7 @@ import uuid
 from datetime import date
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -782,6 +782,28 @@ async def get_material_standard_by_key(
         .limit(1)
     )
     return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def list_material_standards(
+    db: AsyncSession, q: str | None = None
+) -> list[QualityMaterialStandard]:
+    """物料质量标准列表（按物料代码排序）；q 模糊匹配物料代码/名称/供应商代码。"""
+    stmt = select(QualityMaterialStandard).where(
+        QualityMaterialStandard.is_deleted == False  # noqa: E712
+    )
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                QualityMaterialStandard.material_code.ilike(like),
+                QualityMaterialStandard.material_name.ilike(like),
+                QualityMaterialStandard.vendor_code.ilike(like),
+            )
+        )
+    stmt = stmt.order_by(
+        QualityMaterialStandard.material_code, QualityMaterialStandard.created_at.desc()
+    )
+    return list((await db.execute(stmt)).scalars().all())
 
 
 async def list_material_standard_items(

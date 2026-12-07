@@ -45,6 +45,41 @@ def test_all_hr_routes_have_permission_mapping() -> None:
     )
 
 
+def _first_match_permission(path: str, method: str):
+    """复刻 require_hr_basic 的取码逻辑：首条命中的映射决定权限码（子串匹配、命中即止）。"""
+    for pattern, val in _HR_PATH_PERMISSIONS:
+        if re.search(pattern, path):
+            if isinstance(val, dict):
+                return val.get(method) or val.get("*")
+            return val
+    return None
+
+
+def test_nested_routes_get_their_own_permission() -> None:
+    """挂在通用路径下的子路由必须先于通用规则命中。
+
+    上面的覆盖测试只检查「有没有规则命中」，查不出命中了错的规则：
+    /employees/{id}/notify-probation-start 曾被通用 /employees 规则当成「新增员工」，
+    要求 hr:profile:create，而前端按钮按 hr:profile:update 显示，有编辑权限的人点了就 403。
+    """
+    cases = [
+        ("POST", "/api/v1/hr/employees/x1/notify-probation-start", "hr:profile:update"),
+        ("GET", "/api/v1/hr/employees/x1/certificates", "hr:certificate:read"),
+        ("POST", "/api/v1/hr/employees/x1/certificates", "hr:certificate:manage"),
+        ("GET", "/api/v1/hr/certificates/missing/export", "hr:certificate:read"),
+        ("GET", "/api/v1/hr/certificates/access-logs", "hr:certificate:audit"),
+        ("POST", "/api/v1/hr/certificates/batch-import/commit", "hr:certificate:manage"),
+        ("GET", "/api/v1/hr/probation-reviews", "hr:profile:read"),
+        ("POST", "/api/v1/hr/probation-safety-exams", "hr:probation:exam:manage"),
+    ]
+    wrong = [
+        f"{method} {path} → {_first_match_permission(path, method)!r}（应为 {expected!r}）"
+        for method, path, expected in cases
+        if _first_match_permission(path, method) != expected
+    ]
+    assert not wrong, "以下路由首条命中的权限码不对：\n" + "\n".join(wrong)
+
+
 async def test_no_duplicate_department_names(db_session: AsyncSession) -> None:
     """部门重名巡检：数据范围按部门名匹配的前提。"""
     result = await db_session.execute(

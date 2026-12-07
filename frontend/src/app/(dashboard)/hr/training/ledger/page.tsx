@@ -2,6 +2,7 @@ import { Suspense } from 'react'
 import { Spin } from 'antd'
 import TrainingLedgerClient from '@/components/hr/TrainingLedgerClient'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { fetchEmployeeByNumberAction } from '@/actions/hr'
 
 interface PageProps {
@@ -30,6 +31,7 @@ export default async function TrainingLedgerPage({ searchParams }: PageProps) {
         <PageHeader
           title="培训台账"
           description="管理员视角 · 按部门与培训内容筛选 · 录入考核成绩 · 自动统计合格率 · 导出效果评估表"
+          actions={<PageGuideButton />}
         />
         <Suspense
           fallback={
@@ -49,6 +51,7 @@ export default async function TrainingLedgerPage({ searchParams }: PageProps) {
       <PageHeader
         title={employeeName ? `${employeeName}培训台账` : '培训台账'}
         description="员工培训教育台账记录管理"
+        actions={<PageGuideButton />}
       />
 
       <Suspense

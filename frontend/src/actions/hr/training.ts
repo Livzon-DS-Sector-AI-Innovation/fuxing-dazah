@@ -14,6 +14,7 @@ import {
   AnnualTrainingPlanItemBatchUpdateInput,
   TrainingSignInSheetData,
   TrainingNotificationData,
+  SopCatalogItem,
   SopTrainingRecord,
   SopTrainingEntry,
   SopTrainingPersonnel,
@@ -187,6 +188,40 @@ export async function generateTrainingNotification(
     errorMessage: '生成培训通知失败',
   })
   return { base64, filename: filename || `培训通知_${data.training_date}.docx` }
+}
+
+/**
+ * 生成培训效果评估表（docx）。统计区按通知页预览的数字原样写入（页面预览 = 导出内容）；
+ * 统计字段都不传 = 统计区留空。参数类型写在内联：'use server' 文件不能导出类型。
+ */
+export async function exportTrainingEvaluation(data: {
+  subject: string
+  training_date?: string
+  duration_hours?: number
+  training_method?: string
+  trainer?: string
+  assessment_method?: string
+  trainee_names: string[]
+  department?: string
+  trainee_group?: string
+  expected_count?: number
+  actual_count?: number
+  exam_count?: number
+  excellent_count?: number
+  qualified_count?: number
+  unqualified_count?: number
+  personal_leave?: number
+  sick_leave?: number
+  maternity_leave?: number
+  participation_rate?: string
+  pass_rate?: string
+}): Promise<{ base64: string; filename: string }> {
+  const { base64, filename } = await fetchHrDownload('/hr/training-evaluation', {
+    method: 'POST',
+    body: JSON.stringify(data),
+    errorMessage: '生成培训效果评估表失败',
+  })
+  return { base64, filename: filename || `培训效果评估表_${data.training_date || ''}.docx` }
 }
 
 /** 导出问答实操记录表（docx，FormData 转发） */
@@ -451,9 +486,24 @@ export async function fetchSopCatalog(params?: {
   department?: string
   page?: number
   page_size?: number
-}): Promise<{ data: any[]; meta?: { total: number } }> {
+}): Promise<{ data: SopCatalogItem[]; meta?: { total: number } }> {
   const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 200 })
   return fetchHrApi(`/hr/sop-catalog${qs}`, { errorMessage: '加载SOP目录失败' })
+}
+
+/** SOP 目录全量（可限一个部门）。后端单页上限 200 条：先取首页拿 total，其余页并发取。
+ *  翻页期间若有增删，页边界上可能读到重复行——按 id 去重兜住 */
+export async function fetchAllSopCatalog(department?: string): Promise<{ data: SopCatalogItem[] }> {
+  const PAGE_SIZE = 200
+  const first = await fetchSopCatalog({ department, page: 1, page_size: PAGE_SIZE })
+  const pageCount = Math.ceil((first.meta?.total ?? first.data.length) / PAGE_SIZE)
+  const rest = await Promise.all(
+    Array.from({ length: Math.max(pageCount - 1, 0) }, (_, i) =>
+      fetchSopCatalog({ department, page: i + 2, page_size: PAGE_SIZE })),
+  )
+  const byId = new Map<string, SopCatalogItem>()
+  for (const item of [first, ...rest].flatMap((page) => page.data)) byId.set(item.id, item)
+  return { data: [...byId.values()] }
 }
 
 export async function uploadSopCatalog(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number; errors?: string[] } }> {

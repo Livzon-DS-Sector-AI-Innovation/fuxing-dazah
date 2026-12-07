@@ -105,7 +105,10 @@ class QualityShiftConfig(BaseModel):
 
 
 class QualityBatchRelease(BaseModel):
-    """批放行记录：已完成检验任务发起放行，快照检验汇总，专员放行留痕。"""
+    """批放行记录：已完成检验任务发起放行，快照检验汇总，专员放行留痕。
+
+    页面与接口已下线（批放行不归 QC 模块），暂无代码读写；表未删，删表须另出迁移并同步删除本模型。
+    """
 
     __tablename__ = "quality_batch_releases"
     __table_args__ = (

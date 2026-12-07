@@ -337,7 +337,7 @@ export default function AssessmentFlow({
             {pickedQuestions.length > 0 && (
               <div className="max-h-24 overflow-auto text-xs text-gray-500 border rounded p-2 bg-white">
                 {pickedQuestions.map((q, i) => (
-                  <span key={q.id}>{i + 1}. [{q.file_no}] {q.question}（{q.score}分）{' | '}</span>
+                  <span key={q.id}>{i + 1}. {q.file_no ? `[${q.file_no}] ` : ''}{q.question}（{q.score}分）{' | '}</span>
                 ))}
               </div>
             )}
