@@ -989,7 +989,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           <Alert
             type="info"
             showIcon
-            message="创建后系统立即合成一级名单快照：发起部门与勾选部门全员 + 全部一级培训师/部门负责人/安全员，按工号去重；其余有培训师的部门自动生成二级转训任务。"
+            title="创建后系统立即合成一级名单快照：发起部门与勾选部门全员 + 全部一级培训师/部门负责人/安全员，按工号去重；其余有培训师的部门自动生成二级转训任务。"
           />
         </Form>
       </Modal>
