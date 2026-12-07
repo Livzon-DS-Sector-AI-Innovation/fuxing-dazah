@@ -1556,7 +1556,10 @@ class AnnualTrainingPlanService:
     async def create_plan(self, data: AnnualTrainingPlanCreate) -> AnnualTrainingPlan:
         existing = await self.repo.get_by_year_and_department(data.year, data.department)
         if existing:
-            raise DuplicateException("年度培训计划", f"{data.year}年-{data.department}")
+            # 提示里带上年度和部门：页面把这句话原样弹给用户，只写「年度培训计划已存在」看不出是哪一份
+            raise DuplicateException(
+                f"{data.year}年「{data.department}」的年度培训计划", f"{data.year}年-{data.department}"
+            )
         plan = AnnualTrainingPlan(**data.model_dump())
         return await self.repo.create(plan)
 

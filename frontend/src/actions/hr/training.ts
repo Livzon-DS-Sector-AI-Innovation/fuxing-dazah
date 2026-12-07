@@ -388,14 +388,25 @@ export async function fetchPlanItems(id: string): Promise<{ code: number; messag
   return fetchHrApi(`/hr/annual-training-plans/${id}/items`, { errorMessage: '获取年度计划明细失败' })
 }
 
-export async function createAnnualTrainingPlan(data: AnnualTrainingPlanCreateInput) {
-  const res = await fetchHrApi('/hr/annual-training-plans', {
-    method: 'POST',
-    body: JSON.stringify(data),
-    errorMessage: '创建年度培训计划失败',
-  })
-  revalidatePath('/hr/training/annual-plan')
-  return res
+/** 新建年度培训计划（按年度 + 部门建一份计划的空壳）
+ *
+ * 失败不抛错而是结构化返回：Server Action 抛出的错误在生产构建里会被 Next 脱敏成
+ * 英文摘要，后端「…已存在」这类提示到不了用户眼前，本地还会在服务端日志里记成 500。
+ */
+export async function createAnnualTrainingPlan(
+  data: AnnualTrainingPlanCreateInput,
+): Promise<{ ok: true; data: AnnualTrainingPlan } | { ok: false; error: string }> {
+  try {
+    const res = await fetchHrApi<{ data: AnnualTrainingPlan }>('/hr/annual-training-plans', {
+      method: 'POST',
+      body: JSON.stringify(data),
+      errorMessage: '创建年度培训计划失败',
+    })
+    revalidatePath('/hr/training/annual-plan')
+    return { ok: true, data: res.data }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '创建年度培训计划失败' }
+  }
 }
 
 export async function deleteAnnualTrainingPlan(id: string) {
