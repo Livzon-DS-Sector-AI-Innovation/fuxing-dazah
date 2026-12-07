@@ -2,15 +2,19 @@
 
 事件处理器在 WebSocket 线程中同步调用，
 通过 asyncio.run_coroutine_threadsafe 桥接到主 async event loop。
+审批事件只排队、不在 WS 线程里等处理结果（主 loop 按到达顺序逐条处理）。
 
 事件到业务模块的分发全部采用注册制：
 - 卡片按钮回调按 action 查表分发（register_card_action_handler）
 - 多维表格事件广播给所有已注册 handler（register_bitable_record_handler），
   各 handler 内部自行过滤归属
+- 审批事件广播给所有已注册 handler（register_approval_event_handler），
+  各 handler 内部自行过滤归属
 平台层不内含任何业务逻辑。
 """
 
 import asyncio
+import concurrent.futures
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -305,6 +309,12 @@ async def _handle_bitable_record_changed_async(
 # ═══════════════════════════════════════════════════════════════
 
 _APPROVAL_EVENT_HANDLERS: list[ApprovalEventHandler] = []
+# 审批事件串行队列的队尾（上一条事件的处理）。WS 线程只把新事件接在队尾就返回、不等处理结果；
+# 主 loop 按到达顺序逐条处理，同一时刻只有一个审批事件在跑——同一实例的 instance / task 事件
+# 会同时到达，业务 handler 里「查不到就建」这类写法靠的是这个串行前提。
+_approval_queue_tail: concurrent.futures.Future[None] | None = None
+# 单条事件的处理时限：超时即取消这一条，后面的审批事件继续，免得一个卡死的 handler 把队列堵死
+_APPROVAL_EVENT_TIMEOUT_SECONDS = 120.0
 
 
 def register_approval_event_handler(handler: ApprovalEventHandler) -> None:
@@ -337,7 +347,17 @@ def _on_approval_task(data: CustomizedEvent) -> None:
     _dispatch_approval_event(event, "approval_task")
 
 
-def _dispatch_approval_event(payload: dict[str, Any], event_type: str) -> None:
+def _dispatch_approval_event(
+    payload: dict[str, Any], event_type: str,
+) -> concurrent.futures.Future[None] | None:
+    """把审批事件排进主 loop 的串行队列后立即返回，不在 WS 线程里等处理结果。
+
+    返回本次处理的 future（主 loop 未设置时排不进队列，返回 None）。
+    在这里等结果会拖住 WS 线程：慢 handler 跑完之前，所有飞书事件（消息、卡片回调、
+    多维表格）都收不了，卡片回调还会因为回不了响应而超时。
+    """
+    global _approval_queue_tail
+
     instance_code = payload.get("instance_code") or ""
     approval_code = payload.get("approval_code") or ""
     logger.info(
@@ -346,15 +366,57 @@ def _dispatch_approval_event(payload: dict[str, Any], event_type: str) -> None:
     )
     if _main_loop is None:
         logger.error("主 event loop 未设置，无法处理审批事件")
-        return
-    future = asyncio.run_coroutine_threadsafe(
-        _handle_approval_event_async(payload, event_type),
+        return None
+    job: concurrent.futures.Future[None] = asyncio.run_coroutine_threadsafe(
+        _process_approval_event(_approval_queue_tail, payload, event_type),
         _main_loop,
     )
+    _approval_queue_tail = job
+    job.add_done_callback(_log_approval_event_failure)
+    return job
+
+
+async def _process_approval_event(
+    previous: concurrent.futures.Future[None] | None,
+    payload: dict[str, Any],
+    event_type: str,
+) -> None:
+    """处理一条审批事件：等上一条结束（它失败、超时或被取消都不影响本条），再广播给 handler。"""
+    if previous is not None and not previous.done():
+        await _settle(previous)
     try:
-        future.result(timeout=120)
-    except Exception:
-        logger.exception("异步处理审批事件超时或异常")
+        await asyncio.wait_for(
+            _handle_approval_event_async(payload, event_type),
+            timeout=_APPROVAL_EVENT_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.error(
+            "审批事件处理超时（%.0f 秒，已取消，后面的审批事件继续处理）: type=%s instance=%s",
+            _APPROVAL_EVENT_TIMEOUT_SECONDS, event_type, payload.get("instance_code"),
+        )
+
+
+async def _settle(previous: concurrent.futures.Future[None]) -> None:
+    """等队列里的上一条处理结束。它的异常 / 超时由它自己的兜底记录，这里只管轮到自己。"""
+    try:
+        await asyncio.wrap_future(previous)
+    except asyncio.CancelledError:
+        # 上一条被取消不关本条的事；本条自己被取消（应用关闭）时照常往外抛
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _log_approval_event_failure(job: concurrent.futures.Future[None]) -> None:
+    """fire-and-forget 的兜底：WS 线程不再等结果，处理协程里没被接住的异常只在这里看得到。"""
+    if job.cancelled():
+        logger.warning("审批事件处理被取消（应用关闭时队列里还有没处理完的事件）")
+        return
+    exc = job.exception()
+    if exc is not None:
+        logger.error("审批事件处理异常: %s", exc, exc_info=exc)
 
 
 async def _handle_approval_event_async(
