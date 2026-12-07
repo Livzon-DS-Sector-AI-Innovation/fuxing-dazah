@@ -115,7 +115,8 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
                   if (factoryPlans.length > 0) {
                     router.push(`/hr/training/annual-plan?id=${factoryPlans[0].planId}`)
                   } else {
-                    router.push('/hr/training/annual-plan/new')
+                    // 带上列表上选的年份：新建页的年度默认值是当前年份，不带的话容易建到别的年度去
+                    router.push(`/hr/training/annual-plan/new?year=${year}&department=${encodeURIComponent('厂级')}`)
                   }
                 }}>
                 <div className="flex items-start gap-4">

@@ -5122,7 +5122,7 @@ async def upload_annual_training_plan(
     service: EmployeeService = Depends(get_employee_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """上传 Excel 年度培训计划，按年度+部门自动分类为计划项。受限用户仅可导入授权部门行。"""
+    """上传 Excel 年度培训计划，按年度+部门自动分类为计划项；厂级行（部门写「厂级」或培训对象为公司全员类）归入「厂级」计划。受限用户仅可导入授权部门行。"""
     if not file.filename or not file.filename.endswith(".xlsx"):
         raise HTTPException(400, "仅支持 .xlsx 格式；旧版 .xls 请用 Excel 另存为 .xlsx 后上传")
     allowed = None if hr_scope.is_unrestricted else hr_scope.scoped_departments
@@ -5131,9 +5131,14 @@ async def upload_annual_training_plan(
         result = await service.upload_annual_plan(content, allowed_departments=allowed)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    # 「其中 N 条归入厂级」让上传的人一眼看出厂级行有没有被识别出来
+    factory_note = f"，其中 {result['factory_level']} 条归入厂级" if result.get('factory_level') else ""
+    if result.get('moved_to_factory'):
+        factory_note += f"（{result['moved_to_factory']} 条由主办部门计划挪入）"
     return success_response(
         data=result,
         message=f"新增 {result['created']} 条，更新 {result['updated']} 条"
+        + factory_note
         + (f"，{len(result['errors'])} 条失败" if result.get('errors') else ""),
     )
 

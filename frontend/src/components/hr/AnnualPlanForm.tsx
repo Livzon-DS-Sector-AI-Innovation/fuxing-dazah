@@ -1,14 +1,18 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { App, Button, Card, Form, InputNumber, Select, Spin } from 'antd'
 import { SaveOutlined } from '@ant-design/icons'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { createAnnualTrainingPlan, fetchDepartmentsAction } from '@/actions/hr'
 
 export default function AnnualPlanForm() {
   const { message } = App.useApp()
   const router = useRouter()
+  const searchParams = useSearchParams()
+  // 从计划列表的「厂级培训」卡片进来时带着列表上选的年份；直接打开本页默认当前年份
+  const initialYear = Number(searchParams.get('year')) || new Date().getFullYear()
+  const initialDepartment = searchParams.get('department') || undefined
   const [form] = Form.useForm()
   const [departments, setDepartments] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
@@ -30,12 +34,17 @@ export default function AnnualPlanForm() {
   const handleSubmit = async (values: { year: number; department: string }) => {
     setSubmitting(true)
     try {
-      const res = await createAnnualTrainingPlan({
+      const r = await createAnnualTrainingPlan({
         year: values.year,
         department: values.department,
         status: '草稿' })
+      if (!r.ok) {
+        // 同年度同部门已经有一份计划时后端会拦下来：把这句提示给用户看，人留在表单上
+        message.error(r.error)
+        return
+      }
       message.success('年度培训计划创建成功')
-      const planId = res.data?.id
+      const planId = r.data?.id
       if (planId) {
         router.push(`/hr/training/annual-plan?id=${planId}`)
       } else {
@@ -62,7 +71,7 @@ export default function AnnualPlanForm() {
         form={form}
         layout="vertical"
         onFinish={handleSubmit}
-        initialValues={{ year: new Date().getFullYear() }}
+        initialValues={{ year: initialYear, department: initialDepartment }}
       >
         <Form.Item
           label="年度"

@@ -682,8 +682,9 @@ export default function SopMasterClient() {
         }}
       />
 
+      {/* 三个弹窗是同级元素，key 带前缀——计数器都从 0 起，光写数字首帧会撞 key */}
       <SopRecordFormModal
-        key={formSeq}
+        key={`form-${formSeq}`}
         open={formOpen}
         editing={editing}
         year={year}
@@ -695,7 +696,7 @@ export default function SopMasterClient() {
       />
 
       <SopQaGenerateModal
-        key={qaSeq}
+        key={`qa-${qaSeq}`}
         open={qaOpen}
         files={qaTarget ? recordFiles(qaTarget) : []}
         onClose={() => setQaOpen(false)}
@@ -703,7 +704,7 @@ export default function SopMasterClient() {
       />
 
       <SopMaterialsModal
-        key={materialsSeq}
+        key={`materials-${materialsSeq}`}
         open={materialsTarget !== null}
         base={materialsBase}
         initialStats={materialsInit}

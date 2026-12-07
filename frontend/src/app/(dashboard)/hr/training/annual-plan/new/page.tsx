@@ -1,6 +1,7 @@
 'use client'
 
-import { Button } from 'antd'
+import { Suspense } from 'react'
+import { Button, Spin } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useRouter } from 'next/navigation'
 import AnnualPlanForm from '@/components/hr/AnnualPlanForm'
@@ -28,7 +29,10 @@ export default function NewAnnualPlanPage() {
         }
       />
 
-      <AnnualPlanForm />
+      {/* 表单要读地址栏里的年度和部门（useSearchParams），得包一层 Suspense */}
+      <Suspense fallback={<div className="flex justify-center py-20"><Spin size="large" /></div>}>
+        <AnnualPlanForm />
+      </Suspense>
     </div>
   )
 }
