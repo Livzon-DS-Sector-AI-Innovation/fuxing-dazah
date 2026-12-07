@@ -9,6 +9,7 @@ import { App, Button, Checkbox, Input, Select, Space, Table, Tag, Tooltip, Typog
 import { FileAddOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import ContractDetailDrawer from '@/components/hr/ContractDetailDrawer'
 import ContractFormModal from '@/components/hr/ContractFormModal'
 import { LedgerImportModal } from '@/components/hr'
@@ -303,16 +304,19 @@ export default function ContractLedgerClient({ refreshKey = 0, initialTodo, onCh
         title="劳动合同台账"
         description="合同签订、到期预警、续签审批、盖章领取与归档全流程台账（期限按签订次数自动计算）。默认只看需要处理的合同。"
         actions={
-          canManage && (
-            <Space>
-              <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>
-                Excel导入
-              </Button>
-              <Button type="primary" icon={<FileAddOutlined />} onClick={() => setFormOpen(true)}>
-                录入合同
-              </Button>
-            </Space>
-          )
+          <>
+            {canManage && (
+              <Space>
+                <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>
+                  Excel导入
+                </Button>
+                <Button type="primary" icon={<FileAddOutlined />} onClick={() => setFormOpen(true)}>
+                  录入合同
+                </Button>
+              </Space>
+            )}
+            <PageGuideButton />
+          </>
         }
       />
 

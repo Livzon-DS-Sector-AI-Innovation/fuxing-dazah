@@ -13,6 +13,7 @@ import {
 import { useHasPermission } from '@/hooks/hr'
 import type { PositionOption } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import PositionFormModal, { type CreatedPosition } from './PositionFormModal'
 import styles from './positions.module.css'
 
@@ -408,11 +409,16 @@ export default function PositionManager() {
       <PageHeader
         title="岗位管理"
         description="维护各部门的岗位；员工档案、招聘、SOP 目录和培训里选的岗位都来自这里"
-        actions={canManage ? (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setFormOpen(true)}>
-            新增岗位
-          </Button>
-        ) : undefined}
+        actions={
+          <>
+            {canManage && (
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setFormOpen(true)}>
+                新增岗位
+              </Button>
+            )}
+            <PageGuideButton />
+          </>
+        }
       />
 
       <div className="grid grid-cols-1 overflow-hidden rounded-[var(--rounded-lg)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] xl:min-h-0 xl:flex-1 xl:grid-cols-[240px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">

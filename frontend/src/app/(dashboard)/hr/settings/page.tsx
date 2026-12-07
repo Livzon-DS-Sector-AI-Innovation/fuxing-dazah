@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Tabs } from 'antd'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import SystemSettingsClient, { SmtpSettingsCard } from '@/components/hr/SystemSettingsClient'
 import UserDeptAccessClient from '@/components/hr/UserDeptAccessClient'
 import { ContractRenewalSettingsCard, OffboardingSettingsCard, ReminderSettingsCard } from '@/components/hr'
@@ -14,7 +15,7 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="系统配置" description="人事提醒、邮件通知、数据管理与部门数据权限" />
+      <PageHeader title="系统配置" description="人事提醒、邮件通知、数据管理与部门数据权限" actions={<PageGuideButton />} />
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}

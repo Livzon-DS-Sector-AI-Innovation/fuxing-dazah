@@ -27,6 +27,7 @@ import ResumeScreeningPanel from './ResumeScreeningPanel'
 import InterviewScheduleModal from './InterviewScheduleModal'
 import { RecruitmentPositionInfoModal, type RecruitmentPositionTarget } from './recruitment-positions'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 // 后端对「发 Offer」有状态限制（其它状态直接 400），按钮只在这些状态显示
 const OFFER_STATUSES = new Set(['已面试', '录用中', '已录用', '待入职审批'])
@@ -844,9 +845,14 @@ export default function RecruitmentClient() {
         description={canManage
           ? `${jobs.length} 个岗位 · ${allCandidates.length} 个候选人`
           : `${pendingReviews.length} 位候选人待您审核`}
-        actions={canManage && (
-          <Button type="primary" onClick={openCreateReq}>新建岗位需求</Button>
-        )}
+        actions={
+          <>
+            {canManage && (
+              <Button type="primary" onClick={openCreateReq}>新建岗位需求</Button>
+            )}
+            <PageGuideButton />
+          </>
+        }
       />
 
       <Tabs

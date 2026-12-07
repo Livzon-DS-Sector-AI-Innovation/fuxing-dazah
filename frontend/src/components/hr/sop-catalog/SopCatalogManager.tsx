@@ -12,6 +12,7 @@ import {
 import { useHasPermission } from '@/hooks/hr'
 import type { PositionOption, SopCatalogItem } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import SopGroupList from './SopGroupList'
 import SopItemFormModal, { type CreatedSopItem } from './SopItemFormModal'
 import SopSearchTable from './SopSearchTable'
@@ -423,14 +424,19 @@ export default function SopCatalogManager() {
       <PageHeader
         title="SOP目录"
         description="维护各部门、各岗位需要培训的 SOP 文件；新员工入职培训的培训内容从这里取"
-        actions={canManage ? (
+        actions={
           <>
-            {uploadButton}
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateForm}>
-              新增培训内容
-            </Button>
+            {canManage && (
+              <>
+                {uploadButton}
+                <Button type="primary" icon={<PlusOutlined />} onClick={openCreateForm}>
+                  新增培训内容
+                </Button>
+              </>
+            )}
+            <PageGuideButton />
           </>
-        ) : undefined}
+        }
       />
 
       <div className="grid grid-cols-1 overflow-hidden rounded-[var(--rounded-lg)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] xl:min-h-0 xl:flex-1 xl:grid-cols-[240px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">

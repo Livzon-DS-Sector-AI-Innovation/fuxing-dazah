@@ -9,6 +9,7 @@ import type { ColumnsType } from 'antd/es/table'
 import { SearchOutlined, WarningOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { useHasPermission } from '@/hooks/hr'
 import { fetchRecruitmentPositionInfos } from '@/actions/hr'
 import type { RecruitmentPositionInfo, RecruitmentPositionInfoSummary } from '@/types/hr'
@@ -200,6 +201,7 @@ export default function RecruitmentPositionsClient() {
       <PageHeader
         title="招聘岗位信息"
         description="为每个岗位保存一份岗位职责和任职要求；新建招聘需求选中岗位后自动带出，不必每次重填。"
+        actions={<PageGuideButton />}
       />
 
       <div className="overflow-hidden rounded-[var(--rounded-lg)] border border-[var(--color-hairline)] bg-[var(--color-canvas)]">

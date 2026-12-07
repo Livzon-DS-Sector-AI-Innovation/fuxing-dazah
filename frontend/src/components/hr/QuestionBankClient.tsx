@@ -25,6 +25,7 @@ import {
 import { fetchQuestionBank, addQuestionBankItems, deleteQuestionBankItem, importQuestionBankDocx } from '@/actions/hr'
 import { QuestionBankItem } from '@/types/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 export default function QuestionBankClient() {
   const { message } = App.useApp()
@@ -85,6 +86,7 @@ export default function QuestionBankClient() {
             <Button icon={<UploadOutlined />}>导入题库文档</Button>
           </Upload>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>手工添加</Button>
+          <PageGuideButton />
         </Space>
       } />
 

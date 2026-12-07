@@ -7,6 +7,7 @@ import { usePermission } from '@/hooks/usePermission'
 import type { TitleReviewActivityListItem } from '@/types/hr'
 import { fetchTitleActivities } from '@/actions/hr'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import TitleReviewActivityTab from './TitleReviewActivityTab'
 import TitleReviewApplicationTab from './TitleReviewApplicationTab'
 import TitleReviewResultTab from './TitleReviewResultTab'
@@ -103,6 +104,7 @@ export default function TitleReviewClient() {
       <PageHeader
         title="评审管理"
         description="员工飞书审批申报（部门负责人→HR）→ 系统同步 → 评委内网匿名投票 → 票数判定 → 飞书通知结果"
+        actions={<PageGuideButton />}
       />
 
       <Card>

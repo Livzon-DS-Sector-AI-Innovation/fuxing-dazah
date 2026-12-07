@@ -1,6 +1,7 @@
 'use client'
 
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import dayjs from 'dayjs'
 import { useEffect, useState } from 'react'
 import { App, Card, Table, Tag } from 'antd'
@@ -39,7 +40,7 @@ export default function NotificationsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="通知记录" description="录用通知 / 离职证明邮件发送记录（含失败原因）" />
+      <PageHeader title="通知记录" description="录用通知 / 离职证明邮件发送记录（含失败原因）" actions={<PageGuideButton />} />
       <Card>
         <Table rowKey="id" loading={loading} dataSource={logs} pagination={{ pageSize: 20 }}
           columns={[

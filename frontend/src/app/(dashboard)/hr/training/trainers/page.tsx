@@ -8,6 +8,7 @@ import {
 import { SearchOutlined, UploadOutlined, EditOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 
 import {
   fetchTrainingDepartmentOptions, fetchTrainers, createTrainer, updateTrainer, deleteTrainer,
@@ -122,6 +123,7 @@ function TrainersTab() {
             }}>
               <Button icon={<UploadOutlined />}>上传内训师</Button>
             </Upload>
+            <PageGuideButton />
           </Space>
         }
       />
@@ -295,6 +297,7 @@ function DeptPersonnelTab() {
             }}>
               <Button icon={<UploadOutlined />}>上传Excel</Button>
             </Upload>
+            <PageGuideButton />
           </Space>
         }
       />

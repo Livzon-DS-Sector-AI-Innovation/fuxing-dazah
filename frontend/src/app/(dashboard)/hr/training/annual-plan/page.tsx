@@ -7,6 +7,7 @@ import { UploadOutlined, SearchOutlined, ReloadOutlined, DeleteOutlined, ArrowLe
 import { logError } from '@/lib/hr'
 import { useDebounce } from '@/hooks/hr'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import {
   fetchAnnualPlanItems,
   uploadAnnualTrainingPlans,
@@ -85,6 +86,7 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
               </Upload>
             </span>
             <Button icon={<ReloadOutlined />} onClick={onReload}>刷新</Button>
+            <PageGuideButton />
           </Space>
         }
       />
@@ -330,6 +332,7 @@ function PlanDetailView({ planId }: { planId: string }) {
           <Space>
             <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => router.push('/hr/training/annual-plan')}>返回计划列表</Button>
             <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建计划</Button>
+            <PageGuideButton />
           </Space>
         }
       />

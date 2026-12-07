@@ -19,6 +19,7 @@ import { downloadBase64File, ORPHAN_TAG_CHIP_COLOR, classificationChipColors } f
 import { useHasPermission } from '@/hooks/hr'
 import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingEntry } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { ClassificationChip } from '@/components/hr/training-roster/classificationChip'
 import SopEntryPersonnelModal from './SopEntryPersonnelModal'
 import SopMaterialsModal, { randomStats } from './SopMaterialsModal'
@@ -411,6 +412,7 @@ export default function SopEntryClient() {
                 </span>
               </Tooltip>
             )}
+            <PageGuideButton />
           </Space>
         }
       />

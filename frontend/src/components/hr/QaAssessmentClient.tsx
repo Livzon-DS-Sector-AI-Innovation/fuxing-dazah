@@ -9,6 +9,7 @@ import { downloadBase64File } from '@/lib/hr'
 import { usePermission } from '@/hooks/usePermission'
 import { QaAssessment, QaAssessmentScore } from '@/types/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 export default function QaAssessmentClient() {
   const { message } = App.useApp()
@@ -54,9 +55,12 @@ export default function QaAssessmentClient() {
         title="考核历史"
         description="历史考核场次及成绩查询"
         actions={
-          <Link href="/hr/training/notification">
-            <Button type="primary" icon={<BellOutlined />}>去培训通知发起考核</Button>
-          </Link>
+          <>
+            <Link href="/hr/training/notification">
+              <Button type="primary" icon={<BellOutlined />}>去培训通知发起考核</Button>
+            </Link>
+            <PageGuideButton />
+          </>
         }
       />
       <Card>

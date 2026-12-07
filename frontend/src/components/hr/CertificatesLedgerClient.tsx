@@ -29,6 +29,7 @@ import { fetchEmployeeFilterOptionsAction } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr'
 import { usePermission } from '@/hooks/usePermission'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 const CATEGORY_OPTIONS = (Object.entries(CERTIFICATE_CATEGORY_LABELS) as [CertificateCategory, string][])
   .map(([value, label]) => ({ value, label }))
@@ -230,7 +231,7 @@ export default function CertificatesLedgerClient() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="证件资料库" description="员工电子证件集中归档：按人建档、版本可溯、缺件催收、调阅留痕" />
+      <PageHeader title="证件资料库" description="员工电子证件集中归档：按人建档、版本可溯、缺件催收、调阅留痕" actions={<PageGuideButton />} />
 
       <Tabs activeKey={activeTab} onChange={onTabChange} items={[
         {

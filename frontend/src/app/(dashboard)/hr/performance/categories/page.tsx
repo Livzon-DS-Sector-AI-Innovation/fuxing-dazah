@@ -1,4 +1,5 @@
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { Suspense } from 'react'
 import { Alert } from 'antd'
 import PerformanceCategoryClient from '@/components/hr/PerformanceCategoryClient'
@@ -6,7 +7,7 @@ import { PermissionGuard } from '@/components/permission/PermissionGuard'
 
 export default function CategoriesPage() {
   return <div className="space-y-6">
-    <PageHeader title="考核项目配置" description="配置考核项目名称、权重、负责人" />
+    <PageHeader title="考核项目配置" description="配置考核项目名称、权重、负责人" actions={<PageGuideButton />} />
     <Suspense fallback={<div className="h-64" />}>
       <PermissionGuard
         permission="hr:performance:read"

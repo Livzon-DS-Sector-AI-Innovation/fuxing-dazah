@@ -7,6 +7,7 @@ import { downloadRoster, downloadTrainingRegistration } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr'
 import { Department } from '@/types/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 interface PrintingClientProps {
   initialDepartments: Department[]
@@ -100,7 +101,7 @@ export default function PrintingClient({ initialDepartments }: PrintingClientPro
 
   return (
     <div className="space-y-6">
-      <PageHeader title="资料下载" description="按部门批量生成并下载人事资料文档" />
+      <PageHeader title="资料下载" description="按部门批量生成并下载人事资料文档" actions={<PageGuideButton />} />
 
       <Row gutter={[16, 16]}>
         {documents.map((doc) => (

@@ -24,6 +24,7 @@ import { usePermissionStore } from '@/stores/permission'
 import { downloadBase64File, EMPLOYEE_STATUS_TAG_COLORS, classificationChipColors, ORPHAN_TAG_CHIP_COLOR } from '@/lib/hr'
 import type { Department, EmployeeClassification } from '@/types/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 import RosterTagCell from './training-roster/RosterTagCell'
 import ClassificationManagerDrawer from './training-roster/ClassificationManagerDrawer'
 import RosterFollowSettingsDrawer from './training-roster/RosterFollowSettingsDrawer'
@@ -548,6 +549,7 @@ export default function TrainingRosterClient() {
             >
               刷新
             </Button>
+            <PageGuideButton />
           </Space>
         }
       />

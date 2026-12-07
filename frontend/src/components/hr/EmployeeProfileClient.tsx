@@ -13,6 +13,7 @@ import { Employee, EmployeeSyncBanner, EmployeeFieldFilters } from '@/types/hr'
 import { downloadBase64File, fieldFiltersToParams } from '@/lib/hr'
 import { useDebouncedCallback, useEmployeeList, useHrDepartments, useHrFilterOptions } from '@/hooks/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 import EmployeeTable from './EmployeeTable'
 import EmployeeForm from './EmployeeForm'
 import { ActiveFilterChips, countActiveFilters } from './employee/columnFilters'
@@ -195,6 +196,7 @@ export default function EmployeeProfileClient({
             <Button icon={<DownloadOutlined />} onClick={handleExport}>
               导出Excel
             </Button>
+            <PageGuideButton />
           </>
         }
       />
