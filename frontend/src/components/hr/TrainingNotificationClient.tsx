@@ -362,7 +362,7 @@ export default function TrainingNotificationClient() {
         // 后端已按工号去重并剔除离职/病假等不可出席状态；再补 status 字段以复用下游逻辑
         applyRoster(res.rows.map((e) => ({ ...e, status: '在职' })))
         if (res.warnings.length) {
-          message.warning(`一级名单合成有 ${res.warnings.length} 条提示，请在年度培训计划厂级板块「培训执行」页签核对`)
+          message.warning(`一级名单合成有 ${res.warnings.length} 条提示，请在年度培训计划的厂级培训执行页核对`)
         }
       } catch (err: any) {
         message.error(err.message || '合成一级名单失败')
@@ -1233,7 +1233,7 @@ export default function TrainingNotificationClient() {
                 className="mb-4"
                 type="info"
                 showIcon
-                title="厂级培训按两级开展：本次导出为一级培训材料（发起部门与勾选部门全员 + 一级培训师/部门负责人/安全员，按工号去重）；其余部门由一级培训师回部门转训，转训名单在年度培训计划的厂级板块「培训执行」页签登记。"
+                title="厂级培训按两级开展：本次导出为一级培训材料（发起部门与勾选部门全员 + 一级培训师/部门负责人/安全员，按工号去重）；其余部门由一级培训师回部门转训，转训名单在年度培训计划的厂级板块培训执行页登记。"
                 action={
                   <Link href={factoryPlanId ? `/hr/training/annual-plan?id=${encodeURIComponent(factoryPlanId)}` : '/hr/training/annual-plan'}>
                     <Button size="small">去厂级板块</Button>

@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useState, useMemo } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
-import { App, Card, Row, Col, Select, Input, Upload, Button, Space, Spin, Table, Popconfirm, Modal, Form, DatePicker, InputNumber, Tabs, Tooltip } from 'antd'
+import { App, Card, Row, Col, Select, Input, Upload, Button, Space, Spin, Table, Popconfirm, Modal, Form, DatePicker, InputNumber, Tooltip } from 'antd'
 import { UploadOutlined, SearchOutlined, ReloadOutlined, DeleteOutlined, ArrowLeftOutlined, BellOutlined, PlusOutlined } from '@ant-design/icons'
 import { logError } from '@/lib/hr'
 import { useDebounce } from '@/hooks/hr'
@@ -19,6 +19,7 @@ import {
   fetchTrainers,
 } from '@/actions/hr'
 import FactoryTrainingClient from '@/components/hr/FactoryTrainingClient'
+import type { PlanItemLite } from '@/components/hr/FactoryTrainingClient'
 
 // ─── 列表视图：按部门卡片 ───
 function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange, onReload }: {
@@ -236,7 +237,7 @@ function PlanDetailView({ planId }: { planId: string }) {
   const dept = planInfo?.dept || ''
   const isFactoryPlan = dept === '厂级'
 
-  const goToNotification = (record: any) => {
+  const goToNotification = (record: PlanItemLite) => {
     const params = new URLSearchParams()
     const set = (k: string, v: any) => { if (v) params.set(k, encodeURIComponent(String(v))) }
     set('dept', dept)
@@ -337,49 +338,38 @@ function PlanDetailView({ planId }: { planId: string }) {
         }
       />
 
-      {/* 厂级计划：计划明细 + 培训执行（一级集中 + 部门二级转训）同页页签；
+      {/* 厂级计划只有培训执行一页：直接列计划明细条目，行内「通知」「执行/进入」「删除」；
           部门计划保持只有明细。批次按计划年份过滤。 */}
-      {isFactoryPlan ? (
-        <Tabs
-          defaultActiveKey="items"
-          items={[
-            {
-              key: 'items',
-              label: `计划明细（${items.length}）`,
-              children: (
-                <>
-                  <Table
-                    dataSource={items}
-                    rowKey="id"
-                    loading={loading}
-                    size="small"
-                    scroll={{ x: 1050 }}
-                    pagination={false}
-                    columns={columns}
-                  />
-                  {createModal}
-                </>
-              ),
-            },
-            {
-              key: 'factory',
-              label: '培训执行（一级 + 二级转训）',
-              children: planInfo ? (
-                <FactoryTrainingClient
-                  year={planInfo.year}
-                  embedded
-                  planItems={items.map((it: any) => ({
-                    id: it.id,
-                    month: it.month,
-                    content_and_textbook: it.content_and_textbook,
-                    training_method: it.training_method,
-                    confirm_date: it.confirm_date,
-                  }))}
-                />
-              ) : null,
-            },
-          ]}
-        />
+      {/* 是不是厂级计划要等计划信息取到才知道：加载期间只出转圈，
+          免得先按部门计划闪一下明细表、再切成执行页 */}
+      {loading && !planInfo ? (
+        <div className="flex justify-center py-20"><Spin size="large" /></div>
+      ) : isFactoryPlan ? (
+        <>
+          {planInfo ? (
+            <FactoryTrainingClient
+              year={planInfo.year}
+              embedded
+              planItems={items.map((it: any): PlanItemLite => ({
+                id: it.id,
+                month: it.month,
+                content_and_textbook: it.content_and_textbook,
+                target_audience: it.target_audience,
+                position_and_count: it.position_and_count,
+                training_method: it.training_method,
+                assessment_method: it.assessment_method,
+                location: it.location,
+                duration_hours: it.duration_hours,
+                confirm_date: it.confirm_date,
+                notes: it.notes,
+                remarks: it.remarks,
+              }))}
+              onNotify={goToNotification}
+              onDelete={(item) => handleDelete(item.id)}
+            />
+          ) : null}
+          {createModal}
+        </>
       ) : (
         <>
           <Table

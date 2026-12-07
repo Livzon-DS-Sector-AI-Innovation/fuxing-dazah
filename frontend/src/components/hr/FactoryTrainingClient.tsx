@@ -33,8 +33,11 @@ import {
   Tag,
   Tooltip,
 } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 import {
   ArrowLeftOutlined,
+  BellOutlined,
+  DeleteOutlined,
   EditOutlined,
   FileZipOutlined,
   PlusOutlined,
@@ -85,21 +88,32 @@ interface RosterPersonOption {
 /**
  * @param year 嵌入年度计划厂级板块时传入：批次列表按该年过滤、新建默认该年
  * @param embedded 嵌入模式（去掉独立页的说明，配合外层页签使用）
- * @param planItems 计划明细驱动的嵌入模式：培训执行页签直接列计划明细条目，
+ * @param planItems 计划明细驱动的嵌入模式：培训执行页直接列计划明细条目，
  *                  每条「执行」发起一个批次（一条明细=一场培训），不再单独新建批次
+ * @param onNotify  行内「通知」：跳培训通知页生成材料（计划模式才有）
+ * @param onDelete  行内「删除」：删除该条计划明细（计划模式才有）
  */
 export interface PlanItemLite {
   id: string
   month?: string | null
   content_and_textbook?: string | null
+  target_audience?: string | null
+  position_and_count?: string | null
   training_method?: string | null
+  assessment_method?: string | null
+  location?: string | null
+  duration_hours?: number | null
   confirm_date?: string | null
+  notes?: string | null
+  remarks?: string | null
 }
 
-export default function FactoryTrainingClient({ year: yearProp, embedded = false, planItems }: {
+export default function FactoryTrainingClient({ year: yearProp, embedded = false, planItems, onNotify, onDelete }: {
   year?: number
   embedded?: boolean
   planItems?: PlanItemLite[]
+  onNotify?: (item: PlanItemLite) => void
+  onDelete?: (item: PlanItemLite) => void | Promise<void>
 } = {}) {
   const { message, modal } = App.useApp()
   const planMode = !!(embedded && planItems)
@@ -135,6 +149,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     initial: SopEvaluationStats | null
   } | null>(null)
   const [materialsSeq, setMaterialsSeq] = useState(0)
+  // 行内删除确认框正打开的那条明细：确认框打开时收起图标上的悬停提示
+  // （两者都朝上弹，鼠标停在图标上时会叠在一起、盖住「取消」）
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
   // 登记弹窗：该部门在培训名单里的在职人员（已排除一级名单成员），供直接勾选
   const [recordRoster, setRecordRoster] = useState<RosterPersonOption[]>([])
 
@@ -631,15 +648,17 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     setCreateOpen(true)
   }
 
-  const itemColumns = [
-    { title: '月份', dataIndex: 'month', width: 90 },
-    {
-      title: '培训内容（这场培训）',
-      dataIndex: 'content_and_textbook',
-      ellipsis: true,
-    },
-    { title: '培训方式', dataIndex: 'training_method', width: 100 },
-    { title: '实施日期', dataIndex: 'confirm_date', width: 100, render: (v: string | null) => v || '—' },
+  // 条目表 = 计划明细的列 + 执行状态 + 行内操作（通知 / 执行·进入 / 删除）。
+  // 执行页先要看的是哪场培训、谁讲、哪天、执行到哪，这些排前面；培训对象/课时/注意事项/备注
+  // 只在宽屏（≥1600）显示——都摆出来 1440 宽要把「执行状态」挤到屏幕外
+  const itemColumns: ColumnsType<PlanItemLite> = [
+    { title: '月份', dataIndex: 'month', width: 64, render: (v: string | null) => v || '—' },
+    { title: '培训内容', dataIndex: 'content_and_textbook', width: 184, ellipsis: true },
+    { title: '培训师', dataIndex: 'position_and_count', width: 96, ellipsis: true },
+    { title: '培训方式', dataIndex: 'training_method', width: 88 },
+    { title: '考核方式', dataIndex: 'assessment_method', width: 88, ellipsis: true },
+    { title: '培训地点', dataIndex: 'location', width: 96, ellipsis: true },
+    { title: '实施日期', dataIndex: 'confirm_date', width: 96, render: (v: string | null) => v || '—' },
     {
       title: '执行状态',
       key: 'status',
@@ -651,19 +670,44 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         return <Tag color="blue">执行中 {b.level2_done ?? 0}/{b.level2_total ?? 0} 部门转训</Tag>
       },
     },
+    { title: '培训对象', dataIndex: 'target_audience', width: 100, ellipsis: true, responsive: ['xxl'] },
+    { title: '课时', dataIndex: 'duration_hours', width: 60, responsive: ['xxl'], render: (v: number | null) => v ?? '—' },
+    { title: '注意事项', dataIndex: 'notes', width: 140, ellipsis: true, responsive: ['xxl'] },
+    { title: '备注', dataIndex: 'remarks', width: 140, ellipsis: true, responsive: ['xxl'] },
     {
       title: '操作',
       key: 'actions',
-      width: 100,
+      width: 170,
+      fixed: 'right',
       render: (_: unknown, item: PlanItemLite) => {
         const b = batchByItem[item.id]
-        if (!b) {
-          return <Button type="primary" size="small" onClick={() => executeItem(item)}>执行</Button>
-        }
         return (
-          <Button size="small" onClick={() => { openDetail(b.id); setItemsView(false) }}>
-            进入
-          </Button>
+          <Space size="small">
+            {onNotify && (
+              <Button type="link" size="small" icon={<BellOutlined />} onClick={() => onNotify(item)}>
+                通知
+              </Button>
+            )}
+            {!b ? (
+              <Button type="primary" size="small" onClick={() => executeItem(item)}>执行</Button>
+            ) : (
+              <Button size="small" onClick={() => { openDetail(b.id); setItemsView(false) }}>
+                进入
+              </Button>
+            )}
+            {onDelete && (
+              <Popconfirm
+                // 删除明细不动执行批次：已发起执行的先说清楚，删了之后批次不能再从这里进入
+                title={b ? '这条明细已发起培训执行，删除后对应批次仍保留、但不能再从年度计划进入，确认删除？' : '确认删除？'}
+                onOpenChange={(open) => setConfirmingId(open ? item.id : null)}
+                onConfirm={() => onDelete(item)}
+              >
+                <Tooltip title="删除" open={confirmingId === item.id ? false : undefined}>
+                  <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="删除" />
+                </Tooltip>
+              </Popconfirm>
+            )}
+          </Space>
         )
       },
     },
@@ -676,7 +720,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         <div className="space-y-4">
           <Space>
             <Button icon={<ArrowLeftOutlined />} onClick={() => { setBatch(null); setCreateItem(null); loadBatches(); if (planMode) setItemsView(true) }}>
-              {planMode ? '返回计划明细' : '返回列表'}
+              返回列表
             </Button>
             <Button icon={<ReloadOutlined />} onClick={handleRefreshRoster} loading={detailLoading}>
               刷新一级名单
@@ -834,7 +878,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         <Card
           title={undefined}
           extra={
-            <span className="text-gray-400 text-sm">执行入口在每条明细行「执行」，一条明细 = 一场培训</span>
+            <span className="text-gray-400 text-sm">
+              一条明细 = 一场培训：「执行」发起培训执行批次，「通知」去培训通知页生成材料
+            </span>
           }
         >
           <Table
@@ -844,7 +890,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             columns={itemColumns}
             dataSource={planItems}
             pagination={false}
-            locale={{ emptyText: '厂级计划还没有明细，先在「计划明细」页签添加' }}
+            // 窄屏九列的宽度之和：再窄才出横向滚动，操作列始终固定在右侧
+            scroll={{ x: 1038 }}
+            locale={{ emptyText: '厂级计划还没有明细，点右上角「新建计划」添加，或返回计划列表上传 Excel' }}
           />
         </Card>
       ) : (
