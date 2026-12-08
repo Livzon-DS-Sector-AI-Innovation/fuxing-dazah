@@ -2734,3 +2734,22 @@ export type {
   AssessmentQuestionType,
 } from './assessmentQuestions'
 export { ASSESSMENT_QUESTION_TYPE_LABELS } from './assessmentQuestions'
+
+/** 邮件通知记录：系统发出的录用通知 / 离职证明邮件的发送日志 */
+export interface NotificationLog {
+  id: string
+  created_at: string | null
+  employee_name: string | null
+  recipient: string
+  /** offer=录用通知 departure_cert=离职证明 */
+  email_type: string
+  subject: string
+  /** sent=已发送 failed=未发送 */
+  status: string
+  error_message: string | null
+}
+
+/** 删除通知记录的结果：失败不抛错、带中文原因（Server Action 抛出的错误在线上构建会被脱敏成英文） */
+export type NotificationLogDeleteResult =
+  | { ok: true; message: string }
+  | { ok: false; error: string }

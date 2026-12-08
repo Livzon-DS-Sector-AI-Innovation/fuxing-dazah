@@ -39,8 +39,9 @@ async def save_settings(settings: dict, session: AsyncSession = Depends(get_db),
 
 # ─── 数据管理 ───
 
-# 排除这些表：岗位相关 + 邮箱相关（发件配置、邮件日志）+ alembic 版本表
-_SKIP_TABLES = {"positions", "system_settings", "email_logs", "alembic_version"}
+# 排除这些表：岗位相关 + 系统设置（含 SMTP 发件配置）+ alembic 版本表
+# 邮件通知记录（email_logs）不排除：只是发送日志，按条删除在通知记录页，整表清空在这里
+_SKIP_TABLES = {"positions", "system_settings", "alembic_version"}
 
 # 表名 → 中文标签
 _TABLE_LABELS = {
@@ -65,7 +66,7 @@ _TABLE_LABELS = {
     "sop_training_records": "SOP 培训记录",
     "exam_papers": "试卷",
     "system_settings": "系统设置",
-    "email_logs": "邮件日志",
+    "email_logs": "邮件通知记录",
     "transfer_records": "调动记录",
     "job_requirements": "招聘需求",
     "candidates": "候选人",
@@ -110,7 +111,7 @@ _TABLE_LABELS = {
 
 @router.get("/data-management/tables", summary="可管理的数据表及行数")
 async def list_data_tables(session: AsyncSession = Depends(get_db), ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage"))):
-    """自动扫描 hr schema 下所有表及行数（排除岗位相关表）。"""
+    """自动扫描 hr schema 下所有表及行数（排除岗位相关表与系统设置；行数含已软删除的行）。"""
     from sqlalchemy import text
     r = await session.execute(
         text("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'hr' AND tablename != ALL(:skip)"),
@@ -127,7 +128,9 @@ async def list_data_tables(session: AsyncSession = Depends(get_db), ctx: HrAcces
 
 @router.post("/data-management/clear", summary="清除指定表数据")
 async def clear_data_tables(tables: list[str], session: AsyncSession = Depends(get_db), ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage"))):
-    """清空指定 HR 数据表（自动排除岗位相关表）。
+    """清空指定 HR 数据表（自动排除岗位相关表与系统设置）。
+
+    清空是物理删除：各页面里软删除的行也一并清掉。
 
     清空职称评审活动表时先清申报表：否则硬删活动会留下孤儿申报
     占用审批实例编号（全局唯一索引），后续同步报「已绑定其他活动」

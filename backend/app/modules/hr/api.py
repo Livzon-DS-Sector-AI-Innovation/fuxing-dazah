@@ -25,6 +25,7 @@ from app.modules.hr.deps import (
     HrAccessContext,
     check_sensitive_permission,
     get_hr_scope,
+    require_hr_access,
     require_hr_basic,
 )
 from app.modules.hr.document_generator import generate_onboarding_training_record
@@ -75,6 +76,7 @@ from app.modules.hr.schemas import (
     EmployeeCreate,
     EmployeeResponse,
     EmployeeUpdate,
+    NotificationLogBatchDelete,
     OffboardingRecordCreate,
     OffboardingRecordResponse,
     OffboardingRecordUpdate,
@@ -118,6 +120,7 @@ from app.modules.hr.system_settings_routes import router as system_settings_rout
 from app.modules.hr.title_review.routes import router as title_review_router
 from app.modules.hr.training_template_routes import router as training_template_router
 from app.modules.hr.user_department_access_routes import router as uda_router
+from app.platform.audit.service import record_audit_log
 from app.shared.module_api import create_module_router
 from app.shared.module_registry import MODULES_BY_CODE
 from app.shared.schemas import PageParams
@@ -6393,6 +6396,47 @@ async def list_notification_logs(
             "error_message": r.error_message,
         } for r in rows],
         page=page, page_size=page_size, total=total,
+    )
+
+
+@router.delete("/notification-logs/{log_id}", summary="删除一条邮件通知记录")
+async def delete_notification_log(
+    log_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
+) -> JSONResponse:
+    """通知记录页行内删除：软删除，列表不再显示（与数据管理同口径，需系统设置管理权限）。"""
+    from app.modules.hr.repository import EmailLogRepository
+
+    deleted = await EmailLogRepository.soft_delete(session, [log_id], hr_scope)
+    if not deleted:
+        raise HTTPException(404, "通知记录不存在或已删除")
+    await record_audit_log(
+        session, action="hr.notification_log.delete", user=hr_scope.user,
+        resource_type="hr_notification_log", resource_id=log_id,
+        old_value=deleted[0],
+    )
+    return success_response(message="已删除")
+
+
+@router.post("/notification-logs/batch-delete", summary="批量删除邮件通知记录")
+async def batch_delete_notification_logs(
+    payload: NotificationLogBatchDelete,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
+) -> JSONResponse:
+    """通知记录页勾选删除：已删 / 不在数据范围内的 id 跳过，返回实际删除条数。"""
+    from app.modules.hr.repository import EmailLogRepository
+
+    deleted = await EmailLogRepository.soft_delete(session, payload.ids, hr_scope)
+    if deleted:
+        await record_audit_log(
+            session, action="hr.notification_log.delete", user=hr_scope.user,
+            resource_type="hr_notification_log", old_value={"records": deleted},
+        )
+    return success_response(
+        data={"deleted": len(deleted)},
+        message=f"已删除 {len(deleted)} 条通知记录" if deleted else "所选记录已被删除，无需重复操作",
     )
 
 

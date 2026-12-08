@@ -1375,3 +1375,10 @@ class InterviewFeedbackOut(BaseModel):
     result: str
     updated_at: datetime | None
     created_at: datetime | None
+
+
+# ─── 邮件通知记录（offer / 离职证明发送日志） ───
+
+
+class NotificationLogBatchDelete(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=200, description="要删除的通知记录 id")
