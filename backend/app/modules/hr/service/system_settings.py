@@ -8,8 +8,9 @@ from app.modules.hr.models import SystemSetting
 from app.modules.hr.repository.system_settings import SystemSettingRepository
 from app.modules.hr.schemas.system_settings import SystemSettingsUpdate
 
-# 排除这些表：岗位相关 + 邮箱相关（发件配置、邮件日志）+ alembic 版本表
-_SKIP_TABLES = {"positions", "system_settings", "email_logs", "alembic_version"}
+# 排除这些表：岗位相关 + 系统设置（含 SMTP 发件配置）+ alembic 版本表
+# 邮件通知记录（email_logs）不排除：只是发送日志，按条删除在通知记录页，整表清空在这里
+_SKIP_TABLES = {"positions", "system_settings", "alembic_version"}
 
 # 清空职称评审活动前必须先清的依赖表
 _TITLE_REVIEW_DEPS = [
@@ -39,7 +40,7 @@ _TABLE_LABELS = {
     "sop_training_records": "SOP 培训记录",
     "exam_papers": "试卷",
     "system_settings": "系统设置",
-    "email_logs": "邮件日志",
+    "email_logs": "邮件通知记录",
     "transfer_records": "调动记录",
     "job_requirements": "招聘需求",
     "candidates": "候选人",
@@ -114,7 +115,7 @@ class SystemSettingService:
         await self.session.commit()
 
     async def list_data_tables(self) -> list[dict[str, Any]]:
-        """自动扫描 hr schema 下所有表及行数（排除岗位相关表）。"""
+        """自动扫描 hr schema 下所有表及行数（排除岗位相关表与系统设置；行数含已软删除的行）。"""
         tables = await self.repo.list_hr_tables(skip=list(_SKIP_TABLES))
         result: list[dict[str, Any]] = []
         for t in tables:
@@ -124,7 +125,9 @@ class SystemSettingService:
         return result
 
     async def clear_tables(self, tables: list[str]) -> list[str]:
-        """清空指定 HR 数据表（自动排除岗位相关表）。
+        """清空指定 HR 数据表（自动排除岗位相关表与系统设置）。
+
+        清空是物理删除：各页面里软删除的行也一并清掉。
 
         清空职称评审活动表时先清申报表：否则硬删活动会留下孤儿申报
         占用审批实例编号（全局唯一索引），后续同步报「已绑定其他活动」

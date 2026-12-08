@@ -30,14 +30,16 @@ async def save_settings(settings: SystemSettingsUpdate, session: AsyncSession = 
 
 @router.get("/data-management/tables", summary="可管理的数据表及行数")
 async def list_data_tables(session: AsyncSession = Depends(get_db), ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage"))) -> JSONResponse:
-    """自动扫描 hr schema 下所有表及行数（排除岗位相关表）。"""
+    """自动扫描 hr schema 下所有表及行数（排除岗位相关表与系统设置；行数含已软删除的行）。"""
     result = await SystemSettingService(session).list_data_tables()
     return success_response(data=result)
 
 
 @router.post("/data-management/clear", summary="清除指定表数据")
 async def clear_data_tables(tables: list[str], session: AsyncSession = Depends(get_db), ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage"))) -> JSONResponse:
-    """清空指定 HR 数据表（自动排除岗位相关表）。
+    """清空指定 HR 数据表（自动排除岗位相关表与系统设置）。
+
+    清空是物理删除：各页面里软删除的行也一并清掉。
 
     清空职称评审活动表时先清申报表：否则硬删活动会留下孤儿申报
     占用审批实例编号（全局唯一索引），后续同步报「已绑定其他活动」

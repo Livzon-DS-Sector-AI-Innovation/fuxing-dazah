@@ -101,7 +101,10 @@ from app.modules.hr.schemas.recruitment import (
     RecruitmentPositionInfoSummary,
     RecruitmentPositionInfoUpdate,
 )
-from app.modules.hr.schemas.system_settings import SystemSettingsUpdate
+from app.modules.hr.schemas.system_settings import (
+    NotificationLogBatchDelete,
+    SystemSettingsUpdate,
+)
 from app.modules.hr.schemas.training import (
     AnnualTrainingPlanBase,
     AnnualTrainingPlanCreate,
@@ -221,6 +224,7 @@ __all__ = [
     "OnboardingTaskCreate",
     "OnboardingTaskResponse",
     "OnboardingTaskUpdate",
+    "NotificationLogBatchDelete",
     "PerformanceCategoryCreate",
     "PerformanceCategoryResponse",
     "PerformanceCategoryUpdate",

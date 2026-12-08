@@ -31,3 +31,39 @@ class TestTestDataCategory:
         r = await client.get("/api/v1/hr/data-management/test-data")
         assert r.status_code == 200
         assert r.json()["data"]["total"] == 0
+
+
+class TestEmailLogsTable:
+    async def test_email_logs_listed_and_clearable(self, client: AsyncClient, db_session: AsyncSession):
+        """邮件通知记录表在数据管理里可见、可勾选清空；系统设置与岗位表仍然不开放。"""
+        tables_url = "/api/v1/hr/data-management/tables"
+
+        async def fetch_tables() -> list[dict]:
+            r = await client.get(tables_url)
+            assert r.status_code == 200, r.text
+            return r.json()["data"]
+
+        def email_logs_row(tables: list[dict]) -> dict | None:
+            return next((t for t in tables if t["table"] == "email_logs"), None)
+
+        before = email_logs_row(await fetch_tables())
+        assert before is not None, "邮件通知记录表应出现在数据管理里"
+        assert before["label"] == "邮件通知记录"
+
+        db_session.add_all([
+            hr_models.EmailLog(email_type="offer", recipient="a@example.com", subject="录用通知", status="sent"),
+            hr_models.EmailLog(email_type="offer", recipient="b@example.com", subject="录用通知", status="failed"),
+        ])
+        await db_session.flush()
+        after_seed = email_logs_row(await fetch_tables())
+        assert after_seed["count"] == before["count"] + 2
+
+        r = await client.post("/api/v1/hr/data-management/clear", json=["email_logs"])
+        assert r.status_code == 200, r.text
+        assert r.json()["data"]["cleared"] == ["email_logs"]
+        assert email_logs_row(await fetch_tables())["count"] == 0
+
+        # 放开邮件通知记录不影响原来的排除项
+        names = {t["table"] for t in await fetch_tables()}
+        assert "system_settings" not in names
+        assert "positions" not in names
