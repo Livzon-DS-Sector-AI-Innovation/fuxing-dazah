@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { cookies } from 'next/headers'
+import type { NotificationLog, NotificationLogDeleteResult } from '@/types/hr'
 import { fetchHrApi } from './_helpers'
 import { API_BASE } from './_utils'
 
@@ -82,9 +83,36 @@ export async function sendReminderTest(payload: {
 
 // ─── 通知记录 ───
 
-export async function fetchNotificationLogs(params?: { page_size?: number }): Promise<{ data: unknown[] }> {
+export async function fetchNotificationLogs(params?: { page_size?: number }): Promise<{ data: NotificationLog[] }> {
   const pageSize = params?.page_size || 100
   return fetchHrApi(`/hr/notification-logs?page_size=${pageSize}`, { errorMessage: '获取通知记录失败' })
+}
+
+export async function deleteNotificationLog(id: string): Promise<NotificationLogDeleteResult> {
+  try {
+    const res = await fetchHrApi<{ message?: string }>(`/hr/notification-logs/${id}`, {
+      method: 'DELETE',
+      errorMessage: '删除失败',
+    })
+    revalidatePath('/hr/notifications')
+    return { ok: true, message: res.message || '已删除' }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
+}
+
+export async function deleteNotificationLogs(ids: string[]): Promise<NotificationLogDeleteResult> {
+  try {
+    const res = await fetchHrApi<{ message?: string }>('/hr/notification-logs/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+      errorMessage: '删除失败',
+    })
+    revalidatePath('/hr/notifications')
+    return { ok: true, message: res.message || '已删除' }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }
 
 // ─── 用户多部门访问授权 ───

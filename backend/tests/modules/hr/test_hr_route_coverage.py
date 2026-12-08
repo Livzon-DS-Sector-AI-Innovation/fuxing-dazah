@@ -79,6 +79,10 @@ def test_nested_routes_get_their_own_permission() -> None:
         # 资料下载（花名册/个人培训登记表）：2026-12-08 起随培训域
         ("GET", "/api/v1/hr/roster", "hr:training:read"),
         ("GET", "/api/v1/hr/training-registration", "hr:training:read"),
+        # 通知记录：查看是档案读权限，删除要系统设置管理权限
+        ("GET", "/api/v1/hr/notification-logs", "hr:profile:read"),
+        ("DELETE", "/api/v1/hr/notification-logs/x1", "hr:settings:manage"),
+        ("POST", "/api/v1/hr/notification-logs/batch-delete", "hr:settings:manage"),
     ]
     wrong = [
         f"{method} {path} → {_first_match_permission(path, method)!r}（应为 {expected!r}）"

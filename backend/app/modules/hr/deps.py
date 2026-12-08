@@ -455,8 +455,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/training-evaluations", "hr:training:document"),
     (r"/training-evaluation", "hr:training:document"),
     (r"/training-assessment-scores/export", "hr:training:export"),
-    # 邮件通知记录（offer / 离职证明发送日志）
-    (r"/notification-logs", {"GET": "hr:profile:read"}),
+    # 邮件通知记录（offer / 离职证明发送日志）：查看走档案读权限；
+    # 删除（行内 / 勾选批量）与数据管理同口径，需系统设置管理权限
+    (r"/notification-logs", {"GET": "hr:profile:read", "DELETE": "hr:settings:manage",
+                             "POST": "hr:settings:manage"}),
     # 培训登记表（资料下载，同上随培训域）
     (r"/training-registration", "hr:training:read"),
     # 员工异动
