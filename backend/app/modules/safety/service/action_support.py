@@ -108,7 +108,8 @@ async def find_click(db: AsyncSession, event: CardCallbackEvent) -> Click | Even
     archive = await repository.get_archive(db, delivery.archive_id)
     if archive is None:
         return EventOutcome.rejected(UNKNOWN_CARD_MESSAGE)
-    levels = await repository.list_level_progress(db, delivery.archive_id)
+    # 行锁：同卡两个回调并发处理时在这里排队，后看到的按「这一步已处理」拒绝
+    levels = await repository.list_level_progress(db, delivery.archive_id, for_update=True)
     return Click(
         delivery=delivery,
         archive=archive,

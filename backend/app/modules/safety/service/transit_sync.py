@@ -111,9 +111,16 @@ def progress_fields(
 
 
 def level_fields(
-    archive: TrainingArchive, row: TrainingLevelProgress, *, for_update: bool = False
+    archive: TrainingArchive,
+    row: TrainingLevelProgress,
+    *,
+    for_update: bool = False,
+    exam_summary: str | None = None,
 ) -> dict[str, Any]:
-    """进度级次表一行的字段值，与级次进度一致。"""
+    """进度级次表一行的字段值，与级次进度一致。
+
+    考核结果来自最新一场考试（exam_summaries），没考过为空。
+    """
     hours: Decimal | None = row.actual_hours
     return write_fields(
         {
@@ -122,7 +129,7 @@ def level_fields(
             "级次": _level_name(row.level_code),
             "状态": row.level_status,
             "实际学时": float(hours) if hours is not None else None,
-            "考核结果": row.exam_result,
+            "考核结果": exam_summary,
             "培训师": trainer_name(archive, row),
             "本级完成日": _timestamp(row.level_completed_date),
         },
@@ -131,12 +138,16 @@ def level_fields(
 
 
 def pending_level_fields(
-    archive: TrainingArchive, levels: list[TrainingLevelProgress]
+    archive: TrainingArchive,
+    levels: list[TrainingLevelProgress],
+    *,
+    exam_summaries: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """还没写进中转表的级次行：level_code → 字段值（已回写 record_id 的不再写）。"""
     done = set(archive.transit_level_record_ids or {})
+    summaries = exam_summaries or {}
     return {
-        row.level_code: level_fields(archive, row)
+        row.level_code: level_fields(archive, row, exam_summary=summaries.get(row.level_code))
         for row in levels
         if row.level_code not in done
     }
@@ -218,6 +229,7 @@ async def _sync_batch(
     bitable: BitableClient,
     settings: SafetySettings,
     batch_ids: list[uuid.UUID],
+    exam_summaries: dict[uuid.UUID, dict[str, str]],
 ) -> int:
     """同步一批：缺的行新建、带着「待更新」的档案改已有的行；失败原样抛给调用方。
 
@@ -249,7 +261,9 @@ async def _sync_batch(
     level_jobs = [
         (row.id, code, fields)
         for row in archives
-        for code, fields in pending_level_fields(row, levels.get(row.id, [])).items()
+        for code, fields in pending_level_fields(
+            row, levels.get(row.id, []), exam_summaries=exam_summaries.get(row.id)
+        ).items()
     ]
     if level_jobs:
         created = await bitable.batch_create_records(
@@ -274,7 +288,12 @@ async def _sync_batch(
     level_updates = [
         {
             "record_id": level_ids[row.id][level_row.level_code],
-            "fields": level_fields(row, level_row, for_update=True),
+            "fields": level_fields(
+                row,
+                level_row,
+                for_update=True,
+                exam_summary=exam_summaries.get(row.id, {}).get(level_row.level_code),
+            ),
         }
         for row in changed
         for level_row in levels.get(row.id, [])
@@ -302,6 +321,12 @@ async def sync_pending(
         return stats
     pending_ids = [row.id for row in pending]
 
+    # 考核结果来自场次表：每份档案取一次最新成绩摘要，随级次行一起写
+    async with session_factory() as db:
+        exam_summaries = {
+            row.id: await repository.latest_exam_summaries(db, row.id) for row in pending
+        }
+
     if not settings.transit_ready:
         await _mark_error(session_factory, pending_ids, NOT_READY_MESSAGE)
         stats.failed = len(pending_ids)
@@ -318,7 +343,9 @@ async def sync_pending(
     for start in range(0, len(pending_ids), SYNC_BATCH_SIZE):
         batch_ids = pending_ids[start : start + SYNC_BATCH_SIZE]
         try:
-            stats.synced += await _sync_batch(session_factory, bitable, settings, batch_ids)
+            stats.synced += await _sync_batch(
+                session_factory, bitable, settings, batch_ids, exam_summaries
+            )
         except FeishuError as exc:
             await _mark_error(session_factory, batch_ids, str(exc))
             stats.failed += len(batch_ids)

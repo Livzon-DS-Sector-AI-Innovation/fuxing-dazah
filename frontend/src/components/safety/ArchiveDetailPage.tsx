@@ -9,6 +9,7 @@ import { usePermission } from '@/hooks/usePermission'
 import { fetchSafetyArchive, retrySafetyArchiveAccess, safetyArchiveKey } from '@/lib/api/safety'
 import { LEVEL_NAMES, type ChangeLog, type LevelProgress, type SafetyArchiveDetail, type TrainerCandidate } from '@/types/safety'
 import { CardDeliveryTable } from './CardDeliveryTable'
+import { ExamSessionTable } from './ExamSessionTable'
 import {
   AccessPill,
   ArchiveStatusPill,
@@ -90,7 +91,6 @@ const levelColumns: ColumnsType<LevelProgress> = [
   { title: '状态', dataIndex: 'level_status', width: 120, render: (value: string) => <LevelStatusPill status={value} /> },
   { title: '应修学时', dataIndex: 'required_hours', width: 100, align: 'right' },
   { title: '实际学时', dataIndex: 'actual_hours', width: 100, align: 'right', render: (value: string | number | null) => fmtHours(value) },
-  { title: '考核结果', dataIndex: 'exam_result', width: 110, render: (value: string | null) => value ?? '—' },
   { title: '确认培训师', dataIndex: 'trainer_confirmed_name', width: 140, render: (value: string | null) => value ?? '—' },
   { title: '本级完成日', dataIndex: 'level_completed_date', width: 130, render: (value: string | null) => fmtDate(value) },
   { title: '内容版本', dataIndex: 'training_content_version', width: 120, render: (value: string | null) => value ?? '—' },
@@ -229,6 +229,16 @@ export function ArchiveDetailPage({ id }: { id: string }) {
             ),
           }}
         />
+      </Card>
+
+      <Card
+        size="small"
+        title="考试记录"
+        style={cardStyle}
+        styles={sectionStyles}
+        extra={<span style={{ fontSize: 12, color: 'var(--color-steel)' }}>每次尝试一行；取到分自动判合格与否，合格即放行下一级</span>}
+      >
+        <ExamSessionTable archiveId={detail.id} sessions={detail.exam_sessions ?? []} />
       </Card>
 
       <Card size="small" title="中转表与查看权限" style={cardStyle} styles={sectionStyles}>

@@ -19,6 +19,7 @@ from app.modules.safety.schemas import (
     BootstrapIn,
     DeptOfficerIn,
     DispatchStatsOut,
+    ExamResendIn,
     SafetySettingsIn,
     ScanStatsOut,
     WsStatusOut,
@@ -176,6 +177,26 @@ async def resend_archive_card(
     return success_response(data=detail.model_dump(mode="json"), message="已安排重发")
 
 
+@router.post(
+    "/archives/{archive_id}/exam/resend",
+    summary="重发考试邀请（该级当前待作答的场次再发一张，同 token）",
+)
+async def resend_exam_invite(
+    user: ManageArchive,
+    db: DbSession,
+    archive_id: uuid.UUID,
+    payload: ExamResendIn,
+    dispatcher: Dispatcher = Depends(get_card_dispatcher),
+) -> JSONResponse:
+    detail = await card_admin.resend_exam_invite(
+        db, archive_id, payload.level_code, operator=Operator.from_user(user)
+    )
+    if detail is None:
+        raise NotFoundException("档案", str(archive_id))
+    dispatcher.kick()  # 不等定时任务，马上跑一轮
+    return success_response(data=detail.model_dump(mode="json"), message="已重发")
+
+
 @router.get("/archives", summary="档案列表（分页，按状态/部门/级次/关键字筛选）")
 async def list_archives(
     _user: ReadArchive,
@@ -283,7 +304,7 @@ async def get_settings(_user: ReadConfig, db: DbSession) -> JSONResponse:
 async def update_settings(
     user: ManageConfig, db: DbSession, payload: SafetySettingsIn
 ) -> JSONResponse:
-    values = await settings_admin.update_settings(
+    values = await settings_admin.update_settings_checked(
         db, payload, operator=Operator.from_user(user)
     )
     return success_response(

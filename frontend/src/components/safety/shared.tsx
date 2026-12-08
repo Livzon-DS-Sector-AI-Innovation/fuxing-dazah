@@ -263,6 +263,10 @@ export const FIELD_LABELS: Record<string, string> = {
   trainer_confirmed_name: '确认培训师',
   trainer_confirmed_feishu_user_id: '确认培训师飞书账号',
   trainer_confirmed_at: '培训师确认时间',
+  // 考试（M3）：场次表实体与重发动作在变更记录里的字段名
+  session: '考试场次',
+  score: '考试成绩',
+  resend: '手动重发',
   // 设置项（变更记录里记的是设置键）
   'archive.enabled_date': '自动建档启用日期',
   'archive.gray_departments': '灰度部门名单',
@@ -277,6 +281,15 @@ export const FIELD_LABELS: Record<string, string> = {
   'exam.pass_score': '考试合格线',
   'exam.pass_score_version': '合格线版本',
   'followup.remind_days': '催办天数',
+  'exam.company_enabled': '公司级考试开关',
+  'exam.department_enabled': '部门级考试开关',
+  'exam.team_enabled': '班组级考试开关',
+  'exam.company_paper': '公司级试卷',
+  'exam.department_paper': '部门级试卷',
+  'exam.team_paper': '班组级试卷',
+  'exam.retake_limit': '补考次数上限',
+  'exam.retake_cooldown_hours': '补考冷却时长',
+  'exam.check_warning': '试卷核对提示',
 }
 
 export function fieldLabel(name: string): string {

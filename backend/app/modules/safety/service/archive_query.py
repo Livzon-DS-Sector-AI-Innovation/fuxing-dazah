@@ -15,6 +15,7 @@ from app.modules.safety.schemas import (
     ArchiveOut,
     CardDeliveryOut,
     ChangeLogOut,
+    ExamSessionOut,
     LevelProgressOut,
 )
 
@@ -66,11 +67,16 @@ async def get_archive_detail(
         CardDeliveryOut.model_validate(card)
         for card in await repository.list_card_deliveries(db, archive_id)
     ]
+    exam_sessions: Sequence[ExamSessionOut] = [
+        ExamSessionOut.model_validate(session)
+        for session in await repository.list_exam_sessions(db, archive_id)
+    ]
     return ArchiveDetailOut(
         **ArchiveOut.model_validate(archive).model_dump(),
         levels=list(levels),
         change_logs=list(logs),
         cards=list(cards),
+        exam_sessions=list(exam_sessions),
         access=AccessStatusOut(
             granted_to=archive.access_granted_to,
             attempts=archive.access_attempts,

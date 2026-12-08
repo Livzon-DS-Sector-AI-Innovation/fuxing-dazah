@@ -98,10 +98,6 @@ class LevelProgressOut(BaseModel):
     trainer_confirmed_name: str | None = None
     trainer_confirmed_feishu_user_id: str | None = None
     trainer_confirmed_at: datetime | None = None
-    exam_session_no: str | None = None
-    exam_score: Decimal | None = None
-    exam_result: str | None = None
-    pass_score_version: str | None = None
     trainer_candidates: list[TrainerCandidateOut] | None = None
 
 
@@ -150,12 +146,40 @@ class AccessStatusOut(BaseModel):
     error: str | None = None
 
 
+class ExamSessionOut(BaseModel):
+    """一场考试尝试（只读）：状态与成绩，供详情页与排查用。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    session_no: int
+    level_code: str
+    status: str
+    invited_at: datetime | None
+    score: Decimal | None
+    result: str | None
+    pass_score: int
+    pass_score_version: str
+    wjx_jid: int | None
+    wjx_index: int | None
+    submitted_at: datetime | None
+    fetched_at: datetime | None
+
+
+class ExamResendIn(BaseModel):
+    """重发考试邀请：指明哪一级（该级当前待作答的场次）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level_code: LevelCode
+
+
 class ArchiveDetailOut(ArchiveOut):
-    """档案详情：主表＋三级进度＋变更记录＋卡片投递＋授权状态。"""
+    """档案详情：主表＋三级进度＋变更记录＋卡片投递＋考试场次＋授权状态。"""
 
     levels: list[LevelProgressOut]
     change_logs: list[ChangeLogOut]
     cards: list[CardDeliveryOut]
+    exam_sessions: list[ExamSessionOut] = Field(default_factory=list)
     access: AccessStatusOut
 
 
@@ -199,14 +223,23 @@ class LevelCorrectionIn(BaseModel):
         return self
 
 
+class ExamResetIn(BaseModel):
+    """重置某一级的补考：只对「补考次数用完、停在待补考」的级次有效。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level_code: LevelCode
+
+
 class ArchiveCorrectionIn(BaseModel):
-    """一次档案更正：必须填原因；档案字段与级次记录至少改一项。"""
+    """一次档案更正：必须填原因；档案字段、级次记录、重置补考至少做一项。"""
 
     model_config = ConfigDict(extra="forbid")
 
     reason: str = Field(min_length=1, max_length=256)
     fields: CorrectionFieldsIn = Field(default_factory=CorrectionFieldsIn)
     levels: list[LevelCorrectionIn] = Field(default_factory=list)
+    exam_resets: list[ExamResetIn] = Field(default_factory=list)
 
     @field_validator("reason")
     @classmethod
@@ -225,8 +258,16 @@ class ArchiveCorrectionIn(BaseModel):
             raise ValueError("同一级的更正请合并成一条")
         return value
 
+    @field_validator("exam_resets")
+    @classmethod
+    def _resets_not_repeated(cls, value: list[ExamResetIn]) -> list[ExamResetIn]:
+        codes = [item.level_code for item in value]
+        if len(codes) != len(set(codes)):
+            raise ValueError("同一级的重置请合并成一条")
+        return value
+
     @model_validator(mode="after")
     def _at_least_one_change(self) -> ArchiveCorrectionIn:
-        if not self.fields.model_fields_set and not self.levels:
+        if not self.fields.model_fields_set and not self.levels and not self.exam_resets:
             raise ValueError("没有要更正的内容")
         return self

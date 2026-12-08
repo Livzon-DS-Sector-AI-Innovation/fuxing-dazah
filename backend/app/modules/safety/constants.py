@@ -55,6 +55,8 @@ CARD_NOTICE = "notice"  # 上课通知卡（员工）
 CARD_TEAM_CONFIRM = "team_confirm"  # 班组级确认卡（部门级培训师）
 CARD_CORRECTION = "correction"  # 待补正卡（安环科）
 CARD_RESULT = "result"  # 结果卡：原地更新不了原卡时补发给操作人
+CARD_EXAM_INVITE = "exam_invite"  # 考试邀请卡（员工；补考用同型卡，类型区分留 05 卡）
+CARD_EXAM_RESULT = "exam_result"  # 成绩卡（员工；合格／不合格）
 
 #: 卡片类型的中文名（留痕原因、接口与页面共用）
 CARD_NAMES: dict[str, str] = {
@@ -64,6 +66,8 @@ CARD_NAMES: dict[str, str] = {
     CARD_TEAM_CONFIRM: "班组级确认卡",
     CARD_CORRECTION: "待补正卡",
     CARD_RESULT: "结果卡",
+    CARD_EXAM_INVITE: "考试邀请卡",
+    CARD_EXAM_RESULT: "成绩卡",
 }
 
 AUDIENCE_EMPLOYEE = "employee"
@@ -106,7 +110,9 @@ ACTION_CONFIRM_TEAM = "confirm_team"  # 班组级确认卡：从候选里确认�
 ACTION_ASSIGN_TEAM = "assign_team"  # 班组级确认卡：指定他人（填姓名）
 
 #: 发给员工的卡：这些卡触达不了时，总状态显示「触达失败」
-EMPLOYEE_CARD_TYPES: frozenset[str] = frozenset({CARD_WELCOME, CARD_NOTICE})
+EMPLOYEE_CARD_TYPES: frozenset[str] = frozenset(
+    {CARD_WELCOME, CARD_NOTICE, CARD_EXAM_INVITE, CARD_EXAM_RESULT}
+)
 #: 算「触达不了」的发送状态
 UNREACHED_DELIVERY_STATUSES: frozenset[str] = frozenset(
     {DELIVERY_UNREACHABLE, DELIVERY_FAILED}
@@ -167,6 +173,26 @@ LEVEL_PENDING_RETAKE = "待补考"
 LEVEL_PENDING_SIGN = "待签字"
 LEVEL_COMPLETED = "已完成"
 
+# ── 考试（M3）──
+#: 一场考试的两次状态：发出邀请等作答 → 取到分
+EXAM_PENDING_ANSWER = "待作答"
+EXAM_SCORED = "已取分"
+#: 考核结果（场次表与中转表口径）
+EXAM_RESULT_PASS = "合格"
+EXAM_RESULT_FAIL = "不合格"
+#: 异常标记里标考试级次的字段名协议（写 exam.<level_code>，读时剥前缀）
+EXAM_ISSUE_FIELD_PREFIX = "exam."
+
+
+def exam_issue_field(level_code: str) -> str:
+    """考试异常标记的 field 值，如 exam.company。"""
+    return f"{EXAM_ISSUE_FIELD_PREFIX}{level_code}"
+
+
+def exam_level_of_issue_field(field: str | None) -> str:
+    """从异常标记的 field 里取级次 code（不是考试标记时返回空串）。"""
+    return (field or "").removeprefix(EXAM_ISSUE_FIELD_PREFIX)
+
 
 class Issue(enum.StrEnum):
     """档案的异常标记码：建档或更正时发现的、需要安环科关注的情况。"""
@@ -183,6 +209,7 @@ class Issue(enum.StrEnum):
     TEAM_CANDIDATES_NOT_FOUND = "TEAM_CANDIDATES_NOT_FOUND"
     TEAM_CANDIDATE_FALLBACK_MANAGER = "TEAM_CANDIDATE_FALLBACK_MANAGER"
     DIRECT_MANAGER_AMBIGUOUS = "DIRECT_MANAGER_AMBIGUOUS"
+    EXAM_RETAKE_EXHAUSTED = "EXAM_RETAKE_EXHAUSTED"
     ACCESS_NOT_GRANTED = "ACCESS_NOT_GRANTED"
 
 
@@ -199,6 +226,7 @@ ISSUE_MESSAGES: dict[Issue, str] = {
     Issue.TEAM_CANDIDATES_NOT_FOUND: "未找到班组级培训师候选",
     Issue.TEAM_CANDIDATE_FALLBACK_MANAGER: "未找到同工序班长，候选取自直属上级",
     Issue.DIRECT_MANAGER_AMBIGUOUS: "直属上级重名或不在员工表，候选只有姓名",
+    Issue.EXAM_RETAKE_EXHAUSTED: "考试补考次数已用完仍不合格，待安环科安排线下重新培训",
     Issue.ACCESS_NOT_GRANTED: f"中转表查看权限授予失败（已重试 {ACCESS_MAX_ATTEMPTS} 次）",
 }
 

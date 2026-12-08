@@ -35,6 +35,8 @@ from app.modules.safety.constants import (
     EVENT_FAILED,
     EVENT_PROCESSING,
     EVENT_RECEIVED,
+    EXAM_RESULT_FAIL,
+    EXAM_SCORED,
     UNREACHED_DELIVERY_STATUSES,
 )
 from app.modules.safety.models import (
@@ -42,6 +44,7 @@ from app.modules.safety.models import (
     CardDelivery,
     CardEventLog,
     DeptSafetyOfficer,
+    ExamSession,
     ModuleSetting,
     TrainingArchive,
     TrainingContentItem,
@@ -161,9 +164,14 @@ async def existing_employee_numbers(
 
 
 async def list_level_progress(
-    db: AsyncSession, archive_id: uuid.UUID
+    db: AsyncSession, archive_id: uuid.UUID, *, for_update: bool = False
 ) -> list[TrainingLevelProgress]:
-    """取某档案的三行级次进度。"""
+    """取某档案的三行级次进度。
+
+    处理卡片点击时用 ``for_update=True`` 加行锁：同卡两个回调并发处理时，后到的
+    事务在这里等前一个提交，然后看到已推进的状态、按「这一步已处理」拒绝——
+    不会各走各的产生重复留痕。
+    """
     stmt = (
         select(TrainingLevelProgress)
         .where(
@@ -172,6 +180,8 @@ async def list_level_progress(
         )
         .order_by(TrainingLevelProgress.created_at, TrainingLevelProgress.level_code)
     )
+    if for_update:
+        stmt = stmt.with_for_update()
     return list((await db.execute(stmt)).scalars().all())
 
 
@@ -735,3 +745,123 @@ async def retry_unreachable_cards(db: AsyncSession, archive_id: uuid.UUID, *, at
     )
     result = cast(CursorResult[Any], await db.execute(stmt))
     return int(result.rowcount)
+
+
+# ── 考试场次（M3）──
+
+
+async def add_exam_session(
+    db: AsyncSession,
+    *,
+    archive_id: uuid.UUID,
+    level_code: str,
+    session_no: int,
+    token: str,
+    bound_feishu_user_id: str | None,
+    pass_score: int,
+    pass_score_version: str,
+    invited_at: datetime | None,
+) -> ExamSession:
+    """建一场考试尝试行并 flush（回填 id）；不提交事务。"""
+    row = ExamSession(
+        archive_id=archive_id,
+        level_code=level_code,
+        session_no=session_no,
+        token=token,
+        bound_feishu_user_id=bound_feishu_user_id,
+        pass_score=pass_score,
+        pass_score_version=pass_score_version,
+        invited_at=invited_at,
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def get_exam_session(db: AsyncSession, session_id: uuid.UUID) -> ExamSession | None:
+    stmt = select(ExamSession).where(
+        ExamSession.id == session_id, ExamSession.is_deleted.is_(False)
+    )
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def list_exam_sessions(
+    db: AsyncSession, archive_id: uuid.UUID, *, level_code: str | None = None
+) -> list[ExamSession]:
+    """档案的考试场次（可按级次过滤），按场次号升序。"""
+    conditions: list[ColumnElement[bool]] = [
+        ExamSession.archive_id == archive_id,
+        ExamSession.is_deleted.is_(False),
+    ]
+    if level_code is not None:
+        conditions.append(ExamSession.level_code == level_code)
+    stmt = (
+        select(ExamSession)
+        .where(*conditions)
+        .order_by(ExamSession.session_no, ExamSession.created_at)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def find_exam_session_by_token(db: AsyncSession, token: str) -> ExamSession | None:
+    stmt = select(ExamSession).where(
+        ExamSession.token == token, ExamSession.is_deleted.is_(False)
+    )
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def next_exam_session_no(
+    db: AsyncSession, archive_id: uuid.UUID, level_code: str
+) -> int:
+    """该档案该级次的下一场次号：现有最大场次号＋1（只增不减，含历史）。"""
+    stmt = select(func.max(ExamSession.session_no)).where(
+        ExamSession.archive_id == archive_id,
+        ExamSession.level_code == level_code,
+        ExamSession.is_deleted.is_(False),
+    )
+    current = (await db.execute(stmt)).scalar_one()
+    return int(current or 0) + 1
+
+
+async def load_pull_watermark(db: AsyncSession, vid: str) -> int:
+    """某张卷「已处理到的最大答卷序号」水位；没记录过为 0。
+
+    运行状态：直写设置表专用键，不经设置接口、不留痕（口径同投递/同步状态）。
+    """
+    kv = await load_raw_settings(db)
+    raw = kv.get(f"exam_pull.watermark:{vid}", "")
+    try:
+        return int(raw)
+    except ValueError:
+        return 0
+
+
+async def save_pull_watermark(db: AsyncSession, vid: str, index: int) -> None:
+    """把某张卷的取分水位推到 index（调用方保证只前进）。"""
+    await upsert_raw_settings(db, {f"exam_pull.watermark:{vid}": str(int(index))})
+
+
+async def list_failed_scored_sessions(
+    db: AsyncSession, *, limit: int
+) -> list[ExamSession]:
+    """已取分且不合格的考试场次（补考调度用），按取回时间升序。"""
+    stmt = (
+        select(ExamSession)
+        .where(
+            ExamSession.result == EXAM_RESULT_FAIL,
+            ExamSession.status == EXAM_SCORED,
+            ExamSession.is_deleted.is_(False),
+        )
+        .order_by(ExamSession.fetched_at, ExamSession.created_at)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def latest_exam_summaries(db: AsyncSession, archive_id: uuid.UUID) -> dict[str, str]:
+    """级次 → 最新一次取到分的「XX 分，合格／不合格」；没取过分的级次不出现。"""
+    summaries: dict[str, str] = {}
+    for session in await list_exam_sessions(db, archive_id):
+        if session.result and session.score is not None:
+            summaries[session.level_code] = f"{session.score:g} 分，{session.result}"
+    return summaries

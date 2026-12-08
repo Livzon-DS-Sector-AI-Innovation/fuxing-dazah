@@ -115,11 +115,24 @@ export interface LevelProgress {
   trainer_confirmed_name: string | null
   trainer_confirmed_feishu_user_id: string | null
   trainer_confirmed_at: string | null
-  exam_session_no: string | null
-  exam_score: string | number | null
-  exam_result: string | null
-  pass_score_version: string | null
   trainer_candidates: TrainerCandidate[] | null
+}
+
+/** 一场考试尝试（后端 ExamSessionOut）：每次补考一行，成绩以最近取到分为准 */
+export interface ExamSession {
+  session_no: number
+  level_code: LevelCode
+  status: '待作答' | '已取分'
+  invited_at: string | null
+  /** 十进制数按字符串序列化 */
+  score: string | number | null
+  result: '合格' | '不合格' | null
+  pass_score: number
+  pass_score_version: string
+  wjx_jid: number | null
+  wjx_index: number | null
+  submitted_at: string | null
+  fetched_at: string | null
 }
 
 export interface ChangeLog {
@@ -137,7 +150,15 @@ export interface ChangeLog {
 }
 
 /** 卡片类型（后端 constants.CARD_*） */
-export type CardType = 'welcome' | 'task' | 'notice' | 'team_confirm' | 'correction' | 'result'
+export type CardType =
+  | 'welcome'
+  | 'task'
+  | 'notice'
+  | 'team_confirm'
+  | 'correction'
+  | 'result'
+  | 'exam_invite'
+  | 'exam_result'
 
 export const CARD_NAMES: Record<CardType, string> = {
   welcome: '欢迎卡',
@@ -146,6 +167,8 @@ export const CARD_NAMES: Record<CardType, string> = {
   team_confirm: '班组级确认卡',
   correction: '待补正卡',
   result: '结果卡',
+  exam_invite: '考试邀请卡',
+  exam_result: '成绩卡',
 }
 
 /** 卡片投递状态（后端 constants.DELIVERY_*） */
@@ -188,6 +211,7 @@ export interface SafetyArchiveDetail extends SafetyArchive {
   levels: LevelProgress[]
   change_logs: ChangeLog[]
   cards: CardDelivery[]
+  exam_sessions: ExamSession[]
   access: AccessStatus
 }
 

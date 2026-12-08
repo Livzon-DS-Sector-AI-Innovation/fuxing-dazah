@@ -1,12 +1,14 @@
 """待补正卡：提醒安环科哪份档案卡在哪、该补什么。
 
-四种触发：
+五种触发：
 - 培训师／安全员收不到卡（无法触达，或重试耗尽）——按「档案＋卡片类型＋受众」去重；
 - 员工收不到卡——按档案去重；
 - 部门由默认分管安全员代行——按部门去重，同一部门只提醒一次；
-- 公司级培训师未配置——按最早受影响的那份档案去重，问题还在就不再重复提醒。
+- 公司级培训师未配置——按最早受影响的那份档案去重，问题还在就不再重复提醒；
+- 考试补考次数用完（M3）——安环科一张＋该级培训师一张，各自按档案＋级次去重。
 
-只往出口表排队，发送交给发送器。收件人取设置「待补正卡收件人」，没配则取公司级培训师。
+只往出口表排队，发送交给发送器。安环科那份的收件人取设置「待补正卡收件人」，
+没配则取公司级培训师。
 """
 
 from __future__ import annotations
@@ -19,15 +21,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.safety import repository
 from app.modules.safety.constants import (
+    AUDIENCE_COMPANY_TRAINER,
+    AUDIENCE_DEPT_TRAINER,
     AUDIENCE_EMPLOYEE,
     AUDIENCE_LABELS,
     AUDIENCE_NAME_FIELDS,
     AUDIENCE_SAFETY_OFFICE,
+    AUDIENCE_TEAM_TRAINER,
     CARD_CORRECTION,
     CARD_NAMES,
     DELIVERY_UNREACHABLE,
+    LEVEL_NAMES,
     PUSH_OFF_REASON,
     Issue,
+    Level,
+    exam_level_of_issue_field,
 )
 from app.modules.safety.models import CardDelivery, TrainingArchive
 from app.modules.safety.service.config import SafetySettings, load_settings
@@ -35,6 +43,13 @@ from app.modules.safety.service.outbox import QueuedCard, correction_key, enqueu
 from app.modules.safety.service.person_resolution import AccountLookup
 from app.modules.safety.service.progress import MANAGED_OVERALL_STATUSES
 from app.modules.safety.service.transit_sync import SessionFactory
+
+#: 级次 → 该级培训师的受众（补考用完的副本发给培训师）
+_LEVEL_TRAINER_AUDIENCES: dict[str, str] = {
+    Level.COMPANY.value: AUDIENCE_COMPANY_TRAINER,
+    Level.DEPARTMENT.value: AUDIENCE_DEPT_TRAINER,
+    Level.TEAM.value: AUDIENCE_TEAM_TRAINER,
+}
 
 logger = logging.getLogger(__name__)
 
@@ -60,12 +75,18 @@ class CorrectionStats:
 
 @dataclass(frozen=True, slots=True)
 class CorrectionJob:
-    """一张待补正卡：挂在哪份档案上、去重键、标题与几行说明。"""
+    """一张待补正卡：挂在哪份档案上、去重键、标题与几行说明。
+
+    audience 缺省安环科（收件人在发送时按设置解析）；补考用完的培训师副本用该级
+    培训师的受众，发送时按档案上的账号解析。
+    """
 
     archive_id: uuid.UUID
     dedupe_key: str
     title: str
     lines: tuple[str, ...]
+    audience: str = AUDIENCE_SAFETY_OFFICE
+    fixed_recipient: str | None = None
 
 
 def _names(archives: list[TrainingArchive]) -> str:
@@ -185,6 +206,22 @@ async def _unreached_jobs(
             )
             continue
         label = AUDIENCE_LABELS[delivery.audience]
+        if delivery.audience == AUDIENCE_SAFETY_OFFICE:
+            # 待补正卡自己发不出去（收件人没配或解析不到）：兜底提醒，不再按角色姓名拼
+            jobs.append(
+                CorrectionJob(
+                    archive_id=archive.id,
+                    dedupe_key=correction_key(
+                        f"{archive.id}:{delivery.card_type}:{delivery.audience}"
+                    ),
+                    title=f"安环科收不到卡：{archive.name}",
+                    lines=(
+                        f"{archive.name}（{archive.archive_no}）的{card_name}（给安环科的）{_why(delivery)}。",
+                        "检查模块设置里的「待补正卡收件人」，或确认收件人的飞书账号可用。",
+                    ),
+                )
+            )
+            continue
         trainer = getattr(archive, AUDIENCE_NAME_FIELDS[delivery.audience]) or "（还没定人）"
         jobs.append(
             CorrectionJob(
@@ -200,6 +237,63 @@ async def _unreached_jobs(
                 ),
             )
         )
+    return jobs
+
+
+async def _exam_exhausted_jobs(
+    db: AsyncSession, settings: SafetySettings, limit: int
+) -> list[CorrectionJob]:
+    """考试补考次数用完：安环科一张（转线下重新培训＋重置指引），该级培训师一张。"""
+    archives = await repository.list_archives_with_issues(
+        db,
+        departments=settings.gray_departments,
+        codes=[Issue.EXAM_RETAKE_EXHAUSTED.value],
+        statuses=MANAGED_OVERALL_STATUSES,
+        limit=limit,
+    )
+    jobs: list[CorrectionJob] = []
+    for archive in archives:
+        level_code = next(
+            (
+                exam_level_of_issue_field(issue.get("field"))
+                for issue in archive.issues or []
+                if issue.get("code") == Issue.EXAM_RETAKE_EXHAUSTED.value
+            ),
+            "",
+        )
+        level_name = (
+            LEVEL_NAMES[Level(level_code)] if level_code in _LEVEL_TRAINER_AUDIENCES else "考试"
+        )
+        jobs.append(
+            CorrectionJob(
+                archive_id=archive.id,
+                dedupe_key=correction_key(f"{archive.id}:exam-exhausted"),
+                title=f"考试补考用完：{archive.name}",
+                lines=(
+                    f"{archive.name}（{archive.archive_no}，{archive.department}）的{level_name}考试补考次数已用完，仍不合格。",
+                    "请安排线下重新培训；完成后在「档案更正」里重置补考，系统会重新发考试邀请。",
+                ),
+            )
+        )
+        if level_code in _LEVEL_TRAINER_AUDIENCES:
+            label = AUDIENCE_LABELS[_LEVEL_TRAINER_AUDIENCES[level_code]]
+            trainer = getattr(
+                archive, AUDIENCE_NAME_FIELDS[_LEVEL_TRAINER_AUDIENCES[level_code]]
+            ) or "（还没定人）"
+            jobs.append(
+                CorrectionJob(
+                    archive_id=archive.id,
+                    dedupe_key=correction_key(
+                        f"{archive.id}:exam-exhausted-trainer:{level_code}"
+                    ),
+                    title=f"请安排线下重新培训：{archive.name}",
+                    lines=(
+                        f"{label} {trainer}：员工 {archive.name} 的{level_name}考试补考次数已用完，仍不合格。",
+                        "请安排线下重新培训；完成后由安环科在后台重置补考，员工会收到新的考试邀请。",
+                    ),
+                    audience=_LEVEL_TRAINER_AUDIENCES[level_code],
+                )
+            )
     return jobs
 
 
@@ -220,25 +314,29 @@ async def queue_correction_cards(
         delegated = await _delegated_jobs(db, settings, limit)
         unset_company_trainer = await _unset_company_trainer_jobs(db, settings, limit)
         unreached = await _unreached_jobs(db, settings, limit)
-        jobs = [*delegated, *unset_company_trainer, *unreached]
+        exam_exhausted = await _exam_exhausted_jobs(db, settings, limit)
+        jobs = [*delegated, *unset_company_trainer, *unreached, *exam_exhausted]
 
     stats = CorrectionStats()
     if not jobs:
         return stats
     async with session_factory() as db:
         for job in jobs:
-            card = await _enqueue(db, job, recipient)
+            card = await _enqueue(db, job, job.fixed_recipient or recipient)
             stats.queued += card.created
         await db.commit()
     return stats
 
 
 async def _enqueue(db: AsyncSession, job: CorrectionJob, recipient: str) -> QueuedCard:
+    payload: dict[str, object] = {"title": job.title, "lines": list(job.lines)}
+    if job.audience == AUDIENCE_SAFETY_OFFICE:
+        payload["recipient"] = recipient  # 安环科那份收件人定死在入队时；培训师那份发送时解析
     return await enqueue_card(
         db,
         archive_id=job.archive_id,
         card_type=CARD_CORRECTION,
-        audience=AUDIENCE_SAFETY_OFFICE,
+        audience=job.audience,
         dedupe_key=job.dedupe_key,
-        payload={"recipient": recipient, "title": job.title, "lines": list(job.lines)},
+        payload=payload,
     )

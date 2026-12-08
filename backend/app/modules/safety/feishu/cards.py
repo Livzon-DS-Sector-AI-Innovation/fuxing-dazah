@@ -25,6 +25,9 @@ from app.modules.safety.constants import (
     LEVEL_COMPLETED,
     LEVEL_NAMES,
     LEVEL_ORDER,
+    LEVEL_PENDING_EXAM,
+    LEVEL_PENDING_RESULT,
+    LEVEL_PENDING_RETAKE,
     LEVEL_TRAINING,
     Level,
 )
@@ -90,6 +93,78 @@ def url_button(text: str, url: str) -> dict[str, Any]:
         "type": "default",
         "behaviors": [{"type": "open_url", "default_url": url}],
     }
+
+
+def exam_invite_card(
+    *,
+    name: str,
+    level: Level,
+    paper_title: str,
+    question_count: int,
+    total_score: float,
+    pass_score: int,
+    retake_limit: int,
+    exam_url: str,
+    answered_line: str | None = None,
+    last_line: str | None = None,
+) -> dict[str, Any]:
+    """考试邀请卡（员工）：卷名、题量、满分、合格线、补考机会与「开始考试」跳转按钮。
+
+    链接只带一次性 token（发起时已拼好），提示仅限本人作答。`last_line` 非空是补考卡
+    （带上次成绩）；`answered_line` 非空是「已作答」形态：按钮换成作答结果，不能再点。
+    `retake_limit` 实际传「还剩几次」。
+    """
+    level_name = LEVEL_NAMES[level]
+    head = [
+        f"**{name}**，{level_name}培训已完成，现在进行**{level_name}安全考试**。",
+        "",
+        f"**试卷**：{paper_title}",
+        f"**题量**：{question_count} 题　**满分**：{total_score:g} 分　**合格线**：{pass_score} 分",
+    ]
+    if last_line:
+        head.append(f"**上次成绩**：{last_line}")
+    head.append(f"**补考机会**：还剩 {retake_limit} 次补考机会（不合格时冷却后自动安排）")
+    tail = "「开始考试」打开一次性考试链接，仅限本人作答；作答时不需要填写任何个人信息。"
+    elements: list[dict[str, Any]]
+    if answered_line is not None:
+        elements = [markdown("\n".join(head)), divider(), markdown(f"**{answered_line}**")]
+        template = "green"
+    else:
+        elements = [
+            markdown("\n".join(head)),
+            divider(),
+            markdown(tail),
+            url_button("开始考试", exam_url),
+        ]
+        template = "blue"
+    return envelope(f"{level_name}考试邀请", elements, template=template)
+
+
+def exam_result_card(
+    *,
+    name: str,
+    level: Level,
+    paper_title: str,
+    score: float,
+    result_text: str,
+    next_line: str,
+) -> dict[str, Any]:
+    """成绩卡（员工）：分数与合格与否，写明下一步。"""
+    level_name = LEVEL_NAMES[level]
+    passed = result_text == "合格"
+    head = [
+        f"**{name}**，你的{level_name}安全考试成绩出来了。",
+        "",
+        f"**试卷**：{paper_title}",
+        f"**得分**：{score:g} 分　**结果**：**{result_text}**",
+        "",
+        next_line,
+    ]
+    return envelope(
+        f"{level_name}考试成绩：{result_text}",
+        [markdown("\n".join(head))],
+        template="green" if passed else "red",
+    )
 
 
 def welcome_card(
@@ -282,6 +357,25 @@ def task_card(
         ]
         return envelope(
             f"{level_name}培训已完成",
+            [markdown("\n".join(head)), *notice_block],
+            template="green",
+        )
+
+    #: 启用考试的级次：培训完成后考试在途（待考试／待成绩回流／待补考），任务卡变成只读结果
+    exam_line = {
+        LEVEL_PENDING_EXAM: "考试邀请已发给员工，等本人作答。",
+        LEVEL_PENDING_RESULT: "等待员工作答考试，平台自动取分。",
+        LEVEL_PENDING_RETAKE: "员工在补考流程中。",
+    }.get(level_status)
+    if exam_line is not None:
+        head += [
+            "",
+            f"**培训日期**：{date_range_text(start_date, end_date)}",
+            f"**实际学时**：{_hours_text(actual_hours)} 学时",
+            f"**考试**：{exam_line}",
+        ]
+        return envelope(
+            f"{level_name}培训已完成（考试进行中）",
             [markdown("\n".join(head)), *notice_block],
             template="green",
         )

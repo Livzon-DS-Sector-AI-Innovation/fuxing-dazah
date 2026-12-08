@@ -217,6 +217,13 @@ async def test_a_round_sends_cards_then_syncs_the_transit_table_then_retries_cal
         "transit_synced": 4,
         "transit_failed": 1,
         "transit_breaker_tripped": True,
+        "exam_papers_pulled": 0,
+        "exam_scored": 0,
+        "exam_passed": 0,
+        "exam_failed": 0,
+        "exam_fetch_errors": 0,
+        "exam_fetch_skipped_reason": "问卷星未配置 ApiKey，跳过取分",
+        "exam_retakes_scheduled": 0,
     }
 
 
@@ -542,3 +549,59 @@ async def test_scheduled_dispatch_skips_the_round_quietly_while_another_is_runni
 async def test_scheduled_dispatch_propagates_real_failures() -> None:
     with pytest.raises(RuntimeError, match="数据库连不上"):
         await run_scheduled_dispatch(BrokenRunner())
+
+
+async def test_a_wenjuanxing_outage_does_not_stop_the_round(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """问卷星连不上：取分一步记错不崩，发卡与同步照常（M3 规格「必须覆盖」项）。"""
+    import httpx
+
+    from app.modules.safety.service import exam_config
+    from app.modules.safety.wenjuanxing.client import WenjuanxingClient
+    from tests.modules.safety.fake_wenjuanxing import FakeWenjuanxing
+
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    fake = FakeWenjuanxing()
+    fake.transport_errors = [httpx.ReadTimeout, httpx.ReadTimeout, httpx.ReadTimeout]
+    monkeypatch.setattr(
+        exam_config,
+        "open_wjx_client",
+        lambda: WenjuanxingClient(
+            "test-key",
+            http=httpx.AsyncClient(transport=fake.transport()),
+            sleeper=_no_sleep,
+        ),
+    )
+    await upsert_raw_settings(
+        db_session,
+        {
+            "exam.company_enabled": "true",
+            "exam.company_paper": json.dumps(
+                {
+                    "vid": "402606389",
+                    "url": "https://www.wjx.cn/vm/wettNqL.aspx",
+                    "title": "M3_测试卷_可删",
+                    "question_count": 3,
+                    "total_score": 100.0,
+                },
+                ensure_ascii=False,
+            ),
+        },
+    )
+
+    stats = await Dispatcher(
+        shared_session_factory,
+        sender=StubSender(SendStats(sent=1)),
+        transit=idle_transit(),
+        clock=lambda: DUE_AT,
+    ).run()
+
+    assert stats.exam_fetch_errors == 1  # 取分一步记失败
+    assert stats.exam_papers_pulled == 0 and stats.exam_scored == 0
+    assert stats.cards_sent == 1  # 发卡没受影响
+    assert stats.exam_retakes_scheduled == 0  # 补考调度也没受影响

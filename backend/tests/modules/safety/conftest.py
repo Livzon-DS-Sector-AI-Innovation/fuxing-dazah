@@ -32,8 +32,10 @@ from app.modules.hr.models import Employee, HrDepartment, TrainingRosterProfile
 from app.modules.safety.feishu.card_client import CardClient
 from app.modules.safety.feishu.client import FeishuClient
 from app.modules.safety.models import (
+    CardDelivery,
     CardEventLog,
     DeptSafetyOfficer,
+    ExamSession,
     TrainingArchive,
     TrainingLevelProgress,
 )
@@ -123,6 +125,7 @@ def _no_real_feishu() -> Iterator[None]:
     class _BlankSettings:
         SAFETY_FEISHU_APP_ID = ""
         SAFETY_FEISHU_APP_SECRET = ""
+        SAFETY_WJX_API_KEY = ""
 
     with (
         patch(
@@ -131,6 +134,10 @@ def _no_real_feishu() -> Iterator[None]:
         ),
         patch(
             "app.modules.safety.feishu.credentials.get_settings",
+            return_value=_BlankSettings(),
+        ),
+        patch(
+            "app.modules.safety.wenjuanxing.credentials.get_settings",
             return_value=_BlankSettings(),
         ),
     ):
@@ -197,6 +204,26 @@ async def db_session() -> AsyncIterator[AsyncSession]:
                     .where(CardEventLog.id.in_(existing))
                     .values(is_deleted=True)
                 )
+            # 发卡出口表同理（M3 教训复现）：真机验证留在表里的「待发」行会把发送轮的
+            # 限额吃满（到期查询按 next_attempt_at 排序、空值排最后），测试自己入队的卡
+            # 挤不进窗口，表现为 message_id 全是 None。考试场次表一并隔离。
+            for model in (CardDelivery, ExamSession):
+                existing_ids = (await session.execute(select(model.id))).scalars().all()
+                if existing_ids:
+                    await session.execute(
+                        update(model)
+                        .where(model.id.in_(existing_ids))
+                        .values(is_deleted=True)
+                    )
+            # 遗留档案的「中转表待同步」状态也清掉（M3 阶段 B 教训）：真机验证留下的
+            # 欠同步档案会混进中转同步的批次——假表上用真 Base 的 record_id 更新 → 整批
+            # 失败；未配置中转表时也会多出一份 failed。统一标成「已同步、不欠更新」，
+            # 只动运行状态，档案与其余字段不动，事务回滚后恢复。
+            await session.execute(
+                update(TrainingArchive).values(
+                    transit_dirty_at=None, transit_synced_at=now()
+                )
+            )
             yield session
         finally:
             session.commit = original_commit  # type: ignore[method-assign]

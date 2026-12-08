@@ -12,12 +12,14 @@ from app.modules.safety.models._config import (
     ModuleSetting,
     TrainingContentItem,
 )
+from app.modules.safety.models._exam import ExamSession
 
 __all__ = [
     "ArchiveChangeLog",
     "CardDelivery",
     "CardEventLog",
     "DeptSafetyOfficer",
+    "ExamSession",
     "ModuleSetting",
     "TrainingArchive",
     "TrainingContentItem",

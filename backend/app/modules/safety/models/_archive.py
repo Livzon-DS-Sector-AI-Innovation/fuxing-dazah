@@ -20,7 +20,6 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
-    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -154,12 +153,6 @@ class TrainingLevelProgress(BaseModel):
             unique=True,
             postgresql_where=NOT_DELETED,
         ),
-        Index(
-            "uq_safety_training_level_progress_exam_token",
-            "exam_token",
-            unique=True,
-            postgresql_where=text("exam_token IS NOT NULL AND is_deleted = false"),
-        ),
         {"schema": "safety"},
     )
 
@@ -206,25 +199,6 @@ class TrainingLevelProgress(BaseModel):
     )
     trainer_confirmed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="培训师确认时间"
-    )
-
-    exam_session_no: Mapped[str | None] = mapped_column(
-        String(32), nullable=True, comment="考试场次号"
-    )
-    exam_token: Mapped[str | None] = mapped_column(
-        String(128), nullable=True, comment="一次性考试 token（绑定员工与场次）"
-    )
-    exam_bound_feishu_user_id: Mapped[str | None] = mapped_column(
-        String(128), nullable=True, comment="考试 token 绑定的员工飞书 user_id"
-    )
-    exam_score: Mapped[Decimal | None] = mapped_column(
-        Numeric(5, 1), nullable=True, comment="卷面得分"
-    )
-    exam_result: Mapped[str | None] = mapped_column(
-        String(16), nullable=True, comment="考核结果（合格/不合格）"
-    )
-    pass_score_version: Mapped[str | None] = mapped_column(
-        String(32), nullable=True, comment="合格线版本"
     )
 
     trainer_candidates: Mapped[list[dict[str, Any]] | None] = mapped_column(

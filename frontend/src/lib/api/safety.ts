@@ -1,5 +1,5 @@
 import { apiFetchPaginated, apiGet, apiPost } from '@/lib/http-client'
-import type { SafetyArchive, SafetyArchiveDetail, SafetyArchiveListParams } from '@/types/safety'
+import type { LevelCode, SafetyArchive, SafetyArchiveDetail, SafetyArchiveListParams } from '@/types/safety'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || (typeof window === 'undefined' ? 'http://localhost:8000' : '')
 const SAFETY_BASE = `${API_BASE}/api/v1/safety`
@@ -35,4 +35,9 @@ export async function resendSafetyCard(id: string, deliveryId: string): Promise<
 /** 重试授权：把重试次数清零，下一轮调度再给本人开通；返回最新的档案详情 */
 export async function retrySafetyArchiveAccess(id: string): Promise<SafetyArchiveDetail> {
   return apiPost<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}/access/retry`)
+}
+
+/** 重发考试邀请：对该级当前待作答的场次再发一张（同 token）；返回最新的档案详情 */
+export async function resendSafetyExamInvite(id: string, levelCode: LevelCode): Promise<SafetyArchiveDetail> {
+  return apiPost<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}/exam/resend`, { level_code: levelCode })
 }

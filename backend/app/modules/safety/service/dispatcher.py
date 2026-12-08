@@ -17,7 +17,7 @@ from typing import Protocol
 from app.core.database import async_session_factory
 from app.core.time import now
 from app.modules.safety.feishu.bitable_client import BitableClient
-from app.modules.safety.service import card_actions
+from app.modules.safety.service import card_actions, exam_config, exam_fetch, exam_flow
 from app.modules.safety.service.base_access import AccessStats, grant_pending_access
 from app.modules.safety.service.card_events import EventProcessor, retry_failed_events
 from app.modules.safety.service.card_sender import CardSender, SendStats
@@ -54,6 +54,13 @@ class DispatchStats:
     transit_synced: int = 0
     transit_failed: int = 0
     transit_breaker_tripped: bool = False
+    exam_papers_pulled: int = 0
+    exam_scored: int = 0
+    exam_passed: int = 0
+    exam_failed: int = 0
+    exam_fetch_errors: int = 0
+    exam_fetch_skipped_reason: str = ""
+    exam_retakes_scheduled: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -74,6 +81,15 @@ class DispatchStats:
         self.access_granted = access.granted
         self.access_failed = access.failed
         self.access_exhausted = access.exhausted
+
+    def add_fetch(self, fetch: exam_fetch.FetchStats) -> None:
+        """把一轮取分的统计累加进来。"""
+        self.exam_papers_pulled += fetch.papers_pulled
+        self.exam_scored += fetch.scored
+        self.exam_passed += fetch.passed
+        self.exam_failed += fetch.failed
+        self.exam_fetch_errors += fetch.errors
+        self.exam_fetch_skipped_reason = fetch.skipped_reason
 
     def anything_done(self) -> bool:
         """这一轮有没有动静；「整轮跳过」不算（定时任务据此决定记不记日志）。"""
@@ -181,6 +197,8 @@ class Dispatcher:
             self._repair_archives,
             self._grant_access,
             self._send_cards,
+            self._fetch_scores,
+            self._schedule_retakes,
             self._queue_corrections,
             self._sync_transit,
             self._retry_failed_events,
@@ -201,6 +219,19 @@ class Dispatcher:
         """发到期的卡（推送开关关着时整步跳过）。"""
         sender = self._sender or CardSender(self._sessions, clock=self._clock)
         stats.add_send(await sender.run())
+
+    async def _fetch_scores(self, stats: DispatchStats) -> None:
+        """按卷增量拉答卷、按 token 对号落分（问卷星未配置时整步跳过）。"""
+        fetcher = exam_fetch.ScoreFetcher(
+            self._sessions, client=exam_config.open_wjx_client(), clock=self._clock
+        )
+        stats.add_fetch(await fetcher.run())
+
+    async def _schedule_retakes(self, stats: DispatchStats) -> None:
+        """把冷却已到的「待补考」场次安排补考（次数用完的转人工，不在这里）。"""
+        stats.exam_retakes_scheduled = await exam_flow.schedule_due_retakes(
+            self._sessions, clock=self._clock
+        )
 
     async def _queue_corrections(self, stats: DispatchStats) -> None:
         """把该提醒安环科的待补正卡排进出口表（排在发卡之后：这一轮刚发现发不出去的也算）。"""

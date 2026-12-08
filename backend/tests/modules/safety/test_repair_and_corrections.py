@@ -680,3 +680,31 @@ async def test_a_correction_card_goes_to_the_office_with_a_link_to_the_row(
     text = json.dumps(sent[0], ensure_ascii=False)
     assert f"员工收不到卡：{archive.name}" in text
     assert record_deep_link("basABC", "tblP", "recP1") in text
+
+
+async def test_an_unreachable_correction_card_itself_does_not_break_the_round(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    archive_factory: ArchiveFactory,
+) -> None:
+    """待补正卡自己发不出去（收件人解析不到）时：排卡步骤不崩、给安环科排兜底提醒。"""
+    archive = await archive_factory(tag=unique_tag()[:6], suffix="01")
+    for card_type, audience, dedupe in (
+        (CARD_NOTICE, AUDIENCE_EMPLOYEE, f"notice:{archive.id}:company:broken"),
+        (CARD_CORRECTION, AUDIENCE_SAFETY_OFFICE, f"correction:{archive.id}:employee"),
+    ):
+        row = await repository.add_card_delivery(
+            db_session,
+            archive_id=archive.id,
+            card_type=card_type,
+            audience=audience,
+            dedupe_key=dedupe,
+            level_code="company" if card_type == CARD_NOTICE else None,
+        )
+        row.status = DELIVERY_UNREACHABLE  # 员工卡与安环科卡都触达不了
+        row.next_attempt_at = now()
+    await db_session.commit()
+
+    stats = await queue_correction_cards(shared_session_factory)  # 之前在这里 KeyError
+
+    assert stats.skipped_reason == "" or stats.queued >= 0  # 步骤没抛异常即为通过

@@ -7,14 +7,16 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import date
 from datetime import time as dtime
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.safety import repository
-from app.modules.safety.schemas import SafetySettingsIn, SafetySettingsOut
+from app.modules.safety.schemas import ExamPaperOut, SafetySettingsIn, SafetySettingsOut
 from app.modules.safety.service.change_log import (
     CONFIG_MAINTENANCE_REASON,
     ENTITY_MODULE_SETTING,
@@ -31,6 +33,15 @@ from app.modules.safety.service.config import (
     KEY_DEFAULT_OFFICER,
     KEY_EMPLOYEE_ROLE_ID,
     KEY_ENABLED_DATE,
+    KEY_EXAM_CHECK_WARNING,
+    KEY_EXAM_COMPANY_ENABLED,
+    KEY_EXAM_COMPANY_PAPER,
+    KEY_EXAM_DEPARTMENT_ENABLED,
+    KEY_EXAM_DEPARTMENT_PAPER,
+    KEY_EXAM_RETAKE_COOLDOWN_HOURS,
+    KEY_EXAM_RETAKE_LIMIT,
+    KEY_EXAM_TEAM_ENABLED,
+    KEY_EXAM_TEAM_PAPER,
     KEY_GRAY_DEPARTMENTS,
     KEY_PASS_SCORE,
     KEY_PASS_SCORE_VERSION,
@@ -41,6 +52,7 @@ from app.modules.safety.service.config import (
     SETTING_DESCRIPTIONS,
     SafetySettings,
     load_settings,
+    settings_from_kv,
 )
 
 #: 对外字段名 → 存储键
@@ -64,11 +76,20 @@ FIELD_KEYS: dict[str, str] = {
     "bitable_progress_field_ids": BITABLE_FIELD_ID_KEYS["progress"],
     "bitable_level_field_ids": BITABLE_FIELD_ID_KEYS["level"],
     "bitable_sign_field_ids": BITABLE_FIELD_ID_KEYS["sign"],
+    "exam_company_enabled": KEY_EXAM_COMPANY_ENABLED,
+    "exam_department_enabled": KEY_EXAM_DEPARTMENT_ENABLED,
+    "exam_team_enabled": KEY_EXAM_TEAM_ENABLED,
+    "exam_company_paper": KEY_EXAM_COMPANY_PAPER,
+    "exam_department_paper": KEY_EXAM_DEPARTMENT_PAPER,
+    "exam_team_paper": KEY_EXAM_TEAM_PAPER,
+    "exam_retake_limit": KEY_EXAM_RETAKE_LIMIT,
+    "exam_retake_cooldown_hours": KEY_EXAM_RETAKE_COOLDOWN_HOURS,
 }
 
 #: 系统写入、接口只读的设置字段：不能通过更新接口改，只随「当前值」一起读出
 READ_ONLY_FIELDS: dict[str, str] = {
     "bitable_access_setup_error": KEY_ACCESS_SETUP_ERROR,
+    "exam_check_warning": KEY_EXAM_CHECK_WARNING,
 }
 
 #: 每个对外字段的说明，给接口与以后的配置页用
@@ -89,6 +110,8 @@ def _encode(value: Any) -> str:
         return value.isoformat()
     if isinstance(value, dtime):
         return value.strftime("%H:%M")
+    if isinstance(value, BaseModel):
+        return json_dumps(value.model_dump(mode="json"))
     if isinstance(value, (list, dict)):
         return json_dumps(value)
     return str(value).strip()
@@ -96,6 +119,42 @@ def _encode(value: Any) -> str:
 
 def json_dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+def plan_updates(patch: SafetySettingsIn, current_raw: Mapping[str, str]) -> dict[str, str]:
+    """按传入字段算出要写的存储键值：没传的不动，传 null 表示清空，没变化的不写。
+
+    纯函数：只算不写。设置接口先拿它预演（考试配置要先核对问卷星再落库），再交给
+    update_settings 落库。
+    """
+    updates: dict[str, str] = {}
+    for field in patch.model_fields_set:
+        key = FIELD_KEYS[field]
+        raw = _encode(getattr(patch, field))
+        if raw != current_raw.get(key, ""):
+            updates[key] = raw
+    return updates
+
+
+def project_settings(
+    current_raw: Mapping[str, str], updates: Mapping[str, str]
+) -> SafetySettings:
+    """预演落库后的类型化设置（纯函数），供写库前的校验使用。"""
+    return settings_from_kv({**current_raw, **updates})
+
+
+def _paper_out(paper: Any) -> ExamPaperOut | None:
+    return (
+        ExamPaperOut(
+            vid=paper.vid,
+            url=paper.url,
+            title=paper.title,
+            question_count=paper.question_count,
+            total_score=paper.total_score,
+        )
+        if paper is not None
+        else None
+    )
 
 
 def to_out(settings: SafetySettings) -> SafetySettingsOut:
@@ -122,6 +181,15 @@ def to_out(settings: SafetySettings) -> SafetySettingsOut:
         bitable_progress_field_ids=fields.get("progress", {}),
         bitable_level_field_ids=fields.get("level", {}),
         bitable_sign_field_ids=fields.get("sign", {}),
+        exam_company_enabled=settings.exam_company_enabled,
+        exam_department_enabled=settings.exam_department_enabled,
+        exam_team_enabled=settings.exam_team_enabled,
+        exam_company_paper=_paper_out(settings.exam_company_paper),
+        exam_department_paper=_paper_out(settings.exam_department_paper),
+        exam_team_paper=_paper_out(settings.exam_team_paper),
+        exam_retake_limit=settings.exam_retake_limit,
+        exam_retake_cooldown_hours=settings.exam_retake_cooldown_hours,
+        exam_check_warning=settings.exam_check_warning,
     )
 
 
@@ -139,14 +207,13 @@ async def update_settings(
     operator: Operator,
     reason: str = CONFIG_MAINTENANCE_REASON,
 ) -> SafetySettingsOut:
-    """按传入的字段更新：没传的不动，传 null 表示清空；只写有变化的键并逐键留痕。"""
+    """按传入的字段更新：没传的不动，传 null 表示清空；只写有变化的键并逐键留痕。
+
+    写库前的校验（如考试配置核对问卷星）由调用方先做：plan_updates 算变更、
+    project_settings 预演，通过后才进这里。
+    """
     current = await repository.load_raw_settings(db)
-    raw_updates: dict[str, str] = {}
-    for field in patch.model_fields_set:
-        key = FIELD_KEYS[field]
-        raw = _encode(getattr(patch, field))
-        if raw != current.get(key, ""):
-            raw_updates[key] = raw
+    raw_updates = plan_updates(patch, current)
 
     if raw_updates:
         await repository.upsert_raw_settings(db, raw_updates)
@@ -164,3 +231,35 @@ async def update_settings(
             )
     return to_out(await load_settings(db))
 
+
+
+async def update_settings_checked(
+    db: AsyncSession,
+    patch: SafetySettingsIn,
+    *,
+    operator: Operator,
+    reason: str = CONFIG_MAINTENANCE_REASON,
+) -> SafetySettingsOut:
+    """更新设置；考试相关字段先预演并核对问卷星，通过才落库。
+
+    核对对不上 → 400（写库之前抛，什么都不留）；问卷星够不着 → 不拦保存，
+    把「未核对」提示写进只读键随本次保存一起可见。
+    """
+    from app.modules.safety.service import (
+        exam_config,  # 局部：设置模块只取考试模块的核对入口
+    )
+
+    check_warning: str | None = None  # None＝这次没动考试字段，不用写核对提示
+    if patch.model_fields_set & exam_config.EXAM_SETTING_FIELDS:
+        current_raw = await repository.load_raw_settings(db)
+        settings_after = project_settings(current_raw, plan_updates(patch, current_raw))
+        check_warning = await exam_config.check_exam_config(
+            settings=settings_after, client=exam_config.open_wjx_client()
+        )
+    values = await update_settings(db, patch, operator=operator, reason=reason)
+    if check_warning is not None:
+        await repository.upsert_raw_settings(
+            db, {KEY_EXAM_CHECK_WARNING: check_warning}
+        )
+        values = to_out(await load_settings(db))
+    return values

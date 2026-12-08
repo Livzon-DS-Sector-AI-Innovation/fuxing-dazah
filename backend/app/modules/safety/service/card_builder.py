@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
+from app.core.time import APP_TZ
 from app.modules.safety.constants import (
     AUDIENCE_ACCOUNT_FIELDS,
     CARD_CORRECTION,
+    CARD_EXAM_INVITE,
+    CARD_EXAM_RESULT,
     CARD_NAMES,
     CARD_NOTICE,
     CARD_RESULT,
@@ -19,6 +23,8 @@ from app.modules.safety.constants import (
 )
 from app.modules.safety.feishu.cards import (
     correction_card,
+    exam_invite_card,
+    exam_result_card,
     notice_card,
     record_deep_link,
     result_card,
@@ -34,6 +40,7 @@ from app.modules.safety.models import (
     TrainingLevelProgress,
 )
 from app.modules.safety.service.config import SafetySettings
+from app.modules.safety.service.exam_flow import exam_link
 from app.modules.safety.service.progress import (
     content_items,
     employee_can_open_archive,
@@ -141,6 +148,80 @@ def result_card_for(delivery: CardDelivery) -> dict[str, Any]:
     return result_card(str(payload.get("title") or "处理结果"), lines)
 
 
+def _invite_snapshot(
+    delivery: CardDelivery,
+) -> tuple[Level, dict[str, Any], int, int, str | None]:
+    """从卡片参数解出邀请卡的公共快照：(级次, 卷信息, 合格线, 剩余次数, last_line)。"""
+    if not delivery.level_code:
+        raise FeishuError(SEND_ACTION, None, "考试邀请卡没有级次")
+    payload = delivery.payload or {}
+    paper = payload.get("paper")
+    if not isinstance(paper, dict):
+        raise FeishuError(SEND_ACTION, None, "考试邀请卡缺少场次参数")
+    level = Level(delivery.level_code)
+    pass_score = int(payload.get("pass_score") or 0)
+    remaining = int(payload.get("remaining") or payload.get("retake_limit") or 0)
+    last_line = str(payload["last_line"]) if payload.get("last_line") else None
+    return level, paper, pass_score, remaining, last_line
+
+
+def exam_invite_card_for(delivery: CardDelivery, archive: TrainingArchive) -> dict[str, Any]:
+    """考试邀请卡：参数在发起考试时快照进卡片参数（token、卷信息、合格线、剩余次数）。"""
+    level, paper, pass_score, remaining, last_line = _invite_snapshot(delivery)
+    token = str((delivery.payload or {}).get("token") or "")
+    if not token or not paper.get("url"):
+        raise FeishuError(SEND_ACTION, None, "考试邀请卡缺少场次参数，发不出去")
+    return exam_invite_card(
+        name=archive.name,
+        level=level,
+        paper_title=str(paper.get("title") or ""),
+        question_count=int(paper.get("question_count") or 0),
+        total_score=float(paper.get("total_score") or 0.0),
+        pass_score=pass_score,
+        retake_limit=remaining,
+        exam_url=exam_link(str(paper["url"]), token),
+        last_line=last_line,
+    )
+
+
+def exam_invite_answered_card_for(
+    delivery: CardDelivery,
+    archive: TrainingArchive,
+    score: Decimal,
+    result_text: str,
+    answered_at: datetime,
+) -> dict[str, Any]:
+    """邀请卡的「已作答」形态：同一张卡原地更新，按钮换成作答结果。"""
+    level, paper, pass_score, remaining, _last_line = _invite_snapshot(delivery)
+    answered_at_text = answered_at.astimezone(APP_TZ).strftime("%H:%M")
+    return exam_invite_card(
+        name=archive.name,
+        level=level,
+        paper_title=str(paper.get("title") or ""),
+        question_count=int(paper.get("question_count") or 0),
+        total_score=float(paper.get("total_score") or 0.0),
+        pass_score=pass_score,
+        retake_limit=remaining,
+        exam_url="",
+        answered_line=f"已作答（{answered_at_text}）：{score:g} 分，{result_text}。成绩卡另行发到手机。",
+    )
+
+
+def exam_result_card_for(delivery: CardDelivery, archive: TrainingArchive) -> dict[str, Any]:
+    """成绩卡：分数、结果与下一步都在取分时写进了卡片参数。"""
+    if not delivery.level_code:
+        raise FeishuError(SEND_ACTION, None, "成绩卡没有级次")
+    payload = delivery.payload or {}
+    return exam_result_card(
+        name=archive.name,
+        level=Level(delivery.level_code),
+        paper_title=str(payload.get("paper_title") or ""),
+        score=float(payload.get("score") or 0.0),
+        result_text=str(payload.get("result") or ""),
+        next_line=str(payload.get("next_line") or ""),
+    )
+
+
 def correction_card_for(
     delivery: CardDelivery, archive: TrainingArchive, settings: SafetySettings
 ) -> dict[str, Any]:
@@ -212,6 +293,10 @@ def build_card(
         if row is None:
             raise FeishuError(SEND_ACTION, None, f"档案没有「{delivery.level_code}」级的进度行")
         return card_for_row(delivery, archive, row)
+    if delivery.card_type == CARD_EXAM_INVITE:
+        return exam_invite_card_for(delivery, archive)
+    if delivery.card_type == CARD_EXAM_RESULT:
+        return exam_result_card_for(delivery, archive)
     if delivery.card_type == CARD_RESULT:
         return result_card_for(delivery)
     if delivery.card_type == CARD_CORRECTION:

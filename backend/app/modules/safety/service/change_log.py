@@ -30,6 +30,7 @@ ENTITY_ARCHIVE = "archive"
 ENTITY_LEVEL_PROGRESS = "level_progress"
 ENTITY_DEPT_OFFICER = "dept_safety_officer"
 ENTITY_MODULE_SETTING = "module_setting"
+ENTITY_EXAM_SESSION = "exam_session"
 
 # 操作人类型
 OPERATOR_USER = "user"

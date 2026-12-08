@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from datetime import time as dtime
@@ -45,6 +46,30 @@ KEY_EMPLOYEE_ROLE_ID = "bitable.employee_role_id"
 #: 权限初始化最近一次的出错信息（系统写入、接口只读；空＝正常）
 KEY_ACCESS_SETUP_ERROR = "bitable.access_setup_error"
 
+# ── 考试配置（M3）──
+KEY_EXAM_COMPANY_ENABLED = "exam.company_enabled"
+KEY_EXAM_DEPARTMENT_ENABLED = "exam.department_enabled"
+KEY_EXAM_TEAM_ENABLED = "exam.team_enabled"
+KEY_EXAM_COMPANY_PAPER = "exam.company_paper"
+KEY_EXAM_DEPARTMENT_PAPER = "exam.department_paper"
+KEY_EXAM_TEAM_PAPER = "exam.team_paper"
+KEY_EXAM_RETAKE_LIMIT = "exam.retake_limit"
+KEY_EXAM_RETAKE_COOLDOWN_HOURS = "exam.retake_cooldown_hours"
+#: 最近一次试卷核对的结果提示（系统写入、接口只读；空＝正常）
+KEY_EXAM_CHECK_WARNING = "exam.check_warning"
+
+#: 每级的考试开关与试卷信息键（按级次 code 取）
+EXAM_ENABLED_KEYS: dict[str, str] = {
+    "company": KEY_EXAM_COMPANY_ENABLED,
+    "department": KEY_EXAM_DEPARTMENT_ENABLED,
+    "team": KEY_EXAM_TEAM_ENABLED,
+}
+EXAM_PAPER_KEYS: dict[str, str] = {
+    "company": KEY_EXAM_COMPANY_PAPER,
+    "department": KEY_EXAM_DEPARTMENT_PAPER,
+    "team": KEY_EXAM_TEAM_PAPER,
+}
+
 #: 中转表三张表的 table_id 键（progress 进度总表／level 进度级次表／sign 签字表）
 BITABLE_TABLE_KEYS: dict[str, str] = {
     "progress": "bitable.progress_table_id",
@@ -81,6 +106,15 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_BITABLE_APP_TOKEN: "飞书中转表 Base 的 app_token",
     KEY_EMPLOYEE_ROLE_ID: "中转表「员工」角色的 id（权限初始化后由系统写回；空＝未做权限初始化）",
     KEY_ACCESS_SETUP_ERROR: "权限初始化最近一次的出错信息（系统写入；空＝正常）",
+    KEY_EXAM_COMPANY_ENABLED: "公司级考试开关（true/false）；开着必须配全试卷信息",
+    KEY_EXAM_DEPARTMENT_ENABLED: "部门级考试开关（一期关着，只留配置位）",
+    KEY_EXAM_TEAM_ENABLED: "班组级考试开关（一期关着，只留配置位）",
+    KEY_EXAM_COMPANY_PAPER: "公司级试卷信息（JSON：vid/url/title/question_count/total_score）",
+    KEY_EXAM_DEPARTMENT_PAPER: "部门级试卷信息（JSON，同上）",
+    KEY_EXAM_TEAM_PAPER: "班组级试卷信息（JSON，同上）",
+    KEY_EXAM_RETAKE_LIMIT: "考试补考次数上限（不含首次）",
+    KEY_EXAM_RETAKE_COOLDOWN_HOURS: "补考冷却时长（小时）",
+    KEY_EXAM_CHECK_WARNING: "试卷核对最近一次的结果提示（系统写入；空＝正常）",
     **{
         key: f"中转表{BITABLE_TABLE_LABELS[name]}的 table_id"
         for name, key in BITABLE_TABLE_KEYS.items()
@@ -91,10 +125,57 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     },
 }
 
-# ── 默认值（v8：80 分合格；催办天数为示例值；推送默认关）──
+@dataclass(frozen=True, slots=True)
+class ExamPaper:
+    """一张考试卷的平台侧配置：vid、链接、卷名、题量、满分（及格分读不回，不存）。"""
+
+    vid: str
+    url: str
+    title: str
+    question_count: int
+    total_score: float
+
+    @property
+    def is_configured(self) -> bool:
+        """配置齐全且格式合法：链接必须是 http(s)，题量满分必须为正。"""
+        return bool(
+            self.vid
+            and self.title
+            and self.question_count > 0
+            and self.total_score > 0
+            and self.url.startswith(("http://", "https://"))
+        )
+
+    @classmethod
+    def from_dict(cls, raw: Any, *, key: str) -> ExamPaper | None:
+        """从设置里的 JSON 对象解析；坏值记日志并返回 None（回退「未配置」）。"""
+        if not isinstance(raw, dict):
+            if raw:
+                logger.warning("safety 模块设置 %s 不是 JSON 对象，按未配置处理", key)
+            return None
+        try:
+            paper = cls(
+                vid=str(raw["vid"]).strip(),
+                url=str(raw["url"]).strip(),
+                title=str(raw["title"]).strip(),
+                question_count=int(raw["question_count"]),
+                total_score=float(raw["total_score"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            logger.warning("safety 模块设置 %s 缺字段或类型不对，按未配置处理", key)
+            return None
+        return paper if paper.is_configured else None
+
+
+# ── 默认值（v8：80 分合格；催办天数为示例值；推送默认关；补考 2 次、冷却半天为示例值）──
 DEFAULT_PASS_SCORE = 80
 DEFAULT_PASS_SCORE_VERSION = "2026-12-03"
 DEFAULT_REMIND_DAYS: dict[str, int] = {"company": 3, "department": 5, "team": 10}
+DEFAULT_RETAKE_LIMIT = 2
+DEFAULT_RETAKE_COOLDOWN_HOURS = 12
+#: 补考设置的合理范围：范围外回默认值（防手滑配置把流程卡死）
+RETAKE_LIMIT_BOUNDS = (0, 10)
+RETAKE_COOLDOWN_BOUNDS = (1, 24 * 30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +205,46 @@ class SafetySettings:
     bitable_table_ids: dict[str, str] = field(default_factory=dict)
     #: progress／level／sign → {字段名: field_id}
     bitable_field_ids: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    # ── 考试（M3）──
+    exam_company_enabled: bool = False
+    exam_department_enabled: bool = False
+    exam_team_enabled: bool = False
+    exam_company_paper: ExamPaper | None = None
+    exam_department_paper: ExamPaper | None = None
+    exam_team_paper: ExamPaper | None = None
+    exam_retake_limit: int = DEFAULT_RETAKE_LIMIT
+    exam_retake_cooldown_hours: int = DEFAULT_RETAKE_COOLDOWN_HOURS
+    #: 试卷核对最近一次的结果提示（空＝正常）
+    exam_check_warning: str = ""
+
+    def exam_enabled_for(self, level_code: str) -> bool:
+        """某一级的考试开关是否打开。"""
+        return bool(
+            getattr(
+                self,
+                {
+                    "company": "exam_company_enabled",
+                    "department": "exam_department_enabled",
+                    "team": "exam_team_enabled",
+                }.get(level_code, ""),
+                False,
+            )
+        )
+
+    def paper_for(self, level_code: str) -> ExamPaper | None:
+        """某一级配置的试卷；没配或坏值返回 None。"""
+        attr = {
+            "company": "exam_company_paper",
+            "department": "exam_department_paper",
+            "team": "exam_team_paper",
+        }.get(level_code)
+        return getattr(self, attr, None) if attr else None
+
+    def exam_ready_for(self, level_code: str) -> bool:
+        """某一级能不能发起考试：开关开着且试卷配置齐全。"""
+        paper = self.paper_for(level_code)
+        return self.exam_enabled_for(level_code) and paper is not None
 
     @property
     def not_ready_reason(self) -> str | None:
@@ -207,6 +328,18 @@ def _parse_pass_score(raw: str) -> int:
     return score if 0 <= score <= 100 else DEFAULT_PASS_SCORE
 
 
+def _parse_bounded_int(raw: str, *, bounds: tuple[int, int], default: int) -> int:
+    """范围内的整数设置；没配、坏值或范围外都回默认值。"""
+    low, high = bounds
+    try:
+        value = int(raw)
+    except ValueError:
+        if raw:
+            logger.warning("safety 整数设置 %r 不在 %d–%d，已回退默认值", raw, low, high)
+        return default
+    return value if low <= value <= high else default
+
+
 def _parse_bool(raw: str) -> bool:
     return raw.strip().lower() in {"true", "1", "yes", "on"}
 
@@ -223,10 +356,8 @@ def _parse_clock(raw: str, key: str, default: dtime) -> dtime:
         return default
 
 
-async def load_settings(db: AsyncSession) -> SafetySettings:
-    """读取模块设置，缺失键与坏值一律回退默认值。"""
-    kv = await repository.load_raw_settings(db)
-
+def settings_from_kv(kv: Mapping[str, str]) -> SafetySettings:
+    """从设置键值构造类型化设置；缺失键与坏值一律回退默认值（纯函数，便于预演）。"""
     table_ids = {
         name: kv.get(key, "").strip() for name, key in BITABLE_TABLE_KEYS.items()
     }
@@ -238,6 +369,11 @@ async def load_settings(db: AsyncSession) -> SafetySettings:
     enabled_date = _parse_date(enabled_raw)
     if enabled_raw and enabled_date is None:
         logger.warning("safety 启用日期 %r 不是合法日期，按未配置处理", enabled_raw)
+
+    papers = {
+        code: _parse_paper(kv.get(key, ""), key)
+        for code, key in EXAM_PAPER_KEYS.items()
+    }
 
     return SafetySettings(
         enabled_date=enabled_date,
@@ -257,4 +393,30 @@ async def load_settings(db: AsyncSession) -> SafetySettings:
         access_setup_error=kv.get(KEY_ACCESS_SETUP_ERROR, "").strip(),
         bitable_table_ids=table_ids,
         bitable_field_ids=field_ids,
+        exam_company_enabled=_parse_bool(kv.get(KEY_EXAM_COMPANY_ENABLED, "")),
+        exam_department_enabled=_parse_bool(kv.get(KEY_EXAM_DEPARTMENT_ENABLED, "")),
+        exam_team_enabled=_parse_bool(kv.get(KEY_EXAM_TEAM_ENABLED, "")),
+        exam_company_paper=papers.get("company"),
+        exam_department_paper=papers.get("department"),
+        exam_team_paper=papers.get("team"),
+        exam_retake_limit=_parse_bounded_int(
+            kv.get(KEY_EXAM_RETAKE_LIMIT, "").strip(),
+            bounds=RETAKE_LIMIT_BOUNDS,
+            default=DEFAULT_RETAKE_LIMIT,
+        ),
+        exam_retake_cooldown_hours=_parse_bounded_int(
+            kv.get(KEY_EXAM_RETAKE_COOLDOWN_HOURS, "").strip(),
+            bounds=RETAKE_COOLDOWN_BOUNDS,
+            default=DEFAULT_RETAKE_COOLDOWN_HOURS,
+        ),
+        exam_check_warning=kv.get(KEY_EXAM_CHECK_WARNING, "").strip(),
     )
+
+
+def _parse_paper(raw: str, key: str) -> ExamPaper | None:
+    return ExamPaper.from_dict(_parse_json(raw, key), key=key)
+
+
+async def load_settings(db: AsyncSession) -> SafetySettings:
+    """读取模块设置，缺失键与坏值一律回退默认值。"""
+    return settings_from_kv(await repository.load_raw_settings(db))

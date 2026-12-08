@@ -33,6 +33,15 @@ DEFAULTS: dict[str, object] = {
     "bitable_progress_field_ids": {},
     "bitable_level_field_ids": {},
     "bitable_sign_field_ids": {},
+    "exam_company_enabled": False,
+    "exam_department_enabled": False,
+    "exam_team_enabled": False,
+    "exam_company_paper": None,
+    "exam_department_paper": None,
+    "exam_team_paper": None,
+    "exam_retake_limit": 2,
+    "exam_retake_cooldown_hours": 12,
+    "exam_check_warning": "",
 }
 
 

@@ -20,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr.models import Employee
 from app.modules.hr.public_api import HrEmployeeBrief
 from app.modules.safety.models import (
+    CardDelivery,
+    ExamSession,
     ModuleSetting,
     TrainingArchive,
     TrainingLevelProgress,
@@ -136,6 +138,12 @@ async def committed_env() -> AsyncIterator[CommittedEnv]:
             like = f"M1T-{tag}%"
             archive_ids = select(TrainingArchive.id).where(
                 TrainingArchive.employee_number.like(like)
+            )
+            await db.execute(
+                delete(CardDelivery).where(CardDelivery.archive_id.in_(archive_ids))
+            )
+            await db.execute(
+                delete(ExamSession).where(ExamSession.archive_id.in_(archive_ids))
             )
             await db.execute(
                 delete(TrainingLevelProgress).where(
@@ -340,3 +348,107 @@ async def test_scan_after_restart_picks_up_the_employee_that_failed(
     assert (retry.scanned, retry.built, retry.failed) == (1, 1, 0)
     assert await _count_archives(committed_env, number) == 1
 
+
+
+async def test_concurrent_clicks_on_the_same_card_leave_one_trace(
+    committed_env: CommittedEnv,
+) -> None:
+    """同卡两个回调并发处理：行锁让后到的按「已处理」拒绝，级次只推进一次。
+
+    M2 遗留问题的回归：没有行锁时两个事务都能读到「培训中」，各走各的会多一条留痕。
+    """
+    from app.modules.safety.feishu.ws_client import CardCallbackEvent
+    from app.modules.safety.models import CardDelivery
+    from app.modules.safety.service import card_actions
+    from tests.modules.safety.test_card_actions_flow import click
+
+    tag = committed_env.tag
+    async with _test_session_factory() as db:
+        archive = TrainingArchive(
+            archive_no=f"2026-M1T-{tag}-LCK",
+            employee_number=committed_env.number("LCK"),
+            name=f"M1TEST-{tag}-并发工",
+            department=committed_env.dept,
+            position="萃取操作工",
+            hire_date=date(2026, 12, 5),
+            overall_status="引导中",
+            current_level="company",
+        )
+        db.add(archive)
+        await db.flush()
+        db.add(
+            TrainingLevelProgress(
+                archive_id=archive.id,
+                level_code="company",
+                level_status="培训中",
+                required_hours=8,
+            )
+        )
+        db.add(
+            TrainingLevelProgress(
+                archive_id=archive.id,
+                level_code="department",
+                level_status="待启动",
+                required_hours=16,
+            )
+        )
+        db.add(
+            TrainingLevelProgress(
+                archive_id=archive.id,
+                level_code="team",
+                level_status="待启动",
+                required_hours=48,
+            )
+        )
+        delivery = CardDelivery(
+            archive_id=archive.id,
+            card_type="task",
+            level_code="company",
+            audience="company_trainer",
+            dedupe_key=f"task:{archive.id}:company:lck",
+            status="sent",
+            message_id=f"mid-lock-{tag}",
+            recipient_feishu_user_id="u_trainer",
+        )
+        db.add(delivery)
+        await db.commit()
+        archive_id, delivery_id, message_id = archive.id, delivery.id, delivery.message_id
+
+    def make_event() -> CardCallbackEvent:
+        return click(
+            str(message_id),
+            user="u_trainer",
+            action="complete",
+            token=str(delivery_id),
+            form={"hours": "8"},
+        )
+
+    first, second = await asyncio.gather(
+        card_actions.process_card_action(committed_env.factory, make_event()),
+        card_actions.process_card_action(committed_env.factory, make_event()),
+    )
+
+    statuses = sorted([first.status, second.status])
+    assert statuses == ["done", "rejected"]  # 一个推进、一个按已处理拒绝
+    async with _test_session_factory() as db:
+        rows = (
+            await db.execute(
+                select(TrainingLevelProgress).where(
+                    TrainingLevelProgress.archive_id == archive_id,
+                    TrainingLevelProgress.level_code == "company",
+                )
+            )
+        ).scalars().all()
+        assert rows[0].level_status == "已完成"
+        from app.modules.safety.models import ArchiveChangeLog
+
+        traces = (
+            await db.execute(
+                select(func.count()).select_from(ArchiveChangeLog).where(
+                    ArchiveChangeLog.archive_id == archive_id,
+                    ArchiveChangeLog.entity == "level_progress",
+                    ArchiveChangeLog.field_name == "level_status",
+                )
+            )
+        ).scalar_one()
+        assert traces == 1  # 只推进一次、只留一条

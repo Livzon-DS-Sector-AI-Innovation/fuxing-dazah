@@ -22,11 +22,20 @@ from app.modules.safety.constants import (
     DELIVERY_SENT,
     DELIVERY_SUPERSEDED,
     DELIVERY_UNREACHABLE,
+    EXAM_PENDING_ANSWER,
+    LEVEL_NAMES,
+    Level,
 )
 from app.modules.safety.models import CardDelivery
 from app.modules.safety.schemas import ArchiveDetailOut
-from app.modules.safety.service import archive_query
-from app.modules.safety.service.outbox import enqueue_card
+from app.modules.safety.service import archive_query, exam_flow
+from app.modules.safety.service.change_log import (
+    ENTITY_EXAM_SESSION,
+    Operator,
+    record_change,
+)
+from app.modules.safety.service.config import load_settings
+from app.modules.safety.service.outbox import enqueue_card, exam_invite_key
 
 #: 发不出去的卡：清零后原行再试
 RETRY_IN_PLACE: frozenset[str] = frozenset(
@@ -83,4 +92,66 @@ async def resend_card(
         _retry_in_place(delivery)
     else:
         raise AppException(status.HTTP_400_BAD_REQUEST, NOT_RESENDABLE[delivery.status])
+    return await archive_query.get_archive_detail(db, archive_id)
+
+
+async def resend_exam_invite(
+    db: AsyncSession,
+    archive_id: uuid.UUID,
+    level_code: str,
+    *,
+    operator: Operator,
+) -> ArchiveDetailOut | None:
+    """重发该级当前待作答场次的考试邀请；档案不存在返回 None。
+
+    同一场次的所有邀请卡（原卡＋历次重发）都还在排队/发送中时不重发——调度会自动发，
+    再排一张收件人会收到两份。重发本身经变更记录留痕（操作人=平台用户）。
+    """
+    archive = await repository.get_archive(db, archive_id)
+    if archive is None:
+        return None
+    sessions = await repository.list_exam_sessions(db, archive_id, level_code=level_code)
+    pending = [
+        session
+        for session in sessions
+        if session.status == EXAM_PENDING_ANSWER and session.wjx_jid is None
+    ]
+    session = pending[-1] if pending else None
+    if session is None:
+        raise AppException(
+            status.HTTP_400_BAD_REQUEST,
+            f"「{LEVEL_NAMES[Level(level_code)]}」没有在等作答的考试邀请可重发",
+        )
+    prefix = exam_invite_key(archive_id, level_code, session.session_no)
+    copies = [
+        card
+        for card in await repository.list_card_deliveries(db, archive_id)
+        if card.dedupe_key == prefix or card.dedupe_key.startswith(prefix + ":resend")
+    ]
+    if any(card.status in (DELIVERY_PENDING, DELIVERY_SENDING) for card in copies):
+        raise AppException(
+            status.HTTP_400_BAD_REQUEST,
+            "考试邀请卡还在排队，调度时会自动发出，不用重发",
+        )
+    edition = 1 + sum(1 for card in copies if ":resend" in card.dedupe_key)
+    settings = await load_settings(db)
+    await exam_flow.resend_exam_invite(
+        db,
+        archive=archive,
+        session=session,
+        settings=settings,
+        edition=edition,
+        remaining=exam_flow.retakes_remaining(settings, session.session_no),
+    )
+    await record_change(
+        db,
+        archive_id=archive_id,
+        entity=ENTITY_EXAM_SESSION,
+        entity_id=str(session.id),
+        field_name="resend",
+        old_value=None,
+        new_value={"session_no": session.session_no, "edition": edition},
+        operator=operator,
+        reason="手动重发考试邀请",
+    )
     return await archive_query.get_archive_detail(db, archive_id)

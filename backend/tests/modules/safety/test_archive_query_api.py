@@ -123,7 +123,8 @@ async def test_detail_returns_levels_candidates_issues_and_change_logs(
     assert [lv["required_hours"] for lv in levels] == [8, 16, 48]
     assert levels[0]["training_content_snapshot"] == [{"item_no": 1, "text": "条目"}]
     assert levels[0]["training_content_version"] == "2026-12-03"
-    assert levels[0]["exam_score"] is None
+    # 考试成绩不进级次行：详情的 exam_sessions 里（M3 起）
+    assert "exam_score" not in levels[0]
     assert levels[2]["trainer_candidates"] == [
         {"employee_number": "L1", "name": "M1TEST-班长", "position": "萃取班长", "source_rule": "同工序班长"}
     ]

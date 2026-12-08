@@ -202,7 +202,7 @@ async def test_scan_builds_archive_from_hr_with_three_level_snapshots(
         assert level.required_hours == hours
         assert level.training_content_version == SEED_VERSION
         assert level.training_content_snapshot == _expected_snapshot(SEED_ITEMS[code])
-        assert level.exam_token is None and level.exam_score is None  # 考试列只建不写
+        # M3 起级次进度不再存考试列：考试记录全部收进 exam_sessions（10A 拍板）
 
 
 async def test_clean_setup_resolves_everyone_and_leaves_no_issue(

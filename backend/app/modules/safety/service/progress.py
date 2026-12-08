@@ -18,6 +18,9 @@ from app.modules.safety.constants import (
     LEVEL_COMPLETED,
     LEVEL_NAMES,
     LEVEL_ORDER,
+    LEVEL_PENDING_EXAM,
+    LEVEL_PENDING_RESULT,
+    LEVEL_PENDING_RETAKE,
     LEVEL_PENDING_SCHEDULE,
     LEVEL_PENDING_START,
     LEVEL_TRAINING,
@@ -25,6 +28,7 @@ from app.modules.safety.constants import (
     STATUS_PENDING_START,
     STATUS_PENDING_WORK_CERT,
     STATUS_UNREACHED,
+    Issue,
     Level,
 )
 from app.modules.safety.models import TrainingArchive, TrainingLevelProgress
@@ -49,6 +53,7 @@ _PLANNED_TRAINER_FIELD: dict[Level, str] = {
 }
 
 TASK_CARD_DELIVERED_REASON = "任务卡已送达"
+EXAM_INVITE_DELIVERED_REASON = "考试邀请卡送达"
 
 
 def trainer_name(archive: TrainingArchive, row: TrainingLevelProgress) -> str | None:
@@ -98,6 +103,15 @@ def todo_hint(archive: TrainingArchive, levels: Sequence[TrainingLevelProgress])
             return f"等{who}约课"
         if row.level_status == LEVEL_TRAINING:
             return f"等{who}确认培训完成"
+        if row.level_status == LEVEL_PENDING_EXAM:
+            return f"等{name}考试邀请送达"
+        if row.level_status == LEVEL_PENDING_RESULT:
+            return "等员工作答考试"
+        if row.level_status == LEVEL_PENDING_RETAKE:
+            exhausted_codes = {issue.get("code") for issue in archive.issues or []}
+            if Issue.EXAM_RETAKE_EXHAUSTED.value in exhausted_codes:
+                return "补考次数已用完，等安环科处理"
+            return "等补考冷却结束，自动安排补考"
         return f"{name}：{row.level_status}"
     if main_status(levels) == STATUS_PENDING_WORK_CERT:
         return "三级培训已完成，等签上岗证"
@@ -184,6 +198,35 @@ async def mark_task_card_delivered(
     await refresh_overall_status(
         db, archive, levels, at=at, reason=TASK_CARD_DELIVERED_REASON
     )
+    return True
+
+
+async def mark_exam_invite_delivered(
+    db: AsyncSession, archive: TrainingArchive, level_code: str, *, at: datetime
+) -> bool:
+    """考试邀请卡送达：该级「待考试／待补考 → 待成绩回流」，留痕（系统）。
+
+    首次邀请从「待考试」来，补考卡从「待补考」来；其他状态（比如取分流程先到了）
+    不动，返回 False。
+    """
+    levels = await repository.list_level_progress(db, archive.id)
+    row = next((item for item in levels if item.level_code == level_code), None)
+    if row is None or row.level_status not in (LEVEL_PENDING_EXAM, LEVEL_PENDING_RETAKE):
+        return False
+    old = row.level_status
+    row.level_status = LEVEL_PENDING_RESULT
+    await record_change(
+        db,
+        archive_id=archive.id,
+        entity=ENTITY_LEVEL_PROGRESS,
+        entity_id=str(row.id),
+        field_name="level_status",
+        old_value=old,
+        new_value=LEVEL_PENDING_RESULT,
+        operator=Operator.system(),
+        reason=EXAM_INVITE_DELIVERED_REASON,
+    )
+    touch_transit(archive, at)
     return True
 
 

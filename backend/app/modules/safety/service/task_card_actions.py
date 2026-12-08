@@ -21,6 +21,7 @@ from app.modules.safety.constants import (
     CARD_TEAM_CONFIRM,
     LEVEL_COMPLETED,
     LEVEL_NAMES,
+    LEVEL_PENDING_EXAM,
     LEVEL_PENDING_SCHEDULE,
     LEVEL_TRAINING,
     Level,
@@ -43,6 +44,8 @@ from app.modules.safety.service.change_log import (
     Operator,
     record_change,
 )
+from app.modules.safety.service.config import load_settings
+from app.modules.safety.service.exam_flow import queue_exam_invite, start_exam_session
 from app.modules.safety.service.outbox import (
     enqueue_card,
     notice_key,
@@ -284,7 +287,7 @@ async def schedule_training(
     )
 
 
-async def _release_next_level(
+async def release_next_level(
     db: AsyncSession,
     archive: TrainingArchive,
     row: TrainingLevelProgress,
@@ -336,10 +339,16 @@ async def _release_next_level(
 async def _complete(
     db: AsyncSession, found: Click, row: TrainingLevelProgress, hours: Decimal
 ) -> Applied:
-    """本级完成：实际学时、本级完成日、确认培训师与时间；放行下一级。"""
+    """本级完成：实际学时、本级完成日、确认培训师与时间。
+
+    该级考试开关开着且试卷配全：级次停「待考试」，建场次、给员工排考试邀请卡，
+    不放行下一级（合格后由取分流程放行）；否则按 M2 原路放行下一级。
+    """
     moment = now()
     archive = found.archive
     operator = Operator.from_feishu(found.operator_name, found.operator_feishu_user_id)
+    settings = await load_settings(db)
+    exam_on = settings.exam_ready_for(row.level_code)
     await _record_fields(
         db,
         found,
@@ -347,7 +356,7 @@ async def _complete(
         [
             ("actual_hours", hours),
             ("level_completed_date", moment.date()),
-            ("level_status", LEVEL_COMPLETED),
+            ("level_status", LEVEL_PENDING_EXAM if exam_on else LEVEL_COMPLETED),
             ("trainer_confirmed_name", found.operator_name),
             ("trainer_confirmed_feishu_user_id", found.operator_feishu_user_id),
             ("trainer_confirmed_at", moment),
@@ -355,7 +364,16 @@ async def _complete(
         operator,
         COMPLETE_REASON,
     )
-    what_next = await _release_next_level(db, archive, row, operator=operator)
+    if exam_on:
+        session = await start_exam_session(
+            db, archive=archive, row=row, settings=settings, operator=operator, at=moment
+        )
+        await queue_exam_invite(db, archive=archive, session=session, settings=settings)
+        what_next = (
+            f"接下来是{LEVEL_NAMES[Level(row.level_code)]}考试，考试邀请卡已排队发给员工。"
+        )
+    else:
+        what_next = await release_next_level(db, archive, row, operator=operator)
     await refresh_overall_status(db, archive, found.levels, at=moment, reason=COMPLETE_REASON)
     touch_transit(archive, moment)
     level_name = LEVEL_NAMES[Level(row.level_code)]

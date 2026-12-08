@@ -33,17 +33,26 @@ from app.modules.safety.constants import (
     CARD_TEAM_CONFIRM,
     DELIVERY_SENT,
     DELIVERY_SUPERSEDED,
+    EXAM_RESULT_FAIL,
+    EXAM_SCORED,
     LEVEL_COMPLETED,
     LEVEL_NAMES,
+    LEVEL_PENDING_RETAKE,
     LEVEL_PENDING_SCHEDULE,
     LEVEL_PENDING_START,
     Issue,
     Level,
+    exam_issue_field,
 )
-from app.modules.safety.models import TrainingArchive, TrainingLevelProgress
+from app.modules.safety.models import (
+    ExamSession,
+    TrainingArchive,
+    TrainingLevelProgress,
+)
 from app.modules.safety.schemas import (
     ArchiveCorrectionIn,
     ArchiveDetailOut,
+    ExamResetIn,
     LevelCorrectionIn,
 )
 from app.modules.safety.service import archive_query
@@ -52,6 +61,12 @@ from app.modules.safety.service.change_log import (
     ENTITY_LEVEL_PROGRESS,
     Operator,
     record_change,
+)
+from app.modules.safety.service.config import SafetySettings, load_settings
+from app.modules.safety.service.exam_flow import (
+    queue_exam_invite,
+    retakes_remaining,
+    start_exam_session,
 )
 from app.modules.safety.service.outbox import enqueue_card, task_key, team_confirm_key
 from app.modules.safety.service.person_resolution import AccountLookup, refresh_issue
@@ -174,6 +189,79 @@ def _plan_level_changes(
     return planned
 
 
+async def _plan_exam_resets(
+    db: AsyncSession,
+    archive: TrainingArchive,
+    levels: Sequence[TrainingLevelProgress],
+    resets: Sequence[ExamResetIn],
+) -> list[tuple[TrainingLevelProgress, ExamSession, SafetySettings]]:
+    """校验重置补考的请求：只对「次数用完、停在待补考、最新一场不合格」的级次放行。
+
+    任何一项不过就抛 400——校验在写入之前，整个更正都不生效。
+    """
+    if not resets:
+        return []
+    settings = await load_settings(db)
+    exhausted_codes = {issue.get("code") for issue in archive.issues or []}
+    plans: list[tuple[TrainingLevelProgress, ExamSession, SafetySettings]] = []
+    for item in resets:
+        name = LEVEL_NAMES[Level(item.level_code)]
+        row = level_row(levels, item.level_code)
+        if row is None:
+            raise AppException(message=f"档案没有{name}的培训记录")
+        if row.level_status != LEVEL_PENDING_RETAKE:
+            raise AppException(message=f"{name}没有停在「待补考」的考试，不能重置补考")
+        sessions = await repository.list_exam_sessions(
+            db, archive.id, level_code=item.level_code
+        )
+        latest = sessions[-1] if sessions else None
+        if (
+            latest is None
+            or latest.status != EXAM_SCORED
+            or latest.result != EXAM_RESULT_FAIL
+        ):
+            raise AppException(message=f"{name}还没有取到不合格的成绩，不能重置补考")
+        if Issue.EXAM_RETAKE_EXHAUSTED.value not in exhausted_codes:
+            raise AppException(
+                message=f"{name}还有补考机会，冷却到期会自动安排，不用重置"
+            )
+        plans.append((row, latest, settings))
+    return plans
+
+
+async def _apply_exam_resets(
+    db: AsyncSession,
+    archive: TrainingArchive,
+    plans: Sequence[tuple[TrainingLevelProgress, ExamSession, SafetySettings]],
+    *,
+    operator: Operator,
+    reason: str,
+) -> int:
+    """执行重置补考：异常已在主流程清除并留痕，这里建新场次、重发邀请卡。"""
+    issued = 0
+    for row, latest, settings in plans:
+        new_session = await start_exam_session(
+            db,
+            archive=archive,
+            row=row,
+            settings=settings,
+            operator=operator,
+            at=now(),
+            reason=reason,
+        )
+        score_text = f"{latest.score:g} 分" if latest.score is not None else "无成绩"
+        await queue_exam_invite(
+            db,
+            archive=archive,
+            session=new_session,
+            settings=settings,
+            last_line=f"上次 {score_text}，不合格，这次是重新安排的考试。",
+            remaining=retakes_remaining(settings, latest.session_no),
+        )
+        issued += 1
+    return issued
+
+
 async def _reissue_cards(
     db: AsyncSession,
     archive: TrainingArchive,
@@ -244,6 +332,7 @@ async def correct_archive(
         return None
     levels = await repository.list_level_progress(db, archive_id)
     level_changes = _plan_level_changes(payload.levels, levels)
+    reset_plans = await _plan_exam_resets(db, archive, levels, payload.exam_resets)
     provided = payload.fields.model_fields_set
     changes: list[tuple[str, object, object]] = []
     renamed: list[str] = []
@@ -294,7 +383,15 @@ async def correct_archive(
             )
 
     old_issues = archive.issues or []
-    if not changes and not level_changes and issues == old_issues:
+    for row, _latest, _settings in reset_plans:
+        # 重置即「线下重新培训已完成」：异常标记随之清除（随 issues 的变更留痕）
+        issues = refresh_issue(
+            issues,
+            (Issue.EXAM_RETAKE_EXHAUSTED,),
+            None,
+            field=exam_issue_field(row.level_code),
+        )
+    if not changes and not level_changes and not reset_plans and issues == old_issues:
         return CorrectionResult(await _detail(db, archive_id))
 
     for row, field, _before, after in level_changes:
@@ -331,7 +428,10 @@ async def correct_archive(
             reason=payload.reason,
         )
     reissued = await _reissue_cards(db, archive, levels, renamed)
-    return CorrectionResult(await _detail(db, archive_id), reissued)
+    reset_issued = await _apply_exam_resets(
+        db, archive, reset_plans, operator=operator, reason=payload.reason
+    )
+    return CorrectionResult(await _detail(db, archive_id), reissued + reset_issued)
 
 
 async def _detail(db: AsyncSession, archive_id: uuid.UUID) -> ArchiveDetailOut:

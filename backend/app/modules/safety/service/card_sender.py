@@ -28,6 +28,7 @@ from app.core.time import APP_TZ, now
 from app.modules.safety import repository
 from app.modules.safety.constants import (
     AUDIENCE_EMPLOYEE,
+    CARD_EXAM_INVITE,
     CARD_NAMES,
     CARD_TASK,
     CARD_WELCOME,
@@ -54,6 +55,7 @@ from app.modules.safety.service.outbox import enqueue_card, welcome_key
 from app.modules.safety.service.progress import (
     MANAGED_OVERALL_STATUSES,
     employee_can_open_archive,
+    mark_exam_invite_delivered,
     mark_task_card_delivered,
     refresh_overall_status,
 )
@@ -235,6 +237,11 @@ class CardSender:
                     await mark_task_card_delivered(
                         db, archive, delivery.level_code, at=moment
                     )
+                elif delivery.card_type == CARD_EXAM_INVITE and delivery.level_code:
+                    await mark_exam_invite_delivered(
+                        db, archive, delivery.level_code, at=moment
+                    )
+                    await self._reflect_reach(db, delivery, archive, moment, unreachable=False)
                 elif delivery.card_type in EMPLOYEE_CARD_TYPES:
                     await self._reflect_reach(db, delivery, archive, moment, unreachable=False)
             await db.commit()

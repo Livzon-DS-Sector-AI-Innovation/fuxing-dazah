@@ -12,6 +12,35 @@ from app.modules.hr.public_api import normalize_department
 # ── 模块设置 ──
 
 
+class ExamPaperIn(BaseModel):
+    """一张考试卷的配置：开关开着必须配全，链接必须是 http(s)。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    vid: str = Field(min_length=1, max_length=32)
+    url: str = Field(min_length=1, max_length=255)
+    title: str = Field(min_length=1, max_length=128)
+    question_count: int = Field(ge=1)
+    total_score: float = Field(gt=0)
+
+    @field_validator("url")
+    @classmethod
+    def _url_must_be_http(cls, value: str) -> str:
+        if not value.strip().startswith(("http://", "https://")):
+            raise ValueError("试卷链接必须是 http(s) 地址")
+        return value.strip()
+
+
+class ExamPaperOut(BaseModel):
+    """试卷配置的当前值。"""
+
+    vid: str
+    url: str
+    title: str
+    question_count: int
+    total_score: float
+
+
 class SafetySettingsIn(BaseModel):
     """模块设置的部分更新：没传的字段不动，传 null 表示清空。"""
 
@@ -38,6 +67,14 @@ class SafetySettingsIn(BaseModel):
     bitable_progress_field_ids: dict[str, str] | None = None
     bitable_level_field_ids: dict[str, str] | None = None
     bitable_sign_field_ids: dict[str, str] | None = None
+    exam_company_enabled: bool | None = None
+    exam_department_enabled: bool | None = None
+    exam_team_enabled: bool | None = None
+    exam_company_paper: ExamPaperIn | None = None
+    exam_department_paper: ExamPaperIn | None = None
+    exam_team_paper: ExamPaperIn | None = None
+    exam_retake_limit: int | None = Field(default=None, ge=0, le=10)
+    exam_retake_cooldown_hours: int | None = Field(default=None, ge=1, le=720)
 
     @field_validator("followup_remind_days")
     @classmethod
@@ -85,6 +122,15 @@ class SafetySettingsOut(BaseModel):
     bitable_progress_field_ids: dict[str, str]
     bitable_level_field_ids: dict[str, str]
     bitable_sign_field_ids: dict[str, str]
+    exam_company_enabled: bool
+    exam_department_enabled: bool
+    exam_team_enabled: bool
+    exam_company_paper: ExamPaperOut | None
+    exam_department_paper: ExamPaperOut | None
+    exam_team_paper: ExamPaperOut | None
+    exam_retake_limit: int
+    exam_retake_cooldown_hours: int
+    exam_check_warning: str
 
 
 # ── 部门安全员配置 ──

@@ -48,6 +48,16 @@ def notice_key(archive_id: uuid.UUID, level_code: str) -> str:
     return f"notice:{archive_id}:{level_code}"
 
 
+def exam_invite_key(archive_id: uuid.UUID, level_code: str, session_no: int) -> str:
+    """考试邀请卡（含补考卡）的去重键：按档案＋级次＋第几场。"""
+    return f"exam_invite:{archive_id}:{level_code}:{session_no}"
+
+
+def exam_result_key(archive_id: uuid.UUID, session_id: uuid.UUID) -> str:
+    """成绩卡的去重键：每场考试一张。"""
+    return f"exam_result:{archive_id}:{session_id}"
+
+
 def team_confirm_key(archive_id: uuid.UUID, edition: int = 1) -> str:
     """班组级确认卡的去重键；部门级培训师变更后给新人再发一张时用更大的 edition。"""
     base = f"team_confirm:{archive_id}"

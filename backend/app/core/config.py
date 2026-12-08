@@ -104,6 +104,9 @@ class Settings(BaseSettings):
     SAFETY_FEISHU_APP_ID: str = ""
     SAFETY_FEISHU_APP_SECRET: str = ""
 
+    # 安全模块问卷星开放平台 ApiKey（M3 考试取分）；缺省为空，取分步骤按「未配置」跳过。
+    SAFETY_WJX_API_KEY: str = ""
+
     # Upload
     UPLOAD_DIR: str = "./uploads"
     MAX_UPLOAD_SIZE_MB: int = 10
