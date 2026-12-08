@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
+from app.modules.safety import repository
 from app.modules.safety.feishu.bitable_client import (
     BitableClient,
     FieldSpec,
@@ -26,7 +27,7 @@ from app.modules.safety.schemas import (
 )
 from app.modules.safety.service import settings_admin
 from app.modules.safety.service.change_log import Operator
-from app.modules.safety.service.config import load_settings
+from app.modules.safety.service.config import KEY_ACCESS_SETUP_ERROR, load_settings
 
 #: 开发期 Base 名（任务书：可删对象带「M1_」「可删」）；正式环境另起名
 DEFAULT_BASE_NAME = "M1_三级培训中转_可删"
@@ -68,6 +69,8 @@ TABLES: tuple[TableSpec, ...] = (
             _text("部门级状态"),
             _text("班组级状态"),
             _text("待办提示"),
+            # 「员工」人员字段：高级权限下角色「员工」只读「员工」字段包含访问者本人的记录
+            FieldSpec("员工", 11),
         ),
     ),
     TableSpec(
@@ -130,9 +133,11 @@ async def bootstrap(
     tables_by_name = {
         table["name"]: str(table["table_id"]) for table in await bitable.list_tables(app_token)
     }
-    # 换了 Base，旧 Base 的表 id 一个都不能沿用
+    # 换了 Base，旧 Base 的表 id 一个都不能沿用；「员工」角色是旧 Base 里的，一并作废
     same_base = app_token == settings.bitable_app_token
     patch_values: dict[str, Any] = {"bitable_app_token": app_token}
+    if not same_base:
+        patch_values["bitable_employee_role_id"] = ""
     result_tables: list[BootstrapTableOut] = []
 
     for spec in TABLES:
@@ -176,4 +181,7 @@ async def bootstrap(
     await settings_admin.update_settings(
         db, SafetySettingsIn(**patch_values), operator=operator, reason=BOOTSTRAP_REASON
     )
+    if not same_base and settings.access_setup_error:
+        # 出错信息说的也是旧 Base；这个键系统写入、不留痕，直接清
+        await repository.upsert_raw_settings(db, {KEY_ACCESS_SETUP_ERROR: ""})
     return BootstrapResultOut(app_token=app_token, created_base=created_base, tables=result_tables)

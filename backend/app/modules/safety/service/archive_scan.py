@@ -164,6 +164,7 @@ class ArchiveScanner:
                         else None
                     ),
                     company_trainer_name=settings.company_trainer_name or None,
+                    default_officer_name=settings.default_dept_officer_name or None,
                     employees=employees,
                     resolver=resolver,
                     content=content,

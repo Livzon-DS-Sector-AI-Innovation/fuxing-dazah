@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import enum
+from datetime import time as dtime
+from datetime import timedelta
 
 ARCHIVE_NO_SEPARATOR = "-"
 
@@ -34,6 +36,115 @@ LEVEL_REQUIRED_HOURS: dict[Level, int] = {
     Level.DEPARTMENT: 16,
     Level.TEAM: 48,
 }
+
+# ── 发卡出口的发送状态 ──
+DELIVERY_PENDING = "pending"  # 待发（含退避等待中）
+DELIVERY_SENDING = "sending"  # 发送中
+DELIVERY_SENT = "sent"  # 已发
+DELIVERY_UNREACHABLE = "unreachable"  # 收件人没有飞书账号
+DELIVERY_FAILED = "failed"  # 重试耗尽
+DELIVERY_LOST = "lost"  # 发出请求后结果不明，不自动重发
+DELIVERY_SUPERSEDED = "superseded"  # 已作废：培训师变更后另发了新卡，这张再被点击按过期处理
+#: 调度统计里「推送开关没打开」的跳过原因
+PUSH_OFF_REASON = "推送开关未打开"
+
+# ── 卡片类型与受众 ──
+CARD_WELCOME = "welcome"  # 欢迎卡（员工）
+CARD_TASK = "task"  # 任务卡（各级培训师；公司级／部门级／班组级共用）
+CARD_NOTICE = "notice"  # 上课通知卡（员工）
+CARD_TEAM_CONFIRM = "team_confirm"  # 班组级确认卡（部门级培训师）
+CARD_CORRECTION = "correction"  # 待补正卡（安环科）
+CARD_RESULT = "result"  # 结果卡：原地更新不了原卡时补发给操作人
+
+#: 卡片类型的中文名（留痕原因、接口与页面共用）
+CARD_NAMES: dict[str, str] = {
+    CARD_WELCOME: "欢迎卡",
+    CARD_TASK: "任务卡",
+    CARD_NOTICE: "上课通知卡",
+    CARD_TEAM_CONFIRM: "班组级确认卡",
+    CARD_CORRECTION: "待补正卡",
+    CARD_RESULT: "结果卡",
+}
+
+AUDIENCE_EMPLOYEE = "employee"
+AUDIENCE_COMPANY_TRAINER = "company_trainer"
+AUDIENCE_DEPT_TRAINER = "dept_trainer"
+AUDIENCE_TEAM_TRAINER = "team_trainer"
+AUDIENCE_SAFETY_OFFICE = "safety_office"
+AUDIENCE_RESULT = "result"  # 结果卡：收件人在入队时就定好，写在卡片参数里
+
+#: 受众 → 档案上这个人的飞书账号字段（发卡时按它取收件人；结果卡的收件人在卡片参数里，不在这张表上）
+AUDIENCE_ACCOUNT_FIELDS: dict[str, str] = {
+    AUDIENCE_EMPLOYEE: "feishu_user_id",
+    AUDIENCE_COMPANY_TRAINER: "company_trainer_feishu_user_id",
+    AUDIENCE_DEPT_TRAINER: "department_trainer_feishu_user_id",
+    AUDIENCE_TEAM_TRAINER: "team_trainer_feishu_user_id",
+}
+
+#: 受众 → 档案上这个人的姓名字段（留痕记「谁点的」、卡片上的称呼都用它）
+AUDIENCE_NAME_FIELDS: dict[str, str] = {
+    AUDIENCE_EMPLOYEE: "name",
+    AUDIENCE_COMPANY_TRAINER: "company_trainer_name",
+    AUDIENCE_DEPT_TRAINER: "department_trainer_name",
+    AUDIENCE_TEAM_TRAINER: "team_trainer_name",
+}
+
+#: 受众在卡片和待补正卡上的称呼
+AUDIENCE_LABELS: dict[str, str] = {
+    AUDIENCE_EMPLOYEE: "员工",
+    AUDIENCE_COMPANY_TRAINER: "公司级培训师",
+    AUDIENCE_DEPT_TRAINER: "部门级培训师",
+    AUDIENCE_TEAM_TRAINER: "班组级培训负责人",
+    AUDIENCE_SAFETY_OFFICE: "安环科",
+}
+
+# ── 卡片上按钮的动作名（写在按钮 value 的 "a" 里；普通按钮的回调不回传 name，只能按它路由） ──
+ACTION_SCHEDULE = "schedule"  # 任务卡：确认约课
+ACTION_COMPLETE = "complete"  # 任务卡：培训已完成
+ACTION_ACK = "ack"  # 上课通知卡：收到
+ACTION_CONFIRM_TEAM = "confirm_team"  # 班组级确认卡：从候选里确认负责人
+ACTION_ASSIGN_TEAM = "assign_team"  # 班组级确认卡：指定他人（填姓名）
+
+#: 发给员工的卡：这些卡触达不了时，总状态显示「触达失败」
+EMPLOYEE_CARD_TYPES: frozenset[str] = frozenset({CARD_WELCOME, CARD_NOTICE})
+#: 算「触达不了」的发送状态
+UNREACHED_DELIVERY_STATUSES: frozenset[str] = frozenset(
+    {DELIVERY_UNREACHABLE, DELIVERY_FAILED}
+)
+
+# ── 发送重试与复查 ──
+#: 发送失败后的重试间隔；首次发送之后再重试这么多次，用尽标「失败」
+SEND_RETRY_BACKOFF: tuple[timedelta, ...] = (
+    timedelta(minutes=1),
+    timedelta(minutes=5),
+    timedelta(minutes=15),
+    timedelta(hours=1),
+    timedelta(hours=3),
+    timedelta(hours=6),
+    timedelta(hours=12),
+    timedelta(hours=24),
+)
+MAX_SEND_ATTEMPTS = 1 + len(SEND_RETRY_BACKOFF)
+#: 「无法触达」的卡隔多久再看一次账号有没有补上
+UNREACHABLE_RECHECK_INTERVAL = timedelta(minutes=15)
+#: 停在「发送中」超过这么久：发出请求后进程崩溃，结果不明，标「丢失」
+SEND_CLAIM_TIMEOUT = timedelta(minutes=10)
+#: 发卡接口返回「账号不存在」的业务码（2026-12-07 真机实测）
+UNKNOWN_USER_CODE = 99992360
+#: 中转表查看权限授予失败后最多尝试这么多次，用尽标异常
+ACCESS_MAX_ATTEMPTS = 5
+
+#: 欢迎卡的静默时段（只有欢迎卡受约束）；两个时刻相等＝不设静默时段
+DEFAULT_QUIET_START = dtime(21, 0)
+DEFAULT_QUIET_END = dtime(9, 0)
+
+# ── 卡片回调事件的处理状态 ──
+EVENT_RECEIVED = "received"  # 已入库，待处理
+EVENT_PROCESSING = "processing"  # 处理中
+EVENT_DONE = "done"  # 已处理
+EVENT_REJECTED = "rejected"  # 已拒绝（不是本人、已处理过、不认识的操作等）
+EVENT_FAILED = "failed"  # 处理出错，等待重试
+EVENT_DEAD = "dead"  # 重试耗尽
 
 # ── 总状态（主线：待建档 → 待启动 → 引导中 → 待签上岗证 → 已归档）──
 STATUS_PENDING_ARCHIVE = "待建档"
@@ -64,6 +175,7 @@ class Issue(enum.StrEnum):
     COMPANY_TRAINER_UNSET = "COMPANY_TRAINER_UNSET"
     COMPANY_TRAINER_FEISHU_UNRESOLVED = "COMPANY_TRAINER_FEISHU_UNRESOLVED"
     DEPT_OFFICER_MISSING = "DEPT_OFFICER_MISSING"
+    DEPT_OFFICER_DELEGATED = "DEPT_OFFICER_DELEGATED"
     DEPT_OFFICER_FEISHU_UNRESOLVED = "DEPT_OFFICER_FEISHU_UNRESOLVED"
     DEPT_MANAGER_MISSING = "DEPT_MANAGER_MISSING"
     DEPT_MANAGER_FEISHU_UNRESOLVED = "DEPT_MANAGER_FEISHU_UNRESOLVED"
@@ -71,6 +183,7 @@ class Issue(enum.StrEnum):
     TEAM_CANDIDATES_NOT_FOUND = "TEAM_CANDIDATES_NOT_FOUND"
     TEAM_CANDIDATE_FALLBACK_MANAGER = "TEAM_CANDIDATE_FALLBACK_MANAGER"
     DIRECT_MANAGER_AMBIGUOUS = "DIRECT_MANAGER_AMBIGUOUS"
+    ACCESS_NOT_GRANTED = "ACCESS_NOT_GRANTED"
 
 
 ISSUE_MESSAGES: dict[Issue, str] = {
@@ -78,6 +191,7 @@ ISSUE_MESSAGES: dict[Issue, str] = {
     Issue.COMPANY_TRAINER_UNSET: "未配置公司级培训师",
     Issue.COMPANY_TRAINER_FEISHU_UNRESOLVED: "公司级培训师飞书身份未解析",
     Issue.DEPT_OFFICER_MISSING: "部门未配置分管安全员，待补正",
+    Issue.DEPT_OFFICER_DELEGATED: "部门未配置分管安全员，由默认分管安全员代行",
     Issue.DEPT_OFFICER_FEISHU_UNRESOLVED: "部门级培训师飞书身份未解析",
     Issue.DEPT_MANAGER_MISSING: "部门未配置负责人",
     Issue.DEPT_MANAGER_FEISHU_UNRESOLVED: "部门经理飞书身份未解析",
@@ -85,6 +199,7 @@ ISSUE_MESSAGES: dict[Issue, str] = {
     Issue.TEAM_CANDIDATES_NOT_FOUND: "未找到班组级培训师候选",
     Issue.TEAM_CANDIDATE_FALLBACK_MANAGER: "未找到同工序班长，候选取自直属上级",
     Issue.DIRECT_MANAGER_AMBIGUOUS: "直属上级重名或不在员工表，候选只有姓名",
+    Issue.ACCESS_NOT_GRANTED: f"中转表查看权限授予失败（已重试 {ACCESS_MAX_ATTEMPTS} 次）",
 }
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from datetime import time as dtime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,13 +24,19 @@ from app.modules.safety.service.change_log import (
 from app.modules.safety.service.config import (
     BITABLE_FIELD_ID_KEYS,
     BITABLE_TABLE_KEYS,
+    KEY_ACCESS_SETUP_ERROR,
     KEY_BITABLE_APP_TOKEN,
     KEY_COMPANY_TRAINER,
+    KEY_CORRECTION_RECIPIENT,
+    KEY_DEFAULT_OFFICER,
+    KEY_EMPLOYEE_ROLE_ID,
     KEY_ENABLED_DATE,
     KEY_GRAY_DEPARTMENTS,
     KEY_PASS_SCORE,
     KEY_PASS_SCORE_VERSION,
     KEY_PUSH_ENABLED,
+    KEY_QUIET_END,
+    KEY_QUIET_START,
     KEY_REMIND_DAYS,
     SETTING_DESCRIPTIONS,
     SafetySettings,
@@ -44,8 +51,13 @@ FIELD_KEYS: dict[str, str] = {
     "exam_pass_score_version": KEY_PASS_SCORE_VERSION,
     "followup_remind_days": KEY_REMIND_DAYS,
     "push_enabled": KEY_PUSH_ENABLED,
+    "push_quiet_start": KEY_QUIET_START,
+    "push_quiet_end": KEY_QUIET_END,
     "trainer_company_name": KEY_COMPANY_TRAINER,
+    "default_dept_officer_name": KEY_DEFAULT_OFFICER,
+    "correction_recipient_name": KEY_CORRECTION_RECIPIENT,
     "bitable_app_token": KEY_BITABLE_APP_TOKEN,
+    "bitable_employee_role_id": KEY_EMPLOYEE_ROLE_ID,
     "bitable_progress_table_id": BITABLE_TABLE_KEYS["progress"],
     "bitable_level_table_id": BITABLE_TABLE_KEYS["level"],
     "bitable_sign_table_id": BITABLE_TABLE_KEYS["sign"],
@@ -54,9 +66,15 @@ FIELD_KEYS: dict[str, str] = {
     "bitable_sign_field_ids": BITABLE_FIELD_ID_KEYS["sign"],
 }
 
+#: 系统写入、接口只读的设置字段：不能通过更新接口改，只随「当前值」一起读出
+READ_ONLY_FIELDS: dict[str, str] = {
+    "bitable_access_setup_error": KEY_ACCESS_SETUP_ERROR,
+}
+
 #: 每个对外字段的说明，给接口与以后的配置页用
 FIELD_DESCRIPTIONS: dict[str, str] = {
-    field: SETTING_DESCRIPTIONS[key] for field, key in FIELD_KEYS.items()
+    field: SETTING_DESCRIPTIONS[key]
+    for field, key in (FIELD_KEYS | READ_ONLY_FIELDS).items()
     if key in SETTING_DESCRIPTIONS
 }
 
@@ -69,6 +87,8 @@ def _encode(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, date):
         return value.isoformat()
+    if isinstance(value, dtime):
+        return value.strftime("%H:%M")
     if isinstance(value, (list, dict)):
         return json_dumps(value)
     return str(value).strip()
@@ -88,8 +108,14 @@ def to_out(settings: SafetySettings) -> SafetySettingsOut:
         exam_pass_score_version=settings.pass_score_version,
         followup_remind_days=settings.remind_days,
         push_enabled=settings.push_enabled,
+        push_quiet_start=settings.quiet_start.strftime("%H:%M"),
+        push_quiet_end=settings.quiet_end.strftime("%H:%M"),
         trainer_company_name=settings.company_trainer_name,
+        default_dept_officer_name=settings.default_dept_officer_name,
+        correction_recipient_name=settings.correction_recipient_name,
         bitable_app_token=settings.bitable_app_token,
+        bitable_employee_role_id=settings.employee_role_id,
+        bitable_access_setup_error=settings.access_setup_error,
         bitable_progress_table_id=tables.get("progress", ""),
         bitable_level_table_id=tables.get("level", ""),
         bitable_sign_table_id=tables.get("sign", ""),

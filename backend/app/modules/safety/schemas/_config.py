@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -25,8 +25,13 @@ class SafetySettingsIn(BaseModel):
         Literal["company", "department", "team"], int
     ] | None = None
     push_enabled: bool | None = None
+    push_quiet_start: time | None = None
+    push_quiet_end: time | None = None
     trainer_company_name: str | None = Field(default=None, max_length=64)
+    default_dept_officer_name: str | None = Field(default=None, max_length=64)
+    correction_recipient_name: str | None = Field(default=None, max_length=64)
     bitable_app_token: str | None = Field(default=None, max_length=64)
+    bitable_employee_role_id: str | None = Field(default=None, max_length=64)
     bitable_progress_table_id: str | None = Field(default=None, max_length=64)
     bitable_level_table_id: str | None = Field(default=None, max_length=64)
     bitable_sign_table_id: str | None = Field(default=None, max_length=64)
@@ -66,8 +71,14 @@ class SafetySettingsOut(BaseModel):
     exam_pass_score_version: str
     followup_remind_days: dict[str, int]
     push_enabled: bool
+    push_quiet_start: str
+    push_quiet_end: str
     trainer_company_name: str
+    default_dept_officer_name: str
+    correction_recipient_name: str
     bitable_app_token: str
+    bitable_employee_role_id: str
+    bitable_access_setup_error: str
     bitable_progress_table_id: str
     bitable_level_table_id: str
     bitable_sign_table_id: str

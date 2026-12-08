@@ -3,7 +3,17 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { Tooltip } from 'antd'
 import dayjs from 'dayjs'
-import type { ArchiveStatus, LevelStatus, SafetyArchive } from '@/types/safety'
+import {
+  CARD_NAMES,
+  LEVEL_NAMES,
+  type AccessStatus,
+  type ArchiveStatus,
+  type CardDelivery,
+  type CardDeliveryStatus,
+  type LevelCode,
+  type LevelStatus,
+  type SafetyArchive,
+} from '@/types/safety'
 
 // DESIGN.md：状态 pill 用语义色 + 对应 pastel tint；卡片 12px 圆角、1px hairline 边框。
 
@@ -111,6 +121,83 @@ export function TransitPill({ archive }: { archive: Pick<SafetyArchive, 'transit
   return <span style={PILL.neutral}>待同步</span>
 }
 
+const DELIVERY_STATUS_PILL: Record<CardDeliveryStatus, CSSProperties> = {
+  pending: PILL.neutral,
+  sending: PILL.info,
+  sent: PILL.success,
+  unreachable: PILL.error,
+  failed: PILL.error,
+  lost: PILL.warning,
+  superseded: PILL.muted,
+}
+
+const DELIVERY_STATUS_NAMES: Record<CardDeliveryStatus, string> = {
+  pending: '排队中',
+  sending: '发送中',
+  sent: '已发送',
+  unreachable: '无法触达',
+  failed: '发送失败',
+  lost: '结果不明',
+  superseded: '已作废',
+}
+
+/** 卡片的受众（后端 constants.AUDIENCE_*） */
+export const AUDIENCE_NAMES: Record<string, string> = {
+  employee: '员工',
+  company_trainer: '公司级培训师',
+  dept_trainer: '部门级培训师',
+  team_trainer: '班组级培训师',
+  safety_office: '安环科',
+  result: '点按钮的人',
+}
+
+/** 卡片名：类型＋级次，如「任务卡（公司级）」 */
+export function cardTitle(card: Pick<CardDelivery, 'card_type' | 'level_code'>): string {
+  const name = CARD_NAMES[card.card_type] ?? card.card_type
+  const level = card.level_code ? (LEVEL_NAMES[card.level_code as LevelCode] ?? card.level_code) : null
+  return level ? `${name}（${level}）` : name
+}
+
+/** 卡片投递状态。排队中又没定下次时间的（比如在等中转表建好那一行），说明调度会自动发。 */
+export function DeliveryPill({ card }: { card: Pick<CardDelivery, 'status' | 'next_attempt_at'> }) {
+  const style = statusPill(DELIVERY_STATUS_PILL, card.status)
+  const label = DELIVERY_STATUS_NAMES[card.status] ?? card.status
+  if (card.status === 'pending' && !card.next_attempt_at) {
+    return (
+      <Tooltip title="还没发出，调度会自动发（约每两分钟一轮）">
+        <span style={style}>{label}</span>
+      </Tooltip>
+    )
+  }
+  return <span style={style}>{label}</span>
+}
+
+/** 员工对进度总表「本人那一行」的查看权限：开通了、出错了、还在重试、还没轮到。 */
+export function AccessPill({ access }: { access: AccessStatus }) {
+  if (access.granted_to) {
+    return (
+      <Tooltip title={`已给 ${access.granted_to} 开通只读`}>
+        <span style={PILL.success}>已开通</span>
+      </Tooltip>
+    )
+  }
+  if (access.error) {
+    return (
+      <Tooltip title={access.error}>
+        <span style={PILL.error}>授权出错</span>
+      </Tooltip>
+    )
+  }
+  if (access.attempts > 0) {
+    return (
+      <Tooltip title={`已试 ${access.attempts} 次，下一轮调度再试；满 5 次标为异常`}>
+        <span style={PILL.warning}>重试中</span>
+      </Tooltip>
+    )
+  }
+  return <span style={PILL.neutral}>未开通</span>
+}
+
 export function Field({ label, children, span = 1 }: { label: ReactNode; children: ReactNode; span?: 1 | 2 | 3 }) {
   const empty = children === null || children === undefined || children === ''
   return (
@@ -164,6 +251,32 @@ export const FIELD_LABELS: Record<string, string> = {
   leader_name: '部门负责人',
   supervising_leader_name: '分管领导',
   safety_officer_name: '分管安全员',
+  // 逐级推进、补正与更正会改到的档案／级次字段
+  overall_status: '档案状态',
+  current_level: '当前级次',
+  level_status: '级次状态',
+  training_start_date: '培训开始日期',
+  training_end_date: '培训结束日期',
+  actual_hours: '实际学时',
+  level_started_date: '本级开始日期',
+  level_completed_date: '本级完成日期',
+  trainer_confirmed_name: '确认培训师',
+  trainer_confirmed_feishu_user_id: '确认培训师飞书账号',
+  trainer_confirmed_at: '培训师确认时间',
+  // 设置项（变更记录里记的是设置键）
+  'archive.enabled_date': '自动建档启用日期',
+  'archive.gray_departments': '灰度部门名单',
+  'push.enabled': '推送开关（发卡总开关）',
+  'push.quiet_start': '静默时段开始',
+  'push.quiet_end': '静默时段结束',
+  'trainer.company_name': '公司级培训师',
+  'dept_officer.default_name': '默认分管安全员',
+  'correction.recipient_name': '待补正卡收件人',
+  'bitable.app_token': '中转表 Base',
+  'bitable.employee_role_id': '「员工」角色 ID',
+  'exam.pass_score': '考试合格线',
+  'exam.pass_score_version': '合格线版本',
+  'followup.remind_days': '催办天数',
 }
 
 export function fieldLabel(name: string): string {

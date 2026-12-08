@@ -151,6 +151,30 @@ async def test_batch_create_records_wraps_fields_and_returns_record_ids() -> Non
     ]
 
 
+async def test_batch_update_records_sends_record_id_with_fields_and_clears_text() -> None:
+    fake = FakeBitable()
+    client, app_token, table_id = await make_table(fake)
+    record_id = (
+        await client.batch_create_records(
+            app_token, table_id, [{"档案编号": "A1", "姓名": "张三", "岗位": "萃取操作工"}]
+        )
+    )[0]["record_id"]
+
+    updated = await client.batch_update_records(
+        app_token, table_id, [{"record_id": record_id, "fields": {"姓名": "李四", "岗位": ""}}]
+    )
+
+    request = fake.requests[-1]
+    assert request.method == "POST"
+    assert request.url.path.endswith(f"/tables/{table_id}/records/batch_update")
+    assert body_of(request) == {
+        "records": [{"record_id": record_id, "fields": {"姓名": "李四", "岗位": ""}}]
+    }
+    assert [record["record_id"] for record in updated] == [record_id]
+    # 改了的字段更新、空字符串清空、没带的字段不动
+    assert fake.tables[table_id]["records"][record_id] == {"档案编号": "A1", "姓名": "李四"}
+
+
 async def test_get_record_passes_user_id_type_in_query() -> None:
     fake = FakeBitable()
     client, app_token, table_id = await make_table(fake)
@@ -204,6 +228,154 @@ async def test_search_records_sends_filter_in_body_and_reads_rich_text() -> None
     fields = page["items"][0]["fields"]
     assert fields["姓名"] == [{"text": "张三", "type": "text"}]  # search：富文本数组
     assert read_text(fields["姓名"]) == "张三"
+
+
+# ── 高级权限（请求形状照 2026-12-07 真机验证） ──
+
+
+async def test_advanced_permission_calls_follow_the_verified_shapes() -> None:
+    fake = FakeBitable()
+    client, app_token, table_id = await make_table(fake)
+    other = await client.create_table(app_token, "进度级次表", primary_field="档案编号")
+
+    assert (await client.get_app(app_token))["is_advanced"] is False
+    await client.set_advanced_permissions(app_token, True)
+    assert (await client.get_app(app_token))["is_advanced"] is True
+    default_role = fake.role(app_token, "普通用户")
+    assert default_role is not None  # 开启高级权限时飞书自动建的
+
+    # 把「普通用户」收成所有数据表无权限（包括 Base 自带的「数据表」和后建的级次表）
+    tables = await client.list_tables(app_token)
+    assert {table["table_id"] for table in tables} >= {table_id, other}
+    await client.update_role(
+        app_token,
+        default_role["role_id"],
+        role_name="普通用户",
+        table_roles=[{"table_id": table["table_id"], "table_perm": 0} for table in tables],
+    )
+    request = fake.requests[-1]
+    assert (request.method, request.url.path) == (
+        "PUT",
+        f"/open-apis/bitable/v1/apps/{app_token}/roles/{default_role['role_id']}",
+    )
+    locked = body_of(request)
+    assert locked["role_name"] == "普通用户"
+    assert {entry["table_id"]: entry["table_perm"] for entry in locked["table_roles"]} == {
+        table["table_id"]: 0 for table in tables
+    }
+
+    # 建角色「员工」：对进度总表只读，且只读「员工」字段包含访问者本人的记录
+    condition = {"field_name": "员工", "operator": "contains", "value": None}
+    role_id = await client.create_role(
+        app_token,
+        role_name="员工",
+        table_roles=[
+            {
+                "table_id": table_id,
+                "table_perm": 1,
+                "rec_rule": {"conditions": [condition], "conjunction": "and"},
+            }
+        ],
+    )
+    request = fake.requests[-1]
+    assert (request.method, request.url.path) == (
+        "POST",
+        f"/open-apis/bitable/v1/apps/{app_token}/roles",
+    )
+    assert body_of(request) == {
+        "role_name": "员工",
+        "table_roles": [
+            {
+                "table_id": table_id,
+                "table_perm": 1,
+                "rec_rule": {"conditions": [condition], "conjunction": "and"},
+            }
+        ],
+    }
+    employee_role = fake.role(app_token, "员工")
+    assert employee_role is not None
+    assert role_id == employee_role["role_id"]  # 取 data.role.role_id
+    assert [role["role_name"] for role in await client.list_roles(app_token)] == [
+        "普通用户",
+        "员工",
+    ]
+
+    # 角色成员按 user_id 增删
+    await client.add_role_member(app_token, role_id, "u_emp")
+    request = fake.requests[-1]
+    assert (request.method, request.url.params["member_id_type"]) == ("POST", "user_id")
+    assert request.url.path == f"/open-apis/bitable/v1/apps/{app_token}/roles/{role_id}/members"
+    assert body_of(request) == {"member_id": "u_emp"}
+    await client.remove_role_member(app_token, role_id, "u_emp")
+    request = fake.requests[-1]
+    assert request.method == "DELETE"
+    assert request.url.path == (
+        f"/open-apis/bitable/v1/apps/{app_token}/roles/{role_id}/members/u_emp"
+    )
+    assert request.url.params["member_id_type"] == "user_id"
+
+    # 加协作者（可阅读）：不在 bitable 路径下
+    await client.add_view_collaborator(app_token, "u_emp")
+    request = fake.requests[-1]
+    assert (request.method, request.url.params["type"]) == ("POST", "bitable")
+    assert request.url.path == f"/open-apis/drive/v1/permissions/{app_token}/members"
+    assert body_of(request) == {
+        "member_type": "userid",
+        "member_id": "u_emp",
+        "perm": "view",
+        "type": "user",
+    }
+
+    # 列协作者：单页，只带 type
+    members = await client.list_collaborators(app_token)
+    request = fake.requests[-1]
+    assert (request.method, dict(request.url.params)) == ("GET", {"type": "bitable"})
+    assert [(m["member_type"], m["member_id"], m["perm"]) for m in members] == [
+        ("userid", "u_emp", "view")
+    ]
+
+    # 列角色：官方 page_size 上限 30，传大了报参数错误
+    role_lists = [r for r in fake.requests if r.method == "GET" and r.url.path.endswith("/roles")]
+    assert [r.url.params["page_size"] for r in role_lists] == ["30"]
+
+
+async def test_list_roles_turns_the_page_at_feishu_s_cap_of_thirty() -> None:
+    fake = FakeBitable()
+    client = await make_client(fake)
+    app_token = await client.create_base("x")
+    await client.set_advanced_permissions(app_token, True)  # 自动建出「普通用户」
+    for index in range(30):
+        await client.create_role(app_token, role_name=f"r{index}", table_roles=[])
+
+    roles = await client.list_roles(app_token)
+
+    assert len(roles) == 31  # 30 一页装不下，翻了一页
+    assert fake.calls("list_roles") == 2
+
+
+async def test_delete_record_and_person_field_written_by_user_id() -> None:
+    fake = FakeBitable()
+    client, app_token, table_id = await make_table(fake)
+    record_id = (
+        await client.batch_create_records(app_token, table_id, [{"档案编号": "A1"}])
+    )[0]["record_id"]
+
+    await client.batch_update_records(
+        app_token,
+        table_id,
+        [{"record_id": record_id, "fields": {"应签人": [{"id": "u_emp"}]}}],
+        user_id_type="user_id",
+    )
+    assert fake.requests[-1].url.params["user_id_type"] == "user_id"
+
+    await client.delete_record(app_token, table_id, record_id)
+
+    request = fake.requests[-1]
+    assert request.method == "DELETE"
+    assert request.url.path == (
+        f"/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/{record_id}"
+    )
+    assert record_id not in fake.tables[table_id]["records"]
 
 
 # ── 读值：两种形状 ──

@@ -5,6 +5,7 @@
 """
 
 from app.modules.safety.models._archive import TrainingArchive, TrainingLevelProgress
+from app.modules.safety.models._cards import CardDelivery, CardEventLog
 from app.modules.safety.models._change_log import ArchiveChangeLog
 from app.modules.safety.models._config import (
     DeptSafetyOfficer,
@@ -14,6 +15,8 @@ from app.modules.safety.models._config import (
 
 __all__ = [
     "ArchiveChangeLog",
+    "CardDelivery",
+    "CardEventLog",
     "DeptSafetyOfficer",
     "ModuleSetting",
     "TrainingArchive",

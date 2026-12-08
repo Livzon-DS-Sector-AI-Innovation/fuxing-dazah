@@ -19,8 +19,14 @@ DEFAULTS: dict[str, object] = {
     "exam_pass_score_version": "2026-12-03",
     "followup_remind_days": {"company": 3, "department": 5, "team": 10},
     "push_enabled": False,
+    "push_quiet_start": "21:00",
+    "push_quiet_end": "09:00",
     "trainer_company_name": "",
+    "default_dept_officer_name": "",
+    "correction_recipient_name": "",
     "bitable_app_token": "",
+    "bitable_employee_role_id": "",
+    "bitable_access_setup_error": "",
     "bitable_progress_table_id": "",
     "bitable_level_table_id": "",
     "bitable_sign_table_id": "",
@@ -192,6 +198,29 @@ async def test_put_rejects_invalid_values(db_client: AsyncClient) -> None:
     assert (
         await db_client.put(base, json={"archive_gray_departments": "一车间"})
     ).status_code == 422
+    assert (
+        await db_client.put(base, json={"push_quiet_start": "25:99"})
+    ).status_code == 422
+
+
+async def test_quiet_hours_round_trip_as_hh_mm(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    await _clear_settings(db_session)
+
+    res = await db_client.put(
+        "/api/v1/safety/settings",
+        json={"push_quiet_start": "22:00", "push_quiet_end": "10:30"},
+    )
+
+    assert res.status_code == 200, res.text
+    values = res.json()["data"]["values"]
+    assert (values["push_quiet_start"], values["push_quiet_end"]) == ("22:00", "10:30")
+    stored = {
+        row.key: row.value
+        for row in (await db_session.execute(select(ModuleSetting))).scalars().all()
+    }
+    assert (stored["push.quiet_start"], stored["push.quiet_end"]) == ("22:00", "10:30")
 
 
 async def test_settings_are_invisible_without_permission(

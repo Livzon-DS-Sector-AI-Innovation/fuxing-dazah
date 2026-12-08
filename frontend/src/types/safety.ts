@@ -136,9 +136,59 @@ export interface ChangeLog {
   changed_at: string
 }
 
+/** 卡片类型（后端 constants.CARD_*） */
+export type CardType = 'welcome' | 'task' | 'notice' | 'team_confirm' | 'correction' | 'result'
+
+export const CARD_NAMES: Record<CardType, string> = {
+  welcome: '欢迎卡',
+  task: '任务卡',
+  notice: '上课通知卡',
+  team_confirm: '班组级确认卡',
+  correction: '待补正卡',
+  result: '结果卡',
+}
+
+/** 卡片投递状态（后端 constants.DELIVERY_*） */
+export type CardDeliveryStatus =
+  | 'pending'
+  | 'sending'
+  | 'sent'
+  | 'unreachable'
+  | 'failed'
+  | 'lost'
+  | 'superseded'
+
+/** 出口表里的一张卡：发给谁、发没发出去、试了几次、卡在哪 */
+export interface CardDelivery {
+  id: string
+  card_type: CardType
+  level_code: LevelCode | null
+  /** 受众：employee / company_trainer / dept_trainer / team_trainer / safety_office / result */
+  audience: string
+  /** 收件人的飞书 user_id；发送时才确定 */
+  recipient_feishu_user_id: string | null
+  status: CardDeliveryStatus
+  attempts: number
+  error: string | null
+  created_at: string
+  sent_at: string | null
+  /** 退避或静默时段结束后下次再试的时间 */
+  next_attempt_at: string | null
+}
+
+/** 员工对进度总表「本人那一行」的查看权限（运行状态，不记变更） */
+export interface AccessStatus {
+  /** 已给哪个账号开通 */
+  granted_to: string | null
+  attempts: number
+  error: string | null
+}
+
 export interface SafetyArchiveDetail extends SafetyArchive {
   levels: LevelProgress[]
   change_logs: ChangeLog[]
+  cards: CardDelivery[]
+  access: AccessStatus
 }
 
 export interface SafetyArchiveListParams {

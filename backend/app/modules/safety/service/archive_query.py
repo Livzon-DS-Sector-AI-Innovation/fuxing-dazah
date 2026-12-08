@@ -10,8 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.safety import repository
 from app.modules.safety.constants import LEVEL_ORDER
 from app.modules.safety.schemas import (
+    AccessStatusOut,
     ArchiveDetailOut,
     ArchiveOut,
+    CardDeliveryOut,
     ChangeLogOut,
     LevelProgressOut,
 )
@@ -45,7 +47,7 @@ async def list_archives(
 async def get_archive_detail(
     db: AsyncSession, archive_id: uuid.UUID
 ) -> ArchiveDetailOut | None:
-    """档案详情：主表、三级进度、变更记录。找不到返回 None。"""
+    """档案详情：主表、三级进度、变更记录、卡片投递、授权状态。找不到返回 None。"""
     archive = await repository.get_archive(db, archive_id)
     if archive is None:
         return None
@@ -60,8 +62,18 @@ async def get_archive_detail(
         ChangeLogOut.model_validate(row)
         for row in await repository.list_change_logs(db, archive_id)
     ]
+    cards: Sequence[CardDeliveryOut] = [
+        CardDeliveryOut.model_validate(card)
+        for card in await repository.list_card_deliveries(db, archive_id)
+    ]
     return ArchiveDetailOut(
         **ArchiveOut.model_validate(archive).model_dump(),
         levels=list(levels),
         change_logs=list(logs),
+        cards=list(cards),
+        access=AccessStatusOut(
+            granted_to=archive.access_granted_to,
+            attempts=archive.access_attempts,
+            error=archive.access_error,
+        ),
     )

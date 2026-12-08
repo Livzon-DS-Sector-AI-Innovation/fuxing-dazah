@@ -381,6 +381,44 @@ async def test_missing_officer_trainer_and_manager_are_flagged(
     assert team_level.trainer_candidates == []
 
 
+async def test_a_department_without_an_officer_is_covered_by_the_default_one(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """部门没配安全员：由默认分管安全员代行并标「代行」，流程不停。"""
+    tag = unique_tag()
+    dept = f"M1TEST-{tag}-一车间"
+    office = f"M1TEST-{tag}-安环科"
+    number = await add_hr_employee(db_session, department=dept)
+    default_number = await add_hr_employee(
+        db_session, department=office, name=f"M1TEST-默认安全员-{tag}", hire_date=LONG_TENURED
+    )
+    default_account = await add_identity_user(
+        db_session,
+        name=f"M1TEST-默认安全员-{tag}",
+        feishu_user_id=f"m2d{tag.lower()}",
+        employee_no=default_number,
+        department=office,
+    )
+    await enable_auto_archive(db_session, gray_departments=[dept])
+    await upsert_raw_settings(
+        db_session, {"dept_officer.default_name": f"M1TEST-默认安全员-{tag}"}
+    )
+
+    await ArchiveScanner(shared_session_factory).run()
+
+    archive = await _archive_by_number(db_session, number)
+    assert archive is not None
+    assert archive.department_trainer_name == f"M1TEST-默认安全员-{tag}"
+    assert archive.department_trainer_feishu_user_id == default_account
+    assert _issue_codes(archive) == {
+        "EMPLOYEE_FEISHU_UNRESOLVED",
+        "DEPT_OFFICER_DELEGATED",
+        "DEPT_MANAGER_MISSING",
+        "COMPANY_TRAINER_UNSET",
+        "TEAM_CANDIDATES_NOT_FOUND",
+    }
+
+
 async def test_fallback_to_direct_manager_is_flagged_with_source(
     db_session: AsyncSession, shared_session_factory: SessionFactory
 ) -> None:

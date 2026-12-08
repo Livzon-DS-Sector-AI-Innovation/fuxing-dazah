@@ -86,8 +86,8 @@ async def run_first_time(db: AsyncSession, fake: FakeBitable) -> BootstrapResult
     )
 
 
-#: 三张表首次共建的字段数（不含随表创建的主字段）：9 ＋ 7 ＋ 8
-FIRST_RUN_FIELDS = 24
+#: 三张表首次共建的字段数（不含随表创建的主字段）：10 ＋ 7 ＋ 8
+FIRST_RUN_FIELDS = 25
 
 
 def identity(result: BootstrapResultOut) -> list[tuple[str, str, str, dict[str, str]]]:
@@ -114,6 +114,7 @@ async def test_creates_base_and_three_tables_then_writes_ids_back(db_session: As
         ("岗位", 1, None, None), ("当前级次", 1, None, None), ("总状态", 1, None, None),
         ("公司级状态", 1, None, None), ("部门级状态", 1, None, None), ("班组级状态", 1, None, None),
         ("待办提示", 1, None, None),
+        ("员工", 11, None, None),
     ]
     assert field_shape(fake, by_key["level"].table_id) == [
         ("档案编号", 1, None, None), ("姓名", 1, None, None), ("级次", 1, None, None),

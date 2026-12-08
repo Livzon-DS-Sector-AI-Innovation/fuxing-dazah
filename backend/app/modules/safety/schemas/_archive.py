@@ -5,9 +5,9 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ScanStatsOut(BaseModel):
@@ -123,11 +123,40 @@ class ChangeLogOut(BaseModel):
     changed_at: datetime
 
 
+class CardDeliveryOut(BaseModel):
+    """一张卡的投递记录：发给谁、发没发出去、试了几次、卡在哪。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    card_type: str
+    level_code: str | None = None
+    audience: str
+    recipient_feishu_user_id: str | None = None
+    status: str
+    attempts: int
+    error: str | None = None
+    created_at: datetime
+    sent_at: datetime | None = None
+    #: 退避或静默时段结束、下次再试的时间
+    next_attempt_at: datetime | None = None
+
+
+class AccessStatusOut(BaseModel):
+    """中转表「只看本人那一行」权限的授予情况（运行状态，不记变更）。"""
+
+    granted_to: str | None
+    attempts: int
+    error: str | None = None
+
+
 class ArchiveDetailOut(ArchiveOut):
-    """档案详情：主表＋三级进度＋变更记录。"""
+    """档案详情：主表＋三级进度＋变更记录＋卡片投递＋授权状态。"""
 
     levels: list[LevelProgressOut]
     change_logs: list[ChangeLogOut]
+    cards: list[CardDeliveryOut]
+    access: AccessStatusOut
 
 
 # ── 档案更正 ──
@@ -145,13 +174,39 @@ class CorrectionFieldsIn(BaseModel):
     feishu_user_id: str | None = Field(default=None, max_length=128)
 
 
+#: 可更正培训记录的级次
+LevelCode = Literal["company", "department", "team"]
+
+
+class LevelCorrectionIn(BaseModel):
+    """更正某一级的培训记录：培训开始日期、结束日期、实际学时。
+
+    三个字段至少改一项；只更正、不清空（传 null 会被拒绝）。实际学时最多一位小数。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    level_code: LevelCode
+    training_start_date: date | None = None
+    training_end_date: date | None = None
+    actual_hours: Decimal | None = Field(default=None, gt=0, max_digits=5, decimal_places=1)
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> LevelCorrectionIn:
+        provided = self.model_fields_set - {"level_code"}
+        if not provided or any(getattr(self, name) is None for name in provided):
+            raise ValueError("培训开始日期、结束日期、实际学时至少改一项，且不能传 null")
+        return self
+
+
 class ArchiveCorrectionIn(BaseModel):
-    """一次档案更正：必须填原因。"""
+    """一次档案更正：必须填原因；档案字段与级次记录至少改一项。"""
 
     model_config = ConfigDict(extra="forbid")
 
     reason: str = Field(min_length=1, max_length=256)
-    fields: CorrectionFieldsIn
+    fields: CorrectionFieldsIn = Field(default_factory=CorrectionFieldsIn)
+    levels: list[LevelCorrectionIn] = Field(default_factory=list)
 
     @field_validator("reason")
     @classmethod
@@ -159,3 +214,19 @@ class ArchiveCorrectionIn(BaseModel):
         if not value.strip():
             raise ValueError("更正原因不能为空")
         return value.strip()
+
+    @field_validator("levels")
+    @classmethod
+    def _levels_not_repeated(
+        cls, value: list[LevelCorrectionIn]
+    ) -> list[LevelCorrectionIn]:
+        codes = [item.level_code for item in value]
+        if len(codes) != len(set(codes)):
+            raise ValueError("同一级的更正请合并成一条")
+        return value
+
+    @model_validator(mode="after")
+    def _at_least_one_change(self) -> ArchiveCorrectionIn:
+        if not self.fields.model_fields_set and not self.levels:
+            raise ValueError("没有要更正的内容")
+        return self

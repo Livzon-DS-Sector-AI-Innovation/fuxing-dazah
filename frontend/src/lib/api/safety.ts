@@ -1,4 +1,4 @@
-import { apiFetchPaginated, apiGet } from '@/lib/http-client'
+import { apiFetchPaginated, apiGet, apiPost } from '@/lib/http-client'
 import type { SafetyArchive, SafetyArchiveDetail, SafetyArchiveListParams } from '@/types/safety'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || (typeof window === 'undefined' ? 'http://localhost:8000' : '')
@@ -14,12 +14,25 @@ function qs(params: Record<string, string | number | undefined>): string {
   return text ? `?${text}` : ''
 }
 
+/** 档案详情的查询键：重发卡、重试授权之后按它刷新 */
+export const safetyArchiveKey = (id: string) => ['safety', 'archive', id] as const
+
 /** 档案列表（分页，按状态 / 部门 / 当前级次 / 关键字筛选） */
 export async function fetchSafetyArchives(params: SafetyArchiveListParams = {}) {
   return apiFetchPaginated<SafetyArchive>(`${SAFETY_BASE}/archives${qs({ ...params })}`)
 }
 
-/** 档案详情：主表＋三级进度＋变更记录 */
+/** 档案详情：主表＋三级进度＋变更记录＋卡片投递＋授权状态 */
 export async function fetchSafetyArchive(id: string): Promise<SafetyArchiveDetail> {
   return apiGet<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}`)
+}
+
+/** 重发一张卡：发不出去的清零重试，已发过的原样再发一张；返回最新的档案详情 */
+export async function resendSafetyCard(id: string, deliveryId: string): Promise<SafetyArchiveDetail> {
+  return apiPost<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}/cards/${deliveryId}/resend`)
+}
+
+/** 重试授权：把重试次数清零，下一轮调度再给本人开通；返回最新的档案详情 */
+export async function retrySafetyArchiveAccess(id: string): Promise<SafetyArchiveDetail> {
+  return apiPost<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}/access/retry`)
 }

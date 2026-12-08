@@ -1,7 +1,7 @@
 """单人建档：按 HR 数据与各配置算出一份档案应有什么，再落库。
 
 ``plan_archive`` 是纯计算（不连库），便于逐项验证；``create_archive`` 负责写入
-档案主表与三行级次进度。数据入档即固定：之后的修改只能走更正并留痕。
+档案主表、三行级次进度与最初的发卡出口行。数据入档即固定：之后的修改只能走更正并留痕。
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from app.modules.safety.models import (
     TrainingLevelProgress,
 )
 from app.modules.safety.service.identity import IdentityResolver
+from app.modules.safety.service.outbox import queue_initial_cards
 from app.modules.safety.service.trainers import (
     SOURCE_DIRECT_MANAGER,
     TeamTrainerSuggestion,
@@ -146,6 +147,7 @@ def plan_archive(
     hr_department: HrDepartmentBrief | None,
     safety_officer_name: str | None,
     company_trainer_name: str | None,
+    default_officer_name: str | None,
     employees: Sequence[HrEmployeeBrief],
     resolver: IdentityResolver,
     content: Mapping[Level, ContentSnapshot],
@@ -154,6 +156,8 @@ def plan_archive(
 
     候选算法与身份解析不在这里实现（见 trainers / identity），这里只做编排：
     任何一项缺失或解析不到都只记异常标记，不让建档失败。
+    部门没配分管安全员时由默认分管安全员（default_officer_name）代行，流程不停，
+    同时标「代行」提醒安环科补配置；默认也没配才留空标「待补正」。
     employees 应只含在岗员工：离职的同名者会干扰培训师／经理的账号解析。
     """
     issues: list[IssueDict] = []
@@ -193,12 +197,20 @@ def plan_archive(
         name_field="company_trainer_name",
         fallback_department=None,
     )
+    # 没配安全员的部门由默认分管安全员代行，流程不停，同时提醒安环科补配置
+    officer_name = safety_officer_name
+    if officer_name is None and default_officer_name:
+        issues.append(
+            make_issue(Issue.DEPT_OFFICER_DELEGATED, "department_trainer_name")
+        )
+        officer_name = default_officer_name
     department_trainer = _person(
-        safety_officer_name,
+        officer_name,
         missing_issue=Issue.DEPT_OFFICER_MISSING,
         unresolved_issue=Issue.DEPT_OFFICER_FEISHU_UNRESOLVED,
         name_field="department_trainer_name",
-        fallback_department=employee.department,
+        # 代行的人是公司层面的，不在新员工的部门里，没有部门线索可给
+        fallback_department=(employee.department if safety_officer_name is not None else None),
     )
     department_manager = _person(
         hr_department.department_manager_name if hr_department is not None else None,
@@ -235,7 +247,8 @@ def plan_archive(
 
 
 async def create_archive(db: AsyncSession, plan: ArchivePlan) -> TrainingArchive:
-    """写入一名新员工的档案与三行级次进度（不提交事务）。
+    """写入一名新员工的档案、三行级次进度，并把最初的两张卡排进发卡出口表
+    （欢迎卡、公司级任务卡）。不提交事务。
 
     INSERT 后 flush 即可：PostgreSQL 方言的 INSERT 带 RETURNING，id 与时间戳自动回填。
     """
@@ -264,4 +277,5 @@ async def create_archive(db: AsyncSession, plan: ArchivePlan) -> TrainingArchive
             )
         )
     await db.flush()
+    await queue_initial_cards(db, archive)
     return archive

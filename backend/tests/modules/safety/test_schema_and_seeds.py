@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import date
 
@@ -90,11 +91,11 @@ async def test_seed_has_all_twenty_items_with_design_text(db_session: AsyncSessi
 
 
 async def test_seed_has_department_officer_config(db_session: AsyncSession) -> None:
-    # 只看迁移种子的行；开发库里真跑／手工加的 M1TEST- 配置不算
+    # 只看迁移种子的行；开发库里造数／真机验证加的配置不算（M1TEST-、M2TEST- 等测试前缀）
     rows = {
         row.department_name: row
         for row in (await db_session.execute(select(DeptSafetyOfficer))).scalars()
-        if not row.department_name.startswith("M1TEST-")
+        if not re.match(r"M\d+TEST-", row.department_name)
     }
 
     assert len(rows) == 27

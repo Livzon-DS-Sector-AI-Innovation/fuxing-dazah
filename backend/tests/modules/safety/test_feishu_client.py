@@ -306,32 +306,33 @@ async def test_business_error_carries_code_and_msg_without_retry() -> None:
 
 
 async def test_token_endpoint_error_raises(
-    caplog: pytest.LogCaptureFixture,
+    app_logs: pytest.LogCaptureFixture,
 ) -> None:
     client, _ = await make_client(
         lambda request: httpx.Response(400, json={"code": 10003, "msg": "app secret invalid"})
     )
 
-    with caplog.at_level(logging.DEBUG), pytest.raises(FeishuError) as caught:
+    with app_logs.at_level(logging.DEBUG), pytest.raises(FeishuError) as caught:
         await client.request("GET", BUSINESS, action="列数据表")
 
     assert caught.value.code == 10003
     assert SECRET not in str(caught.value)
-    assert SECRET not in caplog.text
+    assert SECRET not in app_logs.text
 
 
 async def test_transport_error_logging_never_contains_the_secret(
-    caplog: pytest.LogCaptureFixture,
+    app_logs: pytest.LogCaptureFixture,
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("boom", request=request)
 
     client, _ = await make_client(handler)
 
-    with caplog.at_level(logging.DEBUG), pytest.raises(FeishuError):
+    with app_logs.at_level(logging.DEBUG), pytest.raises(FeishuError):
         await client.request("GET", BUSINESS, action="列数据表")
 
-    assert SECRET not in caplog.text
+    assert "飞书请求失败" in app_logs.text  # 正向对照：重试日志确实被捕获了
+    assert SECRET not in app_logs.text
 
 
 async def test_token_response_without_a_token_is_an_error() -> None:
@@ -339,6 +340,71 @@ async def test_token_response_without_a_token_is_an_error() -> None:
 
     with pytest.raises(FeishuError):
         await client.request("GET", BUSINESS, action="列数据表")
+
+
+# ── 结果不明的失败（发卡这类不能重复的调用用） ──
+
+
+async def test_single_attempt_marks_a_read_timeout_as_possibly_delivered() -> None:
+    """只试一次：读超时说明请求可能已送达，由调用方决定怎么处理。"""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.url.path == TOKEN_URL_PATH:
+            return httpx.Response(200, json=token_body("tok1"))
+        raise httpx.ReadTimeout("too slow", request=request)
+
+    client, sleeps = await make_client(handler)
+
+    with pytest.raises(FeishuError) as caught:
+        await client.request("POST", BUSINESS, action="发卡片消息", transport_attempts=1)
+
+    assert caught.value.request_sent is True
+    assert len(calls) == 2  # 取 token 1 次＋业务请求 1 次：没有重试
+    assert sleeps == []
+
+
+async def test_single_attempt_connect_failure_means_nothing_went_out() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == TOKEN_URL_PATH:
+            return httpx.Response(200, json=token_body("tok1"))
+        raise httpx.ConnectError("refused", request=request)
+
+    client, _sleeps = await make_client(handler)
+
+    with pytest.raises(FeishuError) as caught:
+        await client.request("POST", BUSINESS, action="发卡片消息", transport_attempts=1)
+
+    assert caught.value.request_sent is False
+
+
+async def test_token_fetch_failure_means_the_request_was_never_sent() -> None:
+    """取 token 时读超时：业务请求根本没发出，不能算「结果不明」。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == TOKEN_URL_PATH:
+            raise httpx.ReadTimeout("slow token", request=request)
+        raise AssertionError("业务请求不该发出")
+
+    client, _sleeps = await make_client(handler)
+
+    with pytest.raises(FeishuError) as caught:
+        await client.request("POST", BUSINESS, action="发卡片消息", transport_attempts=1)
+
+    assert caught.value.request_sent is False
+
+
+async def test_business_errors_are_not_marked_as_possibly_delivered() -> None:
+    client, _sleeps = await make_client(
+        with_token(lambda request: httpx.Response(200, json={"code": 99992360, "msg": "no such user"}))
+    )
+
+    with pytest.raises(FeishuError) as caught:
+        await client.request("POST", BUSINESS, action="发卡片消息", transport_attempts=1)
+
+    assert caught.value.code == 99992360
+    assert caught.value.request_sent is None
 
 
 # ── 进程内共享 ──

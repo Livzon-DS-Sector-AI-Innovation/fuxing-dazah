@@ -10,13 +10,18 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import date
+from datetime import time as dtime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.public_api import normalize_department, normalize_name
 from app.modules.safety import repository
-from app.modules.safety.constants import LEVEL_ORDER
+from app.modules.safety.constants import (
+    DEFAULT_QUIET_END,
+    DEFAULT_QUIET_START,
+    LEVEL_ORDER,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +32,18 @@ KEY_PASS_SCORE = "exam.pass_score"
 KEY_PASS_SCORE_VERSION = "exam.pass_score_version"
 KEY_REMIND_DAYS = "followup.remind_days"
 KEY_PUSH_ENABLED = "push.enabled"
+KEY_QUIET_START = "push.quiet_start"
+KEY_QUIET_END = "push.quiet_end"
 KEY_COMPANY_TRAINER = "trainer.company_name"
+#: 没配分管安全员的部门，由这位默认分管安全员代行
+KEY_DEFAULT_OFFICER = "dept_officer.default_name"
+#: 待补正卡的收件人姓名（没配则取公司级培训师）
+KEY_CORRECTION_RECIPIENT = "correction.recipient_name"
 KEY_BITABLE_APP_TOKEN = "bitable.app_token"
+#: 「员工只看本人那一行」权限方案：角色「员工」的 id（权限初始化后系统写回；空＝没做权限初始化）
+KEY_EMPLOYEE_ROLE_ID = "bitable.employee_role_id"
+#: 权限初始化最近一次的出错信息（系统写入、接口只读；空＝正常）
+KEY_ACCESS_SETUP_ERROR = "bitable.access_setup_error"
 
 #: 中转表三张表的 table_id 键（progress 进度总表／level 进度级次表／sign 签字表）
 BITABLE_TABLE_KEYS: dict[str, str] = {
@@ -57,9 +72,15 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_PASS_SCORE: "考试合格线（0–100 分）",
     KEY_PASS_SCORE_VERSION: "合格线版本",
     KEY_REMIND_DAYS: "各级催办天数（JSON 对象，键 company/department/team）",
-    KEY_PUSH_ENABLED: "飞书推送开关（true/false，默认关）",
+    KEY_PUSH_ENABLED: "飞书推送开关（true/false，默认关）；它就是发卡总开关",
+    KEY_QUIET_START: "欢迎卡静默时段的开始时刻（HH:MM）；与结束时刻相同＝不设静默时段",
+    KEY_QUIET_END: "欢迎卡静默时段的结束时刻（HH:MM）",
     KEY_COMPANY_TRAINER: "公司级培训师姓名",
+    KEY_DEFAULT_OFFICER: "默认分管安全员姓名：部门没配分管安全员时由这位代行",
+    KEY_CORRECTION_RECIPIENT: "待补正卡收件人姓名；空＝发给公司级培训师",
     KEY_BITABLE_APP_TOKEN: "飞书中转表 Base 的 app_token",
+    KEY_EMPLOYEE_ROLE_ID: "中转表「员工」角色的 id（权限初始化后由系统写回；空＝未做权限初始化）",
+    KEY_ACCESS_SETUP_ERROR: "权限初始化最近一次的出错信息（系统写入；空＝正常）",
     **{
         key: f"中转表{BITABLE_TABLE_LABELS[name]}的 table_id"
         for name, key in BITABLE_TABLE_KEYS.items()
@@ -86,8 +107,19 @@ class SafetySettings:
     pass_score_version: str = DEFAULT_PASS_SCORE_VERSION
     remind_days: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_REMIND_DAYS))
     push_enabled: bool = False
+    #: 欢迎卡的静默时段；两个时刻相等＝不设静默时段
+    quiet_start: dtime = DEFAULT_QUIET_START
+    quiet_end: dtime = DEFAULT_QUIET_END
     company_trainer_name: str = ""
+    #: 默认分管安全员：部门没配时由这位代行部门级培训师
+    default_dept_officer_name: str = ""
+    #: 待补正卡的收件人
+    correction_recipient_name: str = ""
     bitable_app_token: str = ""
+    #: 「员工」角色的 id：空＝没做权限初始化
+    employee_role_id: str = ""
+    #: 权限初始化最近一次的出错信息
+    access_setup_error: str = ""
     #: progress／level／sign → table_id
     bitable_table_ids: dict[str, str] = field(default_factory=dict)
     #: progress／level／sign → {字段名: field_id}
@@ -108,6 +140,11 @@ class SafetySettings:
         return bool(self.bitable_app_token) and all(
             self.bitable_table_ids.get(key) for key in BITABLE_TABLE_KEYS
         )
+
+    @property
+    def access_enabled(self) -> bool:
+        """有没有做权限初始化（「员工」角色的 id 已写回）。"""
+        return bool(self.employee_role_id)
 
 
 def _parse_date(raw: str) -> date | None:
@@ -174,6 +211,18 @@ def _parse_bool(raw: str) -> bool:
     return raw.strip().lower() in {"true", "1", "yes", "on"}
 
 
+def _parse_clock(raw: str, key: str, default: dtime) -> dtime:
+    """时刻文本（HH:MM）；没配或配坏了回退默认值。"""
+    text = raw.strip()
+    if not text:
+        return default
+    try:
+        return dtime.fromisoformat(text)
+    except ValueError:
+        logger.warning("safety 模块设置 %s 不是合法时刻 %r，已回退默认值", key, text)
+        return default
+
+
 async def load_settings(db: AsyncSession) -> SafetySettings:
     """读取模块设置，缺失键与坏值一律回退默认值。"""
     kv = await repository.load_raw_settings(db)
@@ -198,8 +247,14 @@ async def load_settings(db: AsyncSession) -> SafetySettings:
         or DEFAULT_PASS_SCORE_VERSION,
         remind_days=_parse_remind_days(kv.get(KEY_REMIND_DAYS, "")),
         push_enabled=_parse_bool(kv.get(KEY_PUSH_ENABLED, "")),
+        quiet_start=_parse_clock(kv.get(KEY_QUIET_START, ""), KEY_QUIET_START, DEFAULT_QUIET_START),
+        quiet_end=_parse_clock(kv.get(KEY_QUIET_END, ""), KEY_QUIET_END, DEFAULT_QUIET_END),
         company_trainer_name=normalize_name(kv.get(KEY_COMPANY_TRAINER, "")),
+        default_dept_officer_name=normalize_name(kv.get(KEY_DEFAULT_OFFICER, "")),
+        correction_recipient_name=normalize_name(kv.get(KEY_CORRECTION_RECIPIENT, "")),
         bitable_app_token=kv.get(KEY_BITABLE_APP_TOKEN, "").strip(),
+        employee_role_id=kv.get(KEY_EMPLOYEE_ROLE_ID, "").strip(),
+        access_setup_error=kv.get(KEY_ACCESS_SETUP_ERROR, "").strip(),
         bitable_table_ids=table_ids,
         bitable_field_ids=field_ids,
     )

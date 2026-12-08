@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from datetime import date
+from datetime import time as dtime
 
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +33,8 @@ async def test_settings_fall_back_to_defaults_when_never_saved(
     assert settings.pass_score_version == "2026-12-03"
     assert settings.remind_days == {"company": 3, "department": 5, "team": 10}
     assert settings.push_enabled is False
+    # 欢迎卡默认 21:00–次日 09:00 不发
+    assert (settings.quiet_start, settings.quiet_end) == (dtime(21, 0), dtime(9, 0))
     assert settings.company_trainer_name == ""
     assert settings.bitable_app_token == ""
     # 三张表的键始终齐全（值待 bootstrap 回写），调用方不必自己记表名
@@ -64,7 +67,11 @@ async def test_saved_settings_round_trip(db_session: AsyncSession) -> None:
             "exam.pass_score_version": "v2",
             "followup.remind_days": '{"company": 2, "department": 4, "team": 8}',
             "push.enabled": "true",
+            "push.quiet_start": "20:30",
+            "push.quiet_end": "08:15",
             "trainer.company_name": "许垚鹏",
+            "dept_officer.default_name": " 许垚鹏 ",
+            "correction.recipient_name": "许康福",
             "bitable.app_token": "bascan",
             "bitable.progress_table_id": "tblp",
             "bitable.level_table_id": "tbll",
@@ -83,7 +90,10 @@ async def test_saved_settings_round_trip(db_session: AsyncSession) -> None:
     assert settings.pass_score_version == "v2"
     assert settings.remind_days == {"company": 2, "department": 4, "team": 8}
     assert settings.push_enabled is True
+    assert (settings.quiet_start, settings.quiet_end) == (dtime(20, 30), dtime(8, 15))
     assert settings.company_trainer_name == "许垚鹏"
+    assert settings.default_dept_officer_name == "许垚鹏"
+    assert settings.correction_recipient_name == "许康福"
     assert settings.bitable_app_token == "bascan"
     assert settings.bitable_table_ids == {
         "progress": "tblp",
@@ -109,6 +119,7 @@ async def test_corrupt_stored_values_fall_back_to_defaults(
             "archive.gray_departments": "不是JSON",
             "exam.pass_score": "abc",
             "followup.remind_days": "[1, 2]",
+            "push.quiet_start": "晚上九点",
         },
     )
 
@@ -118,3 +129,4 @@ async def test_corrupt_stored_values_fall_back_to_defaults(
     assert settings.gray_departments == ()
     assert settings.pass_score == 80
     assert settings.remind_days == {"company": 3, "department": 5, "team": 10}
+    assert settings.quiet_start == dtime(21, 0)

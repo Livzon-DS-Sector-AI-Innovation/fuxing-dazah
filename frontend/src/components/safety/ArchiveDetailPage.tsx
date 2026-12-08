@@ -1,13 +1,16 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { Alert, Button, Card, Space, Spin, Table, Tag } from 'antd'
+import { Alert, App, Button, Card, Space, Spin, Table, Tag } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
-import { useQuery } from '@tanstack/react-query'
-import { fetchSafetyArchive } from '@/lib/api/safety'
-import { LEVEL_NAMES, type ChangeLog, type LevelProgress, type TrainerCandidate } from '@/types/safety'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { usePermission } from '@/hooks/usePermission'
+import { fetchSafetyArchive, retrySafetyArchiveAccess, safetyArchiveKey } from '@/lib/api/safety'
+import { LEVEL_NAMES, type ChangeLog, type LevelProgress, type SafetyArchiveDetail, type TrainerCandidate } from '@/types/safety'
+import { CardDeliveryTable } from './CardDeliveryTable'
 import {
+  AccessPill,
   ArchiveStatusPill,
   Field,
   LevelStatusPill,
@@ -24,6 +27,34 @@ import {
 const LEVEL_ORDER = ['company', 'department', 'team']
 const cardStyle = { marginBottom: 16, borderRadius: 12 }
 const sectionStyles = { header: { padding: '8px 20px', minHeight: 52 }, body: { padding: 20 } }
+
+/** 员工对进度总表本人那一行的查看权限；没开通时，有管理权限的可以点「重试」。 */
+function EmployeeAccessField({ archive }: { archive: SafetyArchiveDetail }) {
+  const { message } = App.useApp()
+  const { hasPermission } = usePermission()
+  const queryClient = useQueryClient()
+  const retry = useMutation({
+    mutationFn: () => retrySafetyArchiveAccess(archive.id),
+    onSuccess: () => {
+      message.success('已安排重试，稍后刷新看结果')
+      return queryClient.invalidateQueries({ queryKey: safetyArchiveKey(archive.id) })
+    },
+    onError: (error: Error) => message.error(error.message),
+  })
+
+  return (
+    <Field label="员工查看权限">
+      <Space size={6} wrap>
+        <AccessPill access={archive.access} />
+        {hasPermission('safety:archive:manage') && !archive.access.granted_to ? (
+          <Button type="link" size="small" loading={retry.isPending} onClick={() => retry.mutate()}>
+            重试
+          </Button>
+        ) : null}
+      </Space>
+    </Field>
+  )
+}
 
 function AccountState({ userId }: { userId: string | null }) {
   return userId ? <span style={PILL.success}>账号已解析</span> : <span style={PILL.error}>账号未解析</span>
@@ -76,7 +107,7 @@ const logColumns: ColumnsType<ChangeLog> = [
 
 export function ArchiveDetailPage({ id }: { id: string }) {
   const router = useRouter()
-  const detailQuery = useQuery({ queryKey: ['safety', 'archive', id], queryFn: () => fetchSafetyArchive(id) })
+  const detailQuery = useQuery({ queryKey: safetyArchiveKey(id), queryFn: () => fetchSafetyArchive(id) })
   const detail = detailQuery.data
 
   if (detailQuery.error) {
@@ -200,14 +231,31 @@ export function ArchiveDetailPage({ id }: { id: string }) {
         />
       </Card>
 
-      <Card size="small" title="中转表同步" style={cardStyle} styles={sectionStyles}>
+      <Card size="small" title="中转表与查看权限" style={cardStyle} styles={sectionStyles}>
         <div style={fieldGrid(3)}>
-          <Field label="状态"><TransitPill archive={detail} /></Field>
+          <Field label="同步状态"><TransitPill archive={detail} /></Field>
           <Field label="同步时间">{fmtDateTime(detail.transit_synced_at)}</Field>
-          <Field label="出错信息" span={3}>
+          {/* 进度总表里还没有这一行时谈不上授权，不显示 */}
+          {detail.transit_progress_record_id ? <EmployeeAccessField archive={detail} /> : null}
+          <Field label="同步出错信息" span={3}>
             {detail.transit_sync_error}
           </Field>
+          {detail.access.error ? (
+            <Field label="授权出错信息" span={3}>
+              {detail.access.error}
+            </Field>
+          ) : null}
         </div>
+      </Card>
+
+      <Card
+        size="small"
+        title="卡片投递"
+        style={cardStyle}
+        styles={sectionStyles}
+        extra={<span style={{ fontSize: 12, color: 'var(--color-steel)' }}>飞书里说没收到卡，就在这里看发给谁了、重发一张</span>}
+      >
+        <CardDeliveryTable archiveId={detail.id} cards={detail.cards} />
       </Card>
 
       <Card size="small" title="变更记录" style={cardStyle} styles={sectionStyles}>

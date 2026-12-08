@@ -4,12 +4,14 @@
 - client：以内存里的测试用户身份调 HTTP（不落库）
 - db_session / shared_session_factory：真实库＋回滚事务；service 每次「开新会话」
   拿到的都是同一个测试会话，因此测试里造的数据对被测代码可见
+- app_logs：能捕获应用日志的 caplog（断言日志内容时必须用它）
 - 造数函数：HR 员工/部门/培训名单、身份账号、模块设置（随机前缀，互不干扰）
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -17,30 +19,52 @@ from datetime import date, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.time import APP_TZ, now
 from app.main import app as fastapi_app
 from app.modules.hr.models import Employee, HrDepartment, TrainingRosterProfile
+from app.modules.safety.feishu.card_client import CardClient
+from app.modules.safety.feishu.client import FeishuClient
 from app.modules.safety.models import (
+    CardEventLog,
     DeptSafetyOfficer,
     TrainingArchive,
     TrainingLevelProgress,
 )
 from app.modules.safety.permissions import PERMISSIONS
 from app.modules.safety.repository import upsert_raw_settings
-from app.modules.safety.service import settings_admin
+from app.modules.safety.service import action_support, settings_admin
 from app.platform.identity.deps import get_current_user
 from app.platform.identity.models import User
 from tests.conftest import _test_session_factory
+from tests.modules.safety.fake_feishu import FakeFeishu
 
 _ALL_SAFETY_PERMS: frozenset[str] = frozenset(p.code for p in PERMISSIONS)
 
 # service 开会话用的工厂签名；生产是 app.core.database.async_session_factory
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
+
+# ── 日志 ──
+
+
+@pytest.fixture
+def app_logs(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[pytest.LogCaptureFixture]:
+    """让 caplog 看得到应用日志，返回这个 caplog。
+
+    应用的「app」日志器不向根传播，pytest 的捕获器挂在根上：不打开传播的话，
+    「日志里不能出现某某」这类断言会因为什么都没捕获到而空过。
+    """
+    monkeypatch.setattr(logging.getLogger("app"), "propagate", True)
+    yield caplog
 
 
 # ── 权限 ──
@@ -100,11 +124,40 @@ def _no_real_feishu() -> Iterator[None]:
         SAFETY_FEISHU_APP_ID = ""
         SAFETY_FEISHU_APP_SECRET = ""
 
-    with patch(
-        "app.modules.safety.feishu.bitable_client.get_settings",
-        return_value=_BlankSettings(),
+    with (
+        patch(
+            "app.modules.safety.feishu.bitable_client.get_settings",
+            return_value=_BlankSettings(),
+        ),
+        patch(
+            "app.modules.safety.feishu.credentials.get_settings",
+            return_value=_BlankSettings(),
+        ),
     ):
         yield
+
+
+# ── 卡片按钮 ──
+
+
+@pytest.fixture
+def patch_cards(monkeypatch: pytest.MonkeyPatch) -> Callable[[FakeFeishu], CardClient]:
+    """处理卡片按钮时更新卡片用的客户端：换成连着给定假飞书的。
+
+    不换的话会按 Settings 取真凭证（用例里凭证已置空），卡片原地更新不了。
+    """
+
+    def _install(fake: FakeFeishu) -> CardClient:
+        feishu = FeishuClient(
+            app_id="cli_test",
+            app_secret="s",
+            http=httpx.AsyncClient(transport=fake.transport()),
+        )
+        client = CardClient(feishu)
+        monkeypatch.setattr(action_support, "open_card_client", lambda: client)
+        return client
+
+    return _install
 
 
 # ── 会话 ──
@@ -133,9 +186,17 @@ async def db_session() -> AsyncIterator[AsyncSession]:
         session.commit = AsyncMock(side_effect=session.flush)  # type: ignore[method-assign]
         try:
             # 模块设置从空开始：开发库里真跑留下的配置（启用日、灰度、中转表 id…）不能影响用例
-            await upsert_raw_settings(
-                session, {key: "" for key in settings_admin.FIELD_KEYS.values()}
-            )
+            blank = settings_admin.FIELD_KEYS | settings_admin.READ_ONLY_FIELDS
+            await upsert_raw_settings(session, {key: "" for key in blank.values()})
+            # 回调收件箱也从空开始：真机验证留下的回调行，不能被整表读收件箱的用例数进去，
+            # 也不能被「重试失败回调」的用例顺手重试。只软删用例开始前就在的行，事务回滚后恢复。
+            existing = (await session.execute(select(CardEventLog.id))).scalars().all()
+            if existing:
+                await session.execute(
+                    update(CardEventLog)
+                    .where(CardEventLog.id.in_(existing))
+                    .values(is_deleted=True)
+                )
             yield session
         finally:
             session.commit = original_commit  # type: ignore[method-assign]

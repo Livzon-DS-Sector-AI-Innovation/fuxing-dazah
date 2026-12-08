@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import JSONResponse
@@ -12,17 +12,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import AppException, NotFoundException
 from app.core.response import paginated_response, success_response
+from app.modules.safety.feishu.bitable_client import open_bitable
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.schemas import (
     ArchiveCorrectionIn,
     BootstrapIn,
     DeptOfficerIn,
+    DispatchStatsOut,
     SafetySettingsIn,
     ScanStatsOut,
+    WsStatusOut,
 )
 from app.modules.safety.service import (
     archive_query,
+    base_access,
     bitable_bootstrap,
+    card_admin,
     corrections,
     dept_officers,
     settings_admin,
@@ -34,6 +39,12 @@ from app.modules.safety.service.archive_scan import (
     scanner,
 )
 from app.modules.safety.service.change_log import Operator
+from app.modules.safety.service.dispatcher import (
+    DispatchAlreadyRunningError,
+    Dispatcher,
+    card_dispatcher,
+)
+from app.modules.safety.service.ws_runtime import ws_status
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission, require_user
 from app.shared.module_registry import MODULES_BY_CODE
@@ -55,6 +66,14 @@ def get_scanner() -> ArchiveScanner:
     return scanner
 
 
+def get_card_dispatcher() -> Dispatcher:
+    return card_dispatcher
+
+
+def get_ws_status() -> dict[str, Any]:
+    return ws_status()
+
+
 @router.get("/", summary=f"{_module.name}模块信息")
 async def read_module(_user: RequireLogin) -> JSONResponse:
     return success_response(data=_module.as_dict())
@@ -74,6 +93,29 @@ async def scan_archives(
     return success_response(data=ScanStatsOut.model_validate(stats).model_dump())
 
 
+# ── 卡片调度与长连接 ──
+
+
+@router.post("/cards/dispatch", summary="立即跑一轮调度（补正回填、授权、发卡、待补正卡、同步中转表、重试回调）")
+async def dispatch_cards(
+    _user: ManageArchive, dispatcher: Dispatcher = Depends(get_card_dispatcher)
+) -> JSONResponse:
+    try:
+        stats = await dispatcher.run()
+    except DispatchAlreadyRunningError as exc:
+        raise AppException(
+            status_code=status.HTTP_409_CONFLICT, message="调度进行中，请稍后再试"
+        ) from exc
+    return success_response(data=DispatchStatsOut.model_validate(stats).model_dump())
+
+
+@router.get("/cards/ws-status", summary="飞书长连接状态（是否在跑、是否已连接、最近一次收到事件的时间）")
+async def read_ws_status(
+    _user: ReadConfig, current: Annotated[dict[str, Any], Depends(get_ws_status)]
+) -> JSONResponse:
+    return success_response(data=WsStatusOut.model_validate(current).model_dump(mode="json"))
+
+
 @router.post("/bitable/bootstrap", summary="建好三张中转表并把 table_id／field_id 写回配置（幂等）")
 async def bootstrap_transit_tables(
     user: ManageConfig, db: DbSession, payload: BootstrapIn | None = None
@@ -85,6 +127,53 @@ async def bootstrap_transit_tables(
     except FeishuError as exc:
         raise AppException(status_code=status.HTTP_502_BAD_GATEWAY, message=str(exc)) from exc
     return success_response(data=result.model_dump(mode="json"))
+
+
+@router.post(
+    "/bitable/access/setup",
+    summary="权限初始化（幂等）：开启高级权限、收紧默认角色、建「员工」角色并自检写入",
+)
+async def setup_bitable_access(user: ManageConfig, db: DbSession) -> JSONResponse:
+    """员工从此只看得到中转表里本人那一行（只读）。"""
+    result = await base_access.setup_access(
+        db, open_bitable(), operator=Operator.from_user(user)
+    )
+    return success_response(data=result.as_dict(), message="权限初始化完成")
+
+
+@router.post(
+    "/archives/{archive_id}/access/retry",
+    summary="重试授权：把重试次数清零，下一轮调度再给本人开通",
+)
+async def retry_archive_access(
+    _user: ManageArchive,
+    db: DbSession,
+    archive_id: uuid.UUID,
+    dispatcher: Dispatcher = Depends(get_card_dispatcher),
+) -> JSONResponse:
+    detail = await base_access.retry_access(db, archive_id)
+    if detail is None:
+        raise NotFoundException("档案", str(archive_id))
+    dispatcher.kick()  # 不等定时任务，马上跑一轮
+    return success_response(data=detail.model_dump(mode="json"), message="已安排重试")
+
+
+@router.post(
+    "/archives/{archive_id}/cards/{delivery_id}/resend",
+    summary="重发一张卡：发不出去的清零重试；已发过的原样再发一张",
+)
+async def resend_archive_card(
+    _user: ManageArchive,
+    db: DbSession,
+    archive_id: uuid.UUID,
+    delivery_id: uuid.UUID,
+    dispatcher: Dispatcher = Depends(get_card_dispatcher),
+) -> JSONResponse:
+    detail = await card_admin.resend_card(db, archive_id, delivery_id)
+    if detail is None:
+        raise NotFoundException("卡片", str(delivery_id))
+    dispatcher.kick()  # 不等定时任务，马上跑一轮
+    return success_response(data=detail.model_dump(mode="json"), message="已安排重发")
 
 
 @router.get("/archives", summary="档案列表（分页，按状态/部门/级次/关键字筛选）")
@@ -115,7 +204,7 @@ async def list_archives(
     )
 
 
-@router.get("/archives/{archive_id}", summary="档案详情（含三级进度与变更记录）")
+@router.get("/archives/{archive_id}", summary="档案详情（含三级进度、变更记录、卡片投递与授权状态）")
 async def get_archive(
     _user: ReadArchive, db: DbSession, archive_id: uuid.UUID
 ) -> JSONResponse:
@@ -128,16 +217,25 @@ async def get_archive(
 # ── 档案更正 ──
 
 
-@router.post("/archives/{archive_id}/corrections", summary="更正档案（白名单字段，必须填原因，逐字段留痕）")
+@router.post(
+    "/archives/{archive_id}/corrections",
+    summary="更正档案（档案字段与各级培训记录的白名单字段，必须填原因，逐字段留痕）",
+)
 async def correct_archive(
-    user: ManageArchive, db: DbSession, archive_id: uuid.UUID, payload: ArchiveCorrectionIn
+    user: ManageArchive,
+    db: DbSession,
+    archive_id: uuid.UUID,
+    payload: ArchiveCorrectionIn,
+    dispatcher: Dispatcher = Depends(get_card_dispatcher),
 ) -> JSONResponse:
-    detail = await corrections.correct_archive(
+    result = await corrections.correct_archive(
         db, archive_id, payload, operator=Operator.from_user(user)
     )
-    if detail is None:
+    if result is None:
         raise NotFoundException("档案", str(archive_id))
-    return success_response(data=detail.model_dump(mode="json"))
+    if result.reissued_cards:
+        dispatcher.kick()  # 给新培训师补排的卡马上发出，不等定时任务
+    return success_response(data=result.detail.model_dump(mode="json"))
 
 
 # ── 培训内容清单（只读）──

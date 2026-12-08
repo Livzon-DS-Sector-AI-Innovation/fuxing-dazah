@@ -123,6 +123,23 @@ class TrainingArchive(BaseModel):
     transit_sync_error: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="中转表同步出错信息"
     )
+    transit_dirty_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="中转表待更新时间：晚于 transit_synced_at 就需要再同步一次",
+    )
+
+    access_granted_to: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        comment="已加入中转表「员工」角色的员工飞书 user_id（空＝未授权）",
+    )
+    access_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="授权已尝试次数"
+    )
+    access_error: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="最近一次授权出错信息"
+    )
 
 
 class TrainingLevelProgress(BaseModel):

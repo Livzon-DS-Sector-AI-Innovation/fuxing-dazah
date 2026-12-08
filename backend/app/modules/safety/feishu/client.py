@@ -17,6 +17,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -36,6 +37,13 @@ RATE_LIMIT_BACKOFF_SECONDS: tuple[float, ...] = (1.0, 2.0)
 #: 连接类异常（含 DNS 抖动、超时、非 JSON 响应）的总尝试次数与退避
 CONNECT_ATTEMPTS = 3
 CONNECT_BACKOFF_SECONDS: tuple[float, ...] = (0.5, 1.5)
+#: 这些异常发生时请求根本没发出去（没连上、没拿到连接）；其余传输类异常
+#: （读超时、连接中途断开、非 JSON 响应）请求可能已送达，结果不明
+_NOT_SENT_ERRORS: tuple[type[Exception], ...] = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+)
 #: token 提前刷新的余量：expire 的 10%，下限 60 秒、封顶 300 秒
 _TOKEN_MARGIN_MIN_SECONDS = 60.0
 _TOKEN_MARGIN_MAX_SECONDS = 300.0
@@ -51,6 +59,9 @@ class FeishuError(Exception):
         self.action = action
         self.code = code
         self.msg = msg
+        #: 仅传输类失败时有意义：请求是否可能已经送达（结果不明）。
+        #: 发卡这类不能重复的调用据此把卡标成「丢失」而不是重发
+        self.request_sent: bool | None = None
         super().__init__(f"飞书接口调用失败（{action}）：code={code} msg={msg}")
 
 
@@ -68,6 +79,12 @@ def _coerce_code(raw: Any) -> int | None:
         return int(raw)
     except (TypeError, ValueError):
         return None
+
+
+def _site_of(base_url: str) -> str:
+    """从接口根地址取站点根：https://open.feishu.cn/open-apis → https://open.feishu.cn。"""
+    parts = urlsplit(base_url)
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 def _parse_json(response: httpx.Response) -> dict[str, Any]:
@@ -100,6 +117,7 @@ class FeishuClient:
         self._sleep = sleep
         self._clock = clock
         self._base_url = base_url.rstrip("/")
+        self._site = _site_of(self._base_url)
         self._token: str | None = None
         self._token_refresh_at = 0.0
         self._token_lock = asyncio.Lock()
@@ -149,19 +167,44 @@ class FeishuClient:
         action: str,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        transport_attempts: int = CONNECT_ATTEMPTS,
     ) -> dict[str, Any]:
-        """带 token 的业务请求：返回整个响应体；token 失效码清缓存后重试一次。"""
+        """带 token 的业务请求：返回整个响应体；token 失效码清缓存后重试一次。
+
+        transport_attempts：传输类失败最多试几次。不能重复的调用（发卡）传 1，
+        失败时看 FeishuError.request_sent 判断请求有没有可能已经送达。
+        """
         try:
-            return await self._authorized(method, path, action=action, params=params, json_body=json_body)
+            return await self._authorized(
+                method,
+                path,
+                action=action,
+                params=params,
+                json_body=json_body,
+                transport_attempts=transport_attempts,
+            )
         except _TokenInvalidError as exc:
             logger.warning("飞书 token 失效(code=%s)，清缓存后重试一次", exc.code)
             self.invalidate_token()
             try:
                 return await self._authorized(
-                    method, path, action=action, params=params, json_body=json_body
+                    method,
+                    path,
+                    action=action,
+                    params=params,
+                    json_body=json_body,
+                    transport_attempts=transport_attempts,
                 )
             except _TokenInvalidError as again:
                 raise FeishuError(action, again.code, again.msg) from again
+
+    async def request_public(
+        self, path: str, *, action: str, json_body: dict[str, Any]
+    ) -> dict[str, Any]:
+        """不带 token、也不在 /open-apis 下的接口（目前只有取长连接地址）；path 相对站点根。"""
+        return await self._send(
+            "POST", path, action=action, json_body=json_body, root=True
+        )
 
     async def _authorized(
         self,
@@ -171,8 +214,13 @@ class FeishuClient:
         action: str,
         params: dict[str, Any] | None,
         json_body: dict[str, Any] | None,
+        transport_attempts: int,
     ) -> dict[str, Any]:
-        token = await self.get_token()
+        try:
+            token = await self.get_token()
+        except FeishuError as exc:
+            exc.request_sent = False  # 没拿到 token：业务请求根本没发出
+            raise
         return await self._send(
             method,
             path,
@@ -180,6 +228,7 @@ class FeishuClient:
             params=params,
             json_body=json_body,
             headers={"Authorization": f"Bearer {token}"},
+            transport_attempts=transport_attempts,
         )
 
     async def _send(
@@ -191,10 +240,12 @@ class FeishuClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        root: bool = False,
+        transport_attempts: int = CONNECT_ATTEMPTS,
     ) -> dict[str, Any]:
-        """一次 JSON 调用的重试循环：连接类最多 3 次，限流退避两次，业务码失败即抛。"""
-        url = f"{self._base_url}{path}"
-        transport_left = CONNECT_ATTEMPTS - 1
+        """一次 JSON 调用的重试循环：连接类最多 transport_attempts 次，限流退避两次，业务码失败即抛。"""
+        url = f"{self._site if root else self._base_url}{path}"
+        transport_left = transport_attempts - 1
         rate_limit_left = len(RATE_LIMIT_BACKOFF_SECONDS)
         while True:
             try:
@@ -204,7 +255,9 @@ class FeishuClient:
                 data = _parse_json(response)
             except (httpx.TransportError, ValueError) as exc:
                 if transport_left <= 0:
-                    raise FeishuError(action, None, f"网络异常 {type(exc).__name__}") from exc
+                    error = FeishuError(action, None, f"网络异常 {type(exc).__name__}")
+                    error.request_sent = not isinstance(exc, _NOT_SENT_ERRORS)
+                    raise error from exc
                 delay = CONNECT_BACKOFF_SECONDS[(CONNECT_ATTEMPTS - 1) - transport_left]
                 transport_left -= 1
                 logger.warning(

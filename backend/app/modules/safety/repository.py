@@ -7,14 +7,40 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from datetime import datetime, timedelta
+from typing import Any, cast
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    and_,
+    exists,
+    func,
+    or_,
+    select,
+    update,
+)
+from sqlalchemy import cast as sql_cast
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time import now
 from app.modules.hr.public_api import normalize_department
+from app.modules.safety.constants import (
+    DELIVERY_PENDING,
+    DELIVERY_SENDING,
+    DELIVERY_UNREACHABLE,
+    EMPLOYEE_CARD_TYPES,
+    EVENT_FAILED,
+    EVENT_PROCESSING,
+    EVENT_RECEIVED,
+    UNREACHED_DELIVERY_STATUSES,
+)
 from app.modules.safety.models import (
     ArchiveChangeLog,
+    CardDelivery,
+    CardEventLog,
     DeptSafetyOfficer,
     ModuleSetting,
     TrainingArchive,
@@ -175,12 +201,16 @@ async def list_transit_pending(
     limit: int,
     archive_ids: Sequence[uuid.UUID] | None = None,
 ) -> list[TrainingArchive]:
-    """还没同步到中转表的档案（本轮新建的＋以前失败的），先建先同步。"""
+    """需要同步中转表的档案，先到期的先同步：
+    还没同步过的（本轮新建的＋以前失败的），以及同步过、但之后有变化的。"""
     if archive_ids is not None and not archive_ids:
         return []
     conditions: list[ColumnElement[bool]] = [
         TrainingArchive.is_deleted.is_(False),
-        TrainingArchive.transit_synced_at.is_(None),
+        or_(
+            TrainingArchive.transit_synced_at.is_(None),
+            TrainingArchive.transit_dirty_at.isnot(None),
+        ),
     ]
     if archive_ids is not None:
         conditions.append(TrainingArchive.id.in_(archive_ids))
@@ -203,6 +233,26 @@ async def get_archives_by_ids(
         TrainingArchive.id.in_(archive_ids), TrainingArchive.is_deleted.is_(False)
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def finish_transit_sync(
+    db: AsyncSession, marks: Mapping[uuid.UUID, datetime | None], *, at: datetime
+) -> None:
+    """中转表同步成功的档案收尾：清「待更新时间」、记同步时间、清出错信息。
+
+    marks 是同步开始时读到的各档案「待更新时间」，这里带条件更新——它必须还是那个值。
+    同步期间档案又有变化时它已被刷新，这样的档案不动，留到下一轮再同步，那次变化不会丢。
+    """
+    for archive_id, mark in marks.items():
+        await db.execute(
+            update(TrainingArchive)
+            .where(
+                TrainingArchive.id == archive_id,
+                TrainingArchive.is_deleted.is_(False),
+                TrainingArchive.transit_dirty_at.is_not_distinct_from(mark),
+            )
+            .values(transit_dirty_at=None, transit_synced_at=at, transit_sync_error=None)
+        )
 
 
 async def list_archives(
@@ -272,3 +322,416 @@ async def list_change_logs(
         .order_by(ArchiveChangeLog.changed_at, ArchiveChangeLog.created_at)
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+# ── 卡片回调收件箱 ──
+
+
+async def find_card_event_by_event_id(
+    db: AsyncSession, event_id: str
+) -> CardEventLog | None:
+    """按飞书事件 id 找已有的收件箱行（重复投递判定）。"""
+    stmt = select(CardEventLog).where(
+        CardEventLog.event_id == event_id, CardEventLog.is_deleted.is_(False)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def add_card_event(
+    db: AsyncSession,
+    *,
+    event_id: str | None,
+    event_type: str,
+    message_id: str | None,
+    action_name: str | None,
+    operator_feishu_user_id: str | None,
+    payload: dict[str, Any],
+    received_at: datetime,
+) -> CardEventLog:
+    """写一条收件箱记录并 flush；同一事件 id 已有行时由唯一索引拒绝（调用方处理）。"""
+    row = CardEventLog(
+        event_id=event_id,
+        event_type=event_type,
+        message_id=message_id,
+        action_name=action_name,
+        operator_feishu_user_id=operator_feishu_user_id,
+        payload=payload,
+        status=EVENT_RECEIVED,
+        received_at=received_at,
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def get_card_event(
+    db: AsyncSession, event_pk: uuid.UUID, *, for_update: bool = False
+) -> CardEventLog | None:
+    """按主键取一条收件箱行；for_update 用于处理前锁行，避免同一事件被并发处理。"""
+    stmt = select(CardEventLog).where(
+        CardEventLog.id == event_pk, CardEventLog.is_deleted.is_(False)
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def list_card_events_for_retry(
+    db: AsyncSession, *, due_before: datetime, limit: int
+) -> list[CardEventLog]:
+    """该重试的收件箱行，先到期的先重试：处理失败且退避已到，或停在「处理中」但租约
+    已过期（处理途中进程被杀）。两种都靠 next_attempt_at 记到期时间。"""
+    stmt = (
+        select(CardEventLog)
+        .where(
+            CardEventLog.is_deleted.is_(False),
+            or_(
+                CardEventLog.status == EVENT_FAILED,
+                CardEventLog.status == EVENT_PROCESSING,
+            ),
+            CardEventLog.next_attempt_at.isnot(None),
+            CardEventLog.next_attempt_at <= due_before,
+        )
+        .order_by(CardEventLog.next_attempt_at, CardEventLog.created_at)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_card_events(
+    db: AsyncSession, *, archive_id: uuid.UUID | None = None
+) -> list[CardEventLog]:
+    """收件箱行，按收到时间正序；可只取某份档案的。"""
+    conditions: list[ColumnElement[bool]] = [CardEventLog.is_deleted.is_(False)]
+    if archive_id is not None:
+        conditions.append(CardEventLog.archive_id == archive_id)
+    stmt = (
+        select(CardEventLog)
+        .where(*conditions)
+        .order_by(CardEventLog.received_at, CardEventLog.created_at)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+# ── 发卡出口 ──
+
+
+#: 会话里记着上一张卡入队时间的键（AsyncSession.info）
+_LAST_QUEUED_AT = "safety_card_queued_at"
+
+
+def _queue_time(db: AsyncSession) -> datetime:
+    """这张卡的入队时间：取应用时间；和这个会话里上一张落在同一个时钟刻度上就顺延 1 微秒。
+
+    入队时间由应用逐行写入——数据库的 now() 在同一事务里是同一个值，按它排不出先后。
+    但应用时钟也有刻度（Windows 上约 1–15 毫秒），同一事务里连着入队的欢迎卡和任务卡
+    常常拿到相同的时间，出口表按时间排序时先后就只能靠随机主键，定不下来。
+    """
+    moment = now()
+    last = db.info.get(_LAST_QUEUED_AT)
+    if isinstance(last, datetime) and moment <= last:
+        moment = last + timedelta(microseconds=1)
+    db.info[_LAST_QUEUED_AT] = moment
+    return moment
+
+
+async def add_card_delivery(
+    db: AsyncSession,
+    *,
+    archive_id: uuid.UUID,
+    card_type: str,
+    audience: str,
+    dedupe_key: str,
+    level_code: str | None = None,
+    payload: dict[str, Any] | None = None,
+) -> CardDelivery:
+    """往出口表插一行「待发」的卡并 flush；同一个去重键已有行时由唯一索引拒绝（调用方处理）。"""
+    row = CardDelivery(
+        archive_id=archive_id,
+        card_type=card_type,
+        level_code=level_code,
+        audience=audience,
+        dedupe_key=dedupe_key,
+        payload=payload,
+        status=DELIVERY_PENDING,
+        created_at=_queue_time(db),
+    )
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def get_card_delivery(
+    db: AsyncSession, delivery_id: uuid.UUID
+) -> CardDelivery | None:
+    stmt = select(CardDelivery).where(
+        CardDelivery.id == delivery_id, CardDelivery.is_deleted.is_(False)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def find_card_delivery_by_dedupe_key(
+    db: AsyncSession, dedupe_key: str
+) -> CardDelivery | None:
+    """按去重键找出口表里已有的那张卡。"""
+    stmt = select(CardDelivery).where(
+        CardDelivery.dedupe_key == dedupe_key, CardDelivery.is_deleted.is_(False)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def find_card_delivery_by_message_id(
+    db: AsyncSession, message_id: str
+) -> CardDelivery | None:
+    """按飞书消息 id 找发出那张卡的出口行（处理卡片回调用）。"""
+    stmt = select(CardDelivery).where(
+        CardDelivery.message_id == message_id, CardDelivery.is_deleted.is_(False)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def list_card_deliveries(
+    db: AsyncSession, archive_id: uuid.UUID
+) -> list[CardDelivery]:
+    """某份档案的全部卡片投递，按入队顺序。"""
+    stmt = (
+        select(CardDelivery)
+        .where(
+            CardDelivery.archive_id == archive_id, CardDelivery.is_deleted.is_(False)
+        )
+        .order_by(CardDelivery.created_at, CardDelivery.id)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_card_deliveries_due(
+    db: AsyncSession, *, due_before: datetime, limit: int
+) -> list[CardDelivery]:
+    """该发送的卡，先到期的先发：待发且已到最早发送时间（空＝随时可发）的；
+    「无法触达」且到了复查账号时间的。"""
+    stmt = (
+        select(CardDelivery)
+        .where(
+            CardDelivery.is_deleted.is_(False),
+            or_(
+                and_(
+                    CardDelivery.status == DELIVERY_PENDING,
+                    or_(
+                        CardDelivery.next_attempt_at.is_(None),
+                        CardDelivery.next_attempt_at <= due_before,
+                    ),
+                ),
+                and_(
+                    CardDelivery.status == DELIVERY_UNREACHABLE,
+                    CardDelivery.next_attempt_at.isnot(None),
+                    CardDelivery.next_attempt_at <= due_before,
+                ),
+            ),
+        )
+        .order_by(CardDelivery.next_attempt_at, CardDelivery.created_at)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def claim_card_delivery(
+    db: AsyncSession, delivery_id: uuid.UUID, *, claimed_at: datetime, recipient: str | None
+) -> bool:
+    """把一张卡从「待发／无法触达」改成「发送中」，并记下这次解析到的收件人；
+    状态已经变了（别的进程抢先）返回 False。"""
+    stmt = (
+        update(CardDelivery)
+        .where(
+            CardDelivery.id == delivery_id,
+            CardDelivery.status.in_((DELIVERY_PENDING, DELIVERY_UNREACHABLE)),
+        )
+        .values(
+            status=DELIVERY_SENDING,
+            claimed_at=claimed_at,
+            recipient_feishu_user_id=recipient,
+        )
+    )
+    result = cast(CursorResult[Any], await db.execute(stmt))
+    return result.rowcount == 1
+
+
+async def list_stuck_card_deliveries(
+    db: AsyncSession, *, claimed_before: datetime, limit: int
+) -> list[CardDelivery]:
+    """停在「发送中」超过给定时长的卡：发出请求后进程崩溃，结果不明。"""
+    stmt = (
+        select(CardDelivery)
+        .where(
+            CardDelivery.is_deleted.is_(False),
+            CardDelivery.status == DELIVERY_SENDING,
+            CardDelivery.claimed_at.isnot(None),
+            CardDelivery.claimed_at <= claimed_before,
+        )
+        .order_by(CardDelivery.claimed_at)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_archives_without_card(
+    db: AsyncSession,
+    *,
+    card_type: str,
+    departments: Sequence[str],
+    limit: int,
+    statuses: Collection[str] | None = None,
+) -> list[TrainingArchive]:
+    """这些部门里还没有某种卡片记录的档案（补建欢迎卡用）；给了状态就只看这些状态的。"""
+    if not departments:
+        return []
+    has_card = exists().where(
+        CardDelivery.archive_id == TrainingArchive.id,
+        CardDelivery.card_type == card_type,
+        CardDelivery.is_deleted.is_(False),
+    )
+    conditions: list[ColumnElement[bool]] = [
+        TrainingArchive.is_deleted.is_(False),
+        TrainingArchive.department.in_(departments),
+        ~has_card,
+    ]
+    if statuses is not None:
+        conditions.append(TrainingArchive.overall_status.in_(statuses))
+    stmt = (
+        select(TrainingArchive)
+        .where(*conditions)
+        .order_by(TrainingArchive.created_at, TrainingArchive.archive_no)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def has_unreached_employee_cards(db: AsyncSession, archive_id: uuid.UUID) -> bool:
+    """发给员工的卡里有触达不了的（无法触达，或重试耗尽）。"""
+    stmt = select(
+        exists().where(
+            CardDelivery.archive_id == archive_id,
+            CardDelivery.is_deleted.is_(False),
+            CardDelivery.card_type.in_(EMPLOYEE_CARD_TYPES),
+            CardDelivery.status.in_(UNREACHED_DELIVERY_STATUSES),
+        )
+    )
+    return bool((await db.execute(stmt)).scalar_one())
+
+
+# ── 中转表查看权限 ──
+
+
+async def list_archives_needing_access(
+    db: AsyncSession,
+    *,
+    departments: Sequence[str],
+    statuses: Collection[str],
+    max_attempts: int,
+    limit: int,
+) -> list[TrainingArchive]:
+    """权限方案下还没给本人授权的档案，先建档的先授权：这些部门里、归系统管的总状态、
+    有飞书账号、进度总表那一行已存在、已授权的账号与现在的不同（或没授权过）、重试没用尽。"""
+    if not departments:
+        return []
+    stmt = (
+        select(TrainingArchive)
+        .where(
+            TrainingArchive.is_deleted.is_(False),
+            TrainingArchive.department.in_(departments),
+            TrainingArchive.overall_status.in_(statuses),
+            TrainingArchive.feishu_user_id.isnot(None),
+            TrainingArchive.feishu_user_id != "",
+            TrainingArchive.transit_progress_record_id.isnot(None),
+            TrainingArchive.access_attempts < max_attempts,
+            or_(
+                TrainingArchive.access_granted_to.is_(None),
+                TrainingArchive.access_granted_to != TrainingArchive.feishu_user_id,
+            ),
+        )
+        .order_by(TrainingArchive.created_at, TrainingArchive.archive_no)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def reset_access_attempts(db: AsyncSession) -> int:
+    """把还没给本人授权的档案的授权重试次数清零（权限初始化成功后调），返回清了几份。"""
+    stmt = (
+        update(TrainingArchive)
+        .where(
+            TrainingArchive.is_deleted.is_(False),
+            or_(
+                TrainingArchive.access_granted_to.is_(None),
+                TrainingArchive.access_granted_to != TrainingArchive.feishu_user_id,
+            ),
+        )
+        .values(access_attempts=0, access_error=None)
+    )
+    result = cast(CursorResult[Any], await db.execute(stmt))
+    return int(result.rowcount)
+
+
+async def list_archives_with_issues(
+    db: AsyncSession,
+    *,
+    departments: Sequence[str],
+    codes: Sequence[str],
+    statuses: Collection[str],
+    limit: int,
+) -> list[TrainingArchive]:
+    """带着某些异常标记的档案（这些部门里、归系统管的总状态），先建档的先处理。
+
+    issues 列是 json 类型，按 JSON 包含来查得先转成 jsonb（`[{"code": …}] @>` 包含判定）。
+    """
+    if not departments or not codes:
+        return []
+    marks = sql_cast(TrainingArchive.issues, JSONB)  # cast 在这里是类型标注用的 typing.cast
+    stmt = (
+        select(TrainingArchive)
+        .where(
+            TrainingArchive.is_deleted.is_(False),
+            TrainingArchive.department.in_(departments),
+            TrainingArchive.overall_status.in_(statuses),
+            or_(*[marks.contains([{"code": code}]) for code in codes]),
+        )
+        .order_by(TrainingArchive.created_at, TrainingArchive.archive_no)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_unreached_cards(
+    db: AsyncSession, *, departments: Sequence[str], statuses: Collection[str], limit: int
+) -> list[tuple[CardDelivery, TrainingArchive]]:
+    """触达不了的卡（无法触达／重试耗尽）和它所属的档案，只看这些部门里归系统管的档案。"""
+    if not departments:
+        return []
+    stmt = (
+        select(CardDelivery, TrainingArchive)
+        .join(TrainingArchive, CardDelivery.archive_id == TrainingArchive.id)
+        .where(
+            CardDelivery.is_deleted.is_(False),
+            CardDelivery.status.in_(UNREACHED_DELIVERY_STATUSES),
+            TrainingArchive.is_deleted.is_(False),
+            TrainingArchive.department.in_(departments),
+            TrainingArchive.overall_status.in_(statuses),
+        )
+        .order_by(CardDelivery.created_at, CardDelivery.id)
+        .limit(limit)
+    )
+    return [(delivery, archive) for delivery, archive in (await db.execute(stmt)).all()]
+
+
+async def retry_unreachable_cards(db: AsyncSession, archive_id: uuid.UUID, *, at: datetime) -> int:
+    """档案的账号补上之后：把它「无法触达」的卡放到现在就复查，不用再等 15 分钟。"""
+    stmt = (
+        update(CardDelivery)
+        .where(
+            CardDelivery.archive_id == archive_id,
+            CardDelivery.status == DELIVERY_UNREACHABLE,
+            CardDelivery.is_deleted.is_(False),
+        )
+        .values(next_attempt_at=at)
+    )
+    result = cast(CursorResult[Any], await db.execute(stmt))
+    return int(result.rowcount)

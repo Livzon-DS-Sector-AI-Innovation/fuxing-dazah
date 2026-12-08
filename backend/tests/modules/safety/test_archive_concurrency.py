@@ -213,6 +213,7 @@ def _plan(number: str, dept: str) -> ArchivePlan:
         hr_department=None,
         safety_officer_name=None,
         company_trainer_name=None,
+        default_officer_name=None,
         employees=[employee],
         resolver=IdentityResolver([]),
         content={},

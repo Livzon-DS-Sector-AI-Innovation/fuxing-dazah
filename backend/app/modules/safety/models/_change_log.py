@@ -43,6 +43,9 @@ class ArchiveChangeLog(BaseModel):
     operator_user_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), nullable=True, comment="操作人平台用户 id"
     )
+    operator_feishu_user_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="操作人飞书 user_id（在卡片上点按钮的人）"
+    )
     reason: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="修改原因")
     changed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

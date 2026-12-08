@@ -1,0 +1,225 @@
+"""调度器：定时把「该做的事」推进一轮，也是收件箱里失败回调的重试入口。
+
+一轮按固定顺序走各个步骤：补正回填 → 给新档案开通查看权限 → 发到期的卡 → 排待补正卡 →
+同步中转表 → 重试失败的回调。一步出错只记日志、不影响后面的步骤。
+进程内同一时刻只跑一轮：上一轮没结束就不再开新一轮。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Protocol
+
+from app.core.database import async_session_factory
+from app.core.time import now
+from app.modules.safety.feishu.bitable_client import BitableClient
+from app.modules.safety.service import card_actions
+from app.modules.safety.service.base_access import AccessStats, grant_pending_access
+from app.modules.safety.service.card_events import EventProcessor, retry_failed_events
+from app.modules.safety.service.card_sender import CardSender, SendStats
+from app.modules.safety.service.correction_cards import (
+    CorrectionStats,
+    queue_correction_cards,
+)
+from app.modules.safety.service.repair import RepairStats, repair_pending
+from app.modules.safety.service.transit_sync import SessionFactory, sync_pending
+
+logger = logging.getLogger(__name__)
+
+Clock = Callable[[], datetime]
+
+
+@dataclass(slots=True)
+class DispatchStats:
+    """一轮调度的统计（接口与日志共用）；各步骤往里累加。"""
+
+    events_retried: int = 0
+    archives_repaired: int = 0
+    cards_sent: int = 0
+    cards_unreachable: int = 0
+    cards_retrying: int = 0
+    cards_failed: int = 0
+    cards_lost: int = 0
+    cards_deferred: int = 0
+    welcome_backfilled: int = 0
+    correction_cards: int = 0
+    skipped_reason: str = ""
+    access_granted: int = 0
+    access_failed: int = 0
+    access_exhausted: int = 0
+    transit_synced: int = 0
+    transit_failed: int = 0
+    transit_breaker_tripped: bool = False
+
+    def as_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+    def add_send(self, send: SendStats) -> None:
+        """把一轮发卡的统计累加进来。"""
+        self.cards_sent += send.sent
+        self.cards_unreachable += send.unreachable
+        self.cards_retrying += send.retrying
+        self.cards_failed += send.failed
+        self.cards_lost += send.lost
+        self.cards_deferred += send.deferred
+        self.welcome_backfilled += send.backfilled
+        self.skipped_reason = send.skipped_reason
+
+    def add_access(self, access: AccessStats) -> None:
+        """把一轮授权的统计累加进来。"""
+        self.access_granted = access.granted
+        self.access_failed = access.failed
+        self.access_exhausted = access.exhausted
+
+    def anything_done(self) -> bool:
+        """这一轮有没有动静；「整轮跳过」不算（定时任务据此决定记不记日志）。"""
+        return any(value for name, value in asdict(self).items() if name != "skipped_reason")
+
+
+class DispatchAlreadyRunningError(RuntimeError):
+    """上一轮调度还没跑完。"""
+
+
+class RoundRunner(Protocol):
+    """能跑一轮的东西（调度器；定时任务与接口测试中也可以是替身）。"""
+
+    async def run(self) -> DispatchStats: ...
+
+
+class Sender(Protocol):
+    """一轮发卡（CardSender；测试中可以是替身）。"""
+
+    async def run(self) -> SendStats: ...
+
+
+Step = Callable[[DispatchStats], Awaitable[None]]
+
+
+class Dispatcher:
+    """调度器：按固定顺序推进一轮，同一时刻只跑一轮。"""
+
+    def __init__(
+        self,
+        sessions: SessionFactory,
+        *,
+        processor: EventProcessor = card_actions.process_card_action,
+        sender: Sender | None = None,
+        transit: BitableClient | None = None,
+        access: BitableClient | None = None,
+        clock: Clock = now,
+    ) -> None:
+        self._sessions = sessions
+        self._processor = processor
+        self._sender = sender  # 缺省每轮现建一个（按 Settings 凭证取共享客户端）
+        self._transit = transit  # 缺省由同步逻辑按 Settings 凭证取共享客户端
+        self._access = access  # 缺省由授权逻辑按 Settings 凭证取共享客户端
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        #: 正在跑的那一轮结束时被 set；没有轮次在跑时为 None
+        self._idle: asyncio.Event | None = None
+        self._kicked: asyncio.Task[None] | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._lock.locked()
+
+    async def run(self) -> DispatchStats:
+        """跑一轮；上一轮还没结束时抛 DispatchAlreadyRunningError。"""
+        # 检查与加锁之间没有 await，单线程事件循环下不会被插队
+        if self._lock.locked():
+            raise DispatchAlreadyRunningError("上一轮调度还在进行")
+        async with self._lock:
+            idle = asyncio.Event()
+            self._idle = idle
+            try:
+                stats = DispatchStats()
+                for step in self._steps():
+                    try:
+                        await step(stats)
+                    except Exception:  # noqa: BLE001 — 一步出错不能拖垮整轮
+                        logger.exception("safety 调度步骤 %s 出错", step.__name__)
+                return stats
+            finally:
+                self._idle = None
+                idle.set()
+
+    def kick(self) -> None:
+        """立刻异步跑一轮（按钮回调处理完之后调），让下一张卡马上发出。
+
+        上一轮还没结束就等它结束再跑；已经有排着的就不重复排。定时任务是兜底。
+        """
+        if self._kicked is not None and not self._kicked.done():
+            return
+        self._kicked = asyncio.create_task(self._run_kicked())
+
+    async def wait_kicked(self) -> None:
+        """等触发的那一轮跑完（测试与优雅退出用）；没触发过就立即返回。"""
+        if self._kicked is not None:
+            await self._kicked
+
+    async def _run_kicked(self) -> None:
+        try:
+            while True:
+                idle = self._idle
+                if idle is not None:
+                    await idle.wait()
+                try:
+                    await self.run()
+                except DispatchAlreadyRunningError:
+                    continue  # 刚被别的入口（定时任务、手动接口）抢先：等它结束再来
+                return
+        except Exception:  # noqa: BLE001 — 后台触发，不能把异常漏到事件循环
+            logger.exception("safety 卡片回调触发的调度出错")
+
+    def _steps(self) -> tuple[Step, ...]:
+        """一轮的步骤，按执行顺序排列。"""
+        return (
+            self._repair_archives,
+            self._grant_access,
+            self._send_cards,
+            self._queue_corrections,
+            self._sync_transit,
+            self._retry_failed_events,
+        )
+
+    async def _repair_archives(self, stats: DispatchStats) -> None:
+        """配置或账号后来补齐了的档案，自动回填（只读平台这一侧，不动飞书）。
+        排在最前面：这一轮接着发的卡就能发给对的人。"""
+        repair: RepairStats = await repair_pending(self._sessions)
+        stats.archives_repaired = repair.repaired
+
+    async def _grant_access(self, stats: DispatchStats) -> None:
+        """给还没授权的档案开通「只看本人那一行」，排在做权限初始化之后的欢迎卡才带得上链接
+        （推送开关关着、或没做权限初始化时整步跳过）。"""
+        stats.add_access(await grant_pending_access(self._sessions, client=self._access))
+
+    async def _send_cards(self, stats: DispatchStats) -> None:
+        """发到期的卡（推送开关关着时整步跳过）。"""
+        sender = self._sender or CardSender(self._sessions, clock=self._clock)
+        stats.add_send(await sender.run())
+
+    async def _queue_corrections(self, stats: DispatchStats) -> None:
+        """把该提醒安环科的待补正卡排进出口表（排在发卡之后：这一轮刚发现发不出去的也算）。"""
+        corrections: CorrectionStats = await queue_correction_cards(self._sessions)
+        stats.correction_cards = corrections.queued
+
+    async def _sync_transit(self, stats: DispatchStats) -> None:
+        """把没同步过、或同步过后又有变化的档案写进中转表。"""
+        transit = await sync_pending(self._sessions, client=self._transit)
+        stats.transit_synced = transit.synced
+        stats.transit_failed = transit.failed
+        stats.transit_breaker_tripped = transit.breaker_tripped
+
+    async def _retry_failed_events(self, stats: DispatchStats) -> None:
+        """重试处理失败、退避已到的卡片回调。"""
+        stats.events_retried = await retry_failed_events(
+            self._sessions, processor=self._processor, clock=self._clock
+        )
+
+
+#: 进程内共用一个调度器（锁要跨请求、跨定时任务生效）
+card_dispatcher = Dispatcher(async_session_factory)
