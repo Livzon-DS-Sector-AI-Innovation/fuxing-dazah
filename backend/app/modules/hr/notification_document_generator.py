@@ -11,6 +11,7 @@ from io import BytesIO
 from docx import Document
 from pydantic import BaseModel
 
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import clear_unused_markers, replace_markers
 from app.modules.hr.template_utils import find_hr_template_bytes
 
@@ -40,6 +41,9 @@ class TrainingNotificationInput(BaseModel):
     omit_leave_note: bool = False
     issuer_department: str | None = None
     issue_date: date | None = None
+    # 培训对象全文：提供时原样写入，不再按「部门 + 群体词」拼、不附人数和病产假
+    # （厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）
+    trainee_target: str | None = None
 
 
 def _compute_hours(start: str | None, end: str | None) -> str:
@@ -65,10 +69,10 @@ def _dash(text: str | None) -> str:
 
 
 def _fmt_date(d: date | None, t_start: str | None, t_end: str | None, label: str) -> str:
-    """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」."""
+    """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」；日期写 2026.12.15."""
     if not d:
         return ""
-    ds = f"{d.year}年{d.month}月{d.day}日"
+    ds = format_doc_date(d)
     if t_start and t_end:
         return f"{label}：{ds} {t_start}—{t_end}"
     if t_start:
@@ -77,14 +81,15 @@ def _fmt_date(d: date | None, t_start: str | None, t_end: str | None, label: str
 
 
 def _fmt_slot(d: str, t_start: str, t_end: str) -> str:
-    """「日期 起止时间」；没有起止时间（自学）时只写日期."""
+    """「日期 起止时间」；没有起止时间（自学）时只写日期；时段里的 ISO 日期转成 2026.12.15."""
     if not d:
         return ""
+    ds = format_doc_date(d)
     if t_start and t_end:
-        return f"{d} {t_start}—{t_end}"
+        return f"{ds} {t_start}—{t_end}"
     if t_start:
-        return f"{d} {t_start}"
-    return d
+        return f"{ds} {t_start}"
+    return ds
 
 
 def _compute_date_and_hours(data: TrainingNotificationInput) -> tuple[str, str]:
@@ -127,7 +132,7 @@ def _compute_date_and_hours(data: TrainingNotificationInput) -> tuple[str, str]:
         parts.append(face_part)
     if self_date:
         parts.append(_fmt_date(self_date, self_start, self_end, "自学"))
-    date_text = "；".join(parts) if parts else (str(data.training_date) if data.training_date else "")
+    date_text = "；".join(parts) if parts else format_doc_date(data.training_date)
     # 课时仅按面授时间计算
     return date_text, _compute_hours(face_start, face_end)
 
@@ -136,7 +141,11 @@ def _compute_trainee_text(data: TrainingNotificationInput) -> str:
     """培训对象以「x部门 + 群体词」展示（缺省群体词=全体成员），不再列人名；附病假/产假人数。
 
     trainee_group / omit_leave_note 走 getattr：兼容各调用方的本地 Input 类（如测试自建模型）。
+    调用方给了培训对象全文（trainee_target）就原样写，不再拼部门/群体词，也不附人数和病产假。
     """
+    target = (getattr(data, "trainee_target", None) or "").strip()
+    if target:
+        return target
     group = (getattr(data, "trainee_group", None) or "").strip() or "全体成员"
     if data.trainee_names:
         people = f"「{data.department}」{group}（{len(data.trainee_names)}人）"
@@ -151,7 +160,11 @@ def _compute_trainee_text(data: TrainingNotificationInput) -> str:
 
 
 def _compute_issue_date_str(data: TrainingNotificationInput) -> str:
-    """落款日期优先使用显式 issue_date；否则取首个 time_slot / 培训日期。"""
+    """落款日期优先使用显式 issue_date；否则取首个 time_slot / 培训日期。
+
+    落款是纸质表单自带的「年/Y　月/M　日/D」结构，写「2026年12月15日」；
+    表格里数据格的日期才统一成 2026.12.15（format_doc_date）。
+    """
     issue_d = data.issue_date or data.training_date
     if data.issue_date is None and data.time_slots:
         first_slot_date = data.time_slots[0].get("date", "")

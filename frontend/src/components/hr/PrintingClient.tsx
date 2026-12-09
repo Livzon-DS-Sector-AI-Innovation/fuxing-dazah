@@ -25,7 +25,7 @@ const documents: PrintableDocument[] = [
   {
     key: 'roster',
     title: '员工花名册',
-    desc: '按部门下载员工花名册（Word），不选部门时下载全部',
+    desc: '人员与体现部门取自培训人员名单，按部门下载（Word），不选部门时下载全部',
     icon: <SolutionOutlined className="text-2xl text-[var(--color-primary)]" />,
     download: async (department?: string) => {
       const r = await downloadRoster(department)
@@ -35,7 +35,7 @@ const documents: PrintableDocument[] = [
   {
     key: 'training-registration',
     title: '个人培训登记表',
-    desc: '以员工档案自动填写，整个部门合并为一个文件（每人一页）',
+    desc: '人员与体现部门取自培训人员名单，整个部门合并为一个文件（每人一页）',
     icon: <IdcardOutlined className="text-2xl text-[var(--color-primary)]" />,
     download: async (department?: string) => {
       const r = await downloadTrainingRegistration(department)
@@ -63,16 +63,19 @@ export default function PrintingClient({ initialDepartments }: PrintingClientPro
   const [examPapers, setExamPapers] = useState<{ value: string; label: string }[]>([])
   const [papersLoading, setPapersLoading] = useState(false)
 
-  const [departments, setDepartments] = useState(initialDepartments)
+  // 部门选项 = 培训人员名单上的体现部门：花名册 / 个人培训登记表都按名单的体现部门取人
+  const [departments, setDepartments] = useState<string[]>(initialDepartments.map((d) => d.name))
   useEffect(() => {
     if (initialDepartments.length === 0) {
-      import('@/actions/hr').then(({ fetchDepartmentsAction }) => {
-        fetchDepartmentsAction({ page_size: 200 }).then(res => setDepartments(res.data || [])).catch(() => {})
+      import('@/actions/hr').then(({ fetchTrainingRosterDepartments }) => {
+        fetchTrainingRosterDepartments()
+          .then(res => setDepartments((res.data || []).map((d) => d.department)))
+          .catch(() => {})
       })
     }
   }, [])
 
-  const deptOptions = departments.map((d: any) => ({ value: d.name, label: d.name }))
+  const deptOptions = departments.map((name) => ({ value: name, label: name }))
 
   const loadExamPapers = async () => {
     if (examPapers.length > 0) return

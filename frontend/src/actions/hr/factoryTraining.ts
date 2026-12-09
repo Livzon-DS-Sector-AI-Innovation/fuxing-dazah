@@ -4,34 +4,54 @@ import type {
   FactoryBatchCreateInput,
   FactoryBatchDetail,
   FactoryBatchUpdateInput,
+  FactoryCascadePreview,
+  FactoryCascadeSendResult,
   FactoryCoverageResult,
+  FactoryLevel1Exclusion,
   FactoryLevel1RosterResult,
+  FactoryLevel2Trainer,
 } from '@/types/hr/factoryTraining'
+import type { AssessmentQuestion } from '@/types/hr/assessmentQuestions'
 import type { SopEvaluationStats } from '@/types/hr'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 import { buildQueryString } from './_utils'
 
 // ─── 只读计算（培训通知页复用，hr:training:read） ───
 
-/** 建议勾选「全员参加一级」的部门：无在职一级培训师、无法开展二级转训的部门 */
+/**
+ * 建议勾选「全员参加一级」的部门：无在职一级培训师、无法开展二级转训的部门。
+ * departments 是培训人员名单上的体现部门清单——一级名单按体现部门取人，
+ * 发起部门/全员部门的下拉选项取它，不取部门表（名单里没有的部门名选了带不出人）。
+ */
 export async function fetchFactoryLevel1Suggestions(): Promise<{
+  departments: string[]
   suggested_departments: string[]
   warnings: string[]
 }> {
-  const res = await fetchHrApi<{ code: number; data: { suggested_departments: string[]; warnings: string[] } }>(
+  const res = await fetchHrApi<{
+    code: number
+    data: { departments: string[]; suggested_departments: string[]; warnings: string[] }
+  }>(
     '/hr/factory-training/suggest-level1-departments',
     { errorMessage: '获取建议部门失败' },
   )
   return res.data
 }
 
-/** 合成厂级一级培训名单（预览不落库）：发起部门全员+勾选部门全员+三角色，按工号去重 */
+/**
+ * 合成厂级一级培训名单（预览不落库）：发起部门全员+勾选部门全员+三角色，按工号去重。
+ * rows 只有学员，授课人单独在 lecturers 里（讲课的人不是学员，不进签到表）。
+ */
 export async function previewFactoryLevel1Roster(params: {
   initiator_department: string
   level1_all_departments?: string[]
   include_roles?: string[] | null
   /** 关联培训执行批次时传批次的手动补人：改勾选重算后名单口径仍与批次一致 */
   extras?: { employee_number: string; name: string }[]
+  /** 关联培训执行批次时传批次的手动移出：改勾选重算后这些人仍然不在名单里 */
+  exclusions?: { employee_number: string; name: string }[]
+  /** 授课人（培训师文本）：名单里对应的人不当学员带出 */
+  trainer_text?: string
 }): Promise<FactoryLevel1RosterResult> {
   const res = await fetchHrApi<{ code: number; data: FactoryLevel1RosterResult }>(
     '/hr/factory-training/level1-roster',
@@ -42,6 +62,8 @@ export async function previewFactoryLevel1Roster(params: {
         level1_all_departments: params.level1_all_departments || [],
         include_roles: params.include_roles ?? null,
         extras: params.extras || [],
+        exclusions: params.exclusions || [],
+        trainer_text: params.trainer_text || null,
       }),
       errorMessage: '合成一级名单失败',
     },
@@ -143,6 +165,42 @@ export async function setFactoryBatchExtras(
   return { batch: batch as FactoryBatchDetail, warnings }
 }
 
+/**
+ * 移出一级名单人员：传全量移出名单（规则带进来的、手动补的都可以移）。
+ * 移出的人不进一级名单和材料，刷新名单也不会回来；恢复=把他从名单里去掉再保存。
+ */
+export async function setFactoryBatchExclusions(
+  batchId: string,
+  exclusions: FactoryLevel1Exclusion[],
+): Promise<{ batch: FactoryBatchDetail; warnings: string[]; message: string }> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: FactoryBatchDetail & { warnings: string[] }
+  }>(`/hr/factory-training/batches/${batchId}/roster/exclusions`, {
+    method: 'PUT',
+    body: JSON.stringify({ exclusions }),
+    errorMessage: '移出人员失败',
+  })
+  const { warnings, ...batch } = res.data
+  return { batch: batch as FactoryBatchDetail, warnings, message: res.message }
+}
+
+/**
+ * 保存这场培训的考核题目（传全量；空数组=清除）。
+ * 一级材料的考核材料和考核矩阵录成绩用的是这同一套题。
+ */
+export async function setFactoryBatchQuestions(
+  batchId: string,
+  questions: AssessmentQuestion[],
+): Promise<FactoryBatchDetail> {
+  const res = await fetchHrApi<{ code: number; message: string; data: FactoryBatchDetail }>(
+    `/hr/factory-training/batches/${batchId}/questions`,
+    { method: 'PUT', body: JSON.stringify({ questions }), errorMessage: '保存考核题目失败' },
+  )
+  return res.data
+}
+
 export async function fetchFactoryBatchCoverage(batchId: string): Promise<FactoryCoverageResult> {
   const res = await fetchHrApi<{ code: number; data: FactoryCoverageResult }>(
     `/hr/factory-training/batches/${batchId}/coverage`,
@@ -187,12 +245,57 @@ export async function exportFactoryBatchMaterials(
   return { base64, filename: filename || '二级转训材料.zip' }
 }
 
+// ─── 一级培训材料（培训通知 + 培训签到表 + 培训效果评估表） ───
+
+/**
+ * 一级培训的一套材料打包 zip；须先填一级培训日期（没填后端返回 422 提示）。
+ * stats 口径同二级材料：缺省=评估表按默认全员实到预填；传 null=统计区留空。
+ */
+export async function exportFactoryLevel1Materials(
+  batchId: string,
+  stats?: SopEvaluationStats | null,
+): Promise<{ base64: string; filename: string }> {
+  const body =
+    stats === undefined ? undefined : stats === null ? { blank: true } : { evaluation_stats: stats }
+  const { base64, filename } = await fetchHrDownload(
+    `/hr/factory-training/batches/${batchId}/level1-materials`,
+    {
+      method: 'POST',
+      errorMessage: '生成一级培训材料失败',
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    },
+  )
+  return { base64, filename: filename || '一级培训材料.zip' }
+}
+
+// ─── 转训通知（按部门汇总，飞书通知各部门培训管理员） ───
+
+/** 发送前的确认清单：各部门的待转训内容、培训管理员，以及每个人能不能在飞书找到 */
+export async function fetchFactoryCascadeNotifyPreview(planId: string): Promise<FactoryCascadePreview> {
+  const res = await fetchHrApi<{ code: number; data: FactoryCascadePreview }>(
+    `/hr/factory-training/plans/${planId}/cascade-notify-preview`,
+    { errorMessage: '获取转训通知清单失败' },
+  )
+  return res.data
+}
+
+/** 给每位培训管理员发一条飞书卡片，返回谁收到了、哪些部门和人没发出去 */
+export async function sendFactoryCascadeNotify(planId: string): Promise<FactoryCascadeSendResult> {
+  const res = await fetchHrApi<{ code: number; data: FactoryCascadeSendResult }>(
+    `/hr/factory-training/plans/${planId}/cascade-notify`,
+    { method: 'POST', errorMessage: '发送转训通知失败' },
+  )
+  return res.data
+}
+
 // ─── 二级转训记录 ───
 
 export async function updateFactoryDeptRecord(
   batchId: string,
   recordId: string,
   data: {
+    /** 二级培训师（须已参加一级培训），传空数组=清除 */
+    trainers?: FactoryLevel2Trainer[]
     trainer_employee_number?: string | null
     trainer_name?: string | null
     training_date?: string | null

@@ -1,0 +1,123 @@
+"""「员工花名册」导出的「备注」列 = 培训人员名单上的员工状态（在岗/产假/病假/事假）。
+
+业务背景：花名册模板最后一列是「备注 Remarks」，数据行那一格原来填的是「人员状态」
+（在职/试用期），2026-12-08 起改写名单上维护的「员工状态」——休产假/病假/事假的人在
+花名册的备注里看得到。此前上传过的自定义模板，备注格里仍是旧标记 {人员状态}，导出时按
+同一口径兼容。共享开发库有真实名单，人员全部用随机工号/部门名隔离，断言只围绕自己造的数据。
+"""
+
+import uuid
+import zipfile
+from datetime import date
+from io import BytesIO
+
+from docx import Document
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.hr.models import TrainingRosterProfile
+from app.modules.hr.roster_generator import generate_roster_sync
+from app.modules.hr.training_template_registry import get_template_def
+from app.modules.hr.training_template_store import default_template_bytes
+
+WORK_STATUS_MARKER = "{员工状态}"
+LEGACY_MARKER = "{人员状态}"
+
+
+def _rand() -> str:
+    return uuid.uuid4().hex[:8].upper()
+
+
+async def _add_person(
+    db_session: AsyncSession, *, name: str, department: str,
+    status: str = "在职", work_status: str | None = "在岗",
+) -> None:
+    """往培训人员名单里放一个人；work_status 传 None 表示不指定（看默认值）。"""
+    values = dict(
+        employee_number=f"RW{_rand()}", name=name, department=department,
+        position="操作工", status=status, hire_date=date(2020, 1, 1), education="本科",
+    )
+    if work_status is not None:
+        values["work_status"] = work_status
+    db_session.add(TrainingRosterProfile(**values))
+    await db_session.flush()
+
+
+def _remark_of(content: bytes, name: str) -> str:
+    """花名册 docx 里某个姓名所在数据行的「备注」列文字；这个人不在花名册里直接判定失败。"""
+    table = Document(BytesIO(content)).tables[0]
+    header = [cell.text for cell in table.rows[0].cells]
+    column = next(i for i, text in enumerate(header) if text.startswith("备注"))
+    # 表尾还有「颁发人/日期 / 编制人/日期」等签字行：按姓名精确命中数据行，不按列位置数
+    rows = [row for row in table.rows[1:] if any(cell.text.strip() == name for cell in row.cells)]
+    assert rows, f"「{name}」不在花名册里"
+    return rows[0].cells[column].text.strip()
+
+
+def _legacy_template(raw: bytes) -> bytes:
+    """把默认模板备注格的 {员工状态} 换回 2026-12 之前的 {人员状态}，模拟当时上传的自定义模板。"""
+    out = BytesIO()
+    with zipfile.ZipFile(BytesIO(raw)) as source, zipfile.ZipFile(out, "w") as target:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            if info.filename == "word/document.xml":
+                assert WORK_STATUS_MARKER.encode() in data
+                data = data.replace(WORK_STATUS_MARKER.encode(), LEGACY_MARKER.encode())
+            target.writestr(info, data, compress_type=info.compress_type)
+    return out.getvalue()
+
+
+def test_default_template_remark_cell_uses_work_status_marker() -> None:
+    """测试目标：仓库默认花名册模板的「备注」格用的是 {员工状态}——模板文件是二进制、
+    改标记只能手工改文件，这条用例防它被旧版本盖回去（导出的备注悄悄变回人员状态）。"""
+    table = Document(BytesIO(default_template_bytes("roster"))).tables[0]
+    header = [cell.text for cell in table.rows[0].cells]
+    column = next(i for i, text in enumerate(header) if text.startswith("备注"))
+    template_row = table.rows[1].cells[column].text
+
+    assert WORK_STATUS_MARKER in template_row
+    assert LEGACY_MARKER not in template_row
+    # 上传向导与「可用占位符」都读注册表：新标记在册，旧标记仍被认得（旧模板上传不报「不被识别」）
+    template_def = get_template_def("roster")
+    assert template_def is not None
+    markers = {marker.name: marker for marker in template_def.markers}
+    assert markers[WORK_STATUS_MARKER].required is False
+    assert LEGACY_MARKER in markers
+
+
+async def test_export_remark_is_work_status_not_employment_status(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """测试目标：导出花名册时「备注」列写名单上的员工状态——休产假/事假的人看得到假别；
+    人员状态仍是「在职」「试用期」的人不再因此出现在备注里（默认都在岗）。"""
+    dept, tag = f"花名册状态部{_rand()}", _rand()
+    on_maternity, on_leave, probationer = f"产假人{tag}", f"事假人{tag}", f"试用期人{tag}"
+    await _add_person(db_session, name=on_maternity, department=dept, work_status="产假")
+    await _add_person(db_session, name=on_leave, department=dept, work_status="事假")
+    await _add_person(db_session, name=probationer, department=dept, status="试用期")
+
+    res = await client.get("/api/v1/hr/roster", params={"department": dept})
+    assert res.status_code == 200, res.text
+
+    assert _remark_of(res.content, on_maternity) == "产假"
+    assert _remark_of(res.content, on_leave) == "事假"
+    # 人员状态是「试用期」的人：备注写的是员工状态（默认在岗），不再写「试用期」
+    assert _remark_of(res.content, probationer) == "在岗"
+
+
+def test_legacy_marker_template_outputs_the_same_remark() -> None:
+    """测试目标：备注格还是旧写法 {人员状态} 的自定义模板（2026-12 之前上传的），
+    导出的备注同样是员工状态，不用重新上传模板；没带值的行按默认「在岗」写。"""
+    dept = f"旧模板部{_rand()}"
+    on_sick, no_status = f"旧模板人{_rand()}", f"无状态人{_rand()}"
+    people = [
+        (on_sick, dept, "女", "本科", date(2020, 1, 1), "病假"),
+        (no_status, dept, "男", "大专", date(2021, 5, 1), None),
+    ]
+    default = default_template_bytes("roster")
+    assert LEGACY_MARKER.encode() not in default  # 默认模板已是新写法，下面的「旧模板」才确实是旧写法
+
+    for label, template in (("默认模板", default), ("旧写法模板", _legacy_template(default))):
+        doc = generate_roster_sync(people, dept, template_bytes=template).read()
+        assert _remark_of(doc, on_sick) == "病假", label
+        assert _remark_of(doc, no_status) == "在岗", label

@@ -12,11 +12,13 @@ from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 # 简单文本占位符 -> 记录字段
 _PLACEHOLDERS = ["姓名", "性别", "体现部门", "体现岗位", "学历", "毕业院校", "专业", "证书"]
-# 带 customDate 过滤器的日期占位符，如 {入职日期| customDate:'YYYY-MM-DD'}
+# 日期占位符：默认模板写作带 customDate 过滤器的 {入职日期| customDate:'…'}，不带过滤器也认；
+# 两种写法都统一输出 2026.12.01
 _DATE_PLACEHOLDERS = ["毕业时间", "入职日期"]
 
 
@@ -32,7 +34,11 @@ def _fill_paragraph(paragraph, record: dict) -> None:
     for key in _PLACEHOLDERS:
         full = full.replace("{" + key + "}", record.get(key, ""))
     for key in _DATE_PLACEHOLDERS:
-        full = re.sub(r"\{" + key + r"\|[^}]*\}", record.get(key, ""), full)
+        full = re.sub(
+            r"\{" + key + r"(?:\|[^}]*)?\}",
+            lambda _match, key=key: format_doc_date(record.get(key, "")),
+            full,
+        )
     paragraph.runs[0].text = full
     for r in paragraph.runs[1:]:
         r.text = ""

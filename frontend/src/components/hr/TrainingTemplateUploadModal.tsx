@@ -86,8 +86,13 @@ export default function TrainingTemplateUploadModal({ open, templates, onClose, 
   const missingRequired = target && detected
     ? target.markers.filter((m) => m.required && !detected.some((d) => markerMatches(d, m.name)))
     : []
+  // 官方默认模板自带的标记（历史循环定界符等，导出时本就会清除）不算「不被识别」：
+  // 用户是下载默认模板改的，原样带回来不是他写错的。
+  // default_markers 缺失（页面早于后端更新取到的旧清单）时按空处理，退回「全部对照」的老行为，不抛错
   const unrecognized = target && detected
-    ? detected.filter((d) => !target.markers.some((m) => markerMatches(d, m.name)))
+    ? detected.filter(
+        (d) => !target.markers.some((m) => markerMatches(d, m.name)) && !(target.default_markers ?? []).includes(d),
+      )
     : []
   const canSubmit = !!file && !!targetKey && detected !== null && missingRequired.length === 0 && !submitting
 

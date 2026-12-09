@@ -26,6 +26,7 @@ def _ctx(data_scope: str, scoped: set[str] | None = None) -> HrAccessContext:
 
 class TestDocumentGenerators:
     def test_notification_uses_issue_date(self):
+        """落款的签发日期用显式 issue_date；落款是表单自带的「年 月 日」结构，不跟数据格的点分写法。"""
         from io import BytesIO
 
         from docx import Document
@@ -43,7 +44,7 @@ class TestDocumentGenerators:
         assert "2026年11月05日" in doc.paragraphs[1].text
 
     def test_notification_self_study_without_time_keeps_date_and_dashes_hours(self):
-        """自学没有固定培训时间：日期照写（不带时间）、课时写横杠。"""
+        """自学没有固定培训时间：日期照写（不带时间）、课时写横杠；时段里的 ISO 日期写成 2026.12.15。"""
         from io import BytesIO
 
         from docx import Document
@@ -59,12 +60,12 @@ class TestDocumentGenerators:
             time_slots=[{"date": "2026-12-15", "start": "", "end": ""}],
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[1].cells[1].text == "2026-12-15"
+        assert table.rows[1].cells[1].text == "2026.12.15"
         assert table.rows[1].cells[3].text == "—"
         assert table.rows[2].cells[1].text == "自学"
 
     def test_notification_dual_mode_self_study_records_date_only(self):
-        """面授+自学：面授写日期时间，自学只写日期，课时按面授算。"""
+        """面授+自学：面授写日期时间，自学只写日期，课时按面授算；两种方式的日期都是点分写法。"""
         from io import BytesIO
 
         from docx import Document
@@ -83,7 +84,7 @@ class TestDocumentGenerators:
             self_study_time_start="", self_study_time_end="",
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[1].cells[1].text == "面授：2026年12月15日 08:00—12:00；自学：2026年12月16日"
+        assert table.rows[1].cells[1].text == "面授：2026.12.15 08:00—12:00；自学：2026.12.16"
         assert table.rows[1].cells[3].text == "4小时"
 
     def test_notification_blank_fields_are_dashed(self):
@@ -103,7 +104,7 @@ class TestDocumentGenerators:
             time_slots=[{"date": "2026-12-15", "start": "08:00", "end": "12:00"}],
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[1].cells[1].text == "2026-12-15 08:00—12:00"
+        assert table.rows[1].cells[1].text == "2026.12.15 08:00—12:00"
         assert table.rows[1].cells[3].text == "4小时"
         assert table.rows[2].cells[1].text == "—"
         assert table.rows[2].cells[3].text == "—"
@@ -125,7 +126,7 @@ class TestDocumentGenerators:
             department="甲级", training_date=date(2026, 11, 11), subject="测试培训",
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[1].cells[1].text == "2026-11-11"
+        assert table.rows[1].cells[1].text == "2026.11.11"
         assert table.rows[1].cells[3].text == "—"
         assert table.rows[2].cells[1].text == "—"
 
@@ -145,9 +146,109 @@ class TestDocumentGenerators:
             training_method="自学", time_slots=[{"date": "2026-12-15", "start": "", "end": ""}],
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[3].cells[1].text == "2026-12-15"
+        assert table.rows[3].cells[1].text == "2026.12.15"
         assert table.rows[2].cells[1].text == "—"
         assert table.rows[2].cells[3].text == "—"
+
+    def test_evaluation_blank_fields_are_dashed(self):
+        """评估表与通知/签到表同口径：没填的项（课时/培训师/考核方式）导出时写横杠，不留空白格。
+
+        业务场景：厂级一级培训是自学、年度计划没写培训师——课时和培训师没有内容可写，
+        导出的评估表这两格要划线（以前留白，同一包材料里的通知和签到表却是横杠）。
+        """
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.evaluation_document_generator import (
+            TrainingEvaluationInput,
+            generate_training_evaluation,
+        )
+
+        buf = generate_training_evaluation(TrainingEvaluationInput(
+            subject="负责任营销", training_date=date(2026, 12, 21),
+            training_method="自学", department="厂级",
+        ))
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        # 填了的项照常写
+        assert table.rows[0].cells[1].text == "负责任营销"
+        assert table.rows[1].cells[1].text == "2026.12.21"
+        assert table.rows[2].cells[1].text == "自学"
+        # 没填的项写横杠
+        assert table.rows[1].cells[11].text == "—"       # 课时
+        assert table.rows[2].cells[11].text == "—"       # 培训师
+        assert table.rows[8].cells[1].text == "—"        # 考核方式
+
+    def test_evaluation_all_header_fields_dashed_when_only_subject_given(self):
+        """只传培训主题：培训信息栏其余六格全部写横杠，一格都不留白（纯空格也算没填）。
+
+        业务场景：台账管理端导出评估表时年度计划里日期/课时/方式/培训师/考核方式都没填，
+        导出的表上这些格子统一划线。
+        """
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.evaluation_document_generator import (
+            TrainingEvaluationInput,
+            generate_training_evaluation,
+        )
+
+        buf = generate_training_evaluation(TrainingEvaluationInput(subject="测试培训", trainer="  "))
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        assert table.rows[1].cells[1].text == "—"        # 培训日期
+        assert table.rows[1].cells[11].text == "—"       # 课时
+        assert table.rows[2].cells[1].text == "—"        # 培训方式
+        assert table.rows[2].cells[11].text == "—"       # 培训师
+        assert table.rows[4].cells[1].text.endswith("—")  # 培训对象（格内前面带「部门/班组/人员」栏名）
+        assert table.rows[8].cells[1].text == "—"        # 考核方式
+
+    def test_evaluation_statistics_area_stays_blank_for_hand_filling(self):
+        """统计区不受横杠规则影响：没提供统计时应到/实到/考核结果仍然留空，留给培训后手填。"""
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.evaluation_document_generator import (
+            TrainingEvaluationInput,
+            generate_training_evaluation,
+        )
+
+        buf = generate_training_evaluation(TrainingEvaluationInput(subject="测试培训"))
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        assert table.rows[1].cells[11].text == "—"       # 培训信息栏：课时划线
+        assert table.rows[5].cells[2].text == ""         # 应到人数
+        assert table.rows[5].cells[6].text == ""         # 实到人数
+        assert table.rows[5].cells[14].text == ""        # 事假
+        assert table.rows[8].cells[10].text == ""        # 参加考核人数
+        assert table.rows[11].cells[3].text == ""        # 考核结果·优
+
+    def test_qa_record_blank_header_fields_are_dashed_but_handwriting_stays_blank(self):
+        """问答实操记录表与同套材料同口径：表头里系统该填的项（内容/日期/方式/对象）没内容时写横杠。
+
+        业务场景：考核历史里导出记录表，场次没填培训日期、也没填部门——这两格写横杠而不是留白；
+        培训目的一栏系统没有数据来源、历来手写，受训人的得分/考核日期/总分是考核现场手写，都保持留空。
+        """
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.qa_record_generator import generate_qa_record
+
+        buf = generate_qa_record(
+            training_content="合规培训", training_method="问答", trainee_names=["学员甲"],
+        )
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        assert table.rows[0].cells[3].text == "合规培训"
+        assert table.rows[2].cells[3].text == "—"        # 培训日期（场次没填）
+        assert table.rows[2].cells[7].text == "问答"
+        assert table.rows[3].cells[3].text == "—"        # 培训部门/对象（没填部门）
+        # 手填项保持留空
+        assert table.rows[1].cells[3].text == ""         # 培训目的
+        trainee = next(r for r in table.rows if r.cells[0].text.strip() == "学员甲")
+        assert trainee.cells[2].text == ""               # 得分情况
+        assert trainee.cells[6].text == ""               # 考核日期
+        assert trainee.cells[8].text == ""               # 总分
 
     def test_registration_empty_records_removes_loop_markers(self):
         from io import BytesIO
@@ -216,7 +317,9 @@ class TestTrainingEvaluationEndpoint:
         """
         res = await client.post("/api/v1/hr/training-evaluation", json={
             "subject": "数据完整性培训", "trainee_names": ["甲", "乙", "丙"],
-            "department": "厂级", "trainee_group": "一级培训参训人员",
+            "department": "厂级",
+            # 厂级一级培训：页面传培训对象全文（与通知/签到/问答记录表同一句），不再传群体词
+            "trainee_target": "安环部、质量部全体员工，及其余部门负责人/培训师/安全员",
             "expected_count": 3, "actual_count": 2, "exam_count": 2,
             "excellent_count": 1, "qualified_count": 1, "unqualified_count": 0,
             "personal_leave": 1, "sick_leave": 0, "maternity_leave": 0,
@@ -225,7 +328,7 @@ class TestTrainingEvaluationEndpoint:
         assert res.status_code == 200, res.text
         rows = self._docx_rows(res.content)
         joined = "\n".join("|".join(r) for r in rows)
-        assert "「厂级」一级培训参训人员（3人）" in joined
+        assert "安环部、质量部全体员工，及其余部门负责人/培训师/安全员" in joined
         assert "参与率67%" in joined and "合格率100%" in joined
 
         def row_starting(label: str) -> list[str]:

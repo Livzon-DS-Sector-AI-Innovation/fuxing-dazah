@@ -5,8 +5,9 @@ from typing import Any
 
 from docx import Document
 
-from app.modules.hr.models import Employee
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
+from app.modules.hr.training_person import TrainingPerson
 
 
 def _replace_all(doc: Document, placeholders: dict[str, str]) -> None:
@@ -21,7 +22,7 @@ def _replace_all(doc: Document, placeholders: dict[str, str]) -> None:
 
 
 def generate_work_permit(
-    employee: Employee,
+    employee: TrainingPerson,
     training_items: list[dict[str, Any]] | None = None,
     template_bytes: bytes | None = None,
     department: str | None = None,
@@ -51,7 +52,7 @@ def generate_work_permit(
     date_range = ""
     if dates:
         sorted_dates = sorted(dates)
-        date_range = f"{sorted_dates[0]} ~ {sorted_dates[-1]}"
+        date_range = f"{format_doc_date(sorted_dates[0])} ~ {format_doc_date(sorted_dates[-1])}"
 
     content_list = "、".join(filter(None, content_names))
     trainer_list = "、".join(trainer_names)

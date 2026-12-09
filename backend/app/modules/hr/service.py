@@ -92,6 +92,7 @@ from app.modules.hr.schemas import (
 
 if TYPE_CHECKING:
     from app.modules.hr.deps import HrAccessContext
+    from app.modules.hr.training_person import TrainingPerson
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,10 @@ class EmployeeService:
         """新员工进入培训名单（软删同工号行复活并刷新初值，避免唯一约束冲突）。"""
         from sqlalchemy import select as _select
 
-        from app.modules.hr.employee_sync.config import ROSTER_INITIAL_FIELDS
+        from app.modules.hr.employee_sync.config import (
+            DEFAULT_WORK_STATUS,
+            ROSTER_INITIAL_FIELDS,
+        )
         from app.modules.hr.models import TrainingRosterProfile
         existing_profile = (await self.repo.session.execute(
             _select(TrainingRosterProfile).where(
@@ -172,6 +176,8 @@ class EmployeeService:
         # 白名单 + level（level 不外显，但 report_level 分级依赖它）
         for attr in ROSTER_INITIAL_FIELDS:
             setattr(profile, attr, getattr(employee, attr, None))
+        # 员工状态不复制（档案没有这一列）：新进 / 复活一律回到默认「在岗」
+        profile.work_status = DEFAULT_WORK_STATUS
         if not profile.department:
             profile.department = "未分类"
         if not profile.position:
@@ -1311,13 +1317,17 @@ class OnboardingRecordService:
         keyword: str | None = None,
         year: int | None = None,
         include_completed: bool = False,
-    ) -> tuple[list[tuple[Employee, bool]], dict[str, list[dict[str, Any]]]]:
-        """入职培训下拉候选：与入职台账列表同源（员工档案 + 在职=非离职）。
+    ) -> tuple[list[tuple["TrainingPerson", bool]], dict[str, list[dict[str, Any]]]]:
+        """入职培训下拉候选：数据源是培训人员名单（在职 = 非离职），体现部门也取名单。
 
         转岗/晋升等职位变动后需重新培训：异动过的员工只有重新完成入职培训
         （培训日期不早于最近一次异动生效日期）才算完成，否则重新出现在待培训名单。
+        取人与判定都在 training_person 里，与培训管理的其它取人同一个口径。
         """
-        return await self.repo.list_training_candidates(
+        from app.modules.hr import training_person
+
+        return await training_person.list_training_candidates(
+            self.repo.session,
             hr_scope=hr_scope,
             keyword=keyword,
             year=year,

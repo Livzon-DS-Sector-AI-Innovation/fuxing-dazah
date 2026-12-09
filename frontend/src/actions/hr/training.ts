@@ -27,6 +27,7 @@ import {
   EmployeeClassification,
 } from '@/types/hr'
 import type { TrainingTemplateDef, TrainingTemplateVersion } from '@/types/hr/trainingTemplates'
+import { sortTrainingDepartments } from '@/lib/hr'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 import { buildQueryString } from './_utils'
 
@@ -118,6 +119,26 @@ export async function exportTrainingLedger(employeeNumber: string): Promise<{ ba
   return { base64, filename: filename || '培训台账.xlsx' }
 }
 
+/** 个人培训台账页的表头（姓名 / 性别 / 体现部门 / 岗位 / 入厂时间 / 岗位变动）：
+ *  与导出的 Excel 同一份后端数据，人员信息取自培训人员名单 */
+export async function fetchTrainingLedgerPerson(employeeNumber: string): Promise<{
+  data: {
+    employee_number: string | null
+    name: string | null
+    gender: string | null
+    department: string | null
+    position: string | null
+    hire_date: string | null
+    factory_entry_date: string | null
+    transfer_history: string | null
+  }
+}> {
+  return fetchHrApi(
+    `/hr/training-ledgers/person?employee_number=${encodeURIComponent(employeeNumber)}`,
+    { errorMessage: '加载培训台账表头失败' }
+  )
+}
+
 // ─── 管理员台账 ───
 
 export async function fetchTrainingLedgersAdmin(params?: {
@@ -204,6 +225,8 @@ export async function exportTrainingEvaluation(data: {
   trainee_names: string[]
   department?: string
   trainee_group?: string
+  // 厂级一级培训：培训对象全文（四份材料同一句），提供时后端原样写入
+  trainee_target?: string
   expected_count?: number
   actual_count?: number
   exam_count?: number
@@ -233,6 +256,8 @@ export async function exportQaRecord(params: {
   training_department: string
   questions: { file_no: string; question: string; answer: string; score: number }[]
   trainee_names: string[]
+  /** 培训对象全文（厂级一级培训：与通知/签到/评估表同一句） */
+  trainee_target?: string
 }): Promise<{ base64: string; filename: string }> {
   const fd = new FormData()
   fd.append('training_content', params.training_content)
@@ -240,6 +265,7 @@ export async function exportQaRecord(params: {
   fd.append('training_date', params.training_date)
   fd.append('training_method', params.training_method)
   fd.append('training_department', params.training_department)
+  fd.append('trainee_target', params.trainee_target || '')
   fd.append('questions_json', JSON.stringify(params.questions))
   fd.append('trainee_names_json', JSON.stringify(params.trainee_names))
   const { base64, filename } = await fetchHrDownload('/hr/training-notification/export-qa-record', {
@@ -342,6 +368,8 @@ export async function exportQaRecordWithScores(data: {
   questions_json: string
   trainee_names_json: string
   scores_json: string
+  /** 培训对象全文（厂级一级培训：与通知/签到/评估表同一句） */
+  trainee_target?: string
 }): Promise<{ base64: string; filename: string }> {
   const { base64, filename } = await fetchHrDownload('/hr/training-notification/export-qa-record-with-scores', {
     method: 'POST',
@@ -477,7 +505,7 @@ export async function fetchSopDepartments(): Promise<{ data: string[] }> {
   return fetchHrApi('/hr/sop-catalog/departments', { errorMessage: '获取部门列表失败' })
 }
 
-/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重排序 */
+/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重后按培训系统的部门顺序排 */
 export async function fetchTrainingDepartmentOptions(): Promise<{ data: string[] }> {
   const [deptsRes, sopRes] = await Promise.all([
     fetchHrApi('/hr/departments?page=1&page_size=200', { errorMessage: '获取部门列表失败' }),
@@ -490,7 +518,7 @@ export async function fetchTrainingDepartmentOptions(): Promise<{ data: string[]
   for (const d of sopRes?.data || []) {
     if (d) names.add(d as string)
   }
-  return { data: [...names].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')) }
+  return { data: sortTrainingDepartments(names) }
 }
 
 export async function fetchSopCatalog(params?: {

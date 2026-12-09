@@ -108,17 +108,6 @@ export async function sendDepartureCertificate(id: string, formData: FormData) {
 
 // ─── 入职台账导出（下载类，返回 base64 由客户端落地） ───
 
-/** 7.3 新员工入职培训记录（docx） */
-export async function fetchOnboardingTrainingRecord(
-  employeeId: string,
-  employeeName: string
-): Promise<{ base64: string; filename: string }> {
-  const { base64, filename } = await fetchHrDownload(`/hr/employees/${employeeId}/onboarding-training-record`, {
-    errorMessage: '生成培训记录失败',
-  })
-  return { base64, filename: filename || `7.3新员工入职培训记录_${employeeName}.docx` }
-}
-
 /** 7.4 岗前培训计划（xlsx） */
 export async function fetchPrejobTrainingPlan(
   employeeId: string,

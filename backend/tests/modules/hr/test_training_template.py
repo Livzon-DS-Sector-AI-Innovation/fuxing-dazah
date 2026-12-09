@@ -70,6 +70,49 @@ class TestExtractMarkers:
         assert store.extract_docx_markers(buf.getvalue()) == []
 
 
+# ───────────────────────── 默认模板自带标记（上传向导对照基准） ─────────────────────────
+
+
+class TestDefaultMarkers:
+    def test_template_def_carries_full_default_markers(self):
+        """HR 把官方默认模板原样传回来时，向导不该把它自带的标记报成「不被识别」。
+
+        模板清单下发的 default_markers 必须是该导出默认模板的完整标记清单（11 个导出逐个核对），
+        前端据此把默认模板自带的标记排除在误报之外。
+        """
+        for tdef in TEMPLATES:
+            def_dict = store.template_def_dict(tdef, None, 0)
+            assert def_dict["default_markers"] == store.extract_docx_markers(_default_bytes(tdef.key)), tdef.key
+
+    def test_unregistered_default_markers_are_covered(self):
+        """签到表默认模板里的两个历史循环定界符注册表没登记，必须落在 default_markers 里。
+
+        这对标记是误报的来源：用户下载默认模板改完传回，向导曾提示
+        「有 2 个标记不被该导出识别」。
+        """
+        from app.modules.hr.training_template_registry import TEMPLATES_BY_KEY
+
+        tdef = TEMPLATES_BY_KEY["training_signin_sheet"]
+        legacy = {"{#记录_签到表}", "{/记录_签到表}"}
+        assert not legacy & {m.name for m in tdef.markers}  # 前提：注册表确实没登记
+        assert legacy <= set(store.template_def_dict(tdef, None, 0)["default_markers"])
+
+    def test_scan_cache_follows_file_content(self, monkeypatch):
+        """扫描结果按文件字节缓存：默认模板文件改了，default_markers 跟着变，不吐旧清单。"""
+        def _doc_with(marker: str) -> bytes:
+            doc = Document()
+            doc.add_paragraph(marker)
+            buf = BytesIO()
+            doc.save(buf)
+            return buf.getvalue()
+
+        key = "training_notification"
+        monkeypatch.setattr(store, "default_template_bytes", lambda _key: _doc_with("{第一版}"))
+        assert store.default_template_markers(key) == ["{第一版}"]
+        monkeypatch.setattr(store, "default_template_bytes", lambda _key: _doc_with("{第二版}"))
+        assert store.default_template_markers(key) == ["{第二版}"]
+
+
 # ───────────────────────── 自动生成占位符 ─────────────────────────
 
 

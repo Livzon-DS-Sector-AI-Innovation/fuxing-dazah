@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState, useMemo } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { App, Card, Row, Col, Select, Input, Upload, Button, Space, Spin, Table, Popconfirm, Modal, Form, DatePicker, InputNumber, Tooltip } from 'antd'
 import { UploadOutlined, SearchOutlined, ReloadOutlined, DeleteOutlined, ArrowLeftOutlined, BellOutlined, PlusOutlined } from '@ant-design/icons'
-import { logError } from '@/lib/hr'
+import { logError, sortByTrainingDepartment } from '@/lib/hr'
 import { useDebounce } from '@/hooks/hr'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
@@ -57,7 +57,8 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
       if (!map[key]) map[key] = { dept: item.department, planId: item.plan_id, count: 0, year: item.year }
       map[key].count++
     }
-    return Object.values(map).sort((a, b) => a.dept.localeCompare(b.dept, 'zh'))
+    // 部门计划卡片按培训系统的部门顺序排
+    return sortByTrainingDepartment(Object.values(map), (plan) => plan.dept)
   }, [data])
 
   // 厂级计划单独归类：固定卡片常显，与部门计划分开展示
@@ -351,6 +352,8 @@ function PlanDetailView({ planId }: { planId: string }) {
             <FactoryTrainingClient
               year={planInfo.year}
               embedded
+              // 「通知培训管理员转训」按计划 ID 汇总这份计划的待转训内容
+              planId={planId}
               planItems={items.map((it: any): PlanItemLite => ({
                 id: it.id,
                 month: it.month,

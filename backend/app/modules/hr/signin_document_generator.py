@@ -1,11 +1,18 @@
 """Generate training sign-in sheet (签到表) from marker-based Word template.
 
 Uses the user-maintainable template (markers documented in
-training_template_registry, key ``training_signin_sheet``).  Each page loads a
-fresh copy of the template, fills metadata markers and clones the ``{姓名}``
-template row for every employee; pages are combined into a single .docx with
-page breaks in between.  Header markers ``{页码}`` / ``{总页数}`` are replaced
-with Word PAGE / NUMPAGES fields so multi-page copies keep real page numbers.
+training_template_registry, key ``training_signin_sheet``).  Every employee
+gets a clone of the ``{姓名}`` template row inside the template's one table;
+the rows above it are marked as repeating header rows, so when the table
+outruns a page Word/WPS carry it over themselves and every page opens with
+the training info.  Header markers ``{页码}`` / ``{总页数}`` are replaced
+with Word PAGE / NUMPAGES fields so the pages keep real page numbers.
+
+No page breaks are written.  A full sheet reaches to the last centimetre of
+the page (页眉约 5cm + 表头 5 行 + 15 人), so the empty paragraphs a manual
+break needs at the bottom of the page are the first thing to spill over — and
+the break then pushes the next page's table one page further, leaving a
+blank page in between.
 """
 
 import copy
@@ -13,9 +20,14 @@ from datetime import datetime
 from io import BytesIO
 
 from docx import Document
+from docx.document import Document as DocumentObject
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.shared import Pt
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import (
     clear_unused_markers,
     find_row_index_by_marker,
@@ -25,8 +37,6 @@ from app.modules.hr.docx_markers import (
 )
 from app.modules.hr.schemas import TrainingSignInSheetInput
 from app.modules.hr.template_utils import find_hr_template_bytes
-
-EMPLOYEES_PER_PAGE = 15
 
 # 页眉页码标记（缺失时页码保持模板原样，不影响导出）
 PAGE_MARKER = "{页码}"
@@ -60,10 +70,10 @@ def _dash(text: str | None) -> str:
 
 
 def _fmt_date(d, t_start: str | None, t_end: str | None, label: str) -> str:
-    """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」."""
+    """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」；日期写 2026.12.15."""
     if not d:
         return ""
-    ds = f"{d.year}年{d.month}月{d.day}日"
+    ds = format_doc_date(d)
     if t_start and t_end:
         return f"{label}：{ds} {t_start}—{t_end}"
     if t_start:
@@ -72,14 +82,15 @@ def _fmt_date(d, t_start: str | None, t_end: str | None, label: str) -> str:
 
 
 def _fmt_slot(d: str, t_start: str, t_end: str) -> str:
-    """「日期 起止时间」；没有起止时间（自学）时只写日期."""
+    """「日期 起止时间」；没有起止时间（自学）时只写日期；时段里的 ISO 日期转成 2026.12.15."""
     if not d:
         return ""
+    ds = format_doc_date(d)
     if t_start and t_end:
-        return f"{d} {t_start}—{t_end}"
+        return f"{ds} {t_start}—{t_end}"
     if t_start:
-        return f"{d} {t_start}"
-    return d
+        return f"{ds} {t_start}"
+    return ds
 
 
 def _compute_hours_text(data: TrainingSignInSheetInput) -> str:
@@ -128,14 +139,18 @@ def _compute_date_text(data: TrainingSignInSheetInput) -> str:
     if self_date:
         parts.append(_fmt_date(self_date, self_start, self_end, "自学"))
     date_text = "；".join(parts)
-    return date_text or (str(data.training_date) if data.training_date else "")
+    return date_text or format_doc_date(data.training_date)
 
 
 def _compute_trainee_text(data: TrainingSignInSheetInput) -> str:
     """培训对象（「x部门 + 群体词」，缺省群体词=全体成员，与培训通知同口径；病假/产假人数可省略）。
 
     trainee_group / omit_leave_note 走 getattr：兼容各调用方的本地 Input 类。
+    调用方给了培训对象全文（trainee_target）就原样写，不再拼部门/群体词，也不附病产假。
     """
+    target = (getattr(data, "trainee_target", None) or "").strip()
+    if target:
+        return target
     group = (getattr(data, "trainee_group", None) or "").strip() or "全体成员"
     people = f"「{data.department}」{group}"
     if getattr(data, "omit_leave_note", False):
@@ -196,7 +211,8 @@ def _update_section_header_page_numbers(doc: Document) -> None:
     """把页眉中的 {页码} / {总页数} 标记替换为 Word 页码域；缺失时保持模板原样。"""
     for section in doc.sections:
         header = section.header
-        if header is None:
+        # 模板没有页眉时不访问 paragraphs——python-docx 会就地新建一个空页眉部件
+        if header.is_linked_to_previous:
             continue
         for paragraph in header.paragraphs:
             for run in paragraph.runs:
@@ -208,21 +224,61 @@ def _update_section_header_page_numbers(doc: Document) -> None:
 
 # ─── public API ───
 
-def _build_page_doc(template_bytes: bytes, data: TrainingSignInSheetInput,
-                    names: list[str], *, is_last_page: bool) -> Document:
-    doc = Document(BytesIO(template_bytes))
-    _fill_metadata(doc, data)
+def _mark_header_rows_repeating(table: Table, tpl_idx: int) -> None:
+    """签到行以上的行是表头：标成「标题行重复」，表格自动续页时每页顶部都带培训信息。"""
+    for row in table.rows[:tpl_idx]:
+        tr_pr = row._tr.get_or_add_trPr()
+        if tr_pr.find(qn("w:tblHeader")) is None:
+            tr_pr.insert_element_before(
+                OxmlElement("w:tblHeader"),
+                "w:tblCellSpacing", "w:jc", "w:hidden", "w:ins", "w:del", "w:trPrChange",
+            )
 
-    table = doc.tables[0]
-    _fill_employee_rows(table, names, data.employee_departments, data.department)
 
-    # Remove trainer signature row for non-last pages (it only appears on the final page)
-    if not is_last_page and len(table.rows) > 0:
-        remove_row(table, len(table.rows) - 1)
+def _keep_trainer_row_with_last_employee(table: Table) -> None:
+    """最后一名学员那一行设「与下段同页」：页底放不下时它和培训师签字行一起翻页。"""
+    if len(table.rows) < 2:
+        return
+    last_employee = table.rows[-2]
+    # 合并单元格会重复出现，按格子元素去重
+    for tc in dict.fromkeys(cell._tc for cell in last_employee.cells):
+        for p_el in tc.findall(qn("w:p")):
+            Paragraph(p_el, table).paragraph_format.keep_with_next = True
 
-    _update_section_header_page_numbers(doc)
-    clear_unused_markers(doc)
-    return doc
+
+# 段落里有这些元素就不当空段落处理（图片、域、分页符、分节符都要原样留着）
+_NON_BLANK_TAGS = (
+    qn("w:drawing"), qn("w:pict"), qn("w:object"), qn("w:br"), qn("w:tab"),
+    qn("w:fldChar"), qn("w:fldSimple"), qn("w:instrText"), qn("w:sectPr"),
+)
+
+
+def _collapse_empty_paragraphs_after_table(doc: DocumentObject, table: Table) -> None:
+    """表格后面的空段落压到 1 磅高：表格排到页底时它不会被挤到新的一页，留出一页空白。"""
+    children = list(doc.element.body)
+    for el in children[children.index(table._tbl) + 1:]:
+        if el.tag != qn("w:p"):
+            continue
+        if "".join(t.text or "" for t in el.iter(qn("w:t"))).strip():
+            continue
+        if any(el.find(".//" + tag) is not None for tag in _NON_BLANK_TAGS):
+            continue
+        fmt = Paragraph(el, doc).paragraph_format
+        fmt.space_before = Pt(0)
+        fmt.space_after = Pt(0)
+        fmt.line_spacing = Pt(1)
+        # 不对齐文档网格：否则 1 磅的行会被撑回一整格
+        p_pr = el.get_or_add_pPr()
+        snap = p_pr.find(qn("w:snapToGrid"))
+        if snap is None:
+            snap = OxmlElement("w:snapToGrid")
+            p_pr.insert_element_before(
+                snap, "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents",
+                "w:suppressOverlap", "w:jc", "w:textDirection", "w:textAlignment",
+                "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle", "w:rPr",
+                "w:sectPr", "w:pPrChange",
+            )
+        snap.set(qn("w:val"), "0")
 
 
 def generate_training_sign_in_sheet(
@@ -231,35 +287,27 @@ def generate_training_sign_in_sheet(
 ) -> BytesIO:
     """Generate sign-in sheet from template, matching the preview layout.
 
-    Page 1 is built directly in the template document (preserves header images).
-    Pages 2+ are built in fresh template loads, then their tables are inserted
-    into the output document with page breaks before each.
+    Everyone goes into the template's single table.  No page breaks are
+    written (see module docstring): the rows above ``{姓名}`` repeat on every
+    page and Word/WPS flow the sign-in rows across pages by themselves.
     """
     raw = template_bytes or find_hr_template_bytes("training_signin_sheet")
-    total = len(data.employee_names)
-    total_pages = max(1, (total + EMPLOYEES_PER_PAGE - 1) // EMPLOYEES_PER_PAGE)
+    doc = Document(BytesIO(raw))
+    _fill_metadata(doc, data)
 
-    # Page 1: build directly in template (preserves header with logo)
-    output_doc = _build_page_doc(raw, data, data.employee_names[:EMPLOYEES_PER_PAGE],
-                                 is_last_page=total_pages == 1)
+    table = doc.tables[0]
+    tpl_idx = find_row_index_by_marker(table, NAME_MARKER)
+    _fill_employee_rows(table, data.employee_names, data.employee_departments, data.department)
+    if tpl_idx is not None:
+        _mark_header_rows_repeating(table, tpl_idx)
+        if data.employee_names:
+            _keep_trainer_row_with_last_employee(table)
+    _collapse_empty_paragraphs_after_table(doc, table)
 
-    # Pages 2+: build new tables in fresh template loads, then append with page breaks.
-    for page_idx in range(1, total_pages):
-        start = page_idx * EMPLOYEES_PER_PAGE
-        end = min(start + EMPLOYEES_PER_PAGE, total)
-        page_doc = _build_page_doc(raw, data, data.employee_names[start:end],
-                                   is_last_page=page_idx == total_pages - 1)
-
-        output_doc.add_page_break()
-        body = output_doc.element.body
-        sect_pr = body.find(qn("w:sectPr"))
-        imported = copy.deepcopy(page_doc.tables[0]._tbl)
-        if sect_pr is not None:
-            body.insert(list(body).index(sect_pr), imported)
-        else:
-            body.append(imported)
+    _update_section_header_page_numbers(doc)
+    clear_unused_markers(doc)
 
     buf = BytesIO()
-    output_doc.save(buf)
+    doc.save(buf)
     buf.seek(0)
     return buf

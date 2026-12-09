@@ -8,6 +8,8 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Pt
 
+from app.modules.hr.docx_dates import format_doc_date
+
 
 def generate_assessment_score_sheet(
     training_content: str,
@@ -48,7 +50,8 @@ def generate_assessment_score_sheet(
     # ── 信息行 ──
     info = doc.add_paragraph()
     info.alignment = WD_ALIGN_PARAGRAPH.LEFT
-    info_text = f'培训内容：{training_content}\n培训日期：{training_date}\n培训部门：{department}'
+    # 培训日期是数据格，写 2026.12.08；下方考核人落款行是「年月日」结构，保持中文写法
+    info_text = f'培训内容：{training_content}\n培训日期：{format_doc_date(training_date)}\n培训部门：{department}'
     run = info.add_run(info_text)
     run.font.size = Pt(10.5)
 

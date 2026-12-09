@@ -172,42 +172,43 @@ export async function downloadExamPaper(id: string): Promise<{ base64: string; f
 
 // ─── AI 出题 ───
 
+/**
+ * AI 生成笔试题（单选/判断/多选/填空）。FormData 里除了 file 和各题型数量，
+ * 还可以带 subject（培训主题）、save_to_bank（'false' = 只返回题目不入题库，选题弹窗自己决定存不存）。
+ * 不带 file = 不传材料、按培训主题出题。
+ */
 export async function generateExamQuestions(formData: FormData): Promise<ExamGenerateResponse> {
-  const headers = await getAuthHeaders()
-  delete headers['Content-Type']
-  const res = await fetch(`${API_BASE}/hr/exam/generate`, {
-    method: 'POST',
-    headers,
-    body: formData,
-  })
-  if (!res.ok) {
-    const text = await res.text()
-    throw new Error(`出题失败: ${res.status} ${text}`)
-  }
-  return res.json()
+  return fetchHrApi('/hr/exam/generate', { method: 'POST', body: formData, errorMessage: '出题失败' })
 }
 
-/** AI 问答考核出题（简短问答，不落题库） */
+/** AI 问答考核出题（简短问答，不落题库）；不上传文件时按 FormData 里的 subject 出题 */
 export async function generateQaQuestions(formData: FormData): Promise<{
+  message?: string
   data: { title: string; total_score: number; questions: { type: string; question: string; answer: string; score: number }[] }
 }> {
-  const headers = await getAuthHeaders()
-  delete headers['Content-Type']
-  const res = await fetch(`${API_BASE}/hr/exam/generate-qa`, {
-    method: 'POST',
-    headers,
-    body: formData,
+  return fetchHrApi('/hr/exam/generate-qa', {
+    method: 'POST', body: formData, errorMessage: '问答出题失败',
   })
-  if (!res.ok) {
-    const text = await res.text()
-    throw new Error(`问答出题失败: ${res.status} ${text}`)
-  }
-  return res.json()
 }
 
-/** 问答题目同步到题库 */
+/** 解析上传的题目文件（.docx / .xlsx / .txt），只返回题目供预览修改，不入库 */
+export async function parseQuestionFile(formData: FormData): Promise<{
+  message?: string
+  data: { subject: string; questions: { question: string; answer: string; score: number; type?: string; file_no?: string | null }[] }
+}> {
+  return fetchHrApi('/hr/exam/parse-questions', {
+    method: 'POST', body: formData, errorMessage: '解析题目文件失败',
+  })
+}
+
+/**
+ * 题目同步到题库（同编号 + 同题干不重复入库）。
+ * file_no 传 undefined = 老写法，拿主题当编号（AI 出题页）；传 '' = 不设编号，靠主题检索。
+ * source 是题库里的「来源」（上传 / 手工录入），不传按 AI 生成记。
+ */
 export async function syncQaToBank(payload: {
-  file_no?: string; subject?: string; questions: { question: string; answer: string; score?: number }[]
+  file_no?: string; subject?: string; source?: string
+  questions: { question: string; answer: string; score?: number; options?: { label: string; text: string }[] }[]
 }): Promise<{ data: { inserted: number }; message?: string }> {
   return fetchHrApi('/hr/exam/sync-qa-to-bank', {
     method: 'POST',

@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.employee_sync import bitable_client as bitable
 from app.modules.hr.employee_sync.config import (
+    DEFAULT_WORK_STATUS,
     KEY_APP_TOKEN,
     KEY_DEPARTURE_TABLE_ID,
     KEY_DEPARTURE_TABLE_NAME,
@@ -34,6 +35,7 @@ from app.modules.hr.employee_sync.config import (
     ROSTER_FOLLOW_MODE_NONE,
     ROSTER_INITIAL_FIELDS,
     ROSTER_ORG_REFRESH_FIELDS,
+    ROSTER_WORK_STATUSES,
     TRAINING_ROSTER_FIELDS,
     EmployeeSyncConfig,
     RosterFollowConfig,
@@ -62,6 +64,10 @@ from app.modules.hr.models import (
 )
 from app.modules.hr.repository import EmployeeRepository
 from app.modules.hr.service import EmployeeService
+from app.modules.hr.training_department_order import (
+    sort_by_training_department,
+    training_department_order_sql,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +140,20 @@ _DEPARTURE_DATE_FIELDS: dict[str, str] = {
 
 class SyncInProgressError(Exception):
     """已有一次同步正在执行（手动同步与定时对账共用一把锁）。"""
+
+
+# 名单的非空列（模型 NOT NULL）：有值的不允许清空；库里本来就是空的原样回传不算改动
+ROSTER_REQUIRED_FIELDS: tuple[tuple[str, str], ...] = (
+    ("name", "姓名"), ("department", "体现部门"), ("position", "职位"),
+)
+
+
+class RosterRequiredFieldError(ValueError):
+    """把名单上有值的非空列（姓名/体现部门/职位）清空。"""
+
+
+class RosterInvalidFieldError(ValueError):
+    """名单字段收到允许取值以外的值（员工状态只认 在岗/产假/病假/事假）。"""
 
 
 def config_payload(cfg: EmployeeSyncConfig) -> dict[str, Any]:
@@ -1005,11 +1025,14 @@ class EmployeeSyncService:
     ) -> TrainingRosterProfile:
         """从员工行复制名单初值（新进名单 / 复活时刷新）。
 
-        复制字段 = 白名单 + level（level 不外显，但 report_level 分级依赖它）。
+        复制字段 = 白名单 + level（level 不外显，但 report_level 分级依赖它）；
+        员工状态不在复制之列（档案没有这一列）。
         """
         profile.employee_number = employee.employee_number
         for attr in ROSTER_INITIAL_FIELDS:
             setattr(profile, attr, getattr(employee, attr, None))
+        # 员工状态不复制：新进 / 复活（视为全新进入名单）一律回到默认「在岗」
+        profile.work_status = DEFAULT_WORK_STATUS
         # 名单侧 NOT NULL 兜底：员工行部门/职位/姓名缺失时不至于整轮同步崩掉
         if not profile.department:
             profile.department = "未分类"
@@ -1214,8 +1237,10 @@ class EmployeeSyncService:
             count_stmt = count_stmt.where(cond)
 
         total = (await self.session.execute(count_stmt)).scalar() or 0
+        # 部门按培训系统的部门顺序分组、同一部门内按工号：名单页、下载名单、花名册共用这个顺序
         stmt = stmt.order_by(
-            TrainingRosterProfile.department, TrainingRosterProfile.employee_number,
+            training_department_order_sql(TrainingRosterProfile.department),
+            TrainingRosterProfile.employee_number,
         ).offset((page - 1) * page_size).limit(page_size)
         profiles = (await self.session.execute(stmt)).scalars().all()
         tags_by_employee = await self._roster_tags([p.employee_number for p in profiles])
@@ -1261,6 +1286,38 @@ class EmployeeSyncService:
         )).all()
         return {number: department for number, department in rows}
 
+    async def training_roster_departments(
+        self, *, scoped_departments: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """培训取人用的部门清单：名单上出现过的体现部门（有非离职人员的），按培训顺序排。
+
+        培训管理里「选部门带人」的下拉（培训通知、台账新建、资料下载、SOP 培训…）
+        都取它而不是部门表：受训名单按名单的体现部门取人，部门表里的部门名在名单上
+        可能根本没有（新旧组织架构并存），选了带不出人。
+        返回 [{department, member_count}]（member_count = 该体现部门的非离职人数）。
+        scoped_departments 非空时与名单页同口径（体现部门或实际部门在授权范围内）。
+        """
+        conds = [
+            TrainingRosterProfile.is_deleted.is_(False),
+            TrainingRosterProfile.status != "离职",
+            TrainingRosterProfile.department.isnot(None),
+            TrainingRosterProfile.department != "",
+        ]
+        if scoped_departments is not None:
+            conds.append(or_(
+                TrainingRosterProfile.department.in_(scoped_departments),
+                TrainingRosterProfile.actual_department.in_(scoped_departments),
+            ))
+        rows = (await self.session.execute(
+            select(TrainingRosterProfile.department, func.count().label("member_count"))
+            .where(*conds)
+            .group_by(TrainingRosterProfile.department)
+            .order_by(TrainingRosterProfile.department)
+        )).all()
+        # 顺序用培训系统的部门顺序；不在顺序表里的部门保持名称序排在后面
+        ordered = sort_by_training_department(rows, key=lambda row: row[0])
+        return [{"department": department, "member_count": count} for department, count in ordered]
+
     async def _roster_tags(self, employee_numbers: list[str]) -> dict[str, list[str]]:
         """名单在页人员的分类标签，一次 IN 查询带回（页面不再逐行补查）。
 
@@ -1289,6 +1346,8 @@ class EmployeeSyncService:
         """编辑名单条目（工号不可改；仅接受白名单字段）。
 
         scoped_departments 非空时校验条目部门在授权范围内（越权 403）。
+        清空有值的非空列（姓名/体现部门/职位）抛 RosterRequiredFieldError；
+        员工状态取值不合法抛 RosterInvalidFieldError。
         """
         profile = (await self.session.execute(
             select(TrainingRosterProfile).where(
@@ -1319,6 +1378,23 @@ class EmployeeSyncService:
             - set(follow_cfg.fields_for(employee_number, employee_department))
         )
         applied = {key: value for key, value in data.items() if key in allowed}
+        # 非空列收到空值（前端把空串转成 null，直接写库会 NotNullViolation）：
+        # 库里有值 → 拒绝清空；库里本来就是空（进名单时档案缺职位，_copy_roster_initial
+        # 兜底写了空串，如未分类人员）→ 编辑弹窗整行回传时不算改动，跳过即可——
+        # 否则这些人改任何字段都会被「职位不能为空」拦下
+        for key, label in ROSTER_REQUIRED_FIELDS:
+            if key not in applied or str(applied[key] or "").strip():
+                continue
+            if str(getattr(profile, key) or "").strip():
+                raise RosterRequiredFieldError(f"{label}不能为空")
+            del applied[key]
+        # 员工状态只认 在岗/产假/病假/事假，也不能为空（NOT NULL 列）
+        if "work_status" in applied and applied["work_status"] not in ROSTER_WORK_STATUSES:
+            value = applied["work_status"]
+            raise RosterInvalidFieldError(
+                "员工状态不能为空" if not str(value or "").strip()
+                else f"未知的员工状态：{value}（只支持：{'、'.join(ROSTER_WORK_STATUSES)}）"
+            )
         # 写入的新部门值也必须在授权范围内，防止把人员改到未授权部门
         if scoped_departments is not None:
             for key in ("department", "actual_department"):

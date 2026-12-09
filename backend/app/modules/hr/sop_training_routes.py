@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.training_department_order import training_department_order_sql
 
 logger = logging.getLogger(__name__)
 
@@ -1143,6 +1144,10 @@ async def batch_generate_materials(
     )).scalars().all()
     if not rows:
         raise HTTPException(404, "记录不存在")
+    # IN 查询不保证返回顺序：按勾选传来的顺序排，多条标签拼出的培训对象
+    # （「班组长、操作工」）和并列的培训内容才每次生成都一样
+    _picked_order = {entry_id: i for i, entry_id in enumerate(entry_ids)}
+    rows = sorted(rows, key=lambda e: _picked_order.get(e.id, len(_picked_order)))
     # 数据范围：逐条校验（防止受限用户导出其他部门员工名单）
     for row in rows:
         _ensure_entry_in_scope(hr_scope, row)
@@ -1454,8 +1459,11 @@ async def export_sop_entries(
         stmt = stmt.where(SopTrainingEntry.record_id == record_id)
     if status:
         stmt = stmt.where(SopTrainingEntry.status == status)
+    # 导出的清单按部门分组：部门用培训系统的部门顺序
     rows = (await session.execute(
-        stmt.order_by(SopTrainingEntry.department, SopTrainingEntry.created_at)
+        stmt.order_by(
+            training_department_order_sql(SopTrainingEntry.department), SopTrainingEntry.created_at
+        )
     )).scalars().all()
     record_map = await _records_by_ids(session, [e.record_id for e in rows if e.record_id])
 

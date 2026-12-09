@@ -224,6 +224,7 @@ class TrainingSignInSheetInput(BaseModel):
     sick_count: int | None = Field(None, description="病假人数（无则0，后端自动统计）")
     maternity_count: int | None = Field(None, description="产假人数（无则0，后端自动统计）")
     trainee_group: str | None = Field(None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
+    trainee_target: str | None = Field(None, max_length=512, description="培训对象全文（提供时原样写入，不拼部门/群体词、不附人数和病产假；厂级一级培训用）")
     omit_leave_note: bool = Field(False, description="省略「（病假x人、产假y人除外）」附注（按标签选人时该口径为全部门统计，不适用）")
     remarks: str | None = Field(None, max_length=512, description="备注")
 
@@ -248,6 +249,7 @@ class TrainingNotificationInput(BaseModel):
     content: str | None = Field(None, max_length=512, description="培训内容")
     trainee_names: list[str] = Field(default_factory=list, description="培训人员姓名列表")
     employee_numbers: list[str] | None = Field(None, description="培训人员工号列表（提供时病假/产假按名单统计，厂级一级名单场景使用）")
+    trainee_target: str | None = Field(None, max_length=512, description="培训对象全文（提供时原样写入，不拼部门/群体词、不附人数和病产假；厂级一级培训用）")
     sick_count: int | None = Field(None, description="病假人数（无则0，后端自动统计）")
     maternity_count: int | None = Field(None, description="产假人数（无则0，后端自动统计）")
     trainee_group: str | None = Field(None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")

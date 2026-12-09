@@ -9,9 +9,9 @@ import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
   createSopTrainingRecord,
-  fetchDepartmentsAction,
   fetchQuestionBankCounts,
   fetchSopDeptTrainers,
+  fetchTrainingRosterDepartments,
   updateSopTrainingRecord,
 } from '@/actions/hr'
 import { useUnsavedConfirm } from '@/hooks/hr'
@@ -179,12 +179,13 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
     return raw && !COMPLETE_RE.test(raw) ? raw : null
   }, [editing])
 
+  // 受训部门选项 = 培训人员名单上的体现部门：二级表按名单的体现部门带人，部门表里的部门名选了带不出人
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       try {
-        const r = await fetchDepartmentsAction({ page_size: 100 })
-        if (!cancelled) setDeptOptions((r.data || []).map((d) => ({ label: d.name, value: d.name })))
+        const r = await fetchTrainingRosterDepartments()
+        if (!cancelled) setDeptOptions((r.data || []).map((d) => ({ label: d.department, value: d.department })))
       } catch {
         if (!cancelled) message.error('加载部门列表失败')
       }

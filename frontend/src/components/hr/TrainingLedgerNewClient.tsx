@@ -4,12 +4,13 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { App, Button, Card, Form, Select, Spin } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
-import { fetchDepartmentsAction, createTrainingLedgerPage, fetchAllTrainingRoster, type TrainingRosterRow } from '@/actions/hr'
+import { createTrainingLedgerPage, fetchAllTrainingRoster, fetchTrainingRosterDepartments, type TrainingRosterRow } from '@/actions/hr'
 
 export default function TrainingLedgerNewClient() {
   const { message } = App.useApp()
   const router = useRouter()
   const [form] = Form.useForm()
+  // 部门选项 = 培训人员名单上的体现部门（人员按名单的体现部门带出，不取部门表）
   const [departments, setDepartments] = useState<string[]>([])
   const [employees, setEmployees] = useState<TrainingRosterRow[]>([])
   const [loading, setLoading] = useState(false)
@@ -18,10 +19,9 @@ export default function TrainingLedgerNewClient() {
 
   useEffect(() => {
     setLoading(true)
-    fetchDepartmentsAction({ page_size: 200 })
+    fetchTrainingRosterDepartments()
       .then((res) => {
-        const names = (res.data || []).map((d: any) => d.name)
-        setDepartments(names)
+        setDepartments((res.data || []).map((d) => d.department))
       })
       .catch(() => message.error('加载部门列表失败'))
       .finally(() => setLoading(false))

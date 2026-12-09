@@ -170,7 +170,8 @@ def _generate_local(content: dict[str, Any], config: dict[str, Any] | None = Non
     return result
 
 
-def _build_prompt(full_text: str, bold_texts: list[str], config: dict[str, Any] | None = None) -> str:
+def _requirements(config: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+    """试卷的题型题数要求与 JSON 输出格式片段；带材料、只给主题两种出题共用。"""
     if config:
         choice_count = config.get("choice_count", 5)
         tf_count = config.get("true_false_count", 5)
@@ -178,10 +179,6 @@ def _build_prompt(full_text: str, bold_texts: list[str], config: dict[str, Any] 
         fill_count = config.get("fill_blank_count", 0)
     else:
         choice_count, tf_count, multi_count, fill_count = 5, 5, 0, 0
-
-    bold_hint = ""
-    if bold_texts:
-        bold_hint = "\n\n【重点关注】以下内容在原文件中被加粗标记，请优先作为考点出题：\n" + "\n".join(f"  - {t}" for t in bold_texts[:20])
 
     reqs = []
     if choice_count > 0:
@@ -192,10 +189,6 @@ def _build_prompt(full_text: str, bold_texts: list[str], config: dict[str, Any] 
         reqs.append(f"出 {multi_count} 道多选题（4 选项，有 2-3 个正确答案）")
     if fill_count > 0:
         reqs.append(f"出 {fill_count} 道填空题（将关键知识点挖空，question 中用______表示空位，question 里不能出现答案）")
-    reqs.append("题目必须严格基于材料内容，禁止编造材料中不存在的知识点")
-    reqs.append("题目应覆盖材料关键知识点，加粗内容优先作为考点")
-    reqs.append("干扰选项要合理、有区分度，正确答案在各选项间均匀分布，不要固定为 A")
-    reqs.append("严格按 JSON 格式输出，不要输出 JSON 以外的内容")
 
     json_parts = []
     if choice_count > 0:
@@ -206,6 +199,29 @@ def _build_prompt(full_text: str, bold_texts: list[str], config: dict[str, Any] 
         json_parts.append('"multi_choice_questions": [{"question":"...","options":[{"label":"A","text":"..."},...],"answer":"A,B"}]')
     if fill_count > 0:
         json_parts.append('"fill_blank_questions": [{"question":"...","answer":"关键词"}]')
+    return reqs, json_parts
+
+
+# 出题的通用规则，两种出题方式都带
+_COMMON_RULES = [
+    "干扰选项要合理、有区分度，正确答案在各选项间均匀分布，不要固定为 A",
+    "严格按 JSON 格式输出，不要输出 JSON 以外的内容",
+]
+
+
+def _build_prompt(full_text: str, bold_texts: list[str], config: dict[str, Any] | None = None) -> str:
+    count_reqs, json_parts = _requirements(config)
+
+    bold_hint = ""
+    if bold_texts:
+        bold_hint = "\n\n【重点关注】以下内容在原文件中被加粗标记，请优先作为考点出题：\n" + "\n".join(f"  - {t}" for t in bold_texts[:20])
+
+    reqs = [
+        *count_reqs,
+        "题目必须严格基于材料内容，禁止编造材料中不存在的知识点",
+        "题目应覆盖材料关键知识点，加粗内容优先作为考点",
+        *_COMMON_RULES,
+    ]
 
     return f"""你是培训考核出题老师。根据以下材料生成试卷。
 
@@ -215,6 +231,24 @@ def _build_prompt(full_text: str, bold_texts: list[str], config: dict[str, Any] 
 
 材料：
 {full_text[:8000]}{bold_hint}"""
+
+
+def _build_topic_prompt(subject: str, config: dict[str, Any] | None = None) -> str:
+    """不传材料、只给培训主题出题的提示词：出该主题下的通用知识，没法基于公司内部文件。"""
+    count_reqs, json_parts = _requirements(config)
+    reqs = [
+        *count_reqs,
+        "题目考查该主题下一线员工应知应会的通用知识、法规要求和岗位常规做法",
+        "没有培训材料，不要编造公司内部规定；数字、期限等具体参数必须是有公认依据的，拿不准就不要出",
+        *_COMMON_RULES,
+    ]
+    return f"""你是药厂（原料药，GMP 体系）培训考核出题老师。请围绕培训主题生成试卷。
+
+要求：{'; '.join(reqs)}
+
+输出格式：{{ {', '.join(json_parts)} }}
+
+培训主题：{subject or '培训考核'}"""
 
 
 def _expected_counts(config: dict[str, Any] | None) -> dict[str, int]:
@@ -285,11 +319,16 @@ def _validate_exam(result: dict[str, Any], config: dict[str, Any] | None) -> Exa
     return validated
 
 
-async def _generate_via_ai(content: dict[str, Any], config: dict[str, Any] | None = None) -> ExamQuestions:
-    """在线模式：调用大模型基于培训材料生成试卷。"""
+async def _generate_via_ai(
+    content: dict[str, Any] | None, config: dict[str, Any] | None = None, subject: str = ""
+) -> ExamQuestions:
+    """在线模式：调用大模型生成试卷。content 为 None = 不传材料，只按培训主题出题。"""
     from app.modules.hr.ai_service import AiChatService
 
-    prompt = _build_prompt(content["full_text"], content["bold_texts"], config)
+    if content is not None:
+        prompt = _build_prompt(content["full_text"], content["bold_texts"], config)
+    else:
+        prompt = _build_topic_prompt(subject, config)
     result = await AiChatService.call_json(
         prompt,
         system_prompt="你是培训考核出题老师。严格基于给定材料出题，只输出合法 JSON。",
@@ -304,21 +343,36 @@ async def _generate_via_ai(content: dict[str, Any], config: dict[str, Any] | Non
     return validated
 
 
-async def generate_exam(file_bytes: bytes, filename: str, config: dict[str, Any] | None = None) -> ExamQuestions:
-    """Generate exam questions. 配置了 HR_AI_API_KEY 时优先走大模型出题，失败自动降级到本地规则模式。"""
-    content = _parse_file(file_bytes, filename)
-    if not content["full_text"].strip():
+async def generate_exam(
+    file_bytes: bytes | None,
+    filename: str = "",
+    config: dict[str, Any] | None = None,
+    *,
+    subject: str = "",
+) -> ExamQuestions:
+    """Generate exam questions. 配置了 HR_AI_API_KEY 时优先走大模型出题，失败自动降级到本地规则模式。
+
+    file_bytes 为 None = 不传材料、只按培训主题出题（出的是该主题的通用知识，要人工核对）：
+    没有材料就没法本地规则兜底，AI 出不了题直接报错。传了文件但读不出文字仍是「未检测到文本内容」。
+    """
+    content = _parse_file(file_bytes, filename) if file_bytes is not None else None
+    if content is not None and not content["full_text"].strip():
         raise ValueError("文件中未检测到文本内容")
 
     result: ExamQuestions | None = None
     degraded = False
     if hr_config.HR_AI_API_KEY:
         try:
-            result = await _generate_via_ai(content, config)
+            result = await _generate_via_ai(content, config, subject=subject)
         except Exception:
+            if content is None:
+                logger.exception("按主题 AI 出题失败")
+                raise ValueError("AI 出题失败，请稍后重试；或上传培训材料后再出题") from None
             logger.exception("AI 出题失败，降级为本地规则出题")
             degraded = True
     if result is None:
+        if content is None:
+            raise ValueError("服务端未配置 HR_AI_API_KEY，无法按主题出题；请上传培训材料")
         degraded = True
         result = _generate_local(content, config)
 
@@ -333,22 +387,33 @@ async def generate_exam(file_bytes: bytes, filename: str, config: dict[str, Any]
 
 
 async def generate_qa_via_ai(
-    file_bytes: bytes,
-    filename: str,
+    file_bytes: bytes | None,
+    filename: str = "",
     subject: str = "",
     question_count: int = 4,
 ) -> dict[str, Any]:
     """AI 问答考核出题：简短题目 + 简短答案。
 
+    file_bytes 为 None = 不传材料、只按培训主题出题（通用知识，要人工核对）。
     不落题库——由前端「同步到题库大全」按钮显式调用 sync 接口入库。
     """
     from app.modules.hr.ai_service import AiChatService
 
-    content = _parse_file(file_bytes, filename)
-    text = content["full_text"].strip()
-    if not text:
-        raise ValueError("文件中未检测到文本内容")
-    text = text[:8000]
+    if file_bytes is not None:
+        content = _parse_file(file_bytes, filename)
+        text = content["full_text"].strip()
+        if not text:
+            raise ValueError("文件中未检测到文本内容")
+        material_block = f"培训材料：\n{text[:8000]}"
+        basis = "题目必须基于材料内容，不要编造"
+    else:
+        if not (subject or "").strip():
+            raise ValueError("不上传材料时请填写培训主题")
+        material_block = "（没有培训材料）"
+        basis = (
+            "没有培训材料：题目考查该主题下一线员工应知应会的通用知识、法规要求和岗位常规做法，"
+            "不要编造公司内部规定；数字、期限等具体参数必须是有公认依据的，拿不准就不要出"
+        )
     if not hr_config.HR_AI_API_KEY:
         raise ValueError("服务端未配置 HR_AI_API_KEY，无法生成问答题目")
 
@@ -358,7 +423,7 @@ async def generate_qa_via_ai(
 1. 题目简短精炼，10-20字以内，直接问操作要点或关键知识
 2. 答案简洁明了，15字以内，一句话说清
 3. 每题10分，总计{question_count * 10}分
-4. 题目必须基于材料内容，不要编造
+4. {basis}
 
 请以JSON格式返回：
 {{
@@ -370,8 +435,7 @@ async def generate_qa_via_ai(
 }}
 
 培训主题：{subject or "培训考核"}
-培训材料：
-{text}"""
+{material_block}"""
 
     service = AiChatService(
         api_key=hr_config.HR_AI_API_KEY,
@@ -409,11 +473,14 @@ async def save_questions_to_bank(
     """把出题结果写入共享题库（question_bank），后续考核矩阵/题库选题可复用。
 
     选择题把选项并入题干多行文本，保证题库详情信息完整。
-    按 (file_no, question) 去重：同一材料重复出题不重复入库。
+    按 (file_no, question) 去重：同一材料重复出题不重复入库。file_no 为空（年度计划这类
+    没有 SOP 编号的培训）按空值比对，不能写成 `file_no = :fn`——空值永远比不相等，会重复入库。
     """
     from sqlalchemy import text
 
     inserted = 0
+    # 没有编号的存 NULL（不存空串）：题库列表里显示为空，去重按空值比对
+    number: str | None = (file_no or "").strip() or None
     for q in questions:
         question = str(q.get("question") or "").strip()
         if not question:
@@ -430,9 +497,9 @@ async def save_questions_to_bank(
         dup = (await session.execute(
             text(
                 "SELECT 1 FROM hr.question_bank "
-                "WHERE file_no = :fn AND question = :q AND is_deleted = false LIMIT 1"
+                "WHERE file_no IS NOT DISTINCT FROM :fn AND question = :q AND is_deleted = false LIMIT 1"
             ),
-            {"fn": file_no, "q": question},
+            {"fn": number, "q": question},
         )).first()
         if dup:
             continue
@@ -444,7 +511,7 @@ async def save_questions_to_bank(
                 "VALUES (gen_random_uuid(), :fn, :q, :a, :s, :src, :sub)"
             ),
             {
-                "fn": file_no,
+                "fn": number,
                 "q": question,
                 "a": str(q.get("answer") or ""),
                 "s": score,

@@ -45,3 +45,9 @@ export {
   OFFBOARDING_CASE_TYPE_OPTIONS,
 } from './status-color'
 export { formatDateTime } from './format'
+export {
+  TRAINING_DEPARTMENT_ORDER,
+  sortByTrainingDepartment,
+  sortTrainingDepartments,
+  trainingDepartmentRank,
+} from './departmentOrder'

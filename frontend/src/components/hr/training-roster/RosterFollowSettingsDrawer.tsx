@@ -17,6 +17,7 @@ import {
   fetchTrainingRosterFollowConfig,
   saveTrainingRosterFollowConfig,
 } from '@/actions/hr'
+import { sortByTrainingDepartment } from '@/lib/hr'
 import type { TrainingRosterRow } from '@/actions/hr'
 import { useDebouncedCallback, useUnsavedConfirm } from '@/hooks/hr'
 import type {
@@ -154,9 +155,11 @@ export default function RosterFollowSettingsDrawer({
     const counts = new Map<string, number>()
     config?.departments.forEach((d) => counts.set(d.name, d.count))
     config?.department_exceptions.forEach((d) => counts.set(d.department, d.count))
-    return [...counts]
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name))
+    // 部门例外下拉按培训系统的部门顺序排
+    return sortByTrainingDepartment(
+      [...counts].map(([name, count]) => ({ name, count })),
+      (department) => department.name,
+    )
   }, [config])
   const deptNames = useMemo(() => new Set(deptRules.map((d) => d.department)), [deptRules])
   const deptOptions = allDepartments

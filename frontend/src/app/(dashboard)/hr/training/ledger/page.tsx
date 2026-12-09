@@ -3,7 +3,7 @@ import { Spin } from 'antd'
 import TrainingLedgerClient from '@/components/hr/TrainingLedgerClient'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
-import { fetchEmployeeByNumberAction } from '@/actions/hr'
+import { fetchTrainingLedgerPerson } from '@/actions/hr'
 
 interface PageProps {
   searchParams: Promise<{
@@ -15,10 +15,11 @@ export default async function TrainingLedgerPage({ searchParams }: PageProps) {
   const params = await searchParams
   const employeeNumber = params.employee_number
 
+  // 页头姓名取培训人员名单（与台账表头、导出同一份数据）
   let employeeName: string | null = null
   if (employeeNumber) {
     try {
-      const res = await fetchEmployeeByNumberAction(employeeNumber)
+      const res = await fetchTrainingLedgerPerson(employeeNumber)
       employeeName = res.data?.name || null
     } catch {
       employeeName = null

@@ -7,8 +7,9 @@ from typing import Any
 from dateutil.relativedelta import relativedelta
 from docx import Document
 
-from app.modules.hr.models import Employee
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
+from app.modules.hr.training_person import TrainingPerson
 
 
 def _replace_all(doc, placeholders: dict[str, str]) -> None:
@@ -27,20 +28,23 @@ def _replace_all(doc, placeholders: dict[str, str]) -> None:
 
 
 def _calc_probation_date(hire_date: date) -> str:
-    return str(hire_date + relativedelta(months=3, days=-1))
+    return format_doc_date(hire_date + relativedelta(months=3, days=-1))
 
 
 def generate_onboarding_training_record(
-    employee: Employee,
+    employee: TrainingPerson,
     training_items: list[dict[str, Any]] | None = None,
     template_bytes: bytes | None = None,
 ) -> BytesIO:
-    """新员工培训记录 — 使用新模板（含年龄、转正日期等占位符）。"""
+    """新员工培训记录 — 使用新模板（含年龄、转正日期等占位符）。
+
+    人员信息来自培训人员名单（性别 / 出生年按工号回查档案补齐）。
+    """
     raw = template_bytes or find_hr_template_bytes("training_record")
     doc = Document(BytesIO(raw))
 
     hire_d = employee.hire_date
-    hire_str = str(hire_d) if hire_d else ""
+    hire_str = format_doc_date(hire_d)
     # 年龄列已下线：按出生年份算近似年龄（新员工记录口径足够）
     age_val = date.today().year - employee.birth_year if employee.birth_year else None
     # 先替换双括号公式（避免 {入职日期} 被先替换掉）
@@ -60,7 +64,7 @@ def generate_onboarding_training_record(
     return buf
 
 
-async def _get_position_training(employee) -> tuple[list[str], list[str]]:
+async def _get_position_training(employee: TrainingPerson) -> tuple[list[str], list[str]]:
     """获取员工岗位关联的培训科目及培训师。返回 (培训内容列表, 培训师列表)。"""
     from sqlalchemy import select
 
@@ -83,7 +87,7 @@ async def _get_position_training(employee) -> tuple[list[str], list[str]]:
     return contents, trainers
 
 
-async def generate_onboarding_certificate(employee: Employee) -> BytesIO:
+async def generate_onboarding_certificate(employee: TrainingPerson) -> BytesIO:
     """上岗证 — 培训内容从岗位培训表自动填充。"""
     from app.core.database import async_session_factory
     from app.modules.hr.training_template_store import load_training_template_bytes

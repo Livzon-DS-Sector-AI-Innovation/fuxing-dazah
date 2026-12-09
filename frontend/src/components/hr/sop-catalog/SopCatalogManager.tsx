@@ -9,6 +9,7 @@ import {
 import {
   deleteSopItem, fetchAllSopCatalog, fetchPositions, fetchTrainingDepartmentOptions, uploadSopCatalog,
 } from '@/actions/hr'
+import { sortTrainingDepartments } from '@/lib/hr'
 import { useHasPermission } from '@/hooks/hr'
 import type { PositionOption, SopCatalogItem } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
@@ -17,7 +18,7 @@ import SopGroupList from './SopGroupList'
 import SopItemFormModal, { type CreatedSopItem } from './SopItemFormModal'
 import SopSearchTable from './SopSearchTable'
 import {
-  buildSections, byName, errText, groupKey, itemMatches, sortForSearch, type SopGroup,
+  buildSections, errText, groupKey, itemMatches, sortForSearch, type SopGroup,
 } from './sopGroups'
 import styles from './sop-catalog.module.css'
 
@@ -129,7 +130,7 @@ export default function SopCatalogManager() {
       } else {
         const known = new Set<string>()
         for (const item of list) if (item.department) known.add(item.department)
-        setDepartments([...known].sort(byName))
+        setDepartments(sortTrainingDepartments(known))
       }
       setPositions(posRes.status === 'fulfilled' ? posRes.value : [])
       setLoadFailed(false)
@@ -139,14 +140,11 @@ export default function SopCatalogManager() {
     // retryTick：点「重试」时加一，重新走一遍
   }, [retryTick])
 
-  // 导航与新增弹窗的部门下拉共用这个顺序：接口给的顺序在前，只出现在目录里的部门名排在后面
-  const orderedDepts = useMemo(() => {
-    const known = new Set(departments)
-    const extra = [...new Set(items.map((item) => item.department).filter((d): d is string => !!d))]
-      .filter((name) => !known.has(name))
-      .sort(byName)
-    return [...departments, ...extra]
-  }, [departments, items])
+  // 导航与新增弹窗的部门下拉共用这个顺序：培训系统的部门顺序，只出现在目录里、部门选项里没有的部门名排在后面
+  const orderedDepts = useMemo(
+    () => sortTrainingDepartments([...departments, ...items.map((item) => item.department)]),
+    [departments, items],
+  )
 
   const deptCounts = useMemo(() => {
     const counts = new Map<string, number>()

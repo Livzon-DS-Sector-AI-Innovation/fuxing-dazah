@@ -4,11 +4,11 @@ from copy import deepcopy
 from datetime import date
 from io import BytesIO
 from typing import Any
-from uuid import UUID
 
 from docx import Document
 from docx.oxml.ns import qn
 
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 
@@ -78,10 +78,11 @@ def generate_prejob_training_plan(
     doc = Document(BytesIO(raw))
 
     def s(val) -> str:
+        """文档里的文本值；日期写 2026.12.01，其余原样。"""
+        if isinstance(val, date):
+            return format_doc_date(val)
         if val is None:
             return ""
-        if isinstance(val, (date, UUID)):
-            return str(val)
         return str(val)
 
     employee_map = {
@@ -182,7 +183,7 @@ def _fill_training_table(doc: Document, items: list[dict[str, str]]) -> None:
         if category_cell is not None:
             _set_cell_text(new_cells[category_cell], item.get("training_category", ""))
         if date_cell is not None:
-            _set_cell_text(new_cells[date_cell], item.get("plan_date", "") or "")
+            _set_cell_text(new_cells[date_cell], format_doc_date(item.get("plan_date")))
         if trainer_cell is not None:
             _set_cell_text(new_cells[trainer_cell], item.get("trainer", "") or "")
         if method_cell is not None:

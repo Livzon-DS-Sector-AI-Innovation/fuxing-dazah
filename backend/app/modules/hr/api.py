@@ -1,12 +1,12 @@
 import json
 from datetime import date
 from io import BytesIO
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from fastapi import Body, Depends, Form, HTTPException, Query, Response, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from pydantic import BaseModel, Field
@@ -54,6 +54,10 @@ from app.modules.hr.notification_document_generator import (
 from app.modules.hr.prejob_document_generator import generate_prejob_training_plan
 from app.modules.hr.repository import PerformanceEvaluationRepository
 from app.modules.hr.training_template_store import render_training_document
+from app.modules.hr.training_department_order import (
+    sort_training_departments,
+    training_department_order_sql,
+)
 from app.modules.hr.schemas import (
     AnnualTrainingPlanCreate,
     AnnualTrainingPlanItemBatchUpdate,
@@ -117,6 +121,10 @@ from app.modules.hr.user_department_access_routes import router as uda_router
 from app.shared.module_api import create_module_router
 from app.shared.module_registry import MODULES_BY_CODE
 from app.shared.schemas import PageParams
+
+if TYPE_CHECKING:
+    # 只作类型注解；运行时在函数里局部导入，和模块内其它取人调用点一致
+    from app.modules.hr.training_person import TrainingPerson
 
 router = create_module_router(
     MODULES_BY_CODE["hr"],
@@ -468,18 +476,23 @@ async def download_roster(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """按部门下载员工花名册 Excel。"""
-    from app.modules.hr.models import Employee
+    """按部门下载员工花名册（Word）。
+
+    数据源是培训人员名单（脱敏表）：人员与体现部门都取名单，部门口径与培训
+    通知/签到表一致（只认体现部门）。名单里没有性别，按工号回查员工档案补上。
+    「备注」列写名单上的员工状态（在岗/产假/病假/事假）。
+    """
     from app.modules.hr.roster_generator import generate_roster_sync
-    department = hr_scope.resolve_export_department(department)
-    r = await session.execute(
-        select(Employee).where(Employee.is_deleted == False, Employee.status != "离职").order_by(Employee.department, Employee.employee_number)
-    )
-    employees = [(e.name, e.department, e.gender or "", e.education or "", e.hire_date, e.status) for e in r.scalars().all()]
-    if department:
-        employees = [e for e in employees if e[1] == department]
-    elif not hr_scope.is_unrestricted and hr_scope.scoped_departments:
-        employees = [e for e in employees if e[1] in hr_scope.scoped_departments]
+    from app.modules.hr.training_person import load_export_people
+
+    people, department = await load_export_people(session, hr_scope, department)
+    employees = [
+        (
+            p.name, p.department, p.gender,
+            p.education or "", p.hire_date, p.work_status,
+        )
+        for p in people
+    ]
     buffer = await render_training_document(
         session, "roster",
         lambda tb: generate_roster_sync(employees, department, template_bytes=tb),
@@ -498,37 +511,35 @@ async def download_training_registration(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """按部门下载个人培训登记表，整个部门合并为一个 docx 文件。"""
-    from app.modules.hr.models import Employee
+    """按部门下载个人培训登记表，整个部门合并为一个 docx 文件。
+
+    数据源是培训人员名单：人员、体现部门、体现岗位、职称、学历、毕业时间、入职日期都取名单
+    （与花名册、培训通知同口径）；性别 / 毕业院校 / 专业名单里没有，按工号回查员工档案补上。
+    """
+    from app.modules.hr.training_person import load_export_people
     from app.modules.hr.training_registration_generator import (
         generate_training_registration_sync,
     )
 
-    department = hr_scope.resolve_export_department(department)
-    stmt = select(Employee).where(
-        Employee.is_deleted == False,
-        Employee.status != "离职",
-    ).order_by(Employee.department, Employee.employee_number)
-    if department:
-        stmt = stmt.where(Employee.department == department)
-    elif not hr_scope.is_unrestricted and hr_scope.scoped_departments:
-        stmt = stmt.where(Employee.department.in_(hr_scope.scoped_departments))
-
-    r = await session.execute(stmt)
-    records = []
-    for e in r.scalars().all():
-        records.append({
-            "姓名": e.name or "",
-            "性别": e.gender or "",
-            "体现部门": e.department or "",
-            "体现岗位": e.position or e.job_category or "未设置",
-            "学历": e.education or "",
-            "毕业院校": e.school or "",
-            "专业": e.major or "",
-            "证书": "",
-            "毕业时间": str(e.graduation_date) if e.graduation_date else "",
-            "入职日期": str(e.hire_date) if e.hire_date else "",
-        })
+    people, department = await load_export_people(session, hr_scope, department)
+    if not people:
+        # 一个人都没有时模板的 {姓名}/{体现部门} 占位符会原样露出来：直接点名，不给一页空模板
+        raise HTTPException(404, f"「{department or '全部'}」在培训人员名单中没有在职人员")
+    records = [
+        {
+            "姓名": p.name or "",
+            "性别": p.gender,
+            "体现部门": p.department or "",
+            "体现岗位": p.position or p.job_category or "未设置",
+            "学历": p.education or "",
+            "毕业院校": p.school or "",
+            "专业": p.major or "",
+            "证书": p.qualification_text,  # 模板这一栏的标题是「职 称」：取名单的职称／职业资格
+            "毕业时间": str(p.graduation_date) if p.graduation_date else "",
+            "入职日期": str(p.hire_date) if p.hire_date else "",
+        }
+        for p in people
+    ]
 
     buffer = await render_training_document(
         session, "training_registration",
@@ -550,12 +561,13 @@ async def training_candidates(
     service: OnboardingRecordService = Depends(get_onboarding_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """入职培训下拉候选：与入职台账列表同源（员工档案 + 在职=非离职）。
+    """入职培训下拉候选：培训人员名单上的非离职人员（数据源是名单，体现部门也取名单）。
 
-    已完成入职培训（培训台账存在入职培训记录表导出写入的记录）的员工默认不返回。
-    转岗/晋升等职位变动后需重新培训：异动员工只有异动生效日期之后的完成记录
+    已完成入职培训（培训台账存在入职培训记录表导出写入的记录）的人员默认不返回。
+    转岗/晋升等职位变动后需重新培训：异动人员只有异动生效日期之后的完成记录
     才算完成，否则自动重新进入待培训名单；year 命中入职年份或最近异动年份。
     transfers 按生效日期降序，[0] 即最近一次异动。
+    毕业院校名单里没有，按工号回查员工档案补上。
     """
     candidates, transfer_map = await service.list_training_candidates(
         hr_scope=hr_scope,
@@ -565,25 +577,26 @@ async def training_candidates(
     )
     # 来源标签与入职台账列表同口径：按工号取入职台账记录的 source
     sources = await service.ledger_sources(
-        [e.employee_number for e, _ in candidates if e.employee_number]
+        [p.employee_number for p, _ in candidates if p.employee_number]
     )
     return success_response(data=[
         {
-            "id": str(e.id),
-            "employee_number": e.employee_number,
-            "name": e.name,
-            "department": e.department,
-            "position": e.position,
-            "hire_date": str(e.hire_date) if e.hire_date else None,
-            "education": e.education,
-            "school": e.school,
-            "graduation_date": str(e.graduation_date) if e.graduation_date else None,
-            "source": sources.get(e.employee_number) or "新入职",
-            "transfers": transfer_map.get(e.employee_number, []),
-            "employee_id": str(e.id),
+            # 旧入口按员工档案主键导出，保留；档案里查不到时退回工号
+            "id": str(p.id) if p.id else p.employee_number,
+            "employee_number": p.employee_number,
+            "name": p.name,
+            "department": p.department,
+            "position": p.position,
+            "hire_date": str(p.hire_date) if p.hire_date else None,
+            "education": p.education,
+            "school": p.school,
+            "graduation_date": str(p.graduation_date) if p.graduation_date else None,
+            "source": sources.get(p.employee_number) or "新入职",
+            "transfers": transfer_map.get(p.employee_number, []),
+            "employee_id": str(p.id) if p.id else None,
             "prejob_completed": completed,
         }
-        for e, completed in candidates
+        for p, completed in candidates
     ])
 
 
@@ -1511,25 +1524,37 @@ async def delete_employee(
     return success_response(message="员工删除成功")
 
 
+async def _require_training_person(
+    session: AsyncSession, hr_scope: HrAccessContext, employee_number: str,
+) -> "TrainingPerson":
+    """培训文档的取人：培训人员名单上没有这个工号 = 培训数据里没有这个人（不回落员工档案）。"""
+    from app.modules.hr.training_person import (
+        ensure_training_person_in_scope,
+        load_training_person,
+    )
+
+    person = await load_training_person(session, employee_number)
+    if person is None:
+        raise HTTPException(status_code=404, detail=f"培训人员名单里没有工号 {employee_number}")
+    ensure_training_person_in_scope(hr_scope, person)
+    return person
+
+
 @router.get(
     "/employees/{employee_number}/onboarding-training-record",
     summary="导出员工入职培训记录",
 )
 async def export_onboarding_training_record(
     employee_number: str,
-    service: EmployeeService = Depends(get_employee_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     session: AsyncSession = Depends(get_db),
 ):
-    """根据员工工号自动生成并下载入职培训记录 Word 文档。"""
-    emp = await service.repo.get_by_employee_number(employee_number)
-    if emp:
-        hr_scope.ensure_can_access_employee(emp)
-    employee = await service.get_employee_by_number(employee_number)
+    """根据工号自动生成并下载入职培训记录 Word 文档（人员信息取自培训人员名单）。"""
+    person = await _require_training_person(session, hr_scope, employee_number)
     try:
         buffer: BytesIO = await render_training_document(
             session, "training_record",
-            lambda tb: generate_onboarding_training_record(employee, template_bytes=tb),
+            lambda tb: generate_onboarding_training_record(person, template_bytes=tb),
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1538,7 +1563,7 @@ async def export_onboarding_training_record(
         buffer.seek(0)
         yield buffer.read()
 
-    filename = f"onboarding_training_record_{employee.employee_number}.docx"
+    filename = f"onboarding_training_record_{person.employee_number}.docx"
     return StreamingResponse(
         _iterfile(),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1568,18 +1593,16 @@ class TrainingExportRequest(BaseModel):
 async def export_onboarding_training_record_with_items(
     employee_number: str,
     body: TrainingExportRequest,
-    service: EmployeeService = Depends(get_employee_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     session: AsyncSession = Depends(get_db),
 ):
-    """根据员工工号和前端选中的培训项，生成入职培训记录 Word 文档。"""
-    employee = await service.get_employee_by_number(employee_number)
-    hr_scope.ensure_can_access_employee(employee)
+    """根据工号和前端选中的培训项，生成入职培训记录 Word 文档（人员信息取自培训人员名单）。"""
+    person = await _require_training_person(session, hr_scope, employee_number)
     items = [it.model_dump() for it in body.training_items]
     try:
         buffer: BytesIO = await render_training_document(
             session, "training_record",
-            lambda tb: generate_onboarding_training_record(employee, training_items=items, template_bytes=tb),
+            lambda tb: generate_onboarding_training_record(person, training_items=items, template_bytes=tb),
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1588,7 +1611,7 @@ async def export_onboarding_training_record_with_items(
         buffer.seek(0)
         yield buffer.read()
 
-    filename = f"onboarding_training_record_{employee.employee_number}.docx"
+    filename = f"onboarding_training_record_{person.employee_number}.docx"
     return StreamingResponse(
         _iterfile(),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1603,24 +1626,22 @@ async def export_onboarding_training_record_with_items(
 async def export_training_record(
     employee_number: str,
     body: TrainingExportRequest,
-    service: EmployeeService = Depends(get_employee_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     session: AsyncSession = Depends(get_db),
 ):
-    """根据员工工号和培训项，生成新员工培训记录 Word 文档。"""
+    """根据工号和培训项，生成新员工培训记录 Word 文档（人员信息取自培训人员名单）。"""
     from app.modules.hr.training_record_generator import generate_training_record
 
 
-    employee = await service.get_employee_by_number(employee_number)
-    hr_scope.ensure_can_access_employee(employee)
+    person = await _require_training_person(session, hr_scope, employee_number)
     items = [it.model_dump() for it in body.training_items]
     # 转岗/晋升员工按最近一次异动的目标部门/岗位出文档（HR 显式选的培训岗位优先）
-    eff_dept, eff_pos = await _effective_position_fields(session, employee)
+    eff_dept, eff_pos = await _effective_position_fields(session, person)
     try:
         buffer: BytesIO = await render_training_document(
             session, "training_record",
             lambda tb: generate_training_record(
-                employee, training_items=items,
+                person, training_items=items,
                 training_position=body.training_position or eff_pos,
                 department=eff_dept,
                 template_bytes=tb,
@@ -1633,7 +1654,7 @@ async def export_training_record(
         buffer.seek(0)
         yield buffer.read()
 
-    filename = f"training_record_{employee.employee_number}.docx"
+    filename = f"training_record_{person.employee_number}.docx"
     return StreamingResponse(
         _iterfile(),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1648,25 +1669,21 @@ async def export_training_record(
 async def export_work_permit(
     employee_number: str,
     body: TrainingExportRequest,
-    service: EmployeeService = Depends(get_employee_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     session: AsyncSession = Depends(get_db),
 ):
-    emp = await service.repo.get_by_employee_number(employee_number)
-    if emp:
-        hr_scope.ensure_can_access_employee(emp)
-    """根据员工工号和培训项，生成上岗证 Word 文档。"""
+    """根据工号和培训项，生成上岗证 Word 文档（人员信息取自培训人员名单）。"""
     from app.modules.hr.work_permit_generator import generate_work_permit
 
-    employee = await service.get_employee_by_number(employee_number)
+    person = await _require_training_person(session, hr_scope, employee_number)
     items = [it.model_dump() for it in body.training_items]
     # 转岗/晋升员工上岗证的「体现部门」按最近一次异动的目标部门
-    eff_dept, _ = await _effective_position_fields(session, employee)
+    eff_dept, _ = await _effective_position_fields(session, person)
     try:
         buffer: BytesIO = await render_training_document(
             session, "work_permit",
             lambda tb: generate_work_permit(
-                employee, training_items=items, department=eff_dept, template_bytes=tb,
+                person, training_items=items, department=eff_dept, template_bytes=tb,
             ),
         )
     except FileNotFoundError as e:
@@ -1676,7 +1693,7 @@ async def export_work_permit(
         buffer.seek(0)
         yield buffer.read()
 
-    filename = f"work_permit_{employee.employee_number}.docx"
+    filename = f"work_permit_{person.employee_number}.docx"
     return StreamingResponse(
         _iterfile(),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1770,53 +1787,62 @@ async def _sync_prejob_plan_to_ledger(
 async def export_prejob_training_plan(
     employee_id: str,
     payload: PrejobTrainingItems | None = None,
-    service: EmployeeService = Depends(get_employee_service),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    # 兼容 UUID（旧入口）与工号（培训名单选人）：统一解析为员工 UUID
+    """生成并下载岗前培训计划 Word 文档。
+
+    人员信息（姓名 / 体现部门 / 岗位 / 入职日期 / 学历 / 毕业时间）取自培训人员名单；
+    「证书」栏（人员分类）优先取入职台账记录，没有再取员工档案。
+    支持 POST 传入前端填写的培训项（含计划完成日期、培训师、培训方式）。
+    """
+    from dataclasses import replace
+
+    from app.modules.hr.models import Employee, OnboardingRecord, PositionTraining
+    from app.modules.hr.training_person import (
+        ensure_training_person_in_scope,
+        load_training_person,
+    )
+
+    # 兼容 UUID（旧入口，员工档案主键）与工号（培训名单选人）：统一解析成工号
+    employee_number = employee_id
     try:
         emp_uuid = UUID(employee_id)
     except (TypeError, ValueError):
-        from app.modules.hr.repository import EmployeeRepository
-        by_number = await EmployeeRepository(session).get_by_employee_number(employee_id)
-        if by_number is None:
+        emp_uuid = None
+    if emp_uuid is not None:
+        looked_up = (await session.execute(
+            select(Employee.employee_number).where(
+                Employee.id == emp_uuid, Employee.is_deleted == False,  # noqa: E712
+            )
+        )).scalar_one_or_none()
+        if not looked_up:
             raise HTTPException(404, f"员工不存在：{employee_id}")
-        emp_uuid = by_number.id
-    employee = await service.get_employee(emp_uuid)
-    hr_scope.ensure_can_access_employee(employee)
-    """根据入职台账数据生成并下载岗前培训计划 Word 文档。
+        employee_number = looked_up
+    person = await load_training_person(session, employee_number)
+    if person is None:
+        raise HTTPException(404, f"培训人员名单里没有工号：{employee_number}")
+    ensure_training_person_in_scope(hr_scope, person)
 
-    优先使用入职台账（hr.onboarding_records）数据，
-    找不到时回退到员工表（hr.employees）。
-    支持 POST 传入前端填写的培训项（含计划完成日期、培训师、培训方式）。
-    """
-    from app.modules.hr.models import OnboardingRecord, PositionTraining
-
-    # 优先查入职台账（按工号；兼容旧 UUID 入参）
+    # 「证书」栏写人员分类：入职台账记录优先，没有入职台账行时取员工档案
     record = (await session.execute(
         select(OnboardingRecord).where(
-            OnboardingRecord.employee_number == employee.employee_number,
-            OnboardingRecord.is_deleted == False,
+            OnboardingRecord.employee_number == person.employee_number,
+            OnboardingRecord.is_deleted == False,  # noqa: E712
         )
     )).scalar_one_or_none()
-
-    if record:
-        person = record
-        emp_no = record.employee_number
-        dept = record.department
-        pos = record.position
-    else:
-        # 入口可能是工号（非 UUID），这里必须用已解析并校验过范围的 employee
-        person = employee
-        emp_no = person.employee_number
-        dept = person.department
-        pos = person.position
+    if record is not None and record.classification:
+        person = replace(
+            person, archive=replace(person.archive, classification=record.classification),
+        )
+    emp_no = person.employee_number
+    dept = person.department
+    pos = person.position
 
     # 转岗/晋升员工按最近一次异动的目标部门/岗位（异动记录不回写档案，
     # 档案/入职台账同步跟进前按异动口径取培训内容与文档字段）；
     # 类别同步用异动类型（如 转岗/产假复岗），不再写「新员工」
-    latest_t = await _latest_transfer(session, employee)
+    latest_t = await _latest_transfer(session, person)
     eff_dept = latest_t.to_department if latest_t else None
     eff_pos = latest_t.to_position if latest_t else None
     transfer_category = latest_t.transfer_type if latest_t else None
@@ -1995,7 +2021,7 @@ async def export_training_sign_in_sheet(
 ):
     """根据填写的培训信息自动生成培训签到表 Word 文档。
 
-    超过一页（20人）时自动分页，所有页面合并在一个 docx 中。
+    超过一页时表格自动续页（表头行每页重复），全部人在同一个 docx 里。
     """
     sick, maternity = await _query_leave_counts(
         session, payload.department, employee_numbers=payload.employee_numbers or None
@@ -2754,7 +2780,7 @@ async def list_pt_departments(
         .distinct()
         .order_by(PositionTraining.department)
     )
-    return success_response(data=[row[0] for row in result.all()])
+    return success_response(data=sort_training_departments(row[0] for row in result.all()))
 
 
 # ─── OffboardingRecord Routes ───
@@ -3600,19 +3626,47 @@ def _generate_training_ledger_excel(employee: dict, records: list[dict]) -> Byte
     return buffer
 
 
+async def _training_ledger_header(
+    session: AsyncSession, hr_scope: HrAccessContext, employee_number: str,
+) -> dict[str, Any]:
+    """员工培训台账的表头（页面预览与 Excel 导出共用一份）：人员信息取自培训人员名单。
+
+    性别、岗位变动名单里没有，按工号回查员工档案补上；日期写成 ISO 字符串。
+    """
+    person = await _require_training_person(session, hr_scope, employee_number)
+    return {
+        "employee_number": person.employee_number,
+        "name": person.name,
+        "gender": person.gender,
+        "department": person.department,
+        "position": person.position,
+        "hire_date": person.hire_date.isoformat() if person.hire_date else None,
+        "factory_entry_date": (
+            person.factory_entry_date.isoformat() if person.factory_entry_date else None
+        ),
+        "transfer_history": person.transfer_history,
+    }
+
+
+@router.get("/training-ledgers/person", summary="培训台账表头的人员信息")
+async def training_ledger_person(
+    employee_number: str = Query(..., description="员工工号"),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """个人培训台账页的表头：与 Excel 导出同一份数据（培训人员名单），预览即所得。"""
+    return success_response(data=await _training_ledger_header(session, hr_scope, employee_number))
+
+
 @router.get("/training-ledgers/export", summary="导出培训台账Excel")
 async def export_training_ledger(
     employee_number: str = Query(..., description="员工工号"),
     ledger_service: TrainingLedgerService = Depends(get_training_ledger_service),
-    employee_service: EmployeeService = Depends(get_employee_service),
+    session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    """根据员工数据生成并导出培训台账 Excel 文件。"""
-    employee = await employee_service.get_employee_by_number(employee_number)
-    if not employee:
-        raise HTTPException(status_code=404, detail="未找到该员工")
-    hr_scope.ensure_can_access_employee(employee)
-
+    """根据员工数据生成并导出培训台账 Excel 文件（表头与页面预览同一份数据）。"""
+    employee_dict = await _training_ledger_header(session, hr_scope, employee_number)
     records, _ = await ledger_service.list_records(
         employee_number=employee_number,
         page=1,
@@ -3620,8 +3674,6 @@ async def export_training_ledger(
         sort_by="training_date",
         sort_order="asc",
     )
-
-    employee_dict = EmployeeResponse.model_validate(employee).model_dump(mode="json")
     record_dicts = [
         TrainingLedgerResponse.model_validate(r).model_dump(mode="json")
         for r in records
@@ -3630,7 +3682,7 @@ async def export_training_ledger(
     buffer = _generate_training_ledger_excel(employee_dict, record_dicts)
     buffer.seek(0)
 
-    safe_name = employee.name or "unknown"
+    safe_name = employee_dict["name"] or "unknown"
     filename = f"{safe_name}培训台账.xlsx"
     encoded_filename = quote(filename, safe="")
 
@@ -3667,7 +3719,8 @@ async def ledger_admin_departments(session: AsyncSession = Depends(get_db), hr_s
     # 数据范围受限角色的下拉框只给本部门/本人
     stmt = hr_scope.apply_list_scope(stmt, TrainingRosterProfile)
     r = (await session.execute(stmt.distinct().order_by(TrainingRosterProfile.department))).all()
-    return success_response(data=[d[0] for d in r if d[0]])
+    # 下拉顺序用培训系统的部门顺序
+    return success_response(data=sort_training_departments(d[0] for d in r))
 
 
 @router.get("/training-ledgers/admin/subjects", summary="台账中的培训内容列表")
@@ -3886,6 +3939,8 @@ class QaAssessmentCreateBody(BaseModel):
     excellent_line: int = 90
     pass_line: int = 80
     trainee_names: list[str] = []
+    # 培训对象全文：厂级一级培训建场次时记下，之后导出问答记录表/评估表照这句写（四份材料同一句）
+    trainee_target: str | None = Field(None, max_length=512)
 
 
 @router.post("/qa-assessments", summary="创建考核场次")
@@ -3917,8 +3972,9 @@ async def create_qa_assessment(
     result = await session.execute(
         text("""INSERT INTO hr.qa_assessments
             (subject, department, training_date, training_method, assessment_method, trainer,
-             questions, question_count, full_score, excellent_line, pass_line, trainee_names)
-            VALUES (:s, :d, :td, :tm, :am, :t, :q, :qc, :fs, :el, :pl, :tn)
+             questions, question_count, full_score, excellent_line, pass_line, trainee_names,
+             trainee_target)
+            VALUES (:s, :d, :td, :tm, :am, :t, :q, :qc, :fs, :el, :pl, :tn, :tt)
             RETURNING id"""),
         {
             "s": payload.subject, "d": payload.department,
@@ -3928,6 +3984,7 @@ async def create_qa_assessment(
             "qc": payload.question_count,
             "fs": total_score, "el": excellent_line, "pl": pass_line,
             "tn": json.dumps(payload.trainee_names, ensure_ascii=False),
+            "tt": (payload.trainee_target or "").strip() or None,
         },
     )
     assessment_id = result.scalar_one()
@@ -4562,6 +4619,8 @@ class QaRecordExportRequest(BaseModel):
     trainee_names_json: str = "[]"
     scores_json: str = "[]"
     trainer_name: str = ""
+    # 培训对象全文：厂级一级培训写「发起部门、勾选部门全体员工，及其余部门带出的角色」，四份材料同一句
+    trainee_target: str = ""
 
 
 @router.post("/training-notification/export-qa-record-with-scores", summary="导出含错题的完整实操记录表")
@@ -4642,8 +4701,8 @@ async def export_training_qa_record_with_scores(
         else:
             assessment_id = _uuid.uuid4()
             await session.execute(
-                text("INSERT INTO hr.qa_assessments (id, subject, department, training_date, training_method, trainer, questions, trainee_names) VALUES (:id, :subject, :dept, :date, :method, :trainer, :questions, :trainees)"),
-                {"id": assessment_id, "subject": body.training_content or "问答考核", "dept": body.training_department, "date": training_date_val, "method": body.training_method, "trainer": body.trainer_name, "questions": _json.dumps(questions), "trainees": _json.dumps(trainee_names)},
+                text("INSERT INTO hr.qa_assessments (id, subject, department, training_date, training_method, trainer, questions, trainee_names, trainee_target) VALUES (:id, :subject, :dept, :date, :method, :trainer, :questions, :trainees, :target)"),
+                {"id": assessment_id, "subject": body.training_content or "问答考核", "dept": body.training_department, "date": training_date_val, "method": body.training_method, "trainer": body.trainer_name, "questions": _json.dumps(questions), "trainees": _json.dumps(trainee_names), "target": body.trainee_target.strip() or None},
             )
             for s in scores_raw:
                 name = s.get("name", "")
@@ -4672,6 +4731,7 @@ async def export_training_qa_record_with_scores(
         trainee_names=trainee_names,
         scores=score_entries,
         trainer_name=body.trainer_name,
+        trainee_target=body.trainee_target or None,
     )
     filename = f"问答实操记录表_{body.training_date}.docx"
     return StreamingResponse(
@@ -4785,6 +4845,7 @@ async def export_training_qa_record(
     training_department: str = Form("", description="受训部门"),
     questions_json: str = Form("[]", description="题目JSON"),
     trainee_names_json: str = Form("[]", description="学员姓名JSON"),
+    trainee_target: str = Form("", description="培训对象全文（厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）"),
     session: AsyncSession = Depends(get_db),
 ):
     """从培训通知页直接导出问答实操记录表（无评分数据，供打印后手写）。"""
@@ -4806,6 +4867,7 @@ async def export_training_qa_record(
             training_department=training_department,
             questions=questions,
             trainee_names=trainee_names,
+            trainee_target=trainee_target or None,
             template_bytes=tb,
         ),
     )
@@ -4829,7 +4891,7 @@ async def export_qa_record(
     from app.modules.hr.qa_record_generator import generate_qa_record
 
     row = (await session.execute(
-        text("SELECT subject, department, training_date, training_method, trainer, questions, trainee_names FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
+        text("SELECT subject, department, training_date, training_method, trainer, questions, trainee_names, trainee_target FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
         {"id": assessment_id},
     )).fetchone()
     if not row:
@@ -4843,6 +4905,8 @@ async def export_qa_record(
 
     questions = row[5] if isinstance(row[5], list) else (_json.loads(row[5]) if row[5] else [])
     trainee_names = row[6] if isinstance(row[6], list) else (_json.loads(row[6]) if row[6] else [])
+    # 建场次时存过的培训对象全文（厂级一级培训）照那句写；没存过的按部门口径
+    trainee_target = (row[7] or "").strip() or None
 
     score_entries = []
     for s in scores:
@@ -4872,6 +4936,7 @@ async def export_qa_record(
                 questions=questions,
                 trainee_names=trainee_names,
                 scores=score_entries,
+                trainee_target=trainee_target,
                 template_bytes=tb,
             ),
         )
@@ -4896,7 +4961,7 @@ async def export_qa_evaluation(
     )
 
     row = (await session.execute(
-        text("SELECT subject, department, training_date, training_method, trainer, assessment_method, excellent_line, pass_line FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
+        text("SELECT subject, department, training_date, training_method, trainer, assessment_method, excellent_line, pass_line, trainee_target FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
         {"id": assessment_id},
     )).fetchone()
     if not row:
@@ -4941,6 +5006,9 @@ async def export_qa_evaluation(
         unqualified_count=unqualified if total > 0 else None,
         pass_rate=pass_rate or None,
         participation_rate=participation or None,
+        # 厂级一级培训建场次时存过培训对象全文：照那句写（与通知/签到/记录表同一句）；
+        # 没存过的场次不带，仍按原口径写受训人姓名
+        trainee_target=(row[8] or "").strip() or None,
     )
     try:
         buffer = await render_training_document(
@@ -5654,7 +5722,11 @@ async def list_trainers(
         )
 
     total = (await session.execute(count_q)).scalar() or 0
-    rows = (await session.execute(query.order_by(HrTrainer.department, HrTrainer.name).offset((page - 1) * page_size).limit(page_size))).scalars().all()
+    # 部门按培训系统的部门顺序排（同一部门内按姓名）
+    rows = (await session.execute(
+        query.order_by(training_department_order_sql(HrTrainer.department), HrTrainer.name)
+        .offset((page - 1) * page_size).limit(page_size)
+    )).scalars().all()
 
     return paginated_response(
         data=[TrainerResponse.model_validate(r).model_dump(mode="json") for r in rows],
@@ -5817,7 +5889,11 @@ async def list_dept_training_personnel(
     total = (await session.execute(count_q)).scalar() or 0
     rows = (
         await session.execute(
-            query.order_by(DeptTrainingPersonnel.display_department, DeptTrainingPersonnel.variety)
+            # 部门按培训系统的部门顺序排（同一部门内按品种）
+            query.order_by(
+                training_department_order_sql(DeptTrainingPersonnel.display_department),
+                DeptTrainingPersonnel.variety,
+            )
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
@@ -6173,8 +6249,8 @@ async def list_sop_catalog_departments(
             return success_response(data=[])
         stmt = stmt.where(SopCatalog.department.in_(hr_scope.scoped_departments))
     result = await session.execute(stmt)
-    departments = [row[0] for row in result.all()]
-    return success_response(data=departments)
+    # 顺序用培训系统的部门顺序；不在顺序表里的部门保持名称序排在后面
+    return success_response(data=sort_training_departments(row[0] for row in result.all()))
 
 
 @router.get("/sop-catalog/categories", summary="SOP目录分类列表")

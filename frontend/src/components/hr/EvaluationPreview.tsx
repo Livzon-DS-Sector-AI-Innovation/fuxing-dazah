@@ -14,6 +14,8 @@ interface Props {
   topicStr: string; dateStr: string; trainingMethodValue: string
   trainerValue: string; assessmentMethodValue: string; deptValue: string
   traineeDepts: string[]; previewNames: any[]; evalDurationHours: string | number | undefined
+  /** 培训对象全文（厂级一级培训与导出同一句）；不传时沿用受训部门 */
+  traineeText?: string
   /** 名单外的病假/产假人数（「缺席原因」栏另行列示，不占应到人数） */
   sickLeave: number; maternityLeave: number
   /** 统计：null = 留空（打印 ___） */
@@ -121,7 +123,7 @@ export default function EvaluationPreview(p: Props) {
           </tr>
           <tr><td style={H} colSpan={15}>培训教材 Training materials</td></tr>
           <tr><td style={R} colSpan={15}>___</td></tr>
-          <tr><td style={H} colSpan={15}>培训对象 Trainees · 部门/班组/人员：{p.traineeDepts.join('、') || p.deptValue || '___'}</td></tr>
+          <tr><td style={H} colSpan={15}>培训对象 Trainees · 部门/班组/人员：{p.traineeText || p.traineeDepts.join('、') || p.deptValue || '___'}</td></tr>
           <tr>
             <td style={H} colSpan={2}>应到人数</td><td style={R} colSpan={4}>{names}</td>
             <td style={H} colSpan={2}>实到人数</td><td style={R} colSpan={7}>{blank(stats?.actual_count)}</td>

@@ -115,14 +115,17 @@ async def _add_roster(db_session: AsyncSession, **overrides) -> TrainingRosterPr
 
 async def test_roster_rows_include_report_level(db_session: AsyncSession, client: AsyncClient):
     """名单行带 report_level 计算列；原始「级别」仍不出现在白名单输出里。"""
-    gm = await _add_roster(db_session, level="M8", duty="总经理", job_category="管理", name="总经理甲")
-    director = await _add_roster(db_session, level="M6", duty="人力资源总监", job_category="管理", name="总监乙")
-    mgr = await _add_roster(db_session, level="M3", duty="经理", job_category="管理", name="经理丙")
-    staff = await _add_roster(db_session, level="S11", duty="主管", job_category="操作", name="主管丁")
+    # 按自己造的部门过滤取行（同本文件其它用例）：名单按培训系统的部门顺序排，
+    # 清单外的部门排在全厂一千多人之后，不带条件只拉前一页取不到自己造的人
+    dept = _rand("分级部")
+    gm = await _add_roster(db_session, department=dept, level="M8", duty="总经理", job_category="管理", name="总经理甲")
+    director = await _add_roster(db_session, department=dept, level="M6", duty="人力资源总监", job_category="管理", name="总监乙")
+    mgr = await _add_roster(db_session, department=dept, level="M3", duty="经理", job_category="管理", name="经理丙")
+    staff = await _add_roster(db_session, department=dept, level="S11", duty="主管", job_category="操作", name="主管丁")
 
     res = await client.get(
         "/api/v1/hr/employee-sync/training-roster",
-        params={"page_size": 500, "keyword": ""},
+        params={"department": dept, "page_size": 500},
     )
     assert res.status_code == 200, res.text
     rows = {r["employee_number"]: r for r in res.json()["data"]}

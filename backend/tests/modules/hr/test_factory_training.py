@@ -1,8 +1,10 @@
-"""厂级培训两级化测试：一级名单合成与去重、批次/二级记录、附件解析去重、写台账、覆盖核查。
+"""厂级培训两级化测试：一级名单合成与去重、批次/二级记录、写台账、覆盖核查、材料、转训通知。
 
 业务背景：厂级培训不是全厂一次性培训，而是一级集中培训（发起部门全员 +
 HR 勾选部门全员 + 一级培训师/部门负责人/安全员）+ 各部门二级转训，
-全厂一人有且仅一条参训记录（一人身兼数职只算一次）。
+全厂一人有且仅一条参训记录（一人身兼数职只算一次）；
+授课人（年度计划「培训师」列）不是学员，一级、二级名单都不进；
+参加一级培训的角色人自动成为该部门的二级培训师。
 共享开发库有真实名单/角色配置，本文件所有部门与姓名都用随机唯一值隔离，
 断言一律围绕自己造的数据做成员式判断。
 """
@@ -15,23 +17,37 @@ from datetime import date
 from io import BytesIO
 
 import pytest
+from httpx import AsyncClient
 from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import AppException
 from app.modules.hr.factory_training_materials import (
     clean_assessment_method,
     default_evaluation_stats,
+    face_to_face_range,
+    level1_time_fields,
+)
+from app.modules.hr.factory_training_notify import (
+    build_cascade_card,
+    collect_cascade_tasks,
+    preview_cascade_notify,
+    send_cascade_notify,
 )
 from app.modules.hr.factory_training_service import (
     apply_extras,
+    clean_trainer_text,
     compute_level1_roster,
+    resolve_lecturers,
     split_role_names,
+    split_trainer_names,
 )
 from app.modules.hr.models import (
     AnnualTrainingPlan,
     AnnualTrainingPlanItem,
     DeptTrainingPersonnel,
+    FactoryTrainingBatch,
     TrainingLedger,
     TrainingRosterProfile,
 )
@@ -70,6 +86,7 @@ async def _add_role_config(
     db_session: AsyncSession,
     *,
     display_department: str,
+    admin: str | None = None,
     head: str | None = None,
     safety: str | None = None,
     trainer: str | None = None,
@@ -79,6 +96,7 @@ async def _add_role_config(
         display_department=display_department,
         variety=variety,
         department=display_department,
+        training_admin=admin,
         department_head=head,
         safety_officer=safety,
         level1_trainer=trainer,
@@ -86,6 +104,27 @@ async def _add_role_config(
     db_session.add(row)
     await db_session.flush()
     return row
+
+
+async def _add_plan_item(db_session: AsyncSession, **fields) -> tuple[AnnualTrainingPlan, AnnualTrainingPlanItem]:
+    """建一份厂级年度计划和一条明细（fields 透传给明细，如培训师/培训方式/课时），返回 (计划, 明细)。"""
+    plan = AnnualTrainingPlan(year=2026, department="厂级", status="已确认")
+    db_session.add(plan)
+    await db_session.flush()
+    item = AnnualTrainingPlanItem(
+        plan_id=str(plan.id), month="2026-12",
+        content_and_textbook=fields.pop("content_and_textbook", f"厂级培训{_rand()}"),
+        **fields,
+    )
+    db_session.add(item)
+    await db_session.flush()
+    return plan, item
+
+
+async def _batch_record(client, batch_id: str, department: str) -> dict:
+    """取批次下某个部门的二级转训记录。"""
+    detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+    return next(r for r in detail["records"] if r["department"] == department)
 
 
 def _rows_by_number(rows: list[dict]) -> dict[str, dict]:
@@ -222,6 +261,44 @@ class TestComputeLevel1Roster:
         assert result["dept_plan"][d]["trainers"] == [trainer.name]
 
 
+# ─── 部门口径：培训人员名单的体现部门 ───
+
+
+class TestRosterDepartments:
+    async def test_suggestions_list_roster_display_departments(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """发起部门/全员部门下拉的数据源 = 名单体现部门。
+
+        有可出席人员的部门在清单里；「未分类」不是体现部门、只剩病假产假人员的部门
+        带不出人，都不在清单里。
+        """
+        d_live, d_leave = _unique_dept("在册"), _unique_dept("休假")
+        await _add_profile(db_session, name=f"在册人{_rand()}", department=d_live)
+        await _add_profile(db_session, name=f"未分人{_rand()}", department="未分类")
+        for status in ("病假", "产假"):
+            await _add_profile(db_session, name=f"{status}{_rand()}", department=d_leave, status=status)
+
+        res = await client.get("/api/v1/hr/factory-training/suggest-level1-departments")
+        assert res.status_code == 200, res.text
+        departments = res.json()["data"]["departments"]
+        assert d_live in departments
+        assert d_leave not in departments
+        assert "未分类" not in departments
+
+    async def test_initiator_department_missing_from_roster_warns(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """发起部门不是名单上的体现部门（如部门表里的新部门名）时点名提示，不静默落空。"""
+        d_missing = _unique_dept("部门表")
+        result = await compute_level1_roster(
+            db_session, initiator_department=d_missing, level1_all_departments=[],
+        )
+        assert any(
+            f"发起部门「{d_missing}」在培训名单中没有在职人员" in w for w in result["warnings"]
+        )
+
+
 # ─── 角色分类勾选 ───
 
 
@@ -247,8 +324,13 @@ class TestIncludeRoles:
         assert head.employee_number in numbers
         assert trainer.employee_number not in numbers   # 未勾选一级培训师
         assert safety.employee_number not in numbers    # 未勾选安全员
-        # dept_plan 不受影响：有培训师的部门仍走二级
-        assert result["dept_plan"][d_train]["mode"] == "level2"
+        # 能不能开展二级看有没有角色人参加一级（12-08：参加一级的角色人自动是二级培训师）：
+        # 「发酵」的培训师没参加一级，开展不了二级 → 建议全员参加一级；
+        # 「质保」的负责人参加了，走二级，负责人就是二级培训师
+        assert result["dept_plan"][d_train]["mode"] == "none"
+        assert d_train in result["suggested_departments"]
+        assert result["dept_plan"][d_head_dept]["mode"] == "level2"
+        assert result["dept_plan"][d_head_dept]["trainers"] == [head.name]
 
     async def test_batch_persists_include_roles_and_refresh_keeps(
         self, db_session: AsyncSession, client
@@ -892,7 +974,9 @@ class TestLevel2Materials:
         assert subject in notification
         assert "转训" in notification            # 培训方式
         assert trainer.name in notification      # 授课人=转训人
-        assert "2026-12-10" in notification      # 培训日期=登记的转训日期
+        # 培训日期=登记的转训日期；材料里的日期统一写 2026.12.10，不再出现 2026-12-10
+        assert "2026.12.10" in notification
+        assert "2026-12-10" not in notification + sign_in + evaluation
         assert member.name in sign_in            # 签到表列出参训人员
         assert subject in evaluation
 
@@ -1107,3 +1191,605 @@ class TestLevel2EvaluationStats:
         for _ in range(200):
             excellent = default_evaluation_stats(100)["excellent_count"]
             assert 20 <= excellent <= 60
+
+
+# ─── 授课人不是学员（12-08：培训师不出现在任何级别的签到表） ───
+
+
+class TestLecturerNotTrainee:
+    """授课人（年度计划「培训师」列里的名单员工）是来讲课的：一级、二级名单都不进，覆盖核查不算漏训。"""
+
+    def test_trainer_text_splits_into_names_and_ignores_placeholders(self):
+        """「培训师」列多人写法按顿号/空格拆成姓名；斜杠描述保留原词；纯横杠当没填。"""
+        assert split_trainer_names("吴志华 、王昭成、王凤景") == ["吴志华", "王昭成", "王凤景"]
+        assert split_trainer_names("教材/自学") == ["教材", "自学"]
+        assert split_trainer_names("——") == [] and split_trainer_names(None) == []
+        assert clean_trainer_text("  吴志华 、 王昭成 ") == "吴志华 、 王昭成"
+        assert clean_trainer_text("——") is None
+
+    async def test_resolve_lecturers_matches_unique_name_and_flags_ambiguous(
+        self, db_session: AsyncSession
+    ):
+        """姓名在名单里唯一就是授课人；同名多条判断不了是哪位，不剔除并提示；非人名描述不算授课人。"""
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=_unique_dept("质保"))
+        twin_name = f"同名{_rand()}"
+        await _add_profile(db_session, name=twin_name, department=_unique_dept("菌种"))
+        await _add_profile(db_session, name=twin_name, department=_unique_dept("发酵"))
+
+        lecturers, warnings = await resolve_lecturers(
+            db_session, f"{lecturer.name}、{twin_name}、外部机构"
+        )
+        assert [item["employee_number"] for item in lecturers] == [lecturer.employee_number]
+        assert len(warnings) == 1 and twin_name in warnings[0]
+
+    async def test_lecturer_flagged_in_roster_and_keeps_own_department_cascadable(
+        self, db_session: AsyncSession
+    ):
+        """授课人留在名单快照里打「授课人」标记：不算学员、部门归属不变；
+        他同时是某部门角色人时（如安全员讲安全课），那个部门照常能开展二级，他就是二级培训师。"""
+        d_init, d_train = _unique_dept("安环"), _unique_dept("提炼")
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_init)
+        teaching_safety = await _add_profile(db_session, name=f"讲课安全{_rand()}", department=d_train)
+        await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, safety=teaching_safety.name)
+
+        result = await compute_level1_roster(
+            db_session, initiator_department=d_init, level1_all_departments=[],
+            lecturer_numbers={lecturer.employee_number, teaching_safety.employee_number},
+        )
+        rows = _rows_by_number(result["rows"])
+        assert rows[lecturer.employee_number]["roles"] == ["授课人"]
+        assert rows[teaching_safety.employee_number]["roles"] == ["安全员", "授课人"]
+        assert result["dept_plan"][d_init]["mode"] == "level1_all"
+        assert result["dept_plan"][d_train]["mode"] == "level2"  # 不因为安全员是授课人就整部门去一级
+        assert result["dept_plan"][d_train]["trainers"] == [teaching_safety.name]
+        assert d_train not in result["suggested_departments"]
+
+    async def test_batch_from_plan_item_keeps_lecturer_out_of_every_roster(
+        self, db_session: AsyncSession, client
+    ):
+        """从计划明细发起执行：授课人不进一级名单，二级勾选时被服务端剔除，覆盖核查不算漏训。
+
+        业务场景：年度计划「培训师」写的是本厂员工，这位员工同时是发起部门的人——
+        过去会被当成学员带进一级签到表（表上既是授课人又是学员）。
+        """
+        d_init, d_train = _unique_dept("安环"), _unique_dept("提炼")
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_init)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        safety = await _add_profile(db_session, name=f"安全{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, safety=safety.name)
+        _, item = await _add_plan_item(db_session, position_and_count=f"{lecturer.name} 、外部机构")
+
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"法规培训{_rand()}", "initiator_department": d_init,
+            "plan_item_id": str(item.id), "include_roles": ["安全员"],
+        })
+        assert res.status_code == 201, res.text
+        data = res.json()["data"]
+        assert data["trainer_text"] == f"{lecturer.name} 、外部机构"
+        assert [item_["employee_number"] for item_ in data["lecturers"]] == [lecturer.employee_number]
+        assert lecturer.employee_number not in _rows_by_number(data["level1_roster"])
+
+        record = await _batch_record(client, data["id"], d_train)
+        res2 = await client.put(
+            f"/api/v1/hr/factory-training/batches/{data['id']}/records/{record['id']}",
+            json={"trainees": [
+                {"employee_number": lecturer.employee_number, "name": lecturer.name},
+                {"employee_number": member.employee_number, "name": member.name},
+            ]},
+        )
+        assert res2.status_code == 200, res2.text
+        assert res2.json()["data"]["trainees"] == [
+            {"employee_number": member.employee_number, "name": member.name}
+        ]
+
+        coverage = (
+            await client.get(f"/api/v1/hr/factory-training/batches/{data['id']}/coverage")
+        ).json()["data"]
+        uncovered = {row["employee_number"] for row in coverage["uncovered"]}
+        assert lecturer.employee_number not in uncovered  # 讲过这门课，不算漏训
+        assert member.employee_number not in uncovered
+
+    async def test_trainer_text_on_create_overrides_plan_column(
+        self, db_session: AsyncSession, client
+    ):
+        """发起执行时填了培训师以填的为准：传空串=这场没有授课人，不再回落计划明细。"""
+        d_init = _unique_dept("安环")
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_init)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        _, item = await _add_plan_item(db_session, position_and_count=lecturer.name)
+
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"外聘培训{_rand()}", "initiator_department": d_init,
+            "plan_item_id": str(item.id), "trainer_text": "",
+        })
+        data = res.json()["data"]
+        assert data["lecturers"] == [] and data["trainer_text"] is None
+        assert lecturer.employee_number in _rows_by_number(data["level1_roster"])
+
+    async def test_roster_preview_drops_lecturer_when_trainer_text_given(
+        self, db_session: AsyncSession, client
+    ):
+        """还没发起执行时通知页现算一级名单：带了授课人文本，名单里的授课人同样被剔除。"""
+        d_init = _unique_dept("安环")
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_init)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+
+        plain = (await client.post("/api/v1/hr/factory-training/level1-roster", json={
+            "initiator_department": d_init, "level1_all_departments": [],
+        })).json()["data"]
+        dropped = (await client.post("/api/v1/hr/factory-training/level1-roster", json={
+            "initiator_department": d_init, "level1_all_departments": [],
+            "trainer_text": lecturer.name,
+        })).json()["data"]
+        assert lecturer.employee_number in _rows_by_number(plain["rows"])
+        assert lecturer.employee_number not in _rows_by_number(dropped["rows"])
+
+
+# ─── 二级培训师（12-08：参加一级的角色人自动成为二级培训师） ───
+
+
+class TestLevel2Trainers:
+    """二级培训师默认 = 该部门参加一级培训的角色人；人工改过的在刷新名单后保留。"""
+
+    async def test_safety_officer_attending_level1_is_default_trainer(
+        self, db_session: AsyncSession, client
+    ):
+        """只勾「安全员」参加一级：安全员自动成为该部门的二级培训师，不再只认一级培训师。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        safety = await _add_profile(db_session, name=f"安全{_rand()}", department=d_train)
+        await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        await _add_role_config(db_session, display_department=d_train, safety=safety.name)
+
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"安全培训{_rand()}", "initiator_department": d_init,
+            "include_roles": ["安全员"],
+        })
+        assert res.status_code == 201, res.text
+        record = await _batch_record(client, res.json()["data"]["id"], d_train)
+        assert record["trainers"] == [{
+            "employee_number": safety.employee_number, "name": safety.name, "role": "安全员",
+        }]
+        assert record["trainer_name"] == safety.name
+
+    async def test_all_attending_role_holders_become_trainers_in_role_order(
+        self, db_session: AsyncSession, client
+    ):
+        """三类角色都参加一级时都是该部门二级培训师，按 一级培训师→部门负责人→安全员 排。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        head = await _add_profile(db_session, name=f"负责{_rand()}", department=d_train)
+        safety = await _add_profile(db_session, name=f"安全{_rand()}", department=d_train)
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        await _add_role_config(
+            db_session, display_department=d_train, head=head.name, safety=safety.name,
+            trainer=trainer.name,
+        )
+
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"三级培训{_rand()}", "initiator_department": d_init,
+        })
+        record = await _batch_record(client, res.json()["data"]["id"], d_train)
+        assert [(t["employee_number"], t["role"]) for t in record["trainers"]] == [
+            (trainer.employee_number, "一级培训师"),
+            (head.employee_number, "部门负责人"),
+            (safety.employee_number, "安全员"),
+        ]
+
+    async def test_manual_trainer_change_survives_refresh_and_default_follows_roster(
+        self, db_session: AsyncSession, client
+    ):
+        """人工删减过的二级培训师在名单重算后保留；没动过的跟着最新一级名单重算。"""
+        d_edited, d_auto, d_init = _unique_dept("提炼甲"), _unique_dept("提炼乙"), _unique_dept("安环")
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        people = {}
+        for dept in (d_edited, d_auto):
+            trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=dept)
+            safety = await _add_profile(db_session, name=f"安全{_rand()}", department=dept)
+            await _add_profile(db_session, name=f"员一{_rand()}", department=dept)
+            await _add_role_config(
+                db_session, display_department=dept, safety=safety.name, trainer=trainer.name
+            )
+            people[dept] = (trainer, safety)
+
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"刷新培训{_rand()}", "initiator_department": d_init,
+        })
+        batch_id = res.json()["data"]["id"]
+        edited_trainer, _ = people[d_edited]
+        auto_trainer, auto_safety = people[d_auto]
+
+        # 人工把「提炼甲」的培训师删到只剩一级培训师
+        edited = await _batch_record(client, batch_id, d_edited)
+        res2 = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{edited['id']}",
+            json={"trainers": [{"employee_number": edited_trainer.employee_number}]},
+        )
+        assert res2.status_code == 200, res2.text
+        assert res2.json()["data"]["trainers"][0]["name"] == edited_trainer.name  # 姓名按一级名单补齐
+
+        # 改勾角色：安全员不再参加一级 → 没动过的「提炼乙」默认培训师跟着只剩一级培训师
+        res3 = await client.put(f"/api/v1/hr/factory-training/batches/{batch_id}", json={
+            "include_roles": ["一级培训师"],
+        })
+        assert res3.status_code == 200, res3.text
+        assert [t["employee_number"] for t in (await _batch_record(client, batch_id, d_edited))["trainers"]] == [
+            edited_trainer.employee_number
+        ]
+        auto = await _batch_record(client, batch_id, d_auto)
+        assert [t["employee_number"] for t in auto["trainers"]] == [auto_trainer.employee_number]
+        assert auto_safety.employee_number not in _rows_by_number(res3.json()["data"]["level1_roster"])
+
+    async def test_trainers_must_have_attended_level1(self, db_session: AsyncSession, client):
+        """二级培训师换成没参加一级培训的人会被 422 拦截。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        outsider = await _add_profile(db_session, name=f"圈外{_rand()}", department=d_train)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"拦截培训{_rand()}", "initiator_department": d_init,
+        })
+        batch_id = res.json()["data"]["id"]
+        record = await _batch_record(client, batch_id, d_train)
+        res2 = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}",
+            json={"trainers": [{"employee_number": outsider.employee_number}]},
+        )
+        assert res2.status_code == 422
+        assert "须已参加一级培训" in res2.json()["message"]
+
+    async def test_legacy_single_trainer_field_syncs_into_trainers(
+        self, db_session: AsyncSession, client
+    ):
+        """旧前端只传单个转训人工号的写法仍然可用，并同步进二级培训师列表。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        other = await _add_profile(db_session, name=f"同训{_rand()}", department=d_train)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        await _add_role_config(db_session, display_department=d_train, trainer=f"{trainer.name},{other.name}")
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"兼容培训{_rand()}", "initiator_department": d_init,
+            "include_roles": ["一级培训师"],
+        })
+        batch_id = res.json()["data"]["id"]
+        record = await _batch_record(client, batch_id, d_train)
+        res2 = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}",
+            json={"trainer_employee_number": trainer.employee_number},
+        )
+        assert res2.status_code == 200, res2.text
+        assert res2.json()["data"]["trainers"] == [{
+            "employee_number": trainer.employee_number, "name": trainer.name, "role": "",
+        }]
+
+    async def test_ledger_trainer_lists_every_level2_trainer(
+        self, db_session: AsyncSession, client
+    ):
+        """二级培训师有多位时，台账的讲师列把他们都写上。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        safety = await _add_profile(db_session, name=f"安全{_rand()}", department=d_train)
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        await _add_role_config(
+            db_session, display_department=d_train, safety=safety.name, trainer=trainer.name
+        )
+        subject = f"台账培训{_rand()}"
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+        })
+        batch_id = res.json()["data"]["id"]
+        record = await _batch_record(client, batch_id, d_train)
+        res2 = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}",
+            json={
+                "training_date": "2026-12-10",
+                "trainees": [{"employee_number": member.employee_number, "name": member.name}],
+            },
+        )
+        assert res2.status_code == 200, res2.text
+        res3 = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/write-ledger"
+        )
+        assert res3.status_code == 200, res3.text
+        ledgers = (
+            await db_session.execute(
+                select(TrainingLedger).where(
+                    TrainingLedger.training_subject == subject,
+                    TrainingLedger.employee_number == member.employee_number,
+                )
+            )
+        ).scalars().all()
+        assert len(ledgers) == 1
+        assert ledgers[0].trainer == f"{trainer.name}、{safety.name}"
+
+
+# ─── 一级培训材料（12-08：仿照二级一键生成一套） ───
+
+
+class TestLevel1Materials:
+    """一级培训一键生成 培训通知 + 签到表 + 效果评估表：名单取一级名单快照，口径取年度计划明细。"""
+
+    async def test_zip_has_three_documents_filled_from_batch_and_plan(
+        self, db_session: AsyncSession, client
+    ):
+        """一键生成一级材料：三份文件，名单取一级名单、方式/课时/考核/地点取计划，授课人不在签到表上。"""
+        d_init = _unique_dept("安环")
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_init)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
+        _, item = await _add_plan_item(
+            db_session, position_and_count=lecturer.name, training_method="面授",
+            duration_hours=2, assessment_method="笔试", location="一号会议室",
+        )
+        subject = f"GMP培训{_rand()}"
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-06-01",
+        })
+        assert res.status_code == 201, res.text
+        batch_id = res.json()["data"]["id"]
+
+        res2 = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/level1-materials"
+        )
+        assert res2.status_code == 200, res2.text
+        with zipfile.ZipFile(BytesIO(res2.content)) as zf:
+            assert sorted(zf.namelist()) == sorted([
+                "培训通知.docx", "培训签到表.docx", "培训效果评估表.docx",
+            ])
+            notification = _docx_text(zf.read("培训通知.docx"))
+            sign_in = _docx_text(zf.read("培训签到表.docx"))
+            evaluation = _docx_text(zf.read("培训效果评估表.docx"))
+
+        assert subject in notification
+        assert lecturer.name in notification       # 授课人写在通知上
+        # 培训对象统一写法：发起部门全体员工 + 其余部门带出的角色（没勾角色 = 全部三类）
+        trainee_target = f"{d_init}全体员工，及其余部门负责人/培训师/安全员"
+        assert trainee_target in notification
+        assert "08:00—10:00" in notification and "2小时" in notification  # 08:00 起按计划课时
+        assert "笔试" in notification and "一号会议室" in notification
+        # 授课人不进签到表；培训对象三份材料同一句（评估表只写统计，不列人名）
+        assert member.name in sign_in and lecturer.name not in sign_in and trainee_target in sign_in
+        assert trainee_target in evaluation and lecturer.name in evaluation
+
+    async def test_requires_level1_date_and_roster(self, db_session: AsyncSession, client):
+        """没填一级培训日期时不出材料，提示先填日期。"""
+        d_init = _unique_dept("安环")
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"无日期培训{_rand()}", "initiator_department": d_init,
+        })
+        res2 = await client.post(
+            f"/api/v1/hr/factory-training/batches/{res.json()['data']['id']}/level1-materials"
+        )
+        assert res2.status_code == 422
+        assert "一级培训日期" in res2.json()["message"]
+
+    def test_time_fields_follow_plan_training_method(self):
+        """面授按计划课排出时段（没写课时按 08:00—12:00）；纯自学只写日期；双模式面授带时段、自学只写日期。"""
+        batch = FactoryTrainingBatch(
+            year=2026, subject="x", initiator_department="d", level1_date=date(2026, 6, 1)
+        )
+        slots, start, end = level1_time_fields(
+            batch, AnnualTrainingPlanItem(training_method="面授", duration_hours=1.5)
+        )
+        assert slots == {"time_slots": [{"date": "2026-06-01", "start": "08:00", "end": "09:30"}]}
+        assert (start, end) == ("08:00", "09:30")
+
+        slots, start, end = level1_time_fields(
+            batch, AnnualTrainingPlanItem(training_method="自学", duration_hours=2)
+        )
+        assert slots == {"time_slots": [{"date": "2026-06-01", "start": "", "end": ""}]}
+        assert start is None and end is None
+
+        slots, start, end = level1_time_fields(
+            batch, AnnualTrainingPlanItem(training_method="自学+面授", duration_hours=None)
+        )
+        assert slots == {
+            "face_date": date(2026, 6, 1), "face_to_face_time_start": "08:00",
+            "face_to_face_time_end": "12:00", "self_study_date": date(2026, 6, 1),
+        }
+        assert face_to_face_range(None) == ("08:00", "12:00")
+        assert face_to_face_range(30) == ("08:00", "12:00")  # 不合理的课时回落默认
+
+
+# ─── 转训通知（12-08：按部门汇总，飞书通知各部门培训管理员） ───
+
+
+class TestCascadeNotify:
+    """转训通知：一个部门一条待转训清单，飞书卡片发给该部门培训管理员；可随时重新下发。"""
+
+    async def _two_batches(self, db_session: AsyncSession, client):
+        """建一份厂级年度计划、两条明细各发起一个批次，返回 (计划, 首条明细, 两个批次, 部门与人员)。"""
+        d_init = _unique_dept("安环")
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        d_x, d_y = _unique_dept("提炼"), _unique_dept("仓储")
+        trainer_x = await _add_profile(db_session, name=f"转甲{_rand()}", department=d_x)
+        trainer_y = await _add_profile(db_session, name=f"转乙{_rand()}", department=d_y)
+        admin_x = f"管理员{_rand()}"
+        await _add_role_config(
+            db_session, display_department=d_x, trainer=trainer_x.name, admin=admin_x
+        )
+        await _add_role_config(db_session, display_department=d_y, trainer=trainer_y.name)
+        plan, item_a = await _add_plan_item(db_session, content_and_textbook="数据安全培训")
+        item_b = AnnualTrainingPlanItem(
+            plan_id=str(plan.id), month="2026-11", content_and_textbook="环保培训",
+        )
+        db_session.add(item_b)
+        await db_session.flush()
+        batch_ids = []
+        for item in (item_a, item_b):
+            res = await client.post("/api/v1/hr/factory-training/batches", json={
+                "year": 2026, "subject": item.content_and_textbook,
+                "initiator_department": d_init, "plan_item_id": str(item.id),
+                "level1_date": "2026-06-01",
+            })
+            assert res.status_code == 201, res.text
+            batch_ids.append(res.json()["data"]["id"])
+        return plan, item_a, batch_ids, d_x, d_y, trainer_x, admin_x
+
+    async def test_tasks_list_only_pending_contents_of_this_plan_per_department(
+        self, db_session: AsyncSession, client
+    ):
+        """按部门汇总待转训内容：登记完成的不列、别的计划的批次不算、明细删了的批次也不算。"""
+        plan, item_a, (batch_a, batch_b), d_x, d_y, trainer_x, admin_x = await self._two_batches(
+            db_session, client
+        )
+        # 「提炼」在环保培训里已登记完成 → 只剩数据安全培训待转训
+        done = await _batch_record(client, batch_b, d_x)
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_b}/records/{done['id']}",
+            json={"status": "已完成"},
+        )
+        assert res.status_code == 200, res.text
+        # 另一份年度计划的批次不属于这份计划
+        _, other_item = await _add_plan_item(db_session, content_and_textbook="别的计划培训")
+        res2 = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": "别的计划培训", "initiator_department": d_y,
+            "plan_item_id": str(other_item.id),
+        })
+        assert res2.status_code == 201, res2.text
+
+        tasks = {t["department"]: t for t in await collect_cascade_tasks(db_session, str(plan.id))}
+        assert [c["batch_id"] for c in tasks[d_x]["contents"]] == [batch_a]
+        assert tasks[d_x]["contents"][0]["trainers"] == [trainer_x.name]
+        assert tasks[d_x]["admins"] == [admin_x]
+        # 两个批次在同一事务里建的，创建时间相同、先后不保证：这里只比内容，不比顺序
+        assert sorted(c["batch_id"] for c in tasks[d_y]["contents"]) == sorted([batch_a, batch_b])
+        assert tasks[d_y]["admins"] == []  # 没配培训管理员
+        assert all(c["subject"] != "别的计划培训" for t in tasks.values() for c in t["contents"])
+
+        # 明细删了（批次不能再从年度计划进入）→ 不再算这份计划的待转训
+        item_a.is_deleted = True
+        tasks_after = {t["department"]: t for t in await collect_cascade_tasks(db_session, str(plan.id))}
+        assert all(c["batch_id"] != batch_a for t in tasks_after.values() for c in t["contents"])
+
+    def test_card_lists_each_content_with_dates_and_trainers(self):
+        """卡片正文按部门分段、逐条列内容，带一级培训日期/转训人/已定的转训日期，按钮直达年度计划。"""
+        card = build_cascade_card(
+            [{"department": "提炼部", "contents": [{
+                "batch_id": "b1", "subject": "数据安全培训", "level1_date": "2026-06-01",
+                "training_date": "2026-12-10", "trainers": ["张三", "李四"],
+            }]}],
+            "王管理员",
+            "https://hr.example.com/hr/training/annual-plan?id=p1",
+        )
+        assert card["header"]["title"]["content"] == "厂级培训二级转训通知"
+        text = card["elements"][0]["text"]["content"]
+        assert "**培训管理员**：王管理员" in text
+        assert "**提炼部**\n1. 数据安全培训（一级培训 2026-06-01，转训人：张三、李四，已定 2026-12-10 转训）" in text
+        assert card["elements"][1]["actions"][0]["url"].endswith("/hr/training/annual-plan?id=p1")
+
+    async def test_send_one_card_per_admin_and_reports_skips(
+        self, db_session: AsyncSession, client, monkeypatch
+    ):
+        """一位培训管理员管几个部门只收一条卡片；没配管理员的部门、飞书找不到的人、发送失败的人分别点名。"""
+        plan, _, (batch_a, _), d_x, d_y, trainer_x, admin_x = await self._two_batches(
+            db_session, client
+        )
+        # 同一位培训管理员还管着「发酵」；「菌种」配了两位管理员
+        d_z, d_w = _unique_dept("发酵"), _unique_dept("菌种")
+        staff_z = await _add_profile(db_session, name=f"员丙{_rand()}", department=d_z)
+        staff_w = await _add_profile(db_session, name=f"员丁{_rand()}", department=d_w)
+        admin_w, admin_v = f"管理员乙{_rand()}", f"管理员丙{_rand()}"
+        await _add_role_config(db_session, display_department=d_z, trainer=staff_z.name, admin=admin_x)
+        await _add_role_config(
+            db_session, display_department=d_w, trainer=staff_w.name, admin=f"{admin_w},{admin_v}"
+        )
+        # 角色配置是建批次之后才加的：刷新名单快照，让这两个部门生成二级转训记录
+        refreshed = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_a}/roster/refresh"
+        )
+        assert refreshed.status_code == 200, refreshed.text
+
+        sent: list[tuple[str, dict]] = []
+
+        async def fake_lookup(name: str):
+            # 管理员乙能找到；管理员丙没登录过系统找不到；别人一律找不到
+            if name == admin_x:
+                return "ou_x"
+            return "ou_w" if name == admin_w else None
+
+        async def fake_send(open_id: str, card: dict) -> bool:
+            sent.append((open_id, card))
+            return open_id != "ou_w"  # 管理员乙这条发送失败
+
+        monkeypatch.setattr("app.modules.hr.feishu_review_service._lookup_open_id", fake_lookup)
+        monkeypatch.setattr("app.modules.hr.feishu_review_service._send_card", fake_send)
+
+        preview = await preview_cascade_notify(db_session, str(plan.id))
+        dept_x = next(d for d in preview["departments"] if d["department"] == d_x)
+        assert dept_x["admins"] == [{"name": admin_x, "reachable": True}]
+        assert d_y in preview["no_admin_departments"]
+
+        result = await send_cascade_notify(db_session, str(plan.id))
+        cards_for_x = [card for open_id, card in sent if open_id == "ou_x"]
+        assert len(cards_for_x) == 1  # 管两个部门只发一条
+        text = cards_for_x[0]["elements"][0]["text"]["content"]
+        assert f"**{d_x}**" in text and f"**{d_z}**" in text and "数据安全培训" in text
+        # 共享库里真实部门的培训管理员在这套假查找下一律找不到，只断言自己造的人
+        assert result["notified"] == [admin_x]
+        assert d_y in result["no_admin_departments"]
+        assert admin_v in result["unreachable_admins"] and admin_x not in result["unreachable_admins"]
+        assert result["failed_admins"] == [admin_w]
+
+    async def test_send_without_pending_content_is_rejected(self, db_session: AsyncSession):
+        """这份计划下一条待转训都没有时不能发空通知，422 提示先发起执行。"""
+        plan, _ = await _add_plan_item(db_session, content_and_textbook="还没执行的培训")
+        with pytest.raises(AppException) as exc_info:
+            await send_cascade_notify(db_session, str(plan.id))
+        assert exc_info.value.status_code == 422
+        assert "先" in exc_info.value.message
+
+
+# ─── 接口层：转训通知预览/发送、一级材料 ───
+
+
+class TestCascadeNotifyApi:
+    """年度计划页的两个入口：发送前先看确认清单，再发飞书。"""
+
+    async def test_preview_and_send_routes(self, db_session: AsyncSession, client, monkeypatch):
+        """预览接口返回各部门待转训清单与培训管理员可达性；发送接口返回发送结果。"""
+        d_init = _unique_dept("安环")
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        d_x = _unique_dept("提炼")
+        admin_x = f"管理员{_rand()}"
+        staff_x = await _add_profile(db_session, name=f"员甲{_rand()}", department=d_x)
+        await _add_role_config(
+            db_session, display_department=d_x, trainer=staff_x.name, admin=admin_x
+        )
+        plan, item = await _add_plan_item(db_session, content_and_textbook="接口测试培训")
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": "接口测试培训", "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-06-01",
+        })
+        assert res.status_code == 201, res.text
+        sent: list[dict] = []
+
+        async def fake_lookup(name: str):
+            return "ou_x" if name == admin_x else None
+
+        async def fake_send(open_id: str, card: dict) -> bool:
+            sent.append(card)
+            return True
+
+        monkeypatch.setattr("app.modules.hr.feishu_review_service._lookup_open_id", fake_lookup)
+        monkeypatch.setattr("app.modules.hr.feishu_review_service._send_card", fake_send)
+
+        preview = await client.get(
+            f"/api/v1/hr/factory-training/plans/{plan.id}/cascade-notify-preview"
+        )
+        assert preview.status_code == 200, preview.text
+        data = preview.json()["data"]
+        assert data["content_count"] >= 1
+        assert any(d["department"] == d_x for d in data["departments"])
+
+        sent_result = await client.post(
+            f"/api/v1/hr/factory-training/plans/{plan.id}/cascade-notify"
+        )
+        assert sent_result.status_code == 200, sent_result.text
+        assert sent_result.json()["data"]["notified"] == [admin_x]
+        assert len(sent) == 1 and "接口测试培训" in sent[0]["elements"][0]["text"]["content"]

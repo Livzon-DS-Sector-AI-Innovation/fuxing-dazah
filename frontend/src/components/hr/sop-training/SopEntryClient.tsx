@@ -15,7 +15,7 @@ import {
   generateSopTrainingMaterials,
   previewSopBatchMaterials,
 } from '@/actions/hr'
-import { downloadBase64File, ORPHAN_TAG_CHIP_COLOR, classificationChipColors } from '@/lib/hr'
+import { downloadBase64File, ORPHAN_TAG_CHIP_COLOR, classificationChipColors, sortTrainingDepartments } from '@/lib/hr'
 import { useHasPermission } from '@/hooks/hr'
 import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingEntry } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
@@ -114,8 +114,9 @@ export default function SopEntryClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadSeq])
 
+  // 部门页签按培训系统的部门顺序排
   const departments = useMemo(
-    () => [...new Set(entries.map((e) => e.department))].sort(byZh),
+    () => sortTrainingDepartments(entries.map((e) => e.department)),
     [entries],
   )
   const pendingByDept = useMemo(() => {

@@ -332,8 +332,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/employees/.*/work-permit", "hr:training:document"),
     (r"/employees", {"GET": "hr:profile:read", "POST": "hr:profile:create",
                      "PUT": "hr:profile:update", "DELETE": "hr:profile:delete"}),
-    # 花名册
-    (r"/roster", "hr:roster:read"),
+    # 花名册（2026-12-08 资料下载挪入培训管理，权限随培训域：数据源是培训人员名单，
+    # 与名单页同权限；数据范围按 training 资源计算，部门受限的培训角色只导出授权部门）。
+    # 结尾锚定 $：避免子串匹配遮住 /factory-training/batches/{id}/roster/*（其门禁在 handler 内校验 hr:training:factory）
+    (r"/roster$", "hr:training:read"),
     # 培训导出模板管理（用户自维护 docx 模板）
     (r"/training-export-templates.*", "hr:training:template"),
     # 厂级培训两级管理（批次/一级名单/二级转训；只读计算接口在路由内用 hr:training:read）
@@ -420,6 +422,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/training-ledgers/admin", "hr:training:read"),
     (r"/training-ledgers/batch-scores", "hr:training:manage"),
     (r"/training-ledgers/export", "hr:training:read"),
+    # 个人培训台账页的表头：与导出同一份数据，同一读权限
+    (r"/training-ledgers/person", "hr:training:read"),
     (r"/training-ledgers/pages", {"GET": "hr:training:read", "POST": "hr:training:manage"}),
     (r"/training-ledgers", {"GET": "hr:training:read", "POST": "hr:training:manage",
                             "PUT": "hr:training:manage", "DELETE": "hr:training:manage"}),
@@ -453,8 +457,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/training-assessment-scores/export", "hr:training:export"),
     # 邮件通知记录（offer / 离职证明发送日志）
     (r"/notification-logs", {"GET": "hr:profile:read"}),
-    # 培训登记表
-    (r"/training-registration", "hr:roster:read"),
+    # 培训登记表（资料下载，同上随培训域）
+    (r"/training-registration", "hr:training:read"),
     # 员工异动
     (r"/transfers", "hr:profile:transfer"),
     # 人事看板

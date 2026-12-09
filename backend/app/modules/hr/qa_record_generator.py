@@ -5,6 +5,8 @@
 - 考题模板行（以 {题目} 定位）：{$index+1} {文件编号} {题目} {正确答案} {分值}
 - 受训人模板行（以 {姓名} 定位）：{姓名} {答题结果} {考核日期} {总分}
 考题区/受训人区按数据条数克隆模板行；无考题时考题区保留空白行供打印后手写。
+表头里系统该填的项（内容/日期/方式/对象）没内容时写「—」，与培训通知/签到表/效果评估表同口径；
+培训目的没有数据来源、受训人得分与签字是考核现场手写，这些保持留空。
 """
 
 import copy
@@ -13,6 +15,7 @@ from io import BytesIO
 
 from docx import Document
 
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import (
     clear_unused_markers,
     find_row_index_by_marker,
@@ -47,11 +50,19 @@ def _row_fill_mapping(entry: dict) -> dict[str, str]:
     }
 
 
+def _dash(text: str | None) -> str:
+    """表头里系统该填的项没内容时写横杠，导出的记录表不留空白格（与培训通知/签到表/效果评估表同口径）.
+
+    只用于表头；培训目的（没有数据来源）、受训人得分与签字（现场手写）留空。
+    """
+    return text if text and text.strip() else "—"
+
+
 def _trainee_fill_mapping(entry: dict) -> dict[str, str]:
     return {
         "{姓名}": entry.get("name") or "",
         "{答题结果}": entry.get("result_text") or "",
-        "{考核日期}": entry.get("assessed_date") or "",
+        "{考核日期}": format_doc_date(entry.get("assessed_date")),
         "{总分}": str(entry.get("total_score") or ""),
     }
 
@@ -68,26 +79,34 @@ def generate_qa_record(
     scores: list[dict] | None = None,
     trainer_name: str = "",
     trainee_group: str | None = None,
+    trainee_target: str | None = None,
     template_bytes: bytes | None = None,
 ) -> BytesIO:
-    """生成现场问答/实操记录表（marker-based）。"""
+    """生成现场问答/实操记录表（marker-based）。
+
+    trainee_target：培训对象全文，提供时原样写入（厂级一级培训：发起部门、勾选部门全体员工，
+    及其余部门带出的角色），不再按「部门 + 群体词」拼。
+    """
     raw = template_bytes or find_hr_template_bytes("qa_record")
     doc = Document(BytesIO(raw))
     table = doc.tables[0]
 
-    date_str = str(training_date) if training_date else ""
+    date_str = format_doc_date(training_date)
     questions = questions or []
     trainee_names = trainee_names or []
-    # 培训对象与同套材料同口径：「x部门 + 群体词」（缺省群体词=全体成员）
-    group = (trainee_group or "").strip() or "全体成员"
-    trainee_text = f"「{training_department}」{group}" if training_department else ""
+    # 培训对象与同套材料同口径：调用方给了全文就原样写；否则「x部门 + 群体词」（缺省群体词=全体成员）
+    trainee_text = (trainee_target or "").strip()
+    if not trainee_text:
+        group = (trainee_group or "").strip() or "全体成员"
+        trainee_text = f"「{training_department}」{group}" if training_department else ""
 
     # ── 头部标记 ──
     replace_markers(doc, {
-        "{培训内容}": training_content or "",
-        "{实施日期}": date_str,
-        "{培训方式}": training_method or "",
-        "{培训对象}": trainee_text,
+        "{培训内容}": _dash(training_content),
+        "{实施日期}": _dash(date_str),
+        "{培训方式}": _dash(training_method),
+        "{培训对象}": _dash(trainee_text),
+        # 培训目的：系统没有数据来源，留给人手写
         "{培训目的}": training_purpose or "",
     })
 

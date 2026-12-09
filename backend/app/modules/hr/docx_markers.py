@@ -47,7 +47,10 @@ def iter_document_paragraphs(doc: DocumentObject) -> Iterator[Paragraph]:
             section.first_page_header, section.first_page_footer,
             section.even_page_header, section.even_page_footer,
         ):
-            if part is not None:
+            # 只读模板里已有的页眉页脚。python-docx 一访问 .paragraphs 就会给首页
+            # 新建一个空部件（空页脚还会把正文往上顶），没有定义的跳过；
+            # 「链接到前一节」的那份内容已在前一节遍历过。
+            if not part.is_linked_to_previous:
                 yield from part.paragraphs
 
 

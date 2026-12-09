@@ -16,6 +16,7 @@ import {
   TableOutlined,
   UserSwitchOutlined,
   FolderOpenOutlined,
+  PrinterOutlined,
 } from '@ant-design/icons'
 import Link from 'next/link'
 
@@ -80,7 +81,7 @@ const zones = [
   {
     key: 'resources',
     title: '培训资源',
-    hint: '题库与 SOP 材料',
+    hint: '题库、SOP 材料与文档下载',
     items: [
       {
         key: 'question-bank',
@@ -109,6 +110,13 @@ const zones = [
         desc: '二级表生成培训材料，生成即完成；多条 SOP 可合并生成一套',
         icon: <TableOutlined className="text-2xl text-[var(--color-primary)]" />,
         path: '/hr/training/sop-secondary',
+      },
+      {
+        key: 'printing',
+        title: '资料下载',
+        desc: '花名册、个人培训登记表、笔试试卷等文档批量下载',
+        icon: <PrinterOutlined className="text-2xl text-[var(--color-primary)]" />,
+        path: '/hr/printing',
       },
     ],
   },
