@@ -14,7 +14,12 @@ def generate_roster_sync(
     department: str | None = None,
     template_bytes: bytes | None = None,
 ) -> BytesIO:
-    """同步生成花名册。employees: list of (name, department, gender, education, hire_date, status)"""
+    """同步生成花名册。employees: list of (name, department, gender, education, hire_date, work_status)
+
+    「备注」列写名单上的员工状态（在岗/产假/病假/事假），标记是 {员工状态}；
+    2026-12 之前「备注」格里写的是 {人员状态}，上传过的自定义模板沿用同一个口径，
+    两个标记导出的是同一个值。
+    """
     raw = template_bytes or find_hr_template_bytes("roster")
     doc = Document(BytesIO(raw))
 
@@ -47,7 +52,7 @@ def generate_roster_sync(
         row_idx = 1 + i
         if row_idx >= len(table.rows):
             break
-        name, dept, gender, edu, hire_date, status = emp
+        name, dept, gender, edu, hire_date, work_status = emp
         hire_str = str(hire_date) if hire_date else ""
 
         mapping = {
@@ -56,7 +61,9 @@ def generate_roster_sync(
             "{姓名}": name or "",
             "{性别}": gender or "",
             "{学历}": edu or "",
-            "{人员状态}": status or "在职",
+            "{员工状态}": work_status or "在岗",
+            # 旧写法兼容：当时的「备注」格写的是 {人员状态}，按同一口径输出员工状态
+            "{人员状态}": work_status or "在岗",
         }
 
         for cell in table.rows[row_idx].cells:

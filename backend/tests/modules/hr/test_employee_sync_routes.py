@@ -241,6 +241,170 @@ async def test_update_roster_entry_lifecycle(
         app.dependency_overrides.pop(get_hr_scope, None)
 
 
+async def test_update_roster_entry_tolerates_preexisting_empty_required_fields(
+    db_session: AsyncSession, client: AsyncClient,
+):
+    """测试目标：名单里非空列（姓名/体现部门/职位）本来就是空的人（进名单时档案缺职位，
+    同步兜底写的是空串，如未分类人员），编辑弹窗整行回传时这些字段是 null——
+    只改体现部门必须能保存，不能被「职位不能为空」拦下。"""
+    old_dept, new_dept = _rand("未归类"), _rand("归属部")
+    profile = TrainingRosterProfile(
+        employee_number=_rand("ROE"), name="档案缺职位", department=old_dept, position="",
+    )
+    db_session.add(profile)
+    await db_session.flush()
+
+    res = await client.put(
+        f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}",
+        json={"department": new_dept, "position": None},
+    )
+    assert res.status_code == 200, res.text
+    await db_session.flush()
+    await db_session.refresh(profile)
+    assert profile.department == new_dept
+    # 库里本来就是空的职位原样保留（不写 null，NOT NULL 列也不能被写成 null）
+    assert profile.position == ""
+
+
+async def test_update_roster_entry_rejects_clearing_required_fields(
+    db_session: AsyncSession, client: AsyncClient,
+):
+    """测试目标：有意把有值的非空列清空仍然要拦成 400 并带上字段名，且整笔更新不落库
+    （不能体现部门改了、职位被清空各存一半）。"""
+    dept = _rand("清空部")
+    profile = await _add_roster(db_session, dept)
+    assert profile.position == "操作工"
+
+    for field, label in (("position", "职位"), ("department", "体现部门"), ("name", "姓名")):
+        payload = {"team": "一班", field: None}
+        res = await client.put(
+            f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}",
+            json=payload,
+        )
+        assert res.status_code == 400, res.text
+        assert label in res.json()["message"]
+
+    await db_session.flush()
+    await db_session.refresh(profile)
+    assert profile.position == "操作工"
+    assert profile.department == dept
+    assert profile.team != "一班"
+
+
+# ─── 名单「员工状态」（在岗/产假/病假/事假） ───
+
+
+async def test_update_roster_entry_work_status(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """测试目标：名单编辑能改员工状态并在列表里原样带出；允许取值以外或清空 → 400
+    带中文提示，且被拒那一笔里顺带提交的其它字段不落库。"""
+    dept = _rand("状态部")
+    profile = await _add_roster(db_session, dept)
+    url = f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}"
+
+    for work_status in ("产假", "病假", "事假", "在岗"):
+        ok = await client.put(url, json={"work_status": work_status})
+        assert ok.status_code == 200, ok.text
+        listed = await client.get(
+            "/api/v1/hr/employee-sync/training-roster",
+            params={"keyword": profile.employee_number},
+        )
+        assert listed.json()["data"][0]["work_status"] == work_status
+
+    bad = await client.put(url, json={"work_status": "年假", "team": "一班"})
+    assert bad.status_code == 400, bad.text
+    assert "员工状态" in bad.json()["message"]
+    cleared = await client.put(url, json={"work_status": None})
+    assert cleared.status_code == 400, cleared.text
+    assert "不能为空" in cleared.json()["message"]
+
+    await db_session.flush()
+    await db_session.refresh(profile)
+    assert profile.work_status == "在岗"
+    assert profile.team != "一班"
+
+
+async def test_training_roster_export_has_work_status_column(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """测试目标：「下载名单」的 Excel 有「员工状态」列、紧跟在「用工性质」后面
+    （「人员状态」不出列），导出的值与名单上保存的一致。"""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    dept = _rand("导出部")
+    profile = await _add_roster(db_session, dept)
+    ok = await client.put(
+        f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}",
+        json={"work_status": "产假"},
+    )
+    assert ok.status_code == 200, ok.text
+
+    res = await client.get(
+        "/api/v1/hr/employee-sync/training-roster/export",
+        params={"keyword": profile.employee_number},
+    )
+    assert res.status_code == 200, res.text
+    sheet = load_workbook(BytesIO(res.content)).active
+    assert sheet is not None
+    rows = list(sheet.iter_rows(values_only=True))
+    header = list(rows[0])
+    column = header.index("员工状态")
+    assert header[column - 1] == "用工性质"
+    mine = [row for row in rows[1:] if row[header.index("工号")] == profile.employee_number]
+    assert len(mine) == 1
+    assert mine[0][column] == "产假"
+
+
+async def test_training_roster_hides_personnel_status(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """测试目标：「人员状态」（在职/离职/试用期…）不在培训人员名单上体现——「下载名单」的
+    Excel 没有这一列；但名单数据里照常保留（接口仍返回 status），花名册/个人培训登记表
+    取人仍靠它排除离职——不显示不等于把数据弄丢。"""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from app.modules.hr.training_person import load_export_people
+
+    dept = _rand("隐状态部")
+    left = await _add_roster(db_session, dept)
+    left.status = "离职"
+    await db_session.flush()
+
+    res = await client.get(
+        "/api/v1/hr/employee-sync/training-roster/export",
+        params={"keyword": left.employee_number},
+    )
+    assert res.status_code == 200, res.text
+    sheet = load_workbook(BytesIO(res.content)).active
+    assert sheet is not None
+    header = list(list(sheet.iter_rows(values_only=True))[0])
+    assert "人员状态" not in header
+    # 这个人本身照常导出（只是不带人员状态这一格）
+    mine = [
+        row for row in sheet.iter_rows(values_only=True)
+        if row[header.index("工号")] == left.employee_number
+    ]
+    assert len(mine) == 1
+
+    listed = await client.get(
+        "/api/v1/hr/employee-sync/training-roster",
+        params={"keyword": left.employee_number},
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["data"][0]["status"] == "离职"
+
+    scope = HrAccessContext(
+        user=test_user, data_scope="all", department=None, employee_number=None,
+    )
+    people, _dept = await load_export_people(db_session, scope, dept)
+    assert left.employee_number not in {person.employee_number for person in people}
+
+
 # ─── 名单跟随档案规则 ───
 
 

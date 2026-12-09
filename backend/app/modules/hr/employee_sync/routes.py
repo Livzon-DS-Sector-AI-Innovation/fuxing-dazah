@@ -30,6 +30,8 @@ from app.modules.hr.employee_sync.config import (
 )
 from app.modules.hr.employee_sync.service import (
     EmployeeSyncService,
+    RosterInvalidFieldError,
+    RosterRequiredFieldError,
     SyncInProgressError,
     config_payload,
     roster_follow_payload,
@@ -157,7 +159,10 @@ async def export_training_roster(
 
     from openpyxl import Workbook
 
-    from app.modules.hr.employee_sync.config import TRAINING_ROSTER_FIELDS
+    from app.modules.hr.employee_sync.config import (
+        ROSTER_HIDDEN_FIELDS,
+        TRAINING_ROSTER_FIELDS,
+    )
     from app.modules.hr.employee_sync.report_level import (
         REPORT_LEVEL_FIELD,
         REPORT_LEVEL_LABEL,
@@ -171,9 +176,12 @@ async def export_training_roster(
         scoped_departments=scoped,
     )
 
-    # 列 = 白名单列 + 「报表用职级」（紧跟「职务」列，与前端列序一致）
+    # 列 = 白名单列 + 「报表用职级」（紧跟「职务」列，与前端列序一致）；
+    # 人员状态与名单页一样不出列（数据照常同步，统计仍读它）
     columns: list[tuple[str, str]] = []
     for label, attr in TRAINING_ROSTER_FIELDS.items():
+        if attr in ROSTER_HIDDEN_FIELDS:
+            continue
         columns.append((label, attr))
         if attr == "duty":
             columns.append((REPORT_LEVEL_LABEL, REPORT_LEVEL_FIELD))
@@ -307,6 +315,9 @@ class TrainingRosterUpdateInput(BaseModel):
     education: str | None = None
     graduation_date: date | None = None
     status_category: str | None = None
+    work_status: str | None = Field(
+        None, description="员工状态：在岗 / 产假 / 病假 / 事假（不能为空）",
+    )
     work_start_date: date | None = None
     factory_entry_date: date | None = None
     livo_entry_date: date | None = None
@@ -334,16 +345,15 @@ async def update_training_roster(
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     data = payload.model_dump(exclude_unset=True)
-    # 姓名/体现部门/职位是名单 NOT NULL 列：前端把空串转成 null，直接写库会 500
-    # （NotNullViolation 且整笔更新回滚），在这里拦成带字段名的 400
-    for field, label in (("name", "姓名"), ("department", "体现部门"), ("position", "职位")):
-        if field in data and not str(data.get(field) or "").strip():
-            raise HTTPException(400, f"{label}不能为空")
     try:
         await service.update_roster_entry(
             employee_number, data,
             scoped_departments=scoped, updated_by=hr_scope.user.id,
         )
+    # 有值的姓名/体现部门/职位被清空（NOT NULL 列，直接写库会 500）；库里本来就是空的
+    # 原样回传不算改动，service 已跳过。员工状态给了允许取值以外的值同理 400
+    except (RosterRequiredFieldError, RosterInvalidFieldError) as exc:
+        raise HTTPException(400, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
     except PermissionError as exc:

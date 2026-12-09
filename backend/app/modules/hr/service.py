@@ -160,7 +160,10 @@ class EmployeeService:
         """新员工进入培训名单（软删同工号行复活并刷新初值，避免唯一约束冲突）。"""
         from sqlalchemy import select as _select
 
-        from app.modules.hr.employee_sync.config import ROSTER_INITIAL_FIELDS
+        from app.modules.hr.employee_sync.config import (
+            DEFAULT_WORK_STATUS,
+            ROSTER_INITIAL_FIELDS,
+        )
         from app.modules.hr.models import TrainingRosterProfile
         existing_profile = (await self.repo.session.execute(
             _select(TrainingRosterProfile).where(
@@ -173,6 +176,8 @@ class EmployeeService:
         # 白名单 + level（level 不外显，但 report_level 分级依赖它）
         for attr in ROSTER_INITIAL_FIELDS:
             setattr(profile, attr, getattr(employee, attr, None))
+        # 员工状态不复制（档案没有这一列）：新进 / 复活一律回到默认「在岗」
+        profile.work_status = DEFAULT_WORK_STATUS
         if not profile.department:
             profile.department = "未分类"
         if not profile.position:

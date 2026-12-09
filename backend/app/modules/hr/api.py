@@ -480,6 +480,7 @@ async def download_roster(
 
     数据源是培训人员名单（脱敏表）：人员与体现部门都取名单，部门口径与培训
     通知/签到表一致（只认体现部门）。名单里没有性别，按工号回查员工档案补上。
+    「备注」列写名单上的员工状态（在岗/产假/病假/事假）。
     """
     from app.modules.hr.roster_generator import generate_roster_sync
     from app.modules.hr.training_person import load_export_people
@@ -488,7 +489,7 @@ async def download_roster(
     employees = [
         (
             p.name, p.department, p.gender,
-            p.education or "", p.hire_date, p.status,
+            p.education or "", p.hire_date, p.work_status,
         )
         for p in people
     ]

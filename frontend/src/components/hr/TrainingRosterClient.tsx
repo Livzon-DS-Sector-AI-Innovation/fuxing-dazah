@@ -30,8 +30,6 @@ import ClassificationManagerDrawer from './training-roster/ClassificationManager
 import RosterFollowSettingsDrawer from './training-roster/RosterFollowSettingsDrawer'
 
 /** 固定选项（口径与员工档案表单一致） */
-const STATUS_OPTIONS = ['在职', '离职', '试用期', '待审批', '病假', '产假', '产假复岗']
-
 const FIXED_OPTIONS: Record<string, { value: string; label: string }[]> = {
   // 职类随新数据源值域（源表「职能分类」文本列）
   job_category: [
@@ -56,6 +54,13 @@ const FIXED_OPTIONS: Record<string, { value: string; label: string }[]> = {
     { value: '实习生', label: '实习生' },
     { value: '退休返聘', label: '退休返聘' },
   ],
+  // 员工状态：默认在岗，另外三项是产假/病假/事假。只在名单维护，不随员工档案
+  work_status: [
+    { value: '在岗', label: '在岗' },
+    { value: '产假', label: '产假' },
+    { value: '病假', label: '病假' },
+    { value: '事假', label: '事假' },
+  ],
 }
 
 
@@ -72,8 +77,9 @@ interface EditFormValues {
 }
 
 /** 编辑表单字段分组（工号只读，不在此列）
- * type: date=日期选择 / department=部门下拉 / position=岗位下拉 / options=固定选项 / list=逗号转数组；缺省=文本 */
-const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; label: string; type?: 'date' | 'department' | 'position' | 'options' | 'list' }[] }[] = [
+ * type: date=日期选择 / department=部门下拉 / position=岗位下拉 / options=固定选项 / list=逗号转数组 /
+ * work_status=员工状态下拉（默认在岗、不可清空）；缺省=文本 */
+const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; label: string; type?: 'date' | 'department' | 'position' | 'options' | 'list' | 'work_status' }[] }[] = [
   {
     title: '基本信息',
     fields: [
@@ -82,6 +88,7 @@ const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; lab
       { name: 'actual_department', label: '实际部门', type: 'department' },
       { name: 'team', label: '班组' },
       { name: 'status_category', label: '用工性质', type: 'options' },
+      { name: 'work_status', label: '员工状态', type: 'work_status' },
     ],
   },
   {
@@ -366,6 +373,9 @@ export default function TrainingRosterClient() {
           values[f.name] = raw ? dayjs(String(raw).slice(0, 10)) : null
         } else if (f.type === 'list') {
           values[f.name] = Array.isArray(raw) ? raw.join(',') : (raw ?? '')
+        } else if (f.type === 'work_status') {
+          // 行上没带值（新旧版本交错的那一下）按默认「在岗」带出，下拉不停在空上
+          values[f.name] = raw || '在岗'
         } else {
           values[f.name] = (raw ?? '') as string
         }
@@ -400,11 +410,16 @@ export default function TrainingRosterClient() {
             payload[f.name] = String(v || '')
               .split(/[,，、]/).map(s => s.trim()).filter(Boolean)
           } else {
-            payload[f.name] = v === '' ? null : v
+            // 清空后的下拉在表单值里是 undefined（输入框清空是 ''）：都按 null 提交，
+            // 否则序列化时这个字段整个被丢掉——「清空」存不上，页面却提示已保存
+            payload[f.name] = v === '' || v === undefined ? null : v
           }
         }
       }
-      await updateTrainingRosterEntry(editing.employee_number, payload as Partial<TrainingRosterRow>)
+      const result = await updateTrainingRosterEntry(
+        editing.employee_number, payload as Partial<TrainingRosterRow>,
+      )
+      if (!result.ok) throw new Error(result.error)
       message.success('已保存（不会被员工档案同步覆盖）')
       setEditing(null)
       void load(page, pageSize, keyword, tabDepartment)
@@ -430,10 +445,10 @@ export default function TrainingRosterClient() {
             <Tooltip title={r.follow_source === 'department'
               ? (r.follow_mode === 'follow'
                 ? '所在部门已设为全部跟随员工档案（跟随设置里的部门例外）'
-                : '所在部门已设为全部手动，不跟随员工档案；人员状态仍跟随（跟随设置里的部门例外）')
+                : '所在部门已设为全部手动，不跟随员工档案（跟随设置里的部门例外）')
               : (r.follow_mode === 'follow'
                 ? '已设为全部跟随员工档案（跟随设置里的人员例外）'
-                : '已设为全部手动，不跟随员工档案；人员状态仍跟随（跟随设置里的人员例外）')}
+                : '已设为全部手动，不跟随员工档案（跟随设置里的人员例外）')}
             >
               <Tag color={r.follow_mode === 'follow' ? 'blue' : 'default'} className="mr-0">
                 {r.follow_mode === 'follow' ? '全部跟随' : '全部手动'}
@@ -471,9 +486,13 @@ export default function TrainingRosterClient() {
       { title: '学历', dataIndex: 'education', key: 'education', width: 80 },
       { title: '毕业时间', dataIndex: 'graduation_date', key: 'graduation_date', width: 110, render: dateText },
       { title: '用工性质', dataIndex: 'status_category', key: 'status_category', width: 90 },
+      // 「人员状态」（在职/离职/试用期…）不在名单上显示：接口仍带 status（统计靠它），这里不出列
       {
-        title: '人员状态', dataIndex: 'status', key: 'status', width: 90,
-        render: (v: string) => <Tag color={EMPLOYEE_STATUS_TAG_COLORS[v] || 'default'}>{v || '-'}</Tag>,
+        title: '员工状态',
+        dataIndex: 'work_status', key: 'work_status', width: 100,
+        render: (v: string | null | undefined) => (
+          <Tag color={EMPLOYEE_STATUS_TAG_COLORS[v || ''] || 'default'}>{v || '在岗'}</Tag>
+        ),
       },
       { title: '入职日期', dataIndex: 'hire_date', key: 'hire_date', width: 110, render: dateText },
       { title: '离职时间', dataIndex: 'departure_date', key: 'departure_date', width: 110, render: dateText },
@@ -561,8 +580,8 @@ export default function TrainingRosterClient() {
         closable
         title={scopedDepartments ? `独立维护的脱敏名册（当前可见部门：${scopedDepartments.join('、')}）` : '独立维护的脱敏名册'}
         description={followedLabels.length
-          ? `人员随员工档案自动增减（总表只管进出）；「${followedLabels.join('、')}」随员工档案自动同步，名单上不可手动修改（个别人员可在「跟随设置」里设例外）；其余字段由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同等个人信息不在此页面出现；人员状态始终随员工档案自动同步，无需手动维护。`
-          : '独立维护的脱敏名册：人员随员工档案自动增减（总表只管进出）；名单上的信息由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同、级别等个人信息不在此页面出现；人员状态随员工档案自动同步，无需手动维护。'}
+          ? `人员随员工档案自动增减（总表只管进出）；「${followedLabels.join('、')}」随员工档案自动同步，名单上不可手动修改（个别人员可在「跟随设置」里设例外）；其余字段由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护，导出的「员工花名册」备注列写的就是它。`
+          : '独立维护的脱敏名册：人员随员工档案自动增减（总表只管进出）；名单上的信息由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同、级别等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护，导出的「员工花名册」备注列写的就是它。'}
       />
 
       <Tabs
@@ -577,7 +596,7 @@ export default function TrainingRosterClient() {
               columns={columns}
               dataSource={rows}
               loading={loading}
-              scroll={{ x: 2620 }}
+              scroll={{ x: 2630 }}
               pagination={{
                 current: page,
                 pageSize,
@@ -639,6 +658,9 @@ export default function TrainingRosterClient() {
                         ) : f.type === 'options' ? (
                           <Select options={FIXED_OPTIONS[String(f.name)] || []} allowClear showSearch disabled={followed}
                             filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())} />
+                        ) : f.type === 'work_status' ? (
+                          // 不给清空：默认就是在岗，没有「空」这一说（后端也不收空值）
+                          <Select options={FIXED_OPTIONS.work_status} disabled={followed} />
                         ) : (
                           <Input allowClear autoComplete="off" disabled={followed} />
                         )}

@@ -37,6 +37,7 @@ KEY_ROSTER_FOLLOW = "employee_sync.roster_follow_config"
 # 白名单：显示列名 → ORM 字段（key 兼作前端表头）。系统内培训人员名单接口
 # 只输出这些字段；专业/学校/身份证/出生/籍贯/政治面貌/婚姻/户籍/银行卡/
 # 联系方式/紧急联系人/合同/性别/级别/域账号/调动历史/备注等一律不输出。
+# 其中 ROSTER_HIDDEN_FIELDS（人员状态）只留在数据里，名单页和下载的 Excel 不显示这一列。
 TRAINING_ROSTER_FIELDS: dict[str, str] = {
     "工号": "employee_number",
     "姓名": "name",
@@ -54,6 +55,7 @@ TRAINING_ROSTER_FIELDS: dict[str, str] = {
     "毕业时间": "graduation_date",
     "用工性质": "status_category",
     "人员状态": "status",
+    "员工状态": "work_status",
     "参加工作时间": "work_start_date",
     "进厂时间": "factory_entry_date",
     "进丽珠时间": "livo_entry_date",
@@ -70,9 +72,18 @@ TRAINING_ROSTER_FIELDS: dict[str, str] = {
     "GMP基础培训时间": "gmp_training_date",
 }
 
-# 名单初值复制字段 = 白名单 + level。level 不在 TRAINING_ROSTER_FIELDS（不外显），
-# 但 report_level 分级依赖它：新进名单若不复制，S/M 序列分级对新成员失效。
-ROSTER_INITIAL_FIELDS: tuple[str, ...] = (*TRAINING_ROSTER_FIELDS.values(), "level")
+# 员工状态：在岗 / 产假 / 病假 / 事假。只在名单维护，员工档案没有来源——
+# 「人员状态」（在职/离职/试用期）恒跟随档案且名单上改不了，请假这类日常状态由培训管理在此标记
+ROSTER_WORK_STATUSES: tuple[str, ...] = ("在岗", "产假", "病假", "事假")
+DEFAULT_WORK_STATUS = "在岗"
+
+# 名单初值复制字段 = 白名单 + level，去掉员工状态。level 不在 TRAINING_ROSTER_FIELDS
+# （不外显），但 report_level 分级依赖它：新进名单若不复制，S/M 序列分级对新成员失效。
+# 员工状态不能复制（档案没有这一列，复制进去的是 null，会撞名单侧 NOT NULL）：一律取默认「在岗」
+ROSTER_INITIAL_FIELDS: tuple[str, ...] = tuple(
+    attr for attr in (*TRAINING_ROSTER_FIELDS.values(), "level")
+    if attr != "work_status"
+)
 
 # 「组织字段一次性刷新」的字段分桶（换数据源后对齐新档案，保留培训字段本地编辑）
 # - 刷新：组织/身份/教育等跟随档案的字段（actual_department/进厂/入丽珠时间
@@ -99,6 +110,9 @@ ROSTER_FOLLOWABLE_FIELDS: tuple[str, ...] = (
 # 人员状态恒跟随（病假/产假/离职统计都靠它），不开放关闭，
 # 由 sync_roster_membership 与离职/复职处维护，不走本配置
 ROSTER_LOCKED_FOLLOW_FIELD = "status"
+# 白名单里不在名单页和「下载名单」Excel 上显示的字段。人员状态照常随员工档案同步
+# （上面的统计都读它），只是培训名单上不再体现；花名册取人排除离职仍从名单数据里读它
+ROSTER_HIDDEN_FIELDS: tuple[str, ...] = ("status",)
 # level 不在显示白名单（不外显），但报表用职级依赖它，配置页单独给标签
 _LEVEL_LABEL = "级别（报表用职级）"
 

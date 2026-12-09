@@ -63,6 +63,8 @@ class TrainingPerson:
     factory_entry_date: date | None = None
     certificates: str | None = None
     qualifications: list[str] | str | None = None  # 名单的「资格」列：职称／职业资格（多选）
+    # 员工状态（在岗/产假/病假/事假）：只在名单维护，「员工花名册」的备注列写它
+    work_status: str = "在岗"
     archive: ArchiveSupplement = field(default_factory=ArchiveSupplement)
 
     @property
@@ -121,6 +123,7 @@ def build_training_person(
         factory_entry_date=profile.factory_entry_date,
         certificates=profile.certificates,
         qualifications=profile.qualifications,
+        work_status=profile.work_status or "在岗",
         archive=archive or ArchiveSupplement(),
     )
 
@@ -191,6 +194,7 @@ def person_from_roster_row(
         factory_entry_date=row["factory_entry_date"],
         certificates=row["certificates"],
         qualifications=row["qualifications"],
+        work_status=row.get("work_status") or "在岗",
         archive=archive or ArchiveSupplement(),
     )
 

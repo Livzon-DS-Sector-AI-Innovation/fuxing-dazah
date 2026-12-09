@@ -60,7 +60,10 @@ export interface TrainingRosterRow {
   education?: string | null
   graduation_date?: string | null
   status_category?: string | null
+  /** 人员状态（在职/离职/试用期…）：随员工档案同步。名单页和下载的 Excel 不显示这一列，接口照常返回 */
   status: string
+  /** 员工状态：在岗 / 产假 / 病假 / 事假（只在名单上维护，缺省在岗；与随档案同步的「人员状态」不是一回事） */
+  work_status?: string | null
   work_start_date?: string | null
   factory_entry_date?: string | null
   livo_entry_date?: string | null
@@ -140,20 +143,26 @@ export async function fetchTrainingRosterDepartments(): Promise<{
   })
 }
 
+/** 编辑名单条目。结构化返回、不 throw：生产构建下 'use server' 抛错的中文会被脱敏成
+ * digest 文案，后端的「职位不能为空」/ 数据范围 403 等提示到不了用户眼前。 */
 export async function updateTrainingRosterEntry(
   employee_number: string,
   data: Partial<TrainingRosterRow>,
-): Promise<{ message: string }> {
-  const res = await fetchHrApi<{ message: string }>(
-    `/hr/employee-sync/training-roster/${encodeURIComponent(employee_number)}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify(data),
-      errorMessage: '保存失败',
-    },
-  )
-  revalidatePath('/hr/training/personnel')
-  return res
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  try {
+    const res = await fetchHrApi<{ message: string }>(
+      `/hr/employee-sync/training-roster/${encodeURIComponent(employee_number)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(data),
+        errorMessage: '保存失败',
+      },
+    )
+    revalidatePath('/hr/training/personnel')
+    return { ok: true, message: res.message || '已保存' }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '保存失败' }
+  }
 }
 
 export async function fetchTrainingRosterFollowConfig(): Promise<{ data: RosterFollowConfig }> {

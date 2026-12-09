@@ -348,6 +348,11 @@ class TrainingRosterProfile(BaseModel):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="在职", server_default="在职", comment="人员状态",
     )
+    # 只在名单维护、不随员工档案（档案没有这一列）：请假这类日常状态由培训管理标记
+    work_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="在岗", server_default="在岗",
+        comment="员工状态: 在岗, 产假, 病假, 事假",
+    )
 
     # ─── 日期（白名单镜像） ───
     work_start_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="参加工作时间")

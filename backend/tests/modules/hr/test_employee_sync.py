@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import redis as core_redis
@@ -1828,3 +1828,158 @@ class TestRosterFollow:
         assert profile.department == "档案部"   # 无例外：按端点口径覆盖
         assert profile.position == "档案岗"
         assert profile.education == "本科"
+
+
+# ─── 名单「员工状态」（在岗/产假/病假/事假） ───
+
+
+class TestRosterWorkStatus:
+    """员工状态由培训管理在名单上维护：员工档案没有这一列，不复制、不跟随、不被对账覆盖。
+
+    用例一律用随机工号，断言只围绕自己造的名单行（测试库连着开发库的真实名单）。
+    """
+
+    @staticmethod
+    async def _add_roster(db_session: AsyncSession) -> hr_models.TrainingRosterProfile:
+        """造一行名单；不指定员工状态，要看的是默认值。"""
+        profile = hr_models.TrainingRosterProfile(
+            employee_number=f"E{_rand()}", name="状态人", department="测试部",
+            position="QC", status="在职",
+        )
+        db_session.add(profile)
+        await db_session.flush()
+        return profile
+
+    async def test_row_without_status_is_on_duty(self, db_session: AsyncSession) -> None:
+        """没写员工状态的名单行（存量数据补列、绕过 ORM 写入的行）默认是「在岗」。"""
+        number = f"E{_rand()}"
+        # 裸 INSERT：不经过 ORM 的默认值，只靠数据库列默认值兜底
+        await db_session.execute(
+            insert(hr_models.TrainingRosterProfile).values(
+                id=uuid.uuid4(), employee_number=number, name="存量人",
+                department="测试部", position="QC",
+            )
+        )
+        rows, total = await sync_service.EmployeeSyncService(db_session).training_roster(
+            keyword=number,
+        )
+        assert total == 1
+        assert rows[0]["work_status"] == "在岗"
+
+    async def test_entering_roster_starts_on_duty_and_revive_resets(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """新进名单的人从「在岗」开始（不从员工档案复制）；标了请假后移出名单、
+        工号重新出现时视为全新进入名单——回到「在岗」，不带着旧的请假标记回来。"""
+        number = f"E{_rand()}"
+        db_session.add(hr_models.Employee(
+            name="进名单", employee_number=number, department="测试部", position="QC",
+            status="在职", hire_date=date(2024, 1, 1),
+        ))
+        await db_session.flush()
+        service = sync_service.EmployeeSyncService(db_session)
+
+        await service.sync_roster_membership()
+        rows, total = await service.training_roster(keyword=number)
+        assert total == 1
+        assert rows[0]["work_status"] == "在岗"
+
+        await service.update_roster_entry(number, {"work_status": "产假"})
+        profile = (await db_session.execute(
+            select(hr_models.TrainingRosterProfile).where(
+                hr_models.TrainingRosterProfile.employee_number == number,
+            )
+        )).scalar_one()
+        profile.is_deleted = True  # 移出名单
+        await db_session.flush()
+
+        await service.sync_roster_membership()
+        rows, total = await service.training_roster(keyword=number)
+        assert total == 1
+        assert rows[0]["work_status"] == "在岗"
+
+    async def test_hand_created_employee_enters_roster_on_duty(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """同步未启用时在员工档案里手工新建员工，人同样进名单且是「在岗」；
+        同工号留着旧的软删名单行时把它复活，不沿用旧行上的请假标记。"""
+        number = f"E{_rand()}"
+        stale = hr_models.TrainingRosterProfile(
+            employee_number=number, name="旧名单行", department="测试部",
+            position="QC", status="在职", work_status="病假",
+        )
+        stale.is_deleted = True
+        db_session.add(stale)
+        await db_session.flush()
+
+        from app.modules.hr.schemas import EmployeeCreate
+
+        await EmployeeService(db_session).create_employee(EmployeeCreate(
+            employee_number=number, name="手工新建", department="测试部",
+            position="QC", hire_date=date(2024, 1, 1),
+        ))
+        rows, total = await sync_service.EmployeeSyncService(db_session).training_roster(
+            keyword=number,
+        )
+        assert total == 1
+        assert rows[0]["name"] == "手工新建"
+        assert rows[0]["work_status"] == "在岗"
+
+    async def test_update_accepts_four_statuses_and_rejects_others(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """四个员工状态都能保存并原样带出；允许取值以外或清空被拒，
+        且被拒那一笔里顺带提交的其它字段也不落库。"""
+        number = (await self._add_roster(db_session)).employee_number
+        service = sync_service.EmployeeSyncService(db_session)
+
+        for work_status in ("产假", "病假", "事假", "在岗"):
+            await service.update_roster_entry(number, {"work_status": work_status})
+            rows, _total = await service.training_roster(keyword=number)
+            assert rows[0]["work_status"] == work_status
+
+        for bad in ("年假", "", None):
+            with pytest.raises(sync_service.RosterInvalidFieldError):
+                await service.update_roster_entry(
+                    number, {"work_status": bad, "team": "三班"},
+                )
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["work_status"] == "在岗"
+        assert rows[0]["team"] is None
+
+    async def test_archive_sync_never_touches_work_status(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """员工状态只属于名单：全部字段设为跟随档案、以及组织字段一次性刷新，
+        都不覆盖它（对照：同一人的体现部门确实被刷成了档案值）。"""
+        number = f"E{_rand()}"
+        db_session.add_all([
+            hr_models.Employee(
+                name="档案名", employee_number=number, department="档案部",
+                position="QC", status="在职", hire_date=date(2024, 1, 1),
+            ),
+            hr_models.TrainingRosterProfile(
+                employee_number=number, name="名单名", department="名单部",
+                position="QC", status="在职", work_status="病假",
+            ),
+        ])
+        await db_session.flush()
+        service = sync_service.EmployeeSyncService(db_session)
+
+        await service.sync_roster_follow_fields(
+            sync_config.RosterFollowConfig(member_modes={number: "follow"}),
+            employee_numbers={number},
+        )
+        await service.refresh_roster_org_fields(dry_run=False)
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["department"] == "档案部"
+        assert rows[0]["work_status"] == "病假"
+
+    def test_work_status_is_roster_only_in_follow_options(self) -> None:
+        """「跟随设置」的候选项里，员工状态归在「只能在名单维护」，
+        不出现在可跟随字段里（档案没有来源，设成跟随也无处可取）。"""
+        options = sync_config.roster_follow_options()
+
+        assert "work_status" not in sync_config.ROSTER_FOLLOWABLE_FIELDS
+        assert "work_status" not in sync_config.ROSTER_INITIAL_FIELDS
+        assert {"attr": "work_status", "label": "员工状态"} in options["unsupported"]
