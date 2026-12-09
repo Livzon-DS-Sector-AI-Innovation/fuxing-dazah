@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   App, Button, Card, Table, Input, Select, Space, Tag, Upload, Modal, Form,
   DatePicker, Popconfirm, Tabs, Tooltip,
 } from 'antd'
+import type { Dayjs } from 'dayjs'
 import { SearchOutlined, UploadOutlined, EditOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import PageHeader from '@/components/hr/PageHeader'
@@ -33,6 +34,8 @@ function TrainersTab() {
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState<any>(null)
   const [form] = Form.useForm()
+  // 新增时由认证日期自动带出的日期（认证日期 3 年后）
+  const autoFilledDate = useRef<Dayjs | null>(null)
 
   useEffect(() => {
     fetchTrainingDepartmentOptions()
@@ -71,8 +74,37 @@ function TrainersTab() {
     } else {
       setEditing(null)
       form.resetFields()
+      autoFilledDate.current = null
     }
     setModalOpen(true)
+  }
+
+  // 第一次录入（新增）：确认日期默认取认证日期 3 年后，确认提醒与确认日期一致。
+  // 只在新增时联动；编辑已有记录时不改任何日期，按实际日期手动填。
+  const handleCertificationDateChange = (value: Dayjs | null) => {
+    if (editing) return
+    if (!value) {
+      // 认证日期被清空：只清掉仍是自动带出值的那个日期，手动改过的不动
+      const auto = autoFilledDate.current
+      autoFilledDate.current = null
+      const clearedIfAuto = (field: string) => {
+        const current = form.getFieldValue(field) as Dayjs | null | undefined
+        return current && auto && current.isSame(auto, 'day') ? null : current
+      }
+      form.setFieldsValue({
+        confirmation_date: clearedIfAuto('confirmation_date'),
+        confirmation_reminder: clearedIfAuto('confirmation_reminder'),
+      })
+      return
+    }
+    const confirmationDate = value.add(3, 'year')
+    autoFilledDate.current = confirmationDate
+    form.setFieldsValue({ confirmation_date: confirmationDate, confirmation_reminder: confirmationDate })
+  }
+
+  const handleConfirmationDateChange = (value: Dayjs | null) => {
+    if (editing) return
+    form.setFieldsValue({ confirmation_reminder: value })
   }
 
   const handleSave = async () => {
@@ -189,18 +221,20 @@ function TrainersTab() {
           <Form.Item name="name" label="姓名" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="department" label="部门" rules={[{ required: true }]}>
             <Select options={depts} showSearch /></Form.Item>
-          <Form.Item name="period" label="任期"><Input placeholder="如 2023.03.01起" /></Form.Item>
           <Form.Item name="trainable_departments" label="可培训部门">
             <Select mode="multiple" placeholder="选择可培训部门" options={depts} showSearch
               filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())} />
           </Form.Item>
           <Form.Item name="qualification_scope" label="资格范围"><Input /></Form.Item>
-          <Form.Item name="certification_date" label="认证日期"><DatePicker style={{ width: '100%' }} /></Form.Item>
-          <Form.Item name="confirmation_date" label="确认日期"><DatePicker style={{ width: '100%' }} /></Form.Item>
+          <Form.Item name="certification_date" label="认证日期">
+            <DatePicker style={{ width: '100%' }} onChange={handleCertificationDateChange} />
+          </Form.Item>
+          <Form.Item name="confirmation_date" label="确认日期">
+            <DatePicker style={{ width: '100%' }} onChange={handleConfirmationDateChange} />
+          </Form.Item>
           <Form.Item name="confirmation_reminder" label="确认提醒"><DatePicker style={{ width: '100%' }} /></Form.Item>
           <Form.Item name="is_level1" label="是否一级培训师">
             <Select options={[{ value: '一级培训师', label: '一级培训师' }, { value: '-', label: '否' }]} /></Form.Item>
-          <Form.Item name="admin" label="培训管理员"><Input /></Form.Item>
           <Form.Item name="remarks" label="备注"><Input.TextArea rows={2} /></Form.Item>
         </Form>
       </Modal>
