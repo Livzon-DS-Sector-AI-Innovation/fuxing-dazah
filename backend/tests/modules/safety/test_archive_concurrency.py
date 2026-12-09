@@ -37,7 +37,19 @@ from app.modules.safety.service.identity import IdentityResolver
 from tests.conftest import _test_session_factory
 from tests.modules.safety.conftest import unique_tag
 
-_SETTING_KEYS = ("archive.enabled_date", "archive.gray_departments")
+# 这个夹具用真实提交（不走回滚）：动过的设置键先快照、结束还原。
+# M4 教训：阶段 B 在开发库里开着公司级考试，夹具没快照考试键 → 并发用例看到
+# 考试开着，闸门改走「待考试」。凡影响闸门/调度行为的键都要进这份清单。
+_SETTING_KEYS = (
+    "archive.enabled_date",
+    "archive.gray_departments",
+    "push.enabled",
+    "exam.company_enabled",
+    "exam.company_paper",
+    "sign.typed_stroke_threshold",
+    "sign.typed_uncertain_band",
+    "sign.max_returns",
+)
 _LONG_TENURED = date(2018, 3, 1)
 
 type SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
@@ -127,6 +139,10 @@ async def committed_env() -> AsyncIterator[CommittedEnv]:
             {
                 "archive.enabled_date": "2026-12-01",
                 "archive.gray_departments": f'["{env.dept}"]',
+                # 并发用例需要 M2 原路（完成即放行）：考试开关清空，推送关掉
+                "exam.company_enabled": "",
+                "exam.company_paper": "",
+                "push.enabled": "",
             },
         )
         await db.commit()
@@ -439,7 +455,7 @@ async def test_concurrent_clicks_on_the_same_card_leave_one_trace(
                 )
             )
         ).scalars().all()
-        assert rows[0].level_status == "已完成"
+        assert rows[0].level_status == "待签字"  # M4 签字闸门：完成即待签字
         from app.modules.safety.models import ArchiveChangeLog
 
         traces = (

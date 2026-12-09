@@ -25,6 +25,7 @@ from app.modules.safety.feishu.client import (
 logger = logging.getLogger(__name__)
 
 BITABLE = "/bitable/v1"
+V2_BASE = "/base/v2"  # 高级权限 2.0 的角色接口前缀
 #: 列表类接口单页上限
 LIST_PAGE_SIZE = 100
 #: 列自定义角色的单页上限（官方文档：最大 30）
@@ -270,6 +271,45 @@ class BitableClient:
             json_body={"role_name": role_name, "table_roles": table_roles},
         )
 
+    # ── v2 角色接口（高级权限 2.0：field_perm 取值 1 可阅读/2 可添加/3 可编辑，
+    #    且支持 allow_add_record／allow_delete_record／other_perm——「签字人」角色要用）──
+
+    async def list_roles_v2(self, app_token: str) -> list[dict[str, Any]]:
+        """列出角色（v2 接口，返回 field_perm、allow_add_record 等完整权限点位）。"""
+        return await self._all_pages(
+            f"{V2_BASE}/apps/{app_token}/roles",
+            action="列出自定义角色（v2）",
+            page_size=ROLE_PAGE_SIZE,
+        )
+
+    async def create_role_v2(
+        self, app_token: str, *, role_name: str, table_roles: list[dict[str, Any]]
+    ) -> str:
+        """新建自定义角色（v2），返回 role_id（响应形如 data.role.role_id）。"""
+        data = _unwrap(
+            await self._feishu.request(
+                "POST",
+                f"{V2_BASE}/apps/{app_token}/roles",
+                action=f"新建自定义角色「{role_name}」（v2）",
+                json_body={"role_name": role_name, "table_roles": table_roles},
+            )
+        )
+        role_id = (data.get("role") or {}).get("role_id")
+        if not role_id:
+            raise FeishuError(f"新建自定义角色「{role_name}」", None, "响应里没有 role_id")
+        return str(role_id)
+
+    async def update_role_v2(
+        self, app_token: str, role_id: str, *, role_name: str, table_roles: list[dict[str, Any]]
+    ) -> None:
+        """改角色（v2，整表权限整体覆盖：field_perm、增删记录开关等按传入值更新）。"""
+        await self._feishu.request(
+            "PUT",
+            f"{V2_BASE}/apps/{app_token}/roles/{role_id}",
+            action=f"更新自定义角色「{role_name}」（v2）",
+            json_body={"role_name": role_name, "table_roles": table_roles},
+        )
+
     async def add_role_member(self, app_token: str, role_id: str, member_id: str) -> None:
         """把一个人加进自定义角色（按 user_id）。"""
         await self._feishu.request(
@@ -413,6 +453,67 @@ class BitableClient:
             if not data.get("has_more") or not next_token:
                 return items
             page_token = str(next_token)
+
+
+    # ── 签字取证（M4）──
+
+    async def create_record(
+        self,
+        app_token: str,
+        table_id: str,
+        fields: dict[str, Any],
+        *,
+        user_id_type: str | None = None,
+        action: str = "签字表建行",
+    ) -> str:
+        """单条建行，返回 record_id；写人员字段时传 user_id_type="user_id"。"""
+        params = {"user_id_type": user_id_type} if user_id_type else None
+        data = _unwrap(
+            await self._feishu.request(
+                "POST",
+                f"{BITABLE}/apps/{app_token}/tables/{table_id}/records",
+                action=action,
+                params=params,
+                json_body={"fields": fields},
+            )
+        )
+        record_id = ((data.get("record") or {}).get("record_id")) or ""
+        if not record_id:
+            raise FeishuError(action, None, "响应里没有 record_id")
+        return str(record_id)
+
+    async def update_record_fields(
+        self,
+        app_token: str,
+        table_id: str,
+        record_id: str,
+        fields: dict[str, Any],
+        *,
+        action: str = "更新记录字段",
+    ) -> None:
+        """只改传入的字段（清签名＝{"签字": null}；改完修改人会变成应用，签字表禁用）。"""
+        await self._feishu.request(
+            "PUT",
+            f"{BITABLE}/apps/{app_token}/tables/{table_id}/records/{record_id}",
+            action=action,
+            json_body={"fields": fields},
+        )
+
+    async def download_media(
+        self, app_token: str, file_token: str, *, record_url: str | None = None
+    ) -> bytes:
+        """下载附件原字节。
+
+        高级权限 Base 的附件必须按记录里返回的 url 原样下载（url 自带 extra 参数）；
+        用 medias 路由自己拼 extra 会被二次编码拒掉（2026-12-09 真机实测 400）。
+        没有记录 url 时退回 medias 路由（未开高级权限的 Base 够用）。
+        """
+        if record_url:
+            return await self._feishu.download_url(record_url, action="下载签字附件")
+        return await self._feishu.download(
+            f"/drive/v1/medias/{file_token}/download",
+            action="下载签字附件",
+        )
 
 
 def open_bitable() -> BitableClient:

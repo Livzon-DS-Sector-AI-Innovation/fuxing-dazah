@@ -6,7 +6,7 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -197,6 +197,26 @@ async def resend_exam_invite(
     return success_response(data=detail.model_dump(mode="json"), message="已重发")
 
 
+@router.post(
+    "/archives/{archive_id}/signatures/{signature_id}/resend",
+    summary="重发签字卡（该签字点再发一张，深链同）",
+)
+async def resend_sign_card(
+    user: ManageArchive,
+    db: DbSession,
+    archive_id: uuid.UUID,
+    signature_id: uuid.UUID,
+    dispatcher: Dispatcher = Depends(get_card_dispatcher),
+) -> JSONResponse:
+    detail = await card_admin.resend_sign_card(
+        db, archive_id, signature_id, operator=Operator.from_user(user)
+    )
+    if detail is None:
+        raise NotFoundException("档案", str(archive_id))
+    dispatcher.kick()  # 不等定时任务，马上跑一轮
+    return success_response(data=detail.model_dump(mode="json"), message="已重发")
+
+
 @router.get("/archives", summary="档案列表（分页，按状态/部门/级次/关键字筛选）")
 async def list_archives(
     _user: ReadArchive,
@@ -249,8 +269,12 @@ async def correct_archive(
     payload: ArchiveCorrectionIn,
     dispatcher: Dispatcher = Depends(get_card_dispatcher),
 ) -> JSONResponse:
+    try:
+        client = open_bitable()
+    except AppException:
+        client = None  # 凭证缺失：签字行删不了，平台侧照常作废重建（行留给人工清理）
     result = await corrections.correct_archive(
-        db, archive_id, payload, operator=Operator.from_user(user)
+        db, archive_id, payload, operator=Operator.from_user(user), client=client
     )
     if result is None:
         raise NotFoundException("档案", str(archive_id))
@@ -309,4 +333,22 @@ async def update_settings(
     )
     return success_response(
         data={"values": values.model_dump(mode="json")}, message="已保存"
+    )
+
+
+@router.get(
+    "/archives/{archive_id}/signatures/{signature_id}/image",
+    summary="签名图（原图字节，页面缩略图用）",
+)
+async def signature_image(
+    _user: ReadArchive,
+    archive_id: uuid.UUID,
+    signature_id: uuid.UUID,
+    db: DbSession,
+) -> StreamingResponse:
+    data = await card_admin.sign_image(db, archive_id, signature_id)
+    return StreamingResponse(
+        iter([data]),
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=86400"},
     )

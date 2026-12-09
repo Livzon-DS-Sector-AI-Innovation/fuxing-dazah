@@ -41,3 +41,13 @@ export async function retrySafetyArchiveAccess(id: string): Promise<SafetyArchiv
 export async function resendSafetyExamInvite(id: string, levelCode: LevelCode): Promise<SafetyArchiveDetail> {
   return apiPost<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}/exam/resend`, { level_code: levelCode })
 }
+
+/** 重发签字卡：该签字点再发一张（深链同）；返回最新的档案详情 */
+export async function resendSafetySignCard(id: string, signatureId: string): Promise<SafetyArchiveDetail> {
+  return apiPost<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}/signatures/${signatureId}/resend`)
+}
+
+/** 签名图 URL（走带权限的代理接口，页面缩略图用） */
+export function safetySignatureImageUrl(id: string, signatureId: string): string {
+  return `${SAFETY_BASE}/archives/${id}/signatures/${signatureId}/image`
+}

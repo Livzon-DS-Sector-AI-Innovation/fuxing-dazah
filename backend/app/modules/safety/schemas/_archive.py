@@ -69,6 +69,7 @@ class ArchiveOut(BaseModel):
     overall_status: str
     approved_work_date: date | None = None
     archived_at: datetime | None = None
+    archived_by_name: str | None = None
     remark: str | None = None
     issues: list[IssueOut] | None = None
     transit_progress_record_id: str | None = None
@@ -173,13 +174,35 @@ class ExamResendIn(BaseModel):
     level_code: LevelCode
 
 
+class SignRecordOut(BaseModel):
+    """一个签字点的存证（只读）：状态、应签人、签字时间与退回情况，供详情页用。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    level_code: str
+    sign_role: str
+    signee_name: str | None
+    status: str
+    bitable_record_id: str | None
+    card_edition: int
+    signer_name: str | None
+    signed_at: datetime | None
+    captured_at: datetime | None
+    return_count: int
+    last_returned_at: datetime | None
+    uncertain: bool
+    error: str | None
+
+
 class ArchiveDetailOut(ArchiveOut):
-    """档案详情：主表＋三级进度＋变更记录＋卡片投递＋考试场次＋授权状态。"""
+    """档案详情：主表＋三级进度＋变更记录＋卡片投递＋考试场次＋签字存证＋授权状态。"""
 
     levels: list[LevelProgressOut]
     change_logs: list[ChangeLogOut]
     cards: list[CardDeliveryOut]
     exam_sessions: list[ExamSessionOut] = Field(default_factory=list)
+    sign_records: list[SignRecordOut] = Field(default_factory=list)
     access: AccessStatusOut
 
 
@@ -231,6 +254,22 @@ class ExamResetIn(BaseModel):
     level_code: LevelCode
 
 
+class SignResetIn(BaseModel):
+    """重置一个签字点：删行重建、重发签字卡（已取证的一并作废，证据留存）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level_code: str = Field(min_length=1, max_length=16)
+    sign_role: str = Field(min_length=1, max_length=16)
+
+    @field_validator("sign_role")
+    @classmethod
+    def _known_role(cls, value: str) -> str:
+        if value not in ("educatee", "educator", "manager"):
+            raise ValueError("签字角色必须是 educatee／educator／manager")
+        return value
+
+
 class ArchiveCorrectionIn(BaseModel):
     """一次档案更正：必须填原因；档案字段、级次记录、重置补考至少做一项。"""
 
@@ -240,6 +279,7 @@ class ArchiveCorrectionIn(BaseModel):
     fields: CorrectionFieldsIn = Field(default_factory=CorrectionFieldsIn)
     levels: list[LevelCorrectionIn] = Field(default_factory=list)
     exam_resets: list[ExamResetIn] = Field(default_factory=list)
+    sign_resets: list[SignResetIn] = Field(default_factory=list)
 
     @field_validator("reason")
     @classmethod
@@ -266,8 +306,21 @@ class ArchiveCorrectionIn(BaseModel):
             raise ValueError("同一级的重置请合并成一条")
         return value
 
+    @field_validator("sign_resets")
+    @classmethod
+    def _sign_resets_not_repeated(cls, value: list[SignResetIn]) -> list[SignResetIn]:
+        keys = [(item.level_code, item.sign_role) for item in value]
+        if len(keys) != len(set(keys)):
+            raise ValueError("同一个签字点的重置请合并成一条")
+        return value
+
     @model_validator(mode="after")
     def _at_least_one_change(self) -> ArchiveCorrectionIn:
-        if not self.fields.model_fields_set and not self.levels and not self.exam_resets:
+        if (
+            not self.fields.model_fields_set
+            and not self.levels
+            and not self.exam_resets
+            and not self.sign_resets
+        ):
             raise ValueError("没有要更正的内容")
         return self

@@ -198,7 +198,14 @@ async def test_a_round_sends_cards_then_syncs_the_transit_table_then_retries_cal
             sessions, processor=OrderingProcessor(), sender=OrderingSender(), clock=lambda: DUE_AT
         ).run()
 
-    assert calls == ["repair", "access", "send", "corrections", "transit", "retry"]
+    assert calls == [
+        "repair",
+        "access",
+        "send",
+        "corrections",
+        "transit",
+        "retry",
+    ]  # 建签字行/取分没被替身监听：取分整步跳过（未配 ApiKey）、签字行无待建记录
     assert stats.as_dict() == {
         "events_retried": 1,
         "archives_repaired": 3,
@@ -224,6 +231,20 @@ async def test_a_round_sends_cards_then_syncs_the_transit_table_then_retries_cal
         "exam_fetch_errors": 0,
         "exam_fetch_skipped_reason": "问卷星未配置 ApiKey，跳过取分",
         "exam_retakes_scheduled": 0,
+        "sign_points_opened": 0,
+        "sign_rows_built": 0,
+        "sign_cards_queued": 0,
+        "sign_failed": 0,
+        "sign_exhausted": 0,
+        "sign_breaker_tripped": False,
+        "sign_checked": 0,
+        "sign_captured": 0,
+        "sign_returned": 0,
+        "sign_mismatched": 0,
+        "sign_levels_completed": 0,
+        "sign_work_certs_signed": 0,
+        "sign_errors": 0,
+        "sign_capture_breaker": False,
     }
 
 

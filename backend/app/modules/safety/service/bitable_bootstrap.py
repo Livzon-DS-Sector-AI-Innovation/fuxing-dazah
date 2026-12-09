@@ -138,6 +138,7 @@ async def bootstrap(
     patch_values: dict[str, Any] = {"bitable_app_token": app_token}
     if not same_base:
         patch_values["bitable_employee_role_id"] = ""
+        patch_values["bitable_signer_role_id"] = ""
     result_tables: list[BootstrapTableOut] = []
 
     for spec in TABLES:

@@ -18,6 +18,7 @@ import httpx
 
 TOKEN_PATH = "/open-apis/auth/v3/tenant_access_token/internal"
 _BITABLE = "/open-apis/bitable/v1"
+_V2_BASE = "/open-apis/base/v2"
 #: 协作者接口（不在 bitable 下）的前缀：/open-apis/drive/v1/permissions/{app_token}/members
 _DRIVE_PERMISSIONS = "/open-apis/drive/v1/permissions/"
 #: 通讯录接口的前缀：/open-apis/contact/v3/users/{user_id}
@@ -51,6 +52,7 @@ class FakeBitable:
         self.tables: dict[str, dict[str, Any]] = {}
         self.requests: list[httpx.Request] = []
         self.counters: dict[str, int] = {}
+        self.medias = {}
         self.tokens_issued = 0
         #: 路由名 → 接下来几次调用的失败码队列（0 表示这次调用正常）
         self.failures: dict[str, list[int]] = {}
@@ -88,6 +90,50 @@ class FakeBitable:
     def role_members(self, app_token: str, role_id: str) -> list[str]:
         return list(self.bases[app_token]["role_members"].get(role_id, []))
 
+    def attach_media(self, file_token: str, data: bytes, name: str) -> str:
+        """存一份附件字节，返回可以放进签字字段值的 file_token。"""
+        self.medias[file_token] = (data, name)
+        return file_token
+
+    def sign_record(
+        self,
+        app_token: str,
+        table_id: str,
+        record_id: str,
+        *,
+        png: bytes,
+        field_name: str = "签字",
+        signer_id: str = "ou_fake",
+        signer_name: str = "签字人",
+        updated_at_ms: int | None = None,
+    ) -> None:
+        """模拟当事人在这行上签了字：写字段值＋修改人＋最后更新时间。"""
+        token = self._new_id("fil")
+        name = f"签字_模拟_{token[-4:]}.png"
+        self.attach_media(token, png, name)
+        table = self.tables[table_id]
+        fields = table["records"][record_id]
+        fields[field_name] = [
+            {
+                "file_token": token,
+                "name": name,
+                "size": len(png),
+                "type": "image/png",
+                "url": f"https://open.feishu.cn/open-apis/drive/v1/medias/{token}/download",
+                "tmp_url": "",
+            }
+        ]
+        fields["修改人"] = [{"id": signer_id, "name": signer_name, "type": "user"}]
+        fields["最后更新时间"] = updated_at_ms if updated_at_ms is not None else 1796717912000
+
+    def _handle_media(self, path: str) -> httpx.Response:
+        """GET /drive/v1/medias/{token}/download —— 回存好的字节。"""
+        token = path.rstrip("/").rsplit("/", 2)[-2]
+        media = self.medias.get(token)
+        if media is None:
+            return failed(99991661, "file not found")
+        return httpx.Response(200, content=media[0], headers={"Content-Type": "image/png"})
+
     def collaborators(self, app_token: str) -> dict[str, str]:
         """Base 的协作者：member_id → 权限。"""
         return {key: item["perm"] for key, item in self.bases[app_token]["collaborators"].items()}
@@ -124,10 +170,16 @@ class FakeBitable:
             )
         if request.headers.get("Authorization") != f"Bearer tok{self.tokens_issued}":
             return failed(99991663, "tenant access token invalid")
+        if path.startswith("/open-apis/drive/v1/medias/"):
+            return self._handle_media(path)
         if path.startswith(_DRIVE_PERMISSIONS):
             return await self._handle_drive(request, path)
         if path.startswith(_CONTACT_USERS):
             return self._handle_contact(path)
+        if path.startswith(_V2_BASE):
+            # v2 角色接口（/base/v2/apps/{app}/roles…）与本假件的 v1 存储同构：
+            # 路径改写成 v1 形态走同一套路由，body（field_perm 等）原样存取
+            path = _BITABLE + path[len(_V2_BASE) :]
         if not path.startswith(_BITABLE):
             return httpx.Response(404, json={"code": 404, "msg": f"no route {path}"})
         rest = path[len(_BITABLE) :].strip("/")
@@ -299,6 +351,31 @@ class FakeBitable:
             )
             table["fields"].append(definition)
             return ok({"field": definition})
+
+        # POST .../records?user_id_type=… —— 单条新建
+        if parts[4:] == ["records"] and request.method == "POST":
+            self._count("create_record")
+            if response := self._maybe_fail("create_record"):
+                return response
+            record_id = self._new_id("rec")
+            table["records"][record_id] = dict(self._body(request)["fields"])
+            return ok({"record": {"record_id": record_id, "fields": table["records"][record_id]}})
+
+        # PUT .../records/{rid} —— 只改传入的字段（清签名用它）
+        if len(parts) == 6 and parts[4] == "records" and request.method == "PUT":
+            self._count("update_record")
+            if response := self._maybe_fail("update_record"):
+                return response
+            fields = table["records"].get(parts[5])
+            if fields is None:
+                return failed(1254040, "record not found")
+            body_fields = self._body(request)["fields"]
+            for key, value in body_fields.items():
+                if value is None:
+                    fields.pop(key, None)
+                else:
+                    fields[key] = value
+            return ok({"record": {"record_id": parts[5], "fields": fields}})
 
         # POST .../records/batch_create —— 批量新建记录
         if parts[4:] == ["records", "batch_create"] and request.method == "POST":
@@ -473,10 +550,16 @@ class FakeBitable:
         for definition in table["fields"]:
             name, kind = definition["field_name"], definition["type"]
             if kind == 1004:
-                out[name] = [{"id": "cli_bot", "name": "中转机器人"}]
+                # 模拟「平台写完修改人是机器人」：有存储值（当事人签过字）则按存储值
+                stored_user = fields.get(name)
+                if isinstance(stored_user, list) and stored_user:
+                    out[name] = stored_user[0] if shape == "get" else stored_user
+                else:
+                    out[name] = [{"id": "cli_bot", "name": "中转机器人"}]
                 continue
             if kind == 1002:
-                out[name] = self._now
+                stored_time = fields.get(name)
+                out[name] = stored_time if stored_time is not None else self._now
                 continue
             if name not in fields:
                 continue
@@ -513,6 +596,9 @@ class FakeBitable:
     def _new_id(self, prefix: str) -> str:
         self._seq += 1
         return f"{prefix}{self._seq}"
+
+    #: file_token → (字节, 文件名)；模拟签字附件
+    medias: dict[str, tuple[bytes, str]]
 
     def _count(self, route: str) -> None:
         self.counters[route] = self.counters.get(route, 0) + 1

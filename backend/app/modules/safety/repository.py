@@ -37,6 +37,10 @@ from app.modules.safety.constants import (
     EVENT_RECEIVED,
     EXAM_RESULT_FAIL,
     EXAM_SCORED,
+    SIGN_MISMATCHED,
+    SIGN_PENDING_SIGN,
+    SIGN_ROW_PENDING,
+    STATUS_PENDING_WORK_CERT,
     UNREACHED_DELIVERY_STATUSES,
 )
 from app.modules.safety.models import (
@@ -46,6 +50,8 @@ from app.modules.safety.models import (
     DeptSafetyOfficer,
     ExamSession,
     ModuleSetting,
+    SignatureReturn,
+    SignRecord,
     TrainingArchive,
     TrainingContentItem,
     TrainingLevelProgress,
@@ -865,3 +871,142 @@ async def latest_exam_summaries(db: AsyncSession, archive_id: uuid.UUID) -> dict
         if session.result and session.score is not None:
             summaries[session.level_code] = f"{session.score:g} 分，{session.result}"
     return summaries
+
+
+# ── 签字记录（M4）──
+
+
+async def get_sign_record(
+    db: AsyncSession, archive_id: uuid.UUID, level_code: str, sign_role: str
+) -> SignRecord | None:
+    stmt = select(SignRecord).where(
+        SignRecord.archive_id == archive_id,
+        SignRecord.level_code == level_code,
+        SignRecord.sign_role == sign_role,
+        SignRecord.is_deleted.is_(False),
+    )
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def list_sign_records(
+    db: AsyncSession, archive_id: uuid.UUID, *, level_code: str | None = None
+) -> list[SignRecord]:
+    """档案的签字记录（可按级次过滤），按开启顺序。"""
+    conditions: list[ColumnElement[bool]] = [
+        SignRecord.archive_id == archive_id,
+        SignRecord.is_deleted.is_(False),
+    ]
+    if level_code is not None:
+        conditions.append(SignRecord.level_code == level_code)
+    stmt = select(SignRecord).where(*conditions).order_by(SignRecord.created_at)
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_sign_records_for_capture(db: AsyncSession, *, limit: int) -> list[SignRecord]:
+    """轮询取证的输入：待签或不一致（本人重签后要重新校验）、行已建的记录。"""
+    stmt = (
+        select(SignRecord)
+        .where(
+            SignRecord.status.in_([SIGN_PENDING_SIGN, SIGN_MISMATCHED]),
+            SignRecord.bitable_record_id.is_not(None),
+            SignRecord.is_deleted.is_(False),
+        )
+        .order_by(SignRecord.created_at)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_sign_records_for_build(
+    db: AsyncSession, *, max_attempts: int, limit: int
+) -> list[SignRecord]:
+    """建签字行的输入：还没建行的；或已建行但没授权/还没排过卡的。按开启顺序。
+
+    建行、授权、排卡三个动作各自推进，重试计数（attempts）共用一个上限。
+    """
+    stmt = (
+        select(SignRecord)
+        .where(
+            SignRecord.attempts < max_attempts,
+            SignRecord.is_deleted.is_(False),
+            or_(
+                SignRecord.status == SIGN_ROW_PENDING,
+                and_(
+                    SignRecord.bitable_record_id.is_not(None),
+                    SignRecord.granted_at.is_(None),
+                ),
+                and_(
+                    SignRecord.bitable_record_id.is_not(None),
+                    SignRecord.card_edition == 0,
+                ),
+            ),
+        )
+        .order_by(SignRecord.created_at)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_signatures_for_archive_detail(
+    db: AsyncSession, archive_id: uuid.UUID
+) -> list[SignRecord]:
+    """档案详情页的签字块：全部活行，含上岗证点，按开启顺序。"""
+    return await list_sign_records(db, archive_id)
+
+
+async def list_signature_returns(
+    db: AsyncSession, sign_record_id: uuid.UUID
+) -> list[SignatureReturn]:
+    stmt = (
+        select(SignatureReturn)
+        .where(
+            SignatureReturn.sign_record_id == sign_record_id,
+            SignatureReturn.is_deleted.is_(False),
+        )
+        .order_by(SignatureReturn.returned_at)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def load_sign_records_map(
+    db: AsyncSession, archive_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[SignRecord]]:
+    """一次取多份档案的签字记录：archive_id → 各自的活行。"""
+    if not archive_ids:
+        return {}
+    stmt = (
+        select(SignRecord)
+        .where(
+            SignRecord.archive_id.in_(archive_ids),
+            SignRecord.is_deleted.is_(False),
+        )
+        .order_by(SignRecord.created_at)
+    )
+    result: dict[uuid.UUID, list[SignRecord]] = {}
+    for row in (await db.execute(stmt)).scalars():
+        result.setdefault(row.archive_id, []).append(row)
+    return result
+
+
+async def get_sign_record_by_id(db: AsyncSession, record_id: uuid.UUID) -> SignRecord | None:
+    stmt = select(SignRecord).where(
+        SignRecord.id == record_id, SignRecord.is_deleted.is_(False)
+    )
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def list_archives_pending_work_cert(
+    db: AsyncSession, *, departments: Sequence[str], limit: int
+) -> list[TrainingArchive]:
+    """总状态「待签上岗证」的灰度档案（上岗证签字点的兜底开启用）。"""
+    stmt = (
+        select(TrainingArchive)
+        .where(
+            TrainingArchive.overall_status == STATUS_PENDING_WORK_CERT,
+            TrainingArchive.department.in_(departments),
+            TrainingArchive.is_deleted.is_(False),
+        )
+        .order_by(TrainingArchive.created_at)
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())

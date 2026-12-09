@@ -19,10 +19,10 @@ from app.modules.safety.constants import (
     CARD_NOTICE,
     CARD_TASK,
     CARD_TEAM_CONFIRM,
-    LEVEL_COMPLETED,
     LEVEL_NAMES,
     LEVEL_PENDING_EXAM,
     LEVEL_PENDING_SCHEDULE,
+    LEVEL_PENDING_SIGN,
     LEVEL_TRAINING,
     Level,
 )
@@ -53,6 +53,7 @@ from app.modules.safety.service.outbox import (
     team_confirm_key,
 )
 from app.modules.safety.service.progress import refresh_overall_status, touch_transit
+from app.modules.safety.service.sign_flow import begin_signing
 from app.modules.safety.service.transit_sync import SessionFactory
 
 SCHEDULE_REASON = "培训师在任务卡上约课"
@@ -354,9 +355,9 @@ async def _complete(
         found,
         row,
         [
+            # 完成日不在这里写：级次要到签字齐（M4）才算完成，日期记签字齐那天
             ("actual_hours", hours),
-            ("level_completed_date", moment.date()),
-            ("level_status", LEVEL_PENDING_EXAM if exam_on else LEVEL_COMPLETED),
+            ("level_status", LEVEL_PENDING_EXAM if exam_on else LEVEL_PENDING_SIGN),
             ("trainer_confirmed_name", found.operator_name),
             ("trainer_confirmed_feishu_user_id", found.operator_feishu_user_id),
             ("trainer_confirmed_at", moment),
@@ -373,7 +374,17 @@ async def _complete(
             f"接下来是{LEVEL_NAMES[Level(row.level_code)]}考试，考试邀请卡已排队发给员工。"
         )
     else:
-        what_next = await release_next_level(db, archive, row, operator=operator)
+        # M4 签字闸门：开关关的级次培训完成即进「待签字」，签齐取证后才放行
+        what_next = await begin_signing(
+            db,
+            archive=archive,
+            row=row,
+            levels=found.levels,
+            at=moment,
+            operator=operator,
+            reason=COMPLETE_REASON,
+            status_already_set=True,
+        )
     await refresh_overall_status(db, archive, found.levels, at=moment, reason=COMPLETE_REASON)
     touch_transit(archive, moment)
     level_name = LEVEL_NAMES[Level(row.level_code)]

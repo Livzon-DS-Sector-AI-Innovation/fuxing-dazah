@@ -64,6 +64,26 @@ def team_confirm_key(archive_id: uuid.UUID, edition: int = 1) -> str:
     return base if edition == 1 else f"{base}:{edition}"
 
 
+def sign_card_key(
+    archive_id: uuid.UUID, level_code: str, sign_role: str, edition: int = 1
+) -> str:
+    """签字卡的去重键：档案＋签字点＋版次（作废重建/手动重发各升一版）。"""
+    base = f"sign:{archive_id}:{level_code}:{sign_role}"
+    return base if edition == 1 else f"{base}:{edition}"
+
+
+def work_cert_key(archive_id: uuid.UUID, edition: int = 1) -> str:
+    """上岗证卡的去重键：档案＋版次（换部门经理后重发升版）。"""
+    base = f"work_cert:{archive_id}"
+    return base if edition == 1 else f"{base}:{edition}"
+
+
+def final_key(archive_id: uuid.UUID, edition: int = 1) -> str:
+    """终审卡的去重键：档案＋版次（档案变更后重发升版）。"""
+    base = f"final:{archive_id}"
+    return base if edition == 1 else f"{base}:{edition}"
+
+
 def correction_key(scope: str) -> str:
     """待补正卡的去重范围：档案 id，或 f"dept:{部门名}"（同一部门只提醒一次）。"""
     return f"correction:{scope}"

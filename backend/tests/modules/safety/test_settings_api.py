@@ -42,6 +42,10 @@ DEFAULTS: dict[str, object] = {
     "exam_retake_limit": 2,
     "exam_retake_cooldown_hours": 12,
     "exam_check_warning": "",
+    "bitable_signer_role_id": "",
+    "sign_typed_stroke_threshold": 5.8,
+    "sign_typed_uncertain_band": 0.9,
+    "sign_max_returns": 3,
 }
 
 
@@ -245,3 +249,51 @@ async def test_read_permission_cannot_write_settings(
     assert (
         await db_client.put("/api/v1/safety/settings", json={"push_enabled": True})
     ).status_code == 403
+
+
+# ── 签字设置（M4）──
+
+
+async def test_sign_settings_round_trip(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    await _clear_settings(db_session)
+
+    res = await db_client.put(
+        "/api/v1/safety/settings",
+        json={
+            "sign_typed_stroke_threshold": 6.5,
+            "sign_typed_uncertain_band": 1.2,
+            "sign_max_returns": 5,
+        },
+    )
+
+    assert res.status_code == 200, res.text
+    values = res.json()["data"]["values"]
+    assert (
+        values["sign_typed_stroke_threshold"],
+        values["sign_typed_uncertain_band"],
+        values["sign_max_returns"],
+    ) == (6.5, 1.2, 5)
+    logs = await _logs(db_session)
+    # 同一事务里时间戳可能同刻度，落库顺序不保证：按集合比较「每键一条」
+    assert sorted(_tuples(logs)) == sorted([
+        ("sign.typed_stroke_threshold", None, "6.5"),
+        ("sign.typed_uncertain_band", None, "1.2"),
+        ("sign.max_returns", None, "5"),
+    ])
+
+
+async def test_sign_settings_reject_out_of_range(
+    db_client: AsyncClient,
+) -> None:
+    base = "/api/v1/safety/settings"
+    assert (
+        await db_client.put(base, json={"sign_typed_stroke_threshold": 0.5})
+    ).status_code == 422
+    assert (
+        await db_client.put(base, json={"sign_typed_uncertain_band": -1})
+    ).status_code == 422
+    assert (
+        await db_client.put(base, json={"sign_max_returns": 0})
+    ).status_code == 422

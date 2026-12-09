@@ -20,6 +20,7 @@ from app.modules.safety.constants import (
     ACTION_ACK,
     ACTION_ASSIGN_TEAM,
     ACTION_COMPLETE,
+    ACTION_CONFIRM_ARCHIVE,
     ACTION_CONFIRM_TEAM,
     ACTION_SCHEDULE,
     LEVEL_COMPLETED,
@@ -28,6 +29,7 @@ from app.modules.safety.constants import (
     LEVEL_PENDING_EXAM,
     LEVEL_PENDING_RESULT,
     LEVEL_PENDING_RETAKE,
+    LEVEL_PENDING_SIGN,
     LEVEL_TRAINING,
     Level,
 )
@@ -380,6 +382,20 @@ def task_card(
             template="green",
         )
 
+    # M4 签字闸门：培训完成停在「待签字」，任务卡变成只读的等签字形态
+    if level_status == LEVEL_PENDING_SIGN:
+        head += [
+            "",
+            f"**培训日期**：{date_range_text(start_date, end_date)}",
+            f"**实际学时**：{_hours_text(actual_hours)} 学时",
+            "**签字**：等本人与培训师在签字表签字，签齐后自动放行下一级。",
+        ]
+        return envelope(
+            f"{level_name}培训已完成（等签字）",
+            [markdown("\n".join(head)), *notice_block],
+            template="green",
+        )
+
     if level_status == LEVEL_TRAINING:
         head += ["", f"**培训日期**：{date_range_text(start_date, end_date)}"]
         tail = "。" if level is Level.TEAM else "，并放行下一级。"
@@ -611,4 +627,155 @@ def team_confirmed_card(
         lines += ["", "这位负责人还没有飞书账号，任务卡已排队，账号补上后自动发出。"]
     return envelope(
         "班组级培训负责人已确认", [markdown("\n".join(lines))], template="green"
+    )
+
+
+# ── 签字（M4）──
+
+
+def sign_card(
+    *,
+    employee: str,
+    level_label: str,
+    role_label: str,
+    link: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """签字卡（员工／培训师）：深链直达本人那一行，手写签名。
+
+    退回卡用同一形态加一行原因（输入签字被清除，要求手写重签）。
+    """
+    head = [
+        f"**员工**：{employee}",
+        f"**签字栏**：{level_label} · {role_label}",
+        "",
+        "请**本人手写签名**，不要用输入签字；",
+        "若提示「不支持该类型字段」，请先把飞书升级到新版本。",
+    ]
+    if reason:
+        head += ["", f"**退回原因**：{reason}（上次签名已清除，请重新手写）"]
+    return envelope(
+        f"请签字：{employee}的{level_label}（{role_label}）",
+        [markdown("\n".join(head)), divider(), url_button("去签字", link)],
+        template="blue",
+    )
+
+
+def work_cert_card(
+    *,
+    employee: str,
+    department: str,
+    position: str,
+    trainers_line: str,
+    period_line: str,
+    results_line: str,
+    link: str,
+) -> dict[str, Any]:
+    """上岗证卡（部门经理）：三级情况汇总，签字并在同一行填批准上岗日期。"""
+    head = [
+        "**新员工三级安全培训已完成，请签署上岗证。**",
+        "",
+        f"**员工**：{employee}（{department} · {position}）",
+        f"**培训指导人员**：{trainers_line}",
+        f"**培训起止日期**：{period_line}",
+        f"**考核结果**：{results_line}",
+        "",
+        "请手写签名，并在同一行的「批准上岗日期」格里填日期（不填以签字当天为准）。",
+        "若提示「不支持该类型字段」，请先把飞书升级到新版本。",
+    ]
+    return envelope(
+        f"上岗证待签：{employee}",
+        [markdown("\n".join(head)), divider(), url_button("去签字", link)],
+        template="blue",
+    )
+
+
+def final_review_card(
+    *,
+    employee: str,
+    archive_no: str,
+    levels_line: str,
+    signs_line: str,
+    issues_lines: list[str],
+    token: str | None = None,
+    archived: bool = False,
+    changed: bool = False,
+) -> dict[str, Any]:
+    """终审卡（安环科）：三级情况、七个签字点状态与在册异常；确认归档（二次确认）。
+
+    archived＝已归档的回执形态；changed＝档案在终审在途时被更正过，提示处理完会重发。
+    token 是这张卡的投递标识：给了才渲染「确认归档」按钮（回执与暂缓形态没有按钮）。
+    """
+    head = [
+        f"**员工**：{employee}　**档案编号**：{archive_no}",
+        f"**三级进度**：{levels_line}",
+        f"**签字存证**：{signs_line}",
+    ]
+    if issues_lines:
+        head += ["", "**在册异常**（不阻断归档，确认时一并留痕）"]
+        head += [f"- {line}" for line in issues_lines]
+    if archived:
+        return envelope(
+            f"已归档：{employee}",
+            [markdown("\n".join(head))],
+            template="green",
+        )
+    elements = [markdown("\n".join(head))]
+    if changed:
+        elements += [
+            divider(),
+            markdown("**档案有变更**：更正已落到档案，处理完会重新发卡确认。"),
+        ]
+        return envelope(f"终审暂缓：{employee}", elements, template="orange")
+    elements += [
+        divider(),
+        markdown("确认归档后档案固定，修改与重发接口一律拒绝。"),
+    ]
+    if token:
+        form = _form(
+            "archive_form",
+            [
+                submit_button(
+                    "确认归档",
+                    name="confirm_archive",
+                    value={"a": ACTION_CONFIRM_ARCHIVE, "d": token},
+                    confirm=(
+                        "确认归档？",
+                        "归档后档案固定，修改与重发接口一律拒绝，一期没有撤销归档。",
+                    ),
+                ),
+            ],
+        )
+        elements += [divider(), form]
+    return envelope(f"请终审归档：{employee}", elements, template="blue")
+
+
+def cert_result_card(
+    *, employee: str, approved_date: str, view_link: str
+) -> dict[str, Any]:
+    """员工结果卡：已批准上岗，可去进度总表看自己的档案。"""
+    head = [
+        f"**{employee}**，你的三级安全培训档案已归档。",
+        "",
+        f"**批准上岗日期**：{approved_date}",
+        "感谢配合完成三级安全培训，上岗后注意安全。",
+    ]
+    return envelope(
+        f"已批准上岗：{employee}",
+        [markdown("\n".join(head)), divider(), url_button("查看我的档案", view_link)],
+        template="green",
+    )
+
+
+def trainer_notice_card(*, employee: str, levels_line: str) -> dict[str, Any]:
+    """归档通知（三位培训师）：告知档案已归档，无按钮。"""
+    head = [
+        f"你培训的员工 **{employee}** 三级安全培训档案已归档。",
+        "",
+        f"**你负责的级次**：{levels_line}",
+    ]
+    return envelope(
+        f"已归档：{employee}",
+        [markdown("\n".join(head))],
+        template="green",
     )

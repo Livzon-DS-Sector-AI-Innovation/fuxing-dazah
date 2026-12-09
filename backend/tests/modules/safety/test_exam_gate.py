@@ -19,6 +19,7 @@ from app.modules.safety.constants import (
     CARD_EXAM_INVITE,
     LEVEL_PENDING_EXAM,
     LEVEL_PENDING_RESULT,
+    LEVEL_PENDING_SIGN,
 )
 from app.modules.safety.service.config import (
     KEY_EXAM_COMPANY_ENABLED,
@@ -160,8 +161,9 @@ async def test_enabled_without_paper_releases_as_m2(
     await complete(sc, company_task, "u_trainer", COMPANY_HOURS)
 
     row = await level_of(sc, "company")
-    assert row.level_status == "已完成"  # 卷没配全：运行时按开关未就绪放行（保存时已拦）
-    assert await card_types(sc) == ["welcome", "task", "notice", "task"]
+    # 卷没配全：运行时按开关未就绪走 M2 原路，M4 起原路＝进签字闸门
+    assert row.level_status == LEVEL_PENDING_SIGN
+    assert await card_types(sc) == ["welcome", "task", "notice"]  # 不放行
     async with shared_session_factory() as db:
         assert await repository.list_exam_sessions(db, sc.archive.id) == []
 

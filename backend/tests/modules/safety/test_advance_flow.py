@@ -23,7 +23,9 @@ from app.modules.safety.constants import (
     DELIVERY_UNREACHABLE,
     LEVEL_COMPLETED,
     LEVEL_PENDING_SCHEDULE,
+    LEVEL_PENDING_SIGN,
     LEVEL_TRAINING,
+    SIGN_CAPTURED,
     STATUS_IN_PROGRESS,
     STATUS_PENDING_WORK_CERT,
     Issue,
@@ -35,7 +37,12 @@ from app.modules.safety.models import (
     TrainingArchive,
     TrainingLevelProgress,
 )
-from app.modules.safety.repository import get_archive, list_level_progress
+from app.modules.safety.repository import (
+    get_archive,
+    list_level_progress,
+    list_sign_records,
+)
+from app.modules.safety.service import sign_capture
 from app.modules.safety.service import task_card_actions as acting
 from app.modules.safety.service import team_confirm_actions as confirming
 from tests.modules.safety.conftest import (
@@ -157,20 +164,38 @@ async def complete(sc: Scene, delivery: CardDelivery, user: str, hours: str) -> 
     return await act(sc, delivery, user=user, action=ACTION_COMPLETE, form={"hours": hours})
 
 
+async def sign_off_level(sc: Scene, level_code: str) -> None:
+    """该级两个签字点置「已取证」并走放行（签字闸门的测试替身：取证机制在 06 卡测）。"""
+    async with sc.sessions() as db:
+        archive = await get_archive(db, sc.archive.id)
+        assert archive is not None
+        levels = await list_level_progress(db, sc.archive.id)
+        row = next(r for r in levels if r.level_code == level_code)
+        records = await list_sign_records(db, sc.archive.id, level_code=level_code)
+        for record in records:
+            record.status = SIGN_CAPTURED
+        await sign_capture.complete_signed_level(
+            db, archive=archive, row=row, levels=levels, at=now()
+        )
+        await db.commit()
+
+
 async def to_department_task(sc: Scene) -> CardDelivery:
-    """公司级约课并完成：部门级任务卡已发出。"""
+    """公司级约课、完成、签字齐：部门级任务卡已发出。"""
     company = await delivery_of(sc, "task", "company")
     await schedule(sc, company, "u_trainer")
     await complete(sc, company, "u_trainer", COMPANY_HOURS)
+    await sign_off_level(sc, "company")
     await sc.sender.run()
     return await delivery_of(sc, "task", "department")
 
 
 async def to_team_confirm(sc: Scene) -> CardDelivery:
-    """部门级也约课并完成：班组级负责人确认卡已发给部门级培训师。"""
+    """部门级也约课、完成、签字齐：班组级负责人确认卡已发给部门级培训师。"""
     department = await to_department_task(sc)
     await schedule(sc, department, DEPT_TRAINER)
     await complete(sc, department, DEPT_TRAINER, DEPARTMENT_HOURS)
+    await sign_off_level(sc, "department")
     await sc.sender.run()
     return await delivery_of(sc, "team_confirm", "team")
 
@@ -228,36 +253,47 @@ async def test_completing_company_level_releases_the_department_task_card(
 
     assert status == DONE
     level = await level_of(sc, "company")
-    assert (level.level_status, level.actual_hours) == (LEVEL_COMPLETED, Decimal(COMPANY_HOURS))
-    assert level.level_completed_date == now().date()
+    # M4 签字闸门：完成停在「待签字」，完成日与放行都等签字齐（取证机制在 06 卡测）
+    assert (level.level_status, level.actual_hours) == (LEVEL_PENDING_SIGN, Decimal(COMPANY_HOURS))
+    assert level.level_completed_date is None
     assert (level.trainer_confirmed_name, level.trainer_confirmed_feishu_user_id) == (
         "许垚鹏",
         "u_trainer",
     )
     assert level.trainer_confirmed_at is not None
     row = await archive_of(sc)
-    assert (row.current_level, row.overall_status) == ("department", STATUS_IN_PROGRESS)
-    # 逐字段留痕，操作人是点按钮的培训师；当前级次挪到部门级
+    assert (row.current_level, row.overall_status) == ("company", STATUS_IN_PROGRESS)
+    # 逐字段留痕，操作人是点按钮的培训师；本级两个签字点已开
     logs = (await change_logs(sc.sessions, sc.archive.id))[len(logs_before) :]
     assert [(log[0], log[1], log[2]) for log in logs] == [
         ("level_progress", "actual_hours", None),
-        ("level_progress", "level_completed_date", None),
         ("level_progress", "level_status", "培训中"),
         ("level_progress", "trainer_confirmed_name", None),
         ("level_progress", "trainer_confirmed_feishu_user_id", None),
         ("level_progress", "trainer_confirmed_at", None),
-        ("archive", "current_level", "company"),
+        ("sign_record", "status", None),
+        ("sign_record", "status", None),
     ]
-    assert [log[3] for log in logs][:3] == ["8.0", now().date().isoformat(), "已完成"]
-    assert logs[-1][3] == "department"
+    assert [log[3] for log in logs][:2] == ["8.0", "待签字"]
+    assert [log[3] for log in logs][5:] == ["待建行", "待建行"]
     assert {(log[4], log[5]) for log in logs} == {("feishu", acting.COMPLETE_REASON)}
-    # 任务卡变成只读的已完成形态
+    # 任务卡变成只读的已完成形态，说明改为等签字
     updated = last_update(sc.fake, company_task.message_id or "")
-    assert updated["header"]["title"]["content"] == "公司级培训已完成"
+    assert updated["header"]["title"]["content"] == "公司级培训已完成（等签字）"
     assert "**实际学时**：8 学时" in text_of(updated)
-    assert "接下来是部门级培训" in text_of(updated)
+    assert "签字" in text_of(updated)
     assert buttons_of(updated) == []
-    # 部门级任务卡排进出口表，下一轮发给部门级培训师；发出后部门级变「待约课」
+    # 不放行：部门级任务卡没有排
+    assert await card_types(sc) == ["welcome", "task", "notice"]
+
+    # 本级两个签字点都取证 → 完成、放行（这里用测试替身走放行路径）
+    await sign_off_level(sc, "company")
+
+    level = await level_of(sc, "company")
+    assert (level.level_status, level.level_completed_date) == (LEVEL_COMPLETED, now().date())
+    row = await archive_of(sc)
+    assert (row.current_level, row.overall_status) == ("department", STATUS_IN_PROGRESS)
+    # 部门级任务卡排进出口表，发出后部门级变「待约课」
     assert (await delivery_of(sc, "task", "department")).level_code == "department"
 
     stats = await sc.sender.run()
@@ -331,7 +367,11 @@ async def test_hours_at_or_above_the_requirement_are_accepted(
 
     assert status == DONE
     level = await level_of(sc, "company")
-    assert (level.level_status, level.actual_hours) == (LEVEL_COMPLETED, Decimal(stored))
+    # M4 签字闸门：学时达标停「待签字」，完成挪到签齐之后
+    assert (level.level_status, level.actual_hours) == (LEVEL_PENDING_SIGN, Decimal(stored))
+    async with sc.sessions() as db:
+        records = await list_sign_records(db, sc.archive.id, level_code="company")
+    assert {r.sign_role for r in records} == {"educatee", "educator"}
 
 
 async def test_completing_a_level_twice_is_rejected_as_already_done(
@@ -356,7 +396,7 @@ async def test_completing_a_level_twice_is_rejected_as_already_done(
         for row in await list_deliveries(sc.sessions, sc.archive.id)
         if row.level_code == "department"
     ]
-    assert len(department_cards) == 1  # 部门级任务卡没排第二张
+    assert len(department_cards) == 0  # 第一次完成进了签字闸门，部门级任务卡没排过
     updated = last_update(sc.fake, company_task.message_id or "")
     assert "**这一步已处理**" in text_of(updated)
 
@@ -640,22 +680,29 @@ async def test_completing_team_level_finishes_the_training(
     status = await complete(sc, team_task, "u_zhang", TEAM_HOURS)
 
     assert status == DONE
+    # M4 签字闸门：班组级完成也停在「待签字」，签字齐才完成并进上岗证段
+    assert (await level_of(sc, "team")).level_status == LEVEL_PENDING_SIGN
+    await sign_off_level(sc, "team")
     for level_code in ("company", "department", "team"):
         assert (await level_of(sc, level_code)).level_status == LEVEL_COMPLETED
     row = await archive_of(sc)
     assert (row.overall_status, row.current_level) == (STATUS_PENDING_WORK_CERT, "team")
-    assert await card_types(sc) == cards_before  # 不再发卡（签字归档是 M4 的事）
+    # 上岗证签字点已开（部门经理待签）；不再发下一级的卡
+    async with sc.sessions() as db:
+        work_cert = await list_sign_records(db, sc.archive.id, level_code="work_cert")
+    assert {r.sign_role for r in work_cert} == {"manager"}
+    assert await card_types(sc) == cards_before
     assert (
         "archive",
         "overall_status",
         STATUS_IN_PROGRESS,
         STATUS_PENDING_WORK_CERT,
         "system",
-        acting.COMPLETE_REASON,
+        sign_capture.CAPTURE_COMPLETE_REASON,
     ) in await change_logs(sc.sessions, sc.archive.id)
     updated = last_update(sc.fake, team_task.message_id or "")
-    assert updated["header"]["title"]["content"] == "班组级培训已完成"
-    assert "三级培训全部完成" in text_of(updated)
+    assert updated["header"]["title"]["content"] == "班组级培训已完成（等签字）"
+    assert "签字" in text_of(updated)
     assert buttons_of(updated) == []
 
 

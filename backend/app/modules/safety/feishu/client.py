@@ -279,6 +279,62 @@ class FeishuClient:
             return data
 
 
+    async def download(
+        self,
+        path: str,
+        *,
+        action: str,
+        params: dict[str, str] | None = None,
+    ) -> bytes:
+        """下载二进制（附件），带鉴权头；连接类失败重试，非 200 按业务失败抛。"""
+        url = f"{self._base_url}{path}"
+        transport_left = CONNECT_ATTEMPTS - 1
+        while True:
+            try:
+                response = await self._http.get(
+                    url,
+                    params=params,
+                    headers={"Authorization": f"Bearer {await self.get_token()}"},
+                )
+            except httpx.TransportError as exc:
+                if transport_left <= 0:
+                    error = FeishuError(action, None, f"网络异常 {type(exc).__name__}")
+                    error.request_sent = not isinstance(exc, _NOT_SENT_ERRORS)
+                    raise error from exc
+                delay = CONNECT_BACKOFF_SECONDS[(CONNECT_ATTEMPTS - 1) - transport_left]
+                transport_left -= 1
+                logger.warning("飞书下载失败(%s)，%.1f 秒后重试：%s", type(exc).__name__, delay, path)
+                await self._sleep(delay)
+                continue
+            if response.status_code != 200:
+                raise FeishuError(action, response.status_code, response.text[:120])
+            return response.content
+
+    async def download_url(self, url: str, *, action: str) -> bytes:
+        """按记录里返回的附件 url 原样下载（url 已带正确的鉴权参数编码）。"""
+        target = url if url.startswith("http") else f"{self._base_url}{url}"
+        transport_left = CONNECT_ATTEMPTS - 1
+        while True:
+            try:
+                response = await self._http.get(
+                    target,
+                    headers={"Authorization": f"Bearer {await self.get_token()}"},
+                )
+            except httpx.TransportError as exc:
+                if transport_left <= 0:
+                    error = FeishuError(action, None, f"网络异常 {type(exc).__name__}")
+                    error.request_sent = not isinstance(exc, _NOT_SENT_ERRORS)
+                    raise error from exc
+                delay = CONNECT_BACKOFF_SECONDS[(CONNECT_ATTEMPTS - 1) - transport_left]
+                transport_left -= 1
+                logger.warning("飞书下载失败(%s)，%.1f 秒后重试：%s", type(exc).__name__, delay, url[:80])
+                await self._sleep(delay)
+                continue
+            if response.status_code != 200:
+                raise FeishuError(action, response.status_code, response.text[:120])
+            return response.content
+
+
 # ── 进程内共享 ──
 
 # app_id → (所属事件循环, 客户端)。锁与连接池都绑定事件循环，换了循环就重建。

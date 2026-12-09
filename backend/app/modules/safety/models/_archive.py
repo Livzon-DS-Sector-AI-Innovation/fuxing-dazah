@@ -104,6 +104,12 @@ class TrainingArchive(BaseModel):
     archived_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="归档时间"
     )
+    archived_by_name: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="归档操作人姓名（终审卡确认人）"
+    )
+    archived_by_user_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="归档操作人飞书 user_id（终审卡确认人）"
+    )
     remark: Mapped[str | None] = mapped_column(Text, nullable=True, comment="备注")
 
     issues: Mapped[list[dict[str, Any]] | None] = mapped_column(

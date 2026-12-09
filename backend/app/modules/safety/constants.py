@@ -57,6 +57,11 @@ CARD_CORRECTION = "correction"  # 待补正卡（安环科）
 CARD_RESULT = "result"  # 结果卡：原地更新不了原卡时补发给操作人
 CARD_EXAM_INVITE = "exam_invite"  # 考试邀请卡（员工；补考用同型卡，类型区分留 05 卡）
 CARD_EXAM_RESULT = "exam_result"  # 成绩卡（员工；合格／不合格）
+CARD_SIGN = "sign"  # 签字卡（员工／培训师；退回卡用同型卡加原因行）
+CARD_WORK_CERT = "work_cert"  # 上岗证卡（部门经理）
+CARD_FINAL = "final"  # 终审卡（安环科）
+CARD_TRAINER_NOTICE = "trainer_notice"  # 归档通知（三位培训师，无按钮）
+CARD_CERT_RESULT = "cert_result"  # 员工结果卡（已批准上岗）
 
 #: 卡片类型的中文名（留痕原因、接口与页面共用）
 CARD_NAMES: dict[str, str] = {
@@ -68,12 +73,18 @@ CARD_NAMES: dict[str, str] = {
     CARD_RESULT: "结果卡",
     CARD_EXAM_INVITE: "考试邀请卡",
     CARD_EXAM_RESULT: "成绩卡",
+    CARD_SIGN: "签字卡",
+    CARD_WORK_CERT: "上岗证卡",
+    CARD_FINAL: "终审卡",
+    CARD_TRAINER_NOTICE: "归档通知",
+    CARD_CERT_RESULT: "上岗结果卡",
 }
 
 AUDIENCE_EMPLOYEE = "employee"
 AUDIENCE_COMPANY_TRAINER = "company_trainer"
 AUDIENCE_DEPT_TRAINER = "dept_trainer"
 AUDIENCE_TEAM_TRAINER = "team_trainer"
+AUDIENCE_DEPT_MANAGER = "dept_manager"
 AUDIENCE_SAFETY_OFFICE = "safety_office"
 AUDIENCE_RESULT = "result"  # 结果卡：收件人在入队时就定好，写在卡片参数里
 
@@ -83,6 +94,7 @@ AUDIENCE_ACCOUNT_FIELDS: dict[str, str] = {
     AUDIENCE_COMPANY_TRAINER: "company_trainer_feishu_user_id",
     AUDIENCE_DEPT_TRAINER: "department_trainer_feishu_user_id",
     AUDIENCE_TEAM_TRAINER: "team_trainer_feishu_user_id",
+    AUDIENCE_DEPT_MANAGER: "department_manager_feishu_user_id",
 }
 
 #: 受众 → 档案上这个人的姓名字段（留痕记「谁点的」、卡片上的称呼都用它）
@@ -91,6 +103,7 @@ AUDIENCE_NAME_FIELDS: dict[str, str] = {
     AUDIENCE_COMPANY_TRAINER: "company_trainer_name",
     AUDIENCE_DEPT_TRAINER: "department_trainer_name",
     AUDIENCE_TEAM_TRAINER: "team_trainer_name",
+    AUDIENCE_DEPT_MANAGER: "department_manager_name",
 }
 
 #: 受众在卡片和待补正卡上的称呼
@@ -99,6 +112,7 @@ AUDIENCE_LABELS: dict[str, str] = {
     AUDIENCE_COMPANY_TRAINER: "公司级培训师",
     AUDIENCE_DEPT_TRAINER: "部门级培训师",
     AUDIENCE_TEAM_TRAINER: "班组级培训负责人",
+    AUDIENCE_DEPT_MANAGER: "部门经理",
     AUDIENCE_SAFETY_OFFICE: "安环科",
 }
 
@@ -107,11 +121,12 @@ ACTION_SCHEDULE = "schedule"  # 任务卡：确认约课
 ACTION_COMPLETE = "complete"  # 任务卡：培训已完成
 ACTION_ACK = "ack"  # 上课通知卡：收到
 ACTION_CONFIRM_TEAM = "confirm_team"  # 班组级确认卡：从候选里确认负责人
+ACTION_CONFIRM_ARCHIVE = "confirm_archive"  # 终审卡：确认归档（二次确认）
 ACTION_ASSIGN_TEAM = "assign_team"  # 班组级确认卡：指定他人（填姓名）
 
 #: 发给员工的卡：这些卡触达不了时，总状态显示「触达失败」
 EMPLOYEE_CARD_TYPES: frozenset[str] = frozenset(
-    {CARD_WELCOME, CARD_NOTICE, CARD_EXAM_INVITE, CARD_EXAM_RESULT}
+    {CARD_WELCOME, CARD_NOTICE, CARD_EXAM_INVITE, CARD_EXAM_RESULT, CARD_SIGN, CARD_CERT_RESULT}
 )
 #: 算「触达不了」的发送状态
 UNREACHED_DELIVERY_STATUSES: frozenset[str] = frozenset(
@@ -194,6 +209,43 @@ def exam_level_of_issue_field(field: str | None) -> str:
     return (field or "").removeprefix(EXAM_ISSUE_FIELD_PREFIX)
 
 
+# ── 签字（M4）──
+#: 签字的三个角色面：每级两行（受教育人＝员工、教育人＝该级培训师），上岗证一行（部门经理）
+SIGN_ROLE_EDUCATEE = "educatee"
+SIGN_ROLE_EDUCATOR = "educator"
+SIGN_ROLE_MANAGER = "manager"
+#: 上岗证签字点的级次值（平台签字记录与签字表「级次」列都用它，不是三级之一）
+SIGN_LEVEL_WORK_CERT = "work_cert"
+
+SIGN_ROLE_NAMES: dict[str, str] = {
+    SIGN_ROLE_EDUCATEE: "受教育人",
+    SIGN_ROLE_EDUCATOR: "教育人",
+    SIGN_ROLE_MANAGER: "部门经理",
+}
+
+#: 签字记录的状态：待建行 → 待签 → 已取证；旁支：不一致（修改人不符或行被改）、已作废（换签字人）
+SIGN_ROW_PENDING = "待建行"
+SIGN_PENDING_SIGN = "待签"
+SIGN_CAPTURED = "已取证"
+SIGN_MISMATCHED = "不一致"
+SIGN_VOIDED = "已作废"
+
+#: 异常标记里标签字点的字段名协议（写 sign.<level>.<role>，读时剥前缀）
+SIGN_ISSUE_FIELD_PREFIX = "sign."
+
+
+def sign_issue_field(level_code: str, sign_role: str) -> str:
+    """签字异常标记的 field 值，如 sign.company.educatee。"""
+    return f"{SIGN_ISSUE_FIELD_PREFIX}{level_code}.{sign_role}"
+
+
+def sign_point_of_issue_field(field: str | None) -> tuple[str, str]:
+    """从异常标记的 field 里取（级次 code, 签字角色）；不是签字标记时返回空串。"""
+    rest = (field or "").removeprefix(SIGN_ISSUE_FIELD_PREFIX)
+    level, _, role = rest.partition(".")
+    return (level, role) if level and role else ("", "")
+
+
 class Issue(enum.StrEnum):
     """档案的异常标记码：建档或更正时发现的、需要安环科关注的情况。"""
 
@@ -211,6 +263,10 @@ class Issue(enum.StrEnum):
     DIRECT_MANAGER_AMBIGUOUS = "DIRECT_MANAGER_AMBIGUOUS"
     EXAM_RETAKE_EXHAUSTED = "EXAM_RETAKE_EXHAUSTED"
     ACCESS_NOT_GRANTED = "ACCESS_NOT_GRANTED"
+    SIGN_ROW_NOT_BUILT = "SIGN_ROW_NOT_BUILT"
+    SIGN_ACCESS_NOT_GRANTED = "SIGN_ACCESS_NOT_GRANTED"
+    SIGN_TYPED_REJECTED = "SIGN_TYPED_REJECTED"
+    SIGN_MISMATCHED = "SIGN_MISMATCHED"
 
 
 ISSUE_MESSAGES: dict[Issue, str] = {
@@ -228,6 +284,10 @@ ISSUE_MESSAGES: dict[Issue, str] = {
     Issue.DIRECT_MANAGER_AMBIGUOUS: "直属上级重名或不在员工表，候选只有姓名",
     Issue.EXAM_RETAKE_EXHAUSTED: "考试补考次数已用完仍不合格，待安环科安排线下重新培训",
     Issue.ACCESS_NOT_GRANTED: f"中转表查看权限授予失败（已重试 {ACCESS_MAX_ATTEMPTS} 次）",
+    Issue.SIGN_ROW_NOT_BUILT: "签字表建行失败（已重试用尽），待安环科处理",
+    Issue.SIGN_ACCESS_NOT_GRANTED: "签字表查看权限授予失败（已重试用尽），待安环科处理",
+    Issue.SIGN_TYPED_REJECTED: "签字被判定为输入签字并多次退回，待安环科处理",
+    Issue.SIGN_MISMATCHED: "签字记录的修改人与应签人不一致或行内容被改，待安环科处理",
 }
 
 

@@ -27,7 +27,11 @@ from app.modules.safety import repository
 from app.modules.safety.constants import LEVEL_NAMES, LEVEL_ORDER, Level
 from app.modules.safety.feishu.bitable_client import BitableClient, open_bitable
 from app.modules.safety.feishu.client import FeishuError
-from app.modules.safety.models import TrainingArchive, TrainingLevelProgress
+from app.modules.safety.models import (
+    SignRecord,
+    TrainingArchive,
+    TrainingLevelProgress,
+)
 from app.modules.safety.service.config import SafetySettings, load_settings
 from app.modules.safety.service.progress import todo_hint, trainer_name
 
@@ -90,6 +94,7 @@ def progress_fields(
     levels: list[TrainingLevelProgress],
     *,
     for_update: bool = False,
+    sign_records: list[SignRecord] | None = None,
 ) -> dict[str, Any]:
     """进度总表一行的字段值，与档案一致。"""
     status = {row.level_code: row.level_status for row in levels}
@@ -104,7 +109,7 @@ def progress_fields(
             "公司级状态": status.get(Level.COMPANY),
             "部门级状态": status.get(Level.DEPARTMENT),
             "班组级状态": status.get(Level.TEAM),
-            "待办提示": todo_hint(archive, levels),
+            "待办提示": todo_hint(archive, levels, sign_records=sign_records),
         },
         for_update=for_update,
     )
@@ -238,6 +243,7 @@ async def _sync_batch(
     async with session_factory() as db:
         archives = await repository.get_archives_by_ids(db, batch_ids)
         levels = await repository.load_level_progress_map(db, [row.id for row in archives])
+        sign_records = await repository.load_sign_records_map(db, [row.id for row in archives])
         # 同步开始时读到的「待更新时间」：收尾时它还是这个值才算同步完
         marks = {row.id: row.transit_dirty_at for row in archives}
     app_token = settings.bitable_app_token
@@ -250,7 +256,10 @@ async def _sync_batch(
         created = await bitable.batch_create_records(
             app_token,
             progress_table,
-            [progress_fields(row, levels.get(row.id, [])) for row in missing],
+            [
+                progress_fields(row, levels.get(row.id, []), sign_records=sign_records.get(row.id))
+                for row in missing
+            ],
         )
         ids = _record_ids(created, len(missing), "进度总表")
         added = dict(zip((row.id for row in missing), ids, strict=True))
@@ -279,7 +288,15 @@ async def _sync_batch(
     # 同步开始时就带着「待更新」的档案：已有的行改成最新
     changed = [row for row in archives if marks[row.id] is not None]
     progress_updates = [
-        {"record_id": progress_ids[row.id], "fields": progress_fields(row, levels.get(row.id, []), for_update=True)}
+        {
+            "record_id": progress_ids[row.id],
+            "fields": progress_fields(
+                row,
+                levels.get(row.id, []),
+                for_update=True,
+                sign_records=sign_records.get(row.id),
+            ),
+        }
         for row in changed
         if progress_ids[row.id]
     ]

@@ -58,6 +58,16 @@ KEY_EXAM_RETAKE_COOLDOWN_HOURS = "exam.retake_cooldown_hours"
 #: 最近一次试卷核对的结果提示（系统写入、接口只读；空＝正常）
 KEY_EXAM_CHECK_WARNING = "exam.check_warning"
 
+# ── 签字配置（M4）──
+#: 「签字人」角色的 id（权限初始化后系统写回；空＝没做签字权限初始化）
+KEY_SIGNER_ROLE_ID = "bitable.signer_role_id"
+#: 输入签字判定：平均笔画宽度达到它判「输入签字」（清除退回），像素
+KEY_SIGN_TYPED_THRESHOLD = "sign.typed_stroke_threshold"
+#: 输入签字判定的不确定带宽：落在 [阈值-带宽, 阈值) 按手写放行并标「判定不确定」
+KEY_SIGN_TYPED_UNCERTAIN_BAND = "sign.typed_uncertain_band"
+#: 同一个签字点连续退回这么多次标异常、发待补正卡，不再自动发卡
+KEY_SIGN_MAX_RETURNS = "sign.max_returns"
+
 #: 每级的考试开关与试卷信息键（按级次 code 取）
 EXAM_ENABLED_KEYS: dict[str, str] = {
     "company": KEY_EXAM_COMPANY_ENABLED,
@@ -115,6 +125,10 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_EXAM_RETAKE_LIMIT: "考试补考次数上限（不含首次）",
     KEY_EXAM_RETAKE_COOLDOWN_HOURS: "补考冷却时长（小时）",
     KEY_EXAM_CHECK_WARNING: "试卷核对最近一次的结果提示（系统写入；空＝正常）",
+    KEY_SIGNER_ROLE_ID: "中转表「签字人」角色的 id（签字权限初始化后由系统写回；空＝未做签字权限初始化）",
+    KEY_SIGN_TYPED_THRESHOLD: "输入签字判定的笔画宽度阈值（像素；达到判输入签字并清除退回）",
+    KEY_SIGN_TYPED_UNCERTAIN_BAND: "输入签字判定的不确定带宽（像素；落在阈值下方带宽内按手写放行并标「判定不确定」）",
+    KEY_SIGN_MAX_RETURNS: "同一签字点连续退回上限（达到标异常发待补正卡）",
     **{
         key: f"中转表{BITABLE_TABLE_LABELS[name]}的 table_id"
         for name, key in BITABLE_TABLE_KEYS.items()
@@ -177,6 +191,18 @@ DEFAULT_RETAKE_COOLDOWN_HOURS = 12
 RETAKE_LIMIT_BOUNDS = (0, 10)
 RETAKE_COOLDOWN_BOUNDS = (1, 24 * 30)
 
+# ── 签字默认值（M4；阈值与带宽来自 2026-12-08 阶段 A1 九张样本实测，见 M4 开发报告）──
+#: 平均笔画宽度达到它判「输入签字」：手写样本全域 3.9–5.1px，粗印刷体输入签字 5.9px
+DEFAULT_TYPED_STROKE_THRESHOLD = 5.8
+#: 不确定带宽：落在 [5.8-0.9, 5.8) = [4.9, 5.8) 的按手写放行并标「判定不确定」
+DEFAULT_TYPED_UNCERTAIN_BAND = 0.9
+#: 同一签字点连续退回上限（示例值）
+DEFAULT_MAX_RETURNS = 3
+#: 签字设置的合理范围：范围外回默认值
+TYPED_THRESHOLD_BOUNDS = (1.0, 20.0)
+TYPED_UNCERTAIN_BAND_BOUNDS = (0.0, 10.0)
+MAX_RETURNS_BOUNDS = (1, 10)
+
 
 @dataclass(frozen=True, slots=True)
 class SafetySettings:
@@ -217,6 +243,16 @@ class SafetySettings:
     exam_retake_cooldown_hours: int = DEFAULT_RETAKE_COOLDOWN_HOURS
     #: 试卷核对最近一次的结果提示（空＝正常）
     exam_check_warning: str = ""
+
+    # ── 签字（M4）──
+    #: 「签字人」角色的 id：空＝没做签字权限初始化
+    signer_role_id: str = ""
+    #: 输入签字判定：平均笔画宽度达到它判「输入签字」（清除退回）
+    typed_stroke_threshold: float = DEFAULT_TYPED_STROKE_THRESHOLD
+    #: 不确定带宽：落在 [阈值-带宽, 阈值) 按手写放行并标「判定不确定」
+    typed_uncertain_band: float = DEFAULT_TYPED_UNCERTAIN_BAND
+    #: 同一签字点连续退回上限
+    sign_max_returns: int = DEFAULT_MAX_RETURNS
 
     def exam_enabled_for(self, level_code: str) -> bool:
         """某一级的考试开关是否打开。"""
@@ -266,6 +302,11 @@ class SafetySettings:
     def access_enabled(self) -> bool:
         """有没有做权限初始化（「员工」角色的 id 已写回）。"""
         return bool(self.employee_role_id)
+
+    @property
+    def signer_access_enabled(self) -> bool:
+        """有没有做签字权限初始化（「签字人」角色的 id 已写回）。"""
+        return bool(self.signer_role_id)
 
 
 def _parse_date(raw: str) -> date | None:
@@ -340,6 +381,18 @@ def _parse_bounded_int(raw: str, *, bounds: tuple[int, int], default: int) -> in
     return value if low <= value <= high else default
 
 
+def _parse_bounded_float(raw: str, *, bounds: tuple[float, float], default: float) -> float:
+    """范围内的小数设置；没配、坏值或范围外都回默认值。"""
+    low, high = bounds
+    try:
+        value = float(raw)
+    except ValueError:
+        if raw:
+            logger.warning("safety 小数设置 %r 不在 %s–%s，已回退默认值", raw, low, high)
+        return default
+    return value if low <= value <= high else default
+
+
 def _parse_bool(raw: str) -> bool:
     return raw.strip().lower() in {"true", "1", "yes", "on"}
 
@@ -410,6 +463,22 @@ def settings_from_kv(kv: Mapping[str, str]) -> SafetySettings:
             default=DEFAULT_RETAKE_COOLDOWN_HOURS,
         ),
         exam_check_warning=kv.get(KEY_EXAM_CHECK_WARNING, "").strip(),
+        signer_role_id=kv.get(KEY_SIGNER_ROLE_ID, "").strip(),
+        typed_stroke_threshold=_parse_bounded_float(
+            kv.get(KEY_SIGN_TYPED_THRESHOLD, "").strip(),
+            bounds=TYPED_THRESHOLD_BOUNDS,
+            default=DEFAULT_TYPED_STROKE_THRESHOLD,
+        ),
+        typed_uncertain_band=_parse_bounded_float(
+            kv.get(KEY_SIGN_TYPED_UNCERTAIN_BAND, "").strip(),
+            bounds=TYPED_UNCERTAIN_BAND_BOUNDS,
+            default=DEFAULT_TYPED_UNCERTAIN_BAND,
+        ),
+        sign_max_returns=_parse_bounded_int(
+            kv.get(KEY_SIGN_MAX_RETURNS, "").strip(),
+            bounds=MAX_RETURNS_BOUNDS,
+            default=DEFAULT_MAX_RETURNS,
+        ),
     )
 
 

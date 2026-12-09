@@ -59,6 +59,8 @@ REPAIRABLE_ISSUES: frozenset[Issue] = frozenset(
         Issue.DEPT_OFFICER_DELEGATED,
         Issue.DEPT_OFFICER_FEISHU_UNRESOLVED,
         Issue.TEAM_TRAINER_FEISHU_UNRESOLVED,
+        Issue.DEPT_MANAGER_MISSING,
+        Issue.DEPT_MANAGER_FEISHU_UNRESOLVED,
     }
 )
 
@@ -72,6 +74,8 @@ ACCOUNT_FIELDS = frozenset(
         "department_trainer_feishu_user_id",
         "team_trainer_name",
         "team_trainer_feishu_user_id",
+        "department_manager_name",
+        "department_manager_feishu_user_id",
     }
 )
 
@@ -263,6 +267,19 @@ async def _repair_one(
                 fallback_name=None,
                 missing_issue=None,
                 unresolved_issue=Issue.TEAM_TRAINER_FEISHU_UNRESOLVED,
+            )
+        if repair.has(Issue.DEPT_MANAGER_MISSING) or repair.has(
+            Issue.DEPT_MANAGER_FEISHU_UNRESOLVED
+        ):
+            # 部门经理：姓名来自 HR 部门负责人（缺失要线下补台账）；账号按姓名全公司解析
+            await _repair_person(
+                repair,
+                lookup,
+                name_field="department_manager_name",
+                id_field="department_manager_feishu_user_id",
+                fallback_name=None,
+                missing_issue=Issue.DEPT_MANAGER_MISSING,
+                unresolved_issue=Issue.DEPT_MANAGER_FEISHU_UNRESOLVED,
             )
 
         old_issues = archive.issues or []

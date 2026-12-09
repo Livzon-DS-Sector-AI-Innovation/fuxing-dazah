@@ -17,7 +17,14 @@ from typing import Protocol
 from app.core.database import async_session_factory
 from app.core.time import now
 from app.modules.safety.feishu.bitable_client import BitableClient
-from app.modules.safety.service import card_actions, exam_config, exam_fetch, exam_flow
+from app.modules.safety.service import (
+    card_actions,
+    exam_config,
+    exam_fetch,
+    exam_flow,
+    sign_capture,
+    sign_flow,
+)
 from app.modules.safety.service.base_access import AccessStats, grant_pending_access
 from app.modules.safety.service.card_events import EventProcessor, retry_failed_events
 from app.modules.safety.service.card_sender import CardSender, SendStats
@@ -61,9 +68,43 @@ class DispatchStats:
     exam_fetch_errors: int = 0
     exam_fetch_skipped_reason: str = ""
     exam_retakes_scheduled: int = 0
+    sign_points_opened: int = 0
+    sign_rows_built: int = 0
+    sign_cards_queued: int = 0
+    sign_failed: int = 0
+    sign_exhausted: int = 0
+    sign_breaker_tripped: bool = False
+    sign_checked: int = 0
+    sign_captured: int = 0
+    sign_returned: int = 0
+    sign_mismatched: int = 0
+    sign_levels_completed: int = 0
+    sign_work_certs_signed: int = 0
+    sign_errors: int = 0
+    sign_capture_breaker: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
+
+    def add_capture(self, capture: sign_capture.CaptureStats) -> None:
+        """把一轮取证的统计累加进来。"""
+        self.sign_checked += capture.checked
+        self.sign_captured += capture.captured
+        self.sign_returned += capture.returned
+        self.sign_mismatched += capture.mismatched
+        self.sign_levels_completed += capture.levels_completed
+        self.sign_work_certs_signed += capture.work_certs_signed
+        self.sign_errors += capture.errors
+        self.sign_capture_breaker = capture.breaker_tripped
+
+    def add_sign(self, sign: sign_flow.SignBuildStats) -> None:
+        """把一轮建签字行的统计累加进来。"""
+        self.sign_points_opened += sign.points_opened
+        self.sign_rows_built += sign.rows_built
+        self.sign_cards_queued += sign.cards_queued
+        self.sign_failed += sign.failed
+        self.sign_exhausted += sign.exhausted
+        self.sign_breaker_tripped = sign.breaker_tripped
 
     def add_send(self, send: SendStats) -> None:
         """把一轮发卡的统计累加进来。"""
@@ -192,16 +233,38 @@ class Dispatcher:
             logger.exception("safety 卡片回调触发的调度出错")
 
     def _steps(self) -> tuple[Step, ...]:
-        """一轮的步骤，按执行顺序排列。"""
+        """一轮的步骤，按执行顺序排列。
+
+        M4 起取分排在发卡之前、建签字行紧随其后：这一轮取到的合格成绩，这一轮
+        就把签字行建出来、签字卡排进队列；发卡一步把这一轮新排的卡一起送出。
+        """
         return (
             self._repair_archives,
             self._grant_access,
-            self._send_cards,
             self._fetch_scores,
+            self._build_sign_rows,
+            self._send_cards,
+            self._capture_signatures,
             self._schedule_retakes,
             self._queue_corrections,
             self._sync_transit,
             self._retry_failed_events,
+        )
+
+    async def _build_sign_rows(self, stats: DispatchStats) -> None:
+        """签字点建行、授权、排签字卡（推送开关关着时不授权不排卡）。"""
+        stats.add_sign(
+            await sign_flow.build_sign_rows(
+                self._sessions, client=self._access, clock=self._clock
+            )
+        )
+
+    async def _capture_signatures(self, stats: DispatchStats) -> None:
+        """轮询签字表取证：下载存图、三道校验、退回或放行（签字表未配置时整步跳过）。"""
+        stats.add_capture(
+            await sign_capture.capture_signatures(
+                self._sessions, client=self._access, clock=self._clock
+            )
         )
 
     async def _repair_archives(self, stats: DispatchStats) -> None:

@@ -23,15 +23,21 @@ from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
+from app.core.time import now
 from app.modules.safety import repository
-from app.modules.safety.constants import ACCESS_MAX_ATTEMPTS, PUSH_OFF_REASON, Issue
+from app.modules.safety.constants import (
+    ACCESS_MAX_ATTEMPTS,
+    PUSH_OFF_REASON,
+    Issue,
+    sign_issue_field,
+)
 from app.modules.safety.feishu.bitable_client import (
     BitableClient,
     FieldSpec,
     open_bitable,
 )
 from app.modules.safety.feishu.client import FeishuError
-from app.modules.safety.models import TrainingArchive
+from app.modules.safety.models import SignRecord, TrainingArchive
 from app.modules.safety.schemas import ArchiveDetailOut, SafetySettingsIn
 from app.modules.safety.service import archive_query, settings_admin
 from app.modules.safety.service.change_log import (
@@ -57,12 +63,21 @@ EMPLOYEE_ROLE_NAME = "员工"
 #: 开启高级权限时飞书自动建的默认角色：对所有数据表可编辑，没角色的协作者按它访问
 DEFAULT_ROLE_NAME = "普通用户"
 EMPLOYEE_FIELD = "员工"
+#: 「签字人」角色：只对签字表可编辑（记录条件「应签人 包含 本人」、字段级权限、关增删）
+SIGNER_ROLE_NAME = "签字人"
+
+#: 签字表权限：可编辑（v2 取值 2）
+TABLE_EDITABLE = 2
+#: 签字表上可阅读／可编辑的字段（拍板①：只放行「签字」「批准上岗日期」可编辑）
+SIGNER_READ_FIELDS = ("档案编号", "姓名", "级次", "签字点", "应签人", "修改人", "最后更新时间")
+SIGNER_EDIT_FIELDS = ("签字", "批准上岗日期")
 
 #: 数据表权限：0 无权限、1 可阅读
 TABLE_NO_ACCESS = 0
 TABLE_READ_ONLY = 1
 
 SETUP_REASON = "权限初始化"
+SIGNER_SETUP_REASON = "签字权限初始化"
 GRANT_FAILED_REASON = "中转表查看权限授予失败"
 GRANT_RECOVERED_REASON = "中转表查看权限授予成功"
 NOT_INITIALIZED_REASON = "未做权限初始化"
@@ -98,6 +113,9 @@ class AccessSetupResult:
     default_role_locked: bool = False
     role_created: bool = False
     employee_field_created: bool = False
+    signer_role_id: str = ""
+    signer_role_created: bool = False
+    signer_role_updated: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -138,6 +156,68 @@ def employee_role_rules(progress_table: str) -> list[dict[str, Any]]:
             },
         }
     ]
+
+
+def signer_role_rules(sign_table: str) -> list[dict[str, Any]]:
+    """角色「签字人」对签字表的权限（v2 权限点位）：
+
+    可编辑；记录条件「应签人 包含 访问者本人」，未命中记录禁止查看（other_perm 0）；
+    字段权限只放行「签字」「批准上岗日期」可编辑（3），其余可阅读（1）；
+    关闭新增与删除记录。2026-12-08 在一次性 Base 上真机验证过这套形状。
+    """
+    field_perm: dict[str, int] = {name: 1 for name in SIGNER_READ_FIELDS}
+    field_perm.update({name: 3 for name in SIGNER_EDIT_FIELDS})
+    return [
+        {
+            "table_id": sign_table,
+            "table_perm": TABLE_EDITABLE,
+            "rec_rule": {
+                "conditions": [
+                    {
+                        "field_name": "应签人",
+                        "operator": "contains",
+                        "value": None,
+                    }
+                ],
+                "conjunction": "and",
+            },
+            "other_perm": 0,
+            "field_perm": field_perm,
+            "allow_add_record": False,
+            "allow_delete_record": False,
+        }
+    ]
+
+
+def _signer_rules_ok(role: dict[str, Any], sign_table: str) -> bool:
+    """飞书存的角色规则与拍板①一致吗（不一致就重写）。"""
+    table_role = next(
+        (
+            item
+            for item in role.get("table_roles") or []
+            if item.get("table_id") == sign_table
+        ),
+        None,
+    )
+    if table_role is None or table_role.get("table_perm") != TABLE_EDITABLE:
+        return False
+    rec_rule = table_role.get("rec_rule") or {}
+    conditions = rec_rule.get("conditions") or []
+    has_condition = any(
+        item.get("field_name") == "应签人" and item.get("operator") == "contains"
+        for item in conditions
+    )
+    if not has_condition or rec_rule.get("other_perm") not in (0, None):
+        return False
+    field_perm = table_role.get("field_perm") or {}
+    if any(field_perm.get(name) != 1 for name in SIGNER_READ_FIELDS):
+        return False
+    if any(field_perm.get(name) != 3 for name in SIGNER_EDIT_FIELDS):
+        return False
+    return (
+        table_role.get("allow_add_record") is False
+        and table_role.get("allow_delete_record") is False
+    )
 
 
 def _fully_locked(role: dict[str, Any], table_ids: list[str]) -> bool:
@@ -198,7 +278,11 @@ async def _setup(
 ) -> AccessSetupResult:
     app_token = settings.bitable_app_token
     progress_table = settings.bitable_table_ids["progress"]
-    result = AccessSetupResult(app_token=app_token, role_id=settings.employee_role_id)
+    result = AccessSetupResult(
+        app_token=app_token,
+        role_id=settings.employee_role_id,
+        signer_role_id=settings.signer_role_id,
+    )
     result.employee_field_created = await _ensure_employee_field(
         client, app_token, progress_table
     )
@@ -240,11 +324,41 @@ async def _setup(
     else:
         result.role_id = str(employee_role["role_id"])
 
+    # 「签字人」角色走 v2 接口（field_perm／增删记录开关是高级权限 2.0 的点位；
+    # 两个在用 Base 实测都是 advance_version=v2）
+    sign_table = settings.bitable_table_ids.get("sign") or ""
+    signer_roles = await client.list_roles_v2(app_token)
+    signer_role = next(
+        (role for role in signer_roles if role.get("role_name") == SIGNER_ROLE_NAME), None
+    )
+    if signer_role is None:
+        result.signer_role_id = await client.create_role_v2(
+            app_token,
+            role_name=SIGNER_ROLE_NAME,
+            table_roles=signer_role_rules(sign_table),
+        )
+        result.signer_role_created = True
+    else:
+        result.signer_role_id = str(signer_role["role_id"])
+        if not _signer_rules_ok(signer_role, sign_table):
+            await client.update_role_v2(
+                app_token,
+                result.signer_role_id,
+                role_name=SIGNER_ROLE_NAME,
+                table_roles=signer_role_rules(sign_table),
+            )
+            result.signer_role_updated = True
+
     # 角色 id 先落库再自检：自检不过时权限方案也已生效，授权会跟着失败并被标出来
+    role_patch: dict[str, str] = {}
     if result.role_id != settings.employee_role_id:
+        role_patch["bitable_employee_role_id"] = result.role_id
+    if result.signer_role_id != settings.signer_role_id:
+        role_patch["bitable_signer_role_id"] = result.signer_role_id
+    if role_patch:
         await settings_admin.update_settings(
             db,
-            SafetySettingsIn(bitable_employee_role_id=result.role_id),
+            SafetySettingsIn(**role_patch),
             operator=operator,
             reason=SETUP_REASON,
         )
@@ -492,3 +606,150 @@ async def grant_pending_access(
                 "safety 中转表查看权限授予失败（已重试用尽）：%s", archive.archive_no
             )
     return stats
+
+
+# ── 签字点授权（M4）──
+
+
+async def _signer_issue_flag(
+    db: AsyncSession, archive: TrainingArchive, record: SignRecord, *, present: bool
+) -> None:
+    """在档案上挂／摘「签字权限授予失败」的异常标记（field 标到具体签字点）。"""
+    old = archive.issues or []
+    issues = refresh_issue(
+        old,
+        [Issue.SIGN_ACCESS_NOT_GRANTED],
+        Issue.SIGN_ACCESS_NOT_GRANTED if present else None,
+        sign_issue_field(record.level_code, record.sign_role),
+    )
+    if issues == old:
+        return
+    archive.issues = issues or None
+    await record_change(
+        db,
+        archive_id=archive.id,
+        entity=ENTITY_ARCHIVE,
+        entity_id=str(archive.id),
+        field_name="issues",
+        old_value=old,
+        new_value=issues or None,
+        operator=Operator.system(),
+        reason="签字权限授予失败" if present else GRANT_RECOVERED_REASON,
+    )
+
+
+async def ensure_signer_grant(
+    session_factory: SessionFactory,
+    client: BitableClient,
+    settings: SafetySettings,
+    record_id: uuid.UUID,
+) -> str:
+    """给一个签字点的应签人授权：加协作者（可阅读）→ 加「签字人」角色成员。
+
+    返回 GRANTED／SKIPPED／FAILED／EXHAUSTED／BREAKER，口径同「员工」角色授权；
+    记账在签字记录上（attempts/error/granted_at），用尽在档案上标
+    SIGN_ACCESS_NOT_GRANTED（field 指到签字点）。应签人账号还没解析时 SKIPPED，
+    等补正回填补上账号后下一轮再授。
+    """
+    async with session_factory() as db:
+        record = await repository.get_sign_record_by_id(db, record_id)
+        if record is None or record.granted_at is not None:
+            return SKIPPED
+        if record.attempts >= ACCESS_MAX_ATTEMPTS:
+            return EXHAUSTED  # 用尽后不再打飞书、不再计次（等人工重试）
+        if not settings.signer_access_enabled:
+            return SKIPPED
+        archive = await repository.get_archive(db, record.archive_id)
+        if archive is None:
+            return SKIPPED
+        account = record.signee_feishu_user_id or ""
+        issue_field = sign_issue_field(record.level_code, record.sign_role)
+
+    if not account:
+        return SKIPPED
+    try:
+        await _ensure_collaborator(client, settings.bitable_app_token, account)
+        await client.add_role_member(
+            settings.bitable_app_token, settings.signer_role_id, account
+        )
+    except FeishuError as exc:
+        return await _record_signer_failure(
+            session_factory, record_id, issue_field, exc
+        )
+    return await _record_signer_granted(session_factory, record_id)
+
+
+async def _record_signer_granted(
+    session_factory: SessionFactory, record_id: uuid.UUID
+) -> str:
+    async with session_factory() as db:
+        record = await repository.get_sign_record_by_id(db, record_id)
+        if record is None:
+            return SKIPPED
+        record.granted_at = now()
+        record.attempts = 0
+        record.error = None
+        archive = await repository.get_archive(db, record.archive_id)
+        if archive is not None:
+            await _signer_issue_flag(db, archive, record, present=False)
+        await db.commit()
+        return GRANTED
+
+
+async def _record_signer_failure(
+    session_factory: SessionFactory,
+    record_id: uuid.UUID,
+    issue_field: str,
+    exc: FeishuError,
+) -> str:
+    """记一次签字授权失败：传输类熔断不计次；业务码计次，用尽标档案异常。"""
+    async with session_factory() as db:
+        record = await repository.get_sign_record_by_id(db, record_id)
+        if record is None:
+            return FAILED
+        record.error = str(exc)
+        if exc.code is None:
+            await db.commit()
+            return BREAKER
+        record.attempts += 1
+        outcome = FAILED
+        if record.attempts >= ACCESS_MAX_ATTEMPTS:
+            outcome = EXHAUSTED
+            archive = await repository.get_archive(db, record.archive_id)
+            if archive is not None:
+                old = archive.issues or []
+                issues = refresh_issue(
+                    old,
+                    [Issue.SIGN_ACCESS_NOT_GRANTED],
+                    Issue.SIGN_ACCESS_NOT_GRANTED,
+                    issue_field,
+                )
+                if issues != old:
+                    archive.issues = issues or None
+                    await record_change(
+                        db,
+                        archive_id=archive.id,
+                        entity=ENTITY_ARCHIVE,
+                        entity_id=str(archive.id),
+                        field_name="issues",
+                        old_value=old,
+                        new_value=issues or None,
+                        operator=Operator.system(),
+                        reason=GRANT_FAILED_REASON,
+                    )
+        await db.commit()
+        return outcome
+
+
+async def drop_signer_membership(
+    client: BitableClient, settings: SafetySettings, account: str
+) -> None:
+    """把一个人移出「签字人」角色（归档后移出员工）。尽力而为，失败只记日志。"""
+    if not settings.signer_access_enabled or not account:
+        return
+    try:
+        await client.remove_role_member(
+            settings.bitable_app_token, settings.signer_role_id, account
+        )
+    except FeishuError as exc:
+        logger.warning("safety 把账号移出「签字人」角色失败：%s", exc)

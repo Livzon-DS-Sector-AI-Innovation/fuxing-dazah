@@ -4,6 +4,7 @@
 """
 
 from app.modules.safety.service import (
+    archive_actions,
     notice_actions,
     task_card_actions,
     team_confirm_actions,
@@ -19,6 +20,7 @@ __all__ = [
     "ACTION_HANDLERS",
     "ActionHandler",
     "action",
+    "archive_actions",
     "notice_actions",
     "process_card_action",
     "task_card_actions",

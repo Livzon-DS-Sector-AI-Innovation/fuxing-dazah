@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -29,8 +30,10 @@ from app.modules.safety.constants import (
     AUDIENCE_COMPANY_TRAINER,
     AUDIENCE_DEPT_TRAINER,
     AUDIENCE_TEAM_TRAINER,
+    CARD_FINAL,
     CARD_TASK,
     CARD_TEAM_CONFIRM,
+    DELIVERY_PENDING,
     DELIVERY_SENT,
     DELIVERY_SUPERSEDED,
     EXAM_RESULT_FAIL,
@@ -39,13 +42,23 @@ from app.modules.safety.constants import (
     LEVEL_NAMES,
     LEVEL_PENDING_RETAKE,
     LEVEL_PENDING_SCHEDULE,
+    LEVEL_PENDING_SIGN,
     LEVEL_PENDING_START,
+    SIGN_LEVEL_WORK_CERT,
+    SIGN_ROLE_MANAGER,
+    SIGN_ROW_PENDING,
+    SIGN_VOIDED,
+    STATUS_ARCHIVED,
     Issue,
     Level,
     exam_issue_field,
 )
+from app.modules.safety.feishu.bitable_client import BitableClient
+from app.modules.safety.feishu.cards import final_review_card
+from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.models import (
     ExamSession,
+    SignRecord,
     TrainingArchive,
     TrainingLevelProgress,
 )
@@ -54,11 +67,13 @@ from app.modules.safety.schemas import (
     ArchiveDetailOut,
     ExamResetIn,
     LevelCorrectionIn,
+    SignResetIn,
 )
 from app.modules.safety.service import archive_query
 from app.modules.safety.service.change_log import (
     ENTITY_ARCHIVE,
     ENTITY_LEVEL_PROGRESS,
+    ENTITY_SIGN_RECORD,
     Operator,
     record_change,
 )
@@ -77,6 +92,9 @@ EMPLOYEE_ID_FIELD = "feishu_user_id"
 
 #: 级次记录上可更正的三个字段
 LEVEL_FIELDS = ("training_start_date", "training_end_date", "actual_hours")
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,14 +343,25 @@ async def correct_archive(
     payload: ArchiveCorrectionIn,
     *,
     operator: Operator,
+    client: BitableClient | None = None,
 ) -> CorrectionResult | None:
-    """按白名单更正档案字段与级次记录，逐字段留痕；档案不存在返回 None。"""
+    """按白名单更正档案字段与级次记录，逐字段留痕；档案不存在返回 None。
+
+    已归档的档案一律拒绝（入档即固定；一期没有撤销归档）。换签字人时该人名下的
+    签字行作废、该级回「待签字」重签（拍板⑦）；sign_resets 强制重置某个签字点。
+    """
     archive = await repository.get_archive(db, archive_id)
     if archive is None:
         return None
+    if archive.overall_status == STATUS_ARCHIVED:
+        raise AppException(
+            status.HTTP_400_BAD_REQUEST,
+            "档案已归档，不能再更正（入档即固定；一期没有撤销归档）",
+        )
     levels = await repository.list_level_progress(db, archive_id)
     level_changes = _plan_level_changes(payload.levels, levels)
     reset_plans = await _plan_exam_resets(db, archive, levels, payload.exam_resets)
+    sign_reset_plans = await _plan_sign_resets(db, archive, payload.sign_resets)
     provided = payload.fields.model_fields_set
     changes: list[tuple[str, object, object]] = []
     renamed: list[str] = []
@@ -391,7 +420,22 @@ async def correct_archive(
             None,
             field=exam_issue_field(row.level_code),
         )
-    if not changes and not level_changes and not reset_plans and issues == old_issues:
+    renamed_sign_points = _renamed_sign_points(renamed)
+    void_plans = [
+        record
+        for record in await _records_for_points(
+            db, archive_id, renamed_sign_points
+        )
+        if record.status != SIGN_VOIDED
+    ]
+    if (
+        not changes
+        and not level_changes
+        and not reset_plans
+        and not sign_reset_plans
+        and not void_plans
+        and issues == old_issues
+    ):
         return CorrectionResult(await _detail(db, archive_id))
 
     for row, field, _before, after in level_changes:
@@ -427,11 +471,23 @@ async def correct_archive(
             operator=operator,
             reason=payload.reason,
         )
+    await _stale_final_card(db, client, archive)  # 终审卡在途时档案被更正：原地更新「终审暂缓」
     reissued = await _reissue_cards(db, archive, levels, renamed)
     reset_issued = await _apply_exam_resets(
         db, archive, reset_plans, operator=operator, reason=payload.reason
     )
-    return CorrectionResult(await _detail(db, archive_id), reissued + reset_issued)
+    # 换签字人：该人名下的签字行作废（删行；已取证的也作废留证据）、该级回「待签字」
+    voided = await _void_sign_records(
+        db, client, archive, levels, void_plans, operator=operator, reason=payload.reason
+    )
+    # 安环科强制重置某个签字点：同上，另开新行
+    reset_sign_issued = await _void_sign_records(
+        db, client, archive, levels, sign_reset_plans, operator=operator, reason=payload.reason
+    )
+    return CorrectionResult(
+        await _detail(db, archive_id),
+        reissued + reset_issued + voided + reset_sign_issued,
+    )
 
 
 async def _detail(db: AsyncSession, archive_id: uuid.UUID) -> ArchiveDetailOut:
@@ -440,3 +496,231 @@ async def _detail(db: AsyncSession, archive_id: uuid.UUID) -> ArchiveDetailOut:
     if detail is None:
         raise AppException(status_code=status.HTTP_404_NOT_FOUND, message="档案不存在")
     return detail
+
+
+# ── 签字点的更正联动（M4，07 卡）──
+
+#: 换人字段 → 受影响的签字点（该人名下的行作废、重建重发）
+_RENAMED_SIGN_POINTS: dict[str, tuple[str, str]] = {
+    "company_trainer_name": ("company", "educator"),
+    "company_trainer_feishu_user_id": ("company", "educator"),
+    "department_trainer_name": ("department", "educator"),
+    "department_trainer_feishu_user_id": ("department", "educator"),
+    "team_trainer_name": ("team", "educator"),
+    "team_trainer_feishu_user_id": ("team", "educator"),
+    "department_manager_name": (SIGN_LEVEL_WORK_CERT, SIGN_ROLE_MANAGER),
+    "department_manager_feishu_user_id": (SIGN_LEVEL_WORK_CERT, SIGN_ROLE_MANAGER),
+}
+
+SIGN_RESET_REASON = "更正重置签字点"
+
+
+def _renamed_sign_points(renamed: Sequence[str]) -> list[tuple[str, str]]:
+    """换人字段对应的签字点（去重、按常量顺序）。"""
+    points = {_RENAMED_SIGN_POINTS[field] for field in renamed if field in _RENAMED_SIGN_POINTS}
+    return sorted(points)
+
+
+async def _records_for_points(
+    db: AsyncSession, archive_id: uuid.UUID, points: Sequence[tuple[str, str]]
+) -> list[SignRecord]:
+    records: list[SignRecord] = []
+    for level_code, sign_role in points:
+        record = await repository.get_sign_record(db, archive_id, level_code, sign_role)
+        if record is not None:
+            records.append(record)
+    return records
+
+
+async def _plan_sign_resets(
+    db: AsyncSession, archive: TrainingArchive, items: Sequence[SignResetIn]
+) -> list[SignRecord]:
+    """重置签字点的计划：签字点必须存在且没作废过。"""
+    plans: list[SignRecord] = []
+    for item in items:
+        record = await repository.get_sign_record(
+            db, archive.id, item.level_code, item.sign_role
+        )
+        if record is None:
+            raise AppException(
+                status.HTTP_400_BAD_REQUEST,
+                f"签字点不存在：{item.level_code}/{item.sign_role}",
+            )
+        if record.status == SIGN_VOIDED:
+            raise AppException(
+                status.HTTP_400_BAD_REQUEST,
+                f"签字点已作废（{item.level_code}/{item.sign_role}），等新行建好即可",
+            )
+        plans.append(record)
+    return plans
+
+
+async def _void_sign_records(
+    db: AsyncSession,
+    client: BitableClient | None,
+    archive: TrainingArchive,
+    levels: Sequence[TrainingLevelProgress],
+    records: Sequence[SignRecord],
+    *,
+    operator: Operator,
+    reason: str,
+) -> int:
+    """作废一个签字点：删行、记录状态「已作废」（证据留存）、另开新点、该级回「待签字」。
+
+    新点的卡版次接着旧的走（card_edition 继承），去重键不撞旧卡。
+    已归档的档案进不来（correct_archive 顶部已拒）。client 缺席时删不了飞书侧的行
+    （记日志、行留给人工清理），平台侧照常作废重建。
+    """
+    if not records:
+        return 0
+    count = 0
+    touched_levels: set[str] = set()
+    settings = await load_settings(db)
+    for record in records:
+        old_status = record.status
+        record.status = SIGN_VOIDED
+        await db.flush()  # 钉死「先 UPDATE 后 INSERT」：部分唯一索引不拦作废行，但顺序要确定
+        await record_change(
+            db,
+            archive_id=archive.id,
+            entity=ENTITY_SIGN_RECORD,
+            entity_id=str(record.id),
+            field_name="status",
+            old_value=old_status,
+            new_value=SIGN_VOIDED,
+            operator=operator,
+            reason=reason,
+        )
+        if client is not None and record.bitable_record_id:
+            try:
+                await client.delete_record(
+                    settings.bitable_app_token,
+                    settings.bitable_table_ids["sign"],
+                    record.bitable_record_id,
+                )
+            except FeishuError as exc:
+                # 删不掉的行留给人工清理；平台侧照常作废重建
+                logger.warning("safety 更正作废签字行删行失败：%s", exc)
+        # 换签字人的重建：应签人从档案现取（更正事务里字段已更新）；
+        # 安环科重置（同人）时档案没变，现取结果与旧快照一致，两种路径共用
+        signee_name, signee_account = await _fresh_signee(db, archive, record)
+        new_record = SignRecord(
+            archive_id=archive.id,
+            level_code=record.level_code,
+            sign_role=record.sign_role,
+            signee_name=signee_name,
+            signee_feishu_user_id=signee_account,
+            status=SIGN_ROW_PENDING,
+            card_edition=record.card_edition,  # 版次接着走，不撞旧卡的键
+        )
+        db.add(new_record)
+        await db.flush()
+        await record_change(
+            db,
+            archive_id=archive.id,
+            entity=ENTITY_SIGN_RECORD,
+            entity_id=str(new_record.id),
+            field_name="status",
+            old_value=None,
+            new_value=SIGN_ROW_PENDING,
+            operator=operator,
+            reason=reason,
+        )
+        touched_levels.add(record.level_code)
+        count += 1
+    for level_code in touched_levels:
+        if level_code == SIGN_LEVEL_WORK_CERT:
+            continue  # 上岗证点不挂在级次行上
+        row = next((r for r in levels if r.level_code == level_code), None)
+        if row is not None and row.level_status == LEVEL_COMPLETED:
+            old = row.level_status
+            row.level_status = LEVEL_PENDING_SIGN
+            await record_change(
+                db,
+                archive_id=archive.id,
+                entity=ENTITY_LEVEL_PROGRESS,
+                entity_id=str(row.id),
+                field_name="level_status",
+                old_value=old,
+                new_value=LEVEL_PENDING_SIGN,
+                operator=operator,
+                reason=reason,
+            )
+    touch_transit(archive, now())
+    return count
+
+
+async def _fresh_signee(
+    db: AsyncSession, archive: TrainingArchive, record: SignRecord
+) -> tuple[str | None, str | None]:
+    """按签字点从档案现取应签人（姓名＋账号）；现取为空时退回旧快照。"""
+    from app.modules.safety.constants import SIGN_ROLE_EDUCATEE
+    from app.modules.safety.service.progress import trainer_name
+    from app.modules.safety.service.sign_flow import TRAINER_ACCOUNT_FIELD
+
+    name: str | None = None
+    account: str | None = None
+    if record.sign_role == SIGN_ROLE_EDUCATEE:
+        name, account = archive.name, archive.feishu_user_id
+    elif record.sign_role == SIGN_ROLE_MANAGER:
+        name, account = (
+            archive.department_manager_name,
+            archive.department_manager_feishu_user_id,
+        )
+    else:
+        levels = await repository.list_level_progress(db, archive.id)
+        row = next((r for r in levels if r.level_code == record.level_code), None)
+        name = trainer_name(archive, row) if row is not None else None
+        account = getattr(archive, TRAINER_ACCOUNT_FIELD.get(record.level_code, ""), None)
+    name = normalize_name(str(name)) if name else None
+    account = str(account) if account else None
+    return (
+        name or record.signee_name,
+        account or record.signee_feishu_user_id,
+    )
+
+
+async def _stale_final_card(
+    db: AsyncSession, client: BitableClient | None, archive: TrainingArchive
+) -> None:
+    """终审卡在途期间档案被更正：把已发的那张原地更新成「终审暂缓」形态（尽力而为）。
+
+    卡面更新需要卡片客户端；更新失败只记日志。更正涉及的签字点重取后，
+    `_after_work_cert` 会按已有张数升版次重新发终审卡。
+    """
+    deliveries = await repository.list_card_deliveries(db, archive.id)
+    finals = [card for card in deliveries if card.card_type == CARD_FINAL]
+    if not finals:
+        return
+    stale = [card for card in finals if card.status in (DELIVERY_SENT, DELIVERY_PENDING)]
+    if not stale:
+        return
+    card = stale[-1]
+    payload = card.payload or {}
+    view = final_review_card(
+        employee=archive.name,
+        archive_no=archive.archive_no,
+        levels_line=str(payload.get("levels_line") or ""),
+        signs_line=str(payload.get("signs_line") or ""),
+        issues_lines=list(payload.get("issues_lines") or []),
+        changed=True,
+    )
+    if client is None or not card.message_id:
+        return
+    try:
+        from app.modules.safety.feishu.card_client import open_card_client
+
+        await open_card_client().update_card(card.message_id, view)
+        await record_change(
+            db,
+            archive_id=archive.id,
+            entity=ENTITY_SIGN_RECORD,
+            entity_id=str(card.id),
+            field_name="card",
+            old_value="终审在途",
+            new_value="终审暂缓（档案有变更）",
+            operator=Operator.system(),
+            reason="档案更正，终审卡原地更新",
+        )
+    except Exception as exc:  # noqa: BLE001 — 尽力而为
+        logger.warning("safety 终审卡原地更新失败：%s", exc)

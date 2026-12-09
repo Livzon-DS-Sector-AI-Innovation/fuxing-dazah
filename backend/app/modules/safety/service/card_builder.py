@@ -9,29 +9,42 @@ from typing import Any
 from app.core.time import APP_TZ
 from app.modules.safety.constants import (
     AUDIENCE_ACCOUNT_FIELDS,
+    CARD_CERT_RESULT,
     CARD_CORRECTION,
     CARD_EXAM_INVITE,
     CARD_EXAM_RESULT,
+    CARD_FINAL,
     CARD_NAMES,
     CARD_NOTICE,
     CARD_RESULT,
+    CARD_SIGN,
     CARD_TASK,
     CARD_TEAM_CONFIRM,
+    CARD_TRAINER_NOTICE,
     CARD_WELCOME,
+    CARD_WORK_CERT,
+    LEVEL_NAMES,
     LEVEL_REQUIRED_HOURS,
+    SIGN_LEVEL_WORK_CERT,
+    SIGN_ROLE_NAMES,
     Level,
 )
 from app.modules.safety.feishu.cards import (
+    cert_result_card,
     correction_card,
     exam_invite_card,
     exam_result_card,
+    final_review_card,
     notice_card,
     record_deep_link,
     result_card,
+    sign_card,
     task_card,
     team_confirm_card,
     team_confirmed_card,
+    trainer_notice_card,
     welcome_card,
+    work_cert_card,
 )
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.models import (
@@ -45,6 +58,7 @@ from app.modules.safety.service.progress import (
     content_items,
     employee_can_open_archive,
     level_row,
+    trainer_name,
 )
 
 SEND_ACTION = "发卡片消息"
@@ -301,4 +315,124 @@ def build_card(
         return result_card_for(delivery)
     if delivery.card_type == CARD_CORRECTION:
         return correction_card_for(delivery, archive, settings)
+    if delivery.card_type == CARD_SIGN:
+        return sign_card_for(delivery, archive, settings)
+    if delivery.card_type == CARD_WORK_CERT:
+        return work_cert_card_for(delivery, archive, settings, levels)
+    if delivery.card_type == CARD_FINAL:
+        return final_card_for(delivery, archive)
+    if delivery.card_type == CARD_CERT_RESULT:
+        return cert_result_card_for(delivery, archive, settings)
+    if delivery.card_type == CARD_TRAINER_NOTICE:
+        return trainer_notice_card_for(delivery, archive)
     raise FeishuError(SEND_ACTION, None, f"不认识的卡片类型：{delivery.card_type}")
+
+
+# ── 签字卡（M4）──
+
+
+def _sign_link(settings: SafetySettings, payload: dict[str, Any]) -> str:
+    """签字表那一行的深链；行没建出来时这张卡发不出去（不该发生，建行成功才排卡）。"""
+    record_id = str(payload.get("record_id") or "")
+    sign_table = settings.bitable_table_ids.get("sign") or ""
+    if not record_id or not sign_table:
+        raise FeishuError(SEND_ACTION, None, "签字卡缺少签字表行，发不出去")
+    return record_deep_link(settings.bitable_app_token, sign_table, record_id)
+
+
+def _sign_labels(level_code: str, sign_role: str) -> tuple[str, str]:
+    """（级次显示名, 签字栏显示名）；上岗证点的级次显示「上岗证」。"""
+    level_label = (
+        "上岗证"
+        if level_code == SIGN_LEVEL_WORK_CERT
+        else LEVEL_NAMES[Level(level_code)]
+    )
+    return level_label, SIGN_ROLE_NAMES.get(sign_role, sign_role)
+
+
+def sign_card_for(
+    delivery: CardDelivery, archive: TrainingArchive, settings: SafetySettings
+) -> dict[str, Any]:
+    """签字卡／退回卡：参数在排卡时快照（签字点、被退回的原因）。"""
+    payload = delivery.payload or {}
+    level_code = str(payload.get("level_code") or delivery.level_code or "")
+    sign_role = str(payload.get("sign_role") or "")
+    if not sign_role:
+        raise FeishuError(SEND_ACTION, None, "签字卡缺少签字点参数")
+    level_label, role_label = _sign_labels(level_code, sign_role)
+    reason = str(payload.get("reason") or "") or None
+    return sign_card(
+        employee=archive.name,
+        level_label=level_label,
+        role_label=role_label,
+        link=_sign_link(settings, payload),
+        reason=reason,
+    )
+
+
+def work_cert_card_for(
+    delivery: CardDelivery,
+    archive: TrainingArchive,
+    settings: SafetySettings,
+    levels: list[TrainingLevelProgress],
+) -> dict[str, Any]:
+    """上岗证卡（部门经理）：培训师、起止日期、三级考核结果在排卡时快照进参数。"""
+    payload = delivery.payload or {}
+    trainers_line = str(payload.get("trainers_line") or "")
+    period_line = str(payload.get("period_line") or "")
+    results_line = str(payload.get("results_line") or "")
+    if not trainers_line:
+        # 兜底从档案现取（正常不会走到：排卡时已快照）
+        names = [
+            trainer_name(archive, row)
+            for row in sorted(levels, key=lambda item: item.level_code)
+        ]
+        trainers_line = "、".join(name for name in names if name)
+    return work_cert_card(
+        employee=archive.name,
+        department=archive.department,
+        position=archive.position,
+        trainers_line=trainers_line,
+        period_line=period_line,
+        results_line=results_line,
+        link=_sign_link(settings, payload),
+    )
+
+
+def final_card_for(delivery: CardDelivery, archive: TrainingArchive) -> dict[str, Any]:
+    """终审卡：三级进度、签字存证汇总与在册异常在排卡时快照；带「确认归档」按钮。"""
+    payload = delivery.payload or {}
+    return final_review_card(
+        employee=archive.name,
+        archive_no=archive.archive_no,
+        levels_line=str(payload.get("levels_line") or ""),
+        signs_line=str(payload.get("signs_line") or ""),
+        issues_lines=list(payload.get("issues_lines") or []),
+        token=str(delivery.id),
+    )
+
+
+def cert_result_card_for(
+    delivery: CardDelivery, archive: TrainingArchive, settings: SafetySettings
+) -> dict[str, Any]:
+    """员工结果卡：批准上岗日期与进度总表那一行的链接在排卡时快照。"""
+    payload = delivery.payload or {}
+    approved_date = str(payload.get("approved_date") or "")
+    record_id = str(archive.transit_progress_record_id or "")
+    progress_table = settings.bitable_table_ids.get("progress") or ""
+    view_link = (
+        record_deep_link(settings.bitable_app_token, progress_table, record_id)
+        if record_id and progress_table
+        else ""
+    )
+    return cert_result_card(
+        employee=archive.name, approved_date=approved_date, view_link=view_link
+    )
+
+
+def trainer_notice_card_for(delivery: CardDelivery, archive: TrainingArchive) -> dict[str, Any]:
+    """归档通知（培训师）：负责的级次在排卡时快照。"""
+    payload = delivery.payload or {}
+    return trainer_notice_card(
+        employee=archive.name, levels_line=str(payload.get("levels_line") or "")
+    )

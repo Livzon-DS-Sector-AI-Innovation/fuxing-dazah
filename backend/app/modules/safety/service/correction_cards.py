@@ -106,6 +106,11 @@ def _why(delivery: CardDelivery) -> str:
     return f"多次发送失败（{delivery.error or '原因不明'}）"
 
 
+async def office_recipient(db: AsyncSession, settings: SafetySettings) -> str | None:
+    """安环科的收件人（终审卡用）：设置里的收件人姓名，退而取公司级培训师。"""
+    return await _recipient(db, settings)
+
+
 async def _recipient(db: AsyncSession, settings: SafetySettings) -> str | None:
     """待补正卡发给谁：设置里的收件人，没配就取公司级培训师；都解析不到返回 None。"""
     lookup = AccountLookup(db)
@@ -315,7 +320,8 @@ async def queue_correction_cards(
         unset_company_trainer = await _unset_company_trainer_jobs(db, settings, limit)
         unreached = await _unreached_jobs(db, settings, limit)
         exam_exhausted = await _exam_exhausted_jobs(db, settings, limit)
-        jobs = [*delegated, *unset_company_trainer, *unreached, *exam_exhausted]
+        sign_issues = await _sign_issue_jobs(db, settings, limit)
+        jobs = [*delegated, *unset_company_trainer, *unreached, *exam_exhausted, *sign_issues]
 
     stats = CorrectionStats()
     if not jobs:
@@ -340,3 +346,50 @@ async def _enqueue(db: AsyncSession, job: CorrectionJob, recipient: str) -> Queu
         dedupe_key=job.dedupe_key,
         payload=payload,
     )
+
+
+# ── 签字相关的待补正触发（M4，08 卡）──
+
+#: 签字异常的待补正指引（异常码 → 给安环科的处理说明）
+_SIGN_ISSUE_GUIDES: dict[str, str] = {
+    Issue.SIGN_ROW_NOT_BUILT.value: "检查中转表签字表的配置；处理完系统会自动重试建行。",
+    Issue.SIGN_TYPED_REJECTED.value: "当事人反复用输入签字：请线下提醒本人手写重签，重签后系统自动取证。",
+    Issue.SIGN_MISMATCHED.value: "应签人本人重签可自动恢复；或在更正接口重置这个签字点。",
+}
+
+
+async def _sign_issue_jobs(
+    db: AsyncSession, settings: SafetySettings, limit: int
+) -> list[CorrectionJob]:
+    """签字相关的异常：建行用尽、输入签字退回到上限、修改人不一致。
+
+    异常标记挂在档案上（field 指到具体签字点）：一个签字点一张卡，处理完异常
+    被摘掉，再出现时是新的键、会再提醒。
+    """
+    archives = await repository.list_archives_with_issues(
+        db,
+        departments=settings.gray_departments,
+        codes=list(_SIGN_ISSUE_GUIDES),
+        statuses=MANAGED_OVERALL_STATUSES,
+        limit=limit,
+    )
+    jobs: list[CorrectionJob] = []
+    for archive in archives:
+        for issue in archive.issues or []:
+            guide = _SIGN_ISSUE_GUIDES.get(str(issue.get("code")))
+            if guide is None:
+                continue
+            point = str(issue.get("field") or "整体")
+            jobs.append(
+                CorrectionJob(
+                    archive_id=archive.id,
+                    dedupe_key=correction_key(f"{archive.id}:{issue.get('code')}:{point}"),
+                    title=f"签字异常待处理：{archive.name}",
+                    lines=(
+                        f"{archive.name}（{archive.archive_no}，{archive.department}）的签字点"
+                        f"「{point}」异常：{issue.get('message')}",
+                        guide,
+                    ),
+                )
+            )
+    return jobs

@@ -15,6 +15,8 @@ from app.modules.safety.schemas._archive import (
     LevelCorrectionIn,
     LevelProgressOut,
     ScanStatsOut,
+    SignRecordOut,
+    SignResetIn,
     TrainerCandidateOut,
 )
 from app.modules.safety.schemas._bitable import (
@@ -51,6 +53,8 @@ __all__ = [
     "ExamPaperIn",
     "ExamPaperOut",
     "ExamResetIn",
+    "SignRecordOut",
+    "SignResetIn",
     "ExamResendIn",
     "ExamSessionOut",
     "IssueOut",

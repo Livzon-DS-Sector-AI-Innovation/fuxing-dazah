@@ -16,6 +16,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -36,6 +37,8 @@ from app.modules.safety.models import (
     CardEventLog,
     DeptSafetyOfficer,
     ExamSession,
+    SignatureReturn,
+    SignRecord,
     TrainingArchive,
     TrainingLevelProgress,
 )
@@ -206,8 +209,9 @@ async def db_session() -> AsyncIterator[AsyncSession]:
                 )
             # 发卡出口表同理（M3 教训复现）：真机验证留在表里的「待发」行会把发送轮的
             # 限额吃满（到期查询按 next_attempt_at 排序、空值排最后），测试自己入队的卡
-            # 挤不进窗口，表现为 message_id 全是 None。考试场次表一并隔离。
-            for model in (CardDelivery, ExamSession):
+            # 挤不进窗口，表现为 message_id 全是 None。考试场次表一并隔离；M4 的签字
+            # 记录与退回记录同样整表软删（建行/取证批次按表扫描，遗留行会占满批次）。
+            for model in (CardDelivery, ExamSession, SignRecord, SignatureReturn):
                 existing_ids = (await session.execute(select(model.id))).scalars().all()
                 if existing_ids:
                     await session.execute(
@@ -500,3 +504,24 @@ def archive_factory(db_session: AsyncSession) -> ArchiveFactory:
         return archive
 
     return _make
+
+# ── 文件存储 ──
+
+
+@pytest.fixture
+def storage_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """文件存储的本地根目录指到 tmp_path，不污染工作目录。"""
+    from pathlib import Path as _Path
+
+    from app.core import file_storage as _fs
+
+    root = tmp_path / "uploads"
+
+    def _local_root(module: str) -> _Path:
+        path = root / module
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    monkeypatch.setattr(_fs, "local_root", _local_root)
+    return root
+

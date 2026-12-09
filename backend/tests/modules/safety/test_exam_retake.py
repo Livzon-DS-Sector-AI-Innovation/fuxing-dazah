@@ -21,6 +21,7 @@ from app.modules.safety.constants import (
     CARD_CORRECTION,
     LEVEL_PENDING_RESULT,
     LEVEL_PENDING_RETAKE,
+    LEVEL_PENDING_SIGN,
 )
 from app.modules.safety.service import exam_flow
 from app.modules.safety.service.config import KEY_EXAM_RETAKE_LIMIT
@@ -175,8 +176,9 @@ async def test_retake_pass_releases_next_level(
     async with shared_session_factory() as db:
         rows = await list_level_progress(db, sc.archive.id)
     row = next(r for r in rows if r.level_code == "company")
-    assert row.level_status == "已完成"
-    assert (await card_types(sc)).count("task") == 2  # 部门级任务卡已放行
+    # M4 签字闸门：补考合格同样停「待签字」，签齐才放行（放行在 06 卡）
+    assert row.level_status == LEVEL_PENDING_SIGN
+    assert (await card_types(sc)).count("task") == 1  # 只有公司级任务卡，部门级没发
 
 
 # ── 次数用完 ──

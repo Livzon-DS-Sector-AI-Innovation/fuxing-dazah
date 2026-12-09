@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.safety import repository
-from app.modules.safety.constants import LEVEL_PENDING_RETAKE
+from app.modules.safety.constants import LEVEL_PENDING_RETAKE, LEVEL_PENDING_SIGN
 from app.modules.safety.feishu.card_client import CardClient
 from app.modules.safety.feishu.client import FeishuClient
 from app.modules.safety.service import exam_config, exam_fetch
@@ -152,22 +152,22 @@ async def test_pass_score_releases_next_level(
         levels = await list_level_progress(db, sc.archive.id)
         archive = await get_archive(db, sc.archive.id)
     row = level_row(levels, "company")
-    assert row is not None and row.level_status == "已完成"
-    assert row.level_completed_date == AT.date()  # 本级完成日改记合格日
-    assert archive is not None and archive.current_level == "department"
+    # M4 签字闸门：合格停「待签字」，完成日挪到签齐那天（放行在 06 卡）
+    assert row is not None and row.level_status == LEVEL_PENDING_SIGN
+    assert row.level_completed_date is None
+    assert archive is not None and archive.current_level == "company"  # 不放行
     assert await card_types(sc) == [
         "welcome",
         "task",
         "notice",
         "exam_invite",
-        "task",
         "exam_result",
     ]
 
-    # 留痕：取分、合格完成都在
+    # 留痕：取分、进签字闸门都在
     logs = await logs_of(shared_session_factory, sc.archive.id)
     assert any(log[0] == "exam_session" and "85" in (log[3] or "") for log in logs)
-    assert any(log[1] == "level_status" and log[3] == "已完成" for log in logs)
+    assert any(log[1] == "level_status" and log[3] == LEVEL_PENDING_SIGN for log in logs)
 
     # 成绩卡（合格文案）
     result_card = await delivery_of(sc, "exam_result", "company")

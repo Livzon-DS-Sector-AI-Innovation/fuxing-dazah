@@ -49,6 +49,10 @@ from app.modules.safety.service.config import (
     KEY_QUIET_END,
     KEY_QUIET_START,
     KEY_REMIND_DAYS,
+    KEY_SIGN_MAX_RETURNS,
+    KEY_SIGN_TYPED_THRESHOLD,
+    KEY_SIGN_TYPED_UNCERTAIN_BAND,
+    KEY_SIGNER_ROLE_ID,
     SETTING_DESCRIPTIONS,
     SafetySettings,
     load_settings,
@@ -84,6 +88,10 @@ FIELD_KEYS: dict[str, str] = {
     "exam_team_paper": KEY_EXAM_TEAM_PAPER,
     "exam_retake_limit": KEY_EXAM_RETAKE_LIMIT,
     "exam_retake_cooldown_hours": KEY_EXAM_RETAKE_COOLDOWN_HOURS,
+    "bitable_signer_role_id": KEY_SIGNER_ROLE_ID,
+    "sign_typed_stroke_threshold": KEY_SIGN_TYPED_THRESHOLD,
+    "sign_typed_uncertain_band": KEY_SIGN_TYPED_UNCERTAIN_BAND,
+    "sign_max_returns": KEY_SIGN_MAX_RETURNS,
 }
 
 #: 系统写入、接口只读的设置字段：不能通过更新接口改，只随「当前值」一起读出
@@ -190,6 +198,10 @@ def to_out(settings: SafetySettings) -> SafetySettingsOut:
         exam_retake_limit=settings.exam_retake_limit,
         exam_retake_cooldown_hours=settings.exam_retake_cooldown_hours,
         exam_check_warning=settings.exam_check_warning,
+        bitable_signer_role_id=settings.signer_role_id,
+        sign_typed_stroke_threshold=settings.typed_stroke_threshold,
+        sign_typed_uncertain_band=settings.typed_uncertain_band,
+        sign_max_returns=settings.sign_max_returns,
     )
 
 

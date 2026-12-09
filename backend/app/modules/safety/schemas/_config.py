@@ -75,6 +75,10 @@ class SafetySettingsIn(BaseModel):
     exam_team_paper: ExamPaperIn | None = None
     exam_retake_limit: int | None = Field(default=None, ge=0, le=10)
     exam_retake_cooldown_hours: int | None = Field(default=None, ge=1, le=720)
+    bitable_signer_role_id: str | None = Field(default=None, max_length=64)
+    sign_typed_stroke_threshold: float | None = Field(default=None, ge=1, le=20)
+    sign_typed_uncertain_band: float | None = Field(default=None, ge=0, le=10)
+    sign_max_returns: int | None = Field(default=None, ge=1, le=10)
 
     @field_validator("followup_remind_days")
     @classmethod
@@ -131,6 +135,10 @@ class SafetySettingsOut(BaseModel):
     exam_retake_limit: int
     exam_retake_cooldown_hours: int
     exam_check_warning: str
+    bitable_signer_role_id: str
+    sign_typed_stroke_threshold: float
+    sign_typed_uncertain_band: float
+    sign_max_returns: int
 
 
 # ── 部门安全员配置 ──

@@ -10,6 +10,7 @@ import { fetchSafetyArchive, retrySafetyArchiveAccess, safetyArchiveKey } from '
 import { LEVEL_NAMES, type ChangeLog, type LevelProgress, type SafetyArchiveDetail, type TrainerCandidate } from '@/types/safety'
 import { CardDeliveryTable } from './CardDeliveryTable'
 import { ExamSessionTable } from './ExamSessionTable'
+import { SignatureTable } from './SignatureTable'
 import {
   AccessPill,
   ArchiveStatusPill,
@@ -239,6 +240,29 @@ export function ArchiveDetailPage({ id }: { id: string }) {
         extra={<span style={{ fontSize: 12, color: 'var(--color-steel)' }}>每次尝试一行；取到分自动判合格与否，合格即放行下一级</span>}
       >
         <ExamSessionTable archiveId={detail.id} sessions={detail.exam_sessions ?? []} />
+      </Card>
+
+      <Card
+        size="small"
+        title="签字存证"
+        style={cardStyle}
+        styles={sectionStyles}
+        extra={<span style={{ fontSize: 12, color: 'var(--color-steel)' }}>七个签字点：本人手写签名，平台取证后本级才完成</span>}
+      >
+        <SignatureTable archiveId={detail.id} records={detail.sign_records ?? []} />
+      </Card>
+
+      <Card
+        size="small"
+        title="上岗证与归档"
+        style={cardStyle}
+        styles={sectionStyles}
+      >
+        <div style={fieldGrid(3)}>
+          <Field label="批准上岗日期">{detail.approved_work_date ?? '—'}</Field>
+          <Field label="归档时间">{fmtDateTime(detail.archived_at)}</Field>
+          <Field label="归档操作人">{detail.archived_by_name ?? '—'}</Field>
+        </div>
       </Card>
 
       <Card size="small" title="中转表与查看权限" style={cardStyle} styles={sectionStyles}>

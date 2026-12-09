@@ -64,6 +64,12 @@ SETUP_URL = "/api/v1/safety/bitable/access/setup"
 RETRY_URL = "/api/v1/safety/archives/{archive_id}/access/retry"
 
 
+def signer_role_id_of(fake: Any, app_token: str) -> str:
+    role = fake.role(app_token, "签字人")
+    assert role is not None
+    return str(role["role_id"])
+
+
 def patched_client(client: BitableClient) -> Any:
     """把路由里取多维表格客户端的入口换成连着假飞书的。
 
@@ -85,11 +91,13 @@ FIRST_RUN = [
     ("GET", "/open-apis/bitable/v1/apps/*/roles"),
     ("PUT", "/open-apis/bitable/v1/apps/*/roles/*"),  # 「普通用户」收成无权限
     ("POST", "/open-apis/bitable/v1/apps/*/roles"),  # 建角色「员工」
+    ("GET", "/open-apis/base/v2/apps/*/roles"),  # v2 列角色（签字人要用 field_perm）
+    ("POST", "/open-apis/base/v2/apps/*/roles"),  # 建角色「签字人」（v2）
     ("POST", "/open-apis/bitable/v1/apps/*/tables/*/records/batch_create"),  # 自检：写
     ("DELETE", "/open-apis/bitable/v1/apps/*/tables/*/records/*"),  # 自检：删
 ]
-#: 第二次调用：只读 ＋ 自检，不再开权限、不再建角色
-SECOND_RUN = [FIRST_RUN[0], FIRST_RUN[1], *FIRST_RUN[3:5], *FIRST_RUN[7:9]]
+#: 第二次调用：只读 ＋ 自检，不再开权限、不再建角色（v2 列角色仍在，规则对就不写）
+SECOND_RUN = [FIRST_RUN[0], FIRST_RUN[1], FIRST_RUN[3], FIRST_RUN[4], FIRST_RUN[7], FIRST_RUN[9], FIRST_RUN[10]]
 
 EMPTY_STATS = {
     "granted": 0,
@@ -234,6 +242,9 @@ async def test_setup_opens_advanced_permissions_locks_the_default_role_and_creat
         "default_role_locked": True,
         "role_created": True,
         "employee_field_created": False,
+        "signer_role_id": signer_role_id_of(fake, app_token),
+        "signer_role_created": True,
+        "signer_role_updated": False,
     }
     assert [shape(request) for request in fake.requests[start:]] == FIRST_RUN
     # 默认角色「普通用户」：所有数据表（含 Base 自带的「数据表」）都无权限
@@ -797,6 +808,9 @@ async def test_setup_endpoint_runs_the_setup_as_the_current_user(
         "default_role_locked": True,
         "role_created": True,
         "employee_field_created": False,
+        "signer_role_id": signer_role_id_of(fake, settings.bitable_app_token),
+        "signer_role_created": True,
+        "signer_role_updated": False,
     }
     assert [
         row.operator_name for row in await setting_logs(db_session, SETUP_REASON)

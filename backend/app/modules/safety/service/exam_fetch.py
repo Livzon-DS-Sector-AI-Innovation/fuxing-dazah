@@ -60,7 +60,7 @@ from app.modules.safety.service.outbox import (
 )
 from app.modules.safety.service.person_resolution import refresh_issue
 from app.modules.safety.service.progress import refresh_overall_status, touch_transit
-from app.modules.safety.service.task_card_actions import release_next_level
+from app.modules.safety.service.sign_flow import begin_signing
 from app.modules.safety.service.transit_sync import SessionFactory
 from app.modules.safety.wenjuanxing.client import WenjuanxingClient, WjxAnswer
 
@@ -349,39 +349,16 @@ class ScoreFetcher:
         at: datetime,
         stats: FetchStats,
     ) -> str:
-        """合格：级次完成（完成日记合格日）、复用放行逻辑排下一张卡。"""
+        """合格：进签字闸门（M4）——级次停「待签字」、开两个签字点，不放行。
+
+        本级完成（完成日）与放行挪到 sign_capture：两个签字点都取证通过才发生。
+        """
         stats.passed += 1
         if row is None:
             return "考试合格。"
-        if row.level_status != LEVEL_COMPLETED:
-            old_status = row.level_status
-            old_completed = row.level_completed_date
-            row.level_status = LEVEL_COMPLETED
-            # 完成日改记合格日；培训完成时刻由 trainer_confirmed_at 承载
-            row.level_completed_date = at.date()
-            await record_change(
-                db,
-                archive_id=archive.id,
-                entity=ENTITY_LEVEL_PROGRESS,
-                entity_id=str(row.id),
-                field_name="level_status",
-                old_value=old_status,
-                new_value=LEVEL_COMPLETED,
-                operator=Operator.system(),
-                reason=PASS_REASON,
-            )
-            await record_change(
-                db,
-                archive_id=archive.id,
-                entity=ENTITY_LEVEL_PROGRESS,
-                entity_id=str(row.id),
-                field_name="level_completed_date",
-                old_value=old_completed,
-                new_value=at.date(),
-                operator=Operator.system(),
-                reason=PASS_REASON,
-            )
-        what_next = await release_next_level(db, archive, row, operator=Operator.system())
+        what_next = await begin_signing(
+            db, archive=archive, row=row, levels=levels, at=at, reason=PASS_REASON
+        )
         await refresh_overall_status(
             db, archive, levels, at=at, reason=PASS_REASON
         )

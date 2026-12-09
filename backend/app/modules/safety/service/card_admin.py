@@ -12,7 +12,7 @@ import uuid
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AppException
+from app.core.exceptions import AppException, NotFoundException
 from app.modules.safety import repository
 from app.modules.safety.constants import (
     DELIVERY_FAILED,
@@ -24,18 +24,26 @@ from app.modules.safety.constants import (
     DELIVERY_UNREACHABLE,
     EXAM_PENDING_ANSWER,
     LEVEL_NAMES,
+    SIGN_MISMATCHED,
+    SIGN_PENDING_SIGN,
+    STATUS_ARCHIVED,
     Level,
 )
 from app.modules.safety.models import CardDelivery
 from app.modules.safety.schemas import ArchiveDetailOut
-from app.modules.safety.service import archive_query, exam_flow
+from app.modules.safety.service import archive_query, exam_flow, sign_flow
 from app.modules.safety.service.change_log import (
     ENTITY_EXAM_SESSION,
+    ENTITY_SIGN_RECORD,
     Operator,
     record_change,
 )
 from app.modules.safety.service.config import load_settings
-from app.modules.safety.service.outbox import enqueue_card, exam_invite_key
+from app.modules.safety.service.outbox import (
+    enqueue_card,
+    exam_invite_key,
+    sign_card_key,
+)
 
 #: 发不出去的卡：清零后原行再试
 RETRY_IN_PLACE: frozenset[str] = frozenset(
@@ -155,3 +163,79 @@ async def resend_exam_invite(
         reason="手动重发考试邀请",
     )
     return await archive_query.get_archive_detail(db, archive_id)
+
+
+async def resend_sign_card(
+    db: AsyncSession,
+    archive_id: uuid.UUID,
+    signature_id: uuid.UUID,
+    *,
+    operator: Operator,
+) -> ArchiveDetailOut | None:
+    """手动重发一个签字点的签字卡；档案不存在返回 None。
+
+    同一签字点的卡还在排队/发送中时不重发（调度会自动发，重发会收到两份）；
+    还没建行（卡上没有深链）、已取证、已作废的都不给重发；已归档一律拒绝。
+    重发经变更记录留痕（操作人=平台用户）。
+    """
+    archive = await repository.get_archive(db, archive_id)
+    if archive is None:
+        return None
+    if archive.overall_status == STATUS_ARCHIVED:
+        raise AppException(status.HTTP_400_BAD_REQUEST, "档案已归档，签字卡不能再重发")
+    record = await repository.get_sign_record_by_id(db, signature_id)
+    if record is None or record.archive_id != archive_id:
+        raise NotFoundException("签字记录", str(signature_id))
+    if record.bitable_record_id is None:
+        raise AppException(
+            status.HTTP_400_BAD_REQUEST,
+            "这个签字点还没建到签字表，等建行成功后再看（建行失败会发待补正卡）",
+        )
+    if record.status not in (SIGN_PENDING_SIGN, SIGN_MISMATCHED):
+        raise AppException(
+            status.HTTP_400_BAD_REQUEST,
+            f"这个签字点当前是「{record.status}」，没有可重发的签字卡",
+        )
+    prefix = sign_card_key(archive_id, record.level_code, record.sign_role)
+    copies = [
+        card
+        for card in await repository.list_card_deliveries(db, archive_id)
+        if card.dedupe_key == prefix or card.dedupe_key.startswith(prefix + ":")
+    ]
+    if any(card.status in (DELIVERY_PENDING, DELIVERY_SENDING) for card in copies):
+        raise AppException(
+            status.HTTP_400_BAD_REQUEST,
+            "签字卡还在排队，调度时会自动发出，不用重发",
+        )
+    if not await sign_flow.queue_sign_card(db, record.id):
+        raise AppException(status.HTTP_400_BAD_GATEWAY, "重发失败：签字点还没授权成功")
+    await record_change(
+        db,
+        archive_id=archive_id,
+        entity=ENTITY_SIGN_RECORD,
+        entity_id=str(record.id),
+        field_name="card_edition",
+        old_value=record.card_edition - 1,
+        new_value=record.card_edition,
+        operator=operator,
+        reason="手动重发签字卡",
+    )
+    return await archive_query.get_archive_detail(db, archive_id)
+
+
+async def sign_image(
+    db: AsyncSession, archive_id: uuid.UUID, signature_id: uuid.UUID
+) -> bytes:
+    """读签名图原图字节；档案/记录不存在、不属于该档案、图缺失都按 NotFound 语义抛。"""
+    from app.core import file_storage
+
+    archive = await repository.get_archive(db, archive_id)
+    if archive is None:
+        raise NotFoundException("档案", str(archive_id))
+    record = await repository.get_sign_record_by_id(db, signature_id)
+    if record is None or record.archive_id != archive_id or not record.storage_key:
+        raise NotFoundException("签字记录", str(signature_id))
+    content = file_storage.read_object("safety", record.storage_key)
+    if content is None:
+        raise NotFoundException("签名图", record.storage_key)
+    return content[0]

@@ -22,8 +22,12 @@ from app.modules.safety.constants import (
     LEVEL_PENDING_RESULT,
     LEVEL_PENDING_RETAKE,
     LEVEL_PENDING_SCHEDULE,
+    LEVEL_PENDING_SIGN,
     LEVEL_PENDING_START,
     LEVEL_TRAINING,
+    SIGN_CAPTURED,
+    SIGN_ROLE_EDUCATEE,
+    SIGN_ROLE_EDUCATOR,
     STATUS_IN_PROGRESS,
     STATUS_PENDING_START,
     STATUS_PENDING_WORK_CERT,
@@ -31,7 +35,11 @@ from app.modules.safety.constants import (
     Issue,
     Level,
 )
-from app.modules.safety.models import TrainingArchive, TrainingLevelProgress
+from app.modules.safety.models import (
+    SignRecord,
+    TrainingArchive,
+    TrainingLevelProgress,
+)
 from app.modules.safety.service.change_log import (
     ENTITY_ARCHIVE,
     ENTITY_LEVEL_PROGRESS,
@@ -85,8 +93,16 @@ def overall_status_for(
     return main
 
 
-def todo_hint(archive: TrainingArchive, levels: Sequence[TrainingLevelProgress]) -> str | None:
-    """中转表的「待办提示」：第一件没做完的事等谁做什么。只写文案，不主动提醒。"""
+def todo_hint(
+    archive: TrainingArchive,
+    levels: Sequence[TrainingLevelProgress],
+    *,
+    sign_records: Sequence[SignRecord] | None = None,
+) -> str | None:
+    """中转表的「待办提示」：第一件没做完的事等谁做什么。只写文案，不主动提醒。
+
+    签字段的文案按本级两个签字点的取证状态区分：等两个人／等员工／等培训师。
+    """
     by_code = {row.level_code: row for row in levels}
     for level in LEVEL_ORDER:
         row = by_code.get(level.value)
@@ -112,10 +128,45 @@ def todo_hint(archive: TrainingArchive, levels: Sequence[TrainingLevelProgress])
             if Issue.EXAM_RETAKE_EXHAUSTED.value in exhausted_codes:
                 return "补考次数已用完，等安环科处理"
             return "等补考冷却结束，自动安排补考"
+        if row.level_status == LEVEL_PENDING_SIGN:
+            return _pending_sign_hint(archive, row, sign_records)
         return f"{name}：{row.level_status}"
     if main_status(levels) == STATUS_PENDING_WORK_CERT:
-        return "三级培训已完成，等签上岗证"
+        manager_captured = any(
+            record.level_code == "work_cert"
+            and record.sign_role == "manager"
+            and record.status == SIGN_CAPTURED
+            for record in (sign_records or [])
+        )
+        if manager_captured:
+            return "上岗证已签，等安环科终审归档"
+        return "三级培训已完成，等部门经理签上岗证"
     return None
+
+
+def _pending_sign_hint(
+    archive: TrainingArchive,
+    row: TrainingLevelProgress,
+    sign_records: Sequence[SignRecord] | None,
+) -> str:
+    """「待签字」的文案：按本级两个签字点谁还没取证来写。"""
+    captured = {
+        record.sign_role: record.status == SIGN_CAPTURED
+        for record in (sign_records or [])
+        if record.level_code == row.level_code
+    }
+    trainer = trainer_name(archive, row)
+    trainer_label = f"培训师（{trainer}）" if trainer else "培训师"
+    employee_done = captured.get(SIGN_ROLE_EDUCATEE, False)
+    trainer_done = captured.get(SIGN_ROLE_EDUCATOR, False)
+    if employee_done and trainer_done:
+        # 瞬时状态：取证通过即放行，正常看不到这条
+        return f"{LEVEL_NAMES[Level(row.level_code)]}签字已齐，等系统放行下一级"
+    if employee_done:
+        return f"等{trainer_label}签字"
+    if trainer_done:
+        return f"等{archive.name}签字"
+    return f"等{archive.name}与{trainer_label}签字"
 
 
 def touch_transit(archive: TrainingArchive, at: datetime) -> None:

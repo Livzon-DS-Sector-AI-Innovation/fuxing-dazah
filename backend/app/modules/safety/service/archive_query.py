@@ -17,6 +17,7 @@ from app.modules.safety.schemas import (
     ChangeLogOut,
     ExamSessionOut,
     LevelProgressOut,
+    SignRecordOut,
 )
 
 _LEVEL_INDEX = {level.value: index for index, level in enumerate(LEVEL_ORDER)}
@@ -71,12 +72,17 @@ async def get_archive_detail(
         ExamSessionOut.model_validate(session)
         for session in await repository.list_exam_sessions(db, archive_id)
     ]
+    sign_records: Sequence[SignRecordOut] = [
+        SignRecordOut.model_validate(record)
+        for record in await repository.list_sign_records(db, archive_id)
+    ]
     return ArchiveDetailOut(
         **ArchiveOut.model_validate(archive).model_dump(),
         levels=list(levels),
         change_logs=list(logs),
         cards=list(cards),
         exam_sessions=list(exam_sessions),
+        sign_records=list(sign_records),
         access=AccessStatusOut(
             granted_to=archive.access_granted_to,
             attempts=archive.access_attempts,

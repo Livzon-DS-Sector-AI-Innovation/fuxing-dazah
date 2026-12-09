@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -825,6 +825,7 @@ dependencies = [
     { name = "matplotlib" },
     { name = "minio" },
     { name = "msoffcrypto-tool" },
+    { name = "numpy" },
     { name = "openai" },
     { name = "openpyxl" },
     { name = "pdfplumber" },
@@ -884,6 +885,7 @@ requires-dist = [
     { name = "minio", specifier = ">=7.2.0" },
     { name = "msoffcrypto-tool", specifier = ">=6.1.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13.0" },
+    { name = "numpy", specifier = ">=1.26.0" },
     { name = "openai", specifier = ">=2.41.0" },
     { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "pdfplumber", specifier = ">=0.11.0" },

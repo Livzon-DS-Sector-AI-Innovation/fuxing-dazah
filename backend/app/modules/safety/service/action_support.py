@@ -71,7 +71,10 @@ class Fallback:
 
 
 def operator_name(delivery: CardDelivery, archive: TrainingArchive, account: str) -> str:
-    """点按钮的人在档案里对应的角色姓名；账号已经换人时照实说明。"""
+    """点按钮的人在档案里对应的角色姓名；账号已经换人时照实说明。
+
+    安环科这类没有档案姓名映射的受众返回账号本身；终审归档在动作里查身份库取姓名。
+    """
     audience = delivery.audience
     name_field = AUDIENCE_NAME_FIELDS.get(audience)
     account_field = AUDIENCE_ACCOUNT_FIELDS.get(audience)

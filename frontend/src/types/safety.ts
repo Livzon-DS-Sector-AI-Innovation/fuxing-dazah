@@ -84,6 +84,7 @@ export interface SafetyArchive {
   overall_status: ArchiveStatus
   approved_work_date: string | null
   archived_at: string | null
+  archived_by_name: string | null
   remark: string | null
   issues: SafetyIssue[] | null
   transit_progress_record_id: string | null
@@ -133,6 +134,24 @@ export interface ExamSession {
   wjx_index: number | null
   submitted_at: string | null
   fetched_at: string | null
+}
+
+/** 一个签字点的存证（后端 SignRecordOut）：状态、应签人、签字时间与退回情况 */
+export interface SignRecord {
+  id: string
+  level_code: string
+  sign_role: 'educatee' | 'educator' | 'manager'
+  signee_name: string | null
+  status: '待建行' | '待签' | '已取证' | '不一致' | '已作废'
+  bitable_record_id: string | null
+  card_edition: number
+  signer_name: string | null
+  signed_at: string | null
+  captured_at: string | null
+  return_count: number
+  last_returned_at: string | null
+  uncertain: boolean
+  error: string | null
 }
 
 export interface ChangeLog {
@@ -212,6 +231,7 @@ export interface SafetyArchiveDetail extends SafetyArchive {
   change_logs: ChangeLog[]
   cards: CardDelivery[]
   exam_sessions: ExamSession[]
+  sign_records: SignRecord[]
   access: AccessStatus
 }
 
