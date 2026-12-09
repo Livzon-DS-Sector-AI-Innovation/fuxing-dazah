@@ -6,6 +6,7 @@ from io import BytesIO
 
 from docx import Document
 
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 
@@ -53,7 +54,8 @@ def generate_roster_sync(
         if row_idx >= len(table.rows):
             break
         name, dept, gender, edu, hire_date, work_status = emp
-        hire_str = str(hire_date) if hire_date else ""
+        # 入职日期统一写 2020.01.01；模板里带不带 customDate 过滤器写法都认
+        hire_str = format_doc_date(hire_date)
 
         mapping = {
             "{$index+1}": str(i + 1),
@@ -72,7 +74,7 @@ def generate_roster_sync(
             full = "".join(r.text for r in cell.paragraphs[0].runs)
             for ph, val in mapping.items():
                 full = full.replace(ph, val)
-            full = re.sub(r'\{入职日期\|[^}]*\}', hire_str, full)
+            full = re.sub(r'\{入职日期(?:\|[^}]*)?\}', lambda _m: hire_str, full)
             full = re.sub(r'\{\#[\w一-鿿/]+\}', '', full)
             full = re.sub(r'\{\/[\w一-鿿/]+\}', '', full)
 

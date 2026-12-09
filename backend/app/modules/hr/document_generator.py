@@ -7,6 +7,7 @@ from typing import Any
 from dateutil.relativedelta import relativedelta
 from docx import Document
 
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 from app.modules.hr.training_person import TrainingPerson
 
@@ -27,7 +28,7 @@ def _replace_all(doc, placeholders: dict[str, str]) -> None:
 
 
 def _calc_probation_date(hire_date: date) -> str:
-    return str(hire_date + relativedelta(months=3, days=-1))
+    return format_doc_date(hire_date + relativedelta(months=3, days=-1))
 
 
 def generate_onboarding_training_record(
@@ -43,7 +44,7 @@ def generate_onboarding_training_record(
     doc = Document(BytesIO(raw))
 
     hire_d = employee.hire_date
-    hire_str = str(hire_d) if hire_d else ""
+    hire_str = format_doc_date(hire_d)
     # 年龄列已下线：按出生年份算近似年龄（新员工记录口径足够）
     age_val = date.today().year - employee.birth_year if employee.birth_year else None
     # 先替换双括号公式（避免 {入职日期} 被先替换掉）

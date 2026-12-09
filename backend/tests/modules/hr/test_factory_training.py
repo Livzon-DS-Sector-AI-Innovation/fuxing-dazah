@@ -931,7 +931,9 @@ class TestLevel2Materials:
         assert subject in notification
         assert "转训" in notification            # 培训方式
         assert trainer.name in notification      # 授课人=转训人
-        assert "2026-12-10" in notification      # 培训日期=登记的转训日期
+        # 培训日期=登记的转训日期；材料里的日期统一写 2026.12.10，不再出现 2026-12-10
+        assert "2026.12.10" in notification
+        assert "2026-12-10" not in notification + sign_in + evaluation
         assert member.name in sign_in            # 签到表列出参训人员
         assert subject in evaluation
 

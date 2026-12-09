@@ -895,30 +895,30 @@ export default function TrainingNotificationClient() {
   const firstSlotDate = isDualMode ? (watchedFaceDate || null) : (timeSlotsValue?.[0]?.date || null)
   const issueDateValue = formValues?.issue_date || firstSlotDate
 
-  // 从 time_slots（或双模式的面授时段）计算日期字符串
+  // 从 time_slots（或双模式的面授时段）计算日期字符串：培训日期写 2026.12.15，与导出的 Word 同写法
   const dateStr = (() => {
     if (isDualMode) {
-      if (!watchedFaceDate) return '____年__月__日'
-      const datePart = watchedFaceDate.format('YYYY年MM月DD日')
+      if (!watchedFaceDate) return '****.**.**'
+      const datePart = watchedFaceDate.format('YYYY.MM.DD')
       if (watchedFaceTime && watchedFaceTime.length === 2) {
         return `${datePart} ${dayjs(watchedFaceTime[0]).format('HH:mm')} ~ ${dayjs(watchedFaceTime[1]).format('HH:mm')}`
       }
       return datePart
     }
-    if (!timeSlotsValue || timeSlotsValue.length === 0) return '____年__月__日'
+    if (!timeSlotsValue || timeSlotsValue.length === 0) return '****.**.**'
     const parts = timeSlotsValue.map((s: any) => {
       const d = s?.date
       const t = isSelfStudy ? undefined : s?.time
       if (!d) return ''
-      const datePart = d.format('YYYY年MM月DD日')
+      const datePart = d.format('YYYY.MM.DD')
       if (t && t.length === 2) {
         return `${datePart} ${dayjs(t[0]).format('HH:mm')} ~ ${dayjs(t[1]).format('HH:mm')}`
       }
       return datePart
     }).filter(Boolean)
-    return parts.join('；') || '____年__月__日'
+    return parts.join('；') || '****.**.**'
   })()
-  const singleDateStr = firstSlotDate ? firstSlotDate.format('YYYY年MM月DD日') : '____年__月__日'
+  const singleDateStr = firstSlotDate ? firstSlotDate.format('YYYY.MM.DD') : '****.**.**'
   const issueDateStr = issueDateValue
     ? issueDateValue.format('YYYY年MM月DD日')
     : dateStr
@@ -1622,7 +1622,7 @@ export default function TrainingNotificationClient() {
                           培训日期<br /><span className="text-xs font-normal">Training date</span>
                         </td>
                         <td className="border border-gray-700 p-2" colSpan={3}>
-                          {dateStr || '____年__月__日'}
+                          {dateStr || '****.**.**'}
                         </td>
                       </tr>
                       {/* Row 5: 表头 */}

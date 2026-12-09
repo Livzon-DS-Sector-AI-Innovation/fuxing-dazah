@@ -6,6 +6,7 @@ from typing import Any
 
 from docx import Document
 
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 from app.modules.hr.training_person import TrainingPerson
 
@@ -41,7 +42,7 @@ def _calc_probation_end(date_val: Any) -> str:
         return ""
     d = date_val if isinstance(date_val, date) else date.fromisoformat(str(date_val))
     end = d + relativedelta(months=3) - timedelta(days=1)
-    return str(end)
+    return format_doc_date(end)
 
 
 def generate_training_record(
@@ -71,7 +72,7 @@ def generate_training_record(
         "{年龄}": age_str,
         "{体现部门}": department or employee.department or "",
         "{体现岗位}": training_position or employee.position or "",
-        "{入职日期}": str(employee.hire_date) if employee.hire_date else "",
+        "{入职日期}": format_doc_date(employee.hire_date),
         "{{入职日期}+3M-1day}": probation_end,
     })
 
