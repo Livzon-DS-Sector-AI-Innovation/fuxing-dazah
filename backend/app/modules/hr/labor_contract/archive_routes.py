@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import AppException, ForbiddenException, NotFoundException
 from app.core.response import paginated_response, success_response
+from app.modules.hr import feishu_identity
 from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.labor_contract import archive_batch_import as batch_import
 from app.modules.hr.labor_contract import archive_service, service
@@ -97,10 +98,12 @@ async def list_archive(
     )
     departed = await archive_service.resolve_departed(db, rows)
     education_map = await repo.map_education(db, [c.employee_number for c in rows])
+    avatars = await feishu_identity.load_feishu_profiles(db, [c.employee_number for c in rows])
     data = [
         {
             **_contract_dict(c),
             "education": education_map.get(c.employee_number),
+            "avatar_url": feishu_identity.avatar_url_of(avatars, c.employee_number),
             "is_departed": c.employee_number in departed,
             **_archive_caps(ctx, c),
         }

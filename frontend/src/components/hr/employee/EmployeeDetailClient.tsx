@@ -164,7 +164,7 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
               aria-label="返回"
               onClick={goBack}
             />
-            <EmployeeAvatar name={employee.name} size={32} />
+            <EmployeeAvatar name={employee.name} size={32} avatarUrl={employee.avatar_url} />
             {employee.name}
             <Tag color={EMPLOYEE_STATUS_TAG_COLORS[employee.status] || 'default'}>{employee.status}</Tag>
             {employee.is_key_position && <Tag color="purple">重点岗位</Tag>}

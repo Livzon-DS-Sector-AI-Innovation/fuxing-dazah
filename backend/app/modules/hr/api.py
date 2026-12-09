@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenException
 from app.core.response import paginated_response, success_response
+from app.modules.hr import feishu_identity
 from app.modules.hr.analysis_api import router as analysis_router
 from app.modules.hr.candidate_routes import router as candidate_router
 from app.modules.hr.department_manager_status import account_statuses
@@ -425,6 +426,10 @@ async def list_employees(
         )
         for e in employees
     ]
+    # 飞书头像：按工号对齐通讯录同步的账号表（见 feishu_identity），没对齐到的为空
+    avatars = await feishu_identity.load_feishu_profiles(session, [e.employee_number for e in employees])
+    for item, employee in zip(data, employees, strict=True):
+        item["avatar_url"] = feishu_identity.avatar_url_of(avatars, employee.employee_number)
     return paginated_response(
         data=data,
         page=page_params.page,
@@ -1482,12 +1487,18 @@ async def get_employee(
     service: EmployeeService = Depends(get_employee_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     has_sensitive: bool = Depends(check_sensitive_permission),
+    session: AsyncSession = Depends(get_db),
 ):
     employee = await service.get_employee(employee_id)
     hr_scope.ensure_can_access_employee(employee)
-    return success_response(
-        data=mask_sensitive_fields(EmployeeResponse.model_validate(employee).model_dump(mode="json"), has_sensitive),
+    data = mask_sensitive_fields(
+        EmployeeResponse.model_validate(employee).model_dump(mode="json"), has_sensitive,
     )
+    data["avatar_url"] = feishu_identity.avatar_url_of(
+        await feishu_identity.load_feishu_profiles(session, [employee.employee_number]),
+        employee.employee_number,
+    )
+    return success_response(data=data)
 
 
 @router.put("/employees/{employee_id}", summary="更新员工")

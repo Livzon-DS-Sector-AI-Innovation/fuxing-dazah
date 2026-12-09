@@ -1,15 +1,24 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { usePermissionStore } from '@/stores/permission'
+import { hasAnyPermission } from '@/lib/permissions'
 import { getCurrentUser } from '@/actions/auth'
 
 const MAX_RETRIES = 3
 const BASE_DELAY_MS = 1000
 
 export function usePermission() {
-  const { permissions, roles, dataScopes, isLoaded, loadError, hasPermission, setPermissionData, setLoadError, reset } =
+  const { permissions, roles, dataScopes, isLoaded, loadError, setPermissionData, setLoadError, reset } =
     usePermissionStore()
+
+  // 按快照里的权限判定，不要读 store 的实时状态：服务端渲染和浏览器水合拿到的都是本次请求的初始快照，
+  // 两边结果一致。晚于页面外壳水合的 Suspense 块若读实时状态，会读到布局已加载好的权限，和服务端 HTML 对不上。
+  // 函数身份要保持稳定：有调用方把它放进依赖数组（如 TopNav 的菜单折叠测量）。
+  const hasPermission = useCallback(
+    (...codes: string[]) => hasAnyPermission(permissions, codes),
+    [permissions],
+  )
 
   const retryCountRef = useRef(0)
   const mountedRef = useRef(true)

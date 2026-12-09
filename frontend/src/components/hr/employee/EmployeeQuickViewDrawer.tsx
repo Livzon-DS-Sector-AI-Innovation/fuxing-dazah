@@ -97,7 +97,7 @@ export default function EmployeeQuickViewDrawer({ employee, open, onClose }: Pro
       onClose={onClose}
       title={(
         <div className={styles.drawerHead}>
-          <EmployeeAvatar name={employee.name} size={40} />
+          <EmployeeAvatar name={employee.name} size={40} avatarUrl={employee.avatar_url} />
           <div className={styles.drawerHeadText}>
             <div className={styles.drawerHeadName}>{employee.name}</div>
             <div className={styles.drawerHeadMeta}>{meta}</div>

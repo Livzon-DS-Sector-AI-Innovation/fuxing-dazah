@@ -17,6 +17,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr import feishu_identity
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.departure_service import (
     CASE_CANCELED,
@@ -330,7 +331,11 @@ async def assemble_rows(
     for chunk in chunks(numbers):
         contracts_map.update(await repo.map_contracts_for_numbers(db, chunk))
     cases_map = await _map_cases(db, [d.id for d, _ in pairs])
+    avatars = await feishu_identity.load_feishu_profiles(db, numbers)
     return [
-        build_view(d, t, contracts_map.get(d.employee_number or "", []), cases_map.get(d.id))
+        {
+            **build_view(d, t, contracts_map.get(d.employee_number or "", []), cases_map.get(d.id)),
+            "avatar_url": feishu_identity.avatar_url_of(avatars, d.employee_number),
+        }
         for d, t in pairs
     ]

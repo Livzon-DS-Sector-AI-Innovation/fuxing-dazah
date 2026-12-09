@@ -8,6 +8,7 @@ import type { ReactNode } from 'react'
 import { Tag } from 'antd'
 import { contractExpiryNote } from '@/lib/hr'
 import type { ContractArchiveStatus, LaborContract, LaborContractStatus } from '@/types/hr'
+import EmployeeAvatar from '../employee/EmployeeAvatar'
 import styles from './laborContract.module.css'
 
 export type Tone = 'neutral' | 'progress' | 'warning' | 'risk' | 'done' | 'history'
@@ -62,31 +63,36 @@ export function ArchiveStatusTag({ status }: { status?: ContractArchiveStatus | 
     : <ToneTag tone="neutral">未归档</ToneTag>
 }
 
-/** 员工格：姓名（点开合同详情）+ 工号，第二行部门 / 岗位 */
-export function PersonCell({ name, employeeNumber, department, position, onOpen, badge }: {
+/** 员工格：头像 + 姓名（点开合同详情）+ 工号，第二行部门 / 岗位 */
+export function PersonCell({ name, employeeNumber, department, position, avatarUrl, onOpen, badge }: {
   name: string
   employeeNumber?: string | null
   department?: string | null
   position?: string | null
+  /** 飞书头像（后端按工号对齐通讯录账号带出）；没有时回落姓名首字 */
+  avatarUrl?: string | null
   onOpen?: () => void
   /** 姓名后的附加标记，如「离职」 */
   badge?: ReactNode
 }) {
   const org = [department, position].filter(Boolean).join(' / ')
   return (
-    <div className={styles.cellStack} title={org || undefined}>
-      <div className={styles.cellLine}>
-        {onOpen ? (
-          <button type="button" className={styles.nameButton} onClick={onOpen}>
-            {name}
-          </button>
-        ) : (
-          <span className={styles.cellMain}>{name}</span>
-        )}
-        {badge}
-        {employeeNumber && <span className={styles.cellCode}>{employeeNumber}</span>}
+    <div className={styles.person}>
+      <EmployeeAvatar name={name} avatarUrl={avatarUrl} />
+      <div className={styles.cellStack} title={org || undefined}>
+        <div className={styles.cellLine}>
+          {onOpen ? (
+            <button type="button" className={styles.nameButton} onClick={onOpen}>
+              {name}
+            </button>
+          ) : (
+            <span className={styles.cellMain}>{name}</span>
+          )}
+          {badge}
+          {employeeNumber && <span className={styles.cellCode}>{employeeNumber}</span>}
+        </div>
+        {org && <span className={styles.cellSub}>{org}</span>}
       </div>
-      {org && <span className={styles.cellSub}>{org}</span>}
     </div>
   )
 }

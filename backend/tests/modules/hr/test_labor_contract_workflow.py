@@ -40,6 +40,7 @@ from app.modules.hr.labor_contract import settings as contract_settings
 from app.modules.hr.labor_contract.models import ContractNoticeLog, LaborContract
 from app.modules.hr.models import DepartureRecord, Employee, SystemSetting
 from app.modules.hr.offboarding.models import OffboardingCase
+from app.platform.identity.models import User
 from tests.modules.hr.test_labor_contract_archive import _cleanup
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
@@ -571,6 +572,46 @@ async def test_notice_skipped_without_feishu_and_failed_on_push_error(db_session
     assert await _notices(db_session, broken.id) == [("collect", "failed", broken.name, "飞书卡片发送失败")]
     # 盖章本身不因通知失败而回滚
     assert res.json()["data"]["stamped_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_employee_notice_reaches_contact_account_matched_by_employee_number(
+    db_session, client, monkeypatch,
+):
+    """员工档案没登记飞书账号，但通讯录里有同工号的账号：部门同意续签后，续签通知发到这个账号，
+    台账与详情带出该账号的头像。档案登记值只作兜底：通讯录里没有同工号账号的人才用档案值。"""
+    cards = _Capture()
+    monkeypatch.setattr(notify, "_send", cards)
+    avatar = "https://s1-imfile.feishucdn.com/static-resource/v1/contact.png"
+    department = f"工号对齐{uuid4().hex[:6]}"
+    # 档案没有 feishu_open_id；通讯录账号的姓名与档案不同，只凭工号对齐
+    matched = await _employee(db_session, department=department)
+    db_session.add(User(
+        name="通讯录姓名", employee_no=matched.employee_number,
+        feishu_open_id="ou_contact", avatar_url=avatar,
+    ))
+    # 通讯录里没有同工号账号，只有档案登记值
+    fallback = await _employee(db_session, department=department, open_id="ou_archived")
+    contact_contract = await _contract(db_session, matched, status="pending_renewal")
+    archived_contract = await _contract(db_session, fallback)
+    await db_session.flush()
+
+    agree = await client.post(f"{API}/labor-contracts/{contact_contract.id}/dept-decision",
+                              json={"decision": "agree"})
+    assert agree.status_code == 200, agree.text
+    assert (await client.post(f"{API}/labor-contracts/{archived_contract.id}/stamp")).status_code == 200
+
+    assert [call[0] for call in cards.calls] == ["ou_contact", "ou_archived"]
+    logs = await repo.list_notices(db_session, contact_contract.id)
+    assert [(n.kind, n.status, n.recipient_open_id) for n in logs] == [("renew", "sent", "ou_contact")]
+
+    res = await client.get(f"{API}/labor-contracts", params={"department": department})
+    assert res.status_code == 200, res.text
+    rows = {row["id"]: row for row in res.json()["data"]}
+    assert rows[str(contact_contract.id)]["avatar_url"] == avatar
+    assert rows[str(archived_contract.id)]["avatar_url"] is None
+    detail = (await client.get(f"{API}/labor-contracts/{contact_contract.id}")).json()["data"]
+    assert detail["avatar_url"] == avatar
 
 
 @pytest.mark.asyncio

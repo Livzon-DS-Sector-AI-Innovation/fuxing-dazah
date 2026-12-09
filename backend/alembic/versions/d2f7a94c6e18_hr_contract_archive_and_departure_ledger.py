@@ -7,9 +7,6 @@
 3. 新表 hr.contract_access_logs：扫描件调阅/下载留痕
 4. hr.departure_records 加离职合同台账人工维护列：contract_termination_type /
    contract_approval_ref / separation_process_no / contract_original_status
-5. 存量修正：已离职人员（有离职记录且离职日期已到，或档案状态为离职）的
-   未完结合同统一置 terminated 并关联离职记录——两本台账不交叉、不再参与
-   到期预警。可重复执行。
 
 注意：本迁移不带外键约束（仓库惯例，BaseModel 的 created_by/updated_by FK 不落库）。
 
@@ -17,8 +14,6 @@ Revision ID: d2f7a94c6e18
 Revises: b7e4a2c91d50
 Create Date: 2026-11-25 15:00:00.000000
 """
-from datetime import date
-
 import sqlalchemy as sa
 
 from alembic import op
@@ -109,40 +104,6 @@ def upgrade() -> None:
     op.add_column('departure_records', sa.Column(
         'contract_original_status', sa.String(length=16), server_default='unrecovered', nullable=False,
         comment='合同原件回收状态: unrecovered 未回收 / recovered 已回收 / waived 无需回收'), schema=SCHEMA)
-
-    # 5. 存量修正：已离职人员的未完结合同归入离职台账
-    #    「已离职」与运行期口径一致（labor_contract.repository.departed_expr）：有离职记录且
-    #    离职日期已到，或员工档案状态为离职（离职人员通常已不在员工档案，两种来源都要看）。
-    op.execute(sa.text("""
-        UPDATE hr.labor_contracts c
-        SET status = 'terminated',
-            terminated_reason = CASE
-                WHEN c.term_type = 'open' THEN '员工离职，无固定期限合同解除'
-                WHEN c.end_date IS NOT NULL AND c.end_date <= :today THEN '合同到期终止（员工离职）'
-                ELSE '员工离职，合同解除' END,
-            terminated_at = now(),
-            sign_token_hash = NULL,
-            departure_record_id = (
-                SELECT d.id FROM hr.departure_records d
-                WHERE d.employee_number = c.employee_number AND d.is_deleted = false
-                ORDER BY d.offboarding_date DESC NULLS LAST, d.created_at DESC
-                LIMIT 1)
-        WHERE c.is_deleted = false
-          AND c.status IN ('active', 'pending_renewal', 'renewing', 'expired_unrenewed')
-          AND (
-                EXISTS (
-                    SELECT 1 FROM hr.departure_records d
-                    WHERE d.employee_number = c.employee_number
-                      AND d.is_deleted = false
-                      AND d.offboarding_date IS NOT NULL
-                      AND d.offboarding_date <= :today)
-             OR EXISTS (
-                    SELECT 1 FROM hr.employees e
-                    WHERE e.employee_number = c.employee_number
-                      AND e.is_deleted = false
-                      AND e.status = '离职')
-          )
-    """).bindparams(today=date.today()))
 
 
 def downgrade() -> None:

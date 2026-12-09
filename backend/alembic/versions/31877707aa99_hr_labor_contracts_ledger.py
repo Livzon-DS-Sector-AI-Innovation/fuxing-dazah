@@ -1,23 +1,17 @@
-"""hr 劳动合同台账：labor_contracts 建表 + 宽表存量合同数据迁移
+"""hr 劳动合同台账：labor_contracts 建表
 
 1. 建 hr.labor_contracts（一份合同一行；部分唯一索引 (employee_number, seq_no)
    仅约束非 superseded/terminated 行，规避软删除下重复添加→删除→添加的冲突）
-2. 存量迁移：onboarding_records 四组合同起止宽表（兜底 employees 单组字段）
-   → 按工号展开为逐份合同行；期限规则按签订次数判定（1→3年 2→6年 3+→无固定），
-   存量非标准期限记 term_type='fixed'+term_years；离职人员合同置 terminated
-   并关联 departure_records
 
-注意：本迁移不带外键约束（仓库惯例，BaseModel 的 created_by/updated_by FK 不落库）；
-宽表迁移后只读不回写。重复执行安全：表内已有数据时跳过迁移。
+注意：本迁移不带外键约束（仓库惯例，BaseModel 的 created_by/updated_by FK 不落库）。
+不迁移宽表存量合同：员工档案/入职台账里的合同起止是过时数据，合同表从空表开始，
+只按真实记录走录入 / Excel 导入 / 续签 / 离职台账建档。
 
 Revision ID: 31877707aa99
 Revises: dada00079c92
 Create Date: 2026-11-24 17:00:46.907647
 """
-import uuid
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
-from decimal import ROUND_HALF_UP, Decimal
 
 import sqlalchemy as sa
 
@@ -80,160 +74,6 @@ def upgrade() -> None:
         unique=True, schema=SCHEMA,
         postgresql_where=sa.text("is_deleted = false AND status NOT IN ('superseded', 'terminated')"),
     )
-    _migrate_legacy_contracts()
-
-
-def _migrate_legacy_contracts() -> None:
-    """宽表 → 逐份合同行。只处理已软删过滤的在职/离职档案；重复执行安全。"""
-    conn = op.get_bind()
-    existing = conn.execute(sa.text(
-        f"SELECT count(*) FROM {SCHEMA}.{TABLE}"
-    )).scalar_one()
-    if existing:
-        return  # 表内已有数据（重复升级/降级后再升级），不重复迁移
-
-    # ── 员工档案（快照 + 离职判断）──
-    employees = conn.execute(sa.text(
-        "SELECT employee_number, name, department, position, status, "
-        "contract_start_date, contract_end_date "
-        "FROM hr.employees WHERE is_deleted = false AND employee_number IS NOT NULL"
-    )).mappings().all()
-    emp_by_number = {r['employee_number']: r for r in employees}
-
-    # ── 入职台账宽表（四组合同起止为第一数据源）──
-    onboarding = conn.execute(sa.text(
-        "SELECT employee_number, contract_start_date, contract_end_date, "
-        "contract_start_2, contract_end_2, contract_start_3, contract_end_3, "
-        "contract_start_4, contract_end_4 "
-        "FROM hr.onboarding_records WHERE is_deleted = false AND employee_number IS NOT NULL"
-    )).mappings().all()
-
-    # ── 离职台账（终止关联 + 终止时间）──
-    departures = conn.execute(sa.text(
-        "SELECT DISTINCT ON (employee_number) employee_number, id, offboarding_date "
-        "FROM hr.departure_records "
-        "WHERE is_deleted = false AND employee_number IS NOT NULL "
-        "ORDER BY employee_number, created_at DESC"
-    )).mappings().all()
-    departure_by_number = {r['employee_number']: r for r in departures}
-
-    today = date.today()
-
-    def _term_for(seq_no: int, years: float | None) -> tuple[str, int | None]:
-        """期限规则：1→3 年、2→6 年、3+→无固定；存量非标准年限记 fixed+实际年数。"""
-        if years is None:
-            return 'open', None
-        whole = int(Decimal(str(years)).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
-        if seq_no == 1 and whole == 3:
-            return 'fixed_3y', 3
-        if seq_no == 2 and whole == 6:
-            return 'fixed_6y', 6
-        return 'fixed', max(1, whole)
-
-    def _years_of(start, end) -> float | None:
-        if start is None or end is None or end <= start:
-            return None
-        return round((end - start).days / 365.25, 2)
-
-    rows: list[dict] = []
-    processed: set[str] = set()
-
-    def _build_for(employee_number: str, pairs: list[tuple]) -> None:
-        """pairs: [(start, end)]，按起始日排序去重后逐份建行。"""
-        info = emp_by_number.get(employee_number) or {}
-        name = info.get('name') or employee_number
-        department = info.get('department') or '未知部门'
-        position = info.get('position')
-        emp_status = info.get('status') or ''
-        departure = departure_by_number.get(employee_number)
-
-        cleaned: list[tuple] = []
-        seen: set[tuple] = set()
-        for start, end in pairs:
-            if start is None or (start, end) in seen:
-                continue
-            seen.add((start, end))
-            cleaned.append((start, end))
-        if not cleaned:
-            return
-        cleaned.sort(key=lambda p: p[0])
-
-        is_left = departure is not None or emp_status == '离职'
-        last_idx = len(cleaned) - 1
-        for idx, (start, end) in enumerate(cleaned):
-            years = _years_of(start, end)
-            term_type, term_years = _term_for(idx + 1, years)
-            if is_left:
-                status = 'terminated' if idx == last_idx else 'superseded'
-                terminated_at = (
-                    datetime.combine(departure['offboarding_date'], datetime.min.time(),
-                                     tzinfo=UTC)
-                    if status == 'terminated' and departure and departure['offboarding_date']
-                    else None
-                )
-                reason = '离职终止' if status == 'terminated' else None
-                dep_id = departure['id'] if (status == 'terminated' and departure) else None
-            elif idx == last_idx:
-                if end is None or end >= today:
-                    status, terminated_at, reason, dep_id = 'active', None, None, None
-                else:
-                    status, terminated_at, reason, dep_id = 'expired_unrenewed', None, None, None
-            else:
-                status, terminated_at, reason, dep_id = 'superseded', None, None, None
-            rows.append({
-                'id': str(uuid.uuid4()),
-                'employee_number': employee_number,
-                'name': name,
-                'department': department,
-                'position': position,
-                'seq_no': idx + 1,
-                'term_type': term_type,
-                'term_years': term_years,
-                'start_date': start,
-                'end_date': end,
-                'sign_date': start,
-                'status': status,
-                'remark': '存量迁移（入职台账/员工档案宽表）',
-                'terminated_reason': reason,
-                'terminated_at': terminated_at,
-                'departure_record_id': dep_id,
-            })
-
-    for rec in onboarding:
-        number = rec['employee_number']
-        if number in processed:
-            continue
-        pairs = [
-            (rec['contract_start_date'], rec['contract_end_date']),
-            (rec['contract_start_2'], rec['contract_end_2']),
-            (rec['contract_start_3'], rec['contract_end_3']),
-            (rec['contract_start_4'], rec['contract_end_4']),
-        ]
-        if any(s is not None for s, _ in pairs):
-            processed.add(number)
-            _build_for(number, pairs)
-
-    # 入职台账没有的工号：回退员工档案单组合同字段
-    for number, info in emp_by_number.items():
-        if number in processed:
-            continue
-        start, end = info.get('contract_start_date'), info.get('contract_end_date')
-        if start is not None:
-            _build_for(number, [(start, end)])
-
-    if rows:
-        conn.execute(
-            sa.text(
-                f"INSERT INTO {SCHEMA}.{TABLE} "
-                "(employee_number, name, department, position, seq_no, term_type, term_years, "
-                "start_date, end_date, sign_date, status, remark, terminated_reason, "
-                "terminated_at, departure_record_id, id) "
-                "VALUES (:employee_number, :name, :department, :position, :seq_no, :term_type, "
-                ":term_years, :start_date, :end_date, :sign_date, :status, :remark, "
-                ":terminated_reason, :terminated_at, :departure_record_id, :id)"
-            ),
-            rows,
-        )
 
 
 def downgrade() -> None:

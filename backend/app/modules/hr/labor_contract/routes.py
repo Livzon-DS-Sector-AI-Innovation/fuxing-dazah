@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import AppException, ForbiddenException, NotFoundException
 from app.core.response import paginated_response, success_response
+from app.modules.hr import feishu_identity
 from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.labor_contract import (
     archive_service,
@@ -264,9 +265,15 @@ async def list_contracts(
         limit=page_size,
     )
     education_map = await repo.map_education(db, [c.employee_number for c in rows])
+    # 员工飞书头像：按工号对齐通讯录同步的账号表，没对齐到的为空（前端回落姓名首字）
+    avatars = await feishu_identity.load_feishu_profiles(db, [c.employee_number for c in rows])
     return paginated_response(
         data=[
-            {**_contract_dict(c), "education": education_map.get(c.employee_number)}
+            {
+                **_contract_dict(c),
+                "education": education_map.get(c.employee_number),
+                "avatar_url": feishu_identity.avatar_url_of(avatars, c.employee_number),
+            }
             for c in rows
         ],
         total=total, page=page, page_size=page_size,
@@ -354,6 +361,10 @@ async def get_contract(
     history = await service.contract_history(db, contract)
     notices = await repo.list_notices(db, contract.id, limit=NOTICE_LOG_LIMIT)
     data = _contract_dict(contract)
+    data["avatar_url"] = feishu_identity.avatar_url_of(
+        await feishu_identity.load_feishu_profiles(db, [contract.employee_number]),
+        contract.employee_number,
+    )
     data["history"] = [_contract_dict(c) for c in history]
     # 通知留痕（新→旧）与状态驱动的进度步骤：前端只渲染，不再按字段自行推断
     data["notices"] = [_notice_dict(log) for log in notices]

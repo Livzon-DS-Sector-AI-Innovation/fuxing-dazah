@@ -244,6 +244,7 @@ export default function ContractArchiveClient({ ref, refreshKey = 0, onHrChange,
       render: (_, r) => (
         <PersonCell
           name={r.name}
+          avatarUrl={r.avatar_url}
           employeeNumber={r.employee_number}
           department={r.department}
           position={r.position}

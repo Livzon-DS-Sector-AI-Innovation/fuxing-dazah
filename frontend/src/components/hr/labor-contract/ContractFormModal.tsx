@@ -259,8 +259,10 @@ function ContractFormDialog({ open, mode, contract, onClose, onSaved }: Props) {
             label="员工"
             rules={[{ required: true, message: '请选择员工' }]}
           >
+            {/* labelInValue：表单值是 { value: 工号, label }，录入预推和提交都按 .value 取工号 */}
             <Select
               showSearch
+              labelInValue
               filterOption={false}
               options={employeeOptions}
               loading={employeeSearching}

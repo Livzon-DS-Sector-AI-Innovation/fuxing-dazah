@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.response import success_response
+from app.modules.hr import feishu_identity
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.probation_service import (
     FINALIZE_ACTION_APPROVE,
@@ -67,8 +68,13 @@ async def list_probation_reviews(
     rows = await list_reviews(session, status=status, ctx=hr_scope)
     from app.modules.hr.probation_approval import feishu_instance_url
 
+    # 飞书头像：按工号对齐通讯录同步的账号表，没对齐到的为空
+    avatars = await feishu_identity.load_feishu_profiles(
+        session, [row.get("employee_number") for row in rows],
+    )
     for row in rows:
         row["feishu_url"] = feishu_instance_url(row.get("feishu_instance_code"))
+        row["avatar_url"] = feishu_identity.avatar_url_of(avatars, row.get("employee_number"))
     return success_response(data=rows)
 
 

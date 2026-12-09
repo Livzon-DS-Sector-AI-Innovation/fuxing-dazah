@@ -1,6 +1,7 @@
 """劳动合同飞书通知卡片：续签通知 / 领取通知 / HR 公告期摘要。
 
-员工侧通知收件人取 Employee.feishu_open_id（档案同步字段），缺失时不发送
+员工侧通知收件人是员工本人的飞书账号：通讯录按工号对齐到的 open_id 优先，档案里登记的
+feishu_open_id 兜底（见 hr/feishu_identity.py），两边都没有时不发送
 （一线工人未入飞书的场景宁可不发也不报错中断流程）。员工两张卡每次尝试发送都写一行
 通知留痕（hr.contract_notice_logs）：成功 / 失败 / 因无飞书账号而跳过，供详情页展示
 与「通知续签」进度步骤判断。文案里的联系人与携带材料取 hr_contract.* 配置（settings.py）。
@@ -17,6 +18,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr import feishu_identity
 from app.modules.hr.labor_contract import settings as contract_settings
 from app.modules.hr.labor_contract.models import ContractNoticeLog, LaborContract
 from app.modules.hr.models import Employee
@@ -129,11 +131,13 @@ def stamp_notice_markdown(contract: LaborContract, contact: Contact) -> str:
 # ─── 发送 ───
 
 
-async def _employee_open_id(employee: Employee) -> str | None:
-    open_id = getattr(employee, "feishu_open_id", None)
+async def _employee_open_id(db: AsyncSession, employee: Employee) -> str | None:
+    """员工本人 open_id：通讯录按工号优先，档案登记值兜底（规则见 feishu_identity）。"""
+    open_ids = await feishu_identity.resolve_employee_open_ids(db, [employee])
+    open_id = open_ids.get(employee.employee_number)
     if not open_id:
         logger.warning(
-            "员工 %s(%s) 缺少飞书 open_id，跳过员工侧通知",
+            "员工 %s(%s) 未对齐到飞书账号，跳过员工侧通知",
             getattr(employee, "name", "?"),
             getattr(employee, "employee_number", "?"),
         )
@@ -156,8 +160,8 @@ async def _dispatch(
     title: str, markdown: str,
     created_by: UUID | None = None, created_by_name: str | None = None,
 ) -> NoticeResult:
-    """给员工发一张卡并留痕：没有飞书 open_id 不发送（留痕为跳过），其余按发送结果留痕。"""
-    open_id = await _employee_open_id(employee)
+    """给员工发一张卡并留痕：没有飞书账号不发送（留痕为跳过），其余按发送结果留痕。"""
+    open_id = await _employee_open_id(db, employee)
     if not open_id:
         return await log_notice(
             db, contract=contract, kind=kind, status=ContractNoticeLog.STATUS_SKIPPED,

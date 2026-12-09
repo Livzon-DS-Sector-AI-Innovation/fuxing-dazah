@@ -25,6 +25,7 @@ import {
 import type { ContractNotice, LaborContract, LaborContractDetail } from '@/types/hr'
 import { noticeKindLabel, noticeStatusMeta, rowNextAction, toStepItems } from '@/lib/hr'
 import { formatDateTime } from '@/lib/hr/format'
+import EmployeeAvatar from '../employee/EmployeeAvatar'
 import ContractFormModal from './ContractFormModal'
 import ContractArchivePanel, { type ContractArchivePanelHandle } from './ContractArchivePanel'
 import { ArchiveStatusTag, ContractStatusTag, ToneTag } from './ContractCells'
@@ -349,16 +350,19 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
 
   const titleNode = c ? (
     <div className={styles.drawerTitle}>
-      <div className={styles.drawerNameRow}>
-        <span className={styles.drawerName}>{c.name}</span>
-        <ContractStatusTag status={c.status} label={c.status_label} />
+      <EmployeeAvatar name={c.name} avatarUrl={c.avatar_url} size={40} />
+      <div className={styles.drawerTitleText}>
+        <div className={styles.drawerNameRow}>
+          <span className={styles.drawerName}>{c.name}</span>
+          <ContractStatusTag status={c.status} label={c.status_label} />
+        </div>
+        <span className={styles.drawerMeta}>
+          {c.seq_label}，期限 {c.term_label}
+        </span>
+        <span className={styles.drawerMeta}>
+          工号 {c.employee_number}，{c.department}{c.position ? ` / ${c.position}` : ''}
+        </span>
       </div>
-      <span className={styles.drawerMeta}>
-        {c.seq_label}，期限 {c.term_label}
-      </span>
-      <span className={styles.drawerMeta}>
-        工号 {c.employee_number}，{c.department}{c.position ? ` / ${c.position}` : ''}
-      </span>
     </div>
   ) : '合同详情'
 

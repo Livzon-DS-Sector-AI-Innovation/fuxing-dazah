@@ -197,7 +197,7 @@ export default function ProbationWorkspace({ items, loading, reload }: Probation
       width: 210,
       render: (_, r) => (
         <span className={styles.person}>
-          <EmployeeAvatar name={r.employee_name} />
+          <EmployeeAvatar name={r.employee_name} avatarUrl={r.avatar_url} />
           <span className={styles.personName}>{r.employee_name}</span>
           {r.employee_number && <span className={styles.personNumber}>{r.employee_number}</span>}
         </span>
@@ -427,7 +427,7 @@ export default function ProbationWorkspace({ items, loading, reload }: Probation
       <Drawer
         title={dt && (
           <div className={styles.drawerHead}>
-            <EmployeeAvatar name={dt.employee_name} size={40} />
+            <EmployeeAvatar name={dt.employee_name} size={40} avatarUrl={dt.avatar_url} />
             <div className={styles.drawerHeadText}>
               <div className={styles.drawerHeadName}>{dt.employee_name}</div>
               <div className={styles.drawerHeadMeta}>

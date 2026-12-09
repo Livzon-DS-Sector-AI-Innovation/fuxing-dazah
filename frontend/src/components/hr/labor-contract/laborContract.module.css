@@ -276,6 +276,15 @@
 
 /* ===== 表格单元格 ===== */
 
+/* 员工格：头像与两行文字并排 */
+.person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .cellStack {
   display: flex;
   flex-direction: column;
@@ -461,6 +470,13 @@
 /* ===== 合同详情抽屉 ===== */
 
 .drawerTitle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.drawerTitleText {
   display: flex;
   flex-direction: column;
   gap: 2px;

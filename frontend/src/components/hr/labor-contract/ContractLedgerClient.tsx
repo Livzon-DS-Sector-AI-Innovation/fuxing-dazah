@@ -22,8 +22,13 @@ import { ArchiveStatusTag, ContractCell, ContractStatusTag, PersonCell } from '.
 import styles from './laborContract.module.css'
 import { STICKY_HEADER } from './stickyHeader'
 
+// 「全部」是显式选项而不是占位文字：选中项始终写明当前筛的是什么，不用靠有没有清除叉来猜
+const STATUS_ALL = 'all'
+const EXPIRING_ALL = 0
+
 // 状态筛选的值直接透传后端 status 参数（逗号分隔多值）
 const STATUS_FILTERS = [
+  { value: STATUS_ALL, label: '全部状态' },
   { value: 'active', label: '生效中' },
   { value: 'pending_renewal', label: '公告期' },
   { value: 'renewing', label: '续签办理中' },
@@ -33,6 +38,7 @@ const STATUS_FILTERS = [
 ]
 
 const EXPIRING_FILTERS = [
+  { value: EXPIRING_ALL, label: '不限' },
   { value: NOTICE_PERIOD_DAYS, label: `${NOTICE_PERIOD_DAYS} 天内` },
   { value: 90, label: '90 天内' },
   { value: 180, label: '180 天内' },
@@ -51,7 +57,7 @@ interface Props {
   ref?: Ref<ContractLedgerHandle>
   /** 外层通知刷新（在电子档案库归档后切回来，「归档」列要是最新的） */
   refreshKey?: number
-  /** 进页面就筛在某个「待我处理」口径（?todo=，人事看板待办栏用）；不传默认看「需要处理」 */
+  /** 进页面就筛在某个环节口径（?todo=，人事看板待办栏用）；不传看全部合同 */
   initialTodo?: ContractTodoKey
   /** 台账里推进了流程之后通知外层 */
   onChanged?: () => void
@@ -70,8 +76,8 @@ export default function ContractLedgerClient({ ref, refreshKey = 0, initialTodo,
   const [pageSize, setPageSize] = useState(20)
   const [loading, setLoading] = useState(true)
   const [stats, setStats] = useState<LaborContractStats | null>(null)
-  // 默认只看「需要处理」：不来回翻历史合同
-  const [todo, setTodo] = useState<ContractTodoKey | undefined>(initialTodo ?? 'attention')
+  // 默认看全部合同：台账页先让人找得到合同，「需要处理」在导轨上一键可达
+  const [todo, setTodo] = useState<ContractTodoKey | undefined>(initialTodo)
   const [status, setStatus] = useState<string | undefined>()
   const [expiringDays, setExpiringDays] = useState<number | undefined>()
   const [department, setDepartment] = useState<string | undefined>()
@@ -142,17 +148,25 @@ export default function ContractLedgerClient({ ref, refreshKey = 0, initialTodo,
   }
   const { run: debouncedKeyword } = useDebouncedCallback(applyKeyword, 300)
 
-  /** 选导轨上的环节：清掉状态 / 到期窗口筛选（两者是并列的两种看法） */
+  /** 选导轨上的环节只换环节：到期窗口照旧叠加（「到期 N 天内 × 某个环节」是常见的看法）；
+   *  选「全部合同」把环节 / 状态 / 到期三个视图筛选一起清掉，回到整本台账 */
   const pickTodo = (key: ContractTodoKey | undefined) => {
     setTodo(key)
-    setStatus(undefined)
-    setExpiringDays(undefined)
+    if (key === undefined) {
+      setStatus(undefined)
+      setExpiringDays(undefined)
+    }
     setPage(1)
   }
 
-  const pickStatus = (value: string | undefined) => {
-    setStatus(value)
-    setTodo(undefined)
+  // 状态、到期与环节按需叠加（后端取交集），不再选一个就清掉另一个
+  const pickStatus = (value: string) => {
+    setStatus(value === STATUS_ALL ? undefined : value)
+    setPage(1)
+  }
+
+  const pickExpiring = (value: number) => {
+    setExpiringDays(value === EXPIRING_ALL ? undefined : value)
     setPage(1)
   }
 
@@ -168,6 +182,7 @@ export default function ContractLedgerClient({ ref, refreshKey = 0, initialTodo,
       render: (_, r) => (
         <PersonCell
           name={r.name}
+          avatarUrl={r.avatar_url}
           employeeNumber={r.employee_number}
           department={r.department}
           position={r.position}
@@ -204,36 +219,40 @@ export default function ContractLedgerClient({ ref, refreshKey = 0, initialTodo,
     },
   ]
 
-  // 「都处理完了」只在没有叠加搜索 / 部门筛选时才成立，否则只是这个条件下没搜到
+  // 「都处理完了」只在没有叠加别的筛选时才成立，否则只是这个条件下没搜到
   const narrowed = !!(keyword || department)
-  const emptyText = todo === 'attention' && !narrowed
-    ? '目前没有需要处理的合同：部门意见都已登记，续签的合同都已盖章、领取并归档。'
-    : todo || status || expiringDays || narrowed
-      ? '这个筛选下没有合同。'
-      : '还没有合同记录。可以用「Excel导入」批量录入，或点「录入合同」登记一份。'
+  const stacked = !!(status || expiringDays)
+  const emptyText = todo && status
+    ? '所选环节和状态没有同时满足的合同：换一个状态，或点「全部合同」。'
+    : todo === 'attention' && !narrowed && !stacked
+      ? '目前没有需要处理的合同：部门意见都已登记，续签的合同都已盖章、领取并归档。'
+      : todo || stacked || narrowed
+        ? '这个筛选下没有合同。'
+        : '没有未完结的合同。历史合同勾选「含已终止 / 已续签取代」查看；新合同可用「Excel导入」或「录入合同」登记。'
 
   return (
     <div className="flex flex-col gap-4">
-      <ContractStageRail stats={stats} value={todo} onChange={pickTodo} />
+      <ContractStageRail
+        stats={stats}
+        value={todo}
+        narrowed={!!status || expiringDays !== undefined}
+        onChange={pickTodo}
+      />
 
       <div className={styles.toolbar}>
         <Select
-          allowClear
           prefix="状态"
-          placeholder="全部状态"
           style={{ width: 176 }}
-          value={status}
+          value={status ?? STATUS_ALL}
           onChange={pickStatus}
           options={STATUS_FILTERS}
           aria-label="按状态筛选"
         />
         <Select
-          allowClear
           prefix="到期"
-          placeholder="不限"
           style={{ width: 150 }}
-          value={expiringDays}
-          onChange={(v) => { setExpiringDays(v); setTodo(undefined); setPage(1) }}
+          value={expiringDays ?? EXPIRING_ALL}
+          onChange={pickExpiring}
           options={EXPIRING_FILTERS}
           aria-label="按到期窗口筛选"
         />
@@ -284,6 +303,8 @@ export default function ContractLedgerClient({ ref, refreshKey = 0, initialTodo,
           loading={loading}
           columns={columns}
           dataSource={rows}
+          // 整行可点开合同详情：编辑、办理都在详情里，不要求先发现「姓名能点」
+          onRow={(r) => ({ onClick: () => setDetailId(r.id), style: { cursor: 'pointer' } })}
           scroll={{ x: 940 }}
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyText} /> }}
           pagination={{

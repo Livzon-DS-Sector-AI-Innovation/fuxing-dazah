@@ -380,6 +380,7 @@ export default function DepartureContractLedger() {
         return (
           <PersonCell
             name={r.name}
+            avatarUrl={r.avatar_url}
             employeeNumber={r.employee_number || undefined}
             department={r.department}
             position={r.position}

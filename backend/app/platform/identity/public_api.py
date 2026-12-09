@@ -239,10 +239,52 @@ async def get_user_names(
     return {row.id: row.name for row in result}
 
 
+@dataclass(frozen=True, slots=True)
+class FeishuProfile:
+    """账号表里一个人的飞书身份摘要。
+
+    由通讯录同步写入：``feishu_open_id`` 属主应用域（与平台发消息的应用一致），
+    ``avatar_url`` 是飞书 CDN 上的固定地址，可直接给页面展示。
+    """
+
+    employee_no: str
+    name: str
+    feishu_open_id: str | None = None
+    avatar_url: str | None = None
+
+
+async def get_feishu_profiles_by_employee_numbers(
+    db: AsyncSession, employee_numbers: Iterable[str | None],
+) -> dict[str, FeishuProfile]:
+    """按工号批量取飞书身份（open_id、头像），返回 ``{工号: FeishuProfile}``。
+
+    业务模块的人员数据以工号为键、要与通讯录同步的账号对齐时用（如 HR 的员工档案）。
+    工号按原值精确匹配；查不到或账号已删除的工号不出现在结果里，调用方按「未对齐」处理。
+    """
+    wanted = {number for number in employee_numbers if number}
+    if not wanted:
+        return {}
+    rows = await db.execute(
+        select(User).where(User.employee_no.in_(wanted), User.is_deleted.is_(False))
+    )
+    return {
+        row.employee_no: FeishuProfile(
+            employee_no=row.employee_no,
+            name=row.name,
+            feishu_open_id=row.feishu_open_id or None,
+            avatar_url=row.avatar_url or None,
+        )
+        for row in rows.scalars()
+        if row.employee_no
+    }
+
+
 __all__ = [
     "DepartmentBrief",
+    "FeishuProfile",
     "get_department_briefs",
     "get_department_brief",
+    "get_feishu_profiles_by_employee_numbers",
     "get_user_names",
     "list_departments",
     "list_department_briefs",

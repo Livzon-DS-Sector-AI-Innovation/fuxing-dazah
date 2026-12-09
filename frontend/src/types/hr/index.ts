@@ -2,6 +2,8 @@ export interface Employee {
   id: string
   employee_number: string
   name: string
+  /** 飞书头像（后端按工号对齐通讯录账号带出；列表 / 详情接口有，没对齐到账号的为空） */
+  avatar_url?: string | null
   domain_account?: string
   department: string
   position: string
@@ -1621,6 +1623,8 @@ export interface EmployeeInfoCollectionItem {
   employee_id: string
   employee_name: string
   employee_number: string | null
+  /** 飞书头像（按工号对齐通讯录账号带出） */
+  avatar_url?: string | null
   department: string | null
   position: string | null
   status: 'sent' | 'submitted' | 'approved' | 'rejected'
@@ -1641,6 +1645,8 @@ export interface ProbationReviewItem {
   employee_id: string
   employee_name: string
   employee_number: string | null
+  /** 飞书头像（按工号对齐通讯录账号带出） */
+  avatar_url?: string | null
   department: string | null
   position: string | null
   hire_date: string | null
@@ -1913,6 +1919,8 @@ export interface LaborContract {
   id: string
   employee_number: string
   name: string
+  /** 飞书头像（按工号对齐通讯录账号带出；台账列表与详情有） */
+  avatar_url?: string | null
   department: string
   position?: string | null
   seq_no: number
@@ -2246,6 +2254,8 @@ export interface DepartureContractView {
   // 人员信息
   name: string
   employee_number?: string | null
+  /** 飞书头像（按工号对齐通讯录账号带出） */
+  avatar_url?: string | null
   department: string
   position: string
   employee_category?: string | null
