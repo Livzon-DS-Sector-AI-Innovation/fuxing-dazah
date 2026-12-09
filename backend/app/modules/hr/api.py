@@ -2020,7 +2020,7 @@ async def export_training_sign_in_sheet(
 ):
     """根据填写的培训信息自动生成培训签到表 Word 文档。
 
-    超过一页（20人）时自动分页，所有页面合并在一个 docx 中。
+    超过一页时表格自动续页（表头行每页重复），全部人在同一个 docx 里。
     """
     sick, maternity = await _query_leave_counts(
         session, payload.department, employee_numbers=payload.employee_numbers or None
