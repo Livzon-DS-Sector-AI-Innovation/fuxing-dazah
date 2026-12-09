@@ -47,6 +47,10 @@ from app.modules.hr.factory_training_service import (
     write_ledgers_for_record,
 )
 from app.modules.hr.models import FactoryTrainingBatch, FactoryTrainingDeptRecord
+from app.modules.hr.training_department_order import (
+    sort_by_training_department,
+    sort_training_departments,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +207,8 @@ async def _list_records(session: AsyncSession, batch_id: str) -> list[FactoryTra
             )
         )
     ).scalars().all()
-    return sorted(records, key=lambda r: r.department)
+    # 各部门二级记录按培训系统的部门顺序排
+    return sort_by_training_department(records, key=lambda r: r.department)
 
 
 async def _recompute_snapshot(session: AsyncSession, batch: FactoryTrainingBatch) -> dict:
@@ -247,7 +252,7 @@ async def suggest_level1_departments(
         session, initiator_department="", level1_all_departments=[]
     )
     return success_response(data={
-        "departments": sorted(result["dept_plan"]),
+        "departments": sort_training_departments(result["dept_plan"]),
         "suggested_departments": result["suggested_departments"],
         "warnings": result["warnings"],
     })

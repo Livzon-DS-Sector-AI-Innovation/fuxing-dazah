@@ -29,6 +29,10 @@ from app.modules.hr.models import (
     TrainingLedger,
     TrainingRosterProfile,
 )
+from app.modules.hr.training_department_order import (
+    sort_by_training_department,
+    sort_training_departments,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +166,6 @@ async def compute_level1_roster(
     by_name: dict[str, list[TrainingRosterProfile]] = {}
     for p in profiles:
         by_name.setdefault(p.name, []).append(p)
-    roster_depts = sorted({p.department for p in profiles})
 
     role_config = await load_role_config(session)
     fallback = await _fallback_trainers(session)
@@ -226,7 +229,7 @@ async def compute_level1_roster(
 
     # 部门两级归属：全员进一级 / 走二级转训 / 两者皆非（覆盖核查会点名）
     dept_plan: dict[str, dict[str, Any]] = {}
-    for dept in roster_depts:
+    for dept in sort_training_departments({p.department for p in profiles}):
         members = [p for p in profiles if p.department == dept]
         trainers = trainer_by_dept.get(dept, [])
         if dept in level1_all:
@@ -242,7 +245,10 @@ async def compute_level1_roster(
         }
 
     suggested = [dept for dept, plan in dept_plan.items() if plan["mode"] == "none"]
-    ordered_rows = sorted(rows.values(), key=lambda r: (r["department"], r["employee_number"]))
+    ordered_rows = sort_by_training_department(
+        sorted(rows.values(), key=lambda r: r["employee_number"]),
+        key=lambda r: r["department"],
+    )
     return {
         "rows": ordered_rows,
         "dept_plan": dept_plan,
@@ -486,7 +492,11 @@ def apply_extras(
             "roles": ["手动补充"],
             "reasons": ["手动补充"],
         }
-    ordered = sorted(merged.values(), key=lambda r: (r.get("department") or "", r["employee_number"]))
+    # 手动补充的人并入后整体重排：部门按培训系统的部门顺序，同一部门内按工号
+    ordered = sort_by_training_department(
+        sorted(merged.values(), key=lambda r: r["employee_number"]),
+        key=lambda r: r.get("department") or "",
+    )
     return ordered, warnings
 
 

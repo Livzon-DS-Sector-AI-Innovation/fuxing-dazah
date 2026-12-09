@@ -27,6 +27,7 @@ import {
   EmployeeClassification,
 } from '@/types/hr'
 import type { TrainingTemplateDef, TrainingTemplateVersion } from '@/types/hr/trainingTemplates'
+import { sortTrainingDepartments } from '@/lib/hr'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 import { buildQueryString } from './_utils'
 
@@ -497,7 +498,7 @@ export async function fetchSopDepartments(): Promise<{ data: string[] }> {
   return fetchHrApi('/hr/sop-catalog/departments', { errorMessage: '获取部门列表失败' })
 }
 
-/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重排序 */
+/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重后按培训系统的部门顺序排 */
 export async function fetchTrainingDepartmentOptions(): Promise<{ data: string[] }> {
   const [deptsRes, sopRes] = await Promise.all([
     fetchHrApi('/hr/departments?page=1&page_size=200', { errorMessage: '获取部门列表失败' }),
@@ -510,7 +511,7 @@ export async function fetchTrainingDepartmentOptions(): Promise<{ data: string[]
   for (const d of sopRes?.data || []) {
     if (d) names.add(d as string)
   }
-  return { data: [...names].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')) }
+  return { data: sortTrainingDepartments(names) }
 }
 
 export async function fetchSopCatalog(params?: {

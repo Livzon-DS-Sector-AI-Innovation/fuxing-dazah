@@ -21,7 +21,7 @@ import type { TrainingRosterRow } from '@/actions/hr/employeeSync'
 import { usePermission } from '@/hooks/usePermission'
 import { useHasPermission, useUnsavedConfirm } from '@/hooks/hr'
 import { usePermissionStore } from '@/stores/permission'
-import { downloadBase64File, EMPLOYEE_STATUS_TAG_COLORS, classificationChipColors, ORPHAN_TAG_CHIP_COLOR } from '@/lib/hr'
+import { downloadBase64File, EMPLOYEE_STATUS_TAG_COLORS, classificationChipColors, ORPHAN_TAG_CHIP_COLOR, sortByTrainingDepartment } from '@/lib/hr'
 import type { Department, EmployeeClassification } from '@/types/hr'
 import PageHeader from './PageHeader'
 import { PageGuideButton } from './shared/PageGuideButton'
@@ -264,7 +264,8 @@ export default function TrainingRosterClient() {
     void load(1, 20, '', '')
     let cancelled = false
     void fetchDepartmentsAction({ page_size: 100 })
-      .then(d => { if (!cancelled) setDepartments(d.data || []) })
+      // 部门页签与编辑弹窗的部门下拉：部门取部门表，顺序与其它培训下拉一致
+      .then(d => { if (!cancelled) setDepartments(sortByTrainingDepartment(d.data || [], (dept: Department) => dept.name)) })
       .catch(() => { if (!cancelled) setDepartments([]) })
     void fetchPositions()
       .then(r => { if (!cancelled) setPositions(r.map(p => ({ name: p.name, department: p.department }))) })

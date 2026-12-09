@@ -54,6 +54,10 @@ from app.modules.hr.notification_document_generator import (
 from app.modules.hr.prejob_document_generator import generate_prejob_training_plan
 from app.modules.hr.repository import PerformanceEvaluationRepository
 from app.modules.hr.training_template_store import render_training_document
+from app.modules.hr.training_department_order import (
+    sort_training_departments,
+    training_department_order_sql,
+)
 from app.modules.hr.schemas import (
     AnnualTrainingPlanCreate,
     AnnualTrainingPlanItemBatchUpdate,
@@ -2775,7 +2779,7 @@ async def list_pt_departments(
         .distinct()
         .order_by(PositionTraining.department)
     )
-    return success_response(data=[row[0] for row in result.all()])
+    return success_response(data=sort_training_departments(row[0] for row in result.all()))
 
 
 # ─── OffboardingRecord Routes ───
@@ -3714,7 +3718,8 @@ async def ledger_admin_departments(session: AsyncSession = Depends(get_db), hr_s
     # 数据范围受限角色的下拉框只给本部门/本人
     stmt = hr_scope.apply_list_scope(stmt, TrainingRosterProfile)
     r = (await session.execute(stmt.distinct().order_by(TrainingRosterProfile.department))).all()
-    return success_response(data=[d[0] for d in r if d[0]])
+    # 下拉顺序用培训系统的部门顺序
+    return success_response(data=sort_training_departments(d[0] for d in r))
 
 
 @router.get("/training-ledgers/admin/subjects", summary="台账中的培训内容列表")
@@ -5701,7 +5706,11 @@ async def list_trainers(
         )
 
     total = (await session.execute(count_q)).scalar() or 0
-    rows = (await session.execute(query.order_by(HrTrainer.department, HrTrainer.name).offset((page - 1) * page_size).limit(page_size))).scalars().all()
+    # 部门按培训系统的部门顺序排（同一部门内按姓名）
+    rows = (await session.execute(
+        query.order_by(training_department_order_sql(HrTrainer.department), HrTrainer.name)
+        .offset((page - 1) * page_size).limit(page_size)
+    )).scalars().all()
 
     return paginated_response(
         data=[TrainerResponse.model_validate(r).model_dump(mode="json") for r in rows],
@@ -5864,7 +5873,11 @@ async def list_dept_training_personnel(
     total = (await session.execute(count_q)).scalar() or 0
     rows = (
         await session.execute(
-            query.order_by(DeptTrainingPersonnel.display_department, DeptTrainingPersonnel.variety)
+            # 部门按培训系统的部门顺序排（同一部门内按品种）
+            query.order_by(
+                training_department_order_sql(DeptTrainingPersonnel.display_department),
+                DeptTrainingPersonnel.variety,
+            )
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
@@ -6220,8 +6233,8 @@ async def list_sop_catalog_departments(
             return success_response(data=[])
         stmt = stmt.where(SopCatalog.department.in_(hr_scope.scoped_departments))
     result = await session.execute(stmt)
-    departments = [row[0] for row in result.all()]
-    return success_response(data=departments)
+    # 顺序用培训系统的部门顺序；不在顺序表里的部门保持名称序排在后面
+    return success_response(data=sort_training_departments(row[0] for row in result.all()))
 
 
 @router.get("/sop-catalog/categories", summary="SOP目录分类列表")

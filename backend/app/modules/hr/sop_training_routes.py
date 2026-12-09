@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.training_department_order import training_department_order_sql
 
 logger = logging.getLogger(__name__)
 
@@ -1454,8 +1455,11 @@ async def export_sop_entries(
         stmt = stmt.where(SopTrainingEntry.record_id == record_id)
     if status:
         stmt = stmt.where(SopTrainingEntry.status == status)
+    # 导出的清单按部门分组：部门用培训系统的部门顺序
     rows = (await session.execute(
-        stmt.order_by(SopTrainingEntry.department, SopTrainingEntry.created_at)
+        stmt.order_by(
+            training_department_order_sql(SopTrainingEntry.department), SopTrainingEntry.created_at
+        )
     )).scalars().all()
     record_map = await _records_by_ids(session, [e.record_id for e in rows if e.record_id])
 

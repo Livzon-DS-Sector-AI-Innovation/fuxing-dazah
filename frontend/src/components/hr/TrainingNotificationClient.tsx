@@ -61,7 +61,7 @@ import {
   exportTrainingAssessmentScores,
   exportTrainingEvaluation,
 } from '@/actions/hr'
-import { downloadBase64File } from '@/lib/hr'
+import { downloadBase64File, sortTrainingDepartments } from '@/lib/hr'
 import { evaluationStatsIssue, useEvaluationStats, useUnsavedConfirm } from '@/hooks/hr'
 import { moduleMenus, type SubMenuItem } from '@/lib/menu-config'
 import EvaluationPreview from './EvaluationPreview'

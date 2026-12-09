@@ -5,6 +5,7 @@ import { App, Button, Card, Form, InputNumber, Select, Spin } from 'antd'
 import { SaveOutlined } from '@ant-design/icons'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { createAnnualTrainingPlan, fetchDepartmentsAction } from '@/actions/hr'
+import { sortTrainingDepartments } from '@/lib/hr'
 
 export default function AnnualPlanForm() {
   const { message } = App.useApp()
@@ -22,8 +23,8 @@ export default function AnnualPlanForm() {
     setLoading(true)
     fetchDepartmentsAction({ page_size: 200 })
       .then((res) => {
-        const names = (res.data || []).map((d: any) => d.name)
-        setDepartments(names)
+        // 部门取部门表，下拉顺序与其它培训下拉一致（「厂级」选项在后面单独追加）
+        setDepartments(sortTrainingDepartments((res.data || []).map((d: any) => d.name)))
       })
       .catch(() => {
         message.error('加载部门列表失败')

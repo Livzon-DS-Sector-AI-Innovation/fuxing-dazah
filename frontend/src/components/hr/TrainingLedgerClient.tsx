@@ -31,7 +31,7 @@ import {
   ReloadOutlined,
   ImportOutlined,
 } from '@ant-design/icons'
-import { downloadBase64File } from '@/lib/hr'
+import { downloadBase64File, sortTrainingDepartments } from '@/lib/hr'
 import Link from 'next/link'
 import dayjs from 'dayjs'
 import { TrainingLedgerRecord } from '@/types/hr'
@@ -231,7 +231,8 @@ export default function TrainingLedgerClient({
     } catch {
       try {
         const res = await fetchDepartmentsAction({ page_size: 200 })
-        setDepartments((res.data || []).map((d: any) => d.name))
+        // 接口没取到时退回部门表，顺序仍按培训系统的部门顺序
+        setDepartments(sortTrainingDepartments((res.data || []).map((d: any) => d.name)))
       } catch { /* ignore */ }
     }
   }

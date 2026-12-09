@@ -62,6 +62,10 @@ from app.modules.hr.models import (
 )
 from app.modules.hr.repository import EmployeeRepository
 from app.modules.hr.service import EmployeeService
+from app.modules.hr.training_department_order import (
+    sort_by_training_department,
+    training_department_order_sql,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1214,8 +1218,10 @@ class EmployeeSyncService:
             count_stmt = count_stmt.where(cond)
 
         total = (await self.session.execute(count_stmt)).scalar() or 0
+        # 部门按培训系统的部门顺序分组、同一部门内按工号：名单页、下载名单、花名册共用这个顺序
         stmt = stmt.order_by(
-            TrainingRosterProfile.department, TrainingRosterProfile.employee_number,
+            training_department_order_sql(TrainingRosterProfile.department),
+            TrainingRosterProfile.employee_number,
         ).offset((page - 1) * page_size).limit(page_size)
         profiles = (await self.session.execute(stmt)).scalars().all()
         tags_by_employee = await self._roster_tags([p.employee_number for p in profiles])
@@ -1264,7 +1270,7 @@ class EmployeeSyncService:
     async def training_roster_departments(
         self, *, scoped_departments: set[str] | None = None
     ) -> list[dict[str, Any]]:
-        """培训取人用的部门清单：名单上出现过的体现部门（有非离职人员的），按名称排序。
+        """培训取人用的部门清单：名单上出现过的体现部门（有非离职人员的），按培训顺序排。
 
         培训管理里「选部门带人」的下拉（培训通知、台账新建、资料下载、SOP 培训…）
         都取它而不是部门表：受训名单按名单的体现部门取人，部门表里的部门名在名单上
@@ -1289,7 +1295,9 @@ class EmployeeSyncService:
             .group_by(TrainingRosterProfile.department)
             .order_by(TrainingRosterProfile.department)
         )).all()
-        return [{"department": department, "member_count": count} for department, count in rows]
+        # 顺序用培训系统的部门顺序；不在顺序表里的部门保持名称序排在后面
+        ordered = sort_by_training_department(rows, key=lambda row: row[0])
+        return [{"department": department, "member_count": count} for department, count in ordered]
 
     async def _roster_tags(self, employee_numbers: list[str]) -> dict[str, list[str]]:
         """名单在页人员的分类标签，一次 IN 查询带回（页面不再逐行补查）。
