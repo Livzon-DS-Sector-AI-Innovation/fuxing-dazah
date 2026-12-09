@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation'
 import { Card, Row, Col } from 'antd'
 import {
   TeamOutlined, BookOutlined, BankOutlined, LoginOutlined, LogoutOutlined,
-  FileSearchOutlined, PrinterOutlined, AuditOutlined, SafetyCertificateOutlined,
+  FileSearchOutlined, AuditOutlined, SafetyCertificateOutlined,
   SettingOutlined, TrophyOutlined, ApartmentOutlined,
   FileDoneOutlined, } from '@ant-design/icons'
 
@@ -31,7 +31,6 @@ const modules = [
   { key: 'training', title: '培训管理', desc: '培训计划、课程安排、培训记录等', icon: <BookOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/training', permission: 'hr:training:read' },
   { key: 'performance', title: '绩效考核', desc: '月度绩效考核与项目评分', icon: <TrophyOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/performance', permission: 'hr:performance:read' },
   { key: 'title-judge', title: '职称评审投票', desc: '评委对申报人匿名投票', icon: <AuditOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/title-judge', permission: 'hr:title:judge' },
-  { key: 'printing', title: '资料下载', desc: '花名册、个人培训登记表等文档批量下载', icon: <PrinterOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/printing', permission: 'hr:roster:read' },
   { key: 'settings', title: '系统配置', desc: '数据来源、提醒、业务流程与权限设置', icon: <SettingOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/settings', permission: 'hr:settings:manage' },
 ]
 
