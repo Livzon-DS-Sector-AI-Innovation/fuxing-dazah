@@ -1,12 +1,18 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { App, Modal, Form, Input, Select, DatePicker, Tabs, Button, Space, Divider, Spin } from 'antd'
+// 新增 / 编辑员工表单（弹窗 + 五个分区页签）。员工档案页和入职台账「新建入职」共用，入参不变。
+// 布局按业务填写顺序分区：身份 → 任职 → 个人与证件 → 联系人 → 教育 → 合同与离职。
+// 只重排界面：字段、校验规则、提交口径都不变。
+
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { App, Button, DatePicker, Form, Input, Modal, Select, Spin, Tabs } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
-import dayjs from 'dayjs'
+import dayjs, { type Dayjs } from 'dayjs'
 import { Employee, EmployeeCreateInput, EmployeeUpdateInput } from '@/types/hr'
 import { createEmployee, fetchEmployeesAction, updateEmployee, createPosition } from '@/actions/hr'
 import { useDebouncedCallback, useHrDepartments, useHrPositions } from '@/hooks/hr'
+import styles from './employee/employee.module.css'
 
 interface EmployeeFormProps {
   open: boolean
@@ -15,6 +21,61 @@ interface EmployeeFormProps {
   onSuccess: () => void
 }
 
+type TabKey = 'basic' | 'personal' | 'contact' | 'edu' | 'work'
+
+interface FieldOptions {
+  required?: boolean
+  disabled?: boolean
+  /** 三列网格里占几列（默认 1 列） */
+  span?: 2 | 3
+  placeholder?: string
+  tooltip?: ReactNode
+}
+
+// 各页签下的字段：校验没过时据此切到第一个出错字段所在的页签
+const TAB_FIELDS: Record<TabKey, string[]> = {
+  basic: ['employee_number', 'name', 'gender', 'domain_account', 'department', 'position', 'hire_date', 'duty', 'level', 'report_grade', 'status_category', 'status', 'job_category', 'is_key_position', 'direct_manager_name', 'hr_analysis'],
+  personal: ['native_place', 'ethnicity', 'marital_status', 'household_type', 'birth_year', 'birth_month', 'birth_day', 'id_card', 'id_card_expiry'],
+  contact: ['phone', 'current_address', 'emergency_contact_name', 'emergency_contact_phone', 'emergency_contact_relation'],
+  edu: ['education', 'degree_type', 'classification', 'school', 'major', 'graduation_date', 'graduation_certificate', 'certificates'],
+  work: ['work_start_date', 'transfer_history', 'contract_start_date', 'contract_end_date', 'departure_date', 'departure_reason'],
+}
+
+const FIELD_TAB: Record<string, TabKey> = Object.fromEntries(
+  (Object.keys(TAB_FIELDS) as TabKey[]).flatMap((tab) => TAB_FIELDS[tab].map((field) => [field, tab])),
+)
+
+const DATE_FIELDS = ['hire_date', 'work_start_date', 'departure_date', 'graduation_date', 'contract_start_date', 'contract_end_date']
+
+const option = (value: string) => ({ value, label: value })
+const JOB_CATEGORIES = ['生产', '生产辅助', '职能管理', '研发', '后勤辅助'].map(option)
+const LEVELS = [
+  ...Array.from({ length: 12 }, (_, i) => `S${i + 1}`),
+  ...Array.from({ length: 8 }, (_, i) => `M${i + 1}`),
+].map(option)
+const REPORT_GRADES = ['职业技能岗位', 'S10以上管理', '技术职级', '主操'].map(option)
+const STATUS_CATEGORIES = ['转正员工', '试用期', '实习转试用', '实习生', '退休返聘'].map(option)
+const STATUSES = ['在职', '试用期', '离职', '待审批', '病假', '产假', '产假复岗'].map(option)
+const HR_ANALYSIS = ['生产一线', '技术一线', '研发一线', '职能人员', '生产辅助', '后勤服务'].map(option)
+
+// antd 校验没过时 reject 的是 { errorFields, values, outOfDate }，没有 message
+const errorFieldsOf = (err: unknown): string[] => {
+  if (typeof err !== 'object' || err === null || !('errorFields' in err)) return []
+  const fields = (err as { errorFields?: { name?: (string | number)[] }[] }).errorFields
+  return (Array.isArray(fields) ? fields : []).map((f) => String(f.name?.[0] ?? ''))
+}
+
+/** 表单里的一个分区：小标题 + 三列字段网格 */
+function FormSection({ title, children }: { title?: string; children: ReactNode }) {
+  return (
+    <section className={styles.formSection}>
+      {title && <h3 className={styles.formSectionTitle}>{title}</h3>}
+      <div className={styles.formCols3}>{children}</div>
+    </section>
+  )
+}
+
+const spanClass = (span?: number) => (span === 3 ? styles.formSpan3 : span === 2 ? styles.formSpan2of3 : undefined)
 
 export default function EmployeeForm({ open, employee, onClose, onSuccess }: EmployeeFormProps) {
   const { message } = App.useApp()
@@ -23,6 +84,8 @@ export default function EmployeeForm({ open, employee, onClose, onSuccess }: Emp
   // 部门/职位选项在弹窗打开时才加载（enabled 随 open 切换）
   const { departments } = useHrDepartments({ enabled: open })
   const { positions, refresh: refreshPositions } = useHrPositions({ enabled: open })
+  const [activeTab, setActiveTab] = useState<TabKey>('basic')
+  const [saving, setSaving] = useState(false)
   const [newPosModalOpen, setNewPosModalOpen] = useState(false)
   const [newPosName, setNewPosName] = useState('')
   const [newPosDept, setNewPosDept] = useState('')
@@ -46,18 +109,16 @@ export default function EmployeeForm({ open, employee, onClose, onSuccess }: Emp
   }
   const { run: debouncedSearchManagers } = useDebouncedCallback(searchManagers, 300)
   useEffect(() => {
+    // searchManagers 入口处会同步置 searching（沿用原写法）
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (open) void searchManagers('')
   }, [open])
 
   useEffect(() => {
     if (open) {
       if (employee) {
-        const dateFields = [
-          'hire_date', 'work_start_date', 'departure_date',
-          'graduation_date', 'contract_start_date', 'contract_end_date',
-        ]
-        const values: any = { ...employee }
-        dateFields.forEach((f) => {
+        const values: Record<string, unknown> = { ...employee }
+        DATE_FIELDS.forEach((f) => {
           const val = employee[f as keyof Employee]
           if (val && typeof val === 'string') {
             values[f] = dayjs(val)
@@ -76,16 +137,26 @@ export default function EmployeeForm({ open, employee, onClose, onSuccess }: Emp
     .map((p) => ({ value: p.name, label: p.name }))
 
   const handleSubmit = async () => {
+    let values: Record<string, unknown>
     try {
-      const values = await form.validateFields()
-      const dateFields = [
-        'hire_date', 'work_start_date', 'departure_date',
-        'graduation_date', 'contract_start_date', 'contract_end_date',
-      ]
-      const payload: any = { ...values }
-      dateFields.forEach((f) => {
+      values = await form.validateFields()
+    } catch (err) {
+      // 校验没过：逐项红字已经在表单里，这里把人带到第一个出错的字段——
+      // 弹窗里只有页签内容区滚动，出错的字段可能在折叠线以下，光切页签看不到红字
+      const [firstError] = errorFieldsOf(err)
+      const tab = FIELD_TAB[firstError]
+      if (!tab) return
+      // 先把出错字段所在的页签切过去并立刻渲染，再滚过去、把焦点交给它：页签还没显示出来时滚不动
+      flushSync(() => setActiveTab(tab))
+      form.scrollToField(firstError, { focus: true, block: 'center', scrollMode: 'if-needed' })
+      return
+    }
+    setSaving(true)
+    try {
+      const payload: Record<string, unknown> = { ...values }
+      DATE_FIELDS.forEach((f) => {
         if (values[f]) {
-          payload[f] = values[f].format('YYYY-MM-DD')
+          payload[f] = (values[f] as Dayjs).format('YYYY-MM-DD')
         }
       })
 
@@ -93,212 +164,226 @@ export default function EmployeeForm({ open, employee, onClose, onSuccess }: Emp
         await updateEmployee(employee.id, payload as EmployeeUpdateInput)
         message.success('员工更新成功')
       } else {
-        await createEmployee(payload as EmployeeCreateInput)
+        await createEmployee(payload as unknown as EmployeeCreateInput)
         message.success('员工创建成功')
       }
 
       form.resetFields()
       onSuccess()
       onClose()
-    } catch (err: any) {
-      message.error(err.message || '操作失败')
+    } catch (err: unknown) {
+      message.error(err instanceof Error && err.message ? err.message : '操作失败')
+    } finally {
+      setSaving(false)
     }
   }
 
-  const departmentOptions = departments.map((d) => ({ value: d.name, label: d.name }))
-
-  const commonInput = (name: string, label: string, required?: boolean, rest?: any, disabled = false) => (
-    <Form.Item name={name} label={label} rules={required ? [{ required: true, message: `请输入${label}` }] : undefined} {...rest}>
-      <Input placeholder={`请输入${label}`} autoComplete="off" disabled={disabled} />
+  const textItem = (name: string, label: string, opts?: FieldOptions) => (
+    <Form.Item
+      name={name}
+      label={label}
+      className={spanClass(opts?.span)}
+      tooltip={opts?.tooltip}
+      rules={opts?.required ? [{ required: true, message: `请输入${label}` }] : undefined}
+    >
+      <Input placeholder={opts?.placeholder ?? `请输入${label}`} autoComplete="off" disabled={opts?.disabled} />
     </Form.Item>
   )
 
-  const commonSelect = (name: string, label: string, options: { value: string; label: string }[], required?: boolean, showSearch?: boolean, disabled = false) => (
-    <Form.Item name={name} label={label} rules={required ? [{ required: true, message: `请选择${label}` }] : undefined}>
-      <Select placeholder={`请选择${label}`} allowClear showSearch={showSearch} disabled={disabled} options={options}
-        filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())} />
+  const selectItem = (
+    name: string,
+    label: string,
+    options: { value: string | boolean; label: string }[],
+    opts?: FieldOptions & { remote?: boolean },
+  ) => (
+    <Form.Item
+      name={name}
+      label={label}
+      className={spanClass(opts?.span)}
+      tooltip={opts?.tooltip}
+      rules={opts?.required ? [{ required: true, message: `请选择${label}` }] : undefined}
+    >
+      <Select
+        placeholder={opts?.placeholder ?? (opts?.remote ? '搜索在职员工（姓名/工号）' : `请选择${label}`)}
+        allowClear
+        showSearch
+        filterOption={opts?.remote ? false : undefined}
+        optionFilterProp={opts?.remote ? undefined : 'label'}
+        onSearch={opts?.remote ? debouncedSearchManagers : undefined}
+        notFoundContent={opts?.remote && managerSearching ? <Spin size="small" /> : null}
+        disabled={opts?.disabled}
+        options={options}
+      />
     </Form.Item>
   )
 
   const dateItem = (name: string, label: string, required?: boolean) => (
     <Form.Item name={name} label={label} rules={required ? [{ required: true, message: `请选择${label}` }] : undefined}>
-      <DatePicker className="w-full" placeholder={`请选择${label}`} />
+      <DatePicker className="w-full" placeholder="请选择日期" />
     </Form.Item>
   )
+
+  const departmentOptions = departments.map((d) => ({ value: d.name, label: d.name }))
 
   return (
     <Modal
       title={isEdit ? '编辑员工' : '新增员工'}
       open={open}
-      onOk={handleSubmit}
       onCancel={onClose}
-      okText="保存"
-      cancelText="取消"
       width={860}
+      // 关上后回到第一页：弹窗常驻挂载，否则下次打开还停在上次看的页签
+      afterOpenChange={(o) => { if (!o) setActiveTab('basic') }}
+      footer={(
+        <div className="flex justify-end gap-2">
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" loading={saving} onClick={handleSubmit}>保存</Button>
+        </div>
+      )}
     >
-      <Form form={form} layout="vertical" className="mt-4" autoComplete="off">
-        <Tabs defaultActiveKey="basic" items={[
-          { key: 'basic', label: '基本信息', children: (
-            <div className="grid grid-cols-3 gap-4">
-              {commonInput('employee_number', '工号', true, undefined, isEdit)}
-              {commonInput('name', '姓名', true, undefined, isEdit)}
-              {commonSelect('department', '部门', departmentOptions, true)}
-              <Form.Item name="position" label="岗位" rules={[{ required: true, message: '请选择岗位' }]}>
-                <Select placeholder="请选择岗位" allowClear showSearch
-                  filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())}
-                  options={positionOptions}
-                  dropdownRender={(menu) => (
-                    <>
-                      {menu}
-                      <Divider style={{ margin: '8px 0' }} />
-                      <Button type="link" icon={<PlusOutlined />} style={{ width: '100%', textAlign: 'left' }}
-                        onClick={async () => {
-                          const dept = form.getFieldValue('department')
-                          if (!dept) { message.warning('请先选择部门'); return }
-                          setNewPosDept(dept)
-                          setNewPosName('')
-                          setNewPosModalOpen(true)
-                        }}>
-                        新建职位
-                      </Button>
-                    </>
-                  )} />
-              </Form.Item>
-              {commonInput('duty', '职务')}
-              {commonSelect('job_category', '职能分类', [
-                { value: '生产', label: '生产' },
-                { value: '生产辅助', label: '生产辅助' },
-                { value: '职能管理', label: '职能管理' },
-                { value: '研发', label: '研发' },
-                { value: '后勤辅助', label: '后勤辅助' },
-              ])}
-              {commonSelect('level', '职级', [
-                ...Array.from({length:12}, (_,i) => ({ value: `S${i+1}`, label: `S${i+1}` })),
-                ...Array.from({length:8}, (_,i) => ({ value: `M${i+1}`, label: `M${i+1}` })),
-              ])}
-              {commonSelect('report_grade', '岗位职级', [
-                { value: '职业技能岗位', label: '职业技能岗位' },
-                { value: 'S10以上管理', label: 'S10以上管理' },
-                { value: '技术职级', label: '技术职级' },
-                { value: '主操', label: '主操' },
-              ])}
-              {commonSelect('status_category', '员工性质', [
-                { value: '转正员工', label: '转正员工' },
-                { value: '试用期', label: '试用期' },
-                { value: '实习转试用', label: '实习转试用' },
-                { value: '实习生', label: '实习生' },
-                { value: '退休返聘', label: '退休返聘' },
-              ])}
-              {commonSelect('gender', '性别', [
-                { value: '男', label: '男' }, { value: '女', label: '女' },
-              ], undefined, undefined, isEdit)}
-              {commonSelect('status', '状态', [
-                { value: '在职', label: '在职' }, { value: '试用期', label: '试用期' },
-                { value: '离职', label: '离职' }, { value: '待审批', label: '待审批' },
-                { value: '病假', label: '病假' }, { value: '产假', label: '产假' },
-                { value: '产假复岗', label: '产假复岗' },
-              ], true)}
-              {dateItem('hire_date', '入职日期', true)}
-              <Form.Item name="is_key_position" label="是否重点岗位"
-                tooltip="重点岗位：试用期 6 个月（一般 3 个月）、入职满 60 天安全考试、应交证件追加">
-                <Select allowClear placeholder="请选择" options={[
-                  { value: true, label: '是（重点岗位）' },
-                  { value: false, label: '否' },
-                ]} />
-              </Form.Item>
-              <Form.Item name="direct_manager_name" label="直属上级"
-                tooltip="转正评估第一级审批人（从在职员工中搜索选择；通常由飞书源表同步）">
-                <Select showSearch allowClear placeholder="搜索在职员工（姓名/工号）"
-                  filterOption={false} onSearch={debouncedSearchManagers}
-                  notFoundContent={managerSearching ? <Spin size="small" /> : null}
-                  options={managerOptions} />
-              </Form.Item>
-              {commonInput('domain_account', '域账号')}
-              {commonSelect('hr_analysis', '人力资源分析', [
-                { value: '生产一线', label: '生产一线' },
-                { value: '技术一线', label: '技术一线' },
-                { value: '研发一线', label: '研发一线' },
-                { value: '职能人员', label: '职能人员' },
-                { value: '生产辅助', label: '生产辅助' },
-                { value: '后勤服务', label: '后勤服务' },
-              ])}
-            </div>
-          )},
-          { key: 'personal', label: '个人信息', children: (
-            <div className="grid grid-cols-3 gap-4">
-              {commonInput('native_place', '籍贯')}
-              {commonInput('ethnicity', '民族')}
-              {commonSelect('marital_status', '婚姻状况', [
-                { value: '未婚', label: '未婚' }, { value: '已婚', label: '已婚' },
-                { value: '离异', label: '离异' }, { value: '丧偶', label: '丧偶' },
-              ])}
-              {commonSelect('household_type', '户口类型', [
-                { value: '城镇', label: '城镇' }, { value: '农村', label: '农村' },
-              ])}
-              <Form.Item name="birth_year" label="出生年份">
-                <Input type="number" placeholder="如: 1990" />
-              </Form.Item>
-              <Form.Item name="birth_month" label="出生月份">
-                <Input type="number" placeholder="如: 5" />
-              </Form.Item>
-              <Form.Item name="birth_day" label="出生日期">
-                <Input type="number" placeholder="如: 15" />
-              </Form.Item>
-              {commonInput('id_card', '身份证号', undefined, undefined, isEdit)}
-              {commonInput('id_card_expiry', '身份证有效期')}
-            </div>
-          )},
-          { key: 'contact', label: '联系信息', children: (
-            <div className="grid grid-cols-2 gap-4">
-              {commonInput('phone', '联系电话')}
-              {commonInput('current_address', '居住地址')}
-              {commonInput('emergency_contact_name', '紧急联系人-姓名')}
-              {commonInput('emergency_contact_phone', '紧急联系人-联系电话')}
-              {commonInput('emergency_contact_relation', '紧急联系人-关系')}
-            </div>
-          )},
-          { key: 'edu', label: '教育信息', children: (
-            <div className="grid grid-cols-3 gap-4">
-              {commonSelect('education', '学历', [
-                { value: '博士', label: '博士' }, { value: '硕士', label: '硕士' },
-                { value: '本科', label: '本科' }, { value: '大专', label: '大专' },
-                { value: '中专', label: '中专' }, { value: '中专/中技', label: '中专/中技' },
-                { value: '高中', label: '高中' }, { value: '初中', label: '初中' },
-                { value: '其他', label: '其他' },
-              ])}
-              {commonInput('degree_type', '学位类型')}
-              {commonSelect('classification', '学习形式', [
-                { value: '全日制', label: '全日制' }, { value: '非全日制', label: '非全日制' },
-              ])}
-              {commonInput('school', '毕业院校')}
-              {commonInput('major', '专业')}
-              {dateItem('graduation_date', '毕业时间')}
-              {commonInput('graduation_certificate', '毕业证书')}
-              {commonInput('certificates', '证书')}
-            </div>
-          )},
-          { key: 'work', label: '工作与合同', children: (
-            <div className="grid grid-cols-2 gap-4">
-              {dateItem('work_start_date', '参加工作时间')}
-              {dateItem('hire_date', '入职日期', true)}
-              {dateItem('departure_date', '离职日期')}
-              {commonSelect('departure_reason', '离职原因', [
-                { value: '个人原因', label: '个人原因' },
-                { value: '实习结束', label: '实习结束' },
-                { value: '退休', label: '退休' },
-                { value: '退休返聘到期', label: '退休返聘到期' },
-                { value: '调合成公司', label: '调合成公司' },
-                { value: '其他', label: '其他' },
-              ])}
-              {commonInput('transfer_history', '任命与岗位调动')}
-              {dateItem('contract_start_date', '合同开始日期')}
-              {dateItem('contract_end_date', '合同结束日期')}
-            </div>
-          )},
-        ]} />
+      <Form form={form} layout="vertical" autoComplete="off">
+        <Tabs
+          className={styles.formTabs}
+          activeKey={activeTab}
+          onChange={(key) => setActiveTab(key as TabKey)}
+          items={[
+            { key: 'basic', label: '基本信息', children: (
+              <>
+                <FormSection title="身份">
+                  {textItem('employee_number', '工号', { required: true, disabled: isEdit })}
+                  {textItem('name', '姓名', { required: true, disabled: isEdit })}
+                  {selectItem('gender', '性别', [{ value: '男', label: '男' }, { value: '女', label: '女' }], { disabled: isEdit })}
+                  {textItem('domain_account', '域账号')}
+                </FormSection>
+                <FormSection title="任职信息">
+                  {selectItem('department', '部门', departmentOptions, { required: true })}
+                  <Form.Item name="position" label="岗位" rules={[{ required: true, message: '请选择岗位' }]}>
+                    <Select
+                      placeholder="请选择岗位"
+                      allowClear
+                      showSearch
+                      optionFilterProp="label"
+                      options={positionOptions}
+                      popupRender={(menu) => (
+                        <>
+                          {menu}
+                          <Button
+                            type="link"
+                            icon={<PlusOutlined />}
+                            className={styles.popupAction}
+                            onClick={() => {
+                              const dept = form.getFieldValue('department')
+                              if (!dept) { message.warning('请先选择部门'); return }
+                              setNewPosDept(dept)
+                              setNewPosName('')
+                              setNewPosModalOpen(true)
+                            }}
+                          >
+                            新建职位
+                          </Button>
+                        </>
+                      )}
+                    />
+                  </Form.Item>
+                  {dateItem('hire_date', '入职日期', true)}
+                  {textItem('duty', '职务')}
+                  {selectItem('level', '职级', LEVELS)}
+                  {selectItem('report_grade', '岗位职级', REPORT_GRADES)}
+                  {selectItem('status_category', '员工性质', STATUS_CATEGORIES)}
+                  {selectItem('status', '状态', STATUSES, { required: true })}
+                  {selectItem('job_category', '职能分类', JOB_CATEGORIES)}
+                  {selectItem('is_key_position', '是否重点岗位', [
+                    { value: true, label: '是（重点岗位）' },
+                    { value: false, label: '否' },
+                  ], { tooltip: '重点岗位：试用期 6 个月（一般 3 个月）、入职满 60 天安全考试、应交证件追加' })}
+                  {selectItem('direct_manager_name', '直属上级', managerOptions, {
+                    remote: true,
+                    tooltip: '转正评估第一级审批人（从在职员工中搜索选择；通常由飞书源表同步）',
+                  })}
+                  {selectItem('hr_analysis', '人力资源分析', HR_ANALYSIS)}
+                </FormSection>
+              </>
+            )},
+            { key: 'personal', label: '个人信息', children: (
+              <>
+                <FormSection title="个人情况">
+                  {textItem('native_place', '籍贯')}
+                  {textItem('ethnicity', '民族')}
+                  {selectItem('marital_status', '婚姻状况', ['未婚', '已婚', '离异', '丧偶'].map(option))}
+                  {selectItem('household_type', '户口类型', ['城镇', '农村'].map(option))}
+                  {/* 出生年 / 月 / 日是源表的三个字段，表单里合成一格填 */}
+                  <Form.Item label="出生日期">
+                    <div className={styles.dateParts}>
+                      <Form.Item name="birth_year" noStyle>
+                        <Input type="number" placeholder="年" aria-label="出生年份" />
+                      </Form.Item>
+                      <span className={styles.datePartsUnit}>年</span>
+                      <Form.Item name="birth_month" noStyle>
+                        <Input type="number" placeholder="月" aria-label="出生月份" />
+                      </Form.Item>
+                      <span className={styles.datePartsUnit}>月</span>
+                      <Form.Item name="birth_day" noStyle>
+                        <Input type="number" placeholder="日" aria-label="出生日期" />
+                      </Form.Item>
+                      <span className={styles.datePartsUnit}>日</span>
+                    </div>
+                  </Form.Item>
+                </FormSection>
+                <FormSection title="身份证">
+                  {textItem('id_card', '身份证号', { disabled: isEdit, span: 2 })}
+                  {textItem('id_card_expiry', '身份证有效期')}
+                </FormSection>
+              </>
+            )},
+            { key: 'contact', label: '联系信息', children: (
+              <>
+                <FormSection title="本人">
+                  {textItem('phone', '联系电话')}
+                  {textItem('current_address', '居住地址', { span: 2 })}
+                </FormSection>
+                <FormSection title="紧急联系人">
+                  {textItem('emergency_contact_name', '姓名')}
+                  {textItem('emergency_contact_phone', '联系电话')}
+                  {textItem('emergency_contact_relation', '关系')}
+                </FormSection>
+              </>
+            )},
+            { key: 'edu', label: '教育信息', children: (
+              <FormSection>
+                {selectItem('education', '学历', ['博士', '硕士', '本科', '大专', '中专', '中专/中技', '高中', '初中', '其他'].map(option))}
+                {textItem('degree_type', '学位类型')}
+                {selectItem('classification', '学习形式', ['全日制', '非全日制'].map(option))}
+                {textItem('school', '毕业院校')}
+                {textItem('major', '专业')}
+                {dateItem('graduation_date', '毕业时间')}
+                {textItem('graduation_certificate', '毕业证书', { span: 2 })}
+                {textItem('certificates', '证书', { span: 3 })}
+              </FormSection>
+            )},
+            { key: 'work', label: '工作与合同', children: (
+              <>
+                <FormSection title="工作经历">
+                  {dateItem('work_start_date', '参加工作时间')}
+                  {textItem('transfer_history', '任命与岗位调动', { span: 2 })}
+                </FormSection>
+                <FormSection title="劳动合同">
+                  {dateItem('contract_start_date', '合同开始日期')}
+                  {dateItem('contract_end_date', '合同结束日期')}
+                </FormSection>
+                <FormSection title="离职信息">
+                  {dateItem('departure_date', '离职日期')}
+                  {selectItem('departure_reason', '离职原因', ['个人原因', '实习结束', '退休', '退休返聘到期', '调合成公司', '其他'].map(option))}
+                </FormSection>
+              </>
+            )},
+          ]}
+        />
       </Form>
 
-      <Modal title="新建职位" open={newPosModalOpen} onCancel={() => setNewPosModalOpen(false)}
+      <Modal
+        title="新建职位"
+        open={newPosModalOpen}
+        onCancel={() => setNewPosModalOpen(false)}
+        okText="创建"
         onOk={async () => {
           if (!newPosName.trim()) { message.warning('请输入职位名称'); return }
           try {
@@ -308,11 +393,17 @@ export default function EmployeeForm({ open, employee, onClose, onSuccess }: Emp
             await refreshPositions()
             form.setFieldValue('position', newPosName.trim())
           } catch (err) { message.error((err as Error)?.message || '创建失败') }
-        }} okText="创建">
-        <div className="mt-4 space-y-3">
-          <div><strong>部门：</strong>{newPosDept}</div>
-          <Input placeholder="输入职位名称" value={newPosName}
-            onChange={e => setNewPosName(e.target.value)} />
+        }}
+      >
+        <div className="mt-4">
+          <div className="mb-2 text-[13px] text-[var(--color-steel)]">
+            部门：<span className="font-medium text-[var(--color-ink)]">{newPosDept}</span>
+          </div>
+          <Input
+            placeholder="输入职位名称"
+            value={newPosName}
+            onChange={(e) => setNewPosName(e.target.value)}
+          />
         </div>
       </Modal>
     </Modal>

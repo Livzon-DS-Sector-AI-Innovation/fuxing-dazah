@@ -1,0 +1,840 @@
+/* 劳动合同界面共用样式：在职台账 / 电子档案库 / 详情抽屉 / 归档面板 / 离职合同台账。
+   颜色只用 globals.css 的设计 token；压在浅色底上的强调文字（警示 / 风险 / 完成）直接用语义色
+   对比度不够（3.2~4.3:1），用 color-mix 往墨色里压一档，都在 6:1 以上。 */
+
+/* ===== 语义标签 =====
+   全页统一「只有要关注的状态才上色」：生效中、未归档是常态，用中性色。 */
+.tag {
+  margin-inline-end: 0;
+}
+
+.tag.tagNeutral {
+  color: var(--color-slate);
+  background: var(--color-tint-gray);
+}
+
+.tag.tagProgress {
+  color: var(--color-primary-deep);
+  background: var(--color-tint-lavender);
+}
+
+.tag.tagWarning {
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+  background: var(--color-tint-peach);
+}
+
+.tag.tagRisk {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.tag.tagDone {
+  color: color-mix(in srgb, var(--color-success-deep) 85%, var(--color-ink));
+  background: var(--color-tint-mint);
+}
+
+.tag.tagHistory {
+  color: var(--color-steel);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-hairline);
+}
+
+/* ===== 续签流程导轨（在职台账顶部）===== */
+
+.rail {
+  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+  background: var(--color-canvas);
+}
+
+/* 左侧汇总：需要处理的总数，点了回到「全部待办」 */
+.railSummary {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 104px;
+  padding: 4px 12px 4px 10px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--color-steel);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.railSummary:hover,
+.railSummaryActive {
+  background: var(--color-surface);
+}
+
+.railSummaryActive {
+  border-left-color: var(--color-ink);
+  color: var(--color-ink);
+}
+
+.railSummaryCount {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.railSummaryUnit {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-steel);
+}
+
+.railSummaryLabel {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.railFlow {
+  display: flex;
+  flex: 1 1 540px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.railNodes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 0;
+}
+
+/* 节点之间的连线：五个环节是一条办理流水线，不是一个一个独立的筛选 */
+.railLink {
+  flex: none;
+  width: 16px;
+  height: 1px;
+  background: var(--color-hairline-strong);
+}
+
+.railNode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-full);
+  background: var(--color-canvas);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--color-slate);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.railNode:hover {
+  border-color: var(--color-hairline-strong);
+  color: var(--color-ink);
+}
+
+.railNodeCount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+}
+
+.railNodeZero .railNodeCount {
+  color: var(--color-stone);
+}
+
+/* 选中某个环节后，其余环节退后 */
+.railFocused .railNode:not(.railNodeActive) {
+  border-color: var(--color-hairline-soft);
+  color: var(--color-steel);
+}
+
+/* 选中态沿用 DESIGN.md 的 pill-tab-active；不靠颜色单独区分，连线同时变实 */
+.railNodeActive,
+.railNodeActive:hover {
+  border-color: var(--color-ink-deep);
+  background: var(--color-ink-deep);
+  color: var(--color-on-dark);
+}
+
+.railNodeActive .railNodeCount {
+  color: var(--color-on-dark);
+}
+
+/* 到期未续签：异常分支，有存量时用警示色提示 */
+.railNodeRisk:not(.railNodeActive) {
+  border-color: transparent;
+  background: var(--color-tint-peach);
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+}
+
+.railNodeRisk:not(.railNodeActive) .railNodeCount {
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+}
+
+.railNodeRisk.railNodeZero:not(.railNodeActive) .railNodeCount {
+  color: var(--color-stone);
+}
+
+.railDivider {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 8px;
+  background: var(--color-hairline);
+}
+
+.railHint {
+  margin: 0;
+  padding-left: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.railAll {
+  flex: none;
+  height: 32px;
+  margin-left: auto;
+  padding: 0 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-full);
+  background: var(--color-canvas);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--color-slate);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.railAll:hover {
+  border-color: var(--color-hairline-strong);
+  color: var(--color-ink);
+}
+
+.railAllActive,
+.railAllActive:hover {
+  border-color: var(--color-ink-deep);
+  background: var(--color-ink-deep);
+  color: var(--color-on-dark);
+}
+
+/* 导轨放不下时先去掉连线，让五个环节排成一行 */
+@container (width < 900px) {
+  .railLink {
+    display: none;
+  }
+}
+
+/* ===== 筛选工具行 ===== */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.toolbarActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.toolbarNote {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+/* 分段筛选里的数量（未归档 / 已归档 / 全部） */
+.segCount {
+  margin-left: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ===== 表格单元格 ===== */
+
+.cellStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px 0;
+}
+
+.cellLine {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.cellMain {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.cellCode,
+.cellSub {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.cellCode {
+  font-variant-numeric: tabular-nums;
+}
+
+.cellSub {
+  display: block;
+  align-self: stretch;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 文件名：自动生成的「工号_姓名_第N次_起止」很长，放不下时省略 */
+.fileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 到期未续签的「已到期 N 个月」：状态标签已经提示了风险，时长只作普通文字 */
+.cellNote {
+  font-size: 12px;
+  color: var(--color-steel);
+  font-variant-numeric: tabular-nums;
+}
+
+.cellNum {
+  font-variant-numeric: tabular-nums;
+}
+
+.cellMuted {
+  color: var(--color-steel);
+}
+
+/* 员工姓名：点开合同详情 */
+.nameButton {
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  font: inherit;
+  font-weight: 500;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+
+.nameButton:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.rowAction {
+  height: auto;
+  padding: 0;
+  font-weight: 500;
+}
+
+/* 表头吸顶：吸顶的表头要能离开表格自己的盒子，全局的 overflow: hidden 得放开，
+   圆角改由表头首尾两格自己画 */
+/* 吸顶的表头盖在滚动的行上：用 DESIGN.md 的第二级阴影（卡片）分出层次 */
+.table :global(.ant-table-sticky-holder) {
+  box-shadow: 0 4px 12px rgba(15, 15, 15, 0.08);
+}
+.table :global(.ant-table) {
+  overflow: visible;
+}
+
+/* 展开行的内容层：rc-table 按整表宽度给它写死宽度，没扣单元格内边距，行一展开就多出几像素的横向滚动。
+   改回自适应：这一格本来就跨满所有列，宽度跟着表格走 */
+.table :global(.ant-table-expanded-row-fixed) {
+  width: auto !important;
+}
+
+.table :global(.ant-table-thead > tr > th:first-child) {
+  border-start-start-radius: var(--rounded-lg);
+}
+
+.table :global(.ant-table-thead > tr > th:last-child) {
+  border-start-end-radius: var(--rounded-lg);
+}
+
+/* 当前正在看的那份合同（历次合同表） */
+.historyTable :global(.ant-table-row-current) > td {
+  background: var(--color-primary-bg);
+}
+
+/* ===== 归档进度（电子档案库顶部）===== */
+
+.progressCard {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+  gap: 8px 24px;
+  align-items: center;
+  padding: 14px 16px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+  background: var(--color-canvas);
+}
+
+.progressHead {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.progressTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.progressNote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.progressRows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.progressRow {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 132px;
+  align-items: center;
+  gap: 12px;
+}
+
+.progressLabel {
+  font-size: 13px;
+  color: var(--color-slate);
+}
+
+.progressValue {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--color-ink);
+}
+
+.progressPercent {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+/* ===== 合同详情抽屉 ===== */
+
+.drawerTitle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.drawerNameRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.drawerName {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-ink);
+}
+
+.drawerMeta {
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.drawerBody {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 8px;
+}
+
+/* 「下一步」办理面板：抽屉里唯一带底色的区块 */
+.actionPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border-left: 3px solid var(--color-primary);
+  border-radius: var(--rounded-md);
+  background: color-mix(in srgb, var(--color-tint-lavender) 40%, var(--color-canvas));
+}
+
+.actionPanelRisk {
+  border-left-color: var(--color-warning);
+  background: color-mix(in srgb, var(--color-tint-peach) 55%, var(--color-canvas));
+}
+
+.actionPanelHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.actionPanelKicker {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-slate);
+}
+
+.actionPanelTitle {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-ink);
+}
+
+.actionPanelHint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-charcoal);
+}
+
+.actionPanelBody {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.steps {
+  padding: 6px 4px 0;
+}
+
+.stepTitle {
+  font-size: 13px !important;
+  line-height: 1.4 !important;
+}
+
+.stepContent {
+  font-size: 12px !important;
+  line-height: 1.45 !important;
+  color: var(--color-steel) !important;
+}
+
+/* 合同信息 */
+.facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 20px;
+  margin: 0;
+  padding: 16px;
+  border-radius: var(--rounded-lg);
+  background: var(--color-surface);
+}
+
+.fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.factWide {
+  grid-column: span 2;
+}
+
+.factFull {
+  grid-column: 1 / -1;
+}
+
+.factLabel {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.factValue {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.sectionTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.sectionMeta {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.sectionActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.noticeList {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+}
+
+.noticeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.noticeRow + .noticeRow {
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.noticeTime {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-steel);
+}
+
+.noticeKind {
+  flex: none;
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.noticeWho {
+  flex: 1 1 80px;
+  min-width: 0;
+  color: var(--color-slate);
+}
+
+.noticeError {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--color-error);
+}
+
+/* ===== 电子档案 ===== */
+
+.archiveHint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-slate);
+}
+
+.disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--color-steel);
+  cursor: pointer;
+}
+
+.disclosure:hover {
+  color: var(--color-ink);
+}
+
+.previewBody {
+  height: calc(100vh - 110px);
+}
+
+/* ===== 弹窗内的说明块 ===== */
+
+.modalNote {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-slate);
+}
+
+.factStrip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+}
+
+/* ===== 批量挂接 ===== */
+
+.importSteps {
+  padding: 0 4px 16px;
+}
+
+.importGuide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--color-charcoal);
+}
+
+.importGuide code {
+  padding: 1px 6px;
+  border-radius: var(--rounded-xs);
+  background: var(--color-tint-gray);
+  font-size: 12.5px;
+  color: var(--color-ink);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--rounded-full);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.chipNeutral {
+  color: var(--color-slate);
+  background: var(--color-tint-gray);
+}
+
+.chipDone {
+  color: var(--color-success-deep);
+  background: var(--color-tint-mint);
+}
+
+.chipWarning {
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+  background: var(--color-tint-peach);
+}
+
+.chipRisk {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.chipProgress {
+  color: var(--color-primary-deep);
+  background: var(--color-tint-lavender);
+}
+
+.chipCount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .railSummary,
+  .railNode,
+  .railAll {
+    transition: none;
+  }
+}
+
+/* ===== 离职合同台账 ===== */
+
+/* 「材料与手续」格：三样材料各占一列，标签在上、状态在下 */
+.materials {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 3px 0;
+}
+
+.material {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.materialLabel {
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--color-steel);
+}
+
+/* 表格展开行里的内容：从展开箭头右侧起排，与上一行的文字对齐；
+   展开行自带浅底，事实清单不再套一层底色 */
+.expandBody {
+  padding: 6px 8px 2px 48px;
+}
+
+.expandBody .facts {
+  padding: 8px 0;
+  background: transparent;
+}

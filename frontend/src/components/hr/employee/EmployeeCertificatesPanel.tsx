@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { App, Alert, Button, DatePicker, Drawer, Empty, Form, Input, Modal, Select, Spin, Switch, Tag, Upload } from 'antd'
+import { App, Alert, Button, DatePicker, Drawer, Empty, Form, Input, Modal, Spin, Switch, Tag, Upload } from 'antd'
 import { EyeOutlined, HistoryOutlined, PlusOutlined, UploadOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
@@ -22,12 +22,21 @@ import {
 } from '@/actions/hr'
 import { usePermission } from '@/hooks/usePermission'
 import { downloadBase64File, base64ToObjectUrl } from '@/lib/hr/download'
+import styles from './employee.module.css'
 
 const DAY = 24 * 60 * 60 * 1000
 
 function fmtSize(size: number): string {
   if (size > 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)}MB`
   return `${Math.max(1, Math.round(size / 1024))}KB`
+}
+
+/** 有效期文字的配色：已过期标红，30 天内到期标橙，其余不强调 */
+function expiryClass(cert: NonNullable<CertificateCategoryView['current']>): string {
+  if (cert.is_permanent || !cert.expiry_date) return ''
+  const left = Math.ceil((new Date(cert.expiry_date).getTime() - Date.now()) / DAY)
+  if (left < 0) return styles.certExpired
+  return left <= 30 ? styles.certExpiring : ''
 }
 
 function expiryTag(cert: NonNullable<CertificateCategoryView['current']>): string {
@@ -72,7 +81,11 @@ export default function EmployeeCertificatesPanel({ employeeId }: { employeeId: 
     }
   }, [employeeId, msg])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    // 加载函数入口处会同步置 loading（存量写法），不在 effect 里触发级联渲染的写法见 useInfoCollections
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void load()
+  }, [load])
 
   useEffect(() => () => {
     if (previewInfo) window.URL.revokeObjectURL(previewInfo.url)
@@ -196,91 +209,92 @@ export default function EmployeeCertificatesPanel({ employeeId }: { employeeId: 
     })
   }
 
-  if (loading) return <div className="text-center py-8"><Spin /></div>
-  if (!view) return <Empty description="未加载到证件档案" className="py-6" />
+  if (loading) return <div className="py-8 text-center"><Spin /></div>
+  if (!view) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="未加载到证件档案" style={{ padding: '24px 0' }} />
 
   const missingSet = new Set(view.missing.map(m => m.category))
 
   return (
-    <div className="space-y-3">
+    <div>
+      {/* antd 组件上的 Tailwind 间距类不生效（组件自带的 margin: 0 优先级更高），间距走 style */}
       {view.missing.length > 0 && (
-        <div className="rounded-md border border-orange-300 bg-orange-50 px-3 py-2 text-[13px] text-orange-700">
-          待补交 {view.missing.length} 项：
-          {view.missing.map(m => (
-            <Tag key={m.category} color="orange" style={{ marginInlineStart: 8 }}>{m.label}</Tag>
-          ))}
-          <span className="text-xs text-orange-500 ml-1">（应交清单按{view.employee.is_key_position ? '重点岗位' : '一般岗位'}口径计算）</span>
-        </div>
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          title={`待补交 ${view.missing.length} 项：${view.missing.map(m => m.label).join('、')}`}
+          description={`应交清单按${view.employee.is_key_position ? '重点岗位' : '一般岗位'}口径计算。`}
+        />
       )}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-        {view.categories.map(cat => (
-          <div key={cat.category}
-            className={`rounded-md border p-3 ${missingSet.has(cat.category) ? 'border-dashed border-orange-300' : 'border-[var(--color-hairline)]'}`}>
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <b className="text-[14px]">{cat.label}</b>
-                {cat.required && <Tag style={{ margin: 0 }}>应交</Tag>}
-                {missingSet.has(cat.category) && <Tag color="orange" style={{ margin: 0 }}>待补交</Tag>}
-              </div>
-              {canManage && (
-                <Button size="small" icon={cat.current
-                  ? <HistoryOutlined /> : <PlusOutlined />}
-                  onClick={() => openUpload(cat)}>
-                  {cat.current ? '换证/补交新版本' : '上传'}
-                </Button>
-              )}
-            </div>
-            {cat.current ? (
-              <div className="text-[13px] space-y-1">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="text-gray-700">{cat.current.certificate_name || '（未填证件名称）'}</span>
-                  <Tag color="blue" style={{ margin: 0 }}>v{cat.current.version_no} 当前版</Tag>
-                  <span className="text-gray-500">{expiryTag(cat.current)}</span>
-                  {cat.current.certificate_no && (
-                    <span className="text-gray-400 font-mono text-xs">证号 {cat.current.certificate_no}</span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
-                  {cat.current.issue_date && <span>发证 {cat.current.issue_date}</span>}
-                  {cat.current.expiry_date && <span>有效期至 {cat.current.expiry_date}</span>}
-                  <span>{cat.current.filename} · {fmtSize(cat.current.size)}</span>
-                </div>
-                <div className="flex items-center gap-2 pt-1">
-                  <Button size="small" icon={<EyeOutlined />}
-                    onClick={() => handlePreview(cat.current!.id, cat.current!.content_type, cat.current!.filename)}>
-                    查看
-                  </Button>
-                  <Button size="small" onClick={() => handleDownload(cat.current!.id, cat.current!.filename)}>下载</Button>
-                  {canManage && <Button size="small" type="text" onClick={() => openEditModal(cat.current!)}>更正要素</Button>}
-                  {canManage && <Button size="small" type="text" danger onClick={() => handleDelete(cat.current!)}>删除</Button>}
-                </div>
-                {cat.history.length > 0 && (
-                  <div className="pt-1">
-                    <Button size="small" type="link" className="!px-0"
-                      onClick={() => setExpanded(p => ({ ...p, [cat.category]: !p[cat.category] }))}>
-                      历史版本（{cat.history.length}）{expanded[cat.category] ? '收起' : '展开'}
+      <div className={styles.certGrid}>
+        {view.categories.map(cat => {
+          const missing = missingSet.has(cat.category)
+          const cur = cat.current
+          return (
+            <div key={cat.category} className={missing ? `${styles.certCard} ${styles.certCardMissing}` : styles.certCard}>
+              <div className={styles.certHead}>
+                <span className={styles.certTitle}>{cat.label}</span>
+                {cat.required && <Tag className="!mr-0">应交</Tag>}
+                {missing && <Tag color="orange" className="!mr-0">待补交</Tag>}
+                {canManage && (
+                  <div className={styles.certHeadActions}>
+                    <Button size="small" icon={cur ? <HistoryOutlined /> : <PlusOutlined />} onClick={() => openUpload(cat)}>
+                      {cur ? '换证 / 补交新版本' : '上传'}
                     </Button>
-                    {expanded[cat.category] && (
-                      <div className="space-y-1 pt-1">
-                        {cat.history.map(h => (
-                          <div key={h.id} className="flex items-center justify-between gap-2 text-xs text-gray-500 rounded bg-[var(--color-bg-gray, #f5f5f5)] px-2 py-1">
-                            <span className="truncate">v{h.version_no} · {h.certificate_name || h.filename} · {h.issue_date || '未登记发证日期'}</span>
-                            <span className="flex items-center gap-1 shrink-0">
-                              <Button size="small" type="text" onClick={() => handlePreview(h.id, h.content_type, h.filename)}>查看</Button>
-                              <Button size="small" type="text" onClick={() => handleDownload(h.id, h.filename)}>下载</Button>
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 )}
               </div>
-            ) : (
-              <div className="text-[13px] text-gray-400 py-1">尚未归档{cat.required ? '，属应交证件' : ''}</div>
-            )}
-          </div>
-        ))}
+              {cur ? (
+                <>
+                  <div className={styles.certMeta}>
+                    <span className={styles.certName}>{cur.certificate_name || '（未填证件名称）'}</span>
+                    <Tag color="blue" className="!mr-0">v{cur.version_no} 当前版</Tag>
+                    <span className={expiryClass(cur)}>{expiryTag(cur)}</span>
+                  </div>
+                  <div className={`${styles.certMeta} mt-1`}>
+                    {cur.certificate_no && <span className={styles.certMono}>证号 {cur.certificate_no}</span>}
+                    {cur.issue_date && <span>发证 {cur.issue_date}</span>}
+                    {cur.expiry_date && <span>有效期至 {cur.expiry_date}</span>}
+                    <span className={styles.certMono}>{cur.filename} · {fmtSize(cur.size)}</span>
+                  </div>
+                  <div className={`${styles.rowActions} mt-2`}>
+                    <Button size="small" icon={<EyeOutlined />} onClick={() => handlePreview(cur.id, cur.content_type, cur.filename)}>
+                      查看
+                    </Button>
+                    <Button size="small" onClick={() => handleDownload(cur.id, cur.filename)}>下载</Button>
+                    {canManage && <Button size="small" type="text" onClick={() => openEditModal(cur)}>更正要素</Button>}
+                    {canManage && <Button size="small" type="text" danger onClick={() => handleDelete(cur)}>删除</Button>}
+                  </div>
+                  {cat.history.length > 0 && (
+                    <div className={styles.certHistory}>
+                      <Button size="small" type="link" className="!px-0"
+                        onClick={() => setExpanded(p => ({ ...p, [cat.category]: !p[cat.category] }))}>
+                        历史版本（{cat.history.length}）{expanded[cat.category] ? '收起' : '展开'}
+                      </Button>
+                      {expanded[cat.category] && (
+                        <div className="space-y-1 pt-1">
+                          {cat.history.map(h => (
+                            <div key={h.id} className={`${styles.certMeta} rounded bg-[var(--color-surface)] px-2 py-1`}>
+                              <span className="min-w-0 flex-1 truncate">
+                                v{h.version_no} · {h.certificate_name || h.filename} · {h.issue_date || '未登记发证日期'}
+                              </span>
+                              <span className={`${styles.rowActions} shrink-0`}>
+                                <Button size="small" type="text" onClick={() => handlePreview(h.id, h.content_type, h.filename)}>查看</Button>
+                                <Button size="small" type="text" onClick={() => handleDownload(h.id, h.filename)}>下载</Button>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className={styles.certEmpty}>尚未归档{cat.required ? '，属应交证件' : ''}</div>
+              )}
+            </div>
+          )
+        })}
       </div>
 
       <Modal
@@ -322,7 +336,7 @@ export default function EmployeeCertificatesPanel({ employeeId }: { employeeId: 
         confirmLoading={uploading}
         onCancel={() => { setUploadOpen(false); setEditTarget(null) }}
       >
-        <Form form={form} layout="vertical" className="mt-2">
+        <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
           {!editTarget && (
             <>
               <Form.Item label="证件扫描件" required rules={[{ required: true, message: '' }]}>
@@ -332,15 +346,15 @@ export default function EmployeeCertificatesPanel({ employeeId }: { employeeId: 
                 </Upload>
               </Form.Item>
               {parsing && (
-                <Alert type="info" showIcon className="mb-3"
+                <Alert type="info" showIcon style={{ marginBottom: 12 }}
                   title="正在自动识别证件要素…" />
               )}
               {parsedInfo === 'ok' && (
-                <Alert type="success" showIcon className="mb-3" closable
+                <Alert type="success" showIcon style={{ marginBottom: 12 }} closable
                   title="已自动识别并回填要素，请核对无误后上传（识别结果仅供参考）" />
               )}
               {parsedInfo === 'fail' && (
-                <Alert type="warning" showIcon className="mb-3" closable
+                <Alert type="warning" showIcon style={{ marginBottom: 12 }} closable
                   title="自动识别不可用或未识别出内容，请手动填写要素" />
               )}
             </>

@@ -1,0 +1,511 @@
+/* 系统配置页共用样式：左侧分组导航 + 右侧单分区内容，以及分区里的面板 / 表单 / 危险操作区。
+   antd 的类名必须包 :global()——否则会被当成本模块的类名一起哈希，选择器永远匹配不到。 */
+
+/* ── 骨架：左导航（吸顶）+ 右内容 ──
+   容器查询改不了容器自己的样式，所以「容器」和「网格」分成两层 */
+.workspace {
+  container: settings / inline-size;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+}
+
+.nav {
+  position: sticky;
+  top: 0;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+/* 分组标题嵌在每组第一项的 li 里：窄容器下导航要收成一行，用 display:contents 拆分组会丢列表语义 */
+.navGroupTitle {
+  display: block;
+  margin: 20px 0 4px;
+  padding: 0 8px;
+  color: var(--color-stone);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.navList > li:first-child > .navGroupTitle {
+  margin-top: 0;
+}
+
+.navList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.navItem {
+  position: relative;
+  display: block;
+  padding: 6px 8px;
+  border-radius: var(--rounded-sm);
+  color: var(--color-slate);
+  font-size: 14px;
+  line-height: 1.5;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.navItem:hover {
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+.navItem:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: -2px;
+}
+
+/* 当前分区：浅灰底 + 墨色字 + 左侧竖条 */
+.navItemActive,
+.navItemActive:hover {
+  background: var(--color-tint-gray);
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.navItemActive::before {
+  content: '';
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 0;
+  width: 3px;
+  border-radius: var(--rounded-full);
+  background: var(--color-ink);
+}
+
+/* 窄容器：导航变顶部横向滚动的一行，分组标题不再显示 */
+@container settings (max-width: 880px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .nav {
+    position: static;
+    max-height: none;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+
+  .navList {
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  .navGroupTitle {
+    display: none;
+  }
+}
+
+/* ── 分区：标题 + 一句话说明 + 若干面板 ── */
+.content {
+  min-width: 0;
+  max-width: 880px;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.sectionTitle {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+
+.sectionDesc {
+  margin: 4px 0 0;
+  max-width: 64ch;
+  color: var(--color-slate);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.panel {
+  padding: 20px 24px;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+}
+
+.panel + .panel {
+  margin-top: 16px;
+}
+
+.panelHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 16px;
+}
+
+.panelHeadText {
+  min-width: 0;
+}
+
+.panelTitle {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+/* 标题旁的运行时间等补充说明 */
+.panelMeta {
+  margin: 2px 0 0;
+  color: var(--color-steel);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.panelActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 分区内的说明条（当前走哪种方式之类的状态说明） */
+.note {
+  display: flex;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+  color: var(--color-slate);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.noteIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--color-steel);
+}
+
+/* ── 状态条：启用状态 / 上次同步 / 立即同步 ── */
+.statusStrip {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+}
+
+.statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.statusText {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.statusDot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--rounded-full);
+  background: var(--color-stone);
+}
+
+.statusDotOn {
+  background: var(--color-success);
+}
+
+.statusMeta {
+  color: var(--color-steel);
+  font-size: 13px;
+}
+
+.statusActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 「立即同步」的结果：状态行下面单独一行 */
+.syncResult {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-hairline-soft);
+  color: var(--color-slate);
+  font-size: 13px;
+}
+
+/* ── 表单：两列网格，开关行 ── */
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 24px;
+}
+
+.formGrid :global(.ant-form-item) {
+  min-width: 0;
+}
+
+.formSpan2 {
+  grid-column: 1 / -1;
+}
+
+/* 「开关 + 名称 + 说明」一行，代替标签在上、开关在下的竖排 */
+.switchRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 32px;
+  padding: 4px 0;
+}
+
+.switchRowText {
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.switchRowTitle {
+  color: var(--color-ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.switchRowDesc {
+  margin-top: 2px;
+  color: var(--color-steel);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* 数字输入的行内单位：「[ 30 ] 天」 */
+.numberWithUnit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.numberWithUnit :global(.ant-input-number) {
+  width: 140px;
+}
+
+.numberUnit {
+  color: var(--color-slate);
+}
+
+/* 接收人下方的「发送测试」 */
+.fieldActions {
+  margin-top: -8px;
+  margin-bottom: 16px;
+}
+
+/* 同一分区里的第二个及以后的独立折叠块 */
+.collapse {
+  margin-top: 16px;
+}
+
+/* 一个面板里再分组：组之间一条分隔线 + 小标题 */
+.group + .group {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.groupTitle {
+  margin: 0 0 12px;
+  color: var(--color-slate);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+/* 分区底部的保存行：吸在滚动容器底部，长表单滚到哪都能保存。
+   不透明白底 + 细线，被它盖住的内容不会透出来变成半截字 */
+.footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+  padding: 12px 0 8px;
+  background: var(--color-canvas);
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+/* 保存行在面板里时左右铺到面板内边距的边 */
+.footerFlush {
+  margin-inline: -24px;
+  padding-inline: 24px;
+}
+
+.footerHint {
+  margin-right: auto;
+  color: var(--color-steel);
+  font-size: 13px;
+}
+
+@container settings (max-width: 640px) {
+  .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ── 危险操作区：红描边面板 ── */
+.dangerPanel {
+  border-color: color-mix(in srgb, var(--color-error) 45%, transparent);
+}
+
+.dangerPanelTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-error);
+}
+
+.dangerToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.dangerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.dangerSelected {
+  margin-right: auto;
+  color: var(--color-slate);
+  font-size: 13px;
+}
+
+/* 测试数据的计数块 */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+@container settings (max-width: 760px) {
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.tile {
+  padding: 12px 14px;
+  background: var(--color-tint-peach);
+  border: 1px solid var(--color-tint-peach-deep);
+  border-radius: var(--rounded-md);
+}
+
+.tileLabel {
+  overflow: hidden;
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tileCount {
+  margin-top: 2px;
+  color: var(--color-ink);
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.tileUnit {
+  color: var(--color-steel);
+  font-size: 12px;
+}
+
+.tableName {
+  color: var(--color-steel);
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+.countCell {
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.emptyHint {
+  padding: 12px 0;
+  color: var(--color-steel);
+  font-size: 13px;
+}
+
+/* ── 折叠区：字段识别报告 / 授权码指南 ── */
+.guideList {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--color-slate);
+}
+
+.guideListBulleted {
+  padding-left: 20px;
+  list-style: disc;
+}
+
+.tagFlow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0 12px;
+}
+
+.noPermission {
+  padding: 40px 0;
+  text-align: center;
+}

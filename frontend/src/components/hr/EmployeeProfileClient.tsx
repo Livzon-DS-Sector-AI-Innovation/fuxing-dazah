@@ -1,38 +1,88 @@
 'use client'
 
-// 员工档案页容器：页头 + 工具栏（部门下拉 / 搜索 / 状态 / 列设置）+ 活跃筛选标签 + 员工表格。
-// 字段级筛选在表格列头（employee/columnFilters），此处持有筛选值本体（列表查询与导出共用口径）。
-// 数据加载已收敛至 hooks/hr（列表/部门/筛选选项），本组件只保留查询条件编排与一次性动作（导出/同步）。
+// 员工档案页外壳：三个页签（档案名册 / 转正管理 / 信息收集）+ 名册的查询编排。
+// 页面承载三件事——全员名册查询导出、转正事务、新员工信息收集——并列为页签并带上数量，
+// 一眼看清这个页面能办什么。转正与信息收集的列表数据也在外壳里取（页签角标与表格共用）。
+//
+// 名册的列表状态 = 网址的镜像：部门范围 / 状态 / 关键词 / 当前页签都写进网址，
+// 从完整档案页返回、编制页下钻、别人发来的带筛选链接都能回到原视图。
+// 字段级筛选的值本体也在这里（列表查询与导出共用同一份口径）。
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { App, Button, Select } from 'antd'
-import { DownloadOutlined, SyncOutlined } from '@ant-design/icons'
+import { App, Button, Space, Tabs } from 'antd'
+import { AuditOutlined, DownloadOutlined, FormOutlined, SyncOutlined, TeamOutlined } from '@ant-design/icons'
+import type { Department, Employee, EmployeeFieldFilters, EmployeeFilterOptions, EmployeeSyncBanner } from '@/types/hr'
 import { exportEmployees, triggerEmployeeSync } from '@/actions/hr'
-import { Employee, EmployeeSyncBanner, EmployeeFieldFilters } from '@/types/hr'
 import { downloadBase64File, fieldFiltersToParams } from '@/lib/hr'
-import { useDebouncedCallback, useEmployeeList, useHrDepartments, useHrFilterOptions } from '@/hooks/hr'
-import PageHeader from './PageHeader'
-import { PageGuideButton } from './shared/PageGuideButton'
+import {
+  useDebouncedCallback, useEmployeeList, useHasPermission, useHrDepartments, useHrFilterOptions,
+  useInfoCollections, useProbationReviews,
+} from '@/hooks/hr'
 import EmployeeTable from './EmployeeTable'
 import EmployeeForm from './EmployeeForm'
-import { ActiveFilterChips, countActiveFilters } from './employee/columnFilters'
 import ProfileToolbar from './employee/ProfileToolbar'
 import ColumnSettings, { useProfileColumnSettings } from './employee/ColumnSettings'
+import { FilterChips, FilterPopover } from './employee/columnFilters'
+import ProbationWorkspace, { countProbationHrActions } from './employee/ProbationWorkspace'
+import InfoCollectionWorkspace, { countPendingReviews } from './employee/InfoCollectionWorkspace'
+import styles from './employee/employee.module.css'
 
 interface EmployeeProfileClientProps {
   /** 多维表格同步启用时传入：页面转只读展示 */
   syncInfo?: EmployeeSyncBanner
-  /** 标题行右侧的动作区（页面级入口按钮，如信息收集/转正管理面板） */
-  headerActions?: ReactNode
+  /** 不带筛选的全员人数（服务端取），显示在「档案名册」页签上 */
+  rosterTotal?: number | null
+  /** 服务端下发的名册第一页：首屏直接渲染，不再挂载后重查 */
+  initialEmployees?: Employee[]
+  initialTotal?: number
+  /** 服务端下发的部门表 / 筛选选项：省掉挂载后的两次往返 */
+  initialDepartments?: Department[]
+  initialFilterOptions?: EmployeeFilterOptions
 }
 
 /** 合成范围「未归类」在网址里的写法（部门为空或不在部门表中的员工；不是真实部门——部门表里那个叫「未分类」） */
 const UNCATALOGED_PARAM = '未归类'
 
+const VIEW_KEYS = ['roster', 'probation', 'collection'] as const
+type View = (typeof VIEW_KEYS)[number]
+
+const readView = (raw: string | null): View => (VIEW_KEYS.includes(raw as View) ? (raw as View) : 'roster')
+
+// 三个能力区的识别色（DESIGN.md 过渡色 + 同色系深一档的字色），只用在页签的图标底上
+const TINTS: Record<View, { bg: string; text: string }> = {
+  roster: { bg: 'var(--color-tint-lavender)', text: '#391c57' },
+  probation: { bg: 'var(--color-tint-peach)', text: '#793400' },
+  collection: { bg: 'var(--color-tint-sky)', text: '#005bab' },
+}
+
+function TabLabel({ view, icon, text, count, alert }: {
+  view: View
+  icon: ReactNode
+  text: string
+  count?: number
+  /** 计数是待办（需要人事动手）时用提醒色 */
+  alert?: boolean
+}) {
+  return (
+    <span className={styles.tabLabel}>
+      <span
+        className={styles.tabIcon}
+        style={{ '--tint': TINTS[view].bg, '--tint-text': TINTS[view].text } as CSSProperties}
+        aria-hidden="true"
+      >
+        {icon}
+      </span>
+      {text}
+      {count != null && count > 0 && (
+        <span className={alert ? `${styles.tabCount} ${styles.tabCountAlert}` : styles.tabCount}>{count}</span>
+      )}
+    </span>
+  )
+}
+
 export default function EmployeeProfileClient({
-  syncInfo,
-  headerActions,
+  syncInfo, rosterTotal, initialEmployees, initialTotal, initialDepartments, initialFilterOptions,
 }: EmployeeProfileClientProps) {
   const { message } = App.useApp()
   const router = useRouter()
@@ -41,22 +91,26 @@ export default function EmployeeProfileClient({
   const urlDept = searchParams.get('department') ?? ''
   const urlStatus = searchParams.get('status') ?? ''
   const urlKeyword = searchParams.get('keyword') ?? ''
+  const urlView = readView(searchParams.get('view'))
+
+  const syncMode = Boolean(syncInfo)
+  // 「立即同步」后端要求系统配置权限
+  const canSync = useHasPermission('hr:settings:manage')
 
   const [formOpen, setFormOpen] = useState(false)
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null)
-  // 字段级筛选（列头筛选的值本体；列表查询与导出共用同一份口径）
+  // 字段级筛选（筛选浮层的值本体；列表查询与导出共用同一份口径）
   const [filters, setFilters] = useState<EmployeeFieldFilters>({})
   const [syncing, setSyncing] = useState(false)
   // 列设置：默认「常用列」，选择持久化在本地（employee/ColumnSettings）
   const columnSettings = useProfileColumnSettings()
 
   // ── 列表状态 = 网址的镜像 ──
-  // 部门范围 / 状态 / 关键词都直接从网址初始化：从完整档案页返回、编制页下钻、别人发来的带筛选链接都能回到原视图。
-  // （此前它们只在内存里，页面一跳走就丢；?status=试用期 这样的链接也不生效。）
   // 部门范围存「部门名」而不是 id：这样初始化时不必等部门表加载完成。
   const [activeDept, setActiveDept] = useState<string>(urlDept) // '' = 全公司
   const [status, setStatus] = useState<string>(urlStatus)
   const [keyword, setKeyword] = useState<string>(urlKeyword)
+  const [view, setView] = useState<View>(urlView)
 
   // 防抖搜索：停止输入 300ms 才写入 keyword 触发查询，避免逐键请求乱序
   const { run: debouncedSetKeyword, cancel: cancelKeywordDebounce } = useDebouncedCallback(
@@ -64,8 +118,10 @@ export default function EmployeeProfileClient({
     300,
   )
 
-  const { departments, refresh: refreshDepartments } = useHrDepartments()
-  const { filterOptions, refresh: refreshFilterOptions } = useHrFilterOptions()
+  const { departments, refresh: refreshDepartments } = useHrDepartments({ initialData: initialDepartments })
+  const { filterOptions, refresh: refreshFilterOptions } = useHrFilterOptions({ initialData: initialFilterOptions })
+  const probation = useProbationReviews()
+  const collection = useInfoCollections()
 
   // 「未归类」：部门为空或不在部门表中的人员。它不是部门，activeDepartment 为空，
   // 靠 uncategorizedOnly 走后端专用过滤
@@ -80,28 +136,28 @@ export default function EmployeeProfileClient({
     status,
     uncategorizedOnly: isUncategorized,
     filters,
-  })
-
-  const activeFilterCount = useMemo(() => countActiveFilters(filters), [filters])
+  }, initialEmployees ? { employees: initialEmployees, total: initialTotal ?? 0 } : undefined)
 
   // 网址被外部改变（点侧边栏的裸链接、浏览器前进后退）时以网址为准恢复筛选。
   // 用「渲染期回同步」而不是 effect；页面自己 router.replace 写入的网址与当前状态必然一致，
   // 不回灌（否则打字过程中旧的网址晚到一步，会把关键词弹回旧值造成吃字）。
-  const urlSig = `${urlDept}\u0000${urlStatus}\u0000${urlKeyword}`
-  const stateSig = `${activeDept}\u0000${status}\u0000${keyword.trim()}`
+  const urlSig = `${urlView}\u0000${urlDept}\u0000${urlStatus}\u0000${urlKeyword}`
+  const stateSig = `${view}\u0000${activeDept}\u0000${status}\u0000${keyword.trim()}`
   const [prevUrlSig, setPrevUrlSig] = useState(urlSig)
   if (urlSig !== prevUrlSig) {
     setPrevUrlSig(urlSig)
     if (urlSig !== stateSig) {
+      setView(urlView)
       setActiveDept(urlDept)
       setStatus(urlStatus)
       setKeyword(urlKeyword)
     }
   }
 
-  // 筛选变化后把 部门 / 状态 / 关键词 镜像到网址（replace，不新增历史；关键词已防抖）
+  // 筛选变化后把 当前页签 / 部门 / 状态 / 关键词 镜像到网址（replace，不新增历史；关键词已防抖）
   useEffect(() => {
     const next = new URLSearchParams()
+    if (view !== 'roster') next.set('view', view)
     if (isUncategorized) next.set('department', UNCATALOGED_PARAM)
     else if (activeDepartment) next.set('department', activeDepartment)
     if (status) next.set('status', status)
@@ -111,7 +167,7 @@ export default function EmployeeProfileClient({
     if (searchParams.toString() !== target) {
       router.replace(target ? `${pathname}?${target}` : pathname, { scroll: false })
     }
-  }, [activeDepartment, isUncategorized, status, keyword, pathname, searchParams, router])
+  }, [view, activeDepartment, isUncategorized, status, keyword, pathname, searchParams, router])
 
   const handleRefresh = () => {
     refreshList()
@@ -121,7 +177,7 @@ export default function EmployeeProfileClient({
 
   const handleExport = async () => {
     try {
-      // 与列表查询同口径传参，导出内容=当前筛选结果，避免"以为导的是筛选结果"
+      // 与列表查询同口径传参，导出内容 = 当前筛选结果，避免「以为导的是筛选结果」
       const r = await exportEmployees({
         keyword: keyword.trim() || undefined,
         department: activeDepartment || undefined,
@@ -146,6 +202,8 @@ export default function EmployeeProfileClient({
         6,
       )
       handleRefresh()
+      // 页头的「上次同步时间」和页签上的全员人数是服务端取的，同步后重取一次
+      router.refresh()
     } catch (err) {
       message.error(err instanceof Error ? err.message : '同步失败')
     } finally {
@@ -173,82 +231,112 @@ export default function EmployeeProfileClient({
     [departments],
   )
 
-  const lastSyncText = syncInfo?.last_sync_at ? syncInfo.last_sync_at.replace('T', ' ') : '从未'
+  const probationBadge = countProbationHrActions(probation.items)
+  const collectionBadge = countPendingReviews(collection.items)
 
   return (
-    <div className="space-y-4">
-      {/* 页头：标题 + 数据源副标题 ｜ 右侧动作区收拢所有入口 */}
-      <PageHeader
-        title="员工档案"
-        description={
-          syncInfo
-            ? `数据来源：飞书多维表格（单向同步）· 只读展示 · 每小时自动同步 · 上次同步：${lastSyncText}`
-            : undefined
-        }
-        actions={
-          <>
-            {headerActions}
-            {syncInfo && (
-              <Button icon={<SyncOutlined />} loading={syncing} onClick={handleSyncNow}>
-                立即同步
+    <div className={styles.page}>
+      <Tabs
+        className={styles.tabs}
+        activeKey={view}
+        onChange={(key) => setView(key as View)}
+        tabBarExtraContent={view === 'roster' ? {
+          right: (
+            <Space>
+              {syncMode && canSync && (
+                <Button icon={<SyncOutlined />} loading={syncing} onClick={handleSyncNow}>
+                  立即同步
+                </Button>
+              )}
+              <Button icon={<DownloadOutlined />} onClick={handleExport}>
+                导出 Excel
               </Button>
-            )}
-            <Button icon={<DownloadOutlined />} onClick={handleExport}>
-              导出Excel
-            </Button>
-            <PageGuideButton />
-          </>
-        }
+            </Space>
+          ),
+        } : undefined}
+        items={[
+          {
+            key: 'roster',
+            label: <TabLabel view="roster" icon={<TeamOutlined />} text="档案名册" count={rosterTotal ?? undefined} />,
+            children: (
+              <EmployeeTable
+                loading={loading}
+                employees={employees}
+                total={total}
+                page={page}
+                pageSize={pageSize}
+                onPageChange={onPaginationChange}
+                onEdit={handleEdit}
+                syncMode={syncMode}
+                hiddenColumns={columnSettings.hiddenSet}
+                toolbar={(
+                  <ProfileToolbar
+                    keyword={keyword}
+                    onKeywordInput={debouncedSetKeyword}
+                    onKeywordCommit={handleKeywordCommit}
+                    status={status}
+                    onStatusChange={(value) => setStatus(value || '')}
+                    department={activeDept}
+                    onDepartmentChange={setActiveDept}
+                    departmentOptions={deptOptions}
+                    filterControl={(
+                      <FilterPopover options={filterOptions} filters={filters} onChange={setFilters} />
+                    )}
+                    side={(
+                      <ColumnSettings
+                        hiddenSet={columnSettings.hiddenSet}
+                        hiddenCount={columnSettings.hiddenCount}
+                        onChange={columnSettings.setHiddenKeys}
+                        onShowCommon={columnSettings.showCommon}
+                        onShowAll={columnSettings.showAll}
+                      />
+                    )}
+                    onRefresh={handleRefresh}
+                  />
+                )}
+                chips={<FilterChips filters={filters} onChange={setFilters} />}
+              />
+            ),
+          },
+          {
+            key: 'probation',
+            label: (
+              <TabLabel
+                view="probation"
+                icon={<AuditOutlined />}
+                text="转正管理"
+                count={probationBadge}
+                alert
+              />
+            ),
+            children: (
+              <ProbationWorkspace items={probation.items} loading={probation.loading} reload={probation.reload} />
+            ),
+          },
+          {
+            key: 'collection',
+            label: (
+              <TabLabel
+                view="collection"
+                icon={<FormOutlined />}
+                text="信息收集"
+                count={collectionBadge}
+                alert
+              />
+            ),
+            children: (
+              <InfoCollectionWorkspace
+                items={collection.items}
+                loading={collection.loading}
+                reload={collection.reload}
+              />
+            ),
+          },
+        ]}
       />
 
-      {/* 工具栏一行：部门范围 ｜ 搜索 / 状态 / 筛选 ｜ 列设置 */}
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          showSearch
-          optionFilterProp="label"
-          value={activeDept}
-          onChange={setActiveDept}
-          options={deptOptions}
-          style={{ width: 200 }}
-          aria-label="部门范围"
-          popupMatchSelectWidth={false}
-        />
-        <ProfileToolbar
-          keyword={keyword}
-          onKeywordInput={debouncedSetKeyword}
-          onKeywordCommit={handleKeywordCommit}
-          status={status}
-          onStatusChange={(value) => setStatus(value || '')}
-        />
-        <div className="ml-auto">
-          <ColumnSettings
-            hiddenSet={columnSettings.hiddenSet}
-            hiddenCount={columnSettings.hiddenCount}
-            onChange={columnSettings.setHiddenKeys}
-            onShowCommon={columnSettings.showCommon}
-            onShowAll={columnSettings.showAll}
-          />
-        </div>
-      </div>
-
-      {/* 活跃筛选标签：列头图标只在列可见时看得见，被隐藏列上的筛选在此可见、可单独清除 */}
-      {activeFilterCount > 0 && <ActiveFilterChips filters={filters} onChange={setFilters} />}
-
-      <EmployeeTable loading={loading}
-        employees={employees}
-        total={total}
-        page={page}
-        pageSize={pageSize}
-        onPageChange={onPaginationChange}
-        onEdit={handleEdit}
-        syncMode={Boolean(syncInfo)}
-        hiddenColumns={columnSettings.hiddenSet}
-        filterOptions={filterOptions}
-        fieldFilters={filters}
-        onFieldFiltersChange={setFilters}
-      />
-
-      {!syncInfo && (
+      {/* 同步模式下档案在飞书维护，不提供新建 / 编辑 */}
+      {!syncMode && (
         <EmployeeForm
           open={formOpen}
           employee={editingEmployee}

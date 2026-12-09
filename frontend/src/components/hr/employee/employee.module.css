@@ -1,0 +1,927 @@
+/* 员工档案页共用样式：页面骨架、表格卡片、工具栏、筛选浮层，以及抽屉里的信息网格。
+   antd 的类名必须包 :global()——否则会被当成本模块的类名一起哈希，选择器永远匹配不到。 */
+
+/* ── 页面骨架：页头在上，页签区占满剩余高度，数据行在卡片内滚动 ── */
+.page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 跳转过渡结束后把焦点交到页面上（读屏能感知到了新页），容器本身不是操作控件，不画焦点框 */
+.page:focus {
+  outline: none;
+}
+
+.tabs {
+  flex: 1;
+  min-height: 0;
+}
+
+.tabs :global(.ant-tabs-nav) {
+  margin: 0 0 12px;
+}
+
+.tabs :global(.ant-tabs-body),
+.tabs :global(.ant-tabs-body-holder),
+.tabs :global(.ant-tabs-content-active) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 页签下的一句话说明：说清这个视图办什么事 */
+.viewHint {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+/* 页头副标题里的行内链接 */
+.subtitleLink {
+  margin-inline-start: 8px;
+  white-space: nowrap;
+}
+
+/* ── 页签文字：识别色图标底 + 名称 + 计数 ── */
+.tabLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tabIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--rounded-sm);
+  background: var(--tint);
+  color: var(--tint-text);
+  font-size: 12px;
+}
+
+.tabCount {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: var(--rounded-full);
+  background: var(--color-tint-gray);
+  color: var(--color-slate);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* 有待办时的计数：蜜桃底 + 深橙字（同 DESIGN.md 的 badge-tag-orange） */
+.tabCountAlert {
+  background: var(--color-tint-peach);
+  color: #793400;
+}
+
+/* ── 表格卡片：工具栏 / 筛选标签 / 数据区 / 分页行 ── */
+.tableCard {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+}
+
+/* 从完整档案页返回的过渡结束后把焦点交还给名册；容器不是操作控件，不画焦点框 */
+.tableCard:focus {
+  outline: none;
+}
+
+.tableCardBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-hairline-soft);
+}
+
+.tableCardBarSide {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.tableCardBody {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 最后一行不画下边线：与分页行的上边线只留一条 */
+.tableCardBody :global(.ant-table-tbody) > tr:last-child > td {
+  border-bottom: 0;
+}
+
+.tableCardFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-hairline-soft);
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+/* ── 工具栏：筛选控件落在一个 <search> 地标里，窄屏时在内部折行 ── */
+.searchBar {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.buttonCount {
+  display: inline-block;
+  min-width: 18px;
+  margin-inline-start: 4px;
+  padding: 0 5px;
+  border-radius: var(--rounded-full);
+  background: var(--color-tint-lavender);
+  color: #391c57;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* ── 已启用的筛选标签 ── */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--color-hairline-soft);
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.chipsTag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.chipLabel {
+  margin-inline-end: 4px;
+  color: var(--color-steel);
+}
+
+.chipText {
+  display: inline-block;
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--color-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+/* ── 筛选浮层 ── */
+.filterPanel {
+  width: 560px;
+  max-width: calc(100vw - 48px);
+}
+
+.filterGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.filterField {
+  display: block;
+  min-width: 0;
+}
+
+/* 浮层里不当前显示的那组：本表的 .filterGrid 是无层级作者样式，会压过 [hidden] 的 UA 样式，得自己收起 */
+.filterGridHidden {
+  display: none;
+}
+
+.filterFieldWide {
+  grid-column: span 2;
+}
+
+.filterLabel {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-steel);
+}
+
+.filterFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-hairline-soft);
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+/* ── 列设置浮层 ── */
+.columnPanel {
+  width: 328px;
+}
+
+.columnPresets {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-hairline-soft);
+}
+
+.columnHint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.columnGroups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  max-height: 56vh;
+  margin-top: 12px;
+  overflow-y: auto;
+}
+
+.columnGroupTitle {
+  margin-bottom: 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-steel);
+}
+
+.columnItems {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.columnItem {
+  margin-inline-start: 0;
+}
+
+.columnItem :global(.ant-checkbox-label) {
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+/* ── 单元格：人（头像 + 姓名）、状态、次级文字 ── */
+.person {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.personName {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.personName:hover {
+  color: var(--color-link-blue);
+}
+
+.personNumber {
+  flex: none;
+  margin-inline-start: 6px;
+  font-size: 12px;
+  color: var(--color-steel);
+  font-variant-numeric: tabular-nums;
+}
+
+.statusCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.statusNote {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.statusNoteOverdue {
+  color: var(--color-error);
+}
+
+.cellSecondary {
+  overflow: hidden;
+  color: var(--color-steel);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cellError {
+  overflow: hidden;
+  color: var(--color-error);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 行内操作按钮压到 28px 高：主题里 small 按钮是 36px，会把数据行从 37px 撑到 49px */
+.rowActions :global(.ant-btn) {
+  min-width: 28px;
+  height: 28px;
+}
+
+.rowActions :global(.ant-btn-icon-only) {
+  width: 28px;
+  min-width: 28px;
+  padding-inline: 0;
+}
+
+.rowActions :global(.ant-btn:not(.ant-btn-icon-only)) {
+  padding-inline: 6px;
+}
+
+/* ── 抽屉头部与信息网格（快速查看 / 转正详情 / 对比） ── */
+.drawerHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.drawerHeadText {
+  min-width: 0;
+}
+
+.drawerHeadName {
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawerHeadMeta {
+  margin-top: 2px;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--color-steel);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.factGroup {
+  margin-top: 20px;
+}
+
+.factGroup:first-child {
+  margin-top: 0;
+}
+
+.factGroupTitle {
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--color-slate);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
+}
+
+.fact {
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--color-hairline-soft);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.factWide {
+  grid-column: 1 / -1;
+}
+
+.factLabel {
+  flex: 0 0 88px;
+  color: var(--color-steel);
+}
+
+.factValue {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.factValueMuted {
+  color: var(--color-muted);
+}
+
+.quote {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+/* 对比表里有变化的行 */
+.diffChanged > td {
+  background: var(--color-tint-sky) !important;
+}
+
+.diffChanged:hover > td {
+  background: #c9e2f7 !important;
+}
+
+.diffLegend {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-inline-end: 6px;
+  border-radius: var(--rounded-xs);
+  background: var(--color-tint-sky);
+  vertical-align: -1px;
+}
+
+/* ── 弹窗里的步骤说明 ── */
+.steps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-slate);
+}
+
+.stepNo {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: var(--rounded-full);
+  background: var(--color-tint-lavender);
+  color: #391c57;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+
+.callout {
+  padding: 10px 12px;
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-slate);
+}
+
+/* ── 表单 ── */
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+
+.formGrid :global(.ant-form-item) {
+  min-width: 0;
+}
+
+.formSpan2 {
+  grid-column: 1 / -1;
+}
+
+.inlinePair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inlineArrow {
+  flex: none;
+  color: var(--color-stone);
+}
+
+/* 「原 → 新」并排的两个下拉平分一行 */
+.inlinePair > :global(.ant-select) {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 历史时间线在上、登记表单在下，中间一条分隔 */
+.sectionDivider {
+  height: 1px;
+  margin: 20px 0 16px;
+  background: var(--color-hairline);
+}
+
+.sectionTitle {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-ink);
+}
+
+.emptyBlock {
+  padding: 16px 0;
+}
+
+/* ── 完整档案页：页头里的返回 / 头像 / 姓名 / 标签 ── */
+.titleRow {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 身份卡：入职、用工性质、证件脱敏、合同期、转正到期 */
+.identityCard {
+  padding: 4px 24px 8px;
+  margin-bottom: 8px;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+}
+
+.identityGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 24px;
+  margin: 0;
+}
+
+.identityGrid > :last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 1280px) {
+  .identityGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.identityMono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 值后面紧跟的补充说明（转正到期日后面的「剩 N 天」） */
+.statusNoteGap {
+  margin-inline-start: 8px;
+}
+
+.factValueStrong {
+  margin-inline-end: 6px;
+  font-weight: 600;
+}
+
+/* 资料页签（证件 / 合同 / 离职材料 / 安全考试 / 转正历史） */
+.materialTabs :global(.ant-tabs-nav) {
+  margin-bottom: 16px;
+}
+
+.materialTabs :global(.ant-tabs-content-holder),
+.materialTabs :global(.ant-tabs-body-holder) {
+  padding: 20px 24px 24px;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+}
+
+/* 转正历史：一次评估一张卡片 */
+.historyList {
+  display: grid;
+  gap: 12px;
+}
+
+.historyCard {
+  padding: 12px 16px 4px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+}
+
+.historyHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 4px;
+}
+
+.historyLink {
+  color: var(--color-link-blue);
+  font-size: 13px;
+}
+
+.historyDate {
+  margin-left: auto;
+}
+
+/* ── 证件档案：一类证件一张卡片 ── */
+.certGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1280px) {
+  .certGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.certCard {
+  padding: 12px 16px 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+}
+
+.certCardMissing {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--color-warning) 55%, transparent);
+  background: var(--color-tint-peach);
+}
+
+.certHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 8px;
+}
+
+.certTitle {
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.certHeadActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.certHeadActions :global(.ant-btn) {
+  min-width: 28px;
+  height: 28px;
+  padding-inline: 6px;
+  font-size: 13px;
+}
+
+.certName {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+
+.certMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  color: var(--color-steel);
+  font-size: 13px;
+}
+
+.certMono {
+  color: var(--color-stone);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.certExpiring {
+  color: var(--color-warning);
+}
+
+.certExpired {
+  color: var(--color-error);
+}
+
+.certEmpty {
+  color: var(--color-steel);
+  font-size: 13px;
+}
+
+.certHistory {
+  margin-top: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+/* ── 新增 / 编辑员工表单：弹窗内只有页签内容滚动，分区小标题 + 三列字段 ── */
+.formTabs :global(.ant-tabs-nav) {
+  margin-bottom: 4px;
+}
+
+.formTabs :global(.ant-tabs-body-holder) {
+  max-height: min(62vh, 600px);
+  padding-inline-end: 4px;
+  overflow-y: auto;
+  /* 滚动状态容器：下面两条边缘阴影据此判断该方向还有没有内容 */
+  container-type: scroll-state;
+}
+
+/* 内容超出时上下边缘留一道细阴影提示「还能滚」，滚到头的一侧自动消失。
+   Mac 没有常驻滚动条，行高正好对齐时看不出下面还有字段。
+   阴影压在内容之上：输入框是白底，画在内容后面会被挡掉 */
+.formTabs :global(.ant-tabs-body-holder)::before,
+.formTabs :global(.ant-tabs-body-holder)::after {
+  content: "";
+  display: block;
+  position: sticky;
+  block-size: 12px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.formTabs :global(.ant-tabs-body-holder)::before {
+  inset-block-start: 0;
+  margin-block-end: -12px;
+  background: radial-gradient(farthest-side at 50% 0, rgb(15 15 15 / 0.14), transparent);
+}
+
+.formTabs :global(.ant-tabs-body-holder)::after {
+  inset-block-end: 0;
+  margin-block-start: -12px;
+  background: radial-gradient(farthest-side at 50% 100%, rgb(15 15 15 / 0.14), transparent);
+}
+
+@container scroll-state(scrollable: block-start) {
+  .formTabs :global(.ant-tabs-body-holder)::before {
+    opacity: 1;
+  }
+}
+
+@container scroll-state(scrollable: block-end) {
+  .formTabs :global(.ant-tabs-body-holder)::after {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .formTabs :global(.ant-tabs-body-holder)::before,
+  .formTabs :global(.ant-tabs-body-holder)::after {
+    transition: none;
+  }
+}
+
+/* 不支持滚动状态容器查询的浏览器：改用滚动驱动动画，离开边缘 2rem 内渐显 */
+@supports not (container-type: scroll-state) {
+  .formTabs :global(.ant-tabs-body-holder)::before,
+  .formTabs :global(.ant-tabs-body-holder)::after {
+    animation: formScrollShadow linear both;
+    animation-timeline: scroll();
+  }
+
+  .formTabs :global(.ant-tabs-body-holder)::before {
+    animation-range: 0 2rem;
+  }
+
+  .formTabs :global(.ant-tabs-body-holder)::after {
+    animation-direction: reverse;
+    animation-range: calc(100% - 2rem) 100%;
+  }
+
+  @keyframes formScrollShadow {
+    to {
+      opacity: 1;
+    }
+  }
+}
+
+/* 两者都不支持的旧浏览器：退回背景附着画法。
+   遮罩层用 local attachment 跟内容走、滚到头时盖住固定在边缘的阴影层 */
+@supports not ((container-type: scroll-state) or (animation-timeline: scroll())) {
+  .formTabs :global(.ant-tabs-body-holder) {
+    --form-scroll-bg: var(--ant-modal-content-bg, #fff);
+    background:
+      linear-gradient(var(--form-scroll-bg) 30%, transparent) top / 100% 2.5rem no-repeat local,
+      linear-gradient(transparent, var(--form-scroll-bg) 70%) bottom / 100% 2.5rem no-repeat local,
+      radial-gradient(farthest-side at 50% 0, rgb(15 15 15 / 0.14), transparent) top / 100% 0.75rem no-repeat,
+      radial-gradient(farthest-side at 50% 100%, rgb(15 15 15 / 0.14), transparent) bottom / 100% 0.75rem no-repeat;
+  }
+}
+
+.formSection + .formSection {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.formSectionTitle {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--color-slate);
+}
+
+.formCols3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 16px;
+}
+
+.formCols3 :global(.ant-form-item) {
+  min-width: 0;
+}
+
+.formSpan2of3 {
+  grid-column: span 2;
+}
+
+.formSpan3 {
+  grid-column: 1 / -1;
+}
+
+/* 出生年 / 月 / 日合成一格 */
+.dateParts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dateParts :global(.ant-input) {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+}
+
+.dateParts :global(.ant-input:first-child) {
+  flex-grow: 1.6;
+}
+
+.datePartsUnit {
+  flex: none;
+  color: var(--color-steel);
+}
+
+/* 下拉底部的「新建职位」 */
+.popupAction {
+  width: 100%;
+  justify-content: flex-start;
+  padding-inline: 12px;
+}

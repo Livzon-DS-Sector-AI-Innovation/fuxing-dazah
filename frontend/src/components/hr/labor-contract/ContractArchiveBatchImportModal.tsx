@@ -1,11 +1,11 @@
 'use client'
 
-// 合同扫描件批量挂接（P2-5）：存量电子档（如本科以上已有扫描件）一次性挂到对应合同。
-// ZIP（扫描件 + 可选 Excel 清单）→ 确认页修正（多份合同待选 / 未识别工号补选）→ 批量归档。
+// 合同扫描件批量挂接（存量电子档）：把已有的扫描件一次性挂到对应合同。
+// ZIP（扫描件 + 可选 Excel 清单）→ 核对页修正（多份合同待选 / 未识别工号补选）→ 批量归档。
 // 版本化规则同单个上传：已有扫描件的合同升为新版本，旧版转历史。
 
 import { useMemo, useRef, useState } from 'react'
-import { Alert, App, Button, Input, Modal, Select, Table, Tag, Tooltip, Upload } from 'antd'
+import { Alert, App, Button, Input, Modal, Select, Steps, Table, Tooltip, Upload } from 'antd'
 import { DownloadOutlined, InboxOutlined } from '@ant-design/icons'
 import {
   commitContractImport,
@@ -21,8 +21,10 @@ import type {
   ContractImportPrecheck,
   ContractImportRow,
 } from '@/types/hr'
+import { ToneTag } from './ContractCells'
+import styles from './laborContract.module.css'
 
-/** 可编辑行：预检行 + 确认页指定/补选的合同 */
+/** 可编辑行：预检行 + 确认页指定 / 补选的合同 */
 interface EditRow extends ContractImportRow {
   picked_contract_id: string | null
   candidates: ContractImportContractOption[]
@@ -36,7 +38,11 @@ interface Props {
   onImported: () => void
 }
 
-const contractLabel = (c: ContractImportContractOption) => `${c.seq_label} · ${c.period} · ${c.status_label}`
+type Stage = 'upload' | 'review' | 'result'
+
+const STAGE_INDEX: Record<Stage, number> = { upload: 0, review: 1, result: 2 }
+
+const contractLabel = (c: ContractImportContractOption) => `${c.seq_label}，${c.period}，${c.status_label}`
 
 /** 这一行最终指向的合同（或待建档的离职人员），用于同批去重 */
 function targetKey(r: EditRow): string | null {
@@ -45,16 +51,16 @@ function targetKey(r: EditRow): string | null {
   return null
 }
 
-function statusMeta(r: EditRow): { color: string; text: string } {
-  if (r.status === 'invalid') return { color: 'default', text: '无法导入' }
-  if (targetKey(r)) return { color: 'green', text: r.status === 'ok' ? '自动匹配' : '已人工指定' }
-  if (r.status === 'ambiguous') return { color: 'orange', text: '多份待选' }
-  return { color: 'red', text: '未匹配' }
+function statusMeta(r: EditRow): { tone: 'neutral' | 'done' | 'warning' | 'risk'; text: string } {
+  if (r.status === 'invalid') return { tone: 'neutral', text: '无法导入' }
+  if (targetKey(r)) return { tone: 'done', text: r.status === 'ok' ? '自动匹配' : '已人工指定' }
+  if (r.status === 'ambiguous') return { tone: 'warning', text: '多份待选' }
+  return { tone: 'risk', text: '未匹配' }
 }
 
 export default function ContractArchiveBatchImportModal({ open, onClose, onImported }: Props) {
   const { message } = App.useApp()
-  const [stage, setStage] = useState<'upload' | 'review' | 'result'>('upload')
+  const [stage, setStage] = useState<Stage>('upload')
   const [prechecking, setPrechecking] = useState(false)
   const [committing, setCommitting] = useState(false)
   const [rows, setRows] = useState<EditRow[]>([])
@@ -66,6 +72,17 @@ export default function ContractArchiveBatchImportModal({ open, onClose, onImpor
 
   const patchRow = (filename: string, patch: Partial<EditRow>) =>
     setRows((prev) => prev.map((r) => (r.filename === filename ? { ...r, ...patch } : r)))
+
+  /** 关掉就回到第一步：下次打开是全新的一次挂接，不带上次的预检结果 */
+  const close = () => {
+    clearTimeout(searchTimer.current)
+    setStage('upload')
+    setRows([])
+    setSummary(null)
+    setResult(null)
+    setOptionPool({})
+    onClose()
+  }
 
   // 同批多行指向同一份合同：每份合同一批只能挂一个文件，只让先出现的行可勾选
   const dupFiles = useMemo(() => {
@@ -124,7 +141,7 @@ export default function ContractArchiveBatchImportModal({ open, onClose, onImpor
         ...row,
         candidates: row.candidates?.length ? row.candidates : row.contract ? [row.contract] : [],
         picked_contract_id: row.contract?.id ?? null,
-        // 自动匹配的行默认勾选；待选/未匹配需人工指定后再勾
+        // 自动匹配的行默认勾选；待选 / 未匹配需人工指定后再勾
         selected: row.status === 'ok' && !row.dup_in_batch,
       })))
       setSummary(r.data?.summary ?? null)
@@ -172,35 +189,34 @@ export default function ContractArchiveBatchImportModal({ open, onClose, onImpor
 
   const columns = [
     {
-      title: '文件名', dataIndex: 'filename', width: 220, ellipsis: true,
+      title: '文件名', dataIndex: 'filename', width: 230, ellipsis: true,
       render: (v: string, r: EditRow) => (
         <Tooltip title={r.status === 'invalid' ? `${v}（${r.error}）` : v}>
-          <span className={r.status === 'invalid' ? 'text-[var(--color-steel)] line-through' : ''}>{v}</span>
+          <span className={r.status === 'invalid' ? 'text-[var(--color-steel)] line-through' : undefined}>{v}</span>
         </Tooltip>
       ),
     },
     {
-      title: '状态', width: 110,
+      title: '匹配情况', width: 110,
       render: (_: unknown, r: EditRow) => {
         const meta = statusMeta(r)
         return (
           <Tooltip title={dupFiles.has(r.filename) ? '与前面某行指向同一份合同，每份合同一批只能挂一个文件' : r.error || undefined}>
-            <Tag color={meta.color}>{meta.text}</Tag>
+            <ToneTag tone={meta.tone}>{meta.text}</ToneTag>
           </Tooltip>
         )
       },
     },
     {
-      title: '员工', width: 220,
+      title: '员工', width: 230,
       render: (_: unknown, r: EditRow) => {
-        if (r.status === 'invalid') return '-'
+        if (r.status === 'invalid') return '—'
         if (r.employee) {
           return (
-            <span>
-              {r.employee.name}
-              <span className="text-xs text-[var(--color-steel)]">
-                （{r.employee.employee_number} / {r.employee.department}）
-              </span>
+            <span className={styles.cellLine}>
+              <span className={styles.cellMain}>{r.employee.name}</span>
+              <span className={styles.cellCode}>{r.employee.employee_number}</span>
+              <span className={styles.cellCode}>{r.employee.department}</span>
             </span>
           )
         }
@@ -209,24 +225,28 @@ export default function ContractArchiveBatchImportModal({ open, onClose, onImpor
             showSearch
             allowClear
             filterOption={false}
-            placeholder="搜索姓名/工号选人"
+            placeholder="搜索姓名 / 工号选人"
             style={{ width: '100%' }}
             onSearch={searchOptions}
             onChange={(v) => { if (v) pickPerson(r, v) }}
             options={Object.values(optionPool).map((o) => ({
               value: o.employee_number,
-              label: `${o.name}（${o.employee_number} / ${o.department}）`,
+              label: `${o.name}（${o.employee_number}，${o.department}）`,
             }))}
           />
         )
       },
     },
     {
-      title: '合同（按签订次数）', width: 250,
+      title: '合同（按签订次数）', width: 260,
       render: (_: unknown, r: EditRow) => {
-        if (r.status === 'invalid') return '-'
+        if (r.status === 'invalid') return '—'
         if (!r.picked_contract_id && r.build_from_departure && r.employee) {
-          return <Tooltip title="该离职人员不在合同表：提交时按离职记录的合同起止日期建一份已终止合同"><Tag color="blue">按离职记录建档</Tag></Tooltip>
+          return (
+            <Tooltip title="该离职人员不在合同表：提交时按离职记录的合同起止日期建一份已终止合同">
+              <ToneTag tone="progress">按离职记录建档</ToneTag>
+            </Tooltip>
+          )
         }
         return (
           <Select
@@ -251,12 +271,12 @@ export default function ContractArchiveBatchImportModal({ open, onClose, onImpor
       ),
     },
     {
-      title: '换版', width: 110,
+      title: '换版', width: 120,
       render: (_: unknown, r: EditRow) => r.replaces ? (
         <Tooltip title={`该合同已有扫描件 v${r.replaces.version_no}，挂接后升为新版本，旧版转历史`}>
-          <Tag color="orange">替换 v{r.replaces.version_no}</Tag>
+          <ToneTag tone="warning">替换 v{r.replaces.version_no}</ToneTag>
         </Tooltip>
-      ) : dupFiles.has(r.filename) ? <Tag color="red">同批重复</Tag> : '-',
+      ) : dupFiles.has(r.filename) ? <ToneTag tone="risk">同批重复</ToneTag> : '—',
     },
   ]
 
@@ -264,54 +284,70 @@ export default function ContractArchiveBatchImportModal({ open, onClose, onImpor
     <Modal
       title="合同扫描件批量挂接"
       open={open}
-      width={1200}
+      width={1120}
       destroyOnHidden
-      onCancel={onClose}
+      onCancel={close}
       footer={stage === 'review'
         ? [
-            <Button key="cancel" onClick={onClose}>取消</Button>,
+            <Button key="cancel" onClick={close}>取消</Button>,
             <Button key="ok" type="primary" loading={committing}
               disabled={selectedRows.length === 0} onClick={() => void handleCommit()}>
               确认挂接（{selectedRows.length} 份）
             </Button>,
           ]
         : [
-            <Button key="close" type="primary" onClick={onClose}>
+            <Button key="close" type={stage === 'result' ? 'primary' : 'default'} onClick={close}>
               {stage === 'result' ? '完成' : '取消'}
             </Button>,
           ]}
     >
+      <Steps
+        className={styles.importSteps}
+        size="small"
+        current={STAGE_INDEX[stage]}
+        items={[{ title: '上传 ZIP' }, { title: '核对匹配' }, { title: '完成' }]}
+      />
+
       {stage === 'upload' && (
-        <div className="py-2 space-y-3">
-          <div className="text-sm text-[var(--color-steel)]">
-            把扫描件打包成一个 ZIP 上传。文件名写<b>工号</b>即可自动匹配，如{' '}
-            <code>111003118_刘双玲.pdf</code>；员工有多份合同时在文件名里写上「第N次」，
-            如 <code>111003118_刘双玲_第2次.pdf</code>。
-            也可以在 ZIP 里放一份 Excel 清单（列：工号、签订次数、文件名、备注）逐行指定，
-            清单优先于文件名。支持子文件夹；识别不了的在下一步人工处理。
+        <div className="flex flex-col gap-3">
+          <div className={styles.importGuide}>
+            <span>
+              把扫描件打包成一个 ZIP 上传。文件名写上工号就能自动匹配，如 <code>111003118_刘双玲.pdf</code>；
+              员工有多份合同时再加上「第N次」，如 <code>111003118_刘双玲_第2次.pdf</code>。
+            </span>
+            <span>
+              也可以在 ZIP 里放一份 Excel 清单（列：工号、签订次数、文件名、备注）逐行指定，清单优先于文件名。
+              识别不了的文件在下一步人工指定。
+            </span>
           </div>
-          <Button icon={<DownloadOutlined />} onClick={() => void handleTemplate()}>下载 Excel 清单模板</Button>
+          <div>
+            <Button icon={<DownloadOutlined />} onClick={() => void handleTemplate()}>下载 Excel 清单模板</Button>
+          </div>
           <Upload.Dragger accept=".zip" maxCount={1} showUploadList={false}
             disabled={prechecking}
             beforeUpload={(f) => { void handlePrecheck(f as unknown as File); return false }}>
             <p className="py-2"><InboxOutlined style={{ fontSize: 40 }} /></p>
             <p className="text-sm">{prechecking ? '正在解析 ZIP…' : '点击或拖拽 ZIP 文件到此处'}</p>
-            <p className="text-xs text-[var(--color-steel)]">≤200MB、≤200 个扫描件，单个 ≤20MB（图片/PDF）</p>
+            <p className="ant-upload-hint">不超过 200MB、200 个扫描件，单个不超过 20MB（图片 / PDF）；支持子文件夹</p>
           </Upload.Dragger>
         </div>
       )}
 
       {stage === 'review' && summary && (
-        <div className="space-y-3">
-          <Alert type="info" showIcon title={
-            <span>
-              共 {summary.total} 个文件：自动匹配 {summary.ok} · 多份待选 {summary.ambiguous} ·
-              未匹配 {summary.unmatched} · 无法导入 {summary.invalid}
-              {summary.replaces > 0 && ` · 将升为新版本 ${summary.replaces}`}
-              {summary.builds > 0 && ` · 按离职记录建档 ${summary.builds}`}
-              ；请核对后再挂接。
-            </span>
-          } />
+        <div className="flex flex-col gap-3">
+          <div className={styles.chips}>
+            <span>共 {summary.total} 个文件，请核对后再挂接：</span>
+            <span className={`${styles.chip} ${styles.chipDone}`}>自动匹配<span className={styles.chipCount}>{summary.ok}</span></span>
+            <span className={`${styles.chip} ${styles.chipWarning}`}>多份待选<span className={styles.chipCount}>{summary.ambiguous}</span></span>
+            <span className={`${styles.chip} ${styles.chipRisk}`}>未匹配<span className={styles.chipCount}>{summary.unmatched}</span></span>
+            <span className={`${styles.chip} ${styles.chipNeutral}`}>无法导入<span className={styles.chipCount}>{summary.invalid}</span></span>
+            {summary.replaces > 0 && (
+              <span className={`${styles.chip} ${styles.chipProgress}`}>将升为新版本<span className={styles.chipCount}>{summary.replaces}</span></span>
+            )}
+            {summary.builds > 0 && (
+              <span className={`${styles.chip} ${styles.chipProgress}`}>按离职记录建档<span className={styles.chipCount}>{summary.builds}</span></span>
+            )}
+          </div>
           <Table size="small" rowKey="filename" dataSource={rows} columns={columns}
             scroll={{ x: 1100 }} pagination={false}
             rowSelection={{
@@ -323,21 +359,21 @@ export default function ContractArchiveBatchImportModal({ open, onClose, onImpor
       )}
 
       {stage === 'result' && result && (
-        <div className="space-y-3">
+        <div className="flex flex-col gap-3">
           <Alert showIcon
             type={result.summary.failed === 0 ? 'success' : 'warning'}
             title={`已挂接 ${result.summary.imported} 份${result.summary.failed > 0 ? `，失败 ${result.summary.failed} 份` : ''}`}
             description={result.summary.failed === 0
               ? '扫描件已挂到对应合同；已有扫描件的合同已升为新版本，旧版在合同详情里可查。'
-              : '失败行可在电子档案库里打开合同详情单独上传。'}
+              : '失败的文件可以在电子档案库里打开合同详情单独上传。'}
           />
           {result.summary.failed > 0 && (
             <Table size="small" rowKey="filename" pagination={false}
               dataSource={result.results.filter((r) => !r.ok)}
               columns={[
                 { title: '文件名', dataIndex: 'filename', ellipsis: true },
-                { title: '员工', dataIndex: 'employee_name', width: 110, render: (v: string | null) => v || '-' },
-                { title: '合同', dataIndex: 'seq_label', width: 120, render: (v: string | null) => v || '-' },
+                { title: '员工', dataIndex: 'employee_name', width: 110, render: (v: string | null) => v || '—' },
+                { title: '合同', dataIndex: 'seq_label', width: 130, render: (v: string | null) => v || '—' },
                 { title: '失败原因', dataIndex: 'error', ellipsis: true },
               ]} />
           )}

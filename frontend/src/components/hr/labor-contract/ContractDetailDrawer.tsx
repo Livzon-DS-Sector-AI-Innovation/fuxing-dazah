@@ -1,30 +1,16 @@
 'use client'
 
-// 合同详情抽屉：顶部「下一步」面板（当前环节的动作都在这里）+ 六步进度（后端按状态推导）+
-// 通知留痕 + 历次合同履历 + 电子档案（扫描件版本 / 调阅留痕）。
+// 合同详情抽屉，自上而下按办事员要看的顺序排：
+// ①「下一步」办理面板（当前环节的动作都在这里）→ ② 六步进度（后端按状态推导）→ ③ 合同信息 →
+// ④ 电子档案（扫描件版本 / 调阅留痕）→ ⑤ 历次合同 → ⑥ 通知留痕。
 // 办理续签后直接切到新合同，把「盖章 → 领取 → 归档」串下去（员工领取合同即签收，
 // 系统只在公司内网可达，没有领取后的线上签字）；
 // 部门不同意续签 / 到期未续签的，在这里直接为员工发起离职办理。
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
-import {
-  Alert,
-  App,
-  Button,
-  Descriptions,
-  Drawer,
-  Dropdown,
-  Input,
-  Modal,
-  Popconfirm,
-  Space,
-  Spin,
-  Steps,
-  Table,
-  Tag,
-  Tooltip,
-} from 'antd'
+import { Alert, App, Button, Drawer, Dropdown, Input, Modal, Popconfirm, Space, Spin, Steps, Table, Tooltip } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 import { DownOutlined } from '@ant-design/icons'
 import {
   decideLaborContract,
@@ -37,10 +23,12 @@ import {
   transferLaborContractToOffboarding,
 } from '@/actions/hr'
 import type { ContractNotice, LaborContract, LaborContractDetail } from '@/types/hr'
-import { noticeKindLabel, noticeStatusMeta, rowNextAction, toStepItems } from '@/lib/hr/contractFlow'
+import { noticeKindLabel, noticeStatusMeta, rowNextAction, toStepItems } from '@/lib/hr'
 import { formatDateTime } from '@/lib/hr/format'
-import ContractFormModal from '@/components/hr/ContractFormModal'
-import ContractArchivePanel from '@/components/hr/labor-contract/ContractArchivePanel'
+import ContractFormModal from './ContractFormModal'
+import ContractArchivePanel, { type ContractArchivePanelHandle } from './ContractArchivePanel'
+import { ArchiveStatusTag, ContractStatusTag, ToneTag } from './ContractCells'
+import styles from './laborContract.module.css'
 
 interface Props {
   contractId: string | null
@@ -53,20 +41,38 @@ interface Props {
 
 /** 后端返回的是带 +00:00 的 UTC 时间串：按本地时区格式化（此前直接截取显示的是 UTC，差 8 小时） */
 function fmtTime(iso?: string | null): string {
-  return iso ? formatDateTime(iso) : '-'
-}
-
-const STATUS_TAG: Record<string, string> = {
-  active: 'green',
-  renewing: 'blue',
-  pending_renewal: 'orange',
-  expired_unrenewed: 'volcano',
-  terminated: 'red',
-  superseded: 'default',
+  return iso ? formatDateTime(iso) : '—'
 }
 
 const DECIDABLE_STATUSES = ['active', 'pending_renewal', 'renewing', 'expired_unrenewed']
 const DONE_STATUSES = ['superseded', 'terminated']
+
+/** 抽屉里的小节标题（统一 14px / 600） */
+function SectionTitle({ children }: { children: ReactNode }) {
+  return <h3 className={`${styles.sectionTitle} m-0`}>{children}</h3>
+}
+
+/** 「办理续签」按钮：部门还没登记同意时是灰的，鼠标放上去说明为什么
+ *  （禁用状态的按钮收不到鼠标事件，提示挂在包着它的一层上） */
+function RenewButton({ size, disabled, locked, onClick }: {
+  size?: 'small' | 'middle'
+  disabled: boolean
+  /** 部门还没同意续签 */
+  locked: boolean
+  onClick: () => void
+}) {
+  const button = (
+    <Button type={size === 'small' ? 'default' : 'primary'} size={size} disabled={disabled} onClick={onClick}>
+      办理续签
+    </Button>
+  )
+  if (!locked) return button
+  return (
+    <Tooltip title="先登记部门同意续签，才能办理续签">
+      <span className="inline-flex">{button}</span>
+    </Tooltip>
+  )
+}
 
 export default function ContractDetailDrawer({ contractId, canManage, canApprove = false, onClose, onChanged }: Props) {
   const { message } = App.useApp()
@@ -81,7 +87,8 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
   const [handoff, setHandoff] = useState<{ contractId: string; caseId?: string; caseNo?: string } | null>(null)
   // 续签后在抽屉内切到新合同：记下「从哪张切到了哪张」，外层关掉或换成别的合同时自然失效
   const [switched, setSwitched] = useState<{ from: string; to: string } | null>(null)
-  const archiveRef = useRef<HTMLDivElement>(null)
+  // 电子档案区：待归档时「下一步」面板直接打开它的上传弹窗
+  const archiveRef = useRef<ContractArchivePanelHandle>(null)
 
   const currentId = contractId && switched?.from === contractId ? switched.to : contractId
 
@@ -145,7 +152,8 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
   )
   const action = c ? rowNextAction(c) : null
   const live = !!c && !DONE_STATUSES.includes(c.status)
-  const waitingHr = <span className="text-[13px] text-[var(--color-slate)]">等 HR 办理（需要「管理劳动合同」权限）。</span>
+  const editable = !!c && ['active', 'renewing'].includes(c.status)
+  const waitingText = (who: string) => <span className={styles.actionPanelHint}>{who}</span>
 
   /** 重发员工通知（续签通知 / 领取通知） */
   const resend = (kind: 'renew' | 'collect') => {
@@ -222,31 +230,22 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
     )
   }
 
-  /** 「下一步」面板：当前环节的主按钮 + 说明 */
-  const renderNext = () => {
+  /** 「下一步」面板里的动作区：有权限给按钮，没权限说明在等谁 */
+  const nextBody = (): ReactNode => {
     if (!c || !action) return null
-    let body: React.ReactNode = null
     switch (action.kind) {
       case 'decide':
-        body = canDecide ? decideButtons(true) : (
-          <span className="text-[13px] text-[var(--color-slate)]">
-            等部门负责人给出意见；有「部门续签审批」权限的人才能登记。
-          </span>
-        )
-        break
+        return canDecide ? decideButtons(true) : waitingText('等部门负责人给出意见；有「部门续签审批」权限的人才能登记。')
       case 'renew':
-        body = canRenew ? (
-          <Button type="primary" disabled={acting || !deptAgreed} onClick={() => setRenewOpen(true)}>
-            办理续签
-          </Button>
-        ) : waitingHr
-        break
+        return canRenew ? (
+          <RenewButton disabled={acting || !deptAgreed} locked={!deptAgreed} onClick={() => setRenewOpen(true)} />
+        ) : waitingText('等 HR 办理（需要「管理劳动合同」权限）。')
       case 'stamp':
-        body = canStamp ? (
+        return canStamp ? (
           <Popconfirm
             title="员工已签字、公司已盖章？"
             description="登记后给员工发领取通知。"
-            okText="已盖章"
+            okText="登记已盖章"
             onConfirm={() =>
               void act(async () => {
                 const r = await stampLaborContract(c.id)
@@ -259,33 +258,30 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
           >
             <Button type="primary" loading={acting}>登记已盖章</Button>
           </Popconfirm>
-        ) : waitingHr
-        break
+        ) : waitingText('等 HR 办理（需要「管理劳动合同」权限）。')
       case 'deliver':
-        body = canDeliver ? (
+        return canDeliver ? (
           <Popconfirm
             title="员工已领取合同原件？"
             description="员工到人事办公室领取合同即完成签收，登记后可以上传扫描件归档。"
-            okText="已领取"
+            okText="登记已领取"
             onConfirm={() => void act(() => deliverLaborContract(c.id), '已登记领取')}
             disabled={acting}
           >
             <Button type="primary" loading={acting}>登记已领取</Button>
           </Popconfirm>
-        ) : waitingHr
-        break
+        ) : waitingText('等 HR 办理（需要「管理劳动合同」权限）。')
       case 'archive':
-        body = (
+        return (
           <Space wrap>
-            <Button type="primary" onClick={() => archiveRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
-              去上传扫描件
+            <Button type="primary" onClick={() => archiveRef.current?.openUpload()}>
+              上传扫描件
             </Button>
-            <span className="text-[13px] text-[var(--color-slate)]">逐页扫描合并成一份文件，在下方「电子档案」上传。</span>
+            <span className={styles.actionPanelHint}>逐页扫描合并成一份文件，传到下方「电子档案」。</span>
           </Space>
         )
-        break
       case 'transfer':
-        body = canTransfer ? (
+        return canTransfer ? (
           <Space wrap>
             {c.status === 'expired_unrenewed' && canDecide && (
               <Popconfirm
@@ -308,44 +304,98 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
               <Button type="primary" danger loading={acting}>转入离职办理</Button>
             </Popconfirm>
           </Space>
-        ) : (
-          <span className="text-[13px] text-[var(--color-slate)]">等 HR 处理（转入离职办理需要「管理劳动合同」权限）。</span>
-        )
-        break
+        ) : waitingText('等 HR 处理（转入离职办理需要「管理劳动合同」权限）。')
     }
-    return (
-      <Alert
-        type={action.kind === 'transfer' ? 'warning' : 'info'}
-        showIcon
-        title={`下一步：${action.label}`}
-        description={
-          <div className="space-y-2">
-            <div>{action.hint}</div>
-            {body}
-          </div>
-        }
-      />
-    )
   }
+
+  const steps = c ? toStepItems(c.progress).map((step) => ({
+    key: step.title,
+    title: step.title,
+    status: step.status,
+    disabled: step.disabled,
+    // antd 6.6 起条目正文用 content（description 已弃用）：说明和时间分两行
+    content: (
+      <>
+        {step.note && <span className="block">{step.note}</span>}
+        {step.time && <span className="block">{step.time}</span>}
+      </>
+    ),
+  })) : []
+
+  const facts: { key: string; label: string; value: ReactNode; wide?: boolean }[] = c ? [
+    { key: 'start', label: '起始日', value: c.start_date || '—' },
+    { key: 'end', label: '到期日', value: c.end_date || '无固定期限' },
+    { key: 'sign', label: '签订日', value: c.sign_date || '—' },
+    {
+      key: 'decision',
+      label: '部门审批',
+      value: c.dept_decision
+        ? `${c.dept_decision_label || ''}${c.dept_decision_by ? `（${c.dept_decision_by}）` : ''}`
+        : c.status === 'pending_renewal' ? `待审批（${c.approval_mode_label || '未发起'}）`
+        : c.status === 'expired_unrenewed' ? '还没登记'
+        : '—',
+    },
+    { key: 'stamp', label: '盖章完成', value: fmtTime(c.stamped_at) },
+    { key: 'deliver', label: '领取时间', value: fmtTime(c.delivered_at) },
+    ...(c.terminated_at ? [{
+      key: 'terminated',
+      label: '终止',
+      value: `${c.terminated_reason || '—'}，${fmtTime(c.terminated_at)}`,
+    }] : []),
+    ...(c.approval_instance_code ? [{ key: 'instance', label: '飞书审批实例', value: c.approval_instance_code }] : []),
+    { key: 'origin', label: '来源', value: c.origin_label || '存量迁移' },
+    ...(c.remark ? [{ key: 'remark', label: '备注', value: c.remark, wide: true }] : []),
+  ] : []
+
+  const titleNode = c ? (
+    <div className={styles.drawerTitle}>
+      <div className={styles.drawerNameRow}>
+        <span className={styles.drawerName}>{c.name}</span>
+        <ContractStatusTag status={c.status} label={c.status_label} />
+      </div>
+      <span className={styles.drawerMeta}>
+        {c.seq_label}，期限 {c.term_label}
+      </span>
+      <span className={styles.drawerMeta}>
+        工号 {c.employee_number}，{c.department}{c.position ? ` / ${c.position}` : ''}
+      </span>
+    </div>
+  ) : '合同详情'
+
+  const historyColumns: ColumnsType<LaborContract> = [
+    {
+      title: '合同',
+      render: (_, r) => (
+        <span className={styles.cellLine}>
+          <span className={styles.cellMain}>{r.seq_label}</span>
+          <span className={styles.cellCode}>{r.term_label}</span>
+        </span>
+      ),
+    },
+    {
+      title: '起止',
+      render: (_, r) => (
+        <span className={styles.cellNum}>{r.start_date || '—'} ~ {r.end_date || '无固定期限'}</span>
+      ),
+    },
+    { title: '状态', width: 124, render: (_, r) => <ContractStatusTag status={r.status} label={r.status_label} /> },
+    {
+      title: '领取', width: 84,
+      render: (_, r) => (r.delivered_at ? <ToneTag tone="done">已领取</ToneTag> : <span className={styles.cellMuted}>—</span>),
+    },
+    { title: '归档', width: 84, render: (_, r) => <ArchiveStatusTag status={r.archive_status} /> },
+  ]
 
   return (
     <Drawer
       open={!!contractId}
       onClose={onClose}
-      size="large"
-      title={c ? `${c.name} · 第 ${c.seq_no} 份合同` : '合同详情'}
-      extra={
-        c && (
-          <Space>
-            <Tag color={STATUS_TAG[c.status] ?? 'default'}>{c.status_label}</Tag>
-            {c.origin_label && <Tag>{c.origin_label}</Tag>}
-          </Space>
-        )
-      }
+      size={800}
+      title={titleNode}
     >
       <Spin spinning={!!currentId && !c}>
         {c && (
-          <div className="space-y-5">
+          <div className={styles.drawerBody}>
             {handoff && handoff.contractId === c.id && (
               <Alert
                 type={handoff.caseId ? 'success' : 'warning'}
@@ -378,142 +428,133 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
               />
             )}
 
-            {live && renderNext()}
+            {live && action && (
+              <section
+                className={`${styles.actionPanel} ${action.kind === 'transfer' ? styles.actionPanelRisk : ''}`}
+                aria-label="下一步"
+              >
+                <div className={styles.actionPanelHead}>
+                  <span className={styles.actionPanelKicker}>下一步</span>
+                  <span className={styles.actionPanelTitle}>{action.label}</span>
+                </div>
+                <p className={styles.actionPanelHint}>{action.hint}</p>
+                <div className={styles.actionPanelBody}>{nextBody()}</div>
+              </section>
+            )}
 
-            {/* 六个节点在抽屉宽度下并排，标题放图标下方才不会被折成两行 */}
-            <Steps size="small" titlePlacement="vertical" items={toStepItems(c.progress)} />
-
-            <Descriptions
+            <Steps
+              className={styles.steps}
+              type="dot"
               size="small"
-              column={2}
-              bordered
-              items={[
-                { key: 'emp', label: '工号', children: c.employee_number },
-                { key: 'dept', label: '部门 / 岗位', children: `${c.department}${c.position ? ' / ' + c.position : ''}` },
-                { key: 'seq', label: '签订次序', children: c.seq_label },
-                { key: 'term', label: '合同期限', children: c.term_label },
-                { key: 'start', label: '起始日', children: c.start_date || '-' },
-                { key: 'end', label: '到期日', children: c.end_date || '无固定期限' },
-                { key: 'sign', label: '签订日', children: c.sign_date || '-' },
-                {
-                  key: 'decision',
-                  label: '部门审批',
-                  children: c.dept_decision
-                    ? `${c.dept_decision_label}（${c.dept_decision_by || '-'} · ${fmtTime(c.dept_decision_at)}）`
-                    : c.status === 'pending_renewal'
-                      ? `待审批（${c.approval_mode_label || '未发起'}）`
-                      : '-',
-                },
-                { key: 'stamp', label: '盖章完成', children: fmtTime(c.stamped_at) },
-                { key: 'deliver', label: '领取时间', children: fmtTime(c.delivered_at) },
-                {
-                  key: 'term_info',
-                  label: '终止信息',
-                  children: c.terminated_at ? `${c.terminated_reason || '-'}（${fmtTime(c.terminated_at)}）` : '-',
-                },
-                ...(c.approval_instance_code
-                  ? [{ key: 'instance', label: '飞书审批实例', children: c.approval_instance_code }]
-                  : []),
-                ...(c.remark ? [{ key: 'remark', label: '备注', children: c.remark }] : []),
-              ]}
+              titlePlacement="vertical"
+              classNames={{ itemTitle: styles.stepTitle, itemContent: styles.stepContent }}
+              items={steps}
             />
 
-            {live && (
-              <Space wrap>
-                {/* 还没进公告期的在履约合同：要提前续签，先在这里登记部门意见 */}
-                {canDecide && action?.kind !== 'decide' && c.status === 'active' && (
-                  <>
-                    <span className="text-[13px] text-[var(--color-slate)]">提前续签先登记部门意见：</span>
-                    {decideButtons(false)}
-                  </>
+            <section className={styles.section} aria-label="合同信息">
+              <div className={styles.sectionHead}>
+                <SectionTitle>合同信息</SectionTitle>
+                {live && (
+                  <div className={styles.sectionActions}>
+                    {/* 已登记部门同意、但当前卡在别的环节时，这里也能直接办续签 */}
+                    {canRenew && action?.kind !== 'renew' && c.status !== 'active' && (
+                      <RenewButton size="small" disabled={acting || !deptAgreed} locked={!deptAgreed}
+                        onClick={() => setRenewOpen(true)} />
+                    )}
+                    {editable && (
+                      <Button size="small" disabled={acting} onClick={() => setEditOpen(true)}>编辑</Button>
+                    )}
+                    {canTerminate && (
+                      <Dropdown
+                        menu={{
+                          items: [
+                            {
+                              key: 'terminate',
+                              label: <span style={{ color: 'var(--color-error)' }}>终止合同</span>,
+                              onClick: () => { setTerminateReason(''); setTerminateOpen(true) },
+                            },
+                          ],
+                        }}
+                      >
+                        <Button size="small" disabled={acting}>
+                          更多 <DownOutlined />
+                        </Button>
+                      </Dropdown>
+                    )}
+                  </div>
                 )}
-                {canRenew && action?.kind !== 'renew' && c.status !== 'active' && (
-                  <Tooltip title={deptAgreed ? undefined : '先登记部门「同意续签」，才能办理续签'}>
-                    <Button disabled={acting || !deptAgreed} onClick={() => setRenewOpen(true)}>办理续签</Button>
-                  </Tooltip>
-                )}
-                {['active', 'renewing'].includes(c.status) && (
-                  <Button disabled={acting} onClick={() => setEditOpen(true)}>编辑</Button>
-                )}
-                {canTerminate && (
-                  <Dropdown
-                    menu={{
-                      items: [
-                        {
-                          key: 'terminate',
-                          label: <span className="text-[var(--color-error)]">终止合同</span>,
-                          onClick: () => { setTerminateReason(''); setTerminateOpen(true) },
-                        },
-                      ],
-                    }}
-                  >
-                    <Button disabled={acting}>
-                      更多 <DownOutlined />
-                    </Button>
-                  </Dropdown>
-                )}
-              </Space>
-            )}
-
-            {live && (
-              <div>
-                <div className="mb-2 flex flex-wrap items-center gap-2">
-                  <span className="text-[13px] font-medium text-gray-600">通知记录</span>
-                  {canManage && c.status !== 'active' && (
-                    <Space size={4}>
-                      {deptAgreed && !c.stamped_at && <Button size="small" onClick={() => void resend('renew')}>重发续签通知</Button>}
-                      {!!c.stamped_at && !c.delivered_at && <Button size="small" onClick={() => void resend('collect')}>重发领取通知</Button>}
-                    </Space>
-                  )}
-                </div>
-                <NoticeList notices={c.notices || []} />
               </div>
-            )}
+
+              <dl className={styles.facts}>
+                {facts.map((f) => (
+                  <div key={f.key} className={`${styles.fact} ${f.wide ? styles.factWide : ''}`}>
+                    <dt className={styles.factLabel}>{f.label}</dt>
+                    <dd className={`${styles.factValue} m-0`}>{f.value}</dd>
+                  </div>
+                ))}
+              </dl>
+
+              {/* 还没进公告期的在履约合同：要提前续签，先在这里登记部门意见 */}
+              {live && canDecide && action?.kind !== 'decide' && c.status === 'active' && (
+                <div className={styles.sectionHead}>
+                  <span className={styles.sectionMeta}>要提前续签，先登记部门意见</span>
+                  {decideButtons(false)}
+                </div>
+              )}
+            </section>
+
+            {/* 电子档案：扫描件版本 / 上传换版 / 原件调阅留痕（能力由后端按数据范围下发） */}
+            <ContractArchivePanel
+              ref={archiveRef}
+              contractId={c.id}
+              archiveStatus={c.archive_status}
+              canManage={!!c.can_archive}
+              canAccessFile={!!c.can_access_file}
+              onChanged={() => {
+                if (currentId) void load(currentId)
+                onChanged()
+              }}
+            />
 
             {c.history.length > 1 && (
-              <div>
-                <div className="mb-2 text-[13px] font-medium text-gray-600">历次合同（{c.name}）· 点一行切换</div>
+              <section className={styles.section} aria-label="历次合同">
+                <div className={styles.sectionHead}>
+                  <SectionTitle>历次合同</SectionTitle>
+                  <span className={styles.sectionMeta}>共 {c.history.length} 份，点一行切换</span>
+                </div>
                 <Table<LaborContract>
+                  className={styles.historyTable}
                   rowKey="id"
                   size="small"
                   pagination={false}
                   dataSource={[...c.history].reverse()}
-                  onRow={(r) => ({
-                    onClick: () => { if (r.id !== c.id) switchTo(r.id) },
-                    style: { cursor: r.id === c.id ? 'default' : 'pointer' },
-                  })}
-                  columns={[
-                    { title: '次序', dataIndex: 'seq_label', width: 130 },
-                    { title: '期限', dataIndex: 'term_label', width: 90 },
-                    { title: '起止', width: 210, render: (_, r) => `${r.start_date || '-'} ~ ${r.end_date || '无固定'}` },
-                    { title: '状态', dataIndex: 'status_label', width: 100 },
-                    { title: '领取', width: 84, render: (_, r) => (r.delivered_at ? '已领取' : '-') },
-                    {
-                      title: '归档', width: 84,
-                      render: (_, r) => (
-                        <Tag color={r.archive_status === 'archived' ? 'green' : 'orange'}>
-                          {r.archive_status === 'archived' ? '已归档' : '未归档'}
-                        </Tag>
-                      ),
-                    },
-                  ]}
+                  rowClassName={(r) => (r.id === c.id ? 'ant-table-row-current' : 'cursor-pointer')}
+                  onRow={(r) => ({ onClick: () => { if (r.id !== c.id) switchTo(r.id) } })}
+                  columns={historyColumns}
                 />
-              </div>
+              </section>
             )}
 
-            {/* 电子档案：扫描件版本 / 上传换版 / 原件调阅留痕（能力由后端按数据范围下发） */}
-            <div ref={archiveRef}>
-              <ContractArchivePanel
-                contractId={c.id}
-                archiveStatus={c.archive_status}
-                canManage={!!c.can_archive}
-                canAccessFile={!!c.can_access_file}
-                onChanged={() => {
-                  if (currentId) void load(currentId)
-                  onChanged()
-                }}
-              />
-            </div>
+            {live && (
+              <section className={styles.section} aria-label="通知记录">
+                <div className={styles.sectionHead}>
+                  <SectionTitle>通知记录</SectionTitle>
+                  {canManage && c.status !== 'active' && (
+                    <div className={styles.sectionActions}>
+                      <Space size={4}>
+                        {deptAgreed && !c.stamped_at && (
+                          <Button size="small" onClick={() => void resend('renew')}>重发续签通知</Button>
+                        )}
+                        {!!c.stamped_at && !c.delivered_at && (
+                          <Button size="small" onClick={() => void resend('collect')}>重发领取通知</Button>
+                        )}
+                      </Space>
+                    </div>
+                  )}
+                </div>
+                <NoticeList notices={c.notices || []} />
+              </section>
+            )}
           </div>
         )}
       </Spin>
@@ -567,17 +608,15 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
           ).then(() => setTerminateOpen(false))
         }}
       >
-        <div className="space-y-2">
-          <div className="text-[13px] text-gray-500">
-            终止原因将写入台账（如：到期未续签、协商解除等）；已离职员工的合同在离职台账单独保管。
-          </div>
-          <Input
-            placeholder="终止原因（选填）"
-            value={terminateReason}
-            maxLength={100}
-            onChange={(e) => setTerminateReason(e.target.value)}
-          />
-        </div>
+        <p className={styles.modalNote}>
+          终止原因将写入台账（如：到期未续签、协商解除等）；已离职员工的合同在「离职合同台账」单独保管。
+        </p>
+        <Input
+          placeholder="终止原因（选填）"
+          maxLength={100}
+          value={terminateReason}
+          onChange={(e) => setTerminateReason(e.target.value)}
+        />
       </Modal>
     </Drawer>
   )
@@ -593,28 +632,32 @@ export default function ContractDetailDrawer({ contractId, canManage, canApprove
 /** 通知留痕：每条通知发给谁、是否送达；没送达的说明原因 */
 function NoticeList({ notices }: { notices: ContractNotice[] }) {
   if (!notices.length) {
-    return <div className="text-[13px] text-gray-500">还没有发过通知。</div>
+    return <p className={`${styles.archiveHint} m-0`}>还没有发过通知。</p>
   }
   return (
-    <div className="divide-y divide-[var(--color-hairline)] rounded-[var(--rounded-md)] border border-[var(--color-hairline)]">
+    <div className={styles.noticeList}>
       {notices.slice(0, 8).map((n, idx) => {
         const meta = noticeStatusMeta(n.status)
         return (
-          <div key={`${n.kind}-${n.created_at}-${idx}`} className="flex flex-wrap items-center gap-2 px-3 py-1.5 text-[13px]">
-            <span className="w-[88px] shrink-0 text-gray-500">{fmtTime(n.created_at).slice(0, 16)}</span>
-            <span className="w-[92px] shrink-0">{noticeKindLabel(n.kind)}</span>
-            <span className="min-w-0 flex-1 truncate text-gray-600">{n.recipient_name || '—'}</span>
-            <Tag color={meta.color}>{meta.label}</Tag>
+          <div key={`${n.kind}-${n.created_at}-${idx}`} className={styles.noticeRow}>
+            <span className={styles.noticeTime}>{fmtTime(n.created_at).slice(0, 16)}</span>
+            <span className={styles.noticeKind}>{noticeKindLabel(n.kind)}</span>
+            <span className={styles.noticeWho}>{n.recipient_name || '—'}</span>
+            <ToneTag
+              tone={n.status === 'sent' ? 'done' : n.status === 'failed' ? 'risk' : 'neutral'}
+            >
+              {meta.label}
+            </ToneTag>
             {n.status !== 'sent' && n.error_message && (
               <Tooltip title={n.error_message}>
-                <span className="max-w-[220px] truncate text-[12px] text-[var(--color-steel)]">{n.error_message}</span>
+                <span className={styles.noticeError}>{n.error_message}</span>
               </Tooltip>
             )}
           </div>
         )
       })}
       {notices.length > 8 && (
-        <div className="px-3 py-1.5 text-[12px] text-gray-500">仅显示最近 8 条</div>
+        <div className={`px-3 py-1.5 text-[12px] text-[var(--color-steel)]`}>仅显示最近 8 条</div>
       )}
     </div>
   )

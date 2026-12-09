@@ -4,8 +4,9 @@
 // 此前没有任何列显隐控制，表格固定摊开 42 列（横向 4800px）。
 
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import { Badge, Button, Checkbox, Dropdown, Tooltip, type MenuProps } from 'antd'
+import { Button, Checkbox, Popover } from 'antd'
 import { SettingOutlined } from '@ant-design/icons'
+import styles from './employee.module.css'
 
 /** 列分组（key 与 columns.tsx 的列 key 一致；标题与表头一致） */
 export const COLUMN_GROUPS: { title: string; keys: { key: string; label: string }[] }[] = [
@@ -64,10 +65,12 @@ export const COLUMN_GROUPS: { title: string; keys: { key: string; label: string 
 /** 全部列 key（操作列不在其中，恒显示） */
 export const ALL_COLUMN_KEYS: string[] = COLUMN_GROUPS.flatMap(g => g.keys.map(k => k.key))
 
-/** 默认视图「常用列」 */
+/** 默认视图「常用列」。
+ *  联系电话不在这里：它一列就占 116px，放进来后 1366 宽（侧栏展开）下「部门」「职务」会被挤到只剩 60 多px。
+ *  要看电话在列设置里勾上，或点行内「查看详情」。 */
 export const COMMON_COLUMN_KEYS: string[] = [
   'employee_number', 'name', 'department', 'position', 'duty', 'level', 'status_category', 'status',
-  'hire_date', 'education', 'phone',
+  'hire_date', 'education',
 ]
 
 const LS_KEY = 'hr_profile_columns_v1'
@@ -143,64 +146,74 @@ interface ColumnSettingsProps {
   onShowAll: () => void
 }
 
-export default function ColumnSettings({ hiddenSet, hiddenCount, onChange, onShowCommon, onShowAll }: ColumnSettingsProps) {
-  // Dropdown 关闭后再卸载内容会丢勾选的即时反馈，这里用 open 受控保证勾选时面板不闪
-  const [open, setOpen] = useState(false)
+function matchesKeys(set: ReadonlySet<string>, keys: string[]): boolean {
+  return set.size === keys.length && keys.every((k) => set.has(k))
+}
 
-  const panel: MenuProps['items'] = [
-    {
-      key: 'presets',
-      label: (
-        <div className="flex items-center gap-2 py-1">
-          <Button size="small" onClick={() => { onShowCommon(); setOpen(false) }}>常用列</Button>
-          <Button size="small" onClick={() => { onShowAll(); setOpen(false) }}>全部列</Button>
-          <span className="text-xs text-[var(--color-steel)]">已隐藏 {hiddenCount} 列</span>
-        </div>
-      ),
-    },
-    { key: 'divider', type: 'divider' },
-    ...COLUMN_GROUPS.map(group => ({
-      key: `group-${group.title}`,
-      label: (
-        <div className="py-1">
-          <div className="text-xs text-[var(--color-steel)] mb-1">{group.title}</div>
-          <Checkbox.Group
-            value={group.keys.map(k => k.key).filter(k => !hiddenSet.has(k))}
-            onChange={checked => {
-              const visible = new Set(checked as string[])
-              // 本组内：勾选=显示，取消=隐藏；其它组保持不变
-              const others = [...hiddenSet].filter(k => !group.keys.some(g => g.key === k))
-              const hiddenInGroup = group.keys.map(k => k.key).filter(k => !visible.has(k))
-              onChange([...others, ...hiddenInGroup])
-            }}
-          >
-            <div className="flex flex-col gap-1">
-              {group.keys.map(k => (
-                <Checkbox key={k.key} value={k.key}>
-                  <span className="text-[13px]">{k.label}</span>
-                </Checkbox>
-              ))}
-            </div>
-          </Checkbox.Group>
-        </div>
-      ),
-    })),
-  ]
+export default function ColumnSettings({ hiddenSet, hiddenCount, onChange, onShowCommon, onShowAll }: ColumnSettingsProps) {
+  // Popover 关闭后再卸载内容会丢勾选的即时反馈，这里用 open 受控保证勾选时面板不闪
+  const [open, setOpen] = useState(false)
+  const visibleCount = ALL_COLUMN_KEYS.length - hiddenCount
+  const isCommon = matchesKeys(hiddenSet, DEFAULT_HIDDEN)
+  const isAll = hiddenCount === 0
 
   return (
-    <Dropdown
+    <Popover
       open={open}
-      onOpenChange={(next) => setOpen(next)}
-      trigger={['click']}
-      menu={{ items: panel, style: { maxHeight: '60vh', overflowY: 'auto', padding: 4 } }}
+      onOpenChange={setOpen}
+      trigger="click"
+      placement="bottomRight"
+      content={(
+        <div className={styles.columnPanel}>
+          <div className={styles.columnPresets}>
+            <Button
+              size="small"
+              type={isCommon ? 'primary' : 'default'}
+              onClick={() => { onShowCommon(); setOpen(false) }}
+            >
+              常用列
+            </Button>
+            <Button
+              size="small"
+              type={isAll ? 'primary' : 'default'}
+              onClick={() => { onShowAll(); setOpen(false) }}
+            >
+              全部列
+            </Button>
+            <span className={styles.columnHint}>已显示 {visibleCount} / {ALL_COLUMN_KEYS.length} 列</span>
+          </div>
+          <div className={styles.columnGroups}>
+            {COLUMN_GROUPS.map(group => {
+              const keys = group.keys.map(k => k.key)
+              return (
+                <div key={group.title}>
+                  <div className={styles.columnGroupTitle}>{group.title}</div>
+                  <Checkbox.Group
+                    className={styles.columnItems}
+                    value={keys.filter(k => !hiddenSet.has(k))}
+                    onChange={checked => {
+                      const visible = new Set(checked as string[])
+                      // 本组内：勾选=显示，取消=隐藏；其它组保持不变
+                      const others = [...hiddenSet].filter(k => !keys.includes(k))
+                      onChange([...others, ...keys.filter(k => !visible.has(k))])
+                    }}
+                  >
+                    {group.keys.map(k => (
+                      <Checkbox key={k.key} value={k.key} className={styles.columnItem}>
+                        {k.label}
+                      </Checkbox>
+                    ))}
+                  </Checkbox.Group>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
     >
-      <Tooltip title="选择要显示的列">
-        <Badge count={hiddenCount} size="small" offset={[-4, 2]}>
-          <Button icon={<SettingOutlined />} aria-label="列设置">
-            列设置
-          </Button>
-        </Badge>
-      </Tooltip>
-    </Dropdown>
+      <Button size="small" icon={<SettingOutlined />} aria-expanded={open}>
+        列设置
+      </Button>
+    </Popover>
   )
 }

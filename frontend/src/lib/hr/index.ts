@@ -10,11 +10,19 @@ export {
   stepperIndex,
 } from './offboardingFlow'
 export {
+  ATTENTION_HINT,
+  CONTRACT_EXPIRED_CARD,
+  CONTRACT_STAGE_CARDS,
   CONTRACT_TODO_CARDS,
+  contractExpiryNote,
+  NOTICE_PERIOD_DAYS,
   noticeKindLabel,
   noticeStatusMeta,
+  rowIdleText,
   rowNextAction,
   toStepItems,
+  type ContractStageKey,
+  type ExpiryNote,
   type RowAction,
 } from './contractFlow'
 export {

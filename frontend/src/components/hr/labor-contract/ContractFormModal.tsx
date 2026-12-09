@@ -5,7 +5,7 @@
 // 期限按签订次数由后端自动计算，前端只做提示，不提供期限输入。
 
 import { useRef, useState } from 'react'
-import { App, Alert, DatePicker, Form, Input, Modal, Select } from 'antd'
+import { App, DatePicker, Form, Input, Modal, Select } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
   createLaborContract,
@@ -14,6 +14,7 @@ import {
   updateLaborContract,
 } from '@/actions/hr'
 import type { ContractEntryPreview, LaborContract } from '@/types/hr'
+import styles from './laborContract.module.css'
 
 export type ContractFormMode = 'create' | 'edit' | 'renew'
 
@@ -50,9 +51,9 @@ function seqOrderLabel(seqNo: number): string {
 }
 
 const SEQ_OPTIONS = [
-  { value: 1, label: '第 1 次签订 · 3 年' },
-  { value: 2, label: '第 2 次续签 · 6 年' },
-  { value: 3, label: '第 3 次续签 · 无固定期限' },
+  { value: 1, label: '第 1 次签订，3 年' },
+  { value: 2, label: '第 2 次续签，6 年' },
+  { value: 3, label: '第 3 次续签，无固定期限' },
 ]
 
 const TITLE: Record<ContractFormMode, string> = {
@@ -61,7 +62,27 @@ const TITLE: Record<ContractFormMode, string> = {
   renew: '办理续签',
 }
 
-export default function ContractFormModal({ open, mode, contract, onClose, onSaved }: Props) {
+/** 弹窗里的「这份合同会是什么样」摘要：签订次序 / 期限 / 到期日 */
+function FactStrip({ items }: { items: { label: string; value: string }[] }) {
+  return (
+    <div className={styles.factStrip}>
+      {items.map((item) => (
+        <div key={item.label} className={styles.fact}>
+          <span className={styles.factLabel}>{item.label}</span>
+          <span className={styles.factValue}>{item.value}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export default function ContractFormModal(props: Props) {
+  // 只在打开时挂载：表单实例随弹窗创建、销毁，每次打开读到的都是这份合同的最新值
+  return props.open ? <ContractFormDialog {...props} /> : null
+}
+
+/** 弹窗本体（自带表单实例与录入推算状态） */
+function ContractFormDialog({ open, mode, contract, onClose, onSaved }: Props) {
   const { message } = App.useApp()
   const [form] = Form.useForm<FormValues>()
   const [saving, setSaving] = useState(false)
@@ -101,7 +122,7 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
       setEmployeeOptions(
         d.data.map((e) => ({
           value: e.employee_number,
-          label: `${e.name}（${e.employee_number || '-'} · ${e.department || '-'}）`,
+          label: `${e.name}（${e.employee_number || '-'}，${e.department || '-'}）`,
         })),
       )
     } catch { /* 静默：保留下拉里的上一次结果 */ }
@@ -171,6 +192,26 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
     }
   }
 
+  /** 录入时的推算 / 指定结果，放在签订次序下面 */
+  const createStrip = chosenSeq != null
+    ? { note: '已指定签订次序，保存时按此计算期限。', items: [
+        { label: '签订次序', value: seqOrderLabel(chosenSeq) },
+        { label: '合同期限', value: termHint(chosenSeq) },
+        { label: '起算', value: '自合同起始日起算' },
+      ] }
+    : preview
+      ? {
+          note: preview.years_employed != null
+            ? `按入职日期推算：司龄 ${preview.years_employed} 年${preview.existing_contracts ? `，系统已有 ${preview.existing_contracts} 份合同记录` : ''}。与实际情况不符时，可指定签订次序。`
+            : '入职日期缺失或异常，无法推算；可指定签订次序。',
+          items: [
+            { label: '签订次序', value: preview.seq_label },
+            { label: '合同期限', value: preview.term_years ? `${preview.term_years} 年` : '无固定期限' },
+            { label: '到期日', value: preview.end_date ?? '不设（无固定期限）' },
+          ],
+        }
+      : null
+
   return (
     <Modal
       open={open}
@@ -178,8 +219,7 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
       okText={isRenew ? '确认续签' : '保存'}
       confirmLoading={saving}
       onCancel={close}
-      destroyOnHidden
-      onOk={() => { void form.validateFields().then((v) => submit(v as FormValues)) }}
+      onOk={() => { void form.validateFields().then((v) => submit(v as FormValues)).catch(() => undefined) }}
     >
       <Form<FormValues>
         form={form}
@@ -200,6 +240,19 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
           if ('employee_option' in changed || 'start_date' in changed) void refreshPreview()
         }}
       >
+        {isRenew && contract && (
+          <>
+            <p className={styles.modalNote}>
+              续签后生成一份新合同，原合同转为「已续签取代」。期限按签订次数自动带出，不能手填。
+            </p>
+            <FactStrip items={[
+              { label: '新合同', value: seqOrderLabel(nextSeq) },
+              { label: '合同期限', value: termHint(nextSeq) },
+              { label: '起算', value: '自新合同起始日起算' },
+            ]} />
+          </>
+        )}
+
         {isCreate && (
           <Form.Item
             name="employee_option"
@@ -211,7 +264,7 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
               filterOption={false}
               options={employeeOptions}
               loading={employeeSearching}
-              placeholder="输入姓名/工号搜索在职员工"
+              placeholder="输入姓名 / 工号搜索在职员工"
               onSearch={(v) => void searchEmployees(v)}
               onOpenChange={(o) => { if (o && employeeOptions.length === 0) void searchEmployees('') }}
               notFoundContent={employeeSearching ? '搜索中…' : undefined}
@@ -219,20 +272,11 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
           </Form.Item>
         )}
 
-        {isRenew && contract && (
-          <Alert
-            className="!mb-4"
-            type="info"
-            showIcon
-            title={`本次为第 ${nextSeq} 份合同，期限自动带出：${termHint(nextSeq)}（自新合同起始日起算）`}
-          />
-        )}
-
         {isCreate && (
           <Form.Item
             name="seq_option"
             label="签订次序"
-            extra="缺省按入职日期 + 期限规则自动推算"
+            extra="缺省按入职日期和期限规则自动推算"
           >
             <Select
               loading={previewLoading}
@@ -244,6 +288,13 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
           </Form.Item>
         )}
 
+        {createStrip && (
+          <>
+            <FactStrip items={createStrip.items} />
+            <p className={styles.modalNote}>{createStrip.note}</p>
+          </>
+        )}
+
         <Form.Item
           name="start_date"
           label="合同起始日"
@@ -252,29 +303,6 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
         >
           <DatePicker style={{ width: '100%' }} />
         </Form.Item>
-
-        {isCreate && chosenSeq != null && (
-          <Alert
-            className="!mb-4"
-            type="info"
-            showIcon
-            title={`已指定：${seqOrderLabel(chosenSeq)} · ${termHint(chosenSeq)}（保存时按此计算，期限自起始日起算）`}
-          />
-        )}
-
-        {isCreate && chosenSeq == null && preview && (
-          <Alert
-            className="!mb-4"
-            type="info"
-            showIcon
-            title={`推算结果：${preview.seq_label}，到期日 ${preview.end_date ?? '不设（无固定期限）'}`}
-            description={
-              preview.years_employed != null
-                ? `按入职日期推算（司龄 ${preview.years_employed} 年${preview.existing_contracts ? `，系统已有 ${preview.existing_contracts} 份合同记录` : ''}）；与实际情况不符时可指定签订次序。`
-                : '入职日期缺失或异常，无法推算；可指定签订次序。'
-            }
-          />
-        )}
 
         <Form.Item name="sign_date" label="实际签订日（选填，默认同起始日）">
           <DatePicker style={{ width: '100%' }} />
@@ -286,7 +314,7 @@ export default function ContractFormModal({ open, mode, contract, onClose, onSav
           </Form.Item>
         )}
 
-        <Form.Item name="remark" label="备注">
+        <Form.Item name="remark" label="备注" className="mb-0">
           <Input.TextArea rows={2} maxLength={500} placeholder="选填" />
         </Form.Item>
       </Form>

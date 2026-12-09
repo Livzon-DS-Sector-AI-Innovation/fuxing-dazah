@@ -1,29 +1,15 @@
 'use client'
 
 // 离职合同台账（P3）：离职人员合同单独管理，与在职台账分开（两本台账不交叉）。
-// 需求第二章四块内容：人员信息 / 合同信息（历次起止、签订次数、最后一份期限）/
-// 离职信息（终止方式、终止日期、审批依据）/ 手续状态（流程单号、证明开具送达、原件回收与归档）。
+// 一行回答「这个人离职后，合同和材料结清了没有」：签了几份合同、怎么终止的、
+// 离职证明 / 合同原件 / 扫描件三样各到哪一步；审批依据、流程单号等展开行再看。
 // 按部门、离职时间、终止方式筛选，可导出「离职人员合同情况说明」。仅 HR（后端限全量数据范围）。
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  App,
-  Button,
-  DatePicker,
-  Descriptions,
-  Form,
-  Input,
-  Modal,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Tooltip,
-  Upload,
-} from 'antd'
-import type { UploadFile } from 'antd'
-import { DownloadOutlined, EditOutlined, EyeOutlined, UploadOutlined } from '@ant-design/icons'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { App, Button, DatePicker, Form, Input, Modal, Select, Table, Tooltip } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 import type { Dayjs } from 'dayjs'
+import { DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import {
   archiveDepartureContract,
   exportDepartureContracts,
@@ -37,23 +23,29 @@ import { useDebouncedCallback } from '@/hooks/hr'
 import { usePermission } from '@/hooks/usePermission'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
-import ContractDetailDrawer from '@/components/hr/ContractDetailDrawer'
 import type {
   DepartureContractFilterOptions,
   DepartureContractProcedureInput,
   DepartureContractView,
 } from '@/types/hr'
+import ContractArchiveUploadModal from './ContractArchiveUploadModal'
+import ContractDetailDrawer from './ContractDetailDrawer'
+import { PersonCell, ToneTag, type Tone } from './ContractCells'
+import styles from './laborContract.module.css'
+import { STICKY_HEADER } from './stickyHeader'
 
-const CERT_COLORS: Record<DepartureContractView['certificate_status'], string> = {
-  pending: 'default',
-  issued: 'blue',
-  delivering: 'orange',
-  signed: 'green',
+/** 离职证明：没签收之前都是进行中的事，签收才算结清 */
+const CERT_TONE: Record<DepartureContractView['certificate_status'], Tone> = {
+  pending: 'warning',
+  issued: 'progress',
+  delivering: 'progress',
+  signed: 'done',
 }
-const ORIGINAL_COLORS: Record<DepartureContractView['contract_original_status'], string> = {
-  unrecovered: 'orange',
-  recovered: 'green',
-  waived: 'default',
+/** 合同原件：待回收要提醒，无需回收是中性 */
+const ORIGINAL_TONE: Record<DepartureContractView['contract_original_status'], Tone> = {
+  unrecovered: 'warning',
+  recovered: 'done',
+  waived: 'neutral',
 }
 
 interface ProcedureValues {
@@ -65,8 +57,202 @@ interface ProcedureValues {
 
 function reasonsText(r: DepartureContractView): string {
   const value = r.offboarding_reason
-  if (Array.isArray(value)) return value.join('、') || '-'
-  return value || '-'
+  if (Array.isArray(value)) return value.join('、') || '—'
+  return value || '—'
+}
+
+function countText(r: DepartureContractView): string {
+  if (r.contract_count_known) return `共 ${r.contract_count} 份`
+  return r.has_contract ? '离职台账登记 1 份' : '无合同记录'
+}
+
+/** 历次合同起止，一份一行 */
+function periodLines(r: DepartureContractView): string[] {
+  return (r.contract_periods_text || '').split('；').filter(Boolean)
+}
+
+/** 合同格：份数 + 最后一份期限，下面逐份列起止（最多两行，多了展开行看全） */
+function DepartureContractCell({ r }: { r: DepartureContractView }) {
+  const lines = periodLines(r)
+  return (
+    <div className={styles.cellStack}>
+      <div className={styles.cellLine}>
+        <span className={styles.cellMain}>{countText(r)}</span>
+        {r.term_label_last && <span className={styles.cellCode}>最后一份 {r.term_label_last}</span>}
+      </div>
+      {lines.length === 0 && <span className={styles.cellSub}>没有合同起止记录</span>}
+      {lines.slice(0, 2).map((line) => (
+        <span key={line} className={styles.cellSub} title={line}>{line}</span>
+      ))}
+      {lines.length > 2 && <span className={styles.cellNote}>还有 {lines.length - 2} 份，展开看全部</span>}
+    </div>
+  )
+}
+
+/** 材料与手续格：三样材料各占一列，标签在上、状态在下，一眼看出还差哪样 */
+function MaterialsCell({ r }: { r: DepartureContractView }) {
+  const items: { key: string; label: string; tone: Tone; text: string }[] = [
+    { key: 'cert', label: '离职证明', tone: CERT_TONE[r.certificate_status], text: r.certificate_status_label },
+    {
+      key: 'original',
+      label: '合同原件',
+      tone: ORIGINAL_TONE[r.contract_original_status],
+      text: r.contract_original_status_label,
+    },
+    // 离职台账只看离职人员，未归档就是还没结清的事（在职台账里未归档是常态，不上色）
+    {
+      key: 'archive',
+      label: '扫描件',
+      tone: r.archive_status === 'archived' ? 'done' : 'warning',
+      text: r.archive_status_label,
+    },
+  ]
+  return (
+    <div className={styles.materials}>
+      {items.map((m) => (
+        <div key={m.key} className={styles.material}>
+          <span className={styles.materialLabel}>{m.label}</span>
+          <ToneTag tone={m.tone}>{m.text}</ToneTag>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Fact({ label, value, full }: { label: string; value: ReactNode; full?: boolean }) {
+  return (
+    <div className={`${styles.fact} ${full ? styles.factFull : ''}`}>
+      <dt className={styles.factLabel}>{label}</dt>
+      <dd className={`${styles.factValue} m-0`}>{value}</dd>
+    </div>
+  )
+}
+
+/** 展开行：行上放不下的合同与离职依据 */
+function ExpandedFacts({ r }: { r: DepartureContractView }) {
+  const lines = periodLines(r)
+  return (
+    <div className={styles.expandBody}>
+      <dl className={styles.facts}>
+        <Fact label="员工性质" value={r.employee_category || '—'} />
+        <Fact label="岗位" value={r.position || '—'} />
+        <Fact label="最后一份期限" value={r.term_label_last || '—'} />
+        <Fact
+          label="历次合同起止"
+          value={lines.length ? lines.map((line) => <span key={line} className="block">{line}</span>) : '无合同记录'}
+          full
+        />
+        <Fact label="离职原因" value={reasonsText(r)} />
+        <Fact label="审批依据" value={r.approval_refs.length ? r.approval_refs.join('；') : '—'} />
+        <Fact
+          label="离职流程单号"
+          value={
+            <span className={styles.cellLine}>
+              <span>{r.separation_process_no || '—'}</span>
+              {r.process_no_source === 'case' && <ToneTag tone="neutral">来自办结单</ToneTag>}
+              {r.process_no_source === 'manual' && <ToneTag tone="progress">手工补录</ToneTag>}
+            </span>
+          }
+        />
+      </dl>
+    </div>
+  )
+}
+
+/** 人工项维护：终止方式更正 / 审批依据 / 流程单号 / 原件回收。
+ *  自带表单实例、随目标行挂载：每次打开都是一份干净的表单，读的是这一行的值，不会带入上一次输了一半的内容 */
+function ProcedureModal({ target, terminationTypes, originalStatuses, onClose, onSaved }: {
+  target: DepartureContractView
+  terminationTypes: NonNullable<DepartureContractFilterOptions['termination_types']>
+  originalStatuses: NonNullable<DepartureContractFilterOptions['original_statuses']>
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const { message } = App.useApp()
+  const [form] = Form.useForm<ProcedureValues>()
+  const [saving, setSaving] = useState(false)
+
+  /** 已有办结单编号时不回填（那是办结单的，不是补录值） */
+  const initialValues: ProcedureValues = {
+    termination_type: target.termination_type_overridden ? target.termination_type : undefined,
+    approval_ref: target.approval_ref || undefined,
+    separation_process_no: target.process_no_source === 'manual' ? (target.separation_process_no ?? undefined) : undefined,
+    contract_original_status: target.contract_original_status,
+  }
+
+  const submit = async (values: ProcedureValues) => {
+    setSaving(true)
+    try {
+      const payload: DepartureContractProcedureInput = {
+        termination_type: values.termination_type ?? '',
+        approval_ref: values.approval_ref ?? '',
+        separation_process_no: values.separation_process_no ?? '',
+        contract_original_status: values.contract_original_status,
+      }
+      await updateDepartureContractProcedure(target.id, payload)
+      message.success('已保存')
+      onSaved()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      title={`维护合同台账：${target.name}`}
+      okText="保存"
+      confirmLoading={saving}
+      onCancel={onClose}
+      onOk={() => { form.validateFields().then(submit, () => undefined) }}
+    >
+      <p className={styles.modalNote}>
+        终止方式缺省按离职日期与离职类型自动判定，与实际不符时在这里更正。
+      </p>
+      <div className={styles.factStrip}>
+        <Fact label="离职日期" value={target.offboarding_date || '—'} />
+        <Fact label="离职类型" value={target.offboarding_type || '—'} />
+        <Fact label="当前终止方式" value={target.termination_type_label} />
+      </div>
+      <Form<ProcedureValues> form={form} layout="vertical" initialValues={initialValues}>
+        <Form.Item
+          name="termination_type"
+          label="合同终止 / 解除方式"
+          extra={`留空 = 自动判定（当前：${target.termination_type_label}）`}
+        >
+          <Select
+            allowClear
+            placeholder="按离职日期与离职类型自动判定"
+            options={terminationTypes.filter((o) => o.value !== 'none').map((o) => ({ value: o.value, label: o.label }))}
+          />
+        </Form.Item>
+        <Form.Item name="approval_ref" label="审批依据" extra="审批实例 / 流程单号；有飞书审批实例时系统会自动带出">
+          <Input maxLength={128} allowClear placeholder="如：离职审批单号" />
+        </Form.Item>
+        <Form.Item
+          name="separation_process_no"
+          label="离职流程单号"
+          extra={
+            target.process_no_source === 'case'
+              ? `已有离职办结单 ${target.separation_process_no}，以办结单编号为准；这里只在没有办结单时补录`
+              : '有离职办结单时以办结单编号为准'
+          }
+        >
+          <Input maxLength={64} allowClear placeholder="历史流程单号可在此补录" />
+        </Form.Item>
+        <Form.Item
+          name="contract_original_status"
+          label="合同原件回收状态"
+          rules={[{ required: true, message: '请选择原件回收状态' }]}
+          className="mb-0"
+        >
+          <Select options={originalStatuses.map((o) => ({ value: o.value, label: o.label }))} />
+        </Form.Item>
+      </Form>
+    </Modal>
+  )
 }
 
 export default function DepartureContractLedger() {
@@ -82,23 +268,20 @@ export default function DepartureContractLedger() {
   const [terminationType, setTerminationType] = useState<string | undefined>()
   const [keywordInput, setKeywordInput] = useState('')
   const [keyword, setKeyword] = useState('')
-  const [departments, setDepartures] = useState<string[]>([])
+  const [departments, setDepartments] = useState<string[]>([])
   const [filterOptions, setFilterOptions] = useState<DepartureContractFilterOptions | null>(null)
   const [exporting, setExporting] = useState(false)
+  // 刷新按钮：条件不变也要重拉
+  const [refreshSeq, setRefreshSeq] = useState(0)
   const seqRef = useRef(0)
   const pageSize = 20
 
   // 合同详情抽屉（扫描件预览/下载/版本）
   const [detailId, setDetailId] = useState<string | null>(null)
-  // 人工项维护（终止方式更正 / 审批依据 / 流程单号 / 原件回收）
+  // 人工项维护（终止方式更正 / 审批依据 / 流程单号 / 原件回收）：有目标行才挂载弹窗
   const [procedureTarget, setProcedureTarget] = useState<DepartureContractView | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [form] = Form.useForm<ProcedureValues>()
   // 扫描件归档（无合同行时后端按离职记录合同信息建档）
   const [archiveTarget, setArchiveTarget] = useState<DepartureContractView | null>(null)
-  const [archiveFiles, setArchiveFiles] = useState<UploadFile[]>([])
-  const [archiveRemark, setArchiveRemark] = useState('')
-  const [archiving, setArchiving] = useState(false)
 
   /** 当前列表的筛选参数（不含分页） */
   const filterParams = useCallback(() => ({
@@ -147,7 +330,7 @@ export default function DepartureContractLedger() {
     return () => { cancelled = true }
     // message 刻意不进依赖：App.useApp() 的实例进 effect 依赖会引发重复触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterParams])
+  }, [filterParams, refreshSeq])
 
   // 筛选字典 + 部门下拉（沿用离职台账的现有取值聚合，跟随飞书源表）
   useEffect(() => {
@@ -159,7 +342,7 @@ export default function DepartureContractLedger() {
       ])
       if (cancelled) return
       setFilterOptions(optionsRes.status === 'fulfilled' ? optionsRes.value.data : null)
-      setDepartures(deptRes.status === 'fulfilled' ? (deptRes.value.departments || []) : [])
+      setDepartments(deptRes.status === 'fulfilled' ? (deptRes.value.departments || []) : [])
     })()
     return () => { cancelled = true }
   }, [])
@@ -183,74 +366,87 @@ export default function DepartureContractLedger() {
     }
   }
 
-  const openProcedure = (r: DepartureContractView) => {
-    form.setFieldsValue({
-      termination_type: r.termination_type_overridden ? r.termination_type : undefined,
-      approval_ref: r.approval_ref || undefined,
-      // 已有办结单编号时不回填（那是办结单的，不是补录值）
-      separation_process_no: r.process_no_source === 'manual' ? (r.separation_process_no ?? undefined) : undefined,
-      contract_original_status: r.contract_original_status,
-    })
-    setProcedureTarget(r)
-  }
-
-  const handleProcedureSave = async () => {
-    if (!procedureTarget) return
-    let values: ProcedureValues
-    try {
-      values = await form.validateFields()
-    } catch {
-      return // 校验失败只走行内提示
-    }
-    setSaving(true)
-    try {
-      const payload: DepartureContractProcedureInput = {
-        termination_type: values.termination_type ?? '',
-        approval_ref: values.approval_ref ?? '',
-        separation_process_no: values.separation_process_no ?? '',
-        contract_original_status: values.contract_original_status,
-      }
-      await updateDepartureContractProcedure(procedureTarget.id, payload)
-      message.success('已保存')
-      setProcedureTarget(null)
-      void load()
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存失败')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const openArchive = (r: DepartureContractView) => {
-    setArchiveFiles([])
-    setArchiveRemark('')
-    setArchiveTarget(r)
-  }
-
-  const handleArchive = async () => {
-    const file = archiveFiles[0]?.originFileObj as File | undefined
-    if (!archiveTarget) return
-    if (!file) { message.warning('请选择合同扫描件（图片/PDF）'); return }
-    setArchiving(true)
-    try {
-      const res = await archiveDepartureContract(archiveTarget.id, file, archiveRemark)
-      message.success(res.message || '已归档')
-      setArchiveTarget(null)
-      void load()
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '归档失败')
-    } finally {
-      setArchiving(false)
-    }
-  }
-
   const latestContractId = (r: DepartureContractView) =>
     r.contracts.length ? r.contracts[r.contracts.length - 1].id : null
 
-  const manualChoices = (filterOptions?.termination_types || []).filter((o) => o.value !== 'none')
+  // 筛选下拉的终止方式：不含「无合同记录」
+  const terminationOptions = (filterOptions?.termination_types || []).filter((o) => o.value !== 'none')
+
+  const columns: ColumnsType<DepartureContractView> = [
+    {
+      title: '离职员工', key: 'person', width: 200,
+      render: (_, r) => {
+        const contractId = latestContractId(r)
+        return (
+          <PersonCell
+            name={r.name}
+            employeeNumber={r.employee_number || undefined}
+            department={r.department}
+            position={r.position}
+            onOpen={contractId ? () => setDetailId(contractId) : undefined}
+          />
+        )
+      },
+    },
+    // 列宽合计 1110 + 展开列 54：1440 宽度下不横向滚动
+    { title: '合同', key: 'contract', width: 212, render: (_, r) => <DepartureContractCell r={r} /> },
+    {
+      title: '离职', key: 'leave', width: 116,
+      render: (_, r) => (
+        <div className={styles.cellStack}>
+          <span className={styles.cellNum}>{r.offboarding_date || '—'}</span>
+          <span className={styles.cellSub} title={r.offboarding_type}>{r.offboarding_type || '—'}</span>
+        </div>
+      ),
+    },
+    {
+      title: '合同终止', key: 'termination', width: 170,
+      render: (_, r) => (
+        <Tooltip
+          title={r.termination_type_overridden
+            ? 'HR 人工更正过；在「维护」里清空后按离职日期与离职类型自动判定'
+            : undefined}
+        >
+          <div className={styles.cellStack}>
+            <span className={styles.cellLine}>
+              <span className={styles.cellMain}>{r.termination_type_label}</span>
+              {r.termination_type_overridden && <ToneTag tone="history">人工更正</ToneTag>}
+            </span>
+            <span className={styles.cellSub}>{r.termination_date ? `终止于 ${r.termination_date}` : '—'}</span>
+          </div>
+        </Tooltip>
+      ),
+    },
+    { title: '材料与手续', key: 'materials', width: 240, render: (_, r) => <MaterialsCell r={r} /> },
+    {
+      title: '操作', key: 'actions', width: 172, fixed: 'right',
+      render: (_, r) => {
+        const contractId = latestContractId(r)
+        const archived = r.archive_status === 'archived'
+        return (
+          <span className={styles.cellLine}>
+            <Button type="link" size="small" className={styles.rowAction} onClick={() => setArchiveTarget(r)}>
+              {archived ? '换传新版本' : '上传扫描件'}
+            </Button>
+            <Tooltip title="更正终止方式、补录审批依据 / 流程单号、登记原件回收">
+              <Button size="small" autoInsertSpace={false} className={styles.rowAction} onClick={() => setProcedureTarget(r)}>
+                维护
+              </Button>
+            </Tooltip>
+            <Tooltip title={contractId ? '合同详情（历次合同 / 扫描件版本）' : '这个人不在合同表，上传扫描件后按离职记录建档'}>
+              <Button size="small" autoInsertSpace={false} className={styles.rowAction} disabled={!contractId}
+                onClick={() => setDetailId(contractId)}>
+                详情
+              </Button>
+            </Tooltip>
+          </span>
+        )
+      },
+    },
+  ]
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-4">
       <PageHeader
         title="离职合同台账"
         description="离职人员的合同终止记录、原件与材料单独管理，与在职台账分开；离职人员合同不再参与到期预警"
@@ -264,191 +460,70 @@ export default function DepartureContractLedger() {
         }
       />
 
-      <div className="flex flex-wrap gap-3 items-center">
+      <div className={styles.toolbar}>
         <Select
-          placeholder="部门"
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          prefix="部门"
+          placeholder="全部部门"
+          style={{ width: 196 }}
           value={department}
           onChange={(v) => { setDepartment(v); setPage(1) }}
-          showSearch
-          allowClear
-          optionFilterProp="label"
-          style={{ width: 200 }}
           options={departments.map((d) => ({ value: d, label: d }))}
+          aria-label="按部门筛选"
         />
         <DatePicker.RangePicker
+          prefix="离职时间"
           value={leaveRange}
           onChange={(range) => { setLeaveRange(range as [Dayjs, Dayjs] | null); setPage(1) }}
           allowClear
         />
         <Select
-          placeholder="合同终止方式"
+          allowClear
+          prefix="终止方式"
+          placeholder="全部"
+          style={{ width: 196 }}
           value={terminationType}
           onChange={(v) => { setTerminationType(v); setPage(1) }}
-          allowClear
-          style={{ width: 190 }}
-          options={manualChoices.map((o) => ({ value: o.value, label: o.label }))}
+          options={terminationOptions.map((o) => ({ value: o.value, label: o.label }))}
+          aria-label="按合同终止方式筛选"
         />
         <Input
-          placeholder="搜索姓名/工号"
+          allowClear
+          prefix={<SearchOutlined style={{ color: 'var(--color-stone)' }} />}
+          placeholder="姓名 / 工号"
+          // 搜索框吃掉行内剩余宽度；行放不下时它先收窄，其它筛选保持原样
+          style={{ flex: '1 1 150px', minWidth: 150, maxWidth: 220 }}
           value={keywordInput}
           onChange={(e) => { setKeywordInput(e.target.value); debouncedKeyword(e.target.value) }}
           onPressEnter={(e) => applyKeyword((e.target as HTMLInputElement).value)}
-          allowClear
-          style={{ width: 200 }}
         />
+        <Tooltip title="刷新">
+          <Button aria-label="刷新" icon={<ReloadOutlined />} onClick={() => setRefreshSeq((n) => n + 1)} />
+        </Tooltip>
       </div>
 
-      <Table<DepartureContractView>
-        rowKey="id"
-        size="middle"
-        loading={loading}
-        dataSource={rows}
-        scroll={{ x: 1157 }}
-        pagination={{
-          current: page,
-          pageSize,
-          total,
-          showSizeChanger: false,
-          showTotal: (t) => `共 ${t} 人`,
-          onChange: (p) => { setPage(p); void load(p) },
-        }}
-        expandable={{
-          expandedRowRender: (r) => (
-            <Descriptions
-              size="small"
-              bordered
-              column={{ xs: 1, md: 2, xl: 3 }}
-              items={[
-                { key: 'p', label: '员工性质', children: r.employee_category || '-' },
-                { key: 'pos', label: '岗位', children: r.position || '-' },
-                {
-                  key: 'count', label: '合同签订次数',
-                  children: r.contract_count_known ? `${r.contract_count} 份` : (r.has_contract ? '离职台账登记 1 份' : '无合同记录'),
-                },
-                { key: 'term', label: '最后一份期限', children: r.term_label_last || '-' },
-                { key: 'periods', label: '历次合同起止', children: r.contract_periods_text || '-', span: 3 },
-                { key: 'leave', label: '离职日期', children: r.offboarding_date || '-' },
-                { key: 'type', label: '离职类型', children: r.offboarding_type },
-                { key: 'reason', label: '离职原因', children: reasonsText(r) },
-                {
-                  key: 'term_type', label: '合同终止/解除方式',
-                  children: (
-                    <Space size={4}>
-                      <span>{r.termination_type_label}</span>
-                      {r.termination_type_overridden && <Tag color="purple">人工更正</Tag>}
-                    </Space>
-                  ),
-                },
-                { key: 'term_date', label: '合同终止日期', children: r.termination_date || '-' },
-                {
-                  key: 'approval', label: '审批依据',
-                  children: r.approval_refs.length ? r.approval_refs.join('；') : '-',
-                },
-                {
-                  key: 'process', label: '离职流程单号',
-                  children: (
-                    <Space size={4}>
-                      <span>{r.separation_process_no || '-'}</span>
-                      {r.process_no_source === 'case' && <Tag>办结单</Tag>}
-                      {r.process_no_source === 'manual' && <Tag color="blue">补录</Tag>}
-                    </Space>
-                  ),
-                },
-                {
-                  key: 'cert', label: '离职证明',
-                  children: <Tag color={CERT_COLORS[r.certificate_status]}>{r.certificate_status_label}</Tag>,
-                },
-                {
-                  key: 'original', label: '合同原件',
-                  children: <Tag color={ORIGINAL_COLORS[r.contract_original_status]}>{r.contract_original_status_label}</Tag>,
-                },
-                {
-                  key: 'archive', label: '扫描件',
-                  children: (
-                    <Tooltip title={r.archive_status === 'archived' ? '扫描件在合同详情里预览/下载' : undefined}>
-                      <Tag color={r.archive_status === 'archived' ? 'green' : 'orange'}>{r.archive_status_label}</Tag>
-                    </Tooltip>
-                  ),
-                },
-              ]}
-            />
-          ),
-        }}
-        columns={[
-          {
-            title: '姓名 / 工号', width: 130,
-            render: (_, r) => (
-              <div>
-                <div className="font-medium">{r.name}</div>
-                <div className="text-xs text-gray-500">{r.employee_number || '无工号'}</div>
-              </div>
-            ),
-          },
-          // 列宽合计 1157：岗位、合同终止日期等次要信息放在行内展开的详情里，1440 宽度下不横向滚动
-          { title: '部门', dataIndex: 'department', width: 108, ellipsis: { showTitle: true } },
-          { title: '离职日期', dataIndex: 'offboarding_date', width: 104, render: (v) => v || '-' },
-          {
-            title: '历次合同起止', width: 205,
-            render: (_, r) => (
-              <Tooltip title={r.contract_periods_text || undefined}>
-                <span className="text-[13px]">{r.contract_periods_text || '无合同记录'}</span>
-              </Tooltip>
-            ),
-            ellipsis: true,
-          },
-          {
-            title: '终止方式', width: 160,
-            render: (_, r) => (
-              <Tooltip title={r.termination_type_overridden ? 'HR 人工更正过；在「维护」里清空后按离职日期与离职类型自动判定' : r.termination_date ? `合同终止日期 ${r.termination_date}` : undefined}>
-                <span>
-                  {r.termination_type_label}
-                  {r.termination_type_overridden && <Tag color="purple" className="ml-1">更正</Tag>}
-                </span>
-              </Tooltip>
-            ),
-          },
-          {
-            title: '手续状态', width: 250,
-            render: (_, r) => (
-              <Space size={4}>
-                <Tooltip title="离职证明开具 / 送达">
-                  <Tag color={CERT_COLORS[r.certificate_status]}>证明{r.certificate_status_label}</Tag>
-                </Tooltip>
-                <Tooltip title="合同原件回收">
-                  <Tag color={ORIGINAL_COLORS[r.contract_original_status]}>原件{r.contract_original_status_label}</Tag>
-                </Tooltip>
-                <Tag color={r.archive_status === 'archived' ? 'green' : 'orange'}>{r.archive_status_label}</Tag>
-              </Space>
-            ),
-          },
-          {
-            title: '操作', width: 200, fixed: 'right',
-            render: (_, r) => (
-              <Space size={0}>
-                <Tooltip title="上传合同扫描件">
-                  <Button type="link" size="small" icon={<UploadOutlined />} onClick={() => openArchive(r)}>
-                    归档
-                  </Button>
-                </Tooltip>
-                <Tooltip title="维护终止方式 / 审批依据 / 流程单号 / 原件回收">
-                  <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openProcedure(r)}>
-                    维护
-                  </Button>
-                </Tooltip>
-                <Tooltip title="合同详情（扫描件预览 / 下载 / 版本）">
-                  <Button
-                    type="link" size="small" icon={<EyeOutlined />}
-                    disabled={!latestContractId(r)}
-                    onClick={() => setDetailId(latestContractId(r))}
-                  >
-                    详情
-                  </Button>
-                </Tooltip>
-              </Space>
-            ),
-          },
-        ]}
-      />
+      <div className={styles.table}>
+        <Table<DepartureContractView>
+          rowKey="id"
+          size="middle"
+          sticky={STICKY_HEADER}
+          loading={loading}
+          dataSource={rows}
+          columns={columns}
+          scroll={{ x: 1164 }}
+          expandable={{ expandedRowRender: (r) => <ExpandedFacts r={r} /> }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: false,
+            showTotal: (t) => `共 ${t} 人`,
+            onChange: (p) => { setPage(p); void load(p) },
+          }}
+        />
+      </div>
 
       <ContractDetailDrawer
         contractId={detailId}
@@ -457,93 +532,33 @@ export default function DepartureContractLedger() {
         onChanged={() => void load()}
       />
 
-      {/* 人工项维护：终止方式更正 / 审批依据 / 流程单号 / 原件回收 */}
-      <Modal
-        title={`维护合同台账 — ${procedureTarget?.name || ''}`}
-        open={!!procedureTarget}
-        okText="保存"
-        confirmLoading={saving}
-        onCancel={() => setProcedureTarget(null)}
-        onOk={() => void handleProcedureSave()}
-        destroyOnHidden
-      >
-        <Form<ProcedureValues> form={form} layout="vertical" className="pt-2">
-          <Form.Item
-            name="termination_type"
-            label="合同终止/解除方式"
-            extra={
-              procedureTarget
-                ? `留空 = 自动判定（当前：${procedureTarget.termination_type_label}）`
-                : undefined
-            }
-          >
-            <Select
-              allowClear
-              placeholder="按离职日期与离职类型自动判定"
-              options={manualChoices.map((o) => ({ value: o.value, label: o.label }))}
-            />
-          </Form.Item>
-          <Form.Item name="approval_ref" label="审批依据" extra="审批实例 / 流程单号；有飞书审批实例时系统会自动带出">
-            <Input maxLength={128} allowClear placeholder="如：离职审批单号" />
-          </Form.Item>
-          <Form.Item
-            name="separation_process_no"
-            label="离职流程单号"
-            extra={
-              procedureTarget?.process_no_source === 'case'
-                ? `已有离职办结单 ${procedureTarget.separation_process_no}，以办结单编号为准；这里只在没有办结单时补录`
-                : '有离职办结单时以办结单编号为准'
-            }
-          >
-            <Input maxLength={64} allowClear placeholder="历史流程单号可在此补录" />
-          </Form.Item>
-          <Form.Item
-            name="contract_original_status"
-            label="合同原件回收状态"
-            rules={[{ required: true, message: '请选择原件回收状态' }]}
-          >
-            <Select
-              options={(filterOptions?.original_statuses || []).map((o) => ({ value: o.value, label: o.label }))}
-            />
-          </Form.Item>
-        </Form>
-      </Modal>
+      {procedureTarget && (
+        <ProcedureModal
+          target={procedureTarget}
+          terminationTypes={filterOptions?.termination_types || []}
+          originalStatuses={filterOptions?.original_statuses || []}
+          onClose={() => setProcedureTarget(null)}
+          onSaved={() => { setProcedureTarget(null); void load() }}
+        />
+      )}
 
       {/* 扫描件归档：一份合同一个合并文件；无合同行时后端按离职记录合同信息建档 */}
-      <Modal
-        title={`归档合同扫描件 — ${archiveTarget?.name || ''}`}
+      <ContractArchiveUploadModal
         open={!!archiveTarget}
-        okText="上传归档"
-        confirmLoading={archiving}
-        okButtonProps={{ disabled: archiveFiles.length === 0 }}
+        title={archiveTarget ? `上传合同扫描件：${archiveTarget.name}` : '上传合同扫描件'}
+        replacing={archiveTarget?.archive_status === 'archived'}
+        note={archiveTarget && !archiveTarget.has_contract_rows
+          ? '该人员不在合同表：上传后按离职记录的合同起止日期建一份已终止合同并归档。'
+          : undefined}
         onCancel={() => setArchiveTarget(null)}
-        onOk={() => void handleArchive()}
-        destroyOnHidden
-      >
-        <div className="space-y-3 pt-2">
-          <div className="text-[13px] text-gray-500">
-            逐页合并为一份扫描件（图片/PDF，≤20MB）。
-            {archiveTarget && !archiveTarget.has_contract_rows
-              ? '该人员不在合同表：上传后按离职记录的合同起止日期建一份已终止合同并归档。'
-              : '已有扫描件时上传为新版本，旧版本保留可查。'}
-          </div>
-          <Upload
-            accept=".jpg,.jpeg,.png,.webp,.bmp,.pdf"
-            maxCount={1}
-            fileList={archiveFiles}
-            beforeUpload={() => false}
-            onChange={({ fileList }) => setArchiveFiles(fileList)}
-          >
-            <Button icon={<UploadOutlined />}>选择文件</Button>
-          </Upload>
-          <Input
-            placeholder="备注（选填）"
-            maxLength={512}
-            value={archiveRemark}
-            onChange={(e) => setArchiveRemark(e.target.value)}
-          />
-        </div>
-      </Modal>
+        onSubmit={async (file, remark) => {
+          if (!archiveTarget) return
+          const res = await archiveDepartureContract(archiveTarget.id, file, remark)
+          message.success(res.message || '已归档')
+          setArchiveTarget(null)
+          void load()
+        }}
+      />
     </div>
   )
 }

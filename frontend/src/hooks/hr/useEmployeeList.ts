@@ -19,15 +19,29 @@ export interface EmployeeListQuery {
   filters?: EmployeeFieldFilters
 }
 
-export function useEmployeeList(query: EmployeeListQuery) {
+export function useEmployeeList(
+  query: EmployeeListQuery,
+  /** 服务端随 HTML 下发的首屏数据：无筛选时直接用它，省掉挂载后的一次往返 */
+  initialData?: { employees: Employee[]; total: number },
+) {
   const { message } = App.useApp()
   const { keyword, department, status, uncategorizedOnly, filters } = query
 
-  const [employees, setEmployees] = useState<Employee[]>([])
-  const [total, setTotal] = useState(0)
+  // 带筛选的深链接（?department=…&keyword=…）不能复用服务端那份未筛选的数据，否则会先显示全员名单
+  const seed = Boolean(initialData)
+    && !keyword && !department && !status && !uncategorizedOnly
+    && Object.keys(filters ?? {}).length === 0
+    ? initialData
+    : undefined
+  // 首屏数据已就绪就不发首查；refresh()（refreshSeq 自增）照样能触发重查
+  const skipFirstFetch = useRef(Boolean(seed))
+
+  const [employees, setEmployees] = useState<Employee[]>(seed ? seed.employees : [])
+  const [total, setTotal] = useState(seed ? seed.total : 0)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
-  const [loading, setLoading] = useState(false)
+  // 有首屏数据时直接是「已加载」，否则挂载后发首查、先显示「加载中」
+  const [loading, setLoading] = useState(!seed)
   const seqRef = useRef(0)
   // refresh 自增触发 effect 重查（查询条件不变时强制刷新用）
   const [refreshSeq, setRefreshSeq] = useState(0)
@@ -38,6 +52,12 @@ export function useEmployeeList(query: EmployeeListQuery) {
   }, [keyword, department, status, filters])
 
   useEffect(() => {
+    // 首屏数据已由服务端带下来，挂载后这一次不用再查
+    if (skipFirstFetch.current) {
+      skipFirstFetch.current = false
+      return
+    }
+
     const seq = ++seqRef.current
     setLoading(true)
     fetchEmployeesAction({

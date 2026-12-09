@@ -222,11 +222,15 @@ export default function HeadcountClient({ initialData, syncInfo }: HeadcountClie
           title="尚未绑定定编数表"
           description={(
             <>
-              在 员工档案 页顶部的「多维表格同步」面板中填写「定编数数据表 table_id」，
+              在「系统配置 → 多维表格同步」里填写「定编数数据表」，
               绑定后每次同步将顺带拉取编制数据。
-              <Link href="/hr/profile" className="ml-1">
-                去设置 <SettingOutlined />
-              </Link>
+              {canManage ? (
+                <Link href="/hr/settings?section=sync" className="ml-1">
+                  去设置 <SettingOutlined />
+                </Link>
+              ) : (
+                <span className="ml-1">（需要有系统配置权限的人员操作）</span>
+              )}
             </>
           )}
         />

@@ -2,7 +2,7 @@
 
 // 提醒接收人选择：远程搜索在职员工，选项显示「姓名（工号 · 部门）」；找不到的人可直接粘贴 open_id。
 // 存的是姓名（后端发送时解析成 open_id，同名多人不发送），也允许直接填 open_id。
-// 提醒配置卡与离职管理配置卡共用。
+// 提醒配置、劳动合同续签、离职办理三个分区共用。
 
 import { useRef, useState } from 'react'
 import { Select, Spin } from 'antd'
@@ -39,6 +39,7 @@ export default function ReceiverSelect({ value, onChange }: { value?: string[]; 
       maxTagCount="responsive"
       style={{ width: '100%' }}
       placeholder="输入姓名搜索在职员工；也可直接粘贴 open_id"
+      aria-label="接收人"
       value={value}
       onChange={onChange}
       onSearch={debouncedSearch}
