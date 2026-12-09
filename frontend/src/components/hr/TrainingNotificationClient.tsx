@@ -43,6 +43,7 @@ import {
   fetchFactoryBatches,
   fetchFactoryLevel1Suggestions,
   fetchTrainingLedgerPages,
+  fetchTrainingRosterDepartments,
   generateTrainingNotification,
   generateTrainingSignInSheet,
   checkExistingTrainingLedgers,
@@ -152,7 +153,11 @@ export default function TrainingNotificationClient() {
   // 双模式下面授日期（预览/台账/导出统一取此值；单模式走 time_slots）
   const watchedFaceDate = Form.useWatch('face_date', form) as any
   const watchedFaceTime = Form.useWatch('face_time', form) as any
+  // 部门表：只给「培训师」「落款部门」用（内训师台账按它自己的部门筛人、落款是单位名称）
   const [departments, setDepartments] = useState<{ value: string; label: string }[]>([])
+  // 培训取人用的部门（受训部门、普通培训的主办部门）：培训人员名单上的体现部门——
+  // 受训名单按名单的体现部门取人，部门表里名单没有的部门名选了带不出人
+  const [rosterDepartments, setRosterDepartments] = useState<{ value: string; label: string }[]>([])
   const [employees, setEmployees] = useState<{ value: string; label: string }[]>([])
   const [allDeptEmployees, setAllDeptEmployees] = useState<any[]>([]) // 完整员工列表（含品种），用于品种筛选
   const [varieties, setVarieties] = useState<string[]>([])
@@ -160,6 +165,9 @@ export default function TrainingNotificationClient() {
   const [nameToDeptMap, setNameToDeptMap] = useState<Record<string, string>>({})
   // 厂级两级培训：受训部门含「厂级」时名单改取一级合成名单（发起部门全员+勾选部门全员+三角色）
   const [level1Suggestions, setLevel1Suggestions] = useState<string[]>([])
+  // 厂级模式的「主办部门（发起部门）」「全员参加一级的部门」选项：培训人员名单上的
+  // 体现部门——一级名单按体现部门取人，部门表里名单没有的部门名选了带不出人
+  const [factoryDepartments, setFactoryDepartments] = useState<string[]>([])
   // 从年度计划厂级明细跳转时，这条明细的培训执行批次（一条明细=一场培训）的关联情况
   const [factoryBatchLink, setFactoryBatchLink] = useState<{
     status: 'idle' | 'loading' | 'linked' | 'none' | 'failed'
@@ -394,11 +402,17 @@ export default function TrainingNotificationClient() {
       const list = (res.data || []).map((d: any) => ({ value: d.name, label: d.name }))
       setDepartments(list)
     })
+    fetchTrainingRosterDepartments()
+      .then((res) => {
+        setRosterDepartments((res.data || []).map((d) => ({ value: d.department, label: d.department })))
+      })
+      .catch(() => { /* 名单清单没取到时下拉退回部门表 */ })
     fetchFactoryLevel1Suggestions()
       .then((res) => {
         const list = res.suggested_departments || []
         level1SuggestionsRef.current = list
         setLevel1Suggestions(list)
+        setFactoryDepartments(res.departments || [])
         // 建议部门到了才勾得上：此时已在厂级模式、且「全员参加一级的部门」还没设过的话补上默认勾选
         prefillLevel1AllDepartments()
       })
@@ -856,11 +870,16 @@ export default function TrainingNotificationClient() {
   // 明细 ID 用于区分「本条计划还没发起执行」的提示
   const factoryPlanId = searchParams.get('plan_id')
   const factoryPlanItemId = searchParams.get('plan_item_id')
+  // 取人用的部门选项：名单上的体现部门；清单还没取到时退回部门表（去掉「厂级」），不让下拉空着
+  const rosterDeptOptions = rosterDepartments.length
+    ? rosterDepartments
+    : departments.filter((d) => d.value !== '厂级')
   // 受训部门补「厂级」选项：厂级培训取全厂名单（后端名单/品种/请假人数接口对「厂级」不下发部门过滤）
-  const traineeDeptOptions = [
-    ...departments.filter((d) => d.value !== '厂级'),
-    { value: '厂级', label: '厂级' },
-  ]
+  const traineeDeptOptions = [...rosterDeptOptions, { value: '厂级', label: '厂级' }]
+  // 厂级模式的主办部门 = 发起部门：选项用名单上有可出席人员的体现部门
+  const factoryDeptOptions = factoryDepartments.length
+    ? factoryDepartments.map((d) => ({ value: d, label: d }))
+    : rosterDeptOptions
   const formValues = form.getFieldsValue()
   const timeSlotsValue: Array<{ date: any; time: any }> = Form.useWatch('time_slots', form) || []
   const locationValue = formValues?.location || ''
@@ -1002,7 +1021,7 @@ export default function TrainingNotificationClient() {
               <Select
                 showSearch
                 placeholder="选择部门"
-                options={departments}
+                options={traineeDepts.includes('厂级') ? factoryDeptOptions : rosterDeptOptions}
                 className="w-full"
                 onChange={async (dept: string) => {
                   if (!dept) return
@@ -1287,12 +1306,10 @@ export default function TrainingNotificationClient() {
                   optionFilterProp="label"
                   loading={level1Loading}
                   placeholder="选择全员集中参加一级培训的部门"
-                  options={departments
-                    .filter((d) => d.value !== '厂级')
-                    .map((d) => ({
-                      label: level1Suggestions.includes(d.value) ? `${d.label}（建议）` : d.label,
-                      value: d.value,
-                    }))}
+                  options={factoryDeptOptions.map((d) => ({
+                    label: level1Suggestions.includes(d.value) ? `${d.label}（建议）` : d.label,
+                    value: d.value,
+                  }))}
                   className="w-full"
                   onChange={(vals: string[]) => {
                     // 勾选变化 → 一级名单需要重新合成

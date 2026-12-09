@@ -34,9 +34,9 @@ import {
 import { downloadBase64File } from '@/lib/hr'
 import Link from 'next/link'
 import dayjs from 'dayjs'
-import { Employee, TrainingLedgerRecord } from '@/types/hr'
+import { TrainingLedgerRecord } from '@/types/hr'
 import {
-  fetchEmployeeByNumberAction,
+  fetchTrainingLedgerPerson,
   fetchTrainingRoster,
   fetchTrainingLedgers,
   fetchTrainingLedgersAdmin,
@@ -82,6 +82,9 @@ interface StatsData {
   avg_score: number | null
 }
 
+// 台账表头的人员信息：与导出的 Excel 同一份后端数据，取自培训人员名单
+type LedgerPerson = Awaited<ReturnType<typeof fetchTrainingLedgerPerson>>['data']
+
 const METHOD_OPTIONS = ['面授', '函授', '远程教育', '自学', '其他']
 
 // 台账来源类型 → 展示文案（表里没有的类型一律显示「手动」）
@@ -108,7 +111,7 @@ export default function TrainingLedgerClient({
   }
 
   // ─── Employee mode state ───
-  const [employee, setEmployee] = useState<Employee | null>(null)
+  const [person, setPerson] = useState<LedgerPerson | null>(null)
   const [records, setRecords] = useState<TrainingLedgerRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [dateFrom, setDateFrom] = useState<string | null>(null)
@@ -166,9 +169,10 @@ export default function TrainingLedgerClient({
     setLoading(true)
     try {
       if (employeeNumber) {
-        const empRes = await fetchEmployeeByNumberAction(employeeNumber)
+        // 表头读培训人员名单（与导出同一份）；不在名单时走下面的报错，台账记录不展示
+        const personRes = await fetchTrainingLedgerPerson(employeeNumber)
         if (seq !== ledgerReqSeq.current) return
-        setEmployee(empRes.data)
+        setPerson(personRes.data)
       }
       if (!employeeNumber) {
         setRecords([])
@@ -637,11 +641,11 @@ export default function TrainingLedgerClient({
     )
   }
 
-  if (!employee && employeeNumber) {
+  if (!person && employeeNumber) {
     return (
       <div className="space-y-4">
         <div className="flex flex-col items-center justify-center py-10 text-gray-400">
-          <p>未找到工号为 {employeeNumber} 的员工，请重新搜索</p>
+          <p>培训人员名单里找不到工号为 {employeeNumber} 的员工，请重新搜索</p>
         </div>
         <div className="max-w-md mx-auto">
           <Select showSearch placeholder="输入工号或姓名搜索员工" style={{ width: '100%' }}
@@ -703,23 +707,24 @@ export default function TrainingLedgerClient({
               <tr><td colSpan={7} className="text-center text-base font-semibold border border-gray-300 py-2">员工培训台账</td></tr>
               <tr>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">姓　名</td>
-                <td className="border border-gray-300 px-2 py-2 text-center">{employee?.name || ''}</td>
+                <td className="border border-gray-300 px-2 py-2 text-center">{person?.name || ''}</td>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">性　别</td>
-                <td className="border border-gray-300 px-2 py-2 text-center">{employee?.gender || ''}</td>
+                <td className="border border-gray-300 px-2 py-2 text-center">{person?.gender || ''}</td>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">工 作 卡 号</td>
-                <td colSpan={2} className="border border-gray-300 px-2 py-2 text-center">{employee?.employee_number || ''}</td>
+                <td colSpan={2} className="border border-gray-300 px-2 py-2 text-center">{person?.employee_number || ''}</td>
               </tr>
               <tr>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">部　门</td>
-                <td className="border border-gray-300 px-2 py-2 text-center">{employee?.department || ''}</td>
+                <td className="border border-gray-300 px-2 py-2 text-center">{person?.department || ''}</td>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">岗 位/职 务</td>
-                <td className="border border-gray-300 px-2 py-2 text-center">{employee?.position || ''}</td>
+                <td className="border border-gray-300 px-2 py-2 text-center">{person?.position || ''}</td>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">入 厂 时 间</td>
-                <td colSpan={2} className="border border-gray-300 px-2 py-2 text-center">{employee?.hire_date || ''}</td>
+                {/* 入厂时间与导出同一口径：入厂日期优先，名单里没有入厂日期时用入职日期 */}
+                <td colSpan={2} className="border border-gray-300 px-2 py-2 text-center">{person?.factory_entry_date || person?.hire_date || ''}</td>
               </tr>
               <tr>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">岗 位 变 动</td>
-                <td colSpan={6} rowSpan={2} className="border border-gray-300 px-2 py-2 align-top">{employee?.transfer_history || '无'}</td>
+                <td colSpan={6} rowSpan={2} className="border border-gray-300 px-2 py-2 align-top">{person?.transfer_history || '无'}</td>
               </tr>
               <tr><td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">记　录</td></tr>
               <tr>

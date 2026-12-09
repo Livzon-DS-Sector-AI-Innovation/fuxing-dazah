@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import DuplicateException, NotFoundException
 from app.main import app
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
-from app.modules.hr.models import Employee, TransferRecord
+from app.modules.hr.models import Employee, TrainingRosterProfile, TransferRecord
 from app.modules.hr.schemas import EmployeeCreate, EmployeeUpdate
 from app.modules.hr.service import EmployeeService
 from app.platform.identity.models import User
@@ -351,8 +351,13 @@ async def _add_synced_employee(
     department: str = "入职培训测试部",
     hire_date: date | None = None,
     status: str = "在职",
+    roster_department: str | None = None,
 ) -> Employee:
-    """模拟飞书同步的员工：只有员工档案行，没有入职台账行。"""
+    """模拟飞书同步的员工：员工档案行 + 培训人员名单行，没有入职台账行。
+
+    同步是两边一起落的；roster_department 可让名单上的体现部门与档案不同
+    （真实数据里新旧组织架构并存，几百人两边不一致）。
+    """
     emp = Employee(
         employee_number=_rand("SYNC"),
         name=name,
@@ -362,6 +367,14 @@ async def _add_synced_employee(
         status=status,
     )
     db.add(emp)
+    db.add(TrainingRosterProfile(
+        employee_number=emp.employee_number,
+        name=name,
+        department=roster_department or department,
+        position="操作工",
+        hire_date=hire_date or date.today(),
+        status=status,
+    ))
     await db.flush()
     return emp
 
@@ -589,6 +602,31 @@ async def test_training_candidates_restricted_to_scoped_departments(
     numbers = {c["employee_number"] for c in resp.json()["data"]}
     assert emp_a.employee_number in numbers
     assert emp_b.employee_number not in numbers
+
+
+@pytest.mark.asyncio
+async def test_training_candidates_take_department_from_roster(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """入职培训候选的数据源是培训人员名单：部门写名单上的体现部门，不是员工档案的部门；
+    只在员工档案里、不在名单里的人不出现。"""
+    archive_dept, roster_dept = _rand("档案部"), _rand("名单部")
+    name = _rand("两部门不同")
+    emp = await _add_synced_employee(
+        db_session, name=name, department=archive_dept, roster_department=roster_dept,
+    )
+    archive_only_name = _rand("只在档案")
+    db_session.add(Employee(
+        employee_number=_rand("ARCH"), name=archive_only_name, department=archive_dept,
+        position="操作工", hire_date=date.today(), status="在职",
+    ))
+    await db_session.flush()
+
+    found = await _get_candidates(client, keyword=name)
+    assert found[name]["department"] == roster_dept
+    # 员工档案主键仍带出：旧入口按它导出岗前培训计划
+    assert found[name]["employee_id"] == str(emp.id)
+    assert archive_only_name not in await _get_candidates(client, keyword=archive_only_name)
 
 
 # ═══════════════════════════════════════════════════════════════

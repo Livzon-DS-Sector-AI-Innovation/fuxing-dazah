@@ -1261,6 +1261,36 @@ class EmployeeSyncService:
         )).all()
         return {number: department for number, department in rows}
 
+    async def training_roster_departments(
+        self, *, scoped_departments: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """培训取人用的部门清单：名单上出现过的体现部门（有非离职人员的），按名称排序。
+
+        培训管理里「选部门带人」的下拉（培训通知、台账新建、资料下载、SOP 培训…）
+        都取它而不是部门表：受训名单按名单的体现部门取人，部门表里的部门名在名单上
+        可能根本没有（新旧组织架构并存），选了带不出人。
+        返回 [{department, member_count}]（member_count = 该体现部门的非离职人数）。
+        scoped_departments 非空时与名单页同口径（体现部门或实际部门在授权范围内）。
+        """
+        conds = [
+            TrainingRosterProfile.is_deleted.is_(False),
+            TrainingRosterProfile.status != "离职",
+            TrainingRosterProfile.department.isnot(None),
+            TrainingRosterProfile.department != "",
+        ]
+        if scoped_departments is not None:
+            conds.append(or_(
+                TrainingRosterProfile.department.in_(scoped_departments),
+                TrainingRosterProfile.actual_department.in_(scoped_departments),
+            ))
+        rows = (await self.session.execute(
+            select(TrainingRosterProfile.department, func.count().label("member_count"))
+            .where(*conds)
+            .group_by(TrainingRosterProfile.department)
+            .order_by(TrainingRosterProfile.department)
+        )).all()
+        return [{"department": department, "member_count": count} for department, count in rows]
+
     async def _roster_tags(self, employee_numbers: list[str]) -> dict[str, list[str]]:
         """名单在页人员的分类标签，一次 IN 查询带回（页面不再逐行补查）。
 

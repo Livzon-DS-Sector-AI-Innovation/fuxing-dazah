@@ -71,6 +71,8 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("POST", "/api/v1/hr/certificates/batch-import/commit", "hr:certificate:manage"),
         ("GET", "/api/v1/hr/probation-reviews", "hr:profile:read"),
         ("POST", "/api/v1/hr/probation-safety-exams", "hr:probation:exam:manage"),
+        # 培训台账表头：读权限，不能被 /training-ledgers/{record_id} 当成记录详情
+        ("GET", "/api/v1/hr/training-ledgers/person", "hr:training:read"),
     ]
     wrong = [
         f"{method} {path} → {_first_match_permission(path, method)!r}（应为 {expected!r}）"

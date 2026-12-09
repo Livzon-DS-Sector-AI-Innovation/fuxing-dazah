@@ -237,11 +237,17 @@ async def suggest_level1_departments(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read")),
 ):
-    """无在职一级培训师的部门（无法开展二级转训），作发起时的预勾建议。"""
+    """无在职一级培训师的部门（无法开展二级转训），作发起时的预勾建议。
+
+    departments 是培训人员名单上的体现部门清单（有可出席人员的部门）：一级名单
+    按体现部门取人，发起部门/全员部门的下拉选项取它而不是部门表——名单里没有的
+    部门名（新旧组织架构并存时常见）选了带不出人。
+    """
     result = await compute_level1_roster(
         session, initiator_department="", level1_all_departments=[]
     )
     return success_response(data={
+        "departments": sorted(result["dept_plan"]),
         "suggested_departments": result["suggested_departments"],
         "warnings": result["warnings"],
     })

@@ -420,6 +420,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     (r"/training-ledgers/admin", "hr:training:read"),
     (r"/training-ledgers/batch-scores", "hr:training:manage"),
     (r"/training-ledgers/export", "hr:training:read"),
+    # 个人培训台账页的表头：与导出同一份数据，同一读权限
+    (r"/training-ledgers/person", "hr:training:read"),
     (r"/training-ledgers/pages", {"GET": "hr:training:read", "POST": "hr:training:manage"}),
     (r"/training-ledgers", {"GET": "hr:training:read", "POST": "hr:training:manage",
                             "PUT": "hr:training:manage", "DELETE": "hr:training:manage"}),

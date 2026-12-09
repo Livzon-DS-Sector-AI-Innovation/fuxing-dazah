@@ -13,12 +13,20 @@ import { buildQueryString } from './_utils'
 
 // ─── 只读计算（培训通知页复用，hr:training:read） ───
 
-/** 建议勾选「全员参加一级」的部门：无在职一级培训师、无法开展二级转训的部门 */
+/**
+ * 建议勾选「全员参加一级」的部门：无在职一级培训师、无法开展二级转训的部门。
+ * departments 是培训人员名单上的体现部门清单——一级名单按体现部门取人，
+ * 发起部门/全员部门的下拉选项取它，不取部门表（名单里没有的部门名选了带不出人）。
+ */
 export async function fetchFactoryLevel1Suggestions(): Promise<{
+  departments: string[]
   suggested_departments: string[]
   warnings: string[]
 }> {
-  const res = await fetchHrApi<{ code: number; data: { suggested_departments: string[]; warnings: string[] } }>(
+  const res = await fetchHrApi<{
+    code: number
+    data: { departments: string[]; suggested_departments: string[]; warnings: string[] }
+  }>(
     '/hr/factory-training/suggest-level1-departments',
     { errorMessage: '获取建议部门失败' },
   )

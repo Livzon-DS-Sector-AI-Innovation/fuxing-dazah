@@ -205,6 +205,27 @@ async def export_training_roster(
     )
 
 
+# 同样必须注册在 PUT /training-roster/{employee_number} 之前（否则 "departments" 被当成工号）
+@router.get("/training-roster/departments", summary="培训取人用的部门清单（名单上的体现部门）")
+async def get_training_roster_departments(
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+    _ctx: HrAccessContext = Depends(require_hr_basic),
+) -> JSONResponse:
+    """培训管理里「选部门带人」的下拉选项：培训人员名单上出现过的体现部门。
+
+    受训名单按名单的体现部门取人，所以下拉不能取部门表——部门表里的部门名在名单上
+    可能根本没有（新旧组织架构并存），选了带不出人。数据范围与名单页一致。
+    """
+    scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
+    departments = await EmployeeSyncService(session).training_roster_departments(
+        scoped_departments=scoped
+    )
+    return success_response(data=departments, meta={
+        "scoped_departments": sorted(scoped) if scoped is not None else None,
+    })
+
+
 # 跟随规则路由必须注册在 PUT /training-roster/{employee_number} 之前：
 # 否则 "follow-config" 会被当成工号匹配走（FastAPI 按注册顺序取首个命中）
 class RosterFollowConfigInput(BaseModel):

@@ -15,6 +15,7 @@ from datetime import date
 from io import BytesIO
 
 import pytest
+from httpx import AsyncClient
 from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -220,6 +221,44 @@ class TestComputeLevel1Roster:
         assert trainer.employee_number in numbers
         assert result["dept_plan"][d]["mode"] == "level2"
         assert result["dept_plan"][d]["trainers"] == [trainer.name]
+
+
+# ─── 部门口径：培训人员名单的体现部门 ───
+
+
+class TestRosterDepartments:
+    async def test_suggestions_list_roster_display_departments(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """发起部门/全员部门下拉的数据源 = 名单体现部门。
+
+        有可出席人员的部门在清单里；「未分类」不是体现部门、只剩病假产假人员的部门
+        带不出人，都不在清单里。
+        """
+        d_live, d_leave = _unique_dept("在册"), _unique_dept("休假")
+        await _add_profile(db_session, name=f"在册人{_rand()}", department=d_live)
+        await _add_profile(db_session, name=f"未分人{_rand()}", department="未分类")
+        for status in ("病假", "产假"):
+            await _add_profile(db_session, name=f"{status}{_rand()}", department=d_leave, status=status)
+
+        res = await client.get("/api/v1/hr/factory-training/suggest-level1-departments")
+        assert res.status_code == 200, res.text
+        departments = res.json()["data"]["departments"]
+        assert d_live in departments
+        assert d_leave not in departments
+        assert "未分类" not in departments
+
+    async def test_initiator_department_missing_from_roster_warns(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """发起部门不是名单上的体现部门（如部门表里的新部门名）时点名提示，不静默落空。"""
+        d_missing = _unique_dept("部门表")
+        result = await compute_level1_roster(
+            db_session, initiator_department=d_missing, level1_all_departments=[],
+        )
+        assert any(
+            f"发起部门「{d_missing}」在培训名单中没有在职人员" in w for w in result["warnings"]
+        )
 
 
 # ─── 角色分类勾选 ───

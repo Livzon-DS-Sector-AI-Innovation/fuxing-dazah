@@ -51,7 +51,6 @@ import {
   exportFactoryBatchMaterials,
   exportFactoryRecordMaterials,
   fetchAllTrainingRoster,
-  fetchDepartmentsAction,
   fetchFactoryBatch,
   fetchFactoryBatchCoverage,
   fetchFactoryBatches,
@@ -123,6 +122,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   const [loading, setLoading] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
   const [createForm] = Form.useForm()
+  // 发起部门 / 全员参加一级的部门的下拉选项：培训人员名单上的体现部门
+  // （一级名单按体现部门取人，不取部门表——名单里没有的部门名选了带不出人）
   const [departments, setDepartments] = useState<string[]>([])
   const [suggested, setSuggested] = useState<string[]>([])
   const [creating, setCreating] = useState(false)
@@ -184,12 +185,12 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
 
   useEffect(() => {
     loadBatches()
-    fetchDepartmentsAction({ page_size: 200 })
-      .then((res) => setDepartments((res.data || []).map((d: any) => d.name)))
-      .catch(() => { /* 部门列表加载失败不阻塞 */ })
     fetchFactoryLevel1Suggestions()
-      .then((res) => setSuggested(res.suggested_departments || []))
-      .catch(() => { /* 建议加载失败不阻塞 */ })
+      .then((res) => {
+        setDepartments(res.departments || [])
+        setSuggested(res.suggested_departments || [])
+      })
+      .catch(() => { /* 部门清单/建议加载失败不阻塞 */ })
   }, [loadBatches])
 
   // 手动补人下拉用全厂在职名单

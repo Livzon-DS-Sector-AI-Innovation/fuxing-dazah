@@ -118,6 +118,26 @@ export async function exportTrainingLedger(employeeNumber: string): Promise<{ ba
   return { base64, filename: filename || '培训台账.xlsx' }
 }
 
+/** 个人培训台账页的表头（姓名 / 性别 / 体现部门 / 岗位 / 入厂时间 / 岗位变动）：
+ *  与导出的 Excel 同一份后端数据，人员信息取自培训人员名单 */
+export async function fetchTrainingLedgerPerson(employeeNumber: string): Promise<{
+  data: {
+    employee_number: string | null
+    name: string | null
+    gender: string | null
+    department: string | null
+    position: string | null
+    hire_date: string | null
+    factory_entry_date: string | null
+    transfer_history: string | null
+  }
+}> {
+  return fetchHrApi(
+    `/hr/training-ledgers/person?employee_number=${encodeURIComponent(employeeNumber)}`,
+    { errorMessage: '加载培训台账表头失败' }
+  )
+}
+
 // ─── 管理员台账 ───
 
 export async function fetchTrainingLedgersAdmin(params?: {

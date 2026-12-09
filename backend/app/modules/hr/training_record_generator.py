@@ -6,8 +6,8 @@ from typing import Any
 
 from docx import Document
 
-from app.modules.hr.models import Employee
 from app.modules.hr.template_utils import find_hr_template_bytes
+from app.modules.hr.training_person import TrainingPerson
 
 
 def _replace_all(doc: Document, placeholders: dict[str, str]) -> None:
@@ -45,7 +45,7 @@ def _calc_probation_end(date_val: Any) -> str:
 
 
 def generate_training_record(
-    employee: Employee,
+    employee: TrainingPerson,
     training_items: list[dict[str, Any]] | None = None,
     training_position: str | None = None,
     template_bytes: bytes | None = None,

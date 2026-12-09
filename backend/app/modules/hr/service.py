@@ -92,6 +92,7 @@ from app.modules.hr.schemas import (
 
 if TYPE_CHECKING:
     from app.modules.hr.deps import HrAccessContext
+    from app.modules.hr.training_person import TrainingPerson
 
 logger = logging.getLogger(__name__)
 
@@ -1311,13 +1312,17 @@ class OnboardingRecordService:
         keyword: str | None = None,
         year: int | None = None,
         include_completed: bool = False,
-    ) -> tuple[list[tuple[Employee, bool]], dict[str, list[dict[str, Any]]]]:
-        """入职培训下拉候选：与入职台账列表同源（员工档案 + 在职=非离职）。
+    ) -> tuple[list[tuple["TrainingPerson", bool]], dict[str, list[dict[str, Any]]]]:
+        """入职培训下拉候选：数据源是培训人员名单（在职 = 非离职），体现部门也取名单。
 
         转岗/晋升等职位变动后需重新培训：异动过的员工只有重新完成入职培训
         （培训日期不早于最近一次异动生效日期）才算完成，否则重新出现在待培训名单。
+        取人与判定都在 training_person 里，与培训管理的其它取人同一个口径。
         """
-        return await self.repo.list_training_candidates(
+        from app.modules.hr import training_person
+
+        return await training_person.list_training_candidates(
+            self.repo.session,
             hr_scope=hr_scope,
             keyword=keyword,
             year=year,

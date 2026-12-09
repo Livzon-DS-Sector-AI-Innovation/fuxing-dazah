@@ -198,8 +198,10 @@ async def compute_level1_roster(
         )
         for p in members:
             add(p, None, reason)
-        if not members and dept != initiator_department:
-            warnings.append(f"勾选部门「{dept}」在培训名单中没有在职人员（部门名是否与名单一致？）")
+        if not members:
+            # 发起部门同样点名：选了名单里没有的部门名时，发起部门全员会静默落空
+            kind = "发起部门" if dept == initiator_department else "勾选部门"
+            warnings.append(f"{kind}「{dept}」在培训名单中没有在职人员（部门名是否与名单一致？）")
 
     # 3) 角色人（跨部门带人：负责人/安全员/培训师按配置部门解析）；
     #    分类可勾选（include_roles），未勾的分类不带入名单
