@@ -1134,6 +1134,8 @@ export interface QaAssessmentCreateInput {
   excellent_line?: number
   pass_line?: number
   trainee_names: string[]
+  /** 培训对象全文（厂级一级培训：发起部门、勾选部门全体员工，及其余部门勾选的角色）；存下场次，导出记录表/评估表照这句写 */
+  trainee_target?: string
 }
 
 export interface QaScoreSaveInput {
@@ -1168,6 +1170,8 @@ export interface TrainingSignInSheetData {
   training_method?: string
   assessment_method?: string
   employee_names: string[]
+  /** 培训对象全文（提供时后端原样写入；厂级一级培训：发起部门、勾选部门全体员工，及其余部门勾选的角色） */
+  trainee_target?: string
   remarks?: string
 }
 
@@ -1189,6 +1193,8 @@ export interface TrainingNotificationData {
   assessment_method?: string
   content?: string
   trainee_names: string[]
+  /** 培训对象全文（提供时后端原样写入；厂级一级培训：发起部门、勾选部门全体员工，及其余部门勾选的角色） */
+  trainee_target?: string
   issuer_department?: string
   issue_date?: string
 }
@@ -2633,3 +2639,13 @@ export interface RosterFollowPreview {
   field_changes: Record<string, number>
   dry_run: boolean
 }
+
+// ─── 考核题目（考核矩阵选题 / 题库 / 厂级一级材料共用的统一形态） ───
+
+export type {
+  AssessmentQuestion,
+  AssessmentQuestionOption,
+  AssessmentQuestionSource,
+  AssessmentQuestionType,
+} from './assessmentQuestions'
+export { ASSESSMENT_QUESTION_TYPE_LABELS } from './assessmentQuestions'

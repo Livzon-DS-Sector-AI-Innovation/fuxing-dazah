@@ -79,9 +79,14 @@ def generate_qa_record(
     scores: list[dict] | None = None,
     trainer_name: str = "",
     trainee_group: str | None = None,
+    trainee_target: str | None = None,
     template_bytes: bytes | None = None,
 ) -> BytesIO:
-    """生成现场问答/实操记录表（marker-based）。"""
+    """生成现场问答/实操记录表（marker-based）。
+
+    trainee_target：培训对象全文，提供时原样写入（厂级一级培训：发起部门、勾选部门全体员工，
+    及其余部门带出的角色），不再按「部门 + 群体词」拼。
+    """
     raw = template_bytes or find_hr_template_bytes("qa_record")
     doc = Document(BytesIO(raw))
     table = doc.tables[0]
@@ -89,9 +94,11 @@ def generate_qa_record(
     date_str = format_doc_date(training_date)
     questions = questions or []
     trainee_names = trainee_names or []
-    # 培训对象与同套材料同口径：「x部门 + 群体词」（缺省群体词=全体成员）
-    group = (trainee_group or "").strip() or "全体成员"
-    trainee_text = f"「{training_department}」{group}" if training_department else ""
+    # 培训对象与同套材料同口径：调用方给了全文就原样写；否则「x部门 + 群体词」（缺省群体词=全体成员）
+    trainee_text = (trainee_target or "").strip()
+    if not trainee_text:
+        group = (trainee_group or "").strip() or "全体成员"
+        trainee_text = f"「{training_department}」{group}" if training_department else ""
 
     # ── 头部标记 ──
     replace_markers(doc, {

@@ -352,6 +352,8 @@ function PlanDetailView({ planId }: { planId: string }) {
             <FactoryTrainingClient
               year={planInfo.year}
               embedded
+              // 「通知培训管理员转训」按计划 ID 汇总这份计划的待转训内容
+              planId={planId}
               planItems={items.map((it: any): PlanItemLite => ({
                 id: it.id,
                 month: it.month,

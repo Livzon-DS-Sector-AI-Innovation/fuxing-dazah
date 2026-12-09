@@ -225,6 +225,8 @@ export async function exportTrainingEvaluation(data: {
   trainee_names: string[]
   department?: string
   trainee_group?: string
+  // 厂级一级培训：培训对象全文（四份材料同一句），提供时后端原样写入
+  trainee_target?: string
   expected_count?: number
   actual_count?: number
   exam_count?: number
@@ -254,6 +256,8 @@ export async function exportQaRecord(params: {
   training_department: string
   questions: { file_no: string; question: string; answer: string; score: number }[]
   trainee_names: string[]
+  /** 培训对象全文（厂级一级培训：与通知/签到/评估表同一句） */
+  trainee_target?: string
 }): Promise<{ base64: string; filename: string }> {
   const fd = new FormData()
   fd.append('training_content', params.training_content)
@@ -261,6 +265,7 @@ export async function exportQaRecord(params: {
   fd.append('training_date', params.training_date)
   fd.append('training_method', params.training_method)
   fd.append('training_department', params.training_department)
+  fd.append('trainee_target', params.trainee_target || '')
   fd.append('questions_json', JSON.stringify(params.questions))
   fd.append('trainee_names_json', JSON.stringify(params.trainee_names))
   const { base64, filename } = await fetchHrDownload('/hr/training-notification/export-qa-record', {
@@ -363,6 +368,8 @@ export async function exportQaRecordWithScores(data: {
   questions_json: string
   trainee_names_json: string
   scores_json: string
+  /** 培训对象全文（厂级一级培训：与通知/签到/评估表同一句） */
+  trainee_target?: string
 }): Promise<{ base64: string; filename: string }> {
   const { base64, filename } = await fetchHrDownload('/hr/training-notification/export-qa-record-with-scores', {
     method: 'POST',

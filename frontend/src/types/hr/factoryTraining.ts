@@ -1,5 +1,7 @@
 /** 厂级培训两级化（一级集中 + 部门二级转训）类型定义。 */
 
+import type { AssessmentQuestion } from './assessmentQuestions'
+
 export interface FactoryLevel1RosterRow {
   employee_number: string
   name: string
@@ -8,17 +10,41 @@ export interface FactoryLevel1RosterRow {
   reasons: string[]
 }
 
+/**
+ * 手动移出的一级人员：名单表里那一行的快照，「已移出」列表按它展示、可恢复。
+ * was_extra：这个人原本是手动补进来的（规则名单里没有他），恢复时要补回手动补充。
+ */
+export interface FactoryLevel1Exclusion extends FactoryLevel1RosterRow {
+  was_extra?: boolean
+}
+
 export interface FactoryDeptPlanItem {
   mode: 'level1_all' | 'level2' | 'none'
   trainers: string[]
   member_count: number
 }
 
+/** 授课人（年度计划「培训师」列里的名单员工）：不是学员，不进任何级别的签到表 */
+export interface FactoryLecturer {
+  employee_number: string
+  name: string
+}
+
+/** 二级培训师：默认=该部门参加一级培训的角色人，登记时可改 */
+export interface FactoryLevel2Trainer {
+  employee_number: string
+  name: string
+  role: string
+}
+
 export interface FactoryLevel1RosterResult {
+  /** 学员名单（授课人不在其中） */
   rows: FactoryLevel1RosterRow[]
   dept_plan: Record<string, FactoryDeptPlanItem>
   warnings: string[]
   suggested_departments: string[]
+  /** 这次培训的授课人（名单里对应的员工） */
+  lecturers?: FactoryLecturer[]
 }
 
 export interface FactoryTrainingBatch {
@@ -26,16 +52,34 @@ export interface FactoryTrainingBatch {
   year: number
   plan_item_id: string | null
   subject: string
+  /** 培训师（授课人）文本：年度计划明细带出，发起执行时可改 */
+  trainer_text: string | null
   initiator_department: string
   level1_date: string | null
   level1_all_departments: string[]
   level1_include_roles: string[] | null
+  /** 一级名单里的学员（授课人不在其中） */
   level1_roster: FactoryLevel1RosterRow[]
   level1_meta: {
     warnings?: string[]
     dept_plan?: Record<string, FactoryDeptPlanItem>
   }
   level1_extras: { employee_number: string; name: string }[]
+  /** 手动移出的人：不在一级名单里，刷新名单也不会回来，可恢复 */
+  level1_exclusions: FactoryLevel1Exclusion[]
+  /** 授课人名单：不是学员，二级名单也不带出他们 */
+  lecturers: FactoryLecturer[]
+  /**
+   * 这场培训实际的考核方式（批次上改过的原值）：null=跟随年度计划，''=不出考核材料，'问答' / '笔试'
+   */
+  assessment_method_override: string | null
+  /** 年度计划明细「考核方式」列的主方式（没填为 null） */
+  plan_assessment_method: string | null
+  /** 材料上实际写的考核方式：改过用改的，没改过用年度计划的 */
+  assessment_method: string | null
+  assessment_method_source: 'batch' | 'plan'
+  /** 这场培训的考核题目（一级材料的考核材料与考核矩阵共用） */
+  assessment_questions: AssessmentQuestion[]
   status: string
   remark: string | null
   created_at: string | null
@@ -51,6 +95,8 @@ export interface FactoryDeptRecord {
   department: string
   trainer_employee_number: string | null
   trainer_name: string | null
+  /** 该部门的二级培训师（首位同步到上面单人两列） */
+  trainers: FactoryLevel2Trainer[]
   training_date: string | null
   trainees: { employee_number: string; name: string }[]
   status: string
@@ -65,6 +111,9 @@ export interface FactoryCoverageResult {
   total_active: number
   covered_count: number
   uncovered: { employee_number: string; name: string; department: string }[]
+  /** 手动移出的人（没被二级转训覆盖到的）：不算漏训，单列出来 */
+  excluded: { employee_number: string; name: string; department: string }[]
+  excluded_count: number
 }
 
 export interface FactoryBatchCreateInput {
@@ -72,6 +121,8 @@ export interface FactoryBatchCreateInput {
   plan_item_id?: string | null
   include_roles?: string[] | null
   subject: string
+  /** 培训师（授课人）：缺省取年度计划明细的「培训师」列，传空串=这场没有授课人 */
+  trainer_text?: string | null
   initiator_department: string
   level1_date?: string | null
   level1_all_departments?: string[]
@@ -82,9 +133,46 @@ export interface FactoryBatchUpdateInput {
   year?: number
   include_roles?: string[] | null
   subject?: string
+  trainer_text?: string | null
   initiator_department?: string
   level1_date?: string | null
   level1_all_departments?: string[]
   status?: string
   remark?: string | null
+  /** 这场培训实际的考核方式：'问答' / '笔试' / ''（不出考核材料）；null=回到跟随年度计划 */
+  assessment_method?: string | null
+}
+
+/** 一条待转训的培训内容（转训通知用） */
+export interface FactoryCascadeContent {
+  batch_id: string
+  subject: string
+  level1_date: string | null
+  /** 已登记的二级转训日期 */
+  training_date: string | null
+  trainers: string[]
+}
+
+export interface FactoryCascadeDepartment {
+  department: string
+  /** 培训管理员；reachable 只在预览里有——能不能在飞书找到这个人 */
+  admins: { name: string; reachable?: boolean }[]
+  contents: FactoryCascadeContent[]
+}
+
+/** 转训通知发送前的确认清单 */
+export interface FactoryCascadePreview {
+  departments: FactoryCascadeDepartment[]
+  content_count: number
+  no_admin_departments: string[]
+}
+
+/** 转训通知发送结果：谁收到了、哪些部门和人没发出去 */
+export interface FactoryCascadeSendResult {
+  department_count: number
+  content_count: number
+  notified: string[]
+  no_admin_departments: string[]
+  unreachable_admins: string[]
+  failed_admins: string[]
 }

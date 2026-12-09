@@ -5,7 +5,7 @@
 // 由父组件换 key 重新挂载（与 SopQaGenerateModal 同款约定），打开即初始状态，不用 effect 复位。
 // 厂级二级转训的单部门「生成材料」也复用本弹窗：父组件传入 initialStats，打开即预填全员实到。
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Alert, App, Button, InputNumber, Modal, Space, Typography } from 'antd'
 import type { SopEvaluationStats, SopMaterialsPreview } from '@/types/hr'
 
@@ -19,6 +19,12 @@ interface SopMaterialsModalProps {
   /** 确认导出：stats=null 表示不预填（评估表统计区保持空白） */
   onExport: (stats: SopEvaluationStats | null) => void
   loading: boolean
+  /** 弹窗标题，缺省「生成培训材料」 */
+  title?: string
+  /** 统计区上方附加的一块内容（厂级一级材料在这里放考核方式与题目） */
+  header?: ReactNode
+  /** 弹窗宽度，缺省 480 */
+  width?: number
 }
 
 /** 随机口径（用户拍板）：全员实到（应到-病产假），优秀占参加考核人数 20%~60% 随机，其余全合格 */
@@ -31,7 +37,9 @@ export function randomStats(base: SopMaterialsPreview): SopEvaluationStats {
   return { actual_count: actual, exam_count: exam, excellent_count: excellent, qualified_count: exam - excellent }
 }
 
-export default function SopMaterialsModal({ open, base, initialStats, onClose, onExport, loading }: SopMaterialsModalProps) {
+export default function SopMaterialsModal({
+  open, base, initialStats, onClose, onExport, loading, title, header, width,
+}: SopMaterialsModalProps) {
   const { message } = App.useApp()
   // 初值来自父组件（拉到基数后随机好传入）；本组件内「随机/清空」走事件回调
   const [actual, setActual] = useState<number | null>(initialStats?.actual_count ?? null)
@@ -77,10 +85,10 @@ export default function SopMaterialsModal({ open, base, initialStats, onClose, o
 
   return (
     <Modal
-      title="生成培训材料"
+      title={title ?? '生成培训材料'}
       open={open}
       onCancel={onClose}
-      width={480}
+      width={width ?? 480}
       mask={{ closable: false }}
       destroyOnHidden
       footer={
@@ -92,6 +100,7 @@ export default function SopMaterialsModal({ open, base, initialStats, onClose, o
         </Space>
       }
     >
+      {header}
       <Alert
         type="info"
         showIcon

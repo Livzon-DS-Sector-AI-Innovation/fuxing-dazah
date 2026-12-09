@@ -146,7 +146,11 @@ def _compute_trainee_text(data: TrainingSignInSheetInput) -> str:
     """培训对象（「x部门 + 群体词」，缺省群体词=全体成员，与培训通知同口径；病假/产假人数可省略）。
 
     trainee_group / omit_leave_note 走 getattr：兼容各调用方的本地 Input 类。
+    调用方给了培训对象全文（trainee_target）就原样写，不再拼部门/群体词，也不附病产假。
     """
+    target = (getattr(data, "trainee_target", None) or "").strip()
+    if target:
+        return target
     group = (getattr(data, "trainee_group", None) or "").strip() or "全体成员"
     people = f"「{data.department}」{group}"
     if getattr(data, "omit_leave_note", False):

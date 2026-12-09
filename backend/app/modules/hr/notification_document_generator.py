@@ -41,6 +41,9 @@ class TrainingNotificationInput(BaseModel):
     omit_leave_note: bool = False
     issuer_department: str | None = None
     issue_date: date | None = None
+    # 培训对象全文：提供时原样写入，不再按「部门 + 群体词」拼、不附人数和病产假
+    # （厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）
+    trainee_target: str | None = None
 
 
 def _compute_hours(start: str | None, end: str | None) -> str:
@@ -138,7 +141,11 @@ def _compute_trainee_text(data: TrainingNotificationInput) -> str:
     """培训对象以「x部门 + 群体词」展示（缺省群体词=全体成员），不再列人名；附病假/产假人数。
 
     trainee_group / omit_leave_note 走 getattr：兼容各调用方的本地 Input 类（如测试自建模型）。
+    调用方给了培训对象全文（trainee_target）就原样写，不再拼部门/群体词，也不附人数和病产假。
     """
+    target = (getattr(data, "trainee_target", None) or "").strip()
+    if target:
+        return target
     group = (getattr(data, "trainee_group", None) or "").strip() or "全体成员"
     if data.trainee_names:
         people = f"「{data.department}」{group}（{len(data.trainee_names)}人）"

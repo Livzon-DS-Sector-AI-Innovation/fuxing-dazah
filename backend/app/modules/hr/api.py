@@ -3939,6 +3939,8 @@ class QaAssessmentCreateBody(BaseModel):
     excellent_line: int = 90
     pass_line: int = 80
     trainee_names: list[str] = []
+    # 培训对象全文：厂级一级培训建场次时记下，之后导出问答记录表/评估表照这句写（四份材料同一句）
+    trainee_target: str | None = Field(None, max_length=512)
 
 
 @router.post("/qa-assessments", summary="创建考核场次")
@@ -3970,8 +3972,9 @@ async def create_qa_assessment(
     result = await session.execute(
         text("""INSERT INTO hr.qa_assessments
             (subject, department, training_date, training_method, assessment_method, trainer,
-             questions, question_count, full_score, excellent_line, pass_line, trainee_names)
-            VALUES (:s, :d, :td, :tm, :am, :t, :q, :qc, :fs, :el, :pl, :tn)
+             questions, question_count, full_score, excellent_line, pass_line, trainee_names,
+             trainee_target)
+            VALUES (:s, :d, :td, :tm, :am, :t, :q, :qc, :fs, :el, :pl, :tn, :tt)
             RETURNING id"""),
         {
             "s": payload.subject, "d": payload.department,
@@ -3981,6 +3984,7 @@ async def create_qa_assessment(
             "qc": payload.question_count,
             "fs": total_score, "el": excellent_line, "pl": pass_line,
             "tn": json.dumps(payload.trainee_names, ensure_ascii=False),
+            "tt": (payload.trainee_target or "").strip() or None,
         },
     )
     assessment_id = result.scalar_one()
@@ -4615,6 +4619,8 @@ class QaRecordExportRequest(BaseModel):
     trainee_names_json: str = "[]"
     scores_json: str = "[]"
     trainer_name: str = ""
+    # 培训对象全文：厂级一级培训写「发起部门、勾选部门全体员工，及其余部门带出的角色」，四份材料同一句
+    trainee_target: str = ""
 
 
 @router.post("/training-notification/export-qa-record-with-scores", summary="导出含错题的完整实操记录表")
@@ -4695,8 +4701,8 @@ async def export_training_qa_record_with_scores(
         else:
             assessment_id = _uuid.uuid4()
             await session.execute(
-                text("INSERT INTO hr.qa_assessments (id, subject, department, training_date, training_method, trainer, questions, trainee_names) VALUES (:id, :subject, :dept, :date, :method, :trainer, :questions, :trainees)"),
-                {"id": assessment_id, "subject": body.training_content or "问答考核", "dept": body.training_department, "date": training_date_val, "method": body.training_method, "trainer": body.trainer_name, "questions": _json.dumps(questions), "trainees": _json.dumps(trainee_names)},
+                text("INSERT INTO hr.qa_assessments (id, subject, department, training_date, training_method, trainer, questions, trainee_names, trainee_target) VALUES (:id, :subject, :dept, :date, :method, :trainer, :questions, :trainees, :target)"),
+                {"id": assessment_id, "subject": body.training_content or "问答考核", "dept": body.training_department, "date": training_date_val, "method": body.training_method, "trainer": body.trainer_name, "questions": _json.dumps(questions), "trainees": _json.dumps(trainee_names), "target": body.trainee_target.strip() or None},
             )
             for s in scores_raw:
                 name = s.get("name", "")
@@ -4725,6 +4731,7 @@ async def export_training_qa_record_with_scores(
         trainee_names=trainee_names,
         scores=score_entries,
         trainer_name=body.trainer_name,
+        trainee_target=body.trainee_target or None,
     )
     filename = f"问答实操记录表_{body.training_date}.docx"
     return StreamingResponse(
@@ -4838,6 +4845,7 @@ async def export_training_qa_record(
     training_department: str = Form("", description="受训部门"),
     questions_json: str = Form("[]", description="题目JSON"),
     trainee_names_json: str = Form("[]", description="学员姓名JSON"),
+    trainee_target: str = Form("", description="培训对象全文（厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）"),
     session: AsyncSession = Depends(get_db),
 ):
     """从培训通知页直接导出问答实操记录表（无评分数据，供打印后手写）。"""
@@ -4859,6 +4867,7 @@ async def export_training_qa_record(
             training_department=training_department,
             questions=questions,
             trainee_names=trainee_names,
+            trainee_target=trainee_target or None,
             template_bytes=tb,
         ),
     )
@@ -4882,7 +4891,7 @@ async def export_qa_record(
     from app.modules.hr.qa_record_generator import generate_qa_record
 
     row = (await session.execute(
-        text("SELECT subject, department, training_date, training_method, trainer, questions, trainee_names FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
+        text("SELECT subject, department, training_date, training_method, trainer, questions, trainee_names, trainee_target FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
         {"id": assessment_id},
     )).fetchone()
     if not row:
@@ -4896,6 +4905,8 @@ async def export_qa_record(
 
     questions = row[5] if isinstance(row[5], list) else (_json.loads(row[5]) if row[5] else [])
     trainee_names = row[6] if isinstance(row[6], list) else (_json.loads(row[6]) if row[6] else [])
+    # 建场次时存过的培训对象全文（厂级一级培训）照那句写；没存过的按部门口径
+    trainee_target = (row[7] or "").strip() or None
 
     score_entries = []
     for s in scores:
@@ -4925,6 +4936,7 @@ async def export_qa_record(
                 questions=questions,
                 trainee_names=trainee_names,
                 scores=score_entries,
+                trainee_target=trainee_target,
                 template_bytes=tb,
             ),
         )
@@ -4949,7 +4961,7 @@ async def export_qa_evaluation(
     )
 
     row = (await session.execute(
-        text("SELECT subject, department, training_date, training_method, trainer, assessment_method, excellent_line, pass_line FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
+        text("SELECT subject, department, training_date, training_method, trainer, assessment_method, excellent_line, pass_line, trainee_target FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
         {"id": assessment_id},
     )).fetchone()
     if not row:
@@ -4994,6 +5006,9 @@ async def export_qa_evaluation(
         unqualified_count=unqualified if total > 0 else None,
         pass_rate=pass_rate or None,
         participation_rate=participation or None,
+        # 厂级一级培训建场次时存过培训对象全文：照那句写（与通知/签到/记录表同一句）；
+        # 没存过的场次不带，仍按原口径写受训人姓名
+        trainee_target=(row[8] or "").strip() or None,
     )
     try:
         buffer = await render_training_document(

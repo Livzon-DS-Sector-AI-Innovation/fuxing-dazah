@@ -971,6 +971,8 @@ class FactoryTrainingBatch(BaseModel):
     level1_roster 为生成时刻的名单快照（发起部门全员 + 勾选部门全员 +
     一级培训师/部门负责人/安全员，按工号去重），人员/角色配置变化后可刷新；
     level1_extras 是 HR 手动补充的人员，刷新时保留。
+    trainer_text 是这场培训的授课人（培训师）：讲课的人不是学员，不进一级名单，
+    也不进任何部门的二级名单。
     """
 
     __tablename__ = "factory_training_batches"
@@ -1014,10 +1016,30 @@ class FactoryTrainingBatch(BaseModel):
         comment="进行中/已完成",
     )
     remark: Mapped[str | None] = mapped_column(String(512), nullable=True, comment="备注")
+    trainer_text: Mapped[str | None] = mapped_column(
+        String(256), nullable=True,
+        comment="培训师（授课人）：年度计划明细带出，发起执行时可改；不进任何级别名单",
+    )
+    level1_exclusions: Mapped[list | None] = mapped_column(
+        JSON, nullable=True,
+        comment="手动移出的一级人员 [{employee_number,name,department,roles,reasons}]；刷新名单时保留",
+    )
+    assessment_method: Mapped[str | None] = mapped_column(
+        String(16), nullable=True,
+        comment="实际考核方式：问答/笔试（空串=不出考核材料）；null=跟随年度计划明细的考核方式",
+    )
+    assessment_questions: Mapped[list | None] = mapped_column(
+        JSON, nullable=True,
+        comment="考核题目快照 [{type,question,answer,score,source}]：一级材料与考核矩阵共用",
+    )
 
 
 class FactoryTrainingDeptRecord(BaseModel):
-    """厂级二级培训（部门转训）记录：由该部门一级培训师转训，名单附件为凭证。"""
+    """厂级二级培训（部门转训）记录：由该部门参加一级培训的角色人转训。
+
+    trainers 是该部门的二级培训师（默认=参加一级培训的 一级培训师/部门负责人/安全员）；
+    trainer_employee_number / trainer_name 保留首位培训师，兼容旧数据与台账讲师列。
+    """
 
     __tablename__ = "factory_training_dept_records"
     __table_args__ = (
@@ -1052,6 +1074,10 @@ class FactoryTrainingDeptRecord(BaseModel):
     )
     ledgers_written_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="最近一次写入培训台账时间"
+    )
+    trainers: Mapped[list | None] = mapped_column(
+        JSON, nullable=True,
+        comment="二级培训师 [{employee_number,name,role}]：该部门参加一级的角色人自动带入，登记时可改",
     )
 
 
@@ -1279,6 +1305,11 @@ class QaAssessment(BaseModel):
     excellent_line: Mapped[int] = mapped_column(Integer, nullable=False, default=90, server_default="90", comment="优秀线")
     pass_line: Mapped[int] = mapped_column(Integer, nullable=False, default=80, server_default="80", comment="合格线")
     trainee_names: Mapped[list | None] = mapped_column(JSON, nullable=True, comment="受训人员姓名列表")
+    # 培训对象全文：厂级一级培训建场次时记下「发起部门、勾选部门全体员工，及其余部门带出的角色」，
+    # 之后导出问答记录表 / 效果评估表照这句写，与培训通知、签到表一致；没存过的按原口径写
+    trainee_target: Mapped[str | None] = mapped_column(
+        String(512), nullable=True, comment="培训对象全文（空则按部门口径写）"
+    )
 
 
 class QaAssessmentScore(BaseModel):

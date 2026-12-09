@@ -28,6 +28,9 @@ class TrainingEvaluationInput(BaseModel):
     assessment_method: str | None = Field(None, max_length=32)
     department: str | None = Field(None, max_length=64, description="培训部门（培训对象以「x部门 + 群体词」展示）")
     trainee_group: str | None = Field(None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
+    # 培训对象全文：提供时原样写入，不再按「部门 + 群体词」拼、不附人数
+    # （厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）
+    trainee_target: str | None = Field(None, max_length=512)
     # Post-training fields
     expected_count: int | None = Field(None, description="应到人数（模板标记 {部门总人数}）")
     actual_count: int | None = Field(None, description="实到人数（模板标记 {参与人数}）")
@@ -94,9 +97,12 @@ def generate_training_evaluation(
         h = data.duration_hours
         hours_str = f"{int(h)}h" if h == int(h) else f"{h}h"
 
-    # 培训对象 —「x部门 + 群体词」（缺省群体词=全体成员）
+    # 培训对象：调用方给了全文就原样写；否则「x部门 + 群体词」（缺省群体词=全体成员）
+    target = (getattr(data, "trainee_target", None) or "").strip()
     group = (getattr(data, "trainee_group", None) or "").strip() or "全体成员"
-    if data.department:
+    if target:
+        people = target
+    elif data.department:
         people = f"「{data.department}」{group}"
         if data.trainee_names:
             people += f"（{len(data.trainee_names)}人）"

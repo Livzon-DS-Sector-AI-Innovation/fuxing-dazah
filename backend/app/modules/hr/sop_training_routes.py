@@ -1144,6 +1144,10 @@ async def batch_generate_materials(
     )).scalars().all()
     if not rows:
         raise HTTPException(404, "记录不存在")
+    # IN 查询不保证返回顺序：按勾选传来的顺序排，多条标签拼出的培训对象
+    # （「班组长、操作工」）和并列的培训内容才每次生成都一样
+    _picked_order = {entry_id: i for i, entry_id in enumerate(entry_ids)}
+    rows = sorted(rows, key=lambda e: _picked_order.get(e.id, len(_picked_order)))
     # 数据范围：逐条校验（防止受限用户导出其他部门员工名单）
     for row in rows:
         _ensure_entry_in_scope(hr_scope, row)

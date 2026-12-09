@@ -317,7 +317,9 @@ class TestTrainingEvaluationEndpoint:
         """
         res = await client.post("/api/v1/hr/training-evaluation", json={
             "subject": "数据完整性培训", "trainee_names": ["甲", "乙", "丙"],
-            "department": "厂级", "trainee_group": "一级培训参训人员",
+            "department": "厂级",
+            # 厂级一级培训：页面传培训对象全文（与通知/签到/问答记录表同一句），不再传群体词
+            "trainee_target": "安环部、质量部全体员工，及其余部门负责人/培训师/安全员",
             "expected_count": 3, "actual_count": 2, "exam_count": 2,
             "excellent_count": 1, "qualified_count": 1, "unqualified_count": 0,
             "personal_leave": 1, "sick_leave": 0, "maternity_leave": 0,
@@ -326,7 +328,7 @@ class TestTrainingEvaluationEndpoint:
         assert res.status_code == 200, res.text
         rows = self._docx_rows(res.content)
         joined = "\n".join("|".join(r) for r in rows)
-        assert "「厂级」一级培训参训人员（3人）" in joined
+        assert "安环部、质量部全体员工，及其余部门负责人/培训师/安全员" in joined
         assert "参与率67%" in joined and "合格率100%" in joined
 
         def row_starting(label: str) -> list[str]:
