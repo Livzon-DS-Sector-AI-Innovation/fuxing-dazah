@@ -12,6 +12,7 @@ backend/assets/hr/ 仓库默认模板。生成器保持同步函数、接收
 import logging
 import re
 from collections.abc import Callable
+from functools import lru_cache
 from io import BytesIO
 from uuid import UUID, uuid4
 
@@ -138,6 +139,21 @@ def extract_docx_markers(data: bytes) -> list[str]:
         if token not in seen:
             seen.append(token)
     return seen
+
+
+@lru_cache(maxsize=64)
+def _scan_markers_cached(data: bytes) -> tuple[str, ...]:
+    return tuple(extract_docx_markers(data))
+
+
+def default_template_markers(key: str) -> list[str]:
+    """官方默认模板里实际出现的标记清单（随模板清单下发，上传向导对照用）。
+
+    用户是「下载默认模板 → 改样式 → 传回来」，默认模板自带、注册表没登记的历史标记
+    （如签到表的 {#记录_签到表} {/记录_签到表} 循环定界符，导出时本就会清除）会被原样带回，
+    向导不该把它报成「不被识别」。按文件字节缓存扫描结果：默认模板改了缓存自然失效。
+    """
+    return list(_scan_markers_cached(default_template_bytes(key)))
 
 
 def autofill_markers(key: str, data: bytes) -> tuple[bytes, list[dict[str, str]], list[str]]:
@@ -383,6 +399,7 @@ def template_def_dict(tdef: TrainingTemplateDef, current: TrainingExportTemplate
             {"name": m.name, "description": m.description, "required": m.required}
             for m in tdef.markers
         ],
+        "default_markers": default_template_markers(tdef.key),
         "notes": list(tdef.notes),
         "custom": template_version_dict(current, uploader_name) if current is not None else None,
         "version_count": version_count,
