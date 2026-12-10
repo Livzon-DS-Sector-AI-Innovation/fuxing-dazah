@@ -267,8 +267,8 @@ class TestDocumentGenerators:
         body = "\n".join(p.text for p in doc.paragraphs)
         assert "{#台账}" not in body and "{/台账}" not in body
 
-    def test_signin_multi_page_header_uses_word_page_fields(self) -> None:
-        """30 人跨页签到表的页眉用 Word 域（PAGE/NUMPAGES）取页码，不把页码写死。"""
+    def test_signin_multi_page_header_keeps_blank_page_number_fields(self) -> None:
+        """签到表页眉的「第/共」页码栏不再自动生成 Word 页码域：清成空白、栏目保留，员工打印后手写。"""
         from io import BytesIO
 
         from docx import Document
@@ -285,8 +285,12 @@ class TestDocumentGenerators:
             employee_departments={n: "生产部" for n in names},
         ))
         doc = Document(BytesIO(buf.getvalue()))
-        xml = doc.sections[0].header._element.xml
-        assert 'w:instr=" PAGE "' in xml and 'w:instr=" NUMPAGES "' in xml
+        header = doc.sections[0].header
+        xml = header._element.xml
+        assert 'w:instr=" PAGE "' not in xml and 'w:instr=" NUMPAGES "' not in xml
+        text = "\n".join(p.text for p in header.paragraphs)
+        assert "第   页" in text and "共   页" in text
+        assert "{页码}" not in text and "{总页数}" not in text
 
 
 class TestTrainingEvaluationEndpoint:

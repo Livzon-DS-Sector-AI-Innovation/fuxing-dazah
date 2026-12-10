@@ -5,8 +5,9 @@ training_template_registry, key ``training_signin_sheet``).  Every employee
 gets a clone of the ``{姓名}`` template row inside the template's one table;
 the rows above it are marked as repeating header rows, so when the table
 outruns a page Word/WPS carry it over themselves and every page opens with
-the training info.  Header markers ``{页码}`` / ``{总页数}`` are replaced
-with Word PAGE / NUMPAGES fields so the pages keep real page numbers.
+the training info.  Header markers ``{页码}`` / ``{总页数}`` are blanked
+out: the 「第__页/共__页」栏 stays in the header for employees to hand-write
+the page numbers (no auto page numbers).
 
 No page breaks are written.  A full sheet reaches to the last centimetre of
 the page (页眉约 5cm + 表头 5 行 + 15 人), so the empty paragraphs a manual
@@ -26,7 +27,6 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.table import Table
 from docx.text.paragraph import Paragraph
-from docx.text.run import Run
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import (
@@ -39,9 +39,10 @@ from app.modules.hr.docx_markers import (
 from app.modules.hr.schemas import TrainingSignInSheetInput
 from app.modules.hr.template_utils import find_hr_template_bytes
 
-# 页眉页码标记（缺失时页码保持模板原样，不影响导出）
+# 页眉页码标记：导出时清成空白——栏目留着、页码员工手写；缺失时保持模板原样
 PAGE_MARKER = "{页码}"
 TOTAL_MARKER = "{总页数}"
+PAGE_BLANK = "   "  # 与模板原先的手填空栏一致（3 个空格）
 
 # 员工签到模板行定位标记与行内标记
 NAME_MARKER = "{姓名}"
@@ -195,21 +196,8 @@ def _fill_employee_rows(table: Table, employee_names: list[str], employee_depart
         })
 
 
-def _set_word_field(run: Run, instr: str) -> None:
-    """把静态页码 run 换成 Word 域（PAGE / NUMPAGES），多页共用页眉也能显示各自页码。"""
-    run.text = ""
-    fld = OxmlElement("w:fldSimple")
-    fld.set(qn("w:instr"), instr)
-    inner_r = OxmlElement("w:r")
-    inner_t = OxmlElement("w:t")
-    inner_t.text = "1"
-    inner_r.append(inner_t)
-    fld.append(inner_r)
-    run._r.addnext(fld)
-
-
-def _update_section_header_page_numbers(doc: DocumentObject) -> None:
-    """把页眉中的 {页码} / {总页数} 标记替换为 Word 页码域；缺失时保持模板原样。"""
+def _blank_header_page_numbers(doc: DocumentObject) -> None:
+    """把页眉中的 {页码} / {总页数} 标记清成空白：页码栏保留、员工手写；缺失时保持模板原样。"""
     for section in doc.sections:
         header = section.header
         # 模板没有页眉时不访问 paragraphs——python-docx 会就地新建一个空页眉部件
@@ -218,9 +206,9 @@ def _update_section_header_page_numbers(doc: DocumentObject) -> None:
         for paragraph in header.paragraphs:
             for run in paragraph.runs:
                 if PAGE_MARKER in run.text:
-                    _set_word_field(run, " PAGE ")
-                elif TOTAL_MARKER in run.text:
-                    _set_word_field(run, " NUMPAGES ")
+                    run.text = run.text.replace(PAGE_MARKER, PAGE_BLANK)
+                if TOTAL_MARKER in run.text:
+                    run.text = run.text.replace(TOTAL_MARKER, PAGE_BLANK)
 
 
 # ─── public API ───
@@ -305,7 +293,7 @@ def generate_training_sign_in_sheet(
             _keep_trainer_row_with_last_employee(table)
     _collapse_empty_paragraphs_after_table(doc, table)
 
-    _update_section_header_page_numbers(doc)
+    _blank_header_page_numbers(doc)
     clear_unused_markers(doc)
 
     buf = BytesIO()
