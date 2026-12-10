@@ -79,9 +79,10 @@ interface EditFormValues {
 }
 
 /** 编辑表单字段分组（工号只读，不在此列）
- * type: date=日期选择 / department=部门下拉 / position=岗位下拉 / options=固定选项 / list=逗号转数组 /
- * work_status=员工状态下拉（默认在岗、不可清空）；缺省=文本 */
-const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; label: string; type?: 'date' | 'department' | 'position' | 'options' | 'list' | 'work_status' }[] }[] = [
+ * type: date=日期选择 / department=部门下拉 / position=岗位下拉 / options=固定选项 /
+ * variety=品种下拉（品种 / 兼任品种共用一份选项 = 名单上出现过的值，「——」也是其中一项）/
+ * list=逗号转数组 / work_status=员工状态下拉（默认在岗、不可清空）；缺省=文本 */
+const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; label: string; type?: 'date' | 'department' | 'position' | 'options' | 'variety' | 'list' | 'work_status' }[] }[] = [
   {
     title: '基本信息',
     fields: [
@@ -100,8 +101,8 @@ const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; lab
       { name: 'duty', label: '职务' },
       { name: 'job_category', label: '岗位类别', type: 'options' },
       { name: 'concurrent_departments', label: '兼任部门' },
-      { name: 'variety', label: '品种' },
-      { name: 'concurrent_variety', label: '兼任品种' },
+      { name: 'variety', label: '品种', type: 'variety' },
+      { name: 'concurrent_variety', label: '兼任品种', type: 'variety' },
     ],
   },
   {
@@ -153,6 +154,8 @@ export default function TrainingRosterClient() {
   const [loading, setLoading] = useState(true)
   const [editing, setEditing] = useState<TrainingRosterRow | null>(null)
   const [positions, setPositions] = useState<{ name: string; department: string }[]>([])
+  // 编辑弹窗「品种 / 兼任品种」下拉的选项：名单上出现过的品种收敛成一份（两列共用），随编辑选项一起取
+  const [varieties, setVarieties] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   // 编辑弹窗打开期间是否有字段被改动过（打开时重置）
   const [editTouched, setEditTouched] = useState(false)
@@ -405,6 +408,12 @@ export default function TrainingRosterClient() {
         } else if (f.type === 'work_status') {
           // 行上没带值（新旧版本交错的那一下）按默认「在岗」带出，下拉不停在空上
           values[f.name] = raw || '在岗'
+        } else if (f.type === 'variety') {
+          // 空白按「没选」带出；其余照旧带出——「——」是保留的选项（没有品种），原样带出、原样存回，
+          // 不按没选处理。哪怕是选项里没有的值（名单上后来才写入的，选项是进页面时取的、还没跟上）
+          // 也照旧带出，清掉再保存就把人家的品种抹了
+          const text = String(raw ?? '').trim()
+          values[f.name] = text ? text : null
         } else {
           values[f.name] = (raw ?? '') as string
         }
@@ -421,6 +430,7 @@ export default function TrainingRosterClient() {
     ? positions.filter(p => p.department === watchedDept)
     : positions
   ).map(p => ({ value: p.name, label: p.name }))
+  const varietyOptions = varieties.map(name => ({ value: name, label: name }))
 
   const handleSave = async () => {
     if (!editing) return
@@ -691,6 +701,12 @@ export default function TrainingRosterClient() {
                             filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())} />
                         ) : f.type === 'options' ? (
                           <Select options={FIXED_OPTIONS[String(f.name)] || []} allowClear showSearch disabled={followed}
+                            filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())} />
+                        ) : f.type === 'variety' ? (
+                          // 只能从名单上已有的值里选（「——」= 没有品种，也在下拉里）；可清空 = 同样是没有品种。
+                          // 下拉高度放宽到 450：默认的 256 在这套主题下只放得下 6 项，现有 10 项（9 个品种 + 「——」）要滚才看全
+                          <Select options={varietyOptions} allowClear showSearch disabled={followed}
+                            placeholder="请选择" listHeight={450}
                             filterOption={(input, option) => (option?.label ?? '').toLowerCase().includes(input.toLowerCase())} />
                         ) : f.type === 'work_status' ? (
                           // 不给清空：默认就是在岗，没有「空」这一说（后端也不收空值）
