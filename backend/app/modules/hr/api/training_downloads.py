@@ -9,7 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.response import success_response
-from app.modules.hr.api._deps import get_onboarding_service
+from app.modules.hr.api._deps import (
+    _require_training_person,
+    get_onboarding_service,
+)
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.service.records import OnboardingRecordService
 from app.modules.hr.training_template_store import render_training_document
@@ -56,11 +59,14 @@ async def download_roster(
 @router.get("/training-registration", summary="下载个人培训登记表")
 async def download_training_registration(
     department: str | None = Query(None),
+    employee_number: str | None = Query(None, description="传了就只下载这个人的一页"),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> StreamingResponse:
-    """按部门下载个人培训登记表，整个部门合并为一个 docx 文件。
+    """下载个人培训登记表（Word）：按部门整包，或只下载某一个人。
 
+    按部门：整个部门合并为一个 docx 文件，每人一页；不选部门下载全部。
+    传 employee_number：只下载名单上这个人的那一页（与 department 互斥）。
     数据源是培训人员名单：人员、体现部门、体现岗位、职称、学历、毕业时间、入职日期都取名单
     （与花名册、培训通知同口径）；性别 / 毕业院校 / 专业名单里没有，按工号回查员工档案补上。
     """
@@ -69,10 +75,21 @@ async def download_training_registration(
         generate_training_registration_sync,
     )
 
-    people, department = await load_export_people(session, hr_scope, department)
-    if not people:
-        # 一个人都没有时模板的 {姓名}/{体现部门} 占位符会原样露出来：直接点名，不给一页空模板
-        raise HTTPException(404, f"「{department or '全部'}」在培训人员名单中没有在职人员")
+    if employee_number:
+        if department:
+            raise HTTPException(400, "「部门」和「工号」只能传一个：按部门整包下载，或只下载一个人")
+        # 取人与数据范围校验同其它培训文档（不在名单 404、越权 403）；离职的人不出登记表，同按部门下载
+        person = await _require_training_person(session, hr_scope, employee_number)
+        if person.status == "离职":
+            raise HTTPException(404, f"{person.name}（工号 {employee_number}）已离职，不出个人培训登记表")
+        people = [person]
+        file_label = "_".join(part for part in (person.name, employee_number) if part)
+    else:
+        people, department = await load_export_people(session, hr_scope, department)
+        if not people:
+            # 一个人都没有时模板的 {姓名}/{体现部门} 占位符会原样露出来：直接点名，不给一页空模板
+            raise HTTPException(404, f"「{department or '全部'}」在培训人员名单中没有在职人员")
+        file_label = department or "全部"
     records = [
         {
             "姓名": p.name or "",
@@ -93,7 +110,7 @@ async def download_training_registration(
         session, "training_registration",
         lambda tb: generate_training_registration_sync(records, template_bytes=tb),
     )
-    filename = f"个人培训登记表_{department or '全部'}.docx"
+    filename = f"个人培训登记表_{file_label}.docx"
     return StreamingResponse(
         iter([buffer.read()]),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",

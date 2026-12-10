@@ -7,15 +7,16 @@
 import re
 from copy import deepcopy
 from io import BytesIO
-from typing import Any
+from typing import Any, cast
 
 from docx import Document
 from docx.document import Document as DocumentObject
+from docx.enum.text import WD_BREAK
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.oxml.xmlchemy import BaseOxmlElement
+from docx.shared import Pt
 from docx.table import Table
-from docx.text.paragraph import Paragraph
+from docx.text.paragraph import CT_P, Paragraph
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
@@ -25,8 +26,6 @@ _PLACEHOLDERS = ["姓名", "性别", "体现部门", "体现岗位", "学历", "
 # 日期占位符：默认模板写作带 customDate 过滤器的 {入职日期| customDate:'…'}，不带过滤器也认；
 # 两种写法都统一输出 2026.12.01
 _DATE_PLACEHOLDERS = ["毕业时间", "入职日期"]
-
-
 
 
 def _fill_paragraph(paragraph: Paragraph, record: dict[str, Any]) -> None:
@@ -61,14 +60,47 @@ def _fill_table(table: Table, record: dict[str, Any]) -> None:
                 _fill_paragraph(p, record)
 
 
-def _page_break_paragraph() -> BaseOxmlElement:
-    """构造仅含分页符的 w:p 元素。"""
-    p = OxmlElement("w:p")
-    r = OxmlElement("w:r")
-    br = OxmlElement("w:br")
-    br.set(qn("w:type"), "page")
-    r.append(br)
-    p.append(r)
+def _shrink_to_one_point(paragraph: Paragraph) -> None:
+    """段落高度固定 1 磅、不对齐文档网格（否则 1 磅的行会被撑回一整格）。
+
+    登记表的表格排到页底只剩十几磅，默认字号的空段落要占一整格（约 15.6 磅）放不下，
+    会被挤到下一页。
+    """
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(0)
+    fmt.space_after = Pt(0)
+    fmt.line_spacing = Pt(1)
+    snap = OxmlElement("w:snapToGrid")
+    snap.set(qn("w:val"), "0")
+    paragraph._p.get_or_add_pPr().insert_element_before(
+        snap, "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents",
+        "w:suppressOverlap", "w:jc", "w:textDirection", "w:textAlignment",
+        "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle", "w:rPr",
+        "w:sectPr", "w:pPrChange",
+    )
+
+
+def _page_break_paragraph(doc: DocumentObject) -> CT_P:
+    """构造仅含分页符的 w:p 元素，行高压到 1 磅。
+
+    分页符段落放不下时会被挤到下一页，分页符再把下一张表推到再下一页——每两份登记表
+    之间夹一页只有页眉的空白页。
+    """
+    p = cast(CT_P, OxmlElement("w:p"))
+    paragraph = Paragraph(p, doc)
+    paragraph.add_run().add_break(WD_BREAK.PAGE)
+    _shrink_to_one_point(paragraph)
+    return p
+
+
+def _trailing_empty_paragraph(doc: DocumentObject) -> CT_P:
+    """表格后面的收尾空段落（1 磅）。
+
+    正文以表格收尾时 Word / WPS 打开会自己补一个默认字号的空段落，登记表排到页底放不下，
+    文档末尾会多一页空白；先放一个 1 磅的占住位。
+    """
+    p = cast(CT_P, OxmlElement("w:p"))
+    _shrink_to_one_point(Paragraph(p, doc))
     return p
 
 
@@ -97,13 +129,14 @@ def generate_training_registration_sync(
 
     last_el = source_tbl
     for record in records[1:]:
-        brk = _page_break_paragraph()
+        brk = _page_break_paragraph(doc)
         last_el.addnext(brk)
         new_tbl = deepcopy(pristine)
         brk.addnext(new_tbl)
         last_el = new_tbl
         _fill_table(doc.tables[-1], record)
 
+    last_el.addnext(_trailing_empty_paragraph(doc))
     return _save(doc)
 
 

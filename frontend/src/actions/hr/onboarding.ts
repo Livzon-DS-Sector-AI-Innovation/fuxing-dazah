@@ -188,6 +188,17 @@ export async function downloadTrainingRegistration(department?: string): Promise
   return { base64, filename: filename || `个人培训登记表_${department || '全部'}.docx` }
 }
 
+/** 只下载一个人的个人培训登记表（文件里只有他这一页）：按工号取培训人员名单上的这个人，
+ * 能不能下载由后端按数据范围校验（越权 403、不在名单或已离职 404）。 */
+export async function downloadTrainingRegistrationOfPerson(
+  employeeNumber: string,
+  employeeName?: string,
+): Promise<{ base64: string; filename: string }> {
+  const qs = buildQueryString({ employee_number: employeeNumber })
+  const { base64, filename } = await fetchHrDownload(`/hr/training-registration${qs}`)
+  return { base64, filename: filename || `个人培训登记表_${employeeName || employeeNumber}.docx` }
+}
+
 // ─── 台账导出（Excel，与列表筛选同口径） ───
 
 export async function exportOnboardingRecords(params?: {
