@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.base_model import BaseModel
@@ -54,3 +54,8 @@ class HrUserDepartmentAccess(BaseModel):
 
     user_id: Mapped[UUID] = mapped_column(nullable=False, comment="用户ID (identity.users)")
     department: Mapped[str] = mapped_column(String(128), nullable=False, comment="可访问的部门名称")
+    # 可管理内容：空 = 全部内容；取值见 hr.grant_scopes.GRANT_SCOPES。培训人员名单是基础项，不用列在这里
+    scopes: Mapped[list[str] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="可管理内容（空=全部）；培训人员名单恒生效，其余取值见 grant_scopes",
+    )

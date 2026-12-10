@@ -72,5 +72,11 @@ class UserDepartmentAccessRepository:
             )
         )).scalar_one_or_none()
 
+    async def find_by_id(self, mapping_id: UUID) -> HrUserDepartmentAccess:
+        """按主键取授权记录（UPDATE 后重新查询再返回用）。"""
+        return (await self.session.execute(
+            select(HrUserDepartmentAccess).where(HrUserDepartmentAccess.id == mapping_id)
+        )).scalar_one()
+
     def add(self, record: HrUserDepartmentAccess) -> None:
         self.session.add(record)

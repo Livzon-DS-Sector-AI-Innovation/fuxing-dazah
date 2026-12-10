@@ -140,7 +140,10 @@ from app.modules.hr.schemas.turnover_analysis import (
     TurnoverMetrics,
     TurnoverRawData,
 )
-from app.modules.hr.schemas.user_department_access import UserDepartmentAccessCreate
+from app.modules.hr.schemas.user_department_access import (
+    UserDepartmentAccessCreate,
+    UserDepartmentAccessUpdate,
+)
 
 __all__ = [
     "AiEvaluationResponse",
@@ -260,5 +263,6 @@ __all__ = [
     "TurnoverMetrics",
     "TurnoverRawData",
     "UserDepartmentAccessCreate",
+    "UserDepartmentAccessUpdate",
     "mask_sensitive_fields",
 ]

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenException
+from app.modules.hr.grant_scopes import grant_covers_scopes, grant_scope_for_path
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission, require_user
 from app.platform.permission.repository import PermissionRepository
@@ -57,20 +58,25 @@ async def _resolve_own_department(db: AsyncSession, user: User) -> str | None:
 
 async def _resolve_scoped_departments(
     db: AsyncSession, user: User, department: str | None,
+    scope_key: str | None = None,
 ) -> frozenset[str]:
-    """多部门数据范围：本人部门 + user_department_access 授权部门合并。"""
+    """多部门数据范围：本人部门 + user_department_access 授权部门合并。
+
+    scope_key 是当前请求所属的功能（grant_scope_for_path）：授权记录选了「可管理内容」时，
+    这个部门只在勾选的功能上生效；没选（全部内容）照常生效。本人部门不受约束。
+    """
     from app.modules.hr.models import HrUserDepartmentAccess
 
     dept_set: set[str] = set()
     if department:
         dept_set.add(department)
-    extra_depts = (await db.execute(
-        select(HrUserDepartmentAccess.department).where(
+    grants = (await db.execute(
+        select(HrUserDepartmentAccess.department, HrUserDepartmentAccess.scopes).where(
             HrUserDepartmentAccess.user_id == user.id,
             HrUserDepartmentAccess.is_deleted == False,  # noqa: E712
         )
-    )).scalars().all()
-    dept_set.update(extra_depts)
+    )).all()
+    dept_set.update(dept for dept, scopes in grants if grant_covers_scopes(scopes, scope_key))
     return frozenset(dept_set)
 
 
@@ -203,6 +209,7 @@ def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccess
     _resource = codes[0].split(":")[1] if codes and ":" in codes[0] else None
 
     async def _dependency(
+        request: Request,
         user: User = Depends(perm_dep),
         db: AsyncSession = Depends(get_db),
     ) -> HrAccessContext:
@@ -214,7 +221,9 @@ def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccess
             await _resolve_own_department(db, user) if scope != "all" else None
         )
         scoped_departments = (
-            await _resolve_scoped_departments(db, user, department)
+            await _resolve_scoped_departments(
+                db, user, department, grant_scope_for_path(request.url.path),
+            )
             if scope in ("department", "department_and_children")
             else frozenset()
         )
@@ -280,7 +289,9 @@ async def get_hr_scope(
         # 列表/导出口径 fail-closed：部门无法解析时 403，而不是放开成全公司数据
         if not department:
             raise ForbiddenException("数据范围限制：无法确定您的部门，请联系管理员")
-        scoped_departments = await _resolve_scoped_departments(db, user, department)
+        scoped_departments = await _resolve_scoped_departments(
+            db, user, department, grant_scope_for_path(request.url.path),
+        )
 
     return HrAccessContext(
         user=user,
@@ -498,7 +509,7 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 系统设置
     (r"/system-settings", {"GET": "hr:settings:manage", "PUT": "hr:settings:manage", "POST": "hr:settings:manage"}),
     (r"/user-department-access", {"GET": "hr:settings:manage", "POST": "hr:settings:manage",
-                                   "DELETE": "hr:settings:manage"}),
+                                   "PUT": "hr:settings:manage", "DELETE": "hr:settings:manage"}),
     (r"/data-management", {"GET": "hr:settings:manage", "POST": "hr:settings:manage"}),
     # 员工同步配置/触发（系统设置域）
     (r"/employee-sync/config", {"GET": "hr:settings:manage", "PUT": "hr:settings:manage"}),

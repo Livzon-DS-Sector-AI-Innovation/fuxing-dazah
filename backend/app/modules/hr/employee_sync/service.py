@@ -1295,7 +1295,11 @@ class EmployeeSyncService:
         都取它而不是部门表：受训名单按名单的体现部门取人，部门表里的部门名在名单上
         可能根本没有（新旧组织架构并存），选了带不出人。
         返回 [{department, member_count}]（member_count = 该体现部门的非离职人数）。
-        scoped_departments 非空时与名单页同口径（体现部门或实际部门在授权范围内）。
+        scoped_departments 非空时只列授权部门本身（体现部门在授权范围内）：这批下拉选了
+        部门之后，下载 / 写入都按部门名做范围校验（resolve_export_department /
+        ensure_dept_writable），把「实际部门在范围内、体现部门不在」的部门列出来会
+        能选不能下（2026-12-10 用户口径「收紧下拉」）；名单页仍按体现部门或实际部门
+        的口径展示人，两处口径就此分开。
         """
         conds = [
             TrainingRosterProfile.is_deleted.is_(False),
@@ -1304,10 +1308,7 @@ class EmployeeSyncService:
             TrainingRosterProfile.department != "",
         ]
         if scoped_departments is not None:
-            conds.append(or_(
-                TrainingRosterProfile.department.in_(scoped_departments),
-                TrainingRosterProfile.actual_department.in_(scoped_departments),
-            ))
+            conds.append(TrainingRosterProfile.department.in_(scoped_departments))
         rows = (await self.session.execute(
             select(TrainingRosterProfile.department, func.count().label("member_count"))
             .where(*conds)

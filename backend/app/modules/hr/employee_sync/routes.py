@@ -224,7 +224,9 @@ async def get_training_roster_departments(
     """培训管理里「选部门带人」的下拉选项：培训人员名单上出现过的体现部门。
 
     受训名单按名单的体现部门取人，所以下拉不能取部门表——部门表里的部门名在名单上
-    可能根本没有（新旧组织架构并存），选了带不出人。数据范围与名单页一致。
+    可能根本没有（新旧组织架构并存），选了带不出人。受限时只列数据范围内（本部门 +
+    部门授权）的体现部门本身，与名单页「体现部门或实际部门」的展示口径不同：下游
+    下载 / 写入都按部门名校验范围，列范围外的部门会能选不能下（2026-12-10 用户口径）。
     """
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     departments = await EmployeeSyncService(session).training_roster_departments(
