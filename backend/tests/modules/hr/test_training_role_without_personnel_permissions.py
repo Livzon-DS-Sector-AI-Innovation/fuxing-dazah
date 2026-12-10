@@ -28,6 +28,7 @@ from app.modules.hr.models import (
     Employee,
     EmployeeClassification,
     EmployeeTag,
+    HrUserDepartmentAccess,
     TrainingLedger,
     TrainingRosterProfile,
     TransferRecord,
@@ -289,3 +290,132 @@ async def test_training_role_cannot_read_or_write_personnel_management(
         for method, url in _PERSONNEL_PAGES:
             res = await client.request(method, url, json={})
             assert res.status_code == 403, f"{method} {url} → {res.status_code} {res.text[:200]}"
+
+
+# ─── 三、打分类：权限门禁按「元组任一满足」放行，数据范围也得跟着用户实际持有的资源走 ───
+
+
+@contextmanager
+def _real_scope_by_resource(test_user: User, mapping: dict[str | None, str]) -> Iterator[None]:
+    """让请求走真正的 get_hr_scope，数据范围按资源查 mapping（用完把覆盖赋回去）。
+
+    模拟真实角色形态：哪类资源有权限就按哪类角色的范围算——培训管理员只有培训权限，
+    培训资源算得出 department，档案资源算不出、落到 self_only。「档案 或 培训」这种
+    元组权限横跨两个资源，范围要逐资源解析再合并取最宽，mapping 就是两个资源各自的答案。
+    """
+    default_scope = app.dependency_overrides[get_hr_scope]
+    app.dependency_overrides.pop(get_hr_scope, None)
+
+    async def _current_user(request: object, db: object = None, settings: object = None) -> User:
+        return test_user
+
+    async def _scope(
+        self: object, db: object, user_id: str, module: str, resource: str | None = None,
+    ) -> str:
+        return mapping.get(resource, mapping.get(None, "self_only"))
+
+    try:
+        with (
+            patch("app.platform.identity.deps.get_current_user", new=_current_user),
+            patch(
+                "app.platform.permission.repository.PermissionRepository.get_effective_data_scope",
+                new=_scope,
+            ),
+        ):
+            yield
+    finally:
+        app.dependency_overrides[get_hr_scope] = default_scope
+
+
+@pytest.mark.asyncio
+async def test_training_role_can_tag_roster_person_in_scope(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """测试目标：培训管理员凭培训管理权限过「员工标签」的门禁，能给自己部门、授权部门
+    （可管理内容勾了员工档案、或全部内容）的名单人员打分类——本部门/授权部门内 200，
+    范围外 403。
+
+    业务背景：标签写接口的权限 = 档案管理 或 培训管理（任一满足），但数据范围此前只按
+    第一个码的「档案」资源算——培训角色没有档案权限，范围被解析成「仅本人」，给任何人
+    打分类都 403「仅可访问本人记录」，名单页提示「1 项分类保存失败，已还原」（2026-12-10
+    陈丹兰在 QC 部给名单人员挂分类实测复现）。修复后范围按用户实际持有的资源（培训）解析，
+    授权部门按 grant_scope 的员工档案内容参与。"""
+    own, granted, other, grant_all = _rand("本部"), _rand("授权部"), _rand("范围外部"), _rand("全内容部")
+    test_user.department = own
+    _, person_own = await _add_person(db_session, department=own, hire_date=date(2024, 3, 1))
+    _, person_granted = await _add_person(db_session, department=granted, hire_date=date(2024, 3, 1))
+    _, person_all = await _add_person(db_session, department=grant_all, hire_date=date(2024, 3, 1))
+    _, person_other = await _add_person(db_session, department=other, hire_date=date(2024, 3, 1))
+    db_session.add_all([
+        # 勾了员工档案内容的授权：标签这项功能生效
+        HrUserDepartmentAccess(user_id=test_user.id, department=granted, scopes=["employee_profile"]),
+        # 没选内容 = 全部内容：照常生效
+        HrUserDepartmentAccess(user_id=test_user.id, department=grant_all, scopes=None),
+    ])
+    await db_session.flush()
+
+    tag = _rand("培训分类")
+    with _as_role({"hr:training:manage"}), _real_scope_by_resource(
+        test_user, {"training": "department", "profile": "self_only"},
+    ):
+        for person in (person_own, person_granted, person_all):
+            res = await client.post(f"{_HR}/employee-tags", json={
+                "employee_number": person.employee_number, "tag_name": tag, "action": "add",
+            })
+            assert res.status_code == 200, f"{person.employee_number} → {res.text[:200]}"
+
+        res = await client.post(f"{_HR}/employee-tags", json={
+            "employee_number": person_other.employee_number, "tag_name": tag, "action": "add",
+        })
+        assert res.status_code == 403, res.text[:200]
+
+
+@pytest.mark.asyncio
+async def test_profile_role_keeps_tagging_own_department(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """测试目标：只有档案权限的人打分类口径不变——范围仍按档案资源算，本部门照常能打、
+    别的部门 403。元组合并取最宽后，培训资源解析不出（self_only）不会把档案权限用户的
+    范围拉低，也不会借道培训资源越权。"""
+    own, other = _rand("档案本部"), _rand("档案外部")
+    test_user.department = own
+    _, person_own = await _add_person(db_session, department=own, hire_date=date(2024, 3, 1))
+    _, person_other = await _add_person(db_session, department=other, hire_date=date(2024, 3, 1))
+
+    tag = _rand("档案分类")
+    with _as_role({"hr:profile:update"}), _real_scope_by_resource(
+        test_user, {"profile": "department", "training": "self_only"},
+    ):
+        res = await client.post(f"{_HR}/employee-tags", json={
+            "employee_number": person_own.employee_number, "tag_name": tag, "action": "add",
+        })
+        assert res.status_code == 200, res.text[:200]
+
+        res = await client.post(f"{_HR}/employee-tags", json={
+            "employee_number": person_other.employee_number, "tag_name": tag, "action": "add",
+        })
+        assert res.status_code == 403, res.text[:200]
+
+
+@pytest.mark.asyncio
+async def test_grant_without_profile_content_does_not_unlock_tagging(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """测试目标：授权部门勾了「可管理内容」但没勾员工档案时，名单照旧看得见（基础项），
+    但给该部门人员打分类不生效——员工标签归「员工档案」内容，与部门数据权限的内容
+    口径一致（培训人员名单恒生效 ≠ 人事功能全放开）。"""
+    own, granted_no_profile = _rand("内容本部"), _rand("未勾档案部")
+    test_user.department = own
+    _, person = await _add_person(db_session, department=granted_no_profile, hire_date=date(2024, 3, 1))
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=granted_no_profile, scopes=["annual_plan"],
+    ))
+    await db_session.flush()
+
+    with _as_role({"hr:training:manage"}), _real_scope_by_resource(
+        test_user, {"training": "department", "profile": "self_only"},
+    ):
+        res = await client.post(f"{_HR}/employee-tags", json={
+            "employee_number": person.employee_number, "tag_name": _rand("分类"), "action": "add",
+        })
+        assert res.status_code == 403, res.text[:200]
