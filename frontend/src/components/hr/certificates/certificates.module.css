@@ -1,0 +1,513 @@
+/* 证件资料库界面共用样式：台账 / 缺件清单 / 调阅记录 / 应交配置 / 证件详情抽屉 / 原件预览 / 更正弹窗。
+   颜色只用 globals.css 的设计 token；工具行、人名格、事实清单与劳动合同台账同一套观感。
+   压在浅色底上的强调文字（警示 / 风险）直接用语义色对比度不够，沿用劳动合同那里的做法：
+   用 color-mix 往墨色里压一档。 */
+
+/* ===== 筛选工具行 ===== */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.toolbarActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 工具行里的一句说明（没有筛选控件、只有刷新按钮的页签用它把按钮推到右边） */
+.toolbarNote {
+  /* 裸 <p> 自带默认外边距，Tailwind 的 reset 压不到这里 */
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-slate);
+}
+
+/* ===== 表格 ===== */
+
+/* 表头吸顶：吸顶的表头要能离开表格自己的盒子，全局的 overflow: hidden 得放开，
+   圆角改由表头首尾两格自己画 */
+/* 吸顶的表头盖在滚动的行上：用 DESIGN.md 的第二级阴影（卡片）分出层次 */
+.table :global(.ant-table-sticky-holder) {
+  box-shadow: 0 4px 12px rgba(15, 15, 15, 0.08);
+}
+
+.table :global(.ant-table) {
+  overflow: visible;
+}
+
+.table :global(.ant-table-thead > tr > th:first-child) {
+  border-start-start-radius: var(--rounded-lg);
+}
+
+.table :global(.ant-table-thead > tr > th:last-child) {
+  border-start-end-radius: var(--rounded-lg);
+}
+
+/* 历史版本表里正在看的那一版 */
+.historyTable :global(.ant-table-row-current) > td {
+  background: var(--color-primary-bg);
+}
+
+/* ===== 表格单元格 ===== */
+
+.cellStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px 0;
+}
+
+.cellLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.cellLineNowrap {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.cellMain {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.cellSub {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.cellCode {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.cellNum,
+.cellMono {
+  font-variant-numeric: tabular-nums;
+}
+
+.cellMono {
+  font-size: 13px;
+}
+
+.cellMuted {
+  color: var(--color-stone);
+}
+
+.rowAction {
+  height: auto;
+  padding: 0;
+  font-weight: 500;
+}
+
+/* ===== 缺件类别筛选（胶囊） ===== */
+/* DESIGN.md 的 pill-tab：未选中是描边胶囊、文字 steel；选中反白成墨色。
+   文字用 slate 而不是 steel：胶囊直接压在带紫调的浅灰底上，steel 只有 4:1。
+   选中样式只写在 aria-pressed 上，不另设 class：看出来的状态和读屏读出来的不会对不上 */
+
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-full);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-slate);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.chip b {
+  font-weight: 600;
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.chip:hover {
+  border-color: var(--color-hairline-strong);
+  color: var(--color-ink);
+}
+
+.chip[aria-pressed='true'],
+.chip[aria-pressed='true']:hover {
+  border-color: var(--color-ink-deep);
+  background: var(--color-ink-deep);
+  color: var(--color-on-dark);
+}
+
+.chip[aria-pressed='true'] b {
+  color: var(--color-on-dark);
+}
+
+.chip:focus-visible,
+.slot:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip {
+    transition: none;
+  }
+}
+
+/* 表格上方的一句说明 / 结论 */
+.note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-slate);
+}
+
+/* ===== 证件详情抽屉 ===== */
+
+.drawerTitle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.drawerTitleText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.drawerName {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-ink);
+}
+
+.drawerMeta {
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.drawerBody {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 8px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--color-ink);
+}
+
+.sectionMeta {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+/* 小标题里的补充说明（如「第 2 版 · 当前版本」）：跟在标题后面，不跟着加粗 */
+.sectionTitleMeta {
+  margin-inline-start: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-steel);
+}
+
+.sectionActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 事实清单 */
+.facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 20px;
+  margin: 0;
+  padding: 16px;
+  border-radius: var(--rounded-lg);
+  background: var(--color-surface);
+}
+
+.fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.factWide {
+  grid-column: span 2;
+}
+
+.factLabel {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.factValue {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+/* 证件夹：一个员工的六类证件，一格一类。已归档 / 未归档 / 选中靠边框和底色一起区分，不只靠颜色 */
+.wallet {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.slot {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--color-canvas);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.slot:hover {
+  border-color: var(--color-hairline-strong);
+  background: var(--color-surface-soft);
+}
+
+.slotEmpty {
+  border-style: dashed;
+  background: transparent;
+}
+
+.slotEmpty .slotLabel {
+  color: var(--color-steel);
+}
+
+.slot[aria-pressed='true'],
+.slot[aria-pressed='true']:hover {
+  border-color: var(--color-primary);
+  background: var(--color-primary-bg);
+}
+
+.slot[aria-pressed='true'] .slotLabel {
+  color: var(--color-primary-deep);
+}
+
+.slotLabel {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--color-ink);
+}
+
+.slotState {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-height: 22px;
+}
+
+/* 胶囊在 flex 间隙里排，去掉 antd Tag 自带的左外边距 */
+.slotState :global(.ant-tag) {
+  margin-inline-start: 0;
+}
+
+.slotFoot {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-steel);
+}
+
+/* 没归档的这一类：一句说明 + 去员工档案上传 */
+.emptySlot {
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--color-hairline-strong);
+  border-radius: var(--rounded-lg);
+  background: var(--color-canvas);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--color-slate);
+}
+
+.emptySlotAction {
+  margin-top: 12px;
+}
+
+/* ===== 原件预览抽屉 ===== */
+
+.previewStatus {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 64px 0;
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.previewBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.previewHint {
+  font-size: 12px;
+  color: var(--color-slate);
+}
+
+/* 图片放不下时在这一格里滚，抽屉本身不跟着变长 */
+.previewScroll {
+  max-height: calc(100vh - 172px);
+  overflow: auto;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+}
+
+.previewImage {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  cursor: zoom-in;
+}
+
+/* 原始大小：按原始像素出图，比抽屉宽时在格子里横向滚动 */
+.previewImageZoomed {
+  max-width: none;
+  margin: 0;
+  cursor: zoom-out;
+}
+
+/* 抽屉内容区不是定高容器，h-full 会塌成 iframe 默认的 150px；按视口高度撑满 */
+.previewFrame {
+  width: 100%;
+  height: calc(100vh - 110px);
+  border: 0;
+}
+
+/* ===== 应交配置：六类证件 × 两种适用范围的勾选表 ===== */
+
+.requireCount {
+  font-variant-numeric: tabular-nums;
+}
+
+.requireDone {
+  color: var(--color-steel);
+}
+
+/* 谁要交：三个单选横向排（antd 给每项自带右外边距，这里改用 gap） */
+.scopeGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+.scopeGroup :global(.ant-radio-group-item) {
+  margin-inline-end: 0;
+}
+
+/* 原件预览抽屉底部的一句说明 */
+.previewFoot {
+  margin: 16px 0 0;
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+/* 表单控件下面的一句说明 */
+.fieldHint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+/* ===== 批量导入：上传前的三步说明 ===== */
+
+/* 有序列表（Tailwind 的 reset 会去掉列表符号，这里显式写回来） */
+.importSteps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 20px;
+  padding-left: 24px;
+  list-style: decimal;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--color-charcoal);
+}
+
+.importSteps li::marker {
+  color: var(--color-steel);
+  font-weight: 600;
+}
+
+.importSteps code {
+  padding: 1px 6px;
+  border-radius: var(--rounded-xs);
+  background: var(--color-surface);
+  font-size: 13px;
+  color: var(--color-ink);
+}

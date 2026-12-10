@@ -31,7 +31,7 @@ const SECTIONS: SectionDef[] = [
   { key: 'sync', group: '数据', label: '多维表格同步', syncOnly: true },
   { key: 'data', group: '数据', label: '数据管理' },
   { key: 'dept-access', group: '数据', label: '部门数据权限' },
-  { key: 'reminder', group: '提醒', label: '转正提醒' },
+  { key: 'reminder', group: '提醒', label: '转正与合同到期提醒' },
   { key: 'offboarding', group: '业务流程', label: '离职办理' },
   { key: 'mail', group: '邮件', label: '发件邮箱' },
 ]

@@ -25,7 +25,7 @@ const EXPIRING_ALL = 0
 const EXPIRING_FILTERS = [
   { value: EXPIRING_ALL, label: '全部合同' },
   { value: 30, label: '30 天内到期' },
-  { value: 60, label: '60 天内到期' },
+  { value: 50, label: '50 天内到期' },
   { value: 90, label: '90 天内到期' },
   { value: 180, label: '180 天内到期' },
 ]

@@ -70,14 +70,15 @@ class HrExtension(ModuleExtension):
             host.scheduler.register_task(TITLE_REVIEW_SYNC_TASK)
         # 员工档案多维表格同步：任务内部读 DB 配置决定是否执行（无需 env 开关）
         host.scheduler.register_task(EMPLOYEE_SYNC_TASK)
-        # 人事提醒任务聚合注册（转正 09:00；接收人未配置时仅日志，
+        # 人事提醒任务聚合注册（转正 09:00 / 劳动合同到期 09:10；接收人未配置时仅日志，
         # 配置存 hr.system_settings）。转正提醒任务也由它登记，此处不要再单独注册——重名会抛错。
         register_reminder_tasks(host.scheduler)
         # 飞书转正审批结果轮询兜底（15min，事件订阅主路径的补充）
         from app.modules.hr.probation_scheduled import PROBATION_APPROVAL_SYNC_TASK
 
         host.scheduler.register_task(PROBATION_APPROVAL_SYNC_TASK)
-        # 劳动合同只是电子档案（续签流转在飞书审批里完成），没有定时任务
+        # 劳动合同只是电子档案（续签流转在飞书审批里办），自身没有流转类定时任务；
+        # 到期提醒属于人事提醒框架，已经由上面的聚合注册登记
         # 离职管理（飞书审批结果轮询 15min，办结自动推进状态机）
         register_offboarding_tasks(host.scheduler)
 

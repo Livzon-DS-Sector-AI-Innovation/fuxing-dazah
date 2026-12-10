@@ -15,6 +15,12 @@ export {
   type ExpiryNote,
 } from './contractFlow'
 export {
+  CERTIFICATE_EXPIRING_SOON_DAYS,
+  certificateDaysLeft,
+  certificateExpiryNote,
+  certificateExpiryText,
+} from './certificateFlow'
+export {
   IMPORT_STATE_TEXT,
   draftProblems,
   dropStaleFlags,

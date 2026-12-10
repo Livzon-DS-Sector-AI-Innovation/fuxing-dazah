@@ -40,6 +40,26 @@ async def test_reminder_test_send_reports_resolved_and_unresolved(client):
 
 
 @pytest.mark.asyncio
+async def test_reminder_test_send_supports_contract_expiry_kind(client):
+    """设置页「劳动合同到期提醒」的「发送测试」走同一条接口：卡片标题点明是哪类提醒，接收的人才分得清。"""
+    cards: list[dict] = []
+
+    async def fake_send(open_id: str, card: dict):
+        cards.append(card)
+        return True
+
+    with patch(
+        "app.platform.integrations.feishu.notification.send_user_card", side_effect=fake_send
+    ):
+        res = await client.post("/api/v1/hr/reminder-settings/test", json={
+            "kind": "contract_expiry", "receivers": ["ou_hr"],
+        })
+
+    assert res.status_code == 200, res.text
+    assert cards[0]["header"]["title"]["content"] == "【测试】劳动合同到期提醒"
+
+
+@pytest.mark.asyncio
 async def test_reminder_test_send_rejects_when_nothing_resolvable(client):
     with (
         patch("app.modules.hr.reminder.routes._lookup_open_id", new=AsyncMock(return_value=None)),

@@ -18,6 +18,7 @@ router = APIRouter(tags=["HR-人事提醒"])
 
 _KIND_LABEL = {
     "probation": "转正提醒",
+    "contract_expiry": "劳动合同到期提醒",
     "offboarding_lead": "离职发起时限提醒",
     "offboarding_clearance_due": "离职手续催办",
 }

@@ -2,7 +2,7 @@
 
 // 「发送测试」的共用逻辑与提醒规则卡片的外壳：
 // 发一张测试卡片，把「送得到 / 无法解析 / 发送失败」如实告诉配置的人。
-// 转正提醒、离职办理两个分区共用。
+// 转正与合同到期提醒、离职办理两个分区共用。
 
 import { useState, type ReactNode } from 'react'
 import { Alert, App, Button } from 'antd'
@@ -10,7 +10,7 @@ import { SendOutlined } from '@ant-design/icons'
 import { sendReminderTest } from '@/actions/hr'
 import styles from './settings.module.css'
 
-export type ReminderTestKind = 'probation' | 'offboarding_lead' | 'offboarding_clearance_due'
+export type ReminderTestKind = 'probation' | 'contract_expiry' | 'offboarding_lead' | 'offboarding_clearance_due'
 
 export function useReminderTest() {
   const { message, modal } = App.useApp()

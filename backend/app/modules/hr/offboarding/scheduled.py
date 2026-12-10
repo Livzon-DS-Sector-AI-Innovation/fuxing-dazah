@@ -27,7 +27,7 @@ from app.platform.scheduler import (
 
 logger = logging.getLogger(__name__)
 
-# 错开既有人事提醒（转正 09:00 / 合同公告期 09:05 / 合同到期 09:10）
+# 错开既有人事提醒（转正 09:00 / 劳动合同到期 09:10）
 LEAD_REMIND_TIME_OF_DAY = "09:20"
 CLEARANCE_DUE_REMIND_TIME_OF_DAY = "09:30"
 

@@ -20,6 +20,7 @@ def departed_expr() -> ColumnElement[bool]:
 
     离职人员通常已不在员工档案里（本地 195 个离职人员 0 个在档），只看档案状态
     会漏；离职办理一发起即建离职记录，此时合同即归入离职台账、退出在职台账。
+    只用于合同行；员工档案行用 employee_departed_expr。
     """
     has_departure = exists().where(
         DepartureRecord.employee_number == LaborContract.employee_number,
@@ -31,6 +32,19 @@ def departed_expr() -> ColumnElement[bool]:
         Employee.status == "离职",
     )
     return or_(has_departure, emp_left)
+
+
+def employee_departed_expr() -> ColumnElement[bool]:
+    """员工档案行的「已离职」判定，口径同 departed_expr：档案状态为离职，或有未删除的离职记录。
+
+    不能拿 departed_expr 换个工号列来用：它里面「档案状态为离职」那段是对另一张表的关联子查询，
+    外层换成员工档案自己后关联不上，会变成「表里只要有离职人员就全员算离职」。
+    """
+    has_departure = exists().where(
+        DepartureRecord.employee_number == Employee.employee_number,
+        DepartureRecord.is_deleted.is_(False),
+    )
+    return or_(Employee.status == "离职", has_departure)
 
 
 def population_conds(population: str) -> list[ColumnElement[bool]]:
@@ -129,6 +143,29 @@ async def list_page(
         .offset(offset).limit(limit)
     )).scalars().all()
     return int(total), list(rows)
+
+
+async def list_latest_in_service(db: AsyncSession) -> list[LaborContract]:
+    """每位在职人员签订次数最高的那份合同（含无固定期限的）：到期提醒按人只看最新的一份。"""
+    rows = (await db.execute(
+        select(LaborContract).where(
+            *population_conds(POPULATION_IN_SERVICE), latest_of_employee_expr(),
+        )
+    )).scalars().all()
+    return list(rows)
+
+
+async def list_in_service_with_contract_end(db: AsyncSession) -> list[Employee]:
+    """员工档案里填了合同结束日期、且未离职的员工（离职判定同合同台账）：
+    电子合同档案里没有的人，到期提醒按员工档案的「合同期」算。"""
+    rows = (await db.execute(
+        select(Employee).where(
+            Employee.is_deleted.is_(False),
+            Employee.contract_end_date.is_not(None),
+            not_(employee_departed_expr()),
+        )
+    )).scalars().all()
+    return list(rows)
 
 
 async def max_seq_by_employee(
