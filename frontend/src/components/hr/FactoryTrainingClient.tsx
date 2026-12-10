@@ -821,7 +821,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             </Button>
           </Tooltip>
           <Popconfirm
-            title={`把 ${row.department} 的 ${(row.trainees || []).length} 人写入培训台账（方式=转训）？`}
+            title={`把 ${row.department} 的 ${(row.trainees || []).length} 人写入培训台账？`}
             onConfirm={() => handleWriteLedgers(row)}
             disabled={!row.trainees?.length}
           >

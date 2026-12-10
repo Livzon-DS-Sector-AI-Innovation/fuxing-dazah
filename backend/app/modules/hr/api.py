@@ -208,9 +208,16 @@ def get_annual_training_plan_item_service(
 
 
 async def _ensure_annual_plan_in_scope(
-    plan_id: UUID, hr_scope: HrAccessContext, session: AsyncSession,
+    plan_id: UUID, hr_scope: HrAccessContext, session: AsyncSession, *,
+    factory_access: str = "deny",
 ):
-    """年度计划数据范围校验：受限用户仅可访问授权部门的计划，越界 403。"""
+    """年度计划数据范围校验：受限用户仅可访问授权部门的计划，越界 403。
+
+    厂级计划是全厂性质的培训，对培训管理员开放，按 factory_access（deny / read / write）放开：
+    read = 看得到（详情 / 明细 / 导出，与列表接口「厂级培训所有部门可见」一致）；
+    write = 还能增删改明细（培训管理员要能在厂级里加培训，2026-12-10），须解析得出部门。
+    计划本身的修改、删除不放开。此前详情和明细没放开，列表里点得进、页面却 403 空白。
+    """
     if hr_scope.is_unrestricted:
         return None
     row = (await session.execute(
@@ -219,6 +226,10 @@ async def _ensure_annual_plan_in_scope(
     )).fetchone()
     if row is None:
         raise HTTPException(404, "年度培训计划不存在")
+    if row[0] == "厂级" and factory_access != "deny" and (
+        factory_access == "read" or hr_scope.scoped_departments
+    ):
+        return None
     if row[0] not in hr_scope.scoped_departments:
         raise HTTPException(403, f"数据范围限制：仅可操作授权部门的计划（{row[0]}）")
     return None
@@ -5299,7 +5310,7 @@ async def get_annual_training_plan(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session)
+    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session, factory_access="read")
     plan = await service.get_plan(plan_id)
     return success_response(
         data=AnnualTrainingPlanResponse.model_validate(plan).model_dump(mode="json"),
@@ -5401,7 +5412,7 @@ async def list_annual_training_plan_items(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session)
+    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session, factory_access="read")
     items = await service.list_items(plan_id)
     data = [
         AnnualTrainingPlanItemResponse.model_validate(i).model_dump(mode="json")
@@ -5435,7 +5446,7 @@ async def create_annual_training_plan_item(
 
     from app.modules.hr.models import AnnualTrainingPlanItem
 
-    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session)
+    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session, factory_access="write")
     item = AnnualTrainingPlanItem(plan_id=plan_id, **payload.model_dump(exclude_none=True))
     if payload.confirm_date:
         try:
@@ -5460,7 +5471,7 @@ async def delete_annual_training_plan_item(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
     """软删除一条年度计划明细。"""
-    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session)
+    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session, factory_access="write")
     from app.modules.hr.models import AnnualTrainingPlanItem
     item = (await session.execute(
         select(AnnualTrainingPlanItem).where(
@@ -5485,7 +5496,7 @@ async def batch_update_annual_training_plan_items(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
-    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session)
+    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session, factory_access="write")
     items = await service.batch_update_items(plan_id, payload)
     data = [
         AnnualTrainingPlanItemResponse.model_validate(i).model_dump(mode="json")
@@ -5645,7 +5656,7 @@ async def export_annual_training_plan(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ):
     """根据年度计划数据生成并导出Excel文件（7.7年度培训计划格式）。"""
-    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session)
+    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session, factory_access="read")
     plan = await plan_service.get_plan(plan_id)
     items = await item_service.list_items(plan_id)
 

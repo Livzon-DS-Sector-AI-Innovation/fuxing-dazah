@@ -71,7 +71,8 @@ export async function previewFactoryLevel1Roster(params: {
   return res.data
 }
 
-// ─── 批次管理（hr:training:factory） ───
+// ─── 批次管理（权限与 SOP 培训同一套口径：查看=培训查看、生成材料=培训文档、其余操作=培训管理；
+//     单独的「厂级培训」权限对全部接口照常有效） ───
 
 export async function fetchFactoryBatches(params?: { year?: number; plan_item_id?: string }): Promise<FactoryBatchDetail[]> {
   const qs = buildQueryString({ ...params })

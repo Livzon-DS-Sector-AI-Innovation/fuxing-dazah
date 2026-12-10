@@ -1,10 +1,12 @@
 """厂级二级转训材料：按部门生成 培训通知 + 培训签到表 + 培训效果评估表。
 
-口径（12-04 用户拍板）：
+口径（12-04 用户拍板；12-10 用户改口径）：
 - 先登记再生成——转训日期和参训名单都填了的部门才出材料，材料上的日期与名单以登记为准；
-- 培训对象写培训群体：「X部门」转训参训人员（N人）；
-- 主办/落款=转训部门，培训方式=转训（与台账一致），授课人=转训人；没有起止时间，课时空；
-- 考核方式沿用年度计划明细的考核方式（只取主方式）；病产假附注按该部门培训名单统计；
+- 培训对象写「X部门全体员工」（跟一级材料的写法一致，见 level2_trainee_target）；
+- 主办/落款=转训部门，培训方式跟一级材料一样取年度计划明细（自学就写自学，不再写「转训」，
+  见 resolve_training_method，台账同口径），授课人=转训人；没有起止时间，课时空；
+- 考核方式沿用年度计划明细的考核方式（只取主方式）；病产假人数按该部门培训名单统计、写进
+  评估表统计区（培训对象给了全文，通知/签到表不再附病产假附注，与一级材料一致）；
 - 效果评估表默认预填统计（12-04 用户：「名单人员默认全都到」+ 要优秀/合格人数）：全员实到、
   全员参加考核，优秀占 20%~60% 随机、其余合格、不合格恒 0——口径同 SOP 全套材料；
   调用方可传入改过的统计，或指定留空。
@@ -64,8 +66,6 @@ from app.modules.hr.schemas import TrainingSignInSheetInput
 from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
 from app.modules.hr.training_template_store import render_training_document
 
-LEVEL2_TRAINING_METHOD = "转训"
-LEVEL2_TRAINEE_GROUP = "转训参训人员"
 LEVEL1_DEPARTMENT = "厂级"
 # 年度计划里双模式（面授 + 自学）的两种写法
 _DUAL_TRAINING_METHODS = ("面授+自学", "自学+面授")
@@ -166,6 +166,22 @@ async def resolve_assessment_method(
     return await load_plan_assessment_method(session, batch.plan_item_id), "plan"
 
 
+async def resolve_training_method(
+    session: AsyncSession, batch: FactoryTrainingBatch
+) -> str | None:
+    """材料上写的培训方式：取年度计划明细，与一级材料同一来源、同一写法（12-10 用户：
+    二级转训的培训方式跟一级一样，自学就写自学，不再写「转训」）；批次没关联计划明细
+    或计划没填时为 None（模板空值写「—」）。二级写台账用同一取值。"""
+    plan_item = await load_plan_item(session, batch.plan_item_id)
+    return clean_trainer_text(plan_item.training_method if plan_item else None)
+
+
+def level2_trainee_target(department: str) -> str:
+    """二级材料的培训对象：转训部门全体员工（12-10 用户：跟一级材料「…全体员工」同一写法，
+    不再写「部门」转训参训人员（N人））。通知/签到表/评估表/考核材料同一句。"""
+    return f"{department}全体员工"
+
+
 def batch_questions(batch: FactoryTrainingBatch) -> list[dict[str, Any]]:
     """这场培训的考核题目（统一形态）：一级材料的考核材料与考核矩阵共用。"""
     return normalize_questions(batch.assessment_questions)
@@ -195,13 +211,16 @@ async def build_level2_documents(
     batch: FactoryTrainingBatch,
     record: FactoryTrainingDeptRecord,
     assessment_method: str | None,
+    training_method: str | None,
     evaluation_stats: dict[str, Any] | None = None,
 ) -> list[tuple[str, bytes]]:
-    """一个部门的二级转训材料：返回 [(zip 内文件名, docx 字节)]，顺序为 通知/签到表/评估表。
+    """一个部门的二级转训材料：返回 [(zip 内文件名, docx 字节)]，顺序为 通知/签到表/评估表/考核材料。
 
     调用方须先确认 is_registered(record)；模板走用户自维护的导出模板（自定义优先）。
+    training_method：培训方式，取年度计划明细（resolve_training_method），与一级材料同一写法；
     evaluation_stats：评估表统计 {actual_count, exam_count, excellent_count, qualified_count}；
     缺省（None）按默认口径预填（全员实到），传 {} 表示统计区留空。
+    培训对象写「部门全体员工」，与同套材料同一句（level2_trainee_target）。
     """
     if len(batch.subject or "") > _SUBJECT_MAX_LEN:
         raise AppException(
@@ -235,10 +254,10 @@ async def build_level2_documents(
                 subject=batch.subject,
                 time_slots=time_slots,
                 trainer=trainer,
-                training_method=LEVEL2_TRAINING_METHOD,
+                training_method=training_method,
                 assessment_method=assessment_method,
                 trainee_names=names,
-                trainee_group=LEVEL2_TRAINEE_GROUP,
+                trainee_target=level2_trainee_target(record.department),
                 issuer_department=record.department,
                 issue_date=training_date,
                 sick_count=sick,
@@ -259,11 +278,11 @@ async def build_level2_documents(
                 training_subject=(batch.subject or "")[:128],
                 topic=batch.subject,
                 instructor=trainer,
-                training_method=LEVEL2_TRAINING_METHOD,
+                training_method=training_method,
                 assessment_method=assessment_method,
                 employee_names=names,
                 employee_departments=departments,
-                trainee_group=LEVEL2_TRAINEE_GROUP,
+                trainee_target=level2_trainee_target(record.department),
                 sick_count=sick,
                 maternity_count=maternity,
             ),
@@ -277,7 +296,7 @@ async def build_level2_documents(
             TrainingEvaluationInput(
                 subject=batch.subject,
                 training_date=training_date,
-                training_method=LEVEL2_TRAINING_METHOD,
+                training_method=training_method,
                 trainer=trainer,
                 assessment_method=assessment_method,
                 trainee_names=names,
@@ -287,7 +306,7 @@ async def build_level2_documents(
                 maternity_leave=maternity,
                 **stats_fields,
                 department=record.department,
-                trainee_group=LEVEL2_TRAINEE_GROUP,
+                trainee_target=level2_trainee_target(record.department),
             ),
             template_bytes=tb,
         ),
