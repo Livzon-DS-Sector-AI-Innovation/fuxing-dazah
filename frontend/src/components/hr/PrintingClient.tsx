@@ -117,6 +117,9 @@ export default function PrintingClient({ initialDepartments }: PrintingClientPro
         value: p.id,
         label: `${p.subject}（${p.training_date || '无日期'} · ${p.choice_count + p.true_false_count + p.multi_choice_count + p.fill_blank_count}题）`,
       })))
+    } catch (err) {
+      // 报错时提示出来，别让下拉静默空着让人以为试卷没保存
+      message.error(err instanceof Error ? err.message : '获取考卷列表失败')
     } finally { setPapersLoading(false) }
   }
 
