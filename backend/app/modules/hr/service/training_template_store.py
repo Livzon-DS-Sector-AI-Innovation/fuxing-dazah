@@ -9,6 +9,7 @@ backend/assets/hr/ 仓库默认模板。生成器保持同步函数、接收
 只管存取与校验，不 commit、不写审计（由路由层负责，与合同档案库同约定）。
 """
 
+import base64
 import logging
 import re
 from collections.abc import Callable
@@ -32,6 +33,7 @@ from app.core.file_storage import (
 from app.modules.hr.docx_markers import collect_template_text, find_missing_markers
 from app.modules.hr.models import TrainingExportTemplateVersion
 from app.modules.hr.service.training_template_registry import (
+    TEMPLATES,
     TEMPLATES_BY_KEY,
     TrainingTemplateDef,
 )
@@ -409,3 +411,110 @@ def template_def_dict(tdef: TrainingTemplateDef, current: TrainingExportTemplate
         "custom": template_version_dict(current, uploader_name) if current is not None else None,
         "version_count": version_count,
     }
+
+
+# ───────────────────────── 路由层入口（与 api/training_templates.py 的路由同名） ─────────────────────────
+
+
+async def list_training_templates(db: AsyncSession) -> list[dict[str, Any]]:
+    """注册表全量 + 各模板当前自定义版概要。"""
+    rows = (
+        await db.execute(
+            select(TrainingExportTemplateVersion).where(
+                TrainingExportTemplateVersion.is_deleted.is_(False),
+            ).order_by(TrainingExportTemplateVersion.template_key, TrainingExportTemplateVersion.version_no.desc())
+        )
+    ).scalars().all()
+    counts: dict[str, int] = {
+        key: count for key, count in (
+            await db.execute(
+                select(TrainingExportTemplateVersion.template_key, func.count())
+                .where(TrainingExportTemplateVersion.is_deleted.is_(False))
+                .group_by(TrainingExportTemplateVersion.template_key)
+            )
+        ).all()
+    }
+    currents = {row.template_key: row for row in rows if row.is_current}
+    names = await resolve_uploader_names(db, list(currents.values()))
+
+    result = []
+    for tdef in TEMPLATES:
+        current = currents.get(tdef.key)
+        uploader = None
+        if current is not None and current.created_by is not None:
+            uploader = names.get(current.created_by) or str(current.created_by)
+        result.append(template_def_dict(tdef, current, counts.get(tdef.key, 0), uploader))
+    return result
+
+
+async def inspect_training_template(filename: str | None, data: bytes) -> dict[str, Any]:
+    """扫描上传的 docx 全文，返回其中实际出现的 {占位符} 清单（去重、按出现顺序）。
+
+    只做识别，不做校验——最终上传仍按目标导出的必填清单严格把关。
+    """
+    if not data:
+        raise AppException(status_code=422, message="模板文件不能为空")
+    validate_template_document(filename, data)  # 仅校验可解析，不入库
+    return {"markers": extract_docx_markers(data)}
+
+
+async def autofill_training_template(key: str, filename: str | None, data: bytes) -> dict[str, Any]:
+    """无 {标记} 的模板按表格标签词自动插入缺失的占位符（只加文字不改样式）。
+
+    返回改好的模板文件（base64）+ 插入位置清单 + 仍需手动补的缺失清单；
+    本接口不落库，前端确认预览后再走 upload 上传生成版本。
+    """
+    if not data:
+        raise AppException(status_code=422, message="模板文件不能为空")
+    validate_template_document(filename, data)
+    new_bytes, placements, missing = autofill_markers(key, data)
+    if not placements:
+        return {
+            "file_base64": None,
+            "placements": [],
+            "missing": missing,
+            "message": "没有找到可以自动生成占位符的标签格，请按清单手动补 {标记}",
+        }
+    return {
+        "file_base64": base64.b64encode(new_bytes).decode(),
+        "placements": placements,
+        "missing": missing,
+        "message": f"已生成 {len(placements)} 个占位符",
+    }
+
+
+async def list_template_versions(db: AsyncSession, key: str) -> list[dict[str, Any]]:
+    """模板版本历史（含上传人姓名解析）。"""
+    rows = await list_versions(db, key)
+    names = await resolve_uploader_names(db, rows)
+    return [
+        template_version_dict(
+            row,
+            (names.get(row.created_by) or str(row.created_by)) if row.created_by else None,
+        )
+        for row in rows
+    ]
+
+
+async def download_training_template(
+    db: AsyncSession, key: str, version_id: UUID | None, default: bool,
+) -> tuple[bytes, str]:
+    """下载模板文件字节：指定历史版 / 当前自定义版；显式 default 或无当前版时回退仓库默认模板。
+
+    返回 (文件字节, Content-Disposition 用的文件名)。
+    """
+    if default:
+        tdef = get_template_def(key)
+        data = default_template_bytes(key)
+        return data, tdef.default_file
+    row: TrainingExportTemplateVersion | None
+    if version_id is not None:
+        row = await get_version(db, key, version_id)
+    else:
+        row = await get_current_version(db, key)
+        if row is None:
+            tdef = get_template_def(key)
+            data = default_template_bytes(key)
+            return data, tdef.default_file
+    data = await read_version_bytes(row)
+    return data, row.file_name

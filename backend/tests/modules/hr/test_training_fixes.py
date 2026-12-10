@@ -812,8 +812,8 @@ class TestLeaveCountScope:
     @pytest.mark.asyncio
     async def test_only_display_department_counted(self, db_session: AsyncSession) -> None:
         """部门口径只认体现部门：实际部门在本部门、体现部门在别处的人不算进来。"""
-        from app.modules.hr.api.training_documents import _query_leave_counts
         from app.modules.hr.models import TrainingRosterProfile
+        from app.modules.hr.service.training_documents import _query_leave_counts
 
         dept, other = f"请假口径部{uuid4().hex[:6]}", f"请假他部{uuid4().hex[:6]}"
         db_session.add_all([
@@ -837,8 +837,8 @@ class TestLeaveCountScope:
 
         测试库连开发库（读有真实名单），先取基线再断言增量。
         """
-        from app.modules.hr.api.training_documents import _query_leave_counts
         from app.modules.hr.models import TrainingRosterProfile
+        from app.modules.hr.service.training_documents import _query_leave_counts
 
         base_sick, base_maternity = await _query_leave_counts(db_session, "厂级")
         db_session.add_all([

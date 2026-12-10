@@ -5,7 +5,6 @@
 审计：上传/激活/恢复默认写平台审计（hr.training_template.*）。
 """
 
-from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
@@ -16,7 +15,6 @@ from app.core.exceptions import AppException, ForbiddenException
 from app.core.file_storage import content_disposition
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, require_hr_access
-from app.modules.hr.models import TrainingExportTemplateVersion
 from app.modules.hr.service import training_template_store as store
 from app.platform.audit.service import record_audit_log
 
@@ -32,48 +30,12 @@ def _ensure_can_manage(ctx: HrAccessContext) -> None:
         raise ForbiddenException("数据范围限制：培训导出模板维护仅限 HR（全量数据范围）")
 
 
-async def _template_list(db: AsyncSession) -> list[dict[str, Any]]:
-    """注册表全量 + 各模板当前自定义版概要。"""
-    from sqlalchemy import func, select
-
-    from app.modules.hr.models import TrainingExportTemplateVersion
-    from app.modules.hr.service.training_template_registry import TEMPLATES
-
-    rows = (
-        await db.execute(
-            select(TrainingExportTemplateVersion).where(
-                TrainingExportTemplateVersion.is_deleted.is_(False),
-            ).order_by(TrainingExportTemplateVersion.template_key, TrainingExportTemplateVersion.version_no.desc())
-        )
-    ).scalars().all()
-    counts: dict[str, int] = {
-        key: count for key, count in (
-            await db.execute(
-                select(TrainingExportTemplateVersion.template_key, func.count())
-                .where(TrainingExportTemplateVersion.is_deleted.is_(False))
-                .group_by(TrainingExportTemplateVersion.template_key)
-            )
-        ).all()
-    }
-    currents = {row.template_key: row for row in rows if row.is_current}
-    names = await store.resolve_uploader_names(db, list(currents.values()))
-
-    result = []
-    for tdef in TEMPLATES:
-        current = currents.get(tdef.key)
-        uploader = None
-        if current is not None and current.created_by is not None:
-            uploader = names.get(current.created_by) or str(current.created_by)
-        result.append(store.template_def_dict(tdef, current, counts.get(tdef.key, 0), uploader))
-    return result
-
-
 @router.get("/training-export-templates", summary="培训导出模板清单（注册表+当前自定义版）")
 async def list_training_templates(
     db: AsyncSession = Depends(get_db),
     ctx: HrAccessContext = Depends(require_hr_access("hr:training:template")),
 ) -> Response:
-    return success_response(data=await _template_list(db))
+    return success_response(data=await store.list_training_templates(db))
 
 
 @router.post("/training-export-templates/inspect", summary="自动识别上传模板中的占位符（上传向导预检）")
@@ -87,10 +49,7 @@ async def inspect_training_template(
     只做识别，不做校验——最终上传仍按目标导出的必填清单严格把关。
     """
     data = await file.read()
-    if not data:
-        raise AppException(status_code=422, message="模板文件不能为空")
-    store.validate_template_document(file.filename, data)  # 仅校验可解析，不入库
-    return success_response(data={"markers": store.extract_docx_markers(data)})
+    return success_response(data=await store.inspect_training_template(file.filename, data))
 
 
 @router.post("/training-export-templates/autofill", summary="按标签对照自动生成缺失的占位符")
@@ -105,26 +64,8 @@ async def autofill_training_template(
     返回改好的模板文件（base64）+ 插入位置清单 + 仍需手动补的缺失清单；
     本接口不落库，前端确认预览后再走 upload 上传生成版本。
     """
-    import base64
-
     data = await file.read()
-    if not data:
-        raise AppException(status_code=422, message="模板文件不能为空")
-    store.validate_template_document(file.filename, data)
-    new_bytes, placements, missing = store.autofill_markers(key, data)
-    if not placements:
-        return success_response(data={
-            "file_base64": None,
-            "placements": [],
-            "missing": missing,
-            "message": "没有找到可以自动生成占位符的标签格，请按清单手动补 {标记}",
-        })
-    return success_response(data={
-        "file_base64": base64.b64encode(new_bytes).decode(),
-        "placements": placements,
-        "missing": missing,
-        "message": f"已生成 {len(placements)} 个占位符",
-    })
+    return success_response(data=await store.autofill_training_template(key, file.filename, data))
 
 
 @router.get("/training-export-templates/{key}/versions", summary="模板版本历史")
@@ -133,15 +74,7 @@ async def list_template_versions(
     db: AsyncSession = Depends(get_db),
     ctx: HrAccessContext = Depends(require_hr_access("hr:training:template")),
 ) -> Response:
-    rows = await store.list_versions(db, key)
-    names = await store.resolve_uploader_names(db, rows)
-    return success_response(data=[
-        store.template_version_dict(
-            row,
-            (names.get(row.created_by) or str(row.created_by)) if row.created_by else None,
-        )
-        for row in rows
-    ])
+    return success_response(data=await store.list_template_versions(db, key))
 
 
 @router.post("/training-export-templates/{key}/upload", summary="上传模板新版本")
@@ -178,32 +111,11 @@ async def download_training_template(
     db: AsyncSession = Depends(get_db),
     ctx: HrAccessContext = Depends(require_hr_access("hr:training:template")),
 ) -> Response:
-    if default:
-        tdef = store.get_template_def(key)
-        data = store.default_template_bytes(key)
-        return Response(
-            content=data,
-            media_type=_DOCX_MIME,
-            headers={"Content-Disposition": content_disposition("attachment", tdef.default_file)},
-        )
-    row: TrainingExportTemplateVersion | None
-    if version_id is not None:
-        row = await store.get_version(db, key, version_id)
-    else:
-        row = await store.get_current_version(db, key)
-        if row is None:
-            tdef = store.get_template_def(key)
-            data = store.default_template_bytes(key)
-            return Response(
-                content=data,
-                media_type=_DOCX_MIME,
-                headers={"Content-Disposition": content_disposition("attachment", tdef.default_file)},
-            )
-    data = await store.read_version_bytes(row)
+    data, filename = await store.download_training_template(db, key, version_id, default)
     return Response(
         content=data,
         media_type=_DOCX_MIME,
-        headers={"Content-Disposition": content_disposition("attachment", row.file_name)},
+        headers={"Content-Disposition": content_disposition("attachment", filename)},
     )
 
 
