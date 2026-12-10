@@ -322,7 +322,7 @@ export default function DepartmentClient({
     <div className="space-y-4">
       <PageHeader
         title="部门管理"
-        description="维护组织架构；部门负责人接收劳动合同到期续签审批提醒，与分管领导同为转正评估第二、三级审批人（均需登录过系统）。收不到提醒的会在姓名旁标出原因"
+        description="维护组织架构；部门负责人是转正评估第二级审批人，与分管领导（第三级）均需登录过系统，否则提醒与审批发送不到。收不到提醒的会在姓名旁标出原因"
         actions={
           <>
             <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>

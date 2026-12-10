@@ -1,7 +1,7 @@
 'use client'
 
 // 合同扫描件原件预览抽屉：按版本取回文件后用 blob URL 展示（PDF 走浏览器内置阅读器，图片直接显示）。
-// 归档面板的「查看」、电子档案库的「查看原件」共用；每取回一次后端记一条调阅留痕。
+// 合同详情抽屉、员工档案「劳动合同」页签里的归档面板「查看」共用；每取回一次后端记一条调阅留痕。
 
 import { useEffect, useRef, useState } from 'react'
 import { App, Button, Drawer, Empty, Spin } from 'antd'

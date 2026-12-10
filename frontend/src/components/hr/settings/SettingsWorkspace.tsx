@@ -9,7 +9,6 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 're
 import { usePathname, useSearchParams } from 'next/navigation'
 import { useHasPermission } from '@/hooks/hr'
 import type { EmployeeSyncConfig } from '@/types/hr'
-import ContractRenewalSettings from './ContractRenewalSettings'
 import DataManagement from './DataManagement'
 import DeptAccessSettings from './DeptAccessSettings'
 import EmployeeSyncSettings from './EmployeeSyncSettings'
@@ -18,7 +17,7 @@ import ReminderSettings from './ReminderSettings'
 import SmtpSettings from './SmtpSettings'
 import styles from './settings.module.css'
 
-type SectionKey = 'sync' | 'data' | 'dept-access' | 'reminder' | 'contract' | 'offboarding' | 'mail'
+type SectionKey = 'sync' | 'data' | 'dept-access' | 'reminder' | 'offboarding' | 'mail'
 
 interface SectionDef {
   key: SectionKey
@@ -33,7 +32,6 @@ const SECTIONS: SectionDef[] = [
   { key: 'data', group: '数据', label: '数据管理' },
   { key: 'dept-access', group: '数据', label: '部门数据权限' },
   { key: 'reminder', group: '提醒', label: '转正与合同到期提醒' },
-  { key: 'contract', group: '业务流程', label: '劳动合同续签' },
   { key: 'offboarding', group: '业务流程', label: '离职办理' },
   { key: 'mail', group: '邮件', label: '发件邮箱' },
 ]
@@ -93,7 +91,6 @@ export default function SettingsWorkspace({ initialSyncConfig }: SettingsWorkspa
       case 'data': return <DataManagement />
       case 'dept-access': return <DeptAccessSettings />
       case 'reminder': return <ReminderSettings />
-      case 'contract': return <ContractRenewalSettings />
       case 'offboarding': return <OffboardingSettings />
       case 'mail': return <SmtpSettings />
     }

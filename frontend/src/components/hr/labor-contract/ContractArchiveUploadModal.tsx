@@ -1,7 +1,7 @@
 'use client'
 
 // 合同扫描件上传弹窗（一份合同一个合并文件）：合同详情抽屉与员工档案里的归档面板、
-// 电子档案库行内「上传扫描件」、离职合同台账「归档」共用。这里只管选文件和备注，
+// 离职合同台账「归档」共用。这里只管选文件和备注，
 // 上传动作由调用方传入（不同入口走不同的后端接口）。
 
 import { useState, type ReactNode } from 'react'
@@ -17,7 +17,7 @@ const DEFAULT_NOTE = '归档后文件名按「工号 + 姓名 + 签订次数 + �
 interface Props {
   open: boolean
   title: string
-  /** 这份合同已有扫描件：再传是换版本，旧版转历史，必须写原因 */
+  /** 这份合同已有扫描件：再传是替换，原来的留作历史归档，必须写原因 */
   replacing?: boolean
   /** 顶部补充说明；首次上传时缺省说明文件名规则 */
   note?: ReactNode
@@ -51,7 +51,7 @@ export default function ContractArchiveUploadModal({ open, title, replacing = fa
       return
     }
     if (reasonMissing) {
-      message.warning('换传新版本请填写原因')
+      message.warning('替换扫描件请填写原因')
       return
     }
     setSubmitting(true)
@@ -69,7 +69,7 @@ export default function ContractArchiveUploadModal({ open, title, replacing = fa
     <Modal
       open={open}
       title={title}
-      okText={replacing ? '上传新版本' : '上传归档'}
+      okText={replacing ? '替换' : '上传归档'}
       okButtonProps={{ disabled: !file || reasonMissing }}
       confirmLoading={submitting}
       onCancel={handleCancel}
@@ -80,7 +80,7 @@ export default function ContractArchiveUploadModal({ open, title, replacing = fa
     >
       <p className={styles.modalNote}>
         {note ?? (replacing
-          ? '上传后成为新版本，旧版本保留在历史版本里可以查看，不会被覆盖。'
+          ? '上传后替换当前扫描件，原来的留作历史归档，可以查看，不会被覆盖。'
           : DEFAULT_NOTE)}
       </p>
       <Upload.Dragger
@@ -103,8 +103,8 @@ export default function ContractArchiveUploadModal({ open, title, replacing = fa
       <Input
         className="mt-3"
         maxLength={255}
-        aria-label={replacing ? '换传原因' : '备注'}
-        placeholder={replacing ? '换传原因（必填，如：原扫描件缺页、重签后替换）' : '备注（选填，如：补扫）'}
+        aria-label={replacing ? '替换原因' : '备注'}
+        placeholder={replacing ? '替换原因（必填，如：原扫描件缺页、重签后替换）' : '备注（选填，如：补扫）'}
         value={remark}
         status={reasonMissing ? 'warning' : undefined}
         onChange={(e) => setRemark(e.target.value)}

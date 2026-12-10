@@ -2,7 +2,7 @@
 
 覆盖：清退默认清单与可配置、清退交接发起时点（离职日前 2 天）、M5 及以上审批轨、
 交接人与部门办事员、从台账行带出建单与「以飞书表为准」、证明版式对齐公司现行样式、
-当面手写签名与签名图调取、办结联动终止劳动合同。
+当面手写签名与签名图调取。
 走 service 层 + API（真实 DB 回滚）；飞书 / 邮件 / 对象存储一律打桩。
 （短信通道已下线：文案与登记相关用例随 af5806d3 一并删除。）
 """
@@ -342,27 +342,8 @@ async def test_api_signature_image_is_masked_without_sensitive_permission(
     assert shown["masked"] is False and shown["image"] == PNG_SIGNATURE
 
 
-# ═══════════════════════════════════════════════════════════════
-# 办结联动：劳动合同随之终止
-# ═══════════════════════════════════════════════════════════════
-
-async def test_close_terminates_labor_contracts_right_away(
-    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
-    """办结即终止该员工的劳动合同（不等次日的合同扫描，避免继续发出续签提醒）。"""
-    calls: list[tuple[str, date]] = []
-
-    async def fake_terminate(db, *, employee_number: str, departed_on: date) -> int:
-        calls.append((employee_number, departed_on))
-        return 0
-
-    monkeypatch.setattr(
-        "app.modules.hr.labor_contract.departure_service.terminate_for_employee", fake_terminate,
-    )
-    case = await _to_signed(db_session, await _create_case(db_session, await _make_employee(db_session)))
-    closed = await service.close_case(db_session, case)
-    assert closed.status == OffboardingCase.STATUS_CLOSED
-    assert calls == [(case.employee_number, case.offboarding_date)]
+# 劳动合同改为纯电子档案后不再有「办结同步终止合同」这一步：有了离职记录，合同就归入
+# 离职合同台账（见 test_departure_contract_ledger 的 departed 人群口径），无需在办结里联动。
 
 
 # ─── 以下用例自 af5806d3（短信通道下线）恢复：删除短信时误删了覆盖仍在使用

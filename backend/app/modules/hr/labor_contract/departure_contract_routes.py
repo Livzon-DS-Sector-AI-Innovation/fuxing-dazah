@@ -267,5 +267,5 @@ async def archive_departure_contract(
                 for v in await repo.list_versions(db, contract.id)
             ],
         },
-        message=f"已归档（版本 v{version.version_no}）",
+        message=f"已归档（第 {version.version_no} 次归档）",
     )

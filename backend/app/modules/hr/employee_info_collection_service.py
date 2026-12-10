@@ -21,6 +21,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr import feishu_identity
 from app.modules.hr.employee_sync.config import load_config
 from app.modules.hr.employee_sync.mapping import COLUMN_MAP
 from app.modules.hr.models import Employee, EmployeeInfoCollection
@@ -346,11 +347,14 @@ async def list_collections(session: AsyncSession, status: str | None = None) -> 
     if status:
         stmt = stmt.where(EmployeeInfoCollection.status == status)
     rows = (await session.execute(stmt)).all()
+    # 飞书头像：按工号对齐通讯录同步的账号表，没对齐到的为空
+    avatars = await feishu_identity.load_feishu_profiles(session, [e.employee_number for _, e in rows])
     return [{
         "id": str(c.id),
         "employee_id": str(e.id),
         "employee_name": e.name,
         "employee_number": e.employee_number,
+        "avatar_url": feishu_identity.avatar_url_of(avatars, e.employee_number),
         "department": e.department,
         "position": e.position,
         "status": c.status,

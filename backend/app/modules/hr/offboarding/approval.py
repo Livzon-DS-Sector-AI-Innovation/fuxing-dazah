@@ -1,4 +1,4 @@
-"""离职审批编排：飞书原生审批自动发起 + 定时轮询回写（照 renewal_approval 模式）。
+"""离职审批编排：飞书原生审批自动发起 + 定时轮询回写。
 
 流程（方案 §3.3）：
     发起离职审批 → create_instance（表单按定义控件名自动填充，uuid 幂等，
@@ -13,7 +13,7 @@
 降级：四个审批定义编码（按职级分轨）任一未配置/不可用时，对应环节降级
 「站内登记办结」（HR 在办理抽屉手动推进），流程不堵死；未配置是设计内路径，
 不按失败报警，只有「配置了但发起失败」才通知 HR。
-定义加载复用 labor_contract.renewal_approval.load_definition（按编码缓存）。
+定义加载复用 labor_contract.approval_definition.load_definition（按编码缓存）。
 审批 API 统一传 HR 审批应用凭证（hr.approval_credentials）：全局平台应用未配
 审批权限（99991672 Access denied），有权限的是福兴职称审批应用。
 """
@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.approval_credentials import approval_credentials
-from app.modules.hr.labor_contract.renewal_approval import load_definition
+from app.modules.hr.labor_contract.approval_definition import load_definition
 from app.modules.hr.models import HrDepartment as Department
 from app.modules.hr.offboarding import clearance, notify
 from app.modules.hr.offboarding import repository as repo

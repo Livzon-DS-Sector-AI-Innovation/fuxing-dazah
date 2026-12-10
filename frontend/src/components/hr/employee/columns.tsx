@@ -73,7 +73,7 @@ export function buildEmployeeColumns(h: EmployeeColumnHandlers): TableColumnsTyp
               onOpenProfile(record)
             }}
           >
-            <EmployeeAvatar name={name} />
+            <EmployeeAvatar name={name} avatarUrl={record.avatar_url} />
             <span className={styles.personName}>{name}</span>
           </Link>
         </Tooltip>

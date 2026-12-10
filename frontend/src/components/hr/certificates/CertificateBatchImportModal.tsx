@@ -15,6 +15,7 @@ import type {
   CertificateImportRow,
 } from '@/types/hr'
 import { CERTIFICATE_CATEGORY_LABELS } from '@/types/hr'
+import styles from './certificates.module.css'
 import {
   commitCertificateBatchImport,
   fetchBatchImportEmployeeOptions,
@@ -302,20 +303,23 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
           ]}
     >
       {stage === 'upload' && (
-        <div className="py-2">
-          <div className="text-sm text-[var(--color-steel)] mb-3">
-            把证件扫描件打包成一个 ZIP 上传，文件名写「<b>姓名_证件类别</b>」即可自动匹配，
-            如 <code>张三_身份证.jpg</code>、<code>李四-特种作业操作证.pdf</code>、<code>王五健康证.png</code>；
-            支持按员工分文件夹打包。一个扫描件里放了几类证件的，文件名把类别都写上
-            （如 <code>王伟芳身份证毕业证书.pdf</code>），会按类别拆成多行分别归档。
-            类别识别不出的会归入「其他」，未匹配/重名的在下一步人工处理。
-          </div>
+        <div>
+          {/* 怎么做是先后顺序，写成三步；每步一句话加一个例子，不把规则和例子揉成一段 */}
+          <ol className={styles.importSteps}>
+            <li>
+              扫描件的文件名写「姓名_证件类别」，系统按文件名对上人和类别，如 <code>张三_身份证.jpg</code>、
+              <code>李四-健康证.pdf</code>。一个扫描件里有几类证件的，把类别都写上，如
+              <code>王伟芳身份证毕业证书.pdf</code>。
+            </li>
+            <li>把扫描件打包成一个 ZIP（可以按员工分文件夹），拖到下面的框里。</li>
+            <li>上传后先核对再导入：对上人的直接导入，没对上人的手动选员工，类别认不出的归到「其他」。</li>
+          </ol>
           <Upload.Dragger accept=".zip" maxCount={1} showUploadList={false}
             disabled={prechecking}
             beforeUpload={f => { void handlePrecheck(f as unknown as File); return false }}>
             <p className="py-2"><InboxOutlined style={{ fontSize: 40 }} /></p>
-            <p className="text-sm">{prechecking ? '正在解析 ZIP…' : '点击或拖拽 ZIP 文件到此处'}</p>
-            <p className="text-xs text-[var(--color-steel)]">≤200MB、≤200 个文件，单个扫描件 ≤20MB（图片/PDF）</p>
+            <p className="text-sm">{prechecking ? '正在解析 ZIP…' : '把 ZIP 文件拖到这里，或点击选择'}</p>
+            <p className="text-xs text-[var(--color-steel)]">ZIP 不超过 200MB、200 个文件；单个扫描件不超过 20MB（图片 / PDF）</p>
           </Upload.Dragger>
         </div>
       )}
@@ -324,16 +328,22 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
         <div className="space-y-3">
           {/* antd v6 标题属性是 title；message 已弃用，dev 下每次渲染都会 console.error，
               这条告警会带着这条 <Alert> 的位置进 Next 的报错代码框，直接打崩 dev 服务 */}
-          <Alert type="info" showIcon title={
-            <span>
-              共 {summary.files} 个文件
-              {summary.total !== summary.files && `，含多类证件的已按类别拆行、共 ${summary.total} 行`}
-              ：自动匹配 {summary.ok} · 未匹配 {summary.unmatched} ·
-              重名待选 {summary.ambiguous} · 无法导入 {summary.invalid}
-              {summary.replaces > 0 && ` · 将换证 ${summary.replaces}`}
-              ；未识别类别默认「其他」，请在下方核对修正后再导入，不需要的类别取消勾选即可。
-            </span>
-          } />
+          <Alert
+            type={summary.unmatched + summary.ambiguous + summary.invalid > 0 ? 'warning' : 'info'}
+            showIcon
+            title={
+              <span>
+                共 {summary.files} 个文件
+                {summary.total !== summary.files && `（含多类证件的已按类别拆成 ${summary.total} 行）`}，
+                {summary.ok} 个已对上员工。
+                {summary.unmatched > 0 && ` 没对上员工的有 ${summary.unmatched} 个，请在「员工」列选人。`}
+                {summary.ambiguous > 0 && ` 重名待选的有 ${summary.ambiguous} 个，请在「员工」列选人。`}
+                {summary.invalid > 0 && ` 无法导入的有 ${summary.invalid} 个，不会导入。`}
+                {summary.replaces > 0 && ` 其中 ${summary.replaces} 个会替换员工已有的同类证件，旧版本保留为历史版本。`}
+                {' '}核对下面的类别、证号和有效期后点「确认导入」；不想导入的行取消勾选。
+              </span>
+            }
+          />
           <Table size="small" rowKey="row_id" dataSource={rows} columns={columns}
             scroll={{ x: 1130 }} pagination={false}
             rowSelection={{
@@ -350,8 +360,8 @@ export default function CertificateBatchImportModal({ open, onClose, onImported 
             type={result.summary.failed === 0 ? 'success' : 'warning'}
             title={`已导入 ${result.summary.imported} 件${result.summary.failed > 0 ? `，失败 ${result.summary.failed} 件` : ''}`}
             description={result.summary.failed === 0
-              ? '证件已按员工+类别归档；同类别已有证件的自动升版本，旧版本可在员工证件视图查看。'
-              : '失败行可修正后在员工档案页单独上传。'} />
+              ? '证件已按员工和类别归档。员工已有同类证件的，这次导入的成为新版本，旧版本在证件详情里可以查看。'
+              : '失败的按下面的原因处理后，到员工档案的「证件档案」里单独上传。'} />
           {result.summary.failed > 0 && (
             <Table size="small" rowKey={r => `${r.filename}|${r.category_label}`} pagination={false}
               dataSource={result.results.filter(r => !r.ok)}

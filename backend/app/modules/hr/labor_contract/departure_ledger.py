@@ -1,13 +1,13 @@
 """离职合同台账 · 查询与行装配（P3）。
 
 按离职记录逐行装配需求第二章四块内容（人员/合同/离职信息/手续状态）：
-- 合同信息按工号从 hr.labor_contracts 实时聚合（不落快照，避免两处维护与回写过期）；
-  历史离职人员多不在合同表（P1 迁移只覆盖在职），此时退回离职记录自带的合同起止日期
+- 合同信息按工号从 hr.labor_contracts 实时聚合（合同是电子档案，没有状态要同步）；
+  历史离职人员多不在合同表，此时退回离职记录自带的合同起止日期
 - 终止方式的 SQL 判定表达式与 departure_service.derive_termination_type 同序（测试保证
   一致），人工更正值优先
 - 手续状态：流程单号/证明开具送达以离职办结单为准（有则取），否则取人工补录与台账签字字段
 
-规则常量与流程衔接函数见 departure_service.py。
+规则常量与建档见 departure_service.py。
 """
 
 from datetime import date
@@ -17,6 +17,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr import feishu_identity
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.departure_service import (
     CASE_CANCELED,
@@ -38,10 +39,10 @@ from app.modules.hr.labor_contract.departure_service import (
     TRANSFER_TYPES,
     chunks,
     derive_certificate_status,
-    term_from_dates,
     term_label,
 )
 from app.modules.hr.labor_contract.models import LaborContract
+from app.modules.hr.labor_contract.service import term_from_dates
 from app.modules.hr.models import DepartureRecord
 
 _ORDER_BY = (
@@ -59,10 +60,6 @@ STATEMENT_HEADERS = [
 
 def _iso(value) -> str | None:
     return value.isoformat() if value else None
-
-
-def _dt(value) -> str | None:
-    return value.strftime("%Y-%m-%d %H:%M") if value else None
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -192,9 +189,6 @@ def _contract_brief(c: LaborContract) -> dict[str, Any]:
         "term_label": c.term_label,
         "start_date": _iso(c.start_date),
         "end_date": _iso(c.end_date),
-        "status": c.status,
-        "status_label": c.status_label,
-        "terminated_reason": c.terminated_reason,
         "archive_status": c.archive_status,
         "archive_status_label": LaborContract.ARCHIVE_LABELS.get(c.archive_status, c.archive_status),
     }
@@ -223,12 +217,6 @@ def build_view(
     if last is not None:
         term_type_last, term_years_last, term_label_last = last.term_type, last.term_years, last.term_label
         periods = [f"第{c.seq_no}次 {c.start_date}~{c.end_date or '无固定'}" for c in contracts]
-        for c in contracts:
-            if c.approval_instance_code:
-                approval_refs.append(f"第{c.seq_no}份续签审批 {c.approval_instance_code}")
-            elif c.dept_decision == LaborContract.DECISION_DISAGREE:
-                decided = f" · {_dt(c.dept_decision_at)}" if c.dept_decision_at else ""
-                approval_refs.append(f"部门不同意续签（{c.dept_decision_by or '-'}{decided}）")
     elif fallback_start is not None:
         term_type_last, term_years_last = term_from_dates(fallback_start, fallback_end)
         term_label_last = term_label(term_type_last, term_years_last)
@@ -236,7 +224,7 @@ def build_view(
 
     resignation_instance = getattr(case, "resignation_instance_code", None) if case is not None else None
     if resignation_instance:
-        approval_refs.insert(0, f"离职审批 {resignation_instance}")
+        approval_refs.append(f"离职审批 {resignation_instance}")
     if departure.contract_approval_ref:
         approval_refs.insert(0, departure.contract_approval_ref)
 
@@ -330,7 +318,11 @@ async def assemble_rows(
     for chunk in chunks(numbers):
         contracts_map.update(await repo.map_contracts_for_numbers(db, chunk))
     cases_map = await _map_cases(db, [d.id for d, _ in pairs])
+    avatars = await feishu_identity.load_feishu_profiles(db, numbers)
     return [
-        build_view(d, t, contracts_map.get(d.employee_number or "", []), cases_map.get(d.id))
+        {
+            **build_view(d, t, contracts_map.get(d.employee_number or "", []), cases_map.get(d.id)),
+            "avatar_url": feishu_identity.avatar_url_of(avatars, d.employee_number),
+        }
         for d, t in pairs
     ]

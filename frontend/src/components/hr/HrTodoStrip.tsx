@@ -1,13 +1,13 @@
 'use client'
 
 // 人事看板顶部的「今日待办」栏（固定一条，不进可拖拽的卡片布局）：
-// 离职办理、劳动合同各环节的件数，点一下直达对应环节的列表。办事员进人事模块先看这里，不用记菜单。
+// 离职办理各环节的件数，点一下直达对应环节的列表。办事员进人事模块先看这里，不用记菜单。
 
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
-import { fetchLaborContractStats, fetchOffboardingCaseStats } from '@/actions/hr'
+import { fetchOffboardingCaseStats } from '@/actions/hr'
 import { useHasPermission } from '@/hooks/hr'
-import type { ContractTodoKey, LaborContractStats, OffboardingCaseStats, OffboardingCaseStatus } from '@/types/hr'
+import type { OffboardingCaseStats, OffboardingCaseStatus } from '@/types/hr'
 
 type DepartureStage = OffboardingCaseStatus | 'overdue'
 
@@ -21,25 +21,9 @@ const DEPARTURE_ITEMS: { stage: DepartureStage; label: string }[] = [
   { stage: 'overdue', label: '临期 / 超期' },
 ]
 
-/** stats 里逐项占键的口径（不含合并口径 attention） */
-type ContractStage = Exclude<ContractTodoKey, 'attention'>
-
-const CONTRACT_ITEMS: { key: ContractStage; label: string }[] = [
-  { key: 'pending_dept_approval', label: '待部门审批' },
-  { key: 'to_renew', label: '待续签' },
-  { key: 'to_stamp', label: '待盖章' },
-  { key: 'to_deliver', label: '待领取' },
-  { key: 'to_archive', label: '待归档' },
-  { key: 'expired_unrenewed', label: '到期未续签' },
-]
-
 function departureCount(stats: OffboardingCaseStats | null, stage: DepartureStage): number {
   if (!stats) return 0
   return stage === 'overdue' ? stats.overdue : stats.counts[stage] || 0
-}
-
-function contractCount(stats: LaborContractStats | null, key: ContractStage): number {
-  return stats?.[key] ?? 0
 }
 
 function Row({ title, to, items }: {
@@ -80,55 +64,33 @@ function Row({ title, to, items }: {
 export default function HrTodoStrip() {
   // 水合安全的权限判断：看板页在 Suspense 边界内
   const canDeparture = useHasPermission('hr:departure:read')
-  const canContract = useHasPermission('hr:contract:read')
   const [departure, setDeparture] = useState<OffboardingCaseStats | null>(null)
-  const [contracts, setContracts] = useState<LaborContractStats | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    // 没有相应权限（或后端 403）就不显示那一行，不影响另一行
+    // 没有相应权限（或后端 403）就不显示，不报错
     if (canDeparture) {
       fetchOffboardingCaseStats()
         .then((r) => { if (!cancelled) setDeparture(r.data) })
         .catch(() => {})
     }
-    if (canContract) {
-      fetchLaborContractStats()
-        .then((r) => { if (!cancelled) setContracts(r.data) })
-        .catch(() => {})
-    }
     return () => { cancelled = true }
-  }, [canDeparture, canContract])
+  }, [canDeparture])
 
-  if (!canDeparture && !canContract) return null
+  if (!canDeparture) return null
 
   const departureItems = DEPARTURE_ITEMS.map((item) => ({
     label: item.label,
     count: departureCount(departure, item.stage),
     href: `/hr/departure?stage=${item.stage}`,
   }))
-  const contractItems = CONTRACT_ITEMS.map((item) => ({
-    label: item.label,
-    count: contractCount(contracts, item.key),
-    href: `/hr/labor-contracts?todo=${item.key}`,
-  }))
-  const nothing = !departureItems.some((i) => i.count > 0) && !contractItems.some((i) => i.count > 0)
 
   return (
     <section
       aria-label="今日待办"
       className="space-y-2 rounded-2xl border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4"
     >
-      {nothing ? (
-        <div className="text-[13px] text-[var(--color-slate)]">
-          离职办理和劳动合同今天都没有要办的事。
-        </div>
-      ) : (
-        <>
-          {canDeparture && <Row title="离职办理" to="/hr/departure" items={departureItems} />}
-          {canContract && <Row title="劳动合同" to="/hr/labor-contracts" items={contractItems} />}
-        </>
-      )}
+      <Row title="离职办理" to="/hr/departure" items={departureItems} />
     </section>
   )
 }

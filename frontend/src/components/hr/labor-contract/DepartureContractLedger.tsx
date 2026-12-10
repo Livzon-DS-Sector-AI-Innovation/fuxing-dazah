@@ -276,7 +276,7 @@ export default function DepartureContractLedger() {
   const seqRef = useRef(0)
   const pageSize = 20
 
-  // 合同详情抽屉（扫描件预览/下载/版本）
+  // 合同详情抽屉（扫描件预览/下载/历次归档）
   const [detailId, setDetailId] = useState<string | null>(null)
   // 人工项维护（终止方式更正 / 审批依据 / 流程单号 / 原件回收）：有目标行才挂载弹窗
   const [procedureTarget, setProcedureTarget] = useState<DepartureContractView | null>(null)
@@ -380,6 +380,7 @@ export default function DepartureContractLedger() {
         return (
           <PersonCell
             name={r.name}
+            avatarUrl={r.avatar_url}
             employeeNumber={r.employee_number || undefined}
             department={r.department}
             position={r.position}
@@ -426,14 +427,14 @@ export default function DepartureContractLedger() {
         return (
           <span className={styles.cellLine}>
             <Button type="link" size="small" className={styles.rowAction} onClick={() => setArchiveTarget(r)}>
-              {archived ? '换传新版本' : '上传扫描件'}
+              {archived ? '替换扫描件' : '上传扫描件'}
             </Button>
             <Tooltip title="更正终止方式、补录审批依据 / 流程单号、登记原件回收">
               <Button size="small" autoInsertSpace={false} className={styles.rowAction} onClick={() => setProcedureTarget(r)}>
                 维护
               </Button>
             </Tooltip>
-            <Tooltip title={contractId ? '合同详情（历次合同 / 扫描件版本）' : '这个人不在合同表，上传扫描件后按离职记录建档'}>
+            <Tooltip title={contractId ? '合同详情（历次合同 / 历次归档的扫描件）' : '这个人不在合同表，上传扫描件后按离职记录建档'}>
               <Button size="small" autoInsertSpace={false} className={styles.rowAction} disabled={!contractId}
                 onClick={() => setDetailId(contractId)}>
                 详情
@@ -449,7 +450,7 @@ export default function DepartureContractLedger() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="离职合同台账"
-        description="离职人员的合同终止记录、原件与材料单独管理，与在职台账分开；离职人员合同不再参与到期预警"
+        description="离职人员的合同档案、原件与材料单独管理，与在职档案分开；离职人员的合同不再提示到期"
         actions={
           <>
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void handleExport()}>
@@ -545,10 +546,12 @@ export default function DepartureContractLedger() {
       {/* 扫描件归档：一份合同一个合并文件；无合同行时后端按离职记录合同信息建档 */}
       <ContractArchiveUploadModal
         open={!!archiveTarget}
-        title={archiveTarget ? `上传合同扫描件：${archiveTarget.name}` : '上传合同扫描件'}
+        title={archiveTarget
+          ? `${archiveTarget.archive_status === 'archived' ? '替换' : '上传'}合同扫描件：${archiveTarget.name}`
+          : '上传合同扫描件'}
         replacing={archiveTarget?.archive_status === 'archived'}
         note={archiveTarget && !archiveTarget.has_contract_rows
-          ? '该人员不在合同表：上传后按离职记录的合同起止日期建一份已终止合同并归档。'
+          ? '这个人在劳动合同档案里还没有合同：上传后按离职记录上的合同起止日期建一份合同，并把扫描件归到它名下。'
           : undefined}
         onCancel={() => setArchiveTarget(null)}
         onSubmit={async (file, remark) => {

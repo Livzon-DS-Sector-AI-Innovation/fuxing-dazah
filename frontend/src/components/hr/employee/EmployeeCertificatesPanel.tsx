@@ -21,31 +21,26 @@ import {
   uploadEmployeeCertificate,
 } from '@/actions/hr'
 import { usePermission } from '@/hooks/usePermission'
+import { certificateDaysLeft, certificateExpiryNote } from '@/lib/hr'
 import { downloadBase64File, base64ToObjectUrl } from '@/lib/hr/download'
 import styles from './employee.module.css'
-
-const DAY = 24 * 60 * 60 * 1000
 
 function fmtSize(size: number): string {
   if (size > 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)}MB`
   return `${Math.max(1, Math.round(size / 1024))}KB`
 }
 
-/** 有效期文字的配色：已过期标红，30 天内到期标橙，其余不强调 */
+/** 有效期文字的配色：判定与证件资料库同一处（certificateFlow）——已过期标红、30 天内到期标橙，其余不强调 */
 function expiryClass(cert: NonNullable<CertificateCategoryView['current']>): string {
-  if (cert.is_permanent || !cert.expiry_date) return ''
-  const left = Math.ceil((new Date(cert.expiry_date).getTime() - Date.now()) / DAY)
-  if (left < 0) return styles.certExpired
-  return left <= 30 ? styles.certExpiring : ''
+  const note = certificateExpiryNote(cert)
+  if (!note) return ''
+  return note.tone === 'risk' ? styles.certExpired : styles.certExpiring
 }
 
 function expiryTag(cert: NonNullable<CertificateCategoryView['current']>): string {
   if (cert.is_permanent) return '长期有效'
-  if (cert.expiry_date) {
-    const left = Math.ceil((new Date(cert.expiry_date).getTime() - Date.now()) / DAY)
-    return left < 0 ? `已过期 ${Math.abs(left)} 天` : `剩余 ${left} 天`
-  }
-  return '未登记有效期'
+  const left = certificateDaysLeft(cert)
+  return left === null ? '未登记有效期' : left < 0 ? `已过期 ${-left} 天` : `剩余 ${left} 天`
 }
 
 /** 员工证件档案区：六类分组（当前版本 + 历史折叠 + 待补交标注 + 上传/换证） */

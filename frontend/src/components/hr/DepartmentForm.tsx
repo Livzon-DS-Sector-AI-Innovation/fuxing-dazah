@@ -146,7 +146,7 @@ export default function DepartmentForm({ open, department, onClose, onSuccess }:
         <Form.Item
           name="department_manager_name"
           label="部门负责人"
-          tooltip="劳动合同到期续签审批提醒的接收人；转正评估第二级审批人；转正前 30 天提醒接收人。从在职员工中搜索选择，其须登录过本系统，否则提醒与审批发送不到"
+          tooltip="转正评估第二级审批人、转正前 30 天提醒接收人；离职发起时限提醒和离职手续催办也会发给这位负责人。从在职员工中搜索选择，其须登录过本系统，否则提醒与审批发送不到"
         >
           <Select showSearch allowClear placeholder="搜索在职员工（姓名/工号）"
             filterOption={false} onSearch={staff.onSearch}

@@ -103,6 +103,11 @@ def test_nested_routes_get_their_own_permission() -> None:
         # 组织架构自己的部门接口不受影响
         ("GET", "/api/v1/hr/departments", "hr:org:read"),
         ("PUT", "/api/v1/hr/departments/x1", "hr:org:manage"),
+        # 劳动合同：列表条目锚定 $ 后，带子路径的编辑/删除才轮到通配条目取管理权限
+        ("GET", "/api/v1/hr/labor-contracts", "hr:contract:read"),
+        ("PUT", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
+        ("DELETE", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
+        ("POST", "/api/v1/hr/labor-contracts/batch-import/commit", "hr:contract:manage"),
     ]
     wrong = [
         f"{method} {path} → {_first_match_permission(path, method)!r}（应为 {expected!r}）"
