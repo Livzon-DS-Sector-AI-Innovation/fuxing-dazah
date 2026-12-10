@@ -5,7 +5,6 @@
 共享开发库有真实名单，人员全部用随机工号/部门名隔离，断言只围绕自己造的数据。
 """
 
-import uuid
 from datetime import date
 from io import BytesIO
 
@@ -17,10 +16,7 @@ from app.main import app
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.models import Employee, TrainingRosterProfile
 from app.platform.identity.models import User
-
-
-def _rand() -> str:
-    return uuid.uuid4().hex[:8].upper()
+from tests.modules.hr.conftest import _rand
 
 
 async def _add_person(

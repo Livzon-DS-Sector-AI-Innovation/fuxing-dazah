@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, case, func, or_, select
+from sqlalchemy import ColumnElement, Select, Subquery, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr import feishu_identity
@@ -58,7 +58,7 @@ STATEMENT_HEADERS = [
 ]
 
 
-def _iso(value) -> str | None:
+def _iso(value: Any) -> str | None:
     return value.isoformat() if value else None
 
 
@@ -66,7 +66,7 @@ def _iso(value) -> str | None:
 # 查询：部门 / 离职时间 / 终止方式 / 关键字 筛选 + 分页 + 导出
 # ═══════════════════════════════════════════════════════════════
 
-def _latest_contract_subquery():
+def _latest_contract_subquery() -> Subquery:
     """每工号签订次数最高的一份合同（未删除）。"""
     rn = func.row_number().over(
         partition_by=LaborContract.employee_number,
@@ -83,7 +83,7 @@ def _latest_contract_subquery():
     )
 
 
-def _termination_type_expr(latest) -> ColumnElement:
+def _termination_type_expr(latest: Subquery) -> ColumnElement[str]:
     """终止方式的 SQL 表达式（人工更正优先），判定顺序同 derive_termination_type。"""
     effective_end = func.coalesce(latest.c.end_date, DepartureRecord.contract_end_date)
     off_type = DepartureRecord.offboarding_type
@@ -115,7 +115,7 @@ def _termination_type_expr(latest) -> ColumnElement:
 def _filtered_stmt(
     *, department: str | None, date_from: date | None, date_to: date | None,
     termination_type: str | None, keyword: str | None,
-):
+) -> Select[tuple[DepartureRecord, str]]:
     latest = _latest_contract_subquery()
     termination = _termination_type_expr(latest)
     stmt = (
@@ -162,7 +162,7 @@ async def page_rows(
     return total, await assemble_rows(db, [(d, t) for d, t in rows])
 
 
-async def export_rows(db: AsyncSession, **filters) -> list[list[str]]:
+async def export_rows(db: AsyncSession, **filters: Any) -> list[list[str]]:
     """「离职人员合同情况说明」数据行（与列表同筛选口径，不分页）。"""
     stmt = _filtered_stmt(
         department=filters.get("department"), date_from=filters.get("date_from"),
@@ -195,7 +195,7 @@ def _contract_brief(c: LaborContract) -> dict[str, Any]:
 
 
 def build_view(
-    departure: DepartureRecord, termination_type: str, contracts: list[LaborContract], case,
+    departure: DepartureRecord, termination_type: str, contracts: list[LaborContract], case: Any,
 ) -> dict[str, Any]:
     """单条离职记录的合同台账视图（纯函数，不查库）。"""
     last = contracts[-1] if contracts else None

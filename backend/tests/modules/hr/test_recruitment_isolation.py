@@ -19,10 +19,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
-from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.models import Candidate, CandidateReview, JobRequirement
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.support import use_scope
 
 
 def _mk_jd(db: AsyncSession, department: str, *, owner: str | None = None) -> JobRequirement:
@@ -44,24 +44,9 @@ def _mk_candidate(db: AsyncSession, jd: JobRequirement, *, status: str = "待筛
     return c
 
 
-def _scoped_client(test_user: User, departments: frozenset[str]) -> None:
-    """在当前测试内把 get_hr_scope 覆写为授权部门范围（client 夹具 teardown 会统一清理）。"""
-
-    async def _override() -> HrAccessContext:
-        return HrAccessContext(
-            user=test_user,
-            data_scope="department",
-            department=next(iter(departments)),
-            employee_number=test_user.employee_no,
-            scoped_departments=departments,
-        )
-
-    app.dependency_overrides[get_hr_scope] = _override
-
-
 async def test_list_candidates_scoped_to_own_department(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
-):
+) -> None:
     """授权部门A用户：只看到部门A岗位下的候选人（含部门列直接匹配），部门B不可见。"""
     dept_a, dept_b = _rand("隔离部门A"), _rand("隔离部门B")
     jd_a, jd_b = _mk_jd(db_session, dept_a), _mk_jd(db_session, dept_b)
@@ -69,7 +54,7 @@ async def test_list_candidates_scoped_to_own_department(
     c_a2 = _mk_candidate(db_session, jd_a, department=dept_a)  # 走候选人部门列
     c_b = _mk_candidate(db_session, jd_b)
     await db_session.flush()
-    _scoped_client(test_user, frozenset({dept_a}))
+    use_scope(app, test_user, departments=frozenset({dept_a}))
 
     res = await client.get("/api/v1/hr/candidates", params={"page_size": 100})
     assert res.status_code == 200, res.text
@@ -80,7 +65,7 @@ async def test_list_candidates_scoped_to_own_department(
 
 async def test_list_candidates_includes_reviewed(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
-):
+) -> None:
     """本人任审核人的候选人（即使属其他部门）对部门范围用户可见。"""
     dept_b = _rand("隔离部门B")
     jd_b = _mk_jd(db_session, dept_b)
@@ -90,7 +75,7 @@ async def test_list_candidates_includes_reviewed(
         pushed_by="某人事", reviewer=test_user.name, status="已同意",
     ))
     await db_session.flush()
-    _scoped_client(test_user, frozenset({_rand("隔离部门A")}))
+    use_scope(app, test_user, departments=frozenset({_rand("隔离部门A")}))
 
     res = await client.get("/api/v1/hr/candidates", params={"page_size": 100})
     assert res.status_code == 200
@@ -100,13 +85,13 @@ async def test_list_candidates_includes_reviewed(
 
 async def test_candidate_detail_scope_and_reviewer_access(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
-):
+) -> None:
     """越界详情 403；成为审核人（含历史审核）后可访问（飞书卡片深链场景）。"""
     dept_a, dept_b = _rand("隔离部门A"), _rand("隔离部门B")
     jd_b = _mk_jd(db_session, dept_b)
     c_b = _mk_candidate(db_session, jd_b)
     await db_session.flush()
-    _scoped_client(test_user, frozenset({dept_a}))
+    use_scope(app, test_user, departments=frozenset({dept_a}))
 
     blocked = await client.get(f"/api/v1/hr/candidates/{c_b.id}")
     assert blocked.status_code == 403
@@ -122,12 +107,13 @@ async def test_candidate_detail_scope_and_reviewer_access(
 
 async def test_resume_preview_blocked_outside_scope(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
-):
+) -> None:
+    """范围外候选人的简历预览同样 403：简历文件不能绕过详情越权检查。"""
     dept_a, dept_b = _rand("隔离部门A"), _rand("隔离部门B")
     jd_b = _mk_jd(db_session, dept_b)
     c_b = _mk_candidate(db_session, jd_b)
     await db_session.flush()
-    _scoped_client(test_user, frozenset({dept_a}))
+    use_scope(app, test_user, departments=frozenset({dept_a}))
 
     res = await client.get(f"/api/v1/hr/candidates/{c_b.id}/resume-preview")
     assert res.status_code == 403
@@ -135,11 +121,12 @@ async def test_resume_preview_blocked_outside_scope(
 
 async def test_job_requirements_scoped(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
-):
+) -> None:
+    """岗位需求列表同样按部门收敛：授权部门可见，其他部门的需求不可见。"""
     dept_a, dept_b = _rand("隔离部门A"), _rand("隔离部门B")
     jd_a, jd_b = _mk_jd(db_session, dept_a), _mk_jd(db_session, dept_b)
     await db_session.flush()
-    _scoped_client(test_user, frozenset({dept_a}))
+    use_scope(app, test_user, departments=frozenset({dept_a}))
 
     res = await client.get("/api/v1/hr/job-requirements")
     assert res.status_code == 200
@@ -150,12 +137,13 @@ async def test_job_requirements_scoped(
 
 async def test_comparison_scope(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
-):
+) -> None:
+    """候选人对比只限本部门岗位：他部门岗位 403，本部门岗位正常返回。"""
     dept_a, dept_b = _rand("隔离部门A"), _rand("隔离部门B")
     jd_a, jd_b = _mk_jd(db_session, dept_a), _mk_jd(db_session, dept_b)
     _mk_candidate(db_session, jd_a)
     await db_session.flush()
-    _scoped_client(test_user, frozenset({dept_a}))
+    use_scope(app, test_user, departments=frozenset({dept_a}))
 
     denied = await client.get(f"/api/v1/hr/job-requirements/{jd_b.id}/candidates/comparison")
     assert denied.status_code == 403
@@ -163,7 +151,7 @@ async def test_comparison_scope(
     assert ok.status_code == 200, ok.text
 
 
-async def test_stats_and_screening_require_manage(client: AsyncClient):
+async def test_stats_and_screening_require_manage(client: AsyncClient) -> None:
     """招聘统计 / AI 筛简历是 HR 专属工具：read-only 用户 403。"""
 
     async def _read_only(user_id: str, db: object) -> set[str]:
@@ -178,7 +166,7 @@ async def test_stats_and_screening_require_manage(client: AsyncClient):
 
 async def test_pending_review_reviewer_param_requires_manage(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
-):
+) -> None:
     """显式 reviewer 参数仅管理权限可代查；read-only 用户只能看到自己的待审。"""
     jd = _mk_jd(db_session, _rand("部门"), owner="王负责人")
     c = _mk_candidate(db_session, jd, status="待部门审核")
@@ -209,7 +197,7 @@ async def test_pending_review_reviewer_param_requires_manage(
 
 async def test_push_review_records_real_pusher(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
-):
+) -> None:
     """前端占位 pushed_by='HR' 时落库真实登录人，保证审核结果通知能找到推送人。"""
     jd = _mk_jd(db_session, _rand("部门"), owner="王负责人")
     c = _mk_candidate(db_session, jd, status="已筛选")

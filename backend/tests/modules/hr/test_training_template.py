@@ -4,6 +4,7 @@ from io import BytesIO
 
 import pytest
 from docx import Document
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.hr import training_template_store as store
@@ -15,7 +16,7 @@ from app.modules.hr.training_template_registry import TEMPLATES
 
 
 class TestRegistryConsistency:
-    def test_default_files_exist_with_required_markers(self):
+    def test_default_files_exist_with_required_markers(self) -> None:
         """每个注册模板的默认文件存在，且包含全部必填标记（防标记漂移）。
 
         用与上传校验同一份 find_missing_markers（兼容日期过滤器写法）。
@@ -26,11 +27,12 @@ class TestRegistryConsistency:
             missing = find_missing_markers(tdef.required_markers, data)
             assert not missing, f"{tdef.key} 默认模板缺少必填标记: {missing}"
 
-    def test_keys_unique(self):
+    def test_keys_unique(self) -> None:
+        """模板 key 全局唯一，上传与加载都按 key 定位，重复会串模板。"""
         keys = [t.key for t in TEMPLATES]
         assert len(keys) == len(set(keys))
 
-    def test_section_and_usages_filled(self):
+    def test_section_and_usages_filled(self) -> None:
         """板块/导出入口映射字段必填（上传向导分组与卡片映射展示依赖）。"""
         for tdef in TEMPLATES:
             assert tdef.section, f"{tdef.key} 缺 section"
@@ -41,7 +43,7 @@ class TestRegistryConsistency:
 
 
 class TestExtractMarkers:
-    def test_extract_notification_markers(self):
+    def test_extract_notification_markers(self) -> None:
         """通知模板：全部 10 个标记按出现顺序识别。"""
         from app.modules.hr.training_template_registry import TEMPLATES_BY_KEY
 
@@ -50,7 +52,7 @@ class TestExtractMarkers:
         assert all(m in markers for m in required)
         assert len(markers) == len(required)
 
-    def test_extract_double_brace_and_filter_forms(self):
+    def test_extract_double_brace_and_filter_forms(self) -> None:
         """试卷模板的双花括号、登记表/花名册的过滤器写法都能识别。"""
         exam = store.extract_docx_markers(_default_bytes("exam_paper"))
         assert exam == ["{{培训内容}}"]
@@ -59,7 +61,7 @@ class TestExtractMarkers:
         assert "{$index+1}" in roster and "{姓名}" in roster
         assert any(m.startswith("{入职日期|") for m in roster)
 
-    def test_plain_document_has_no_markers(self):
+    def test_plain_document_has_no_markers(self) -> None:
         """没有 {标记} 的普通文档返回空表。"""
         from docx import Document as _Doc
 
@@ -74,7 +76,7 @@ class TestExtractMarkers:
 
 
 class TestDefaultMarkers:
-    def test_template_def_carries_full_default_markers(self):
+    def test_template_def_carries_full_default_markers(self) -> None:
         """HR 把官方默认模板原样传回来时，向导不该把它自带的标记报成「不被识别」。
 
         模板清单下发的 default_markers 必须是该导出默认模板的完整标记清单（11 个导出逐个核对），
@@ -84,7 +86,7 @@ class TestDefaultMarkers:
             def_dict = store.template_def_dict(tdef, None, 0)
             assert def_dict["default_markers"] == store.extract_docx_markers(_default_bytes(tdef.key)), tdef.key
 
-    def test_unregistered_default_markers_are_covered(self):
+    def test_unregistered_default_markers_are_covered(self) -> None:
         """签到表默认模板里的两个历史循环定界符注册表没登记，必须落在 default_markers 里。
 
         这对标记是误报的来源：用户下载默认模板改完传回，向导曾提示
@@ -97,7 +99,7 @@ class TestDefaultMarkers:
         assert not legacy & {m.name for m in tdef.markers}  # 前提：注册表确实没登记
         assert legacy <= set(store.template_def_dict(tdef, None, 0)["default_markers"])
 
-    def test_scan_cache_follows_file_content(self, monkeypatch):
+    def test_scan_cache_follows_file_content(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """扫描结果按文件字节缓存：默认模板文件改了，default_markers 跟着变，不吐旧清单。"""
         def _doc_with(marker: str) -> bytes:
             doc = Document()
@@ -137,7 +139,8 @@ class TestAutofillMarkers:
         doc.save(buf)
         return buf.getvalue()
 
-    def test_autofill_places_all_required_markers(self):
+    def test_autofill_places_all_required_markers(self) -> None:
+        """空白签到表自动补齐全部 8 个必填标记：各标记落在对应标签右侧 / 姓名行下方，标签格不被写坏。"""
         new_bytes, placements, missing = store.autofill_markers(
             "training_signin_sheet", self._build_blank_form(),
         )
@@ -160,7 +163,7 @@ class TestAutofillMarkers:
         # 标签格本身不被写坏
         assert table.rows[0].cells[0].text == "培训内容"
 
-    def test_autofill_skips_when_markers_already_present(self):
+    def test_autofill_skips_when_markers_already_present(self) -> None:
         """默认模板已含全部标记：不产生任何插入。"""
         new_bytes, placements, missing = store.autofill_markers(
             "training_signin_sheet", _default_bytes("training_signin_sheet"),
@@ -169,7 +172,7 @@ class TestAutofillMarkers:
         assert missing == []
         assert new_bytes == _default_bytes("training_signin_sheet")
 
-    def test_unplaceable_markers_stay_missing(self):
+    def test_unplaceable_markers_stay_missing(self) -> None:
         """无标签可对照的标记（页眉签发日期等）保留在缺失清单里。"""
         doc_bytes = self._build_blank_form()
         _p, _placements, missing = store.autofill_markers("training_notification", doc_bytes)
@@ -185,18 +188,20 @@ def _default_bytes(key: str) -> bytes:
 
 
 class TestUploadValidation:
-    async def test_non_docx_rejected(self, db_session):
+    async def test_non_docx_rejected(self, db_session: AsyncSession) -> None:
+        """上传非 Word 文件被拒，提示仅支持 docx 模板。"""
         with pytest.raises(AppException, match="仅支持"):
             await store.upload_training_template(db_session, "training_notification", "x.txt", b"hello")
 
-    async def test_corrupt_docx_rejected(self, db_session):
+    async def test_corrupt_docx_rejected(self, db_session: AsyncSession) -> None:
+        """伪造成 PK 头但解析不动的损坏文件上传被拒（魔数校验兜底）。"""
         # PK 头都凑不齐：魔数校验直接拒绝（能过魔数但解析失败的路径由 validate_upload 拦截）
         with pytest.raises(AppException, match="损坏|无法解析"):
             await store.upload_training_template(
                 db_session, "training_notification", "x.docx", b"PK\x03\x04 not a zip",
             )
 
-    async def test_missing_required_marker_rejected(self, db_session):
+    async def test_missing_required_marker_rejected(self, db_session: AsyncSession) -> None:
         """删掉 {授课单位_培训师} 标记后上传必须被拒，且提示缺失标记名。"""
         from app.modules.hr.docx_markers import replace_markers
 
@@ -209,7 +214,8 @@ class TestUploadValidation:
                 db_session, "training_notification", "坏模板.docx", buf.getvalue(),
             )
 
-    async def test_unknown_key_404(self, db_session):
+    async def test_unknown_key_404(self, db_session: AsyncSession) -> None:
+        """上传用了注册表里不存在的模板 key 时抛 AppException（前端表现为 404）。"""
         data = _default_bytes("training_notification")
         with pytest.raises(AppException):
             await store.upload_training_template(db_session, "no_such_key", "x.docx", data)
@@ -219,12 +225,14 @@ class TestUploadValidation:
 
 
 class TestLoaderAndVersions:
-    async def test_fallback_to_default_without_custom(self, db_session):
+    async def test_fallback_to_default_without_custom(self, db_session: AsyncSession) -> None:
+        """没上传过自定义版本时，加载回退仓库默认模板（source=default）。"""
         data, source = await store.load_training_template_bytes(db_session, "roster")
         assert source == "default"
         assert data == _default_bytes("roster")
 
-    async def test_upload_creates_version_and_loader_prefers_custom(self, db_session):
+    async def test_upload_creates_version_and_loader_prefers_custom(self, db_session: AsyncSession) -> None:
+        """上传自定义模板建版本 1 并优先于默认被加载：再传一版递增且旧版转历史，可回滚激活，恢复默认后加载回退仓库模板。"""
         from app.core.file_storage import delete_object
 
         storage_keys: list[str] = []
@@ -284,7 +292,7 @@ class TestMarkerGeneratorsWithCustomTemplate:
         doc.save(buf)
         return buf.getvalue()
 
-    def test_notification_uses_custom_static_text(self):
+    def test_notification_uses_custom_static_text(self) -> None:
         """自定义模板的静态文案出现在导出里（证明字节真正被采用）。"""
         from datetime import date
 
@@ -306,7 +314,8 @@ class TestMarkerGeneratorsWithCustomTemplate:
         doc2 = Document(BytesIO(generate_training_notification(payload).getvalue()))
         assert "自定义文案XYZ" not in doc2.paragraphs[0].text
 
-    def test_evaluation_rate_sentence_hidden_when_both_rates_missing(self):
+    def test_evaluation_rate_sentence_hidden_when_both_rates_missing(self) -> None:
+        """评估表没填参与率/合格率时「参训人员参与率」整句隐藏，且单元格不残留标记。"""
         from datetime import date
 
         from app.modules.hr.evaluation_document_generator import (
@@ -321,7 +330,8 @@ class TestMarkerGeneratorsWithCustomTemplate:
         assert "参训人员参与率" not in cell_text  # 整句隐藏
         assert "{" not in cell_text  # 无残留标记
 
-    def test_qa_record_with_questions_and_blank_rows(self):
+    def test_qa_record_with_questions_and_blank_rows(self) -> None:
+        """问答记录表：有题时逐题填入并带上培训目的，无题时保留空白行，两种情况都不残留标记。"""
         from app.modules.hr.qa_record_generator import generate_qa_record
 
         # 有题：逐题一行

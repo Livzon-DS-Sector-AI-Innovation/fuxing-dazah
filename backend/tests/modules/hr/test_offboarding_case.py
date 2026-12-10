@@ -10,15 +10,18 @@ import json
 import re
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, DuplicateException
 from app.modules.hr.models import (
     DepartureRecord,
+    Employee,
     EmployeeCertificate,
     OnboardingRecord,
     SystemSetting,
@@ -107,27 +110,43 @@ async def _set_settings(db: AsyncSession, **kv: str) -> None:
 async def _make_employee(
     db: AsyncSession, *, status: str = "在职", level: str = "S5",
     key_position: bool = False, name: str | None = None,
-):
-    employee = await EmployeeService(db).create_employee(EmployeeCreate(
-        employee_number=_rand("OB"),
-        name=name or f"离职测试{_rand()}",
-        department=_rand("离职部"),
-        position="操作工",
-        hire_date=date(2020, 3, 1),
-        level=level,
-    ))
+) -> Employee:
+    employee = await EmployeeService(db).create_employee(EmployeeCreate.model_validate({
+        "employee_number": _rand("OB"),
+        "name": name or f"离职测试{_rand()}",
+        "department": _rand("离职部"),
+        "position": "操作工",
+        "hire_date": date(2020, 3, 1),
+        "level": level,
+    }))
     employee.status = status
     employee.is_key_position = key_position
     await db.flush()
     return employee
 
 
-async def _create_case(db: AsyncSession, employee, *, days_ahead: int = 40) -> OffboardingCase:
+async def _create_case(db: AsyncSession, employee: Employee, *, days_ahead: int = 40) -> OffboardingCase:
     return await service.create_case(
         db, employee_id=employee.id,
         offboarding_date=date.today() + timedelta(days=days_ahead),
         initiator_name="HR甲", remark="建单备注",
     )
+
+
+async def _get_record(db: AsyncSession, case: OffboardingCase) -> DepartureRecord:
+    """取办结单关联的离职台账行（建单必落台账；类型检查器不认得这条不变式，显式断言）。"""
+    record_id = case.departure_record_id
+    assert record_id is not None
+    record = await repo.get_departure_record(db, record_id)
+    assert record is not None
+    return record
+
+
+async def _reload_case(db: AsyncSession, case: OffboardingCase) -> OffboardingCase:
+    """按 id 重查办结单（service 层提交后看库里的最新状态）。"""
+    reloaded = await repo.get_case(db, case.id)
+    assert reloaded is not None
+    return reloaded
 
 
 async def _to_clearing(db: AsyncSession, case: OffboardingCase) -> OffboardingCase:
@@ -145,7 +164,7 @@ async def _to_cert_issuing(db: AsyncSession, case: OffboardingCase) -> Offboardi
 # 建单
 # ═══════════════════════════════════════════════════════════════
 
-async def test_create_case_snapshots_employee_and_links_ledger(db_session: AsyncSession):
+async def test_create_case_snapshots_employee_and_links_ledger(db_session: AsyncSession) -> None:
     """建单：档案快照落单、按职级定审批轨、同时落一行离职台账并关联（发起人与备注留存）。"""
     employee = await _make_employee(db_session)
     case = await _create_case(db_session, employee)
@@ -157,14 +176,13 @@ async def test_create_case_snapshots_employee_and_links_ledger(db_session: Async
     assert case.health_check_required is False
     assert re.fullmatch(r"LB-\d{8}-\d{4}", case.case_no)
 
-    record = await repo.get_departure_record(db_session, case.departure_record_id)
-    assert record is not None
+    record = await _get_record(db_session, case)
     assert record.employee_number == employee.employee_number
     assert record.offboarding_date == case.offboarding_date
     assert record.feishu_record_id is None  # 平台建的行，尚未被飞书同步认领
 
 
-async def test_create_case_routes_director_track_and_derives_category(db_session: AsyncSession):
+async def test_create_case_routes_director_track_and_derives_category(db_session: AsyncSession) -> None:
     """M5+ 走总监轨；用工类型：台账「员工性质」优先，没有则按档案状态推导。"""
     director = await _make_employee(db_session, level="M6")
     case = await _create_case(db_session, director)
@@ -181,7 +199,8 @@ async def test_create_case_routes_director_track_and_derives_category(db_session
     assert case2.employee_category == "实习转试用"
 
 
-async def test_create_case_rejects_departed_and_duplicate(db_session: AsyncSession):
+async def test_create_case_rejects_departed_and_duplicate(db_session: AsyncSession) -> None:
+    """建单门禁：档案已是「离职」的不给再建；同一个人已有办理中/未终结的办结单不能重复建。"""
     departed = await _make_employee(db_session, status="离职")
     with pytest.raises(AppException):
         await _create_case(db_session, departed)
@@ -192,11 +211,12 @@ async def test_create_case_rejects_departed_and_duplicate(db_session: AsyncSessi
         await _create_case(db_session, active)
 
 
-async def test_cancel_withdraws_platform_ledger_row(db_session: AsyncSession):
+async def test_cancel_withdraws_platform_ledger_row(db_session: AsyncSession) -> None:
     """取消：平台建的台账行撤下（在职员工不能挂在离职台账里），员工档案不变，可重新发起。"""
     employee = await _make_employee(db_session)
     case = await _create_case(db_session, employee)
     record_id = case.departure_record_id
+    assert record_id is not None
 
     case = await service.cancel_case(db_session, case)
     assert case.status == OffboardingCase.STATUS_CANCELED
@@ -209,11 +229,11 @@ async def test_cancel_withdraws_platform_ledger_row(db_session: AsyncSession):
     assert again.status == OffboardingCase.STATUS_DRAFT
 
 
-async def test_cancel_keeps_feishu_synced_ledger_row(db_session: AsyncSession):
+async def test_cancel_keeps_feishu_synced_ledger_row(db_session: AsyncSession) -> None:
     """台账行已被飞书同步认领（有 feishu_record_id）：是源表数据，取消时不动。"""
     employee = await _make_employee(db_session)
     case = await _create_case(db_session, employee)
-    record = await repo.get_departure_record(db_session, case.departure_record_id)
+    record = await _get_record(db_session, case)
     record.feishu_record_id = "rec123"
     await db_session.flush()
 
@@ -225,7 +245,7 @@ async def test_cancel_keeps_feishu_synced_ledger_row(db_session: AsyncSession):
 # 体检门禁 / 提前天数
 # ═══════════════════════════════════════════════════════════════
 
-async def test_health_check_gate(db_session: AsyncSession):
+async def test_health_check_gate(db_session: AsyncSession) -> None:
     """重点岗位：未登记离岗体检不能发起审批；登记后放行；发起后不能撤销登记。"""
     employee = await _make_employee(db_session, key_position=True)
     case = await _create_case(db_session, employee)
@@ -243,7 +263,8 @@ async def test_health_check_gate(db_session: AsyncSession):
         await service.register_health_check(db_session, case, done=False)
 
 
-async def test_health_check_rejects_future_date_and_fake_file(db_session: AsyncSession):
+async def test_health_check_rejects_future_date_and_fake_file(db_session: AsyncSession) -> None:
+    """体检登记的真实性校验：体检日期不能晚于今天；附件扩展名与内容不符时整条拒绝。"""
     employee = await _make_employee(db_session, key_position=True)
     case = await _create_case(db_session, employee)
     with pytest.raises(AppException, match="不能晚于今天"):
@@ -254,7 +275,7 @@ async def test_health_check_rejects_future_date_and_fake_file(db_session: AsyncS
         )
 
 
-async def test_lead_time_warning_without_blocking(db_session: AsyncSession):
+async def test_lead_time_warning_without_blocking(db_session: AsyncSession) -> None:
     """提前天数不足只提示不拦截（存在协商离职）；试用期 3 天、转正 30 天。"""
     employee = await _make_employee(db_session)
     case = await _create_case(db_session, employee, days_ahead=10)
@@ -273,8 +294,8 @@ async def test_lead_time_warning_without_blocking(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 async def test_manual_flow_office_signature_to_closed(
-    db_session: AsyncSession, object_store: dict, no_mail: AsyncMock,
-):
+    db_session: AsyncSession, object_store: dict[str, Any], no_mail: AsyncMock,
+) -> None:
     """站内降级全链路：建单 → 发起 → 审批 → 清退（默认清单）→ 开证（邮件送达，不带链接）
     → 员工到人事办公室在公司电脑上手写签名 → 办结五联动。"""
     employee = await _make_employee(db_session)
@@ -321,7 +342,7 @@ async def test_manual_flow_office_signature_to_closed(
     assert note == ""  # 邮件发出去了，没有需要提醒的事
     assert f"hr/offboarding/{case.id}/termination_certificate_electronic.pdf" in object_store
 
-    record = await repo.get_departure_record(db_session, case.departure_record_id)
+    record = await _get_record(db_session, case)
     assert record.cert_issued_at is not None
     assert record.cert_sign_status is None and record.cert_signed_at is None  # 开证不等于签收
 
@@ -330,7 +351,7 @@ async def test_manual_flow_office_signature_to_closed(
     )
     assert case.status == OffboardingCase.STATUS_SIGNED
     assert case.delivery_channel == "handwriting"
-    signed_record = await repo.get_departure_record(db_session, case.departure_record_id)
+    signed_record = await _get_record(db_session, case)
     assert signed_record.cert_sign_status == "signed"
     assert signed_record.cert_signed_at is not None and signed_record.cert_sign_name == employee.name
     assert signed_record.cert_sign_image == PNG_SIGNATURE
@@ -355,7 +376,7 @@ async def test_manual_flow_office_signature_to_closed(
         select(OnboardingRecord).where(OnboardingRecord.employee_number == employee.employee_number)
     )).scalars().all()
     assert onboarding and all(row.is_employed == "否" for row in onboarding)
-    final = await repo.get_departure_record(db_session, case.departure_record_id)
+    final = await _get_record(db_session, case)
     assert final.offboarding_date == case.offboarding_date
     assert final.offboarding_type == case.offboarding_type
 
@@ -364,8 +385,8 @@ async def test_manual_flow_office_signature_to_closed(
 
 
 async def test_paper_template_signs_in_person(
-    db_session: AsyncSession, object_store: dict,
-):
+    db_session: AsyncSession, object_store: dict[str, Any],
+) -> None:
     """纸质两联版：员工在纸质件上签字，HR 登记签收（时间 / 签收人 / 方式留存）。"""
     case = await _to_cert_issuing(db_session, await _create_case(
         db_session, await _make_employee(db_session),
@@ -373,21 +394,21 @@ async def test_paper_template_signs_in_person(
     case, note = await service.issue_certificate(db_session, case, cert_template="paper")
     assert case.status == OffboardingCase.STATUS_DELIVERING and note == "未填写送达邮箱，证明未自动发送"
     assert f"hr/offboarding/{case.id}/termination_certificate_paper.pdf" in object_store
-    record = await repo.get_departure_record(db_session, case.departure_record_id)
+    record = await _get_record(db_session, case)
     assert record.cert_sign_status is None  # 开证不等于签收
 
     case = await service.register_paper_sign(db_session, case, signed_by="  员工亲笔  ")
     assert case.status == OffboardingCase.STATUS_SIGNED
     assert case.paper_signed_by == "员工亲笔" and case.paper_signed_at is not None
     assert case.delivery_channel == "paper"
-    record = await repo.get_departure_record(db_session, case.departure_record_id)
+    record = await _get_record(db_session, case)
     assert record.cert_sign_status == "signed" and record.cert_signed_at == case.paper_signed_at
     assert record.cert_sign_image is None  # 纸质签字不留签名图
 
 
 async def test_resend_mail(
-    db_session: AsyncSession, object_store: dict, no_mail: AsyncMock,
-):
+    db_session: AsyncSession, object_store: dict[str, Any], no_mail: AsyncMock,
+) -> None:
     """补发邮件只带证明附件、邮件失败时把原因带回（面板顶部逐条提醒）。"""
     case = await _to_cert_issuing(db_session, await _create_case(
         db_session, await _make_employee(db_session),
@@ -397,15 +418,16 @@ async def test_resend_mail(
     case, note = await service.resend_delivery(db_session, case, mail_recipient="a@b.com")
     assert note == "" and case.mail_status == "sent" and no_mail.await_count == 1
     # 打桩的邮件函数只收 to / subject / html_body / attachments / session：正文里没有签署链接可带
-    kwargs = no_mail.await_args.kwargs
-    assert "sign_url" not in kwargs and "签署链接" not in kwargs["html_body"]
+    call = no_mail.await_args
+    assert call is not None
+    assert "sign_url" not in call.kwargs and "签署链接" not in call.kwargs["html_body"]
 
     no_mail.side_effect = RuntimeError("SMTP 未配置")
     case, note = await service.resend_delivery(db_session, case, mail_recipient="a@b.com")
     assert case.mail_status == "failed" and note.startswith("邮件发送失败：SMTP 未配置")
 
 
-async def test_register_signature_validates_payload_and_stage(db_session: AsyncSession, object_store: dict):
+async def test_register_signature_validates_payload_and_stage(db_session: AsyncSession, object_store: dict[str, Any]) -> None:
     """当面手写签名：只认 PNG/JPEG dataURL，且只在「证明送达中」可登记。"""
     case = await _to_cert_issuing(db_session, await _create_case(
         db_session, await _make_employee(db_session),
@@ -420,16 +442,17 @@ async def test_register_signature_validates_payload_and_stage(db_session: AsyncS
     with pytest.raises(AppException, match="签名数据格式"):
         await service.register_signature(db_session, case, signature=PNG_SIGNATURE[:-4] + "!!!!")
     assert case.status == OffboardingCase.STATUS_DELIVERING  # 被拒的签名不落任何东西
-    record = await repo.get_departure_record(db_session, case.departure_record_id)
+    record = await _get_record(db_session, case)
     assert record.cert_sign_status is None
 
     # 签署人姓名留空取员工姓名
     case = await service.register_signature(db_session, case, signature=PNG_SIGNATURE, signed_name="  ")
-    record = await repo.get_departure_record(db_session, case.departure_record_id)
+    record = await _get_record(db_session, case)
     assert record.cert_sign_name == case.name
 
 
-async def test_clearance_validation_saves_nothing_on_error(db_session: AsyncSession):
+async def test_clearance_validation_saves_nothing_on_error(db_session: AsyncSession) -> None:
+    """清退清单整批校验：部门不合法 / 扣款金额为负 / 事项名为空白，任一出错整批不落库（原清单原样保留）。"""
     case = await _to_clearing(db_session, await _create_case(
         db_session, await _make_employee(db_session),
     ))
@@ -448,7 +471,7 @@ async def test_clearance_validation_saves_nothing_on_error(db_session: AsyncSess
     assert await repo.list_clearance_items(db_session, case.id) == before
 
 
-async def test_state_guards(db_session: AsyncSession):
+async def test_state_guards(db_session: AsyncSession) -> None:
     """状态机守卫：越级推进、错误阶段登记一律拒绝。"""
     case = await _create_case(db_session, await _make_employee(db_session))
     with pytest.raises(AppException):
@@ -487,7 +510,7 @@ async def _submit_with_instance(db: AsyncSession, case: OffboardingCase, stage: 
 
 async def test_sync_resignation_approved_advances_to_clearing(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """轮询：离职审批通过 → 清退阶段 + 默认清单；清退未接飞书则留站内登记。"""
     monkeypatch.setattr(approval, "get_instance", AsyncMock(return_value={"status": "APPROVED", "form": []}))
     monkeypatch.setattr(approval, "create_instance", AsyncMock(return_value="INST-C"))
@@ -497,7 +520,7 @@ async def test_sync_resignation_approved_advances_to_clearing(
 
     counts = await approval.sync_pending_results(db_session)
     assert counts == {"resignation_approved": 1}
-    case = await repo.get_case(db_session, case.id)
+    case = await _reload_case(db_session, case)
     assert case.status == OffboardingCase.STATUS_CLEARING and case.resignation_finished_at is not None
     assert case.clearance_instance_code is None  # 清退交接未配置定义编码
     assert len(await repo.list_clearance_items(db_session, case.id)) == 20
@@ -505,21 +528,22 @@ async def test_sync_resignation_approved_advances_to_clearing(
 
 async def test_sync_resignation_rejection_cancels_case(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
+    """离职审批在飞书被拒：整单作废，拒绝原因写进备注让 HR 知道为什么。"""
     monkeypatch.setattr(approval, "get_instance", AsyncMock(return_value={"status": "REJECTED", "form": []}))
     case = await _submit_with_instance(db_session, await _create_case(
         db_session, await _make_employee(db_session),
     ), "resignation")
 
     assert await approval.sync_pending_results(db_session) == {"resignation_rejected": 1}
-    case = await repo.get_case(db_session, case.id)
+    case = await _reload_case(db_session, case)
     assert case.status == OffboardingCase.STATUS_CANCELED
-    assert "飞书审批不同意" in case.remark
+    assert case.remark is not None and "飞书审批不同意" in case.remark
 
 
 async def test_sync_resignation_withdrawn_returns_to_draft(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """审批在飞书被撤销：清实例退回待发起，可重新发起。"""
     monkeypatch.setattr(approval, "get_instance", AsyncMock(return_value={"status": "CANCELED", "form": []}))
     case = await _submit_with_instance(db_session, await _create_case(
@@ -527,14 +551,14 @@ async def test_sync_resignation_withdrawn_returns_to_draft(
     ), "resignation")
 
     assert await approval.sync_pending_results(db_session) == {"resignation_canceled": 1}
-    case = await repo.get_case(db_session, case.id)
+    case = await _reload_case(db_session, case)
     assert case.status == OffboardingCase.STATUS_DRAFT and case.resignation_instance_code is None
     assert await approval.sync_pending_results(db_session) == {}  # 不再被轮询
 
 
 async def test_sync_clearance_approved_reads_form_into_items(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """清退会签办结：按控件名回读明细；该部门未动过的默认行撤掉，其它部门默认行保留。"""
     monkeypatch.setattr(approval, "get_instance", AsyncMock(return_value={
         "status": "APPROVED",
@@ -550,10 +574,10 @@ async def test_sync_clearance_approved_reads_form_into_items(
     ), "clearance")
 
     assert await approval.sync_pending_results(db_session) == {"clearance_approved": 1}
-    case = await repo.get_case(db_session, case.id)
+    case = await _reload_case(db_session, case)
     assert case.status == OffboardingCase.STATUS_CERT_ISSUING and case.clearance_finished_at is not None
     rows = await repo.list_clearance_items(db_session, case.id)
-    by_category: dict[str, list] = {}
+    by_category: dict[str, list[Any]] = {}
     for row in rows:
         by_category.setdefault(row.category, []).append(row)
     assert [(r.item_name, r.status, r.deduction_amount) for r in by_category["admin"]] == [
@@ -570,7 +594,7 @@ async def test_sync_clearance_approved_reads_form_into_items(
 
 async def test_sync_clearance_rejection_keeps_case_in_clearing(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """清退会签被退回：离职审批早已通过，不能作废整单——留在清退阶段等 HR 处理。"""
     monkeypatch.setattr(approval, "get_instance", AsyncMock(return_value={"status": "REJECTED", "form": []}))
     case = await _submit_with_instance(db_session, await _create_case(
@@ -578,9 +602,9 @@ async def test_sync_clearance_rejection_keeps_case_in_clearing(
     ), "clearance")
 
     assert await approval.sync_pending_results(db_session) == {"clearance_rejected": 1}
-    case = await repo.get_case(db_session, case.id)
+    case = await _reload_case(db_session, case)
     assert case.status == OffboardingCase.STATUS_CLEARING
-    assert case.clearance_instance_code is None and "被退回" in case.remark
+    assert case.clearance_instance_code is None and case.remark is not None and "被退回" in case.remark
     # 之后由 HR 站内登记办结
     case = await service.manual_stage_done(db_session, case, stage="clearing")
     assert case.status == OffboardingCase.STATUS_CERT_ISSUING
@@ -588,7 +612,7 @@ async def test_sync_clearance_rejection_keeps_case_in_clearing(
 
 async def test_sync_skips_pending_and_isolates_failures(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """未办结的实例不动；某张单回写抛异常只回滚该条，后面的单照常处理。"""
     first = await _submit_with_instance(db_session, await _create_case(
         db_session, await _make_employee(db_session),
@@ -601,9 +625,9 @@ async def test_sync_skips_pending_and_isolates_failures(
 
     monkeypatch.setattr(approval, "get_instance", AsyncMock(return_value={"status": "PENDING", "form": []}))
     assert await approval.sync_pending_results(db_session) == {}
-    assert (await repo.get_case(db_session, first.id)).status == OffboardingCase.STATUS_APPROVING
+    assert (await _reload_case(db_session, first)).status == OffboardingCase.STATUS_APPROVING
 
-    async def _by_code(instance_code: str, **kwargs) -> dict:
+    async def _by_code(instance_code: str, **kwargs: object) -> dict[str, Any]:
         if instance_code == "INST-R":
             raise RuntimeError("boom")
         return {"status": "APPROVED", "form": []}
@@ -612,13 +636,13 @@ async def test_sync_skips_pending_and_isolates_failures(
     monkeypatch.setattr(approval, "create_instance", AsyncMock(return_value="INST-C2"))
     assert await approval.sync_pending_results(db_session) == {"resignation_approved": 1}
     # 抛异常的那条原样留在审批中（下一轮重试），另一条正常推进
-    assert (await repo.get_case(db_session, first.id)).status == OffboardingCase.STATUS_APPROVING
-    assert (await repo.get_case(db_session, second.id)).status == OffboardingCase.STATUS_CLEARING
+    assert (await _reload_case(db_session, first)).status == OffboardingCase.STATUS_APPROVING
+    assert (await _reload_case(db_session, second)).status == OffboardingCase.STATUS_CLEARING
 
 
 async def test_initiate_uses_operator_as_initiator_when_employee_has_no_feishu(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """员工没有飞书身份时，审批实例发起人取点「发起」的 HR，而不是审批人自己
     （发起人 = 审批人会被飞书判为同人自动通过）。"""
     await _set_settings(db_session, **{"hr_offboarding.resignation_approval_code_staff": "CODE-R"})
@@ -631,17 +655,19 @@ async def test_initiate_uses_operator_as_initiator_when_employee_has_no_feishu(
     result = await approval.initiate_resignation(db_session, case, operator_open_id="ou_hr")
 
     assert result.ok and result.unconfigured is False
-    assert create.await_args.kwargs["initiator_open_id"] == "ou_hr"
-    assert create.await_args.kwargs["node_approver_open_id_list"] == [
+    call = create.await_args
+    assert call is not None
+    assert call.kwargs["initiator_open_id"] == "ou_hr"
+    assert call.kwargs["node_approver_open_id_list"] == [
         {"key": "node_1", "value": ["ou_approver"]},
     ]
-    assert create.await_args.kwargs["uuid"] == f"ob-resignation-{case.id}-1"
-    form = create.await_args.kwargs["form"]
+    assert call.kwargs["uuid"] == f"ob-resignation-{case.id}-1"
+    form = call.kwargs["form"]
     # 定义里只有「姓名」控件：按定义控件填值，没有的控件跳过
     assert json.loads(form) == [{"id": "w1", "type": "input", "value": case.name}]
 
 
-async def test_initiate_unconfigured_is_not_a_failure(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch):
+async def test_initiate_unconfigured_is_not_a_failure(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """未配置定义编码 = 设计内的降级路径：不调飞书、不按失败报警。"""
     create = AsyncMock(return_value="INST")
     monkeypatch.setattr(approval, "create_instance", create)
@@ -666,7 +692,9 @@ async def test_initiate_unconfigured_is_not_a_failure(db_session: AsyncSession, 
     (None, []),
     ([{"text": "钥匙", "type": "text"}, {"text": "｜已清退", "type": "text"}], [("钥匙", "confirmed", None, None, None)]),
 ])
-def test_parse_items(raw, expected):
+def test_parse_items(raw: Any, expected: Any) -> None:
+    """清退表单回读解析：一段一行，状态写法认三种（已清退/有扣补/待确认）、金额带千分位也认、
+    不认识的整段进备注，空输入与飞书富文本结构都要能处理。"""
     rows = clearance.parse_items(raw, "admin")
     assert [
         (r["item_name"], r["status"], r["deduction_amount"], r["supplement_amount"], r["remark"])
@@ -674,7 +702,7 @@ def test_parse_items(raw, expected):
     ] == expected
 
 
-def test_parse_items_handles_unexpected_status_word():
+def test_parse_items_handles_unexpected_status_word() -> None:
     """状态段不是约定写法时整段当备注，不丢数据。"""
     rows = clearance.parse_items("业务往来｜已和主管当面交接清楚", "work")
     assert rows[0]["status"] == "confirmed" and rows[0]["remark"] == "已和主管当面交接清楚"
@@ -684,16 +712,17 @@ def test_parse_items_handles_unexpected_status_word():
 # 节点提醒扫描规则（纯函数）
 # ═══════════════════════════════════════════════════════════════
 
-def _employee(number: str, status: str, departure_date: date | None):
-    from types import SimpleNamespace
-
-    return SimpleNamespace(
+def _employee(number: str, status: str, departure_date: date | None) -> Employee:
+    """不落库的档案行：只带发起时限扫描关心的字段（未保存的瞬时实例可直接传纯函数）。"""
+    return Employee(
         employee_number=number, name=f"员工{number}", department="一车间",
         status=status, departure_date=departure_date,
     )
 
 
-def test_pick_lead_overdue_follows_lead_time_rules():
+def test_pick_lead_overdue_follows_lead_time_rules() -> None:
+    """发起时限扫描：试用期提前 3 天、转正员工提前 30 天，再留 7 天缓冲——窗口内提醒、超期按天数排前、
+    未定离职日/已离职/已有进行中办理单的不提醒；结果按离职日升序。"""
     today = date(2026, 11, 25)
     employees = [
         _employee("A", "在职", today + timedelta(days=36)),  # 转正：36 < 30+7 → 提醒（未超期）
@@ -715,15 +744,19 @@ def test_pick_lead_overdue_follows_lead_time_rules():
     assert by_number["D"].lead_days == 3 and by_number["D"].probation is True
 
 
-def test_pick_clearance_overdue_within_two_days():
+def test_pick_clearance_overdue_within_two_days() -> None:
+    """清退催办扫描：离职日前 2 天内（含已过离职日）仍停在审批/清退阶段的办结单要催，
+    还早的不催；结果按紧急程度排（已过期最前），卡片文案区分「今天就是离职日/已过 N 天/还剩 N 天」。"""
     today = date(2026, 11, 25)
 
-    def _case(no: str, days_left: int, label: str):
-        from types import SimpleNamespace
-
-        return SimpleNamespace(
+    def _case(no: str, days_left: int, label: str) -> OffboardingCase:
+        status = {
+            "离职审批中": OffboardingCase.STATUS_APPROVING,
+            "清退会签中": OffboardingCase.STATUS_CLEARING,
+        }[label]  # 卡片文案取 status_label（由状态推导），测试传文案反查状态
+        return OffboardingCase(
             case_no=no, name=no, employee_number=no, department="一车间",
-            status_label=label, offboarding_date=today + timedelta(days=days_left),
+            status=status, offboarding_date=today + timedelta(days=days_left),
         )
 
     due = reminders.pick_clearance_overdue(
@@ -737,7 +770,8 @@ def test_pick_clearance_overdue_within_two_days():
     assert "今天就是离职日" in text and "已过离职日 1 天" in text and "还剩 2 天" in text
 
 
-def test_lead_card_uses_configured_lead_days():
+def test_lead_card_uses_configured_lead_days() -> None:
+    """提醒卡按系统配置的提前天数计算与展示：天数改了（如 45 天），超期天数与文案跟着变。"""
     today = date(2026, 11, 25)
     due = reminders.pick_lead_overdue(
         [_employee("A", "在职", today + timedelta(days=10))], set(),
@@ -751,7 +785,7 @@ def test_lead_card_uses_configured_lead_days():
 # API 层
 # ═══════════════════════════════════════════════════════════════
 
-async def test_api_case_lifecycle_and_detail_flags(client, db_session: AsyncSession):
+async def test_api_case_lifecycle_and_detail_flags(client: AsyncClient, db_session: AsyncSession) -> None:
     """接口层：建单 → 详情（飞书未接的标志）→ 发起（降级提示）→ 登记 → 列表。"""
     employee = await _make_employee(db_session)
     created = await client.post("/api/v1/hr/offboarding-cases", json={
@@ -789,7 +823,8 @@ async def test_api_case_lifecycle_and_detail_flags(client, db_session: AsyncSess
     assert bad.status_code == 422
 
 
-async def test_api_health_check_upload(client, db_session: AsyncSession, object_store: dict):
+async def test_api_health_check_upload(client: AsyncClient, db_session: AsyncSession, object_store: dict[str, Any]) -> None:
+    """接口上传离岗体检报告：未登记时发起审批被 400 拦下；传了报告（日期+PDF）后放行，报告可原样下载。"""
     employee = await _make_employee(db_session, key_position=True)
     case_id = (await client.post("/api/v1/hr/offboarding-cases", json={
         "employee_id": str(employee.id), "offboarding_date": str(date.today() + timedelta(days=30)),
@@ -816,8 +851,8 @@ async def test_api_health_check_upload(client, db_session: AsyncSession, object_
 
 
 async def test_api_office_signature_and_no_public_sign_routes(
-    client, db_session: AsyncSession, object_store: dict, no_mail: AsyncMock,
-):
+    client: AsyncClient, db_session: AsyncSession, object_store: dict[str, Any], no_mail: AsyncMock,
+) -> None:
     """当面手写签名走登录态接口（公司电脑上由 HR 提交）；签名图随档案可查；
     免登的公开签字路由已随链接一起下线。"""
     employee = await _make_employee(db_session, name="张三")
@@ -855,7 +890,8 @@ async def test_api_office_signature_and_no_public_sign_routes(
     assert detail["sign_state"]["has_sign_image"] is True
 
 
-async def test_api_certificate_preview_escapes_fields(client, db_session: AsyncSession):
+async def test_api_certificate_preview_escapes_fields(client: AsyncClient, db_session: AsyncSession) -> None:
+    """证明预览把档案字段值转义后再进 HTML：姓名带 & 之类字符不能破坏页面结构。"""
     employee = await _make_employee(db_session, name="李&四")
     case = await _to_cert_issuing(db_session, await _create_case(db_session, employee))
     for template in ("electronic", "paper"):
@@ -887,7 +923,7 @@ CLEARANCE_FIELDLIST_FORM = [{
 }]
 
 
-def test_build_form_fills_fieldlist_row_and_resolves_radio_options():
+def test_build_form_fills_fieldlist_row_and_resolves_radio_options() -> None:
     """清退定义是 fieldList 明细：子控件按名称映射成一行；radio 按选项文案解析成选项值。"""
     values = {
         "name": "张三", "department": "生产部", "position": "操作工",
@@ -912,7 +948,7 @@ def test_build_form_fills_fieldlist_row_and_resolves_radio_options():
     }
 
 
-def test_build_form_still_supports_flat_widgets():
+def test_build_form_still_supports_flat_widgets() -> None:
     """平铺控件定义保持原行为（存量定义兼容）。"""
     detail = {"form": [{"id": "w1", "type": "input", "name": "姓名"}]}
     form = approval.build_form(detail, {"name": "李四"}, approval.RESIGN_WIDGET_SPECS)
@@ -925,14 +961,16 @@ def test_build_form_still_supports_flat_widgets():
     ("退休", "退休"),
     ("合同到期", "其他"), ("实习结束", "其他"), ("调合成公司", "其他"), ("", "其他"),
 ])
-def test_clearance_reason_maps_to_definition_options(offboarding_type, expected):
+def test_clearance_reason_maps_to_definition_options(offboarding_type: Any, expected: Any) -> None:
+    """离职类型归一到清退审批定义的三个选项：辞职类归「辞职」、辞退劝退裁员归「辞退」、退休归「退休」，
+    其余（含合同到期/实习结束/空值）一律归「其他」。"""
     assert approval._clearance_reason(offboarding_type) == expected
 
 
 @pytest.mark.asyncio
 async def test_initiate_clearance_builds_fieldlist_form(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """发起清退交接：fieldList 明细填一行，含「是否递交离职申请=是」与归一化离职原因。"""
     await _set_settings(db_session, **{"hr_offboarding.clearance_approval_code_staff": "CODE-C"})
     monkeypatch.setattr(approval, "load_definition", AsyncMock(return_value={
@@ -950,7 +988,9 @@ async def test_initiate_clearance_builds_fieldlist_form(
     result = await approval.initiate_clearance(db_session, case, operator_open_id="ou_hr")
 
     assert result.ok
-    form = json.loads(create.await_args.kwargs["form"])
+    call = create.await_args
+    assert call is not None
+    form = json.loads(call.kwargs["form"])
     assert len(form) == 1 and form[0]["id"] == "fl_staff"
     row = form[0]["value"][0]
     assert row["c_submitted"] == "opt_yes"

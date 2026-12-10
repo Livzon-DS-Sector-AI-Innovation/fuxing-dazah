@@ -28,8 +28,10 @@ def _xlsx_bytes(rows: list[list[Any]]) -> bytes:
     from openpyxl import Workbook
 
     wb = Workbook()
+    ws = wb.active
+    assert ws is not None  # 新建工作簿自带默认工作表
     for row in rows:
-        wb.active.append(row)
+        ws.append(row)
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -48,7 +50,7 @@ _TABLE: list[list[Any]] = [
 # ═══════════════════════════════════════════════════════════════
 
 
-def test_reader_reads_xlsx_rows():
+def test_reader_reads_xlsx_rows() -> None:
     """行值口径：整数不带小数 / 日期 datetime / 空行 None 元组。"""
     rows = read_first_sheet_rows(_xlsx_bytes(_TABLE))
     assert rows[1] == (2026, "一车间", "3月", 8, "GMP基础培训", datetime(2026, 3, 15))
@@ -65,13 +67,13 @@ def test_reader_reads_xlsx_rows():
     ],
     ids=["ole-not-xlsx", "zip-not-xlsx", "csv"],
 )
-def test_reader_unreadable_file_raises_value_error(content: bytes):
+def test_reader_unreadable_file_raises_value_error(content: bytes) -> None:
     """读不了的文件抛带中文提示的 ValueError（端点转 400），而不是 openpyxl 的原始异常（500）。"""
     with pytest.raises(ValueError, match="无法读取该文件"):
         read_first_sheet_rows(content)
 
 
-def test_reader_empty_file_returns_no_rows():
+def test_reader_empty_file_returns_no_rows() -> None:
     """空文件交由调用方按「文件为空」处理。"""
     assert read_first_sheet_rows(b"") == []
 
@@ -82,7 +84,7 @@ def test_reader_empty_file_returns_no_rows():
 
 
 @pytest.mark.asyncio
-async def test_upload_annual_plan_reads_xlsx(db_session: AsyncSession):
+async def test_upload_annual_plan_reads_xlsx(db_session: AsyncSession) -> None:
     """标题行 + 表头 + 数据的 .xlsx 能导入；空行不报错；日期格落库为日期。"""
     from app.modules.hr.models import AnnualTrainingPlan, AnnualTrainingPlanItem
     from app.modules.hr.service import EmployeeService
@@ -105,7 +107,8 @@ async def test_upload_annual_plan_reads_xlsx(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_upload_annual_plan_unreadable_file_raises_value_error(db_session: AsyncSession):
+async def test_upload_annual_plan_unreadable_file_raises_value_error(db_session: AsyncSession) -> None:
+    """service 层同样把读不了的文件转成带中文提示的 ValueError（由端点转 400）。"""
     from app.modules.hr.service import EmployeeService
 
     with pytest.raises(ValueError, match="无法读取该文件"):
@@ -121,7 +124,7 @@ _XLS_MEDIA_TYPE = "application/vnd.ms-excel"
 
 
 @pytest.mark.asyncio
-async def test_api_upload_annual_plan_rejects_legacy_xls(client: AsyncClient):
+async def test_api_upload_annual_plan_rejects_legacy_xls(client: AsyncClient) -> None:
     """入平台数据统一 .xlsx：.xls 在扩展名校验被拒，提示另存。"""
     resp = await client.post(
         _UPLOAD_URL, files={"file": ("计划.xls", b"OLE", _XLS_MEDIA_TYPE)},
@@ -131,7 +134,7 @@ async def test_api_upload_annual_plan_rejects_legacy_xls(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_api_upload_annual_plan_unreadable_file_returns_400(client: AsyncClient):
+async def test_api_upload_annual_plan_unreadable_file_returns_400(client: AsyncClient) -> None:
     """读不了的文件是 400 + 中文提示，而不是 500「服务内部错误」。"""
     resp = await client.post(
         _UPLOAD_URL,
@@ -145,7 +148,8 @@ _TRAINERS_URL = "/api/v1/hr/trainers/upload"
 
 
 @pytest.mark.asyncio
-async def test_api_upload_trainers_rejects_legacy_xls(client: AsyncClient):
+async def test_api_upload_trainers_rejects_legacy_xls(client: AsyncClient) -> None:
+    """内训师上传入口同样拒绝旧版 .xls 并提示另存。"""
     resp = await client.post(
         _TRAINERS_URL, files={"file": ("内训师.xls", b"OLE", _XLS_MEDIA_TYPE)},
     )
@@ -157,7 +161,8 @@ _DEPT_PERSONNEL_URL = "/api/v1/hr/dept-training-personnel/upload"
 
 
 @pytest.mark.asyncio
-async def test_api_upload_dept_training_personnel_rejects_legacy_xls(client: AsyncClient):
+async def test_api_upload_dept_training_personnel_rejects_legacy_xls(client: AsyncClient) -> None:
+    """部门培训人员表上传入口拒绝旧版 .xls 并提示另存。"""
     resp = await client.post(
         _DEPT_PERSONNEL_URL, files={"file": ("人员表.xls", b"OLE", _XLS_MEDIA_TYPE)},
     )
@@ -166,7 +171,8 @@ async def test_api_upload_dept_training_personnel_rejects_legacy_xls(client: Asy
 
 
 @pytest.mark.asyncio
-async def test_api_upload_dept_training_personnel_unreadable_file_returns_400(client: AsyncClient):
+async def test_api_upload_dept_training_personnel_unreadable_file_returns_400(client: AsyncClient) -> None:
+    """伪 .xlsx（OLE 容器改扩展名）→ 400 中文提示而非 500。"""
     resp = await client.post(
         _DEPT_PERSONNEL_URL,
         files={"file": ("人员表.xlsx", b"\xd0\xcf\x11\xe0" + bytes(600), _XLS_MEDIA_TYPE)},

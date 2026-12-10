@@ -2,11 +2,13 @@
 
 from datetime import date
 from io import BytesIO
+from typing import Any
 
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Pt
+from docx.styles.style import _ParagraphStyle
 
 from app.modules.hr.docx_dates import format_doc_date
 
@@ -15,7 +17,7 @@ def generate_assessment_score_sheet(
     training_content: str,
     training_date: str,
     department: str,
-    scores: list[dict],  # [{"name": "张三", "department": "仓储部", "score": 95}, ...]
+    scores: list[dict[str, Any]],  # [{"name": "张三", "department": "仓储部", "score": 95}, ...]
 ) -> BytesIO:
     """生成实操考核成绩单 Word 文档。"""
     doc = Document()
@@ -30,6 +32,7 @@ def generate_assessment_score_sheet(
     section.bottom_margin = Cm(2)
 
     style = doc.styles['Normal']
+    assert isinstance(style, _ParagraphStyle)
     font = style.font
     font.name = '宋体'
     font.size = Pt(10.5)

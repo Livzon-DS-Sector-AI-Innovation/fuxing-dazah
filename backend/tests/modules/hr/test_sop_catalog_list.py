@@ -7,15 +7,17 @@
 """
 
 import uuid
+from typing import Any
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.models import SopCatalog
 
 
 @pytest.mark.asyncio
-async def test_pages_follow_a_total_order(client, db_session: AsyncSession):
+async def test_pages_follow_a_total_order(client: AsyncClient, db_session: AsyncSession) -> None:
     """450 条类别、文件名称完全相同的条目，按岗位名倒序插入（物理顺序与排序结果相反）。
     分 3 页取回的序列必须恰好是「部门 → 岗位 → id」升序：并列行有了确定的先后，
     翻页才不会随执行计划变化而漏行、重行。"""
@@ -33,7 +35,7 @@ async def test_pages_follow_a_total_order(client, db_session: AsyncSession):
     ])
     await db_session.flush()
 
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     for page in (1, 2, 3):
         res = await client.get(
             "/api/v1/hr/sop-catalog",

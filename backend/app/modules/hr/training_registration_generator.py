@@ -7,10 +7,15 @@
 import re
 from copy import deepcopy
 from io import BytesIO
+from typing import Any
 
 from docx import Document
+from docx.document import Document as DocumentObject
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.oxml.xmlchemy import BaseOxmlElement
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
@@ -24,7 +29,7 @@ _DATE_PLACEHOLDERS = ["毕业时间", "入职日期"]
 
 
 
-def _fill_paragraph(paragraph, record: dict) -> None:
+def _fill_paragraph(paragraph: Paragraph, record: dict[str, Any]) -> None:
     """合并 run 后整体替换占位符（占位符可能被 Word 拆分到多个 run）。"""
     if not paragraph.runs:
         return
@@ -34,9 +39,14 @@ def _fill_paragraph(paragraph, record: dict) -> None:
     for key in _PLACEHOLDERS:
         full = full.replace("{" + key + "}", record.get(key, ""))
     for key in _DATE_PLACEHOLDERS:
+
+        def _replace_date(match: re.Match[str], key: str = key) -> str:
+            # key=key：沿用原 lambda 的默认参捕获写法，语义不变（仅为让 mypy 推断）
+            return format_doc_date(record.get(key, ""))
+
         full = re.sub(
             r"\{" + key + r"(?:\|[^}]*)?\}",
-            lambda _match, key=key: format_doc_date(record.get(key, "")),
+            _replace_date,
             full,
         )
     paragraph.runs[0].text = full
@@ -44,14 +54,14 @@ def _fill_paragraph(paragraph, record: dict) -> None:
         r.text = ""
 
 
-def _fill_table(table, record: dict) -> None:
+def _fill_table(table: Table, record: dict[str, Any]) -> None:
     for row in table.rows:
         for cell in row.cells:
             for p in cell.paragraphs:
                 _fill_paragraph(p, record)
 
 
-def _page_break_paragraph():
+def _page_break_paragraph() -> BaseOxmlElement:
     """构造仅含分页符的 w:p 元素。"""
     p = OxmlElement("w:p")
     r = OxmlElement("w:r")
@@ -63,7 +73,7 @@ def _page_break_paragraph():
 
 
 def generate_training_registration_sync(
-    records: list[dict],
+    records: list[dict[str, Any]],
     template_bytes: bytes | None = None,
 ) -> BytesIO:
     """生成个人培训登记表。records: 每名员工一个占位符字段 dict。"""
@@ -97,7 +107,7 @@ def generate_training_registration_sync(
     return _save(doc)
 
 
-def _save(doc) -> BytesIO:
+def _save(doc: DocumentObject) -> BytesIO:
     buf = BytesIO()
     doc.save(buf)
     buf.seek(0)

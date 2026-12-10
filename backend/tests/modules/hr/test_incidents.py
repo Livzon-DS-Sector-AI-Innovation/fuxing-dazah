@@ -1,15 +1,21 @@
 """工伤/劳动纠纷台账（/incidents）：CRUD、类型校验、软删、部门数据范围。"""
 
+import io
+from typing import Any
+
 from httpx import AsyncClient
+from openpyxl import load_workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
-from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.deps import get_hr_scope
 from app.modules.hr.models import HrIncidentRecord
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.support import scoped_override
 
 
-def _payload(department: str, **overrides) -> dict:
+def _payload(department: str, **overrides: Any) -> dict[str, Any]:
     data = {
         "incident_type": "work_injury",
         "employee_name": "张三",
@@ -24,19 +30,7 @@ def _payload(department: str, **overrides) -> dict:
     return data
 
 
-def _scoped(test_user, departments: frozenset[str]):
-    async def _override() -> HrAccessContext:
-        return HrAccessContext(
-            user=test_user,
-            data_scope="department",
-            department=next(iter(departments)) if departments else None,
-            employee_number=test_user.employee_no,
-            scoped_departments=departments,
-        )
-    return _override
-
-
-async def test_create_and_list_with_filters(db_session: AsyncSession, client: AsyncClient):
+async def test_create_and_list_with_filters(db_session: AsyncSession, client: AsyncClient) -> None:
     """创建 201；列表支持按类型与发生年份筛选。"""
     dept = _rand("纠纷部")
     r1 = await client.post("/api/v1/hr/incidents", json=_payload(dept))
@@ -65,7 +59,7 @@ async def test_create_and_list_with_filters(db_session: AsyncSession, client: As
     assert incident_id not in ids_2025
 
 
-async def test_create_rejects_unknown_incident_type(client: AsyncClient):
+async def test_create_rejects_unknown_incident_type(client: AsyncClient) -> None:
     """incident_type 白名单校验：仅 work_injury / labor_dispute。"""
     res = await client.post(
         "/api/v1/hr/incidents", json=_payload(_rand("X"), incident_type="other"),
@@ -74,7 +68,7 @@ async def test_create_rejects_unknown_incident_type(client: AsyncClient):
     assert "work_injury" in res.json()["message"]
 
 
-async def test_update_and_soft_delete(db_session: AsyncSession, client: AsyncClient):
+async def test_update_and_soft_delete(db_session: AsyncSession, client: AsyncClient) -> None:
     """更新可改状态；删除为软删，列表不再可见；重复操作 404。"""
     dept = _rand("台账部")
     created = await client.post("/api/v1/hr/incidents", json=_payload(dept))
@@ -98,10 +92,10 @@ async def test_update_and_soft_delete(db_session: AsyncSession, client: AsyncCli
 
 
 async def test_restricted_create_other_department_forbidden(
-    client: AsyncClient, test_user,
-):
+    client: AsyncClient, test_user: User,
+) -> None:
     """受限用户对授权外部门写入 → 403。"""
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({"甲部门"}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({"甲部门"}))
     try:
         res = await client.post("/api/v1/hr/incidents", json=_payload("乙部门"))
         assert res.status_code == 403
@@ -113,18 +107,40 @@ async def test_restricted_create_other_department_forbidden(
 
 
 async def test_restricted_list_filters_by_department(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """受限列表只返回授权部门记录。"""
     db_session.add(HrIncidentRecord(**_payload("甲部门", occurred_date="2026-06-01")))
     db_session.add(HrIncidentRecord(**_payload("乙部门", occurred_date="2026-06-02")))
     await db_session.flush()
 
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({"甲部门"}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({"甲部门"}))
     try:
         res = await client.get("/api/v1/hr/incidents")
         assert res.status_code == 200, res.text
         departments = {r["department"] for r in res.json()["data"]}
         assert departments == {"甲部门"}
+    finally:
+        app.dependency_overrides.pop(get_hr_scope, None)
+
+
+async def test_restricted_scope_without_departments_fails_closed(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """受限范围但解析不到任何授权部门：列表与导出都查不到记录（空集合过滤），不能放开成全量。"""
+    db_session.add(HrIncidentRecord(**_payload(_rand("空范围部"), occurred_date="2026-06-03")))
+    await db_session.flush()
+
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset())
+    try:
+        res = await client.get("/api/v1/hr/incidents")
+        assert res.status_code == 200, res.text
+        assert res.json()["data"] == []
+
+        export = await client.get("/api/v1/hr/incidents/export")
+        assert export.status_code == 200, export.text
+        ws = load_workbook(io.BytesIO(export.content)).active
+        assert ws is not None
+        assert ws.max_row == 1  # 只剩表头，没有任何数据行
     finally:
         app.dependency_overrides.pop(get_hr_scope, None)

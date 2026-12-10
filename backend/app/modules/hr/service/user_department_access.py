@@ -1,0 +1,70 @@
+"""多部门访问授权与培训管理员候选服务。"""
+
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.hr.models import HrUserDepartmentAccess
+from app.modules.hr.repository.user_department_access import (
+    UserDepartmentAccessRepository,
+)
+from app.modules.hr.schemas.user_department_access import UserDepartmentAccessCreate
+
+
+class UserDepartmentAccessService:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self.repo = UserDepartmentAccessRepository(session)
+
+    async def list_training_admins(self) -> list[dict[str, str | None]]:
+        """培训管理员候选：identity.users 中名字出现在培训人员表 training_admin 文本里的用户。"""
+        # 查出所有非空 training_admin 值并拼接为一个长字符串用于匹配
+        all_admin_text = "".join(await self.repo.list_training_admin_names())
+
+        # 查出 identity.users 中名字出现在 training_admin 文本中的用户
+        users = await self.repo.list_active_users_by_name()
+
+        data = [
+            {"id": str(u.id), "name": u.name, "employee_no": u.employee_no}
+            for u in users
+            if u.name in all_admin_text
+        ]
+        return data
+
+    async def list_access(
+        self, page: int, page_size: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """授权记录分页，附用户姓名与创建时间。"""
+        rows, total = await self.repo.list_page(page, page_size)
+        data = [
+            {
+                "id": str(row[0].id),
+                "user_id": str(row[0].user_id),
+                "user_name": row[1],
+                "department": row[0].department,
+                "created_at": str(row[0].created_at) if row[0].created_at else None,
+            }
+            for row in rows
+        ]
+        return data, total
+
+    async def create(self, payload: UserDepartmentAccessCreate) -> None:
+        """添加授权；同一用户同一部门重复授权报错。"""
+        existing = await self.repo.find_active(payload.user_id, payload.department)
+        if existing:
+            raise ValueError("该用户已拥有此部门的访问权限")
+
+        self.repo.add(HrUserDepartmentAccess(
+            user_id=payload.user_id,
+            department=payload.department,
+        ))
+        await self.session.commit()
+
+    async def delete(self, mapping_id: UUID) -> None:
+        """移除授权（软删）；记录不存在报错。"""
+        record = await self.repo.find_active_by_id(mapping_id)
+        if not record:
+            raise ValueError("授权记录不存在")
+        record.is_deleted = True
+        await self.session.commit()

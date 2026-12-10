@@ -7,10 +7,13 @@
 import io
 import json
 import zipfile
+from typing import Any
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def _rand() -> str:
@@ -22,7 +25,7 @@ def _zip_names(content: bytes) -> set[str]:
         return set(zf.namelist())
 
 
-async def _db_row(db_session, rid: str) -> dict:
+async def _db_row(db_session: AsyncSession, rid: str) -> dict[str, Any]:
     row = (await db_session.execute(
         text("SELECT file_name, file_no, files FROM hr.sop_training_records WHERE id = :rid"),
         {"rid": rid},
@@ -33,7 +36,8 @@ async def _db_row(db_session, rid: str) -> dict:
 
 class TestMergedCreateAndUpdate:
     @pytest.mark.asyncio
-    async def test_create_merged_stores_files_and_joined_display(self, db_session, client):
+    async def test_create_merged_stores_files_and_joined_display(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """合并登记多份文件：file_name/file_no 落库为「；」连接的展示串，files 存结构化 JSON，列表接口原样返回。"""
         fname = f"合并登记{_rand()}"
         res = await client.post("/api/v1/hr/sop-training-records", json={
             "year": "2026", "method": "T",
@@ -56,7 +60,8 @@ class TestMergedCreateAndUpdate:
         assert rec["file_name"] == row["file_name"]
 
     @pytest.mark.asyncio
-    async def test_create_rejects_oversized_joined_name(self, client):
+    async def test_create_rejects_oversized_joined_name(self, client: AsyncClient) -> None:
+        """多份文件名拼接后超出列长（4×200 字）时按 400 拒绝，不允许截断落库。"""
         long_name = "长" * 200
         res = await client.post("/api/v1/hr/sop-training-records", json={
             "year": "2026",
@@ -65,7 +70,8 @@ class TestMergedCreateAndUpdate:
         assert res.status_code == 400
 
     @pytest.mark.asyncio
-    async def test_update_with_files_rejoins_display(self, db_session, client):
+    async def test_update_with_files_rejoins_display(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """编辑带 files 时重新拼接展示串并替换结构化 files；传空 files 不清掉历史合并文件。"""
         fname = f"改合并{_rand()}"
         res = await client.post("/api/v1/hr/sop-training-records", json={
             "year": "2026", "file_name": fname,
@@ -92,7 +98,8 @@ class TestMergedCreateAndUpdate:
         assert row["files"] is not None and len(row["files"]) == 2
 
     @pytest.mark.asyncio
-    async def test_empty_rows_dropped(self, db_session, client):
+    async def test_empty_rows_dropped(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """files 里文件名为空的行被丢弃：只落有名字的那行，展示串也不留空段。"""
         res = await client.post("/api/v1/hr/sop-training-records", json={
             "year": "2026",
             "files": [{"file_name": "有名字", "file_no": None}, {"file_name": "", "file_no": "SOP-X"}],
@@ -106,7 +113,7 @@ class TestMergedCreateAndUpdate:
 
 class TestMergedMaterials:
     @pytest.mark.asyncio
-    async def test_written_exam_matches_second_file_question(self, db_session, client):
+    async def test_written_exam_matches_second_file_question(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """合并登记的题库匹配走 files JSON：只有第二份文件配题也能出卷。"""
         from app.modules.hr.models import QuestionBank, SopTrainingRecord
 
@@ -132,7 +139,8 @@ class TestMergedMaterials:
         assert "培训试卷.docx" in _zip_names(res.content)
 
     @pytest.mark.asyncio
-    async def test_batch_materials_reads_merged_files(self, db_session, client):
+    async def test_batch_materials_reads_merged_files(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """二级表批量生成材料按合并登记的 files 逐份匹配：只有第二份文件配了题也能出材料包。"""
         from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
 
         no1, no2 = f"SOP-MB-{_rand()}", f"SOP-MB-{_rand()}"

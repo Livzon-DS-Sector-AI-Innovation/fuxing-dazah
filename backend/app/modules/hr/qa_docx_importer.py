@@ -21,11 +21,14 @@
 """
 
 import re
+from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from docx import Document
+from docx.document import Document as DocumentObject
+from docx.table import Table
 
 # 段落式题库的结构行
 _QUESTION_RE = re.compile(r"^\s*(\d+)\s*[．.]\s*问\s*[:：]\s*(.*?)\s*$")
@@ -37,7 +40,7 @@ _APPENDIX_RE = re.compile(r"^\s*附\s*[:：]")
 _BULLET_RE = re.compile(r"^\s*[·•▪◦●＊*\-—]\s*(.*?)\s*$")
 
 
-def extract_subject(doc: Document) -> str:
+def extract_subject(doc: DocumentObject) -> str:
     """从第一个含"培训内容"字样的表格中提取主题。"""
     for table in doc.tables:
         for row in table.rows:
@@ -51,7 +54,7 @@ def extract_subject(doc: Document) -> str:
     return ""
 
 
-def _is_qa_header(row_cells: list[Any]) -> bool:
+def _is_qa_header(row_cells: Sequence[Any]) -> bool:
     """判断是否为问答记录表的表头行（含 文件编号+考题+答案）。"""
     texts = [c.text.strip() for c in row_cells]
     joined = " ".join(texts)
@@ -61,14 +64,14 @@ def _is_qa_header(row_cells: list[Any]) -> bool:
     return has_file and (has_question or has_answer)
 
 
-def _is_data_terminator(row_cells: list[Any]) -> bool:
+def _is_data_terminator(row_cells: Sequence[Any]) -> bool:
     """判断是否为题目数据区的结束行（出现"姓名"或空白行）。"""
     texts = [c.text.strip() for c in row_cells]
     joined = " ".join(texts)
     return "姓名" in joined or ("Name" in joined and "考核" in joined) or all(t == "" for t in texts)
 
 
-def extract_questions(doc: Document) -> list[dict[str, Any]]:
+def extract_questions(doc: DocumentObject) -> list[dict[str, Any]]:
     """从 docx 的所有表格中提取问答题目（表格式培训记录板式）。"""
     results: list[dict[str, Any]] = []
 
@@ -116,7 +119,7 @@ def extract_questions(doc: Document) -> list[dict[str, Any]]:
     return results
 
 
-def extract_paragraph_questions(doc: Document) -> list[dict[str, Any]]:
+def extract_paragraph_questions(doc: DocumentObject) -> list[dict[str, Any]]:
     """从段落式问答题库中提取题目（含 考点 与逐条答案要点）。"""
     questions: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
@@ -296,11 +299,11 @@ def _table_questions(rows: list[list[str]], *, allow_positional: bool = False) -
     return results
 
 
-def _table_rows_text(table) -> list[list[str]]:
+def _table_rows_text(table: Table) -> list[list[str]]:
     """表格每行的单元格文本（合并单元格去重）。"""
     rows: list[list[str]] = []
     for row in table.rows:
-        seen: set = set()
+        seen: set[Any] = set()
         cells: list[str] = []
         for cell in row.cells:
             if cell._tc in seen:
@@ -311,7 +314,7 @@ def _table_rows_text(table) -> list[list[str]]:
     return rows
 
 
-def extract_header_table_questions(doc: Document) -> list[dict[str, Any]]:
+def extract_header_table_questions(doc: DocumentObject) -> list[dict[str, Any]]:
     """带「题目/答案」表头的表（Word 里最常见的题目表写法）。"""
     for table in doc.tables:
         questions = _table_questions(_table_rows_text(table))
@@ -359,7 +362,7 @@ def _numbered_line_questions(lines: list[str]) -> list[dict[str, Any]]:
     return questions
 
 
-def extract_numbered_questions(doc: Document) -> list[dict[str, Any]]:
+def extract_numbered_questions(doc: DocumentObject) -> list[dict[str, Any]]:
     """段落里一行题一行答的写法（没按「问：/答（要点）：」题库格式写的文档）。"""
     return _numbered_line_questions([p.text for p in doc.paragraphs])
 

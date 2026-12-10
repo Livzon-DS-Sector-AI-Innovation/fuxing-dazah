@@ -13,7 +13,7 @@
 
 from datetime import date
 from io import BytesIO
-from typing import Any
+from typing import Any, TypedDict
 
 from docx import Document
 from docx.document import Document as DocumentObject
@@ -30,10 +30,22 @@ from app.modules.hr.template_utils import find_hr_template_bytes
 # 仓库默认模板：表头 5 行 + 1 行签到模板行 + 1 行培训师签字行
 HEADER_ROW_COUNT = 5
 
-_SHEET_PAYLOAD = dict(
-    training_date=date(2026, 1, 4), department="质量保证部（QA部）",
-    topic="内部程序——部门与岗位职责", training_method="自学",
-)
+
+class _SheetPayload(TypedDict):
+    """签到表导出入口共用的固定培训信息（逐键对应 TrainingSignInSheetInput 字段）。"""
+
+    training_date: date
+    department: str
+    topic: str
+    training_method: str
+
+
+_SHEET_PAYLOAD: _SheetPayload = {
+    "training_date": date(2026, 1, 4),
+    "department": "质量保证部（QA部）",
+    "topic": "内部程序——部门与岗位职责",
+    "training_method": "自学",
+}
 
 
 def _names(count: int) -> list[str]:

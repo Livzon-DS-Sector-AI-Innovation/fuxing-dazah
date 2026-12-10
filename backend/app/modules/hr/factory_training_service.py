@@ -718,7 +718,7 @@ async def sync_dept_records(
                     await session.execute(
                         select(FactoryTrainingDeptRecord).where(
                             FactoryTrainingDeptRecord.batch_id == str(batch.id),
-                            FactoryTrainingDeptRecord.is_deleted == True,  # noqa: E712
+                            FactoryTrainingDeptRecord.is_deleted.is_(True),
                         )
                     )
                 ).scalars().all()

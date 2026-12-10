@@ -13,10 +13,12 @@
 
 import logging
 import re
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, Request
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -25,6 +27,10 @@ from app.core.exceptions import ForbiddenException
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission, require_user
 from app.platform.permission.repository import PermissionRepository
+
+if TYPE_CHECKING:
+    # 仅类型标注用：避免模块加载期引入 HR 模型
+    from app.modules.hr.models import Employee, TrainingRosterProfile
 
 _perm_repo = PermissionRepository()
 _logger = logging.getLogger(__name__)
@@ -92,7 +98,7 @@ class HrAccessContext:
             return self.department
         return None
 
-    def ensure_can_access_employee(self, employee) -> None:
+    def ensure_can_access_employee(self, employee: "Employee") -> None:
         """校验单条员工记录是否在数据范围内，越界抛 403。"""
         if self.is_unrestricted:
             return
@@ -118,7 +124,11 @@ class HrAccessContext:
         elif dept != self.department:
             raise ForbiddenException("数据范围限制：仅可操作本部门记录")
 
-    def apply_list_scope(self, stmt, employee):
+    def apply_list_scope(
+        self,
+        stmt: Select[Any],
+        employee: "type[Employee] | type[TrainingRosterProfile]",
+    ) -> Select[Any]:
         """对关联了员工表的列表查询施加数据范围过滤。
 
         - all：原样返回（调用方可继续使用前端传入的 department 筛选参数）
@@ -134,7 +144,7 @@ class HrAccessContext:
             return stmt.where(employee.department.in_(self.scoped_departments))
         return stmt.where(employee.department == self.department)
 
-    def ensure_dept_writable(self, departments: list[str | None]) -> None:
+    def ensure_dept_writable(self, departments: Sequence[str | None]) -> None:
         """校验写入的部门是否在数据范围内，越界抛 403。
 
         - all：放行
@@ -180,7 +190,7 @@ async def check_sensitive_permission(
     return "hr:profile:sensitive" in perms
 
 
-def require_hr_access(*codes: str):
+def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccessContext]]:
     """组合依赖工厂：权限检查 + 数据范围解析。
 
     用法:
@@ -282,8 +292,11 @@ async def get_hr_scope(
 
 
 # ── 路径 → 权限码映射（用于自动权限校验） ──
-# 规则：key 是正则，匹配 URL 路径；value 是 method→权限码 或 直接权限码
-_HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
+# 规则：key 是正则，匹配 URL 路径；value 形态：
+#   权限码字符串 / method→权限码字典（值可为多授权码元组，任一命中即可）/
+#   多授权码元组 / None（不设权限码，仅参与 resource 推导）
+_HrPermRule = str | dict[str, str | tuple[str, ...]] | tuple[str, ...]
+_HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 员工档案
     (r"/employee-info-collections", {"GET": "hr:profile:read", "POST": "hr:profile:update"}),
     (r"/employee-info-collections/.*", "hr:profile:update"),
@@ -564,7 +577,7 @@ async def require_hr_basic(
     method = request.method
 
     # 在映射表中查找匹配的权限码
-    required_perm: str | None = None
+    required_perm: str | tuple[str, ...] | None = None
     matched = False
     for pattern, val in _HR_PATH_PERMISSIONS:
         if re.search(pattern, path):
@@ -591,3 +604,32 @@ async def require_hr_basic(
     if not any(p.startswith("hr:") for p in perms):
         raise ForbiddenException("无HR模块访问权限，请联系管理员分配角色")
     return user
+
+
+async def _ensure_ledger_employee_in_scope(
+    session: AsyncSession, hr_scope: HrAccessContext, employee_number: str,
+) -> None:
+    """按工号校验培训名单行的数据范围（self_only 按本人工号），越界抛 403。
+
+    人员口径 = 培训人员名单（体现/实际部门任一在授权范围内即可）。
+    """
+    if hr_scope.is_unrestricted:
+        return
+    if hr_scope.data_scope == "self_only":
+        if employee_number != hr_scope.employee_number:
+            raise ForbiddenException("数据范围限制：仅可访问本人记录")
+        return
+    if not hr_scope.scoped_departments:
+        raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
+    from sqlalchemy import text as _text
+    row = (await session.execute(
+        _text(
+            "SELECT department, actual_department FROM hr.training_roster_profiles "
+            "WHERE employee_number = :no AND is_deleted = false LIMIT 1"
+        ),
+        {"no": employee_number},
+    )).fetchone()
+    if row is None:
+        raise ForbiddenException("数据范围限制：无法确认该记录所属人员（不在培训名单中）")
+    if not any(d and d in hr_scope.scoped_departments for d in (row[0], row[1])):
+        raise ForbiddenException(f"数据范围限制：仅可操作授权部门记录（{row[0]}）")

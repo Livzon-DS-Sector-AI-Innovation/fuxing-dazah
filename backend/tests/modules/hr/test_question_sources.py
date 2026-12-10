@@ -6,14 +6,18 @@ AI 生成的题要不要存题库由前端决定，接口不强制。
 """
 
 import json
+from collections.abc import AsyncGenerator
 from io import BytesIO
+from typing import Any
 
 import pytest
 from docx import Document
+from httpx import AsyncClient, Response
 from openpyxl import Workbook
 
 from app.modules.hr import ai_exam_service
 from app.modules.hr import config as hr_config
+from app.modules.hr.ai_service import AiChatService
 from tests.modules.hr.conftest import _rand
 
 _EXAM = "/api/v1/hr/exam"
@@ -34,16 +38,18 @@ def _docx_bytes(lines: list[str] | None = None, table: list[list[str]] | None = 
     return buf.getvalue()
 
 
-def _xlsx_bytes(rows: list[list]) -> bytes:
+def _xlsx_bytes(rows: list[list[Any]]) -> bytes:
     workbook = Workbook()
+    ws = workbook.active
+    assert ws is not None
     for row in rows:
-        workbook.active.append(row)
+        ws.append(row)
     buf = BytesIO()
     workbook.save(buf)
     return buf.getvalue()
 
 
-async def _parse(client, filename: str, content: bytes):
+async def _parse(client: AsyncClient, filename: str, content: bytes) -> Response:
     return await client.post(
         f"{_EXAM}/parse-questions",
         files={"file": (filename, content, "application/octet-stream")},
@@ -51,7 +57,7 @@ async def _parse(client, filename: str, content: bytes):
 
 
 class TestParseQuestionFile:
-    async def test_docx_with_question_answer_header_table(self, client):
+    async def test_docx_with_question_answer_header_table(self, client: AsyncClient) -> None:
         """Word 里带「题目 / 参考答案」表头的表：按表头取列，分值也带出来。"""
         content = _docx_bytes(table=[
             ["序号", "题目\nQuestion", "参考答案\nAnswer", "分值"],
@@ -67,7 +73,7 @@ class TestParseQuestionFile:
         ]
         assert data["subject"] == "安全培训题"
 
-    async def test_docx_numbered_lines_skip_instructions(self, client):
+    async def test_docx_numbered_lines_skip_instructions(self, client: AsyncClient) -> None:
         """Word 里一行题一行答的写法：「1. 本题库共 2 题」这类使用说明不会被当成题目。"""
         content = _docx_bytes([
             "使用说明", "1. 本题库共 2 题，供培训现场口头问答使用。",
@@ -81,7 +87,7 @@ class TestParseQuestionFile:
             ("发现记录写错怎么办", "划线签名并注明日期"),
         ]
 
-    async def test_xlsx_header_table_passes_type_column(self, client):
+    async def test_xlsx_header_table_passes_type_column(self, client: AsyncClient) -> None:
         """Excel 题目表：按表头取列，「题型」列也带出来（后面前端/后端按它认单选、判断）。"""
         content = _xlsx_bytes([
             ["序号", "题型", "题目", "答案", "分数"],
@@ -96,7 +102,7 @@ class TestParseQuestionFile:
             ("判断", "SOP 可以随手改", "错误"),
         ]
 
-    async def test_xlsx_without_header_takes_first_two_columns(self, client):
+    async def test_xlsx_without_header_takes_first_two_columns(self, client: AsyncClient) -> None:
         """Excel 没写表头：按前两列是题目、答案，行首的序号列跳过。"""
         content = _xlsx_bytes([[1, "洁净区压差多少帕？", "≥10Pa", 10], [2, "更衣顺序？", "外→内"]])
         res = await _parse(client, "无表头.xlsx", content)
@@ -105,7 +111,7 @@ class TestParseQuestionFile:
             ("洁净区压差多少帕？", "≥10Pa", 10), ("更衣顺序？", "外→内", 10),
         ]
 
-    async def test_txt_one_line_question_one_line_answer(self, client):
+    async def test_txt_one_line_question_one_line_answer(self, client: AsyncClient) -> None:
         """Txt 一行题一行答：UTF-8、GBK 编码都认。"""
         res = await _parse(client, "偏差.txt", "1. 什么是偏差？\n答：偏离规定的情况\n2. 怎么处理\n答：上报".encode())
         assert res.status_code == 200, res.text
@@ -117,7 +123,7 @@ class TestParseQuestionFile:
         assert res2.status_code == 200, res2.text
         assert res2.json()["data"]["questions"][0]["answer"] == "偏离规定的情况"
 
-    async def test_rejects_unsupported_format_and_files_without_questions(self, client):
+    async def test_rejects_unsupported_format_and_files_without_questions(self, client: AsyncClient) -> None:
         """不支持的格式、识别不出题目的文件都返回 400 并说明原因；没传文件 400。"""
         res = await _parse(client, "题目.pdf", b"%PDF-1.4")
         assert res.status_code == 400 and "仅支持" in res.json()["message"]
@@ -129,7 +135,7 @@ class TestParseQuestionFile:
         assert res3.status_code in (400, 422)
 
 
-def _valid_exam_result(marker: str = "") -> dict:
+def _valid_exam_result(marker: str = "") -> dict[str, Any]:
     """假的 AI 返回；marker 拼进题干，断言题库里有没有这道题时不会被共享库的真实题目干扰。"""
     return {
         "choice_questions": [{
@@ -149,11 +155,13 @@ def ai_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestAiQuestionsWithoutMaterial:
-    async def test_qa_by_topic_sends_subject_to_ai(self, client, ai_key, monkeypatch):
+    async def test_qa_by_topic_sends_subject_to_ai(self, client: AsyncClient, ai_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
         """不上传材料、只给培训主题：按主题让 AI 出简短问答，提示词里带着主题、说明没有材料。"""
-        captured: dict = {}
+        captured: dict[str, Any] = {}
 
-        async def fake_stream_chat(self, messages, **kwargs):
+        async def fake_stream_chat(
+            self: AiChatService, messages: list[dict[str, str]], **kwargs: object,
+        ) -> AsyncGenerator[dict[str, str], None]:
             captured["prompt"] = messages[0]["content"]
             yield {"type": "content", "text": json.dumps({"title": "廉洁", "questions": [
                 {"type": "问答", "question": "收受供应商礼品怎么办？", "answer": "婉拒并上报", "score": 10},
@@ -166,11 +174,13 @@ class TestAiQuestionsWithoutMaterial:
         assert "廉洁从业培训" in captured["prompt"]
         assert "没有培训材料" in captured["prompt"]
 
-    async def test_qa_with_material_still_sends_it(self, client, ai_key, monkeypatch):
+    async def test_qa_with_material_still_sends_it(self, client: AsyncClient, ai_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
         """上传了培训材料：提示词里带的是材料内容（原有行为不变）。"""
-        captured: dict = {}
+        captured: dict[str, Any] = {}
 
-        async def fake_stream_chat(self, messages, **kwargs):
+        async def fake_stream_chat(
+            self: AiChatService, messages: list[dict[str, str]], **kwargs: object,
+        ) -> AsyncGenerator[dict[str, str], None]:
             captured["prompt"] = messages[0]["content"]
             yield {"type": "content", "text": json.dumps({"questions": [
                 {"type": "问答", "question": "问？", "answer": "答", "score": 10},
@@ -185,7 +195,7 @@ class TestAiQuestionsWithoutMaterial:
         assert res.status_code == 200, res.text
         assert "操作人员必须经培训合格后上岗" in captured["prompt"]
 
-    async def test_qa_by_topic_needs_subject_and_ai_key(self, client, monkeypatch):
+    async def test_qa_by_topic_needs_subject_and_ai_key(self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
         """既没材料又没主题 → 400；服务器没配 AI 密钥 → 400 说明原因，不报 500。"""
         res = await client.post(f"{_EXAM}/generate-qa", data={"question_count": "3"})
         assert res.status_code == 400 and "培训主题" in res.json()["message"]
@@ -194,10 +204,10 @@ class TestAiQuestionsWithoutMaterial:
         res2 = await client.post(f"{_EXAM}/generate-qa", data={"subject": "廉洁培训"})
         assert res2.status_code == 400 and "HR_AI_API_KEY" in res2.json()["message"]
 
-    async def test_exam_by_topic_without_saving_to_bank(self, client, ai_key, monkeypatch):
+    async def test_exam_by_topic_without_saving_to_bank(self, client: AsyncClient, ai_key: None, monkeypatch: pytest.MonkeyPatch) -> None:
         """按主题出笔试题（单选/判断）：save_to_bank=false 时只返回题目，题库里不多出题目。"""
         async def fake_call_json(prompt: str, system_prompt: str | None = None,
-                                 model: str | None = None, api_key: str | None = None) -> dict:
+                                 model: str | None = None, api_key: str | None = None) -> dict[str, Any]:
             assert "数据完整性培训" in prompt and "培训主题" in prompt
             return _valid_exam_result(marker)
 
@@ -216,20 +226,20 @@ class TestAiQuestionsWithoutMaterial:
         assert bank.json()["data"] == []
 
     async def test_exam_needs_a_question_type_and_has_no_local_fallback_by_topic(
-        self, client, ai_key, monkeypatch
-    ):
+        self, client: AsyncClient, ai_key: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """题型题数全是 0 → 400；只给主题时 AI 出不了题就直接报错（没有材料没法本地规则兜底）。"""
         res = await client.post(f"{_EXAM}/generate", data={"subject": "培训", "choice_count": "0", "true_false_count": "0"})
         assert res.status_code == 400 and "题数" in res.json()["message"]
 
-        async def broken_call_json(*args: object, **kwargs: object) -> dict:
+        async def broken_call_json(*args: object, **kwargs: object) -> dict[str, Any]:
             raise RuntimeError("LLM unavailable")
 
         monkeypatch.setattr("app.modules.hr.ai_service.AiChatService.call_json", broken_call_json)
         res2 = await client.post(f"{_EXAM}/generate", data={"subject": "培训", "choice_count": "1"})
         assert res2.status_code == 400 and "AI 出题失败" in res2.json()["message"]
 
-    async def test_service_topic_mode_without_key_raises(self, monkeypatch: pytest.MonkeyPatch):
+    async def test_service_topic_mode_without_key_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """服务层：没配密钥时按主题出题报「未配置」；传了空文件仍是「未检测到文本内容」（原有口径）。"""
         monkeypatch.setattr(hr_config, "HR_AI_API_KEY", "")
         with pytest.raises(ValueError, match="未配置 HR_AI_API_KEY"):
@@ -239,7 +249,7 @@ class TestAiQuestionsWithoutMaterial:
 
 
 class TestSyncToBank:
-    async def test_empty_file_no_stores_subject_and_dedupes(self, client):
+    async def test_empty_file_no_stores_subject_and_dedupes(self, client: AsyncClient) -> None:
         """年度计划这类没有 SOP 编号的培训：file_no 传空串 → 不设编号、按主题归类；重复同步不重复入库。"""
         subject = _rand("归类主题")
         questions = [{"question": f"{subject} 第一步做什么？", "answer": "上报", "score": 10}]
@@ -257,7 +267,7 @@ class TestSyncToBank:
         rows = bank.json()["data"]
         assert len(rows) == 1 and rows[0]["file_no"] is None and rows[0]["source"] == "AI生成"
 
-    async def test_missing_file_no_key_keeps_subject_as_number(self, client):
+    async def test_missing_file_no_key_keeps_subject_as_number(self, client: AsyncClient) -> None:
         """老写法（AI 出题页）：不传 file_no 这个键时拿主题当编号，行为不变。"""
         subject = _rand("旧写法主题")
         res = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
@@ -267,7 +277,7 @@ class TestSyncToBank:
         bank = await client.get("/api/v1/hr/question-bank", params={"file_no": subject})
         assert bank.json()["data"][0]["file_no"] == subject
 
-    async def test_source_and_file_no_are_stored_as_given(self, client):
+    async def test_source_and_file_no_are_stored_as_given(self, client: AsyncClient) -> None:
         """选题弹窗存题库：带了文件编号和来源（上传 / 手工录入）的题，题库里照实记，按编号搜得到。"""
         number = _rand("ZZ-SOP")
         subject = _rand("带编号的培训")
@@ -287,7 +297,7 @@ class TestSyncToBank:
         by_subject = await client.get("/api/v1/hr/question-bank", params={"keyword": subject})
         assert {row["file_no"] for row in by_subject.json()["data"]} == {number}
 
-    async def test_unknown_source_falls_back_to_ai(self, client):
+    async def test_unknown_source_falls_back_to_ai(self, client: AsyncClient) -> None:
         """来源没传或传了不认识的值：按 AI 生成记（AI 出题页的老写法不传来源，行为不变）。"""
         subject = _rand("来源兜底")
         for payload in ({"subject": subject}, {"subject": subject, "source": "随便写的"}):

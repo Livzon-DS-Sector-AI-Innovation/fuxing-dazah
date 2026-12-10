@@ -363,6 +363,7 @@ async def build_level1_documents(
         )
     if not batch.level1_date:
         raise AppException(status_code=422, message="请先填写一级培训日期，再生成一级培训材料")
+    level1_date = batch.level1_date
     rows = await batch_trainees(session, batch)
     names = [str(row.get("name") or "").strip() for row in rows]
     names = [name for name in names if name]
@@ -393,7 +394,7 @@ async def build_level1_documents(
         lambda tb: generate_training_notification(
             TrainingNotificationInput(
                 department=LEVEL1_DEPARTMENT,
-                training_date=batch.level1_date,
+                training_date=level1_date,
                 subject=batch.subject,
                 trainer=(trainer or "")[:64] or None,
                 training_method=(training_method or "")[:32] or None,
@@ -402,7 +403,7 @@ async def build_level1_documents(
                 trainee_names=names,
                 trainee_target=trainee_target,
                 issuer_department=LEVEL1_DEPARTMENT,
-                issue_date=batch.level1_date,
+                issue_date=level1_date,
                 # 一级合成名单本身不含病假/产假
                 sick_count=0,
                 maternity_count=0,
@@ -416,7 +417,7 @@ async def build_level1_documents(
         "training_signin_sheet",
         lambda tb: generate_training_sign_in_sheet(
             TrainingSignInSheetInput(
-                training_date=batch.level1_date,
+                training_date=level1_date,
                 department=LEVEL1_DEPARTMENT,
                 training_subject=(batch.subject or "")[:128],
                 topic=batch.subject,

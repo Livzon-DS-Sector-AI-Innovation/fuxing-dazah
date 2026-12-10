@@ -20,6 +20,7 @@ from app.modules.hr.employee_sync.service import (
 from app.modules.hr.models import TrainingRosterProfile
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.support import scoped_override
 
 
 async def _write_ready_config(db_session: AsyncSession) -> None:
@@ -31,22 +32,10 @@ async def _write_ready_config(db_session: AsyncSession) -> None:
     await db_session.flush()
 
 
-def _scoped(test_user, departments: frozenset[str]):
-    async def _override() -> HrAccessContext:
-        return HrAccessContext(
-            user=test_user,
-            data_scope="department",
-            department=next(iter(departments)) if departments else None,
-            employee_number=test_user.employee_no,
-            scoped_departments=departments,
-        )
-    return _override
-
-
 # ─── 配置读写 ───
 
 
-async def test_get_config_defaults_to_disabled(client: AsyncClient):
+async def test_get_config_defaults_to_disabled(client: AsyncClient) -> None:
     """conftest autouse 已把同步写为未启用：读取返回 enabled=false。"""
     res = await client.get("/api/v1/hr/employee-sync/config")
     assert res.status_code == 200, res.text
@@ -55,7 +44,7 @@ async def test_get_config_defaults_to_disabled(client: AsyncClient):
     assert data["is_ready"] is False
 
 
-async def test_save_config_requires_binding_before_enable(client: AsyncClient):
+async def test_save_config_requires_binding_before_enable(client: AsyncClient) -> None:
     """启用但未绑定 token/table → 400。"""
     res = await client.put("/api/v1/hr/employee-sync/config", json={
         "enabled": True, "app_token": "", "source_table_id": "",
@@ -66,7 +55,7 @@ async def test_save_config_requires_binding_before_enable(client: AsyncClient):
 
 async def test_save_config_validates_connectivity_and_columns(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """保存配置：连通性校验 + 列匹配报告；容忍粘贴完整链接。"""
     with (
         patch(
@@ -105,7 +94,7 @@ async def test_save_config_validates_connectivity_and_columns(
     assert cfg_now.json()["data"]["is_ready"] is True
 
 
-async def test_save_config_unknown_table_rejected(client: AsyncClient):
+async def test_save_config_unknown_table_rejected(client: AsyncClient) -> None:
     """绑定的 table_id 不在 Base 中 → 400 且列出可用数据表。"""
     with patch(
         "app.modules.hr.employee_sync.bitable_client.list_tables",
@@ -122,14 +111,14 @@ async def test_save_config_unknown_table_rejected(client: AsyncClient):
 # ─── 手动同步 ───
 
 
-async def test_sync_not_ready_returns_400(client: AsyncClient):
+async def test_sync_not_ready_returns_400(client: AsyncClient) -> None:
     """未启用/未绑定完整时手动同步 → 400。"""
     res = await client.post("/api/v1/hr/employee-sync/sync")
     assert res.status_code == 400
     assert "绑定" in res.json()["message"]
 
 
-async def test_sync_returns_stats(db_session: AsyncSession, client: AsyncClient):
+async def test_sync_returns_stats(db_session: AsyncSession, client: AsyncClient) -> None:
     """配置就绪时手动同步返回对账统计。"""
     await _write_ready_config(db_session)
     with patch.object(
@@ -142,7 +131,7 @@ async def test_sync_returns_stats(db_session: AsyncSession, client: AsyncClient)
     assert res.json()["data"]["total"] == 3
 
 
-async def test_sync_conflict_returns_409(db_session: AsyncSession, client: AsyncClient):
+async def test_sync_conflict_returns_409(db_session: AsyncSession, client: AsyncClient) -> None:
     """并发同步（锁被占）→ 409。"""
     await _write_ready_config(db_session)
     with patch.object(
@@ -167,8 +156,8 @@ async def _add_roster(db_session: AsyncSession, department: str) -> TrainingRost
 
 
 async def test_training_roster_filters_and_meta(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """部门筛选/数据范围过滤 + meta.scoped_departments 标识受限范围。"""
     dept_a, dept_b = _rand("名单A部"), _rand("名单B部")
     pa = await _add_roster(db_session, dept_a)
@@ -184,7 +173,7 @@ async def test_training_roster_filters_and_meta(
     assert res.json()["meta"]["scoped_departments"] is None
 
     # 受限：只看授权部门，meta 带授权部门列表
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({dept_a}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({dept_a}))
     try:
         scoped = await client.get("/api/v1/hr/employee-sync/training-roster")
         assert scoped.status_code == 200, scoped.text
@@ -196,7 +185,7 @@ async def test_training_roster_filters_and_meta(
 
 async def test_training_roster_keyword_search(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """关键字按姓名/工号模糊匹配。"""
     dept = _rand("搜索部")
     profile = await _add_roster(db_session, dept)
@@ -209,8 +198,8 @@ async def test_training_roster_keyword_search(
 
 
 async def test_update_roster_entry_lifecycle(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """编辑白名单字段成功；未知工号 404；受限范围外 403。"""
     dept = _rand("编辑部")
     profile = await _add_roster(db_session, dept)
@@ -230,7 +219,7 @@ async def test_update_roster_entry_lifecycle(
     )
     assert unknown.status_code == 404
 
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({"别的部门"}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({"别的部门"}))
     try:
         forbidden = await client.put(
             f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}",
@@ -243,7 +232,7 @@ async def test_update_roster_entry_lifecycle(
 
 async def test_update_roster_entry_tolerates_preexisting_empty_required_fields(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """测试目标：名单里非空列（姓名/体现部门/职位）本来就是空的人（进名单时档案缺职位，
     同步兜底写的是空串，如未分类人员），编辑弹窗整行回传时这些字段是 null——
     只改体现部门必须能保存，不能被「职位不能为空」拦下。"""
@@ -268,7 +257,7 @@ async def test_update_roster_entry_tolerates_preexisting_empty_required_fields(
 
 async def test_update_roster_entry_rejects_clearing_required_fields(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """测试目标：有意把有值的非空列清空仍然要拦成 400 并带上字段名，且整笔更新不落库
     （不能体现部门改了、职位被清空各存一半）。"""
     dept = _rand("清空部")

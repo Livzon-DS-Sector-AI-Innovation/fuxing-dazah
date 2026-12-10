@@ -9,41 +9,17 @@ from datetime import date, datetime
 from io import BytesIO
 
 from docx import Document
-from pydantic import BaseModel
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import clear_unused_markers, replace_markers
+from app.modules.hr.schemas.training import (
+    TrainingNotificationInput as _SchemasTrainingNotificationInput,
+)
 from app.modules.hr.template_utils import find_hr_template_bytes
 
-
-class TrainingNotificationInput(BaseModel):
-    department: str
-    training_date: date
-    subject: str
-    training_time_start: str | None = None
-    training_time_end: str | None = None
-    face_to_face_time_start: str | None = None
-    face_to_face_time_end: str | None = None
-    self_study_time_start: str | None = None
-    self_study_time_end: str | None = None
-    face_date: date | None = None
-    self_study_date: date | None = None
-    time_slots: list[dict] | None = None
-    location: str | None = None
-    trainer: str | None = None
-    training_method: str | None = None
-    assessment_method: str | None = None
-    content: str | None = None
-    trainee_names: list[str] = []
-    sick_count: int | None = None
-    maternity_count: int | None = None
-    trainee_group: str | None = None
-    omit_leave_note: bool = False
-    issuer_department: str | None = None
-    issue_date: date | None = None
-    # 培训对象全文：提供时原样写入，不再按「部门 + 群体词」拼、不附人数和病产假
-    # （厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）
-    trainee_target: str | None = None
+# 入参模型与路由层（schemas.training）共用同一个类：此前本模块另有一份同名定义，
+# 路由传入的实例类型对不上。字段是该类的子集，生成器读取的字段全部存在。
+TrainingNotificationInput = _SchemasTrainingNotificationInput
 
 
 def _compute_hours(start: str | None, end: str | None) -> str:
@@ -96,7 +72,7 @@ def _compute_date_and_hours(data: TrainingNotificationInput) -> tuple[str, str]:
     """培训日期与时段文本、课时文本（多时段优先，否则回退旧字段）。"""
     if data.time_slots:
         slot_parts = []
-        total_minutes = 0
+        total_minutes: float = 0
         for s in data.time_slots:
             d = s.get("date", "")
             t_start = s.get("start", "")

@@ -4,12 +4,16 @@ import json
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.hr.models import SopTrainingEntry
 
 
 class TestSopRegisterFlow:
     @pytest.mark.asyncio
-    async def test_create_record_is_draft_and_submit_creates_entries(self, db_session, client):
+    async def test_create_record_is_draft_and_submit_creates_entries(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """登记先保存草稿；点「提交/通知」后自动为各涉及部门生成二级表记录"""
         res = await client.post("/api/v1/hr/sop-training-records", json={
             "year": "2026",
@@ -49,7 +53,7 @@ class TestSopRegisterFlow:
         assert hit["status"] == "已提交"
 
     @pytest.mark.asyncio
-    async def test_update_record_syncs_entries(self, db_session, client):
+    async def test_update_record_syncs_entries(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """编辑涉及部门 → 新增缺失部门、移除未生成材料的已取消部门"""
         from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
         r = SopTrainingRecord(
@@ -74,9 +78,11 @@ class TestSopRegisterFlow:
         )).scalar()
         assert deleted == 1
 
-    async def _make_generation_entry(self, db_session, department: str, classification: str | None = None):
+    async def _make_generation_entry(
+        self, db_session: AsyncSession, department: str, classification: str | None = None
+    ) -> SopTrainingEntry:
         """造一条可直接生成材料的二级表记录（登记记录 + 分类人员）。"""
-        from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
+        from app.modules.hr.models import SopTrainingRecord
         rec = SopTrainingRecord(
             year="2026", file_name=f"生成即完成{uuid4().hex[:8]}", file_no=f"SOP-GEN-{uuid4().hex[:8]}",
             involved_departments=json.dumps([department]), status="已提交",
@@ -93,7 +99,7 @@ class TestSopRegisterFlow:
         return e
 
     @pytest.mark.asyncio
-    async def test_generation_marks_status_and_trainer(self, db_session, client):
+    async def test_generation_marks_status_and_trainer(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """生成材料即完成：状态置已生成，自动带出该部门当前培训师"""
         from app.modules.hr.models import DeptTrainingPersonnel
         db_session.add(DeptTrainingPersonnel(
@@ -109,7 +115,7 @@ class TestSopRegisterFlow:
         assert e.trainer == "张培训师"
 
     @pytest.mark.asyncio
-    async def test_batch_generation_marks_each_department(self, db_session, client):
+    async def test_batch_generation_marks_each_department(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """勾选多条一起生成：每条自动带出本部门当前培训师并置已生成"""
         from app.modules.hr.models import DeptTrainingPersonnel
         db_session.add(DeptTrainingPersonnel(
@@ -130,7 +136,7 @@ class TestSopRegisterFlow:
         assert e3.status == "待生成"
 
     @pytest.mark.asyncio
-    async def test_generation_auto_links_classification_tags(self, db_session, client):
+    async def test_generation_auto_links_classification_tags(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """生成材料自动关联分类：涉及人员写入员工标签（幂等）。"""
         from app.modules.hr.models import EmployeeTag
 
@@ -159,7 +165,7 @@ class TestSopRegisterFlow:
         assert len(tags2) == len(tags)
 
     @pytest.mark.asyncio
-    async def test_update_entry_complete_time(self, db_session, client):
+    async def test_update_entry_complete_time(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """二级表填写完成时间/课时"""
         from app.modules.hr.models import SopTrainingEntry
         e = SopTrainingEntry(record_id=None, department="甲部门")
@@ -175,7 +181,7 @@ class TestSopRegisterFlow:
         assert e.classification == "新员工"
 
     @pytest.mark.asyncio
-    async def test_classifications_and_personnel(self, db_session, client):
+    async def test_classifications_and_personnel(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """分类选项 + 按分类拉取人员（选项 = 当前用户的清单 ∪ 标签；人员跨部门联动）"""
         from datetime import date as _date
 
@@ -240,7 +246,7 @@ class TestSopRegisterFlow:
         assert len(people3) == 2
 
     @pytest.mark.asyncio
-    async def test_dept_trainers_lookup(self, db_session, client):
+    async def test_dept_trainers_lookup(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """选择涉及部门 → 自动关联各对应部门一级培训师（被培训人员）"""
         from app.modules.hr.models import DeptTrainingPersonnel
         dept_a = f"部门{uuid4().hex[:6]}"
@@ -256,7 +262,7 @@ class TestSopRegisterFlow:
         assert data[1] == {"department": dept_b, "trainer": None}
 
     @pytest.mark.asyncio
-    async def test_export_records_xlsx(self, db_session, client):
+    async def test_export_records_xlsx(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """导出登记表（对齐模板版式）"""
         from app.modules.hr.models import SopTrainingRecord
         db_session.add(SopTrainingRecord(
@@ -281,8 +287,8 @@ def _rand(prefix: str = "") -> str:
 
 
 class TestMaterialsHelpers:
-    async def test_query_leave_counts(self, db_session):
-
+    async def test_query_leave_counts(self, db_session: AsyncSession) -> None:
+        """病产假人数按体现部门统计：实际部门在本部门、体现部门在别处的人不算进来。"""
         from app.modules.hr import models as hr_models
         from app.modules.hr.sop_training_routes import _query_leave_counts
 
@@ -305,7 +311,8 @@ class TestMaterialsHelpers:
         assert sick == 1
         assert maternity == 1
 
-    async def test_lookup_exam_questions_by_file_no(self, db_session):
+    async def test_lookup_exam_questions_by_file_no(self, db_session: AsyncSession) -> None:
+        """组卷按文件编号查题库：只取本文件编号的题，别的编号（OTHER）不混进来。"""
         from app.modules.hr import models as hr_models
         from app.modules.hr.sop_training_routes import _lookup_exam_questions
 
@@ -318,7 +325,8 @@ class TestMaterialsHelpers:
         assert len(questions) == 1
         assert questions[0]["question"] == "题目一"
 
-    def test_generate_exam_docx(self):
+    def test_generate_exam_docx(self) -> None:
+        """组卷生成器对给定题目产出一个非空的 docx（zip 签名完整）。"""
         from app.modules.hr.sop_training_routes import _generate_exam_docx
 
         buf = _generate_exam_docx("测试主题", [
@@ -329,7 +337,7 @@ class TestMaterialsHelpers:
         # docx zip 签名
         assert content[:2] == b"PK"
 
-    async def test_entry_personnel_excludes_leave(self, db_session):
+    async def test_entry_personnel_excludes_leave(self, db_session: AsyncSession) -> None:
         """二级表分类人员拉取：排除病假/产假；跨部门联动带出，受限用户只看授权部门。"""
         from app.modules.hr import models as hr_models
         from app.modules.hr.deps import HrAccessContext
@@ -374,26 +382,26 @@ class TestMaterialsHelpers:
         res = await sop_entry_personnel(
             classification=[tag], session=db_session, hr_scope=_scope("all", frozenset()),
         )
-        names = [row["name"] for row in json.loads(res.body)["data"]]
+        names = [row["name"] for row in json.loads(bytes(res.body))["data"]]
         assert set(names) == {"正常甲", "他部丁"}
 
         res = await sop_entry_classifications(session=db_session, hr_scope=_scope("all", frozenset()))
-        counts = {row["tag_name"]: row["count"] for row in json.loads(res.body)["data"]}
+        counts = {row["tag_name"]: row["count"] for row in json.loads(bytes(res.body))["data"]}
         assert counts.get(tag) == 2
 
         # 受限用户：只返回授权部门内的人员
         res = await sop_entry_personnel(
             classification=[tag], session=db_session, hr_scope=_scope("department", frozenset({dept})),
         )
-        names = [row["name"] for row in json.loads(res.body)["data"]]
+        names = [row["name"] for row in json.loads(bytes(res.body))["data"]]
         assert names == ["正常甲"]
 
         res = await sop_entry_classifications(session=db_session, hr_scope=_scope("department", frozenset({dept})))
-        counts = {row["tag_name"]: row["count"] for row in json.loads(res.body)["data"]}
+        counts = {row["tag_name"]: row["count"] for row in json.loads(bytes(res.body))["data"]}
         assert counts.get(tag) == 1
 
     @pytest.mark.asyncio
-    async def test_entry_multi_classification_and_tags(self, db_session, client):
+    async def test_entry_multi_classification_and_tags(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """分类多选：PUT 以「；」连接存储（去重/清洗）；生成打标每人写全部所选分类标签。"""
         from app.modules.hr.models import SopTrainingEntry
         from app.modules.hr.sop_training_routes import _link_classification_tags
@@ -428,7 +436,7 @@ class TestDeptTrainerLookup:
     """部门一级培训师查找链：配置表优先，内训师台账兜底（is_level1 取值口径统一）。"""
 
     @pytest.mark.asyncio
-    async def test_lookup_prefers_config_table(self, db_session):
+    async def test_lookup_prefers_config_table(self, db_session: AsyncSession) -> None:
         """配置表有值时优先返回，不看内训师台账。"""
         from app.modules.hr.models import DeptTrainingPersonnel, HrTrainer
         from app.modules.hr.sop_training_routes import _lookup_level1_trainer
@@ -439,7 +447,7 @@ class TestDeptTrainerLookup:
         assert await _lookup_level1_trainer(db_session, "甲部门") == "张培训师"
 
     @pytest.mark.asyncio
-    async def test_lookup_falls_back_to_trainers_ledger(self, db_session):
+    async def test_lookup_falls_back_to_trainers_ledger(self, db_session: AsyncSession) -> None:
         """配置表未配置 → 兜底取内训师台账 is_level1=一级培训师（页面新增口径）的行。"""
         from app.modules.hr.models import HrTrainer
         from app.modules.hr.sop_training_routes import _lookup_level1_trainer
@@ -449,7 +457,7 @@ class TestDeptTrainerLookup:
         assert await _lookup_level1_trainer(db_session, "乙部门") == "王讲师"
 
     @pytest.mark.asyncio
-    async def test_lookup_fallback_matches_legacy_yes_value(self, db_session):
+    async def test_lookup_fallback_matches_legacy_yes_value(self, db_session: AsyncSession) -> None:
         """历史存量 is_level1=是 仍可兜底命中。"""
         from app.modules.hr.models import HrTrainer
         from app.modules.hr.sop_training_routes import _lookup_level1_trainer
@@ -458,7 +466,7 @@ class TestDeptTrainerLookup:
         assert await _lookup_level1_trainer(db_session, "乙部门") == "陈讲师"
 
     @pytest.mark.asyncio
-    async def test_lookup_empty_when_nothing_configured(self, db_session):
+    async def test_lookup_empty_when_nothing_configured(self, db_session: AsyncSession) -> None:
         """两级都无数据 → 返回 None（不阻塞登记）。"""
         from app.modules.hr.sop_training_routes import _lookup_level1_trainer
         assert await _lookup_level1_trainer(db_session, "无配置部门") is None
@@ -468,7 +476,8 @@ class TestTrainerUploadLevel1Normalization:
     """上传内训师 Excel 时 is_level1 取值归一化到页面口径（一级培训师 / -）。"""
 
     @pytest.mark.asyncio
-    async def test_upload_normalizes_is_level1_values(self, db_session):
+    async def test_upload_normalizes_is_level1_values(self, db_session: AsyncSession) -> None:
+        """上传内训师 Excel 时「是/false」等写法归一化成页面口径（一级培训师 / -）后落库。"""
         import io
 
         from openpyxl import Workbook
@@ -478,6 +487,7 @@ class TestTrainerUploadLevel1Normalization:
 
         wb = Workbook()
         ws = wb.active
+        assert ws is not None
         ws.append(["姓名", "部门", "是否一级培训师"])
         ws.append(["归一甲", "甲部门", "是"])
         ws.append(["归一乙", "乙部门", "false"])

@@ -4,11 +4,13 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class TestQaScoreSync:
     @pytest.mark.asyncio
-    async def test_save_scores_creates_score_row(self, db_session, client):
+    async def test_save_scores_creates_score_row(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """保存 QA 成绩 → 生成成绩行并计算等级"""
         from app.modules.hr.models import QaAssessment
 
@@ -40,7 +42,7 @@ class TestQaScoreSync:
         assert row[2] == date(2026, 7, 29)
 
     @pytest.mark.asyncio
-    async def test_sync_ledger_upsert(self, db_session):
+    async def test_sync_ledger_upsert(self, db_session: AsyncSession) -> None:
         """同步台账：已存在则 UPDATE，不存在则 INSERT"""
         from sqlalchemy import text
 

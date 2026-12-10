@@ -1,12 +1,12 @@
-"""HR 门禁路由覆盖 + 部门重名巡检。
+"""HR 门禁路由覆盖 + 部门重名检测。
 
 1. 挂载的每个 HR 路由都必须能命中 _HR_PATH_PERMISSIONS 的某条映射，
    新增端点忘登记会直接 fail 本测试（防 fail-open 兜底被滥用）。
-2. 部门名全局唯一是按名字匹配数据范围的前提（见 hr/deps.py 注释），
-   出现重名时 WARN 不 fail——修复方式是数据侧改名消歧。
+2. 部门名全局唯一是按名字匹配数据范围的前提（见 hr/deps.py 注释）。
+   这里验证检测查询本身有效；生产环境对存量数据只 WARN 不 fail——
+   重名属数据问题，修复方式是数据侧改名消歧，不阻塞测试与部署。
 """
 
-import logging
 import re
 
 from fastapi.routing import APIRoute
@@ -16,8 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.main import app
 from app.modules.hr.deps import _HR_PATH_PERMISSIONS
 from app.modules.hr.models import HrDepartment
-
-logger = logging.getLogger(__name__)
+from tests.modules.hr.conftest import _rand
 
 
 def _materialize(path: str) -> str:
@@ -26,6 +25,7 @@ def _materialize(path: str) -> str:
 
 
 def test_all_hr_routes_have_permission_mapping() -> None:
+    """挂载的每个 HR 路由都登记了权限映射：未登记的路由会被 fail-open 放行。"""
     hr_routes = [
         r for r in app.routes
         if isinstance(r, APIRoute) and r.path.startswith("/api/v1/hr")
@@ -45,7 +45,7 @@ def test_all_hr_routes_have_permission_mapping() -> None:
     )
 
 
-def _first_match_permission(path: str, method: str):
+def _first_match_permission(path: str, method: str) -> str | tuple[str, ...] | None:
     """复刻 require_hr_basic 的取码逻辑：首条命中的映射决定权限码（子串匹配、命中即止）。"""
     for pattern, val in _HR_PATH_PERMISSIONS:
         if re.search(pattern, path):
@@ -93,18 +93,33 @@ def test_nested_routes_get_their_own_permission() -> None:
     assert not wrong, "以下路由首条命中的权限码不对：\n" + "\n".join(wrong)
 
 
-async def test_no_duplicate_department_names(db_session: AsyncSession) -> None:
-    """部门重名巡检：数据范围按部门名匹配的前提。"""
+async def _duplicate_department_names(db_session: AsyncSession) -> set[str]:
+    """重名检测查询：返回存在多条未删记录的部门名集合（巡检与测试同一口径）。"""
     result = await db_session.execute(
         select(HrDepartment.name, func.count())
         .where(HrDepartment.is_deleted == False)  # noqa: E712
         .group_by(HrDepartment.name)
         .having(func.count() > 1)
     )
-    duplicates = result.all()
-    if duplicates:
-        # WARN 不 fail：重名属数据问题，修复走数据侧改名消歧
-        logger.warning(
-            "hr.departments 存在重名部门（数据范围按名字匹配会产生跨部门越权）: %s",
-            [name for name, _ in duplicates],
-        )
+    return {name for name, _count in result.all()}
+
+
+async def test_duplicate_department_detection_finds_seeded_duplicates(
+    db_session: AsyncSession,
+) -> None:
+    """重名检测查询真的能查出同名部门（数据范围按部门名匹配的前提）。
+
+    原用例只对共享库跑巡检、查到重名也只 WARN 不 assert——永远不可能失败，
+    等于没测。现改为在回滚事务里种两个同名部门，断言检测查询能查到它们。
+    生产环境「巡检不 fail」的意图保留：存量重名只告警、由数据侧改名消歧，
+    不作为测试/部署的阻塞项，因此不断言共享库本身无重名。
+    """
+    name = _rand("重名部门")
+    db_session.add_all([
+        HrDepartment(name=name, code=_rand("CODE")),
+        HrDepartment(name=name, code=_rand("CODE")),
+    ])
+    await db_session.flush()
+
+    duplicates = await _duplicate_department_names(db_session)
+    assert name in duplicates

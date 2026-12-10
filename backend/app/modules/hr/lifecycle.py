@@ -41,20 +41,20 @@ class HrExtension(ModuleExtension):
     code = "hr"
 
     def register(self, host: ModuleHost) -> None:
-        from app.modules.hr.employee_info_collection_service import (
-            register_feishu_callbacks as register_eic_callbacks,
-        )
         from app.modules.hr.employee_sync.scheduled import EMPLOYEE_SYNC_TASK
-        from app.modules.hr.interview_score_service import (
-            register_feishu_callbacks as register_iv_score_callbacks,
-        )
         from app.modules.hr.offboarding.scheduled import (
             register_offboarding_tasks,
         )
-        from app.modules.hr.probation_service import (
+        from app.modules.hr.reminder import register_reminder_tasks
+        from app.modules.hr.service.employee_info_collection import (
+            register_feishu_callbacks as register_eic_callbacks,
+        )
+        from app.modules.hr.service.interview_score import (
+            register_feishu_callbacks as register_iv_score_callbacks,
+        )
+        from app.modules.hr.service.probation import (
             register_feishu_callbacks as register_probation_callbacks,
         )
-        from app.modules.hr.reminder import register_reminder_tasks
         from app.modules.hr.title_review.bitable_handler import (
             register_feishu_callbacks as register_hr_feishu_callbacks,
         )

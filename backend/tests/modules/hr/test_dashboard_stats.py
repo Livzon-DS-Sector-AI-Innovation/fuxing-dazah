@@ -4,7 +4,8 @@
 不限权范围只断言结构（共享库已有数据无法穷举）。
 """
 
-from datetime import date
+from collections.abc import Awaitable, Callable
+from datetime import date, timedelta
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.main import app
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.models import DepartureRecord, Employee
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 
 
@@ -19,7 +21,8 @@ def _mk_employee(
     *, department: str, education: str | None = "本科", status: str = "在职",
     hire_date: date | None = None, departure_date: date | None = None,
     is_deleted: bool = False, birth_year: int | None = None,
-    status_category: str | None = None,
+    status_category: str | None = None, gender: str | None = None,
+    contract_end_date: date | None = None,
 ) -> Employee:
     return Employee(
         employee_number=_rand("DASH"),
@@ -33,10 +36,14 @@ def _mk_employee(
         is_deleted=is_deleted,
         birth_year=birth_year,
         status_category=status_category,
+        gender=gender,
+        contract_end_date=contract_end_date,
     )
 
 
-def _scoped_override(test_user, departments: frozenset[str]):
+def _scoped_override(
+    test_user: User, departments: frozenset[str],
+) -> Callable[[], Awaitable[HrAccessContext]]:
     async def _scoped() -> HrAccessContext:
         return HrAccessContext(
             user=test_user,
@@ -49,8 +56,8 @@ def _scoped_override(test_user, departments: frozenset[str]):
 
 
 async def test_kpi_counts_within_scoped_department(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """受限部门范围内：总人数/本月入职/本月离职口径互不串数。
 
     总人数与源数据表全量对齐：不做人员状态过滤（离职人员由人事在源表
@@ -111,8 +118,8 @@ async def test_kpi_counts_within_scoped_department(
 
 
 async def test_unclassified_employee_counts_in_own_department_only(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """「未分类」员工只归属未分类部门：授权其他部门看不到（新数据源无实际部门回落）。"""
     dept = _rand("归属部")
     db_session.add_all([
@@ -131,8 +138,8 @@ async def test_unclassified_employee_counts_in_own_department_only(
 
 
 async def test_self_only_scope_filters_by_own_number(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """self_only 只统计本人工号对应的员工。"""
     dept = _rand("本人部")
     mine = _mk_employee(department=dept)
@@ -159,8 +166,8 @@ async def test_self_only_scope_filters_by_own_number(
 
 
 async def test_department_scope_without_departments_fails_closed(
-    client: AsyncClient, test_user,
-):
+    client: AsyncClient, test_user: User,
+) -> None:
     """部门范围但授权部门为空 → fail-closed 403，而不是放开成全公司数据。"""
     app.dependency_overrides[get_hr_scope] = _scoped_override(test_user, frozenset())
     try:
@@ -170,7 +177,7 @@ async def test_department_scope_without_departments_fails_closed(
         app.dependency_overrides.pop(get_hr_scope, None)
 
 
-async def test_response_shape_unrestricted(client: AsyncClient):
+async def test_response_shape_unrestricted(client: AsyncClient) -> None:
     """不限权范围：完整结构（summary + 分布组）+ 离职对比逐月 12 条 + 年龄 4 段。"""
     res = await client.get("/api/v1/hr/dashboard/stats")
     assert res.status_code == 200, res.text
@@ -216,8 +223,8 @@ async def test_response_shape_unrestricted(client: AsyncClient):
 
 
 async def test_monthly_by_category_grouping(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """按员工性质分组的月度入职/离职：同月不同性质分组计数，空性质归「未填写」。
 
     离职侧走离职台账（employee_category=员工性质快照）。
@@ -257,5 +264,115 @@ async def test_monthly_by_category_grouping(
         # 年度入职各部门总量：只统计本年度 hire_date，3 名今日入职计入、去年入职的离职员工不计
         by_dept = {i["name"]: i["value"] for i in data["hires_by_dept_year"]}
         assert by_dept.get(dept) == 3
+    finally:
+        app.dependency_overrides.pop(get_hr_scope, None)
+
+
+async def test_contract_expiry_buckets(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
+    """合同到期预警按 30/60/90 天三档取值：各档只数自己窗口内的合同，总数进 summary。
+
+    部门收敛后共享库数据不干扰；边界日期（today+30/+60）的归档口径有重叠，
+    种数据时避开（见最终汇报的源码问题记录）。
+    """
+    dept = _rand("合同预警部")
+    today = date.today()
+    db_session.add_all([
+        _mk_employee(department=dept, contract_end_date=today + timedelta(days=10)),   # 30天内
+        _mk_employee(department=dept, contract_end_date=today + timedelta(days=45)),   # 31-60天
+        _mk_employee(department=dept, contract_end_date=today + timedelta(days=75)),   # 61-90天
+        # 90 天外的合同不进任何一档
+        _mk_employee(department=dept, contract_end_date=today + timedelta(days=120)),
+    ])
+    await db_session.flush()
+
+    app.dependency_overrides[get_hr_scope] = _scoped_override(test_user, frozenset({dept}))
+    try:
+        res = await client.get("/api/v1/hr/dashboard/stats")
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        buckets = {b["name"]: b["value"] for b in data["contract_expiry"]}
+        assert buckets == {"30天内": 1, "31-60天": 1, "61-90天": 1}
+        assert data["summary"]["contract_expiry_90"] == 3
+    finally:
+        app.dependency_overrides.pop(get_hr_scope, None)
+
+
+async def test_distribution_gender(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
+    """distributions 的性别分布按部门精确取值；未填写性别的员工归「未知」。"""
+    dept = _rand("性别分布部")
+    db_session.add_all([
+        _mk_employee(department=dept, gender="男"),
+        _mk_employee(department=dept, gender="男"),
+        _mk_employee(department=dept, gender="女"),
+        _mk_employee(department=dept, gender=None),
+    ])
+    await db_session.flush()
+
+    app.dependency_overrides[get_hr_scope] = _scoped_override(test_user, frozenset({dept}))
+    try:
+        res = await client.get("/api/v1/hr/dashboard/stats")
+        assert res.status_code == 200, res.text
+        gender = {d["name"]: d["value"] for d in res.json()["data"]["distributions"]["gender"]}
+        assert gender == {"男": 2, "女": 1, "未知": 1}
+    finally:
+        app.dependency_overrides.pop(get_hr_scope, None)
+
+
+async def test_distribution_tenure_buckets(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
+    """入职时长（司龄）分布按入职日期七档取值，档位窗口按自然年近似切分。"""
+    dept = _rand("司龄分布部")
+    cy = date.today().year
+    db_session.add_all([
+        _mk_employee(department=dept, hire_date=date.today()),            # 不足1年
+        _mk_employee(department=dept, hire_date=date(cy - 1, 6, 1)),      # 1~3年
+        _mk_employee(department=dept, hire_date=date(cy - 4, 6, 1)),      # 3~5年
+        _mk_employee(department=dept, hire_date=date(cy - 6, 6, 1)),      # 5~10年
+        _mk_employee(department=dept, hire_date=date(cy - 12, 6, 1)),     # 10~15年
+        _mk_employee(department=dept, hire_date=date(cy - 17, 6, 1)),     # 15~20年
+        _mk_employee(department=dept, hire_date=date(cy - 25, 6, 1)),     # 20年以上
+    ])
+    await db_session.flush()
+
+    app.dependency_overrides[get_hr_scope] = _scoped_override(test_user, frozenset({dept}))
+    try:
+        res = await client.get("/api/v1/hr/dashboard/stats")
+        assert res.status_code == 200, res.text
+        tenure = {d["name"]: d["value"] for d in res.json()["data"]["distributions"]["tenure"]}
+        assert tenure == {
+            "不足1年": 1, "1~3年": 1, "3~5年": 1, "5~10年": 1,
+            "10~15年": 1, "15~20年": 1, "20年以上": 1,
+        }
+    finally:
+        app.dependency_overrides.pop(get_hr_scope, None)
+
+
+async def test_retention_rates(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
+    """新员工 3/6 个月留存率：分母=入职满 N 个月的人，满期时仍在职（未离职或满 90/180 天后才走）算留存。
+
+    边界与月按 30 天近似：恰好满 90/180 天入职的人计入分母；满期前离职的不留存；
+    入职未满期的（今天入职）不进任何一档。
+    """
+    dept = _rand("留存率部")
+    today = date.today()
+    at_3m = today - timedelta(days=90)
+    at_6m = today - timedelta(days=180)
+    db_session.add_all([
+        # 3 个月档：一个留到今天、一个第 10 天就走 → 3 个月留存率 50%
+        _mk_employee(department=dept, hire_date=at_3m),
+        _mk_employee(department=dept, hire_date=at_3m, departure_date=at_3m + timedelta(days=10)),
+        # 6 个月档：一个留到今天、一个满 30 天就走 → 6 个月留存率 50%
+        _mk_employee(department=dept, hire_date=at_6m),
+        _mk_employee(department=dept, hire_date=at_6m, departure_date=at_6m + timedelta(days=30)),
+        # 入职未满期：不进留存分母（挡住「分母=全部门」的错误口径）
+        _mk_employee(department=dept, hire_date=today),
+    ])
+    await db_session.flush()
+
+    app.dependency_overrides[get_hr_scope] = _scoped_override(test_user, frozenset({dept}))
+    try:
+        res = await client.get("/api/v1/hr/dashboard/stats")
+        assert res.status_code == 200, res.text
+        retention = {d["name"]: d["value"] for d in res.json()["data"]["distributions"]["retention"]}
+        assert retention == {"3个月留存率(%)": 50.0, "6个月留存率(%)": 50.0}
     finally:
         app.dependency_overrides.pop(get_hr_scope, None)

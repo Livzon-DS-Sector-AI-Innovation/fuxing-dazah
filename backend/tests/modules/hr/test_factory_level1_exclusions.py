@@ -5,6 +5,9 @@
 共享开发库有真实名单，断言一律围绕自己造的人做成员式判断。
 """
 
+from typing import Any
+
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.factory_training_service import (
@@ -12,6 +15,7 @@ from app.modules.hr.factory_training_service import (
     build_dept_plan,
     normalize_exclusions,
 )
+from app.modules.hr.models import TrainingRosterProfile
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_training import (
     _add_profile,
@@ -23,30 +27,35 @@ from tests.modules.hr.test_factory_training import (
 _EXCLUSIONS_URL = "/api/v1/hr/factory-training/batches/{batch_id}/roster/exclusions"
 
 
-async def _create_batch(client, initiator: str, **fields) -> str:
+async def _create_batch(client: AsyncClient, initiator: str, **fields: Any) -> str:
     """发起一个厂级培训批次（发起部门全员参加一级），返回批次 ID。"""
     res = await client.post("/api/v1/hr/factory-training/batches", json={
         "year": 2026, "subject": f"移出培训{_rand()}", "initiator_department": initiator, **fields,
     })
     assert res.status_code == 201, res.text
-    return res.json()["data"]["id"]
+    batch_id: str = res.json()["data"]["id"]
+    return batch_id
 
 
-async def _detail(client, batch_id: str) -> dict:
+async def _detail(client: AsyncClient, batch_id: str) -> dict[str, Any]:
     """批次详情（一级名单、移出名单、二级记录都在里面）。"""
     res = await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")
     assert res.status_code == 200, res.text
-    return res.json()["data"]
+    data: dict[str, Any] = res.json()["data"]
+    return data
 
 
-async def _set_exclusions(client, batch_id: str, exclusions: list[dict]) -> dict:
+async def _set_exclusions(
+    client: AsyncClient, batch_id: str, exclusions: list[dict[str, Any]]
+) -> dict[str, Any]:
     """保存移出名单（全量），返回批次详情。"""
     res = await client.put(_EXCLUSIONS_URL.format(batch_id=batch_id), json={"exclusions": exclusions})
     assert res.status_code == 200, res.text
-    return res.json()["data"]
+    data: dict[str, Any] = res.json()["data"]
+    return data
 
 
-def _row(profile) -> dict:
+def _row(profile: TrainingRosterProfile) -> dict[str, Any]:
     """名单里的一行（移出接口要的就是名单行的形状）。"""
     return {
         "employee_number": profile.employee_number, "name": profile.name,
@@ -54,14 +63,14 @@ def _row(profile) -> dict:
     }
 
 
-def _numbers(rows: list[dict]) -> set[str]:
+def _numbers(rows: list[dict[str, Any]]) -> set[str]:
     return {row["employee_number"] for row in rows}
 
 
 class TestExcludeAndRestore:
     async def test_excluded_member_leaves_roster_and_stays_out_after_refresh(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """移出发起部门的一个人：他不在一级名单里；按规则刷新名单后仍然不在，移出记录留着。"""
         d_init = _unique_dept("安环")
         kept = await _add_profile(db_session, name=f"在训{_rand()}", department=d_init)
@@ -84,8 +93,8 @@ class TestExcludeAndRestore:
         assert [x["employee_number"] for x in refreshed["level1_exclusions"]] == [gone.employee_number]
 
     async def test_excluded_person_is_not_on_level1_sign_in_sheet(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """生成一级材料时签到表上没有已移出的人（材料和名单是同一份）。"""
         import zipfile
         from io import BytesIO
@@ -105,7 +114,7 @@ class TestExcludeAndRestore:
         text = "\n".join(cell.text for table in sign_in.tables for row in table.rows for cell in row.cells)
         assert kept.name in text and gone.name not in text
 
-    async def test_restore_brings_person_back(self, db_session: AsyncSession, client):
+    async def test_restore_brings_person_back(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """恢复 = 从移出名单里去掉：规则名单里还有他，重算后回到一级名单。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"在训{_rand()}", department=d_init)
@@ -118,8 +127,8 @@ class TestExcludeAndRestore:
         assert gone.employee_number in _numbers(data["level1_roster"])
 
     async def test_exclusions_are_deduplicated_and_missing_name_filled(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """移出名单按工号去重；没带姓名的按培训名单补上，「已移出」列表才显示得出是谁。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"在训{_rand()}", department=d_init)
@@ -140,8 +149,8 @@ class TestExcludeAndRestore:
 
 class TestExclusionVsExtras:
     async def test_manual_extra_excluded_is_listed_and_restored_as_extra(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """手动补进来的人也能移出：从补充名单拿掉、记进移出名单（覆盖核查才知道他不是漏训）；恢复时补回手动补充。"""
         d_init, d_other = _unique_dept("安环"), _unique_dept("仓储")
         member = await _add_profile(db_session, name=f"在训{_rand()}", department=d_init)
@@ -167,8 +176,8 @@ class TestExclusionVsExtras:
         assert [e["employee_number"] for e in restored["level1_extras"]] == [extra.employee_number]
 
     async def test_re_adding_excluded_person_via_extras_clears_the_exclusion(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """移出过的人又在「手动补人」里选回来：以最后一次操作为准，他参加一级培训，移出记录清掉。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"在训{_rand()}", department=d_init)
@@ -193,8 +202,8 @@ class TestExclusionVsExtras:
 
 class TestExcludedRoleHolder:
     async def test_excluded_trainer_stops_being_level2_trainer_and_restore_recreates(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """移出某部门唯一的一级培训师：他不再当该部门的二级培训师；没登记过的二级任务撤掉，恢复后重建。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -221,8 +230,8 @@ class TestExcludedRoleHolder:
         assert [t["employee_number"] for t in record_again["trainers"]] == [trainer.employee_number]
 
     async def test_excluded_person_can_be_trained_at_level2_of_their_department(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """移出一级的人可以回本部门的二级转训：登记二级名单时带得上，覆盖核查算他已覆盖。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -258,8 +267,8 @@ class TestExcludedRoleHolder:
 
 
     async def test_removed_record_is_revived_instead_of_inserted_again(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """部门的二级任务撤掉后又恢复：复活原来那条记录。(批次, 部门) 是唯一约束，软删的行还占着位，再插一条会撞约束。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -285,8 +294,8 @@ class TestExcludedRoleHolder:
 
 class TestCoverageListsExcluded:
     async def test_excluded_are_listed_separately_and_not_counted_as_missed(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """覆盖核查：已移出的人单列在 excluded 里、不算漏训；没培训的照常点名；三项加起来等于在职人数。"""
         d_init, d_none = _unique_dept("安环"), _unique_dept("仓储")
         kept = await _add_profile(db_session, name=f"在训{_rand()}", department=d_init)
@@ -314,8 +323,8 @@ class TestCoverageListsExcluded:
 
 class TestPreviewFollowsExclusions:
     async def test_preview_drops_excluded_and_keeps_lecturer_role_holder_cascadable(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """通知页重算一级名单带移出名单：移出的人不带；同时是角色人的授课人不进学员名单，但照常是该部门的二级培训师。"""
         d_init, d_x = _unique_dept("安环"), _unique_dept("提炼")
         member = await _add_profile(db_session, name=f"在训{_rand()}", department=d_init)
@@ -337,8 +346,8 @@ class TestPreviewFollowsExclusions:
         assert [item["employee_number"] for item in data["lecturers"]] == [lecturer.employee_number]
 
     async def test_preview_excluding_only_role_holder_leaves_department_unable_to_cascade(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """通知页重算时移出某部门唯一的角色人：该部门归属跟着变成开展不了二级（与批次快照同一口径）。"""
         d_init, d_train = _unique_dept("安环"), _unique_dept("提炼")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -359,7 +368,7 @@ class TestPreviewFollowsExclusions:
 
 
 class TestWriteResponsesCarryLevel2Records:
-    async def test_write_endpoints_return_records_like_detail(self, db_session: AsyncSession, client):
+    async def test_write_endpoints_return_records_like_detail(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """移出 / 恢复 / 改考核方式 / 存题目 / 刷新名单的返回要带各部门二级记录，和详情接口一致：
         前端拿到写接口的返回会直接替换页面上的批次，不带 records 的话「二级转训登记」页签会空到重新进入为止。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
@@ -370,7 +379,7 @@ class TestWriteResponsesCarryLevel2Records:
         batch_id = await _create_batch(client, d_init)
         base = f"/api/v1/hr/factory-training/batches/{batch_id}"
 
-        def record_keys(data: dict) -> list[tuple]:
+        def record_keys(data: dict[str, Any]) -> list[tuple[Any, ...]]:
             return sorted((r["department"], r["status"]) for r in data["records"])
 
         expected = record_keys(await _detail(client, batch_id))
@@ -398,14 +407,14 @@ class TestWriteResponsesCarryLevel2Records:
 
 
 class TestPureHelpers:
-    def test_apply_exclusions_by_number_and_tolerates_unknown_numbers(self):
+    def test_apply_exclusions_by_number_and_tolerates_unknown_numbers(self) -> None:
         """移出按工号认；名单里没有的工号（人已离职、角色配置变了）不报错，留着也不影响。"""
         rows = [{"employee_number": "A1"}, {"employee_number": "B2"}]
         assert apply_exclusions(rows, [{"employee_number": "A1"}]) == [{"employee_number": "B2"}]
         assert apply_exclusions(rows, [{"employee_number": "  "}, {"employee_number": "Z9"}]) == rows
         assert apply_exclusions(rows, None) == rows
 
-    def test_normalize_exclusions_keeps_display_fields(self):
+    def test_normalize_exclusions_keeps_display_fields(self) -> None:
         """移出名单规整：按工号去重，姓名/部门/身份/缘由留着给「已移出」列表展示。"""
         assert normalize_exclusions([
             {"employee_number": " A1 ", "name": "张三", "department": " 提炼 ", "roles": ["安全员"], "reasons": ["安全员（提炼）"]},
@@ -417,13 +426,13 @@ class TestPureHelpers:
         }]
         assert normalize_exclusions([{"employee_number": "B2", "was_extra": True}])[0]["was_extra"] is True
 
-    def test_build_dept_plan_modes(self):
+    def test_build_dept_plan_modes(self) -> None:
         """部门归属按传进来的名单算：全员部门恒为一级；其余部门看名单里有没有该部门的角色人。"""
-        class P:
-            def __init__(self, department):
-                self.department = department
-
-        profiles = [P("甲"), P("甲"), P("乙")]
+        profiles = [
+            TrainingRosterProfile(employee_number="1", name="甲一", department="甲"),
+            TrainingRosterProfile(employee_number="2", name="甲二", department="甲"),
+            TrainingRosterProfile(employee_number="3", name="乙一", department="乙"),
+        ]
         trainer_row = {"employee_number": "T1", "name": "训师", "reasons": ["一级培训师（乙）"]}
         plan = build_dept_plan(profiles, [trainer_row], ["甲"])
         assert plan["甲"]["mode"] == "level1_all" and plan["甲"]["member_count"] == 2

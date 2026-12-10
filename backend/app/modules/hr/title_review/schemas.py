@@ -39,14 +39,14 @@ class TitleReviewLevelIn(BaseModel):
 
 class TitleReviewActivityCreate(BaseModel):
     name: str = Field(..., max_length=128, description="活动名称，如：2026年度技术职级评定")
-    apply_deadline: datetime | None = Field(None, description="申报截止时间")
-    review_deadline: datetime | None = Field(None, description="评审截止时间")
-    pass_ratio: float = Field(2 / 3, gt=0, le=1, description="通过比例（默认三分之二）")
-    feishu_app_token: str | None = Field(None, max_length=64, description="绑定飞书多维表格 app_token")
-    apply_table_id: str | None = Field(None, max_length=64, description="申报表 table_id")
-    vote_table_id: str | None = Field(None, max_length=64, description="投票表 table_id")
-    approval_code: str | None = Field(None, max_length=64, description="飞书审批定义编码（审批先行模式）")
-    levels: list[TitleReviewLevelIn] | None = Field(None, description="职级组（缺省用 10 条默认模板）")
+    apply_deadline: datetime | None = Field(default=None, description="申报截止时间")
+    review_deadline: datetime | None = Field(default=None, description="评审截止时间")
+    pass_ratio: float = Field(default=2 / 3, gt=0, le=1, description="通过比例（默认三分之二）")
+    feishu_app_token: str | None = Field(default=None, max_length=64, description="绑定飞书多维表格 app_token")
+    apply_table_id: str | None = Field(default=None, max_length=64, description="申报表 table_id")
+    vote_table_id: str | None = Field(default=None, max_length=64, description="投票表 table_id")
+    approval_code: str | None = Field(default=None, max_length=64, description="飞书审批定义编码（审批先行模式）")
+    levels: list[TitleReviewLevelIn] | None = Field(default=None, description="职级组（缺省用 10 条默认模板）")
 
     @field_validator("feishu_app_token", mode="before")
     @classmethod
@@ -65,15 +65,15 @@ class TitleReviewActivityCreate(BaseModel):
 
 
 class TitleReviewActivityUpdate(BaseModel):
-    name: str | None = Field(None, max_length=128)
-    apply_deadline: datetime | None = Field(None, description="申报截止时间（传 null 清空）")
-    review_deadline: datetime | None = Field(None, description="评审截止时间（传 null 清空）")
-    pass_ratio: float | None = Field(None, gt=0, le=1)
-    feishu_app_token: str | None = Field(None, max_length=64)
-    apply_table_id: str | None = Field(None, max_length=64)
-    vote_table_id: str | None = Field(None, max_length=64)
-    approval_code: str | None = Field(None, max_length=64, description="飞书审批定义编码")
-    levels: list[TitleReviewLevelIn] | None = Field(None, description="职级组全量替换（仅 draft）")
+    name: str | None = Field(default=None, max_length=128)
+    apply_deadline: datetime | None = Field(default=None, description="申报截止时间（传 null 清空）")
+    review_deadline: datetime | None = Field(default=None, description="评审截止时间（传 null 清空）")
+    pass_ratio: float | None = Field(default=None, gt=0, le=1)
+    feishu_app_token: str | None = Field(default=None, max_length=64)
+    apply_table_id: str | None = Field(default=None, max_length=64)
+    vote_table_id: str | None = Field(default=None, max_length=64)
+    approval_code: str | None = Field(default=None, max_length=64, description="飞书审批定义编码")
+    levels: list[TitleReviewLevelIn] | None = Field(default=None, description="职级组全量替换（仅 draft）")
 
     @field_validator("feishu_app_token", mode="before")
     @classmethod
@@ -140,7 +140,7 @@ class TitleReviewActivityListOut(TitleReviewActivityOut):
 class TitleReviewCommitteeMemberIn(BaseModel):
     employee_id: UUID = Field(..., description="hr.employees.id")
     name: str = Field(..., max_length=64)
-    employee_no: str | None = Field(None, max_length=32)
+    employee_no: str | None = Field(default=None, max_length=32)
 
 
 class TitleReviewDeptCommitteeIn(BaseModel):
@@ -197,7 +197,7 @@ class TitleReviewApplicationOut(BaseModel):
 
 class TitleReviewJudgeAssignItemIn(BaseModel):
     employee_id: UUID = Field(..., description="hr.employees.id")
-    role: str = Field("评委", max_length=32, description="评审人角色")
+    role: str = Field(default="评委", max_length=32, description="评审人角色")
 
 
 class TitleReviewJudgeAssignIn(BaseModel):
@@ -224,10 +224,10 @@ class TitleReviewJudgeOut(BaseModel):
 
 
 class TitleReviewJudgeVoteIn(BaseModel):
-    vote_result: str | None = Field(None, description="（废弃）投票结果由 7 维评价自动计算")
-    comprehensive_grade: str | None = Field(None, description="（废弃）综合等级由 7 维评价自动计算")
+    vote_result: str | None = Field(default=None, description="（废弃）投票结果由 7 维评价自动计算")
+    comprehensive_grade: str | None = Field(default=None, description="（废弃）综合等级由 7 维评价自动计算")
     dimension_grades: dict[str, str] = Field(default_factory=dict, description="7 维评价 {维度名: 优秀/合格/不合格}")
-    review_comment: str | None = Field(None, description="评审意见")
+    review_comment: str | None = Field(default=None, description="评审意见")
 
 
 # ─── 评审结果（scores:read 权限才可见） ───

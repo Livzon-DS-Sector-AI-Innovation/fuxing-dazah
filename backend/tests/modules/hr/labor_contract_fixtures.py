@@ -5,12 +5,14 @@
 """
 
 import io
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import pymupdf
+import pymupdf.mupdf as mupdf_binding
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -99,7 +101,9 @@ def prune_empty_archive_dirs() -> None:
             path.rmdir()
 
 
-async def cleanup(db: AsyncSession, contract_ids: list[UUID | None] = (), keys=()) -> None:
+async def cleanup(
+    db: AsyncSession, contract_ids: Sequence[UUID | None] = (), keys: Sequence[str] = (),
+) -> None:
     """物理删除测试写进本地对象存储的文件（DB 行随事务回滚，文件不会）。"""
     ids = [i for i in contract_ids if i]
     stored = (await db.execute(
@@ -118,28 +122,31 @@ async def rows_of(db: AsyncSession, employee_number: str) -> list[LaborContract]
 
 def make_scan(pages: int = 5) -> bytes:
     """扫描件形态的 PDF：每页只有一张图、没有文字层（真实的合同扫描件就是这样）。"""
-    doc = pymupdf.open()
+    # pymupdf 的公开 API 没有类型标注（同 contract_recognize.py 的调用点）
+    doc = pymupdf.open()  # type: ignore[no-untyped-call]
     for _ in range(pages):
         page = doc.new_page()
-        pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), 0)
-        pixmap.clear_with(200)
-        page.insert_image(page.rect, pixmap=pixmap)
+        pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), 0)  # type: ignore[no-untyped-call]
+        pixmap.clear_with(200)  # type: ignore[no-untyped-call]
+        page.insert_image(page.rect, pixmap=pixmap)  # type: ignore[no-untyped-call]
     buffer = io.BytesIO()
-    doc.save(buffer)
-    doc.close()
+    doc.save(buffer)  # type: ignore[no-untyped-call]
+    doc.close()  # type: ignore[no-untyped-call]
     return buffer.getvalue()
 
 
 def encrypted_scan() -> bytes:
     """设了打开密码的扫描件。"""
-    doc = pymupdf.open(stream=make_scan(pages=1), filetype="pdf")
+    doc = pymupdf.open(stream=make_scan(pages=1), filetype="pdf")  # type: ignore[no-untyped-call]
     buffer = io.BytesIO()
-    doc.save(buffer, encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner-pw", user_pw="user-pw")
-    doc.close()
+    # PDF_ENCRYPT_AES_256 只挂在运行时的模块命名空间里，静态看不到；常量取子模块里的同名值
+    encryption = mupdf_binding.PDF_ENCRYPT_AES_256
+    doc.save(buffer, encryption=encryption, owner_pw="owner-pw", user_pw="user-pw")  # type: ignore[no-untyped-call]
+    doc.close()  # type: ignore[no-untyped-call]
     return buffer.getvalue()
 
 
 @asynccontextmanager
-async def fake_ai_client() -> Any:
+async def fake_ai_client() -> AsyncIterator[Any]:
     """替代 DeepSeek 客户端：识别函数另行打桩，测试不触达真实接口。"""
     yield object()

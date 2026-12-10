@@ -13,11 +13,13 @@ from zoneinfo import ZoneInfo
 import lark_oapi as lark
 from lark_oapi.api.calendar.v4 import (
     CalendarEvent,
+    CalendarEventAttendee,
     CreateCalendarEventRequest,
     DeleteCalendarEventRequest,
+    EventLocation,
     EventOrganizer,
-    EventTime,
     PatchCalendarEventRequest,
+    TimeInfo,
 )
 
 from app.core.config import get_settings
@@ -52,8 +54,8 @@ class FeishuCalendarService:
         interview_type: str = "初试",
         start_time_val: time | None = None,
         end_time_val: time | None = None,
-    ) -> str:
-        """创建飞书日历日程，返回 event_id。
+    ) -> str | None:
+        """创建飞书日历日程，返回 event_id（SDK 未回传时为 None）。
 
         起止钟点缺省时兜底 09:00-10:00（旧数据/未填时段），有则用真实时间。
         """
@@ -72,7 +74,10 @@ class FeishuCalendarService:
         interviewer_open_id = await self._lookup_open_id(interviewer_name)
         if interviewer_open_id:
             attendees.append(
-                {"type": "user", "user_id": interviewer_open_id}
+                CalendarEventAttendee.builder()
+                .type("user")
+                .user_id(interviewer_open_id)
+                .build()
             )
         else:
             # organizer 为飞书必填项：面试官 open_id 解析不到时无法创建有效日程，
@@ -91,22 +96,22 @@ class FeishuCalendarService:
                 f"（此日程由 HR 系统自动创建）"
             )
             .start_time(
-                EventTime.builder()
+                TimeInfo.builder()
                 .timestamp(str(int(start_time.timestamp())))
                 .timezone("Asia/Shanghai")
                 .build()
             )
             .end_time(
-                EventTime.builder()
+                TimeInfo.builder()
                 .timestamp(str(int(end_time.timestamp())))
                 .timezone("Asia/Shanghai")
                 .build()
             )
-            .organizer(
-                EventOrganizer.builder().open_id(interviewer_open_id).build()
+            .event_organizer(
+                EventOrganizer.builder().user_id(interviewer_open_id).build()
             )
-            .attendees(attendees if attendees else None)
-            .location(location)
+            .attendees(attendees)  # 走到这里 attendees 必然非空（否则上一分支已抛错）
+            .location(EventLocation.builder().name(location).build())
             .need_notification(True)
             .build()
         )
@@ -127,7 +132,8 @@ class FeishuCalendarService:
             logger.error(msg)
             raise RuntimeError(msg)
 
-        event_id = response.data.event.event_id
+        # SDK 的 event_id 为 Optional[str]，无值时原样返回（调用方按空处理）
+        event_id: str | None = response.data.event.event_id
         logger.info("已为面试 %s 创建飞书日历事件 %s", interview_id, event_id)
         return event_id
 
@@ -153,26 +159,26 @@ class FeishuCalendarService:
             start_time = datetime.combine(interview_date_val, start_clock, tzinfo=ZoneInfo("Asia/Shanghai"))
             end_time = datetime.combine(interview_date_val, end_clock, tzinfo=ZoneInfo("Asia/Shanghai"))
             event_builder.start_time(
-                EventTime.builder()
+                TimeInfo.builder()
                 .timestamp(str(int(start_time.timestamp())))
                 .timezone("Asia/Shanghai")
                 .build()
             )
             event_builder.end_time(
-                EventTime.builder()
+                TimeInfo.builder()
                 .timestamp(str(int(end_time.timestamp())))
                 .timezone("Asia/Shanghai")
                 .build()
             )
 
         if location:
-            event_builder.location(location)
+            event_builder.location(EventLocation.builder().name(location).build())
 
         if interviewer_name:
             open_id = await self._lookup_open_id(interviewer_name)
             if open_id:
                 event_builder.attendees(
-                    [{"type": "user", "user_id": open_id}]
+                    [CalendarEventAttendee.builder().type("user").user_id(open_id).build()]
                 )
             else:
                 # 新面试官解析不到：显式清空参会人，避免日程残留旧面试官
@@ -235,7 +241,8 @@ class FeishuCalendarService:
                 if len(rows) > 1:
                     logger.warning("系统用户「%s」存在 %d 条同名记录，日程参与人取最早一条", name, len(rows))
                 if rows and rows[0][0]:
-                    return rows[0][0]
+                    first_open_id: str | None = rows[0][0]
+                    return first_open_id
             logger.warning("未找到系统用户 %s 的 open_id，跳过添加为参与人", name)
             return None
         except Exception as e:

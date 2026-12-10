@@ -1,20 +1,35 @@
 """邮件发送服务 — 通过 SMTP 直发，配置完全收敛在 HR 模块内。"""
 
+import asyncio
 import logging
 import smtplib
 from email.header import Header
+from email.message import Message
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
 
-async def _read_smtp_config(session) -> dict[str, str]:
+def _new_multipart() -> "Message[Any, Any]":
+    """构造多部分邮件容器。
+
+    返回值按 Message[Any, Any] 标注：本服务的邮件实际会存非 str 的 Header 值
+    （compat32 policy 接受任意对象），而 MIMEMultipart 在 stubs 里默认只收 str；
+    直接把 MIMEMultipart() 赋给 Message[Any, Any] 变量会被 pyright 收窄回子类。
+    注：email.message.Message 运行时不可下标，返回注解必须写成字符串形式。
+    """
+    return MIMEMultipart()
+
+
+async def _read_smtp_config(session: AsyncSession | None) -> dict[str, str]:
     """从数据库 system_settings 表读取 SMTP 配置。"""
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.modules.hr.models import SystemSetting
 
@@ -34,7 +49,7 @@ async def send_email(
     html_body: str,
     attachments: list[tuple[str, bytes]] | None = None,
     sender: str | None = None,
-    session = None,
+    session: AsyncSession | None = None,
 ) -> bool:
     """通过 SMTP 发送邮件。配置从 HR 系统设置页面保存，完全收敛在 HR 模块内。"""
     cfg = await _read_smtp_config(session)
@@ -49,7 +64,7 @@ async def send_email(
     if not host or not from_addr:
         raise RuntimeError("SMTP 未配置，请先在系统设置中填写邮件服务器信息")
 
-    msg = MIMEMultipart()
+    msg = _new_multipart()
     msg["From"] = formataddr((str(Header(from_name, "utf-8")), from_addr))
     msg["To"] = to
     msg["Subject"] = Header(subject, "utf-8")
@@ -61,11 +76,10 @@ async def send_email(
             part.add_header("Content-Disposition", "attachment", filename=("utf-8", "", filename))
             msg.attach(part)
 
-    import asyncio
     loop = asyncio.get_running_loop()
 
-    def _send():
-        server = None
+    def _send() -> None:
+        server: smtplib.SMTP | None = None
         try:
             if port == 465:
                 server = smtplib.SMTP_SSL(host, port, timeout=30)

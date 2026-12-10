@@ -1,16 +1,20 @@
 """内训师本部门数据范围测试：受限用户仅可查看和修改本部门数据"""
 
 import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.platform.identity.models import User
 
 
 @pytest.mark.asyncio
-async def test_trainer_write_restricted_to_own_department(db_session, client, test_user):
+async def test_trainer_write_restricted_to_own_department(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
     """新增/更新/删除内训师仅限本部门（scoped_departments 内）。"""
     from app.main import app
     from app.modules.hr.deps import HrAccessContext, get_hr_scope
     from app.modules.hr.models import HrTrainer
 
-    async def _scoped():
+    async def _scoped() -> HrAccessContext:
         return HrAccessContext(
             user=test_user,
             data_scope="department",
@@ -50,7 +54,7 @@ async def test_trainer_write_restricted_to_own_department(db_session, client, te
 
 
 @pytest.mark.asyncio
-async def test_trainer_list_restricted_to_own_department(db_session, client, test_user):
+async def test_trainer_list_restricted_to_own_department(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
     """列表仅返回本部门内训师。"""
     from app.main import app
     from app.modules.hr.deps import HrAccessContext, get_hr_scope
@@ -60,7 +64,7 @@ async def test_trainer_list_restricted_to_own_department(db_session, client, tes
     db_session.add(HrTrainer(name="乙部培训师", department="乙部门"))
     await db_session.flush()
 
-    async def _scoped():
+    async def _scoped() -> HrAccessContext:
         return HrAccessContext(
             user=test_user,
             data_scope="department",

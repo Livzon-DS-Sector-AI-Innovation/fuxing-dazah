@@ -15,6 +15,7 @@ import uuid
 import zipfile
 from datetime import date
 from io import BytesIO
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
@@ -48,6 +49,7 @@ from app.modules.hr.models import (
     AnnualTrainingPlanItem,
     DeptTrainingPersonnel,
     FactoryTrainingBatch,
+    FactoryTrainingDeptRecord,
     TrainingLedger,
     TrainingRosterProfile,
 )
@@ -106,7 +108,9 @@ async def _add_role_config(
     return row
 
 
-async def _add_plan_item(db_session: AsyncSession, **fields) -> tuple[AnnualTrainingPlan, AnnualTrainingPlanItem]:
+async def _add_plan_item(
+    db_session: AsyncSession, **fields: Any
+) -> tuple[AnnualTrainingPlan, AnnualTrainingPlanItem]:
     """建一份厂级年度计划和一条明细（fields 透传给明细，如培训师/培训方式/课时），返回 (计划, 明细)。"""
     plan = AnnualTrainingPlan(year=2026, department="厂级", status="已确认")
     db_session.add(plan)
@@ -121,13 +125,13 @@ async def _add_plan_item(db_session: AsyncSession, **fields) -> tuple[AnnualTrai
     return plan, item
 
 
-async def _batch_record(client, batch_id: str, department: str) -> dict:
+async def _batch_record(client: AsyncClient, batch_id: str, department: str) -> dict[str, Any]:
     """取批次下某个部门的二级转训记录。"""
     detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
     return next(r for r in detail["records"] if r["department"] == department)
 
 
-def _rows_by_number(rows: list[dict]) -> dict[str, dict]:
+def _rows_by_number(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {r["employee_number"]: r for r in rows}
 
 
@@ -135,7 +139,7 @@ def _rows_by_number(rows: list[dict]) -> dict[str, dict]:
 
 
 class TestSplitRoleNames:
-    def test_role_names_split_by_common_separators(self):
+    def test_role_names_split_by_common_separators(self) -> None:
         """角色列的逗号/中文逗号/顿号/分号分隔都能拆出姓名并去重。"""
         assert split_role_names("张三，李四、王五;张三") == ["张三", "李四", "王五"]
         assert split_role_names(None) == []
@@ -148,7 +152,7 @@ class TestSplitRoleNames:
 class TestComputeLevel1Roster:
     async def test_initiator_and_checked_departments_all_in_roster(
         self, db_session: AsyncSession
-    ):
+    ) -> None:
         """发起部门与勾选部门的在职全员都进一级名单，未勾选部门的普通员工不进。"""
         d_init, d_checked, d_out = _unique_dept("安环"), _unique_dept("行政"), _unique_dept("采购")
         initiator_a = await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
@@ -169,7 +173,7 @@ class TestComputeLevel1Roster:
 
     async def test_roles_bring_people_across_departments_and_merge_multi_role(
         self, db_session: AsyncSession
-    ):
+    ) -> None:
         """三类角色跨部门带入名单；一人身兼数职只保留一条、roles 合并。"""
         d_train, d_multi, d_init = _unique_dept("发酵"), _unique_dept("质保"), _unique_dept("菌种")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -186,7 +190,7 @@ class TestComputeLevel1Roster:
         multi_row = numbers[multi.employee_number]
         assert sorted(multi_row["roles"]) == ["安全员", "部门负责人"]
 
-    async def test_non_attendee_statuses_excluded(self, db_session: AsyncSession):
+    async def test_non_attendee_statuses_excluded(self, db_session: AsyncSession) -> None:
         """病假/产假/离职/待审批不出席（不进名单）、「未分类」不是体现部门不参与。"""
         d = _unique_dept("测试部")
         for status in ("病假", "产假", "离职", "待审批"):
@@ -202,7 +206,7 @@ class TestComputeLevel1Roster:
             assert row["department"] != d  # 该部门只剩不可出席状态的人，全员不入名单
             assert row["department"] != "未分类"
 
-    async def test_dept_plan_modes_and_suggestions(self, db_session: AsyncSession):
+    async def test_dept_plan_modes_and_suggestions(self, db_session: AsyncSession) -> None:
         """部门两级归属：发起部门=一级全员、有培训师=二级、建议勾选=无在职培训师部门。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("财务")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -224,7 +228,7 @@ class TestComputeLevel1Roster:
         assert member.employee_number not in numbers  # 二级部门的普通员工不进一级
         assert trainer.employee_number in numbers
 
-    async def test_ambiguous_role_name_warns_and_skips(self, db_session: AsyncSession):
+    async def test_ambiguous_role_name_warns_and_skips(self, db_session: AsyncSession) -> None:
         """角色姓名在配置部门下查不到时给警告；全厂同名多档案不自动带入。"""
         d_a, d_b, d_cfg = _unique_dept("采购"), _unique_dept("财务"), _unique_dept("仓储")
         dup1 = await _add_profile(db_session, name=f"重名{_rand()}", department=d_a)
@@ -243,7 +247,7 @@ class TestComputeLevel1Roster:
         for number in (dup1.employee_number, dup2.employee_number):
             assert number not in numbers or "一级培训师" not in numbers[number]["roles"]
 
-    async def test_fallback_trainer_from_hr_trainers_table(self, db_session: AsyncSession):
+    async def test_fallback_trainer_from_hr_trainers_table(self, db_session: AsyncSession) -> None:
         """配置表没配培训师时，兜底取内训师台账 is_level1 的该部门培训师。"""
         from app.modules.hr.models import HrTrainer
 
@@ -303,7 +307,7 @@ class TestRosterDepartments:
 
 
 class TestIncludeRoles:
-    async def test_include_roles_subset_filters_roster(self, db_session: AsyncSession):
+    async def test_include_roles_subset_filters_roster(self, db_session: AsyncSession) -> None:
         """勾选部分角色分类：未勾选的分类人不进一级名单；不传=三类全带。"""
         d_train, d_head_dept, d_init = _unique_dept("发酵"), _unique_dept("质保"), _unique_dept("菌种")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -333,8 +337,8 @@ class TestIncludeRoles:
         assert result["dept_plan"][d_head_dept]["trainers"] == [head.name]
 
     async def test_batch_persists_include_roles_and_refresh_keeps(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """创建批次存角色分类；刷新快照仍按存储的分类合成。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -362,7 +366,7 @@ class TestIncludeRoles:
 
 
 class TestApplyExtras:
-    def test_extras_merged_dedup_and_warned(self):
+    def test_extras_merged_dedup_and_warned(self) -> None:
         """手动补充并入名单；已在名单中的补充被忽略并提示。"""
         row = {
             "employee_number": "1001", "name": "已有", "department": "采购部",
@@ -386,8 +390,8 @@ class TestApplyExtras:
 
 class TestBatchApi:
     async def test_create_batch_snapshots_roster_and_creates_level2_records(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """创建批次：一级名单快照落库；走二级的部门自动生成待转训记录（带默认转训人）。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -415,8 +419,8 @@ class TestBatchApi:
         assert record["trainer_name"] == trainer.name
 
     async def test_checked_department_change_resyncs_records(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """勾选部门变化后重算快照：未被认领的二级记录自动移除、部门全员进快照。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -440,10 +444,10 @@ class TestBatchApi:
         assert member.employee_number in numbers
         assert trainer.employee_number in numbers
 
-    async def test_refresh_keeps_manual_extras(self, db_session: AsyncSession, client):
+    async def test_refresh_keeps_manual_extras(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """手动补充的人员在刷新快照后保留。"""
         d_init = _unique_dept("安环")
-        init_member = await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
+        await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
         extra = await _add_profile(db_session, name=f"补人{_rand()}", department=_unique_dept("菌种"))
 
         res = await client.post("/api/v1/hr/factory-training/batches", json={
@@ -463,7 +467,7 @@ class TestBatchApi:
         numbers = _rows_by_number(res3.json()["data"]["level1_roster"])
         assert extra.employee_number in numbers
 
-    async def test_coverage_covers_level1_and_level2_union(self, db_session: AsyncSession, client):
+    async def test_coverage_covers_level1_and_level2_union(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """覆盖核查：一级∪二级并集去重后，已覆盖的人不再出现在未覆盖名单。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -493,11 +497,11 @@ class TestBatchApi:
         assert member.employee_number not in covered_numbers  # 二级覆盖
 
     async def test_record_scope_guard_rejects_out_of_scope_department(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """二级记录按部门归属做数据范围校验：越界部门操作返回 403。"""
         from app.main import app
-        from app.modules.hr.deps import HrAccessContext, require_hr_access
+        from app.modules.hr.deps import HrAccessContext
 
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -507,13 +511,13 @@ class TestBatchApi:
         })
         batch_id = res.json()["data"]["id"]
         detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
-        record_id = next(r["id"] for r in detail["records"] if r["department"] == d_train)
+        next(r["id"] for r in detail["records"] if r["department"] == d_train)
 
         class _U:
             name = "受限员"
             employee_no = "R001"
 
-        async def _restricted_scope():
+        async def _restricted_scope() -> HrAccessContext:
             return HrAccessContext(
                 user=_U(),  # type: ignore[arg-type]
                 data_scope="department",
@@ -531,15 +535,15 @@ class TestBatchApi:
                 _ensure_record_in_scope,
             )
             ctx = await _restricted_scope()
-            record = type("R", (), {"department": d_train})()
+            record = FactoryTrainingDeptRecord(department=d_train)
             with pytest.raises(Exception) as exc_info:
-                _ensure_record_in_scope(ctx, record)  # type: ignore[arg-type]
+                _ensure_record_in_scope(ctx, record)
             assert "数据范围限制" in str(exc_info.value)
         finally:
             app.dependency_overrides.clear()
             app.dependency_overrides.update(original)
 
-    async def test_manual_trainees_dedup_against_level1(self, db_session: AsyncSession, client):
+    async def test_manual_trainees_dedup_against_level1(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """手动从培训名单勾选的二级人员：已参加一级的人被服务端剔除，工号重复去重。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -565,7 +569,7 @@ class TestBatchApi:
         assert data["trainees"] == [{"employee_number": member.employee_number, "name": member.name}]
         assert data["trainees_dropped"] == 2
 
-    async def test_trainer_must_have_attended_level1(self, db_session: AsyncSession, client):
+    async def test_trainer_must_have_attended_level1(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """转训人必须在一级名单里：换成一个没参加一级的人会被 422 拦截。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -589,8 +593,8 @@ class TestBatchApi:
 
 class TestWriteLedgers:
     async def test_write_ledgers_creates_one_row_per_trainee_and_dedups(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """写台账：一人一条（方式=转训、讲师=转训人），重复调用查重跳过。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -635,8 +639,8 @@ class TestWriteLedgers:
         assert ledgers[0].training_date == date(2026, 12, 10)
 
     async def test_write_ledgers_requires_date_and_trainees(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """没填转训日期或没有名单时写台账会被 422 拦截。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -658,8 +662,8 @@ class TestWriteLedgers:
 
 class TestBatchPlanItemBinding:
     async def test_create_with_plan_item_binds_and_dedups(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """从计划明细发起执行：批次绑定 plan_item_id；同一条目重复发起被 422 拦截。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
@@ -689,7 +693,7 @@ class TestBatchPlanItemBinding:
         assert res2.status_code == 422
         assert "已发起过执行" in res2.json()["message"]
 
-    async def test_list_filter_by_plan_item(self, db_session: AsyncSession, client):
+    async def test_list_filter_by_plan_item(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """列表按 plan_item_id 过滤，能查到该条目关联的批次。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"发二{_rand()}", department=d_init)
@@ -717,7 +721,7 @@ class TestBatchPlanItemBinding:
         assert len(rows) == 1
         assert rows[0]["plan_item_id"] == str(item.id)
 
-    async def test_create_with_unknown_plan_item_404(self, client):
+    async def test_create_with_unknown_plan_item_404(self, client: AsyncClient) -> None:
         """关联不存在的计划明细 ID 创建批次返回 404。"""
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": "年度培训",
@@ -732,12 +736,13 @@ class TestBatchPlanItemBinding:
 
 class TestDeptPersonnelUpload:
     async def test_upload_three_role_sheet_with_safety_officer_column(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """三角色简表（序号/体现部门/品种/安全员/部门负责人/一级培训师，HR 附件同格式）按表头识别导入。"""
         d1, d2 = _unique_dept("精制"), _unique_dept("提炼")
         wb = Workbook()
         ws = wb.active
+        assert ws is not None
         ws.append(["序号", "体现部门", "品种", "安全员", "部门负责人", "一级培训师"])
         ws.append([1, d1, None, "陈安全", "暨负责人", "王训师"])
         ws.append([2, d2, "万古", "郑安全", "林负责人", "钟训师"])
@@ -765,12 +770,13 @@ class TestDeptPersonnelUpload:
         assert by_dept[d2].safety_officer == "郑安全"
 
     async def test_upload_legacy_positional_format_without_headers(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """旧版位置式格式（表头不可识别）：按固定列序解析，安全员列为空不报错。"""
         d = _unique_dept("采购")
         wb = Workbook()
         ws = wb.active
+        assert ws is not None
         ws.append(["A", "B", "C", "D", "E", "F", "G"])  # 表头不可识别 → 位置式兜底
         ws.append([None, d, None, d, "管理员甲", "负责人甲", "训师甲"])
         buf = io.BytesIO()
@@ -790,7 +796,7 @@ class TestDeptPersonnelUpload:
         assert rows[0].department_head == "负责人甲"
         assert rows[0].safety_officer is None
 
-    async def test_upload_rejects_legacy_xls(self, client):
+    async def test_upload_rejects_legacy_xls(self, client: AsyncClient) -> None:
         """平台口径：旧版 .xls 一律拒收（提示另存为 .xlsx）。"""
         res = await client.post(
             "/api/v1/hr/dept-training-personnel/upload",
@@ -804,8 +810,8 @@ class TestDeptPersonnelUpload:
 
 class TestLeaveCountsByEmployeeNumbers:
     async def test_level1_roster_preview_and_notification_with_numbers(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """名单合成接口返回去重后的一级名单；通知接口传工号名单时（厂级一级口径）正常出文档。"""
         d_init, d_out = _unique_dept("采购"), _unique_dept("安环")
         in_list = await _add_profile(db_session, name=f"单内{_rand()}", department=d_init, status="病假")
@@ -836,8 +842,8 @@ class TestLeaveCountsByEmployeeNumbers:
 
 class TestLevel1RosterPreviewExtras:
     async def test_preview_merges_manual_extras_like_batch_snapshot(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """通知页带 extras 重算一级名单：手动补充的人并入名单，口径与培训执行批次快照一致。
 
         业务场景：批次里手动补了一个不在任何规则名单里的人，通知页改了
@@ -908,7 +914,9 @@ def _count_after(cells: list[str], label: str) -> int:
 
 
 class TestLevel2Materials:
-    async def _create_batch_with_level2(self, db_session: AsyncSession, client):
+    async def _create_batch_with_level2(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> tuple[str, dict[str, Any], TrainingRosterProfile, TrainingRosterProfile, str]:
         """建一个带二级记录的批次（发起部门与转训部门都是随机唯一值），返回批次与二级记录。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -925,7 +933,14 @@ class TestLevel2Materials:
         record = next(r for r in detail["records"] if r["department"] == d_train)
         return batch_id, record, trainer, member, subject
 
-    async def _register(self, client, batch_id, record_id, member, *more_members):
+    async def _register(
+        self,
+        client: AsyncClient,
+        batch_id: str,
+        record_id: str,
+        member: TrainingRosterProfile,
+        *more_members: TrainingRosterProfile,
+    ) -> None:
         """登记二级转训：填转训日期并勾选参训名单（可带多个参训人）。"""
         trainees = [
             {"employee_number": m.employee_number, "name": m.name} for m in (member, *more_members)
@@ -937,8 +952,8 @@ class TestLevel2Materials:
         assert res.status_code == 200, res.text
 
     async def test_batch_zip_only_registered_departments_and_wording(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """整批打包：只给已登记的部门出材料，未登记的部门不进包；文档按登记信息与转训口径填写。
 
         业务场景：一个批次下挂着全厂各部门的转训记录，HR 只登记了其中一个部门——
@@ -981,8 +996,8 @@ class TestLevel2Materials:
         assert subject in evaluation
 
     async def test_single_department_zip_requires_registration(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """单个部门生成：没登记时 422 并点名部门；登记后 zip 根目录是三份文档。"""
         batch_id, record, _trainer, member, _subject = await self._create_batch_with_level2(
             db_session, client
@@ -1002,7 +1017,7 @@ class TestLevel2Materials:
                 "培训通知.docx", "培训签到表.docx", "培训效果评估表.docx",
             ])
 
-    def test_assessment_method_keeps_only_main_method(self):
+    def test_assessment_method_keeps_only_main_method(self) -> None:
         """计划明细的考核方式常带备注：只取主方式；占位符「——」和空值视为没填。"""
         assert clean_assessment_method("问答，自学时间：2026.07.30（08:00-18:00）") == "问答"
         assert clean_assessment_method("笔试") == "笔试"
@@ -1015,7 +1030,9 @@ class TestLevel2Materials:
 class TestLevel2EvaluationStats:
     """二级转训效果评估表的统计预填：默认名单人员全部实到，并给出优秀/合格人数。"""
 
-    async def _registered_zip(self, db_session: AsyncSession, client, json=None):
+    async def _registered_zip(
+        self, db_session: AsyncSession, client: AsyncClient, json: dict[str, Any] | None = None
+    ) -> tuple[list[list[str]], str]:
         """建批次并给一个部门登记 3 个参训人，返回 (评估表表格行, 参训部门)。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -1044,7 +1061,7 @@ class TestLevel2EvaluationStats:
         return rows, d_train
 
     @staticmethod
-    def _result_counts(rows):
+    def _result_counts(rows: list[list[str]]) -> dict[str, Any]:
         """从评估表里读出 应到/实到/考核/优秀/合格/不合格 与参与率合格率那句。"""
 
         def find(label: str) -> list[str]:
@@ -1064,8 +1081,8 @@ class TestLevel2EvaluationStats:
         }
 
     async def test_default_marks_everyone_present_with_excellent_and_qualified(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """不带统计直接生成：3 个参训人默认全部实到并参加考核，优秀+合格=3、不合格 0，参与率合格率 100%。
 
         业务场景：HR 点「生成材料」没有另填统计——评估表不能留一堆空白，名单上的人默认都到了。
@@ -1079,8 +1096,8 @@ class TestLevel2EvaluationStats:
         assert "参与率100%" in counts["sentence"] and "合格率100%" in counts["sentence"]
 
     async def test_provided_stats_are_used_and_validated(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """弹窗里改过的统计原样写入（优秀 1、合格 2）；优秀+合格≠考核人数的填法被 422 拦下。"""
         rows, _ = await self._registered_zip(db_session, client, json={
             "evaluation_stats": {
@@ -1117,8 +1134,8 @@ class TestLevel2EvaluationStats:
         assert "优秀人数 + 合格人数" in bad.json()["message"]
 
     async def test_blank_keeps_statistics_empty(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """弹窗里点「清空」：评估表统计区留空（实到/优秀/合格都不写，也没有参与率那句）。"""
         rows, _ = await self._registered_zip(db_session, client, json={"blank": True})
         attend = next(r for r in rows if any(c.startswith("应到人数") for c in r))
@@ -1131,8 +1148,8 @@ class TestLevel2EvaluationStats:
         assert not any(c.strip().isdigit() for c in result[1:])
 
     async def test_batch_zip_takes_stats_per_department(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """整批打包可按部门传统计：传了的部门按传入的写，没传的部门按默认全员实到写。
 
         业务场景：HR 整批打包前只单独调过其中一个部门的评估表（有人请假、没人评优），
@@ -1177,7 +1194,7 @@ class TestLevel2EvaluationStats:
         assert "参与率67%" in counts_a["sentence"]                        # 2 ÷ 3
         assert counts_b["actual"] == 1 and counts_b["excellent"] + counts_b["qualified"] == 1  # 默认
 
-    def test_default_stats_follow_sop_ratio(self):
+    def test_default_stats_follow_sop_ratio(self) -> None:
         """默认统计的口径：全员实到并考核；优秀占 20%~60%（至少 1 人），其余合格；没人时全 0。"""
         for expected in (1, 2, 7, 30):
             stats = default_evaluation_stats(expected)
@@ -1199,7 +1216,7 @@ class TestLevel2EvaluationStats:
 class TestLecturerNotTrainee:
     """授课人（年度计划「培训师」列里的名单员工）是来讲课的：一级、二级名单都不进，覆盖核查不算漏训。"""
 
-    def test_trainer_text_splits_into_names_and_ignores_placeholders(self):
+    def test_trainer_text_splits_into_names_and_ignores_placeholders(self) -> None:
         """「培训师」列多人写法按顿号/空格拆成姓名；斜杠描述保留原词；纯横杠当没填。"""
         assert split_trainer_names("吴志华 、王昭成、王凤景") == ["吴志华", "王昭成", "王凤景"]
         assert split_trainer_names("教材/自学") == ["教材", "自学"]
@@ -1209,7 +1226,7 @@ class TestLecturerNotTrainee:
 
     async def test_resolve_lecturers_matches_unique_name_and_flags_ambiguous(
         self, db_session: AsyncSession
-    ):
+    ) -> None:
         """姓名在名单里唯一就是授课人；同名多条判断不了是哪位，不剔除并提示；非人名描述不算授课人。"""
         lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=_unique_dept("质保"))
         twin_name = f"同名{_rand()}"
@@ -1224,7 +1241,7 @@ class TestLecturerNotTrainee:
 
     async def test_lecturer_flagged_in_roster_and_keeps_own_department_cascadable(
         self, db_session: AsyncSession
-    ):
+    ) -> None:
         """授课人留在名单快照里打「授课人」标记：不算学员、部门归属不变；
         他同时是某部门角色人时（如安全员讲安全课），那个部门照常能开展二级，他就是二级培训师。"""
         d_init, d_train = _unique_dept("安环"), _unique_dept("提炼")
@@ -1246,8 +1263,8 @@ class TestLecturerNotTrainee:
         assert d_train not in result["suggested_departments"]
 
     async def test_batch_from_plan_item_keeps_lecturer_out_of_every_roster(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """从计划明细发起执行：授课人不进一级名单，二级勾选时被服务端剔除，覆盖核查不算漏训。
 
         业务场景：年度计划「培训师」写的是本厂员工，这位员工同时是发起部门的人——
@@ -1292,8 +1309,8 @@ class TestLecturerNotTrainee:
         assert member.employee_number not in uncovered
 
     async def test_trainer_text_on_create_overrides_plan_column(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """发起执行时填了培训师以填的为准：传空串=这场没有授课人，不再回落计划明细。"""
         d_init = _unique_dept("安环")
         lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_init)
@@ -1309,8 +1326,8 @@ class TestLecturerNotTrainee:
         assert lecturer.employee_number in _rows_by_number(data["level1_roster"])
 
     async def test_roster_preview_drops_lecturer_when_trainer_text_given(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """还没发起执行时通知页现算一级名单：带了授课人文本，名单里的授课人同样被剔除。"""
         d_init = _unique_dept("安环")
         lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_init)
@@ -1334,8 +1351,8 @@ class TestLevel2Trainers:
     """二级培训师默认 = 该部门参加一级培训的角色人；人工改过的在刷新名单后保留。"""
 
     async def test_safety_officer_attending_level1_is_default_trainer(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """只勾「安全员」参加一级：安全员自动成为该部门的二级培训师，不再只认一级培训师。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         safety = await _add_profile(db_session, name=f"安全{_rand()}", department=d_train)
@@ -1355,8 +1372,8 @@ class TestLevel2Trainers:
         assert record["trainer_name"] == safety.name
 
     async def test_all_attending_role_holders_become_trainers_in_role_order(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """三类角色都参加一级时都是该部门二级培训师，按 一级培训师→部门负责人→安全员 排。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         head = await _add_profile(db_session, name=f"负责{_rand()}", department=d_train)
@@ -1379,8 +1396,8 @@ class TestLevel2Trainers:
         ]
 
     async def test_manual_trainer_change_survives_refresh_and_default_follows_roster(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """人工删减过的二级培训师在名单重算后保留；没动过的跟着最新一级名单重算。"""
         d_edited, d_auto, d_init = _unique_dept("提炼甲"), _unique_dept("提炼乙"), _unique_dept("安环")
         await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
@@ -1422,7 +1439,7 @@ class TestLevel2Trainers:
         assert [t["employee_number"] for t in auto["trainers"]] == [auto_trainer.employee_number]
         assert auto_safety.employee_number not in _rows_by_number(res3.json()["data"]["level1_roster"])
 
-    async def test_trainers_must_have_attended_level1(self, db_session: AsyncSession, client):
+    async def test_trainers_must_have_attended_level1(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """二级培训师换成没参加一级培训的人会被 422 拦截。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -1442,8 +1459,8 @@ class TestLevel2Trainers:
         assert "须已参加一级培训" in res2.json()["message"]
 
     async def test_legacy_single_trainer_field_syncs_into_trainers(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """旧前端只传单个转训人工号的写法仍然可用，并同步进二级培训师列表。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -1466,8 +1483,8 @@ class TestLevel2Trainers:
         }]
 
     async def test_ledger_trainer_lists_every_level2_trainer(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """二级培训师有多位时，台账的讲师列把他们都写上。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         safety = await _add_profile(db_session, name=f"安全{_rand()}", department=d_train)
@@ -1514,8 +1531,8 @@ class TestLevel1Materials:
     """一级培训一键生成 培训通知 + 签到表 + 效果评估表：名单取一级名单快照，口径取年度计划明细。"""
 
     async def test_zip_has_three_documents_filled_from_batch_and_plan(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """一键生成一级材料：三份文件，名单取一级名单、方式/课时/考核/地点取计划，授课人不在签到表上。"""
         d_init = _unique_dept("安环")
         lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_init)
@@ -1555,7 +1572,7 @@ class TestLevel1Materials:
         assert member.name in sign_in and lecturer.name not in sign_in and trainee_target in sign_in
         assert trainee_target in evaluation and lecturer.name in evaluation
 
-    async def test_requires_level1_date_and_roster(self, db_session: AsyncSession, client):
+    async def test_requires_level1_date_and_roster(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """没填一级培训日期时不出材料，提示先填日期。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
@@ -1568,7 +1585,7 @@ class TestLevel1Materials:
         assert res2.status_code == 422
         assert "一级培训日期" in res2.json()["message"]
 
-    def test_time_fields_follow_plan_training_method(self):
+    def test_time_fields_follow_plan_training_method(self) -> None:
         """面授按计划课排出时段（没写课时按 08:00—12:00）；纯自学只写日期；双模式面授带时段、自学只写日期。"""
         batch = FactoryTrainingBatch(
             year=2026, subject="x", initiator_department="d", level1_date=date(2026, 6, 1)
@@ -1602,7 +1619,9 @@ class TestLevel1Materials:
 class TestCascadeNotify:
     """转训通知：一个部门一条待转训清单，飞书卡片发给该部门培训管理员；可随时重新下发。"""
 
-    async def _two_batches(self, db_session: AsyncSession, client):
+    async def _two_batches(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> tuple[AnnualTrainingPlan, AnnualTrainingPlanItem, list[str], str, str, TrainingRosterProfile, str]:
         """建一份厂级年度计划、两条明细各发起一个批次，返回 (计划, 首条明细, 两个批次, 部门与人员)。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
@@ -1632,8 +1651,8 @@ class TestCascadeNotify:
         return plan, item_a, batch_ids, d_x, d_y, trainer_x, admin_x
 
     async def test_tasks_list_only_pending_contents_of_this_plan_per_department(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """按部门汇总待转训内容：登记完成的不列、别的计划的批次不算、明细删了的批次也不算。"""
         plan, item_a, (batch_a, batch_b), d_x, d_y, trainer_x, admin_x = await self._two_batches(
             db_session, client
@@ -1667,7 +1686,7 @@ class TestCascadeNotify:
         tasks_after = {t["department"]: t for t in await collect_cascade_tasks(db_session, str(plan.id))}
         assert all(c["batch_id"] != batch_a for t in tasks_after.values() for c in t["contents"])
 
-    def test_card_lists_each_content_with_dates_and_trainers(self):
+    def test_card_lists_each_content_with_dates_and_trainers(self) -> None:
         """卡片正文按部门分段、逐条列内容，带一级培训日期/转训人/已定的转训日期，按钮直达年度计划。"""
         card = build_cascade_card(
             [{"department": "提炼部", "contents": [{
@@ -1684,8 +1703,8 @@ class TestCascadeNotify:
         assert card["elements"][1]["actions"][0]["url"].endswith("/hr/training/annual-plan?id=p1")
 
     async def test_send_one_card_per_admin_and_reports_skips(
-        self, db_session: AsyncSession, client, monkeypatch
-    ):
+        self, db_session: AsyncSession, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """一位培训管理员管几个部门只收一条卡片；没配管理员的部门、飞书找不到的人、发送失败的人分别点名。"""
         plan, _, (batch_a, _), d_x, d_y, trainer_x, admin_x = await self._two_batches(
             db_session, client
@@ -1705,15 +1724,15 @@ class TestCascadeNotify:
         )
         assert refreshed.status_code == 200, refreshed.text
 
-        sent: list[tuple[str, dict]] = []
+        sent: list[tuple[str, dict[str, Any]]] = []
 
-        async def fake_lookup(name: str):
+        async def fake_lookup(name: str) -> str | None:
             # 管理员乙能找到；管理员丙没登录过系统找不到；别人一律找不到
             if name == admin_x:
                 return "ou_x"
             return "ou_w" if name == admin_w else None
 
-        async def fake_send(open_id: str, card: dict) -> bool:
+        async def fake_send(open_id: str, card: dict[str, Any]) -> bool:
             sent.append((open_id, card))
             return open_id != "ou_w"  # 管理员乙这条发送失败
 
@@ -1736,7 +1755,7 @@ class TestCascadeNotify:
         assert admin_v in result["unreachable_admins"] and admin_x not in result["unreachable_admins"]
         assert result["failed_admins"] == [admin_w]
 
-    async def test_send_without_pending_content_is_rejected(self, db_session: AsyncSession):
+    async def test_send_without_pending_content_is_rejected(self, db_session: AsyncSession) -> None:
         """这份计划下一条待转训都没有时不能发空通知，422 提示先发起执行。"""
         plan, _ = await _add_plan_item(db_session, content_and_textbook="还没执行的培训")
         with pytest.raises(AppException) as exc_info:
@@ -1751,7 +1770,7 @@ class TestCascadeNotify:
 class TestCascadeNotifyApi:
     """年度计划页的两个入口：发送前先看确认清单，再发飞书。"""
 
-    async def test_preview_and_send_routes(self, db_session: AsyncSession, client, monkeypatch):
+    async def test_preview_and_send_routes(self, db_session: AsyncSession, client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
         """预览接口返回各部门待转训清单与培训管理员可达性；发送接口返回发送结果。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"发一{_rand()}", department=d_init)
@@ -1767,12 +1786,12 @@ class TestCascadeNotifyApi:
             "plan_item_id": str(item.id), "level1_date": "2026-06-01",
         })
         assert res.status_code == 201, res.text
-        sent: list[dict] = []
+        sent: list[dict[str, Any]] = []
 
-        async def fake_lookup(name: str):
+        async def fake_lookup(name: str) -> str | None:
             return "ou_x" if name == admin_x else None
 
-        async def fake_send(open_id: str, card: dict) -> bool:
+        async def fake_send(open_id: str, card: dict[str, Any]) -> bool:
             sent.append(card)
             return True
 

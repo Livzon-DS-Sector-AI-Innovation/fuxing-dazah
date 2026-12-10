@@ -18,8 +18,10 @@
 
 import logging
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import async_session_factory
@@ -57,7 +59,7 @@ async def _load_reminder_open_ids(db: AsyncSession) -> list[str]:
     return [x.strip() for x in raw.split(",") if x.strip()]
 
 
-def _probation_employees_query():
+def _probation_employees_query() -> Select[tuple[Employee]]:
     return select(Employee).where(
         Employee.is_deleted.is_(False),
         Employee.status == "试用期",
@@ -65,9 +67,9 @@ def _probation_employees_query():
     )
 
 
-async def _active_review_employee_ids(db: AsyncSession) -> set:
+async def _active_review_employee_ids(db: AsyncSession) -> set[UUID]:
     """流程未办结的员工（平台三级进行中 + 飞书审批中 + 建议延长待处理）。"""
-    from app.modules.hr.probation_service import IN_FLIGHT_STATUSES
+    from app.modules.hr.service.probation import IN_FLIGHT_STATUSES
 
     return set((await db.execute(
         select(ProbationReview.employee_id).where(
@@ -77,7 +79,7 @@ async def _active_review_employee_ids(db: AsyncSession) -> set:
     )).scalars().all())
 
 
-async def _reminded_employee_ids(db: AsyncSession, remind_type: str) -> set:
+async def _reminded_employee_ids(db: AsyncSession, remind_type: str) -> set[UUID]:
     return set((await db.execute(
         select(ProbationRemindLog.employee_id).where(
             ProbationRemindLog.remind_type == remind_type,
@@ -86,7 +88,7 @@ async def _reminded_employee_ids(db: AsyncSession, remind_type: str) -> set:
     )).scalars().all())
 
 
-def _record_remind(db: AsyncSession, employee_id, remind_type: str) -> None:
+def _record_remind(db: AsyncSession, employee_id: UUID, remind_type: str) -> None:
     db.add(ProbationRemindLog(
         employee_id=employee_id, remind_type=remind_type,
         reminded_at=datetime.now(UTC),
@@ -95,12 +97,12 @@ def _record_remind(db: AsyncSession, employee_id, remind_type: str) -> None:
 
 async def _resolve_employee_open_id(db: AsyncSession, employee: Employee) -> str | None:
     """员工本人 open_id：档案值 → 同名平台用户 → 主应用通讯录（见 probation_service）。"""
-    from app.modules.hr.probation_service import resolve_employee_open_id
+    from app.modules.hr.service.probation import resolve_employee_open_id
 
     return await resolve_employee_open_id(db, employee)
 
 
-async def _send_user_card(open_id: str, card: dict) -> bool:
+async def _send_user_card(open_id: str, card: dict[str, Any]) -> bool:
     from app.platform.integrations.feishu.notification import send_user_card
 
     try:
@@ -130,7 +132,7 @@ async def _remind_hr_due_soon(db: AsyncSession, receivers: list[str]) -> None:
 
     lines = [
         f"- {e.name}（{e.department} · 到期 {e.computed_probation_end}，"
-        f"{'已过期 ' + str(abs(e.computed_probation_days_left)) + ' 天' if (e.computed_probation_days_left or 0) < 0 else '剩 ' + str(e.computed_probation_days_left) + ' 天'}）"
+        f"{'已过期 ' + str(abs(e.computed_probation_days_left or 0)) + ' 天' if (e.computed_probation_days_left or 0) < 0 else '剩 ' + str(e.computed_probation_days_left) + ' 天'}）"
         for e in due
     ]
     logger.info("试用期到期提醒：%d 名员工 %d 天内到期", len(due), REMIND_DAYS_AHEAD)
@@ -241,7 +243,7 @@ async def _remind_30d(db: AsyncSession, hr_receivers: list[str]) -> None:
     if not due:
         return
 
-    notified: set = set()
+    notified: set[UUID] = set()
 
     # 1) HR 名单：提醒员工发起转正申请的抓手
     if hr_receivers:
@@ -274,7 +276,7 @@ async def _remind_30d(db: AsyncSession, hr_receivers: list[str]) -> None:
     )).all()
     manager_by_dept = {name: manager for name, manager in dept_rows}
 
-    from app.modules.hr.probation_service import _resolve_open_id_by_name
+    from app.modules.hr.service.probation import _resolve_open_id_by_name
 
     by_manager: dict[str, list[Employee]] = {}
     for e in due:
@@ -285,8 +287,8 @@ async def _remind_30d(db: AsyncSession, hr_receivers: list[str]) -> None:
         by_manager.setdefault(manager, []).append(e)
 
     for manager, members in by_manager.items():
-        open_id = await _resolve_open_id_by_name(manager)
-        if not open_id:
+        manager_open_id = await _resolve_open_id_by_name(manager)
+        if not manager_open_id:
             logger.warning("30 天提醒跳过负责人 %s（无 open_id）", manager)
             continue
         lines = [
@@ -303,7 +305,7 @@ async def _remind_30d(db: AsyncSession, hr_receivers: list[str]) -> None:
                 f"（转正申请由员工本人在飞书发起，届时请在审批中给出意见）：\n\n" + "\n".join(lines)
             )}]},
         }
-        if await _send_user_card(open_id, card):
+        if await _send_user_card(manager_open_id, card):
             notified.update(e.id for e in members)
         else:
             logger.warning("30 天提醒发送失败 manager=%s", manager)
@@ -345,7 +347,7 @@ PROBATION_REMINDER_TASK = TaskDefinition(
 
 async def run_probation_approval_sync() -> None:
     """每 15 分钟：飞书转正审批结果轮询兜底（事件偶发丢失时按实例码回写）。"""
-    from app.modules.hr.probation_approval import sync_pending_reviews
+    from app.modules.hr.service.probation_approval import sync_pending_reviews
 
     try:
         stats = await sync_pending_reviews()

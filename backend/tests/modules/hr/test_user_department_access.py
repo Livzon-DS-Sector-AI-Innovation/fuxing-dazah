@@ -10,7 +10,7 @@ from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 
 
-async def test_grant_list_and_revoke(db_session: AsyncSession, client: AsyncClient, test_user):
+async def test_grant_list_and_revoke(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
     """授权增删查全流程：列表带用户名关联；重复授权 400；移除后 404。"""
     dept = _rand("授权部")
     created = await client.post("/api/v1/hr/user-department-access", json={
@@ -41,14 +41,15 @@ async def test_grant_list_and_revoke(db_session: AsyncSession, client: AsyncClie
     )).status_code == 404
 
 
-async def test_revoke_unknown_mapping_404(client: AsyncClient):
+async def test_revoke_unknown_mapping_404(client: AsyncClient) -> None:
+    """移除不存在的授权映射返回 404，不误删他人授权。"""
     res = await client.delete(f"/api/v1/hr/user-department-access/{uuid4()}")
     assert res.status_code == 404
 
 
 async def test_training_admins_matched_from_personnel_table(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """候选 = identity.users 中名字出现在部门培训人员表 training_admin 文本里的用户。"""
     dept = _rand("培训管理部")
     admin = User(name=_rand("管理员张"), employee_no=_rand("ADM"))

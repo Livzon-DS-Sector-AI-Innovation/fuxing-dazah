@@ -4,10 +4,13 @@ AI 识别一律打桩（按文件名返回预设的识别结果），不触达 D
 事务里，暂存与归档的文件在 finally 里物理清理。
 """
 
+from collections.abc import Callable, Coroutine
 from datetime import date
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.file_storage import read_object
@@ -24,6 +27,7 @@ from app.modules.hr.labor_contract.contract_recognize import (
 )
 from app.modules.hr.labor_contract.models import ContractArchiveVersion, LaborContract
 from app.modules.hr.models import DepartureRecord
+from app.platform.identity.models import User
 from tests.modules.hr import labor_contract_fixtures as fx
 
 API = fx.API
@@ -36,15 +40,17 @@ NO_SUCH_NAME = "档案里没有这个名字"
 
 
 @pytest.fixture
-def fake_ai(monkeypatch):
+def fake_ai(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """把 AI 客户端换成空壳（测试环境没有 key 也能跑）；识别函数由各用例按文件名打桩。"""
     monkeypatch.setattr(import_review, "ai_client", fx.fake_ai_client)
     return monkeypatch
 
 
-def recognize_by_filename(mapping: dict[str, Recognition | Exception]):
+def recognize_by_filename(
+    mapping: dict[str, Recognition | Exception],
+) -> Callable[..., Coroutine[Any, Any, Recognition]]:
     """按文件名子串返回预设识别结果的假识别函数。"""
-    async def fake(client, *, filename: str, data: bytes) -> Recognition:
+    async def fake(client: AsyncClient, *, filename: str, data: bytes) -> Recognition:
         for marker, outcome in mapping.items():
             if marker in filename:
                 if isinstance(outcome, Exception):
@@ -55,9 +61,9 @@ def recognize_by_filename(mapping: dict[str, Recognition | Exception]):
     return fake
 
 
-def recognized(**overrides) -> Recognition:
+def recognized(**overrides: Any) -> Recognition:
     """一份识别正常的固定期限合同；用例按需覆盖姓名、身份证号、起止日期。"""
-    fields: dict = {
+    fields: dict[str, Any] = {
         "name": NO_SUCH_NAME, "id_card": None, "id_card_valid": False,
         "term_kind": "fixed", "start_date": date(2015, 3, 1), "end_date": date(2018, 2, 28),
         "sources": {"person": "region", "term": "region"},
@@ -74,23 +80,24 @@ def codes(flags: list[dict[str, str]]) -> list[str]:
     return [flag["code"] for flag in flags]
 
 
-async def upload(client, filename: str, data: bytes = SCAN) -> dict:
+async def upload(client: AsyncClient, filename: str, data: bytes = SCAN) -> dict[str, Any]:
     """上传一份扫描件，返回核对页用的这一行。"""
     res = await client.post(f"{IMPORT}/files", files={"file": (filename, data, "application/pdf")})
     assert res.status_code == 200, res.text
-    return res.json()["data"]
+    row: dict[str, Any] = res.json()["data"]
+    return row
 
 
-async def upload_all(client, files: dict[str, bytes]) -> dict[str, dict]:
+async def upload_all(client: AsyncClient, files: dict[str, bytes]) -> dict[str, dict[str, Any]]:
     """上传多份，返回 {文件名: 行}。"""
     return {filename: await upload(client, filename, data) for filename, data in files.items()}
 
 
-def staged_keys(rows: dict[str, dict]) -> list[str]:
+def staged_keys(rows: dict[str, dict[str, Any]]) -> list[str]:
     return [row["storage_key"] for row in rows.values()]
 
 
-def confirmed(rows: dict[str, dict], **edits: dict) -> list[dict]:
+def confirmed(rows: dict[str, dict[str, Any]], **edits: dict[str, Any]) -> list[dict[str, Any]]:
     """核对页确认后送推算的行：用对上的员工和确认的起止日期（前端就是这么拼的）。"""
     payload = []
     for filename, row in rows.items():
@@ -104,13 +111,13 @@ def confirmed(rows: dict[str, dict], **edits: dict) -> list[dict]:
     return payload
 
 
-async def sequence(client, payload: list[dict]) -> dict[str, dict]:
+async def sequence(client: AsyncClient, payload: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     res = await client.post(f"{IMPORT}/sequence", json={"rows": payload})
     assert res.status_code == 200, res.text
     return {item["key"]: item for item in res.json()["data"]}
 
 
-def commit_rows(rows: dict[str, dict], seq: dict[str, dict], *filenames: str) -> list[dict]:
+def commit_rows(rows: dict[str, dict[str, Any]], seq: dict[str, dict[str, Any]], *filenames: str) -> list[dict[str, Any]]:
     """核对页勾选提交的行。"""
     return [
         {
@@ -132,7 +139,7 @@ def commit_rows(rows: dict[str, dict], seq: dict[str, dict], *filenames: str) ->
 # ─── 文件名线索 ───
 
 
-def test_filename_hints_name_and_employee_number():
+def test_filename_hints_name_and_employee_number() -> None:
     """文件名里写了姓名或工号的拿来对人：合同字样、次数字样、序号都不算姓名；日期段不当工号。"""
     known = {"111003118", "111003255"}
     hints = archive_batch_import.filename_hints("12李慕白劳动合同.pdf", known)
@@ -151,7 +158,7 @@ def test_filename_hints_name_and_employee_number():
 
 
 @pytest.mark.asyncio
-async def test_upload_rejects_files_that_cannot_be_previewed(client, db_session):
+async def test_upload_rejects_files_that_cannot_be_previewed(client: AsyncClient, db_session: AsyncSession) -> None:
     """只收能打开、没设密码、页数合理的 PDF：图片、Word、加密的、超厚的一律拒收并说明原因。"""
     cases = [
         ("假的.pdf", fx.PNG, "不匹配"),
@@ -168,7 +175,7 @@ async def test_upload_rejects_files_that_cannot_be_previewed(client, db_session)
 
 
 @pytest.mark.asyncio
-async def test_preview_returns_each_page_as_an_image(client, db_session, fake_ai):
+async def test_preview_returns_each_page_as_an_image(client: AsyncClient, db_session: AsyncSession, fake_ai: pytest.MonkeyPatch) -> None:
     """核对页按页取扫描件的图来看，也能放大某一块区域（识别时读的是哪一块就放大哪一块）；
     页码、区域、暂存键不合法的报 422。"""
     fake_ai.setattr(import_review, "recognize_file", recognize_by_filename({"": recognized()}))
@@ -203,7 +210,7 @@ async def test_preview_returns_each_page_as_an_image(client, db_session, fake_ai
 
 
 @pytest.mark.asyncio
-async def test_import_options_only_list_employees_in_service(client, db_session):
+async def test_import_options_only_list_employees_in_service(client: AsyncClient, db_session: AsyncSession) -> None:
     """核对页补选只搜得到在职员工。"""
     active = await fx.employee(db_session, name=f"补选在{uuid4().hex[:4]}")
     left = await fx.employee(db_session, name=f"补选离{uuid4().hex[:4]}", status="离职")
@@ -216,7 +223,7 @@ async def test_import_options_only_list_employees_in_service(client, db_session)
 
 
 @pytest.mark.asyncio
-async def test_batch_import_end_to_end(client, db_session, fake_ai):
+async def test_batch_import_end_to_end(client: AsyncClient, db_session: AsyncSession, fake_ai: pytest.MonkeyPatch) -> None:
     """三份扫描一次导入：身份证号对上人，按时间线推出第 2、3 次，建合同并挂上扫描件。"""
     veteran = await fx.employee(db_session, hire_date=HIRE, id_card=fx.fake_id_card(1))
     newbie = await fx.employee(db_session, hire_date=date(2020, 6, 1), name="糜初桓")
@@ -230,7 +237,7 @@ async def test_batch_import_end_to_end(client, db_session, fake_ai):
     rows = await upload_all(client, {
         "第二份.pdf": SCAN, "第三份.pdf": SCAN, f"{newbie.name}合同.pdf": SCAN,
     })
-    created_ids: list = []
+    created_ids: list[UUID] = []
     try:
         second = rows["第二份.pdf"]
         assert (second["page_count"], second["size"], second["status"]) == (5, len(SCAN), "recognized")
@@ -279,12 +286,12 @@ async def test_batch_import_end_to_end(client, db_session, fake_ai):
         await fx.cleanup(db_session, ids, keys=staged_keys(rows))
 
 
-async def _ids_of(db: AsyncSession, employee_number: str) -> list:
+async def _ids_of(db: AsyncSession, employee_number: str) -> list[UUID]:
     return [c.id for c in await fx.rows_of(db, employee_number)]
 
 
 @pytest.mark.asyncio
-async def test_batch_import_attaches_scan_to_existing_contract(client, db_session, fake_ai):
+async def test_batch_import_attaches_scan_to_existing_contract(client: AsyncClient, db_session: AsyncSession, fake_ai: pytest.MonkeyPatch) -> None:
     """系统里已有同一份合同（同工号、同起始日）：不再建合同，只挂扫描件。"""
     owner = await fx.employee(db_session, hire_date=HIRE, id_card=fx.fake_id_card(2))
     existing = await fx.contract(
@@ -314,7 +321,7 @@ async def test_batch_import_attaches_scan_to_existing_contract(client, db_sessio
 
 
 @pytest.mark.asyncio
-async def test_batch_import_replaces_scan_of_archived_contract(client, db_session, fake_ai, test_user):
+async def test_batch_import_replaces_scan_of_archived_contract(client: AsyncClient, db_session: AsyncSession, fake_ai: pytest.MonkeyPatch, test_user: User) -> None:
     """已有扫描件的合同：导入即替换当前件（按换传规则留下原因），旧件保留为历史归档。
 
     核对页对这类行明写「替换现有扫描件」，所以后端不能因为缺换传原因把这一行拒掉。
@@ -351,7 +358,7 @@ async def test_batch_import_replaces_scan_of_archived_contract(client, db_sessio
 
 
 @pytest.mark.asyncio
-async def test_review_flags_situations_needing_a_person(client, db_session, fake_ai):
+async def test_review_flags_situations_needing_a_person(client: AsyncClient, db_session: AsyncSession, fake_ai: pytest.MonkeyPatch) -> None:
     """对不上人、同名多人、已离职、文件名与身份证对上的不是同一人、身份证读错或档案没登记的都要人确认；
     年限与起止日期对不上、版式偏移、任务期限的提示核对；识别失败的行标出来可以重试。"""
     same_name = "同名人"
@@ -438,7 +445,7 @@ async def test_review_flags_situations_needing_a_person(client, db_session, fake
 
 
 @pytest.mark.asyncio
-async def test_sequence_blocks_duplicates_and_bad_numbers(client, db_session, fake_ai):
+async def test_sequence_blocks_duplicates_and_bad_numbers(client: AsyncClient, db_session: AsyncSession, fake_ai: pytest.MonkeyPatch) -> None:
     """同一份合同传了两个文件只让第一行导入；到期日不晚于起始日、人工填的次数撞车都被拦下来。"""
     owner = await fx.employee(db_session, hire_date=HIRE, id_card=fx.fake_id_card(6))
     by_id = {"id_card": owner.id_card, "id_card_valid": True}
@@ -449,9 +456,10 @@ async def test_sequence_blocks_duplicates_and_bad_numbers(client, db_session, fa
     }))
     rows = await upload_all(client, {"第一份.pdf": SCAN, "第一份重复.pdf": SCAN, "第二份.pdf": SCAN})
     try:
-        payload = confirmed(
-            rows, **{"第一份重复.pdf": {"seq_no": 1}, "第二份.pdf": {"end_date": "2018-03-01"}},
-        )
+        edits: dict[str, dict[str, Any]] = {
+            "第一份重复.pdf": {"seq_no": 1}, "第二份.pdf": {"end_date": "2018-03-01"},
+        }
+        payload = confirmed(rows, **edits)
         seq = await sequence(client, payload)
         assert seq[rows["第一份.pdf"]["key"]]["seq_no"] == 1
         duplicate = seq[rows["第一份重复.pdf"]["key"]]
@@ -467,7 +475,7 @@ async def test_sequence_blocks_duplicates_and_bad_numbers(client, db_session, fa
 
 
 @pytest.mark.asyncio
-async def test_commit_failure_isolates_the_row(client, db_session, fake_ai):
+async def test_commit_failure_isolates_the_row(client: AsyncClient, db_session: AsyncSession, fake_ai: pytest.MonkeyPatch) -> None:
     """一行失败（暂存文件失效）只回滚这一行，不留「建了合同却没挂上扫描件」的半截行；其它行照常导入。"""
     owner = await fx.employee(db_session, hire_date=HIRE, id_card=fx.fake_id_card(7))
     fake_ai.setattr(import_review, "recognize_file", recognize_by_filename({
@@ -475,7 +483,7 @@ async def test_commit_failure_isolates_the_row(client, db_session, fake_ai):
                          start_date=HIRE, end_date=date(2018, 2, 28)),
     }))
     [good_row] = (await upload_all(client, {"好的.pdf": SCAN})).values()
-    created_ids: list = []
+    created_ids: list[UUID] = []
     try:
         seq = await sequence(client, confirmed({"好的.pdf": good_row}))
         [good] = commit_rows({"好的.pdf": good_row}, seq)
@@ -501,14 +509,16 @@ async def test_commit_failure_isolates_the_row(client, db_session, fake_ai):
 
 
 @pytest.mark.asyncio
-async def test_upload_without_ai_keeps_the_file_for_manual_entry(client, db_session, monkeypatch):
+async def test_upload_without_ai_keeps_the_file_for_manual_entry(client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """AI 没配置：文件照常入暂存、预览可用，这一行标成识别失败并提示手工填写。"""
     monkeypatch.setattr(contract_recognize, "HR_AI_API_KEY", "")
     row = await upload(client, "合同.pdf")
     try:
         assert row["status"] == "failed" and "AI 服务未配置" in row["error"]
         assert row["recognized"] is None
-        assert read_object(archive_service.MODULE, row["storage_key"])[0] == SCAN
+        stored = read_object(archive_service.MODULE, row["storage_key"])
+        assert stored is not None
+        assert stored[0] == SCAN
         res = await client.get(f"{IMPORT}/page", params={"storage_key": row["storage_key"], "page": 1})
         assert res.status_code == 200 and res.content.startswith(b"\xff\xd8")
     finally:
@@ -516,7 +526,7 @@ async def test_upload_without_ai_keeps_the_file_for_manual_entry(client, db_sess
 
 
 @pytest.mark.asyncio
-async def test_discard_removes_staged_files_and_recognition_can_be_retried(client, db_session, fake_ai):
+async def test_discard_removes_staged_files_and_recognition_can_be_retried(client: AsyncClient, db_session: AsyncSession, fake_ai: pytest.MonkeyPatch) -> None:
     """识别失败的文件可以重试；核对页里移除的文件从暂存区删掉，暂存区以外的键不动。"""
     owner = await fx.employee(db_session, id_card=fx.fake_id_card(8))
     fake_ai.setattr(import_review, "recognize_file", recognize_by_filename({

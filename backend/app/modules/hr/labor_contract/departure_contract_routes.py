@@ -8,6 +8,7 @@ deps._HR_PATH_PERMISSIONS 单独登记（读 = 离职台账读权限）。
 
 import logging
 from datetime import UTC, date, datetime
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
@@ -69,7 +70,7 @@ async def _load_departure(db: AsyncSession, record_id: UUID) -> DepartureRecord:
 def _filters(
     *, department: str | None, date_from: date | None, date_to: date | None,
     termination_type: str | None, keyword: str | None,
-) -> dict:
+) -> dict[str, Any]:
     return {
         "department": department, "date_from": date_from, "date_to": date_to,
         "termination_type": termination_type, "keyword": keyword,
@@ -161,6 +162,7 @@ async def export_departure_contracts(
     ]
     wb = Workbook()
     ws = wb.active
+    assert ws is not None  # 新建工作簿必有默认工作表，这里只是给类型检查收窄
     ws.title = "离职人员合同情况说明"
     headers = ledger.STATEMENT_HEADERS
     width = len(headers)

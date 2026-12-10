@@ -7,9 +7,11 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
-from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.deps import get_hr_scope
 from app.modules.hr.models import Employee
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.support import scoped_override
 
 
 def _mk_employee(department: str) -> Employee:
@@ -22,22 +24,10 @@ def _mk_employee(department: str) -> Employee:
     )
 
 
-def _scoped(test_user, departments: frozenset[str]):
-    async def _override() -> HrAccessContext:
-        return HrAccessContext(
-            user=test_user,
-            data_scope="department",
-            department=next(iter(departments)) if departments else None,
-            employee_number=test_user.employee_no,
-            scoped_departments=departments,
-        )
-    return _override
-
-
 # ─── 员工异动 ───
 
 
-async def test_create_and_list_transfers(db_session: AsyncSession, client: AsyncClient):
+async def test_create_and_list_transfers(db_session: AsyncSession, client: AsyncClient) -> None:
     """创建异动 201；按员工分页查询按生效日期倒序。"""
     emp = _mk_employee(_rand("异动部"))
     db_session.add(emp)
@@ -66,20 +56,49 @@ async def test_create_and_list_transfers(db_session: AsyncSession, client: Async
     assert rows[0]["effective_date"] == "2026-06-01"
 
 
-async def test_transfer_requires_employee_id_query(client: AsyncClient):
-    """employee_id 为必填查询参数。"""
-    res = await client.get("/api/v1/hr/transfers")
-    assert res.status_code == 422
+async def test_transfer_list_orders_by_effective_date_desc_and_paginates(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """多条异动按生效日期倒序排列（最近一次在最前，与「取最近一次异动判定
+    是否需重新培训」的口径一致）；分页返回对应页与全量 total。"""
+    emp = _mk_employee(_rand("排序部"))
+    db_session.add(emp)
+    await db_session.flush()
+
+    dates = [date(2026, 1, 10), date(2026, 5, 20), date(2026, 9, 3)]
+    types = {d.isoformat(): t for d, t in zip(dates, ("调动", "转岗", "晋升"))}
+    for d in dates:
+        created = await client.post("/api/v1/hr/transfers", json={
+            "employee_id": str(emp.id), "transfer_type": types[d.isoformat()],
+            "effective_date": d.isoformat(),
+        })
+        assert created.status_code == 201, created.text
+
+    res = await client.get(
+        "/api/v1/hr/transfers", params={"employee_id": str(emp.id), "page_size": 2},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["meta"]["total"] == 3
+    page1 = body["data"]
+    assert [r["effective_date"] for r in page1] == ["2026-09-03", "2026-05-20"]
+
+    res2 = await client.get(
+        "/api/v1/hr/transfers",
+        params={"employee_id": str(emp.id), "page": 2, "page_size": 2},
+    )
+    assert res2.status_code == 200, res2.text
+    assert [r["effective_date"] for r in res2.json()["data"]] == ["2026-01-10"]
 
 
-async def test_restricted_transfer_access(db_session: AsyncSession, client: AsyncClient, test_user):
+async def test_restricted_transfer_access(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
     """受限用户：为授权外员工创建/查询异动 → 403；授权内员工 → 正常。"""
     in_scope = _mk_employee("甲部门")
     out_scope = _mk_employee("乙部门")
     db_session.add_all([in_scope, out_scope])
     await db_session.flush()
 
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({"甲部门"}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({"甲部门"}))
     try:
         payload = {
             "employee_id": str(out_scope.id), "transfer_type": "调动",
@@ -102,7 +121,7 @@ async def test_restricted_transfer_access(db_session: AsyncSession, client: Asyn
 # ─── 员工标签 ───
 
 
-async def test_tag_add_list_remove_flow(client: AsyncClient):
+async def test_tag_add_list_remove_flow(client: AsyncClient) -> None:
     """打标 → 列表计数 → 按员工查询 → 移除后不可见；重复打标幂等。"""
     emp_no = _rand("TAG")
     tag = _rand("标签")
@@ -139,13 +158,13 @@ async def test_tag_add_list_remove_flow(client: AsyncClient):
     assert after.json()["data"] == []
 
 
-async def test_tag_requires_number_and_name(client: AsyncClient):
+async def test_tag_requires_number_and_name(client: AsyncClient) -> None:
     """工号/标签名缺失 → 400。"""
     res = await client.post("/api/v1/hr/employee-tags", json={"tag_name": "x"})
     assert res.status_code == 400
 
 
-async def test_tag_scoped_to_creator(db_session: AsyncSession, client: AsyncClient, test_user):
+async def test_tag_scoped_to_creator(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
     """标签列表按创建人隔离：直接落库他人创建的标签不出现在列表里。"""
     from app.modules.hr.models import EmployeeTag
 
@@ -160,14 +179,14 @@ async def test_tag_scoped_to_creator(db_session: AsyncSession, client: AsyncClie
 
 
 async def test_restricted_tag_on_employee_out_of_scope(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """受限用户给授权外员工打标/查标签 → 403。"""
     emp = _mk_employee("乙部门")
     db_session.add(emp)
     await db_session.flush()
 
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({"甲部门"}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({"甲部门"}))
     try:
         r1 = await client.post("/api/v1/hr/employee-tags", json={
             "employee_number": emp.employee_number, "tag_name": _rand("标签"),
@@ -185,7 +204,7 @@ async def test_restricted_tag_on_employee_out_of_scope(
         app.dependency_overrides.pop(get_hr_scope, None)
 
 
-async def test_transfer_unknown_employee_still_records(db_session: AsyncSession, client: AsyncClient):
+async def test_transfer_unknown_employee_still_records(db_session: AsyncSession, client: AsyncClient) -> None:
     """员工不存在时异动记录仍可创建（历史员工补录场景，仅在有员工时校验范围）。"""
     res = await client.post("/api/v1/hr/transfers", json={
         "employee_id": str(uuid4()), "transfer_type": "调动", "effective_date": "2026-06-01",

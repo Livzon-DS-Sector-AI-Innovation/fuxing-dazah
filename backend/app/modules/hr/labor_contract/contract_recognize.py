@@ -20,7 +20,7 @@ import base64
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date
@@ -117,7 +117,7 @@ def require_ai() -> None:
 
 
 @asynccontextmanager
-async def ai_client() -> Any:
+async def ai_client() -> AsyncIterator[httpx.AsyncClient]:
     """带鉴权的 DeepSeek 客户端，用完即关。"""
     require_ai()
     async with httpx.AsyncClient(

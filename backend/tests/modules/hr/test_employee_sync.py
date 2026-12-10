@@ -23,14 +23,10 @@ from app.modules.hr.employee_sync import service as sync_service
 from app.modules.hr.employee_sync.mapping import convert_source_fields
 from app.modules.hr.repository import EmployeeRepository
 from app.modules.hr.service import EmployeeService
+from tests.modules.hr.conftest import _rand
 
 
-def _rand(prefix: str = "") -> str:
-    suffix = uuid.uuid4().hex[:8].upper()
-    return f"{prefix}{suffix}" if prefix else suffix
-
-
-async def _write_config(db_session: AsyncSession, **overrides) -> None:
+async def _write_config(db_session: AsyncSession, **overrides: Any) -> None:
     """写入完整可用的同步配置。"""
     values = {
         sync_config.KEY_ENABLED: "true",
@@ -48,7 +44,8 @@ async def _write_config(db_session: AsyncSession, **overrides) -> None:
 class TestTokenCleaning:
     """粘贴完整链接/带查询串的 token 清洗（脏 token 会被飞书路由到元数据接口，表现为空表列表）。"""
 
-    def test_clean_app_token(self):
+    def test_clean_app_token(self) -> None:
+        """粘贴的 app_token 带空白/查询串/完整链接都能清洗出纯 token。"""
         assert bc.clean_app_token(" Bic6bL8HHaoqqjs99acc9s1bnMg ") == "Bic6bL8HHaoqqjs99acc9s1bnMg"
         assert bc.clean_app_token("Bic6bL8HHaoqqjs99acc9s1bnMg?table=tbl123&view=vew456") == "Bic6bL8HHaoqqjs99acc9s1bnMg"
         assert (
@@ -56,7 +53,8 @@ class TestTokenCleaning:
             == "Bic6bL8HHaoqqjs99acc9s1bnMg"
         )
 
-    def test_clean_table_id(self):
+    def test_clean_table_id(self) -> None:
+        """粘贴的 table_id 带空白/视图参数/完整链接都能清洗出纯 table_id。"""
         assert bc.clean_table_id(" tbl18mDH9QcCdw8a ") == "tbl18mDH9QcCdw8a"
         assert bc.clean_table_id("tbl18mDH9QcCdw8a?view=vewkDkaNxe") == "tbl18mDH9QcCdw8a"
         assert (
@@ -66,7 +64,8 @@ class TestTokenCleaning:
 
 
 class TestMapping:
-    def test_ms_timestamp_and_text_dates(self):
+    def test_ms_timestamp_and_text_dates(self) -> None:
+        """日期列兼容毫秒时间戳与「YYYY/MM/DD」文本两种源格式。"""
         data = convert_source_fields(
             {"工号": "E001", "姓名": "张三", "入职日期": 1705276800000, "毕业时间": "2024/01/15"},
             reset_missing=False,
@@ -75,7 +74,7 @@ class TestMapping:
         assert data["hire_date"] == date(2024, 1, 15)
         assert data["graduation_date"] == date(2024, 1, 15)
 
-    def test_segment_text_values_flattened(self):
+    def test_segment_text_values_flattened(self) -> None:
         """拉取 API 的文本字段值为 segment 数组 [{"text": ...}]，需归一为纯文本。"""
         data = convert_source_fields(
             {"工号": [{"text": "111000002", "type": "text"}],
@@ -87,7 +86,7 @@ class TestMapping:
         assert data["name"] == "张三"
         assert "id_card" not in data  # 空 segment 不写入
 
-    def test_excel_serial_and_unwrapped_values(self):
+    def test_excel_serial_and_unwrapped_values(self) -> None:
         """培训日期列可能是 Excel 序列号（42671）；单选/日期可能是单元素数组包裹。"""
         data = convert_source_fields(
             {"工号": ["111000002"], "入职日期": [1477238400000],
@@ -99,14 +98,15 @@ class TestMapping:
         assert data["graduation_date"] == date(2016, 10, 28)
         assert data["department"] == "optABC"  # 无翻译表时原样保留（部门→体现部门）
 
-    def test_option_maps_translate_single_select_ids(self):
+    def test_option_maps_translate_single_select_ids(self) -> None:
+        """单选字段的选项 ID 经 schema 翻译表转成选项文本。"""
         maps = {"部门": {"optABC": "财务部"}}
         data = convert_source_fields(
             {"工号": "E1", "部门": ["optABC"]}, reset_missing=False, option_maps=maps,
         )
         assert data["department"] == "财务部"
 
-    def test_birth_date_column_splits_to_ymd(self):
+    def test_birth_date_column_splits_to_ymd(self) -> None:
         """「出生年月」列（内部键 _birth_date）拆为年/月/日，本身不入 data。"""
         data = convert_source_fields(
             {"工号": "E001", "出生年月": 631152000000},  # 1990-01-01
@@ -117,7 +117,8 @@ class TestMapping:
         assert data["birth_day"] == 1
         assert "_birth_date" not in data
 
-    def test_event_style_values(self):
+    def test_event_style_values(self) -> None:
+        """WS 事件推送的值均为字符串：日期是毫秒串、司龄是文本，同样能转换。"""
         # WS 事件值均为字符串：日期是毫秒串，多选是 JSON 串
         data = convert_source_fields(
             {"工号": "E001", "入职日期": "1705276800000", "司龄": "3年2个月"},
@@ -126,11 +127,13 @@ class TestMapping:
         assert data["hire_date"] == date(2024, 1, 15)
         assert data["company_tenure"] == "3年2个月"
 
-    def test_status_placeholder_skipped(self):
+    def test_status_placeholder_skipped(self) -> None:
+        """源表占位符「—」不算有效人员状态，不写入。"""
         data = convert_source_fields({"工号": "E001", "人员状态": "—"}, reset_missing=False)
         assert "status" not in data
 
-    def test_reset_missing_clears_absent_columns(self):
+    def test_reset_missing_clears_absent_columns(self) -> None:
+        """全量模式（reset_missing=True）把源表缺失的列清空；增量模式不动未出现的字段。"""
         data = convert_source_fields({"工号": "E001"}, reset_missing=True)
         assert data.get("school") is None
         assert data.get("id_card") is None
@@ -138,7 +141,7 @@ class TestMapping:
         patch_data = convert_source_fields({"工号": "E001"}, reset_missing=False)
         assert "school" not in patch_data
 
-    def test_sensitive_columns_map_for_local_but_not_copy(self):
+    def test_sensitive_columns_map_for_local_but_not_copy(self) -> None:
         """源表敏感列照常进本地全量表，但脱敏表白名单不含它们。"""
         data = convert_source_fields(
             {"工号": "E001", "专业": "药学", "毕业学校": "某大学", "身份证号": "4401..."},
@@ -156,7 +159,8 @@ class TestMapping:
 
 
 class TestUpsertFromBitable:
-    async def test_soft_deleted_employee_revived(self, db_session: AsyncSession):
+    async def test_soft_deleted_employee_revived(self, db_session: AsyncSession) -> None:
+        """同工号在远端再次出现时复活软删行（改回新名），不新建重复员工。"""
         repo = EmployeeRepository(db_session)
         number = f"E{_rand()}"
         employee = hr_models.Employee(
@@ -177,7 +181,8 @@ class TestUpsertFromBitable:
         assert revived.name == "新名"
         assert revived.feishu_record_id == "rec_new_1"
 
-    async def test_create_defaults(self, db_session: AsyncSession):
+    async def test_create_defaults(self, db_session: AsyncSession) -> None:
+        """源表缺部门/状态的新员工落库时给兜底值：未分类部门、在职、当天入职。"""
         repo = EmployeeRepository(db_session)
         number = f"E{_rand()}"
         employee, is_new = await repo.upsert_from_bitable(
@@ -189,7 +194,8 @@ class TestUpsertFromBitable:
         assert employee.status == "在职"
         assert employee.hire_date is not None
 
-    async def test_missing_number_rejected(self, db_session: AsyncSession):
+    async def test_missing_number_rejected(self, db_session: AsyncSession) -> None:
+        """没有工号的脏行直接拒绝（工号是对齐主键），不允许造出无主员工。"""
         repo = EmployeeRepository(db_session)
         with pytest.raises(ValueError, match="工号"):
             await repo.upsert_from_bitable({"name": "无名"}, "rec_new_3")
@@ -201,7 +207,7 @@ class TestUpsertFromBitable:
 class TestTrainingRoster:
     async def test_roster_outputs_whitelist_only(
         self, db_session: AsyncSession,
-    ):
+    ) -> None:
         """培训脱敏名单：只输出白名单字段，敏感字段绝不出现在响应里。"""
         number = f"E{_rand()}"
         db_session.add(hr_models.Employee(
@@ -251,13 +257,13 @@ def _mock_bitable(
     ) -> list[dict[str, Any]]:
         return list(source_fields)
 
-    monkeypatch.setattr(sync_service.bitable, "list_all_records", _list_all_records)
-    monkeypatch.setattr(sync_service.bitable, "list_fields", _list_fields)
-    monkeypatch.setattr(sync_service.bitable, "list_tables", AsyncMock(return_value=[]))
+    monkeypatch.setattr(bc, "list_all_records", _list_all_records)
+    monkeypatch.setattr(bc, "list_fields", _list_fields)
+    monkeypatch.setattr(bc, "list_tables", AsyncMock(return_value=[]))
 
 
 @pytest.fixture
-def _no_lock(monkeypatch):
+def _no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     """绕过 Redis 同步锁。"""
     monkeypatch.setattr(sync_service.EmployeeSyncService, "acquire_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(sync_service.EmployeeSyncService, "release_lock", AsyncMock())
@@ -294,6 +300,7 @@ class TestReconcileLock:
     async def test_acquire_returns_owner_token_and_rejects_concurrent(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """锁被持有期间第二个同步进不来；持锁方拿到属主令牌用于安全释放。"""
         fake = _FakeRedis()
         monkeypatch.setattr(core_redis, "redis_client", fake)
         service = sync_service.EmployeeSyncService(AsyncMock())
@@ -305,6 +312,7 @@ class TestReconcileLock:
     async def test_release_only_deletes_own_lock(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """TTL 过期后锁已易主：旧属主释放时不能误删新一轮的锁。"""
         fake = _FakeRedis()
         fake.data[sync_service._LOCK_KEY] = "other-owner"
         monkeypatch.setattr(core_redis, "redis_client", fake)
@@ -316,8 +324,10 @@ class TestReconcileLock:
 
 class TestReconcile:
     async def test_full_reconcile_creates_updates_and_deletes(
-        self, db_session: AsyncSession, monkeypatch, _no_lock,
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, _no_lock: None,
+    ) -> None:
+        """全量对账三件事：远端新员工新建、在线员工更新、远端已删的同步员工软删；
+        从未同步过的手动行不受影响，坏行只记错误不断整体。"""
         await _write_config(db_session)
         # reconcile 中途会 commit（源数据先落库），回滚式测试 session 需屏蔽防泄漏
         monkeypatch.setattr(db_session, "commit", AsyncMock())
@@ -500,8 +510,8 @@ class TestReconcile:
         assert row.feishu_record_id == "rec_second"
 
     async def test_roster_edit_survives_reconcile(
-        self, db_session: AsyncSession, monkeypatch, _no_lock,
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, _no_lock: None,
+    ) -> None:
         """名单独立编辑后，总表对账不得覆盖编辑值（总表只影响人员增减）。"""
         monkeypatch.setattr(db_session, "commit", AsyncMock())
         number = f"E{_rand()}"
@@ -528,6 +538,7 @@ class TestReconcile:
 
         # 人员移出：员工软删后名单同步移除
         emp = await EmployeeRepository(db_session).get_by_employee_number(number)
+        assert emp is not None
         emp.is_deleted = True
         await db_session.flush()
         _added, removed, _status = await service.sync_roster_membership()
@@ -778,8 +789,8 @@ class TestExtraTablesFetch:
 
 class TestRosterStatusSync:
     async def test_status_syncs_from_master_but_edits_survive(
-        self, db_session: AsyncSession, monkeypatch, _no_lock,
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, _no_lock: None,
+    ) -> None:
         """人员状态随总表对账同步；其余编辑字段不被覆盖；status 不可手动编辑。"""
         monkeypatch.setattr(db_session, "commit", AsyncMock())
         number = f"E{_rand()}"
@@ -796,6 +807,7 @@ class TestRosterStatusSync:
 
         # 总表状态变为病假 → 对账后名单状态跟随，学历编辑保留
         emp = await EmployeeRepository(db_session).get_by_employee_number(number)
+        assert emp is not None
         emp.status = "病假"
         await db_session.flush()
         _mock_bitable(monkeypatch, source_records=[{
@@ -815,7 +827,7 @@ class TestRosterStatusSync:
 
 
 class TestRosterScope:
-    async def test_roster_department_scope(self, db_session: AsyncSession):
+    async def test_roster_department_scope(self, db_session: AsyncSession) -> None:
         """受限用户（按授权部门）只能看到授权范围内的名单行，且不能越权编辑。"""
         dept_a, dept_b = f"授权甲部{_rand()}", f"授权乙部{_rand()}"
         for name, no, dept in [
@@ -851,6 +863,7 @@ class TestRosterVariety:
     employee-varieties 500、名单编辑品种静默丢失、输出恒 None。"""
 
     async def test_variety_in_roster_output_and_editable(self, db_session: AsyncSession) -> None:
+        """名单输出带品种列，且品种/兼任品种能通过名单编辑落库。"""
         number = f"E{_rand()}"
         db_session.add(hr_models.TrainingRosterProfile(
             name="赵一", employee_number=number, department="质控部", position="QC",
@@ -872,7 +885,8 @@ class TestRosterVariety:
         assert rows2[0]["variety"] == "原料药"
         assert rows2[0]["concurrent_variety"] == "片剂"
 
-    async def test_employee_varieties_endpoint(self, db_session: AsyncSession, client) -> None:
+    async def test_employee_varieties_endpoint(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """品种筛选下拉接口：按部门返回去重排序后的品种集合。"""
         dept = f"质控{_rand()}"
         db_session.add(hr_models.TrainingRosterProfile(
             name="钱二", employee_number=f"E{_rand()}", department=dept, position="QC",
@@ -940,6 +954,7 @@ class TestRosterDepartmentScope:
     """按部门取人只认体现部门（2026-11-25 口径）：实际部门/兼任部门命中不带入。"""
 
     async def test_department_filter_uses_display_department_only(self, db_session: AsyncSession) -> None:
+        """按部门取人只认体现部门：档案实际部门/兼任部门命中的人不带入。"""
         dept, other = f"体现甲部{_rand()}", f"体现乙部{_rand()}"
         for name, no, d, actual, concurrent in [
             ("体现甲", f"E{_rand()}", dept, None, None),
@@ -987,6 +1002,7 @@ class TestEmployeeReadOnlyGuard:
     """修复：同步启用后 create/update/delete 必须后端拦截（前端隐藏不是守卫）。"""
 
     async def test_writes_blocked_when_sync_ready(self, db_session: AsyncSession) -> None:
+        """同步启用后员工档案的手工新建/编辑/删除全部 409 拦截（以飞书源表为准）。"""
         from app.core.exceptions import AppException
         from app.modules.hr.schemas import EmployeeCreate, EmployeeUpdate
         from app.modules.hr.service import EmployeeService
@@ -1024,6 +1040,7 @@ class TestManualStatusSync:
     """修复：update_employee 改状态后名单 status 必须即时同步（对账 5 分钟兜底不够）。"""
 
     async def test_update_employee_status_syncs_roster(self, db_session: AsyncSession) -> None:
+        """档案里改人员状态后培训名单的状态立即跟随，不等下一轮对账。"""
         from app.modules.hr.schemas import EmployeeUpdate
         from app.modules.hr.service import EmployeeService
 
@@ -1037,6 +1054,7 @@ class TestManualStatusSync:
 
         repo = EmployeeRepository(db_session)
         employee = await repo.get_by_employee_number(number)
+        assert employee is not None
         await EmployeeService(db_session).update_employee(
             employee.id, EmployeeUpdate(status="产假"),
         )
@@ -1054,6 +1072,7 @@ class TestRecordIdMigration:
     """修复：record_id 无唯一约束，源表改工号会遗留重复行且旧行永不被清理。"""
 
     async def test_record_id_moves_to_new_number(self, db_session: AsyncSession) -> None:
+        """源表改工号后 record_id 归属迁移到新工号，旧行按删除处理不再悬挂。"""
         repo = EmployeeRepository(db_session)
         number_a, number_b = f"A{_rand()}", f"B{_rand()}"
         db_session.add(hr_models.Employee(
@@ -1070,6 +1089,7 @@ class TestRecordIdMigration:
         assert is_new is True
 
         stale = await repo.get_by_employee_number(number_a, include_deleted=True)
+        assert stale is not None
         assert stale.is_deleted is True          # 旧行按删除处理，不再悬挂
         assert stale.feishu_record_id is None    # record_id 归属已迁移
         got = await repo.get_by_feishu_record_id("rec_x")
@@ -1088,25 +1108,28 @@ class TestSyncedRecentlyGuard:
             source_table_id="tbl_source", last_sync_at=last_sync_at,
         )
 
-    def test_never_synced_runs(self):
+    def test_never_synced_runs(self) -> None:
+        """从未同步过（last_sync_at 为空）：重启触发的对账照常执行。"""
         assert scheduled._synced_recently(self._cfg(""), datetime(2026, 11, 11, 9, 0)) is False
 
-    def test_invalid_last_sync_at_runs(self):
+    def test_invalid_last_sync_at_runs(self) -> None:
+        """last_sync_at 是坏值时不能卡死对账：视同从未同步，照常执行。"""
         assert scheduled._synced_recently(self._cfg("not-a-date"), datetime(2026, 11, 11, 9, 0)) is False
 
-    def test_synced_recently_skips(self):
+    def test_synced_recently_skips(self) -> None:
         """一小时内已自动/手动同步过：重启触发立即跳过。"""
         assert scheduled._synced_recently(
             self._cfg("2026-11-11T09:30:00"), datetime(2026, 11, 11, 10, 20),
         ) is True
 
-    def test_synced_over_interval_runs(self):
+    def test_synced_over_interval_runs(self) -> None:
         """距上次同步超过 55 分钟：照常对账。"""
         assert scheduled._synced_recently(
             self._cfg("2026-11-11T09:30:00"), datetime(2026, 11, 11, 10, 30),
         ) is False
 
-    def test_yesterday_sync_runs(self):
+    def test_yesterday_sync_runs(self) -> None:
+        """昨天同步过的：今天触发的对账不跳过。"""
         assert scheduled._synced_recently(
             self._cfg("2026-11-10T23:00:00"), datetime(2026, 11, 11, 9, 0),
         ) is False
@@ -1120,8 +1143,9 @@ class TestHireDateNotResetToToday:
     入职日期刷成当天；修复后源表缺失保留本地值（列 NOT NULL），新建行走 insert 兜底。"""
 
     async def test_reconcile_missing_hire_date_not_today(
-        self, db_session: AsyncSession, monkeypatch, _no_lock,
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, _no_lock: None,
     ) -> None:
+        """源表缺入职日期时保留本地值；不再每轮对账把存量员工的入职日期刷成当天。"""
         monkeypatch.setattr(db_session, "commit", AsyncMock())
         number = f"E{_rand()}"
         db_session.add(hr_models.Employee(
@@ -1138,12 +1162,13 @@ class TestHireDateNotResetToToday:
         await sync_service.EmployeeSyncService(db_session).reconcile()
 
         employee = await EmployeeRepository(db_session).get_by_employee_number(number)
+        assert employee is not None
         assert employee.hire_date == date(2020, 5, 1)  # 保留本地值，不刷成当天
 
 
 class TestReconcileRowIsolation:
     async def test_bad_row_does_not_abort_following_rows(
-        self, db_session: AsyncSession, monkeypatch, _no_lock,
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, _no_lock: None,
     ) -> None:
         """单行 flush 失败只回滚本行，后续记录仍能落库。"""
         monkeypatch.setattr(db_session, "commit", AsyncMock())
@@ -1165,16 +1190,21 @@ class TestReconcileRowIsolation:
 
 class TestBindingConfigGuard:
     async def test_enable_rejects_table_without_employee_number(
-        self, db_session: AsyncSession, monkeypatch,
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        async def _list_tables(app_token, **kwargs):
+        """启用同步前校验源表必须含「工号」列（对齐主键），缺列直接拒绝绑定。"""
+        async def _list_tables(
+            app_token: str, *, page_size: int = 100,
+        ) -> list[dict[str, Any]]:
             return [{"table_id": "tbl_source", "name": "员工档案"}]
 
-        async def _list_fields(app_token, table_id, **kwargs):
+        async def _list_fields(
+            app_token: str, table_id: str, *, page_size: int = 100,
+        ) -> list[dict[str, Any]]:
             return [{"field_name": "姓名"}]
 
-        monkeypatch.setattr(sync_service.bitable, "list_tables", _list_tables)
-        monkeypatch.setattr(sync_service.bitable, "list_fields", _list_fields)
+        monkeypatch.setattr(bc, "list_tables", _list_tables)
+        monkeypatch.setattr(bc, "list_fields", _list_fields)
 
         service = sync_service.EmployeeSyncService(db_session)
         with pytest.raises(ValueError, match="工号"):
@@ -1190,7 +1220,7 @@ class TestBindingConfigGuard:
 class TestNewSourceAliases:
     """新数据源列名别名与语义变更：部门→体现部门、岗位→职位等。"""
 
-    def test_department_semantics_changed(self):
+    def test_department_semantics_changed(self) -> None:
         """源表「部门」直接落 department（体现部门），不再进 actual_department。"""
         data = convert_source_fields(
             {"工号": "E001", "部门": "财务部", "岗位": "会计", "职能分类": "职能"},
@@ -1200,7 +1230,8 @@ class TestNewSourceAliases:
         assert data["position"] == "会计"
         assert data["job_category"] == "职能"
 
-    def test_new_alias_columns(self):
+    def test_new_alias_columns(self) -> None:
+        """新数据源的全部别名列（户口/出生日期/紧急联系人等）逐一映射到本地字段。"""
         data = convert_source_fields({
             "工号": "E001", "户口类型": "城镇", "出生日期": 631152000000,  # 1990-01-01
             "学习形式": "全日制", "联系电话": "13800000000", "居住地址": "某市某区",
@@ -1228,7 +1259,7 @@ class TestNewSourceAliases:
         assert data["graduation_certificate"] == "证书编号X"
         assert data["hr_analysis"] == "技术一线"
 
-    def test_derive_gender_birth_from_id_card(self):
+    def test_derive_gender_birth_from_id_card(self) -> None:
         """源表未提供 gender/出生日期时从身份证号派生（第17位奇偶、第7-14位）。"""
         # 奇数位 → 男；偶数位 → 女
         data = convert_source_fields({
@@ -1245,7 +1276,7 @@ class TestNewSourceAliases:
         assert data["birth_year"] == 1992 and data["birth_month"] == 2
         assert data["birth_day"] == 2
 
-    def test_derive_does_not_override_source_values(self):
+    def test_derive_does_not_override_source_values(self) -> None:
         """源表显式提供的 gender/出生日期优先，派生只补空。"""
         data = convert_source_fields({
             "工号": "E001", "身份证号": "440104199001011234",
@@ -1259,7 +1290,7 @@ class TestNewSourceAliases:
         }, reset_missing=False)
         assert data["birth_year"] == 1990 and data["birth_month"] == 1
 
-    def test_derive_skips_invalid_id_card(self):
+    def test_derive_skips_invalid_id_card(self) -> None:
         """15 位老证 / 短号不派生；18 位但日期段非法时只阻断出生派生。"""
         for id_card in ("440104900101123", "123"):  # 15 位老证 / 短号
             data = convert_source_fields({"工号": "E003", "身份证号": id_card},
@@ -1272,7 +1303,7 @@ class TestNewSourceAliases:
         assert data["gender"] == "男"
         assert "birth_year" not in data
 
-    def test_employee_account_user_field_to_open_id(self):
+    def test_employee_account_user_field_to_open_id(self) -> None:
         """「员工账号」人员列取 users[].id 写 feishu_open_id（不是姓名拼接）。"""
         data = convert_source_fields(
             {"工号": "E001", "员工账号": {"users": [{"id": "ou_abc123", "name": "王五"}]}},
@@ -1280,7 +1311,8 @@ class TestNewSourceAliases:
         )
         assert data["feishu_open_id"] == "ou_abc123"
 
-    def test_option_id_translated_for_new_aliases(self):
+    def test_option_id_translated_for_new_aliases(self) -> None:
+        """新数据源的单选列（部门/岗位职级）的选项 ID 同样经翻译表转文本。"""
         maps = {"部门": {"optD": "财务部"}, "岗位职级": {"optG": "主操"}}
         data = convert_source_fields(
             {"工号": "E001", "部门": "optD", "岗位职级": "optG"},
@@ -1290,8 +1322,8 @@ class TestNewSourceAliases:
         assert data["report_grade"] == "主操"
 
     async def test_reconcile_new_source_columns(
-        self, db_session: AsyncSession, monkeypatch, _no_lock,
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, _no_lock: None,
+    ) -> None:
         """新数据源全链路：部门/岗位语义、员工账号 open_id、状态派生进名单。"""
         monkeypatch.setattr(db_session, "commit", AsyncMock())
         await _write_config(db_session)
@@ -1322,6 +1354,7 @@ class TestNewSourceAliases:
         await sync_service.EmployeeSyncService(db_session).reconcile()
 
         employee = await EmployeeRepository(db_session).get_by_employee_number(number)
+        assert employee is not None
         assert employee.department == "财务部"
         assert employee.position == "会计"
         assert employee.status_category == "试用期"
@@ -1332,14 +1365,16 @@ class TestNewSourceAliases:
 class TestStatusDerivation:
     """源表无「人员状态」列时按离职日期/员工性质派生。"""
 
-    def test_departure_date_implies_left(self):
+    def test_departure_date_implies_left(self) -> None:
+        """源表无状态列时，有离职日期即视为离职。"""
         data = convert_source_fields(
             {"工号": "E001", "离职日期": 1705276800000},
             reset_missing=False, has_status_column=False,
         )
         assert data["status"] == "离职"
 
-    def test_probation_category_implies_probation(self):
+    def test_probation_category_implies_probation(self) -> None:
+        """员工性质是试用期/实习类 → 状态派生为「试用期」。"""
         for category in ("试用期", "实习转试用", "实习生"):
             data = convert_source_fields(
                 {"工号": "E001", "员工性质": category},
@@ -1347,14 +1382,16 @@ class TestStatusDerivation:
             )
             assert data["status"] == "试用期", category
 
-    def test_regular_employee_defaults_active(self):
+    def test_regular_employee_defaults_active(self) -> None:
+        """转正员工且无离职日期 → 状态派生为「在职」。"""
         data = convert_source_fields(
             {"工号": "E001", "员工性质": "转正员工"},
             reset_missing=False, has_status_column=False,
         )
         assert data["status"] == "在职"
 
-    def test_status_column_present_disables_derivation(self):
+    def test_status_column_present_disables_derivation(self) -> None:
+        """源表有「人员状态」列时以列值为准，不做派生（有离职日期也依列值）。"""
         data = convert_source_fields(
             {"工号": "E001", "人员状态": "产假", "离职日期": 1705276800000},
             reset_missing=False, has_status_column=True,
@@ -1363,7 +1400,7 @@ class TestStatusDerivation:
 
     async def test_leave_status_protected_on_upsert(
         self, db_session: AsyncSession,
-    ):
+    ) -> None:
         """本地病假/产假不被派生值覆盖；离职始终生效。"""
         repo = EmployeeRepository(db_session)
         number = f"E{_rand()}"
@@ -1380,6 +1417,7 @@ class TestStatusDerivation:
             ), "rec_leave_1",
         )
         employee = await repo.get_by_employee_number(number)
+        assert employee is not None
         assert employee.status == "病假"
 
         await repo.upsert_from_bitable(
@@ -1389,13 +1427,15 @@ class TestStatusDerivation:
             ), "rec_leave_2",
         )
         employee = await repo.get_by_employee_number(number)
+        assert employee is not None
         assert employee.status == "离职"
 
 
 class TestRosterLevelCopy:
     """修复：新进名单初值缺 level → report_level 的 S/M 分级对新成员失效。"""
 
-    async def test_initial_copy_includes_level(self, db_session: AsyncSession):
+    async def test_initial_copy_includes_level(self, db_session: AsyncSession) -> None:
+        """新进名单初值带级别（level），报表 S/M 分级对新成员即刻生效。"""
         number = f"E{_rand()}"
         db_session.add(hr_models.Employee(
             name="等 M", employee_number=number, department="测试部", position="QC",
@@ -1411,7 +1451,8 @@ class TestRosterLevelCopy:
         assert "level" not in rows[0]
         assert rows[0]["report_level"] == "经理级"  # M 序列保底（无 level 时为其他人员）
 
-    async def test_level_editable_via_update(self, db_session: AsyncSession):
+    async def test_level_editable_via_update(self, db_session: AsyncSession) -> None:
+        """级别可在名单上编辑，改完报表职级随之更新。"""
         number = f"E{_rand()}"
         db_session.add(hr_models.TrainingRosterProfile(
             name="可编", employee_number=number, department="测试部",
@@ -1428,7 +1469,8 @@ class TestRosterLevelCopy:
 class TestRosterOrgRefresh:
     """换数据源后的一次性名单对齐：刷新组织字段、保留培训字段、空值补齐。"""
 
-    async def test_refresh_org_fields(self, db_session: AsyncSession):
+    async def test_refresh_org_fields(self, db_session: AsyncSession) -> None:
+        """换数据源后的一次性名单对齐：组织字段刷成档案值、培训字段保留、空值从档案补齐；dry_run 只统计不落库。"""
         number = f"E{_rand()}"
         db_session.add(hr_models.Employee(
             name="新名", employee_number=number, department="新部门", position="新岗位",
@@ -1512,6 +1554,7 @@ class TestRosterFollow:
     async def test_follow_overwrites_only_configured_fields(
         self, db_session: AsyncSession,
     ) -> None:
+        """设为跟随的字段被档案值覆盖；未配置跟随的字段保留名单本地值。"""
         employee, profile = await self._seed(db_session)
         cfg = sync_config.RosterFollowConfig(fields=frozenset({"department", "education"}))
 
@@ -1530,6 +1573,7 @@ class TestRosterFollow:
         assert profile.team == "一班"
 
     async def test_dry_run_reports_without_writing(self, db_session: AsyncSession) -> None:
+        """dry_run 预览统计将要覆盖的量，但不真正写库。"""
         employee, profile = await self._seed(db_session)
         cfg = sync_config.RosterFollowConfig(fields=frozenset({"department"}))
 
@@ -1543,6 +1587,7 @@ class TestRosterFollow:
         assert profile.department == "名单部"   # 预览不落库
 
     async def test_member_mode_overrides_global(self, db_session: AsyncSession) -> None:
+        """人员级「全部手动」压过全局跟随；人员级「全部跟随」在全局没配置时也生效。"""
         employee, profile = await self._seed(db_session)
         number = employee.employee_number
         service = sync_service.EmployeeSyncService(db_session)

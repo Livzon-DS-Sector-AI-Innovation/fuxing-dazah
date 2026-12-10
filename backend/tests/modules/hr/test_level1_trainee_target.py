@@ -12,6 +12,7 @@ import zipfile
 from io import BytesIO
 
 from docx import Document
+from httpx import AsyncClient
 from sqlalchemy import text as _sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -74,13 +75,13 @@ async def _add_plan_item(db_session: AsyncSession) -> AnnualTrainingPlanItem:
 class TestLevel1TraineeTarget:
     """文案函数 level1_trainee_target：部门全体员工 + 勾选的角色。"""
 
-    def test_all_roles_checked_lists_every_role(self):
+    def test_all_roles_checked_lists_every_role(self) -> None:
         """三类角色都勾选：部门用顿号连，后面接「全体员工，及其余部门负责人/培训师/安全员」。"""
         assert level1_trainee_target(["提炼一部", "AI创新部", "高管"], None) == (
             "提炼一部、AI创新部、高管全体员工，及其余部门负责人/培训师/安全员"
         )
 
-    def test_only_checked_roles_are_written_in_fixed_order(self):
+    def test_only_checked_roles_are_written_in_fixed_order(self) -> None:
         """只写勾选的角色：只勾培训师就只写「及其余部门培训师」（用户实例）；勾两类的按
         负责人→培训师→安全员的固定顺序写，不跟传入顺序走。"""
         assert level1_trainee_target(
@@ -92,25 +93,25 @@ class TestLevel1TraineeTarget:
         assert level1_trainee_target(["甲部"], ["部门负责人"]) == "甲部全体员工，及其余部门负责人"
         assert level1_trainee_target(["甲部"], ["安全员"]) == "甲部全体员工，及其余部门安全员"
 
-    def test_no_role_checked_drops_the_other_departments_clause(self):
+    def test_no_role_checked_drops_the_other_departments_clause(self) -> None:
         """一类角色都没勾（空列表）：只写部门全体员工，不写「及其余部门…」。"""
         assert level1_trainee_target(["甲部", "乙部"], []) == "甲部、乙部全体员工"
 
-    def test_unknown_roles_are_ignored(self):
+    def test_unknown_roles_are_ignored(self) -> None:
         """传了不认识的角色名：不报错也不写进材料。"""
         assert level1_trainee_target(["甲部"], ["车间主任"]) == "甲部全体员工"
 
-    def test_missing_roles_means_all_three(self):
+    def test_missing_roles_means_all_three(self) -> None:
         """旧批次没存勾选角色（None）：按全部三类写，与一级名单合成「None = 全部」的口径一致。"""
         assert level1_trainee_target(["甲部"], None) == (
             "甲部全体员工，及其余部门负责人/培训师/安全员"
         )
 
-    def test_departments_deduplicated_and_blanks_dropped(self):
+    def test_departments_deduplicated_and_blanks_dropped(self) -> None:
         """发起部门又被勾进「全员参加一级的部门」时只写一次；空部门名不写。"""
         assert level1_trainee_target(["甲部", "", "乙部", "甲部", None], []) == "甲部、乙部全体员工"
 
-    def test_no_department_gives_empty_text(self):
+    def test_no_department_gives_empty_text(self) -> None:
         """一个部门都没有时返回空串：不写「及其余部门…」这种没有头的半句，调用方据此回落。"""
         assert level1_trainee_target([], None) == ""
         assert level1_trainee_target(["", None], ["一级培训师"]) == ""
@@ -119,7 +120,7 @@ class TestLevel1TraineeTarget:
 class TestPageExportsShareOneTarget:
     """培训通知页厂级模式的四个导出：传同一句培训对象全文，四份材料写的就是这一句。"""
 
-    async def test_four_documents_write_the_same_trainee_target(self, client):
+    async def test_four_documents_write_the_same_trainee_target(self, client: AsyncClient) -> None:
         """通知、签到表、评估表、问答记录表都原样写培训对象全文：不再各自拼「厂级」…，
         也不带人数和「病假0人、产假0人除外」附注——四份材料的培训对象一字不差。"""
         names = [f"学员{_rand()}{i}" for i in range(2)]
@@ -156,7 +157,7 @@ class TestPageExportsShareOneTarget:
             for stale in ("一级培训参训人员", "全体成员", "「厂级」", "除外"):
                 assert stale not in text, f"{label}不应再出现「{stale}」：{text[:400]}"
 
-    async def test_qa_record_with_scores_writes_the_same_trainee_target(self, client):
+    async def test_qa_record_with_scores_writes_the_same_trainee_target(self, client: AsyncClient) -> None:
         """考核弹窗「导出实操记录表」（带错题成绩）走的是另一个接口，培训对象也要写同一句。"""
         res = await client.post(
             "/api/v1/hr/training-notification/export-qa-record-with-scores", json={
@@ -173,7 +174,7 @@ class TestPageExportsShareOneTarget:
         assert TRAINER_ONLY_TARGET in text
         assert "「厂级」" not in text and "全体成员" not in text
 
-    async def test_blank_target_falls_back_to_group_wording(self, client):
+    async def test_blank_target_falls_back_to_group_wording(self, client: AsyncClient) -> None:
         """培训对象全文传空串（厂级模式还没选主办部门时页面会传空）：按原口径回落，
         不写出空白的培训对象。"""
         res = await client.post("/api/v1/hr/training-notification", json={
@@ -184,7 +185,7 @@ class TestPageExportsShareOneTarget:
         assert res.status_code == 200, res.text[:200]
         assert "「厂级」一级培训参训人员（1人）" in _docx_text(res.content)
 
-    async def test_department_training_keeps_group_wording(self, client):
+    async def test_department_training_keeps_group_wording(self, client: AsyncClient) -> None:
         """部门级培训不传培训对象全文：照旧写「部门」全体成员及病产假附注——这次只统一厂级一级培训。"""
         res = await client.post("/api/v1/hr/training-notification", json={
             "department": "生产部", "training_date": "2026-12-15",
@@ -200,8 +201,8 @@ class TestBatchMaterialsShareTheTarget:
     """年度计划厂级板块「一键生成一级材料」：按批次的发起部门/勾选部门/勾选角色写同一句。"""
 
     async def test_batch_zip_uses_initiator_checked_departments_and_roles(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """批次勾了「AI创新部」全员参加一级、角色只勾培训师：通知/签到表/评估表的培训对象
         是「发起部门、AI创新部全体员工，及其余部门培训师」——和通知页导出的是同一句。"""
         d_init, d_all = _unique_dept("安环"), _unique_dept("智创")
@@ -227,8 +228,8 @@ class TestBatchMaterialsShareTheTarget:
                 assert "一级培训参训人员" not in text
 
     async def test_old_batch_without_saved_roles_writes_all_three_roles(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """功能上线前发起的批次没存勾选角色（当时三类都带）：一键材料按三类角色写，
         不因为这一列是空就把「及其余部门…」漏掉。"""
         d_init = _unique_dept("安环")
@@ -263,7 +264,7 @@ class TestBatchMaterialsShareTheTarget:
 class TestSavedAssessmentExports:
     """考核矩阵（通知页 / 考核历史页）：建场次时存下培训对象，按场次导出记录表 / 评估表照它写。"""
 
-    async def _saved_assessment_id(self, client, subject: str) -> str:
+    async def _saved_assessment_id(self, client: AsyncClient, subject: str) -> str:
         """按主题在「厂级」场次里找到刚存的那一场。"""
         res = await client.get(
             "/api/v1/hr/qa-assessments", params={"department": "厂级", "page_size": 100}
@@ -271,7 +272,7 @@ class TestSavedAssessmentExports:
         assert res.status_code == 200, res.text[:200]
         return str(next(a["id"] for a in res.json()["data"] if a["subject"] == subject))
 
-    async def test_saved_target_is_written_on_record_and_evaluation_export(self, client):
+    async def test_saved_target_is_written_on_record_and_evaluation_export(self, client: AsyncClient) -> None:
         """厂级一级培训建考核场次时带培训对象全文：之后导出问答记录表、效果评估表写的都是这一句
         （评估表不再把受训人姓名一个个拼上去），与通知 / 签到表一致。"""
         subject = f"合规培训{_rand()}"
@@ -294,7 +295,7 @@ class TestSavedAssessmentExports:
             assert "「厂级」" not in text and "全体成员" not in text
             assert "学员甲、学员乙" not in text  # 评估表不再把姓名拼在培训对象里
 
-    async def test_with_scores_export_stores_target_for_later_reexport(self, client):
+    async def test_with_scores_export_stores_target_for_later_reexport(self, client: AsyncClient) -> None:
         """考核弹窗「导出实操记录表（含错题）」会顺手存一场考核：存的场次也带上培训对象，
         之后在考核历史里重新导出记录表，写的还是这一句。"""
         subject = f"带成绩培训{_rand()}"
@@ -314,7 +315,7 @@ class TestSavedAssessmentExports:
         assert reexport.status_code == 200, reexport.text[:200]
         assert TRAINER_ONLY_TARGET in _docx_text(reexport.content)
 
-    async def test_assessment_without_target_keeps_old_wording(self, client):
+    async def test_assessment_without_target_keeps_old_wording(self, client: AsyncClient) -> None:
         """部门级培训建场次不带培训对象全文：导出记录表照旧写「部门」全体成员、评估表照旧写姓名——
         只统一厂级一级培训，其余入口的行为不变。"""
         subject = f"部门级培训{_rand()}"

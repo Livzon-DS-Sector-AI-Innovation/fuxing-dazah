@@ -7,9 +7,11 @@
 import uuid
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundException
+from app.modules.hr.models import AnnualTrainingPlan
 from app.modules.hr.schemas import (
     AnnualTrainingPlanCreate,
     AnnualTrainingPlanItemBatchUpdate,
@@ -28,7 +30,7 @@ async def _make_plan(
     *,
     year: int = 2025,
     department: str | None = None,
-) -> object:
+) -> AnnualTrainingPlan:
     """经 service 创建一个年度培训计划并返回。"""
     svc = AnnualTrainingPlanService(db)
     data = AnnualTrainingPlanCreate(
@@ -43,7 +45,7 @@ async def _make_plan(
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_list_items_empty(db_session: AsyncSession):
+async def test_list_items_empty(db_session: AsyncSession) -> None:
     """新建计划无明细项，列表为空。"""
     plan = await _make_plan(db_session)
     svc = AnnualTrainingPlanItemService(db_session)
@@ -56,7 +58,7 @@ async def test_list_items_empty(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_batch_update_items(db_session: AsyncSession):
+async def test_batch_update_items(db_session: AsyncSession) -> None:
     """批量更新计划项：全量替换旧明细。"""
     plan = await _make_plan(db_session)
     svc = AnnualTrainingPlanItemService(db_session)
@@ -79,7 +81,7 @@ async def test_batch_update_items(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_batch_update_items_replaces_existing(db_session: AsyncSession):
+async def test_batch_update_items_replaces_existing(db_session: AsyncSession) -> None:
     """批量更新应删除旧明细，只保留新明细。"""
     plan = await _make_plan(db_session)
     svc = AnnualTrainingPlanItemService(db_session)
@@ -105,7 +107,7 @@ async def test_batch_update_items_replaces_existing(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_batch_update_items_empty_list(db_session: AsyncSession):
+async def test_batch_update_items_empty_list(db_session: AsyncSession) -> None:
     """空明细列表批量更新：清空所有计划项。"""
     plan = await _make_plan(db_session)
     svc = AnnualTrainingPlanItemService(db_session)
@@ -127,7 +129,7 @@ async def test_batch_update_items_empty_list(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_batch_update_items_nonexistent_plan_raises(db_session: AsyncSession):
+async def test_batch_update_items_nonexistent_plan_raises(db_session: AsyncSession) -> None:
     """对不存在的计划批量更新应抛 NotFoundException。"""
     svc = AnnualTrainingPlanItemService(db_session)
     batch = AnnualTrainingPlanItemBatchUpdate(items=[
@@ -142,7 +144,7 @@ async def test_batch_update_items_nonexistent_plan_raises(db_session: AsyncSessi
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_get_plan_items(client):
+async def test_api_get_plan_items(client: AsyncClient) -> None:
     """GET /api/v1/hr/annual-training-plans/{plan_id}/items 返回 200。"""
     dept = _rand("APIITEM")
     plan_resp = await client.post("/api/v1/hr/annual-training-plans", json={
@@ -157,7 +159,7 @@ async def test_api_get_plan_items(client):
 
 
 @pytest.mark.asyncio
-async def test_api_batch_update_plan_items(client):
+async def test_api_batch_update_plan_items(client: AsyncClient) -> None:
     """PUT 批量更新计划项→GET 验证。"""
     dept = _rand("APIBATCH")
     plan_resp = await client.post("/api/v1/hr/annual-training-plans", json={

@@ -8,10 +8,13 @@
 import io
 import zipfile
 from datetime import date
+from typing import Any
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.file_storage import cleanup_object
 from tests.modules.hr.zip_fixtures import make_zip_unflagged
@@ -41,7 +44,7 @@ def _make_zip(files: dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
-def _commit_row(row: dict, **overrides) -> dict:
+def _commit_row(row: dict[str, Any], **overrides: Any) -> dict[str, Any]:
     """precheck 行 → commit 行（补选员工/改类别走 overrides）。"""
     payload = {
         "storage_key": row["storage_key"],
@@ -54,9 +57,9 @@ def _commit_row(row: dict, **overrides) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_batch_import_parse_filename():
+async def test_batch_import_parse_filename() -> None:
     """文件名解析：姓名/类别关键词/默认「其他」。"""
-    from app.modules.hr.certificate_batch_import import (
+    from app.modules.hr.service.certificate_batch_import import (
         parse_certificate_filename as parse,
     )
 
@@ -92,7 +95,7 @@ async def test_batch_import_parse_filename():
 
 
 @pytest.mark.asyncio
-async def test_batch_import_precheck_and_commit(db_session, client):
+async def test_batch_import_precheck_and_commit(db_session: AsyncSession, client: AsyncClient) -> None:
     """预检：自动匹配/未匹配/非法文件分类正确；提交：确认行归档+补选员工生效。"""
     from app.modules.hr.models import Employee, EmployeeCertificate
 
@@ -179,11 +182,11 @@ async def test_batch_import_precheck_and_commit(db_session, client):
 
 
 @pytest.mark.asyncio
-async def test_batch_import_zip_from_mac_finder(db_session, client):
+async def test_batch_import_zip_from_mac_finder(db_session: AsyncSession, client: AsyncClient) -> None:
     """访达「压缩」打的真实包：中文文件名是不带标记的 UTF-8、姓名直连多个类别、夹带 __MACOSX 伴生文件
     → 预检须还原出真实文件名并自动匹配（不能显示乱码或整批「未匹配」），多类文件按类别拆行，伴生文件不计入。"""
-    from app.modules.hr import employee_certificate_service as cert_service
     from app.modules.hr.models import Employee
+    from app.modules.hr.service import employee_certificate as cert_service
 
     name_mac, name_win = f"茜{_cn_tag()}", f"炜{_cn_tag()}"
     emp_mac = Employee(
@@ -235,11 +238,11 @@ async def test_batch_import_zip_from_mac_finder(db_session, client):
 
 
 @pytest.mark.asyncio
-async def test_batch_import_multi_category_file_splits_per_category(db_session, client):
+async def test_batch_import_multi_category_file_splits_per_category(db_session: AsyncSession, client: AsyncClient) -> None:
     """一个扫描件含多类证件（文件名「姓名身份证毕业证学位证」）：预检按类别拆成两行、各自暂存；
     确认页可以只勾其中一行，也可以两行都提交——身份证、学历证各归档一份，互不顶版本。"""
-    from app.modules.hr import employee_certificate_service as cert_service
     from app.modules.hr.models import Employee, EmployeeCertificate
+    from app.modules.hr.service import employee_certificate as cert_service
 
     name = f"多{_cn_tag()}"
     emp = Employee(
@@ -305,7 +308,7 @@ async def test_batch_import_multi_category_file_splits_per_category(db_session, 
 
 
 @pytest.mark.asyncio
-async def test_batch_import_ambiguous_and_duplicate_rejected(db_session, client):
+async def test_batch_import_ambiguous_and_duplicate_rejected(db_session: AsyncSession, client: AsyncClient) -> None:
     """重名 → ambiguous 待人工选人；同批同「员工×类别」重复 → 提交拒绝后者。"""
     from app.modules.hr.models import Employee
 
@@ -365,7 +368,7 @@ async def test_batch_import_ambiguous_and_duplicate_rejected(db_session, client)
 
 
 @pytest.mark.asyncio
-async def test_batch_import_replaces_and_employee_options(db_session, client):
+async def test_batch_import_replaces_and_employee_options(db_session: AsyncSession, client: AsyncClient) -> None:
     """已有同类别当前版本 → 预检标 replaces；补选搜索接口按姓名/工号匹配。"""
     from app.modules.hr.models import Employee
 

@@ -9,7 +9,7 @@ from httpx import AsyncClient
 from tests.modules.hr.conftest import _rand
 
 
-async def test_add_search_and_soft_delete(client: AsyncClient):
+async def test_add_search_and_soft_delete(client: AsyncClient) -> None:
     """添加题目 → 关键词/文件编号检索 → 软删后不可见；未知 ID 删除 404。"""
     keyword = _rand("题")
     file_no = _rand("SOP")
@@ -75,7 +75,7 @@ def _build_training_docx(subject: str, file_no: str, question: str) -> bytes:
     return buf.getvalue()
 
 
-async def test_import_docx_extracts_questions(client: AsyncClient):
+async def test_import_docx_extracts_questions(client: AsyncClient) -> None:
     """上传培训记录 docx：提取主题与问答题目入库；重复导入去重跳过。"""
     subject = _rand("主题")
     file_no = _rand("SOPQ")
@@ -136,7 +136,7 @@ def _build_paragraph_bank_docx(subject: str) -> bytes:
     return buf.getvalue()
 
 
-async def test_import_docx_paragraph_bank(client: AsyncClient):
+async def test_import_docx_paragraph_bank(client: AsyncClient) -> None:
     """上传段落式问答题库 docx：按「第X部分」设主题、考点并入答案、无编号可去重。"""
     subject = _rand("主题")
     content = _build_paragraph_bank_docx(subject)
@@ -173,7 +173,7 @@ async def test_import_docx_paragraph_bank(client: AsyncClient):
     assert res2.json()["data"]["skipped"] == 2
 
 
-async def test_import_docx_rejects_bad_inputs(client: AsyncClient):
+async def test_import_docx_rejects_bad_inputs(client: AsyncClient) -> None:
     """非 .docx 文件 → 400；无问答表的 docx → 400。"""
     res = await client.post(
         "/api/v1/hr/question-bank/import-docx",
@@ -193,7 +193,7 @@ async def test_import_docx_rejects_bad_inputs(client: AsyncClient):
     assert "未从文档中提取到问答题目" in empty.json()["message"]
 
 
-async def test_counts_by_file_nos(client: AsyncClient):
+async def test_counts_by_file_nos(client: AsyncClient) -> None:
     """批量计数：无题编号返回 0 不跳过；软删的不计；重复编号去重。"""
     file_no = _rand("SOP")
     other = _rand("SOP")

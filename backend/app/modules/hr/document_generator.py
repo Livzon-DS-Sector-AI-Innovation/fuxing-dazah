@@ -4,15 +4,18 @@ from datetime import date
 from io import BytesIO
 from typing import Any
 
-from dateutil.relativedelta import relativedelta
+from dateutil.relativedelta import (  # type: ignore[import-untyped]  # 无存根
+    relativedelta,
+)
 from docx import Document
+from docx.document import Document as DocumentObject
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 from app.modules.hr.training_person import TrainingPerson
 
 
-def _replace_all(doc, placeholders: dict[str, str]) -> None:
+def _replace_all(doc: DocumentObject, placeholders: dict[str, str]) -> None:
     """Replace all {key} placeholders across the document."""
     for para in doc.paragraphs:
         for key, val in placeholders.items():

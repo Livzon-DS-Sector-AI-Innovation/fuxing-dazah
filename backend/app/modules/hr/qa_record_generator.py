@@ -12,8 +12,11 @@
 import copy
 from datetime import date
 from io import BytesIO
+from typing import Any
 
 from docx import Document
+from docx.oxml.table import CT_Row
+from docx.table import Table
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import (
@@ -33,12 +36,12 @@ QUESTION_ANCHOR = "{题目}"
 TRAINEE_ANCHOR = "{姓名}"
 
 
-def _clone_row_after(table, tpl_tr, after_tr) -> None:
+def _clone_row_after(table: Table, tpl_tr: CT_Row, after_tr: CT_Row) -> None:
     """在 after_tr 之后深拷贝插入一行（样式随模板行）。"""
     after_tr.addnext(copy.deepcopy(tpl_tr))
 
 
-def _row_fill_mapping(entry: dict) -> dict[str, str]:
+def _row_fill_mapping(entry: dict[str, Any]) -> dict[str, str]:
     # or '' 归一 None：段落式题库导入的题目 file_no/answer 可能为 null，
     # 直接传给替换函数会抛 "replace() argument 2 must be str, not None"
     return {
@@ -58,7 +61,7 @@ def _dash(text: str | None) -> str:
     return text if text and text.strip() else "—"
 
 
-def _trainee_fill_mapping(entry: dict) -> dict[str, str]:
+def _trainee_fill_mapping(entry: dict[str, Any]) -> dict[str, str]:
     return {
         "{姓名}": entry.get("name") or "",
         "{答题结果}": entry.get("result_text") or "",
@@ -74,9 +77,9 @@ def generate_qa_record(
     training_date: date | None = None,
     training_method: str = "",
     training_department: str = "",
-    questions: list[dict] | None = None,
+    questions: list[dict[str, Any]] | None = None,
     trainee_names: list[str] | None = None,
-    scores: list[dict] | None = None,
+    scores: list[dict[str, Any]] | None = None,
     trainer_name: str = "",
     trainee_group: str | None = None,
     trainee_target: str | None = None,

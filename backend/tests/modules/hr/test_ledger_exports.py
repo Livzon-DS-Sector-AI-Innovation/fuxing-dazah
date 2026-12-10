@@ -6,6 +6,7 @@
 
 from datetime import date
 from io import BytesIO
+from typing import Any
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -22,9 +23,10 @@ from app.modules.hr.models import (
 from tests.modules.hr.conftest import _rand
 
 
-def _read_xlsx(content: bytes):
+def _read_xlsx(content: bytes) -> tuple[list[Any], list[dict[Any, Any]]]:
     wb = load_workbook(BytesIO(content))
     ws = wb.active
+    assert ws is not None
     rows = list(ws.iter_rows(values_only=True))
     header = list(rows[0])
     return header, [dict(zip(header, r)) for r in rows[1:]]
@@ -33,7 +35,9 @@ def _read_xlsx(content: bytes):
 # ─── 入职台账 ───
 
 
-async def test_export_onboarding_records(db_session: AsyncSession, client: AsyncClient):
+async def test_export_onboarding_records(db_session: AsyncSession, client: AsyncClient) -> None:
+    """入职台账导出：xlsx 文件名带「入职台账」，表头含入职日期/来源列，
+    按部门+年份筛选能命中刚落的档案行且日期格式为 ISO。"""
     dept = _rand("导出入职部")
     emp = Employee(
         id=uuid4(), name=_rand("入职导出"), employee_number=f"EXP{uuid4().hex[:6]}",
@@ -57,7 +61,8 @@ async def test_export_onboarding_records(db_session: AsyncSession, client: Async
 # ─── 离职台账 ───
 
 
-async def test_export_departure_records(db_session: AsyncSession, client: AsyncClient):
+async def test_export_departure_records(db_session: AsyncSession, client: AsyncClient) -> None:
+    """离职台账导出：身份证全脱敏（18 个星号，与员工档案导出一致），离职类型原样导出。"""
     dept = _rand("导出离职部")
     rec = DepartureRecord(
         id=uuid4(), name=_rand("离职导出"), employee_number=f"DP{uuid4().hex[:6]}",
@@ -83,7 +88,8 @@ async def test_export_departure_records(db_session: AsyncSession, client: AsyncC
 # ─── 事故台账 ───
 
 
-async def test_export_incidents(db_session: AsyncSession, client: AsyncClient):
+async def test_export_incidents(db_session: AsyncSession, client: AsyncClient) -> None:
+    """事故台账导出：类型/状态枚举导出为中文（工伤、处理中），按类型筛选命中刚落的记录。"""
     dept = _rand("导出事故事")
     rec = HrIncidentRecord(
         id=uuid4(), incident_type="work_injury", employee_name=_rand("事故事"),
@@ -106,7 +112,9 @@ async def test_export_incidents(db_session: AsyncSession, client: AsyncClient):
 # ─── 编制对账 ───
 
 
-async def test_export_headcount_plans(db_session: AsyncSession, client: AsyncClient):
+async def test_export_headcount_plans(db_session: AsyncSession, client: AsyncClient) -> None:
+    """编制对账导出与列表：末行合计=数据行累计；岗位明细按 ×/分号解析成岗位条目；
+    部门名与员工表对得上时 matched=true，对不上的部门进 unmatched_departments。"""
     dept = _rand("导出编制部")
     plan = HeadcountPlan(
         id=uuid4(), department=dept, department_quota=10,
@@ -124,8 +132,20 @@ async def test_export_headcount_plans(db_session: AsyncSession, client: AsyncCli
     assert "编制对账" in unquote(res.headers.get("content-disposition", ""))
 
     header, body = _read_xlsx(res.content)
-    assert "定编人数" in header and "缺口" in header
+    assert "定编人数" in header and "缺口" in header and "岗位明细" in header
     assert len(body) == 2  # 数据行 + 合计行
     assert body[0]["部门"] == dept and body[0]["实际在编"] == "1"
+    assert body[0]["岗位明细"] == "操作工×8; 班长×2"
     assert body[1]["部门"] == "合计"
     assert body[1]["定编人数"] == "10" and body[1]["实际在编"] == "1" and body[1]["缺口"] == "9"
+
+    # 列表端点同一份数据：岗位明细解析 + 匹配标记
+    lst = await client.get("/api/v1/hr/headcount/plans")
+    assert lst.status_code == 200, lst.text
+    data = lst.json()["data"]
+    row = next(p for p in data["plans"] if p["department"] == dept)
+    assert row["positions"] == [
+        {"name": "操作工", "count": 8}, {"name": "班长", "count": 2},
+    ]
+    assert row["matched"] is True
+    assert dept not in data["summary"]["unmatched_departments"]

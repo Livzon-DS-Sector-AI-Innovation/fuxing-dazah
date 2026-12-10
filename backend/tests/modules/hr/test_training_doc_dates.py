@@ -283,7 +283,8 @@ class TestRosterAndRegistrationDates:
         from app.modules.hr.roster_generator import generate_roster_sync
         from app.modules.hr.template_utils import find_hr_template_bytes
 
-        employees = [
+        # 行元素按 generate_roster_sync 的入参口径标注（str/date 可空），兼容两种调用
+        employees: list[tuple[str | None, str | None, str | None, str | None, date | str | None, str | None]] = [
             ("张三", "甲部门", "男", "本科", HIRE_DATE, "在职"),
             ("李四", "甲部门", "女", "本科", date(2020, 1, 1), "在职"),
         ]

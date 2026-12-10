@@ -195,6 +195,7 @@ async def export_training_roster(
 
     wb = Workbook()
     ws = wb.active
+    assert ws is not None  # 新建工作簿必带一张活动工作表
     ws.title = "培训人员名单"
     ws.append([label for label, _attr in columns])
     for row in rows:

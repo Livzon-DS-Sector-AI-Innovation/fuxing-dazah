@@ -1,0 +1,67 @@
+"""员工自定义标签数据访问。"""
+
+from collections.abc import Sequence
+from typing import Any
+
+from sqlalchemy import Row, func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.hr.models import Employee, EmployeeTag
+
+
+class EmployeeTagRepository:
+    """员工标签（hr.employee_tags）的读写，按创建人隔离。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def get_employee_by_number(self, employee_number: str) -> Employee | None:
+        """按工号查询未删除员工（查标签时的数据范围校验用）。"""
+        return (await self.session.execute(
+            select(Employee).where(
+                Employee.employee_number == employee_number,
+                Employee.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().first()
+
+    async def list_tag_counts(self, creator: str) -> Sequence[Row[tuple[str, int]]]:
+        """该创建人的全部活跃标签及各自数量（按标签名排序）。"""
+        result = await self.session.execute(
+            select(EmployeeTag.tag_name, func.count().label('cnt'))
+            .where(EmployeeTag.is_deleted == False, EmployeeTag.created_by == creator)  # noqa: E712
+            .group_by(EmployeeTag.tag_name)
+            .order_by(EmployeeTag.tag_name)
+        )
+        return result.fetchall()
+
+    async def add_employee_tag(self, *, emp_no: str, tag_name: str, creator: str) -> None:
+        # ON CONFLICT DO NOTHING：与活跃行部分唯一索引配合，并发打标不再 500
+        # （部分索引推断必须显式给出 index_where）
+        await self.session.execute(
+            pg_insert(EmployeeTag)
+            .values(employee_number=emp_no, tag_name=tag_name, created_by=creator)
+            .on_conflict_do_nothing(
+                index_elements=["employee_number", "tag_name"],
+                index_where=text("is_deleted = false"),
+            ),
+        )
+
+    async def remove_employee_tag(self, *, emp_no: str, tag_name: str) -> None:
+        # 删除该工号+标签的全部行（不限创建人）：二级表生成材料自动打上的标签
+        # 在员工档案中必须能被移除，否则删了又出现
+        await self.session.execute(
+            text("UPDATE hr.employee_tags SET is_deleted = true WHERE employee_number = :en AND tag_name = :tn AND is_deleted = false"),
+            {"en": emp_no, "tn": tag_name},
+        )
+
+    async def list_by_employee(self, employee_number: str) -> Sequence[Row[Any]]:
+        """查询该员工的全部活跃标签（含创建人）。"""
+        result = await self.session.execute(
+            text("SELECT tag_name, created_by FROM hr.employee_tags WHERE employee_number = :en AND is_deleted = false"),
+            {"en": employee_number},
+        )
+        return result.fetchall()
+
+    async def commit(self) -> None:
+        await self.session.commit()

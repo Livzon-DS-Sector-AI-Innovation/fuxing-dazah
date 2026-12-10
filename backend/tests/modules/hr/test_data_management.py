@@ -1,20 +1,16 @@
 """数据管理「测试数据分类」接口测试。"""
 
-import uuid
 from datetime import date
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr import models as hr_models
-
-
-def _rand() -> str:
-    return uuid.uuid4().hex[:8].upper()
+from tests.modules.hr.conftest import _rand
 
 
 class TestTestDataCategory:
-    async def test_list_and_clear(self, client: AsyncClient, db_session: AsyncSession):
+    async def test_list_and_clear(self, client: AsyncClient, db_session: AsyncSession) -> None:
         """测试数据分类：汇总计数 + 一键清空（硬删，清空后归零）。"""
         db_session.add(hr_models.Employee(
             name="员工甲", employee_number=f"SOP{_rand()}", department="甲部门",

@@ -5,13 +5,14 @@ from io import BytesIO
 from typing import Any
 
 from docx import Document
+from docx.document import Document as DocumentObject
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 from app.modules.hr.training_person import TrainingPerson
 
 
-def _replace_all(doc: Document, placeholders: dict[str, str]) -> None:
+def _replace_all(doc: DocumentObject, placeholders: dict[str, str]) -> None:
     # 按 key 长度倒序，避免短 key 先替换破坏长 key（如 {入职日期} 破坏 {{入职日期}+3M-1day}）
     ordered = sorted(placeholders.items(), key=lambda kv: -len(kv[0]))
     for table in doc.tables:
@@ -36,7 +37,8 @@ def _calc_probation_end(date_val: Any) -> str:
     """入职日期 + 3 个月 - 1 天"""
     from datetime import timedelta
 
-    from dateutil.relativedelta import relativedelta
+    # python-dateutil 无类型存根
+    from dateutil.relativedelta import relativedelta  # type: ignore[import-untyped]
 
     if not date_val:
         return ""

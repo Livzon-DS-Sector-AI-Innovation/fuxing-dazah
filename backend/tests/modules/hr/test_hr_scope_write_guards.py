@@ -6,15 +6,20 @@
 """
 
 import json
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ForbiddenException
-from app.modules.hr.api import (
+from app.modules.hr.api.job_requirements import (
+    create_job_req,
+    delete_job_req,
+    update_job_req,
+)
+from app.modules.hr.api.training_resources import (
     delete_sop_catalog_item,
     list_sop_catalog,
     list_sop_catalog_categories,
@@ -25,11 +30,6 @@ from app.modules.hr.employee_sync.routes import (
     TrainingRosterUpdateInput,
     update_training_roster,
 )
-from app.modules.hr.job_requirement_routes import (
-    create_job_req,
-    delete_job_req,
-    update_job_req,
-)
 from app.modules.hr.models import (
     EmailLog,
     JobRequirement,
@@ -38,18 +38,17 @@ from app.modules.hr.models import (
 )
 from app.modules.hr.schemas import JobRequirementCreate, JobRequirementUpdate
 from app.modules.hr.service import JobRequirementService
+from app.platform.identity.models import User
+from tests.modules.hr.conftest import _rand
 
 
 def _scoped_ctx(dept: str) -> HrAccessContext:
-    user = SimpleNamespace(id=uuid4(), name="范围测试员", employee_no="SCOPE-TEST")
+    # 直接构造未入库的 User 实例充当登录人（不进会话，无持久化副作用）
+    user = User(id=uuid4(), name="范围测试员", employee_no="SCOPE-TEST")
     return HrAccessContext(
         user=user, data_scope="department", department=dept,
         employee_number=user.employee_no, scoped_departments=frozenset({dept}),
     )
-
-
-def _rand(prefix: str) -> str:
-    return f"{prefix}{uuid4().hex[:8]}"
 
 
 async def _seed_requirement(db: AsyncSession, department: str) -> JobRequirement:
@@ -65,7 +64,8 @@ async def _seed_requirement(db: AsyncSession, department: str) -> JobRequirement
 
 
 @pytest.mark.asyncio
-async def test_job_req_create_rejects_out_of_scope(db_session: AsyncSession):
+async def test_job_req_create_rejects_out_of_scope(db_session: AsyncSession) -> None:
+    """岗位需求创建守卫：不能借创建动作把需求落到未授权部门；授权部门正常建。"""
     mine, other = _rand("范围部"), _rand("他部")
     ctx = _scoped_ctx(mine)
     payload = JobRequirementCreate(position_name="测试岗", department=other, headcount=1)
@@ -78,7 +78,8 @@ async def test_job_req_create_rejects_out_of_scope(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_job_req_update_and_delete_reject_out_of_scope(db_session: AsyncSession):
+async def test_job_req_update_and_delete_reject_out_of_scope(db_session: AsyncSession) -> None:
+    """岗位需求编辑/删除守卫：改他部门、把需求挪去他部门、删他部门一律 403；本部门走正常业务校验。"""
     mine, other = _rand("范围部"), _rand("他部")
     ctx = _scoped_ctx(mine)
     req = await _seed_requirement(db_session, other)
@@ -108,7 +109,8 @@ async def test_job_req_update_and_delete_reject_out_of_scope(db_session: AsyncSe
 
 
 @pytest.mark.asyncio
-async def test_sop_catalog_list_scoped_and_delete_guard(db_session: AsyncSession):
+async def test_sop_catalog_list_scoped_and_delete_guard(db_session: AsyncSession) -> None:
+    """SOP 目录：列表只含授权部门条目、显式越权部门 403、删除他部门条目 403。"""
     mine, other = _rand("目录部"), _rand("他部")
     db_session.add_all([
         SopCatalog(file_name="本部门文件", category="C", department=mine),
@@ -122,7 +124,7 @@ async def test_sop_catalog_list_scoped_and_delete_guard(db_session: AsyncSession
         department=None, category=None, keyword=None, page=1, page_size=200,
         session=db_session, hr_scope=ctx,
     )
-    names = {row["file_name"] for row in json.loads(res.body)["data"]}
+    names = {row["file_name"] for row in json.loads(bytes(res.body))["data"]}
     assert "本部门文件" in names and "他部门文件" not in names
 
     # 显式指定未授权部门 → 403
@@ -137,6 +139,7 @@ async def test_sop_catalog_list_scoped_and_delete_guard(db_session: AsyncSession
             SopCatalog.department == other, SopCatalog.file_name == "他部门文件",
         )
     )).scalars().first()
+    assert other_item is not None  # 前面已入库并 flush，必然查得到
     with pytest.raises(ForbiddenException):
         await delete_sop_catalog_item(other_item.id, db_session, ctx)
     # 本部门删除正常
@@ -145,12 +148,14 @@ async def test_sop_catalog_list_scoped_and_delete_guard(db_session: AsyncSession
             SopCatalog.department == mine, SopCatalog.file_name == "本部门文件",
         )
     )).scalars().first()
+    assert mine_item is not None
     res = await delete_sop_catalog_item(mine_item.id, db_session, ctx)
     assert res is not None
 
 
 @pytest.mark.asyncio
-async def test_sop_catalog_aux_lists_scoped(db_session: AsyncSession):
+async def test_sop_catalog_aux_lists_scoped(db_session: AsyncSession) -> None:
+    """SOP 目录的部门/分类下拉列表同样按授权部门收敛，显式越权部门 403。"""
     mine, other = _rand("目录部"), _rand("他部")
     db_session.add_all([
         SopCatalog(file_name="A", category="C", department=mine),
@@ -159,10 +164,10 @@ async def test_sop_catalog_aux_lists_scoped(db_session: AsyncSession):
     await db_session.flush()
     ctx = _scoped_ctx(mine)
 
-    depts = json.loads((await list_sop_catalog_departments(db_session, ctx)).body)["data"]
+    depts = json.loads(bytes((await list_sop_catalog_departments(db_session, ctx)).body))["data"]
     assert mine in depts and other not in depts
     cats = json.loads(
-        (await list_sop_catalog_categories(department=None, session=db_session, hr_scope=ctx)).body,
+        bytes((await list_sop_catalog_categories(department=None, session=db_session, hr_scope=ctx)).body),
     )["data"]
     assert "C" in cats and "D" not in cats
     with pytest.raises(ForbiddenException):
@@ -173,7 +178,8 @@ async def test_sop_catalog_aux_lists_scoped(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_roster_update_rejects_empty_required_fields(db_session: AsyncSession):
+async def test_roster_update_rejects_empty_required_fields(db_session: AsyncSession) -> None:
+    """名单必填列（姓名/体现部门/职位）置空保存 → 400 并指明字段，防止列表页出现无名行。"""
     number = f"E{_rand('必填')}"
     db_session.add(TrainingRosterProfile(
         employee_number=number, name="名单名", department="名单部",
@@ -196,13 +202,36 @@ async def test_roster_update_rejects_empty_required_fields(db_session: AsyncSess
 
 
 @pytest.mark.asyncio
-async def test_notification_logs_route(db_session: AsyncSession, client):
-    db_session.add(EmailLog(
-        email_type="offer", employee_name="候选人甲", recipient="a@example.com",
-        subject="录用通知", status="sent",
-    ))
+async def test_notification_logs_route(db_session: AsyncSession, client: AsyncClient) -> None:
+    """通知记录页：成功/失败行都可见，失败行带出错误原因；分页参数生效并回显 meta。"""
+    marker = _rand("通知候选人")
+    db_session.add_all([
+        EmailLog(
+            email_type="offer", employee_name=marker, recipient="a@example.com",
+            subject="录用通知", status="sent",
+        ),
+        EmailLog(
+            email_type="offer", employee_name=f"{marker}失败", recipient="b@example.com",
+            subject="录用通知", status="failed", error_message="SMTP 未配置",
+        ),
+    ])
     await db_session.flush()
+
     res = await client.get("/api/v1/hr/notification-logs", params={"page_size": 100})
     assert res.status_code == 200, res.text
-    rows = res.json()["data"]
-    assert any(r["email_type"] == "offer" and r["employee_name"] == "候选人甲" for r in rows)
+    body = res.json()
+    rows = body["data"]
+    assert any(r["email_type"] == "offer" and r["employee_name"] == marker for r in rows)
+    failed = next(r for r in rows if r["employee_name"] == f"{marker}失败")
+    assert failed["status"] == "failed"
+    assert failed["error_message"] == "SMTP 未配置"
+
+    # 分页 meta：回显请求参数，total 覆盖刚插的两行
+    meta = body["meta"]
+    assert meta["page"] == 1 and meta["page_size"] == 100
+    assert meta["total"] >= 2
+
+    # page_size 生效：每页只返回一条（共享库日志多于一页）
+    paged = await client.get("/api/v1/hr/notification-logs", params={"page": 1, "page_size": 1})
+    assert len(paged.json()["data"]) == 1
+    assert paged.json()["meta"]["page_size"] == 1

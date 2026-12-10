@@ -4,18 +4,20 @@
 覆盖，此处不重复。
 """
 
+from typing import Any
 from uuid import uuid4
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.models import DeptTrainingPersonnel, HrDepartment
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 
 _MONTH = "2030-01"
 
 
-def _create_payload(department: str, **overrides) -> dict:
+def _create_payload(department: str, **overrides: Any) -> dict[str, Any]:
     data = {
         "department": department,
         "department_head": "王五",
@@ -31,7 +33,9 @@ def _create_payload(department: str, **overrides) -> dict:
     return data
 
 
-async def _mk_evaluation(db_session: AsyncSession, department: str, **overrides) -> dict:
+async def _mk_evaluation(
+    db_session: AsyncSession, department: str, **overrides: Any,
+) -> dict[str, Any]:
     """直接落库一条考核（绕开 HTTP），返回创建 payload。"""
     from app.modules.hr.schemas import PerformanceEvaluationCreate
     from app.modules.hr.service import (
@@ -45,7 +49,7 @@ async def _mk_evaluation(db_session: AsyncSession, department: str, **overrides)
     return result
 
 
-async def test_create_with_items_and_duplicate_rejected(client: AsyncClient):
+async def test_create_with_items_and_duplicate_rejected(client: AsyncClient) -> None:
     """创建带指标项 → 201 草稿；同部门同月重复创建 → 400。"""
     dept = _rand("绩效部")
     res = await client.post("/api/v1/hr/performance-evaluations", json=_create_payload(dept))
@@ -62,7 +66,7 @@ async def test_create_with_items_and_duplicate_rejected(client: AsyncClient):
 
 async def test_create_auto_fills_department_head_from_personnel(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """未提供负责人时，从部门培训人员表回填 department_head。"""
     dept = _rand("负责人部")
     db_session.add(DeptTrainingPersonnel(
@@ -78,7 +82,7 @@ async def test_create_auto_fills_department_head_from_personnel(
     assert res.json()["data"]["department_head"] == "钱七"
 
 
-async def test_list_filter_and_detail(client: AsyncClient):
+async def test_list_filter_and_detail(client: AsyncClient) -> None:
     """列表按部门/月份过滤；详情 404；管理权限 can_edit_leader=True。"""
     dept = _rand("列表部")
     created = await client.post(
@@ -104,8 +108,8 @@ async def test_list_filter_and_detail(client: AsyncClient):
 
 
 async def test_my_evaluations_filters_by_head_or_leader(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """/my 只返回当前用户任负责人或分管领导的考核。"""
     mine_dept = _rand("我的部")
     other_dept = _rand("他人部")
@@ -119,7 +123,7 @@ async def test_my_evaluations_filters_by_head_or_leader(
     assert other_dept not in departments
 
 
-async def test_submit_flow_state_machine(db_session: AsyncSession, client: AsyncClient, test_user):
+async def test_submit_flow_state_machine(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
     """draft → 自评（仅负责人）→ self_submitted → 领导评分（仅分管领导）→ leader_scored。"""
     dept = _rand("状态部")
     ev = await _mk_evaluation(db_session, dept, department_head=test_user.name, evaluator_leader=test_user.name)
@@ -161,7 +165,7 @@ async def test_submit_flow_state_machine(db_session: AsyncSession, client: Async
 
 async def test_submit_requires_configured_head_and_leader(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """未配置负责人无法自评；未配置分管领导无法提交领导评分。"""
     ev = await _mk_evaluation(db_session, _rand("缺配部"), department_head=None, evaluator_leader=None)
     no_head = await client.post(f"/api/v1/hr/performance-evaluations/{ev['id']}/submit-self")
@@ -174,8 +178,8 @@ async def test_submit_requires_configured_head_and_leader(
 
 
 async def test_auto_create_skips_existing(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """按部门批量生成当月考核；已有则跳过；受限无授权部门 → 403。"""
     dept_a, dept_b = _rand("批量部A"), _rand("批量部B")
     db_session.add_all([
@@ -205,7 +209,7 @@ async def test_auto_create_skips_existing(
 
 
 class TestPerformanceCategories:
-    async def test_crud_and_dept_weights(self, db_session: AsyncSession, client: AsyncClient):
+    async def test_crud_and_dept_weights(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """考核项目增改删 + 部门权重保存/读取。"""
         name = _rand("考核项")
         created = await client.post("/api/v1/hr/performance-categories", json={
@@ -247,7 +251,8 @@ class TestPerformanceCategories:
         lst3 = await client.get("/api/v1/hr/performance-categories")
         assert cat_id not in {c["id"] for c in lst3.json()["data"]}
 
-    async def test_update_unknown_category_404(self, client: AsyncClient):
+    async def test_update_unknown_category_404(self, client: AsyncClient) -> None:
+        """编辑不存在的考核项目 → 404，不静默新建。"""
         res = await client.put(
             f"/api/v1/hr/performance-categories/{uuid4()}", json={"weight": 10},
         )

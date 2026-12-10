@@ -6,7 +6,6 @@
 同一口径兼容。共享开发库有真实名单，人员全部用随机工号/部门名隔离，断言只围绕自己造的数据。
 """
 
-import uuid
 import zipfile
 from datetime import date
 from io import BytesIO
@@ -19,13 +18,10 @@ from app.modules.hr.models import TrainingRosterProfile
 from app.modules.hr.roster_generator import generate_roster_sync
 from app.modules.hr.training_template_registry import get_template_def
 from app.modules.hr.training_template_store import default_template_bytes
+from tests.modules.hr.conftest import _rand
 
 WORK_STATUS_MARKER = "{员工状态}"
 LEGACY_MARKER = "{人员状态}"
-
-
-def _rand() -> str:
-    return uuid.uuid4().hex[:8].upper()
 
 
 async def _add_person(
@@ -110,7 +106,8 @@ def test_legacy_marker_template_outputs_the_same_remark() -> None:
     导出的备注同样是员工状态，不用重新上传模板；没带值的行按默认「在岗」写。"""
     dept = f"旧模板部{_rand()}"
     on_sick, no_status = f"旧模板人{_rand()}", f"无状态人{_rand()}"
-    people = [
+    # 元组显式放宽到 roster_generator.generate_roster_sync 的入参类型（list 不变型）
+    people: list[tuple[str | None, str | None, str | None, str | None, date | str | None, str | None]] = [
         (on_sick, dept, "女", "本科", date(2020, 1, 1), "病假"),
         (no_status, dept, "男", "大专", date(2021, 5, 1), None),
     ]

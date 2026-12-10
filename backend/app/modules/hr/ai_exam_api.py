@@ -1,9 +1,10 @@
 """AI exam API endpoints."""
 
 import logging
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -48,7 +49,7 @@ async def api_generate_exam(
     subject: str = Form("", description="培训主题：不传材料时按它出题；也是题库里归类的主题"),
     save_to_bank: bool = Form(True, description="是否同步写入题库（选题弹窗自己决定存不存时传 false）"),
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     """上传培训材料（docx/txt），AI 自动识别内容并按指定题型/题量生成试卷；不上传材料时按培训主题出题。
 
     生成结果默认同步写入共享题库（source=AI生成），后续考核矩阵/题库选题可复用；
@@ -71,7 +72,7 @@ async def api_generate_exam(
     except Exception as e:
         logger.exception("AI 出题失败")
         raise HTTPException(500, f"AI 出题失败: {e}")
-    questions: list[dict] = []
+    questions: list[dict[str, Any]] = []
     for key in EXAM_QUESTION_KEYS:
         questions.extend(result.get(key, []))
     # 有材料按文件名当文件编号（AI 出题页的既有口径）；没材料不设编号，靠主题检索
@@ -101,7 +102,7 @@ async def api_generate_qa(
     file: UploadFile | None = File(None),
     subject: str = Form(""),
     question_count: int = Form(4),
-):
+) -> JSONResponse:
     """上传培训材料，AI 生成简短问答考核题（不落题库，由「同步到题库」按钮入库）；
     不上传材料时按培训主题出通用题（要人工核对）。"""
     filename = file.filename if file is not None and file.filename else ""
@@ -128,7 +129,7 @@ async def api_generate_qa(
 @router.post("/parse-questions", summary="解析上传的题目文件（不落库）")
 async def api_parse_questions(
     file: UploadFile,
-):
+) -> JSONResponse:
     """把现成的题目文件解析成题目列表，供选题弹窗预览、修改后再用；支持 .docx / .xlsx / .txt。
 
     docx 认三种板式：培训记录表（表格）、「问：/答（要点）：」段落式问答题库、题目-答案两列表；
@@ -154,9 +155,9 @@ async def api_parse_questions(
 
 @router.post("/sync-qa-to-bank", summary="问答题目同步到题库大全")
 async def api_sync_qa_to_bank(
-    payload: dict,
+    payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     """把出题结果同步进共享题库（去重：同 file_no + 同题干不重复入库）。"""
     questions = payload.get("questions") or []
     if not questions:
@@ -186,7 +187,7 @@ async def api_sync_qa_to_bank(
 
 
 @router.post("/export", summary="导出考试试卷")
-async def api_export_exam(data: ExamExportRequest):
+async def api_export_exam(data: ExamExportRequest) -> StreamingResponse:
     """将试卷导出为 Word 文档。"""
     try:
         buffer = export_exam(data.model_dump())

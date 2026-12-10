@@ -6,6 +6,7 @@
 """
 
 from io import BytesIO
+from typing import Any
 
 from httpx import AsyncClient
 from openpyxl import load_workbook
@@ -18,14 +19,15 @@ from tests.modules.hr.conftest import _rand
 # ─── 公式（纯函数） ───
 
 
-def test_general_manager():
+def test_general_manager() -> None:
+    """总经理（含 M 序列最高层 M8）判总经理级及以上，职级高于 S13 也不改变档位。"""
     assert compute_report_level("S13", "总经理", "管理") == "总经理级及以上"
     assert compute_report_level("S15", "总经理", "管理") == "总经理级及以上"
     # M8 = 总经理（库内真实：M 序列最高层）
     assert compute_report_level("M8", "总经理", "管理") == "总经理级及以上"
 
 
-def test_director_level_keywords_win_over_manager():
+def test_director_level_keywords_win_over_manager() -> None:
     """总监关键词优先：副总经理/总监/工程师 → 总监级（含总监兼经理的兼任职务）。"""
     assert compute_report_level("S13", "副总经理", "管理") == "总监级"
     assert compute_report_level("M7", "副总经理", "管理") == "总监级"
@@ -36,7 +38,7 @@ def test_director_level_keywords_win_over_manager():
     assert compute_report_level("M4", "财务总监", "管理") == "总监级"
 
 
-def test_manager_level():
+def test_manager_level() -> None:
     """含「经理」且不含「总经理」→ 经理级。"""
     assert compute_report_level("M3", "经理", "管理") == "经理级"
     assert compute_report_level("M1", "副经理", "管理") == "经理级"
@@ -45,21 +47,21 @@ def test_manager_level():
     assert compute_report_level("S13", "六部经理", "管理") == "经理级"
 
 
-def test_s13_threshold_inclusive():
+def test_s13_threshold_inclusive() -> None:
     """S13 含在本数内；S12 及以下（非管理类别）即使职务匹配也是其他人员。"""
     assert compute_report_level("S13", "经理") == "经理级"
     assert compute_report_level("S12", "经理") == "其他人员"
     assert compute_report_level("S12", "总经理", "技术") == "其他人员"
 
 
-def test_management_category_qualifies_regardless_of_level():
+def test_management_category_qualifies_regardless_of_level() -> None:
     """岗位类别=管理即参与分级（M 序列管理岗的主通道）。"""
     assert compute_report_level("M1", "副经理", "管理") == "经理级"
     assert compute_report_level(None, "经理", "管理") == "经理级"
     assert compute_report_level("M5", "常务副总经理", "管理") == "总监级"
 
 
-def test_non_management_track_is_other():
+def test_non_management_track_is_other() -> None:
     """非管理序列且职级不够：实习生/S12 以下/空值 → 其他人员。"""
     assert compute_report_level("实习转试用S7", "经理", "技术") == "其他人员"
     assert compute_report_level("S11", "主管", "操作") == "其他人员"
@@ -69,7 +71,7 @@ def test_non_management_track_is_other():
     assert compute_report_level("S13", "主管", "管理") == "其他人员"
 
 
-def test_m_track_floors_at_manager_level():
+def test_m_track_floors_at_manager_level() -> None:
     """M 序列保底经理级：职务未命中关键词（高级工程师/总经理助理/无职务）也至少经理级。"""
     # 库内真实案例：M1 设备高级工程师（岗位类别为技术支持组，仍按 M 序列判）
     assert compute_report_level("M1", "设备高级工程师", "技术支持组") == "经理级"
@@ -80,7 +82,7 @@ def test_m_track_floors_at_manager_level():
     assert compute_report_level("M2", "") == "经理级"
 
 
-def test_engineer_director_keyword_only_for_s13():
+def test_engineer_director_keyword_only_for_s13() -> None:
     """「工程师 → 总监级」仅适用 S13 及以上；M 序列普通工程师按序列保底经理级。
 
     「总工程师」是总监级头衔，任何序列都判总监级（库内真实：M6 总工程师）。
@@ -92,7 +94,7 @@ def test_engineer_director_keyword_only_for_s13():
 
 
 
-def test_gm_assistant_not_gm_or_director_level():
+def test_gm_assistant_not_gm_or_director_level() -> None:
     """「总经理助理」含「总经理」→ 不判总经理级/总监级；M 序列保底经理级。"""
     assert compute_report_level("M5", "总经理助理", "管理") == "经理级"
     assert compute_report_level("M5", "总经理助理", "管理") != "总经理级及以上"
@@ -101,7 +103,7 @@ def test_gm_assistant_not_gm_or_director_level():
 # ─── 名单接口：计算列 ───
 
 
-async def _add_roster(db_session: AsyncSession, **overrides) -> TrainingRosterProfile:
+async def _add_roster(db_session: AsyncSession, **overrides: Any) -> TrainingRosterProfile:
     defaults = dict(
         employee_number=_rand("RLV"), name="分级员工",
         department=_rand("分级部"), position="操作工",
@@ -113,7 +115,7 @@ async def _add_roster(db_session: AsyncSession, **overrides) -> TrainingRosterPr
     return profile
 
 
-async def test_roster_rows_include_report_level(db_session: AsyncSession, client: AsyncClient):
+async def test_roster_rows_include_report_level(db_session: AsyncSession, client: AsyncClient) -> None:
     """名单行带 report_level 计算列；原始「级别」仍不出现在白名单输出里。"""
     # 按自己造的部门过滤取行（同本文件其它用例）：名单按培训系统的部门顺序排，
     # 清单外的部门排在全厂一千多人之后，不带条件只拉前一页取不到自己造的人
@@ -137,7 +139,7 @@ async def test_roster_rows_include_report_level(db_session: AsyncSession, client
     assert "level" not in rows[gm.employee_number]
 
 
-async def test_roster_rows_carry_tags(db_session: AsyncSession, client: AsyncClient):
+async def test_roster_rows_carry_tags(db_session: AsyncSession, client: AsyncClient) -> None:
     """名单行带 tags（分类标签随行下发，页面不再逐行补查）：不限创建人，已软删的不出现。"""
     tag = _rand("标签")
     dept = _rand("标签部")
@@ -165,7 +167,7 @@ async def test_roster_rows_carry_tags(db_session: AsyncSession, client: AsyncCli
 # ─── 名单导出 ───
 
 
-async def test_export_training_roster_xlsx(db_session: AsyncSession, client: AsyncClient):
+async def test_export_training_roster_xlsx(db_session: AsyncSession, client: AsyncClient) -> None:
     """导出 xlsx：含「报表用职级」列（紧跟「职务」），行数据与计算值正确。"""
     dept = _rand("导出部")
     a = await _add_roster(db_session, level="M6", duty="总监", job_category="管理", department=dept, name="总监导出")
@@ -181,6 +183,7 @@ async def test_export_training_roster_xlsx(db_session: AsyncSession, client: Asy
 
     wb = load_workbook(BytesIO(res.content))
     ws = wb.active
+    assert ws is not None
     header = [c.value for c in next(ws.iter_rows(max_row=1))]
     assert "报表用职级" in header
     assert header.index("报表用职级") == header.index("职务") + 1
@@ -190,7 +193,7 @@ async def test_export_training_roster_xlsx(db_session: AsyncSession, client: Asy
     assert body[b.employee_number]["报表用职级"] == "其他人员"
 
 
-async def test_export_respects_keyword_filter(db_session: AsyncSession, client: AsyncClient):
+async def test_export_respects_keyword_filter(db_session: AsyncSession, client: AsyncClient) -> None:
     """导出沿用列表的筛选参数与数据范围。"""
     dept = _rand("筛选部")
     target = await _add_roster(db_session, level="S13", duty="经理", department=dept, name="唯一命中")
@@ -203,5 +206,6 @@ async def test_export_respects_keyword_filter(db_session: AsyncSession, client: 
     assert res.status_code == 200, res.text
     wb = load_workbook(BytesIO(res.content))
     ws = wb.active
+    assert ws is not None
     numbers = [r[0] for r in ws.iter_rows(min_row=2, values_only=True)]
     assert numbers == [target.employee_number]

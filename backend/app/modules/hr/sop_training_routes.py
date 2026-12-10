@@ -10,17 +10,19 @@ import logging
 import zipfile
 from datetime import UTC, date, datetime
 from io import BytesIO
+from typing import Any, TypedDict
 from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
 from app.modules.hr.training_department_order import training_department_order_sql
 
 logger = logging.getLogger(__name__)
@@ -31,7 +33,7 @@ router = APIRouter(tags=["HR-SOP培训"])
 # ─── 工具函数 ───
 
 
-def _ensure_entry_in_scope(hr_scope: HrAccessContext, entry) -> None:
+def _ensure_entry_in_scope(hr_scope: HrAccessContext, entry: SopTrainingEntry) -> None:
     """二级表记录数据范围校验：记录按部门归属，越界抛 403。"""
     if hr_scope.is_unrestricted:
         return
@@ -41,7 +43,7 @@ def _ensure_entry_in_scope(hr_scope: HrAccessContext, entry) -> None:
         raise HTTPException(403, f"数据范围限制：仅可操作授权部门记录（{entry.department}）")
 
 
-def _json_loads(raw) -> list:
+def _json_loads(raw: Any) -> list[Any]:
     """解析 JSON 数组字段，兼容 list 与 str。"""
     if not raw:
         return []
@@ -81,7 +83,7 @@ async def _lookup_level1_trainer(session: AsyncSession, department: str) -> str 
 
 
 async def _resolve_training_admins(
-    session: AsyncSession, record, departments: list[str]
+    session: AsyncSession, record: SopTrainingRecord, departments: list[str]
 ) -> list[str]:
     """解析涉及部门的培训管理员姓名（去重、排序）。"""
     from app.modules.hr.models import DeptTrainingPersonnel
@@ -105,7 +107,7 @@ async def _resolve_training_admins(
 
 
 async def _notify_training_admins(
-    session: AsyncSession, record, departments: list[str]
+    session: AsyncSession, record: SopTrainingRecord, departments: list[str]
 ) -> list[str]:
     """发送飞书卡片通知各涉及部门的培训管理员，返回实际通知到的姓名列表。"""
     try:
@@ -116,7 +118,7 @@ async def _notify_training_admins(
         from app.core.config import get_settings
         from app.modules.hr.feishu_review_service import _lookup_open_id, _send_card
         dept_text = "、".join(departments)
-        elements = [
+        elements: list[dict[str, Any]] = [
             {"tag": "div", "text": {"tag": "lark_md", "content": (
                 f"**文件**：{record.file_name}\n"
                 f"**涉及部门**：{dept_text}\n"
@@ -153,7 +155,7 @@ async def _notify_training_admins(
         return []
 
 
-async def _sync_entries(session: AsyncSession, record) -> None:
+async def _sync_entries(session: AsyncSession, record: SopTrainingRecord) -> None:
     """按登记记录的培训涉及部门同步二级表：新增缺失部门，移除已取消且未生成材料的部门。"""
     from app.modules.hr.models import SopTrainingEntry
     related = _json_loads(record.involved_departments)
@@ -173,7 +175,7 @@ async def _sync_entries(session: AsyncSession, record) -> None:
             e.is_deleted = True
 
 
-def _record_dict(r) -> dict:
+def _record_dict(r: SopTrainingRecord) -> dict[str, Any]:
     return {
         "id": str(r.id),
         "year": r.year,
@@ -223,11 +225,18 @@ def _method_label(method: str | None) -> str:
 # ─── 合并登记（一条记录含多份培训文件） ───
 
 
-def _normalize_files(raw) -> list[dict] | None:
+class _RecordFile(TypedDict):
+    """登记的培训文件条目：files JSON 的元素形态（file_name 必非空）。"""
+
+    file_name: str
+    file_no: str | None
+
+
+def _normalize_files(raw: Any) -> list[_RecordFile] | None:
     """登记的 files 载荷清洗：剔除空行；返回 [{file_name, file_no}] 或 None。"""
     if not isinstance(raw, list):
         return None
-    files: list[dict] = []
+    files: list[_RecordFile] = []
     for item in raw:
         if not isinstance(item, dict):
             continue
@@ -239,7 +248,7 @@ def _normalize_files(raw) -> list[dict] | None:
     return files or None
 
 
-def _record_files(r) -> list[dict]:
+def _record_files(r: SopTrainingRecord) -> list[_RecordFile]:
     """登记的文件列表：files JSON 优先，回落单文件列（历史数据）。"""
     raw = _normalize_files(_json_loads(getattr(r, "files", None)))
     if raw:
@@ -247,12 +256,17 @@ def _record_files(r) -> list[dict]:
     return [{"file_name": r.file_name, "file_no": r.file_no}]
 
 
-def _record_file_nos(r) -> list[str]:
+def _record_file_nos(r: SopTrainingRecord) -> list[str]:
     """题库匹配用的文件编号列表（合并登记取全部）。"""
-    return [no for f in _record_files(r) if (no := f.get("file_no"))]
+    nos: list[str] = []
+    for f in _record_files(r):
+        no = f.get("file_no")
+        if no:
+            nos.append(no)
+    return nos
 
 
-def _joined_file_fields(files: list[dict]) -> tuple[str, str | None]:
+def _joined_file_fields(files: list[_RecordFile]) -> tuple[str, str | None]:
     """files → (file_name, file_no) 展示串（「；」连接），列表/导出/搜索沿用单列。"""
     return (
         "；".join(f["file_name"] for f in files),
@@ -266,7 +280,7 @@ def _joined_file_fields(files: list[dict]) -> tuple[str, str | None]:
 @router.get("/sop-training-records/years", summary="登记年份列表")
 async def list_sop_record_years(
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     from app.modules.hr.models import SopTrainingRecord
     rows = (await session.execute(
         select(SopTrainingRecord.year)
@@ -284,7 +298,7 @@ async def list_sop_record_years(
 async def sop_record_dept_trainers(
     departments: list[str] = Query(..., description="部门列表"),
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     """选择培训涉及部门后，自动关联各对应部门的一级培训师（即被培训人员）。"""
     result = []
     for dept in departments:
@@ -299,7 +313,7 @@ async def list_sop_records(
     color: str | None = Query(None, description="颜色状态：新增/撤销/修改"),
     keyword: str | None = Query(None, description="文件名称/编号关键词"),
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     from app.modules.hr.models import SopTrainingRecord
     stmt = select(SopTrainingRecord).where(SopTrainingRecord.is_deleted == False)  # noqa: E712
     if year:
@@ -319,17 +333,17 @@ async def list_sop_records(
 
 @router.post("/sop-training-records", summary="登记培训文件（保存为草稿）")
 async def create_sop_record(
-    payload: dict,
+    payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> JSONResponse:
     """登记培训文件，默认保存为草稿；点「提交/通知」后才生成二级表并通知各部门培训管理员。
 
     带 files（[{file_name, file_no}]）时为合并登记：一条记录含多份文件，
     file_name/file_no 存「；」连接的展示串，结构化访问走 files。
     """
     from app.modules.hr.models import SopTrainingRecord
-    files = _normalize_files(payload.get("files"))
+    files: list[_RecordFile] | None = _normalize_files(payload.get("files"))
     if not payload.get("file_name") and not files:
         raise HTTPException(400, "请填写文件名称")
     # 列宽校验：非法值直接 400，而不是落库时 PG DataError 500
@@ -381,7 +395,7 @@ async def create_sop_record(
 async def submit_sop_record(
     record_id: UUID,
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     """转培训：自动收录到相关部门二级表，并飞书通知对应培训管理员（返回通知名单）。"""
     from app.modules.hr.models import SopTrainingRecord
     r = await session.get(SopTrainingRecord, record_id)
@@ -408,7 +422,7 @@ async def submit_sop_record(
 async def get_record_training_admins(
     record_id: UUID,
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     """转培训前的确认清单：返回涉及部门的培训管理员姓名列表。"""
     from app.modules.hr.models import SopTrainingRecord
     r = await session.get(SopTrainingRecord, record_id)
@@ -422,9 +436,9 @@ async def get_record_training_admins(
 @router.put("/sop-training-records/{record_id}", summary="编辑登记记录")
 async def update_sop_record(
     record_id: UUID,
-    payload: dict,
+    payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     from app.modules.hr.models import SopTrainingRecord
     r = await session.get(SopTrainingRecord, record_id)
     if not r or r.is_deleted:
@@ -495,7 +509,7 @@ async def update_sop_record(
 async def delete_sop_record(
     record_id: UUID,
     session: AsyncSession = Depends(get_db),
-):
+) -> JSONResponse:
     from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
     r = await session.get(SopTrainingRecord, record_id)
     if not r or r.is_deleted:
@@ -518,7 +532,7 @@ async def delete_sop_record(
 async def export_sop_records(
     year: str | None = Query(None, description="年份筛选"),
     session: AsyncSession = Depends(get_db),
-):
+) -> StreamingResponse:
     """导出对齐 010版 登记表版式的 Excel（含颜色标注：黄=新增/灰=撤销/红=修改）。"""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -533,6 +547,7 @@ async def export_sop_records(
 
     wb = Workbook()
     ws = wb.active
+    assert ws is not None
     ws.title = f"{year}年" if year else "登记表"
     headers = ["培训日期", "文件名称", "文件编号", "生效日期", "培训方式\n（R/T）",
                "R：培训完成时间\nT：培训课时", "培训师", "培训对象", "培训涉及部门", "变更内容"]
@@ -583,7 +598,7 @@ async def export_sop_records(
 # ─── 各部二级表 ───
 
 
-async def _records_by_ids(session: AsyncSession, ids: list[str]) -> dict[str, object]:
+async def _records_by_ids(session: AsyncSession, ids: list[str]) -> dict[str, SopTrainingRecord]:
     from app.modules.hr.models import SopTrainingRecord
     try:
         uuids = [UUID(i) for i in ids]
@@ -598,7 +613,7 @@ async def _records_by_ids(session: AsyncSession, ids: list[str]) -> dict[str, ob
     return {str(r.id): r for r in rows}
 
 
-def _entry_dict(e, record_map: dict[str, object]) -> dict:
+def _entry_dict(e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord]) -> dict[str, Any]:
     rec = record_map.get(e.record_id or "")
     personnel = _json_loads(e.personnel)
     return {
@@ -628,7 +643,7 @@ async def list_sop_entries(
     status: str | None = Query(None, description="状态筛选：待生成/已生成"),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> JSONResponse:
     from app.modules.hr.models import SopTrainingEntry
     stmt = select(SopTrainingEntry).where(SopTrainingEntry.is_deleted == False)  # noqa: E712
     if hr_scope.is_unrestricted:
@@ -656,10 +671,10 @@ async def list_sop_entries(
 @router.put("/sop-training-entries/{entry_id}", summary="编辑二级表（分类/人员/培训师/完成时间）")
 async def update_sop_entry(
     entry_id: UUID,
-    payload: dict,
+    payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> JSONResponse:
     from app.modules.hr.models import SopTrainingEntry
     e = await session.get(SopTrainingEntry, entry_id)
     if not e or e.is_deleted:
@@ -684,7 +699,7 @@ async def update_sop_entry(
     return success_response(message="已更新")
 
 
-async def _mark_generated(session: AsyncSession, e, operator: str) -> None:
+async def _mark_generated(session: AsyncSession, e: SopTrainingEntry, operator: str) -> None:
     """生成材料即完成：自动带出该部门当前培训师，并把涉及人员自动关联到该条分类标签。"""
     if e.status == "已生成":
         return
@@ -696,7 +711,7 @@ async def _mark_generated(session: AsyncSession, e, operator: str) -> None:
     await _link_classification_tags(session, e, operator)
 
 
-async def _link_classification_tags(session: AsyncSession, e, operator: str) -> None:
+async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, operator: str) -> None:
     """生成材料自动关联分类：二级表涉及人员的自定义分类写入员工标签（幂等）。
 
     分类可多选（「；」连接）：每位涉及人员写入全部所选分类的标签，
@@ -709,7 +724,7 @@ async def _link_classification_tags(session: AsyncSession, e, operator: str) -> 
     tags = [t.strip() for t in (e.classification or "").split("；") if t.strip()]
     if not tags:
         return
-    personnel = e.personnel or []
+    personnel: Any = e.personnel or []
     if isinstance(personnel, str):
         try:
             personnel = _json.loads(personnel)
@@ -763,8 +778,8 @@ async def _query_leave_counts(session: AsyncSession, department: str) -> tuple[i
 
 
 def _evaluation_stats_kwargs(
-    stats: dict, expected: int, sick: int, maternity: int
-) -> dict:
+    stats: dict[str, Any], expected: int, sick: int, maternity: int
+) -> dict[str, Any]:
     """评估表统计预填：校验弹窗传来的统计并换算成 TrainingEvaluationInput kwargs。
 
     口径（用户拍板）：不合格恒为 0（优秀+合格=参加考核）；事假=应到-实到-病产假（负则 0）；
@@ -804,7 +819,7 @@ def _evaluation_stats_kwargs(
     }
 
 
-async def _lookup_exam_questions(session, file_nos: list[str]) -> list[dict]:
+async def _lookup_exam_questions(session: AsyncSession, file_nos: list[str]) -> list[dict[str, Any]]:
     """按 SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer, score}]。"""
     if not file_nos:
         return []
@@ -824,7 +839,7 @@ async def _lookup_exam_questions(session, file_nos: list[str]) -> list[dict]:
     ]
 
 
-def _generate_exam_docx(subject: str, questions: list[dict]) -> BytesIO:
+def _generate_exam_docx(subject: str, questions: list[dict[str, Any]]) -> BytesIO:
     """从零生成培训试卷 docx（题目+参考答案）。"""
     from docx import Document
 
@@ -850,10 +865,10 @@ def _generate_exam_docx(subject: str, questions: list[dict]) -> BytesIO:
 @router.post("/sop-training-records/{record_id}/materials", summary="统筹总表一键生成全套培训材料")
 async def generate_record_materials(
     record_id: UUID,
-    payload: dict | None = Body(default=None),
+    payload: dict[str, Any] | None = Body(default=None),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> StreamingResponse:
     """按登记表涉及部门生成全套材料 zip：通知+签到表+评估，考核记录按考核方式加（问答→问答实操记录表，笔试→试卷，题库有题才含）。
 
     培训对象统一写「发起部门 全体成员及相关一级培训师」。
@@ -1018,7 +1033,7 @@ async def preview_record_materials(
     record_id: UUID,
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> JSONResponse:
     """弹窗预填用：返回单条材料导出时的应到人数（主办部门名单∪涉及部门一级培训师）与病产假数。
 
     口径与 materials 接口的人员查询一致（两处同步改）。
@@ -1070,10 +1085,10 @@ async def preview_record_materials(
 
 @router.post("/sop-training-entries/materials-preview", summary="一套材料·评估表统计基数预览")
 async def preview_batch_materials(
-    payload: dict,
+    payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> JSONResponse:
     """弹窗预填用：返回勾选条目一套材料的应到人数（分类人员并集）与部门病产假数。
 
     未选分类人员时 expected_count 返回 0（导出接口会拦，弹窗先提示）。
@@ -1114,10 +1129,10 @@ async def preview_batch_materials(
 
 @router.post("/sop-training-entries/batch-materials", summary="多条SOP生成一套培训材料")
 async def batch_generate_materials(
-    payload: dict,
+    payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> StreamingResponse:
     """勾选二级表记录（1..n 条）生成**一套**培训材料。
 
     生成即完成：成功生成后条目状态置「已生成」，自动带出本部门一级培训师并关联分类标签
@@ -1160,7 +1175,9 @@ async def batch_generate_materials(
     emp_nos: list[str] = []
     for e in rows:
         rec = record_map.get(e.record_id or "")
-        fname = (rec.file_name if rec else None) or e.file_name or "SOP培训"
+        # 既有隐患（保持原行为，未修）：SopTrainingEntry 没有 file_name 列 —— 关联记录缺失
+        # 或没有文件名时，这里会 AttributeError（500）。是否改为回落「SOP培训」待业务确认。
+        fname = (rec.file_name if rec else None) or e.file_name or "SOP培训"  # type: ignore[attr-defined]
         if fname not in file_names:
             file_names.append(fname)
         if rec:
@@ -1308,8 +1325,8 @@ async def batch_generate_materials(
                     trainee_group=trainee_group,
                 ), template_bytes=tpl_evaluation).getvalue(),
             )
-    except FileNotFoundError as e:
-        raise HTTPException(400, f"生成失败（模板缺失）: {e}")
+    except FileNotFoundError as exc:
+        raise HTTPException(400, f"生成失败（模板缺失）: {exc}")
     # 生成即完成：带出培训师、关联分类标签、状态置已生成（模板缺失 400 时不落状态）
     operator = hr_scope.user.name or ""
     for e in rows:
@@ -1328,7 +1345,7 @@ async def batch_generate_materials(
 async def sop_entry_classifications(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> JSONResponse:
     """二级表分类选项 = 当前用户在员工档案里的分类（清单 + 打过的标签）。
 
     员工档案「分类管理」建的清单即使尚未打标签（0 人）也展示；
@@ -1340,7 +1357,7 @@ async def sop_entry_classifications(
     creator = hr_scope.user.name or hr_scope.user.employee_no or ""
     # 数据范围：受限用户只能看授权部门内的人员（员工标签/分类属于员工 PII）
     dept_filter = ""
-    tag_params: dict = {"creator": creator}
+    tag_params: dict[str, Any] = {"creator": creator}
     if not hr_scope.is_unrestricted:
         if not hr_scope.scoped_departments:
             raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
@@ -1370,7 +1387,7 @@ async def sop_entry_classifications(
         tag_params,
     )).fetchall()
     counts = {r[0]: r[1] for r in tag_rows}
-    result: list[dict] = []
+    result: list[dict[str, Any]] = []
     seen: set[str] = set()
     for r in catalog:
         name = r[0]
@@ -1391,7 +1408,7 @@ async def sop_entry_personnel(
     classification: list[str] = Query(..., description="自定义分类（可多选，取并集）"),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> JSONResponse:
     """按自定义分类拉取人员（可传多个分类取并集；标签可多打，人员可重复分类）。
 
     分类人员跨部门联动：只认本人打的标签，不按二级表记录的部门过滤；
@@ -1400,7 +1417,7 @@ async def sop_entry_personnel(
     # 数据范围：受限用户只能查授权部门（员工姓名/工号/岗位/状态属于 PII）
     creator = hr_scope.user.name or hr_scope.user.employee_no or ""
     dept_filter = ""
-    params: dict = {"tags": [c for c in classification if c.strip()], "creator": creator}
+    params: dict[str, Any] = {"tags": [c for c in classification if c.strip()], "creator": creator}
     if not params["tags"]:
         raise HTTPException(400, "请至少选择一个分类")
     if not hr_scope.is_unrestricted:
@@ -1436,7 +1453,7 @@ async def export_sop_entries(
     status: str | None = Query(None, description="状态筛选：待生成/已生成"),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
-):
+) -> StreamingResponse:
     """导出二级表培训清单（xlsx）。"""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
@@ -1469,6 +1486,7 @@ async def export_sop_entries(
 
     wb = Workbook()
     ws = wb.active
+    assert ws is not None
     ws.title = "SOP培训清单"
     headers = ["部门", "文件名称", "文件编号", "培训方式", "培训师", "状态", "完成时间/课时", "自定义分类", "分类人员", "生成人", "生成时间"]
     ws.append(headers)

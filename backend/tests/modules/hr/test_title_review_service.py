@@ -1,7 +1,7 @@
 """职称评审 service 单元测试（v2 投票制多级评审）。"""
 
-import uuid
 from datetime import date
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -22,15 +22,21 @@ from app.modules.hr.title_review.service import (
     TitleReviewService,
     decide_by_votes,
 )
+from tests.modules.hr.conftest import _rand
+
+# setup 夹具返回值类型别名（service + 相关对象组合）
+_FlowSetup = tuple[
+    TitleReviewService, m.TitleReviewActivity, m.TitleReviewApplication,
+    list[hr_models.Employee],
+]
+_VoteSetup = tuple[TitleReviewService, m.TitleReviewApplication, list[hr_models.Employee]]
+_DownloadSetup = tuple[
+    TitleReviewService, m.TitleReviewApplication, hr_models.Employee, AsyncMock
+]
 
 
-def _rand(prefix: str = "") -> str:
-    suffix = uuid.uuid4().hex[:8].upper()
-    return f"{prefix}{suffix}"
-
-
-def _activity_create(**overrides) -> TitleReviewActivityCreate:
-    payload = {"name": f"测试活动{_rand()}"}
+def _activity_create(**overrides: Any) -> TitleReviewActivityCreate:
+    payload: dict[str, Any] = {"name": f"测试活动{_rand()}"}
     payload.update(overrides)
     return TitleReviewActivityCreate(**payload)
 
@@ -55,19 +61,24 @@ async def _create_employee(
 
 
 class TestDecideByVotes:
-    def test_two_thirds_pass(self):
+    def test_two_thirds_pass(self) -> None:
+        """同意票恰好达到 2/3 门槛：通过。"""
         assert decide_by_votes(2, 1, 2 / 3) is True  # 恰好 2/3
 
-    def test_two_thirds_fail(self):
+    def test_two_thirds_fail(self) -> None:
+        """同意票不足 2/3：不通过（1 同意 1 反对只剩一半）。"""
         assert decide_by_votes(1, 1, 2 / 3) is False
 
-    def test_all_agree(self):
+    def test_all_agree(self) -> None:
+        """全部同意：通过。"""
         assert decide_by_votes(3, 0, 2 / 3) is True
 
-    def test_no_votes(self):
+    def test_no_votes(self) -> None:
+        """没有任何有效票（0 同意 0 反对）：不能判定通过。"""
         assert decide_by_votes(0, 0, 2 / 3) is False
 
-    def test_abstain_not_counted(self):
+    def test_abstain_not_counted(self) -> None:
+        """弃权票不进分母也不进分子：同意2反对1弃权3，按 2/3 判通过。"""
         # 弃权不影响判定：同意2反对1弃权3 → 2/3 通过
         assert decide_by_votes(2, 1, 2 / 3) is True
 
@@ -76,7 +87,8 @@ class TestDecideByVotes:
 
 
 class TestActivity:
-    async def test_create_with_defaults(self, db_session: AsyncSession):
+    async def test_create_with_defaults(self, db_session: AsyncSession) -> None:
+        """建活动默认带制度预设：10 档职级（技术5+技能5）与 7 个评价维度，两个序列齐全。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         assert activity.status == m.ACTIVITY_DRAFT
@@ -87,8 +99,8 @@ class TestActivity:
         assert {lv.sequence for lv in levels} == {m.SEQUENCE_TECH, m.SEQUENCE_SKILL}
 
     async def test_delete_activity_cascades_soft_delete(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """删除活动不限状态/申报数量，级联软删申报与职级组/评价项。"""
         from sqlalchemy import select as sa_select
 
@@ -129,7 +141,8 @@ class TestActivity:
         )).scalars().all()
         assert levels and all(lv.is_deleted for lv in levels)
 
-    async def test_update_levels_only_draft(self, db_session: AsyncSession):
+    async def test_update_levels_only_draft(self, db_session: AsyncSession) -> None:
+        """职级组配置只在「配置中」可改：活动发布后再改配置被拒。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         activity.feishu_app_token = "app12345678901234567890"
@@ -140,13 +153,15 @@ class TestActivity:
         with pytest.raises(HTTPException, match="仅配置中"):
             await service.update_activity(activity.id, TitleReviewActivityUpdate(levels=[]))
 
-    async def test_open_requires_bound_tables(self, db_session: AsyncSession):
+    async def test_open_requires_bound_tables(self, db_session: AsyncSession) -> None:
+        """活动发布前必须绑定飞书表格：没绑就 open 直接拒绝。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         with pytest.raises(HTTPException, match="绑定飞书表格"):
             await service.open_activity(activity.id)
 
-    async def test_full_status_flow(self, db_session: AsyncSession):
+    async def test_full_status_flow(self, db_session: AsyncSession) -> None:
+        """活动状态单向流转：配置中 → 已发布 → 评审中 → 已关闭。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         activity.feishu_app_token = "app12345678901234567890"
@@ -165,7 +180,8 @@ class TestActivity:
 
 
 class TestCommittee:
-    async def test_upsert_idempotent(self, db_session: AsyncSession, monkeypatch):
+    async def test_upsert_idempotent(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """同部门评审组重复保存是更新而非新建：列表里该部门始终只有一条，成员可清空。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.notify.send_judge_reminder", AsyncMock(return_value=True)
         )
@@ -185,7 +201,8 @@ class TestCommittee:
         assert len([c for c in committees if c.department == "测试部"]) == 1
         assert c2.committee_members is None
 
-    async def test_default_members(self, db_session: AsyncSession, monkeypatch):
+    async def test_default_members(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """未单独指派评委时，申报按所在部门的评审组成员作为默认评委名单。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.notify.send_judge_reminder", AsyncMock(return_value=True)
         )
@@ -213,7 +230,7 @@ class TestCommittee:
         assert len(members) == 1
         assert members[0]["employee_id"] == str(member.id)
 
-    async def test_upsert_committee_backfills_judges(self, db_session: AsyncSession, monkeypatch):
+    async def test_upsert_committee_backfills_judges(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """评审组保存后，自动为评审期该部门投票中的申报补齐评委。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.notify.send_judge_reminder", AsyncMock(return_value=True)
@@ -256,7 +273,9 @@ class TestCommittee:
 
 class TestFlowAndVotes:
     @pytest.fixture
-    async def setup(self, db_session: AsyncSession, monkeypatch):
+    async def setup(
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> _FlowSetup:
         """活动 + 申报(voting) + 2 位评委（投票表行已写）。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.bitable_client.batch_create_records",
@@ -300,12 +319,14 @@ class TestFlowAndVotes:
         )
         return service, activity, application, judges
 
-    async def test_judge_codes_anonymous(self, setup):
+    async def test_judge_codes_anonymous(self, setup: _FlowSetup) -> None:
+        """评委匿名编号：同一申报的评委按 P1/P2… 编号，投票表里不露身份。"""
         service, activity, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         assert {r.judge_code for r in rows} == {"P1", "P2"}
 
-    async def test_voted_judge_cannot_be_removed(self, setup):
+    async def test_voted_judge_cannot_be_removed(self, setup: _FlowSetup) -> None:
+        """已投票的评委不能从评委名单里移除（防止投完票被换人篡改结果）。"""
         service, activity, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         row_by_emp = {r.judge_employee_id: r for r in rows}
@@ -320,7 +341,8 @@ class TestFlowAndVotes:
                 ),
             )
 
-    async def test_finalize_by_votes_pass(self, setup):
+    async def test_finalize_by_votes_pass(self, setup: _FlowSetup) -> None:
+        """全部投票后判定：2 同意 0 反对通过判定，票数与最终结果都落在申报上。"""
         service, activity, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         row_by_emp = {r.judge_employee_id: r for r in rows}
@@ -337,7 +359,8 @@ class TestFlowAndVotes:
         assert application.status == m.APPLICATION_PASSED
         assert application.final_result == m.APPLICATION_PASSED
 
-    async def test_finalize_by_votes_fail(self, setup):
+    async def test_finalize_by_votes_fail(self, setup: _FlowSetup) -> None:
+        """1 同意 1 反对（同意票不过半）：判定不通过。"""
         service, activity, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         row_by_emp = {r.judge_employee_id: r for r in rows}
@@ -348,7 +371,8 @@ class TestFlowAndVotes:
         application = await service.finalize_by_votes(application.id)
         assert application.status == m.APPLICATION_FAILED
 
-    async def test_finalize_requires_all_voted_unless_force(self, setup):
+    async def test_finalize_requires_all_voted_unless_force(self, setup: _FlowSetup) -> None:
+        """有评委未投票时不能判定；force=True 才允许按已投票提前判定。"""
         service, activity, application, judges = setup
         with pytest.raises(HTTPException, match="未投票"):
             await service.finalize_by_votes(application.id)
@@ -364,7 +388,9 @@ class TestFlowAndVotes:
 
 class TestJudgeVote:
     @pytest.fixture
-    async def setup(self, db_session: AsyncSession, monkeypatch):
+    async def setup(
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> _VoteSetup:
         """活动 + 申报(voting) + 2 位评委（无飞书投票表行）。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.notify.send_judge_reminder", AsyncMock(return_value=True)
@@ -401,7 +427,8 @@ class TestJudgeVote:
         )
         return service, application, judges
 
-    async def test_list_my_tasks(self, setup):
+    async def test_list_my_tasks(self, setup: _VoteSetup) -> None:
+        """评委任务列表：只看到分给自己的待投票任务（申报信息带出），别人看不到。"""
         service, application, judges = setup
         tasks = await service.list_my_judge_tasks(judges[0].employee_number)
         assert len(tasks) == 1
@@ -411,7 +438,8 @@ class TestJudgeVote:
         other = await _create_employee(service.session, "无关评委", f"X{_rand()}")
         assert await service.list_my_judge_tasks(other.employee_number) == []
 
-    async def test_submit_vote_and_auto_finalize(self, setup):
+    async def test_submit_vote_and_auto_finalize(self, setup: _VoteSetup) -> None:
+        """内网投票：两人都投完自动判定；投完第一票（未全投）不判定。"""
         service, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         row_by_emp = {r.judge_employee_id: r for r in rows}
@@ -425,16 +453,18 @@ class TestJudgeVote:
             review_comment="同意推荐",
         )
         await service.submit_vote(row_by_emp[judges[0].id].id, judges[0].employee_number, vote1)
-        application = await service.application_repo.get_by_id(application.id)
-        assert application.status == m.APPLICATION_VOTING  # 评委2 未投
+        refreshed = await service.application_repo.get_by_id(application.id)
+        assert refreshed is not None
+        assert refreshed.status == m.APPLICATION_VOTING  # 评委2 未投
 
         vote2 = TitleReviewJudgeVoteIn(dimension_grades=grades_ok)
         await service.submit_vote(row_by_emp[judges[1].id].id, judges[1].employee_number, vote2)
-        application = await service.application_repo.get_by_id(application.id)
-        assert application.status == m.APPLICATION_PASSED
-        assert application.agree_votes == 2
+        refreshed = await service.application_repo.get_by_id(application.id)
+        assert refreshed is not None
+        assert refreshed.status == m.APPLICATION_PASSED
+        assert refreshed.agree_votes == 2
 
-    async def test_vote_result_auto_from_dimensions(self, setup):
+    async def test_vote_result_auto_from_dimensions(self, setup: _VoteSetup) -> None:
         """投票结果由 7 维评价自动计算：不合格 → 不同意。"""
         service, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
@@ -456,7 +486,8 @@ class TestJudgeVote:
         assert voted.vote_result == m.VOTE_OPPOSE
         assert voted.comprehensive_grade == "不合格"
 
-    async def test_vote_ownership_isolation(self, setup):
+    async def test_vote_ownership_isolation(self, setup: _VoteSetup) -> None:
+        """投票任务属于评委本人：拿别人的工号投自己的任务被 403 拒绝。"""
         service, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         row_by_emp = {r.judge_employee_id: r for r in rows}
@@ -471,7 +502,7 @@ class TestJudgeVote:
                 TitleReviewJudgeVoteIn(vote_result=m.VOTE_AGREE),
             )
 
-    async def test_incomplete_dimensions_rejected(self, setup):
+    async def test_incomplete_dimensions_rejected(self, setup: _VoteSetup) -> None:
         """维度未填齐不可提交投票。"""
         service, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
@@ -495,8 +526,9 @@ class TestJudgeVote:
 
 class TestAutoAssign:
     async def test_start_review_auto_assigns_by_department(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """进入评审期自动按部门评审组分派评委：申报进入投票中，部门组员全部成为评委（P1/P2 编号）。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.notify.send_judge_reminder", AsyncMock(return_value=True)
         )
@@ -535,15 +567,16 @@ class TestAutoAssign:
 
         await service.start_review(activity.id)
 
-        application = await service.application_repo.get_by_id(application.id)
-        assert application.status == m.APPLICATION_VOTING
-        judges = await service.judge_repo.list_by_application(application.id)
+        refreshed = await service.application_repo.get_by_id(application.id)
+        assert refreshed is not None
+        assert refreshed.status == m.APPLICATION_VOTING
+        judges = await service.judge_repo.list_by_application(refreshed.id)
         assert {j.judge_employee_id for j in judges} == {m1.id, m2.id}
         assert {j.judge_code for j in judges} == {"P1", "P2"}
 
     async def test_auto_assign_judge_sees_only_own_department(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """评委只看到自己部门分配的申报任务，看不到其他部门。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.notify.send_judge_reminder", AsyncMock(return_value=True)
@@ -598,25 +631,29 @@ class TestAutoAssign:
 
 
 class TestComprehensiveGrade:
-    def test_qualified(self):
+    def test_qualified(self) -> None:
+        """综合等级（制度附表5）：7 项全合格为合格；恰好 5 项合格（≥5）也是合格。"""
         from app.modules.hr.title_review.service import compute_comprehensive_grade
 
         assert compute_comprehensive_grade(["合格"] * 7) == "合格"
         # 附表5：≥5 项合格 → 合格（含恰好 5 项）
         assert compute_comprehensive_grade(["合格"] * 5 + ["不合格"] * 2) == "合格"
 
-    def test_unqualified(self):
+    def test_unqualified(self) -> None:
+        """不合格项超过 2 项（≥3）：综合等级判不合格。"""
         from app.modules.hr.title_review.service import compute_comprehensive_grade
 
         # 附表5：>2 项不合格 → 不合格
         assert compute_comprehensive_grade(["不合格"] * 3 + ["合格"] * 4) == "不合格"
 
-    def test_incomplete_returns_none(self):
+    def test_incomplete_returns_none(self) -> None:
+        """维度没填齐（有 None）：不判定综合等级，留空等补齐。"""
         from app.modules.hr.title_review.service import compute_comprehensive_grade
 
         assert compute_comprehensive_grade(["合格"] * 5 + [None, None]) is None
 
-    def test_invalid_grade_returns_none(self):
+    def test_invalid_grade_returns_none(self) -> None:
+        """出现已取消的等级（如「优秀」）：视为非法输入，不判定综合等级。"""
         from app.modules.hr.title_review.service import compute_comprehensive_grade
 
         # 「优秀」等级已取消，出现即视为非法
@@ -628,7 +665,9 @@ class TestComprehensiveGrade:
 
 class TestDownloadAttachment:
     @pytest.fixture
-    async def setup(self, db_session: AsyncSession, monkeypatch):
+    async def setup(
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> _DownloadSetup:
         """申报（带附件元数据）+ 1 位评委；download_media 打桩。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.bitable_client.batch_create_records",
@@ -680,7 +719,8 @@ class TestDownloadAttachment:
         )
         return service, application, judge, download_mock
 
-    async def test_download_ok(self, setup):
+    async def test_download_ok(self, setup: _DownloadSetup) -> None:
+        """按 file_token 下载申报附件：返回文件内容与原始文件名。"""
         service, application, judge, download_mock = setup
         content, filename = await service.download_attachment(
             application.id, "tok-222"
@@ -689,14 +729,14 @@ class TestDownloadAttachment:
         assert filename == "成果证明.pdf"
         download_mock.assert_awaited_once_with("tok-222")
 
-    async def test_token_not_in_application_rejected(self, setup):
+    async def test_token_not_in_application_rejected(self, setup: _DownloadSetup) -> None:
         """任意 file_token 不能越权下载其他表的附件（token 必须在该申报元数据里）。"""
         service, application, judge, download_mock = setup
         with pytest.raises(HTTPException, match="附件不存在"):
             await service.download_attachment(application.id, "tok-other")
         download_mock.assert_not_awaited()
 
-    async def test_judge_can_download_outside_scope(self, setup):
+    async def test_judge_can_download_outside_scope(self, setup: _DownloadSetup) -> None:
         """scope 外的评委可下载（与 my-judge-tasks 可见性一致）。"""
         service, application, judge, download_mock = setup
         service.set_scope({"别的部门"}, None)
@@ -705,7 +745,8 @@ class TestDownloadAttachment:
         )
         assert filename == "申报表.pdf"
 
-    async def test_outside_scope_and_not_judge_rejected(self, setup):
+    async def test_outside_scope_and_not_judge_rejected(self, setup: _DownloadSetup) -> None:
+        """数据范围外：不带工号（非评委）或工号不是该申报的评委，都不能下载附件。"""
         service, application, judge, download_mock = setup
         service.set_scope({"别的部门"}, None)
         with pytest.raises(HTTPException, match="数据范围"):

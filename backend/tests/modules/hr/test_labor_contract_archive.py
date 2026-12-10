@@ -6,12 +6,15 @@
 
 import re
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import file_storage
 from app.core import storage as object_storage
@@ -23,12 +26,13 @@ from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import ContractAccessLog, LaborContract
 from app.modules.hr.labor_contract.routes import _ensure_in_scope, _list_scope
 from app.modules.hr.models import DepartureRecord
+from app.platform.identity.models import User
 from tests.modules.hr import labor_contract_fixtures as fx
 
 API = fx.API
 
 
-def _ctx(user, scope: str, *, department: str | None = None) -> HrAccessContext:
+def _ctx(user: User, scope: str, *, department: str | None = None) -> HrAccessContext:
     """构造指定数据范围的访问上下文（HR conftest 默认全是 all，三级权限要分别验证）。"""
     return HrAccessContext(
         user=user, data_scope=scope, department=department,
@@ -40,7 +44,7 @@ def _ctx(user, scope: str, *, department: str | None = None) -> HrAccessContext:
 # ─── 命名规则 ───
 
 
-def test_archive_display_name_follows_requirement():
+def test_archive_display_name_follows_requirement() -> None:
     """扫描件命名：工号+姓名+签订次数+起止日期；无固定期限写「无固定期限」。"""
     fixed = LaborContract(
         employee_number="111003118", name="刘双玲", department="行政后勤部", seq_no=2,
@@ -63,7 +67,7 @@ def test_archive_display_name_follows_requirement():
 
 
 @pytest.mark.asyncio
-async def test_upload_versions_file_and_access_log(client, db_session):
+async def test_upload_versions_file_and_access_log(client: AsyncClient, db_session: AsyncSession) -> None:
     """上传两次升版本（旧版保留）→ 预览/下载留痕 → 删当前版由历史版顶替 → 删空回到未归档。"""
     owner = await fx.employee(db_session)
     contract = await fx.contract(db_session, owner)
@@ -138,7 +142,7 @@ async def test_upload_versions_file_and_access_log(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_upload_rejects_invalid_files(client, db_session):
+async def test_upload_rejects_invalid_files(client: AsyncClient, db_session: AsyncSession) -> None:
     """扩展名不支持 / 内容与扩展名不符 / 空文件 → 422，且不产生任何版本。"""
     owner = await fx.employee(db_session)
     contract = await fx.contract(db_session, owner)
@@ -158,7 +162,7 @@ async def test_upload_rejects_invalid_files(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_file_access_three_tiers(db_session, test_user):
+async def test_file_access_three_tiers(db_session: AsyncSession, test_user: User) -> None:
     """HR 全部原件；员工本人仅本人合同；部门范围（即使同部门）拿不到原件。"""
     own = await fx.contract(db_session, await fx.employee(db_session, employee_number=test_user.employee_no))
     other = await fx.contract(db_session, await fx.employee(db_session))
@@ -204,7 +208,7 @@ async def test_file_access_three_tiers(db_session, test_user):
 
 
 @pytest.mark.asyncio
-async def test_ledger_isolates_departed_and_supports_self_only(db_session, test_user):
+async def test_ledger_isolates_departed_and_supports_self_only(db_session: AsyncSession, test_user: User) -> None:
     """两本台账不交叉：在职台账不出现离职人员合同；self_only 只见本人；部门范围看不到离职人员合同。"""
     in_service = await fx.contract(db_session, await fx.employee(db_session, department="甲部门"))
     departed = await fx.contract(db_session, await fx.employee(db_session, department="甲部门"))
@@ -255,7 +259,7 @@ async def test_ledger_isolates_departed_and_supports_self_only(db_session, test_
 
 
 @pytest.mark.asyncio
-async def test_department_scope_over_http(client, db_session, test_user):
+async def test_department_scope_over_http(client: AsyncClient, db_session: AsyncSession, test_user: User) -> None:
     """部门范围的 HTTP 口径：档案只见本部门在职合同；归档写操作与批量导入（上传、预览）403。"""
     test_user.department = "甲部门"
     owner = await fx.employee(db_session, department="甲部门")
@@ -300,7 +304,7 @@ async def test_department_scope_over_http(client, db_session, test_user):
 # ─── 暂存清理 ───
 
 
-def test_cleanup_stale_staging_keeps_recent_files(tmp_path, monkeypatch):
+def test_cleanup_stale_staging_keeps_recent_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """按暂存路径的日期段清理超期文件，未超期的保留；在临时目录里跑，不碰真实 uploads。"""
     # 开发环境默认连着 MinIO：这里强制走本地目录回退，整段在临时目录里跑
     monkeypatch.setattr(object_storage, "is_enabled", lambda: False)
@@ -315,6 +319,34 @@ def test_cleanup_stale_staging_keeps_recent_files(tmp_path, monkeypatch):
 
     assert archive_batch_import.cleanup_stale_staging(today=date(2026, 11, 25)) == 1
     assert read_object(archive_service.MODULE, old_key) is None
-    assert read_object(archive_service.MODULE, recent_key)[0] == fx.PDF
+    kept = read_object(archive_service.MODULE, recent_key)
+    assert kept is not None
+    assert kept[0] == fx.PDF
     assert not (tmp_path / "hr" / prefix / "20260101").exists()  # 空目录一并移除
     assert archive_batch_import.cleanup_stale_staging(today=date(2026, 11, 25)) == 0  # 幂等
+
+
+def test_cleanup_staging_once_runs_at_most_once_per_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """每日一次守卫：一天内多次触发只真正清理第一次，换一天才重新清；清理失败不抛异常（不挡导入）。"""
+    monkeypatch.setattr(archive_batch_import, "_cleaned_on", None)  # 隔离进程内已跑过的日期
+    calls: list[date] = []
+
+    def _fake_cleanup(*, today: date) -> int:
+        calls.append(today)
+        return 3
+
+    monkeypatch.setattr(archive_batch_import, "cleanup_stale_staging", _fake_cleanup)
+
+    assert archive_batch_import.cleanup_staging_once(today=date(2026, 12, 1)) == 3
+    assert archive_batch_import.cleanup_staging_once(today=date(2026, 12, 1)) == 0  # 同日第二次：守卫拦下
+    assert archive_batch_import.cleanup_staging_once(today=date(2026, 12, 1)) == 0
+    assert calls == [date(2026, 12, 1)]  # 只真正清了一次
+    assert archive_batch_import.cleanup_staging_once(today=date(2026, 12, 2)) == 3  # 新的一天重新清
+
+    def _boom(*, today: date) -> int:
+        raise RuntimeError("storage down")
+
+    monkeypatch.setattr(archive_batch_import, "cleanup_stale_staging", _boom)
+    monkeypatch.setattr(archive_batch_import, "_cleaned_on", None)
+    assert archive_batch_import.cleanup_staging_once(today=date(2026, 12, 3)) == 0  # 失败只记日志不抛
+    assert archive_batch_import.cleanup_staging_once(today=date(2026, 12, 3)) == 0  # 失败也占掉当天名额

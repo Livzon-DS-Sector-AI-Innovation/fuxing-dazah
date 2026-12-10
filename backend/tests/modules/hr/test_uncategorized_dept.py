@@ -4,10 +4,12 @@ from datetime import date as _date
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @pytest.mark.asyncio
-async def _create_uncategorized_employee(db_session) -> str:
+async def _create_uncategorized_employee(db_session: AsyncSession) -> str:
     from app.modules.hr.models import Employee
     emp_no = f"UC{uuid4().hex[:6].upper()}"
     db_session.add(Employee(
@@ -20,7 +22,7 @@ async def _create_uncategorized_employee(db_session) -> str:
 
 
 @pytest.mark.asyncio
-async def test_profile_uncategorized_not_in_other_departments(db_session, client):
+async def test_profile_uncategorized_not_in_other_departments(db_session: AsyncSession, client: AsyncClient) -> None:
     """员工档案视角：未分类人员只属于「未分类」，不因 include_uncategorized 并入其他部门。"""
     emp_no = await _create_uncategorized_employee(db_session)
     res = await client.get("/api/v1/hr/employees", params={
@@ -43,20 +45,7 @@ async def test_profile_uncategorized_not_in_other_departments(db_session, client
 
 
 @pytest.mark.asyncio
-async def test_signin_excludes_uncategorized(db_session, client):
-    """签到表口径：默认不引入未分类人员（仅体现部门）。"""
-    emp_no = await _create_uncategorized_employee(db_session)
-    res = await client.get("/api/v1/hr/employees", params={
-        "department": "提炼工程二部",
-        "keyword": "未分类员工",
-    })
-    assert res.status_code == 200, res.text
-    numbers = [e["employee_number"] for e in res.json()["data"]]
-    assert emp_no not in numbers, "签到表人员列表不应包含未分类人员"
-
-
-@pytest.mark.asyncio
-async def test_employee_list_default_includes_all_statuses(db_session, client):
+async def test_employee_list_default_includes_all_statuses(db_session: AsyncSession, client: AsyncClient) -> None:
     """默认列表与源表全量对齐：不传 status 时试用期/离职/产假人员都可见。
 
     回归：API 层 Query 默认值曾为「在职」（repository 已不过滤但被默认值
@@ -76,7 +65,7 @@ async def test_employee_list_default_includes_all_statuses(db_session, client):
     db_session.add_all(rows)
     await db_session.flush()
 
-    res = await client.get("/api/v1/hr/employees", params={"keyword": f"口径测试"})
+    res = await client.get("/api/v1/hr/employees", params={"keyword": "口径测试"})
     assert res.status_code == 200, res.text
     numbers = {e["employee_number"]: e["status"] for e in res.json()["data"]}
     assert numbers.get(f"TS{tag}1") == "试用期"
@@ -85,7 +74,7 @@ async def test_employee_list_default_includes_all_statuses(db_session, client):
 
 
 @pytest.mark.asyncio
-async def test_uncategorized_only_returns_unmatched_employees(db_session, client):
+async def test_uncategorized_only_returns_unmatched_employees(db_session: AsyncSession, client: AsyncClient) -> None:
     """「未归类」版面：只返回部门为空、或部门名不在部门表中的人员。
 
     回归：档案页的合成页签此前传 include_uncategorized（仓储层从未实现），

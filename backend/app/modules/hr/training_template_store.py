@@ -14,9 +14,11 @@ import re
 from collections.abc import Callable
 from functools import lru_cache
 from io import BytesIO
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from docx import Document
+from docx.table import _Cell, _Row
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,6 +36,9 @@ from app.modules.hr.training_template_registry import (
     TEMPLATES_BY_KEY,
     TrainingTemplateDef,
 )
+
+if TYPE_CHECKING:
+    from app.platform.identity.models import User
 
 logger = logging.getLogger(__name__)
 
@@ -169,9 +174,9 @@ def autofill_markers(key: str, data: bytes) -> tuple[bytes, list[dict[str, str]]
     from app.modules.hr.docx_markers import set_cell_text
     from app.modules.hr.training_template_registry import MARKER_ALIASES
 
-    def _distinct_cells(row) -> list:
-        seen: list = []
-        cells: list = []
+    def _distinct_cells(row: _Row) -> list[_Cell]:
+        seen: list[Any] = []
+        cells: list[_Cell] = []
         for cell in row.cells:
             if cell._tc in seen:
                 continue
@@ -199,7 +204,7 @@ def autofill_markers(key: str, data: bytes) -> tuple[bytes, list[dict[str, str]]
                     label = _cell_cjk_label(cell.text)
                     if not label or label not in aliases or "{" in cell.text:
                         continue
-                    target: object | None = None
+                    target: _Cell | None = None
                     where = ""
                     # 候选 A：紧邻右侧空白格（标签|内容）
                     if ci + 1 < len(cells) and not cells[ci + 1].text.strip():
@@ -234,7 +239,7 @@ async def upload_training_template(
     key: str,
     filename: str | None,
     data: bytes,
-    user=None,
+    user: "User | None" = None,
     remark: str | None = None,
 ) -> TrainingExportTemplateVersion:
     """上传新版本：校验 → 旧当前版转历史 → 落对象存储 → 入库（当前版）。
@@ -321,7 +326,7 @@ async def read_version_bytes(row: TrainingExportTemplateVersion) -> bytes:
     return obj[0]
 
 
-async def activate_version(db: AsyncSession, key: str, version_id: UUID, user=None) -> TrainingExportTemplateVersion:
+async def activate_version(db: AsyncSession, key: str, version_id: UUID, user: "User | None" = None) -> TrainingExportTemplateVersion:
     """激活历史版本（回滚）：目标版置当前，其余全部转历史。"""
     row = await get_version(db, key, version_id)
     await db.execute(
@@ -371,7 +376,7 @@ async def resolve_uploader_names(db: AsyncSession, rows: list[TrainingExportTemp
     return {uid: name for uid, name in pairs}
 
 
-def template_version_dict(row: TrainingExportTemplateVersion, uploader_name: str | None = None) -> dict:
+def template_version_dict(row: TrainingExportTemplateVersion, uploader_name: str | None = None) -> dict[str, Any]:
     return {
         "id": str(row.id),
         "template_key": row.template_key,
@@ -386,7 +391,7 @@ def template_version_dict(row: TrainingExportTemplateVersion, uploader_name: str
 
 
 def template_def_dict(tdef: TrainingTemplateDef, current: TrainingExportTemplateVersion | None,
-                      version_count: int, uploader_name: str | None = None) -> dict:
+                      version_count: int, uploader_name: str | None = None) -> dict[str, Any]:
     return {
         "key": tdef.key,
         "name": tdef.name,

@@ -25,9 +25,9 @@ from app.platform.scheduler import SchedulerRegistry
 
 _CALLBACK_REGISTRARS: tuple[tuple[str, str], ...] = (
     ("app.modules.hr.title_review.bitable_handler", "register_feishu_callbacks"),
-    ("app.modules.hr.employee_info_collection_service", "register_feishu_callbacks"),
-    ("app.modules.hr.probation_service", "register_feishu_callbacks"),
-    ("app.modules.hr.interview_score_service", "register_feishu_callbacks"),
+    ("app.modules.hr.service.employee_info_collection", "register_feishu_callbacks"),
+    ("app.modules.hr.service.probation", "register_feishu_callbacks"),
+    ("app.modules.hr.service.interview_score", "register_feishu_callbacks"),
 )
 
 
@@ -80,6 +80,7 @@ def test_title_review_sync_task_follows_switch(
     monkeypatch: pytest.MonkeyPatch,
     stubbed_callbacks: list[str],  # noqa: ARG001 — 夹具只为打桩
 ) -> None:
+    """开关关闭时不登记职称评审对账任务（配置驱动的可选任务）。"""
     monkeypatch.setattr(
         lifecycle, "get_settings", lambda: _settings(title_review_sync=False)
     )

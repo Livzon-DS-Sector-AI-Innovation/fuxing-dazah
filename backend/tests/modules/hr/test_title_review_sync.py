@@ -3,8 +3,9 @@
 bitable_client 全部 monkeypatch（不真连飞书）；Redis 全部 monkeypatch。
 """
 
-import uuid
+from collections.abc import AsyncIterator
 from datetime import date, datetime
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -15,15 +16,17 @@ from app.modules.hr.title_review import bitable_handler as bh
 from app.modules.hr.title_review import models as m
 from app.modules.hr.title_review.schemas import TitleReviewActivityCreate
 from app.modules.hr.title_review.service import TitleReviewService
+from tests.modules.hr.conftest import _rand
+
+# TestVoteSync.setup 夹具返回值类型别名
+_VoteSyncSetup = tuple[
+    TitleReviewService, m.TitleReviewActivity, m.TitleReviewApplication,
+    list[hr_models.Employee],
+]
 
 
-def _rand(prefix: str = "") -> str:
-    suffix = uuid.uuid4().hex[:8].upper()
-    return f"{prefix}{suffix}"
-
-
-def _activity_create(**overrides) -> TitleReviewActivityCreate:
-    payload = {"name": f"同步活动{_rand()}"}
+def _activity_create(**overrides: Any) -> TitleReviewActivityCreate:
+    payload: dict[str, Any] = {"name": f"同步活动{_rand()}"}
     payload.update(overrides)
     return TitleReviewActivityCreate(**payload)
 
@@ -44,8 +47,8 @@ async def _create_employee(
     return emp
 
 
-def _apply_fields(name: str, employee_no: str, **overrides) -> dict:
-    fields = {
+def _apply_fields(name: str, employee_no: str, **overrides: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
         "姓名": name,
         "工号": employee_no,
         "申报序列": "技术职级",
@@ -66,7 +69,8 @@ def _apply_fields(name: str, employee_no: str, **overrides) -> dict:
 
 
 class TestApplySync:
-    async def test_added_parses_prototype_fields(self, db_session: AsyncSession, monkeypatch):
+    async def test_added_parses_prototype_fields(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """飞书申报行新增：原型字段按列名映射落库（序列/职级/破格/自我评价/工作陈述/附件），状态为已提交。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         employee_no = f"E{_rand()}"
@@ -75,6 +79,7 @@ class TestApplySync:
         application = await service.sync_apply_record_added(
             activity.id, "rec1", _apply_fields("李四", employee_no)
         )
+        assert application is not None
         assert application.status == m.APPLICATION_SUBMITTED
         assert application.sequence == "技术职级"
         assert application.apply_level == "工程师"
@@ -92,7 +97,7 @@ class TestApplySync:
             "职称评审申报表": [{"file_token": "ft1", "name": "申报表.pdf", "size": 100}]
         }
 
-    async def test_added_lookup_style_values(self, db_session: AsyncSession, monkeypatch):
+    async def test_added_lookup_style_values(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """lookup 列值为 [{text, type}] 结构时正常解析并匹配员工。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
@@ -108,13 +113,14 @@ class TestApplySync:
             "近五年年终绩效考核结果": [{"text": '2024年"佳"', "type": "text"}],
         }
         application = await service.sync_apply_record_added(activity.id, "rec1", fields)
+        assert application is not None
         assert application.status == m.APPLICATION_SUBMITTED
         assert application.employee_no == employee_no
         assert application.work_statements == {
             "近五年年终绩效考核结果": '2024年"佳"'
         }
 
-    async def test_added_department_from_employee(self, db_session: AsyncSession, monkeypatch):
+    async def test_added_department_from_employee(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """申报归属部门取员工体现部门（新数据源只有一个部门概念）。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
@@ -126,22 +132,24 @@ class TestApplySync:
         application = await service.sync_apply_record_added(
             activity.id, "rec1", _apply_fields("周九", employee_no)
         )
+        assert application is not None
         assert application.department == "质量控制部（QC部）"
 
-    async def test_added_current_level_empty_stays_empty(self, db_session: AsyncSession, monkeypatch):
+    async def test_added_current_level_empty_stays_empty(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """现任职级为空即留空，不做员工档案职称兜底（无职称如实体现）。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         employee_no = f"E{_rand()}"
-        emp = await _create_employee(db_session, "吴十", employee_no)
+        await _create_employee(db_session, "吴十", employee_no)
         await db_session.flush()
 
         fields = _apply_fields("吴十", employee_no)
         fields.pop("现任职级")
         application = await service.sync_apply_record_added(activity.id, "rec1", fields)
+        assert application is not None
         assert application.current_level is None
 
-    async def test_added_profile_from_employee_info_table(self, db_session: AsyncSession, monkeypatch):
+    async def test_added_profile_from_employee_info_table(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """员工信息表按姓名+工号自动带出个人档案，存入申报 profile。"""
         from app.modules.hr.title_review import bitable_client as bc
 
@@ -170,13 +178,14 @@ class TestApplySync:
         application = await service.sync_apply_record_added(
             activity.id, "rec1", _apply_fields("郑十一", employee_no)
         )
+        assert application is not None
         assert application.profile == {
             "学历": "本科", "司龄": "3 年", "入职日期": "2023-05-01",
             "性别": "男", "职务": "工程师", "岗位职级": "技术职级",
             "近5年年终绩效考评结果": '2024年"佳"',
         }
 
-    async def test_added_resume_and_external_cert(self, db_session: AsyncSession, monkeypatch):
+    async def test_added_resume_and_external_cert(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """工作简历与外部职称证书选择随申报表字段落库到业绩陈述。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
@@ -186,18 +195,23 @@ class TestApplySync:
         fields["任职以来工作简历"] = "2024-2026 车间技术员"
         fields["是否具备外部专业技术职称或职业/执业技能证书"] = "是"
         application = await service.sync_apply_record_added(activity.id, "rec1", fields)
+        assert application is not None
+        assert application.work_statements is not None
         assert application.work_statements["任职以来工作简历"] == "2024-2026 车间技术员"
         assert application.work_statements["是否具备外部专业技术职称或职业/执业技能证书"] == "是"
 
-    async def test_added_invalid_employee(self, db_session: AsyncSession, monkeypatch):
+    async def test_added_invalid_employee(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """工号在档案里查不到：申报照常落库但标为无效（等人补档案后由编辑事件转正）。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         application = await service.sync_apply_record_added(
             activity.id, "rec1", _apply_fields("王五", "E-NOT-EXIST")
         )
+        assert application is not None
         assert application.status == m.APPLICATION_INVALID
 
-    async def test_edited_invalid_to_valid(self, db_session: AsyncSession, monkeypatch):
+    async def test_edited_invalid_to_valid(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """无效申报在飞书改对了工号（编辑事件）：重新对上员工档案，状态转回已提交。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         employee_no = f"E{_rand()}"
@@ -208,9 +222,11 @@ class TestApplySync:
         application = await service.sync_apply_record_edited(
             activity.id, "rec1", _apply_fields("赵六", employee_no)
         )
+        assert application is not None
         assert application.status == m.APPLICATION_SUBMITTED
 
-    async def test_deleted_soft_delete(self, db_session: AsyncSession, monkeypatch):
+    async def test_deleted_soft_delete(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """飞书表里删了申报行：平台侧软删对应申报，不再出现在流程里。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         await service.sync_apply_record_added(
@@ -227,7 +243,9 @@ class TestApplySync:
 
 class TestVoteSync:
     @pytest.fixture
-    async def setup(self, db_session: AsyncSession, monkeypatch):
+    async def setup(
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> _VoteSyncSetup:
         """活动 + 申报(voting) + 2 位评委（投票表行已写）。"""
         monkeypatch.setattr(
             "app.modules.hr.title_review.bitable_client.batch_create_records",
@@ -276,8 +294,8 @@ class TestVoteSync:
         )
         return service, activity, application, judges
 
-    def _vote_fields(self, judge_code: str, result: str, **overrides) -> dict:
-        fields = {
+    def _vote_fields(self, judge_code: str, result: str, **overrides: Any) -> dict[str, Any]:
+        fields: dict[str, Any] = {
             "评审人编号": judge_code,
             "投票结果": result,
             "综合等级": "合格",
@@ -287,32 +305,37 @@ class TestVoteSync:
         fields.update(overrides)
         return fields
 
-    async def test_partial_then_full_auto_finalize(self, setup):
+    async def test_partial_then_full_auto_finalize(self, setup: _VoteSyncSetup) -> None:
+        """投票表回传：只回一张票不判定；两张都回自动判定通过，评价明细同时落库。"""
         service, activity, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         row_by_emp = {r.judge_employee_id: r for r in rows}
+        # 本夹具未回写投票表行 id（None），空 record_id 走「评审人编号」兜底匹配
         # 评委1 投票 → 未全投，不判定
         await service.sync_vote_record(
             activity.id,
-            row_by_emp[judges[0].id].feishu_record_id,
+            row_by_emp[judges[0].id].feishu_record_id or "",
             self._vote_fields(row_by_emp[judges[0].id].judge_code, m.VOTE_AGREE),
         )
-        application = await service.application_repo.get_by_id(application.id)
-        assert application.status == m.APPLICATION_VOTING
+        refreshed = await service.application_repo.get_by_id(application.id)
+        assert refreshed is not None
+        assert refreshed.status == m.APPLICATION_VOTING
         # 评委2 投票 → 2:0 全投自动判定通过
         await service.sync_vote_record(
             activity.id,
-            row_by_emp[judges[1].id].feishu_record_id,
+            row_by_emp[judges[1].id].feishu_record_id or "",
             self._vote_fields(row_by_emp[judges[1].id].judge_code, m.VOTE_AGREE),
         )
-        application = await service.application_repo.get_by_id(application.id)
-        assert application.agree_votes == 2
-        assert application.status == m.APPLICATION_PASSED
+        refreshed = await service.application_repo.get_by_id(application.id)
+        assert refreshed is not None
+        assert refreshed.agree_votes == 2
+        assert refreshed.status == m.APPLICATION_PASSED
         # 评价明细落库
         scores = await service.score_repo.list_by_application(application.id)
         assert any(s.dimension_name == "完成本职工作情况" and s.grade == "合格" for s in scores)
 
-    async def test_fallback_match_by_judge_code(self, setup):
+    async def test_fallback_match_by_judge_code(self, setup: _VoteSyncSetup) -> None:
+        """投票行的 record_id 对不上时按「评审人编号」兜底匹配，票与意见照常落库。"""
         service, activity, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         row_by_emp = {r.judge_employee_id: r for r in rows}
@@ -323,33 +346,35 @@ class TestVoteSync:
             self._vote_fields(row_by_emp[judges[0].id].judge_code, m.VOTE_AGREE),
         )
         row = await service.judge_repo.get_by_id(row_by_emp[judges[0].id].id)
+        assert row is not None
         assert row.vote_result == m.VOTE_AGREE
         assert row.comprehensive_grade == "合格"
         assert row.review_comment == "同意推荐"
 
-    async def test_partial_fields_do_not_clear_vote(self, setup):
+    async def test_partial_fields_do_not_clear_vote(self, setup: _VoteSyncSetup) -> None:
         """部分列编辑事件（无「投票结果」字段）不得清空内网已投的票。"""
         service, activity, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
         row_by_emp = {r.judge_employee_id: r for r in rows}
         judge = row_by_emp[judges[0].id]
-        # 评委已投票
+        # 评委已投票（空 record_id 走「评审人编号」兜底匹配）
         await service.sync_vote_record(
             activity.id,
-            judge.feishu_record_id,
+            judge.feishu_record_id or "",
             self._vote_fields(judge.judge_code, m.VOTE_AGREE),
         )
         # 之后飞书只改了其他列（事件不含「投票结果」）
         await service.sync_vote_record(
             activity.id,
-            judge.feishu_record_id,
+            judge.feishu_record_id or "",
             {"评审人编号": judge.judge_code, "评审意见": "补充说明"},
         )
         row = await service.judge_repo.get_by_id(judge.id)
+        assert row is not None
         assert row.vote_result == m.VOTE_AGREE
         assert row.voted_at is not None
 
-    async def test_empty_vote_value_does_not_clear_vote(self, setup):
+    async def test_empty_vote_value_does_not_clear_vote(self, setup: _VoteSyncSetup) -> None:
         """投票结果列为空（HR 手工建行占位）不得清空内网已投的票。"""
         service, activity, application, judges = setup
         rows = await service.judge_repo.list_by_application(application.id)
@@ -357,15 +382,16 @@ class TestVoteSync:
         judge = row_by_emp[judges[0].id]
         await service.sync_vote_record(
             activity.id,
-            judge.feishu_record_id,
+            judge.feishu_record_id or "",
             self._vote_fields(judge.judge_code, m.VOTE_AGREE),
         )
         await service.sync_vote_record(
             activity.id,
-            judge.feishu_record_id,
+            judge.feishu_record_id or "",
             {"评审人编号": judge.judge_code, "投票结果": "", "投票状态": "未投票"},
         )
         row = await service.judge_repo.get_by_id(judge.id)
+        assert row is not None
         assert row.vote_result == m.VOTE_AGREE
 
 
@@ -373,7 +399,8 @@ class TestVoteSync:
 
 
 class TestHandlerRouting:
-    async def test_apply_record_added_routed(self, db_session: AsyncSession, monkeypatch):
+    async def test_apply_record_added_routed(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """bitable 事件按 app_token+table_id 路由到活动：字段按 ID→名称映射后正常落申报。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         activity.feishu_app_token = "app12345678901234567890"
@@ -387,7 +414,7 @@ class TestHandlerRouting:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def _fake_factory():
+        async def _fake_factory() -> AsyncIterator[AsyncSession]:
             yield db_session
 
         monkeypatch.setattr(bh, "async_session_factory", _fake_factory)
@@ -417,7 +444,8 @@ class TestHandlerRouting:
         assert applications[0].status == m.APPLICATION_SUBMITTED
         assert applications[0].sequence == "技术职级"
 
-    async def test_ignore_key_skips(self, db_session: AsyncSession, monkeypatch):
+    async def test_ignore_key_skips(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """同一事件已被处理过（Redis 幂等键命中）：直接跳过，不重复建申报。"""
         service = TitleReviewService(db_session)
         activity = await service.create_activity(_activity_create())
         activity.feishu_app_token = "app12345678901234567890"
@@ -428,7 +456,7 @@ class TestHandlerRouting:
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def _fake_factory():
+        async def _fake_factory() -> AsyncIterator[AsyncSession]:
             yield db_session
 
         monkeypatch.setattr(bh, "async_session_factory", _fake_factory)
@@ -455,7 +483,7 @@ class TestHandlerRouting:
 # ─── 审批实例同步（简化表单 → 申报表字段映射） ───
 
 
-def _table_fields_fixture() -> list[dict]:
+def _table_fields_fixture() -> list[dict[str, Any]]:
     return [
         {"field_id": "f1", "field_name": "姓名", "type": 1},
         {"field_id": "f2", "field_name": "工号", "type": 19},  # lookup 只读
@@ -488,7 +516,7 @@ def _table_fields_fixture() -> list[dict]:
     ]
 
 
-def _approved_instance_form() -> list[dict]:
+def _approved_instance_form() -> list[dict[str, Any]]:
     return [
         {"name": "姓名", "type": "radioV2", "value": "测试员工"},
         {"name": "工号", "type": "radioV2", "value": "T-000001"},
@@ -506,8 +534,9 @@ def _approved_instance_form() -> list[dict]:
 
 class TestApprovalInstanceSync:
     async def test_sync_maps_new_form_fields_to_table_columns(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """审批实例同步：简化表单字段按映射写进申报表列；lookup/系统列与无对应列的表单字段都不写。"""
         from app.modules.hr.title_review import approval_client as ac
         from app.modules.hr.title_review import bitable_client as bc
 
@@ -527,10 +556,14 @@ class TestApprovalInstanceSync:
         monkeypatch.setattr(
             bc, "list_fields", AsyncMock(return_value=_table_fields_fixture())
         )
-        written: list[dict] = []
-        async def _fake_batch_create(app_token, table_id, records):
+        written: list[dict[str, Any]] = []
+
+        async def _fake_batch_create(
+            app_token: str, table_id: str, records: list[dict[str, Any]]
+        ) -> list[str]:
             written.extend(records)
             return ["rec1"]
+
         monkeypatch.setattr(bc, "batch_create_records", _fake_batch_create)
         # 图片转存下载在测试中打桩失败 → 保留原链接（断言不变）
         monkeypatch.setattr(
@@ -556,8 +589,8 @@ class TestApprovalInstanceSync:
         assert "工号" not in fields and "部门" not in fields and "学历" not in fields
 
     async def test_sync_merges_duplicate_target_columns(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """多个表单字段映射到同一申报表列时按换行合并；是否破格映射到是否破格申报。"""
         from app.modules.hr.title_review import approval_client as ac
         from app.modules.hr.title_review import bitable_client as bc
@@ -596,9 +629,11 @@ class TestApprovalInstanceSync:
         monkeypatch.setattr(
             bc, "list_fields", AsyncMock(return_value=_table_fields_fixture())
         )
-        written: list[dict] = []
+        written: list[dict[str, Any]] = []
 
-        async def _fake_batch_create(app_token, table_id, records):
+        async def _fake_batch_create(
+            app_token: str, table_id: str, records: list[dict[str, Any]]
+        ) -> list[str]:
             written.extend(records)
             return ["rec1"]
 
@@ -618,8 +653,8 @@ class TestApprovalInstanceSync:
         assert fields["证明材料上传（图片）"] == "证书.jpg https://img.feishu.cn/xx1.png"
 
     async def test_sync_updates_existing_employee_row(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """同员工再次提交审批 → 覆盖更新申报表行，审批实例编号累积防旧实例重写。"""
         from app.modules.hr.title_review import approval_client as ac
         from app.modules.hr.title_review import bitable_client as bc
@@ -650,9 +685,11 @@ class TestApprovalInstanceSync:
         monkeypatch.setattr(
             bc, "list_fields", AsyncMock(return_value=_table_fields_fixture())
         )
-        updated: list[tuple] = []
+        updated: list[tuple[Any, ...]] = []
 
-        async def _fake_update(app_token, table_id, record_id, fields):
+        async def _fake_update(
+            app_token: str, table_id: str, record_id: str, fields: dict[str, Any]
+        ) -> None:
             updated.append((app_token, table_id, record_id, fields))
 
         monkeypatch.setattr(bc, "update_record", _fake_update)
@@ -675,7 +712,8 @@ class TestApprovalInstanceSync:
         assert fields["姓名"] == "测试员工"
         assert fields["申报序列"] == "技术职级"
 
-    async def test_sync_skips_existing_instance(self, db_session: AsyncSession, monkeypatch):
+    async def test_sync_skips_existing_instance(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        """申报表行里已写过同一审批实例编号：跳过不重写（同步幂等）。"""
         from app.modules.hr.title_review import approval_client as ac
         from app.modules.hr.title_review import bitable_client as bc
 
@@ -703,8 +741,9 @@ class TestApprovalInstanceSync:
         batch_create.assert_not_awaited()
 
     async def test_sync_select_value_not_in_options_dropped(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """表单里的单选值不在表格列的选项里：整列丢弃不写脏值，其余列照常写入。"""
         from app.modules.hr.title_review import approval_client as ac
         from app.modules.hr.title_review import bitable_client as bc
 
@@ -725,10 +764,14 @@ class TestApprovalInstanceSync:
         monkeypatch.setattr(
             bc, "list_fields", AsyncMock(return_value=_table_fields_fixture())
         )
-        written: list[dict] = []
-        async def _fake_batch_create(app_token, table_id, records):
+        written: list[dict[str, Any]] = []
+
+        async def _fake_batch_create(
+            app_token: str, table_id: str, records: list[dict[str, Any]]
+        ) -> list[str]:
             written.extend(records)
             return ["rec1"]
+
         monkeypatch.setattr(bc, "batch_create_records", _fake_batch_create)
 
         stats = await service.sync_approval_instances(activity.id)
@@ -738,8 +781,8 @@ class TestApprovalInstanceSync:
         assert written[0]["申报序列"] == "技术职级"
 
     async def test_sync_from_approval_mirror_table(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Base 内存在审批镜像表时直接作为数据源（不调用审批 API）。"""
         import base64 as b64
 
@@ -770,7 +813,8 @@ class TestApprovalInstanceSync:
             "任职以来工作简历_结束时间": end_ms,
             "任职以来工作简历_部门/担任职位": "测试部",
         }
-        monkeypatch.setattr(ac, "list_instance_codes", AsyncMock())
+        list_codes = AsyncMock()
+        monkeypatch.setattr(ac, "list_instance_codes", list_codes)
         monkeypatch.setattr(
             bc, "list_tables",
             AsyncMock(return_value=[{"name": "福兴医药职称审批", "table_id": "tbl_mirror"}]),
@@ -782,10 +826,14 @@ class TestApprovalInstanceSync:
         monkeypatch.setattr(
             bc, "list_fields", AsyncMock(return_value=_table_fields_fixture())
         )
-        written: list[dict] = []
-        async def _fake_batch_create(app_token, table_id, records):
+        written: list[dict[str, Any]] = []
+
+        async def _fake_batch_create(
+            app_token: str, table_id: str, records: list[dict[str, Any]]
+        ) -> list[str]:
             written.extend(records)
             return ["rec1"]
+
         monkeypatch.setattr(bc, "batch_create_records", _fake_batch_create)
         monkeypatch.setattr(
             "app.modules.hr.title_review.service._download_image_bytes",
@@ -793,7 +841,7 @@ class TestApprovalInstanceSync:
         )
 
         stats = await service.sync_approval_instances(activity.id)
-        ac.list_instance_codes.assert_not_awaited()
+        list_codes.assert_not_awaited()
         assert stats["approval_synced"] == 1
         assert stats["approval_skipped"] == 0
         assert written[0]["审批实例编号"] == instance_code
@@ -808,8 +856,8 @@ class TestApprovalInstanceSync:
         assert written[0]["任职以来工作简历"] == expected_resume
 
     async def test_sync_mirror_table_skips_done_and_updates_existing(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """镜像表已写入过的实例跳过；同员工新实例覆盖更新申报行并累积编号。"""
         import base64 as b64
 
@@ -854,9 +902,13 @@ class TestApprovalInstanceSync:
         monkeypatch.setattr(
             bc, "list_fields", AsyncMock(return_value=_table_fields_fixture())
         )
-        updated: list[tuple] = []
-        async def _fake_update(app_token, table_id, record_id, fields):
+        updated: list[tuple[Any, ...]] = []
+
+        async def _fake_update(
+            app_token: str, table_id: str, record_id: str, fields: dict[str, Any]
+        ) -> None:
             updated.append((record_id, fields))
+
         monkeypatch.setattr(bc, "update_record", _fake_update)
         monkeypatch.setattr(bc, "batch_create_records", AsyncMock(return_value=[]))
         monkeypatch.setattr(
@@ -872,7 +924,8 @@ class TestApprovalInstanceSync:
         assert updated[0][1]["申报职级"] == "工程师"
 
 
-def test_extract_approval_code_from_source_id():
+def test_extract_approval_code_from_source_id() -> None:
+    """镜像表 SourceID 解出审批实例编码：合法 base64 才解，乱码/空值返回 None。"""
     import base64 as b64
 
     from app.modules.hr.title_review import service as svc
@@ -891,7 +944,9 @@ def test_extract_approval_code_from_source_id():
 
 
 class TestReconcile:
-    async def _mk_activity(self, db_session: AsyncSession, monkeypatch):
+    async def _mk_activity(
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[TitleReviewService, m.TitleReviewActivity]:
         """创建绑定申报表的 draft 活动，档案拉取打桩为 None（不连飞书）。"""
         monkeypatch.setattr(
             TitleReviewService, "_load_employee_profile", AsyncMock(return_value=None)
@@ -905,17 +960,24 @@ class TestReconcile:
         )
         return service, activity
 
-    async def _seed_application(self, service, activity, db_session, name: str):
+    async def _seed_application(
+        self,
+        service: TitleReviewService,
+        activity: m.TitleReviewActivity,
+        db_session: AsyncSession,
+        name: str,
+    ) -> tuple[m.TitleReviewApplication, str]:
         employee_no = f"E{_rand()}"
         await _create_employee(db_session, name, employee_no)
         application = await service.sync_apply_record_added(
             activity.id, "rec1", _apply_fields(name, employee_no)
         )
+        assert application is not None
         return application, employee_no
 
     async def test_updates_existing_fields_and_counts(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """对账应同步申报职级/现任职级等全部字段，并计入 applications_updated。"""
         from app.modules.hr.title_review import bitable_client as bc
 
@@ -938,10 +1000,11 @@ class TestReconcile:
         refreshed = await service.application_repo.get_by_feishu_record(
             activity.id, "rec1"
         )
+        assert refreshed is not None
         assert refreshed.apply_level == "高级工程师"
         assert refreshed.current_level == "工程师"
 
-    async def test_no_change_not_counted(self, db_session: AsyncSession, monkeypatch):
+    async def test_no_change_not_counted(self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
         """字段无变化时不计入 applications_updated（5 分钟对账不产生噪音）。"""
         from app.modules.hr.title_review import bitable_client as bc
 
@@ -956,8 +1019,8 @@ class TestReconcile:
         assert stats["errors"] == []
 
     async def test_updates_terminal_application_info_but_keeps_votes(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """终态（投票通过/未通过）申报：申报信息放开更新，票数/判定结果冻结。"""
         from app.modules.hr.title_review import bitable_client as bc
 
@@ -981,14 +1044,15 @@ class TestReconcile:
         refreshed = await service.application_repo.get_by_feishu_record(
             activity.id, "rec1"
         )
+        assert refreshed is not None
         assert refreshed.apply_level == "高级工程师"
         # 票数与判定结果不动
         assert refreshed.status == m.APPLICATION_PASSED
         assert refreshed.agree_votes == 1
 
     async def test_edited_event_updates_terminal_application_info(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """WS 事件路径同样放开终态申报信息更新。"""
         service, activity = await self._mk_activity(db_session, monkeypatch)
         application, employee_no = await self._seed_application(
@@ -1004,12 +1068,13 @@ class TestReconcile:
         refreshed = await service.application_repo.get_by_feishu_record(
             activity.id, "rec1"
         )
+        assert refreshed is not None
         assert refreshed.apply_level == "高级工程师"
         assert refreshed.status == m.APPLICATION_PASSED
 
     async def test_reconcile_duplicate_across_activities_not_500(
-        self, db_session: AsyncSession, monkeypatch
-    ):
+        self, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """申报行已归属其他活动（审批实例编号全局唯一）时记入 errors，而非 500。"""
         from app.modules.hr.title_review import bitable_client as bc
 
@@ -1038,8 +1103,8 @@ class TestReconcile:
 
 
 async def test_bind_rejects_duplicate_apply_table(
-    db_session: AsyncSession, monkeypatch
-):
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """同一申报表禁止绑定多个活动：第二个活动绑定时直接 400 并说明归属。"""
     from fastapi import HTTPException
 

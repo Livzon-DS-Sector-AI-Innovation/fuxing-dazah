@@ -11,7 +11,11 @@ import zipfile
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.hr.models import SopTrainingRecord
 
 
 def _rand() -> str:
@@ -24,18 +28,21 @@ def _zip_names(content: bytes) -> set[str]:
 
 
 class TestEffectiveAssessment:
-    def test_explicit_value_wins(self):
+    def test_explicit_value_wins(self) -> None:
+        """登记时显式填写的考核方式优先，不因培训方式是 R 而被默认值覆盖。"""
         from app.modules.hr.sop_training_routes import _effective_assessment
 
         assert _effective_assessment("笔试", "R") == "笔试"
 
-    def test_default_by_method(self):
+    def test_default_by_method(self) -> None:
+        """考核方式没填时按培训方式取默认：阅读理解（R）→阅读并理解、理论培训（T）→问答。"""
         from app.modules.hr.sop_training_routes import _effective_assessment
 
         assert _effective_assessment(None, "R") == "阅读并理解"
         assert _effective_assessment(None, "T") == "问答"
 
-    def test_no_method_falls_back_to_reading(self):
+    def test_no_method_falls_back_to_reading(self) -> None:
+        """考核方式与培训方式都为空（历史数据）时回落到阅读并理解。"""
         from app.modules.hr.sop_training_routes import _effective_assessment
 
         assert _effective_assessment(None, None) == "阅读并理解"
@@ -43,7 +50,8 @@ class TestEffectiveAssessment:
 
 class TestAssessmentMethodCrud:
     @pytest.mark.asyncio
-    async def test_create_persists_and_validates(self, db_session, client):
+    async def test_create_persists_and_validates(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """登记时选的考核方式落库保存；不合法的取值（面试）按 400 拒绝。"""
         fname = f"考核方式记录{_rand()}"
         res = await client.post("/api/v1/hr/sop-training-records", json={
             "year": "2026", "file_name": fname,
@@ -65,7 +73,8 @@ class TestAssessmentMethodCrud:
         assert res_bad.status_code == 400
 
     @pytest.mark.asyncio
-    async def test_update_changes_and_clears(self, db_session, client):
+    async def test_update_changes_and_clears(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """编辑可改考核方式；显式传空允许清空（清空后按培训方式取默认）。"""
         fname = f"考核修改记录{_rand()}"
         res = await client.post("/api/v1/hr/sop-training-records", json={
             "year": "2026", "file_name": fname, "method": "R",
@@ -91,9 +100,9 @@ class TestAssessmentMethodCrud:
         assert val is None
 
 
-async def _insert_record(db_session, *, method: str | None, assessment: str | None, file_no: str | None = None):
-    from app.modules.hr.models import SopTrainingRecord
-
+async def _insert_record(
+    db_session: AsyncSession, *, method: str | None, assessment: str | None, file_no: str | None = None
+) -> SopTrainingRecord:
     rec = SopTrainingRecord(
         year="2026", file_name=f"组卷{_rand()}", file_no=file_no,
         method=method, assessment_method=assessment,
@@ -107,7 +116,8 @@ async def _insert_record(db_session, *, method: str | None, assessment: str | No
 
 class TestRecordMaterialsComposition:
     @pytest.mark.asyncio
-    async def test_reading_understanding_three_docs_only(self, db_session, client):
+    async def test_reading_understanding_three_docs_only(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """考核方式是阅读并理解：材料包只有通知/签到/评估三件，不加考核记录也不出登记表。"""
         rec = await _insert_record(db_session, method="R", assessment="阅读并理解")
         res = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials")
         assert res.status_code == 200, res.text
@@ -115,7 +125,8 @@ class TestRecordMaterialsComposition:
         assert names == {"培训通知.docx", "培训签到表.docx", "培训效果评估表.docx"}
 
     @pytest.mark.asyncio
-    async def test_empty_assessment_defaults_by_method(self, db_session, client):
+    async def test_empty_assessment_defaults_by_method(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """考核方式为空的历史数据按培训方式默认组卷：理论培训（T）出问答实操记录表、不出试卷和登记表。"""
         # 历史数据：考核方式为空、培训方式 T → 默认问答 → 打包问答实操记录表
         rec = await _insert_record(db_session, method="T", assessment=None)
         res = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials")
@@ -126,7 +137,8 @@ class TestRecordMaterialsComposition:
         assert "培训试卷.docx" not in names
 
     @pytest.mark.asyncio
-    async def test_written_exam_packs_paper_when_questions_exist(self, db_session, client):
+    async def test_written_exam_packs_paper_when_questions_exist(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """考核方式是笔试且题库按文件编号配了题：材料包带上培训试卷。"""
         from app.modules.hr.models import QuestionBank
 
         file_no = f"SOP-EXAM-{_rand()}"
@@ -141,7 +153,8 @@ class TestRecordMaterialsComposition:
         assert "培训试卷.docx" in _zip_names(res.content)
 
     @pytest.mark.asyncio
-    async def test_written_exam_without_questions_skips_paper(self, db_session, client):
+    async def test_written_exam_without_questions_skips_paper(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """考核方式是笔试但题库没配题：不出空白试卷，材料包回落三件通用文档。"""
         rec = await _insert_record(db_session, method="T", assessment="笔试", file_no=f"SOP-NONE-{_rand()}")
         res = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials")
         assert res.status_code == 200, res.text
@@ -152,7 +165,8 @@ class TestRecordMaterialsComposition:
 
 class TestBatchMaterialsComposition:
     @pytest.mark.asyncio
-    async def test_batch_follows_record_assessment(self, db_session, client):
+    async def test_batch_follows_record_assessment(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """二级表批量生成材料跟着登记的考核方式走：问答出实操记录表，且不再出培训登记表。"""
         from app.modules.hr.models import SopTrainingEntry
 
         rec = await _insert_record(db_session, method="T", assessment="问答")

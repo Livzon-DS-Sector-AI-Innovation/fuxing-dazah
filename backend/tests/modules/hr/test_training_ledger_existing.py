@@ -10,9 +10,10 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.api import check_existing_training_ledgers
+from app.modules.hr.api.training_ledgers import check_existing_training_ledgers
 from app.modules.hr.deps import HrAccessContext, _resource_for_path
 
 _TAG = uuid4().hex[:8].upper()
@@ -39,7 +40,7 @@ async def _add_ledger(
 
 
 @pytest.mark.asyncio
-async def test_check_existing_returns_only_employees_with_same_date_and_subject(db_session, client):
+async def test_check_existing_returns_only_employees_with_same_date_and_subject(db_session: AsyncSession, client: AsyncClient) -> None:
     """只返回「同工号 + 同日期 + 同主题」已存在的工号；不存在的、不同日期的都不算。"""
     tag = uuid4().hex[:6].upper()
     existed, other_date, missing = f"CK{tag}A", f"CK{tag}B", f"CK{tag}C"
@@ -58,7 +59,7 @@ async def test_check_existing_returns_only_employees_with_same_date_and_subject(
 
 
 @pytest.mark.asyncio
-async def test_check_existing_requires_exact_subject(db_session, client):
+async def test_check_existing_requires_exact_subject(db_session: AsyncSession, client: AsyncClient) -> None:
     """培训主题不同不算已存在（避免把同一天的另一场培训误判为重复）。"""
     tag = uuid4().hex[:6].upper()
     number = f"CK{tag}D"
@@ -75,7 +76,7 @@ async def test_check_existing_requires_exact_subject(db_session, client):
 
 
 @pytest.mark.asyncio
-async def test_check_existing_ignores_soft_deleted(db_session, client):
+async def test_check_existing_ignores_soft_deleted(db_session: AsyncSession, client: AsyncClient) -> None:
     """已软删除的记录不算已存在（删掉重录是允许的）。"""
     tag = uuid4().hex[:6].upper()
     number = f"CK{tag}E"
@@ -92,7 +93,7 @@ async def test_check_existing_ignores_soft_deleted(db_session, client):
 
 
 @pytest.mark.asyncio
-async def test_check_existing_with_blank_employee_numbers_returns_empty(client):
+async def test_check_existing_with_blank_employee_numbers_returns_empty(client: AsyncClient) -> None:
     """工号列表为空（或只有空白/逗号）时返回空集，不报错。"""
     res = await client.get("/api/v1/hr/training-ledgers/check-existing", params={
         "training_date": date(2026, 11, 24).isoformat(),
@@ -104,7 +105,7 @@ async def test_check_existing_with_blank_employee_numbers_returns_empty(client):
 
 
 @pytest.mark.asyncio
-async def test_check_existing_hidden_for_out_of_scope_employees(db_session):
+async def test_check_existing_hidden_for_out_of_scope_employees(db_session: AsyncSession) -> None:
     """数据范围受限：授权部门之外的工号不返回（与创建接口同口径，不泄露他部门台账）。"""
     from app.modules.hr.models import TrainingRosterProfile
 
@@ -143,14 +144,15 @@ async def test_check_existing_hidden_for_out_of_scope_employees(db_session):
         session=db_session,
         hr_scope=hr_scope,
     )
-    assert json.loads(res.body)["data"]["employee_numbers"] == [inside]
+    assert json.loads(bytes(res.body))["data"]["employee_numbers"] == [inside]
 
 
-def test_check_existing_maps_to_training_read_permission():
+def test_check_existing_maps_to_training_read_permission() -> None:
     """路径登记：GET 走培训读权限（与台账列表同级），数据范围按 training 资源计算。"""
     from app.modules.hr.deps import _HR_PATH_PERMISSIONS
 
     path = "/api/v1/hr/training-ledgers/check-existing"
     matched = next(val for pat, val in _HR_PATH_PERMISSIONS if re.search(pat, path))
+    assert isinstance(matched, dict)
     assert matched.get("GET") == "hr:training:read"
     assert _resource_for_path(path, "GET") == "training"

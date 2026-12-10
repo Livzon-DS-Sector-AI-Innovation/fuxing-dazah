@@ -7,11 +7,14 @@
 import io
 from datetime import date, timedelta
 from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from openpyxl import load_workbook
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.core.file_storage import cleanup_object
@@ -20,24 +23,19 @@ from app.modules.hr.labor_contract import departure_ledger as ledger
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import ContractArchiveVersion, LaborContract
 from app.modules.hr.models import DepartureRecord
-from tests.modules.hr.labor_contract_fixtures import prune_empty_archive_dirs
+from tests.modules.hr import labor_contract_fixtures as fx
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
-API = "/api/v1/hr"
-
-
-def _number() -> str:
-    return str(100000 + uuid4().int % 899999)
+API = fx.API
 
 
 async def _departure(
-    db, *, department: str, offboarding_type: str = "个人原因",
+    db: AsyncSession, *, department: str, offboarding_type: str = "个人原因",
     offboarding_date: date | None = date.today(),
     contract_start: date | None = date(2026, 1, 1),
     contract_end: date | None = date(2029, 1, 1),
 ) -> DepartureRecord:
     departure = DepartureRecord(
-        name=f"离{uuid4().hex[:4]}", employee_number=_number(), department=department,
+        name=f"离{uuid4().hex[:4]}", employee_number=fx.number(), department=department,
         position="专员", offboarding_type=offboarding_type, offboarding_date=offboarding_date,
         contract_start_date=contract_start, contract_end_date=contract_end,
     )
@@ -66,14 +64,14 @@ async def _departure(
     ("个人原因", None, None, False, "none"),
     ("退休", date(2026, 6, 1), date(2028, 7, 1), False, "none"),        # 没有合同就谈不上怎么终止
 ])
-def test_derive_termination_type_rules(offboarding_type, leave, contract_end, has_contract, expected):
+def test_derive_termination_type_rules(offboarding_type: Any, leave: Any, contract_end: Any, has_contract: Any, expected: Any) -> None:
     """无合同信息 > 退休 > 到期类类型 > 离职日不早于合同到期日 > 辞职类 > 公司解除类 > 调动转签 > 其他。"""
     assert departure_service.derive_termination_type(
         offboarding_type, leave, contract_end, has_contract=has_contract,
     ) == expected
 
 
-def test_term_from_dates():
+def test_term_from_dates() -> None:
     """按合同实际起止日期归纳米期限：整 3/6 年按标准期限，其余记实际年数，不足一年如实标注。"""
     assert service.term_from_dates(date(2023, 1, 1), date(2026, 1, 1)) == ("fixed_3y", 3)
     assert service.term_from_dates(date(2020, 1, 1), date(2026, 1, 1)) == ("fixed_6y", 6)
@@ -83,10 +81,11 @@ def test_term_from_dates():
     assert service.term_from_dates(date(2026, 1, 1), None) == ("open", None)
 
 
-def test_derive_certificate_status_prefers_offboarding_case():
+def test_derive_certificate_status_prefers_offboarding_case() -> None:
     """证明开具/送达：有办结单以办结单为准，否则看台账签字/开具字段。"""
-    def record(sign_status=None, issued=None):
-        return SimpleNamespace(cert_sign_status=sign_status, cert_issued_at=issued)
+    def record(sign_status: str | None = None, issued: str | None = None) -> DepartureRecord:
+        # 判定只读离职记录的签收 / 开具两个字段：不落库直接造一行
+        return DepartureRecord(cert_sign_status=sign_status, cert_issued_at=issued)
 
     pending_case = SimpleNamespace(status="approving", cert_issued_at=None, paper_signed_at=None)
     assert departure_service.derive_certificate_status(record(), pending_case) == "pending"
@@ -114,7 +113,7 @@ def test_derive_certificate_status_prefers_offboarding_case():
 
 
 @pytest.mark.asyncio
-async def test_sql_termination_filter_matches_python_rule(db_session):
+async def test_sql_termination_filter_matches_python_rule(db_session: AsyncSession) -> None:
     """按终止方式筛选走 SQL 表达式，必须与 Python 判定逐条一致；人工更正优先；导出与列表同口径。"""
     department = f"合同台账测试{uuid4().hex[:6]}"
     resigned = await _departure(db_session, department=department)  # 2026-01 ~ 2029-01，今天离职
@@ -149,7 +148,8 @@ async def test_sql_termination_filter_matches_python_rule(db_session):
     async def typed(departure: DepartureRecord) -> str:
         _, rows = await ledger.page_rows(db_session, department=department, keyword=departure.employee_number)
         [row] = [r for r in rows if r["id"] == str(departure.id)]
-        return row["termination_type"]
+        termination: str = row["termination_type"]
+        return termination
 
     assert await typed(resigned) == "resign"
     assert await typed(intern) == "expiry"
@@ -184,7 +184,7 @@ async def test_sql_termination_filter_matches_python_rule(db_session):
 
 
 @pytest.mark.asyncio
-async def test_build_view_fallback_and_contract_rows(db_session):
+async def test_build_view_fallback_and_contract_rows(db_session: AsyncSession) -> None:
     """无合同行退回离职记录自带起止日期；有合同行以合同为准；办结单提供流程单号与证明状态。"""
     from app.modules.hr.offboarding.models import OffboardingCase
 
@@ -236,7 +236,7 @@ async def test_build_view_fallback_and_contract_rows(db_session):
 
 
 @pytest.mark.asyncio
-async def test_ensure_departure_contract_and_update_procedure(db_session):
+async def test_ensure_departure_contract_and_update_procedure(db_session: AsyncSession) -> None:
     """无合同行的离职人员按离职记录建档（幂等）；人工项可维护、清空更正即恢复自动判定。"""
     departure = await _departure(db_session, department="建档测试")
     built = await departure_service.ensure_departure_contract(db_session, departure)
@@ -276,7 +276,8 @@ async def test_ensure_departure_contract_and_update_procedure(db_session):
 
 
 @pytest.mark.asyncio
-async def test_departure_ledger_endpoints(db_session, client):
+async def test_departure_ledger_endpoints(db_session: AsyncSession, client: AsyncClient) -> None:
+    """离职合同台账接口：筛选选项、按终止方式筛选、情况说明导出、人工项维护、无合同行时建档挂扫描件。"""
     department = f"合同台账接口{uuid4().hex[:6]}"
     departure = await _departure(db_session, department=department)
     base = f"{API}/departure-records/{departure.id}"
@@ -300,6 +301,7 @@ async def test_departure_ledger_endpoints(db_session, client):
         res = await client.get(f"{API}/departure-contracts/export", params={"department": department})
         assert res.status_code == 200 and "spreadsheetml" in res.headers["content-type"]
         ws = load_workbook(io.BytesIO(res.content)).active
+        assert ws is not None
         assert ws["A1"].value == "离职人员合同情况说明"
         assert "共 1 人" in ws["A2"].value
         assert [c.value for c in ws[4]] == ledger.STATEMENT_HEADERS
@@ -322,7 +324,7 @@ async def test_departure_ledger_endpoints(db_session, client):
         assert rows[0]["contract_original_status_label"] == "已回收"
 
         # 离职页签直接归档：无合同行时先按离职记录建档，再挂扫描件
-        res = await client.post(f"{base}/contract-archive", files={"file": ("a.png", PNG, "image/png")})
+        res = await client.post(f"{base}/contract-archive", files={"file": ("a.png", fx.PNG, "image/png")})
         assert res.status_code == 200, res.text
         data = res.json()["data"]
         assert data["contract"]["seq_no"] == 1
@@ -332,6 +334,8 @@ async def test_departure_ledger_endpoints(db_session, client):
         assert rows[0]["archive_status_label"] == "已归档"
         assert rows[0]["has_contract_rows"] is True
     finally:
+        # 建档用例的离职记录一定带工号（_departure 造数时生成），这里只为收窄类型
+        assert departure.employee_number is not None
         contract_ids = [
             c.id for c in await repo.list_by_employee(db_session, departure.employee_number)
         ]
@@ -342,4 +346,4 @@ async def test_departure_ledger_endpoints(db_session, client):
         )).scalars().all()
         for key in keys:
             cleanup_object(archive_service.MODULE, key)
-        prune_empty_archive_dirs()
+        fx.prune_empty_archive_dirs()

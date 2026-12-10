@@ -5,6 +5,8 @@ from io import BytesIO
 from typing import Any
 
 from docx import Document as DocxDocument
+from docx.styles.style import ParagraphStyle
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr import config as hr_config
 
@@ -61,7 +63,7 @@ def _parse_file(file_bytes: bytes, filename: str) -> dict[str, Any]:
     return _extract_text_content(file_bytes)
 
 
-def _generate_local(content: dict[str, Any], config: dict[str, Any] | None = None) -> ExamQuestions:
+def _generate_local(content: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
     """离线模式：基于规则从文本生成多题型试卷。加粗文字优先挖空出题。"""
     choice_count = config.get("choice_count", 5) if config else 5
     tf_count = config.get("true_false_count", 5) if config else 5
@@ -321,7 +323,7 @@ def _validate_exam(result: dict[str, Any], config: dict[str, Any] | None) -> Exa
 
 async def _generate_via_ai(
     content: dict[str, Any] | None, config: dict[str, Any] | None = None, subject: str = ""
-) -> ExamQuestions:
+) -> dict[str, Any]:
     """在线模式：调用大模型生成试卷。content 为 None = 不传材料，只按培训主题出题。"""
     from app.modules.hr.ai_service import AiChatService
 
@@ -349,7 +351,7 @@ async def generate_exam(
     config: dict[str, Any] | None = None,
     *,
     subject: str = "",
-) -> ExamQuestions:
+) -> dict[str, Any]:
     """Generate exam questions. 配置了 HR_AI_API_KEY 时优先走大模型出题，失败自动降级到本地规则模式。
 
     file_bytes 为 None = 不传材料、只按培训主题出题（出的是该主题的通用知识，要人工核对）：
@@ -359,7 +361,8 @@ async def generate_exam(
     if content is not None and not content["full_text"].strip():
         raise ValueError("文件中未检测到文本内容")
 
-    result: ExamQuestions | None = None
+    # 降级标记也放在这张字典里，值类型不止题目列表，按 JSON 形态标注
+    result: dict[str, Any] | None = None
     degraded = False
     if hr_config.HR_AI_API_KEY:
         try:
@@ -381,7 +384,7 @@ async def generate_exam(
             q["number"] = i + 1
     # 显式标记降级：API 层据此在响应里提示用户「题目为本地规则生成」
     if degraded:
-        result["degraded"] = True  # type: ignore[assignment]
+        result["degraded"] = True
 
     return result
 
@@ -464,7 +467,7 @@ async def generate_qa_via_ai(
 
 
 async def save_questions_to_bank(
-    session,
+    session: AsyncSession,
     questions: list[dict[str, Any]],
     file_no: str,
     source: str = "AI生成",
@@ -544,7 +547,10 @@ def export_exam(data: dict[str, Any]) -> BytesIO:
         doc = Document(template_path)
     else:
         doc = Document()
-    doc.styles["Normal"].font.size = Pt(11)
+    # Normal 样式恒为段落样式（python-docx 的 Styles.__getitem__ 按 BaseStyle 返回）
+    normal_style = doc.styles["Normal"]
+    if isinstance(normal_style, ParagraphStyle):
+        normal_style.font.size = Pt(11)
 
     title = data.get("title", "培训考试试卷")
     header_para = None

@@ -3,14 +3,14 @@
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.repository import CandidateRepository
 from app.modules.hr.service import CandidateReviewService, CandidateService
 
 
 class TestCandidatePushReview:
     @pytest.mark.asyncio
-    async def test_push_rejects_employed_candidate(self, db_session):
+    async def test_push_rejects_employed_candidate(self, db_session: AsyncSession) -> None:
         """已录用候选人不可推送审核"""
         from app.modules.hr.models import Candidate, JobRequirement
 
@@ -28,7 +28,7 @@ class TestCandidatePushReview:
         assert "已录用" in str(exc.value)
 
     @pytest.mark.asyncio
-    async def test_push_rejects_onboarded_candidate(self, db_session):
+    async def test_push_rejects_onboarded_candidate(self, db_session: AsyncSession) -> None:
         """已入职候选人不可推送审核"""
         from app.modules.hr.models import Candidate, JobRequirement
 
@@ -46,7 +46,7 @@ class TestCandidatePushReview:
         assert "已入职" in str(exc.value)
 
     @pytest.mark.asyncio
-    async def test_push_rejects_rejected_candidate(self, db_session):
+    async def test_push_rejects_rejected_candidate(self, db_session: AsyncSession) -> None:
         """已拒绝候选人不可推送审核"""
         from app.modules.hr.models import Candidate, JobRequirement
 
@@ -66,7 +66,7 @@ class TestCandidatePushReview:
 
 class TestCandidateDecideReview:
     @pytest.mark.asyncio
-    async def test_decide_checks_candidate_status_consistency(self, db_session):
+    async def test_decide_checks_candidate_status_consistency(self, db_session: AsyncSession) -> None:
         """审核决定时校验候选人仍在审核流程中"""
         from app.modules.hr.models import Candidate, CandidateReview, JobRequirement
 
@@ -93,6 +93,7 @@ class TestCandidateDecideReview:
 
         # 手动改成已录用，模拟并发冲突
         c2 = await db_session.get(Candidate, c.id)
+        assert c2 is not None
         c2.status = "已录用"
         await db_session.flush()
 
@@ -104,7 +105,7 @@ class TestCandidateDecideReview:
 
 class TestCandidateOnboard:
     @pytest.mark.asyncio
-    async def test_onboard_rejects_non_employed(self, db_session):
+    async def test_onboard_rejects_non_employed(self, db_session: AsyncSession) -> None:
         """非已录用状态不可入职"""
         from app.modules.hr.models import Candidate
 
@@ -118,7 +119,7 @@ class TestCandidateOnboard:
         assert "待入职审批" in str(exc.value)
 
     @pytest.mark.asyncio
-    async def test_onboard_generates_employee_number(self, db_session):
+    async def test_onboard_generates_employee_number(self, db_session: AsyncSession) -> None:
         """入职生成 ZP 前缀工号"""
         from app.modules.hr.models import Candidate, JobRequirement
 
@@ -146,12 +147,13 @@ class TestCandidateOnboard:
         assert onboarding.is_employed == "是"  # 台账默认筛「在职」，漏写会导致记录不可见
 
     @pytest.mark.asyncio
-    async def test_onboard_carries_fields_and_backlink(self, db_session):
+    async def test_onboard_carries_fields_and_backlink(self, db_session: AsyncSession) -> None:
         """入职带出候选人档案字段（性别/毕业时间等）并写入 candidate_id 回链。"""
         from datetime import date
 
-        from app.modules.hr.models import Candidate, Employee
         from sqlalchemy import select
+
+        from app.modules.hr.models import Candidate, Employee
 
         c = Candidate(
             id=uuid4(), name="带字段入职", status="待入职审批",

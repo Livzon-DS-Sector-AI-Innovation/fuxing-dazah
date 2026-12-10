@@ -21,7 +21,7 @@ from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.platform.identity.deps import get_current_user
 from app.platform.identity.models import User
 from tests.conftest import (
-    _test_session_factory,  # noqa: F401 — 复用根 conftest 的 session factory
+    _test_session_factory as _test_session_factory,  # 显式再导出：各测试文件从本 conftest 取 session factory
 )
 
 # ── 全部 HR 权限码（测试用超管视角） ──

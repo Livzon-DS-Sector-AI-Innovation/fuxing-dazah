@@ -6,7 +6,9 @@ AI 接口用 httpx.MockTransport 模拟（不触达真实 DeepSeek）；PDF 用 
 
 import base64
 import json
+from collections.abc import Callable, Coroutine
 from datetime import date
+from typing import Any
 
 import httpx
 import pytest
@@ -26,7 +28,12 @@ _RICH_PAGE = (
 )
 
 
-def _ai(handler) -> httpx.AsyncClient:
+def _never(request: httpx.Request) -> httpx.Response:
+    """识别的模型调用点全部打桩时用的 handler：真发请求就报错，说明打桩没生效。"""
+    raise httpx.ConnectError("AI 调用点已全部替换，client 不应被触达")
+
+
+def _ai(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.AsyncClient:
     """把 AI 接口换成假的：handler 收到请求、返回预设响应。"""
     return httpx.AsyncClient(
         base_url="https://ai.test/v1", transport=httpx.MockTransport(handler),
@@ -36,7 +43,7 @@ def _ai(handler) -> httpx.AsyncClient:
 def _person(
     *, name: str = "张三", id_digits: str | None = VALID_ID, complete: bool = True,
     unsure_cells: list[int] | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """视觉模型读封面区域的正常返回；用例按场景改字段。"""
     return {
         "name": name, "id_digits": id_digits, "unsure_cells": unsure_cells or [],
@@ -48,7 +55,7 @@ def _term(
     *, option: int | None = 1, start: str | None = "2026-07-01", end: str | None = "2029-07-01",
     open_start: str | None = None, complete: bool = True, years: str = "叁",
     unsure: str = "",
-) -> dict:
+) -> dict[str, Any]:
     """视觉模型读合同期限区域的正常返回（默认是 3 年期固定期限）。"""
     return {
         "option": option, "years_text": years, "start": start, "end": end,
@@ -56,14 +63,14 @@ def _term(
     }
 
 
-def _chat(content: str) -> dict:
+def _chat(content: str) -> dict[str, Any]:
     return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
 
 
 # ─── 身份证 ───
 
 
-def test_id_card_is_normalized_before_matching():
+def test_id_card_is_normalized_before_matching() -> None:
     """识别出的身份证号带空格、小写 x、把 0 写成 O、把 1 写成 I 的都能对上；位数不对的不拿去匹配。"""
     assert cr.normalize_id_card(f" {VALID_ID[:6]} {VALID_ID[6:14]}-{VALID_ID[14:]} ") == VALID_ID
     assert cr.normalize_id_card("11010119900307123x") == "11010119900307123X"
@@ -74,7 +81,7 @@ def test_id_card_is_normalized_before_matching():
     assert cr.normalize_id_card(None) is None
 
 
-def test_id_card_checksum_catches_misread_digits():
+def test_id_card_checksum_catches_misread_digits() -> None:
     """校验位按 GB 11643 复判：正确号码通过，OCR 错读一位数字就对不上，末位 X 的也认。"""
     assert cr.id_card_checksum_ok(VALID_ID) is True
     wrong_digit = VALID_ID[:6] + ("0" if VALID_ID[6] != "0" else "1") + VALID_ID[7:]
@@ -89,7 +96,7 @@ def test_id_card_checksum_catches_misread_digits():
 # ─── 日期与年数 ───
 
 
-def test_dates_are_read_from_common_writings():
+def test_dates_are_read_from_common_writings() -> None:
     """模型给的日期几种常见写法都认；不存在的日期、年份离谱的、乱码都当作没识别出来，不猜。"""
     assert cr.parse_date("2026-07-01") == date(2026, 7, 1)
     assert cr.parse_date("2026年7月1日") == date(2026, 7, 1)
@@ -101,7 +108,7 @@ def test_dates_are_read_from_common_writings():
     assert cr.parse_date(True) is None and cr.parse_date(None) is None
 
 
-def test_years_are_read_from_handwriting():
+def test_years_are_read_from_handwriting() -> None:
     """横线上的年数：阿拉伯数字、大写汉字、带「拾」位的都换算成整数；看不出的不给数（不猜）。"""
     assert cr.parse_years("叁") == 3
     assert cr.parse_years("3") == 3
@@ -117,7 +124,7 @@ def test_years_are_read_from_handwriting():
 # ─── 读 PDF ───
 
 
-def test_pdf_must_be_readable_and_unlocked():
+def test_pdf_must_be_readable_and_unlocked() -> None:
     """损坏的 PDF、设了打开密码的 PDF：给出一句录入人员看得懂的提示，不抛底层异常。"""
     with pytest.raises(cr.RecognitionError, match="无法读取"):
         cr.open_pdf(b"\x00\x01 not a pdf at all")
@@ -125,7 +132,7 @@ def test_pdf_must_be_readable_and_unlocked():
         cr.open_pdf(fx.encrypted_scan())
 
 
-def test_page_image_and_region_crop_are_jpeg():
+def test_page_image_and_region_crop_are_jpeg() -> None:
     """预览按页出整页图；识别用的小图按比例裁出指定区域，都是 JPEG。"""
     scan = fx.make_scan(pages=2)
     page = cr.page_image(scan, 2)
@@ -146,9 +153,9 @@ def test_page_image_and_region_crop_are_jpeg():
 
 
 @pytest.mark.asyncio
-async def test_read_image_sends_the_crop_without_thinking():
+async def test_read_image_sends_the_crop_without_thinking() -> None:
     """小图按 base64 送视觉模型、关掉思考模式、要 JSON；模型把 JSON 包在代码围栏里时照常解析。"""
-    seen: list[dict] = []
+    seen: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(json.loads(request.content))
@@ -166,7 +173,7 @@ async def test_read_image_sends_the_crop_without_thinking():
 
 
 @pytest.mark.asyncio
-async def test_read_image_failures_become_person_readable_errors():
+async def test_read_image_failures_become_person_readable_errors() -> None:
     """接口限流、输出被截断、返回的不是 JSON：都报错（宁可让这份转手工，也不存半截字段）。"""
     cases = [
         (httpx.Response(429, text="slow down"), "HTTP 429"),
@@ -190,7 +197,7 @@ async def test_read_image_failures_become_person_readable_errors():
 
 
 @pytest.mark.asyncio
-async def test_locate_anchors_reads_boxes_from_rich_ocr():
+async def test_locate_anchors_reads_boxes_from_rich_ocr() -> None:
     """从 rich 模式的文字块坐标里认出印刷体锚点在页面上的位置（0~1 比例）；定位失败返回空。"""
     seen: list[httpx.Request] = []
 
@@ -212,7 +219,7 @@ async def test_locate_anchors_reads_boxes_from_rich_ocr():
     ) == {}
 
 
-def test_boxes_follow_the_printed_anchors():
+def test_boxes_follow_the_printed_anchors() -> None:
     """手写区域跟着锚点走：封面框住姓名到身份证两栏（锚点没框住方格时右边留足），
     期限条款框在「第一条」到「第二条」之间；找不到第二条按常见高度兜底。"""
     anchors = {
@@ -220,10 +227,12 @@ def test_boxes_follow_the_printed_anchors():
         "term_title": (0.092, 0.226, 0.281, 0.242), "next_title": (0.092, 0.427, 0.422, 0.443),
     }
     person = cr.person_box(anchors)
-    assert person == (pytest.approx(0.051), pytest.approx(0.595), pytest.approx(0.911), pytest.approx(0.79))
     term = cr.term_box(anchors)
-    assert term == (0.02, pytest.approx(0.211), 0.99, pytest.approx(0.415))
-    assert cr.term_box({"term_title": anchors["term_title"]})[3] == pytest.approx(0.426)
+    assert person is not None and term is not None
+    assert person == pytest.approx((0.051, 0.595, 0.911, 0.79))
+    assert term == pytest.approx((0.02, 0.211, 0.99, 0.415))
+    term_fallback = cr.term_box({"term_title": anchors["term_title"]})
+    assert term_fallback is not None and term_fallback[3] == pytest.approx(0.426)
     assert cr.person_box({"id_card": anchors["id_card"]}) is not None
     assert cr.person_box({}) is None and cr.term_box({}) is None
 
@@ -231,12 +240,17 @@ def test_boxes_follow_the_printed_anchors():
 # ─── 一份文件的识别：三级读取 ───
 
 
-def _fake_reader(person_reads: list[dict], term_reads: list[dict]):
+def _fake_reader(
+    person_reads: list[dict[str, Any]], term_reads: list[dict[str, Any]],
+) -> tuple[
+    Callable[[httpx.AsyncClient, bytes, str], Coroutine[Any, Any, dict[str, Any]]],
+    list[str],
+]:
     """按调用顺序给出封面 / 期限区域的模型返回，并记下每一步的调用。"""
     calls: list[str] = []
     state = {"person": 0, "term": 0}
 
-    async def read_image(client, image: bytes, prompt: str) -> dict:
+    async def read_image(client: httpx.AsyncClient, image: bytes, prompt: str) -> dict[str, Any]:
         part = "person" if prompt is cr.PERSON_PROMPT else "term"
         reads = person_reads if part == "person" else term_reads
         calls.append(part)
@@ -247,21 +261,24 @@ def _fake_reader(person_reads: list[dict], term_reads: list[dict]):
     return read_image, calls
 
 
-def _anchor_finder(anchors: dict | None):
-    async def locate(client, image: bytes) -> dict:
+def _anchor_finder(
+    anchors: dict[str, Any] | None,
+) -> Callable[[httpx.AsyncClient, bytes], Coroutine[Any, Any, dict[str, Any]]]:
+    async def locate(client: httpx.AsyncClient, image: bytes) -> dict[str, Any]:
         return anchors or {}
 
     return locate
 
 
 @pytest.mark.asyncio
-async def test_template_scan_is_read_from_the_fixed_regions(monkeypatch):
+async def test_template_scan_is_read_from_the_fixed_regions(monkeypatch: pytest.MonkeyPatch) -> None:
     """版式正常的扫描件：封面、期限各读一次小图就通过校验，不做版面定位；区域原样带回核对页放大显示。"""
     read_image, calls = _fake_reader([_person()], [_term()])
     monkeypatch.setattr(cr, "read_image", read_image)
     monkeypatch.setattr(cr, "locate_anchors", _anchor_finder({"name": (0.1, 0.1, 0.2, 0.2)}))
 
-    rec = await cr.recognize_file(None, filename="张三劳动合同.pdf", data=fx.make_scan(pages=2))
+    async with _ai(_never) as stub:
+        rec = await cr.recognize_file(stub, filename="张三劳动合同.pdf", data=fx.make_scan(pages=2))
     # 封面与期限两块是并行读的：两块的先后不固定，按各读几次比
     assert sorted(calls) == ["person", "term"]
     assert rec.sources == {"person": "region", "term": "region"}
@@ -276,7 +293,7 @@ async def test_template_scan_is_read_from_the_fixed_regions(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_shifted_scan_is_relocated_and_read_again(monkeypatch):
+async def test_shifted_scan_is_relocated_and_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
     """扫描件整体偏移、按版式裁出来的小图不完整：按锚点重新裁再读，读的区域跟着锚点走。"""
     read_image, calls = _fake_reader(
         [_person(complete=False), _person()], [_term(complete=False), _term()],
@@ -288,16 +305,20 @@ async def test_shifted_scan_is_relocated_and_read_again(monkeypatch):
     monkeypatch.setattr(cr, "read_image", read_image)
     monkeypatch.setattr(cr, "locate_anchors", _anchor_finder(anchors))
 
-    rec = await cr.recognize_file(None, filename="a.pdf", data=fx.make_scan(pages=2))
+    async with _ai(_never) as stub:
+        rec = await cr.recognize_file(stub, filename="a.pdf", data=fx.make_scan(pages=2))
     assert sorted(calls) == ["person", "person", "term", "term"]
     assert rec.sources == {"person": "located", "term": "located"}
-    assert rec.regions["person"]["rect"] == list(cr.person_box(anchors))
-    assert rec.regions["term"]["rect"] == list(cr.term_box(anchors))
+    person_rect = cr.person_box(anchors)
+    term_rect = cr.term_box(anchors)
+    assert person_rect is not None and term_rect is not None
+    assert rec.regions["person"]["rect"] == list(person_rect)
+    assert rec.regions["term"]["rect"] == list(term_rect)
     assert rec.id_card_valid is True
 
 
 @pytest.mark.asyncio
-async def test_page_read_is_the_last_resort(monkeypatch):
+async def test_page_read_is_the_last_resort(monkeypatch: pytest.MonkeyPatch) -> None:
     """锚点也找不到（别的版式）：退到整页读；读出来同样要用，并标明不是按版式读的。"""
     read_image, calls = _fake_reader(
         [_person(complete=False), _person()], [_term(complete=False), _term()],
@@ -305,7 +326,8 @@ async def test_page_read_is_the_last_resort(monkeypatch):
     monkeypatch.setattr(cr, "read_image", read_image)
     monkeypatch.setattr(cr, "locate_anchors", _anchor_finder(None))
 
-    rec = await cr.recognize_file(None, filename="a.pdf", data=fx.make_scan(pages=2))
+    async with _ai(_never) as stub:
+        rec = await cr.recognize_file(stub, filename="a.pdf", data=fx.make_scan(pages=2))
     assert sorted(calls) == ["person", "person", "term", "term"]
     assert rec.sources == {"person": "page", "term": "page"}
     assert rec.regions["person"] == {"page": 1, "rect": [0.0, 0.0, 1.0, 1.0]}
@@ -313,7 +335,7 @@ async def test_page_read_is_the_last_resort(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unreadable_handwriting_keeps_the_most_trustworthy_reading(monkeypatch):
+async def test_unreadable_handwriting_keeps_the_most_trustworthy_reading(monkeypatch: pytest.MonkeyPatch) -> None:
     """三次都读不出能通过校验的结果：留下图完整的那一次（不是被裁掉的那次），号码照给、标记校验位不对。"""
     read_image, _calls = _fake_reader(
         [_person(complete=False), _person(id_digits="110101199003071234"), _person(complete=False)],
@@ -322,13 +344,14 @@ async def test_unreadable_handwriting_keeps_the_most_trustworthy_reading(monkeyp
     monkeypatch.setattr(cr, "read_image", read_image)
     monkeypatch.setattr(cr, "locate_anchors", _anchor_finder({"id_card": (0.2, 0.7, 0.3, 0.74)}))
 
-    rec = await cr.recognize_file(None, filename="a.pdf", data=fx.make_scan(pages=2))
+    async with _ai(_never) as stub:
+        rec = await cr.recognize_file(stub, filename="a.pdf", data=fx.make_scan(pages=2))
     assert rec.id_card == "110101199003071234" and rec.id_card_valid is False
     assert rec.sources == {"person": "located", "term": "region"}
 
 
 @pytest.mark.asyncio
-async def test_term_kinds_and_model_caveats(monkeypatch):
+async def test_term_kinds_and_model_caveats(monkeypatch: pytest.MonkeyPatch) -> None:
     """无固定期限取「无固定期限」一行的起始日、没有到期日；任务期限照读起止；模型说拿不准的地方带回来给人看。"""
     read_image, _calls = _fake_reader(
         [_person(name="张?三", unsure_cells=[3, 14])],
@@ -337,19 +360,22 @@ async def test_term_kinds_and_model_caveats(monkeypatch):
     )
     monkeypatch.setattr(cr, "read_image", read_image)
     monkeypatch.setattr(cr, "locate_anchors", _anchor_finder(None))
-    rec = await cr.recognize_file(None, filename="a.pdf", data=fx.make_scan(pages=2))
+    async with _ai(_never) as stub:
+        rec = await cr.recognize_file(stub, filename="a.pdf", data=fx.make_scan(pages=2))
     assert (rec.term_kind, rec.start_date, rec.end_date) == ("open", date(2024, 3, 1), None)
     assert rec.name == "张?三"
     assert rec.notes == ["无固定期限横线旁有笔迹", "身份证号第 3、14 格字迹拿不准"]
 
     read_image, _calls = _fake_reader([_person()], [_term(option=3, years="")])
     monkeypatch.setattr(cr, "read_image", read_image)
-    rec = await cr.recognize_file(None, filename="a.pdf", data=fx.make_scan(pages=2))
+    async with _ai(_never) as stub:
+        rec = await cr.recognize_file(stub, filename="a.pdf", data=fx.make_scan(pages=2))
     assert (rec.term_kind, rec.start_date, rec.end_date) == ("task", date(2026, 7, 1), date(2029, 7, 1))
 
     read_image, _calls = _fake_reader([_person()], [_term(option=None, start=None, end=None, years="")])
     monkeypatch.setattr(cr, "read_image", read_image)
-    rec = await cr.recognize_file(None, filename="a.pdf", data=fx.make_scan(pages=2))
+    async with _ai(_never) as stub:
+        rec = await cr.recognize_file(stub, filename="a.pdf", data=fx.make_scan(pages=2))
     assert (rec.term_kind, rec.start_date, rec.end_date) == (None, None, None)
 
 
@@ -357,7 +383,7 @@ async def test_term_kinds_and_model_caveats(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ai_client_requires_key_and_carries_it(monkeypatch):
+async def test_ai_client_requires_key_and_carries_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """没配 AI 密钥时明确报 503 并提示转手工填写；配了密钥，请求带上鉴权头。"""
     monkeypatch.setattr(cr, "HR_AI_API_KEY", "")
     with pytest.raises(AppException) as exc:

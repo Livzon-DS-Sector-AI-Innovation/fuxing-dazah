@@ -4,13 +4,14 @@ from io import BytesIO
 from typing import Any
 
 from docx import Document
+from docx.document import Document as DocumentObject
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 from app.modules.hr.training_person import TrainingPerson
 
 
-def _replace_all(doc: Document, placeholders: dict[str, str]) -> None:
+def _replace_all(doc: DocumentObject, placeholders: dict[str, str]) -> None:
     ordered = sorted(placeholders.items(), key=lambda kv: -len(kv[0]))
     for table in doc.tables:
         for row in table.rows:
@@ -41,7 +42,7 @@ def generate_work_permit(
 
     # ── 计算培训计划的日期和内容 ──
     items = training_items or []
-    dates = [it.get("plan_date") for it in items if it.get("plan_date")]
+    dates: list[Any] = [it.get("plan_date") for it in items if it.get("plan_date")]
     content_names = [it.get("content") or it.get("file_name") or "" for it in items]
     trainer_names: list[str] = []
     for it in items:

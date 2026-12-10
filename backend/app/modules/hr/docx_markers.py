@@ -11,11 +11,16 @@
 import re
 from collections.abc import Iterator
 from io import BytesIO
+from typing import TYPE_CHECKING
 
 from docx import Document
 from docx.document import Document as DocumentObject
-from docx.table import Table, _Cell
+from docx.table import Table, _Cell, _Row
 from docx.text.paragraph import Paragraph
+
+if TYPE_CHECKING:
+    # 仅类型标注用：合并单元格去重记录的是底层 CT_Tc 元素
+    from docx.oxml.table import CT_Tc
 
 # 残留标记清理：{xxx} / {#xxx} / {/xxx}（成绩单清理逻辑同款正则）
 LEFTOVER_MARKER_RE = re.compile(r"\{[#/]?[^}]*\}")
@@ -89,9 +94,9 @@ def _replace_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]) -> None
         _rewrite_paragraph(paragraph, replaced)
 
 
-def replace_markers_in_row(row, mapping: dict[str, str]) -> None:
+def replace_markers_in_row(row: _Row, mapping: dict[str, str]) -> None:
     """行级替换（克隆出的数据行填充用），语义同 replace_markers。"""
-    seen_tcs: list = []
+    seen_tcs: list[CT_Tc] = []
     for cell in row.cells:
         if cell._tc in seen_tcs:  # 合并单元格会重复出现，跳过已处理
             continue
@@ -138,7 +143,7 @@ def clear_unused_markers(doc: DocumentObject) -> None:
 # ───────────────────────── 行定位与克隆 ─────────────────────────
 
 
-def row_text(row) -> str:
+def row_text(row: _Row) -> str:
     return "".join(cell.text for cell in row.cells)
 
 
@@ -164,7 +169,7 @@ def remove_row(table: Table, row_idx: int) -> None:
     table._tbl.remove(table.rows[row_idx]._tr)
 
 
-def set_cell_text(cell, text: str) -> None:
+def set_cell_text(cell: _Cell, text: str) -> None:
     """写单元格文本，保留首 run 格式（与通知/签到生成器同语义）。"""
     first = None
     for p in cell.paragraphs:

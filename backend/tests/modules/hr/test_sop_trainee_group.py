@@ -10,10 +10,16 @@ import io
 import json
 import zipfile
 from datetime import date
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from docx import Document
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.hr.models import SopTrainingEntry
+from app.modules.hr.schemas import TrainingNotificationInput
 
 
 def _rand() -> str:
@@ -41,8 +47,7 @@ def _zip_files(content: bytes) -> dict[str, bytes]:
         return {name: zf.read(name) for name in zf.namelist()}
 
 
-def _notif_input(**kw) -> "object":
-    from app.modules.hr.schemas import TrainingNotificationInput
+def _notif_input(**kw: Any) -> TrainingNotificationInput:
     return TrainingNotificationInput(
         department="甲部门", training_date=date(2026, 1, 1), subject="主题",
         trainee_names=["张三", "李四"], sick_count=1, maternity_count=2, **kw,
@@ -50,37 +55,38 @@ def _notif_input(**kw) -> "object":
 
 
 class TestTraineeTextUnit:
-    def test_notification_default_all_members(self):
+    def test_notification_default_all_members(self) -> None:
         """缺省群体词=全体成员，病产假附注保留（培训通知页等既有入口行为不变）。"""
         from app.modules.hr.notification_document_generator import _compute_trainee_text
         assert _compute_trainee_text(_notif_input()) == (
             "「甲部门」全体成员（2人）（病假1人、产假2人除外）"
         )
 
-    def test_notification_master_group(self):
+    def test_notification_master_group(self) -> None:
         """总表材料：全体成员及相关一级培训师。"""
         from app.modules.hr.notification_document_generator import _compute_trainee_text
         assert _compute_trainee_text(_notif_input(trainee_group="全体成员及相关一级培训师")) == (
             "「甲部门」全体成员及相关一级培训师（2人）（病假1人、产假2人除外）"
         )
 
-    def test_notification_labeled_group_omits_leave_note(self):
+    def test_notification_labeled_group_omits_leave_note(self) -> None:
         """标签选人：群体词=标签名，附注省略。"""
         from app.modules.hr.notification_document_generator import _compute_trainee_text
         data = _notif_input(trainee_group="班组长", omit_leave_note=True)
         assert _compute_trainee_text(data) == "「甲部门」班组长（2人）"
 
-    def test_signin_same_rules(self):
+    def test_signin_same_rules(self) -> None:
+        """签到表培训对象与通知同口径：缺省写全体成员并带病产假附注，标签选人时只写标签群体。"""
         from app.modules.hr.schemas import TrainingSignInSheetInput
         from app.modules.hr.signin_document_generator import _compute_trainee_text
 
-        base = dict(training_date=date(2026, 1, 1), department="甲部门", topic="内容")
+        base: dict[str, Any] = dict(training_date=date(2026, 1, 1), department="甲部门", topic="内容")
         default = TrainingSignInSheetInput(**base, sick_count=1, maternity_count=2)
         assert _compute_trainee_text(default) == "「甲部门」全体成员（病假1人、产假2人除外）"
         labeled = TrainingSignInSheetInput(**base, trainee_group="班组长", omit_leave_note=True)
         assert _compute_trainee_text(labeled) == "「甲部门」班组长"
 
-    async def test_evaluation_and_qa_record_group(self):
+    async def test_evaluation_and_qa_record_group(self) -> None:
         """评估表/问答实操记录表与同套材料同口径。"""
         from app.modules.hr.evaluation_document_generator import (
             TrainingEvaluationInput,
@@ -109,8 +115,8 @@ class TestTraineeTextUnit:
 
 
 class TestBatchMaterialsTraineeGroup:
-    async def _make_entry(self, db_session, classification: str | None):
-        from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
+    async def _make_entry(self, db_session: AsyncSession, classification: str | None) -> SopTrainingEntry:
+        from app.modules.hr.models import SopTrainingRecord
         rec = SopTrainingRecord(
             year="2026", file_name=f"对象口径{_rand()}", file_no=f"SOP-TG-{_rand()}",
             method="T", assessment_method="问答",
@@ -128,7 +134,7 @@ class TestBatchMaterialsTraineeGroup:
         return entry
 
     @pytest.mark.asyncio
-    async def test_labeled_entry_writes_dept_tag(self, db_session, client):
+    async def test_labeled_entry_writes_dept_tag(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """条目按标签「班组长」选人：材料培训对象写「xx部门 班组长」，无病产假附注。"""
         entry = await self._make_entry(db_session, "班组长")
         res = await client.post(
@@ -145,7 +151,7 @@ class TestBatchMaterialsTraineeGroup:
         assert "「甲部门」班组长" in _docx_text(files["问答实操记录表.docx"])
 
     @pytest.mark.asyncio
-    async def test_unlabeled_entry_falls_back_all_members(self, db_session, client):
+    async def test_unlabeled_entry_falls_back_all_members(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """条目无标签（历史形态）：回落「全体成员」+ 病产假附注。"""
         entry = await self._make_entry(db_session, None)
         res = await client.post(
@@ -158,7 +164,7 @@ class TestBatchMaterialsTraineeGroup:
         assert "病假" in notif_text
 
     @pytest.mark.asyncio
-    async def test_mixed_labels_joined(self, db_session, client):
+    async def test_mixed_labels_joined(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """多条不同标签：「、」连接。"""
         e1 = await self._make_entry(db_session, "班组长")
         e2 = await self._make_entry(db_session, "操作工")
@@ -173,7 +179,7 @@ class TestBatchMaterialsTraineeGroup:
 
 class TestMasterMaterialsTraineeGroup:
     @pytest.mark.asyncio
-    async def test_master_writes_initiator_and_trainers(self, db_session, client):
+    async def test_master_writes_initiator_and_trainers(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """总表材料：培训对象 = 「发起部门」全体成员及相关一级培训师。"""
         from app.modules.hr.models import SopTrainingRecord, TrainingRosterProfile
 

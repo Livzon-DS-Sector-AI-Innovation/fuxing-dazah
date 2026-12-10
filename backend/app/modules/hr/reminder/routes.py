@@ -6,6 +6,7 @@
 """
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,7 +36,7 @@ async def send_test_reminder(
     payload: ReminderTestPayload,
     db: AsyncSession = Depends(get_db),
     ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
-) -> dict:
+) -> JSONResponse:
     """向给定接收人发一张测试卡片，返回可送达 / 无法解析 / 发送失败三类结果。"""
     resolved: list[str] = []
     unresolved: list[str] = []

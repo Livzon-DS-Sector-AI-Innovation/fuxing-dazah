@@ -7,6 +7,7 @@
 
 from copy import deepcopy
 from io import BytesIO
+from typing import Any
 
 from docx import Document
 
@@ -21,7 +22,7 @@ from app.modules.hr.template_utils import find_hr_template_bytes
 NAME_ANCHOR = "{姓名}"
 
 
-def _score_row_mapping(idx: int, entry: dict) -> dict[str, str]:
+def _score_row_mapping(idx: int, entry: dict[str, Any]) -> dict[str, str]:
     return {
         "{序号}": str(idx + 1),
         "{姓名}": entry.get("name", ""),
@@ -35,7 +36,7 @@ def generate_score_report(
     training_content: str = "",
     training_date: str = "",
     department: str = "",
-    scores: list[dict] | None = None,
+    scores: list[dict[str, Any]] | None = None,
     template_bytes: bytes | None = None,
 ) -> BytesIO:
     """生成成绩单，按人数自动追加行。scores: [{name, department, total_score}]"""

@@ -5,6 +5,7 @@
 审计：上传/激活/恢复默认写平台审计（hr.training_template.*）。
 """
 
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
@@ -16,6 +17,7 @@ from app.core.file_storage import content_disposition
 from app.core.response import success_response
 from app.modules.hr import training_template_store as store
 from app.modules.hr.deps import HrAccessContext, require_hr_access
+from app.modules.hr.models import TrainingExportTemplateVersion
 from app.platform.audit.service import record_audit_log
 
 router = APIRouter(tags=["HR-培训导出模板"])
@@ -30,7 +32,7 @@ def _ensure_can_manage(ctx: HrAccessContext) -> None:
         raise ForbiddenException("数据范围限制：培训导出模板维护仅限 HR（全量数据范围）")
 
 
-async def _template_list(db: AsyncSession) -> list[dict]:
+async def _template_list(db: AsyncSession) -> list[dict[str, Any]]:
     """注册表全量 + 各模板当前自定义版概要。"""
     from sqlalchemy import func, select
 
@@ -60,8 +62,8 @@ async def _template_list(db: AsyncSession) -> list[dict]:
     for tdef in TEMPLATES:
         current = currents.get(tdef.key)
         uploader = None
-        if current is not None:
-            uploader = names.get(current.created_by) or (str(current.created_by) if current.created_by else None)
+        if current is not None and current.created_by is not None:
+            uploader = names.get(current.created_by) or str(current.created_by)
         result.append(store.template_def_dict(tdef, current, counts.get(tdef.key, 0), uploader))
     return result
 
@@ -134,7 +136,10 @@ async def list_template_versions(
     rows = await store.list_versions(db, key)
     names = await store.resolve_uploader_names(db, rows)
     return success_response(data=[
-        store.template_version_dict(row, names.get(row.created_by) or (str(row.created_by) if row.created_by else None))
+        store.template_version_dict(
+            row,
+            (names.get(row.created_by) or str(row.created_by)) if row.created_by else None,
+        )
         for row in rows
     ])
 
@@ -181,6 +186,7 @@ async def download_training_template(
             media_type=_DOCX_MIME,
             headers={"Content-Disposition": content_disposition("attachment", tdef.default_file)},
         )
+    row: TrainingExportTemplateVersion | None
     if version_id is not None:
         row = await store.get_version(db, key, version_id)
     else:

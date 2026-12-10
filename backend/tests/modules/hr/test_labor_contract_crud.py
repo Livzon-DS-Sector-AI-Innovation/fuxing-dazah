@@ -7,7 +7,9 @@
 from datetime import date, timedelta
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.hr.labor_contract import archive_service, service
@@ -23,7 +25,7 @@ API = fx.API
 
 
 @pytest.mark.asyncio
-async def test_term_label_follows_actual_dates(db_session):
+async def test_term_label_follows_actual_dates(db_session: AsyncSession) -> None:
     """期限只是合同实际起止日期的归纳：整 3 年记标准期限、其余记实际年数、没有到期日是无固定期限。"""
     owner = await fx.employee(db_session)
     three_years = await service.create_contract(
@@ -48,7 +50,7 @@ async def test_term_label_follows_actual_dates(db_session):
 
 
 @pytest.mark.asyncio
-async def test_create_rejects_departed_employee_and_bad_period(db_session):
+async def test_create_rejects_departed_employee_and_bad_period(db_session: AsyncSession) -> None:
     """离职人员的合同归离职合同台账，不在这里录；到期日可以没有，有就必须晚于起始日。"""
     departed = await fx.employee(db_session)
     db_session.add(DepartureRecord(
@@ -73,8 +75,37 @@ async def test_create_rejects_departed_employee_and_bad_period(db_session):
 # ─── 编辑 / 删除 ───
 
 
+def test_compute_end_date_falls_leap_day_back_to_feb_28() -> None:
+    """规则到期日自起始日起算整年：2/29 起算遇平年回落到 2/28（不抛异常），平年起算不受影响，无固定期限没有到期日。"""
+    assert service.compute_end_date(date(2024, 2, 29), LaborContract.TERM_FIXED_3Y, 3) == date(2027, 2, 28)
+    assert service.compute_end_date(date(2024, 2, 29), LaborContract.TERM_FIXED_6Y, 6) == date(2030, 2, 28)
+    assert service.compute_end_date(date(2025, 3, 1), LaborContract.TERM_FIXED_3Y, 3) == date(2028, 3, 1)
+    assert service.compute_end_date(date(2026, 1, 1), LaborContract.TERM_OPEN, None) is None
+
+
 @pytest.mark.asyncio
-async def test_update_rewrites_contract_and_renames_archived_scan(client, db_session):
+async def test_update_rejects_bad_period_via_api(client: AsyncClient, db_session: AsyncSession) -> None:
+    """编辑接口与录入同口径校验期限：到期日不晚于起始日被 400 拒下，合同原值一点不动。"""
+    owner = await fx.employee(db_session)
+    contract = await service.create_contract(
+        db_session, employee_number=owner.employee_number,
+        start_date=date(2024, 1, 15), end_date=date(2027, 1, 14),
+    )
+    res = await client.put(f"{API}/labor-contracts/{contract.id}", json={
+        "seq_no": 1, "start_date": "2026-06-01", "end_date": "2026-06-01",
+        "sign_date": None, "position": None, "remark": None,
+    })
+    assert res.status_code == 400, res.text
+    assert "到期日应晚于起始日" in res.json()["message"]
+
+    refreshed = await repo.get(db_session, contract.id)
+    assert refreshed is not None
+    assert (refreshed.start_date, refreshed.end_date) == (date(2024, 1, 15), date(2027, 1, 14))
+    assert (refreshed.term_type, refreshed.term_years) == ("fixed_3y", 3)  # 被拒的提交没留下半截修改
+
+
+@pytest.mark.asyncio
+async def test_update_rewrites_contract_and_renames_archived_scan(client: AsyncClient, db_session: AsyncSession) -> None:
     """编辑以本次提交为准；改了次数或起止日期后，已归档扫描件的展示名跟着改；次数撞车被拒。"""
     owner = await fx.employee(db_session)
     contract = await service.create_contract(
@@ -125,7 +156,7 @@ async def test_update_rewrites_contract_and_renames_archived_scan(client, db_ses
 
 
 @pytest.mark.asyncio
-async def test_delete_soft_deletes_contract_and_its_scans(client, db_session):
+async def test_delete_soft_deletes_contract_and_its_scans(client: AsyncClient, db_session: AsyncSession) -> None:
     """录错的合同可以删：合同行与扫描件版本一起软删（存储文件保留可找回），腾出的次数可以重新录入。"""
     owner = await fx.employee(db_session)
     contract = await service.create_contract(
@@ -170,7 +201,7 @@ async def test_delete_soft_deletes_contract_and_its_scans(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_list_marks_latest_contract_and_filters_expiring(client, db_session):
+async def test_list_marks_latest_contract_and_filters_expiring(client: AsyncClient, db_session: AsyncSession) -> None:
     """档案按人归拢、最新一份在前；「到期」只看每人最新的一份合同——旧合同到期日再近也不算到期。"""
     owner = await fx.employee(db_session)
     soon = date.today() + timedelta(days=10)
@@ -210,7 +241,7 @@ async def test_list_marks_latest_contract_and_filters_expiring(client, db_sessio
 
 
 @pytest.mark.asyncio
-async def test_detail_returns_history_and_capabilities(client, db_session):
+async def test_detail_returns_history_and_capabilities(client: AsyncClient, db_session: AsyncSession) -> None:
     """合同详情带同一员工的历次合同、是否最新一份、归档能力；没有流转状态和通知记录。"""
     owner = await fx.employee(db_session)
     first = await fx.contract(db_session, owner, seq_no=1)

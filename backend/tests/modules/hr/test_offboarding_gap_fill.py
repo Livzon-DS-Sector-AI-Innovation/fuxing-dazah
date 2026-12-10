@@ -9,20 +9,24 @@
 
 import json
 from datetime import date, timedelta
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import Request
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.hr.employee_sync import service as sync_service
-from app.modules.hr.models import DepartureRecord, OnboardingRecord
+from app.modules.hr.models import DepartureRecord, Employee, OnboardingRecord
 from app.modules.hr.offboarding import approval, clearance, service
 from app.modules.hr.offboarding import certificate as cert_gen
 from app.modules.hr.offboarding import repository as repo
 from app.modules.hr.offboarding import settings as offboarding_settings
 from app.modules.hr.offboarding.ledger import query as ledger_query
 from app.modules.hr.offboarding.models import OffboardingCase
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _ALL_HR_PERMS, _rand
 from tests.modules.hr.test_offboarding_case import (  # noqa: F401 — 夹具随导入在本模块生效
     FEISHU_DEFINITION,
@@ -30,6 +34,7 @@ from tests.modules.hr.test_offboarding_case import (  # noqa: F401 — 夹具随
     _create_case,
     _make_employee,
     _no_real_feishu_approval,
+    _reload_case,
     _set_settings,
     _to_cert_issuing,
     _to_clearing,
@@ -49,7 +54,7 @@ async def _to_signed(db: AsyncSession, case: OffboardingCase) -> OffboardingCase
 # 交接人 / 部门办事员
 # ═════════════════════
 
-async def test_record_handover_keeps_names_on_case(db_session: AsyncSession):
+async def test_record_handover_keeps_names_on_case(db_session: AsyncSession) -> None:
     """部门审批后转办交接人与部门办事员：清退阶段登记，取消后不可再改。"""
     case = await _to_clearing(db_session, await _create_case(
         db_session, await _make_employee(db_session),
@@ -68,7 +73,7 @@ async def test_record_handover_keeps_names_on_case(db_session: AsyncSession):
 # 从台账行发起办理 + 离职台账以飞书表为准
 # ═══════════════════════════════════════════════════════════════
 
-def _ledger_row(employee, *, days_ahead: int, synced: bool = True) -> DepartureRecord:
+def _ledger_row(employee: Employee, *, days_ahead: int, synced: bool = True) -> DepartureRecord:
     return DepartureRecord(
         name=employee.name, employee_number=employee.employee_number,
         department=employee.department, position="操作工",
@@ -80,7 +85,7 @@ def _ledger_row(employee, *, days_ahead: int, synced: bool = True) -> DepartureR
 
 async def test_create_case_from_ledger_row_takes_date_and_type_from_feishu(
     db_session: AsyncSession,
-):
+) -> None:
     """从台账行发起：离职日期与类型取台账（飞书表）的值，不取弹窗里手填的值。"""
     employee = await _make_employee(db_session)
     record = _ledger_row(employee, days_ahead=25)
@@ -99,15 +104,17 @@ async def test_create_case_from_ledger_row_takes_date_and_type_from_feishu(
 
 async def test_feishu_synced_ledger_rows_cannot_be_edited_in_platform(
     db_session: AsyncSession,
-):
+) -> None:
     """台账行来自飞书同步：离职日期 / 类型以飞书表为准，平台不改（改了也会被整点同步改回）。"""
     employee = await _make_employee(db_session)
     record = _ledger_row(employee, days_ahead=25)
     db_session.add(record)
     await db_session.flush()
+    record_date = record.offboarding_date
+    assert record_date is not None
     case = await service.create_case(
         db_session, employee_id=employee.id,
-        offboarding_date=record.offboarding_date, departure_record_id=record.id,
+        offboarding_date=record_date, departure_record_id=record.id,
     )
 
     with pytest.raises(AppException) as exc:
@@ -120,33 +127,37 @@ async def test_feishu_synced_ledger_rows_cannot_be_edited_in_platform(
     assert case.reason == "家庭原因"
 
 
-async def test_platform_owned_ledger_rows_stay_editable(db_session: AsyncSession):
+async def test_platform_owned_ledger_rows_stay_editable(db_session: AsyncSession) -> None:
     """不是飞书同步来的台账行（平台自己建的）：离职日期照常可改。"""
     employee = await _make_employee(db_session)
     record = _ledger_row(employee, days_ahead=25, synced=False)
     db_session.add(record)
     await db_session.flush()
+    record_date = record.offboarding_date
+    assert record_date is not None
     case = await service.create_case(
         db_session, employee_id=employee.id,
-        offboarding_date=record.offboarding_date, departure_record_id=record.id,
+        offboarding_date=record_date, departure_record_id=record.id,
     )
-    later = record.offboarding_date + timedelta(days=3)
+    later = record_date + timedelta(days=3)
     case = await service.update_case(db_session, case, offboarding_date=later)
     assert case.offboarding_date == later
 
 
-async def test_open_case_follows_ledger_change_after_feishu_sync(db_session: AsyncSession):
+async def test_open_case_follows_ledger_change_after_feishu_sync(db_session: AsyncSession) -> None:
     """飞书表里改了离职日期：同步后，还在「待发起审批 / 审批中」的办理单跟着改。"""
     employee = await _make_employee(db_session)
     record = _ledger_row(employee, days_ahead=25)
     db_session.add(record)
     await db_session.flush()
+    record_date = record.offboarding_date
+    assert record_date is not None
     case = await service.create_case(
         db_session, employee_id=employee.id,
-        offboarding_date=record.offboarding_date, departure_record_id=record.id,
+        offboarding_date=record_date, departure_record_id=record.id,
     )
 
-    new_date = record.offboarding_date + timedelta(days=10)
+    new_date = record_date + timedelta(days=10)
     stats = await sync_service.EmployeeSyncService(db_session)._reconcile_departures(
         [{"record_id": "recGapFill", "fields": {
             "工号": employee.employee_number, "姓名": employee.name,
@@ -155,7 +166,7 @@ async def test_open_case_follows_ledger_change_after_feishu_sync(db_session: Asy
         [],
     )
     assert stats["cases_followed"] == 1
-    case = await repo.get_case(db_session, case.id)
+    case = await _reload_case(db_session, case)
     # 飞书表的「离职原因」原话进离职原因（会写进证明正文），办结单类型归到五类里的「辞职」
     assert case.offboarding_date == new_date
     assert (case.offboarding_type, case.reason) == ("辞职", "个人原因")
@@ -163,7 +174,7 @@ async def test_open_case_follows_ledger_change_after_feishu_sync(db_session: Asy
 
 async def test_ledger_rows_say_whether_a_case_can_be_started(
     db_session: AsyncSession,
-):
+) -> None:
     """台账行告诉前端：这个人能不能直接发起办理、不能的话为什么。"""
     leaving = await _make_employee(db_session)
     departed = await _make_employee(db_session, status="离职")
@@ -197,7 +208,7 @@ async def test_ledger_rows_say_whether_a_case_can_be_started(
     assert started["startable"] is False and "进行中" in started["start_block_reason"]
 
 
-async def test_ledger_row_can_start_when_employee_was_soft_deleted_by_sync(db_session: AsyncSession):
+async def test_ledger_row_can_start_when_employee_was_soft_deleted_by_sync(db_session: AsyncSession) -> None:
     """人一进飞书离职表就从员工表移走，档案被员工同步软删——只要离职日期还没到，
     仍然可以从台账行发起办理（用软删档案的 id 建单，员工信息取台账行）。"""
     employee = await _make_employee(db_session)
@@ -211,14 +222,16 @@ async def test_ledger_row_can_start_when_employee_was_soft_deleted_by_sync(db_se
     assert row["startable"] is True and row["start_block_reason"] is None
     assert row["employee_id"] == str(employee.id)
 
+    record_date = record.offboarding_date
+    assert record_date is not None
     case = await service.create_case(
         db_session, employee_id=employee.id,
-        offboarding_date=record.offboarding_date, departure_record_id=record.id,
+        offboarding_date=record_date, departure_record_id=record.id,
     )
     assert case.status == OffboardingCase.STATUS_DRAFT and case.employee_id == employee.id
 
 
-async def test_ledger_row_past_departure_date_cannot_start(db_session: AsyncSession):
+async def test_ledger_row_past_departure_date_cannot_start(db_session: AsyncSession) -> None:
     """已经过了离职日期的台账行不能再发起办理；档案已软删的也一样。"""
     alive = await _make_employee(db_session)
     gone = await _make_employee(db_session)
@@ -245,14 +258,14 @@ async def test_ledger_row_past_departure_date_cannot_start(db_session: AsyncSess
 # 证明版式（与公司现行样式一致）
 # ═══════════════════════════════════════════════════════════════
 
-CERT_FIELDS = dict(
+CERT_FIELDS: dict[str, Any] = dict(
     name="曾志某", id_number="350823200002031615", department="提炼技术精进中心",
     position="检测员", entry_date=date(2024, 6, 5), leave_date=date(2026, 7, 1),
     leave_reason="个人原因", issued_on=date(2026, 7, 15),
 )
 
 
-def test_electronic_certificate_matches_company_layout():
+def test_electronic_certificate_matches_company_layout() -> None:
     """电子单张版：Logo+公司名页眉、加粗编号、正文措辞、说明、落款含人力资源部。"""
     html = cert_gen.generate_electronic_html(**CERT_FIELDS)
     assert "丽珠集团福州福兴医药有限公司" in html and "HR-RE-013" in html
@@ -266,7 +279,7 @@ def test_electronic_certificate_matches_company_layout():
     assert "2026年7月15日" in html and "人力资源部" in html
 
 
-def test_paper_certificate_has_two_copies_with_receipt_block():
+def test_paper_certificate_has_two_copies_with_receipt_block() -> None:
     """纸质两联版：同一版式两联，各带员工签收栏。"""
     html = cert_gen.generate_paper_html(**CERT_FIELDS)
     assert html.count("解除劳动关系证明") == 2
@@ -275,13 +288,14 @@ def test_paper_certificate_has_two_copies_with_receipt_block():
     assert "担任提炼技术精进中心/检测员" in html
 
 
-def test_certificate_escapes_field_values():
+def test_certificate_escapes_field_values() -> None:
     """字段值进 HTML 前转义（预览窗与免登签字页都直接进 DOM）。"""
     html = cert_gen.generate_electronic_html(**{**CERT_FIELDS, "name": "<script>x</script>"})
     assert "<script>x</script>" not in html and "&lt;script&gt;x&lt;/script&gt;" in html
 
 
-def test_certificate_pdfs_are_generated_by_both_renderers():
+def test_certificate_pdfs_are_generated_by_both_renderers() -> None:
+    """电子版与纸质版都要能从 HTML 渲出真正的 PDF 文件（签收/送达用的是 PDF，不是网页）。"""
     assert cert_gen.generate_electronic_pdf(**CERT_FIELDS).read()[:4] == b"%PDF"
     assert cert_gen.generate_paper_pdf(**CERT_FIELDS).read()[:4] == b"%PDF"
 
@@ -290,7 +304,7 @@ def test_certificate_pdfs_are_generated_by_both_renderers():
 # 接口层：详情带出联系方式 / 短信模板 / 发起时点；签名图调取；按员工取办理单
 # ═══════════════════════════════════════════════════════════════
 
-async def test_api_detail_brings_contact_prefill_and_stage_hints(client, db_session: AsyncSession):
+async def test_api_detail_brings_contact_prefill_and_stage_hints(client: AsyncClient, db_session: AsyncSession) -> None:
     """详情带出档案手机号与入职台账邮箱（送达不用手填）、短信文案模板、清退建议发起日。"""
     employee = await _make_employee(db_session)
     employee.phone = "13800001234"
@@ -320,8 +334,8 @@ async def test_api_detail_brings_contact_prefill_and_stage_hints(client, db_sess
 
 
 async def test_api_signature_image_is_masked_without_sensitive_permission(
-    client, db_session: AsyncSession, test_user, monkeypatch: pytest.MonkeyPatch,
-):
+    client: AsyncClient, db_session: AsyncSession, test_user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """签名图可随档案调取；没有敏感信息权限时只告知已签，不给图。"""
     case = await _to_signed(db_session, await _create_case(db_session, await _make_employee(db_session)))
 
@@ -330,7 +344,9 @@ async def test_api_signature_image_is_masked_without_sensitive_permission(
     assert masked["signed_at"] and masked["signed_name"]
 
     # 敏感信息权限是路由里直接调函数取的（不走依赖注入），要从取用户、取权限两处底层一起放行
-    async def _current_user(request, db=None, settings=None):
+    async def _current_user(
+        request: Request, db: AsyncSession | None = None, settings: Any = None,
+    ) -> User:
         return test_user
 
     monkeypatch.setattr("app.platform.identity.deps.get_current_user", _current_user)
@@ -357,14 +373,15 @@ REQUIREMENT_ITEMS = {
     "work": ["业务往来", "考勤统计", "劳保用品", "工作服", "岗位技术资料"],
 }
 
-def test_default_clearance_items_cover_every_item_in_requirement():
+def test_default_clearance_items_cover_every_item_in_requirement() -> None:
     """默认清退清单 = 需求列明的四部门 20 项，顺序与需求一致。"""
     assert {key: list(value) for key, value in clearance.DEFAULT_ITEMS.items()} == REQUIREMENT_ITEMS
 
 
 
 
-def test_clearance_items_setting_overrides_default_and_falls_back_on_bad_value():
+def test_clearance_items_setting_overrides_default_and_falls_back_on_bad_value() -> None:
+    """清退清单可在系统配置里覆盖；配置缺失 / 不是 JSON / 清单为空时回落默认——坏配置不能把清退单清空。"""
     key = "hr_offboarding.clearance_items"
     configured = {"finance": ["电脑"], "admin": ["门禁卡"]}
     assert offboarding_settings.clearance_items(
@@ -377,7 +394,7 @@ def test_clearance_items_setting_overrides_default_and_falls_back_on_bad_value()
 
 
 
-async def test_seeded_clearance_list_follows_system_setting(db_session: AsyncSession):
+async def test_seeded_clearance_list_follows_system_setting(db_session: AsyncSession) -> None:
     """系统配置里改了清退清单：进入清退阶段落的默认清单跟着变。"""
     configured = {"finance": ["电脑等电子设备", "U盘"], "hr": ["工资结算至"]}
     await _set_settings(db_session, **{
@@ -398,7 +415,8 @@ async def test_seeded_clearance_list_follows_system_setting(db_session: AsyncSes
 
 
 
-def test_clearance_is_due_two_days_before_departure():
+def test_clearance_is_due_two_days_before_departure() -> None:
+    """清退交接的建议发起时点是离职日前 2 天：之前挂起（defer），到建议日及之后不再挂。"""
     case = OffboardingCase(offboarding_date=date(2026, 12, 10))
     assert clearance.clearance_due_date(case) == date(2026, 12, 8)
     assert clearance.should_defer_clearance(case, today=date(2026, 12, 6)) is True
@@ -412,9 +430,12 @@ def _stub_feishu_clearance(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """清退交接接上飞书（定义可用、负责人可解析），返回被创建的实例 uuid 列表。"""
     created: list[str] = []
 
-    async def fake_create(approval_code, *, initiator_open_id, form, node_approver_open_id_list,
-                          uuid, app_id, app_secret):
-        created.append(uuid)
+    async def fake_create(
+        approval_code: str, *, initiator_open_id: str, form: str,
+        node_approver_open_id_list: list[dict[str, Any]] | None,
+        uuid: str | None, app_id: str | None, app_secret: str | None,
+    ) -> str:
+        created.append(uuid or "")
         return f"INST-{len(created)}"
 
     monkeypatch.setattr(approval, "load_definition", AsyncMock(return_value=FEISHU_DEFINITION))
@@ -427,7 +448,7 @@ def _stub_feishu_clearance(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 async def test_clearance_waits_for_due_date_when_resignation_approved_early(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """离职审批办结时还没到「离职日前 2 天」：不立即发起清退交接，挂起到期由轮询自动发起。"""
     created = _stub_feishu_clearance(monkeypatch)
     await _set_settings(db_session, **{"hr_offboarding.clearance_approval_code_staff": "CODE-C"})
@@ -445,7 +466,7 @@ async def test_clearance_waits_for_due_date_when_resignation_approved_early(
     launched = await approval.initiate_deferred_clearance(db_session, today=due)
     await db_session.flush()
     assert launched == 1 and created == [f"ob-clearance-{case.id}-1"]
-    case = await repo.get_case(db_session, case.id)
+    case = await _reload_case(db_session, case)
     assert case.clearance_instance_code == "INST-1" and case.clearance_pending is False
 
 
@@ -453,7 +474,7 @@ async def test_clearance_waits_for_due_date_when_resignation_approved_early(
 
 async def test_clearance_starts_immediately_once_due_date_reached(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """到了建议发起日（距离职日 ≤ 2 天）：登记审批办结时直接发起清退交接，不挂起。"""
     created = _stub_feishu_clearance(monkeypatch)
     await _set_settings(db_session, **{"hr_offboarding.clearance_approval_code_staff": "CODE-C"})
@@ -469,7 +490,7 @@ async def test_clearance_starts_immediately_once_due_date_reached(
 
 async def test_hr_can_start_clearance_early_by_hand(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
-):
+) -> None:
     """没到建议发起日但情况需要提前办：HR 可手动发起清退交接，挂起标记随之清除。"""
     created = _stub_feishu_clearance(monkeypatch)
     await _set_settings(db_session, **{"hr_offboarding.clearance_approval_code_staff": "CODE-C"})
@@ -487,7 +508,7 @@ async def test_hr_can_start_clearance_early_by_hand(
 
 async def test_submit_clearance_without_feishu_definition_tells_hr_to_register(
     db_session: AsyncSession,
-):
+) -> None:
     """没接飞书清退审批：没有可发起的实例，提示直接登记各部门清退情况。"""
     case = await _to_clearing(db_session, await _create_case(
         db_session, await _make_employee(db_session),
@@ -507,6 +528,7 @@ async def test_submit_clearance_without_feishu_definition_tells_hr_to_register(
 ])
 
 
-def test_director_track_means_m5_and_above(level: str | None, track: str):
+def test_director_track_means_m5_and_above(level: str | None, track: str) -> None:
+    """审批轨按职级划分：M5 及以上走总监级审批，M4 及以下（含空值/无职级）走普通员工轨。"""
     assert offboarding_settings.resolve_track({}, level) == track
 

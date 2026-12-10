@@ -8,38 +8,20 @@ import uuid
 from datetime import date
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundException
+from app.modules.hr.models import DepartureRecord
 from app.modules.hr.schemas import (
     DepartureRecordCreate,
     DepartureRecordUpdate,
-    EmployeeCreate,
 )
 from app.modules.hr.service import DepartureRecordService, EmployeeService
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.support import make_employee as _make_employee
 
 # ── 辅助函数 ──
-
-async def _make_employee(
-    db: AsyncSession,
-    *,
-    employee_number: str | None = None,
-    name: str = "测试员工",
-    department: str = "测试部",
-    position: str = "工程师",
-) -> object:
-    """经 service 创建一个在职员工并返回。"""
-    svc = EmployeeService(db)
-    data = EmployeeCreate(
-        employee_number=employee_number or _rand("EMP"),
-        name=name,
-        department=department,
-        position=position,
-        hire_date=date.today(),
-    )
-    return await svc.create_employee(data)
-
 
 async def _make_departure_record(
     db: AsyncSession,
@@ -48,7 +30,7 @@ async def _make_departure_record(
     department: str = "测试部",
     position: str = "工程师",
     offboarding_type: str = "辞职",
-) -> object:
+) -> DepartureRecord:
     """经 service 创建一个离职台账记录并返回。"""
     svc = DepartureRecordService(db)
     data = DepartureRecordCreate(
@@ -65,7 +47,7 @@ async def _make_departure_record(
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_create_departure_record(db_session: AsyncSession):
+async def test_create_departure_record(db_session: AsyncSession) -> None:
     """正常创建离职台账记录。"""
     record = await _make_departure_record(db_session, name="台账员工A")
     assert record.id is not None
@@ -74,7 +56,7 @@ async def test_create_departure_record(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_create_departure_record_sets_employee_status(db_session: AsyncSession):
+async def test_create_departure_record_sets_employee_status(db_session: AsyncSession) -> None:
     """已有匹配员工时，创建离职台账后自动将员工状态设为'离职'。"""
     dept_name = _rand("DEPT")
     emp = await _make_employee(db_session, name="匹配员工", department=dept_name, position="操作工")
@@ -88,7 +70,7 @@ async def test_create_departure_record_sets_employee_status(db_session: AsyncSes
 
 
 @pytest.mark.asyncio
-async def test_create_departure_record_no_matching_employee(db_session: AsyncSession):
+async def test_create_departure_record_no_matching_employee(db_session: AsyncSession) -> None:
     """无匹配员工时，创建离职台账不抛异常（仅跳过状态更新）。"""
     record = await _make_departure_record(
         db_session, name="不存在的员工", department="不存在部门", position="无"
@@ -101,7 +83,7 @@ async def test_create_departure_record_no_matching_employee(db_session: AsyncSes
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_get_departure_record(db_session: AsyncSession):
+async def test_get_departure_record(db_session: AsyncSession) -> None:
     """按 ID 查询离职台账记录。"""
     record = await _make_departure_record(db_session)
     svc = DepartureRecordService(db_session)
@@ -111,7 +93,7 @@ async def test_get_departure_record(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_get_departure_record_not_found_raises(db_session: AsyncSession):
+async def test_get_departure_record_not_found_raises(db_session: AsyncSession) -> None:
     """查询不存在的离职台账记录应抛 NotFoundException。"""
     svc = DepartureRecordService(db_session)
     with pytest.raises(NotFoundException):
@@ -119,7 +101,7 @@ async def test_get_departure_record_not_found_raises(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_list_departure_records(db_session: AsyncSession):
+async def test_list_departure_records(db_session: AsyncSession) -> None:
     """列表查询可按部门过滤。"""
     dept_name = _rand("台账部")
     svc = DepartureRecordService(db_session)
@@ -136,7 +118,7 @@ async def test_list_departure_records(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_update_departure_record(db_session: AsyncSession):
+async def test_update_departure_record(db_session: AsyncSession) -> None:
     """正常更新离职台账的离职类型。"""
     record = await _make_departure_record(db_session, offboarding_type="辞职")
     svc = DepartureRecordService(db_session)
@@ -146,7 +128,7 @@ async def test_update_departure_record(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_update_nonexistent_departure_record_raises(db_session: AsyncSession):
+async def test_update_nonexistent_departure_record_raises(db_session: AsyncSession) -> None:
     """更新不存在的离职台账记录应抛 NotFoundException。"""
     svc = DepartureRecordService(db_session)
     with pytest.raises(NotFoundException):
@@ -158,7 +140,7 @@ async def test_update_nonexistent_departure_record_raises(db_session: AsyncSessi
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_delete_departure_record(db_session: AsyncSession):
+async def test_delete_departure_record(db_session: AsyncSession) -> None:
     """删除后查询应抛 NotFoundException。"""
     record = await _make_departure_record(db_session)
     svc = DepartureRecordService(db_session)
@@ -168,7 +150,7 @@ async def test_delete_departure_record(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_delete_departure_record_restores_employee_status(db_session: AsyncSession):
+async def test_delete_departure_record_restores_employee_status(db_session: AsyncSession) -> None:
     """删除离职台账后，匹配员工的状态应从'离职'恢复为'在职'。"""
     dept = _rand("RESTORE")
     emp = await _make_employee(db_session, name="恢复状态员工", department=dept, position="操作工")
@@ -190,7 +172,7 @@ async def test_delete_departure_record_restores_employee_status(db_session: Asyn
 
 
 @pytest.mark.asyncio
-async def test_delete_departure_record_restores_onboarding_is_employed(db_session: AsyncSession):
+async def test_delete_departure_record_restores_onboarding_is_employed(db_session: AsyncSession) -> None:
     """删除离职台账后，入职台账的 is_employed 应从'否'恢复为'是'。"""
     from sqlalchemy import select as sel
 
@@ -226,16 +208,32 @@ async def test_delete_departure_record_restores_onboarding_is_employed(db_sessio
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_get_departure_records(client):
-    """GET /api/v1/hr/departure-records 返回 200。"""
-    resp = await client.get("/api/v1/hr/departure-records")
+async def test_api_get_departure_records(db_session: AsyncSession, client: AsyncClient) -> None:
+    """GET /api/v1/hr/departure-records 返回 200：按唯一姓名关键词过滤能命中刚创建的
+    离职台账行，行内字段与录入一致。"""
+    from app.modules.hr.models import DepartureRecord
+
+    dept = _rand("DPAPI")
+    name = _rand("离职API")
+    db_session.add(DepartureRecord(
+        name=name, employee_number=_rand("DPNO"), department=dept,
+        position="操作工", offboarding_date=date(2026, 5, 20), offboarding_type="辞职",
+    ))
+    await db_session.flush()
+
+    resp = await client.get("/api/v1/hr/departure-records", params={"keyword": name})
     assert resp.status_code == 200
     body = resp.json()
-    assert "data" in body
+    assert body["meta"]["total"] == 1
+    assert len(body["data"]) == 1
+    row = body["data"][0]
+    assert row["name"] == name
+    assert row["department"] == dept
+    assert row["offboarding_type"] == "辞职"
 
 
 @pytest.mark.asyncio
-async def test_api_create_and_get_departure_record(client):
+async def test_api_create_and_get_departure_record(client: AsyncClient) -> None:
     """POST 创建离职台账→GET 详情验证。"""
     dept_name = _rand("API台账部")
     resp = await client.post("/api/v1/hr/departure-records", json={
@@ -252,7 +250,7 @@ async def test_api_create_and_get_departure_record(client):
 
 
 @pytest.mark.asyncio
-async def test_api_delete_departure_record(client):
+async def test_api_delete_departure_record(client: AsyncClient) -> None:
     """DELETE 离职台账后 GET 返回 404。"""
     dept_name = _rand("DEL台账部")
     resp = await client.post("/api/v1/hr/departure-records", json={
@@ -272,7 +270,7 @@ async def test_api_delete_departure_record(client):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_departure_filter_options(client):
+async def test_api_departure_filter_options(client: AsyncClient) -> None:
     """filter-options 聚合部门/离职类型现有取值，跟随数据而非硬编码枚举。"""
     dept = _rand("选项台账部")
     resp = await client.post("/api/v1/hr/departure-records", json={
@@ -294,7 +292,7 @@ async def test_api_departure_filter_options(client):
 
 
 @pytest.mark.asyncio
-async def test_api_list_departure_records_dropdown_filter(client):
+async def test_api_list_departure_records_dropdown_filter(client: AsyncClient) -> None:
     """部门/离职类型下拉筛选：精确匹配（服务端过滤，全量数据范围）。"""
     dept = _rand("下拉台账部")
     await client.post("/api/v1/hr/departure-records", json={

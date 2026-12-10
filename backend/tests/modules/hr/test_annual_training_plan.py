@@ -5,11 +5,14 @@
 """
 
 import uuid
+from typing import Any
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import DuplicateException, NotFoundException
+from app.modules.hr.models import AnnualTrainingPlan
 from app.modules.hr.schemas import AnnualTrainingPlanCreate, AnnualTrainingPlanUpdate
 from app.modules.hr.service import AnnualTrainingPlanService
 from tests.modules.hr.conftest import _rand
@@ -21,7 +24,7 @@ async def _make_plan(
     *,
     year: int = 2025,
     department: str | None = None,
-) -> object:
+) -> AnnualTrainingPlan:
     """经 service 创建一个年度培训计划并返回。"""
     svc = AnnualTrainingPlanService(db)
     data = AnnualTrainingPlanCreate(
@@ -36,7 +39,7 @@ async def _make_plan(
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_create_annual_training_plan(db_session: AsyncSession):
+async def test_create_annual_training_plan(db_session: AsyncSession) -> None:
     """正常创建年度培训计划，默认状态为草稿。"""
     plan = await _make_plan(db_session, year=2025, department="生产部")
     assert plan.id is not None
@@ -46,7 +49,7 @@ async def test_create_annual_training_plan(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_create_plan_duplicate_year_department_raises(db_session: AsyncSession):
+async def test_create_plan_duplicate_year_department_raises(db_session: AsyncSession) -> None:
     """同年+同部门重复创建应抛 DuplicateException。"""
     dept = _rand("DEPT")
     await _make_plan(db_session, year=2025, department=dept)
@@ -59,7 +62,7 @@ async def test_create_plan_duplicate_year_department_raises(db_session: AsyncSes
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_get_annual_training_plan(db_session: AsyncSession):
+async def test_get_annual_training_plan(db_session: AsyncSession) -> None:
     """按 ID 查询年度培训计划。"""
     plan = await _make_plan(db_session, year=2024, department="质量部")
     svc = AnnualTrainingPlanService(db_session)
@@ -69,7 +72,7 @@ async def test_get_annual_training_plan(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_get_plan_not_found_raises(db_session: AsyncSession):
+async def test_get_plan_not_found_raises(db_session: AsyncSession) -> None:
     """查询不存在的年度培训计划应抛 NotFoundException。"""
     svc = AnnualTrainingPlanService(db_session)
     with pytest.raises(NotFoundException):
@@ -77,7 +80,7 @@ async def test_get_plan_not_found_raises(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_list_plans_by_year(db_session: AsyncSession):
+async def test_list_plans_by_year(db_session: AsyncSession) -> None:
     """按年份过滤年度培训计划。"""
     svc = AnnualTrainingPlanService(db_session)
     plan = await _make_plan(db_session, year=2026, department=_rand("YEAR"))
@@ -89,7 +92,7 @@ async def test_list_plans_by_year(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_list_plans_by_department(db_session: AsyncSession):
+async def test_list_plans_by_department(db_session: AsyncSession) -> None:
     """按部门过滤年度培训计划。"""
     dept = _rand("DEPT")
     svc = AnnualTrainingPlanService(db_session)
@@ -106,7 +109,7 @@ async def test_list_plans_by_department(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_update_annual_training_plan(db_session: AsyncSession):
+async def test_update_annual_training_plan(db_session: AsyncSession) -> None:
     """正常更新年度培训计划状态。"""
     plan = await _make_plan(db_session, year=2025, department="设备部")
     svc = AnnualTrainingPlanService(db_session)
@@ -116,7 +119,7 @@ async def test_update_annual_training_plan(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_update_nonexistent_plan_raises(db_session: AsyncSession):
+async def test_update_nonexistent_plan_raises(db_session: AsyncSession) -> None:
     """更新不存在的年度培训计划应抛 NotFoundException。"""
     svc = AnnualTrainingPlanService(db_session)
     with pytest.raises(NotFoundException):
@@ -128,7 +131,7 @@ async def test_update_nonexistent_plan_raises(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_delete_annual_training_plan(db_session: AsyncSession):
+async def test_delete_annual_training_plan(db_session: AsyncSession) -> None:
     """删除后查询应抛 NotFoundException。"""
     plan = await _make_plan(db_session, year=2025, department=_rand("DEL"))
     svc = AnnualTrainingPlanService(db_session)
@@ -142,7 +145,7 @@ async def test_delete_annual_training_plan(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_get_annual_training_plans(client):
+async def test_api_get_annual_training_plans(client: AsyncClient) -> None:
     """GET /api/v1/hr/annual-training-plans 返回 200。"""
     resp = await client.get("/api/v1/hr/annual-training-plans")
     assert resp.status_code == 200
@@ -151,7 +154,7 @@ async def test_api_get_annual_training_plans(client):
 
 
 @pytest.mark.asyncio
-async def test_api_create_and_get_annual_training_plan(client):
+async def test_api_create_and_get_annual_training_plan(client: AsyncClient) -> None:
     """POST 创建年度培训计划→GET 详情验证。"""
     dept = _rand("APIPLAN")
     resp = await client.post("/api/v1/hr/annual-training-plans", json={
@@ -167,7 +170,7 @@ async def test_api_create_and_get_annual_training_plan(client):
 
 
 @pytest.mark.asyncio
-async def test_api_delete_annual_training_plan(client):
+async def test_api_delete_annual_training_plan(client: AsyncClient) -> None:
     """DELETE 年度培训计划后 GET 返回 404。"""
     dept = _rand("DELPLAN")
     resp = await client.post("/api/v1/hr/annual-training-plans", json={
@@ -193,6 +196,7 @@ def _plan_xlsx(rows: list[tuple[str, str, str]]) -> bytes:
 
     wb = Workbook()
     ws = wb.active
+    assert ws is not None
     ws.append(["年度", "部门", "培训内容及使用教材"])
     for row in rows:
         ws.append(list(row))
@@ -202,7 +206,7 @@ def _plan_xlsx(rows: list[tuple[str, str, str]]) -> bytes:
 
 
 @pytest.mark.asyncio
-async def test_upload_annual_plan_imports_all_when_unrestricted(db_session: AsyncSession):
+async def test_upload_annual_plan_imports_all_when_unrestricted(db_session: AsyncSession) -> None:
     """不受限（allowed_departments=None）导入全部部门行。"""
     from sqlalchemy import func, select
 
@@ -225,7 +229,7 @@ async def test_upload_annual_plan_imports_all_when_unrestricted(db_session: Asyn
 
 
 @pytest.mark.asyncio
-async def test_upload_annual_plan_filters_unauthorized_departments(db_session: AsyncSession):
+async def test_upload_annual_plan_filters_unauthorized_departments(db_session: AsyncSession) -> None:
     """受限用户：授权部门 + 厂级行导入，越权部门行计入 errors 跳过。"""
     from sqlalchemy import func, select
 
@@ -265,7 +269,7 @@ async def test_upload_annual_plan_filters_unauthorized_departments(db_session: A
 _FACTORY_TEST_YEAR = 2097
 
 
-def _plan_xlsx_hr_format(rows: list[tuple]) -> bytes:
+def _plan_xlsx_hr_format(rows: list[tuple[Any, ...]]) -> bytes:
     """按人事年度计划总表的列式构造 Excel：年度 / 体现部门 / 部门（主办）/ 培训内容 / 培训对象 / 培训时间。"""
     from io import BytesIO
 
@@ -273,6 +277,7 @@ def _plan_xlsx_hr_format(rows: list[tuple]) -> bytes:
 
     wb = Workbook()
     ws = wb.active
+    assert ws is not None
     ws.append(["年度", "体现部门", "部门", "培训内容", "培训对象", "培训时间"])
     for row in rows:
         ws.append(list(row))
@@ -281,7 +286,7 @@ def _plan_xlsx_hr_format(rows: list[tuple]) -> bytes:
     return buf.getvalue()
 
 
-async def _plan_items(db: AsyncSession, year: int, department: str) -> list:
+async def _plan_items(db: AsyncSession, year: int, department: str) -> list[Any]:
     """某年度某部门计划下的全部明细（计划不存在时为空）。"""
     from sqlalchemy import select
 
@@ -319,7 +324,7 @@ async def _plan_items(db: AsyncSession, year: int, department: str) -> list:
         (["人力资源部"], None, False),
     ],
 )
-def test_is_factory_level_row(departments: list[str], audience: str | None, expected: bool):
+def test_is_factory_level_row(departments: list[str], audience: str | None, expected: bool) -> None:
     """厂级判定口径：部门列含「厂级」，或培训对象以 公司/全公司/全厂/全体/全员 开头；带部门名的「XX部全员」不算。"""
     from app.modules.hr.service import EmployeeService
 
@@ -327,7 +332,7 @@ def test_is_factory_level_row(departments: list[str], audience: str | None, expe
 
 
 @pytest.mark.asyncio
-async def test_upload_files_factory_rows_into_factory_plan(db_session: AsyncSession):
+async def test_upload_files_factory_rows_into_factory_plan(db_session: AsyncSession) -> None:
     """人事总表里的厂级行（体现部门写厂级、部门写主办部门）归入「厂级」计划，主办部门名下不留。"""
     from app.modules.hr.service import EmployeeService
 
@@ -346,7 +351,7 @@ async def test_upload_files_factory_rows_into_factory_plan(db_session: AsyncSess
 
 
 @pytest.mark.asyncio
-async def test_upload_files_company_wide_audience_into_factory_plan(db_session: AsyncSession):
+async def test_upload_files_company_wide_audience_into_factory_plan(db_session: AsyncSession) -> None:
     """培训对象是公司全员类写法的行，体现部门写的是某个部门，也归入厂级计划。"""
     from app.modules.hr.service import EmployeeService
 
@@ -363,7 +368,7 @@ async def test_upload_files_company_wide_audience_into_factory_plan(db_session: 
 
 @pytest.mark.parametrize("audience", ["部门全体员工", "仓储部全员", "提炼工程二部全体员工", "发酵工程一部全员", "部门员工"])
 @pytest.mark.asyncio
-async def test_upload_keeps_department_wide_rows_in_department_plan(db_session: AsyncSession, audience: str):
+async def test_upload_keeps_department_wide_rows_in_department_plan(db_session: AsyncSession, audience: str) -> None:
     """带部门名的「XX部全员 / 部门全体员工」是部门级培训，不能因为带「全员」「全体」被误归厂级。"""
     from app.modules.hr.service import EmployeeService
 
@@ -378,7 +383,7 @@ async def test_upload_keeps_department_wide_rows_in_department_plan(db_session: 
 
 
 @pytest.mark.asyncio
-async def test_upload_reupload_moves_row_misfiled_under_organizer(db_session: AsyncSession):
+async def test_upload_reupload_moves_row_misfiled_under_organizer(db_session: AsyncSession) -> None:
     """归类规则上线前按主办部门归错过的厂级行，重传时那一条挪进厂级计划——还是同一条明细，不另起新行。"""
     from app.modules.hr.models import AnnualTrainingPlanItem
     from app.modules.hr.service import AnnualTrainingPlanService, EmployeeService
@@ -408,7 +413,7 @@ async def test_upload_reupload_moves_row_misfiled_under_organizer(db_session: As
 
 
 @pytest.mark.asyncio
-async def test_upload_reupload_leaves_lookalike_row_in_organizer_plan(db_session: AsyncSession):
+async def test_upload_reupload_leaves_lookalike_row_in_organizer_plan(db_session: AsyncSession) -> None:
     """主办部门计划下只是内容、月份相同而培训对象不同的明细，不是那条归错的厂级行——留在原处，厂级另起新行。"""
     from app.modules.hr.models import AnnualTrainingPlanItem
     from app.modules.hr.service import AnnualTrainingPlanService, EmployeeService
@@ -436,7 +441,7 @@ async def test_upload_reupload_leaves_lookalike_row_in_organizer_plan(db_session
 
 
 @pytest.mark.asyncio
-async def test_upload_factory_row_scope_follows_organizer_department(db_session: AsyncSession):
+async def test_upload_factory_row_scope_follows_organizer_department(db_session: AsyncSession) -> None:
     """受限用户传厂级行仍按「部门」列（主办部门）判数据范围：本部门主办的进厂级，别的部门主办的跳过。"""
     from app.modules.hr.service import EmployeeService
 
@@ -455,7 +460,7 @@ async def test_upload_factory_row_scope_follows_organizer_department(db_session:
 
 
 @pytest.mark.asyncio
-async def test_api_upload_message_reports_factory_rows(client):
+async def test_api_upload_message_reports_factory_rows(client: AsyncClient) -> None:
     """上传结果提示里写明归入厂级的条数，上传的人不用进厂级计划核对也知道厂级行被识别了。"""
     resp = await client.post(
         "/api/v1/hr/annual-training-plans/upload",

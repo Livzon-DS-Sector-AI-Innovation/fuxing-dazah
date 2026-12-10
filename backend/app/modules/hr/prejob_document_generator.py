@@ -6,13 +6,16 @@ from io import BytesIO
 from typing import Any
 
 from docx import Document
+from docx.document import Document as DocumentObject
 from docx.oxml.ns import qn
+from docx.table import _Cell, _Row
+from docx.text.paragraph import Paragraph
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 
-def _replace_in_paragraph(paragraph, mapping: dict[str, str]) -> None:
+def _replace_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]) -> None:
     """Replace placeholders in a paragraph, handling markers split across runs."""
     full_text = paragraph.text
     for ph, val in mapping.items():
@@ -25,13 +28,13 @@ def _replace_in_paragraph(paragraph, mapping: dict[str, str]) -> None:
             paragraph.runs[0].text = full_text
 
 
-def _replace_in_cell(cell, mapping: dict[str, str]) -> None:
+def _replace_in_cell(cell: _Cell, mapping: dict[str, str]) -> None:
     """Replace placeholders in all paragraphs of a cell."""
     for paragraph in cell.paragraphs:
         _replace_in_paragraph(paragraph, mapping)
 
 
-def _cleanup_markers(doc: Document) -> None:
+def _cleanup_markers(doc: DocumentObject) -> None:
     """Remove template loop markers from all paragraphs."""
     markers = [
         "{#岗位异动培训}", "{/岗位异动培训}",
@@ -77,7 +80,7 @@ def generate_prejob_training_plan(
     raw = template_bytes or find_hr_template_bytes("prejob_plan")
     doc = Document(BytesIO(raw))
 
-    def s(val) -> str:
+    def s(val: Any) -> str:
         """文档里的文本值；日期写 2026.12.01，其余原样。"""
         if isinstance(val, date):
             return format_doc_date(val)
@@ -118,11 +121,11 @@ def generate_prejob_training_plan(
     return buffer
 
 
-def _fill_training_table(doc: Document, items: list[dict[str, str]]) -> None:
+def _fill_training_table(doc: DocumentObject, items: list[dict[str, str]]) -> None:
     """Populate Table 1 with training content rows."""
     table = doc.tables[1]
 
-    template_row = None
+    template_row: _Row | None = None
     for row in table.rows:
         row_text = "".join(c.text for c in row.cells)
         if "{#培训内容}" in row_text or "{培训类别}" in row_text:
@@ -135,11 +138,11 @@ def _fill_training_table(doc: Document, items: list[dict[str, str]]) -> None:
 
     # 扫描模板行，按原始文本内容定位每个字段的 XML cell 索引
     xml_cells = template_row._tr.findall(qn('w:tc'))
-    idx_cell = None          # {$index+1}
-    category_cell = None     # {培训类别}（合并单元格首格）
-    date_cell = None         # 空单元格（计划完成期限）
-    trainer_cell = None      # {培训师}（合并单元格首格）
-    method_cell = None       # {培训方式}
+    idx_cell: int | None = None          # {$index+1}
+    category_cell: int | None = None     # {培训类别}（合并单元格首格）
+    date_cell: int | None = None         # 空单元格（计划完成期限）
+    trainer_cell: int | None = None      # {培训师}（合并单元格首格）
+    method_cell: int | None = None       # {培训方式}
 
     for ci, tc in enumerate(xml_cells):
         p_text = "".join(t.text or "" for t in tc.iter(qn('w:t')))
@@ -161,7 +164,7 @@ def _fill_training_table(doc: Document, items: list[dict[str, str]]) -> None:
                 date_cell = ci
                 break
 
-    def _set_cell_text(xml_cell, value: str) -> None:
+    def _set_cell_text(xml_cell: Any, value: str) -> None:
         for p_elem in xml_cell.findall(qn('w:p')):
             xml_cell.remove(p_elem)
         new_p = OxmlElement('w:p')

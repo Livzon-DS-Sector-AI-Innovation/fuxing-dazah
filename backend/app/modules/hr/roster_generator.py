@@ -2,16 +2,18 @@
 
 import re
 from copy import deepcopy
+from datetime import date
 from io import BytesIO
 
 from docx import Document
+from docx.document import Document as DocumentObject
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 
 def generate_roster_sync(
-    employees: list[tuple],
+    employees: list[tuple[str | None, str | None, str | None, str | None, date | str | None, str | None]],
     department: str | None = None,
     template_bytes: bytes | None = None,
 ) -> BytesIO:
@@ -85,7 +87,7 @@ def generate_roster_sync(
     return _save(doc)
 
 
-def _save(doc: Document) -> BytesIO:
+def _save(doc: DocumentObject) -> BytesIO:
     buf = BytesIO()
     doc.save(buf)
     buf.seek(0)

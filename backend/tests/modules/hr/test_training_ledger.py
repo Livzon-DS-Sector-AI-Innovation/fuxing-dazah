@@ -8,9 +8,11 @@ import uuid
 from datetime import date
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundException
+from app.modules.hr.models import TrainingLedger
 from app.modules.hr.schemas import TrainingLedgerCreate, TrainingLedgerUpdate
 from app.modules.hr.service import TrainingLedgerService
 from tests.modules.hr.conftest import _rand
@@ -23,7 +25,7 @@ async def _make_training_ledger(
     employee_number: str | None = None,
     training_date: date | None = None,
     training_subject: str = "安全生产培训",
-) -> object:
+) -> TrainingLedger:
     """经 service 创建一个培训台账记录并返回。"""
     svc = TrainingLedgerService(db)
     data = TrainingLedgerCreate(
@@ -39,7 +41,7 @@ async def _make_training_ledger(
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_create_training_ledger(db_session: AsyncSession):
+async def test_create_training_ledger(db_session: AsyncSession) -> None:
     """正常创建培训台账记录，默认来源为 manual。"""
     record = await _make_training_ledger(db_session, training_subject="GMP培训")
     assert record.id is not None
@@ -48,7 +50,7 @@ async def test_create_training_ledger(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_create_training_ledger_deduplication(db_session: AsyncSession):
+async def test_create_training_ledger_deduplication(db_session: AsyncSession) -> None:
     """同员工+同日期+同主题重复创建应返回已有记录（去重）。"""
     emp_no = _rand("DEDUP")
     train_date = date.today()
@@ -69,7 +71,7 @@ async def test_create_training_ledger_deduplication(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_get_training_ledger(db_session: AsyncSession):
+async def test_get_training_ledger(db_session: AsyncSession) -> None:
     """按 ID 查询培训台账记录。"""
     record = await _make_training_ledger(db_session)
     svc = TrainingLedgerService(db_session)
@@ -79,7 +81,7 @@ async def test_get_training_ledger(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_get_training_ledger_not_found_raises(db_session: AsyncSession):
+async def test_get_training_ledger_not_found_raises(db_session: AsyncSession) -> None:
     """查询不存在的培训台账记录应抛 NotFoundException。"""
     svc = TrainingLedgerService(db_session)
     with pytest.raises(NotFoundException):
@@ -87,7 +89,7 @@ async def test_get_training_ledger_not_found_raises(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_list_training_ledgers_by_employee(db_session: AsyncSession):
+async def test_list_training_ledgers_by_employee(db_session: AsyncSession) -> None:
     """按工号过滤培训台账列表。"""
     emp_no = _rand("FILTER")
     svc = TrainingLedgerService(db_session)
@@ -100,7 +102,7 @@ async def test_list_training_ledgers_by_employee(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_list_training_ledgers_by_date_range(db_session: AsyncSession):
+async def test_list_training_ledgers_by_date_range(db_session: AsyncSession) -> None:
     """按日期范围过滤培训台账，返回结果数应大于0。"""
     svc = TrainingLedgerService(db_session)
     today = date.today()
@@ -115,7 +117,7 @@ async def test_list_training_ledgers_by_date_range(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_update_training_ledger(db_session: AsyncSession):
+async def test_update_training_ledger(db_session: AsyncSession) -> None:
     """正常更新培训台账的考核结果。"""
     record = await _make_training_ledger(db_session)
     svc = TrainingLedgerService(db_session)
@@ -125,7 +127,7 @@ async def test_update_training_ledger(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_update_nonexistent_training_ledger_raises(db_session: AsyncSession):
+async def test_update_nonexistent_training_ledger_raises(db_session: AsyncSession) -> None:
     """更新不存在的培训台账应抛 NotFoundException。"""
     svc = TrainingLedgerService(db_session)
     with pytest.raises(NotFoundException):
@@ -137,7 +139,7 @@ async def test_update_nonexistent_training_ledger_raises(db_session: AsyncSessio
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_delete_training_ledger(db_session: AsyncSession):
+async def test_delete_training_ledger(db_session: AsyncSession) -> None:
     """删除后查询应抛 NotFoundException。"""
     record = await _make_training_ledger(db_session)
     svc = TrainingLedgerService(db_session)
@@ -151,7 +153,7 @@ async def test_delete_training_ledger(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_create_from_notification(db_session: AsyncSession):
+async def test_create_from_notification(db_session: AsyncSession) -> None:
     """通过培训通知来源创建台账记录。"""
     svc = TrainingLedgerService(db_session)
     emp_no = _rand("NOTIFY")
@@ -170,7 +172,7 @@ async def test_create_from_notification(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_create_from_notification_deduplication(db_session: AsyncSession):
+async def test_create_from_notification_deduplication(db_session: AsyncSession) -> None:
     """同 source_id 的通知重复创建应返回已有记录。"""
     svc = TrainingLedgerService(db_session)
     emp_no = _rand("NDEDUP")
@@ -194,6 +196,7 @@ async def test_create_from_notification_deduplication(db_session: AsyncSession):
         source_id=source_id,
     )
     assert second is not None
+    assert first is not None
     assert second.id == first.id
 
 
@@ -202,7 +205,7 @@ async def test_create_from_notification_deduplication(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_list_training_ledgers_excludes_departed_employees(db_session: AsyncSession):
+async def test_list_training_ledgers_excludes_departed_employees(db_session: AsyncSession) -> None:
     """离职员工的培训记录不应出现在列表中。"""
     from sqlalchemy import select as sel
 
@@ -221,7 +224,7 @@ async def test_list_training_ledgers_excludes_departed_employees(db_session: Asy
         position="操作工",
         hire_date=date.today(),
     ))
-    active_record = await _make_training_ledger(
+    await _make_training_ledger(
         db_session, employee_number=active_emp.employee_number, training_subject="在职培训"
     )
 
@@ -233,7 +236,7 @@ async def test_list_training_ledgers_excludes_departed_employees(db_session: Asy
         position="操作工",
         hire_date=date.today(),
     ))
-    departed_record = await _make_training_ledger(
+    await _make_training_ledger(
         db_session, employee_number=departed_emp.employee_number, training_subject="离职员工培训"
     )
 
@@ -264,7 +267,7 @@ async def test_list_training_ledgers_excludes_departed_employees(db_session: Asy
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_get_training_ledgers(client):
+async def test_api_get_training_ledgers(client: AsyncClient) -> None:
     """GET /api/v1/hr/training-ledgers 返回 200。"""
     resp = await client.get("/api/v1/hr/training-ledgers")
     assert resp.status_code == 200
@@ -273,7 +276,7 @@ async def test_api_get_training_ledgers(client):
 
 
 @pytest.mark.asyncio
-async def test_api_create_and_get_training_ledger(client):
+async def test_api_create_and_get_training_ledger(client: AsyncClient) -> None:
     """POST 创建培训台账→GET 详情验证。"""
     emp_no = _rand("API")
     resp = await client.post("/api/v1/hr/training-ledgers", json={
@@ -290,7 +293,7 @@ async def test_api_create_and_get_training_ledger(client):
 
 
 @pytest.mark.asyncio
-async def test_api_delete_training_ledger(client):
+async def test_api_delete_training_ledger(client: AsyncClient) -> None:
     """DELETE 培训台账后 GET 返回 404。"""
     emp_no = _rand("DEL")
     resp = await client.post("/api/v1/hr/training-ledgers", json={

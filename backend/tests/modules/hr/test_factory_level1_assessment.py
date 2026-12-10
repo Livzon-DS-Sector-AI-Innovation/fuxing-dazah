@@ -8,8 +8,10 @@
 
 import zipfile
 from io import BytesIO
+from typing import Any
 
 from docx import Document
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.assessment_questions import (
@@ -23,6 +25,7 @@ from app.modules.hr.exam_paper_generator import (
     generate_exam_answer_key_docx,
     generate_exam_paper_docx,
 )
+from app.modules.hr.models import AnnualTrainingPlanItem
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_training import (
     _add_plan_item,
@@ -40,8 +43,8 @@ _COMMON = ["培训通知.docx", "培训签到表.docx", "培训效果评估表.d
 
 
 async def _create(
-    db_session: AsyncSession, client, d_init: str, subject: str, **item_fields
-) -> tuple[str, object]:
+    db_session: AsyncSession, client: AsyncClient, d_init: str, subject: str, **item_fields: Any
+) -> tuple[str, AnnualTrainingPlanItem]:
     """建一条厂级计划明细（fields 透传：考核方式/培训方式/课时）并发起执行，返回 (批次 ID, 明细)。"""
     _, item = await _add_plan_item(db_session, content_and_textbook=subject, **item_fields)
     res = await client.post(_BATCHES, json={
@@ -52,13 +55,16 @@ async def _create(
     return res.json()["data"]["id"], item
 
 
-async def _save_questions(client, batch_id: str, questions: list[dict]) -> dict:
+async def _save_questions(
+    client: AsyncClient, batch_id: str, questions: list[dict[str, Any]]
+) -> dict[str, Any]:
     res = await client.put(f"{_BATCHES}/{batch_id}/questions", json={"questions": questions})
     assert res.status_code == 200, res.text
-    return res.json()["data"]
+    data: dict[str, Any] = res.json()["data"]
+    return data
 
 
-async def _materials(client, batch_id: str) -> dict[str, bytes]:
+async def _materials(client: AsyncClient, batch_id: str) -> dict[str, bytes]:
     """生成一级材料，返回 {zip 内文件名: docx 字节}。"""
     res = await client.post(f"{_BATCHES}/{batch_id}/level1-materials")
     assert res.status_code == 200, res.text
@@ -93,11 +99,11 @@ def _table_rows(data: bytes) -> list[list[str]]:
     return rows
 
 
-_QA_QUESTIONS = [
+_QA_QUESTIONS: list[dict[str, Any]] = [
     {"type": "问答", "question": "发现偏差后第一步做什么？", "answer": "立即上报", "score": 10, "source": "上传"},
     {"question": "记录写错了怎么改", "answer": "划线签名并注明日期", "score": 10, "source": "手工录入"},
 ]
-_EXAM_QUESTIONS = [
+_EXAM_QUESTIONS: list[dict[str, Any]] = [
     {
         "type": "choice", "question": "进入洁净区前应做什么？",
         "options": [{"label": "A", "text": "洗手更衣"}, {"label": "B", "text": "直接进入"}],
@@ -111,8 +117,8 @@ _EXAM_QUESTIONS = [
 
 class TestWrittenExamMaterials:
     async def test_paper_has_no_answers_and_answer_key_is_separate(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """考核方式是笔试：多出学员卷和单独一份参考答案；试卷按题型分区、不带答案，答案只在参考答案里。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
@@ -149,8 +155,8 @@ class TestWrittenExamMaterials:
         assert "笔试" in _docx_text(files["培训效果评估表.docx"])
 
     async def test_written_exam_without_questions_omits_paper(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """考核方式是笔试但没设置题目：不出试卷和参考答案（空白卷没法印），其余三份照出。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
@@ -163,8 +169,8 @@ class TestWrittenExamMaterials:
 
 class TestQaMaterials:
     async def test_record_sheet_has_questions_and_blank_result_rows(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """考核方式是问答：多出一份现场问答/实操记录表——考题印在上面（带参考答案），
         受训人一人一行，答题结果/考核日期/总分留空现场写。"""
         d_init = _unique_dept("安环")
@@ -190,8 +196,8 @@ class TestQaMaterials:
         assert "问答" in _docx_text(files["培训通知.docx"])
 
     async def test_record_sheet_without_questions_keeps_blank_rows(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """问答但没设置题目：记录表照出，考题区留空白行供现场手写（同 SOP 全套材料的做法）。"""
         d_init = _unique_dept("安环")
         member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
@@ -207,8 +213,8 @@ class TestQaMaterials:
         assert all(not cell for row in rows[header_index + 1: header_index + 6] for cell in row)
 
     async def test_method_with_self_study_note_uses_main_method(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """年度计划里「问答，自学时间：…」这种带备注的写法：按主方式「问答」出记录表。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
@@ -222,8 +228,8 @@ class TestQaMaterials:
 
 class TestMethodResolution:
     async def test_empty_or_other_method_adds_no_assessment_document(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """年度计划没填考核方式、或填的不是问答/笔试（如电子试卷）：不出考核材料，三份照出。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
@@ -242,8 +248,8 @@ class TestMethodResolution:
         assert "电子试卷" in _docx_text(files["培训通知.docx"])  # 通用材料上照计划写
 
     async def test_override_on_batch_replaces_plan_method_and_can_be_reset(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """这场实际怎么考以批次上改的为准：改成问答就出记录表；改成「不出考核材料」三份上的考核方式留空；
         改回 null 重新跟随年度计划。二级转训材料也按同一个考核方式写。"""
         d_init, d_train = _unique_dept("安环"), _unique_dept("提炼")
@@ -290,7 +296,7 @@ class TestMethodResolution:
         data = res.json()["data"]
         assert data["assessment_method"] == "笔试" and data["assessment_method_source"] == "plan"
 
-    async def test_unknown_override_is_rejected(self, db_session: AsyncSession, client):
+    async def test_unknown_override_is_rejected(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """批次上的考核方式只认 问答 / 笔试 / 不出考核材料，别的值 422。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
@@ -300,8 +306,8 @@ class TestMethodResolution:
         assert "考核方式" in res.json()["message"]
 
     async def test_saving_questions_is_a_snapshot_that_can_be_cleared(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """题目存批次：题干为空的行丢弃、分值转成数字；之后从题库删了这道题也不影响（存的是快照）；传空清除。"""
         d_init = _unique_dept("安环")
         await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
@@ -318,7 +324,7 @@ class TestMethodResolution:
 
 
 class TestPureHelpers:
-    def test_exam_sections_order_and_sequential_numbering(self):
+    def test_exam_sections_order_and_sequential_numbering(self) -> None:
         """试卷分区按 单选→判断→多选→填空→问答 排，空题型不出：只有判断题时标题是「一、判断题」。"""
         sections = exam_sections([
             {"type": "qa", "question": "问答题"},
@@ -336,7 +342,7 @@ class TestPureHelpers:
         assert "一、判断题（共1题）" in paragraphs
         assert "1. 正确（10分）" in paragraphs
 
-    def test_answer_key_shares_the_paper_template(self):
+    def test_answer_key_shares_the_paper_template(self) -> None:
         """参考答案和学员卷用同一份试卷模板：纸张、标题一个样，学员卷的「制定人 / 姓名 / 得分」栏不带进来。"""
         questions = [{"type": "qa", "question": "问答？", "answer": "答", "score": 10}]
         key = Document(generate_exam_answer_key_docx(subject="GMP", questions=questions))
@@ -349,7 +355,7 @@ class TestPureHelpers:
         assert "制定人" not in key_text and "培训日期" not in key_text
         assert "1. 答（10分）" in key_text
 
-    def test_paper_keeps_each_question_on_one_page(self):
+    def test_paper_keeps_each_question_on_one_page(self) -> None:
         """试卷上一道题的题干、选项、作答线都设了「与下段同页」：分页只落在题和题之间；
         分值紧跟题号写（放在行尾的话行将满时会被拆成两行）；
         选项和题干同字号（以前选项用的是模板默认的小一号字）。"""
@@ -364,17 +370,19 @@ class TestPureHelpers:
         assert all(paragraphs[i].paragraph_format.keep_with_next for i in (stem, stem + 1, stem + 2))
         qa = texts.index("2.（5分）问答题？")
         assert all(paragraphs[i].paragraph_format.keep_with_next for i in (qa, qa + 1, qa + 2))
-        assert all(paragraphs[i].runs[0].font.size.pt == 12 for i in (stem, stem + 1, stem + 2))
+        sizes = [paragraphs[i].runs[0].font.size for i in (stem, stem + 1, stem + 2)]
+        assert all(size is not None and size.pt == 12 for size in sizes)
         # 分区标题也不孤零零留在页底
         heading = texts.index("一、单选题（共1题）")
         assert paragraphs[heading].paragraph_format.keep_with_next
 
-    def test_options_merged_in_bank_stem_are_split_out(self):
+    def test_options_merged_in_bank_stem_are_split_out(self) -> None:
         """题库的题选项是并在题干里的（每行一个「A. 选项」）：规整时拆成题干 + 选项，
         试卷上和别的选择题排得一样，参考答案能连选项内容写；问答实操记录表上仍然并回题干。"""
         question = normalize_question({
             "question": "洁净区压差应保持（  ）\nA. 正压\nB. 负压\nC. 常压\nD. 无所谓", "answer": "C", "file_no": "题库-1",
         })
+        assert question is not None
         assert question["type"] == "choice"
         assert question["question"] == "洁净区压差应保持（  ）"
         assert question["options"] == [
@@ -391,9 +399,9 @@ class TestPureHelpers:
             "下面说法正确的是（  ）\nA. 甲\n以上都不对\nB. 乙",
         ]:
             kept = normalize_question({"question": text, "answer": "A"})
-            assert kept["question"] == text and kept["options"] == []
+            assert kept is not None and kept["question"] == text and kept["options"] == []
 
-    def test_record_rows_flatten_options_into_question(self):
+    def test_record_rows_flatten_options_into_question(self) -> None:
         """问答实操记录表的题目行：选择题把选项并进题干，只留 编号/题干/答案/分值 四个字段。"""
         rows = to_record_rows(normalize_questions([{
             "type": "choice", "question": "进入洁净区前应做什么？",

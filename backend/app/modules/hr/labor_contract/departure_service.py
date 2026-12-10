@@ -11,7 +11,9 @@
 """
 
 import logging
+from collections.abc import Iterator
 from datetime import date
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -74,7 +76,7 @@ CASE_CANCELED = "canceled"
 _CHUNK = 500
 
 
-def chunks(items: list, size: int = _CHUNK):
+def chunks(items: list[Any], size: int = _CHUNK) -> Iterator[list[Any]]:
     for i in range(0, len(items), size):
         yield items[i:i + size]
 
@@ -120,7 +122,7 @@ def term_label(term_type: str | None, term_years: int | None) -> str | None:
     return LaborContract.TERM_LABELS.get(term_type, term_type)
 
 
-def derive_certificate_status(departure: DepartureRecord, case=None) -> str:
+def derive_certificate_status(departure: DepartureRecord, case: Any = None) -> str:
     """离职证明开具/送达状态：有离职办结单以办结单为准（case 为空即没有办结单），否则看台账签收/开具字段。"""
     case_status = getattr(case, "status", None)
     # 签收优先于开具：手写签名与纸质登记都会回写台账 cert_sign_status，办结单上另记纸质签收时间
@@ -137,7 +139,9 @@ def derive_certificate_status(departure: DepartureRecord, case=None) -> str:
 
 def can_build_from_departure(departure: DepartureRecord | None) -> bool:
     """离职记录能否按自带合同信息建档：有工号且有可用的合同起始日。"""
-    return bool(departure) and bool(departure.employee_number) and bool(
+    if departure is None:
+        return False
+    return bool(departure.employee_number) and bool(
         departure.contract_start_date or departure.livo_entry_date
     )
 
@@ -147,7 +151,7 @@ def can_build_from_departure(departure: DepartureRecord | None) -> bool:
 # ═══════════════════════════════════════════════════════════════
 
 async def ensure_departure_contract(
-    db: AsyncSession, departure: DepartureRecord, *, user=None,
+    db: AsyncSession, departure: DepartureRecord, *, user: Any = None,
 ) -> LaborContract:
     """没有合同行的离职人员，按离职记录合同信息建一份合同（扫描件归档用）。
 
@@ -189,7 +193,7 @@ async def ensure_departure_contract(
 async def update_procedure(
     db: AsyncSession, departure: DepartureRecord, *, termination_type: str | None,
     approval_ref: str | None, separation_process_no: str | None,
-    original_status: str, user=None,
+    original_status: str, user: Any = None,
 ) -> None:
     """维护离职合同台账的人工项：终止方式更正 / 审批依据 / 流程单号 / 原件回收状态。"""
     if termination_type and termination_type not in TERMINATION_CHOICES:

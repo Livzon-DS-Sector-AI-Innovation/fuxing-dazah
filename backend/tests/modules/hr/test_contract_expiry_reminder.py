@@ -9,12 +9,14 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.labor_contract import repository as contract_repo
 from app.modules.hr.labor_contract.models import LaborContract
@@ -68,10 +70,11 @@ def _due(name: str, employee_number: str, *, end_date: date, label: str = "第�
 
 def _content(card: dict[str, Any]) -> str:
     """卡片正文（去掉加粗标记，断言里的份数不被 ** 拆开）。"""
-    return card["body"]["elements"][0]["content"].replace("**", "")
+    raw = card["body"]["elements"][0]["content"]
+    return str(raw).replace("**", "")
 
 
-async def _write_kv(db: Any, key: str, value: str) -> None:
+async def _write_kv(db: AsyncSession, key: str, value: str) -> None:
     """在测试事务里写配置：有这一行就改，没有就加（共享库里可能留着真实配置行）。"""
     row = (await db.execute(
         select(SystemSetting).where(SystemSetting.key == key)
@@ -84,14 +87,15 @@ async def _write_kv(db: Any, key: str, value: str) -> None:
     await db.flush()
 
 
-async def _read_kv(db: Any, key: str) -> str | None:
-    return (await db.execute(
+async def _read_kv(db: AsyncSession, key: str) -> str | None:
+    value = (await db.execute(
         select(SystemSetting.value).where(SystemSetting.key == key)
     )).scalar_one_or_none()
+    return str(value) if value is not None else None
 
 
 async def _configure(
-    db: Any, *, enabled: str = "true", receivers: str = "ou_hr_test", days_ahead: str = "50",
+    db: AsyncSession, *, enabled: str = "true", receivers: str = "ou_hr_test", days_ahead: str = "50",
 ) -> None:
     """写提醒配置，并把「最近一次扫描日期」拨到过去：这一轮一定被当成今天还没跑过。"""
     for key, value in (
@@ -101,11 +105,11 @@ async def _configure(
         await _write_kv(db, key, value)
 
 
-def _use_test_session(monkeypatch: pytest.MonkeyPatch, db: Any) -> None:
+def _use_test_session(monkeypatch: pytest.MonkeyPatch, db: AsyncSession) -> None:
     """定时任务本来自己开会话；这里让它拿到测试事务的这一条，写入随事务回滚。"""
 
     @asynccontextmanager
-    async def _borrow() -> Any:
+    async def _borrow() -> AsyncIterator[AsyncSession]:
         yield db
 
     monkeypatch.setattr(contract_scheduled, "async_session_factory", _borrow)
@@ -126,11 +130,11 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, contract_numbers: set[str], roster
     monkeypatch.setattr(contract_repo, "list_in_service_with_contract_end", _employees)
 
 
-def _capture_cards(monkeypatch: pytest.MonkeyPatch, failing: set[str] = frozenset()) -> list[tuple[str, dict]]:
+def _capture_cards(monkeypatch: pytest.MonkeyPatch, failing: set[str] = set()) -> list[tuple[str, dict[str, Any]]]:
     """拦下飞书发送，记下（接收人, 卡片）；failing 里的接收人发送时抛异常。"""
-    sent: list[tuple[str, dict]] = []
+    sent: list[tuple[str, dict[str, Any]]] = []
 
-    async def _fake_send(open_id: str, card: dict | None = None, **_: Any) -> bool:
+    async def _fake_send(open_id: str, card: dict[str, Any], **_: Any) -> bool:
         if open_id in failing:
             raise RuntimeError("飞书限流")
         sent.append((open_id, card))
@@ -145,7 +149,7 @@ def _capture_cards(monkeypatch: pytest.MonkeyPatch, failing: set[str] = frozense
 # ─── 合并两个来源、筛窗口（纯函数）───
 
 
-def test_pick_reminds_from_employee_archive_when_no_electronic_contract():
+def test_pick_reminds_from_employee_archive_when_no_electronic_contract() -> None:
     """没有电子 PDF 劳动合同的员工按员工档案的「合同期」提醒，行里标明到期日出自员工档案。"""
     due = contract_scheduled.pick_expiring(
         [], [_roster("王五", "1003", contract_end_date=TODAY + timedelta(days=20))],
@@ -157,7 +161,7 @@ def test_pick_reminds_from_employee_archive_when_no_electronic_contract():
     ]
 
 
-def test_pick_reports_electronic_contract_when_both_sources_present():
+def test_pick_reports_electronic_contract_when_both_sources_present() -> None:
     """两个来源都有且日期相同时只报一条，按电子合同报（带签订次数），不重复提醒同一个人。"""
     end = TODAY + timedelta(days=20)
     due = contract_scheduled.pick_expiring(
@@ -177,7 +181,7 @@ def test_pick_reports_electronic_contract_when_both_sources_present():
         (TODAY - timedelta(days=1), TODAY + timedelta(days=20), "roster"),
     ],
 )
-def test_pick_uses_the_earliest_upcoming_date_across_sources(contract_end, roster_end, expected_label):
+def test_pick_uses_the_earliest_upcoming_date_across_sources(contract_end: Any, roster_end: Any, expected_label: Any) -> None:
     """两个来源日期不一致时取今天以后最早的那个到期日：宁可早提醒，不能等更晚的那个日期才报。"""
     due = contract_scheduled.pick_expiring(
         [_archived("张三", "1001", end_date=contract_end)],
@@ -189,7 +193,7 @@ def test_pick_uses_the_earliest_upcoming_date_across_sources(contract_end, roste
     assert due[0].label == (contract_scheduled.ROSTER_LABEL if expected_label == "roster" else expected_label)
 
 
-def test_pick_ignores_contracts_superseded_by_a_later_one():
+def test_pick_ignores_contracts_superseded_by_a_later_one() -> None:
     """已经签了下一份合同的，旧合同到期日再近也不是「当前合同到期」，不提醒。"""
     due = contract_scheduled.pick_expiring(
         [
@@ -203,7 +207,7 @@ def test_pick_ignores_contracts_superseded_by_a_later_one():
     assert due == []
 
 
-def test_pick_skips_open_ended_contract_even_if_employee_archive_has_a_date():
+def test_pick_skips_open_ended_contract_even_if_employee_archive_has_a_date() -> None:
     """最新一份电子合同是无固定期限的不会再到期；员工档案里没更新的旧到期日不作数。"""
     due = contract_scheduled.pick_expiring(
         [_archived("张三", "1001", end_date=None, seq_no=3)],
@@ -214,7 +218,7 @@ def test_pick_skips_open_ended_contract_even_if_employee_archive_has_a_date():
     assert due == []
 
 
-def test_pick_window_is_today_through_days_later():
+def test_pick_window_is_today_through_days_later() -> None:
     """窗口两头都含：今天到期和第 50 天到期的提醒，第 51 天的和昨天已到期的不提醒。"""
     employees = [
         _roster("甲", "2001", contract_end_date=TODAY),
@@ -228,7 +232,7 @@ def test_pick_window_is_today_through_days_later():
     assert [d.name for d in due] == ["甲", "乙"]
 
 
-def test_pick_skips_employees_marked_as_departed():
+def test_pick_skips_employees_marked_as_departed() -> None:
     """档案状态已是离职的员工不再提醒续签，哪怕员工档案里的合同期马上到期。"""
     due = contract_scheduled.pick_expiring(
         [], [_roster("张三", "1001", contract_end_date=TODAY + timedelta(days=20), status="离职")],
@@ -238,7 +242,7 @@ def test_pick_skips_employees_marked_as_departed():
     assert due == []
 
 
-def test_pick_orders_nearest_expiry_first():
+def test_pick_orders_nearest_expiry_first() -> None:
     """到期日从近到远排，最急的排在卡片最前面；同一天到期的按工号排，顺序稳定。"""
     due = contract_scheduled.pick_expiring(
         [_archived("王五", "1003", end_date=TODAY + timedelta(days=20))],
@@ -255,7 +259,7 @@ def test_pick_orders_nearest_expiry_first():
 @pytest.mark.parametrize(
     ("configured", "expected"), [(30, 30), (50, 50), (None, 50), (0, 50), (-5, 50), (366, 50)],
 )
-def test_window_falls_back_to_fifty_days_when_config_missing_or_unusable(configured, expected):
+def test_window_falls_back_to_fifty_days_when_config_missing_or_unusable(configured: Any, expected: Any) -> None:
     """提前天数没配、或配成 0 / 负数 / 超过一年时按 50 天提醒；配了合理值就用配的。"""
     assert contract_scheduled.effective_days_ahead(configured) == expected
 
@@ -263,7 +267,7 @@ def test_window_falls_back_to_fifty_days_when_config_missing_or_unusable(configu
 # ─── 卡片正文（纯函数）───
 
 
-def test_card_line_carries_person_contract_and_countdown():
+def test_card_line_carries_person_contract_and_countdown() -> None:
     """卡片每行带姓名、部门、工号、出处（签订次数 / 员工档案合同期）、到期日和剩余天数，HR 不用再翻系统核对。"""
     content = _content(contract_scheduled.contract_card(
         [
@@ -278,7 +282,7 @@ def test_card_line_carries_person_contract_and_countdown():
     assert "2 名" in content and "50 天内到期" in content
 
 
-def test_card_says_expires_today_instead_of_zero_days():
+def test_card_says_expires_today_instead_of_zero_days() -> None:
     """当天到期的合同写「今天到期」，不能写成「剩 0 天」让人以为还有余量。"""
     content = _content(contract_scheduled.contract_card(
         [_due("张三", "1001", end_date=TODAY)], days_ahead=50, today=TODAY,
@@ -288,7 +292,7 @@ def test_card_says_expires_today_instead_of_zero_days():
     assert "剩 0 天" not in content
 
 
-def test_card_caps_lines_and_reports_the_rest():
+def test_card_caps_lines_and_reports_the_rest() -> None:
     """到期的人多时只列最急的 60 份（一年 200 多人到期时平均每个窗口约 30 人，上限要留出余量），
     其余报个数：卡片不至于长到没法看，份数也不瞒。"""
     items = [
@@ -314,7 +318,7 @@ def test_card_caps_lines_and_reports_the_rest():
 
 
 @pytest.mark.asyncio
-async def test_task_reminds_only_latest_contract_of_in_service_employees(db_session, monkeypatch):
+async def test_task_reminds_only_latest_contract_of_in_service_employees(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """有电子合同的按档案里最新的一份提醒：已被新合同取代的旧合同、离职人员的合同都不提醒。"""
     today = date.today()
     soon = today + timedelta(days=20)
@@ -350,7 +354,7 @@ async def test_task_reminds_only_latest_contract_of_in_service_employees(db_sess
 
 
 @pytest.mark.asyncio
-async def test_task_reminds_from_employee_archive_when_no_electronic_contract(db_session, monkeypatch):
+async def test_task_reminds_from_employee_archive_when_no_electronic_contract(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """没有电子 PDF 劳动合同的在职员工，按员工档案「合同期」的到期日提醒，并在行里标明出处。"""
     owner = await fx.employee(db_session)
     owner.contract_end_date = date.today() + timedelta(days=20)
@@ -369,7 +373,7 @@ async def test_task_reminds_from_employee_archive_when_no_electronic_contract(db
 
 
 @pytest.mark.asyncio
-async def test_task_skips_departed_employees_with_contract_period(db_session, monkeypatch):
+async def test_task_skips_departed_employees_with_contract_period(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """离职人员不提醒续签：档案状态已是离职的、或已建离职记录（离职办理中）的，都不在内。"""
     soon = date.today() + timedelta(days=20)
     left = await fx.employee(db_session, status="离职")
@@ -393,7 +397,7 @@ async def test_task_skips_departed_employees_with_contract_period(db_session, mo
 
 
 @pytest.mark.asyncio
-async def test_task_follows_days_ahead_saved_in_settings(db_session, monkeypatch):
+async def test_task_follows_days_ahead_saved_in_settings(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """设置页把提前天数改成 10 后，第 11 天到期的不再提醒，第 10 天到期的仍提醒。"""
     today = date.today()
     inside = await fx.employee(db_session)
@@ -418,7 +422,7 @@ async def test_task_follows_days_ahead_saved_in_settings(db_session, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_task_sends_to_every_receiver_even_if_one_fails(db_session, monkeypatch):
+async def test_task_sends_to_every_receiver_even_if_one_fails(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """卡片发给每一位接收人；其中一人发送失败不影响其余人收到。"""
     owner = await fx.employee(db_session)
     owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
@@ -434,7 +438,7 @@ async def test_task_sends_to_every_receiver_even_if_one_fails(db_session, monkey
 
 
 @pytest.mark.asyncio
-async def test_task_runs_once_a_day_even_if_service_restarts(db_session, monkeypatch):
+async def test_task_runs_once_a_day_even_if_service_restarts(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """调度器的上次运行时间不跨重启：当天已经提醒过之后再触发（重启补跑）不重发。"""
     owner = await fx.employee(db_session)
     owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
@@ -453,7 +457,7 @@ async def test_task_runs_once_a_day_even_if_service_restarts(db_session, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_task_writes_the_run_record_on_its_first_run(db_session, monkeypatch):
+async def test_task_writes_the_run_record_on_its_first_run(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """上线后第一次运行时「最近一次扫描日期」这一行还不存在：要能新建出来，之后的同日守卫才拦得住重发。"""
     owner = await fx.employee(db_session)
     owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
@@ -474,7 +478,7 @@ async def test_task_writes_the_run_record_on_its_first_run(db_session, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_task_sends_nothing_when_disabled(db_session, monkeypatch):
+async def test_task_sends_nothing_when_disabled(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """设置页停用后，窗口内有到期合同、也配了接收人，都不发送。"""
     owner = await fx.employee(db_session)
     owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
@@ -490,7 +494,7 @@ async def test_task_sends_nothing_when_disabled(db_session, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_task_sends_nothing_without_receivers(db_session, monkeypatch):
+async def test_task_sends_nothing_without_receivers(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """接收人留空时不推送；这一轮仍算今天跑过，之后配好接收人也不会因为服务重启突然补发。"""
     owner = await fx.employee(db_session)
     owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
@@ -507,7 +511,7 @@ async def test_task_sends_nothing_without_receivers(db_session, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_task_sends_no_card_when_nothing_expires(db_session, monkeypatch):
+async def test_task_sends_no_card_when_nothing_expires(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """窗口内没有到期合同（两个来源都没有）时不发空卡片。"""
     await _configure(db_session)
     _use_test_session(monkeypatch, db_session)

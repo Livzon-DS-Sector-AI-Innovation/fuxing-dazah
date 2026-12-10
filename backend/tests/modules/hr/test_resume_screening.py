@@ -5,11 +5,12 @@ DeepSeek 调用全程 mock；PDF 用 fpdf2 生成文字版（中文需嵌入字�
 报告结构对齐《岗位适配度分析+复试推荐意见》范例。
 """
 
+from typing import Any
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fpdf import FPDF
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.models import JobRequirement
@@ -93,8 +94,9 @@ async def _mk_jd(db_session: AsyncSession) -> JobRequirement:
 
 
 async def _screen(
-    client: AsyncClient, jd_id, pdf: bytes, ai_result: dict, filename: str = "张三简历.pdf",
-):
+    client: AsyncClient, jd_id: UUID, pdf: bytes, ai_result: dict[str, Any],
+    filename: str = "张三简历.pdf",
+) -> Response:
     with patch(
         "app.modules.hr.ai_service.AiChatService.call_json",
         new=AsyncMock(return_value=ai_result),
@@ -105,7 +107,7 @@ async def _screen(
         )
 
 
-async def test_screen_resume_and_ranking(db_session: AsyncSession, client: AsyncClient):
+async def test_screen_resume_and_ranking(db_session: AsyncSession, client: AsyncClient) -> None:
     """筛选落库：优势/硬伤/打分表/最终意见齐全；列表按总分降序（即排名）。"""
     jd = await _mk_jd(db_session)
     pdf = _make_pdf([
@@ -163,7 +165,7 @@ async def test_screen_resume_and_ranking(db_session: AsyncSession, client: Async
     assert rows[0]["talent_category"] == "A"
 
 
-async def test_screen_rejects_unreadable_pdf(db_session: AsyncSession, client: AsyncClient):
+async def test_screen_rejects_unreadable_pdf(db_session: AsyncSession, client: AsyncClient) -> None:
     """非 PDF / 提取不到文本的文件 → 400 引导，不落库不调 AI。"""
     jd = await _mk_jd(db_session)
     with patch(
@@ -178,7 +180,7 @@ async def test_screen_rejects_unreadable_pdf(db_session: AsyncSession, client: A
     mock_ai.assert_not_called()
 
 
-async def test_screen_clamps_bad_ai_values(db_session: AsyncSession, client: AsyncClient):
+async def test_screen_clamps_bad_ai_values(db_session: AsyncSession, client: AsyncClient) -> None:
     """AI 返回越界分值/异常档位/非法分组时归一：分数截到 0-100，档位回落待定，组外置空。"""
     jd = await _mk_jd(db_session)
     weird = {
@@ -212,7 +214,7 @@ async def test_screen_clamps_bad_ai_values(db_session: AsyncSession, client: Asy
     assert fallback.json()["data"]["recommendation"] == "待定"
 
 
-async def test_ranking_overview_across_jobs(db_session: AsyncSession, client: AsyncClient):
+async def test_ranking_overview_across_jobs(db_session: AsyncSession, client: AsyncClient) -> None:
     """排名总览：不传岗位 = 跨岗位全量、总分降序，行内带岗位名。"""
     jd_a = await _mk_jd(db_session)
     jd_b = await _mk_jd(db_session)
@@ -243,7 +245,7 @@ async def test_ranking_overview_across_jobs(db_session: AsyncSession, client: As
     assert [r["candidate_name"] for r in res_a.json()["data"]] == ["张三"]
 
 
-async def test_screening_resume_preview(db_session: AsyncSession, client: AsyncClient):
+async def test_screening_resume_preview(db_session: AsyncSession, client: AsyncClient) -> None:
     """查看筛选结果存档的简历原文：返回 PDF 字节；不存在的结果 404。"""
     jd = await _mk_jd(db_session)
     created = await _screen(client, jd.id, _make_pdf(["John Smith QC"]), _FAKE_AI_RESULT)
@@ -258,7 +260,7 @@ async def test_screening_resume_preview(db_session: AsyncSession, client: AsyncC
     assert missing.status_code == 404
 
 
-async def test_screen_candidate(db_session: AsyncSession, client: AsyncClient):
+async def test_screen_candidate(db_session: AsyncSession, client: AsyncClient) -> None:
     """岗位侧候选人存量简历直接初筛：免重复上传，结果回链候选人并回写推荐等级/匹配报告。"""
     import uuid as _uuid
 
@@ -271,54 +273,74 @@ async def test_screen_candidate(db_session: AsyncSession, client: AsyncClient):
     with open(resume_path, "wb") as f:
         f.write(_make_pdf(["Wang Wu - QC Engineer, 6 years API plant experience."]))
 
-    from app.modules.hr.schemas import CandidateCreate
-    from app.modules.hr.service import CandidateService
+    try:
+        from app.modules.hr.schemas import CandidateCreate
+        from app.modules.hr.service import CandidateService
 
-    candidate = await CandidateService(db_session).create(CandidateCreate(
-        name="王五", job_requirement_id=jd.id, resume_url=resume_path, status="待筛选",
-        # 故意带脏值（规则解析的介词污染形态）：验证 AI 初筛后回填修正
-        school="于福建医科大学", education=None, major=None, work_years=None,
-    ))
+        candidate = await CandidateService(db_session).create(CandidateCreate(
+            name="王五", job_requirement_id=jd.id, resume_url=resume_path, status="待筛选",
+            # 显式传 None 的字段与 Pydantic 默认值一致（类型检查要求补全形参）
+            phone=None, email=None, position=None, department=None, gender=None,
+            recommendation_level=None, source=None, expected_salary=None, current_company=None,
+            # 故意带脏值（规则解析的介词污染形态）：验证 AI 初筛后回填修正
+            school="于福建医科大学", education=None, major=None, work_years=None,
+        ))
 
-    with patch(
-        "app.modules.hr.ai_service.AiChatService.call_json",
-        new=AsyncMock(return_value=_FAKE_AI_RESULT),
-    ):
-        res = await client.post(f"/api/v1/hr/resume-screening/candidate/{candidate.id}")
-    assert res.status_code == 201, res.text
-    data = res.json()["data"]
-    assert data["candidate_id"] == str(candidate.id)
-    assert data["job_requirement_id"] == str(jd.id)
+        with patch(
+            "app.modules.hr.ai_service.AiChatService.call_json",
+            new=AsyncMock(return_value=_FAKE_AI_RESULT),
+        ):
+            res = await client.post(f"/api/v1/hr/resume-screening/candidate/{candidate.id}")
+        assert res.status_code == 201, res.text
+        data = res.json()["data"]
+        assert data["candidate_id"] == str(candidate.id)
+        assert data["job_requirement_id"] == str(jd.id)
 
-    # 回写候选人档案：推荐等级 + 匹配报告全文
-    refreshed = await CandidateService(db_session).get(candidate.id)
-    assert refreshed.recommendation_level == "不推荐"
-    assert refreshed.match_report and refreshed.match_report.startswith("【候选人匹配度报告】")
-    # 档案字段回填修正：AI 提取的 school 覆盖规则解析的脏值，空值补齐
-    assert refreshed.school == "福建医科大学"
-    assert refreshed.education == "本科"
-    assert refreshed.major == "临床药学"
-    assert refreshed.work_years == 5
+        # 回写候选人档案：推荐等级 + 匹配报告全文
+        refreshed = await CandidateService(db_session).get(candidate.id)
+        assert refreshed.recommendation_level == "不推荐"
+        assert refreshed.match_report and refreshed.match_report.startswith("【候选人匹配度报告】")
+        # 档案字段回填修正：AI 提取的 school 覆盖规则解析的脏值，空值补齐
+        assert refreshed.school == "福建医科大学"
+        assert refreshed.education == "本科"
+        assert refreshed.major == "临床药学"
+        assert refreshed.work_years == 5
 
-    # 结果出现在该岗位的筛选列表里（与上传初筛同一池，可排名对比）
-    lst = await client.get(
-        "/api/v1/hr/resume-screening", params={"job_requirement_id": str(jd.id)},
-    )
-    assert data["id"] in {r["id"] for r in lst.json()["data"]}
+        # 结果出现在该岗位的筛选列表里（与上传初筛同一池，可排名对比）
+        lst = await client.get(
+            "/api/v1/hr/resume-screening", params={"job_requirement_id": str(jd.id)},
+        )
+        assert data["id"] in {r["id"] for r in lst.json()["data"]}
+    finally:
+        # 简历是真实落盘的本地文件，不随测试事务回滚，断言结束后物理清掉
+        if os.path.exists(resume_path):
+            os.remove(resume_path)
 
 
-async def test_screen_candidate_validations(db_session: AsyncSession, client: AsyncClient):
+async def test_screen_candidate_validations(db_session: AsyncSession, client: AsyncClient) -> None:
     """无简历 / 未关联岗位 → 400 可读引导；候选人不存在 → 404。"""
     from app.modules.hr.schemas import CandidateCreate
     from app.modules.hr.service import CandidateService
 
-    no_resume = await CandidateService(db_session).create(CandidateCreate(name="赵六"))
+    no_resume = await CandidateService(db_session).create(CandidateCreate(
+        name="赵六",
+        # 显式传 None 的字段与 Pydantic 默认值一致（类型检查要求补全形参）
+        phone=None, email=None, position=None, department=None, gender=None,
+        school=None, education=None, major=None, resume_url=None,
+        recommendation_level=None, source=None, expected_salary=None, current_company=None,
+    ))
     res = await client.post(f"/api/v1/hr/resume-screening/candidate/{no_resume.id}")
     assert res.status_code == 400
     assert "简历" in res.json()["message"]
 
-    jd = await _mk_jd(db_session)
-    no_jd = await CandidateService(db_session).create(CandidateCreate(name="钱七", resume_url="uploads/resumes/x.pdf"))
+    _jd = await _mk_jd(db_session)
+    no_jd = await CandidateService(db_session).create(CandidateCreate(
+        name="钱七", resume_url="uploads/resumes/x.pdf",
+        # 显式传 None 的字段与 Pydantic 默认值一致（类型检查要求补全形参）
+        phone=None, email=None, position=None, department=None, gender=None,
+        school=None, education=None, major=None,
+        recommendation_level=None, source=None, expected_salary=None, current_company=None,
+    ))
     res = await client.post(f"/api/v1/hr/resume-screening/candidate/{no_jd.id}")
     assert res.status_code == 400
     assert "岗位" in res.json()["message"]
@@ -327,7 +349,7 @@ async def test_screen_candidate_validations(db_session: AsyncSession, client: As
     assert missing.status_code == 404
 
 
-async def test_convert_to_candidate(db_session: AsyncSession, client: AsyncClient):
+async def test_convert_to_candidate(db_session: AsyncSession, client: AsyncClient) -> None:
     """转候选人：档案/推荐等级/核心评价回填；筛选记录软删防重复转入。"""
     jd = await _mk_jd(db_session)
     created = await _screen(client, jd.id, _make_pdf(["John Smith QC"]), _FAKE_AI_RESULT)
@@ -362,7 +384,8 @@ async def test_convert_to_candidate(db_session: AsyncSession, client: AsyncClien
     assert again.status_code == 404
 
 
-async def test_screen_unknown_jd_404(client: AsyncClient):
+async def test_screen_unknown_jd_404(client: AsyncClient) -> None:
+    """不存在的岗位需求不能发起 AI 初筛：404 而不是静默建出孤儿筛选记录。"""
     res = await client.post(
         f"/api/v1/hr/resume-screening/{uuid4()}",
         files={"file": ("简历.pdf", _make_pdf(["x"]), "application/pdf")},

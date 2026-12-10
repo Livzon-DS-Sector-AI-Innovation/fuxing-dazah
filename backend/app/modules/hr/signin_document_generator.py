@@ -16,7 +16,7 @@ blank page in between.
 """
 
 import copy
-from datetime import datetime
+from datetime import date, datetime
 from io import BytesIO
 
 from docx import Document
@@ -26,6 +26,7 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import (
@@ -69,7 +70,7 @@ def _dash(text: str | None) -> str:
     return text if text and text.strip() else "—"
 
 
-def _fmt_date(d, t_start: str | None, t_end: str | None, label: str) -> str:
+def _fmt_date(d: date | None, t_start: str | None, t_end: str | None, label: str) -> str:
     """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」；日期写 2026.12.15."""
     if not d:
         return ""
@@ -95,7 +96,7 @@ def _fmt_slot(d: str, t_start: str, t_end: str) -> str:
 
 def _compute_hours_text(data: TrainingSignInSheetInput) -> str:
     if data.time_slots:
-        total_minutes = 0
+        total_minutes: float = 0
         for s in data.time_slots:
             t_start = s.get("start", "")
             t_end = s.get("end", "")
@@ -160,7 +161,7 @@ def _compute_trainee_text(data: TrainingSignInSheetInput) -> str:
     return people + f"（病假{sick}人、产假{maternity}人除外）"
 
 
-def _fill_metadata(doc: Document, data: TrainingSignInSheetInput) -> None:
+def _fill_metadata(doc: DocumentObject, data: TrainingSignInSheetInput) -> None:
     """Fill metadata markers (whole document scope; employee row markers untouched)."""
     replace_markers(doc, {
         "{培训内容}": _dash(data.topic),
@@ -172,7 +173,7 @@ def _fill_metadata(doc: Document, data: TrainingSignInSheetInput) -> None:
     })
 
 
-def _fill_employee_rows(table, employee_names: list[str], employee_departments: dict[str, str], default_department: str) -> None:
+def _fill_employee_rows(table: Table, employee_names: list[str], employee_departments: dict[str, str], default_department: str) -> None:
     """Clone the ``{姓名}`` template row for each employee and fill name + department."""
     tpl_idx = find_row_index_by_marker(table, NAME_MARKER)
     if tpl_idx is None:
@@ -194,7 +195,7 @@ def _fill_employee_rows(table, employee_names: list[str], employee_departments: 
         })
 
 
-def _set_word_field(run, instr: str) -> None:
+def _set_word_field(run: Run, instr: str) -> None:
     """把静态页码 run 换成 Word 域（PAGE / NUMPAGES），多页共用页眉也能显示各自页码。"""
     run.text = ""
     fld = OxmlElement("w:fldSimple")
@@ -207,7 +208,7 @@ def _set_word_field(run, instr: str) -> None:
     run._r.addnext(fld)
 
 
-def _update_section_header_page_numbers(doc: Document) -> None:
+def _update_section_header_page_numbers(doc: DocumentObject) -> None:
     """把页眉中的 {页码} / {总页数} 标记替换为 Word 页码域；缺失时保持模板原样。"""
     for section in doc.sections:
         header = section.header

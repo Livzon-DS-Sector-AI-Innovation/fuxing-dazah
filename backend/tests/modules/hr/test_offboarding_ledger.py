@@ -7,15 +7,17 @@
 
 import io
 from datetime import date, timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from openpyxl import load_workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import tests.modules.hr.test_offboarding_case as case_tests
 from app.core.exceptions import AppException, NotFoundException
-from app.modules.hr.models import DepartureRecord
+from app.modules.hr.models import DepartureRecord, Employee
 from app.modules.hr.offboarding import repository as repo
 from app.modules.hr.offboarding import service
 from app.modules.hr.offboarding.ledger import export as ledger_export
@@ -36,12 +38,12 @@ TODAY = date.today()
 
 # ── 测试数据 ──
 
-async def _make_employee(db: AsyncSession, *, department: str):
+async def _make_employee(db: AsyncSession, *, department: str) -> Employee:
     suffix = _rand()
-    employee = await EmployeeService(db).create_employee(EmployeeCreate(
-        employee_number=f"LG{suffix}", name=f"流程甲{suffix}", department=department,
-        position="操作工", hire_date=date(2019, 6, 1),
-    ))
+    employee = await EmployeeService(db).create_employee(EmployeeCreate.model_validate({
+        "employee_number": f"LG{suffix}", "name": f"流程甲{suffix}", "department": department,
+        "position": "操作工", "hire_date": date(2019, 6, 1),
+    }))
     employee.gender, employee.education = "女", "本科"
     employee.id_card = "350102199001011234"
     await db.flush()
@@ -101,7 +103,7 @@ async def seeded(db_session: AsyncSession) -> dict[str, str]:
     return await _seed_ledger(db_session)
 
 
-async def _names(db: AsyncSession, seeded: dict[str, str], **filters) -> set[str]:
+async def _names(db: AsyncSession, seeded: dict[str, str], **filters: Any) -> set[str]:
     rows, _total = await ledger_query.query(
         db, {"department": seeded["dept"], **filters}, scoped=None, page_size=200,
     )
@@ -116,7 +118,9 @@ def _pick(seeded: dict[str, str], keys: str) -> set[str]:
 # 列表：办理流程信息装配
 # ═══════════════════════════════════════════════════════════════
 
-async def test_query_carries_process_info(db_session: AsyncSession, seeded: dict[str, str]):
+async def test_query_carries_process_info(db_session: AsyncSession, seeded: dict[str, str]) -> None:
+    """台账行带全办理流程信息：审批状态/办结单编号、证明开具签收、建单带出的档案字段、四部门清退结算；
+    签名图不进列表；飞书同步来的线下行没有流程信息时如实显示「未发起」。"""
     rows, total = await ledger_query.query(
         db_session, {"department": seeded["dept"]}, scoped=None, page_size=200,
     )
@@ -163,11 +167,14 @@ async def test_query_carries_process_info(db_session: AsyncSession, seeded: dict
     ({"cert_signed": True}, "AC"),
     ({"cert_signed": False}, "B"),
 ])
-async def test_single_filters(db_session: AsyncSession, seeded: dict[str, str], filters: dict, expected: str):
+async def test_single_filters(db_session: AsyncSession, seeded: dict[str, str], filters: dict[str, Any], expected: str) -> None:
+    """十类筛选单独用各命中该命中的行：性别、学历、职位、离职类型、离职原因（多选包含）、用工类别、
+    办理状态（未发起也是一类）、证明是否开具、是否签收。"""
     assert await _names(db_session, seeded, **filters) == _pick(seeded, expected)
 
 
-async def test_date_range_keyword_and_combination(db_session: AsyncSession, seeded: dict[str, str]):
+async def test_date_range_keyword_and_combination(db_session: AsyncSession, seeded: dict[str, str]) -> None:
+    """日期范围（单边/双边）、关键词（职位/部门模糊）、任意条件组合都要正确求交集；「%」当普通字符。"""
     assert await _names(db_session, seeded, offboarding_date_from=TODAY - timedelta(days=1)) == _pick(seeded, "AC")
     assert await _names(db_session, seeded, offboarding_date_to=TODAY) == _pick(seeded, "B")
     assert await _names(
@@ -186,7 +193,8 @@ async def test_date_range_keyword_and_combination(db_session: AsyncSession, seed
     assert await _names(db_session, seeded, keyword="%") == set()
 
 
-async def test_query_rejects_inverted_date_range(db_session: AsyncSession):
+async def test_query_rejects_inverted_date_range(db_session: AsyncSession) -> None:
+    """起始日期晚于截止日期的筛选直接拒绝，不返回空结果装作没事。"""
     with pytest.raises(AppException, match="起始日期不能晚于截止日期"):
         await ledger_query.query(
             db_session,
@@ -195,7 +203,8 @@ async def test_query_rejects_inverted_date_range(db_session: AsyncSession):
         )
 
 
-async def test_scoped_departments_follow_hr_scope(db_session: AsyncSession, seeded: dict[str, str]):
+async def test_scoped_departments_follow_hr_scope(db_session: AsyncSession, seeded: dict[str, str]) -> None:
+    """数据范围收敛：限定部门只看该部门、无可见部门什么都看不到、范围外的部门查不到。"""
     async def names_in(scoped: set[str] | None) -> set[str]:
         rows, _total = await ledger_query.query(
             db_session, {"position": "质检员"}, scoped=scoped, page_size=500,
@@ -211,7 +220,9 @@ async def test_scoped_departments_follow_hr_scope(db_session: AsyncSession, seed
 # 筛选选项 / 导出字段
 # ═══════════════════════════════════════════════════════════════
 
-async def test_filter_options_aggregate_existing_values(db_session: AsyncSession, seeded: dict[str, str]):
+async def test_filter_options_aggregate_existing_values(db_session: AsyncSession, seeded: dict[str, str]) -> None:
+    """筛选下拉选项从现有数据聚合：部门/职位/离职类型/离职原因/用工类别都有值可选，
+    办理状态是固定枚举（「未发起」排第一）。"""
     options = await ledger_query.filter_options(db_session, {seeded["dept"]})
     assert seeded["dept"] in options["departments"]
     assert {"质检员", "操作工"} <= set(options["positions"])
@@ -222,7 +233,8 @@ async def test_filter_options_aggregate_existing_values(db_session: AsyncSession
     assert {item["value"] for item in options["approval_statuses"]} >= {"draft", "closed", "none"}
 
 
-async def test_filter_options_drop_date_like_education(db_session: AsyncSession):
+async def test_filter_options_drop_date_like_education(db_session: AsyncSession) -> None:
+    """存量脏数据（学历列错位成日期、离职原因是标量）不进筛选选项，不给用户选出一堆乱码。"""
     dept = _rand("脏数据部")
     db_session.add(DepartureRecord(
         name="学历脏数据", department=dept, position="操作工", offboarding_type="辞职",
@@ -233,7 +245,9 @@ async def test_filter_options_drop_date_like_education(db_session: AsyncSession)
     assert options["educations"] == [] and options["offboarding_reasons"] == []
 
 
-def test_export_column_registry_is_consistent():
+def test_export_column_registry_is_consistent() -> None:
+    """导出字段注册表自洽：key 不重复、默认勾选是注册表子集、分组只有五组；
+    未注册的 key 拒绝，已注册的按传入顺序出列。"""
     keys = [column.key for column in ledger_export.EXPORT_COLUMNS]
     assert len(keys) == len(set(keys))
     assert set(ledger_export.DEFAULT_EXPORT_KEYS) <= set(keys)
@@ -246,7 +260,7 @@ def test_export_column_registry_is_consistent():
     assert [column.label for column in resolved] == ["离职日期", "姓名"]  # 按传入顺序出列
 
 
-def test_export_clearance_cells_blank_when_no_data():
+def test_export_clearance_cells_blank_when_no_data() -> None:
     """没有明细 / 金额为 0 的格子留空；非零金额输出数值，Excel 里可直接求和。"""
     amount = ledger_export.COLUMN_BY_KEY["finance_supplement"].getter
     progress = ledger_export.COLUMN_BY_KEY["finance_progress"].getter
@@ -267,7 +281,9 @@ EXPORT_KEYS = [
 ]
 
 
-async def test_export_selected_columns_and_audit_log(db_session: AsyncSession, seeded: dict[str, str]):
+async def test_export_selected_columns_and_audit_log(db_session: AsyncSession, seeded: dict[str, str]) -> None:
+    """按勾选字段导出（顺序同勾选）、身份证一律脱敏、筛选口径与列表一致；每次导出留痕（行数/操作人/条件/字段，
+    状态码转中文文案、字段名转中文标签）。"""
     operator_id = uuid4()
     workbook, count, headers = await ledger_export.export_ledger(
         db_session, {"department": seeded["dept"], "approval_status": "signed"}, EXPORT_KEYS,
@@ -275,14 +291,18 @@ async def test_export_selected_columns_and_audit_log(db_session: AsyncSession, s
     )
     assert count == 1  # 只导出「已签字确认」那一行，与列表同筛选口径
 
-    grid = list(workbook.active.iter_rows(values_only=True))
+    sheet = workbook.active
+    assert sheet is not None
+    grid = list(sheet.iter_rows(values_only=True))
     assert list(grid[0]) == headers == [
         "姓名", "身份证号", "离职原因", "审批节点", "HR 负责人",
         "行政后勤部清退进度", "行政后勤部扣款", "财务部清退进度", "当前处理人", "入职日期",
     ]
     body = grid[1]
     assert body[0] == seeded["A"]
-    assert set(body[1]) == {"*"} and len(body[1]) == 18  # 身份证全部屏蔽
+    id_card = body[1]
+    assert isinstance(id_card, str)
+    assert set(id_card) == {"*"} and len(id_card) == 18  # 身份证全部屏蔽
     assert body[2:5] == ("个人发展", "已签字确认", "HR乙")
     assert body[5:8] == ("2/3", 30, "1/1")
     assert body[8] == "HR乙"  # 已签字待办结：当前处理人是 HR 经办人
@@ -301,7 +321,8 @@ async def test_export_selected_columns_and_audit_log(db_session: AsyncSession, s
 # 保存视图
 # ═══════════════════════════════════════════════════════════════
 
-async def test_saved_view_crud_and_ownership(db_session: AsyncSession):
+async def test_saved_view_crud_and_ownership(db_session: AsyncSession) -> None:
+    """常用条件存为视图：重名拒绝、未注册字段不落库、默认视图唯一、视图只属创建人（别人查/改/删都 404）。"""
     owner, stranger = uuid4(), uuid4()
     view = await ledger_views.create_view(
         db_session, owner, name="本月辞职",
@@ -336,7 +357,8 @@ async def test_saved_view_crud_and_ownership(db_session: AsyncSession):
     assert [v.id for v in await ledger_views.list_views(db_session, owner)] == [second.id]
 
 
-async def test_update_view_keeps_fields_not_passed(db_session: AsyncSession):
+async def test_update_view_keeps_fields_not_passed(db_session: AsyncSession) -> None:
+    """改视图只覆盖传入的字段：只改名字时，筛选条件与导出字段原样保留。"""
     owner = uuid4()
     view = await ledger_views.create_view(
         db_session, owner, name="原视图", filters={"gender": "女"}, columns=["name"],
@@ -349,7 +371,8 @@ async def test_update_view_keeps_fields_not_passed(db_session: AsyncSession):
 # API 层
 # ═══════════════════════════════════════════════════════════════
 
-async def test_api_ledger_end_to_end(client, db_session: AsyncSession, seeded: dict[str, str]):
+async def test_api_ledger_end_to_end(client: AsyncClient, db_session: AsyncSession, seeded: dict[str, str]) -> None:
+    """台账接口全链路：查询（含身份证脱敏/排序白名单）、筛选选项、导出字段清单、按勾选导出、导出留痕、保存视图增删改查。"""
     queried = await client.post("/api/v1/hr/departure-ledger/query", json={
         "department": seeded["dept"], "gender": "女", "page_size": 50,
     })
@@ -376,12 +399,20 @@ async def test_api_ledger_end_to_end(client, db_session: AsyncSession, seeded: d
         "columns": ["name", "id_card", "approval_node", "admin_deduction"],
     })
     assert exported.status_code == 200, exported.text
-    grid = list(load_workbook(io.BytesIO(exported.content)).active.iter_rows(values_only=True))
+    sheet = load_workbook(io.BytesIO(exported.content)).active
+    assert sheet is not None
+    grid = list(sheet.iter_rows(values_only=True))
     assert list(grid[0]) == ["姓名", "身份证号", "审批节点", "行政后勤部扣款"]
-    assert {row[0] for row in grid[1:]} == _pick(seeded, "AC")
+    names: set[str] = set()
+    for row in grid[1:]:
+        name_cell = row[0]
+        assert isinstance(name_cell, str)
+        names.add(name_cell)
+    assert names == _pick(seeded, "AC")
     # 身份证有值的一律屏蔽，没值的留空
-    assert all(set(row[1]) == {"*"} for row in grid[1:] if row[1])
-    assert any(not row[1] for row in grid[1:])  # 线下行 C 没有身份证号：留空（openpyxl 读回是 None）
+    id_cells = [row[1] for row in grid[1:]]
+    assert all(isinstance(value, str) and set(value) == {"*"} for value in id_cells if value)
+    assert any(not value for value in id_cells)  # 线下行 C 没有身份证号：留空（openpyxl 读回是 None）
 
     unknown = await client.post("/api/v1/hr/departure-ledger/export", json={"columns": ["nope"]})
     assert unknown.status_code == 422

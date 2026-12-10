@@ -99,7 +99,7 @@ def can_access_file(ctx: HrAccessContext, contract: LaborContract) -> bool:
 
 async def create_archive_version(
     db: AsyncSession, *, contract: LaborContract, file_bytes: bytes,
-    filename: str | None, remark: str | None = None, user=None,
+    filename: str | None, remark: str | None = None, user: Any = None,
     source: str = ContractArchiveVersion.SOURCE_SINGLE,
     reason: str | None = None,
 ) -> ContractArchiveVersion:

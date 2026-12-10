@@ -1,11 +1,15 @@
 """笔试试卷（/exam-papers）：保存、列表（部门数据范围）、Word 下载。"""
 
+from collections.abc import Awaitable, Callable
+from typing import Any
+
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.models import ExamPaper
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 
 _QUESTIONS = {
@@ -18,7 +22,7 @@ _QUESTIONS = {
 }
 
 
-def _paper_payload(department: str) -> dict:
+def _paper_payload(department: str) -> dict[str, Any]:
     return {
         "subject": _rand("试卷主题"),
         "department": department,
@@ -32,7 +36,7 @@ def _paper_payload(department: str) -> dict:
     }
 
 
-async def test_save_list_and_download(client: AsyncClient):
+async def test_save_list_and_download(client: AsyncClient) -> None:
     """保存 → 列表可见（含题型计数）→ 下载为非空 docx；未知 ID 下载 404。"""
     dept = _rand("试卷部")
     saved = await client.post("/api/v1/hr/exam-papers", json=_paper_payload(dept))
@@ -57,7 +61,7 @@ async def test_save_list_and_download(client: AsyncClient):
     assert missing.status_code in (404, 422)  # 非法 UUID 为 422
 
 
-def _scoped(test_user, departments: frozenset[str]):
+def _scoped(test_user: User, departments: frozenset[str]) -> Callable[[], Awaitable[HrAccessContext]]:
     async def _override() -> HrAccessContext:
         return HrAccessContext(
             user=test_user,
@@ -70,8 +74,8 @@ def _scoped(test_user, departments: frozenset[str]):
 
 
 async def test_list_restricted_to_scoped_departments(
-    db_session: AsyncSession, client: AsyncClient, test_user,
-):
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
     """受限用户只看授权部门的试卷；无授权部门 → 403。"""
     dept_a, dept_b = _rand("授权部"), _rand("外部部")
     db_session.add_all([
@@ -96,7 +100,8 @@ async def test_list_restricted_to_scoped_departments(
         app.dependency_overrides.pop(get_hr_scope, None)
 
 
-async def test_download_unknown_paper_404(client: AsyncClient):
+async def test_download_unknown_paper_404(client: AsyncClient) -> None:
+    """下载不存在的试卷 ID 返回 404，而不是抛 500。"""
     from uuid import uuid4
 
     res = await client.get(f"/api/v1/hr/exam-papers/{uuid4()}/download")

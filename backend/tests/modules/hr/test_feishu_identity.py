@@ -49,7 +49,7 @@ def _account(employee: Employee, *, name: str | None = None,
 
 
 @pytest.mark.asyncio
-async def test_open_id_and_avatar_come_from_contact_account_by_employee_number(db_session):
+async def test_open_id_and_avatar_come_from_contact_account_by_employee_number(db_session: AsyncSession) -> None:
     """员工档案没登记飞书账号、姓名也和通讯录对不上（档案带尾号）：只凭同工号就能取到
     通讯录里的 open_id 和头像——按工号对齐，不看姓名。"""
     employee = await _employee(db_session, name="陈刚1016")
@@ -64,7 +64,7 @@ async def test_open_id_and_avatar_come_from_contact_account_by_employee_number(d
 
 
 @pytest.mark.asyncio
-async def test_contact_account_wins_and_archived_open_id_is_fallback(db_session):
+async def test_contact_account_wins_and_archived_open_id_is_fallback(db_session: AsyncSession) -> None:
     """两边都有且不同 → 用通讯录的（档案值来自多维表，读表若用了别的应用则 ID 不可发）；
     档案有登记值、通讯录没有同工号账号 → 用档案值兜底。"""
     both = await _employee(db_session, open_id="ou_archived")
@@ -81,7 +81,7 @@ async def test_contact_account_wins_and_archived_open_id_is_fallback(db_session)
 
 
 @pytest.mark.asyncio
-async def test_employee_without_any_feishu_account_is_simply_unresolved(db_session):
+async def test_employee_without_any_feishu_account_is_simply_unresolved(db_session: AsyncSession) -> None:
     """档案和通讯录都没有飞书账号的员工不在结果里、没有头像；同批里对齐到的照常取到。"""
     offline = await _employee(db_session)
     matched = await _employee(db_session)
@@ -98,7 +98,7 @@ async def test_employee_without_any_feishu_account_is_simply_unresolved(db_sessi
 
 
 @pytest.mark.asyncio
-async def test_bulk_load_ignores_blank_and_duplicate_numbers(db_session):
+async def test_bulk_load_ignores_blank_and_duplicate_numbers(db_session: AsyncSession) -> None:
     """列表页按整页工号批量取头像：重复工号只算一个、空工号被忽略、空输入不查库。"""
     employee = await _employee(db_session)
     db_session.add(_account(employee, avatar=AVATAR))
