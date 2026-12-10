@@ -499,6 +499,15 @@ export async function deleteAnnualPlanItem(planId: string, itemId: string) {
   })
 }
 
+/** 修改单条计划明细（编辑弹窗整行回传；清空的字段显式传 null，后端按传了 null 清空处理） */
+export async function updateAnnualPlanItem(planId: string, itemId: string, data: Record<string, unknown>) {
+  return fetchHrApi(`/hr/annual-training-plans/${planId}/items/${itemId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+    errorMessage: '保存失败',
+  })
+}
+
 // ─── SOP 目录 / 岗位培训内容 ───
 
 export async function fetchSopDepartments(): Promise<{ data: string[] }> {

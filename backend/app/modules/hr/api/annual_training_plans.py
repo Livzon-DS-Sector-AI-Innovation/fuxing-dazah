@@ -375,6 +375,56 @@ async def batch_update_annual_training_plan_items(
     )
 
 
+@router.put("/annual-training-plans/{plan_id}/items/{item_id}", summary="修改年度计划明细")
+async def update_annual_training_plan_item(
+    plan_id: UUID,
+    item_id: UUID,
+    payload: CreatePlanItemBody,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """修改一条年度计划明细（编辑弹窗整行回传，显式传 null 即清空该字段）。
+
+    路由必须声明在 items/batch 之后：放前面的话 PUT items/batch 会先撞上
+    {item_id} 路由，「batch」解析不了 UUID 直接 422。
+    """
+    from datetime import date as dt_date
+
+    from app.modules.hr.models import AnnualTrainingPlanItem
+
+    await _ensure_annual_plan_in_scope(plan_id, hr_scope, session, factory_access="write")
+    item = (await session.execute(
+        select(AnnualTrainingPlanItem).where(
+            AnnualTrainingPlanItem.id == item_id,
+            AnnualTrainingPlanItem.plan_id == plan_id,
+            AnnualTrainingPlanItem.is_deleted == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+    if not item:
+        raise HTTPException(404, "明细不存在")
+    # exclude_unset：弹窗整行回传，清空的字段显式传 null——传了 null 的字段清空，没传的不动
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        if field == "confirm_date":
+            if value in (None, ""):
+                item.confirm_date = None
+            else:
+                try:
+                    item.confirm_date = dt_date.fromisoformat(value)
+                except ValueError:
+                    # 非法日期直接 400，不留脏值到 flush 时炸库
+                    raise HTTPException(400, f"实施日期格式不正确：{value}")
+        else:
+            setattr(item, field, value)
+    await session.flush()
+    # flush 会把 onupdate 的 updated_at 标过期，不 refresh 的话下面序列化
+    # 取 updated_at 触发同步懒加载，直接 MissingGreenlet 炸 500
+    await session.refresh(item)
+    return success_response(
+        data=AnnualTrainingPlanItemResponse.model_validate(item).model_dump(mode="json"),
+        message="保存成功",
+    )
+
+
 def _generate_annual_plan_excel(plan: dict[str, Any], items: list[dict[str, Any]]) -> BytesIO:
     """Generate annual training plan Excel based on 7.7 template format."""
     wb = Workbook()

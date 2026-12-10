@@ -184,3 +184,142 @@ async def test_api_batch_update_plan_items(client: AsyncClient) -> None:
     list_resp = await client.get(f"/api/v1/hr/annual-training-plans/{plan_id}/items")
     assert list_resp.status_code == 200
     assert len(list_resp.json()["data"]) == 2
+
+
+# ═══════════════════════════════════════════════════════════════
+# API 层：修改单条明细（行内「编辑」）
+# ═══════════════════════════════════════════════════════════════
+
+async def _make_plan_and_item(
+    client,
+    *,
+    tag: str,
+    item_data: dict,
+) -> tuple[str, str]:
+    """经 API 建一个计划 + 一条明细，返回 (plan_id, item_id)。"""
+    plan_resp = await client.post("/api/v1/hr/annual-training-plans", json={
+        "year": 2025,
+        "department": _rand(tag),
+    })
+    plan_id = plan_resp.json()["data"]["id"]
+    item_resp = await client.post(
+        f"/api/v1/hr/annual-training-plans/{plan_id}/items", json=item_data,
+    )
+    assert item_resp.status_code == 201, item_resp.text
+    return plan_id, item_resp.json()["data"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_api_update_plan_item(client):
+    """PUT 修改单条明细只改目标条目：改完列表仍是一条、内容是改后的。"""
+    plan_id, item_id = await _make_plan_and_item(client, tag="APIEDIT", item_data={
+        "month": "2026-03", "content_and_textbook": "GMP基础知识", "duration_hours": 2,
+    })
+
+    resp = await client.put(
+        f"/api/v1/hr/annual-training-plans/{plan_id}/items/{item_id}",
+        json={
+            "month": "2026-04", "content_and_textbook": "GMP基础知识（修订）",
+            "training_method": "面授", "assessment_method": "笔试",
+            "confirm_date": "2026-04-15",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["month"] == "2026-04"
+    assert data["content_and_textbook"] == "GMP基础知识（修订）"
+    assert data["training_method"] == "面授"
+    assert data["confirm_date"] == "2026-04-15"
+
+    # 编辑是原地修改不是重建：还是同一条、没多出新行
+    items = (await client.get(f"/api/v1/hr/annual-training-plans/{plan_id}/items")).json()["data"]
+    assert len(items) == 1
+    assert items[0]["id"] == item_id
+
+
+@pytest.mark.asyncio
+async def test_api_update_plan_item_clears_fields_with_null(client):
+    """编辑弹窗整行回传、清空的字段显式传 null：后端清空该字段，没回传的字段不动。"""
+    plan_id, item_id = await _make_plan_and_item(client, tag="APICLEAR", item_data={
+        "content_and_textbook": "安全操作规范", "training_method": "面授",
+        "confirm_date": "2026-05-20", "remarks": "老备注",
+    })
+
+    resp = await client.put(
+        f"/api/v1/hr/annual-training-plans/{plan_id}/items/{item_id}",
+        json={
+            "content_and_textbook": "安全操作规范",
+            "training_method": None, "confirm_date": None,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["training_method"] is None
+    assert data["confirm_date"] is None
+    # 请求里没带 remarks：保持原值
+    assert data["remarks"] == "老备注"
+
+
+@pytest.mark.asyncio
+async def test_api_update_plan_item_not_found(client):
+    """改不存在的明细、或明细不属于这个计划 → 404，且不误建新明细。"""
+    plan_id, item_id = await _make_plan_and_item(client, tag="APIEDIT404", item_data={
+        "content_and_textbook": "设备维护保养",
+    })
+    other_plan_resp = await client.post("/api/v1/hr/annual-training-plans", json={
+        "year": 2025, "department": _rand("APIEDIT404B"),
+    })
+    other_plan_id = other_plan_resp.json()["data"]["id"]
+
+    # 明细不存在
+    resp = await client.put(
+        f"/api/v1/hr/annual-training-plans/{plan_id}/items/{uuid.uuid4()}",
+        json={"content_and_textbook": "孤儿项"},
+    )
+    assert resp.status_code == 404
+
+    # 明细挂在别的计划下：plan_id 对不上也 404
+    resp = await client.put(
+        f"/api/v1/hr/annual-training-plans/{other_plan_id}/items/{item_id}",
+        json={"content_and_textbook": "串计划项"},
+    )
+    assert resp.status_code == 404
+
+    # 两个计划都没有被误建出新明细
+    assert len((await client.get(f"/api/v1/hr/annual-training-plans/{plan_id}/items")).json()["data"]) == 1
+    assert len((await client.get(f"/api/v1/hr/annual-training-plans/{other_plan_id}/items")).json()["data"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_api_update_plan_item_bad_confirm_date(client):
+    """实施日期不是合法日期 → 400，明细保持原值。"""
+    plan_id, item_id = await _make_plan_and_item(client, tag="APIEDITBAD", item_data={
+        "content_and_textbook": "安全操作规范", "confirm_date": "2026-05-20",
+    })
+
+    resp = await client.put(
+        f"/api/v1/hr/annual-training-plans/{plan_id}/items/{item_id}",
+        json={"confirm_date": "5月20日"},
+    )
+    assert resp.status_code == 400, resp.text
+
+    items = (await client.get(f"/api/v1/hr/annual-training-plans/{plan_id}/items")).json()["data"]
+    assert items[0]["confirm_date"] == "2026-05-20"
+
+
+@pytest.mark.asyncio
+async def test_api_update_plan_item_batch_route_not_swallowed(client):
+    """回归：新加的 PUT items/{item_id} 不吞 items/batch（路径参数路由吞子路径）。
+
+    该路由若声明在 batch 之前，「batch」解析不了 UUID 会直接 422。
+    """
+    plan_id, _ = await _make_plan_and_item(client, tag="APIEDITROUTE", item_data={
+        "content_and_textbook": "占位",
+    })
+    resp = await client.put(
+        f"/api/v1/hr/annual-training-plans/{plan_id}/items/batch",
+        json={"items": [{"content_and_textbook": "整表替换"}]},
+    )
+    assert resp.status_code == 200, resp.text
+    saved = (await client.get(f"/api/v1/hr/annual-training-plans/{plan_id}/items")).json()["data"]
+    assert [i["content_and_textbook"] for i in saved] == ["整表替换"]
