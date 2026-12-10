@@ -47,7 +47,6 @@ async def create_qa_assessment(
     payload: QaAssessmentCreateBody,
 ) -> dict[str, str]:
     """创建问答考核场次，含选题快照和受训人员名单（受限用户仅可建授权部门场次）。"""
-    import json
 
     _ensure_qa_assessment_access(hr_scope, payload.department)
 
@@ -139,7 +138,6 @@ async def get_qa_assessment(
     assessment_id: UUID,
 ) -> dict[str, Any]:
     """获取考核详情，含题目和成绩。"""
-    import json as _json
     row = (await session.execute(
         text("SELECT id, subject, department, training_date, training_method, assessment_method, trainer, questions, question_count, full_score, excellent_line, pass_line, trainee_names, created_at FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
         {"id": assessment_id},
@@ -158,16 +156,16 @@ async def get_qa_assessment(
             "id": str(row[0]), "subject": row[1], "department": row[2],
             "training_date": str(row[3]) if row[3] else None,
             "training_method": row[4], "assessment_method": row[5], "trainer": row[6],
-            "questions": (row[7] if isinstance(row[7], list) else _json.loads(row[7])) if row[7] else [],
+            "questions": (row[7] if isinstance(row[7], list) else json.loads(row[7])) if row[7] else [],
             "question_count": row[8], "full_score": row[9],
             "excellent_line": row[10], "pass_line": row[11],
-            "trainee_names": (row[12] if isinstance(row[12], list) else _json.loads(row[12])) if row[12] else [],
+            "trainee_names": (row[12] if isinstance(row[12], list) else json.loads(row[12])) if row[12] else [],
             "created_at": str(row[13]) if row[13] else None,
         },
         "scores": [
             {
                 "id": str(s[0]), "employee_name": s[1], "employee_number": s[2],
-                "wrong_questions": (s[3] if isinstance(s[3], list) else (_json.loads(s[3]) if s[3] else [])), "total_score": s[4],
+                "wrong_questions": (s[3] if isinstance(s[3], list) else (json.loads(s[3]) if s[3] else [])), "total_score": s[4],
                 "grade": s[5], "result_text": s[6],
                 "assessed_date": str(s[7]) if s[7] else None,
             }
@@ -183,7 +181,6 @@ async def save_qa_scores(
     payload: QaScoreSaveBody,
 ) -> None:
     """保存或更新考核成绩（含同步培训台账）。"""
-    import json as _json
     from datetime import date as _date
 
     score_emp_nos = [str(s.get("employee_number") or "").strip() for s in payload.scores]
@@ -232,7 +229,7 @@ async def save_qa_scores(
     full_score_val = 100
     if assess_row:
         qs = assess_row[0]
-        questions_data = qs if isinstance(qs, list) else (_json.loads(qs) if isinstance(qs, str) else [])
+        questions_data = qs if isinstance(qs, list) else (json.loads(qs) if isinstance(qs, str) else [])
         full_score_val = assess_row[1] or 100
 
     # 更新考核日期
@@ -284,7 +281,7 @@ async def save_qa_scores(
             if len(name_only) == 1:
                 existing_id = name_only[0]
         params = {
-            "en": emp_no, "wq": _json.dumps(wrong), "ts": score,
+            "en": emp_no, "wq": json.dumps(wrong), "ts": score,
             "g": grade, "rt": result_text, "ad": score_date, "nm": name,
         }
         if existing_id:

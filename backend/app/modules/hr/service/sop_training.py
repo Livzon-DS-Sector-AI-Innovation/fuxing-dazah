@@ -155,7 +155,6 @@ async def _notify_training_admins(
 
 async def _sync_entries(session: AsyncSession, record: SopTrainingRecord) -> None:
     """按登记记录的培训涉及部门同步二级表：新增缺失部门，移除已取消且未生成材料的部门。"""
-    from app.modules.hr.models import SopTrainingEntry
     related = _json_loads(record.involved_departments)
     related = list(dict.fromkeys(str(d).strip() for d in related if str(d).strip()))
     existing_rows = (await session.execute(
@@ -277,7 +276,6 @@ def _joined_file_fields(files: list[_RecordFile]) -> tuple[str, str | None]:
 
 async def list_sop_record_years(session: AsyncSession) -> list[str]:
     """登记年份列表（不含当年时补当年）。"""
-    from app.modules.hr.models import SopTrainingRecord
     rows = (await session.execute(
         select(SopTrainingRecord.year)
         .where(SopTrainingRecord.is_deleted == False)  # noqa: E712
@@ -305,7 +303,6 @@ async def list_sop_records(
     session: AsyncSession, year: str | None, color: str | None, keyword: str | None,
 ) -> list[dict[str, Any]]:
     """培训文件登记表列表（年份/颜色/关键词筛选）。"""
-    from app.modules.hr.models import SopTrainingRecord
     stmt = select(SopTrainingRecord).where(SopTrainingRecord.is_deleted == False)  # noqa: E712
     if year:
         stmt = stmt.where(SopTrainingRecord.year == year)
@@ -330,7 +327,6 @@ async def create_sop_record(
     带 files（[{file_name, file_no}]）时为合并登记：一条记录含多份文件，
     file_name/file_no 存「；」连接的展示串，结构化访问走 files。
     """
-    from app.modules.hr.models import SopTrainingRecord
     files: list[_RecordFile] | None = _normalize_files(payload.get("files"))
     if not payload.get("file_name") and not files:
         raise HTTPException(400, "请填写文件名称")
@@ -383,7 +379,6 @@ async def submit_sop_record(
     session: AsyncSession, record_id: UUID
 ) -> tuple[dict[str, Any] | None, str]:
     """转培训：自动收录到相关部门二级表，并飞书通知对应培训管理员（返回通知名单）。"""
-    from app.modules.hr.models import SopTrainingRecord
     r = await session.get(SopTrainingRecord, record_id)
     if not r or r.is_deleted:
         raise HTTPException(404, "记录不存在")
@@ -408,7 +403,6 @@ async def get_record_training_admins(
     session: AsyncSession, record_id: UUID
 ) -> dict[str, list[str]]:
     """转培训前的确认清单：返回涉及部门的培训管理员姓名列表。"""
-    from app.modules.hr.models import SopTrainingRecord
     r = await session.get(SopTrainingRecord, record_id)
     if not r or r.is_deleted:
         raise HTTPException(404, "记录不存在")
@@ -420,7 +414,6 @@ async def get_record_training_admins(
 async def update_sop_record(
     session: AsyncSession, record_id: UUID, payload: dict[str, Any],
 ) -> None:
-    from app.modules.hr.models import SopTrainingRecord
     r = await session.get(SopTrainingRecord, record_id)
     if not r or r.is_deleted:
         raise HTTPException(404, "记录不存在")
@@ -488,7 +481,6 @@ async def update_sop_record(
 async def delete_sop_record(
     session: AsyncSession, record_id: UUID,
 ) -> None:
-    from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
     r = await session.get(SopTrainingRecord, record_id)
     if not r or r.is_deleted:
         raise HTTPException(404, "记录不存在")
@@ -512,7 +504,6 @@ async def export_sop_records(
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
-    from app.modules.hr.models import SopTrainingRecord
     stmt = select(SopTrainingRecord).where(SopTrainingRecord.is_deleted == False)  # noqa: E712
     if year:
         stmt = stmt.where(SopTrainingRecord.year == year)
@@ -570,7 +561,6 @@ async def export_sop_records(
 
 
 async def _records_by_ids(session: AsyncSession, ids: list[str]) -> dict[str, SopTrainingRecord]:
-    from app.modules.hr.models import SopTrainingRecord
     try:
         uuids = [UUID(i) for i in ids]
     except ValueError:
@@ -612,7 +602,6 @@ async def list_sop_entries(
     record_id: str | None, department: str | None, status: str | None,
 ) -> list[dict[str, Any]]:
     """SOP培训二级表列表（登记记录/部门/状态筛选，按数据范围过滤）。"""
-    from app.modules.hr.models import SopTrainingEntry
     stmt = select(SopTrainingEntry).where(SopTrainingEntry.is_deleted == False)  # noqa: E712
     if hr_scope.is_unrestricted:
         if department:
@@ -639,7 +628,6 @@ async def list_sop_entries(
 async def update_sop_entry(
     session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, payload: dict[str, Any],
 ) -> None:
-    from app.modules.hr.models import SopTrainingEntry
     e = await session.get(SopTrainingEntry, entry_id)
     if not e or e.is_deleted:
         raise HTTPException(404, "记录不存在")
@@ -680,7 +668,6 @@ async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, 
     分类可多选（「；」连接）：每位涉及人员写入全部所选分类的标签，
     之后「员工档案-分类」与「二级表按分类拉人」会自动包含这些人。
     """
-    import json as _json
 
     from app.modules.hr.models import EmployeeTag
 
@@ -690,7 +677,7 @@ async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, 
     personnel: Any = e.personnel or []
     if isinstance(personnel, str):
         try:
-            personnel = _json.loads(personnel)
+            personnel = json.loads(personnel)
         except ValueError:
             return
     if not isinstance(personnel, list):
@@ -831,7 +818,6 @@ async def generate_record_materials(
 
     培训对象统一写「发起部门 全体成员及相关一级培训师」。
     """
-    from app.modules.hr.models import SopTrainingRecord
 
     record = (
         await session.execute(
@@ -998,7 +984,6 @@ async def preview_record_materials(
 
     口径与 materials 接口的人员查询一致（两处同步改）。
     """
-    from app.modules.hr.models import SopTrainingRecord
 
     record = (
         await session.execute(
@@ -1050,7 +1035,6 @@ async def preview_batch_materials(
 
     未选分类人员时 expected_count 返回 0（导出接口会拦，弹窗先提示）。
     """
-    from app.modules.hr.models import SopTrainingEntry
 
     ids = payload.get("ids") or []
     if not ids:
@@ -1097,7 +1081,6 @@ async def batch_generate_materials(
     培训对象：默认「xx部门 全体成员」；条目按标签选人时写「xx部门 标签名」（如「xx部门 班组长」），
     此时省略全部门口径的病产假附注。
     """
-    from app.modules.hr.models import SopTrainingEntry
     ids = payload.get("ids") or []
     if not ids:
         raise HTTPException(400, "请选择记录")
@@ -1406,7 +1389,6 @@ async def export_sop_entries(
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
 
-    from app.modules.hr.models import SopTrainingEntry
     stmt = select(SopTrainingEntry).where(SopTrainingEntry.is_deleted == False)  # noqa: E712
     if hr_scope.is_unrestricted:
         if department:

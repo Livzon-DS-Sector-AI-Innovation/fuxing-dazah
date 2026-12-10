@@ -403,8 +403,8 @@ class TestMaterialsHelpers:
     @pytest.mark.asyncio
     async def test_entry_multi_classification_and_tags(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """分类多选：PUT 以「；」连接存储（去重/清洗）；生成打标每人写全部所选分类标签。"""
-        from app.modules.hr.service.sop_training import _link_classification_tags
         from app.modules.hr.models import SopTrainingEntry
+        from app.modules.hr.service.sop_training import _link_classification_tags
 
         e = SopTrainingEntry(record_id=None, department="甲部门")
         db_session.add(e)
@@ -438,8 +438,8 @@ class TestDeptTrainerLookup:
     @pytest.mark.asyncio
     async def test_lookup_prefers_config_table(self, db_session: AsyncSession) -> None:
         """配置表有值时优先返回，不看内训师台账。"""
-        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         from app.modules.hr.models import DeptTrainingPersonnel, HrTrainer
+        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         db_session.add(DeptTrainingPersonnel(
             display_department="甲部门", department="甲部门", level1_trainer="张培训师"))
         db_session.add(HrTrainer(name="王讲师", department="甲部门", is_level1="一级培训师"))
@@ -449,8 +449,8 @@ class TestDeptTrainerLookup:
     @pytest.mark.asyncio
     async def test_lookup_falls_back_to_trainers_ledger(self, db_session: AsyncSession) -> None:
         """配置表未配置 → 兜底取内训师台账 is_level1=一级培训师（页面新增口径）的行。"""
-        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         from app.modules.hr.models import HrTrainer
+        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         db_session.add(HrTrainer(name="王讲师", department="乙部门", is_level1="一级培训师"))
         db_session.add(HrTrainer(name="李讲师", department="乙部门", is_level1="-"))
         await db_session.flush()
@@ -459,8 +459,8 @@ class TestDeptTrainerLookup:
     @pytest.mark.asyncio
     async def test_lookup_fallback_matches_legacy_yes_value(self, db_session: AsyncSession) -> None:
         """历史存量 is_level1=是 仍可兜底命中。"""
-        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         from app.modules.hr.models import HrTrainer
+        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         db_session.add(HrTrainer(name="陈讲师", department="乙部门", is_level1="是"))
         await db_session.flush()
         assert await _lookup_level1_trainer(db_session, "乙部门") == "陈讲师"
