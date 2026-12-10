@@ -1,0 +1,136 @@
+"""厂级培训两级管理的请求体模型：批次创建/更新、一级名单（预览/补充/移出）、
+考核题目（批次/部门二级）、二级转训记录更新、材料生成选项（评估表统计）。
+
+与 api/factory_training.py 同名配套：api 只做 HTTP 层，请求体契约集中在这里，
+类定义与拆包前保持逐字一致（前端契约不变）。
+"""
+from datetime import date as date_type
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class Level1RosterPreviewBody(BaseModel):
+    """通知页合成一级名单（不落库）：受训部门选「厂级」时调用。"""
+
+    initiator_department: str = Field(..., description="发起（主办）部门")
+    level1_all_departments: list[str] = Field(default_factory=list, description="全员参加一级的部门")
+    include_roles: list[str] | None = Field(None, description="带出的角色分类（部门负责人/安全员/一级培训师）；null=全部三类")
+    extras: list[dict[str, str]] | None = Field(
+        None,
+        description="手动补充的一级人员 [{employee_number,name}]；通知页关联培训执行批次后改勾选重算时带上",
+    )
+    exclusions: list[dict[str, Any]] | None = Field(
+        None,
+        description="手动移出的一级人员 [{employee_number,name,roles,reasons}]；通知页关联培训执行批次后改勾选重算时带上",
+    )
+    trainer_text: str | None = Field(None, max_length=256, description="授课人（培训师文本）；名单里的授课人不进一级名单")
+
+
+class FactoryBatchCreateBody(BaseModel):
+    year: int = Field(..., ge=2000, le=2100)
+    plan_item_id: str | None = Field(None, max_length=36, description="关联的年度计划明细 ID（厂级计划明细发起执行时必带）")
+    include_roles: list[str] | None = Field(None, description="一级名单带出的角色分类；null=全部三类")
+    subject: str = Field(..., max_length=256)
+    trainer_text: str | None = Field(
+        None,
+        max_length=256,
+        description="培训师（授课人）：缺省取年度计划明细的「培训师」列，传空串表示这场没有授课人",
+    )
+    initiator_department: str = Field(..., max_length=128)
+    level1_date: date_type | None = None
+    level1_all_departments: list[str] = Field(default_factory=list)
+    remark: str | None = Field(None, max_length=512)
+
+
+class FactoryBatchUpdateBody(BaseModel):
+    year: int | None = Field(None, ge=2000, le=2100)
+    include_roles: list[str] | None = None
+    subject: str | None = Field(None, max_length=256)
+    trainer_text: str | None = Field(
+        None, max_length=256, description="培训师（授课人）；变化后重算名单快照"
+    )
+    initiator_department: str | None = Field(None, max_length=128)
+    level1_date: date_type | None = None
+    level1_all_departments: list[str] | None = None
+    status: str | None = Field(None, max_length=16)
+    remark: str | None = Field(None, max_length=512)
+    assessment_method: str | None = Field(
+        None,
+        max_length=16,
+        description="这场培训实际的考核方式：问答 / 笔试 / 空串（不出考核材料）；传 null = 回到跟随年度计划",
+    )
+
+
+class Level1ExtrasBody(BaseModel):
+    extras: list[dict[str, str]] = Field(default_factory=list, description="[{employee_number,name}]")
+
+
+class Level1ExclusionsBody(BaseModel):
+    # 一行就是名单里那一行：roles / reasons 是列表，留着给「已移出」列表展示
+    exclusions: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="手动移出的一级人员 [{employee_number,name,department,roles,reasons}]，传全量名单",
+    )
+
+
+class BatchQuestionsBody(BaseModel):
+    """批次的考核题目（一级材料与考核矩阵共用的一套题）。"""
+
+    questions: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="[{type,question,options,answer,score,source}]；题干为空的行丢弃，传空列表=清除",
+    )
+
+
+class RecordQuestionsBody(BaseModel):
+    """一个部门二级转训的考核题目（按部门存）。
+
+    questions 传列表 = 存这个部门自己的那套（空列表 = 明确清空，考题区空白手写/不出试卷）；
+    不传（null）= 回到用批次（一级）那套。生成二级材料时没自选的部门用批次那套题。
+    """
+
+    questions: list[dict[str, Any]] | None = Field(
+        None,
+        description="null=回到跟随批次那套；列表=存这套（题干为空的行丢弃，空列表=明确清空）",
+    )
+
+
+class FactoryRecordUpdateBody(BaseModel):
+    trainers: list[dict[str, str]] | None = Field(
+        None,
+        description="二级培训师 [{employee_number,name,role}]，须已参加一级培训；传空列表=清除",
+    )
+    # 兼容旧前端的单人写法：只传工号时同步进培训师列表
+    trainer_employee_number: str | None = Field(None, max_length=32)
+    trainer_name: str | None = Field(None, max_length=64)
+    training_date: date_type | None = None
+    trainees: list[dict[str, str]] | None = None
+    status: str | None = Field(None, max_length=16)
+
+
+class EvaluationStatsBody(BaseModel):
+    """效果评估表统计（口径同 SOP 全套材料）：不合格恒 0，优秀+合格=参加考核。"""
+
+    actual_count: int = Field(0, ge=0, description="实到人数")
+    exam_count: int = Field(0, ge=0, description="参加考核人数")
+    excellent_count: int = Field(0, ge=0, description="优秀人数")
+    qualified_count: int = Field(0, ge=0, description="合格人数")
+
+
+class RecordMaterialsBody(BaseModel):
+    """单部门生成材料的可选项；不带请求体 = 评估表按默认口径预填（全员实到）。"""
+
+    blank: bool = Field(False, description="True=效果评估表统计区留空（不预填）")
+    evaluation_stats: EvaluationStatsBody | None = Field(
+        None, description="评估表统计；缺省按默认口径预填"
+    )
+
+
+class BatchMaterialsBody(BaseModel):
+    """整批打包的可选项；不带请求体 = 各部门评估表按默认口径预填。"""
+
+    blank: bool = Field(False, description="True=所有部门的效果评估表统计区留空")
+    evaluation_stats: dict[str, EvaluationStatsBody] | None = Field(
+        None, description="按部门名给统计；没给的部门按默认口径预填"
+    )

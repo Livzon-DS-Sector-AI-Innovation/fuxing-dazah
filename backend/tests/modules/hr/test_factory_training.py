@@ -531,7 +531,7 @@ class TestBatchApi:
             # 路由内 Depends(require_hr_access(...)) 的闭包与本次调用实例不同，
             # 用闭包内依赖一致的方式：直接覆盖 require_permission 链上游不可行，
             # 这里覆盖 session 级依赖没有意义——改为断言服务函数本身（纯函数守卫）。
-            from app.modules.hr.api.factory_training import (
+            from app.modules.hr.service.factory_training import (
                 _ensure_record_in_scope,
             )
             ctx = await _restricted_scope()
