@@ -12,7 +12,10 @@ from io import BytesIO
 
 from docx import Document
 
-from app.modules.hr.qa_auto_scores import build_auto_score_rows, normalize_score_lines
+from app.modules.hr.service.qa_auto_scores import (
+    build_auto_score_rows,
+    normalize_score_lines,
+)
 
 # 5 题 × 10 分 = 满分 50（用户走查截图里就是这套：SOP-QA-005 的 5 道题）
 QUESTIONS = [
@@ -107,7 +110,7 @@ def test_generate_qa_record_auto_fills_score_columns() -> None:
 
     没传 scores 但有题目时才自动生成；这是厂级/SOP/通知页四条导出链路共用的新口径。
     """
-    from app.modules.hr.qa_record_generator import generate_qa_record
+    from app.modules.hr.service.qa_record_generator import generate_qa_record
 
     buf = generate_qa_record(
         training_content="GMPs 培训", training_date=ASSESSED, training_department="质量控制部（QC部）",
@@ -124,7 +127,7 @@ def test_generate_qa_record_auto_fills_score_columns() -> None:
 
 def test_generate_qa_record_explicit_scores_win_over_auto_fill() -> None:
     """调用方传了真实成绩（考核矩阵录入）时，auto_fill_scores 不得覆盖——已录成绩是权威数据。"""
-    from app.modules.hr.qa_record_generator import generate_qa_record
+    from app.modules.hr.service.qa_record_generator import generate_qa_record
 
     buf = generate_qa_record(
         training_content="GMPs 培训", training_date=ASSESSED,
@@ -139,7 +142,7 @@ def test_generate_qa_record_explicit_scores_win_over_auto_fill() -> None:
 
 def test_generate_qa_record_without_questions_stays_blank() -> None:
     """没题目时即使开了 auto_fill_scores，得分也留空——和考题区空白行手写保持一致。"""
-    from app.modules.hr.qa_record_generator import generate_qa_record
+    from app.modules.hr.service.qa_record_generator import generate_qa_record
 
     buf = generate_qa_record(
         training_content="GMPs 培训", training_date=ASSESSED,

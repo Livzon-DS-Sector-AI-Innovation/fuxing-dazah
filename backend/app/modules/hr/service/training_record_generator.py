@@ -8,8 +8,8 @@ from docx import Document
 from docx.document import Document as DocumentObject
 
 from app.modules.hr.docx_dates import format_doc_date
+from app.modules.hr.service.training_person import TrainingPerson
 from app.modules.hr.template_utils import find_hr_template_bytes
-from app.modules.hr.training_person import TrainingPerson
 
 
 def _replace_all(doc: DocumentObject, placeholders: dict[str, str]) -> None:

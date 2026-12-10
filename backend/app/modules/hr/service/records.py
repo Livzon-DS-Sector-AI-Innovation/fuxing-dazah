@@ -31,7 +31,7 @@ from app.modules.hr.xlsx_utils import write_sheet
 
 if TYPE_CHECKING:
     from app.modules.hr.deps import HrAccessContext
-    from app.modules.hr.training_person import TrainingPerson
+    from app.modules.hr.service.training_person import TrainingPerson
 
 
 async def _sync_roster_status(
@@ -276,7 +276,7 @@ class OnboardingRecordService:
         （培训日期不早于最近一次异动生效日期）才算完成，否则重新出现在待培训名单。
         取人与判定都在 training_person 里，与培训管理的其它取人同一个口径。
         """
-        from app.modules.hr import training_person
+        from app.modules.hr.service import training_person
 
         return await training_person.list_training_candidates(
             self.repo.session,
@@ -290,7 +290,7 @@ class OnboardingRecordService:
         self, *, hr_scope: "HrAccessContext", include_completed: bool = False,
     ) -> list[int]:
         """入职培训候选的年份选项：与候选列表同一批人、同一个数据范围。"""
-        from app.modules.hr import training_person
+        from app.modules.hr.service import training_person
 
         return await training_person.list_training_candidate_years(
             self.repo.session, hr_scope=hr_scope, include_completed=include_completed,

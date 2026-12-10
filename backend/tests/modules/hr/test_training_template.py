@@ -7,10 +7,10 @@ from docx import Document
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.modules.hr import training_template_store as store
 from app.modules.hr.docx_markers import find_missing_markers
+from app.modules.hr.service import training_template_store as store
+from app.modules.hr.service.training_template_registry import TEMPLATES
 from app.modules.hr.template_utils import find_hr_template_bytes
-from app.modules.hr.training_template_registry import TEMPLATES
 
 # ───────────────────────── 注册表 ↔ 默认模板一致性 ─────────────────────────
 
@@ -45,7 +45,7 @@ class TestRegistryConsistency:
 class TestExtractMarkers:
     def test_extract_notification_markers(self) -> None:
         """通知模板：全部 10 个标记按出现顺序识别。"""
-        from app.modules.hr.training_template_registry import TEMPLATES_BY_KEY
+        from app.modules.hr.service.training_template_registry import TEMPLATES_BY_KEY
 
         markers = store.extract_docx_markers(_default_bytes("training_notification"))
         required = TEMPLATES_BY_KEY["training_notification"].required_markers
@@ -92,7 +92,7 @@ class TestDefaultMarkers:
         这对标记是误报的来源：用户下载默认模板改完传回，向导曾提示
         「有 2 个标记不被该导出识别」。
         """
-        from app.modules.hr.training_template_registry import TEMPLATES_BY_KEY
+        from app.modules.hr.service.training_template_registry import TEMPLATES_BY_KEY
 
         tdef = TEMPLATES_BY_KEY["training_signin_sheet"]
         legacy = {"{#记录_签到表}", "{/记录_签到表}"}
@@ -296,7 +296,7 @@ class TestMarkerGeneratorsWithCustomTemplate:
         """自定义模板的静态文案出现在导出里（证明字节真正被采用）。"""
         from datetime import date
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -318,7 +318,7 @@ class TestMarkerGeneratorsWithCustomTemplate:
         """评估表没填参与率/合格率时「参训人员参与率」整句隐藏，且单元格不残留标记。"""
         from datetime import date
 
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
@@ -332,7 +332,7 @@ class TestMarkerGeneratorsWithCustomTemplate:
 
     def test_qa_record_with_questions_and_blank_rows(self) -> None:
         """问答记录表：有题时逐题填入并带上培训目的，无题时保留空白行，两种情况都不残留标记。"""
-        from app.modules.hr.qa_record_generator import generate_qa_record
+        from app.modules.hr.service.qa_record_generator import generate_qa_record
 
         # 有题：逐题一行
         doc = Document(BytesIO(generate_qa_record(

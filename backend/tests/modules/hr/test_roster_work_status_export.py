@@ -15,9 +15,9 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.models import TrainingRosterProfile
-from app.modules.hr.roster_generator import generate_roster_sync
-from app.modules.hr.training_template_registry import get_template_def
-from app.modules.hr.training_template_store import default_template_bytes
+from app.modules.hr.service.roster_generator import generate_roster_sync
+from app.modules.hr.service.training_template_registry import get_template_def
+from app.modules.hr.service.training_template_store import default_template_bytes
 from tests.modules.hr.conftest import _rand
 
 WORK_STATUS_MARKER = "{员工状态}"

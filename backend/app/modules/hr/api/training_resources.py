@@ -24,7 +24,7 @@ from app.modules.hr.schemas.training import (
     TrainerResponse,
 )
 from app.modules.hr.service.employee import EmployeeService
-from app.modules.hr.training_department_order import (
+from app.modules.hr.service.training_department_order import (
     sort_training_departments,
     training_department_order_sql,
 )

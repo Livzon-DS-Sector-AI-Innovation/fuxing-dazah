@@ -33,7 +33,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -51,7 +51,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -72,7 +72,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -95,7 +95,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -119,7 +119,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -139,7 +139,7 @@ class TestDocumentGenerators:
         from docx import Document
 
         from app.modules.hr.schemas import TrainingSignInSheetInput
-        from app.modules.hr.signin_document_generator import (
+        from app.modules.hr.service.signin_document_generator import (
             generate_training_sign_in_sheet,
         )
 
@@ -162,7 +162,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
@@ -191,7 +191,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
@@ -211,7 +211,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
@@ -235,7 +235,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.qa_record_generator import generate_qa_record
+        from app.modules.hr.service.qa_record_generator import generate_qa_record
 
         buf = generate_qa_record(
             training_content="合规培训", training_method="问答", trainee_names=["学员甲"],
@@ -258,7 +258,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.training_registration_generator import (
+        from app.modules.hr.service.training_registration_generator import (
             generate_training_registration_sync,
         )
 
@@ -274,7 +274,7 @@ class TestDocumentGenerators:
         from docx import Document
 
         from app.modules.hr.schemas import TrainingSignInSheetInput
-        from app.modules.hr.signin_document_generator import (
+        from app.modules.hr.service.signin_document_generator import (
             generate_training_sign_in_sheet,
         )
 

@@ -24,7 +24,9 @@ from httpx import AsyncClient
 
 from app.modules.hr.docx_markers import clear_unused_markers, replace_markers
 from app.modules.hr.schemas import TrainingSignInSheetInput
-from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
+from app.modules.hr.service.signin_document_generator import (
+    generate_training_sign_in_sheet,
+)
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 # 仓库默认模板：表头 5 行 + 1 行签到模板行 + 1 行培训师签字行

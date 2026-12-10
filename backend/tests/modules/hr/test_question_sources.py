@@ -15,9 +15,9 @@ from docx import Document
 from httpx import AsyncClient, Response
 from openpyxl import Workbook
 
-from app.modules.hr import ai_exam_service
 from app.modules.hr import config as hr_config
 from app.modules.hr.ai_service import AiChatService
+from app.modules.hr.service import ai_exam as ai_exam_service
 from tests.modules.hr.conftest import _rand
 
 _EXAM = "/api/v1/hr/exam"

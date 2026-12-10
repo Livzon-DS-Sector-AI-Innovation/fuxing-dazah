@@ -24,26 +24,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.modules.hr.factory_training_materials import (
-    clean_assessment_method,
-    default_evaluation_stats,
-    face_to_face_range,
-    level1_time_fields,
-)
-from app.modules.hr.factory_training_notify import (
-    build_cascade_card,
-    collect_cascade_tasks,
-    preview_cascade_notify,
-    send_cascade_notify,
-)
-from app.modules.hr.factory_training_service import (
-    apply_extras,
-    clean_trainer_text,
-    compute_level1_roster,
-    resolve_lecturers,
-    split_role_names,
-    split_trainer_names,
-)
 from app.modules.hr.models import (
     AnnualTrainingPlan,
     AnnualTrainingPlanItem,
@@ -52,6 +32,26 @@ from app.modules.hr.models import (
     FactoryTrainingDeptRecord,
     TrainingLedger,
     TrainingRosterProfile,
+)
+from app.modules.hr.service.factory_training import (
+    apply_extras,
+    clean_trainer_text,
+    compute_level1_roster,
+    resolve_lecturers,
+    split_role_names,
+    split_trainer_names,
+)
+from app.modules.hr.service.factory_training_materials import (
+    clean_assessment_method,
+    default_evaluation_stats,
+    face_to_face_range,
+    level1_time_fields,
+)
+from app.modules.hr.service.factory_training_notify import (
+    build_cascade_card,
+    collect_cascade_tasks,
+    preview_cascade_notify,
+    send_cascade_notify,
 )
 
 
@@ -531,7 +531,7 @@ class TestBatchApi:
             # 路由内 Depends(require_hr_access(...)) 的闭包与本次调用实例不同，
             # 用闭包内依赖一致的方式：直接覆盖 require_permission 链上游不可行，
             # 这里覆盖 session 级依赖没有意义——改为断言服务函数本身（纯函数守卫）。
-            from app.modules.hr.factory_training_routes import (
+            from app.modules.hr.api.factory_training import (
                 _ensure_record_in_scope,
             )
             ctx = await _restricted_scope()

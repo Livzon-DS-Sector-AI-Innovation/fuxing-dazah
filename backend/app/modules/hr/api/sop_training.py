@@ -23,7 +23,9 @@ from app.core.database import get_db
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
-from app.modules.hr.training_department_order import training_department_order_sql
+from app.modules.hr.service.training_department_order import (
+    training_department_order_sql,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -896,14 +898,16 @@ async def generate_record_materials(
         if out_of_scope:
             raise HTTPException(403, f"数据范围限制：涉及部门超出授权范围（{', '.join(map(str, out_of_scope))}）")
 
-    from app.modules.hr.notification_document_generator import (
-        generate_training_notification,
-    )
     from app.modules.hr.schemas import (
         TrainingNotificationInput,
         TrainingSignInSheetInput,
     )
-    from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
+    from app.modules.hr.service.notification_document_generator import (
+        generate_training_notification,
+    )
+    from app.modules.hr.service.signin_document_generator import (
+        generate_training_sign_in_sheet,
+    )
 
     today = date.today()
     subject = record.file_name or "SOP培训"
@@ -948,7 +952,9 @@ async def generate_record_materials(
     # 培训对象口径：总表材料 = 发起部门全体成员 + 相关一级培训师（病产假附注按主办部门统计，保留）
     trainee_group = "全体成员及相关一级培训师"
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
-    from app.modules.hr.training_template_store import load_training_template_bytes
+    from app.modules.hr.service.training_template_store import (
+        load_training_template_bytes,
+    )
 
     tpl_notification, _ = await load_training_template_bytes(session, "training_notification")
     tpl_signin, _ = await load_training_template_bytes(session, "training_signin_sheet")
@@ -978,7 +984,9 @@ async def generate_record_materials(
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
             # 考核记录按考核方式：问答→问答实操记录表（题库按文件编号出题，得分情况自动随机生成；无题留空白行手写）
             if assessment == "问答":
-                from app.modules.hr.qa_record_generator import generate_qa_record
+                from app.modules.hr.service.qa_record_generator import (
+                    generate_qa_record,
+                )
 
                 zf.writestr(
                     "问答实操记录表.docx",
@@ -996,7 +1004,7 @@ async def generate_record_materials(
             elif assessment == "笔试" and questions:
                 zf.writestr("培训试卷.docx", _generate_exam_docx(subject, questions).getvalue())
             # 培训效果评估表（7.11 模板）
-            from app.modules.hr.evaluation_document_generator import (
+            from app.modules.hr.service.evaluation_document_generator import (
                 TrainingEvaluationInput,
                 generate_training_evaluation,
             )
@@ -1199,14 +1207,16 @@ async def batch_generate_materials(
     subject = file_names[0] if len(file_names) == 1 else "；".join(file_names)
     content = "；".join(file_names)
 
-    from app.modules.hr.notification_document_generator import (
-        generate_training_notification,
-    )
     from app.modules.hr.schemas import (
         TrainingNotificationInput,
         TrainingSignInSheetInput,
     )
-    from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
+    from app.modules.hr.service.notification_document_generator import (
+        generate_training_notification,
+    )
+    from app.modules.hr.service.signin_document_generator import (
+        generate_training_sign_in_sheet,
+    )
 
     today = date.today()
     # 培训方式/考核方式在登记记录上（二级表无该列），取第一条有值的记录
@@ -1252,7 +1262,9 @@ async def batch_generate_materials(
     sick, maternity = await _query_leave_counts(session, dept)
 
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
-    from app.modules.hr.training_template_store import load_training_template_bytes
+    from app.modules.hr.service.training_template_store import (
+        load_training_template_bytes,
+    )
 
     tpl_notification, _ = await load_training_template_bytes(session, "training_notification")
     tpl_signin, _ = await load_training_template_bytes(session, "training_signin_sheet")
@@ -1285,7 +1297,9 @@ async def batch_generate_materials(
             # 考核记录按考核方式：问答→问答实操记录表（按 SOP 编号匹配题库，得分情况自动随机生成；无题留空白行手写）；笔试→试卷（有题才含）
             questions = await _lookup_exam_questions(session, file_nos)
             if assessment == "问答":
-                from app.modules.hr.qa_record_generator import generate_qa_record
+                from app.modules.hr.service.qa_record_generator import (
+                    generate_qa_record,
+                )
 
                 zf.writestr(
                     "问答实操记录表.docx",
@@ -1303,7 +1317,7 @@ async def batch_generate_materials(
             elif assessment == "笔试" and questions:
                 zf.writestr("培训试卷.docx", _generate_exam_docx(subject, questions).getvalue())
             # 培训效果评估表（7.11 模板）
-            from app.modules.hr.evaluation_document_generator import (
+            from app.modules.hr.service.evaluation_document_generator import (
                 TrainingEvaluationInput,
                 generate_training_evaluation,
             )

@@ -9,16 +9,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.response import success_response
-from app.modules.hr.ai_exam_schemas import ExamExportRequest
-from app.modules.hr.ai_exam_service import (
+from app.modules.hr.deps import require_hr_basic
+from app.modules.hr.schemas.ai_exam import ExamExportRequest
+from app.modules.hr.service.ai_exam import (
     EXAM_QUESTION_KEYS,
     export_exam,
     generate_exam,
     generate_qa_via_ai,
     save_questions_to_bank,
 )
-from app.modules.hr.deps import require_hr_basic
-from app.modules.hr.qa_docx_importer import parse_question_file
+from app.modules.hr.service.qa_docx_importer import parse_question_file
 
 router = APIRouter(prefix="/exam", tags=["AI 出题"], dependencies=[Depends(require_hr_basic)])
 

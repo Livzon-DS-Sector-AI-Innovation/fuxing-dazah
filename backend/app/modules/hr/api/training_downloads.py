@@ -15,7 +15,7 @@ from app.modules.hr.api._deps import (
 )
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.service.records import OnboardingRecordService
-from app.modules.hr.training_template_store import render_training_document
+from app.modules.hr.service.training_template_store import render_training_document
 
 router = APIRouter()
 
@@ -32,8 +32,8 @@ async def download_roster(
     通知/签到表一致（只认体现部门）。名单里没有性别，按工号回查员工档案补上。
     「备注」列写名单上的员工状态（在岗/产假/病假/事假）。
     """
-    from app.modules.hr.roster_generator import generate_roster_sync
-    from app.modules.hr.training_person import load_export_people
+    from app.modules.hr.service.roster_generator import generate_roster_sync
+    from app.modules.hr.service.training_person import load_export_people
 
     people, department = await load_export_people(session, hr_scope, department)
     # 元组形态与 generate_roster_sync 的入参标注一致（list 不变型，需按入参宽度声明）
@@ -70,8 +70,8 @@ async def download_training_registration(
     数据源是培训人员名单：人员、体现部门、体现岗位、职称、学历、毕业时间、入职日期都取名单
     （与花名册、培训通知同口径）；性别 / 毕业院校 / 专业名单里没有，按工号回查员工档案补上。
     """
-    from app.modules.hr.training_person import load_export_people
-    from app.modules.hr.training_registration_generator import (
+    from app.modules.hr.service.training_person import load_export_people
+    from app.modules.hr.service.training_registration_generator import (
         generate_training_registration_sync,
     )
 

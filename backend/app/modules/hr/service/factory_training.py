@@ -36,7 +36,7 @@ from app.modules.hr.models import (
     TrainingLedger,
     TrainingRosterProfile,
 )
-from app.modules.hr.training_department_order import (
+from app.modules.hr.service.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
 )
@@ -53,7 +53,7 @@ ROLE_LECTURER = "授课人"
 
 # 与培训通知前端 pickTrainees 口径一致：这些状态不出席培训
 NOT_ATTENDEE_STATUSES = {"离职", "待审批", "病假", "产假"}
-# HrTrainer.is_level1 的历史存量取值兼容（与 sop_training_routes 归一化口径一致）
+# HrTrainer.is_level1 的历史存量取值兼容（与 sop_training 归一化口径一致）
 _LEVEL1_TRAINER_VALUES = ["一级培训师", "是", "1", "true", "True"]
 # 年度计划「培训师」列的分隔符：人名之间常用顿号/逗号/斜杠/空格
 _TRAINER_SEPARATORS = re.compile(r"[、，,；;／/\s]+")

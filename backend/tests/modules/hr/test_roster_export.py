@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.main import app
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.models import Employee, TrainingRosterProfile
-from app.modules.hr.training_template_store import load_training_template_bytes
+from app.modules.hr.service.training_template_store import load_training_template_bytes
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 

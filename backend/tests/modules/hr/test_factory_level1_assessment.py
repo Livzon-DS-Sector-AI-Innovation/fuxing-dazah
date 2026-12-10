@@ -14,18 +14,18 @@ from docx import Document
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.assessment_questions import (
+from app.modules.hr.models import AnnualTrainingPlanItem
+from app.modules.hr.service.assessment_questions import (
     normalize_question,
     normalize_questions,
     question_text,
     to_record_rows,
 )
-from app.modules.hr.exam_paper_generator import (
+from app.modules.hr.service.exam_paper_generator import (
     exam_sections,
     generate_exam_answer_key_docx,
     generate_exam_paper_docx,
 )
-from app.modules.hr.models import AnnualTrainingPlanItem
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_training import (
     _add_plan_item,

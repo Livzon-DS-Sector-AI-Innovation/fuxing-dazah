@@ -17,7 +17,7 @@
 一级培训材料（12-08 用户：「一级培训的一套材料仿照二级直接一键生成」）：
 - 同样是 培训通知 + 培训签到表 + 培训效果评估表，名单取批次的一级名单快照（授课人不在其中）；
 - 培训对象写「发起部门、勾选部门全体员工，及其余部门负责人/培训师/安全员」（只列勾选的角色，
-  三份材料同一句，见 factory_training_service.level1_trainee_target）；培训方式/考核方式/地点/课时取年度计划明细；
+  三份材料同一句，见 factory_training.level1_trainee_target）；培训方式/考核方式/地点/课时取年度计划明细；
 - 面授时段从 08:00 起按计划课时算（计划没写课时按 08:00—12:00，与培训通知页默认一致）。
 - 考核材料按考核方式加（12-08 用户：复用 SOP 全套材料的做法，见 build_level1_assessment_documents）：
   问答 → 现场问答/实操记录表；笔试 → 试卷（学员卷）+ 单独一份参考答案；其他/没填 → 不出。
@@ -33,20 +33,27 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.modules.hr.assessment_questions import (
+from app.modules.hr.models import (
+    AnnualTrainingPlanItem,
+    FactoryTrainingBatch,
+    FactoryTrainingDeptRecord,
+    TrainingRosterProfile,
+)
+from app.modules.hr.schemas import TrainingSignInSheetInput
+from app.modules.hr.service.assessment_questions import (
     normalize_questions,
     to_record_rows,
     total_score,
 )
-from app.modules.hr.evaluation_document_generator import (
+from app.modules.hr.service.evaluation_document_generator import (
     TrainingEvaluationInput,
     generate_training_evaluation,
 )
-from app.modules.hr.exam_paper_generator import (
+from app.modules.hr.service.exam_paper_generator import (
     generate_exam_answer_key_docx,
     generate_exam_paper_docx,
 )
-from app.modules.hr.factory_training_service import (
+from app.modules.hr.service.factory_training import (
     batch_trainees,
     clean_trainer_text,
     level1_trainee_target,
@@ -54,20 +61,15 @@ from app.modules.hr.factory_training_service import (
     resolve_trainer_text,
     trainer_names_of,
 )
-from app.modules.hr.models import (
-    AnnualTrainingPlanItem,
-    FactoryTrainingBatch,
-    FactoryTrainingDeptRecord,
-    TrainingRosterProfile,
-)
-from app.modules.hr.notification_document_generator import (
+from app.modules.hr.service.notification_document_generator import (
     TrainingNotificationInput,
     generate_training_notification,
 )
-from app.modules.hr.qa_record_generator import generate_qa_record
-from app.modules.hr.schemas import TrainingSignInSheetInput
-from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
-from app.modules.hr.training_template_store import render_training_document
+from app.modules.hr.service.qa_record_generator import generate_qa_record
+from app.modules.hr.service.signin_document_generator import (
+    generate_training_sign_in_sheet,
+)
+from app.modules.hr.service.training_template_store import render_training_document
 
 LEVEL1_DEPARTMENT = "厂级"
 # 年度计划里双模式（面授 + 自学）的两种写法

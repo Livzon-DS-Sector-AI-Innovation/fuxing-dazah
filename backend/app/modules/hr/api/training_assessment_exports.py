@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.modules.hr.api.qa_assessments import _ensure_qa_assessment_access
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
-from app.modules.hr.training_template_store import render_training_document
+from app.modules.hr.service.training_template_store import render_training_document
 
 router = APIRouter()
 
@@ -44,7 +44,7 @@ async def export_training_qa_record_with_scores(
 
     _ensure_qa_assessment_access(hr_scope, body.training_department or None)
 
-    from app.modules.hr.qa_record_generator import generate_qa_record
+    from app.modules.hr.service.qa_record_generator import generate_qa_record
 
     questions = _json.loads(body.questions_json) if body.questions_json else []
     trainee_names = _json.loads(body.trainee_names_json) if body.trainee_names_json else []
@@ -163,7 +163,7 @@ async def export_score_report(
     # 自动写台账属于跨部门写操作，按部门授权校验
     _ensure_qa_assessment_access(hr_scope, body.training_department or None)
 
-    from app.modules.hr.score_report_generator import generate_score_report
+    from app.modules.hr.service.score_report_generator import generate_score_report
 
     scores_raw = _json.loads(body.scores_json) if body.scores_json else []
     training_date_val = date.fromisoformat(body.training_date) if body.training_date else None
@@ -261,7 +261,7 @@ async def export_training_qa_record(
     """从培训通知页直接导出问答实操记录表（有题目时得分情况自动随机生成，见 qa_auto_scores）。"""
     import json as _json
 
-    from app.modules.hr.qa_record_generator import generate_qa_record
+    from app.modules.hr.service.qa_record_generator import generate_qa_record
 
     questions = _json.loads(questions_json) if questions_json else []
     trainee_names = _json.loads(trainee_names_json) if trainee_names_json else []
@@ -299,7 +299,7 @@ async def export_qa_record(
     """导出问答实操记录表 docx。"""
     import json as _json
 
-    from app.modules.hr.qa_record_generator import generate_qa_record
+    from app.modules.hr.service.qa_record_generator import generate_qa_record
 
     row = (await session.execute(
         text("SELECT subject, department, training_date, training_method, trainer, questions, trainee_names, trainee_target FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),
@@ -368,7 +368,7 @@ async def export_qa_evaluation(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> StreamingResponse:
     """导出培训效果评估表 docx。自动从成绩数据汇总统计。"""
-    from app.modules.hr.evaluation_document_generator import (
+    from app.modules.hr.service.evaluation_document_generator import (
         TrainingEvaluationInput,
         generate_training_evaluation,
     )
@@ -447,7 +447,7 @@ async def export_qa_scores(
     """导出成绩单 docx（使用成绩单模板），并自动同步成绩到培训台账。"""
     from datetime import date as _date
 
-    from app.modules.hr.score_report_generator import generate_score_report
+    from app.modules.hr.service.score_report_generator import generate_score_report
 
     row = (await session.execute(
         text("SELECT subject, department, training_date, training_method, trainer FROM hr.qa_assessments WHERE id = :id AND is_deleted = false"),

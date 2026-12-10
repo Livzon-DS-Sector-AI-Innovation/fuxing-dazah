@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.sop_training_routes import _evaluation_stats_kwargs
+from app.modules.hr.api.sop_training import _evaluation_stats_kwargs
 
 
 def _stats(

@@ -17,16 +17,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.modules.hr.factory_training_service import (
-    load_training_admins,
-    trainer_names_of,
-)
 from app.modules.hr.models import (
     AnnualTrainingPlanItem,
     FactoryTrainingBatch,
     FactoryTrainingDeptRecord,
 )
-from app.modules.hr.training_department_order import sort_training_departments
+from app.modules.hr.service.factory_training import (
+    load_training_admins,
+    trainer_names_of,
+)
+from app.modules.hr.service.training_department_order import sort_training_departments
 
 logger = logging.getLogger(__name__)
 

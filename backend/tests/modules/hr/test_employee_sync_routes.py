@@ -504,7 +504,7 @@ async def test_training_roster_hides_personnel_status(
 
     from openpyxl import load_workbook
 
-    from app.modules.hr.training_person import load_export_people
+    from app.modules.hr.service.training_person import load_export_people
 
     dept = _rand("隐状态部")
     left = await _add_roster(db_session, dept)

@@ -21,7 +21,7 @@ def find_hr_template(filename: str) -> Path:
 
 def find_hr_template_bytes(template_key: str) -> bytes:
     """按模板注册键读取仓库默认模板字节（无 DB 自定义版时生成器的回退来源）。"""
-    from app.modules.hr.training_template_registry import TEMPLATES_BY_KEY
+    from app.modules.hr.service.training_template_registry import TEMPLATES_BY_KEY
 
     tdef = TEMPLATES_BY_KEY.get(template_key)
     if tdef is None:

@@ -16,12 +16,12 @@ from httpx import AsyncClient
 from sqlalchemy import text as _sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.factory_training_service import level1_trainee_target
 from app.modules.hr.models import (
     AnnualTrainingPlan,
     AnnualTrainingPlanItem,
     TrainingRosterProfile,
 )
+from app.modules.hr.service.factory_training import level1_trainee_target
 
 # 用户给的实例：只勾了培训师
 TRAINER_ONLY_TARGET = "高管、人力资源部、行政后勤部、财务部、采购部全体员工，及其余部门培训师"

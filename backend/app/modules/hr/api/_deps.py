@@ -20,7 +20,7 @@ from app.modules.hr.service.training import TrainingLedgerService
 if TYPE_CHECKING:
     from openpyxl import Workbook
 
-    from app.modules.hr.training_person import TrainingPerson
+    from app.modules.hr.service.training_person import TrainingPerson
 
 
 def get_employee_service(session: AsyncSession = Depends(get_db)) -> EmployeeService:
@@ -68,7 +68,7 @@ async def _require_training_person(
     session: AsyncSession, hr_scope: HrAccessContext, employee_number: str,
 ) -> "TrainingPerson":
     """培训文档的取人：培训人员名单上没有这个工号 = 培训数据里没有这个人（不回落员工档案）。"""
-    from app.modules.hr.training_person import (
+    from app.modules.hr.service.training_person import (
         ensure_training_person_in_scope,
         load_training_person,
     )

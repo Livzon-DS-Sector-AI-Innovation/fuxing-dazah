@@ -416,7 +416,9 @@ class EmployeeService:
         .docx 分流按文件扩展名判断，部门推导还要用文件名。
         """
         if filename.lower().endswith(".docx"):
-            from app.modules.hr.sop_catalog_doc_parser import parse_catalog_document
+            from app.modules.hr.service.sop_catalog_doc_parser import (
+                parse_catalog_document,
+            )
 
             entries = await asyncio.to_thread(parse_catalog_document, file_bytes, filename)
             items = [{**e, "row_label": f"第{i}条"} for i, e in enumerate(entries, 1)]

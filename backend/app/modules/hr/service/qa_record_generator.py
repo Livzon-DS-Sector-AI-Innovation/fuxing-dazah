@@ -162,7 +162,7 @@ def generate_qa_record(
             entries = [dict(s) for s in scores]
         elif auto_fill_scores and questions:
             # 导出即随机生成「得分情况」（12-10 用户拍板）：不落库，重新导出会重新随机
-            from app.modules.hr.qa_auto_scores import build_auto_score_rows
+            from app.modules.hr.service.qa_auto_scores import build_auto_score_rows
 
             entries = build_auto_score_rows(questions, trainee_names, training_date)
         else:

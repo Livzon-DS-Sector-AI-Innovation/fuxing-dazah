@@ -32,26 +32,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import AppException, ForbiddenException
 from app.core.response import success_response
-from app.modules.hr.assessment_questions import (
+from app.modules.hr.deps import HrAccessContext, require_hr_access
+from app.modules.hr.models import (
+    FactoryTrainingBatch,
+    FactoryTrainingDeptRecord,
+    QuestionBank,
+)
+from app.modules.hr.service.assessment_questions import (
     normalize_question,
     normalize_questions,
     question_text,
 )
-from app.modules.hr.deps import HrAccessContext, require_hr_access
-from app.modules.hr.factory_training_materials import (
-    batch_questions,
-    build_level1_documents,
-    build_level2_documents,
-    is_registered,
-    load_plan_assessment_method,
-    resolve_assessment_method,
-    resolve_training_method,
-)
-from app.modules.hr.factory_training_notify import (
-    preview_cascade_notify,
-    send_cascade_notify,
-)
-from app.modules.hr.factory_training_service import (
+from app.modules.hr.service.factory_training import (
     ROLE_HEAD,
     ROLE_SAFETY,
     ROLE_TRAINER,
@@ -74,12 +66,20 @@ from app.modules.hr.factory_training_service import (
     sync_dept_records,
     write_ledgers_for_record,
 )
-from app.modules.hr.models import (
-    FactoryTrainingBatch,
-    FactoryTrainingDeptRecord,
-    QuestionBank,
+from app.modules.hr.service.factory_training_materials import (
+    batch_questions,
+    build_level1_documents,
+    build_level2_documents,
+    is_registered,
+    load_plan_assessment_method,
+    resolve_assessment_method,
+    resolve_training_method,
 )
-from app.modules.hr.training_department_order import (
+from app.modules.hr.service.factory_training_notify import (
+    preview_cascade_notify,
+    send_cascade_notify,
+)
+from app.modules.hr.service.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
 )

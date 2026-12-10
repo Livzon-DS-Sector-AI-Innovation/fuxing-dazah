@@ -10,12 +10,12 @@ from typing import Any
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.factory_training_service import (
+from app.modules.hr.models import TrainingRosterProfile
+from app.modules.hr.service.factory_training import (
     apply_exclusions,
     build_dept_plan,
     normalize_exclusions,
 )
-from app.modules.hr.models import TrainingRosterProfile
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_training import (
     _add_profile,

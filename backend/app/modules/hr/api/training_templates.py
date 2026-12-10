@@ -15,9 +15,9 @@ from app.core.database import get_db
 from app.core.exceptions import AppException, ForbiddenException
 from app.core.file_storage import content_disposition
 from app.core.response import success_response
-from app.modules.hr import training_template_store as store
 from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.models import TrainingExportTemplateVersion
+from app.modules.hr.service import training_template_store as store
 from app.platform.audit.service import record_audit_log
 
 router = APIRouter(tags=["HR-培训导出模板"])
@@ -37,7 +37,7 @@ async def _template_list(db: AsyncSession) -> list[dict[str, Any]]:
     from sqlalchemy import func, select
 
     from app.modules.hr.models import TrainingExportTemplateVersion
-    from app.modules.hr.training_template_registry import TEMPLATES
+    from app.modules.hr.service.training_template_registry import TEMPLATES
 
     rows = (
         await db.execute(

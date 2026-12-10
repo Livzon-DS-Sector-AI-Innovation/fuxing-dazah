@@ -23,7 +23,7 @@ def _normalize_qa_lines(
     full_score: int | None, excellent_line: int | None, pass_line: int | None,
 ) -> tuple[int, int]:
     """把优秀/合格线收敛到 [1, 满分] 且合格线 < 优秀线（实现在 qa_auto_scores，导出材料自动生成得分共用一份）。"""
-    from app.modules.hr.qa_auto_scores import normalize_score_lines
+    from app.modules.hr.service.qa_auto_scores import normalize_score_lines
 
     return normalize_score_lines(full_score, excellent_line, pass_line)
 

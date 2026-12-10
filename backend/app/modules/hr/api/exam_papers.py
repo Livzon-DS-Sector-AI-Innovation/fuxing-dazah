@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.response import paginated_response, success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
-from app.modules.hr.training_template_store import render_training_document
+from app.modules.hr.service.training_template_store import render_training_document
 
 router = APIRouter()
 
@@ -104,8 +104,8 @@ async def download_exam_paper(
     session: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     """根据已保存试卷的题目快照重新生成 Word 文档下载。"""
-    from app.modules.hr.exam_paper_generator import generate_exam_paper
     from app.modules.hr.models import ExamPaper
+    from app.modules.hr.service.exam_paper_generator import generate_exam_paper
 
     q = select(ExamPaper).where(ExamPaper.id == paper_id, ExamPaper.is_deleted == False)  # noqa: E712
     r = await session.execute(q)

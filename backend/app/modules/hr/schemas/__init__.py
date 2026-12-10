@@ -1,5 +1,12 @@
 """HR 请求/响应模型入口：re-export 各领域模型。"""
 
+from app.modules.hr.schemas.ai_exam import (
+    ChoiceOption,
+    ChoiceQuestion,
+    ExamExportRequest,
+    ExamGenerateResponse,
+    TrueFalseQuestion,
+)
 from app.modules.hr.schemas.employee import (
     EmployeeBase,
     EmployeeCreate,
@@ -175,6 +182,8 @@ __all__ = [
     "CategoryScoreInput",
     "CategoryScoreResponse",
     "CertificateUpdatePayload",
+    "ChoiceOption",
+    "ChoiceQuestion",
     "DecideReviewRequest",
     "DepartmentBase",
     "DepartmentCreate",
@@ -198,6 +207,8 @@ __all__ = [
     "EmployeeResponse",
     "EmployeeTagSave",
     "EmployeeUpdate",
+    "ExamExportRequest",
+    "ExamGenerateResponse",
     "FinalizePayload",
     "IncidentCreate",
     "IncidentUpdate",
@@ -263,6 +274,7 @@ __all__ = [
     "TrainingNotificationInput",
     "TrainingSignInSheetInput",
     "TransferCreate",
+    "TrueFalseQuestion",
     "TurnoverAnalysisResponse",
     "TurnoverMetrics",
     "TurnoverRawData",

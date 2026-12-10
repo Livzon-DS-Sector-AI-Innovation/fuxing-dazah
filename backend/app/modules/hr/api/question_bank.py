@@ -111,7 +111,7 @@ async def qbank_import_docx(
     except Exception:
         raise HTTPException(400, "读取文件失败")
 
-    from app.modules.hr.qa_docx_importer import parse_qbank_docx
+    from app.modules.hr.service.qa_docx_importer import parse_qbank_docx
 
     try:
         subject, questions = parse_qbank_docx(content, file.filename or "")

@@ -11,8 +11,8 @@ from docx import Document
 from docx.document import Document as DocumentObject
 
 from app.modules.hr.docx_dates import format_doc_date
+from app.modules.hr.service.training_person import TrainingPerson
 from app.modules.hr.template_utils import find_hr_template_bytes
-from app.modules.hr.training_person import TrainingPerson
 
 
 def _replace_all(doc: DocumentObject, placeholders: dict[str, str]) -> None:
@@ -93,7 +93,9 @@ async def _get_position_training(employee: TrainingPerson) -> tuple[list[str], l
 async def generate_onboarding_certificate(employee: TrainingPerson) -> BytesIO:
     """上岗证 — 培训内容从岗位培训表自动填充。"""
     from app.core.database import async_session_factory
-    from app.modules.hr.training_template_store import load_training_template_bytes
+    from app.modules.hr.service.training_template_store import (
+        load_training_template_bytes,
+    )
 
     contents, trainer_list = await _get_position_training(employee)
     async with async_session_factory() as session:

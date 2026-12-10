@@ -31,11 +31,11 @@ from app.core.file_storage import (
 )
 from app.modules.hr.docx_markers import collect_template_text, find_missing_markers
 from app.modules.hr.models import TrainingExportTemplateVersion
-from app.modules.hr.template_utils import find_hr_template_bytes
-from app.modules.hr.training_template_registry import (
+from app.modules.hr.service.training_template_registry import (
     TEMPLATES_BY_KEY,
     TrainingTemplateDef,
 )
+from app.modules.hr.template_utils import find_hr_template_bytes
 
 if TYPE_CHECKING:
     from app.platform.identity.models import User
@@ -172,7 +172,7 @@ def autofill_markers(key: str, data: bytes) -> tuple[bytes, list[dict[str, str]]
     返回 (改好的 docx 字节——无插入时原样返回, 插入位置清单, 仍缺失清单)。
     """
     from app.modules.hr.docx_markers import set_cell_text
-    from app.modules.hr.training_template_registry import MARKER_ALIASES
+    from app.modules.hr.service.training_template_registry import MARKER_ALIASES
 
     def _distinct_cells(row: _Row) -> list[_Cell]:
         seen: list[Any] = []

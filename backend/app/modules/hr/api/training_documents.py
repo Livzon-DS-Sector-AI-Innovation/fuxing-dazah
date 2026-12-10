@@ -20,26 +20,32 @@ from app.modules.hr.api._deps import (
     get_training_ledger_service,
 )
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
-from app.modules.hr.document_generator import generate_onboarding_training_record
-from app.modules.hr.evaluation_document_generator import (
-    TrainingEvaluationInput,
-    generate_training_evaluation,
-)
-from app.modules.hr.notification_document_generator import (
-    generate_training_notification,
-)
-from app.modules.hr.prejob_document_generator import generate_prejob_training_plan
 from app.modules.hr.schemas.training import (
     TrainingNotificationInput,
     TrainingSignInSheetInput,
 )
+from app.modules.hr.service.document_generator import (
+    generate_onboarding_training_record,
+)
+from app.modules.hr.service.evaluation_document_generator import (
+    TrainingEvaluationInput,
+    generate_training_evaluation,
+)
+from app.modules.hr.service.notification_document_generator import (
+    generate_training_notification,
+)
+from app.modules.hr.service.prejob_document_generator import (
+    generate_prejob_training_plan,
+)
+from app.modules.hr.service.signin_document_generator import (
+    generate_training_sign_in_sheet,
+)
 from app.modules.hr.service.training import TrainingLedgerService
-from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
-from app.modules.hr.training_template_store import render_training_document
+from app.modules.hr.service.training_template_store import render_training_document
 
 if TYPE_CHECKING:
     from app.modules.hr.models import TransferRecord
-    from app.modules.hr.training_person import TrainingPerson
+    from app.modules.hr.service.training_person import TrainingPerson
 
 router = APIRouter()
 
@@ -134,7 +140,9 @@ async def export_training_record(
     session: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     """根据工号和培训项，生成新员工培训记录 Word 文档（人员信息取自培训人员名单）。"""
-    from app.modules.hr.training_record_generator import generate_training_record
+    from app.modules.hr.service.training_record_generator import (
+        generate_training_record,
+    )
 
 
     person = await _require_training_person(session, hr_scope, employee_number)
@@ -177,7 +185,7 @@ async def export_work_permit(
     session: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     """根据工号和培训项，生成上岗证 Word 文档（人员信息取自培训人员名单）。"""
-    from app.modules.hr.work_permit_generator import generate_work_permit
+    from app.modules.hr.service.work_permit_generator import generate_work_permit
 
     person = await _require_training_person(session, hr_scope, employee_number)
     items = [it.model_dump() for it in body.training_items]
@@ -305,7 +313,7 @@ async def export_prejob_training_plan(
     from dataclasses import replace
 
     from app.modules.hr.models import Employee, OnboardingRecord, PositionTraining
-    from app.modules.hr.training_person import (
+    from app.modules.hr.service.training_person import (
         ensure_training_person_in_scope,
         load_training_person,
     )
@@ -526,7 +534,7 @@ class AssessmentScoreInput(BaseModel):
 @router.post("/training-assessment-scores/export", summary="导出实操考核成绩单")
 async def export_assessment_scores(payload: AssessmentScoreInput) -> StreamingResponse:
     """根据填写的培训信息和员工成绩，生成实操考核成绩单 Word 文档。"""
-    from app.modules.hr.assessment_score_generator import (
+    from app.modules.hr.service.assessment_score_generator import (
         generate_assessment_score_sheet,
     )
 
@@ -663,7 +671,7 @@ async def generate_assessment_questions(
 
         # 生成结果同步入共享题库（AI生成来源），考核矩阵/题库选题可复用；
         # 题库写入失败不连累生成结果
-        from app.modules.hr.ai_exam_service import save_questions_to_bank
+        from app.modules.hr.service.ai_exam import save_questions_to_bank
 
         questions = result.get("questions") or []
         try:
@@ -702,7 +710,7 @@ async def export_training_evaluation_admin(
     """导出培训效果评估表，自动关联年度计划和台账成绩。"""
     # 导出会带出员工姓名/成绩，按数据范围收敛部门参数
     department = hr_scope.resolve_export_department(department or None) or ""
-    from app.modules.hr.evaluation_document_generator import (
+    from app.modules.hr.service.evaluation_document_generator import (
         TrainingEvaluationInput,
         generate_training_evaluation,
     )

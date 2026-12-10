@@ -29,7 +29,7 @@ from app.modules.hr.employee_sync.report_level import (
     report_level_sql,
 )
 from app.modules.hr.models import TrainingRosterProfile
-from app.modules.hr.training_department_order import sort_training_departments
+from app.modules.hr.service.training_department_order import sort_training_departments
 
 # 下拉精确匹配的列。字段名 = 名单行上的 key = 前端的列 key；report_level 是计算列
 ROSTER_EXACT_FILTER_FIELDS: tuple[str, ...] = (

@@ -38,7 +38,7 @@ from app.modules.hr.service.training import (
     TrainingLedgerPageService,
     TrainingLedgerService,
 )
-from app.modules.hr.training_department_order import sort_training_departments
+from app.modules.hr.service.training_department_order import sort_training_departments
 from app.shared.schemas import PageParams
 
 router = APIRouter()

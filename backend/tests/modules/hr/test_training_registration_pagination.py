@@ -20,7 +20,7 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
 
-from app.modules.hr.training_registration_generator import (
+from app.modules.hr.service.training_registration_generator import (
     generate_training_registration_sync,
 )
 

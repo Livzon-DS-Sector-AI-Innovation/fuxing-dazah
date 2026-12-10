@@ -1,4 +1,4 @@
-"""AI exam schemas."""
+"""AI 出题的请求/响应模型（题目结构、生成结果、导出试卷入参）。"""
 
 from pydantic import BaseModel
 
