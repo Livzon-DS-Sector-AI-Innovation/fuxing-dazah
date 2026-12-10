@@ -849,12 +849,15 @@ async def write_ledgers_for_record(
     *,
     operator_id: Any,
 ) -> dict[str, int]:
-    """二级转训名单写入培训台账（一人一条，方式=转训、讲师=该部门二级培训师），同工号+同日期+同主题查重跳过。"""
+    """二级转训名单写入培训台账（一人一条，方式取年度计划明细的培训方式——与二级/一级材料
+    同一写法、不再写「转训」（12-10 用户），讲师=该部门二级培训师），同工号+同日期+同主题查重跳过。"""
     if not record.training_date:
         raise AppException(status_code=422, message="请先填写二级转训日期，再写入培训台账")
     if not (record.trainees or []):
         raise AppException(status_code=422, message="该部门还没有二级参训名单，请先勾选参训人员")
     trainer = "、".join(trainer_names_of(record)) or None
+    plan_item = await load_plan_item(session, batch.plan_item_id)
+    training_method = clean_trainer_text(plan_item.training_method if plan_item else None)
     written = skipped = 0
     for trainee in record.trainees or []:
         number = str(trainee.get("employee_number") or "").strip()
@@ -878,7 +881,7 @@ async def write_ledgers_for_record(
                 employee_number=number,
                 training_date=record.training_date,
                 training_subject=batch.subject,
-                training_method="转训",
+                training_method=training_method,
                 trainer=trainer,
                 source_type="factory_l2",
                 source_id=str(record.id),  # record 全局唯一，且 source_id 列只有 64 宽

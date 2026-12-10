@@ -8,8 +8,13 @@
 一级培训同样可以一键生成一整套材料；覆盖核查点名漏训的人；
 转训任务可按部门汇总，飞书通知各部门培训管理员。
 
-权限：管理接口 hr:training:factory（deps._HR_PATH_PERMISSIONS 同步登记）。
-批次级操作（全厂性质）仅全量数据权限可操作；部门二级记录按数据范围校验。
+权限（2026-12-09 起与 SOP 培训同一套口径，deps._HR_PATH_PERMISSIONS 同步登记）：
+查看 = 培训查看、生成材料 = 培训文档、其余操作 = 培训管理；
+单独的厂级培训权限（hr:training:factory）对全部接口照常有效。
+此前所有接口只认 hr:training:factory，而这个权限码默认只有超管有，其他人打开页面直接 403。
+数据范围（2026-12-10）：厂级培训对培训管理员开放——看和出材料（一级材料 / 各部门二级材料）不卡范围；
+发起执行、改场次、调一级名单、选题，有部门范围就能做；二级转训登记、写台账按部门范围校验；
+删除场次、通知各部门培训管理员转训会波及全厂，仅全量数据权限可操作。
 """
 import logging
 import zipfile
@@ -35,6 +40,7 @@ from app.modules.hr.factory_training_materials import (
     is_registered,
     load_plan_assessment_method,
     resolve_assessment_method,
+    resolve_training_method,
 )
 from app.modules.hr.factory_training_notify import (
     preview_cascade_notify,
@@ -203,10 +209,20 @@ def _normalize_include_roles(roles: list[str] | None) -> list[str] | None:
     return [r for r in roles if r in _KNOWN_ROLES]
 
 
-def _ensure_batch_manage_scope(hr_scope: HrAccessContext) -> None:
-    """批次级操作是全厂性质：仅全量数据权限可操作。"""
-    if not hr_scope.is_unrestricted:
-        raise ForbiddenException("厂级培训批次为全厂数据，仅全量数据权限可操作")
+def _ensure_batch_manage_scope(hr_scope: HrAccessContext, *, factory_wide: bool = False) -> None:
+    """厂级培训的批次级操作谁能做。
+
+    厂级培训对培训管理员开放（2026-12-10 用户口径：培训管理员要能发起厂级培训、调整一级名单）：
+    受限范围只要解析得出部门就能做——本部门始终算，授权部门要这条授权勾了「厂级培训」才算；
+    仅本人范围的账号没有可归属的部门，做不了。
+    factory_wide=True 的是会波及全厂的动作（删除场次、通知各部门培训管理员转训），仍只开放给全量数据权限。
+    """
+    if hr_scope.is_unrestricted:
+        return
+    if factory_wide:
+        raise ForbiddenException("这一步会影响全厂，仅全量数据权限可操作")
+    if not hr_scope.scoped_departments:
+        raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
 
 
 def _ensure_record_in_scope(hr_scope: HrAccessContext, record: FactoryTrainingDeptRecord) -> None:
@@ -333,7 +349,7 @@ async def _recompute_snapshot(session: AsyncSession, batch: FactoryTrainingBatch
 @router.get("/suggest-level1-departments", summary="建议全员参加一级培训的部门")
 async def suggest_level1_departments(
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
     """没有角色人参加一级培训的部门（开展不了二级转训），作发起时的预勾建议。
 
@@ -355,7 +371,7 @@ async def suggest_level1_departments(
 async def preview_level1_roster(
     payload: Level1RosterPreviewBody,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
     """培训通知页受训部门选「厂级」时的应出席名单：发起部门全员 + 勾选部门全员
     + 一级培训师/部门负责人/安全员，按工号去重（一人身兼数职只算一次）；
@@ -388,7 +404,7 @@ async def list_batches(
     year: int | None = Query(None),
     plan_item_id: str | None = Query(None),
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
     query = select(FactoryTrainingBatch).where(FactoryTrainingBatch.is_deleted == False)  # noqa: E712
     if year:
@@ -415,7 +431,7 @@ async def list_batches(
 async def create_batch(
     payload: FactoryBatchCreateBody,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
     """创建批次并合成一级名单快照；走二级转训的部门自动生成待转训记录。"""
     _ensure_batch_manage_scope(hr_scope)
@@ -469,15 +485,27 @@ async def create_batch(
     return success_response(data=data, message="创建成功", status_code=201)
 
 
-async def _batch_detail_response(session: AsyncSession, batch: FactoryTrainingBatch) -> dict[str, Any]:
-    """批次 + 各部门二级记录，和详情接口同一个形状。
+def _records_in_scope(
+    hr_scope: HrAccessContext, records: list[FactoryTrainingDeptRecord],
+) -> list[FactoryTrainingDeptRecord]:
+    """二级记录按部门范围过滤（记录里带参训名单）：受限用户只拿得到授权部门的，全量范围原样返回。"""
+    if hr_scope.is_unrestricted:
+        return records
+    return [r for r in records if r.department in hr_scope.scoped_departments]
+
+
+async def _batch_detail_response(
+    session: AsyncSession, batch: FactoryTrainingBatch, hr_scope: HrAccessContext,
+) -> dict[str, Any]:
+    """批次 + 当前用户看得到的各部门二级记录，和详情接口同一个形状。
 
     「改批次 / 刷新名单 / 补人 / 移出 / 存题目」这些写接口都返回它：前端拿到返回会直接替换页面上的批次，
-    不带 records 的话「二级转训登记」页签会空到重新进入为止。批次级写操作本来就只有全量数据权限能做，
-    这里不做记录级的数据范围过滤（详情接口对受限用户仍按部门过滤）。
+    不带 records 的话「二级转训登记」页签会空到重新进入为止。批次级操作 2026-12-10 起对培训管理员开放，
+    记录与详情接口同一口径按部门过滤——否则刷新一下名单，页签里就带出别的部门的参训名单。
     """
     data = await _batch_response(session, batch)
-    data["records"] = [_record_response(r) for r in await _list_records(session, str(batch.id))]
+    records = _records_in_scope(hr_scope, await _list_records(session, str(batch.id)))
+    data["records"] = [_record_response(r) for r in records]
     return data
 
 
@@ -485,15 +513,14 @@ async def _batch_detail_response(session: AsyncSession, batch: FactoryTrainingBa
 async def get_batch(
     batch_id: str,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
     batch = await get_batch_or_404(session, batch_id)
     records = await _list_records(session, batch_id)
-    if not hr_scope.is_unrestricted:
-        if not hr_scope.scoped_departments:
-            raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
-        records = [r for r in records if r.department in hr_scope.scoped_departments]
+    if not hr_scope.is_unrestricted and not hr_scope.scoped_departments:
+        raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
     data = await _batch_response(session, batch)
+    records = _records_in_scope(hr_scope, records)
     data["records"] = [_record_response(r) for r in records]
     return success_response(data=data)
 
@@ -503,7 +530,7 @@ async def update_batch(
     batch_id: str,
     payload: FactoryBatchUpdateBody,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
     """更新批次；勾选的「全员部门」/发起部门/授课人变化后重算名单快照并同步二级记录。"""
     _ensure_batch_manage_scope(hr_scope)
@@ -531,7 +558,7 @@ async def update_batch(
     }
     await session.refresh(batch)  # updated_at 带 onupdate，UPDATE 后过期，响应前显式刷新
     await session.commit()
-    data = await _batch_detail_response(session, batch)
+    data = await _batch_detail_response(session, batch, hr_scope)
     data.update(result)
     return success_response(data=data, message="更新成功")
 
@@ -540,9 +567,9 @@ async def update_batch(
 async def delete_batch(
     batch_id: str,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
-    _ensure_batch_manage_scope(hr_scope)
+    _ensure_batch_manage_scope(hr_scope, factory_wide=True)
     batch = await get_batch_or_404(session, batch_id)
     batch.is_deleted = True
     records = await _list_records(session, batch_id)
@@ -556,7 +583,7 @@ async def delete_batch(
 async def refresh_batch_roster(
     batch_id: str,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
     """按当前名单/角色配置重新合成一级名单（保留手动补充），并同步二级记录。"""
     _ensure_batch_manage_scope(hr_scope)
@@ -564,7 +591,7 @@ async def refresh_batch_roster(
     result = await _recompute_snapshot(session, batch)
     await session.refresh(batch)  # updated_at 过期列显式刷新（同 update_batch）
     await session.commit()
-    data = await _batch_detail_response(session, batch)
+    data = await _batch_detail_response(session, batch, hr_scope)
     data.update(result)
     return success_response(data=data, message="已按最新名单与角色配置刷新")
 
@@ -574,7 +601,7 @@ async def set_batch_extras(
     batch_id: str,
     payload: Level1ExtrasBody,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
     """规则名单之外手动补人（如勾选遗漏部门的关键人员）；保存后并入快照。"""
     _ensure_batch_manage_scope(hr_scope)
@@ -591,7 +618,7 @@ async def set_batch_extras(
     result = await _recompute_snapshot(session, batch)
     await session.refresh(batch)  # updated_at 过期列显式刷新（同 update_batch）
     await session.commit()
-    data = await _batch_detail_response(session, batch)
+    data = await _batch_detail_response(session, batch, hr_scope)
     data["warnings"] = result["warnings"]
     return success_response(data=data, message="已保存手动补充名单")
 
@@ -601,7 +628,7 @@ async def set_batch_exclusions(
     batch_id: str,
     payload: Level1ExclusionsBody,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
     """把这场培训不需要的人移出一级名单（规则带进来的、手动补的都可以移）；传全量移出名单。
 
@@ -623,7 +650,7 @@ async def set_batch_exclusions(
     result = await _recompute_snapshot(session, batch)
     await session.refresh(batch)
     await session.commit()
-    data = await _batch_detail_response(session, batch)
+    data = await _batch_detail_response(session, batch, hr_scope)
     data["warnings"] = result["warnings"]
     return success_response(data=data, message=f"已移出 {len(exclusions)} 人")
 
@@ -633,7 +660,7 @@ async def set_batch_questions(
     batch_id: str,
     payload: BatchQuestionsBody,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
     """保存考核题目（一级材料的考核材料与考核矩阵共用这套题）；传全量题目，空列表=清除。"""
     _ensure_batch_manage_scope(hr_scope)
@@ -642,14 +669,16 @@ async def set_batch_questions(
     await session.flush()
     await session.refresh(batch)
     await session.commit()
-    return success_response(data=await _batch_detail_response(session, batch), message="考核题目已保存")
+    return success_response(
+        data=await _batch_detail_response(session, batch, hr_scope), message="考核题目已保存"
+    )
 
 
 @router.get("/batches/{batch_id}/coverage", summary="全厂覆盖核查")
 async def get_batch_coverage(
     batch_id: str,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
     """在职名单对比 一级名单∪各部门二级名单，返回未覆盖人员（漏训点名）。"""
     batch = await get_batch_or_404(session, batch_id)
@@ -666,7 +695,7 @@ async def update_record(
     record_id: str,
     payload: FactoryRecordUpdateBody,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
     """改二级培训师/转训日期/名单/状态。二级培训师须已参加一级培训，不在名单会校验拦截；
     名单里已在一级或属于授课人的人被服务端剔除。"""
@@ -730,9 +759,10 @@ async def write_record_ledgers(
     batch_id: str,
     record_id: str,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
-    """逐人写培训台账（方式=转训，讲师=该部门二级培训师），同工号+同日期+同主题查重跳过。"""
+    """逐人写培训台账（方式取年度计划明细的培训方式、与二级材料同口径，讲师=该部门二级培训师），
+    同工号+同日期+同主题查重跳过。"""
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
@@ -774,12 +804,12 @@ async def export_batch_materials(
     batch_id: str,
     payload: BatchMaterialsBody | None = Body(default=None),
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:document", "hr:training:factory")),
 ) -> StreamingResponse:
-    """已登记（转训日期+参训名单）的部门各出一套 培训通知+签到表+效果评估表，按部门分文件夹打包 zip；
-    未登记的部门跳过。评估表默认按全员实到预填统计（优秀 20%~60% 随机、其余合格），可按部门传入
-    改过的统计或整体留空。整批打包是全厂名单，仅全量数据权限可操作。"""
-    _ensure_batch_manage_scope(hr_scope)
+    """已登记（转训日期+参训名单）的部门各出一套材料，按部门分文件夹打包 zip；未登记的部门跳过。
+    每套 = 培训通知+签到表+效果评估表。评估表默认按全员实到预填统计（优秀 20%~60% 随机、
+    其余合格），可按部门传入改过的统计或整体留空。
+    出材料不算改动、不卡数据范围：看得到这场培训就能下（含各部门的二级材料）。"""
     batch = await get_batch_or_404(session, batch_id)
     records = [r for r in await _list_records(session, batch_id) if is_registered(r)]
     if not records:
@@ -788,7 +818,9 @@ async def export_batch_materials(
             message="没有已登记的二级转训记录：请先在各部门「登记」里填写转训日期并勾选参训名单",
         )
     # 考核方式：批次上改过（这场实际怎么考）用改的，没改过取年度计划明细——与一级材料同一口径
+    # 培训方式：直接取年度计划明细，与一级材料同一写法（12-10 用户：自学就写自学，不再写「转训」）
     assessment_method, _ = await resolve_assessment_method(session, batch)
+    training_method = await resolve_training_method(session, batch)
     stats_by_dept = (payload.evaluation_stats if payload else None) or {}
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -798,6 +830,7 @@ async def export_batch_materials(
                 batch,
                 record,
                 assessment_method,
+                training_method,
                 _resolve_stats(bool(payload and payload.blank), stats_by_dept.get(record.department)),
             )
             for filename, data in documents:
@@ -815,20 +848,23 @@ async def export_record_materials(
     record_id: str,
     payload: RecordMaterialsBody | None = Body(default=None),
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:document", "hr:training:factory")),
 ) -> StreamingResponse:
-    """一个部门的 培训通知+签到表+效果评估表 打包成 zip（根目录三份）；须先登记转训日期与参训名单。
-    评估表默认按全员实到预填统计，可传入改过的统计或留空。"""
+    """一个部门的 培训通知+签到表+效果评估表 打包成 zip（根目录平铺）；
+    须先登记转训日期与参训名单。
+    评估表默认按全员实到预填统计，可传入改过的统计或留空。出材料不算改动、不卡数据范围：
+    培训管理员要能下载各部门的二级材料（2026-12-10）；登记、写台账才按部门范围校验。"""
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
-    _ensure_record_in_scope(hr_scope, record)
     if not is_registered(record):
         raise AppException(
             status_code=422,
             message=f"「{record.department}」还没有登记二级转训：请先填写转训日期并勾选参训名单",
         )
     # 考核方式：批次上改过（这场实际怎么考）用改的，没改过取年度计划明细——与一级材料同一口径
+    # 培训方式：直接取年度计划明细，与一级材料同一写法（12-10 用户：自学就写自学，不再写「转训」）
     assessment_method, _ = await resolve_assessment_method(session, batch)
+    training_method = await resolve_training_method(session, batch)
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for filename, data in await build_level2_documents(
@@ -836,6 +872,7 @@ async def export_record_materials(
             batch,
             record,
             assessment_method,
+            training_method,
             _resolve_stats(
                 bool(payload and payload.blank), payload.evaluation_stats if payload else None
             ),
@@ -855,7 +892,7 @@ async def export_level1_materials(
     batch_id: str,
     payload: RecordMaterialsBody | None = Body(default=None),
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:document", "hr:training:factory")),
 ) -> StreamingResponse:
     """一级培训的一套材料打包成 zip（根目录平铺），做法同二级材料。
 
@@ -863,8 +900,7 @@ async def export_level1_materials(
     笔试→试卷+单独一份参考答案；其他不出）。名单取批次的一级名单快照（授课人不在其中）；
     培训方式/地点/课时取年度计划明细，考核方式见 resolve_assessment_method，题目取批次上存的
     那套（PUT /batches/{id}/questions）。评估表默认按全员实到预填统计，可传入改过的统计或留空。
-    一级名单是全厂名单，仅全量数据权限可操作。"""
-    _ensure_batch_manage_scope(hr_scope)
+    出材料不算改动、不卡数据范围：看得到这场培训就能下。"""
     batch = await get_batch_or_404(session, batch_id)
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -889,13 +925,13 @@ async def export_level1_materials(
 async def get_cascade_notify_preview(
     plan_id: str,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
     """这份年度计划下各部门的待转训内容与培训管理员（发送前确认清单）。
 
     一个部门一条：已发起执行、该部门二级记录仍是「待转训」的培训内容汇总在一起；
     培训管理员标注能否在飞书找到（没登录过系统的人收不到）。"""
-    _ensure_batch_manage_scope(hr_scope)
+    _ensure_batch_manage_scope(hr_scope, factory_wide=True)
     return success_response(data=await preview_cascade_notify(session, plan_id))
 
 
@@ -903,12 +939,12 @@ async def get_cascade_notify_preview(
 async def send_cascade_notification(
     plan_id: str,
     session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:factory")),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
     """把各部门的待转训内容用飞书卡片发给该部门培训管理员，返回谁收到了、哪些部门没人可收。
 
     按部门汇总：一个部门一条消息，列出该部门所有仍待转训的培训内容；可随时重新下发，
     内容随执行进度更新。全厂性质，仅全量数据权限可操作。"""
-    _ensure_batch_manage_scope(hr_scope)
+    _ensure_batch_manage_scope(hr_scope, factory_wide=True)
     result = await send_cascade_notify(session, plan_id)
     return success_response(data=result)

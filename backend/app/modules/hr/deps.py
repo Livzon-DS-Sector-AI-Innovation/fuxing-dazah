@@ -307,6 +307,12 @@ async def get_hr_scope(
 #   权限码字符串 / method→权限码字典（值可为多授权码元组，任一命中即可）/
 #   多授权码元组 / None（不设权限码，仅参与 resource 推导）
 _HrPermRule = str | dict[str, str | tuple[str, ...]] | tuple[str, ...]
+
+# 厂级培训的权限口径（元组 = 任一满足）：查看 / 生成材料 / 其余操作分别跟培训查看 / 培训文档 / 培训管理，
+# 单独的厂级培训权限对全部接口照常有效。路由内的 require_hr_access 与这里保持一致。
+_FACTORY_TRAINING_READ = ("hr:training:read", "hr:training:factory")
+_FACTORY_TRAINING_DOCUMENT = ("hr:training:document", "hr:training:factory")
+_FACTORY_TRAINING_MANAGE = ("hr:training:manage", "hr:training:factory")
 _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 员工档案
     (r"/employee-info-collections", {"GET": "hr:profile:read", "POST": "hr:profile:update"}),
@@ -356,10 +362,23 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
                      "PUT": "hr:profile:update", "DELETE": "hr:profile:delete"}),
     # 花名册（2026-12-08 资料下载挪入培训管理，权限随培训域：数据源是培训人员名单，
     # 与名单页同权限；数据范围按 training 资源计算，部门受限的培训角色只导出授权部门）。
-    # 结尾锚定 $：避免子串匹配遮住 /factory-training/batches/{id}/roster/*（其门禁在 handler 内校验 hr:training:factory）
+    # 结尾锚定 $：避免子串匹配遮住 /factory-training/batches/{id}/roster/*（其门禁在 handler 内校验培训管理权限）
     (r"/roster$", "hr:training:read"),
     # 培训导出模板管理（用户自维护 docx 模板）
     (r"/training-export-templates.*", "hr:training:template"),
+    # 厂级培训两级管理（批次/一级名单/二级转训）。2026-12-09 起与 SOP 培训同一套口径：
+    # 查看 = 培训查看、生成材料 = 培训文档、其余操作 = 培训管理；单独的厂级培训权限对全部接口照常有效
+    # （_FACTORY_TRAINING_* 均为任一满足）。此前所有接口只认 hr:training:factory，而这个权限码
+    # 默认只有超管有，其他人打开厂级培训页面直接 403。
+    # 子串匹配、首条命中即止：只读的和生成材料的条目要排在通配条目之前
+    # （元组 = 任一权限满足即可）
+    (r"/factory-training/suggest-level1-departments", _FACTORY_TRAINING_READ),
+    (r"/factory-training/level1-roster", _FACTORY_TRAINING_READ),
+    (r"/factory-training/batches/.*/coverage", _FACTORY_TRAINING_READ),
+    (r"/factory-training/plans/.*/cascade-notify-preview", _FACTORY_TRAINING_READ),
+    (r"/factory-training/.*materials", _FACTORY_TRAINING_DOCUMENT),
+    (r"/factory-training.*", {"GET": _FACTORY_TRAINING_READ, "POST": _FACTORY_TRAINING_MANAGE,
+                              "PUT": _FACTORY_TRAINING_MANAGE, "DELETE": _FACTORY_TRAINING_MANAGE}),
     # 组织架构。必须锚定到 /hr/departments：规则是子串匹配、首条命中即止，
     # 不锚定的话其它模块里以 /departments 结尾的接口（名单 / SOP 目录 / 培训台账 / 岗位培训内容的
     # 部门下拉、职称部门）都会被它截走，被要求组织架构读权限——纯培训角色没有，下拉接口 403、

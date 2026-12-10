@@ -333,7 +333,7 @@ export const PAGE_GUIDES: Record<string, PageGuide> = {
   '/hr/training/annual-plan': {
     title: '年度培训计划 · 使用手册',
     summary: '按部门管理全年培训计划：可以上传 Excel 一次导入，也可以逐条新建；每条计划都能带着内容去发培训通知。厂级培训在这里发起一级培训，并跟进各部门的二级转训。',
-    audience: '面向 HR 培训负责人，以及发起厂级培训的部门。',
+    audience: '面向 HR 培训负责人、各部门的培训管理员，以及发起厂级培训的部门。',
     steps: [
       {
         text: '计划列表：选年份后点「上传计划明细」上传 Excel 导入；也可以点「厂级培训」或某个部门的卡片进入这份计划。',

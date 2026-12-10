@@ -73,9 +73,17 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("POST", "/api/v1/hr/probation-safety-exams", "hr:probation:exam:manage"),
         # 培训台账表头：读权限，不能被 /training-ledgers/{record_id} 当成记录详情
         ("GET", "/api/v1/hr/training-ledgers/person", "hr:training:read"),
-        # 厂级培训一级名单：不能被 /roster$ 之外更宽的 /roster 子串规则遮住
-        ("POST", "/api/v1/hr/factory-training/batches/x1/roster/refresh", "hr:training:factory"),
-        ("PUT", "/api/v1/hr/factory-training/batches/x1/roster/extras", "hr:training:factory"),
+        # 厂级培训：不能被 /roster$ 之外更宽的 /roster 子串规则遮住；
+        # 2026-12-09 起与 SOP 培训同一套口径（查看 / 生成材料 / 其余操作），单独的厂级培训权限仍有效
+        ("POST", "/api/v1/hr/factory-training/batches/x1/roster/refresh", ("hr:training:manage", "hr:training:factory")),
+        ("PUT", "/api/v1/hr/factory-training/batches/x1/roster/extras", ("hr:training:manage", "hr:training:factory")),
+        ("GET", "/api/v1/hr/factory-training/batches", ("hr:training:read", "hr:training:factory")),
+        # 只读的两条是 POST / 以 GET 之外的方法挂在通配条目能匹配到的路径上，必须先命中只读条目
+        ("POST", "/api/v1/hr/factory-training/level1-roster", ("hr:training:read", "hr:training:factory")),
+        ("GET", "/api/v1/hr/factory-training/suggest-level1-departments", ("hr:training:read", "hr:training:factory")),
+        ("GET", "/api/v1/hr/factory-training/batches/x1/coverage", ("hr:training:read", "hr:training:factory")),
+        ("POST", "/api/v1/hr/factory-training/batches/x1/level1-materials", ("hr:training:document", "hr:training:factory")),
+        ("POST", "/api/v1/hr/factory-training/plans/x1/cascade-notify", ("hr:training:manage", "hr:training:factory")),
         # 资料下载（花名册/个人培训登记表）：2026-12-08 起随培训域
         ("GET", "/api/v1/hr/roster", "hr:training:read"),
         ("GET", "/api/v1/hr/training-registration", "hr:training:read"),
