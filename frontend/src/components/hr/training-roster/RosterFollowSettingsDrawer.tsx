@@ -382,7 +382,7 @@ export default function RosterFollowSettingsDrawer({
           <div className="mt-3 flex items-center gap-2 text-[13px] text-[var(--color-steel)]">
             <Switch size="small" checked disabled />
             <span>
-              「{config.locked.map((o) => o.label).join('、')}」始终跟随档案（病假/产假/离职统计依赖），不可关闭。
+              「{config.locked.map((o) => o.label).join('、')}」始终跟随档案，不可关闭（「人员状态」是病假/产假/离职统计的依据；「姓名」「实际部门」恒为员工档案里的值，名单上不可改）。
             </span>
           </div>
           <p className="mt-2 text-[12px] leading-relaxed text-[var(--color-stone)]">

@@ -461,7 +461,12 @@ async def update_training_roster(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     _ctx: HrAccessContext = Depends(require_hr_access("hr:training:manage")),
 ) -> JSONResponse:
-    """编辑名单条目（编辑结果不被员工档案同步覆盖；受限用户仅可编辑授权部门）。"""
+    """编辑名单条目（编辑结果不被员工档案同步覆盖）。
+
+    数据范围受限的培训管理员：仅可编辑授权部门的人员，可以把 TA 的体现部门改成任何部门；
+    工号谁都改不了。姓名、实际部门恒跟随员工档案（2026-12-10 用户口径），对谁都不可改、
+    入参一律忽略——要改去员工档案（同步启用期在源表改）。
+    """
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     data = payload.model_dump(exclude_unset=True)

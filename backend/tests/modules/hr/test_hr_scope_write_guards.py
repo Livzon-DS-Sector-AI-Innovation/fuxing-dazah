@@ -179,20 +179,22 @@ async def test_sop_catalog_aux_lists_scoped(db_session: AsyncSession) -> None:
 
 @pytest.mark.asyncio
 async def test_roster_update_rejects_empty_required_fields(db_session: AsyncSession) -> None:
-    """名单必填列（姓名/体现部门/职位）置空保存 → 400 并指明字段，防止列表页出现无名行。"""
+    """测试目标：把名单上有值的非空列（体现部门/职位）清空必须拦成 400 并带上字段名。
+    姓名 2026-12-10 起恒跟随档案、编辑接口对它一律忽略（不再 400/403，忽略行为
+    见名单编辑用例 test_roster_edit_ignores_name_and_actual_department）。"""
     number = f"E{_rand('必填')}"
     db_session.add(TrainingRosterProfile(
         employee_number=number, name="名单名", department="名单部",
         position="名单岗", status="在职",
     ))
     await db_session.flush()
-    ctx = _scoped_ctx("名单部")
+    scoped = _scoped_ctx("名单部")
 
-    for field, label in (("name", "姓名"), ("department", "体现部门"), ("position", "职位")):
+    for field, label in (("department", "体现部门"), ("position", "职位")):
         payload = TrainingRosterUpdateInput(**{field: None})
         with pytest.raises(HTTPException) as exc:
             await update_training_roster(
-                number, payload, db_session, ctx, ctx,
+                number, payload, db_session, scoped, scoped,
             )
         assert exc.value.status_code == 400
         assert label in str(exc.value.detail)

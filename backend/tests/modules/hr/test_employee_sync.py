@@ -826,6 +826,128 @@ class TestRosterStatusSync:
         assert rows2[0]["status"] == "病假"
 
 
+class TestRosterActualDepartmentMirror:
+    """姓名、实际部门恒跟随员工档案（2026-12-10 用户口径：按档案走、更新时联动）。
+
+    同人员状态：不走跟随配置、人员/部门例外挡不住，每轮对账覆盖，名单上一律
+    不可改；实际部门在档案空部门时兜底「未分类」（与体现部门同款）。用例一律用
+    随机工号，断言只围绕自己造的行（测试库连着开发库的真实名单）。
+    """
+
+    async def test_membership_mirrors_name_and_actual_department(self, db_session: AsyncSession) -> None:
+        """每轮对账把名单姓名、实际部门镜像成档案值：旧值（换数据源前的残留 / 手填）
+        被覆盖，体现部门保持名单本地值不动。"""
+        number = f"F{_rand()}"
+        db_session.add(hr_models.Employee(
+            name="李四档案名", employee_number=number, department="档案现部门", position="QC",
+            status="在职", hire_date=date(2024, 1, 1),
+        ))
+        db_session.add(hr_models.TrainingRosterProfile(
+            name="李四名单名", employee_number=number, department="名单体现部",
+            actual_department="旧架构残留部门", position="QC", status="在职",
+        ))
+        await db_session.flush()
+        service = sync_service.EmployeeSyncService(db_session)
+
+        _added, _removed, synced = await service.sync_roster_membership()
+
+        rows, _total = await service.training_roster(keyword=number)
+        assert synced >= 1
+        assert rows[0]["name"] == "李四档案名"              # 姓名被镜像覆盖
+        assert rows[0]["actual_department"] == "档案现部门"  # 旧值被镜像覆盖
+        assert rows[0]["department"] == "名单体现部"         # 体现部门是培训用列，不被覆盖
+
+    async def test_empty_archive_department_falls_back_to_uncategorized(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """档案部门为空 → 名单实际部门写「未分类」，与体现部门的兜底同款（列上不出现空白）。"""
+        number = f"F{_rand()}"
+        db_session.add(hr_models.Employee(
+            name="王空部", employee_number=number, department="", position="QC",
+            status="在职", hire_date=date(2024, 1, 1),
+        ))
+        db_session.add(hr_models.TrainingRosterProfile(
+            name="王空部", employee_number=number, department="未分类",
+            actual_department="旧部门", position="QC", status="在职",
+        ))
+        await db_session.flush()
+
+        await sync_service.EmployeeSyncService(db_session).sync_roster_membership()
+
+        rows, _total = await sync_service.EmployeeSyncService(db_session).training_roster(
+            keyword=number,
+        )
+        assert rows[0]["actual_department"] == "未分类"
+
+    async def test_new_member_gets_archive_values_as_initial(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """新员工进名单：姓名、实际部门初值 = 档案值。实际部门档案已无同名列，以前恒写空。"""
+        number = f"F{_rand()}"
+        db_session.add(hr_models.Employee(
+            name="赵新", employee_number=number, department="新部门", position="QC",
+            status="在职", hire_date=date(2024, 1, 1),
+        ))
+        await db_session.flush()
+
+        await sync_service.EmployeeSyncService(db_session).sync_roster_membership()
+
+        rows, total = await sync_service.EmployeeSyncService(db_session).training_roster(
+            keyword=number,
+        )
+        assert total == 1
+        assert rows[0]["name"] == "赵新"
+        assert rows[0]["actual_department"] == "新部门"
+
+    async def test_archive_department_change_syncs_roster_immediately(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """同步未启用时没有定时对账兜底：档案编辑改部门后，名单实际部门当场联动（同人员状态）。"""
+        from app.modules.hr.schemas import EmployeeUpdate
+        from app.modules.hr.service import EmployeeService
+
+        number = f"F{_rand()}"
+        db_session.add(hr_models.Employee(
+            name="钱动", employee_number=number, department="调出部门", position="QC",
+            status="在职", hire_date=date(2024, 1, 1),
+        ))
+        await db_session.flush()
+        await sync_service.EmployeeSyncService(db_session).sync_roster_membership()
+
+        repo = EmployeeRepository(db_session)
+        employee = await repo.get_by_employee_number(number)
+        await EmployeeService(db_session).update_employee(
+            employee.id, EmployeeUpdate(department="调入部门"),
+        )
+
+        rows, _total = await sync_service.EmployeeSyncService(db_session).training_roster(
+            keyword=number,
+        )
+        assert rows[0]["actual_department"] == "调入部门"
+
+    async def test_roster_edit_ignores_name_and_actual_department(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """名单编辑接口对姓名、实际部门一律忽略（2026-12-10 起对所有人，不再走受限 403）：
+        同一笔里的其它字段照常保存。"""
+        number = f"F{_rand()}"
+        db_session.add(hr_models.TrainingRosterProfile(
+            name="孙恒随", employee_number=number, department="体现部",
+            actual_department="档案部", position="QC", status="在职",
+        ))
+        await db_session.flush()
+        service = sync_service.EmployeeSyncService(db_session)
+
+        await service.update_roster_entry(
+            number, {"name": "手改名字", "actual_department": "手改部门", "education": "本科"},
+        )
+        db_session.expire_all()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["education"] == "本科"
+        assert rows[0]["name"] == "孙恒随"              # 恒跟随：手改被忽略
+        assert rows[0]["actual_department"] == "档案部"  # 恒跟随：手改被忽略
+
+
 class TestRosterScope:
     async def test_roster_department_scope(self, db_session: AsyncSession) -> None:
         """受限用户（按授权部门）只能看到授权范围内的名单行，且不能越权编辑。"""
@@ -1597,7 +1719,7 @@ class TestRosterOrgRefresh:
         assert "position" in result["field_changes"]
 
         rows2, _total2 = await service.training_roster(keyword=number)
-        assert rows2[0]["name"] == "新名"
+        assert rows2[0]["name"] == "旧名"   # 姓名已改恒跟随（不在刷新桶），本次刷新不碰
         assert rows2[0]["department"] == "新部门"
         assert rows2[0]["position"] == "新岗位"
         assert rows2[0]["education"] == "本科"
@@ -1696,12 +1818,12 @@ class TestRosterFollow:
         stats = await service.sync_roster_follow_fields(manual, employee_numbers={number})
         assert stats["changed"] == 0
 
-        # 「全部跟随档案」：全局没设也全跟（仅限档案有来源的字段）
+        # 「全部跟随档案」：全局没设也全跟（仅限可配置字段；姓名已改恒跟随、不在此列）
         follow_all = sync_config.RosterFollowConfig(member_modes={number: "follow"})
         stats = await service.sync_roster_follow_fields(follow_all, employee_numbers={number})
         assert stats["changed"] == 1
         await db_session.refresh(profile)
-        assert profile.name == "档案名"
+        assert profile.name == "名单名"        # 姓名恒跟随、不走本配置：此处不动
         assert profile.department == "档案部"
         assert profile.position == "档案岗"
         assert profile.duty == "档案职务"
@@ -1740,7 +1862,7 @@ class TestRosterFollow:
         assert stats["changed"] == 1
         for profile in (p1, p2, p3):
             await db_session.refresh(profile)
-        assert p1.name == "档案名"        # 部门例外：全部跟随档案
+        assert p1.name == "名单名"        # 姓名恒跟随、不走本配置：部门例外也不碰
         assert p1.department == dept      # 体现部门也跟随 → 名单部门名与档案一致
         assert p2.name == "名单名"        # 人员例外覆盖部门例外
         assert p2.department == stale
@@ -1759,10 +1881,8 @@ class TestRosterFollow:
 
         # 部门例外设为「全部手动」：全局设了跟随也不动这个部门，别的部门照常跟随。
         # 全局字段非空时必须限定人员范围——不限定会按全局规则扫到共享库里的真实名单
-        p1.name = "名单名"
-        await db_session.flush()
         shield = sync_config.RosterFollowConfig(
-            fields=frozenset({"name", "position"}), department_modes={dept: "manual"},
+            fields=frozenset({"position"}), department_modes={dept: "manual"},
         )
         stats = await service.sync_roster_follow_fields(
             shield,
@@ -1773,14 +1893,14 @@ class TestRosterFollow:
             await db_session.refresh(profile)
         assert p1.name == "名单名"        # 部门「全部手动」挡住了全局跟随
         assert p2.name == "名单名"
-        assert p3.name == "档案名"        # 别的部门按全局规则跟随
+        assert p3.name == "名单名"        # 姓名恒跟随、不走本配置：全局规则也不碰
         assert p3.position == "档案岗"
 
         # 部门例外下，跟随字段同样不接受手改；手动字段照常保存
         self._stub_config(monkeypatch, cfg)
         await service.update_roster_entry(e1.employee_number, {"name": "手改名", "team": "三班"})
         await db_session.refresh(p1)
-        assert p1.name == "名单名"        # 跟随字段：手改被忽略，值保持不变
+        assert p1.name == "名单名"        # 姓名恒跟随：手改被忽略，值保持不变
         assert p1.team == "三班"
 
     async def test_manual_mode_still_tracks_status(
@@ -1844,9 +1964,13 @@ class TestRosterFollow:
             await sync_config.save_roster_follow_config(db_session, original)
 
     def test_parse_rejects_unknown_field_and_mode(self) -> None:
-        """人员状态不开放配置；未知字段/模式报错，防拼写错误静默失效。"""
+        """人员状态、姓名、实际部门不开放配置（恒跟随）；未知字段/模式报错，防拼写错误静默失效。"""
         with pytest.raises(ValueError, match="不可配置"):
             sync_config.parse_roster_follow_config(["status"], None)
+        with pytest.raises(ValueError, match="不可配置"):
+            sync_config.parse_roster_follow_config(["actual_department"], None)
+        with pytest.raises(ValueError, match="不可配置"):
+            sync_config.parse_roster_follow_config(["name"], None)
         with pytest.raises(ValueError, match="未知的人员跟随模式"):
             sync_config.parse_roster_follow_config([], {"E1": "whatever"})
         with pytest.raises(ValueError, match="未知的部门跟随模式"):
@@ -1855,7 +1979,7 @@ class TestRosterFollow:
             == sync_config.RosterFollowConfig()
 
     def test_options_partition_roster_columns(self) -> None:
-        """候选项三分：可配置 / 恒跟随的人员状态 / 档案无来源；不重不漏，不含工号。"""
+        """候选项三分：可配置 / 恒跟随（人员状态 + 姓名 + 实际部门）/ 档案无来源；不重不漏，不含工号。"""
         options = sync_config.roster_follow_options()
 
         attrs = [o["attr"] for group in options.values() for o in group]
@@ -1864,11 +1988,14 @@ class TestRosterFollow:
         assert "employee_number" not in attrs
         assert {o["attr"] for o in options["followable"]} \
             == set(sync_config.ROSTER_FOLLOWABLE_FIELDS)
-        assert [o["attr"] for o in options["locked"]] == ["status"]
-        # 列名「部门」在配置页写作「实际部门」，避免与体现部门混淆
+        # 恒跟随：人员状态（统计依赖）+ 姓名/实际部门（2026-12-10 起镜像档案，不可关闭）
+        assert [o["attr"] for o in options["locked"]] == ["status", "name", "actual_department"]
         assert next(
-            o["label"] for o in options["unsupported"] if o["attr"] == "actual_department"
-        ) == "实际部门"
+            o["label"] for o in options["locked"] if o["attr"] == "actual_department"
+        ) == "实际部门"   # 列名「部门」在配置页写作「实际部门」，避免与体现部门混淆
+        assert next(
+            o["label"] for o in options["locked"] if o["attr"] == "name"
+        ) == "姓名"
         assert next(
             o["label"] for o in options["followable"] if o["attr"] == "level"
         ) == "级别（报表用职级）"
@@ -1934,8 +2061,8 @@ class TestRosterFollow:
         stats = await service.reconcile()
         assert stats["roster_fields_synced"] == 0
         await db_session.refresh(profile)
-        assert profile.name == "名单名"
-        assert profile.department == "名单部"
+        assert profile.name == "对账新名"     # 姓名恒跟随档案：与跟随配置无关，对账即镜像
+        assert profile.department == "名单部"  # 未设跟随：体现部门不动
 
         # 该人设为「全部跟随档案」：下一轮对账即覆盖
         self._stub_config(monkeypatch, sync_config.RosterFollowConfig(

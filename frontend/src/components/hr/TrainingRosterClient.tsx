@@ -82,7 +82,8 @@ interface EditFormValues {
  * type: readonly=只读展示（工号是名单的关联键，谁都不能改，放在表单里只为让人看见它是灰的）/
  * date=日期选择 / department=部门下拉 / position=岗位下拉 / options=固定选项 /
  * variety=品种下拉（品种 / 兼任品种共用一份选项 = 名单上出现过的值，「——」也是其中一项）/
- * list=逗号转数组 / work_status=员工状态下拉（默认在岗、不可清空）；缺省=文本。 */
+ * list=逗号转数组 / work_status=员工状态下拉（默认在岗、不可清空）；缺省=文本。
+ * 姓名、实际部门恒跟随员工档案、对谁都只读（见 LOCKED_FOLLOW_FIELDS） */
 const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; label: string; type?: 'readonly' | 'date' | 'department' | 'position' | 'options' | 'variety' | 'list' | 'work_status' }[] }[] = [
   {
     title: '基本信息',
@@ -139,8 +140,18 @@ const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; lab
   },
 ]
 
+/** 恒跟随员工档案的字段：姓名、实际部门镜像档案的值（后端每轮对账自动同步，同人员状态；
+ *  与后端 employee_sync/config.py 的 ROSTER_MIRRORED_FIELDS 对应）。不走「跟随设置」
+ *  开关、例外挡不住，名单上一律不可改——要改请到员工档案（同步启用期在源表改）。
+ *  （12-09 那条「受限管理员姓名置灰」的口径已被「恒跟随对所有人只读」取代） */
+const LOCKED_FOLLOW_FIELDS: readonly string[] = ['name', 'actual_department']
+
 function isReadonlyField(name: string): boolean {
   return name === 'employee_number'
+}
+
+function isLockedFollowField(name: string): boolean {
+  return LOCKED_FOLLOW_FIELDS.includes(name)
 }
 
 export default function TrainingRosterClient() {
@@ -159,7 +170,7 @@ export default function TrainingRosterClient() {
   const [departments, setDepartments] = useState<string[]>([])
   const [scopedDepartments, setScopedDepartments] = useState<string[] | null>(null)
   // 数据范围受限（部门培训管理员）：只影响「能改谁」（只能编辑授权部门的人员），
-  // 弹窗里不再有按范围置灰的字段——工号谁都改不了、其余字段对谁都一样可编辑
+  // 弹窗里不再有按范围置灰的字段——姓名、实际部门对谁都恒跟随只读
   const restricted = scopedDepartments !== null
   const [loading, setLoading] = useState(true)
   const [editing, setEditing] = useState<TrainingRosterRow | null>(null)
@@ -182,7 +193,7 @@ export default function TrainingRosterClient() {
   // ── 跟随员工档案的字段（全局规则）；行上的 follow_mode 是按人例外，优先于全局 ──
   const [followFields, setFollowFields] = useState<string[]>([])
   // 可跟随的字段范围（后端下发）：档案里没有来源的字段（班组/品种/培训字段…）无论怎么设
-  // 都只能在名单维护；「工号」谁都不能改
+  // 都只能在名单维护；实际部门恒跟随（见 LOCKED_FOLLOW_FIELDS），也不在这份清单里
   const [followableFields, setFollowableFields] = useState<string[]>([])
   const [followOpen, setFollowOpen] = useState(false)
 
@@ -307,7 +318,7 @@ export default function TrainingRosterClient() {
     return () => { cancelled = true }
   }, [message])
 
-  // 部门页签 + 编辑弹窗的「体现部门 / 职位」下拉。
+  // 部门页签 + 编辑弹窗的「体现部门 / 职位」下拉（实际部门恒跟随档案、只读展示，用不到下拉）。
   // 权限是异步载入的，按 canManage 分两路：
   // 能编辑名单的人取「名单编辑选项」——全量、不按数据范围过滤（数据范围只管能改谁，培训管理员
   // 可以把人改到任何部门），也不依赖组织架构 / 职位读权限（纯培训角色调那两个接口是 403，下拉是空的）；
@@ -475,8 +486,9 @@ export default function TrainingRosterClient() {
       const payload: Record<string, unknown> = {}
       for (const group of EDIT_GROUPS) {
         for (const f of group.fields) {
-          // 跟随档案的字段不可手改：不入参（后端同样会忽略）
-          if (isFollowed(editing, String(f.name))) continue
+          // 恒跟随字段（实际部门）/跟随档案的字段不可手改：不入参（后端同样会忽略）
+          if (isFollowed(editing, String(f.name)) || isLockedFollowField(String(f.name))) continue
+          // 只读字段（工号）不入参：后端同样不收；姓名、实际部门是恒跟随字段，上面已剔除
           const v = values[f.name]
           if (f.type === 'date') {
             payload[f.name] = v ? (v as Dayjs).format('YYYY-MM-DD') : null
@@ -659,6 +671,8 @@ export default function TrainingRosterClient() {
           {followedLabels.length
           ? `人员随员工档案自动增减（总表只管进出）；「${followedLabels.join('、')}」随员工档案自动同步，名单上不可手动修改（个别人员可在「跟随设置」里设例外）；其余字段由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护，导出的「员工花名册」备注列写的就是它。`
           : '独立维护的脱敏名册：人员随员工档案自动增减（总表只管进出）；名单上的信息由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同、级别等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护，导出的「员工花名册」备注列写的就是它。'}
+          {/* 姓名、实际部门恒跟随员工档案（2026-12-10）：对谁都不可改，这里说明一句 */}
+          {'「姓名」「实际部门」跟随员工档案自动同步，名单上不可修改；要修改请到员工档案维护。'}
           {/* 数据范围受限的培训管理员：只影响能改谁，这里说明一句 */}
           {restricted ? '数据范围受限的人只能编辑授权部门的人员。' : ''}
         </>}
@@ -718,20 +732,29 @@ export default function TrainingRosterClient() {
                   {group.fields.map(f => {
                     // 跟随档案的字段置只读：手改也会在下一轮同步被档案覆盖，容易被误当成「保存丢失」
                     const followed = editing ? isFollowed(editing, String(f.name)) : false
+                    // 恒跟随字段（姓名、实际部门）：对所有人都只读，不走「跟随设置」
+                    const lockedFollow = isLockedFollowField(String(f.name))
                     // 只读字段（工号）置灰不可编辑
-                    const disabled = followed || isReadonlyField(String(f.name))
+                    const locked = isReadonlyField(String(f.name))
+                    const disabled = followed || lockedFollow || locked
+                    // 工号谁都改不了，不用解释；恒跟随字段标签上说明原因
+                    const label = lockedFollow ? (
+                      <span className="inline-flex items-center gap-1">
+                        {f.label}
+                        <Tooltip title="该字段恒跟随员工档案，自动同步、名单上不可修改（要修改请到员工档案维护）">
+                          <Tag color="blue" className="mr-0">跟随档案</Tag>
+                        </Tooltip>
+                      </span>
+                    ) : followed ? (
+                      <span className="inline-flex items-center gap-1">
+                        {f.label}
+                        <Tooltip title="该字段已设为跟随员工档案，名单上不可修改（可在「跟随设置」里调整）">
+                          <Tag color="blue" className="mr-0">跟随档案</Tag>
+                        </Tooltip>
+                      </span>
+                    ) : f.label
                     return (
-                      <Form.Item
-                        key={String(f.name)} name={f.name as string}
-                        label={followed ? (
-                          <span className="inline-flex items-center gap-1">
-                            {f.label}
-                            <Tooltip title="该字段已设为跟随员工档案，名单上不可修改（可在「跟随设置」里调整）">
-                              <Tag color="blue" className="mr-0">跟随档案</Tag>
-                            </Tooltip>
-                          </span>
-                        ) : f.label}
-                      >
+                      <Form.Item key={String(f.name)} name={f.name as string} label={label}>
                         {f.type === 'readonly' ? (
                           <Input disabled />
                         ) : f.type === 'date' ? (

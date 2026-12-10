@@ -34,6 +34,7 @@ from app.modules.hr.employee_sync.config import (
     ROSTER_FOLLOW_MODE_ALL,
     ROSTER_FOLLOW_MODE_NONE,
     ROSTER_INITIAL_FIELDS,
+    ROSTER_MIRRORED_FIELDS,
     ROSTER_ORG_REFRESH_FIELDS,
     ROSTER_WORK_STATUSES,
     TRAINING_ROSTER_FIELDS,
@@ -42,6 +43,7 @@ from app.modules.hr.employee_sync.config import (
     load_config,
     load_roster_follow_config,
     roster_follow_options,
+    roster_mirrored_value,
     save_config_values,
 )
 from app.modules.hr.employee_sync.mapping import (
@@ -155,6 +157,8 @@ class SyncInProgressError(Exception):
 ROSTER_REQUIRED_FIELDS: tuple[tuple[str, str], ...] = (
     ("name", "姓名"), ("department", "体现部门"), ("position", "职位"),
 )
+# 姓名、实际部门 2026-12-10 起恒跟随员工档案（ROSTER_MIRRORED_FIELDS），对所有人都
+# 不可改、编辑入参一律忽略（同跟随字段），不再设任何按数据范围区分的只读守卫
 
 
 class RosterRequiredFieldError(ValueError):
@@ -989,12 +993,14 @@ class EmployeeSyncService:
     # ── 培训专用脱敏名单（独立数据集：人员随总表增减，字段独立维护） ──
 
     async def sync_roster_membership(self) -> tuple[int, int, int]:
-        """名单成员随总表（本地有效员工）增减；人员状态随总表同步。
+        """名单成员随总表（本地有效员工）增减；动态事实字段随总表同步。
 
-        例外原则：status 是动态事实（病假/产假/离职等），每轮对账从总表
-        覆盖；其余字段独立维护、一律不更新。复活语义：软删过的 profile
+        例外原则：status（病假/产假/离职等动态事实）与姓名/实际部门（2026-12-10 起
+        恒跟随档案，见 ROSTER_MIRRORED_FIELDS）每轮对账从总表覆盖，人员/部门例外
+        挡不住；其余字段独立维护、一律不更新。复活语义：软删过的 profile
         行在员工重新出现时复活并刷新初值（视为一次全新进入名单）。
-        返回 (added, removed, status_synced)。
+        返回 (added, removed, status_synced)，status_synced = 状态或恒跟随
+        字段有变的行数。
         """
         employees = (await self.session.execute(
             select(Employee).where(Employee.is_deleted.is_(False))
@@ -1017,10 +1023,21 @@ class EmployeeSyncService:
                 # 员工重新出现：复活并刷新初值（视为一次全新进入名单）
                 self._copy_roster_initial(profile, employee)
                 added += 1
-            elif profile.status != employee.status:
-                # 人员状态随总表同步（动态事实）；其余字段独立维护不覆盖
-                profile.status = employee.status
-                status_synced += 1
+            else:
+                # 动态事实随总表同步：人员状态 + 恒跟随字段（姓名、实际部门）；
+                # 其余字段独立维护不覆盖
+                mirrored = {
+                    attr: roster_mirrored_value(attr, getattr(employee, src, None))
+                    for attr, src in ROSTER_MIRRORED_FIELDS.items()
+                }
+                if profile.status != employee.status or any(
+                    getattr(profile, attr) != value
+                    for attr, value in mirrored.items()
+                ):
+                    profile.status = employee.status
+                    for attr, value in mirrored.items():
+                        setattr(profile, attr, value)
+                    status_synced += 1
         for profile in profiles:
             if not profile.is_deleted and profile.employee_number not in active_numbers:
                 profile.is_deleted = True
@@ -1035,11 +1052,18 @@ class EmployeeSyncService:
         """从员工行复制名单初值（新进名单 / 复活时刷新）。
 
         复制字段 = 白名单 + level（level 不外显，但 report_level 分级依赖它）；
-        员工状态不在复制之列（档案没有这一列）。
+        员工状态不在复制之列（档案没有这一列）。姓名同名直取；实际部门档案已无
+        同名列（e7c5b1f93a2d 删列），在下面的恒跟随镜像里取档案部门。
         """
         profile.employee_number = employee.employee_number
         for attr in ROSTER_INITIAL_FIELDS:
             setattr(profile, attr, getattr(employee, attr, None))
+        # 恒跟随字段镜像（2026-12-10 用户口径：姓名、实际部门按员工档案走）；
+        # 实际部门空档案部门兜底「未分类」、姓名兜底空串（见 roster_mirrored_value）
+        for attr, src in ROSTER_MIRRORED_FIELDS.items():
+            setattr(profile, attr, roster_mirrored_value(
+                attr, getattr(employee, src, None),
+            ))
         # 员工状态不复制：新进 / 复活（视为全新进入名单）一律回到默认「在岗」
         profile.work_status = DEFAULT_WORK_STATUS
         # 名单侧 NOT NULL 兜底：员工行部门/职位/姓名缺失时不至于整轮同步崩掉
@@ -1059,7 +1083,7 @@ class EmployeeSyncService:
         - certificates 仅在名单为空时补齐（不覆盖本地编辑；qualifications
           员工表已随新数据源下线，名单侧保留本地值不补齐）；
         - 品种/培训编号/一级培训师/4 个培训字段等一律保留名单本地值；
-        - status 不动（由每轮对账自动同步）；
+        - status、姓名、actual_department 不动（恒跟随，由每轮对账自动同步）；
         - 「跟随档案」规则里的手动例外（按工号/按部门）不碰：借调/兼任等
           名单本地维护的行跳过，不被本次刷新覆盖。
 
@@ -1426,6 +1450,7 @@ class EmployeeSyncService:
         ):
             raise PermissionError(f"数据范围限制：仅可操作授权部门（{profile.department}）")
         # status 随总表自动同步，不开放手动编辑（改了也会被下轮对账覆盖）；
+        # 实际部门同理——恒跟随档案部门，对谁都忽略（2026-12-10 用户口径）；
         # 已设为「跟随档案」的字段同理（人员例外 > 部门例外 > 全局规则）；
         # level 不在白名单（不外显）但允许编辑——report_level 分级输入
         follow_cfg = await load_roster_follow_config(self.session)
@@ -1438,6 +1463,7 @@ class EmployeeSyncService:
         allowed = (
             (set(TRAINING_ROSTER_FIELDS.values()) | {"level"})
             - {"employee_number", "status"}
+            - set(ROSTER_MIRRORED_FIELDS)
             - set(follow_cfg.fields_for(employee_number, employee_department))
         )
         applied = {key: value for key, value in data.items() if key in allowed}
