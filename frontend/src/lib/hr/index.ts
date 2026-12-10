@@ -1,5 +1,6 @@
 export { logApiError, logApiSuccess, logAction, logError, logWarn } from './logger'
 export { fieldFiltersToParams } from './employeeFilters'
+export { rosterFiltersToParams } from './rosterFilters'
 export { downloadBase64File, base64ToObjectUrl } from './download'
 export { copyText } from './clipboard'
 export {

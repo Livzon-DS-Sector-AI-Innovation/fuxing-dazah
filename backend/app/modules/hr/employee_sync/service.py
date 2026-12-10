@@ -55,6 +55,11 @@ from app.modules.hr.employee_sync.report_level import (
     REPORT_LEVEL_FIELD,
     compute_report_level,
 )
+from app.modules.hr.employee_sync.roster_filters import (
+    RosterFieldFilters,
+    roster_filter_conditions,
+    roster_filter_options,
+)
 from app.modules.hr.models import (
     DepartureRecord,
     Employee,
@@ -1188,6 +1193,7 @@ class EmployeeSyncService:
         page_size: int = 20,
         scoped_departments: set[str] | None = None,
         follow_cfg: RosterFollowConfig | None = None,
+        filters: RosterFieldFilters | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """培训专用脱敏名单：读独立数据集，仅输出白名单字段。
 
@@ -1196,6 +1202,7 @@ class EmployeeSyncService:
         （同步兜底占位），不带这类人。
         scoped_departments 非空时按用户数据范围过滤（体现部门或实际部门
         在授权范围内的行），与员工档案/SOP二级表共用「用户多部门访问授权」。
+        filters 是列头筛选（键见 roster_filters），与部门 / 关键词是「并且」关系。
         返回 (rows, total)。rows 每行 dict 的 key 为 ORM 字段名，
         另带 tags（该人的分类标签名列表）、follow_mode（生效的例外模式，空串 = 无例外）
         与 follow_source（例外来自 member 人员 / department 部门，空串 = 无）。
@@ -1235,6 +1242,9 @@ class EmployeeSyncService:
             )
             stmt = stmt.where(cond)
             count_stmt = count_stmt.where(cond)
+        for cond in roster_filter_conditions(filters):
+            stmt = stmt.where(cond)
+            count_stmt = count_stmt.where(cond)
 
         total = (await self.session.execute(count_stmt)).scalar() or 0
         # 部门按培训系统的部门顺序分组、同一部门内按工号：名单页、下载名单、花名册共用这个顺序
@@ -1272,6 +1282,12 @@ class EmployeeSyncService:
             )
             rows.append(row)
         return rows, total
+
+    async def training_roster_filter_options(
+        self, *, scoped_departments: set[str] | None = None,
+    ) -> dict[str, list[str]]:
+        """名单页列头筛选的下拉选项：各可筛选列在名单上出现过的取值（数据范围与名单列表同口径）。"""
+        return await roster_filter_options(self.session, scoped_departments=scoped_departments)
 
     async def _employee_departments(self, employee_numbers: list[str]) -> dict[str, str]:
         """工号 → 员工档案里的体现部门（部门例外按它匹配，不是名单上的部门）。"""
