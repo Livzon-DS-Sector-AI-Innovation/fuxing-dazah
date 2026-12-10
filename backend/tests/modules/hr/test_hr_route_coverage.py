@@ -79,6 +79,18 @@ def test_nested_routes_get_their_own_permission() -> None:
         # 资料下载（花名册/个人培训登记表）：2026-12-08 起随培训域
         ("GET", "/api/v1/hr/roster", "hr:training:read"),
         ("GET", "/api/v1/hr/training-registration", "hr:training:read"),
+        # 各模块自己的「部门下拉」路径都以 /departments 结尾，不能被组织架构的规则截走
+        # （2026-12-09 线上：纯培训角色没有 hr:org:read，下拉接口 403、页面显示「暂无数据」）
+        # 名单部门下拉不设权限码（与名单页一致），只要任意 hr: 权限
+        ("GET", "/api/v1/hr/employee-sync/training-roster/departments", None),
+        ("GET", "/api/v1/hr/sop-catalog/departments", "hr:training:read"),
+        ("GET", "/api/v1/hr/training-ledgers/admin/departments", "hr:training:read"),
+        ("GET", "/api/v1/hr/position-trainings/departments", "hr:training:read"),
+        ("GET", "/api/v1/hr/positions/departments", "hr:position:read"),
+        ("GET", "/api/v1/hr/title/departments", "hr:title:read"),
+        # 组织架构自己的部门接口不受影响
+        ("GET", "/api/v1/hr/departments", "hr:org:read"),
+        ("PUT", "/api/v1/hr/departments/x1", "hr:org:manage"),
         # 劳动合同：列表条目锚定 $ 后，带子路径的编辑/删除才轮到通配条目取管理权限
         ("GET", "/api/v1/hr/labor-contracts", "hr:contract:read"),
         ("PUT", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),

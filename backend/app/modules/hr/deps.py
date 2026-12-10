@@ -360,13 +360,14 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/roster$", "hr:training:read"),
     # 培训导出模板管理（用户自维护 docx 模板）
     (r"/training-export-templates.*", "hr:training:template"),
-    # 厂级培训两级管理（批次/一级名单/二级转训；只读计算接口在路由内用 hr:training:read）
-    (r"/factory-training.*", "hr:training:factory"),
-    # 组织架构
-    (r"/departments/", {"GET": "hr:org:read", "POST": "hr:org:manage",
-                        "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
-    (r"/departments$", {"GET": "hr:org:read", "POST": "hr:org:manage",
-                        "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
+    # 组织架构。必须锚定到 /hr/departments：规则是子串匹配、首条命中即止，
+    # 不锚定的话其它模块里以 /departments 结尾的接口（名单 / SOP 目录 / 培训台账 / 岗位培训内容的
+    # 部门下拉、职称部门）都会被它截走，被要求组织架构读权限——纯培训角色没有，下拉接口 403、
+    # 页面显示「暂无数据」（2026-12-09 线上）。锚定后这些接口各自命中本模块的规则。
+    (r"/hr/departments/", {"GET": "hr:org:read", "POST": "hr:org:manage",
+                           "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
+    (r"/hr/departments$", {"GET": "hr:org:read", "POST": "hr:org:manage",
+                           "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
     # 班组（组织架构）& 职位 & 内训师 & SOP/岗位培训（培训内容）
     (r"/positions", {"GET": "hr:position:read", "POST": "hr:position:manage",
                      "PUT": "hr:position:manage", "DELETE": "hr:position:manage"}),
@@ -546,6 +547,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 人事提醒：测试发送（真实发飞书卡片），仅系统配置权限可用
     (r"/reminder-settings", "hr:settings:manage"),
     # 职称评审（具体子路径在通用条目之前）
+    # 部门下拉（评审组配置用）：与处理器内的 hr:title:read 一致，不要求组织架构读权限
+    (r"/title/departments", "hr:title:read"),
     (r"/title/activities/.*/bind-tables", "hr:title:manage"),
     (r"/title/activities/.*/open", "hr:title:manage"),
     (r"/title/activities/.*/review", "hr:title:manage"),
