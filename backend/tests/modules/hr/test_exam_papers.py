@@ -72,11 +72,17 @@ def _scoped(test_user, departments: frozenset[str]):
 async def test_list_restricted_to_scoped_departments(
     db_session: AsyncSession, client: AsyncClient, test_user,
 ):
-    """受限用户只看授权部门的试卷；无授权部门 → 403。"""
+    """受限用户看「授权部门 + 厂级 + 无部门归属（公共卷）」的试卷，看不到其他部门；
+    无授权部门（self_only）不再 403，仍能看到公共卷和厂级卷。"""
     dept_a, dept_b = _rand("授权部"), _rand("外部部")
+    subject_a, subject_b = _rand("A卷"), _rand("B卷")
+    subject_public, subject_factory = _rand("公共卷"), _rand("厂级卷")
     db_session.add_all([
-        ExamPaper(subject=_rand("A卷"), department=dept_a, full_score=100, pass_line=80),
-        ExamPaper(subject=_rand("B卷"), department=dept_b, full_score=100, pass_line=80),
+        ExamPaper(subject=subject_a, department=dept_a, full_score=100, pass_line=80),
+        ExamPaper(subject=subject_b, department=dept_b, full_score=100, pass_line=80),
+        # AI 出题页保存的试卷没有部门（表单里没有部门输入），是公共卷
+        ExamPaper(subject=subject_public, department=None, full_score=100, pass_line=80),
+        ExamPaper(subject=subject_factory, department="厂级", full_score=100, pass_line=80),
     ])
     await db_session.flush()
 
@@ -84,14 +90,20 @@ async def test_list_restricted_to_scoped_departments(
     try:
         res = await client.get("/api/v1/hr/exam-papers", params={"page_size": 200})
         assert res.status_code == 200, res.text
-        assert {p["department"] for p in res.json()["data"]} == {dept_a}
+        subjects = {p["subject"] for p in res.json()["data"]}
+        assert {subject_a, subject_public, subject_factory} <= subjects
+        assert subject_b not in subjects
     finally:
         app.dependency_overrides.pop(get_hr_scope, None)
 
+    # self_only（无授权部门）：AI 出题页存的公共卷要能在「资料下载」找到，不再 403
     app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset())
     try:
-        empty_scope = await client.get("/api/v1/hr/exam-papers")
-        assert empty_scope.status_code == 403
+        res = await client.get("/api/v1/hr/exam-papers", params={"page_size": 200})
+        assert res.status_code == 200, res.text
+        subjects = {p["subject"] for p in res.json()["data"]}
+        assert {subject_public, subject_factory} <= subjects
+        assert subject_a not in subjects and subject_b not in subjects
     finally:
         app.dependency_overrides.pop(get_hr_scope, None)
 
