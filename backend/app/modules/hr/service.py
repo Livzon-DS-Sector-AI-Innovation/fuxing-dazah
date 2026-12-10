@@ -668,9 +668,19 @@ class EmployeeService:
 
         result = await self.repo.update(employee)
 
-        # 人员状态随总表同步到培训名单（病产假统计/SOP选人/通知名单都走名单口径，
-        # 同步未启用时定时对账不会兜底，必须在状态变更处即时同步）
+        # 动态事实字段即时同步到培训名单（病产假统计/SOP选人/通知名单都走名单口径，
+        # 同步未启用时定时对账不会兜底，必须在变更处即时同步）：
+        # 人员状态随总表同步；实际部门恒跟随档案部门（2026-12-10 用户口径）
+        roster_dynamic: dict[str, str] = {}
         if "status" in update_data:
+            roster_dynamic["status"] = employee.status
+        if "department" in update_data:
+            from app.modules.hr.employee_sync.config import roster_mirrored_value
+
+            roster_dynamic["actual_department"] = roster_mirrored_value(
+                "actual_department", employee.department,
+            )
+        if roster_dynamic:
             from sqlalchemy import update as _update
 
             from app.modules.hr.models import TrainingRosterProfile
@@ -680,7 +690,7 @@ class EmployeeService:
                     TrainingRosterProfile.employee_number == employee.employee_number,
                     TrainingRosterProfile.is_deleted.is_(False),
                 )
-                .values(status=employee.status)
+                .values(**roster_dynamic)
             )
         # 已设为「跟随档案」的名单字段同样即时跟随：同步未启用时没有定时对账兜底
         # （同步启用期间档案只读，走不到这里）

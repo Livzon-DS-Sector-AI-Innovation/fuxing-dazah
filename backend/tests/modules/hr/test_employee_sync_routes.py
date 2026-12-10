@@ -271,12 +271,13 @@ async def test_update_roster_entry_rejects_clearing_required_fields(
     db_session: AsyncSession, client: AsyncClient,
 ):
     """测试目标：有意把有值的非空列清空仍然要拦成 400 并带上字段名，且整笔更新不落库
-    （不能体现部门改了、职位被清空各存一半）。"""
+    （不能体现部门改了、职位被清空各存一半）。姓名不在其列——已改恒跟随（2026-12-10），
+    编辑接口对它一律忽略，清空也是静默无操作。"""
     dept = _rand("清空部")
     profile = await _add_roster(db_session, dept)
     assert profile.position == "操作工"
 
-    for field, label in (("position", "职位"), ("department", "体现部门"), ("name", "姓名")):
+    for field, label in (("position", "职位"), ("department", "体现部门")):
         payload = {"team": "一班", field: None}
         res = await client.put(
             f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}",
@@ -284,6 +285,13 @@ async def test_update_roster_entry_rejects_clearing_required_fields(
         )
         assert res.status_code == 400, res.text
         assert label in res.json()["message"]
+
+    # 姓名：恒跟随，清空/改名都被忽略（200），值保持不变
+    cleared = await client.put(
+        f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}",
+        json={"name": None},
+    )
+    assert cleared.status_code == 200, cleared.text
 
     await db_session.flush()
     await db_session.refresh(profile)
@@ -403,6 +411,41 @@ async def test_scoped_admin_moves_person_to_other_department(
     assert profile.position == "范围外岗"
 
 
+async def test_roster_edit_ignores_name_and_actual_department(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """测试目标：姓名、实际部门恒跟随员工档案（2026-12-10 用户口径），接口传了被忽略
+    （对所有人，不再走受限 403），同笔其它字段照常保存；「能改谁」的范围校验照旧
+    （范围外的人整笔 403）。"""
+    own = _rand("本部")
+    profile = await _add_roster(db_session, own)
+    url = f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}"
+
+    # 用完换回夹具默认的全量范围（不能直接 pop：真 get_hr_scope 要自己解析登录人）
+    full_scope = app.dependency_overrides[get_hr_scope]
+    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({own}))
+    try:
+        # 姓名、实际部门传了被忽略：200，同笔其它字段照常保存
+        moved = await client.put(url, json={
+            "name": "改过的名字", "actual_department": _rand("他部"), "team": "一班",
+        })
+        assert moved.status_code == 200, moved.text
+    finally:
+        app.dependency_overrides[get_hr_scope] = full_scope
+
+    await db_session.flush()
+    await db_session.refresh(profile)
+    assert profile.name == "名单员工"                       # 恒跟随：手改被忽略
+    assert profile.actual_department is None                # 恒跟随：手改被忽略
+    assert profile.team == "一班"
+
+    # 全量范围（夹具默认）的人同样改不了姓名、实际部门
+    renamed = await client.put(url, json={"name": "人事更正", "actual_department": "新部门"})
+    assert renamed.status_code == 200, renamed.text
+    await db_session.flush()
+    await db_session.refresh(profile)
+    assert profile.name == "名单员工"
+    assert profile.actual_department is None
 
 
 # ─── 名单「员工状态」（在岗/产假/病假/事假） ───
@@ -550,7 +593,8 @@ async def test_roster_follow_config_preview_save_and_validate(
         before = (await client.get(_FOLLOW_URL)).json()["data"]
         assert [o["attr"] for o in before["followable"]] \
             == list(sync_config.ROSTER_FOLLOWABLE_FIELDS)
-        assert [o["attr"] for o in before["locked"]] == ["status"]
+        # 恒跟随：人员状态（统计依赖）+ 姓名/实际部门（2026-12-10 起镜像档案）
+        assert [o["attr"] for o in before["locked"]] == ["status", "name", "actual_department"]
         # 可选部门清单：员工档案里出现过的部门、带名单人数、不含兜底占位「未分类」，
         # 也不含只在名单上残留的旧部门名
         dept_names = {d["name"] for d in before["departments"]}
