@@ -13,6 +13,7 @@
 
 import logging
 import re
+import uuid
 from dataclasses import dataclass
 
 from fastapi import Depends, Request
@@ -25,7 +26,7 @@ from app.core.exceptions import ForbiddenException
 from app.modules.hr.grant_scopes import grant_covers_scopes, grant_scope_for_path
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission, require_user
-from app.platform.permission.repository import PermissionRepository
+from app.platform.permission.repository import PermissionRepository, widest_data_scope
 
 _perm_repo = PermissionRepository()
 _logger = logging.getLogger(__name__)
@@ -192,20 +193,21 @@ def require_hr_access(*codes: str):
     用法:
         ctx: HrAccessContext = Depends(require_hr_access("hr:profile:read"))
 
-    从首个权限码解析 resource（如 "hr:profile:read" → "profile"），
-    传递给数据范围计算，确保只有拥有该 resource 权限的角色参与范围合并。
+    从权限码解析 resource（如 "hr:profile:read" → "profile"），传给数据范围计算，
+    确保只有拥有该 resource 权限的角色参与范围合并。元组（任一满足）横跨资源时
+    按用户实际持有的资源分别解析再取最宽（员工标签的写 = 档案 或 培训）。
     """
     perm_dep = require_permission(*codes)
-    _resource = codes[0].split(":")[1] if codes and ":" in codes[0] else None
+    _resources = tuple(
+        dict.fromkeys(c.split(":")[1] for c in codes if c and ":" in c)
+    )
 
     async def _dependency(
         request: Request,
         user: User = Depends(perm_dep),
         db: AsyncSession = Depends(get_db),
     ) -> HrAccessContext:
-        scope = await _perm_repo.get_effective_data_scope(
-            db, user.id, "hr", resource=_resource,
-        )
+        scope = await _effective_data_scope(db, user.id, _resources)
         # 写接口不做 fail-closed：部门解析不出时交给 ensure_dept_writable 拒绝
         department = (
             await _resolve_own_department(db, user) if scope != "all" else None
@@ -229,24 +231,57 @@ def require_hr_access(*codes: str):
     return _dependency
 
 
-def _resource_for_path(path: str, method: str) -> str | None:
-    """按路径+方法在 _HR_PATH_PERMISSIONS 中查找权限码，提取 resource 段。
+def _resources_for_path(path: str, method: str) -> tuple[str, ...]:
+    """按路径+方法在 _HR_PATH_PERMISSIONS 中取匹配规则的 resource 段集合。
 
-    用于数据范围按 resource 计算：只有拥有该 resource 权限的角色参与范围合并，
-    避免用户凭其他资源的 data_scope=all 角色在整个 HR 模块被抬权。
-    规则值也可用 {"resource": "..."} 显式指定（不设权限码、仅约束范围计算）。
+    与 _HR_PATH_PERMISSIONS 一样子串匹配、首条命中即止。「任一满足」的权限元组
+    可能横跨资源（员工标签的写 = 档案 或 培训），数据范围要按用户实际持有的资源
+    分别解析再取最宽，所以返回集合而不是单个 resource；规则显式给 {"resource": ...}
+    时以它为准。没登记的路径返回空元组（调用方按 resource=None 全角色合并，原口径）。
     """
     for pattern, val in _HR_PATH_PERMISSIONS:
         if re.search(pattern, path):
-            code = val.get(method) or val.get("*") if isinstance(val, dict) else val
-            if isinstance(code, (tuple, list)):
-                code = code[0]
-            if code and ":" in code:
-                return code.split(":")[1]
-            if isinstance(val, dict) and val.get("resource"):
-                return str(val["resource"])
-            return None
-    return None
+            if isinstance(val, dict):
+                code = val.get(method) or val.get("*")
+                codes: list[str] = []
+                if isinstance(code, (tuple, list)):
+                    codes = list(code)
+                elif isinstance(code, str) and ":" in code:
+                    codes = [code]
+                resources = [c.split(":")[1] for c in codes if c and ":" in c]
+                explicit = val.get("resource")
+                if explicit:
+                    resources.append(str(explicit))
+            elif isinstance(val, (tuple, list)):
+                resources = [c.split(":")[1] for c in val if c and ":" in c]
+            elif isinstance(val, str) and ":" in val:
+                resources = [val.split(":")[1]]
+            else:
+                resources = []
+            ordered: list[str] = []
+            for r in resources:
+                if r not in ordered:
+                    ordered.append(r)
+            return tuple(ordered)
+    return ()
+
+
+async def _effective_data_scope(
+    db: AsyncSession, user_id: uuid.UUID, resources: tuple[str, ...],
+) -> str:
+    """数据范围按资源集合解析：逐资源取各自最宽，再合并取总最宽。
+
+    权限门禁按「元组任一满足」放行，数据范围就得跟用户实际持有的资源走——
+    只按第一个码的资源算，凭培训权限过门禁的培训管理员会被解析成「仅本人」
+    （培训角色没有档案权限），打标签这类操作全被 403（2026-12-10）。
+    """
+    if not resources:
+        return await _perm_repo.get_effective_data_scope(db, user_id, "hr")
+    scopes = [
+        await _perm_repo.get_effective_data_scope(db, user_id, "hr", resource=resource)
+        for resource in resources
+    ]
+    return widest_data_scope(scopes)
 
 
 async def get_hr_scope(
@@ -265,12 +300,12 @@ async def get_hr_scope(
     user = await get_current_user(request, db=db, settings=settings)
     if user is None:
         raise ForbiddenException("请先登录")
-    resource = _resource_for_path(request.url.path, request.method)
-    scope = await _perm_repo.get_effective_data_scope(db, user.id, "hr", resource=resource)
+    resources = _resources_for_path(request.url.path, request.method)
+    scope = await _effective_data_scope(db, user.id, resources)
     # DEBUG 级：每个 HR 请求都会走到这里，INFO 会刷屏且把用户名写进日志
     _logger.debug(
-        "get_hr_scope: user=%s path=%s method=%s resource=%s scope=%s",
-        user.name, request.url.path, request.method, resource, scope,
+        "get_hr_scope: user=%s path=%s method=%s resources=%s scope=%s",
+        user.name, request.url.path, request.method, resources, scope,
     )
     department: str | None = None
     scoped_departments: frozenset[str] = frozenset()

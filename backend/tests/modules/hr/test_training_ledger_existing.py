@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.api import check_existing_training_ledgers
-from app.modules.hr.deps import HrAccessContext, _resource_for_path
+from app.modules.hr.deps import HrAccessContext, _resources_for_path
 
 _TAG = uuid4().hex[:8].upper()
 
@@ -153,4 +153,4 @@ def test_check_existing_maps_to_training_read_permission():
     path = "/api/v1/hr/training-ledgers/check-existing"
     matched = next(val for pat, val in _HR_PATH_PERMISSIONS if re.search(pat, path))
     assert matched.get("GET") == "hr:training:read"
-    assert _resource_for_path(path, "GET") == "training"
+    assert _resources_for_path(path, "GET") == ("training",)

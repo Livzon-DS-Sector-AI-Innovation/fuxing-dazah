@@ -561,13 +561,13 @@ class TestTrainingLedgerScope:
 
 class TestPermissionResourceMapping:
     def test_sop_entry_get_maps_to_training_resource(self):
-        from app.modules.hr.deps import _resource_for_path
-        assert _resource_for_path("/api/v1/hr/sop-training-entries/personnel", "GET") == "training"
-        assert _resource_for_path("/api/v1/hr/sop-training-entries", "GET") == "training"
+        from app.modules.hr.deps import _resources_for_path
+        assert _resources_for_path("/api/v1/hr/sop-training-entries/personnel", "GET") == ("training",)
+        assert _resources_for_path("/api/v1/hr/sop-training-entries", "GET") == ("training",)
 
     def test_training_roster_get_maps_to_training_resource(self):
-        from app.modules.hr.deps import _resource_for_path
-        assert _resource_for_path("/api/v1/hr/employee-sync/training-roster", "GET") == "training"
+        from app.modules.hr.deps import _resources_for_path
+        assert _resources_for_path("/api/v1/hr/employee-sync/training-roster", "GET") == ("training",)
 
 
 class TestRosterGuards:
