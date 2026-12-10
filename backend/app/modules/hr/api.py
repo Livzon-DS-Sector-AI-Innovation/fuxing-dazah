@@ -604,6 +604,11 @@ async def training_candidates(
     sources = await service.ledger_sources(
         [p.employee_number for p, _ in candidates if p.employee_number]
     )
+    # 年份筛选的选项随候选人一起下发：同一批人、同一个数据范围。以前页面另调入职台账的
+    # 筛选选项接口，那个接口要入职台账读权限——纯培训角色没有，年份下拉只剩今年
+    years = await service.list_training_candidate_years(
+        hr_scope=hr_scope, include_completed=include_completed,
+    )
     return success_response(data=[
         {
             # 旧入口按员工档案主键导出，保留；档案里查不到时退回工号
@@ -622,7 +627,7 @@ async def training_candidates(
             "prejob_completed": completed,
         }
         for p, completed in candidates
-    ])
+    ], meta={"years": years})
 
 
 @router.get("/employees/by-number/{employee_number}", summary="根据工号查询员工")

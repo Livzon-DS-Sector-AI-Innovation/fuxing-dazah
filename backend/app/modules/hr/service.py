@@ -1344,6 +1344,16 @@ class OnboardingRecordService:
             include_completed=include_completed,
         )
 
+    async def list_training_candidate_years(
+        self, *, hr_scope: "HrAccessContext", include_completed: bool = False,
+    ) -> list[int]:
+        """入职培训候选的年份选项：与候选列表同一批人、同一个数据范围。"""
+        from app.modules.hr import training_person
+
+        return await training_person.list_training_candidate_years(
+            self.repo.session, hr_scope=hr_scope, include_completed=include_completed,
+        )
+
     async def list_hire_years(self, departments: set[str] | None = None) -> list[int]:
         return await self.repo.list_hire_years(departments=departments)
 
