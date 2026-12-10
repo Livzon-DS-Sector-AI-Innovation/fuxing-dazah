@@ -8,11 +8,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.exceptions import ForbiddenException
 from app.core.response import paginated_response, success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.training_template_store import render_training_document
@@ -71,12 +70,14 @@ async def list_exam_papers(
     q = select(ExamPaper).where(ExamPaper.is_deleted == False).order_by(ExamPaper.created_at.desc())  # noqa: E712
     total_q = select(func.count()).select_from(ExamPaper).where(ExamPaper.is_deleted == False)  # noqa: E712
     if not hr_scope.is_unrestricted:
-        if not hr_scope.scoped_departments:
-            # 试卷按培训部门归属，self_only 无对应数据
-            raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
-        # 数据范围受限角色强制只看授权部门试卷
-        q = q.where(ExamPaper.department.in_(hr_scope.scoped_departments))
-        total_q = total_q.where(ExamPaper.department.in_(hr_scope.scoped_departments))
+        # 数据范围受限角色看授权部门 + 「厂级」的试卷（同年度计划口径）；
+        # 无部门归属的试卷（AI 出题页保存，表单里没有部门）视为公共卷，所有人可见。
+        # NULL 必须显式列出——SQL 里 NULL IN (...) 不命中，漏掉它 AI 出题页存的
+        # 试卷在受限账号的「资料下载」里永远找不到（2026-12-10）。
+        visible_depts = set(hr_scope.scoped_departments) | {"厂级"}
+        visible = or_(ExamPaper.department.is_(None), ExamPaper.department.in_(visible_depts))
+        q = q.where(visible)
+        total_q = total_q.where(visible)
     total = (await session.execute(total_q)).scalar() or 0
     papers = (await session.execute(q.offset((page - 1) * page_size).limit(page_size))).scalars().all()
     data = [{
