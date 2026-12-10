@@ -851,6 +851,14 @@ export async function uploadDeptTrainingPersonnel(formData: FormData): Promise<{
   })
 }
 
+// 部门培训人员弹窗四个人员字段（培训管理员/部门负责人/安全员/一级培训师）的
+// 下拉选项：该「体现部门」的在职名单人员。名单外的人前端保留手输。
+export async function fetchDeptPersonnelNameOptions(displayDepartment: string): Promise<{ data: { names: string[] } }> {
+  return fetchHrApi(`/hr/dept-training-personnel/name-options?display_department=${encodeURIComponent(displayDepartment)}`, {
+    errorMessage: '获取人员选项失败',
+  })
+}
+
 // ─── Employee Tags ───
 
 export async function fetchEmployeeTags(): Promise<{ code: number; message: string; data: { tag_name: string; count: number }[] }> {

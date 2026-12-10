@@ -15,7 +15,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.models import DeptTrainingPersonnel
+from app.modules.hr.models import DeptTrainingPersonnel, TrainingRosterProfile
 
 
 def _unique_dept(prefix: str) -> str:
@@ -80,3 +80,68 @@ class TestDeptTrainingPersonnelSave:
             json={"display_department": dept, "department": dept, "training_admin": "测试管理员丁"},
         )
         assert res.status_code == 404, res.text
+
+
+class TestDeptPersonnelNameOptions:
+    """编辑弹窗四个人员字段（培训管理员/部门负责人/安全员/一级培训师）的下拉选项接口。
+
+    业务背景：这几个字段以前是纯手输，打错字通知就按姓名找不到人。改成下拉后
+    选项 = 该行「体现部门」的在职名单人员（2026-12-10 用户口径：本部门为主，
+    名单外的人保留手输），所以选项必须只出本部门、只出在职的。
+    """
+
+    @staticmethod
+    async def _add_roster(
+        db_session: AsyncSession, *, department: str, name: str,
+        status: str = "在职", is_deleted: bool = False,
+    ) -> TrainingRosterProfile:
+        profile = TrainingRosterProfile(
+            employee_number=f"OPT-{uuid.uuid4().hex[:12]}", name=name,
+            department=department, position="操作工", status=status, is_deleted=is_deleted,
+        )
+        db_session.add(profile)
+        await db_session.flush()
+        return profile
+
+    async def test_options_only_active_members_of_display_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """选项 = 该体现部门的在职人员：在职的进选项，离职的不进，别的部门的人不串进来。"""
+        dept = _unique_dept("选项部")
+        other = _unique_dept("别部")
+        await self._add_roster(db_session, department=dept, name="测试在职甲")
+        await self._add_roster(db_session, department=dept, name="测试离职乙", status="离职")
+        await self._add_roster(db_session, department=other, name="测试别部丙")
+
+        res = await client.get(
+            "/api/v1/hr/dept-training-personnel/name-options",
+            params={"display_department": dept},
+        )
+        assert res.status_code == 200, res.text
+        names = res.json()["data"]["names"]
+        assert "测试在职甲" in names
+        assert "测试离职乙" not in names, "离职的人不该再被选为部门角色人"
+        assert "测试别部丙" not in names, "选项只出本体现部门（本部门为主）"
+
+    async def test_options_exclude_deleted_and_dedupe_same_name(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """已删除的名单行不进选项；同部门两条同名记录只出一个名字（存的是姓名串，重复没意义）。"""
+        dept = _unique_dept("去重部")
+        await self._add_roster(db_session, department=dept, name="测试同名丁")
+        await self._add_roster(db_session, department=dept, name="测试同名丁")
+        await self._add_roster(db_session, department=dept, name="测试已删戊", is_deleted=True)
+
+        res = await client.get(
+            "/api/v1/hr/dept-training-personnel/name-options",
+            params={"display_department": dept},
+        )
+        assert res.status_code == 200, res.text
+        names = res.json()["data"]["names"]
+        assert names.count("测试同名丁") == 1
+        assert "测试已删戊" not in names
+
+    async def test_options_require_display_department(self, client: AsyncClient) -> None:
+        """不传体现部门：422——选项必须锚定部门，不做全量兜底（全量名单约 1200 人，容易选错人）。"""
+        res = await client.get("/api/v1/hr/dept-training-personnel/name-options")
+        assert res.status_code == 422, res.text
