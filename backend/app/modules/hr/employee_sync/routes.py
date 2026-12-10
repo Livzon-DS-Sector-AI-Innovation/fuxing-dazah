@@ -336,6 +336,24 @@ async def get_training_roster_filter_options(
     return success_response(data=options)
 
 
+# 同样必须注册在 PUT /training-roster/{employee_number} 之前（否则 "edit-options" 被当成工号）
+@router.get("/training-roster/edit-options", summary="编辑名单用的部门 / 职位 / 品种选项（全量，不按数据范围过滤）")
+async def get_training_roster_edit_options(
+    session: AsyncSession = Depends(get_db),
+    _ctx: HrAccessContext = Depends(require_hr_access("hr:training:manage")),
+) -> JSONResponse:
+    """名单编辑弹窗里「体现部门 / 实际部门 / 职位 / 品种 / 兼任品种」的选项，谁能编辑名单谁就能取。
+
+    全量、不按数据范围过滤：数据范围只管培训管理员能改谁，不管能改成什么——
+    体现部门可以改成任何部门。不走部门表 / 职位表自己的接口：那两个按范围收敛，
+    并且要组织架构、职位读权限，纯培训角色调不通，编辑弹窗的部门下拉就是空的。
+    品种 / 兼任品种共用一份选项 = 名单上出现过的值（「——」也是其中一项，表示没有品种）。
+    """
+    return success_response(
+        data=await EmployeeSyncService(session).training_roster_edit_options(),
+    )
+
+
 # 跟随规则路由必须注册在 PUT /training-roster/{employee_number} 之前：
 # 否则 "follow-config" 会被当成工号匹配走（FastAPI 按注册顺序取首个命中）
 class RosterFollowConfigInput(BaseModel):

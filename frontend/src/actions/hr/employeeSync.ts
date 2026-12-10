@@ -159,6 +159,26 @@ export async function fetchTrainingRosterDepartments(): Promise<{
   })
 }
 
+/**
+ * 名单编辑弹窗的选项：「体现部门 / 实际部门」下拉 = 部门表的全部部门，「职位」下拉 = 职位表的
+ * 全部职位，都按培训系统的部门顺序排（后端排好，页面直接用）；「品种 / 兼任品种」下拉共用
+ * 一份 = 名单上出现过的值（「——」也是一项，表示没有品种；按名称排，「——」在最前）。
+ * 全量、不按数据范围过滤——数据范围只管培训管理员能改谁，不管能把人改成哪个部门；
+ * 也不取组织架构 / 职位表自己的接口：那两个按范围收敛，纯培训角色没有读权限、调不通。
+ * 需要培训管理权限（谁能编辑名单谁才能取）。
+ */
+export async function fetchTrainingRosterEditOptions(): Promise<{
+  data: {
+    departments: string[]
+    positions: { department: string; name: string }[]
+    varieties: string[]
+  }
+}> {
+  return fetchHrApi('/hr/employee-sync/training-roster/edit-options', {
+    errorMessage: '加载名单编辑选项失败',
+  })
+}
+
 /** 编辑名单条目。结构化返回、不 throw：生产构建下 'use server' 抛错的中文会被脱敏成
  * digest 文案，后端的「职位不能为空」/ 数据范围 403 等提示到不了用户眼前。 */
 export async function updateTrainingRosterEntry(

@@ -433,6 +433,14 @@ async def update_dept_training_personnel(
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(t, k, v)
     await session.flush()
+    # UPDATE 不会回填 onupdate 的 updated_at，异步下直接序列化会触发 MissingGreenlet，必须重新查一次
+    t = (
+        await session.execute(
+            select(DeptTrainingPersonnel)
+            .where(DeptTrainingPersonnel.id == item_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
     return success_response(
         data=DeptTrainingPersonnelResponse.model_validate(t).model_dump(mode="json"),
         message="更新成功",
