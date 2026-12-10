@@ -26,15 +26,19 @@ from app.modules.safety.constants import (
     AUDIENCE_TEAM_TRAINER,
     CARD_CERT_RESULT,
     CARD_TRAINER_NOTICE,
+    LEVEL_COMPLETED,
     LEVEL_NAMES,
     SIGN_CAPTURED,
     SIGN_LEVEL_WORK_CERT,
+    SIGN_ROLE_EDUCATEE,
+    SIGN_ROLE_EDUCATOR,
+    SIGN_ROLE_MANAGER,
     STATUS_ARCHIVED,
     Level,
 )
 from app.modules.safety.feishu.cards import final_review_card
 from app.modules.safety.feishu.ws_client import CardCallbackEvent
-from app.modules.safety.models import SignRecord, TrainingArchive
+from app.modules.safety.models import SignRecord, TrainingArchive, TrainingLevelProgress
 from app.modules.safety.service import base_access
 from app.modules.safety.service.action_registry import action
 from app.modules.safety.service.action_support import (
@@ -57,7 +61,7 @@ from app.modules.safety.service.transit_sync import SessionFactory
 logger = logging.getLogger(__name__)
 
 CONFIRM_ARCHIVED_MESSAGE = "已归档"
-NOT_READY_MESSAGE = "七个签字点还没有全部取证通过，不能归档"
+NOT_READY_MESSAGE = "应开的签字点还没有全部取证通过，不能归档"
 ARCHIVE_REASON = "终审确认归档"
 
 #: 七个签字点的展示顺序与名称（终审卡回执的「签字存证」一行）
@@ -81,13 +85,31 @@ _POINT_LABELS: dict[tuple[str, str], str] = {
 }
 
 
-def _sign_records_complete(records: list[SignRecord]) -> bool:
-    """七个签字点全部取证通过（缺点、未取证都不算）。"""
+def _sign_records_complete(
+    records: list[SignRecord], levels: list[TrainingLevelProgress]
+) -> bool:
+    """应开的签字点全部取证通过。
+
+    某一级开过签字记录（含已作废）→ 该级两个点都必须已取证；某一级没有任何
+    签字记录且级次已完成 → M4 之前的存量（只开上岗证点、不补签六级），跳过；
+    上岗证点必须有且已取证。
+    """
     by_point = {(r.level_code, r.sign_role): r for r in records}
-    return all(
-        by_point.get(point) is not None and by_point[point].status == SIGN_CAPTURED
-        for point in _SIGN_POINT_ORDER
-    )
+    work_cert = by_point.get((SIGN_LEVEL_WORK_CERT, SIGN_ROLE_MANAGER))
+    if work_cert is None or work_cert.status != SIGN_CAPTURED:
+        return False
+    for level in Level:
+        opened = any(r.level_code == level.value for r in records)
+        row = next((r for r in levels if r.level_code == level.value), None)
+        if not opened:
+            if row is None or row.level_status != LEVEL_COMPLETED:
+                return False
+            continue
+        for role in (SIGN_ROLE_EDUCATEE, SIGN_ROLE_EDUCATOR):
+            record = by_point.get((level.value, role))
+            if record is None or record.status != SIGN_CAPTURED:
+                return False
+    return True
 
 
 def _signs_line_of(records: list[SignRecord]) -> str:
@@ -166,7 +188,8 @@ async def confirm_archive(
         if archive.overall_status == STATUS_ARCHIVED:
             return EventOutcome.done(CONFIRM_ARCHIVED_MESSAGE)
         records = await repository.list_sign_records(db, archive.id)
-        if not _sign_records_complete(records):
+        levels = await repository.list_level_progress(db, archive.id)
+        if not _sign_records_complete(records, levels):
             return EventOutcome.rejected(NOT_READY_MESSAGE)
         settings = await load_settings(db)
 

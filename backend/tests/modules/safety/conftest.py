@@ -37,6 +37,7 @@ from app.modules.safety.models import (
     CardEventLog,
     DeptSafetyOfficer,
     ExamSession,
+    FollowupLog,
     SignatureReturn,
     SignRecord,
     TrainingArchive,
@@ -211,7 +212,7 @@ async def db_session() -> AsyncIterator[AsyncSession]:
             # 限额吃满（到期查询按 next_attempt_at 排序、空值排最后），测试自己入队的卡
             # 挤不进窗口，表现为 message_id 全是 None。考试场次表一并隔离；M4 的签字
             # 记录与退回记录同样整表软删（建行/取证批次按表扫描，遗留行会占满批次）。
-            for model in (CardDelivery, ExamSession, SignRecord, SignatureReturn):
+            for model in (CardDelivery, ExamSession, FollowupLog, SignRecord, SignatureReturn):
                 existing_ids = (await session.execute(select(model.id))).scalars().all()
                 if existing_ids:
                     await session.execute(
@@ -286,6 +287,8 @@ async def client() -> AsyncIterator[AsyncClient]:
 async def db_client(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
     """带数据库会话的 HTTP 客户端：请求与测试共用同一个回滚事务。"""
     test_user = make_test_user()
+    db_session.add(test_user)  # 落库：平台审计表的 user_id 外键要它（回滚后恢复）
+    await db_session.flush()
 
     async def _override_get_db() -> AsyncIterator[AsyncSession]:
         yield db_session

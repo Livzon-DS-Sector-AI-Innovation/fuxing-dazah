@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import enum
+from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
-from datetime import timedelta
 
 ARCHIVE_NO_SEPARATOR = "-"
 
@@ -159,6 +159,9 @@ ACCESS_MAX_ATTEMPTS = 5
 DEFAULT_QUIET_START = dtime(21, 0)
 DEFAULT_QUIET_END = dtime(9, 0)
 
+#: 排序兜底下界（带时区）：库里读出的时间是 aware，拿 naive 的 datetime.min 比会炸（M5 顺手修 6）
+TIME_FLOOR = datetime(1970, 1, 1, tzinfo=UTC)
+
 # ── 卡片回调事件的处理状态 ──
 EVENT_RECEIVED = "received"  # 已入库，待处理
 EVENT_PROCESSING = "processing"  # 处理中
@@ -267,6 +270,7 @@ class Issue(enum.StrEnum):
     SIGN_ACCESS_NOT_GRANTED = "SIGN_ACCESS_NOT_GRANTED"
     SIGN_TYPED_REJECTED = "SIGN_TYPED_REJECTED"
     SIGN_MISMATCHED = "SIGN_MISMATCHED"
+    SIGN_IMAGE_UNREADABLE = "SIGN_IMAGE_UNREADABLE"
 
 
 ISSUE_MESSAGES: dict[Issue, str] = {
@@ -288,6 +292,7 @@ ISSUE_MESSAGES: dict[Issue, str] = {
     Issue.SIGN_ACCESS_NOT_GRANTED: "签字表查看权限授予失败（已重试用尽），待安环科处理",
     Issue.SIGN_TYPED_REJECTED: "签字被判定为输入签字并多次退回，待安环科处理",
     Issue.SIGN_MISMATCHED: "签字记录的修改人与应签人不一致或行内容被改，待安环科处理",
+    Issue.SIGN_IMAGE_UNREADABLE: "签名图无法读取（文件损坏或超限），待当事人重签",
 }
 
 

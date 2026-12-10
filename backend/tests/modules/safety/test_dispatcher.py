@@ -245,6 +245,9 @@ async def test_a_round_sends_cards_then_syncs_the_transit_table_then_retries_cal
         "sign_work_certs_signed": 0,
         "sign_errors": 0,
         "sign_capture_breaker": False,
+        "sign_watch_date_updates": 0,
+        "sign_watch_mismatches": 0,
+        "sign_final_retries": 0,
     }
 
 

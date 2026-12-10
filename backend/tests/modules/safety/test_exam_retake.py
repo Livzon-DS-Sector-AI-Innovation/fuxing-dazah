@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import AppException
 from app.modules.safety import repository
 from app.modules.safety.constants import (
     AUDIENCE_COMPANY_TRAINER,
@@ -121,6 +122,7 @@ async def test_cooldown_due_schedules_retake(
     assert retake_card.dedupe_key.endswith(":company:2")
     assert "上次" in str((retake_card.payload or {}).get("last_line"))
     assert "40" in str((retake_card.payload or {}).get("last_line"))
+    assert (retake_card.payload or {}).get("remaining") == 1  # 这场补考考完还剩 1 次
 
     # 再跑一轮：最新场次已在等作答，不重复排
     assert (
@@ -143,6 +145,89 @@ async def test_cooldown_due_schedules_retake(
         level_rows = await list_level_progress(db, sc.archive.id)
     row = next(r for r in level_rows if r.level_code == "company")
     assert row.level_status == LEVEL_PENDING_RESULT
+
+
+async def test_one_bad_plan_does_not_abort_the_retake_round(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    archive_factory: Any,
+    patch_cards: Any,
+    monkeypatch: Any,
+    app_logs: Any,
+) -> None:
+    """两份到期补考、一份排卡失败：另一份照常排上，坏的不留半截数据；修好下轮排上（M5 整改 #6）。"""
+    sc_a = await failed_scene(
+        db_session, shared_session_factory, patch_cards, archive_factory
+    )
+    # A 的取分推进了共享的水印：重置回 0，B 的答卷才能被下一轮看到
+    await repository.upsert_raw_settings(
+        db_session, {"exam_pull.watermark:402606389": "0"}
+    )
+    # B 用自己的假飞书，先把 message_id 计数器拨到不与 A 相撞的号段
+    from tests.modules.safety.fake_feishu import FakeFeishu
+
+    original_init = FakeFeishu.__init__
+
+    def seeded_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        self._message_seq = 200
+
+    monkeypatch.setattr(FakeFeishu, "__init__", seeded_init)
+    sc_b = await failed_scene(
+        db_session, shared_session_factory, patch_cards, archive_factory
+    )
+    # 只还原这一处补丁：monkeypatch.undo() 会连 app_logs 的日志补丁一起撤掉
+    monkeypatch.setattr(FakeFeishu, "__init__", original_init)
+    # B 的场景把灰度名单覆盖成了自己的部门：把两份档案的部门都放回灰度
+    await repository.upsert_raw_settings(
+        db_session,
+        {
+            "archive.gray_departments": json.dumps(
+                [sc_a.archive.department, sc_b.archive.department],
+                ensure_ascii=False,
+            )
+        },
+    )
+    original_start = exam_flow.start_exam_session
+
+    async def broken_start_for_b(db: Any, *, archive: Any, **kwargs: Any) -> Any:
+        if archive.id == sc_b.archive.id:
+            # 模拟该级试卷配置坏了：建新场次时就炸（测试夹具共享一个事务，
+            # 真会话里「排卡阶段失败、半截数据随会话关闭丢弃」的路径无法在此模拟）
+            raise AppException(400, "部门级还没配置试卷，发不出考试邀请")
+        return await original_start(db, archive=archive, **kwargs)
+
+    monkeypatch.setattr(exam_flow, "start_exam_session", broken_start_for_b)
+    scheduled = await exam_flow.schedule_due_retakes(
+        shared_session_factory, clock=Clock(AT + timedelta(hours=13))
+    )
+    assert scheduled == 1  # 好的那份照常排上
+    assert "安排补考失败" in app_logs.text and "跳过这一份" in app_logs.text  # 坏的有日志
+
+    async with shared_session_factory() as db:
+        sessions_a = await repository.list_exam_sessions(db, sc_a.archive.id, level_code="company")
+        sessions_b = await repository.list_exam_sessions(db, sc_b.archive.id, level_code="company")
+    assert len(sessions_a) == 2  # A 建了新场次
+    assert len(sessions_b) == 1  # B 没有半截的新场次
+    assert sessions_b[0].status != "待作答"  # 还是那场已取分不合格的旧场次
+    rows = await list_deliveries(shared_session_factory, sc_b.archive.id)
+    assert not [
+        row
+        for row in rows
+        if row.card_type == "exam_invite" and (row.payload or {}).get("session_no") == 2
+    ]
+
+    # 配置修好（这里＝去掉故障注入）：下一轮自动排上 B 的补考
+    monkeypatch.setattr(exam_flow, "start_exam_session", original_start)
+    assert (
+        await exam_flow.schedule_due_retakes(
+            shared_session_factory, clock=Clock(AT + timedelta(hours=14))
+        )
+        == 1
+    )
+    async with shared_session_factory() as db:
+        sessions_b = await repository.list_exam_sessions(db, sc_b.archive.id, level_code="company")
+    assert len(sessions_b) == 2
 
 
 async def test_retake_pass_releases_next_level(
@@ -304,6 +389,7 @@ async def test_reset_reissues_invite_and_clears_issue(
         and (row.payload or {}).get("session_no") == 3
     ]
     assert len(invites) == 1
+    assert (invites[0].payload or {}).get("remaining") == 0  # 重置的这场考完就真没了
     assert len(rows) == sessions_before + 1
 
     from app.modules.safety.constants import Issue

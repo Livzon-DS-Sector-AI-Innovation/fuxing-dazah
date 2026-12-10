@@ -40,6 +40,10 @@ KEY_COMPANY_TRAINER = "trainer.company_name"
 KEY_DEFAULT_OFFICER = "dept_officer.default_name"
 #: 待补正卡的收件人姓名（没配则取公司级培训师）
 KEY_CORRECTION_RECIPIENT = "correction.recipient_name"
+#: 待补正卡的收件人工号（有工号按工号解析，同名不干扰；优先于姓名）
+KEY_CORRECTION_RECIPIENT_NO = "correction.recipient_employee_no"
+#: 收件人解析的异常提示（系统写入、接口只读；空＝正常）
+KEY_CORRECTION_RECIPIENT_WARNING = "correction.recipient_warning"
 KEY_BITABLE_APP_TOKEN = "bitable.app_token"
 #: 「员工只看本人那一行」权限方案：角色「员工」的 id（权限初始化后系统写回；空＝没做权限初始化）
 KEY_EMPLOYEE_ROLE_ID = "bitable.employee_role_id"
@@ -67,6 +71,26 @@ KEY_SIGN_TYPED_THRESHOLD = "sign.typed_stroke_threshold"
 KEY_SIGN_TYPED_UNCERTAIN_BAND = "sign.typed_uncertain_band"
 #: 同一个签字点连续退回这么多次标异常、发待补正卡，不再自动发卡
 KEY_SIGN_MAX_RETURNS = "sign.max_returns"
+
+# ── 跟进引擎（M5）──
+#: 每日跟进轮的时刻（HH:MM）；到点当天跑一次
+KEY_FOLLOWUP_DAILY_TIME = "followup.daily_time"
+#: 同一情形两次催办的间隔天数；0＝只催一次
+KEY_FOLLOWUP_REPEAT_DAYS = "followup.repeat_days"
+#: 各情形的催办阈值：天数按自然日、小时按自然小时
+KEY_FOLLOWUP_UNREACHED_DAYS = "followup.unreached_days"
+KEY_FOLLOWUP_TEAM_CONFIRM_DAYS = "followup.team_confirm_days"
+KEY_FOLLOWUP_TASK_DAYS = "followup.task_days"
+KEY_FOLLOWUP_COMPLETE_DAYS = "followup.complete_days"
+KEY_FOLLOWUP_EXAM_HOURS = "followup.exam_hours"
+KEY_FOLLOWUP_NO_EXAM_DAYS = "followup.no_exam_days"
+KEY_FOLLOWUP_SCORE_ERROR_HOURS = "followup.score_error_hours"
+KEY_FOLLOWUP_SIGN_HOURS = "followup.sign_hours"
+KEY_FOLLOWUP_WORK_CERT_HOURS = "followup.work_cert_hours"
+#: 跟进轮的当天已跑标记（系统写入、接口只读；YYYY-MM-DD）
+KEY_FOLLOWUP_LAST_RUN_DATE = "followup.last_run_date"
+#: 取分步骤最近一次出错的时刻（系统写入、接口只读；空＝正常）
+KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT = "exam.last_score_fetch_error_at"
 
 #: 每级的考试开关与试卷信息键（按级次 code 取）
 EXAM_ENABLED_KEYS: dict[str, str] = {
@@ -113,6 +137,8 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_COMPANY_TRAINER: "公司级培训师姓名",
     KEY_DEFAULT_OFFICER: "默认分管安全员姓名：部门没配分管安全员时由这位代行",
     KEY_CORRECTION_RECIPIENT: "待补正卡收件人姓名；空＝发给公司级培训师",
+    KEY_CORRECTION_RECIPIENT_NO: "待补正卡收件人工号（有工号按工号解析，同名不干扰；优先于姓名）",
+    KEY_CORRECTION_RECIPIENT_WARNING: "收件人解析的异常提示（系统写入；空＝正常）",
     KEY_BITABLE_APP_TOKEN: "飞书中转表 Base 的 app_token",
     KEY_EMPLOYEE_ROLE_ID: "中转表「员工」角色的 id（权限初始化后由系统写回；空＝未做权限初始化）",
     KEY_ACCESS_SETUP_ERROR: "权限初始化最近一次的出错信息（系统写入；空＝正常）",
@@ -129,6 +155,19 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_SIGN_TYPED_THRESHOLD: "输入签字判定的笔画宽度阈值（像素；达到判输入签字并清除退回）",
     KEY_SIGN_TYPED_UNCERTAIN_BAND: "输入签字判定的不确定带宽（像素；落在阈值下方带宽内按手写放行并标「判定不确定」）",
     KEY_SIGN_MAX_RETURNS: "同一签字点连续退回上限（达到标异常发待补正卡）",
+    KEY_FOLLOWUP_DAILY_TIME: "每日跟进轮的时刻（HH:MM，默认 09:00）",
+    KEY_FOLLOWUP_REPEAT_DAYS: "同一情形两次催办的间隔天数（0＝只催一次）",
+    KEY_FOLLOWUP_UNREACHED_DAYS: "员工触达失败后多少天提醒部门级培训师（自然日）",
+    KEY_FOLLOWUP_TEAM_CONFIRM_DAYS: "班组级负责人确认卡送出多少天没确认就催（自然日）",
+    KEY_FOLLOWUP_TASK_DAYS: "任务卡送出多少天没约课就催培训师（自然日）",
+    KEY_FOLLOWUP_COMPLETE_DAYS: "约了课多少天没确认培训完成就催（自然日，从结束日与约课较晚者算）",
+    KEY_FOLLOWUP_EXAM_HOURS: "考试邀请送出多少小时没取到成绩就催员工（自然小时）",
+    KEY_FOLLOWUP_NO_EXAM_DAYS: "考试邀请送出多少天一直没考就提醒安环科线下催考（自然日）",
+    KEY_FOLLOWUP_SCORE_ERROR_HOURS: "取分步骤出错多少小时后提醒安环科检查链路（自然小时）",
+    KEY_FOLLOWUP_SIGN_HOURS: "签字卡送出多少小时没签就重发（自然小时）",
+    KEY_FOLLOWUP_WORK_CERT_HOURS: "上岗证卡送出多少小时没签就重发（自然小时）",
+    KEY_FOLLOWUP_LAST_RUN_DATE: "跟进轮最近一次跑的日期（系统写入；空＝还没跑过）",
+    KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT: "取分步骤最近一次出错的时刻（系统写入；空＝正常）",
     **{
         key: f"中转表{BITABLE_TABLE_LABELS[name]}的 table_id"
         for name, key in BITABLE_TABLE_KEYS.items()
@@ -191,6 +230,22 @@ DEFAULT_RETAKE_COOLDOWN_HOURS = 12
 RETAKE_LIMIT_BOUNDS = (0, 10)
 RETAKE_COOLDOWN_BOUNDS = (1, 24 * 30)
 
+# ── 跟进默认值（M5；阈值表见 M5 任务书第四节第 5 项，2026-12-09 拍板）──
+DEFAULT_FOLLOWUP_TIME = dtime(9, 0)
+DEFAULT_FOLLOWUP_REPEAT_DAYS = 7
+#: 天数阈值范围（自然日）；小时阈值范围（自然小时）
+FOLLOWUP_DAY_BOUNDS = (1, 90)
+FOLLOWUP_HOUR_BOUNDS = (1, 24 * 30)
+DEFAULT_FOLLOWUP_UNREACHED_DAYS = 1
+DEFAULT_FOLLOWUP_TEAM_CONFIRM_DAYS = 2
+DEFAULT_FOLLOWUP_TASK_DAYS = 2
+DEFAULT_FOLLOWUP_COMPLETE_DAYS = 5
+DEFAULT_FOLLOWUP_EXAM_HOURS = 48
+DEFAULT_FOLLOWUP_NO_EXAM_DAYS = 3
+DEFAULT_FOLLOWUP_SCORE_ERROR_HOURS = 1
+DEFAULT_FOLLOWUP_SIGN_HOURS = 48
+DEFAULT_FOLLOWUP_WORK_CERT_HOURS = 48
+
 # ── 签字默认值（M4；阈值与带宽来自 2026-12-08 阶段 A1 九张样本实测，见 M4 开发报告）──
 #: 平均笔画宽度达到它判「输入签字」：手写样本全域 3.9–5.1px，粗印刷体输入签字 5.9px
 DEFAULT_TYPED_STROKE_THRESHOLD = 5.8
@@ -222,6 +277,10 @@ class SafetySettings:
     default_dept_officer_name: str = ""
     #: 待补正卡的收件人
     correction_recipient_name: str = ""
+    #: 待补正卡的收件人工号（优先于姓名解析）
+    correction_recipient_employee_no: str = ""
+    #: 收件人解析的异常提示（空＝正常）
+    correction_recipient_warning: str = ""
     bitable_app_token: str = ""
     #: 「员工」角色的 id：空＝没做权限初始化
     employee_role_id: str = ""
@@ -253,6 +312,26 @@ class SafetySettings:
     typed_uncertain_band: float = DEFAULT_TYPED_UNCERTAIN_BAND
     #: 同一签字点连续退回上限
     sign_max_returns: int = DEFAULT_MAX_RETURNS
+
+    # ── 跟进（M5）──
+    #: 每日跟进轮的时刻
+    followup_daily_time: dtime = DEFAULT_FOLLOWUP_TIME
+    #: 同一情形两次催办的间隔天数；0＝只催一次
+    followup_repeat_days: int = DEFAULT_FOLLOWUP_REPEAT_DAYS
+    #: 各情形的催办阈值（自然日／自然小时）
+    followup_unreached_days: int = DEFAULT_FOLLOWUP_UNREACHED_DAYS
+    followup_team_confirm_days: int = DEFAULT_FOLLOWUP_TEAM_CONFIRM_DAYS
+    followup_task_days: int = DEFAULT_FOLLOWUP_TASK_DAYS
+    followup_complete_days: int = DEFAULT_FOLLOWUP_COMPLETE_DAYS
+    followup_exam_hours: int = DEFAULT_FOLLOWUP_EXAM_HOURS
+    followup_no_exam_days: int = DEFAULT_FOLLOWUP_NO_EXAM_DAYS
+    followup_score_error_hours: int = DEFAULT_FOLLOWUP_SCORE_ERROR_HOURS
+    followup_sign_hours: int = DEFAULT_FOLLOWUP_SIGN_HOURS
+    followup_work_cert_hours: int = DEFAULT_FOLLOWUP_WORK_CERT_HOURS
+    #: 跟进轮最近一次跑的日期（空＝还没跑过）
+    followup_last_run_date: str = ""
+    #: 取分步骤最近一次出错的时刻（空＝正常）
+    score_fetch_error_at: str = ""
 
     def exam_enabled_for(self, level_code: str) -> bool:
         """某一级的考试开关是否打开。"""
@@ -441,6 +520,63 @@ def settings_from_kv(kv: Mapping[str, str]) -> SafetySettings:
         company_trainer_name=normalize_name(kv.get(KEY_COMPANY_TRAINER, "")),
         default_dept_officer_name=normalize_name(kv.get(KEY_DEFAULT_OFFICER, "")),
         correction_recipient_name=normalize_name(kv.get(KEY_CORRECTION_RECIPIENT, "")),
+        correction_recipient_employee_no=kv.get(KEY_CORRECTION_RECIPIENT_NO, "").strip(),
+        correction_recipient_warning=kv.get(KEY_CORRECTION_RECIPIENT_WARNING, "").strip(),
+        followup_daily_time=_parse_clock(
+            kv.get(KEY_FOLLOWUP_DAILY_TIME, ""), KEY_FOLLOWUP_DAILY_TIME, DEFAULT_FOLLOWUP_TIME
+        ),
+        followup_repeat_days=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_REPEAT_DAYS, "").strip(),
+            bounds=(0, 90),
+            default=DEFAULT_FOLLOWUP_REPEAT_DAYS,
+        ),
+        followup_unreached_days=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_UNREACHED_DAYS, "").strip(),
+            bounds=FOLLOWUP_DAY_BOUNDS,
+            default=DEFAULT_FOLLOWUP_UNREACHED_DAYS,
+        ),
+        followup_team_confirm_days=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_TEAM_CONFIRM_DAYS, "").strip(),
+            bounds=FOLLOWUP_DAY_BOUNDS,
+            default=DEFAULT_FOLLOWUP_TEAM_CONFIRM_DAYS,
+        ),
+        followup_task_days=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_TASK_DAYS, "").strip(),
+            bounds=FOLLOWUP_DAY_BOUNDS,
+            default=DEFAULT_FOLLOWUP_TASK_DAYS,
+        ),
+        followup_complete_days=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_COMPLETE_DAYS, "").strip(),
+            bounds=FOLLOWUP_DAY_BOUNDS,
+            default=DEFAULT_FOLLOWUP_COMPLETE_DAYS,
+        ),
+        followup_exam_hours=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_EXAM_HOURS, "").strip(),
+            bounds=FOLLOWUP_HOUR_BOUNDS,
+            default=DEFAULT_FOLLOWUP_EXAM_HOURS,
+        ),
+        followup_no_exam_days=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_NO_EXAM_DAYS, "").strip(),
+            bounds=FOLLOWUP_DAY_BOUNDS,
+            default=DEFAULT_FOLLOWUP_NO_EXAM_DAYS,
+        ),
+        followup_score_error_hours=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_SCORE_ERROR_HOURS, "").strip(),
+            bounds=FOLLOWUP_HOUR_BOUNDS,
+            default=DEFAULT_FOLLOWUP_SCORE_ERROR_HOURS,
+        ),
+        followup_sign_hours=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_SIGN_HOURS, "").strip(),
+            bounds=FOLLOWUP_HOUR_BOUNDS,
+            default=DEFAULT_FOLLOWUP_SIGN_HOURS,
+        ),
+        followup_work_cert_hours=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_WORK_CERT_HOURS, "").strip(),
+            bounds=FOLLOWUP_HOUR_BOUNDS,
+            default=DEFAULT_FOLLOWUP_WORK_CERT_HOURS,
+        ),
+        followup_last_run_date=kv.get(KEY_FOLLOWUP_LAST_RUN_DATE, "").strip(),
+        score_fetch_error_at=kv.get(KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT, "").strip(),
         bitable_app_token=kv.get(KEY_BITABLE_APP_TOKEN, "").strip(),
         employee_role_id=kv.get(KEY_EMPLOYEE_ROLE_ID, "").strip(),
         access_setup_error=kv.get(KEY_ACCESS_SETUP_ERROR, "").strip(),

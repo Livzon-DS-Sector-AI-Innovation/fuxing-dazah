@@ -60,6 +60,16 @@ class HrTrainingProfileBrief:
 
 
 @dataclass(frozen=True, slots=True)
+class HrEmployeePersonalInfo:
+    """员工个人信息（档案模板的格子）：导出时按工号实时读取，不在调用方落库。"""
+
+    employee_number: str
+    gender: str | None
+    education: str | None
+    phone: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class HrDepartmentBrief:
     """部门摘要：部门负责人（转正审批第二级）与分管领导。"""
 
@@ -109,6 +119,33 @@ async def list_employees(
     return briefs
 
 
+async def get_employee_personal_info(
+    db: AsyncSession,
+    employee_numbers: Sequence[str],
+) -> dict[str, HrEmployeePersonalInfo]:
+    """按工号批量取性别/学历/联系电话（档案模板的格子，M5）。
+
+    只做读取；调用方（safety 按需导出）用完即弃，不落库、不写日志。查不到的
+    工号不出现在结果里（导出件对应格子留空）。
+    """
+    numbers = [number.strip() for number in employee_numbers if number and number.strip()]
+    if not numbers:
+        return {}
+    stmt = select(Employee).where(
+        Employee.employee_number.in_(numbers),
+        Employee.is_deleted.is_(False),
+    )
+    return {
+        row.employee_number: HrEmployeePersonalInfo(
+            employee_number=row.employee_number,
+            gender=_optional_text(row.gender),
+            education=_optional_text(row.education),
+            phone=(row.phone or "").strip() or None,
+        )
+        for row in (await db.execute(stmt)).scalars().all()
+    }
+
+
 async def get_training_profiles(
     db: AsyncSession,
     employee_numbers: Sequence[str],
@@ -153,7 +190,9 @@ __all__ = [
     "ACTIVE_STATUSES",
     "HrDepartmentBrief",
     "HrEmployeeBrief",
+    "HrEmployeePersonalInfo",
     "HrTrainingProfileBrief",
+    "get_employee_personal_info",
     "get_training_profiles",
     "list_departments",
     "list_employees",

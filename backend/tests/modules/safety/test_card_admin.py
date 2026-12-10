@@ -14,6 +14,7 @@ import pytest
 from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import AppException
 from app.core.time import now
 from app.main import app
 from app.modules.safety import repository
@@ -29,11 +30,14 @@ from app.modules.safety.constants import (
     DELIVERY_SENT,
     DELIVERY_SUPERSEDED,
     DELIVERY_UNREACHABLE,
+    STATUS_ARCHIVED,
 )
 from app.modules.safety.models import CardDelivery, TrainingArchive
 from app.modules.safety.repository import list_card_deliveries
 from app.modules.safety.router import get_card_dispatcher
-from tests.modules.safety.conftest import ArchiveFactory, unique_tag
+from app.modules.safety.service.card_admin import resend_exam_invite
+from app.modules.safety.service.change_log import Operator
+from tests.modules.safety.conftest import ArchiveFactory, make_test_user, unique_tag
 from tests.modules.safety.test_base_access import KickRecorder
 
 DETAIL_URL = "/api/v1/safety/archives/{archive_id}"
@@ -267,6 +271,38 @@ async def test_cards_that_need_no_resend_are_refused(
     [same] = await list_card_deliveries(db_session, archive.id)
     assert (same.id, same.status) == (row.id, status)
     assert stub.kicks == 0
+
+
+async def test_resends_are_refused_once_the_archive_is_archived(
+    db_client: AsyncClient,
+    db_session: AsyncSession,
+    shared_session_factory: Any,
+    archive_factory: ArchiveFactory,
+) -> None:
+    """已归档的档案：任务卡与考试邀请的重发一律拒绝（入档即固定）。"""
+    archive = await archive_factory(tag=unique_tag()[:6], suffix="01")
+    stuck = await card(db_session, archive, status=DELIVERY_FAILED, attempts=9, error="飞书接口超时")
+    async with shared_session_factory() as db:
+        stored = await repository.get_archive(db, archive.id)
+        assert stored is not None
+        stored.overall_status = STATUS_ARCHIVED
+        await db.commit()
+    stub = watching_dispatcher()
+
+    res = await resend(db_client, archive.id, stuck.id)
+
+    assert res.status_code == 400
+    assert "已归档" in res.json()["message"]
+    assert stub.kicks == 0
+    [same] = await list_card_deliveries(db_session, archive.id)
+    assert same.status == DELIVERY_FAILED  # 没被重置
+
+    with pytest.raises(AppException) as exc_info:
+        await resend_exam_invite(
+            db_session, archive.id, "company", operator=Operator.from_user(make_test_user())
+        )
+    assert "已归档" in exc_info.value.message
+    assert exc_info.value.status_code == 400
 
 
 async def test_a_card_outside_this_archive_is_not_found(

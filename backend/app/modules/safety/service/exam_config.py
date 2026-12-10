@@ -76,7 +76,11 @@ async def check_exam_config(
         try:
             survey = await client.get_survey(paper.vid)
         except WenjuanxingError as exc:
-            return f"问卷星核对失败（{exc.message}），本次保存的试卷信息未核对"
+            # 业务错误（卷不存在、ApiKey 没权限）＝最常见的配错方式：拒绝保存（第零节第 12 条）
+            raise AppException(
+                message=f"{LEVEL_NAMES[level]}试卷核对失败（{exc.message}），请检查 vid 与"
+                "问卷星 ApiKey 的权限，本次保存被拒绝"
+            ) from exc
         except WenjuanxingUnavailableError:
             return "问卷星连不上，本次保存的试卷信息未核对"
         if (

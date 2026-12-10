@@ -89,11 +89,13 @@ async def _send_another_copy(db: AsyncSession, delivery: CardDelivery) -> None:
 async def resend_card(
     db: AsyncSession, archive_id: uuid.UUID, delivery_id: uuid.UUID
 ) -> ArchiveDetailOut | None:
-    """重发一张卡；卡不属于这份档案（或档案、卡不存在）返回 None。"""
+    """重发一张卡；卡不属于这份档案（或档案、卡不存在）返回 None。已归档一律拒绝。"""
     archive = await repository.get_archive(db, archive_id)
     delivery = await repository.get_card_delivery(db, delivery_id)
     if archive is None or delivery is None or delivery.archive_id != archive_id:
         return None
+    if archive.overall_status == STATUS_ARCHIVED:
+        raise AppException(status.HTTP_400_BAD_REQUEST, "档案已归档，卡片不能再重发")
     if delivery.status == DELIVERY_SENT:
         await _send_another_copy(db, delivery)
     elif delivery.status in RETRY_IN_PLACE:
@@ -113,11 +115,13 @@ async def resend_exam_invite(
     """重发该级当前待作答场次的考试邀请；档案不存在返回 None。
 
     同一场次的所有邀请卡（原卡＋历次重发）都还在排队/发送中时不重发——调度会自动发，
-    再排一张收件人会收到两份。重发本身经变更记录留痕（操作人=平台用户）。
+    再排一张收件人会收到两份。重发本身经变更记录留痕（操作人=平台用户）。已归档一律拒绝。
     """
     archive = await repository.get_archive(db, archive_id)
     if archive is None:
         return None
+    if archive.overall_status == STATUS_ARCHIVED:
+        raise AppException(status.HTTP_400_BAD_REQUEST, "档案已归档，考试邀请不能再重发")
     sessions = await repository.list_exam_sessions(db, archive_id, level_code=level_code)
     pending = [
         session

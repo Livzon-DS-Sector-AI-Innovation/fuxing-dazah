@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr import public_api as hr
-from app.modules.hr.public_api import HrEmployeeBrief
+from app.modules.hr.public_api import HrEmployeeBrief, normalize_name
 from app.modules.safety import repository
 from app.modules.safety.constants import Issue, make_issue
 from app.modules.safety.service.identity import IdentityResolver
@@ -58,6 +58,27 @@ class AccountLookup:
             name=name,
             fallback_department=fallback_department,
         )
+
+    async def by_employee_number(self, employee_number: str | None) -> str | None:
+        """只凭工号解析账号（精确，不受同名影响）；找不到或没有账号返回 None。"""
+        if not employee_number:
+            return None
+        await self._load()
+        employee = await self.find_employee(employee_number=employee_number)
+        if employee is None:
+            return None
+        return self.account_of(employee)
+
+    def namesakes_of(self, name: str | None) -> list[HrEmployeeBrief]:
+        """在岗同名员工（收件人「同名不猜」的判断用）。"""
+        if not name:
+            return []
+        wanted = normalize_name(name)
+        return [
+            employee
+            for employee in self._employees
+            if normalize_name(employee.name) == wanted
+        ]
 
     async def find_employee(
         self,

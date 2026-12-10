@@ -20,6 +20,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import APP_TZ, now
@@ -51,7 +52,11 @@ from app.modules.safety.service.change_log import (
     Operator,
     record_change,
 )
-from app.modules.safety.service.config import SafetySettings, load_settings
+from app.modules.safety.service.config import (
+    KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT,
+    SafetySettings,
+    load_settings,
+)
 from app.modules.safety.service.exam_flow import retakes_remaining
 from app.modules.safety.service.outbox import (
     enqueue_card,
@@ -118,6 +123,35 @@ def _parse_submit_time(raw: str) -> datetime | None:
 def _paper_title(settings: SafetySettings, level_code: str) -> str:
     paper = settings.paper_for(level_code)
     return paper.title if paper is not None else ""
+
+
+async def track_fetch_error(
+    sessions: SessionFactory,
+    stats: FetchStats,
+    *,
+    now_fn: Callable[[], datetime] | None = None,
+) -> None:
+    """维护「取分最近一次出错时刻」的运行状态键（跟进轮的取分链路异常情形用）。
+
+    出错且还没记录→记现在（记的是出错开始的时刻，不是最近一次）；正常跑完→清掉；
+    整步跳过（没配问卷星）→不动。系统写入、接口只读、不留痕。
+    """
+    if stats.skipped_reason:
+        return
+    moment_fn = now_fn or now
+    async with sessions() as db:
+        current = (await load_settings(db)).score_fetch_error_at
+        if stats.errors:
+            if not current:
+                await repository.upsert_raw_settings(
+                    db, {KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT: moment_fn().isoformat()}
+                )
+                await db.commit()
+        elif current:
+            await repository.upsert_raw_settings(
+                db, {KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT: ""}
+            )
+            await db.commit()
 
 
 class ScoreFetcher:
@@ -281,11 +315,31 @@ class ScoreFetcher:
             return
         moment = self._clock()
         result_text = EXAM_RESULT_PASS if score >= session.pass_score else EXAM_RESULT_FAIL
+        submitted_at = _parse_submit_time(answer.submit_time)
+        # 多进程守门（第零节第 14 条）：wjx_jid 为空才写——读和写之间另一进程可能
+        # 已经落过分，先读后写会把同一份答卷落两次分、推进两次
+        claimed = await db.execute(
+            update(ExamSession)
+            .where(ExamSession.id == session.id, ExamSession.wjx_jid.is_(None))
+            .values(
+                score=score,
+                result=result_text,
+                wjx_jid=answer.jid,
+                wjx_index=answer.index,
+                submitted_at=submitted_at,
+                fetched_at=moment,
+                status=EXAM_SCORED,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if claimed.rowcount == 0:  # type: ignore[attr-defined]
+            return  # 另一个进程已经落过分：同一份答卷不二次推进
+        # 内存对象跟上（后续推进与留痕要用）；值与刚落库的一致
         session.score = score
         session.result = result_text
         session.wjx_jid = answer.jid
         session.wjx_index = answer.index
-        session.submitted_at = _parse_submit_time(answer.submit_time)
+        session.submitted_at = submitted_at
         session.fetched_at = moment
         session.status = EXAM_SCORED
         await record_change(

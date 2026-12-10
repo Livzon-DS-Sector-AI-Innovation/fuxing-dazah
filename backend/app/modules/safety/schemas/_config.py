@@ -59,6 +59,7 @@ class SafetySettingsIn(BaseModel):
     trainer_company_name: str | None = Field(default=None, max_length=64)
     default_dept_officer_name: str | None = Field(default=None, max_length=64)
     correction_recipient_name: str | None = Field(default=None, max_length=64)
+    correction_recipient_employee_no: str | None = Field(default=None, max_length=32)
     bitable_app_token: str | None = Field(default=None, max_length=64)
     bitable_employee_role_id: str | None = Field(default=None, max_length=64)
     bitable_progress_table_id: str | None = Field(default=None, max_length=64)
@@ -79,6 +80,17 @@ class SafetySettingsIn(BaseModel):
     sign_typed_stroke_threshold: float | None = Field(default=None, ge=1, le=20)
     sign_typed_uncertain_band: float | None = Field(default=None, ge=0, le=10)
     sign_max_returns: int | None = Field(default=None, ge=1, le=10)
+    followup_daily_time: time | None = None
+    followup_repeat_days: int | None = Field(default=None, ge=0, le=90)
+    followup_unreached_days: int | None = Field(default=None, ge=1, le=90)
+    followup_team_confirm_days: int | None = Field(default=None, ge=1, le=90)
+    followup_task_days: int | None = Field(default=None, ge=1, le=90)
+    followup_complete_days: int | None = Field(default=None, ge=1, le=90)
+    followup_exam_hours: int | None = Field(default=None, ge=1, le=720)
+    followup_no_exam_days: int | None = Field(default=None, ge=1, le=90)
+    followup_score_error_hours: int | None = Field(default=None, ge=1, le=720)
+    followup_sign_hours: int | None = Field(default=None, ge=1, le=720)
+    followup_work_cert_hours: int | None = Field(default=None, ge=1, le=720)
 
     @field_validator("followup_remind_days")
     @classmethod
@@ -117,6 +129,8 @@ class SafetySettingsOut(BaseModel):
     trainer_company_name: str
     default_dept_officer_name: str
     correction_recipient_name: str
+    correction_recipient_employee_no: str
+    correction_recipient_warning: str
     bitable_app_token: str
     bitable_employee_role_id: str
     bitable_access_setup_error: str
@@ -139,6 +153,19 @@ class SafetySettingsOut(BaseModel):
     sign_typed_stroke_threshold: float
     sign_typed_uncertain_band: float
     sign_max_returns: int
+    followup_daily_time: str
+    followup_repeat_days: int
+    followup_unreached_days: int
+    followup_team_confirm_days: int
+    followup_task_days: int
+    followup_complete_days: int
+    followup_exam_hours: int
+    followup_no_exam_days: int
+    followup_score_error_hours: int
+    followup_sign_hours: int
+    followup_work_cert_hours: int
+    followup_last_run_date: str
+    exam_last_score_fetch_error_at: str
 
 
 # ── 部门安全员配置 ──

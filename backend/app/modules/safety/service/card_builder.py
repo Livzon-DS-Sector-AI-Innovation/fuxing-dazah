@@ -39,12 +39,14 @@ from app.modules.safety.feishu.cards import (
     record_deep_link,
     result_card,
     sign_card,
+    sign_card_captured,
     task_card,
     team_confirm_card,
     team_confirmed_card,
     trainer_notice_card,
     welcome_card,
     work_cert_card,
+    work_cert_card_captured,
 )
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.models import (
@@ -306,7 +308,9 @@ def build_card(
         row = level_row(levels, delivery.level_code)
         if row is None:
             raise FeishuError(SEND_ACTION, None, f"档案没有「{delivery.level_code}」级的进度行")
-        return card_for_row(delivery, archive, row)
+        payload = delivery.payload or {}
+        notice = str(payload.get("notice") or "") or None  # 催办重发的「已等待」行
+        return card_for_row(delivery, archive, row, notice=notice)
     if delivery.card_type == CARD_EXAM_INVITE:
         return exam_invite_card_for(delivery, archive)
     if delivery.card_type == CARD_EXAM_RESULT:
@@ -361,12 +365,30 @@ def sign_card_for(
         raise FeishuError(SEND_ACTION, None, "签字卡缺少签字点参数")
     level_label, role_label = _sign_labels(level_code, sign_role)
     reason = str(payload.get("reason") or "") or None
+    notice = str(payload.get("notice") or "") or None  # 催办重发的「已等待」行
     return sign_card(
         employee=archive.name,
         level_label=level_label,
         role_label=role_label,
         link=_sign_link(settings, payload),
         reason=reason,
+        notice=notice,
+    )
+
+
+def sign_card_captured_for(
+    delivery: CardDelivery, archive: TrainingArchive, *, signed_at_text: str
+) -> dict[str, Any]:
+    """签字卡·已取证（原地更新）：绿卡、无按钮（验收第 3 条，M5 补做）。"""
+    payload = delivery.payload or {}
+    level_code = str(payload.get("level_code") or delivery.level_code or "")
+    sign_role = str(payload.get("sign_role") or "")
+    level_label, role_label = _sign_labels(level_code, sign_role)
+    return sign_card_captured(
+        employee=archive.name,
+        level_label=level_label,
+        role_label=role_label,
+        signed_at=signed_at_text,
     )
 
 
@@ -381,6 +403,7 @@ def work_cert_card_for(
     trainers_line = str(payload.get("trainers_line") or "")
     period_line = str(payload.get("period_line") or "")
     results_line = str(payload.get("results_line") or "")
+    notice = str(payload.get("notice") or "") or None  # 催办重发的「已等待」行
     if not trainers_line:
         # 兜底从档案现取（正常不会走到：排卡时已快照）
         names = [
@@ -396,7 +419,15 @@ def work_cert_card_for(
         period_line=period_line,
         results_line=results_line,
         link=_sign_link(settings, payload),
+        notice=notice,
     )
+
+
+def work_cert_card_captured_for(
+    delivery: CardDelivery, archive: TrainingArchive, *, signed_at_text: str
+) -> dict[str, Any]:
+    """上岗证卡·已取证（原地更新）：绿卡、无按钮（M5 顺手修 4）。"""
+    return work_cert_card_captured(employee=archive.name, signed_at=signed_at_text)
 
 
 def final_card_for(delivery: CardDelivery, archive: TrainingArchive) -> dict[str, Any]:

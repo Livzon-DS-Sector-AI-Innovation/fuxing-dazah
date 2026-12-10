@@ -3,10 +3,16 @@
 import { useRouter } from 'next/navigation'
 import { Alert, App, Button, Card, Space, Spin, Table, Tag } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, DownloadOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { usePermission } from '@/hooks/usePermission'
-import { fetchSafetyArchive, retrySafetyArchiveAccess, safetyArchiveKey } from '@/lib/api/safety'
+import {
+  downloadBlob,
+  exportSafetyArchivePdf,
+  fetchSafetyArchive,
+  retrySafetyArchiveAccess,
+  safetyArchiveKey,
+} from '@/lib/api/safety'
 import { LEVEL_NAMES, type ChangeLog, type LevelProgress, type SafetyArchiveDetail, type TrainerCandidate } from '@/types/safety'
 import { CardDeliveryTable } from './CardDeliveryTable'
 import { ExamSessionTable } from './ExamSessionTable'
@@ -108,8 +114,19 @@ const logColumns: ColumnsType<ChangeLog> = [
 
 export function ArchiveDetailPage({ id }: { id: string }) {
   const router = useRouter()
+  const { message } = App.useApp()
+  const { hasPermission } = usePermission()
   const detailQuery = useQuery({ queryKey: safetyArchiveKey(id), queryFn: () => fetchSafetyArchive(id) })
   const detail = detailQuery.data
+  const exportPdf = useMutation({
+    mutationFn: () => exportSafetyArchivePdf(id),
+    onSuccess: (blob) => {
+      const name = detail ? `三级培训档案_${detail.name}_${detail.archive_no}.pdf` : '三级培训档案.pdf'
+      downloadBlob(blob, name)
+      message.success('已导出（未归档的档案每页带「未归档·预览」标记）')
+    },
+    onError: (error: Error) => message.error(error.message),
+  })
 
   if (detailQuery.error) {
     return (
@@ -148,6 +165,15 @@ export function ArchiveDetailPage({ id }: { id: string }) {
         <span style={{ fontSize: 16 }}>{detail.name}</span>
         <ArchiveStatusPill status={detail.overall_status} />
         <span style={{ flex: 1 }} />
+        {hasPermission('safety:archive:manage') && (
+          <Button
+            icon={<DownloadOutlined />}
+            onClick={() => exportPdf.mutate()}
+            loading={exportPdf.isPending}
+          >
+            导出档案
+          </Button>
+        )}
         <Button icon={<ReloadOutlined />} onClick={() => detailQuery.refetch()} loading={detailQuery.isFetching}>
           刷新
         </Button>

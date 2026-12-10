@@ -35,6 +35,7 @@ from app.modules.safety.schemas._config import (
     TrainingContentItemOut,
     TrainingContentOut,
 )
+from app.modules.safety.schemas._followup import FollowupRoundStatsOut
 
 __all__ = [
     "AccessStatusOut",
@@ -57,6 +58,7 @@ __all__ = [
     "SignResetIn",
     "ExamResendIn",
     "ExamSessionOut",
+    "FollowupRoundStatsOut",
     "IssueOut",
     "LevelCorrectionIn",
     "LevelProgressOut",

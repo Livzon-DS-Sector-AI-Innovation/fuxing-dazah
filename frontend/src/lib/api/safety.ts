@@ -51,3 +51,36 @@ export async function resendSafetySignCard(id: string, signatureId: string): Pro
 export function safetySignatureImageUrl(id: string, signatureId: string): string {
   return `${SAFETY_BASE}/archives/${id}/signatures/${signatureId}/image`
 }
+
+/** 按需导出：拿档案的 PDF 文件流（带电子签名；未归档的每页带「未归档·预览」） */
+export async function exportSafetyArchivePdf(id: string): Promise<Blob> {
+  const response = await fetch(`${SAFETY_BASE}/archives/${id}/export`, {
+    credentials: 'include',
+  })
+  await throwResponseError(response)
+  return response.blob()
+}
+
+/** 浏览器侧触发下载（QA 的 COA 下载同款三件套） */
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+async function throwResponseError(response: Response): Promise<void> {
+  if (response.ok) return
+  let message = `${response.status}`
+  try {
+    const body = (await response.json()) as { message?: string }
+    if (body.message) message = body.message
+  } catch {
+    // 非 JSON 错误体：就用状态码
+  }
+  throw new Error(message)
+}

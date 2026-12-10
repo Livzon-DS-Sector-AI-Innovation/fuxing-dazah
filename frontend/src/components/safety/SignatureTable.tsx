@@ -63,6 +63,11 @@ export function SignatureTable({ archiveId, records }: { archiveId: string; reco
         <>
           <StatusTag status={value} />
           {row.uncertain && <Tag color="warning">判定不确定</Tag>}
+          {row.status === '待签' && row.error && (
+            <Tag color="error" title={row.error}>
+              取证异常
+            </Tag>
+          )}
         </>
       ),
     },

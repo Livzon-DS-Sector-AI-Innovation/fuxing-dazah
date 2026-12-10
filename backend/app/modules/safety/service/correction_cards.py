@@ -38,7 +38,16 @@ from app.modules.safety.constants import (
     exam_level_of_issue_field,
 )
 from app.modules.safety.models import CardDelivery, TrainingArchive
-from app.modules.safety.service.config import SafetySettings, load_settings
+from app.modules.safety.service.change_log import (
+    ENTITY_MODULE_SETTING,
+    Operator,
+    record_change,
+)
+from app.modules.safety.service.config import (
+    KEY_CORRECTION_RECIPIENT_WARNING,
+    SafetySettings,
+    load_settings,
+)
 from app.modules.safety.service.outbox import QueuedCard, correction_key, enqueue_card
 from app.modules.safety.service.person_resolution import AccountLookup
 from app.modules.safety.service.progress import MANAGED_OVERALL_STATUSES
@@ -106,19 +115,83 @@ def _why(delivery: CardDelivery) -> str:
     return f"多次发送失败（{delivery.error or '原因不明'}）"
 
 
-async def office_recipient(db: AsyncSession, settings: SafetySettings) -> str | None:
+async def office_recipient(
+    db: AsyncSession, settings: SafetySettings, *, session_factory: SessionFactory | None
+) -> str | None:
     """安环科的收件人（终审卡用）：设置里的收件人姓名，退而取公司级培训师。"""
-    return await _recipient(db, settings)
+    return await _recipient(db, settings, session_factory=session_factory)
 
 
-async def _recipient(db: AsyncSession, settings: SafetySettings) -> str | None:
-    """待补正卡发给谁：设置里的收件人，没配就取公司级培训师；都解析不到返回 None。"""
+async def _recipient(
+    db: AsyncSession, settings: SafetySettings, *, session_factory: SessionFactory | None
+) -> str | None:
+    """待补正卡发给谁：收件人工号优先（同名不干扰）；只有姓名且 HR 有同名在职
+    时不再猜（第 8 项拍板）——跳过并在设置里留只读提示；没配收件人退公司级
+    培训师（同名同规则）。都解析不到返回 None，该轮提醒照既有语义跳过。"""
     lookup = AccountLookup(db)
-    for name in (settings.correction_recipient_name, settings.company_trainer_name):
-        recipient = await lookup.by_name(name, fallback_department=None)
-        if recipient:
-            return recipient
-    return None
+    resolved: str | None = None
+    warning: str | None = None
+    employee_no = settings.correction_recipient_employee_no
+    if employee_no:
+        resolved = await lookup.by_employee_number(employee_no)
+        if resolved is None:
+            warning = (
+                f"收件人工号「{employee_no}」在在岗员工里找不到（或没有飞书账号），"
+                "请核对设置"
+            )
+    if resolved is None:
+        await lookup.preload()  # 同名判断要先把在岗名单读进来
+        for name in (settings.correction_recipient_name, settings.company_trainer_name):
+            if not name:
+                continue
+            namesakes = lookup.namesakes_of(name)
+            if len(namesakes) > 1:
+                warning = (
+                    f"收件人姓名「{name}」在 HR 有 {len(namesakes)} 位同名在职员工，"
+                    "不再猜测；请改配收件人工号"
+                )
+                continue
+            recipient = await lookup.by_name(name, fallback_department=None)
+            if recipient:
+                resolved = recipient
+                break
+    await _sync_recipient_warning(settings, warning, session_factory=session_factory)
+    return resolved
+
+
+async def _sync_recipient_warning(
+    settings: SafetySettings, warning: str | None, *, session_factory: SessionFactory | None
+) -> None:
+    """收件人解析的只读提示：自己开短会话写入并提交（整改 #4）。
+
+    调用方的会话大多只读不提交（待补正卡轮、催办轮、终审发放都是），写在里面
+    永远存不下来——提示被跳过却没人知道为什么，该清除时也清不掉。所以这里用
+    传入的会话工厂自开一个短会话，设置值和留痕在同一个事务里落库。只在有变化
+    时写（正常时清掉），逐键留痕；工厂缺席（本地直跑的旧路径）就放弃写入。
+    """
+    current = settings.correction_recipient_warning or ""
+    wanted = warning or ""
+    if current == wanted:
+        return
+    if session_factory is None:
+        logger.warning("safety 收件人提示没有可用的会话工厂，写不进设置")
+        return
+    async with session_factory() as own:
+        await repository.upsert_raw_settings(
+            own, {KEY_CORRECTION_RECIPIENT_WARNING: wanted}
+        )
+        await record_change(
+            own,
+            archive_id=None,
+            entity=ENTITY_MODULE_SETTING,
+            entity_id=KEY_CORRECTION_RECIPIENT_WARNING,
+            field_name=KEY_CORRECTION_RECIPIENT_WARNING,
+            old_value=current or None,
+            new_value=wanted or None,
+            operator=Operator.system(),
+            reason="收件人解析异常提示",
+        )
+        await own.commit()
 
 
 async def _delegated_jobs(
@@ -313,7 +386,7 @@ async def queue_correction_cards(
             return CorrectionStats(skipped_reason=NO_GRAY_REASON)
         if not settings.push_enabled:
             return CorrectionStats(skipped_reason=PUSH_OFF_REASON)
-        recipient = await _recipient(db, settings)
+        recipient = await _recipient(db, settings, session_factory=session_factory)
         if not recipient:
             return CorrectionStats(skipped_reason=RECIPIENT_UNRESOLVED_REASON)
         delegated = await _delegated_jobs(db, settings, limit)
@@ -355,6 +428,7 @@ _SIGN_ISSUE_GUIDES: dict[str, str] = {
     Issue.SIGN_ROW_NOT_BUILT.value: "检查中转表签字表的配置；处理完系统会自动重试建行。",
     Issue.SIGN_TYPED_REJECTED.value: "当事人反复用输入签字：请线下提醒本人手写重签，重签后系统自动取证。",
     Issue.SIGN_MISMATCHED.value: "应签人本人重签可自动恢复；或在更正接口重置这个签字点。",
+    Issue.SIGN_IMAGE_UNREADABLE.value: "签名图无法读取：请让当事人在签字表重新手写签名，重签后系统自动取证并摘掉异常。",
 }
 
 

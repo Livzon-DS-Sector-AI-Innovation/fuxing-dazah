@@ -367,3 +367,70 @@ async def test_fetcher_without_client_skips(
 
     assert stats.scored == 0
     assert "未配置" in (stats.skipped_reason or "")
+
+
+async def test_a_stale_session_cannot_double_score(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    archive_factory: Any,
+    patch_cards: Any,
+) -> None:
+    """多进程落分的守门：手里的场次对象是落分前的旧值，库里已被另一进程落过分
+    ——条件更新（wjx_jid 为空才写）拦住，不二次落分、不发第二张成绩卡。"""
+    from decimal import Decimal
+
+    from app.modules.safety.constants import Level
+    from app.modules.safety.service.config import load_settings
+    from app.modules.safety.wenjuanxing.client import WjxAnswer
+
+    sc = await delivered_scene(
+        db_session, shared_session_factory, patch_cards, archive_factory
+    )
+    session = await exam_session_of(shared_session_factory, sc.archive.id)
+    fake = FakeWenjuanxing()
+    fake.add_answer(
+        VID, source_detail=session.token, score=85.0, submit_time="2026-12-08 09:30:00"
+    )
+    stats = await make_fetcher(shared_session_factory, fake, sc.fake).run()
+    fetcher = make_fetcher(shared_session_factory, fake, sc.fake)
+    assert stats.scored == 1
+    fetched = await exam_session_of(shared_session_factory, sc.archive.id)
+    assert fetched.score == 85
+    cards_before = await list_deliveries(shared_session_factory, sc.archive.id)
+
+    # 手里的是落分前的旧对象（从回滚会话取出来再摘掉，模仿「读到旧值」）
+    stale = await repository.find_exam_session_by_token(db_session, session.token)
+    assert stale is not None
+    db_session.expunge(stale)
+    stale.wjx_jid = None
+    stale.score = None
+    stale.result = None
+
+    stats2 = exam_fetch.FetchStats()
+    async with shared_session_factory() as db:
+        await fetcher._score_session(
+            db,
+            session=stale,
+            level=Level.COMPANY,
+            settings=await load_settings(db),
+            score=Decimal("99"),
+            answer=WjxAnswer(
+                jid=1,
+                index=2,
+                submit_time="2026-12-08 09:30:00",
+                answer_seconds=None,
+                source="自定义链接",
+                source_detail=session.token,
+                answerer="guest",
+                score=99.0,
+                total_score=None,
+            ),
+            stats=stats2,
+        )
+        await db.commit()
+
+    still = await exam_session_of(shared_session_factory, sc.archive.id)
+    assert still.score == 85  # 库里的成绩没有被旧对象覆盖
+    assert stats2.scored == 0  # 没有二次推进
+    cards_after = await list_deliveries(shared_session_factory, sc.archive.id)
+    assert len(cards_after) == len(cards_before)  # 没有发第二张成绩卡

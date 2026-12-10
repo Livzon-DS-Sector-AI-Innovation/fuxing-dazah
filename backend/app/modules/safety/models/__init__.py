@@ -13,6 +13,7 @@ from app.modules.safety.models._config import (
     TrainingContentItem,
 )
 from app.modules.safety.models._exam import ExamSession
+from app.modules.safety.models._followup import FollowupLog
 from app.modules.safety.models._sign import SignatureReturn, SignRecord
 
 __all__ = [
@@ -21,6 +22,7 @@ __all__ = [
     "CardEventLog",
     "DeptSafetyOfficer",
     "ExamSession",
+    "FollowupLog",
     "ModuleSetting",
     "SignatureReturn",
     "SignRecord",

@@ -82,6 +82,9 @@ class DispatchStats:
     sign_work_certs_signed: int = 0
     sign_errors: int = 0
     sign_capture_breaker: bool = False
+    sign_watch_date_updates: int = 0
+    sign_watch_mismatches: int = 0
+    sign_final_retries: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -96,6 +99,9 @@ class DispatchStats:
         self.sign_work_certs_signed += capture.work_certs_signed
         self.sign_errors += capture.errors
         self.sign_capture_breaker = capture.breaker_tripped
+        self.sign_watch_date_updates += capture.watch_date_updates
+        self.sign_watch_mismatches += capture.watch_mismatches
+        self.sign_final_retries += capture.final_retries
 
     def add_sign(self, sign: sign_flow.SignBuildStats) -> None:
         """把一轮建签字行的统计累加进来。"""
@@ -288,7 +294,10 @@ class Dispatcher:
         fetcher = exam_fetch.ScoreFetcher(
             self._sessions, client=exam_config.open_wjx_client(), clock=self._clock
         )
-        stats.add_fetch(await fetcher.run())
+        fetched = await fetcher.run()
+        stats.add_fetch(fetched)
+        # 运行状态键：出错时刻给跟进轮的「取分链路异常」情形用（成功清掉、跳过不动）
+        await exam_fetch.track_fetch_error(self._sessions, fetched, now_fn=self._clock)
 
     async def _schedule_retakes(self, stats: DispatchStats) -> None:
         """把冷却已到的「待补考」场次安排补考（次数用完的转人工，不在这里）。"""

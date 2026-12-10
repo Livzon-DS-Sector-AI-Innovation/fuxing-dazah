@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import io
 
+import pytest
 from PIL import Image, ImageDraw
 
 from app.modules.safety.service.sign_detect import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGE_PIXELS,
+    SignatureImageError,
     analyze_signature,
     judge_signature,
 )
@@ -77,3 +81,20 @@ def test_empty_image_passes_as_handwritten() -> None:
     assert verdict.is_typed is False
     assert verdict.uncertain is False
     assert verdict.features["stroke_width"] == 0.0
+
+
+def test_oversized_image_bytes_are_rejected() -> None:
+    """超过字节上限的图直接拒分析（按取证失败处理，不进 Pillow）。"""
+    with pytest.raises(SignatureImageError):
+        analyze_signature(b"x" * (MAX_IMAGE_BYTES + 1))
+
+
+def test_oversized_image_pixels_are_rejected() -> None:
+    """像素数超上限（字节数没超）也拒：飞书签名图固定 800×450，这是防解压炸弹。"""
+    assert MAX_IMAGE_PIXELS < 2400 * 1200  # 夹具尺寸必须真超限
+    buf = io.BytesIO()
+    Image.new("LA", (2400, 1200), (0, 0)).save(buf, "PNG")  # 288 万像素
+    data = buf.getvalue()
+    assert len(data) <= MAX_IMAGE_BYTES  # 确保走的是像素上限这条路
+    with pytest.raises(SignatureImageError):
+        analyze_signature(data)

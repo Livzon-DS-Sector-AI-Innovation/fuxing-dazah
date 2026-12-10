@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
-from app.core.database import get_db
+from app.core.database import async_session_factory, get_db
 from app.core.exceptions import AppException, NotFoundException
 from app.core.response import paginated_response, success_response
+from app.core.time import now
 from app.modules.safety.feishu.bitable_client import open_bitable
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.schemas import (
@@ -20,6 +23,7 @@ from app.modules.safety.schemas import (
     DeptOfficerIn,
     DispatchStatsOut,
     ExamResendIn,
+    FollowupRoundStatsOut,
     SafetySettingsIn,
     ScanStatsOut,
     WsStatusOut,
@@ -31,6 +35,7 @@ from app.modules.safety.service import (
     card_admin,
     corrections,
     dept_officers,
+    followup,
     settings_admin,
     training_contents,
 )
@@ -45,6 +50,7 @@ from app.modules.safety.service.dispatcher import (
     Dispatcher,
     card_dispatcher,
 )
+from app.modules.safety.service.followup import FollowupAlreadyRunningError
 from app.modules.safety.service.ws_runtime import ws_status
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission, require_user
@@ -108,6 +114,31 @@ async def dispatch_cards(
             status_code=status.HTTP_409_CONFLICT, message="调度进行中，请稍后再试"
         ) from exc
     return success_response(data=DispatchStatsOut.model_validate(stats).model_dump())
+
+
+@router.post("/followup/run", summary="手动触发一轮跟进（催办与停滞刷新；重复间隔的闸仍然生效）")
+async def run_followup_round(user: ManageArchive, db: DbSession) -> JSONResponse:
+    from app.platform.audit.service import record_audit_log
+
+    try:
+        stats = await followup.run_followup_round(async_session_factory, clock=now)
+    except FollowupAlreadyRunningError as exc:
+        raise AppException(
+            status_code=status.HTTP_409_CONFLICT, message="跟进轮进行中，请稍后再试"
+        ) from exc
+    # 手动触发写一条平台审计（照导出接口的写法，顺手修 7）
+    await record_audit_log(
+        db,
+        action="followup_run",
+        user=user,
+        resource_type="safety.followup",
+        extra={
+            "reminders_sent": stats.reminders_sent,
+            "stalled_marked": stats.stalled_marked,
+        },
+    )
+    await db.commit()
+    return success_response(data=FollowupRoundStatsOut.model_validate(stats).model_dump())
 
 
 @router.get("/cards/ws-status", summary="飞书长连接状态（是否在跑、是否已连接、最近一次收到事件的时间）")
@@ -351,4 +382,47 @@ async def signature_image(
         iter([data]),
         media_type="image/png",
         headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@router.get(
+    "/archives/{archive_id}/export",
+    summary="按需导出档案 PDF（带电子签名；未归档的每页标「未归档·预览」）",
+)
+async def export_archive(user: ManageArchive, archive_id: uuid.UUID, db: DbSession) -> StreamingResponse:
+    # archive_export 延迟导入：fpdf2/PIL 只在真的导出时才加载
+    from app.core.file_storage import content_disposition
+    from app.modules.safety.service import archive_export
+    from app.platform.audit.service import record_audit_log
+
+    data = await archive_export.collect_export_input(
+        db, archive_id, exported_by=user.name, exported_at=now()
+    )
+    if data is None:
+        raise NotFoundException("档案", str(archive_id))
+    # 渲染是同步 CPU 活（解析 17.7MB 字体＋排版），挪到线程池避免阻塞事件循环（顺手修 9）
+    pdf = await run_in_threadpool(archive_export.render_archive_pdf, data)
+    digest = hashlib.sha256(pdf).hexdigest()
+    # 导出不改档案，走平台审计（档案、导出人、时间、文件 SHA-256）；文件不存回平台
+    await record_audit_log(
+        db,
+        action="archive_export",
+        user=user,
+        resource_type="safety.archive",
+        resource_id=archive_id,
+        extra={
+            "archive_no": data.archive.archive_no,
+            "employee_number": data.archive.employee_number,
+            "sha256": digest,
+        },
+    )
+    await db.commit()
+    filename = f"三级培训档案_{data.archive.name}_{data.archive.archive_no}.pdf"
+    return StreamingResponse(
+        iter([pdf]),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": content_disposition("attachment", filename),
+            "Cache-Control": "no-store",
+        },
     )

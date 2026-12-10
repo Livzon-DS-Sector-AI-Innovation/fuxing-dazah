@@ -26,6 +26,15 @@ _BIG = 1e9
 #: 判定特征快照里带的键（签字记录与退回记录都存它）
 FEATURE_KEYS = ("stroke_width", "ink_area")
 
+#: 签名图的硬上限：飞书签字字段固定出 800×450 的透明 PNG（实际几十 KB），
+#: 留足余量挡损坏/被替换的大图与解压炸弹——超限按取证失败处理，不进 Pillow。
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_PIXELS = 2_000_000
+
+
+class SignatureImageError(ValueError):
+    """签名图超出硬上限（字节数/像素数），不能用于判定。"""
+
 
 @dataclass(frozen=True, slots=True)
 class SignatureVerdict:
@@ -71,8 +80,19 @@ def _chamfer_distance(mask: np.ndarray) -> np.ndarray:
 
 
 def analyze_signature(png_bytes: bytes) -> dict[str, float]:
-    """签字图的判定特征：stroke_width（平均笔画宽度）与 ink_area（墨迹像素数）。"""
+    """签字图的判定特征：stroke_width（平均笔画宽度）与 ink_area（墨迹像素数）。
+
+    解码前先过硬上限：超限抛 SignatureImageError，由调用方按取证失败处理。
+    """
+    if len(png_bytes) > MAX_IMAGE_BYTES:
+        raise SignatureImageError(
+            f"签名图超过字节上限（{len(png_bytes)} > {MAX_IMAGE_BYTES}）"
+        )
     image = Image.open(io.BytesIO(png_bytes))
+    if image.width * image.height > MAX_IMAGE_PIXELS:
+        raise SignatureImageError(
+            f"签名图超过像素上限（{image.width}×{image.height} > {MAX_IMAGE_PIXELS}）"
+        )
     alpha = np.array(image.convert("RGBA"))[:, :, 3]
     ink = alpha > 128
     total = int(ink.sum())

@@ -31,6 +31,7 @@ from app.modules.safety.constants import (
     STATUS_IN_PROGRESS,
     STATUS_PENDING_START,
     STATUS_PENDING_WORK_CERT,
+    STATUS_STALLED,
     STATUS_UNREACHED,
     Issue,
     Level,
@@ -84,8 +85,15 @@ def main_status(levels: Sequence[TrainingLevelProgress]) -> str:
 def overall_status_for(
     archive: TrainingArchive, levels: Sequence[TrainingLevelProgress], *, unreached: bool
 ) -> str | None:
-    """该显示的总状态；档案不在系统刷新的范围里（已终止、已归档）返回 None。"""
-    if archive.overall_status not in MANAGED_OVERALL_STATUSES:
+    """该显示的总状态；档案不在系统刷新的范围里（已终止、已归档）返回 None。
+
+    「停滞」也在刷新范围里：档案一有进展（刷新被调用）就回主线状态；触达失败
+    优先于停滞。
+    """
+    if (
+        archive.overall_status not in MANAGED_OVERALL_STATUSES
+        and archive.overall_status != STATUS_STALLED
+    ):
         return None
     main = main_status(levels)
     if unreached and main in (STATUS_PENDING_START, STATUS_IN_PROGRESS):

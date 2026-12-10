@@ -24,7 +24,11 @@ from app.modules.safety.constants import (
     CARD_RESULT,
     DELIVERY_SUPERSEDED,
 )
-from app.modules.safety.feishu.card_client import open_card_client
+
+# 显式重导出（sign_capture 等模块经这里取客户端，patch_cards 也按这里替换）
+from app.modules.safety.feishu.card_client import (
+    open_card_client as open_card_client,
+)
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.feishu.ws_client import CardCallbackEvent
 from app.modules.safety.models import (
@@ -113,6 +117,14 @@ async def find_click(db: AsyncSession, event: CardCallbackEvent) -> Click | Even
         return EventOutcome.rejected(UNKNOWN_CARD_MESSAGE)
     # 行锁：同卡两个回调并发处理时在这里排队，后看到的按「这一步已处理」拒绝
     levels = await repository.list_level_progress(db, delivery.archive_id, for_update=True)
+    # 加锁后重读档案：排队的这段时间里前一个回调可能已经改了状态（并发「确认归档」
+    # 只归一次靠这里）。populate_existing 必须带上——上面 :111 已经把这个档案装进
+    # 身份映射，普通重读会命中缓存返回旧值（验收问题 9 的根因）。
+    archive = await repository.get_archive(
+        db, delivery.archive_id, for_update=True, populate_existing=True
+    )
+    if archive is None:
+        return EventOutcome.rejected(UNKNOWN_CARD_MESSAGE)
     return Click(
         delivery=delivery,
         archive=archive,

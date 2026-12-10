@@ -28,11 +28,13 @@ from app.modules.safety import repository
 from app.modules.safety.constants import (
     AUDIENCE_ACCOUNT_FIELDS,
     AUDIENCE_COMPANY_TRAINER,
+    AUDIENCE_DEPT_MANAGER,
     AUDIENCE_DEPT_TRAINER,
     AUDIENCE_TEAM_TRAINER,
     CARD_FINAL,
     CARD_TASK,
     CARD_TEAM_CONFIRM,
+    CARD_WORK_CERT,
     DELIVERY_PENDING,
     DELIVERY_SENT,
     DELIVERY_SUPERSEDED,
@@ -137,22 +139,24 @@ NAME_FIELDS: dict[str, NameFieldSpec] = {
     ),
 }
 
-#: 培训师姓名字段 → 换人时可能要给新人补发的卡：(卡片类型, 级次)
-CARDS_AFTER_TRAINER: dict[str, tuple[tuple[str, Level], ...]] = {
-    "company_trainer_name": ((CARD_TASK, Level.COMPANY),),
+#: 姓名（换人）字段 → 换人时要处理的卡：(卡片类型, 级次；上岗证卡不挂在级次上，级次为 None)
+CARDS_AFTER_RENAME: dict[str, tuple[tuple[str, str | None], ...]] = {
+    "company_trainer_name": ((CARD_TASK, Level.COMPANY.value),),
     "department_trainer_name": (
-        (CARD_TASK, Level.DEPARTMENT),
-        (CARD_TEAM_CONFIRM, Level.TEAM),
+        (CARD_TASK, Level.DEPARTMENT.value),
+        (CARD_TEAM_CONFIRM, Level.TEAM.value),
     ),
-    "team_trainer_name": ((CARD_TASK, Level.TEAM),),
+    "team_trainer_name": ((CARD_TASK, Level.TEAM.value),),
+    "department_manager_name": ((CARD_WORK_CERT, None),),
 }
 
 #: (卡片类型, 级次) → 受众（收件人的账号字段按受众在 AUDIENCE_ACCOUNT_FIELDS 里查）
-_CARD_ROLES: dict[tuple[str, str], str] = {
+_CARD_ROLES: dict[tuple[str, str | None], str] = {
     (CARD_TASK, Level.COMPANY.value): AUDIENCE_COMPANY_TRAINER,
     (CARD_TASK, Level.DEPARTMENT.value): AUDIENCE_DEPT_TRAINER,
     (CARD_TASK, Level.TEAM.value): AUDIENCE_TEAM_TRAINER,
     (CARD_TEAM_CONFIRM, Level.TEAM.value): AUDIENCE_DEPT_TRAINER,
+    (CARD_WORK_CERT, None): AUDIENCE_DEPT_MANAGER,
 }
 
 
@@ -274,7 +278,8 @@ async def _apply_exam_resets(
             session=new_session,
             settings=settings,
             last_line=f"上次 {score_text}，不合格，这次是重新安排的考试。",
-            remaining=retakes_remaining(settings, latest.session_no),
+            # 「这次考完还剩几次」按新场次算；重置是额外的机会，超了按 0 显示
+            remaining=max(0, retakes_remaining(settings, new_session.session_no)),
         )
         issued += 1
     return issued
@@ -286,19 +291,21 @@ async def _reissue_cards(
     levels: Sequence[TrainingLevelProgress],
     renamed: Sequence[str],
 ) -> int:
-    """培训师换人了：已经发给旧人的任务卡／确认卡作废，给新人再排一张。
+    """培训师／部门经理换人了：已经发给旧人的卡作废，该补的给新人补一张。
 
     任务卡还没发出去的不用补——收件人是发送时才按档案解析的，自然会发给新人。
     这一级已经做完的也不补：新人没有卡要收。
     同一张卡手动重发过会有好几份：发给旧人的全部作废，新人只补一张。
+    上岗证卡只作废旧卡，不在这里补：新卡要等作废重建的签字行建好、授权后由
+    建行步排（卡上的深链要跳到新行），作废重建本身在 _void_sign_records 里。
     """
     if not renamed:
         return 0
     deliveries = await repository.list_card_deliveries(db, archive.id)
     wanted = [
-        (card_type, level.value)
+        (card_type, level_code)
         for field in renamed
-        for card_type, level in CARDS_AFTER_TRAINER.get(field, ())
+        for card_type, level_code in CARDS_AFTER_RENAME.get(field, ())
     ]
     issued = 0
     for card_type, level_code in wanted:
@@ -313,6 +320,10 @@ async def _reissue_cards(
         stale = [card for card in delivered if card.recipient_feishu_user_id != account]
         if not stale:
             continue  # 没发出去过，或者只是改了姓名的写法、账号没换人
+        if level_code is None:
+            for old in stale:
+                old.status = DELIVERY_SUPERSEDED
+            continue  # 上岗证卡：换经理即作废（不挂级次），新卡由建行步在重建的行上排
         row = level_row(levels, level_code)
         if row is None or row.level_status == LEVEL_COMPLETED:
             continue
@@ -375,7 +386,7 @@ async def correct_archive(
         if new_value != old_value:
             setattr(archive, field, new_value)
             changes.append((field, old_value, new_value))
-            if field in CARDS_AFTER_TRAINER:
+            if field in CARDS_AFTER_RENAME:
                 renamed.append(field)
 
         spec = NAME_FIELDS.get(field)
@@ -389,6 +400,9 @@ async def correct_archive(
                 if new_id != old_id:
                     setattr(archive, spec.id_field, new_id)
                     changes.append((spec.id_field, old_id, new_id))
+                    # 只补账号（空→有值）也走换人联动（顺手修 3）：签字点的
+                    # 应签人跟着现任走，_renamed_sign_points 认账号字段
+                    renamed.append(spec.id_field)
             if new_value is None:
                 present = spec.missing_issue
             else:
@@ -421,13 +435,10 @@ async def correct_archive(
             field=exam_issue_field(row.level_code),
         )
     renamed_sign_points = _renamed_sign_points(renamed)
-    void_plans = [
-        record
-        for record in await _records_for_points(
-            db, archive_id, renamed_sign_points
-        )
-        if record.status != SIGN_VOIDED
-    ]
+    # get_sign_record 只回活行：换回原经理／二次换人时拿到的也是现任那行，不会漏作废
+    void_plans = list(
+        await _records_for_points(db, archive_id, renamed_sign_points)
+    )
     if (
         not changes
         and not level_changes
@@ -535,7 +546,7 @@ async def _records_for_points(
 async def _plan_sign_resets(
     db: AsyncSession, archive: TrainingArchive, items: Sequence[SignResetIn]
 ) -> list[SignRecord]:
-    """重置签字点的计划：签字点必须存在且没作废过。"""
+    """重置签字点的计划：签字点必须有活行（get_sign_record 不回作废行）。"""
     plans: list[SignRecord] = []
     for item in items:
         record = await repository.get_sign_record(
@@ -545,11 +556,6 @@ async def _plan_sign_resets(
             raise AppException(
                 status.HTTP_400_BAD_REQUEST,
                 f"签字点不存在：{item.level_code}/{item.sign_role}",
-            )
-        if record.status == SIGN_VOIDED:
-            raise AppException(
-                status.HTTP_400_BAD_REQUEST,
-                f"签字点已作废（{item.level_code}/{item.sign_role}），等新行建好即可",
             )
         plans.append(record)
     return plans
@@ -591,6 +597,24 @@ async def _void_sign_records(
             operator=operator,
             reason=reason,
         )
+        if (
+            record.level_code == SIGN_LEVEL_WORK_CERT
+            and archive.approved_work_date is not None
+        ):
+            # 上岗证行作废＝旧经理的批准不再算数（含换经理与安环科重置），日期随行清掉
+            old_date = archive.approved_work_date
+            archive.approved_work_date = None
+            await record_change(
+                db,
+                archive_id=archive.id,
+                entity=ENTITY_ARCHIVE,
+                entity_id=str(archive.id),
+                field_name="approved_work_date",
+                old_value=old_date,
+                new_value=None,
+                operator=operator,
+                reason=reason,
+            )
         if client is not None and record.bitable_record_id:
             try:
                 await client.delete_record(
@@ -599,8 +623,21 @@ async def _void_sign_records(
                     record.bitable_record_id,
                 )
             except FeishuError as exc:
-                # 删不掉的行留给人工清理；平台侧照常作废重建
+                # 删不掉的行留给人工清理；平台侧照常作废重建。
+                # 补一条可见留痕（整改 #5）：只记日志的话，安环科在页面和
+                # 卡片上都看不到这行残留，建行查重还会因应签人不符拒认它
                 logger.warning("safety 更正作废签字行删行失败：%s", exc)
+                await record_change(
+                    db,
+                    archive_id=archive.id,
+                    entity=ENTITY_SIGN_RECORD,
+                    entity_id=str(record.id),
+                    field_name="feishu_row",
+                    old_value=record.bitable_record_id,
+                    new_value=None,
+                    operator=operator,
+                    reason=f"飞书侧旧行未删除（{exc.code}），需人工清理",
+                )
         # 换签字人的重建：应签人从档案现取（更正事务里字段已更新）；
         # 安环科重置（同人）时档案没变，现取结果与旧快照一致，两种路径共用
         signee_name, signee_account = await _fresh_signee(db, archive, record)

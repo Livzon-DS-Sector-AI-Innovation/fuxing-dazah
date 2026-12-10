@@ -49,6 +49,21 @@ _SETTING_KEYS = (
     "sign.typed_stroke_threshold",
     "sign.typed_uncertain_band",
     "sign.max_returns",
+    "correction.recipient_employee_no",
+    "correction.recipient_warning",
+    "followup.daily_time",
+    "followup.repeat_days",
+    "followup.unreached_days",
+    "followup.team_confirm_days",
+    "followup.task_days",
+    "followup.complete_days",
+    "followup.exam_hours",
+    "followup.no_exam_days",
+    "followup.score_error_hours",
+    "followup.sign_hours",
+    "followup.work_cert_hours",
+    "followup.last_run_date",
+    "exam.last_score_fetch_error_at",
 )
 _LONG_TENURED = date(2018, 3, 1)
 
@@ -88,19 +103,40 @@ class CommittedEnv:
         return number
 
 
-class _CommittedFactory:
-    """与生产同形的会话工厂：每次调用开一个真实会话、真实提交。"""
+class _CommittedSession:
+    """一次 `async with factory()` 的会话上下文：自己的会话，进出自理。"""
 
-    def __call__(self) -> _CommittedFactory:
-        return self
+    def __init__(self, factory: _CommittedFactory) -> None:
+        self._factory = factory
+        self._session: AsyncSession | None = None
 
     async def __aenter__(self) -> AsyncSession:
         self._session = _test_session_factory()
-        await self._session.__aenter__()
-        return self._session
+        session = await self._session.__aenter__()
+        self._factory.entered(session)
+        return session
 
     async def __aexit__(self, *exc_info: object) -> None:
+        assert self._session is not None
         await self._session.__aexit__(*exc_info)
+
+
+class _CommittedFactory:
+    """与生产同形的会话工厂：每次调用开一个真实会话、真实提交。
+
+    每次调用返回独立的上下文对象——两个并发的 `async with` 各有各的会话。
+    （原来是单槽 self._session：并发下后进的把先进的槽位顶掉，先进的退出时
+    会关掉别人的会话，行锁的串行化随之失效。）
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def entered(self, session: AsyncSession) -> None:
+        """第 N 个会话进入时的钩子（_FailNthCommitFactory 覆写）。"""
+
+    def __call__(self) -> _CommittedSession:
+        return _CommittedSession(self)
 
 
 class _FailNthCommitFactory(_CommittedFactory):
@@ -109,10 +145,8 @@ class _FailNthCommitFactory(_CommittedFactory):
     def __init__(self, fail_on_call: int) -> None:
         super().__init__()
         self.fail_on_call = fail_on_call
-        self.calls = 0
 
-    async def __aenter__(self) -> AsyncSession:
-        session = await super().__aenter__()
+    def entered(self, session: AsyncSession) -> None:
         self.calls += 1
         if self.calls == self.fail_on_call:
 
@@ -120,7 +154,6 @@ class _FailNthCommitFactory(_CommittedFactory):
                 raise RuntimeError("模拟写入失败")
 
             session.commit = _boom  # type: ignore[method-assign]
-        return session
 
 
 @pytest.fixture
@@ -468,3 +501,98 @@ async def test_concurrent_clicks_on_the_same_card_leave_one_trace(
             )
         ).scalar_one()
         assert traces == 1  # 只推进一次、只留一条
+
+
+async def test_concurrent_confirms_archive_only_once(committed_env: CommittedEnv) -> None:
+    """并发两次「确认归档」：加锁后重读档案再判断，只归档一次（验收问题 9）。
+
+    修前的次序是先读档案、后加级次行锁——后到的回调拿着加锁前的旧状态，
+    会把同一份档案归档两遍。
+    """
+    from sqlalchemy import func, select
+
+    from app.modules.safety.constants import (
+        SIGN_CAPTURED,
+        SIGN_LEVEL_WORK_CERT,
+        SIGN_ROLE_MANAGER,
+        STATUS_ARCHIVED,
+    )
+    from app.modules.safety.feishu.ws_client import CardCallbackEvent
+    from app.modules.safety.models import (
+        ArchiveChangeLog,
+        CardDelivery,
+        SignRecord,
+        TrainingArchive,
+        TrainingLevelProgress,
+    )
+    from app.modules.safety.service import card_actions
+    from tests.modules.safety.test_card_actions_flow import click
+
+    tag = committed_env.tag
+    async with _test_session_factory() as db:
+        archive = TrainingArchive(
+            archive_no=f"2026-M1T-{tag}-ARC",
+            employee_number=committed_env.number("ARC"),
+            name=f"M1TEST-{tag}-归档工",
+            department=committed_env.dept,
+            position="萃取操作工",
+            hire_date=date(2026, 12, 5),
+            overall_status="待签上岗证",
+            current_level="team",
+        )
+        db.add(archive)
+        await db.flush()
+        for level_code, hours in (("company", 8), ("department", 16), ("team", 48)):
+            db.add(
+                TrainingLevelProgress(
+                    archive_id=archive.id,
+                    level_code=level_code,
+                    level_status="已完成",
+                    required_hours=hours,
+                )
+            )
+        db.add(
+            SignRecord(
+                archive_id=archive.id,
+                level_code=SIGN_LEVEL_WORK_CERT,
+                sign_role=SIGN_ROLE_MANAGER,
+                status=SIGN_CAPTURED,
+            )
+        )
+        delivery = CardDelivery(
+            archive_id=archive.id,
+            card_type="final",
+            audience="safety_office",
+            dedupe_key=f"final:{archive.id}",
+            status="sent",
+            message_id=f"mid-arc-{tag}",
+            recipient_feishu_user_id="u_safety",
+        )
+        db.add(delivery)
+        await db.commit()
+        archive_id, delivery_id, message_id = archive.id, delivery.id, delivery.message_id
+
+    def make_event() -> CardCallbackEvent:
+        return click(
+            str(message_id), user="u_safety", action="confirm_archive", token=str(delivery_id)
+        )
+
+    first, second = await asyncio.gather(
+        card_actions.process_card_action(committed_env.factory, make_event()),
+        card_actions.process_card_action(committed_env.factory, make_event()),
+    )
+
+    statuses = sorted([first.status, second.status])
+    assert statuses == ["done", "done"]  # 一个归档、一个按「已归档」幂等返回
+    async with _test_session_factory() as db:
+        stored = await db.get(TrainingArchive, archive_id)
+        assert stored is not None and stored.overall_status == STATUS_ARCHIVED
+        traces = (
+            await db.execute(
+                select(func.count()).select_from(ArchiveChangeLog).where(
+                    ArchiveChangeLog.archive_id == archive_id,
+                    ArchiveChangeLog.field_name == "overall_status",
+                )
+            )
+        ).scalar_one()
+        assert traces == 1  # 只归档一次、只留一条

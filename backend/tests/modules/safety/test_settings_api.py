@@ -24,6 +24,21 @@ DEFAULTS: dict[str, object] = {
     "trainer_company_name": "",
     "default_dept_officer_name": "",
     "correction_recipient_name": "",
+    "correction_recipient_employee_no": "",
+    "correction_recipient_warning": "",
+    "followup_daily_time": "09:00",
+    "followup_repeat_days": 7,
+    "followup_unreached_days": 1,
+    "followup_team_confirm_days": 2,
+    "followup_task_days": 2,
+    "followup_complete_days": 5,
+    "followup_exam_hours": 48,
+    "followup_no_exam_days": 3,
+    "followup_score_error_hours": 1,
+    "followup_sign_hours": 48,
+    "followup_work_cert_hours": 48,
+    "followup_last_run_date": "",
+    "exam_last_score_fetch_error_at": "",
     "bitable_app_token": "",
     "bitable_employee_role_id": "",
     "bitable_access_setup_error": "",
@@ -297,3 +312,41 @@ async def test_sign_settings_reject_out_of_range(
     assert (
         await db_client.put(base, json={"sign_max_returns": 0})
     ).status_code == 422
+
+
+async def test_followup_keys_round_trip_and_bounds(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """跟进（M5）新键：时刻/天数/小时都能读写；范围外 422；只读键不可写。"""
+    await _clear_settings(db_session)
+    base = "/api/v1/safety/settings"
+
+    res = await db_client.put(
+        base,
+        json={
+            "followup_daily_time": "08:30",
+            "followup_repeat_days": 5,
+            "followup_task_days": 3,
+            "followup_exam_hours": 24,
+        },
+    )
+    assert res.status_code == 200, res.text
+    values = res.json()["data"]["values"]
+    assert values["followup_daily_time"] == "08:30"
+    assert values["followup_repeat_days"] == 5
+    assert values["followup_task_days"] == 3
+    assert values["followup_exam_hours"] == 24
+
+    assert (
+        await db_client.put(base, json={"followup_repeat_days": 200})
+    ).status_code == 422
+    assert (
+        await db_client.put(base, json={"followup_task_days": 0})
+    ).status_code == 422
+
+    # 只读键：不在可写清单里，传了也不生效
+    res = await db_client.put(base, json={"followup_last_run_date": "hack"})
+    assert res.status_code == 422
+    assert (
+        await db_client.get(base)
+    ).json()["data"]["values"]["followup_last_run_date"] == ""

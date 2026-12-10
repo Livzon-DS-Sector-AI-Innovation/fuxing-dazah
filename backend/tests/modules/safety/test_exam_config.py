@@ -214,15 +214,21 @@ async def test_survey_unreachable_saves_with_warning_then_clears(
     )  # 核对通过清掉告警
 
 
-async def test_survey_business_error_counts_as_unreachable(
-    db_client: AsyncClient, patch_survey_client: FakeWenjuanxing
+async def test_survey_business_error_is_rejected(
+    db_client: AsyncClient,
+    db_session: AsyncSession,
+    patch_survey_client: FakeWenjuanxing,
 ) -> None:
+    """问卷星回业务错误（卷不存在、ApiKey 没权限）＝最常见的配错方式：拒绝保存（400）。"""
+    await _clear_settings(db_session)
     patch_survey_client.error_queue = ["无权限"]
 
     res = await db_client.put("/api/v1/safety/settings", json={"exam_company_paper": PAPER})
 
-    assert res.status_code == 200, res.text
-    assert "未核对" in res.json()["data"]["values"]["exam_check_warning"]
+    assert res.status_code == 400, res.text
+    assert "核对失败" in res.json()["message"]
+    values = (await db_client.get("/api/v1/safety/settings")).json()["data"]["values"]
+    assert not values.get("exam_company_paper")  # 拒绝后没有落库
 
 
 async def test_retake_settings_reject_negatives(

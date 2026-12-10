@@ -640,10 +640,12 @@ def sign_card(
     role_label: str,
     link: str,
     reason: str | None = None,
+    notice: str | None = None,
 ) -> dict[str, Any]:
     """签字卡（员工／培训师）：深链直达本人那一行，手写签名。
 
-    退回卡用同一形态加一行原因（输入签字被清除，要求手写重签）。
+    退回卡用同一形态加一行原因（输入签字被清除，要求手写重签）；
+    催办重发加一行「已等待 N 天/小时」。
     """
     head = [
         f"**员工**：{employee}",
@@ -654,10 +656,34 @@ def sign_card(
     ]
     if reason:
         head += ["", f"**退回原因**：{reason}（上次签名已清除，请重新手写）"]
+    if notice:
+        head += ["", f"**{notice}**"]
     return envelope(
         f"请签字：{employee}的{level_label}（{role_label}）",
         [markdown("\n".join(head)), divider(), url_button("去签字", link)],
         template="blue",
+    )
+
+
+def sign_card_captured(
+    *,
+    employee: str,
+    level_label: str,
+    role_label: str,
+    signed_at: str,
+) -> dict[str, Any]:
+    """签字卡·已取证（原地更新）：绿卡、无按钮，防止误点重签（验收第 3 条）。"""
+    text = "\n".join(
+        [
+            f"**{level_label} · {role_label}** 已签字。",
+            f"签字时间：{signed_at or '（以平台存证为准）'}",
+            "平台已取证，本卡无需操作。",
+        ]
+    )
+    return envelope(
+        f"已签字：{employee}的{level_label}（{role_label}）",
+        [markdown(text)],
+        template="green",
     )
 
 
@@ -670,8 +696,12 @@ def work_cert_card(
     period_line: str,
     results_line: str,
     link: str,
+    notice: str | None = None,
 ) -> dict[str, Any]:
-    """上岗证卡（部门经理）：三级情况汇总，签字并在同一行填批准上岗日期。"""
+    """上岗证卡（部门经理）：三级情况汇总，签字并在同一行填批准上岗日期。
+
+    催办重发加一行「已等待 N 天/小时」。
+    """
     head = [
         "**新员工三级安全培训已完成，请签署上岗证。**",
         "",
@@ -683,10 +713,28 @@ def work_cert_card(
         "请手写签名，并在同一行的「批准上岗日期」格里填日期（不填以签字当天为准）。",
         "若提示「不支持该类型字段」，请先把飞书升级到新版本。",
     ]
+    if notice:
+        head += ["", f"**{notice}**"]
     return envelope(
         f"上岗证待签：{employee}",
         [markdown("\n".join(head)), divider(), url_button("去签字", link)],
         template="blue",
+    )
+
+
+def work_cert_card_captured(*, employee: str, signed_at: str) -> dict[str, Any]:
+    """上岗证卡·已取证（原地更新）：绿卡、无按钮，防止误点重签（M5 顺手修 4）。"""
+    text = "\n".join(
+        [
+            "**上岗证已签字。**",
+            f"签字时间：{signed_at or '（以平台存证为准）'}",
+            "平台已取证，本卡无需操作。",
+        ]
+    )
+    return envelope(
+        f"已签字：{employee}的上岗证",
+        [markdown(text)],
+        template="green",
     )
 
 

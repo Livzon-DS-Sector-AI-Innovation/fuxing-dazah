@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -28,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.time import now
 from app.modules.hr.public_api import normalize_department
 from app.modules.safety.constants import (
+    CARD_FINAL,
     DELIVERY_PENDING,
     DELIVERY_SENDING,
     DELIVERY_UNREACHABLE,
@@ -35,11 +37,16 @@ from app.modules.safety.constants import (
     EVENT_FAILED,
     EVENT_PROCESSING,
     EVENT_RECEIVED,
+    EXAM_PENDING_ANSWER,
     EXAM_RESULT_FAIL,
     EXAM_SCORED,
+    SIGN_CAPTURED,
+    SIGN_LEVEL_WORK_CERT,
     SIGN_MISMATCHED,
     SIGN_PENDING_SIGN,
     SIGN_ROW_PENDING,
+    SIGN_VOIDED,
+    STATUS_ARCHIVED,
     STATUS_PENDING_WORK_CERT,
     UNREACHED_DELIVERY_STATUSES,
 )
@@ -49,6 +56,7 @@ from app.modules.safety.models import (
     CardEventLog,
     DeptSafetyOfficer,
     ExamSession,
+    FollowupLog,
     ModuleSetting,
     SignatureReturn,
     SignRecord,
@@ -59,6 +67,8 @@ from app.modules.safety.models import (
 from app.modules.safety.service.identity import IdentityRow
 from app.platform.identity.models import User
 from app.shared.sql import escape_like
+
+logger = logging.getLogger(__name__)
 
 # ── 模块设置 ──
 
@@ -318,11 +328,107 @@ async def list_archives(
     return list(rows), int(total)
 
 
-async def get_archive(db: AsyncSession, archive_id: uuid.UUID) -> TrainingArchive | None:
+async def get_archive(
+    db: AsyncSession,
+    archive_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+    populate_existing: bool = False,
+) -> TrainingArchive | None:
+    """按 id 取档案。
+
+    for_update=True 加行锁；populate_existing=True 强制用刚查到的行覆盖身份映射
+    里已有的对象——同一会话早先读过、之后别人又改过的场景（行锁排队后重读）
+    不加这个会把缓存里的旧值当最新值。
+    """
     stmt = select(TrainingArchive).where(
         TrainingArchive.id == archive_id, TrainingArchive.is_deleted.is_(False)
     )
+    if for_update:
+        stmt = stmt.with_for_update()
+    if populate_existing:
+        stmt = stmt.execution_options(populate_existing=True)
     return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def count_followup_logs(
+    db: AsyncSession, *, archive_id: uuid.UUID | None, situation: str
+) -> int:
+    """某档案某情形（archive_id 为空＝全局情形）已催过几次。"""
+    conditions: list[ColumnElement[bool]] = [
+        FollowupLog.situation == situation,
+        FollowupLog.is_deleted.is_(False),
+    ]
+    if archive_id is None:
+        conditions.append(FollowupLog.archive_id.is_(None))
+    else:
+        conditions.append(FollowupLog.archive_id == archive_id)
+    stmt = select(func.count()).select_from(FollowupLog).where(*conditions)
+    return int((await db.execute(stmt)).scalar_one())
+
+
+async def latest_followup_log(
+    db: AsyncSession, *, archive_id: uuid.UUID | None, situation: str
+) -> FollowupLog | None:
+    """某档案某情形最近一次催办的留痕；没催过返回 None。"""
+    conditions: list[ColumnElement[bool]] = [
+        FollowupLog.situation == situation,
+        FollowupLog.is_deleted.is_(False),
+    ]
+    if archive_id is None:
+        conditions.append(FollowupLog.archive_id.is_(None))
+    else:
+        conditions.append(FollowupLog.archive_id == archive_id)
+    stmt = (
+        select(FollowupLog)
+        .where(*conditions)
+        .order_by(FollowupLog.reminded_at.desc(), FollowupLog.created_at.desc())
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def oldest_pending_exam_session(db: AsyncSession) -> ExamSession | None:
+    """最早还在等作答的考试场次（全局提醒的锚点用）。"""
+    stmt = (
+        select(ExamSession)
+        .where(
+            ExamSession.status == EXAM_PENDING_ANSWER,
+            ExamSession.is_deleted.is_(False),
+        )
+        .order_by(ExamSession.invited_at, ExamSession.created_at)
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def list_archives_for_followup(
+    db: AsyncSession, *, departments: Sequence[str], statuses: Sequence[str], limit: int
+) -> list[TrainingArchive]:
+    """跟进轮的批次：灰度部门里、总状态归系统管（含停滞中）的未归档档案。
+
+    超出 limit 的本轮扫不到，记 warning 写明差多少（顺手修 5）。
+    """
+    conditions = (
+        TrainingArchive.department.in_(departments),
+        TrainingArchive.overall_status.in_(statuses),
+        TrainingArchive.is_deleted.is_(False),
+    )
+    stmt = (
+        select(TrainingArchive)
+        .where(*conditions)
+        .order_by(TrainingArchive.hire_date.desc(), TrainingArchive.archive_no)
+        .limit(limit)
+    )
+    rows = list((await db.execute(stmt)).scalars().all())
+    if len(rows) >= limit:
+        total = (
+            await db.execute(select(func.count()).select_from(TrainingArchive).where(*conditions))
+        ).scalar_one()
+        logger.warning(
+            "safety 跟进轮档案批次达到上限 %d，还有 %d 份档案本轮没扫到", limit, total - len(rows)
+        )
+    return rows
 
 
 async def list_change_logs(
@@ -879,10 +985,16 @@ async def latest_exam_summaries(db: AsyncSession, archive_id: uuid.UUID) -> dict
 async def get_sign_record(
     db: AsyncSession, archive_id: uuid.UUID, level_code: str, sign_role: str
 ) -> SignRecord | None:
+    """签字点的活行（未作废）；换过人留下的作废旧行不取。
+
+    部分唯一索引保证每个点最多一条活行，不需要排序。要看作废行的
+    （证据、留档）用 list_sign_records，别让本函数带两种语义。
+    """
     stmt = select(SignRecord).where(
         SignRecord.archive_id == archive_id,
         SignRecord.level_code == level_code,
         SignRecord.sign_role == sign_role,
+        SignRecord.status != SIGN_VOIDED,
         SignRecord.is_deleted.is_(False),
     )
     return (await db.execute(stmt)).scalars().first()
@@ -923,12 +1035,20 @@ async def list_sign_records_for_build(
     """建签字行的输入：还没建行的；或已建行但没授权/还没排过卡的。按开启顺序。
 
     建行、授权、排卡三个动作各自推进，重试计数（attempts）共用一个上限。
+    指向已删（或不存在）档案的孤儿记录不进批次——它们永远建不出来，只会占名额。
+    作废行也不进批次：换人留下的旧行若还占着名额，会把授权和新版卡抢走，
+    现任的活行反而排不到卡。
     """
+    existing_archives = select(TrainingArchive.id).where(
+        TrainingArchive.is_deleted.is_(False)
+    )
     stmt = (
         select(SignRecord)
         .where(
             SignRecord.attempts < max_attempts,
+            SignRecord.status != SIGN_VOIDED,
             SignRecord.is_deleted.is_(False),
+            SignRecord.archive_id.in_(existing_archives),
             or_(
                 SignRecord.status == SIGN_ROW_PENDING,
                 and_(
@@ -945,6 +1065,84 @@ async def list_sign_records_for_build(
         .limit(limit)
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_captured_work_cert_records(
+    db: AsyncSession, *, limit: int
+) -> list[SignRecord]:
+    """取证后只读监控的输入：上岗证点已取证、档案还没归档的记录（入档即固定）。
+
+    超出 limit 的本轮盯不到，记 warning 写明差多少（顺手修 5）。
+    """
+    active = select(TrainingArchive.id).where(
+        TrainingArchive.is_deleted.is_(False),
+        TrainingArchive.overall_status != STATUS_ARCHIVED,
+    )
+    conditions = (
+        SignRecord.level_code == SIGN_LEVEL_WORK_CERT,
+        SignRecord.status == SIGN_CAPTURED,
+        SignRecord.bitable_record_id.is_not(None),
+        SignRecord.is_deleted.is_(False),
+        SignRecord.archive_id.in_(active),
+    )
+    stmt = (
+        select(SignRecord)
+        .where(*conditions)
+        .order_by(SignRecord.created_at)
+        .limit(limit)
+    )
+    rows = list((await db.execute(stmt)).scalars().all())
+    if len(rows) >= limit:
+        total = (
+            await db.execute(select(func.count()).select_from(SignRecord).where(*conditions))
+        ).scalar_one()
+        logger.warning(
+            "safety 上岗证盯行清单达到上限 %d，还有 %d 条记录本轮盯不到", limit, total - len(rows)
+        )
+    return rows
+
+
+async def list_archives_awaiting_final(
+    db: AsyncSession, *, limit: int
+) -> list[TrainingArchive]:
+    """待补发终审卡的档案（整改 #2）：总状态「待签上岗证」、名下活行都已取证、
+    且从没排过终审卡。复核遇到飞书读失败被扣发的，下一轮从这里补跑发放；
+    排过终审卡（无论什么状态）的不进来，去重键按张数排，不会多发。
+    """
+    has_live = select(SignRecord.archive_id).where(
+        SignRecord.is_deleted.is_(False),
+        SignRecord.status != SIGN_VOIDED,
+    )
+    uncaptured = select(SignRecord.archive_id).where(
+        SignRecord.is_deleted.is_(False),
+        SignRecord.status != SIGN_VOIDED,
+        SignRecord.status != SIGN_CAPTURED,
+    )
+    final_issued = select(CardDelivery.archive_id).where(
+        CardDelivery.card_type == CARD_FINAL
+    )
+    conditions = (
+        TrainingArchive.is_deleted.is_(False),
+        TrainingArchive.overall_status == STATUS_PENDING_WORK_CERT,
+        TrainingArchive.id.in_(has_live),
+        TrainingArchive.id.not_in(uncaptured),
+        TrainingArchive.id.not_in(final_issued),
+    )
+    stmt = (
+        select(TrainingArchive)
+        .where(*conditions)
+        .order_by(TrainingArchive.created_at)
+        .limit(limit)
+    )
+    rows = list((await db.execute(stmt)).scalars().all())
+    if len(rows) >= limit:
+        total = (
+            await db.execute(select(func.count()).select_from(TrainingArchive).where(*conditions))
+        ).scalar_one()
+        logger.warning(
+            "safety 待补终审卡清单达到上限 %d，还有 %d 份档案本轮补不到", limit, total - len(rows)
+        )
+    return rows
 
 
 async def list_signatures_for_archive_detail(
