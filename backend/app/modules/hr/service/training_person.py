@@ -16,6 +16,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy import ColumnElement, Exists, ScalarSelect, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -243,6 +244,21 @@ def ensure_training_person_in_scope(hr_scope: HrAccessContext, person: TrainingP
         return
     if person.department != hr_scope.department:
         raise ForbiddenException("数据范围限制：仅可访问本部门人员")
+
+
+async def require_training_person(
+    session: AsyncSession, hr_scope: HrAccessContext, employee_number: str,
+) -> TrainingPerson:
+    """按工号取名单上的人并做数据范围校验（培训文档按人取数的统一入口）。
+
+    培训人员名单上没有这个工号 = 培训数据里没有这个人（不回落员工档案）→ 404；
+    不在数据范围内 → 403（口径见 ensure_training_person_in_scope）。
+    """
+    person = await load_training_person(session, employee_number)
+    if person is None:
+        raise HTTPException(status_code=404, detail=f"培训人员名单里没有工号 {employee_number}")
+    ensure_training_person_in_scope(hr_scope, person)
+    return person
 
 
 def roster_scope_condition(hr_scope: HrAccessContext) -> ColumnElement[bool] | None:
