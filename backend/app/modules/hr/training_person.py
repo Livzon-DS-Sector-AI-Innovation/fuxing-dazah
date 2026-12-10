@@ -306,6 +306,26 @@ def _prejob_completed_exists() -> Exists:
     )
 
 
+def _training_candidate_conditions(
+    hr_scope: HrAccessContext, *, include_completed: bool,
+) -> list[ColumnElement[bool]]:
+    """候选人的基础条件：名单上的非离职人员 + 数据范围，默认只要未完成入职培训的。
+
+    候选列表和它的年份选项共用这一份条件——两边的「有哪些人」走散了，选项里就会出现
+    选了却查不出人的年份。
+    """
+    conditions: list[ColumnElement[bool]] = [
+        TrainingRosterProfile.is_deleted.is_(False),
+        or_(TrainingRosterProfile.status != "离职", TrainingRosterProfile.status.is_(None)),
+    ]
+    if not include_completed:
+        conditions.append(~_prejob_completed_exists())
+    scope_cond = roster_scope_condition(hr_scope)
+    if scope_cond is not None:
+        conditions.append(scope_cond)
+    return conditions
+
+
 async def list_training_candidates(
     session: AsyncSession,
     *,
@@ -322,10 +342,7 @@ async def list_training_candidates(
     """
     stmt = select(
         TrainingRosterProfile, _prejob_completed_exists().label("prejob_completed")
-    ).where(
-        TrainingRosterProfile.is_deleted.is_(False),
-        or_(TrainingRosterProfile.status != "离职", TrainingRosterProfile.status.is_(None)),
-    )
+    ).where(*_training_candidate_conditions(hr_scope, include_completed=include_completed))
     if year:
         # 年份命中入职年份或最近异动年份：按异动年份重训的老员工（hire_date 在往年）
         # 也能进入默认「当年」视图
@@ -339,11 +356,6 @@ async def list_training_candidates(
             TrainingRosterProfile.name.ilike(like),
             TrainingRosterProfile.employee_number.ilike(like),
         ))
-    if not include_completed:
-        stmt = stmt.where(~_prejob_completed_exists())
-    scope_cond = roster_scope_condition(hr_scope)
-    if scope_cond is not None:
-        stmt = stmt.where(scope_cond)
     # 最近活动时间（入职或最近异动，取较晚者）倒序：当年异动的老员工不沉底
     last_activity = func.greatest(
         TrainingRosterProfile.hire_date,
@@ -385,3 +397,25 @@ async def list_training_candidates(
                     "reason": t.reason,
                 })
     return candidates, transfer_map
+
+
+async def list_training_candidate_years(
+    session: AsyncSession,
+    *,
+    hr_scope: HrAccessContext,
+    include_completed: bool = False,
+) -> list[int]:
+    """候选人的年份选项（降序）：入职年份 ∪ 最近异动年份，与年份筛选同一口径、同一批人。
+
+    不看关键字和年份筛选本身——否则选了年份之后，选项就只剩被选中的那一个。
+    """
+    rows = (await session.execute(
+        select(TrainingRosterProfile.hire_date, _last_transfer_date_sq())
+        .where(*_training_candidate_conditions(hr_scope, include_completed=include_completed))
+    )).all()
+    years: set[int] = set()
+    for hire_date, last_transfer in rows:
+        for value in (hire_date, last_transfer):
+            if value:
+                years.add(value.year)
+    return sorted(years, reverse=True)

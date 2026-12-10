@@ -95,12 +95,13 @@ export async function exportEmployees(params?: EmployeeFilterParams): Promise<{ 
 }
 
 /** 试用期延期记录 */
-/** 入职培训下拉候选：与入职台账列表同源（员工档案 + 在职）；已完成入职培训的默认不返回 */
+/** 入职培训下拉候选：与入职台账列表同源（员工档案 + 在职）；已完成入职培训的默认不返回。
+ *  meta.years 是年份筛选的选项（入职年份 ∪ 最近异动年份），与候选人同一批人、同一个数据范围 */
 export async function fetchTrainingCandidates(params?: {
   keyword?: string
   year?: number
   includeCompleted?: boolean
-}): Promise<{ data: TrainingCandidate[] }> {
+}): Promise<{ data: TrainingCandidate[]; meta?: { years?: number[] } }> {
   const qs = buildQueryString({ ...params, include_completed: params?.includeCompleted })
   return fetchHrApi(`/hr/employees/training-candidates${qs}`, { errorMessage: '加载失败' })
 }
