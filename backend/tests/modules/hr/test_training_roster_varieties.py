@@ -5,16 +5,13 @@
 已删除的人不贡献选项、范围受限的培训管理员拿到的也是全厂品种、选中「——」/ 清空都存得对。
 """
 
-from collections.abc import Awaitable, Callable
-from contextlib import AbstractContextManager
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
-from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.deps import get_hr_scope
 from app.modules.hr.employee_sync.roster_varieties import (
     roster_variety_options,
     split_varieties,
@@ -22,6 +19,7 @@ from app.modules.hr.employee_sync.roster_varieties import (
 from app.modules.hr.models import TrainingRosterProfile
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.support import as_role, scoped_override
 
 _EDIT_OPTIONS = "/api/v1/hr/employee-sync/training-roster/edit-options"
 _ROSTER = "/api/v1/hr/employee-sync/training-roster"
@@ -38,28 +36,6 @@ async def _add(db_session: AsyncSession, **overrides: object) -> TrainingRosterP
     db_session.add(profile)
     await db_session.flush()
     return profile
-
-
-def _scoped(test_user: User, departments: frozenset[str]) -> Callable[[], Awaitable[HrAccessContext]]:
-    """把当前用户的数据范围限成这几个部门。"""
-    async def _override() -> HrAccessContext:
-        return HrAccessContext(
-            user=test_user,
-            data_scope="department",
-            department=next(iter(departments)) if departments else None,
-            employee_number=test_user.employee_no,
-            scoped_departments=departments,
-        )
-    return _override
-
-
-def _as_role(perms: set[str]) -> AbstractContextManager[MagicMock | AsyncMock]:
-    """把当前用户临时换成只有这些权限码的角色（with 内生效）。"""
-
-    async def _perms(user_id: str, db: object) -> set[str]:
-        return set(perms)
-
-    return patch("app.platform.permission.deps.get_user_permissions", new=_perms)
 
 
 # ─── 收敛口径 ───
@@ -146,15 +122,15 @@ async def test_edit_options_carry_varieties_for_scoped_training_admin(
     await _add(db_session, department=other, variety=outside)
 
     # 只读的培训角色不编辑名单，拿不到这份选项
-    with _as_role({"hr:training:read"}):
+    with as_role({"hr:training:read"}):
         res = await client.get(_EDIT_OPTIONS)
     assert res.status_code == 403, res.text
 
     # 换数据范围前记下夹具的默认覆盖，用完赋回去：弹掉的话后面的请求会走真的 get_hr_scope
     default_scope = app.dependency_overrides[get_hr_scope]
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({own}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({own}))
     try:
-        with _as_role({"hr:training:manage"}):
+        with as_role({"hr:training:manage"}):
             res = await client.get(_EDIT_OPTIONS)
         assert res.status_code == 200, res.text
         data = res.json()["data"]

@@ -74,7 +74,11 @@ from app.modules.hr.factory_training_service import (
     sync_dept_records,
     write_ledgers_for_record,
 )
-from app.modules.hr.models import FactoryTrainingBatch, FactoryTrainingDeptRecord, QuestionBank
+from app.modules.hr.models import (
+    FactoryTrainingBatch,
+    FactoryTrainingDeptRecord,
+    QuestionBank,
+)
 from app.modules.hr.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
@@ -699,7 +703,7 @@ async def get_batch_question_pool(
     batch_id: str,
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
-):
+) -> JSONResponse:
     """二级转训选题的题目池（12-10 用户口径：二级只能选一级培训生成的题库）：
 
     - 批次上存的那套题（一级材料印的就是它）；
@@ -718,15 +722,15 @@ async def get_batch_question_pool(
         )
     ).scalars().all()
     for row in rows:
-        q = normalize_question({
+        bank_question = normalize_question({
             "question": row.question,
             "answer": row.answer or "",
             "score": row.score,
             "source": row.source or "题库",
             "file_no": row.file_no,
         })
-        if q:
-            pool.setdefault(question_text(q), q)
+        if bank_question:
+            pool.setdefault(question_text(bank_question), bank_question)
     return success_response(data={
         "subject": batch.subject,
         "questions": list(pool.values()),
@@ -820,7 +824,7 @@ async def set_record_questions(
     payload: RecordQuestionsBody,
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
-):
+) -> JSONResponse:
     """二级转训的考核题目按部门存：这个部门自己选过用自己的，没选过用批次（一级）那套。
 
     questions 传列表 = 存这套（空列表 = 明确清空，问答考题区空白手写、笔试不出试卷）；

@@ -22,9 +22,9 @@ DEFAULT_SCORE = 10
 
 
 def normalize_score_lines(
-    full_score: int, excellent_line: int | None, pass_line: int | None
+    full_score: int | None, excellent_line: int | None, pass_line: int | None
 ) -> tuple[int, int]:
-    """把优秀/合格线收敛到 [1, 满分] 且合格线 < 优秀线（口径同 api._normalize_qa_lines）。
+    """把优秀/合格线收敛到 [1, 满分] 且合格线 < 优秀线（口径同考核矩阵的随机赋分）。
 
     题目分值之和可能不足 100（如 4 题 × 10 分），默认 90/80 会造成
     「全对也不合格」，随机赋分还会因优秀线高于满分直接出不了优秀。

@@ -10,9 +10,12 @@
 
 import zipfile
 from io import BytesIO
+from typing import Any
 
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr.models import TrainingRosterProfile
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_level1_assessment import (
     _ANSWER_KEY,
@@ -34,8 +37,8 @@ _QA_RECORD = "问答实操记录表.docx"
 
 
 async def _registered_level2(
-    db_session: AsyncSession, client, *, method: str = "问答",
-) -> tuple[str, dict, object, object, str]:
+    db_session: AsyncSession, client: AsyncClient, *, method: str = "问答",
+) -> tuple[str, dict[str, Any], TrainingRosterProfile, TrainingRosterProfile, str]:
     """建一场带考核方式的厂级培训并登记一个部门的二级转训。
 
     返回 (批次 ID, 二级记录 dict, 转训人, 参训人, 培训主题)。
@@ -65,16 +68,21 @@ async def _registered_level2(
     return batch_id, record, trainer, member, subject
 
 
-async def _save_record_questions(client, batch_id: str, record_id: str, payload: dict) -> dict:
+async def _save_record_questions(
+    client: AsyncClient, batch_id: str, record_id: str, payload: dict[str, Any],
+) -> dict[str, Any]:
     """保存一个部门的考核题目，返回批次详情（含各部门 records）。"""
     res = await client.put(
         f"{_BATCHES}/{batch_id}/records/{record_id}/questions", json=payload,
     )
     assert res.status_code == 200, res.text
-    return res.json()["data"]
+    data: dict[str, Any] = res.json()["data"]
+    return data
 
 
-async def _record_materials(client, batch_id: str, record_id: str) -> dict[str, bytes]:
+async def _record_materials(
+    client: AsyncClient, batch_id: str, record_id: str,
+) -> dict[str, bytes]:
     """生成单个部门的二级转训材料，返回 {zip 内文件名: docx 字节}。"""
     res = await client.post(f"{_BATCHES}/{batch_id}/records/{record_id}/materials")
     assert res.status_code == 200, res.text
@@ -85,7 +93,7 @@ async def _record_materials(client, batch_id: str, record_id: str) -> dict[str, 
 class TestRecordQuestionsEndpoint:
     """按部门选题接口：存自己那套、不传（null）回到跟随批次、空列表明确清空。"""
 
-    async def test_save_own_reset_and_clear(self, db_session: AsyncSession, client):
+    async def test_save_own_reset_and_clear(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """部门选题存到自己名下；不传 questions 回到用批次那套；空列表=明确清空。
 
         三种状态的返回都要带 records（批次级返回约定），且记录里的题目与操作对应。
@@ -114,15 +122,15 @@ class TestRecordQuestionsEndpoint:
         assert saved["assessment_questions"] == []
 
     async def test_own_questions_do_not_touch_batch_set(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """给部门存题不动批次（一级）那套题：两套互不影响。"""
         batch_id, record, _trainer, _member, _subject = await _registered_level2(
             db_session, client
         )
         res = await client.put(f"{_BATCHES}/{batch_id}/questions", json={"questions": _QA_QUESTIONS})
         assert res.status_code == 200, res.text
-        own = [{"question": f"部门专属题{_rand()}", "answer": "答案", "score": 10}]
+        own: list[dict[str, Any]] = [{"question": f"部门专属题{_rand()}", "answer": "答案", "score": 10}]
         data = await _save_record_questions(client, batch_id, record["id"], {"questions": own})
         assert len(next(
             r for r in data["records"] if r["id"] == record["id"]
@@ -134,8 +142,8 @@ class TestLevel2AssessmentMaterials:
     """二级转训材料按考核方式出考核材料，题目按部门走（默认批次那套）。"""
 
     async def test_qa_materials_follow_batch_questions_by_default(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """考核方式是问答、部门没自己选题：多出一份问答实操记录表，印批次（一级）那套题。
 
         记录表按二级口径填：培训对象=「部门全体员工」（跟一级材料同一写法）、授课人=转训人、
@@ -160,15 +168,15 @@ class TestLevel2AssessmentMaterials:
         assert subject in sheet  # 培训内容=批次主题
 
     async def test_own_questions_override_batch_set_in_materials(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """部门自己选了题：记录表印自己那套，不再印批次那套。"""
         batch_id, record, _trainer, _member, _subject = await _registered_level2(
             db_session, client
         )
         res = await client.put(f"{_BATCHES}/{batch_id}/questions", json={"questions": _QA_QUESTIONS})
         assert res.status_code == 200, res.text
-        own = [{"question": f"部门专属题{_rand()}", "answer": "自己那套答案", "score": 10}]
+        own: list[dict[str, Any]] = [{"question": f"部门专属题{_rand()}", "answer": "自己那套答案", "score": 10}]
         await _save_record_questions(client, batch_id, record["id"], {"questions": own})
 
         files = await _record_materials(client, batch_id, record["id"])
@@ -178,15 +186,15 @@ class TestLevel2AssessmentMaterials:
             assert q["question"] not in sheet
 
     async def test_reset_back_to_batch_questions_in_materials(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """部门改回跟随批次（不传 questions）后：记录表重新印批次那套题。"""
         batch_id, record, _trainer, _member, _subject = await _registered_level2(
             db_session, client
         )
         res = await client.put(f"{_BATCHES}/{batch_id}/questions", json={"questions": _QA_QUESTIONS})
         assert res.status_code == 200, res.text
-        own = [{"question": f"部门专属题{_rand()}", "answer": "答案", "score": 10}]
+        own: list[dict[str, Any]] = [{"question": f"部门专属题{_rand()}", "answer": "答案", "score": 10}]
         await _save_record_questions(client, batch_id, record["id"], {"questions": own})
         await _save_record_questions(client, batch_id, record["id"], {})
 
@@ -197,8 +205,8 @@ class TestLevel2AssessmentMaterials:
         assert own[0]["question"] not in sheet
 
     async def test_cleared_record_questions_print_blank_rows(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """部门明确清空了题目：记录表照出、考题区没有题目（留空白行手写），其余三份不受影响。"""
         batch_id, record, _trainer, _member, _subject = await _registered_level2(
             db_session, client
@@ -214,8 +222,8 @@ class TestLevel2AssessmentMaterials:
             assert q["question"] not in sheet
 
     async def test_qa_materials_without_any_questions_still_generated(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """问答、批次和部门都没题：记录表照出（考题区空白手写），一级口径同款。"""
         batch_id, record, _trainer, _member, _subject = await _registered_level2(
             db_session, client
@@ -224,8 +232,8 @@ class TestLevel2AssessmentMaterials:
         assert sorted(files) == sorted([*_COMMON, _QA_RECORD])
 
     async def test_written_exam_materials_use_batch_questions(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """考核方式是笔试：二级材料多出试卷和参考答案，题目取批次那套（部门没自选）。"""
         batch_id, record, _trainer, _member, subject = await _registered_level2(
             db_session, client, method="笔试",
@@ -244,8 +252,8 @@ class TestLevel2AssessmentMaterials:
         assert "参考答案" in key
 
     async def test_written_exam_without_questions_omits_paper(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """笔试但没有任何题目：不出试卷（空白卷没法印），其余三份照出。"""
         batch_id, record, _trainer, _member, _subject = await _registered_level2(
             db_session, client, method="笔试",
@@ -254,8 +262,8 @@ class TestLevel2AssessmentMaterials:
         assert sorted(files) == sorted(_COMMON)
 
     async def test_batch_override_no_assessment_method_omits_assessment_docs(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """这场培训实际不出考核材料（批次上改成空串）：二级材料也不出，即使计划填了问答。"""
         batch_id, record, _trainer, _member, _subject = await _registered_level2(
             db_session, client, method="问答",
@@ -266,8 +274,8 @@ class TestLevel2AssessmentMaterials:
         assert sorted(files) == sorted(_COMMON)
 
     async def test_batch_pack_includes_assessment_docs_per_department(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """打包全部二级转训材料：每个已登记部门的文件夹里也带各自的考核材料。"""
         batch_id, record, _trainer, _member, _subject = await _registered_level2(
             db_session, client
@@ -292,8 +300,8 @@ class TestQuestionPool:
     """
 
     async def test_pool_is_batch_set_plus_bank_rows_of_this_subject(
-        self, db_session: AsyncSession, client
-    ):
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
         """批次题 + 同主题题库题都在池里；其他主题的题不进池；重复题以批次那套为准。"""
         from app.modules.hr.models import QuestionBank
 
@@ -322,7 +330,7 @@ class TestQuestionPool:
         assert dup["answer"] == _QA_QUESTIONS[0]["answer"]
         assert dup["score"] == 10
 
-    async def test_pool_empty_when_nothing_generated(self, db_session: AsyncSession, client):
+    async def test_pool_empty_when_nothing_generated(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """一级还没生成任何题（批次没存、题库没归档）：池是空的，弹窗里会提示先去一级设置。"""
         batch_id, _record, _trainer, _member, subject = await _registered_level2(
             db_session, client

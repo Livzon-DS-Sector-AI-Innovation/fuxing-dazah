@@ -13,17 +13,17 @@
 共享开发库里有真实名单，人员、部门、品种、分类名全部用随机值隔离，断言只围绕自己造的数据。
 """
 
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
-from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.deps import get_hr_scope
 from app.modules.hr.models import (
     Employee,
     EmployeeClassification,
@@ -35,6 +35,7 @@ from app.modules.hr.models import (
 )
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.support import as_role, scoped_override
 
 _HR = "/api/v1/hr"
 _VARIETIES = f"{_HR}/employee-varieties"
@@ -43,30 +44,6 @@ _CANDIDATES = f"{_HR}/employees/training-candidates"
 
 # 培训管理员该有的样子：只有培训类权限
 _TRAINING_ROLE = frozenset({"hr:training:read", "hr:training:manage", "hr:trainer:read"})
-
-
-def _as_role(perms: set[str]) -> AbstractContextManager[MagicMock | AsyncMock]:
-    """把当前用户临时换成只有这些权限码的角色（with 内生效）。"""
-
-    async def _perms(user_id: str, db: object) -> set[str]:
-        return set(perms)
-
-    return patch("app.platform.permission.deps.get_user_permissions", new=_perms)
-
-
-def _scoped(test_user: User, departments: frozenset[str]) -> Callable[[], Awaitable[HrAccessContext]]:
-    """把当前用户的数据范围限成这几个部门。"""
-
-    async def _override() -> HrAccessContext:
-        return HrAccessContext(
-            user=test_user,
-            data_scope="department",
-            department=next(iter(departments)),
-            employee_number=test_user.employee_no,
-            scoped_departments=departments,
-        )
-
-    return _override
 
 
 @contextmanager
@@ -140,7 +117,7 @@ async def test_training_role_loads_varieties_and_classifications_without_profile
     ))
     await db_session.flush()
 
-    with _as_role(set(_TRAINING_ROLE)):
+    with as_role(set(_TRAINING_ROLE)):
         res = await client.get(_VARIETIES, params={"department": department})
         assert res.status_code == 200, res.text
         assert variety in res.json()["data"]
@@ -168,7 +145,7 @@ async def test_department_scoped_training_role_passes_scope_check_on_these_reads
     await db_session.flush()
     test_user.department = _rand("本部门")
 
-    with _as_role({"hr:training:read"}), _real_scope(test_user):
+    with as_role({"hr:training:read"}), _real_scope(test_user):
         res = await client.get(_CLASSIFICATIONS)
         assert res.status_code == 200, res.text
         assert class_name in [c["name"] for c in res.json()["data"]]
@@ -204,8 +181,8 @@ async def test_training_candidates_carry_year_options(
     await _add_person(db_session, department=other, hire_date=date(2010, 1, 1))
     await db_session.flush()
 
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({own}))
-    with _as_role({"hr:training:read"}):
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({own}))
+    with as_role({"hr:training:read"}):
         res = await client.get(_CANDIDATES)
         assert res.status_code == 200, res.text
         assert res.json()["meta"]["years"] == [2024, 2019, 2015]
@@ -235,12 +212,12 @@ async def test_variety_and_classification_reads_still_need_profile_or_training_p
     db_session.add(EmployeeClassification(name=class_name, created_by=test_user.name))
     await db_session.flush()
 
-    with _as_role({"hr:trainer:read"}):
+    with as_role({"hr:trainer:read"}):
         for url in (_VARIETIES, _CLASSIFICATIONS):
             res = await client.get(url, params={"department": "任意"})
             assert res.status_code == 403, f"{url} → {res.text[:200]}"
 
-    with _as_role({"hr:profile:read"}):
+    with as_role({"hr:profile:read"}):
         res = await client.get(_CLASSIFICATIONS)
         assert res.status_code == 200, res.text
         assert class_name in [c["name"] for c in res.json()["data"]]
@@ -286,7 +263,7 @@ async def test_training_role_cannot_read_or_write_personnel_management(
 ) -> None:
     """测试目标：只勾培训权限的角色，「人员管理」各页面的读接口和写接口一律 403——
     屏蔽是接口层面的，不靠菜单里看不见；知道地址直接调也拿不到员工档案、合同、离职、入职的数据。"""
-    with _as_role(set(_TRAINING_ROLE)):
+    with as_role(set(_TRAINING_ROLE)):
         for method, url in _PERSONNEL_PAGES:
             res = await client.request(method, url, json={})
             assert res.status_code == 403, f"{method} {url} → {res.status_code} {res.text[:200]}"
@@ -355,7 +332,7 @@ async def test_training_role_can_tag_roster_person_in_scope(
     await db_session.flush()
 
     tag = _rand("培训分类")
-    with _as_role({"hr:training:manage"}), _real_scope_by_resource(
+    with as_role({"hr:training:manage"}), _real_scope_by_resource(
         test_user, {"training": "department", "profile": "self_only"},
     ):
         for person in (person_own, person_granted, person_all):
@@ -383,7 +360,7 @@ async def test_profile_role_keeps_tagging_own_department(
     _, person_other = await _add_person(db_session, department=other, hire_date=date(2024, 3, 1))
 
     tag = _rand("档案分类")
-    with _as_role({"hr:profile:update"}), _real_scope_by_resource(
+    with as_role({"hr:profile:update"}), _real_scope_by_resource(
         test_user, {"profile": "department", "training": "self_only"},
     ):
         res = await client.post(f"{_HR}/employee-tags", json={
@@ -412,7 +389,7 @@ async def test_grant_without_profile_content_does_not_unlock_tagging(
     ))
     await db_session.flush()
 
-    with _as_role({"hr:training:manage"}), _real_scope_by_resource(
+    with as_role({"hr:training:manage"}), _real_scope_by_resource(
         test_user, {"training": "department", "profile": "self_only"},
     ):
         res = await client.post(f"{_HR}/employee-tags", json={

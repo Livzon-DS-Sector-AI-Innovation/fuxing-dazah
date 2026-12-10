@@ -6,12 +6,9 @@
 与列表同口径。
 """
 
-from collections.abc import Awaitable, Callable
-from contextlib import AbstractContextManager
 from datetime import date
 from io import BytesIO
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from httpx import AsyncClient
 from openpyxl import load_workbook
@@ -19,7 +16,7 @@ from sqlalchemy import null
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.main import app
-from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.deps import get_hr_scope
 from app.modules.hr.employee_sync.config import ROSTER_WORK_STATUSES
 from app.modules.hr.employee_sync.report_level import (
     LEVEL_DIRECTOR,
@@ -36,6 +33,7 @@ from app.modules.hr.employee_sync.roster_filters import (
 from app.modules.hr.models import TrainingRosterProfile
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.support import as_role, scoped_override
 
 _LIST = "/api/v1/hr/employee-sync/training-roster"
 _OPTIONS = "/api/v1/hr/employee-sync/training-roster/filter-options"
@@ -68,29 +66,6 @@ async def _options(client: AsyncClient) -> dict[str, list[str]]:
     res = await client.get(_OPTIONS)
     assert res.status_code == 200, res.text
     return cast("dict[str, list[str]]", res.json()["data"])
-
-
-def _scoped(
-    test_user: User, departments: frozenset[str],
-) -> Callable[[], Awaitable[HrAccessContext]]:
-    async def _override() -> HrAccessContext:
-        return HrAccessContext(
-            user=test_user,
-            data_scope="department",
-            department=next(iter(departments)) if departments else None,
-            employee_number=test_user.employee_no,
-            scoped_departments=departments,
-        )
-    return _override
-
-
-def _as_role(perms: set[str]) -> AbstractContextManager[MagicMock | AsyncMock]:
-    """把当前用户临时换成只有这些权限码的角色（with 内生效）。"""
-
-    async def _perms(user_id: str, db: object) -> set[str]:
-        return set(perms)
-
-    return patch("app.platform.permission.deps.get_user_permissions", new=_perms)
 
 
 # ─── 筛选参数 ───
@@ -352,7 +327,7 @@ async def test_filters_and_options_respect_data_scope(
     await _add(db_session, other, position=outside_position, actual_department=other)
     cross = await _add(db_session, other, position=f"跨部门岗{_rand()}", actual_department=mine)
 
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({mine}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({mine}))
     try:
         options = (await _options(client))["position"]
         assert inside_position in options
@@ -373,12 +348,12 @@ async def test_options_need_no_permission_beyond_viewing_the_roster(
 ) -> None:
     """测试目标：筛选选项接口与名单列表同一个门禁——纯培训角色（只有培训查看权限、没有
     组织架构 / 培训管理权限）能打开名单就能取到选项；一点 HR 权限都没有的人 403。"""
-    with _as_role({"hr:training:read"}):
+    with as_role({"hr:training:read"}):
         options = await client.get(_OPTIONS)
         assert options.status_code == 200, options.text
         listed = await client.get(_LIST, params={"position": "操作工"})
         assert listed.status_code == 200, listed.text
-    with _as_role({"qa:batch:read"}):
+    with as_role({"qa:batch:read"}):
         denied = await client.get(_OPTIONS)
     assert denied.status_code == 403, denied.text
 

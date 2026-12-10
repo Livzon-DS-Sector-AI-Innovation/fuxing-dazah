@@ -453,7 +453,7 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 分类清单的读也放开给培训查看：清单挂在培训人员名单页上（胶囊配色 / 可勾选项 / 分类人员），
     # 与上面的写操作同一口径——以前写得进去却读不出来，只能靠勾档案读权限绕。清单按创建人隔离，
     # 数据范围在这里用不上
-    (r"/employee-classifications", {"GET": ("hr:profile:read", "hr:training:read"),  # type: ignore[dict-item]
+    (r"/employee-classifications", {"GET": ("hr:profile:read", "hr:training:read"),
                                     "POST": ("hr:profile:update", "hr:training:manage"),
                                     "PUT": ("hr:profile:update", "hr:training:manage"),
                                     "DELETE": ("hr:profile:update", "hr:training:manage")}),
@@ -585,7 +585,7 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 培训通知的品种筛选：读的是培训人员名单，培训查看即可——纯培训角色不必为了这一个接口
     # 去勾「查看员工档案」（勾了侧边栏就会亮出整个「人员管理」）。数据范围按首个权限码的资源算，
     # 这个接口本身不按部门收敛，范围用不上
-    (r"/employee-varieties", {"GET": ("hr:profile:read", "hr:training:read")}),  # type: ignore[dict-item]
+    (r"/employee-varieties", {"GET": ("hr:profile:read", "hr:training:read")}),
     # 培训管理员查询（培训域辅助接口）
     (r"/training-admins", "hr:training:read"),
     # SOP 培训记录（培训域；具体子路径在通用条目之前）

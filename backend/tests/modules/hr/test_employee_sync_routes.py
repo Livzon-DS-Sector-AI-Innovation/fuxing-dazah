@@ -3,9 +3,8 @@
 bitable 飞书调用与 Redis 锁全部 monkeypatch（与 test_employee_sync.py 同策略）。
 """
 
-from contextlib import AbstractContextManager
 from datetime import date
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +20,7 @@ from app.modules.hr.employee_sync.service import (
 from app.modules.hr.models import TrainingRosterProfile
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
-from tests.modules.hr.support import scoped_override
+from tests.modules.hr.support import as_role, scoped_override
 
 
 async def _write_ready_config(db_session: AsyncSession) -> None:
@@ -295,25 +294,16 @@ async def test_update_roster_entry_rejects_clearing_required_fields(
 _EDIT_OPTIONS = "/api/v1/hr/employee-sync/training-roster/edit-options"
 
 
-def _as_role(perms: set[str]) -> AbstractContextManager[MagicMock | AsyncMock]:
-    """把当前用户临时换成只有这些权限码的角色（with 内生效）。"""
-
-    async def _perms(user_id: str, db: object) -> set[str]:
-        return set(perms)
-
-    return patch("app.platform.permission.deps.get_user_permissions", new=_perms)
-
-
 async def test_roster_edit_options_need_only_training_manage(client: AsyncClient) -> None:
     """测试目标：名单编辑的部门 / 职位选项只认培训管理权限。培训管理员角色通常没有组织架构、
     职位读权限，以前编辑弹窗的两个下拉调的是那两个接口，纯培训角色 403、下拉是空的；
     只读的培训角色不编辑名单，拿不到这份选项。"""
-    with _as_role({"hr:training:manage"}):
+    with as_role({"hr:training:manage"}):
         res = await client.get(_EDIT_OPTIONS)
     assert res.status_code == 200, res.text
     assert {"departments", "positions"} <= set(res.json()["data"])
 
-    with _as_role({"hr:training:read"}):
+    with as_role({"hr:training:read"}):
         res = await client.get(_EDIT_OPTIONS)
     assert res.status_code == 403, res.text
 
@@ -342,10 +332,10 @@ async def test_roster_edit_options_not_filtered_by_data_scope(
     ) -> str:
         return "department"
 
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({own}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({own}))
     try:
         with (
-            _as_role({"hr:training:manage", "hr:org:read", "hr:position:read"}),
+            as_role({"hr:training:manage", "hr:org:read", "hr:position:read"}),
             patch(
                 "app.platform.permission.repository.PermissionRepository"
                 ".get_effective_data_scope",
@@ -380,7 +370,7 @@ async def test_scoped_admin_moves_person_to_other_department(
     profile = await _add_roster(db_session, own)
     url = f"/api/v1/hr/employee-sync/training-roster/{profile.employee_number}"
 
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({own}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({own}))
     try:
         moved = await client.put(url, json={"department": other, "position": "范围外岗"})
         assert moved.status_code == 200, moved.text
@@ -412,7 +402,7 @@ async def test_roster_edit_ignores_name_and_actual_department(
 
     # 用完换回夹具默认的全量范围（不能直接 pop：真 get_hr_scope 要自己解析登录人）
     full_scope = app.dependency_overrides[get_hr_scope]
-    app.dependency_overrides[get_hr_scope] = _scoped(test_user, frozenset({own}))
+    app.dependency_overrides[get_hr_scope] = scoped_override(test_user, frozenset({own}))
     try:
         # 姓名、实际部门传了被忽略：200，同笔其它字段照常保存
         moved = await client.put(url, json={

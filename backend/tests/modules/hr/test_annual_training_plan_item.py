@@ -5,6 +5,7 @@
 """
 
 import uuid
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
@@ -191,10 +192,10 @@ async def test_api_batch_update_plan_items(client: AsyncClient) -> None:
 # ═══════════════════════════════════════════════════════════════
 
 async def _make_plan_and_item(
-    client,
+    client: AsyncClient,
     *,
     tag: str,
-    item_data: dict,
+    item_data: dict[str, Any],
 ) -> tuple[str, str]:
     """经 API 建一个计划 + 一条明细，返回 (plan_id, item_id)。"""
     plan_resp = await client.post("/api/v1/hr/annual-training-plans", json={
@@ -210,7 +211,7 @@ async def _make_plan_and_item(
 
 
 @pytest.mark.asyncio
-async def test_api_update_plan_item(client):
+async def test_api_update_plan_item(client: AsyncClient) -> None:
     """PUT 修改单条明细只改目标条目：改完列表仍是一条、内容是改后的。"""
     plan_id, item_id = await _make_plan_and_item(client, tag="APIEDIT", item_data={
         "month": "2026-03", "content_and_textbook": "GMP基础知识", "duration_hours": 2,
@@ -238,7 +239,7 @@ async def test_api_update_plan_item(client):
 
 
 @pytest.mark.asyncio
-async def test_api_update_plan_item_clears_fields_with_null(client):
+async def test_api_update_plan_item_clears_fields_with_null(client: AsyncClient) -> None:
     """编辑弹窗整行回传、清空的字段显式传 null：后端清空该字段，没回传的字段不动。"""
     plan_id, item_id = await _make_plan_and_item(client, tag="APICLEAR", item_data={
         "content_and_textbook": "安全操作规范", "training_method": "面授",
@@ -261,7 +262,7 @@ async def test_api_update_plan_item_clears_fields_with_null(client):
 
 
 @pytest.mark.asyncio
-async def test_api_update_plan_item_not_found(client):
+async def test_api_update_plan_item_not_found(client: AsyncClient) -> None:
     """改不存在的明细、或明细不属于这个计划 → 404，且不误建新明细。"""
     plan_id, item_id = await _make_plan_and_item(client, tag="APIEDIT404", item_data={
         "content_and_textbook": "设备维护保养",
@@ -291,7 +292,7 @@ async def test_api_update_plan_item_not_found(client):
 
 
 @pytest.mark.asyncio
-async def test_api_update_plan_item_bad_confirm_date(client):
+async def test_api_update_plan_item_bad_confirm_date(client: AsyncClient) -> None:
     """实施日期不是合法日期 → 400，明细保持原值。"""
     plan_id, item_id = await _make_plan_and_item(client, tag="APIEDITBAD", item_data={
         "content_and_textbook": "安全操作规范", "confirm_date": "2026-05-20",
@@ -308,7 +309,7 @@ async def test_api_update_plan_item_bad_confirm_date(client):
 
 
 @pytest.mark.asyncio
-async def test_api_update_plan_item_batch_route_not_swallowed(client):
+async def test_api_update_plan_item_batch_route_not_swallowed(client: AsyncClient) -> None:
     """回归：新加的 PUT items/{item_id} 不吞 items/batch（路径参数路由吞子路径）。
 
     该路由若声明在 batch 之前，「batch」解析不了 UUID 会直接 422。

@@ -916,6 +916,7 @@ class TestRosterActualDepartmentMirror:
 
         repo = EmployeeRepository(db_session)
         employee = await repo.get_by_employee_number(number)
+        assert employee is not None, "刚造的员工档案应当查得到"
         await EmployeeService(db_session).update_employee(
             employee.id, EmployeeUpdate(department="调入部门"),
         )

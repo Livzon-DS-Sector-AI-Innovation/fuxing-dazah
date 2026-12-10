@@ -1,6 +1,7 @@
 """数据管理「测试数据分类」接口测试。"""
 
 from datetime import date
+from typing import Any
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,16 +35,19 @@ class TestTestDataCategory:
 
 
 class TestEmailLogsTable:
-    async def test_email_logs_listed_and_clearable(self, client: AsyncClient, db_session: AsyncSession):
+    async def test_email_logs_listed_and_clearable(
+        self, client: AsyncClient, db_session: AsyncSession,
+    ) -> None:
         """邮件通知记录表在数据管理里可见、可勾选清空；系统设置与岗位表仍然不开放。"""
         tables_url = "/api/v1/hr/data-management/tables"
 
-        async def fetch_tables() -> list[dict]:
+        async def fetch_tables() -> list[dict[str, Any]]:
             r = await client.get(tables_url)
             assert r.status_code == 200, r.text
-            return r.json()["data"]
+            tables: list[dict[str, Any]] = r.json()["data"]
+            return tables
 
-        def email_logs_row(tables: list[dict]) -> dict | None:
+        def email_logs_row(tables: list[dict[str, Any]]) -> dict[str, Any] | None:
             return next((t for t in tables if t["table"] == "email_logs"), None)
 
         before = email_logs_row(await fetch_tables())
@@ -56,12 +60,15 @@ class TestEmailLogsTable:
         ])
         await db_session.flush()
         after_seed = email_logs_row(await fetch_tables())
+        assert after_seed is not None
         assert after_seed["count"] == before["count"] + 2
 
         r = await client.post("/api/v1/hr/data-management/clear", json=["email_logs"])
         assert r.status_code == 200, r.text
         assert r.json()["data"]["cleared"] == ["email_logs"]
-        assert email_logs_row(await fetch_tables())["count"] == 0
+        cleared = email_logs_row(await fetch_tables())
+        assert cleared is not None
+        assert cleared["count"] == 0
 
         # 放开邮件通知记录不影响原来的排除项
         names = {t["table"] for t in await fetch_tables()}
