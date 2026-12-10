@@ -7,7 +7,6 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.service.department import DepartmentService
 from app.modules.hr.service.employee import EmployeeService
 from app.modules.hr.service.records import (
@@ -19,8 +18,6 @@ from app.modules.hr.service.training import TrainingLedgerService
 
 if TYPE_CHECKING:
     from openpyxl import Workbook
-
-    from app.modules.hr.service.training_person import TrainingPerson
 
 
 def get_employee_service(session: AsyncSession = Depends(get_db)) -> EmployeeService:
@@ -62,12 +59,3 @@ def _xlsx_response(wb: "Workbook", filename: str) -> StreamingResponse:
     from app.modules.hr.xlsx_utils import xlsx_response
 
     return xlsx_response(wb, filename)
-
-
-async def _require_training_person(
-    session: AsyncSession, hr_scope: HrAccessContext, employee_number: str,
-) -> "TrainingPerson":
-    """兼容旧名的薄转发：取人与数据范围校验的实现见 service.training_person.require_training_person。"""
-    from app.modules.hr.service.training_person import require_training_person
-
-    return await require_training_person(session, hr_scope, employee_number)
