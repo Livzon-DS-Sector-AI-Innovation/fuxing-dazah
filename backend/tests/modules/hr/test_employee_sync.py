@@ -842,6 +842,103 @@ class TestRosterScope:
         in_number = rows[0]["employee_number"]
         await service.update_roster_entry(in_number, {"education": "本科"}, scoped_departments={dept_a})
 
+    async def test_scoped_admin_can_move_person_to_any_department(self, db_session: AsyncSession) -> None:
+        """培训管理员可以把授权范围内的人改到任何部门（2026-12-09 用户口径：培训管理员保留
+        修改培训人员名单的功能，体现部门不按登录人的数据范围过滤）。数据范围只管「能改谁」：
+        人改出授权范围后就不在该管理员的名单里，也不能再改。"""
+        dept_a, dept_b = f"授权甲部{_rand()}", f"范围外乙部{_rand()}"
+        number = f"A{_rand()}"
+        db_session.add(hr_models.TrainingRosterProfile(
+            name="范围内甲", employee_number=number, department=dept_a,
+            position="QC", status="在职",
+        ))
+        await db_session.flush()
+        service = sync_service.EmployeeSyncService(db_session)
+
+        await service.update_roster_entry(
+            number, {"department": dept_b}, scoped_departments={dept_a},
+        )
+        db_session.expire_all()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["department"] == dept_b
+        scoped_rows, _total = await service.training_roster(scoped_departments={dept_a})
+        assert number not in {row["employee_number"] for row in scoped_rows}
+        # 已经不在授权范围内：这个管理员不能再改这个人
+        with pytest.raises(PermissionError):
+            await service.update_roster_entry(
+                number, {"team": "一班"}, scoped_departments={dept_a},
+            )
+
+    async def test_scoped_admin_name_and_actual_department_are_locked(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """姓名、实际部门恒跟随员工档案（2026-12-10 用户口径）：对谁都不可改——
+        数据范围受限的培训管理员传了也被忽略（不再 403），同笔其它字段照常保存；
+        「能改谁」的范围校验照旧（范围外的人整笔 403，另有用例覆盖）。"""
+        dept_a = f"授权甲部{_rand()}"
+        number = f"B{_rand()}"
+        db_session.add(hr_models.TrainingRosterProfile(
+            name="范围内乙", employee_number=number, department=dept_a,
+            actual_department=dept_a, position="QC", status="在职",
+        ))
+        await db_session.flush()
+        service = sync_service.EmployeeSyncService(db_session)
+
+        await service.update_roster_entry(
+            number,
+            {"name": "改过的名字", "actual_department": f"别处{_rand()}", "education": "本科"},
+            scoped_departments={dept_a},
+        )
+        db_session.expire_all()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["name"] == "范围内乙"            # 恒跟随：手改被忽略
+        assert rows[0]["actual_department"] == dept_a   # 恒跟随：手改被忽略
+        assert rows[0]["education"] == "本科"           # 同笔其它字段照常保存
+
+    async def test_unrestricted_user_name_and_actual_department_are_locked(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """全量范围的人（人事）也不能在名单上改姓名、实际部门：恒跟随档案（2026-12-10
+        用户口径），传了被忽略、值保持不变——要改去员工档案维护。"""
+        number = f"D{_rand()}"
+        db_session.add(hr_models.TrainingRosterProfile(
+            name="笔误的名字", employee_number=number, department=f"任意部{_rand()}",
+            actual_department="旧部门", position="QC", status="在职",
+        ))
+        await db_session.flush()
+        service = sync_service.EmployeeSyncService(db_session)
+
+        await service.update_roster_entry(
+            number, {"name": "更正后的名字", "actual_department": "新部门"},
+        )
+        db_session.expire_all()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["name"] == "笔误的名字"      # 恒跟随：手改被忽略
+        assert rows[0]["actual_department"] == "旧部门"
+
+    async def test_scoped_admin_saves_row_echoing_out_of_scope_departments(self, db_session: AsyncSession) -> None:
+        """编辑弹窗是整行回传的：体现部门在授权范围内、实际部门在范围外的人，只改学历也必须
+        能保存——回传的两个部门值原样不动（以前按回传的部门值拦，这个人连学历都改不了）。"""
+        dept_a, dept_b = f"授权甲部{_rand()}", f"范围外乙部{_rand()}"
+        number = f"C{_rand()}"
+        db_session.add(hr_models.TrainingRosterProfile(
+            name="两边部门不同", employee_number=number, department=dept_a,
+            actual_department=dept_b, position="QC", status="在职",
+        ))
+        await db_session.flush()
+        service = sync_service.EmployeeSyncService(db_session)
+
+        await service.update_roster_entry(
+            number,
+            {"education": "本科", "department": dept_a, "actual_department": dept_b, "position": "QC"},
+            scoped_departments={dept_a},
+        )
+        db_session.expire_all()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["education"] == "本科"
+        assert rows[0]["department"] == dept_a
+        assert rows[0]["actual_department"] == dept_b
+
 
 # ─── 品种列（签到表品种筛选链路） ───
 

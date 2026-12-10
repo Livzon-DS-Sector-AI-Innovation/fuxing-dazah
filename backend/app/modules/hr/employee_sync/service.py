@@ -60,17 +60,21 @@ from app.modules.hr.employee_sync.roster_filters import (
     roster_filter_conditions,
     roster_filter_options,
 )
+from app.modules.hr.employee_sync.roster_varieties import roster_variety_options
 from app.modules.hr.models import (
     DepartureRecord,
     Employee,
     EmployeeTag,
     HeadcountPlan,
+    HrDepartment,
+    HrPosition,
     TrainingRosterProfile,
 )
 from app.modules.hr.repository import EmployeeRepository
 from app.modules.hr.service import EmployeeService
 from app.modules.hr.training_department_order import (
     sort_by_training_department,
+    sort_training_departments,
     training_department_order_sql,
 )
 
@@ -1335,6 +1339,44 @@ class EmployeeSyncService:
         ordered = sort_by_training_department(rows, key=lambda row: row[0])
         return [{"department": department, "member_count": count} for department, count in ordered]
 
+    async def training_roster_edit_options(self) -> dict[str, Any]:
+        """名单编辑弹窗的选项：部门下拉 = 部门表的全部部门，职位下拉 = 职位表的全部职位，
+        品种 / 兼任品种下拉 = 名单上出现过的品种（见 roster_varieties）。
+
+        全量、不按数据范围过滤：数据范围只管培训管理员「能改谁」，不管「能改成什么」——
+        体现部门可以改成任何部门，下拉里选不到就改不了（2026-12-09 用户口径）。部门表 /
+        职位表自己的接口按范围收敛，并且要组织架构、职位读权限，纯培训角色调不通，
+        所以名单编辑单独给一份。只返回名称，不带负责人、编制等信息。
+        返回 {"departments": [部门名], "positions": [{"department", "name"}],
+        "varieties": [品种]}；部门按培训顺序排，品种按名称排。
+        """
+        # 同一顺序位的新旧部门名（并列）保持部门表自己的先后，与组织架构的部门接口一致，
+        # 名单页的部门页签顺序不因为换了数据源而变
+        department_names = (await self.session.execute(
+            select(HrDepartment.name)
+            .where(HrDepartment.is_deleted.is_(False))
+            .order_by(HrDepartment.created_at)
+        )).scalars().all()
+        # 同一部门内沿用职位表自己的排序；历史数据有重复的活跃行，按「部门 + 职位」去重
+        position_rows = (await self.session.execute(
+            select(HrPosition.department, HrPosition.name, HrPosition.sort_order)
+            .where(HrPosition.is_deleted.is_(False))
+            .order_by(HrPosition.department, HrPosition.sort_order, HrPosition.name)
+        )).all()
+        positions: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for department, name, _sort_order in sort_by_training_department(
+            position_rows, key=lambda row: row[0],
+        ):
+            if (department, name) not in seen:
+                seen.add((department, name))
+                positions.append({"department": department, "name": name})
+        return {
+            "departments": sort_training_departments(department_names),
+            "positions": positions,
+            "varieties": await roster_variety_options(self.session),
+        }
+
     async def _roster_tags(self, employee_numbers: list[str]) -> dict[str, list[str]]:
         """名单在页人员的分类标签，一次 IN 查询带回（页面不再逐行补查）。
 
@@ -1362,7 +1404,11 @@ class EmployeeSyncService:
     ) -> TrainingRosterProfile:
         """编辑名单条目（工号不可改；仅接受白名单字段）。
 
-        scoped_departments 非空时校验条目部门在授权范围内（越权 403）。
+        scoped_departments 非空（数据范围受限的培训管理员）时：
+        - 只能编辑授权部门的人员——数据范围只管「能改谁」；
+        - 改成的体现部门不按范围拦（2026-12-09 用户口径：培训管理员保留修改培训人员名单的
+          功能，可以把人改到任何部门，改出授权范围后这个人就不在其名单里了）。
+        姓名、实际部门恒跟随档案（2026-12-10 用户口径），对谁都不可改、入参一律忽略。
         清空有值的非空列（姓名/体现部门/职位）抛 RosterRequiredFieldError；
         员工状态取值不合法抛 RosterInvalidFieldError。
         """
@@ -1412,14 +1458,8 @@ class EmployeeSyncService:
                 "员工状态不能为空" if not str(value or "").strip()
                 else f"未知的员工状态：{value}（只支持：{'、'.join(ROSTER_WORK_STATUSES)}）"
             )
-        # 写入的新部门值也必须在授权范围内，防止把人员改到未授权部门
-        if scoped_departments is not None:
-            for key in ("department", "actual_department"):
-                new_val = applied.get(key)
-                if new_val and new_val not in scoped_departments:
-                    raise PermissionError(
-                        f"数据范围限制：无权将人员调整到部门 '{new_val}'",
-                    )
+        # 写入的体现部门值不按数据范围拦：上面已按条目现在的部门校验过「能改谁」，整行回传的
+        # 部门值也不能按范围拦——实际部门本来就在授权范围外的人，否则连别的字段都存不了
         for key, value in applied.items():
             setattr(profile, key, value)
         if updated_by:

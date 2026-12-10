@@ -592,21 +592,37 @@ class TestRosterGuards:
         assert emp.is_deleted is False
 
     @pytest.mark.asyncio
-    async def test_roster_edit_rejects_new_out_of_scope_department(self, db_session):
+    async def test_roster_edit_allows_new_out_of_scope_department(self, db_session):
+        """测试目标：范围受限的培训管理员可以把授权范围内的人改到范围外的体现部门
+        （2026-12-09 用户口径：培训管理员保留修改培训人员名单的功能，体现部门不用过滤）。
+        数据范围只管「能改谁」——范围外的人仍然改不了。"""
         from app.modules.hr.employee_sync.service import EmployeeSyncService
         from app.modules.hr.models import TrainingRosterProfile
 
         number = f"E{uuid4().hex[:8]}"
+        other = f"E{uuid4().hex[:8]}"
         db_session.add(TrainingRosterProfile(
             employee_number=number, name="王五", department="甲部门",
+            position="操作工", status="在职",
+        ))
+        db_session.add(TrainingRosterProfile(
+            employee_number=other, name="赵六", department="丙部门",
             position="操作工", status="在职",
         ))
         await db_session.flush()
 
         service = EmployeeSyncService(db_session)
+        await service.update_roster_entry(
+            number, {"department": "乙部门"}, scoped_departments={"甲部门"},
+        )
+        db_session.expire_all()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["department"] == "乙部门"
+
+        # 范围外的人：改不了
         with pytest.raises(PermissionError):
             await service.update_roster_entry(
-                number, {"department": "乙部门"}, scoped_departments={"甲部门"},
+                other, {"department": "甲部门"}, scoped_departments={"甲部门"},
             )
 
     @pytest.mark.asyncio
