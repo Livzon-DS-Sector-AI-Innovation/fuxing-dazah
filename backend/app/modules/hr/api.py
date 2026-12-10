@@ -273,21 +273,10 @@ async def _ensure_ledger_access(record, hr_scope: HrAccessContext, session: Asyn
 
 
 def _normalize_qa_lines(full_score, excellent_line, pass_line) -> tuple[int, int]:
-    """把优秀/合格线收敛到 [1, 满分] 且合格线 < 优秀线。
+    """把优秀/合格线收敛到 [1, 满分] 且合格线 < 优秀线（实现在 qa_auto_scores，导出材料自动生成得分共用一份）。"""
+    from app.modules.hr.qa_auto_scores import normalize_score_lines
 
-    题目分值之和可能不足 100（如 4 题 × 10 分），默认 90/80 会造成
-    “全对也不合格”，随机赋分还会因优秀线高于满分直接 400。
-    """
-    full = max(int(full_score or 0), 1)
-    el = int(excellent_line) if excellent_line is not None else round(full * 0.9)
-    pl = int(pass_line) if pass_line is not None else round(full * 0.8)
-    if el <= 0 or el > full:
-        el = max(1, round(full * 0.9))
-    if pl <= 0 or pl >= el:
-        pl = max(1, round(full * 0.8))
-    if pl >= el:
-        pl = max(1, el - 1)
-    return min(el, full), min(pl, max(full - 1, 1))
+    return normalize_score_lines(full_score, excellent_line, pass_line)
 
 
 def _ensure_qa_assessment_access(hr_scope: HrAccessContext, department: str | None) -> None:
@@ -4892,7 +4881,7 @@ async def export_training_qa_record(
     trainee_target: str = Form("", description="培训对象全文（厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）"),
     session: AsyncSession = Depends(get_db),
 ):
-    """从培训通知页直接导出问答实操记录表（无评分数据，供打印后手写）。"""
+    """从培训通知页直接导出问答实操记录表（有题目时得分情况自动随机生成，见 qa_auto_scores）。"""
     import json as _json
 
     from app.modules.hr.qa_record_generator import generate_qa_record
@@ -4911,6 +4900,7 @@ async def export_training_qa_record(
             training_department=training_department,
             questions=questions,
             trainee_names=trainee_names,
+            auto_fill_scores=True,
             trainee_target=trainee_target or None,
             template_bytes=tb,
         ),

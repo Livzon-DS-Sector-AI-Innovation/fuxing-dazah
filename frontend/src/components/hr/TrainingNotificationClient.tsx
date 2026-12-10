@@ -909,7 +909,7 @@ export default function TrainingNotificationClient() {
     const values = form.getFieldsValue()
     // 双模式：记录表取面授日期；单模式：time_slots 首个日期
     const firstDate = isDualMode ? values.face_date : (values.time_slots || [])[0]?.date
-    // 表头信息取自培训通知表单；已用 AI 出题则带上题目，否则考题区留空手写
+    // 表头信息取自培训通知表单；已用 AI 出题则带上题目（后端导出时按题目自动生成得分情况），否则考题区留空手写
     const qs = (assessmentQuestions?.questions || []).map((q: any) => ({
       file_no: q.file_no || '',
       question: q.question || q.content || '',

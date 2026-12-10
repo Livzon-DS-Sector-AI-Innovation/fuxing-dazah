@@ -6,7 +6,9 @@
 - 受训人模板行（以 {姓名} 定位）：{姓名} {答题结果} {考核日期} {总分}
 考题区/受训人区按数据条数克隆模板行；无考题时考题区保留空白行供打印后手写。
 表头里系统该填的项（内容/日期/方式/对象）没内容时写「—」，与培训通知/签到表/效果评估表同口径；
-培训目的没有数据来源、受训人得分与签字是考核现场手写，这些保持留空。
+培训目的没有数据来源、签字保持留空。受训人得分：调用方传 scores 写成绩，没传成绩
+但开了 auto_fill_scores（12-10 用户拍板：导出即随机生成）且带题目时按考核矩阵
+随机赋分的口径自动生成（见 qa_auto_scores）；其余情况留空现场手写。
 """
 
 import copy
@@ -77,6 +79,7 @@ def generate_qa_record(
     questions: list[dict] | None = None,
     trainee_names: list[str] | None = None,
     scores: list[dict] | None = None,
+    auto_fill_scores: bool = False,
     trainer_name: str = "",
     trainee_group: str | None = None,
     trainee_target: str | None = None,
@@ -86,6 +89,10 @@ def generate_qa_record(
 
     trainee_target：培训对象全文，提供时原样写入（厂级一级培训：发起部门、勾选部门全体员工，
     及其余部门带出的角色），不再按「部门 + 群体词」拼。
+
+    auto_fill_scores：没传 scores 时按名单+题目自动随机生成得分情况（口径同考核矩阵
+    「随机生成成绩」，见 qa_auto_scores；不落库，重新导出会重新随机）。
+    只在有题目时生效——没题目考题区本来就是空白行手写，得分跟着留空。
     """
     raw = template_bytes or find_hr_template_bytes("qa_record")
     doc = Document(BytesIO(raw))
@@ -148,11 +155,15 @@ def generate_qa_record(
     t_tpl_idx = find_row_index_by_marker(table, TRAINEE_ANCHOR)
     if t_tpl_idx is not None:
         t_tpl_tr = table.rows[t_tpl_idx]._tr
-        entries = (
-            [dict(s) for s in scores]
-            if scores
-            else [{"name": n} for n in trainee_names]
-        )
+        if scores:
+            entries = [dict(s) for s in scores]
+        elif auto_fill_scores and questions:
+            # 导出即随机生成「得分情况」（12-10 用户拍板）：不落库，重新导出会重新随机
+            from app.modules.hr.qa_auto_scores import build_auto_score_rows
+
+            entries = build_auto_score_rows(questions, trainee_names, training_date)
+        else:
+            entries = [{"name": n} for n in trainee_names]
         if entries:
             after_tr = t_tpl_tr
             for _ in entries[1:]:
