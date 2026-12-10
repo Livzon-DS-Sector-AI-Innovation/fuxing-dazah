@@ -505,17 +505,22 @@ export async function fetchSopDepartments(): Promise<{ data: string[] }> {
   return fetchHrApi('/hr/sop-catalog/departments', { errorMessage: '获取部门列表失败' })
 }
 
-/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重后按培训系统的部门顺序排 */
+/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重后按培训系统的部门顺序排。
+ *  纯培训角色没有组织架构查看权限，组织架构部门那一路会 403——这时不能整段失败，
+ *  否则内训师页 / SOP 目录页的部门下拉是空的；拿得到就并上，SOP 目录部门拿不到才报错。 */
 export async function fetchTrainingDepartmentOptions(): Promise<{ data: string[] }> {
-  const [deptsRes, sopRes] = await Promise.all([
+  const [deptsRes, sopRes] = await Promise.allSettled([
     fetchHrApi('/hr/departments?page=1&page_size=200', { errorMessage: '获取部门列表失败' }),
     fetchHrApi('/hr/sop-catalog/departments', { errorMessage: '获取部门列表失败' }),
   ])
+  if (sopRes.status === 'rejected') throw sopRes.reason
   const names = new Set<string>()
-  for (const d of deptsRes?.data || []) {
-    if (d?.name) names.add(d.name as string)
+  if (deptsRes.status === 'fulfilled') {
+    for (const d of deptsRes.value?.data || []) {
+      if (d?.name) names.add(d.name as string)
+    }
   }
-  for (const d of sopRes?.data || []) {
+  for (const d of sopRes.value?.data || []) {
     if (d) names.add(d as string)
   }
   return { data: sortTrainingDepartments(names) }
