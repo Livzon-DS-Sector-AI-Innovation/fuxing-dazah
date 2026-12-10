@@ -416,3 +416,39 @@ class TestRosterDepartmentsEndpoint:
         departments = await _roster_departments(client)
         assert mine in departments
         assert other not in departments
+
+    async def test_scoped_departments_exclude_display_dept_matched_via_actual(
+        self, db_session: AsyncSession, test_user: User, client: AsyncClient,
+    ) -> None:
+        """受限用户的部门清单只列授权部门本身，不按实际部门带出范围外的体现部门。
+
+        名单上存在「体现部门在范围外、实际部门（跟随档案部门）在范围内」的人时，
+        名单页按体现部门或实际部门的口径仍能看到这个人，但选部门下拉（资料下载 /
+        培训通知 / 台账新建 / SOP 培训共用）不再列出该体现部门：下游下载与写入都按
+        部门名做范围校验（resolve_export_department / ensure_dept_writable），列出来
+        会能选不能下（2026-12-10 收紧口径，真实数据里 QA 部就这样混进来 1 个人）。
+        """
+        mine, outside = f"授权部{_rand()}", f"范围外部{_rand()}"
+        _, cross = await _add_person(
+            db_session, archive_department=mine, roster_department=outside,
+        )
+        cross.actual_department = mine  # 体现部门在范围外、实际部门在范围内的人
+        await _add_person(db_session, archive_department=mine, roster_department=mine)
+        await db_session.flush()
+
+        async def _scoped() -> HrAccessContext:
+            return HrAccessContext(
+                user=test_user, data_scope="department", department=mine,
+                employee_number=test_user.employee_no, scoped_departments=frozenset({mine}),
+            )
+
+        app.dependency_overrides[get_hr_scope] = _scoped
+        # 名单页口径不变：这个人按「实际部门在范围内」仍出现在名单列表里
+        roster = await client.get("/api/v1/hr/employee-sync/training-roster")
+        assert roster.status_code == 200, roster.text
+        names = {row["name"] for row in roster.json()["data"]}
+        assert cross.name in names
+        # 收紧后的下拉：只有授权部门本身，范围外的体现部门不再出现
+        departments = await _roster_departments(client)
+        assert departments.get(mine) == 1
+        assert outside not in departments

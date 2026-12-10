@@ -1,13 +1,22 @@
 'use client'
 
 // 系统配置 →「部门数据权限」：为培训管理员等用户授予指定部门的数据范围。
-// 作用范围包括培训人员名单、SOP 培训二级表及员工档案（无档案读取权限者不可见档案，但仍受此范围约束）。
+// 每条授权可以选「可管理内容」：不选 = 全部内容；选了则这个部门只在所选内容里生效。
+// 培训人员名单是基础项，授权了部门就能看能改（资料下载、培训台账、培训通知、厂级培训选人都走名单）。
+// 无档案读取权限的用户仍看不到档案。
 
 import { useCallback, useEffect, useState } from 'react'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
-import { App, Button, Form, Popconfirm, Select, Table } from 'antd'
+import { App, Button, Form, Modal, Popconfirm, Select, Space, Table, Tag } from 'antd'
 import type { TableColumnsType } from 'antd'
-import { createUserDeptAccess, deleteUserDeptAccess, fetchHrDepartments, fetchTrainingAdmins, fetchUserDeptAccess } from '@/actions/hr'
+import {
+  createUserDeptAccess,
+  deleteUserDeptAccess,
+  fetchHrDepartments,
+  fetchTrainingAdmins,
+  fetchUserDeptAccess,
+  updateUserDeptAccessScopes,
+} from '@/actions/hr'
 import SettingsSection from './SettingsSection'
 import styles from './settings.module.css'
 
@@ -16,7 +25,14 @@ interface UserDeptAccessRecord {
   user_id: string
   user_name: string
   department: string
+  scopes: string[] // 可管理内容；空数组 = 全部内容
   created_at: string | null
+}
+
+interface GrantScopeOption {
+  key: string
+  label: string
+  description: string
 }
 
 interface TrainingAdmin {
@@ -28,7 +44,10 @@ interface TrainingAdmin {
 interface GrantFormValues {
   user_id: string
   department: string
+  scopes?: string[]
 }
+
+const SCOPE_HINT = '不选 = 全部内容。选了之后，这个部门只在所选内容里生效；培训人员名单不受这里限制，授权了就能看能改。'
 
 export default function DeptAccessSettings() {
   const { message } = App.useApp()
@@ -36,8 +55,13 @@ export default function DeptAccessSettings() {
   const [loading, setLoading] = useState(true)
   const [adding, setAdding] = useState(false)
   const [records, setRecords] = useState<UserDeptAccessRecord[]>([])
+  const [scopeOptions, setScopeOptions] = useState<GrantScopeOption[]>([])
   const [depts, setDepts] = useState<string[]>([])
   const [admins, setAdmins] = useState<TrainingAdmin[]>([])
+  // 行内「修改」：一次只改一条授权的可管理内容
+  const [editing, setEditing] = useState<UserDeptAccessRecord | null>(null)
+  const [editScopes, setEditScopes] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -48,6 +72,9 @@ export default function DeptAccessSettings() {
         fetchTrainingAdmins(),
       ])
       setRecords((res.data || []) as UserDeptAccessRecord[])
+      // 可管理内容的目录随列表下发，前后端只维护后端这一份
+      const meta = (res.meta || {}) as { grant_scopes?: GrantScopeOption[] }
+      setScopeOptions(meta.grant_scopes || [])
       const deptList: string[] = (deptRes?.data || []).map((d: { name?: string } | string) => (typeof d === 'string' ? d : d.name || ''))
       setDepts(deptList)
       setAdmins((adminRes?.data || []) as TrainingAdmin[])
@@ -75,41 +102,88 @@ export default function DeptAccessSettings() {
     if (!values.user_id || !values.department) return
     setAdding(true)
     try {
-      await createUserDeptAccess({ user_id: values.user_id, department: values.department })
+      const added = await createUserDeptAccess({
+        user_id: values.user_id,
+        department: values.department,
+        // 不选就是全部内容，不传 scopes
+        ...(values.scopes && values.scopes.length > 0 ? { scopes: values.scopes } : {}),
+      })
+      if (!added.ok) {
+        message.error(added.error)
+        return
+      }
       message.success('授权已添加')
       form.resetFields()
       void loadData()
-    } catch (err: unknown) {
-      if (err instanceof Error && err.message) message.error(err.message)
     } finally {
       setAdding(false)
     }
   }
 
   const handleDelete = async (id: string) => {
-    try {
-      await deleteUserDeptAccess(id)
+    const removed = await deleteUserDeptAccess(id)
+    if (removed.ok) {
       message.success('授权已移除')
       void loadData()
-    } catch (err: unknown) {
-      message.error(err instanceof Error ? err.message : '移除失败')
+    } else {
+      message.error(removed.error)
     }
   }
 
+  const openEdit = (record: UserDeptAccessRecord) => {
+    setEditScopes(record.scopes || [])
+    setEditing(record)
+  }
+
+  const handleSaveScopes = async () => {
+    if (!editing) return
+    setSaving(true)
+    try {
+      const saved = await updateUserDeptAccessScopes(editing.id, editScopes)
+      if (!saved.ok) {
+        message.error(saved.error)
+        return
+      }
+      message.success('可管理内容已保存')
+      setEditing(null)
+      void loadData()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const scopeLabel = (key: string) => scopeOptions.find((s) => s.key === key)?.label || key
+  const scopeSelectOptions = scopeOptions.map((s) => ({ value: s.key, label: s.label }))
+
+  // 列宽合计要留出「可管理内容」的弹性空间：定宽加多了，「可访问部门」会被挤到只剩省略号
   const columns: TableColumnsType<UserDeptAccessRecord> = [
-    { title: '培训管理员', dataIndex: 'user_name', key: 'user_name', width: 200, ellipsis: true },
-    { title: '可访问部门', dataIndex: 'department', key: 'department', ellipsis: true },
+    { title: '培训管理员', dataIndex: 'user_name', key: 'user_name', width: 150, ellipsis: true },
+    { title: '可访问部门', dataIndex: 'department', key: 'department', width: 180, ellipsis: true },
+    {
+      title: '可管理内容',
+      dataIndex: 'scopes',
+      key: 'scopes',
+      render: (scopes: string[] | null | undefined, record) => {
+        const list = scopes || []
+        return (
+          <Space size={[4, 4]} wrap>
+            {list.length === 0 ? <Tag>全部</Tag> : list.map((k) => <Tag key={k}>{scopeLabel(k)}</Tag>)}
+            <Button size="small" type="link" onClick={() => openEdit(record)}>修改</Button>
+          </Space>
+        )
+      },
+    },
     {
       title: '授权时间',
       dataIndex: 'created_at',
       key: 'created_at',
-      width: 200,
+      width: 170,
       render: (v: string | null) => (v ? new Date(v).toLocaleString('zh-CN') : '—'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 100,
+      width: 80,
       render: (_, record) => (
         <Popconfirm title="确认移除该授权？" okText="移除" okButtonProps={{ danger: true }} onConfirm={() => void handleDelete(record.id)}>
           <Button danger size="small" type="text">移除</Button>
@@ -121,14 +195,14 @@ export default function DeptAccessSettings() {
   return (
     <SettingsSection
       title="部门数据权限"
-      description="为培训管理员等用户授予指定部门的数据范围，作用范围包括培训人员名单、SOP 培训二级表及员工档案。无档案读取权限的用户仍看不到档案。"
+      description="为培训管理员等用户授予指定部门的数据范围。「可管理内容」不选表示全部内容，选了则该部门只在所选内容里生效；培训人员名单不受限制。无档案读取权限的用户仍看不到档案。"
       actions={<Button icon={<ReloadOutlined />} onClick={() => void loadData()} loading={loading}>刷新</Button>}
     >
       <div className={styles.panel}>
         <div className={styles.panelHead}>
           <div className={styles.panelHeadText}>
             <h3 className={styles.panelTitle}>添加授权</h3>
-            <p className={styles.panelMeta}>选择人员和可访问的部门后添加。</p>
+            <p className={styles.panelMeta}>选择人员、可访问的部门和可管理内容后添加。</p>
           </div>
         </div>
         <Form form={form} layout="vertical" className={styles.formGrid}>
@@ -149,6 +223,18 @@ export default function DeptAccessSettings() {
               placeholder="选择部门"
               optionFilterProp="label"
               options={depts.map(d => ({ value: d, label: d }))}
+            />
+          </Form.Item>
+          <Form.Item name="scopes" label="可管理内容" className={styles.formSpan2} extra={SCOPE_HINT}>
+            <Select
+              mode="multiple"
+              allowClear
+              maxTagCount="responsive"
+              placeholder="全部内容"
+              optionFilterProp="label"
+              options={scopeSelectOptions}
+              // 目录 9 项、每项 44px：默认高度 256 只显示得下 6 项左右，要滚动才看得到最后一项
+              listHeight={440}
             />
           </Form.Item>
         </Form>
@@ -176,6 +262,31 @@ export default function DeptAccessSettings() {
           locale={{ emptyText: '还没有授权记录' }}
         />
       </div>
+
+      <Modal
+        title={editing ? `可管理内容：${editing.user_name} · ${editing.department}` : '可管理内容'}
+        open={editing !== null}
+        okText="保存"
+        confirmLoading={saving}
+        onOk={() => void handleSaveScopes()}
+        onCancel={() => setEditing(null)}
+        destroyOnHidden
+      >
+        <div className="flex flex-col gap-2 pt-2">
+          <Select
+            mode="multiple"
+            allowClear
+            maxTagCount="responsive"
+            placeholder="全部内容"
+            optionFilterProp="label"
+            options={scopeSelectOptions}
+            listHeight={440}
+            value={editScopes}
+            onChange={(v) => setEditScopes(v)}
+          />
+          <span className="text-[12px] text-[var(--color-steel)]">{SCOPE_HINT}</span>
+        </div>
+      </Modal>
     </SettingsSection>
   )
 }
