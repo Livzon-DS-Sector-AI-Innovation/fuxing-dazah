@@ -141,6 +141,7 @@ const notTraineeNumbers = (batch: FactoryBatchDetail) =>
  *                  每条「执行」发起一个批次（一条明细=一场培训），不再单独新建批次
  * @param planId 年度计划 ID（计划模式才有）：「通知培训管理员转训」按它汇总这份计划的待转训内容
  * @param onNotify  行内「通知」：跳培训通知页生成材料（计划模式才有）
+ * @param onEdit    行内「编辑」：编辑该条计划明细（计划模式才有）
  * @param onDelete  行内「删除」：删除该条计划明细（计划模式才有）
  */
 export interface PlanItemLite {
@@ -158,12 +159,13 @@ export interface PlanItemLite {
   remarks?: string | null
 }
 
-export default function FactoryTrainingClient({ year: yearProp, embedded = false, planItems, planId, onNotify, onDelete }: {
+export default function FactoryTrainingClient({ year: yearProp, embedded = false, planItems, planId, onNotify, onEdit, onDelete }: {
   year?: number
   embedded?: boolean
   planItems?: PlanItemLite[]
   planId?: string
   onNotify?: (item: PlanItemLite) => void
+  onEdit?: (item: PlanItemLite) => void
   onDelete?: (item: PlanItemLite) => void | Promise<void>
 } = {}) {
   const { message, modal } = App.useApp()
@@ -899,7 +901,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     {
       title: '操作',
       key: 'actions',
-      width: 170,
+      width: 200,
       fixed: 'right',
       render: (_: unknown, item: PlanItemLite) => {
         const b = batchByItem[item.id]
@@ -908,6 +910,11 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             {onNotify && (
               <Button type="link" size="small" icon={<BellOutlined />} onClick={() => onNotify(item)}>
                 通知
+              </Button>
+            )}
+            {onEdit && (
+              <Button type="link" size="small" icon={<EditOutlined />} onClick={() => onEdit(item)}>
+                编辑
               </Button>
             )}
             {!b ? (
@@ -1250,7 +1257,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             dataSource={planItems}
             pagination={false}
             // 窄屏九列的宽度之和：再窄才出横向滚动，操作列始终固定在右侧
-            scroll={{ x: 1038 }}
+            scroll={{ x: 1068 }}
             locale={{ emptyText: '厂级计划还没有明细，点右上角「新建计划」添加，或返回计划列表上传 Excel' }}
           />
         </Card>

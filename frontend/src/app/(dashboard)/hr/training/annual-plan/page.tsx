@@ -3,7 +3,8 @@
 import { Suspense, useEffect, useState, useMemo } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { App, Card, Row, Col, Select, Input, Upload, Button, Space, Spin, Table, Popconfirm, Modal, Form, DatePicker, InputNumber, Tooltip } from 'antd'
-import { UploadOutlined, SearchOutlined, ReloadOutlined, DeleteOutlined, ArrowLeftOutlined, BellOutlined, PlusOutlined } from '@ant-design/icons'
+import { UploadOutlined, SearchOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ArrowLeftOutlined, BellOutlined, PlusOutlined } from '@ant-design/icons'
+import dayjs from 'dayjs'
 import { logError, sortByTrainingDepartment } from '@/lib/hr'
 import { useDebounce } from '@/hooks/hr'
 import PageHeader from '@/components/hr/PageHeader'
@@ -15,6 +16,7 @@ import {
   fetchAnnualTrainingPlans,
   deleteAnnualPlanItem,
   createAnnualPlanItem,
+  updateAnnualPlanItem,
   fetchSopDepartments,
   fetchTrainers,
 } from '@/actions/hr'
@@ -200,6 +202,8 @@ function PlanDetailView({ planId }: { planId: string }) {
   }
 
   const [createOpen, setCreateOpen] = useState(false)
+  // 非空 = 编辑模式（复用新建弹窗回填原值）
+  const [editingItem, setEditingItem] = useState<any>(null)
   const [createForm] = Form.useForm()
   const [creating, setCreating] = useState(false)
   const [deptOptions, setDeptOptions] = useState<{value:string,label:string}[]>([])
@@ -215,24 +219,64 @@ function PlanDetailView({ planId }: { planId: string }) {
       .catch(() => {})
   }, [])
 
-  const handleCreate = async () => {
+  const openCreate = () => {
+    setEditingItem(null)
+    createForm.resetFields()
+    setCreateOpen(true)
+  }
+
+  const openEdit = (record: any) => {
+    setEditingItem(record)
+    // 月份/实施日期存量有「2026-03」这类可解析的，也有 Excel 导入的「3月」这类——解析不了就留空让人重选
+    const month = record.month && dayjs(record.month).isValid() ? dayjs(record.month) : undefined
+    // 培训对象存的是「，」连接的串（Excel 导入可能是逗号/顿号），拆回数组供多选下拉回显
+    const audience = String(record.target_audience || '').split(/[，,、]/).map((s: string) => s.trim()).filter(Boolean)
+    createForm.setFieldsValue({
+      month,
+      duration_hours: record.duration_hours ?? undefined,
+      training_method: record.training_method || undefined,
+      assessment_method: record.assessment_method || undefined,
+      content_and_textbook: record.content_and_textbook || undefined,
+      target_audience: audience,
+      position_and_count: record.position_and_count || undefined,
+      location: record.location || undefined,
+      confirm_date: record.confirm_date && dayjs(record.confirm_date).isValid() ? dayjs(record.confirm_date) : undefined,
+      notes: record.notes || undefined,
+      remarks: record.remarks || undefined,
+    })
+    setCreateOpen(true)
+  }
+
+  const handleOk = async () => {
     const vals = await createForm.validateFields()
     setCreating(true)
     try {
-      const payload: Record<string, any> = {}
-      for (const [k, v] of Object.entries(vals)) {
-        if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)) continue
-        if (k === 'confirm_date') payload[k] = (v as any).format('YYYY-MM-DD')
-        else if (k === 'month') payload[k] = (v as any).format('YYYY-MM')
-        else if (k === 'target_audience') payload[k] = (v as string[]).join('，')
-        else payload[k] = v
+      // 整行回传：清空的字段显式传 null（undefined 会被 JSON.stringify 丢掉，「清空」就存不上了）
+      const payload: Record<string, unknown> = {
+        month: vals.month ? vals.month.format('YYYY-MM') : null,
+        duration_hours: vals.duration_hours ?? null,
+        training_method: vals.training_method ?? null,
+        assessment_method: vals.assessment_method ?? null,
+        content_and_textbook: vals.content_and_textbook ?? null,
+        target_audience: Array.isArray(vals.target_audience) && vals.target_audience.length > 0 ? vals.target_audience.join('，') : null,
+        position_and_count: vals.position_and_count ?? null,
+        location: vals.location ?? null,
+        confirm_date: vals.confirm_date ? vals.confirm_date.format('YYYY-MM-DD') : null,
+        notes: vals.notes ?? null,
+        remarks: vals.remarks ?? null,
       }
-      await createAnnualPlanItem(planId, payload)
-      message.success('创建成功')
+      if (editingItem) {
+        await updateAnnualPlanItem(planId, editingItem.id, payload)
+        message.success('已保存')
+      } else {
+        await createAnnualPlanItem(planId, payload)
+        message.success('创建成功')
+      }
       setCreateOpen(false)
+      setEditingItem(null)
       createForm.resetFields()
       load()
-    } catch (err) { message.error((err as Error)?.message || '创建失败') }
+    } catch (err) { message.error((err as Error)?.message || '保存失败') }
     finally { setCreating(false) }
   }
 
@@ -271,9 +315,11 @@ function PlanDetailView({ planId }: { planId: string }) {
     { title: '注意事项', dataIndex: 'notes', width: 100, ellipsis: true },
     { title: '备注', dataIndex: 'remarks', width: 80, ellipsis: true },
     {
-      title: '操作', width: 130, fixed: 'right' as const,
+      title: '操作', width: 180, fixed: 'right' as const,
       render: (_: any, record: any) => (
         <Space size="small">
+          <Button type="link" size="small" icon={<EditOutlined />}
+            onClick={() => openEdit(record)}>编辑</Button>
           <Button type="link" size="small" icon={<BellOutlined />}
             onClick={() => goToNotification(record)}>通知</Button>
           <Popconfirm title="确认删除？" onConfirm={() => handleDelete(record.id)}>
@@ -288,12 +334,12 @@ function PlanDetailView({ planId }: { planId: string }) {
 
   const createModal = (
     <Modal
-      title="新建培训计划"
+      title={editingItem ? '编辑培训计划' : '新建培训计划'}
       open={createOpen}
-      onCancel={() => { setCreateOpen(false); createForm.resetFields() }}
-      onOk={handleCreate}
+      onCancel={() => { setCreateOpen(false); setEditingItem(null); createForm.resetFields() }}
+      onOk={handleOk}
       confirmLoading={creating}
-      okText="创建"
+      okText={editingItem ? '保存' : '创建'}
       width={600}
     >
         <Form form={createForm} layout="vertical" className="mt-4">
@@ -334,7 +380,7 @@ function PlanDetailView({ planId }: { planId: string }) {
         actions={
           <Space>
             <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => router.push('/hr/training/annual-plan')}>返回计划列表</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建计划</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建计划</Button>
             <PageGuideButton />
           </Space>
         }
@@ -369,6 +415,7 @@ function PlanDetailView({ planId }: { planId: string }) {
                 remarks: it.remarks,
               }))}
               onNotify={goToNotification}
+              onEdit={(item) => openEdit(item)}
               onDelete={(item) => handleDelete(item.id)}
             />
           ) : null}
