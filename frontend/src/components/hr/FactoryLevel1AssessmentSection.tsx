@@ -23,8 +23,8 @@ const choiceOf = (batch: FactoryBatchDetail): MethodChoice => {
   return batch.assessment_method_override as '问答' | '笔试'
 }
 
-/** 按考核方式，这次会多出哪几份考核材料 */
-export const level1AssessmentDocs = (
+/** 按考核方式，这次会多出哪几份考核材料（一级、二级同口径） */
+export const assessmentDocs = (
   method: string | null, questionCount: number,
 ): string[] => {
   if (method === '问答') return ['问答实操记录表']
@@ -52,7 +52,7 @@ export default function FactoryLevel1AssessmentSection({ batch, onBatchChange }:
       ? `跟随年度计划（${planMethod}）`
       : `跟随年度计划（${planMethod}，不出考核材料）`
     : '跟随年度计划（年度计划没填，不出考核材料）'
-  const docs = level1AssessmentDocs(batch.assessment_method, batch.assessment_questions.length)
+  const docs = assessmentDocs(batch.assessment_method, batch.assessment_questions.length)
 
   const handleMethodChange = async (value: MethodChoice) => {
     setSavingMethod(true)

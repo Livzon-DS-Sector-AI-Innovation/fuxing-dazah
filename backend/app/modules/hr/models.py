@@ -1079,6 +1079,10 @@ class FactoryTrainingDeptRecord(BaseModel):
         JSON, nullable=True,
         comment="二级培训师 [{employee_number,name,role}]：该部门参加一级的角色人自动带入，登记时可改",
     )
+    assessment_questions: Mapped[list | None] = mapped_column(
+        JSON, nullable=True,
+        comment="这个部门自己选的考核题目快照 [{type,question,options,answer,score,source}]；null=用批次（一级）那套",
+    )
 
 
 # ─── SOP Catalog ───

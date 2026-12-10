@@ -71,7 +71,8 @@ import {
   writeFactoryRecordLedgers,
 } from '@/actions/hr'
 import SopMaterialsModal, { randomStats } from '@/components/hr/sop-training/SopMaterialsModal'
-import FactoryLevel1AssessmentSection, { level1AssessmentDocs } from '@/components/hr/FactoryLevel1AssessmentSection'
+import FactoryLevel1AssessmentSection, { assessmentDocs } from '@/components/hr/FactoryLevel1AssessmentSection'
+import FactoryLevel2AssessmentSection from '@/components/hr/FactoryLevel2AssessmentSection'
 import { downloadBase64File } from '@/lib/hr'
 import type { SopEvaluationStats, SopMaterialsPreview } from '@/types/hr'
 import type {
@@ -527,12 +528,16 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       if (target.level === 2) {
         const r = await exportFactoryRecordMaterials(batch.id, target.record.id, stats)
         downloadBase64File(r.base64, r.filename)
-        message.success(`已生成「${target.record.department}」的二级转训材料（通知 + 签到表 + 评估表）`)
+        // 考核材料按考核方式出，题目这个部门自己选过用自己那套、没选过用一级那套
+        const record = batch.records?.find((x) => x.id === target.record.id) ?? target.record
+        const questions = record.assessment_questions ?? batch.assessment_questions
+        const docs = assessmentDocs(batch.assessment_method, questions.length)
+        message.success(`已生成「${target.record.department}」的二级转训材料（通知 + 签到表 + 评估表${docs.length > 0 ? ` + ${docs.join(' + ')}` : ''}）`)
       } else {
         const r = await exportFactoryLevel1Materials(batch.id, stats)
         downloadBase64File(r.base64, r.filename)
         // 考核材料按考核方式出：问答出问答实操记录表，笔试出试卷 + 参考答案
-        const docs = level1AssessmentDocs(batch.assessment_method, batch.assessment_questions.length)
+        const docs = assessmentDocs(batch.assessment_method, batch.assessment_questions.length)
         message.success(`已生成一级培训材料（通知 + 签到表 + 评估表${docs.length > 0 ? ` + ${docs.join(' + ')}` : ''}）`)
       }
       setMaterialsOpen(false)
@@ -560,7 +565,10 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         <div className="space-y-2">
           <div>
             将为 <b>{registered.length}</b> 个已登记的部门各生成一套材料（培训通知 + 培训签到表 +
-            培训效果评估表），按部门分文件夹打包成一个 zip。
+            培训效果评估表
+            {['问答', '笔试'].includes(batch.assessment_method || '')
+              ? `，另出${batch.assessment_method === '问答' ? '问答实操记录表' : '试卷和参考答案'}——没自己选题的部门用一级那套`
+              : ''}），按部门分文件夹打包成一个 zip。
           </div>
           <div>
             效果评估表按默认口径预填：名单人员全部实到、全部参加考核，优秀/合格按比例填写；
@@ -1483,13 +1491,23 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           onClose={() => setMaterialsOpen(false)}
           onExport={(stats) => { void handleExportMaterials(materialsTarget, stats) }}
           loading={materialsBusy}
-          // 一级材料多一块「考核材料」：定这场实际怎么考、用哪套题（改了直接存到批次上）
+          // 考核材料区：一级定这场实际怎么考、用哪套题（改了直接存到批次上）；
+          // 二级考同一场内容，考核方式跟着批次走，这里只按部门定用哪套题（没选过用一级那套）
           title={materialsTarget.level === 1 ? '生成一级培训材料' : undefined}
           width={materialsTarget.level === 1 ? 640 : undefined}
           header={
-            materialsTarget.level === 1 && batch ? (
-              <FactoryLevel1AssessmentSection batch={batch} onBatchChange={setBatch} />
-            ) : undefined
+            batch && (materialsTarget.level === 1 || ['问答', '笔试'].includes(batch.assessment_method || ''))
+              ? materialsTarget.level === 1
+                ? <FactoryLevel1AssessmentSection batch={batch} onBatchChange={setBatch} />
+                : (
+                  <FactoryLevel2AssessmentSection
+                    batch={batch}
+                    // 保存题目后 setBatch 换了批次，这里跟着取 records 里的新记录，别用点按钮时的旧副本
+                    record={batch.records?.find((x) => x.id === materialsTarget.record.id) ?? materialsTarget.record}
+                    onBatchChange={setBatch}
+                  />
+                )
+              : undefined
           }
         />
       )}
