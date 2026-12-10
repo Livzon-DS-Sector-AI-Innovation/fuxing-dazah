@@ -381,6 +381,33 @@ async def list_dept_training_personnel(
     )
 
 
+@router.get("/dept-training-personnel/name-options", summary="部门培训人员弹窗的人员选项（本体现部门的在职名单人员）")
+async def get_dept_personnel_name_options(
+    display_department: str = Query(..., description="体现部门"),
+    session: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    """弹窗里四个人员字段（培训管理员/部门负责人/安全员/一级培训师）的下拉选项。
+
+    选项 = 培训人员名单上该「体现部门」的在职人员（姓名去重）：角色人选以本部门
+    的人为主；数据范围只管培训管理员能改哪些行、不管能选成谁（与名单 edit-options
+    同一口径），因此这里不按数据范围过滤。名单外的人（跨部门安全员等）前端保留
+    手输。只出姓名：表里存的就是逗号分隔的姓名串，通知按姓名找人。
+    """
+    from app.modules.hr.models import TrainingRosterProfile
+
+    rows = (await session.execute(
+        select(TrainingRosterProfile.name)
+        .where(
+            TrainingRosterProfile.is_deleted == False,  # noqa: E712
+            TrainingRosterProfile.status != "离职",
+            TrainingRosterProfile.department == display_department,
+        )
+        .distinct()
+        .order_by(TrainingRosterProfile.name)
+    )).scalars().all()
+    return success_response(data={"names": list(rows)})
+
+
 class DeptTrainingPersonnelCreateBody(BaseModel):
     display_department: str
     variety: str | None = None

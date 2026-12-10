@@ -15,7 +15,7 @@ import {
   fetchTrainingDepartmentOptions, fetchTrainers, createTrainer, updateTrainer, deleteTrainer,
   uploadTrainers, clearTrainers,
   fetchDeptTrainingPersonnel, createDeptTrainingPersonnel, updateDeptTrainingPersonnel,
-  deleteDeptTrainingPersonnel, uploadDeptTrainingPersonnel,
+  deleteDeptTrainingPersonnel, uploadDeptTrainingPersonnel, fetchDeptPersonnelNameOptions,
 } from '@/actions/hr'
 
 // ─── 内训师台账 Tab ───
@@ -257,12 +257,30 @@ function DeptPersonnelTab() {
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState<any>(null)
   const [form] = Form.useForm()
+  // 四个人员字段（培训管理员/部门负责人/安全员/一级培训师）的下拉选项：
+  // 该「体现部门」的在职名单人员。存的是逗号分隔姓名串，弹窗里拆成数组多选、保存拼回。
+  const [deptNameOptions, setDeptNameOptions] = useState<{ value: string; label: string }[]>([])
+  const displayDepartment = Form.useWatch('display_department', form)
+  // 没选体现部门（新行还没选到）不给选项，避免残留上一个部门的选项
+  const nameOptions = displayDepartment ? deptNameOptions : []
 
   useEffect(() => {
     fetchTrainingDepartmentOptions()
       .then((res) => setDepts((res.data || []).map((d: string) => ({ value: d, label: d }))))
       .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (!displayDepartment) return
+    let cancelled = false
+    fetchDeptPersonnelNameOptions(displayDepartment)
+      .then((res) => {
+        if (cancelled) return
+        setDeptNameOptions((res.data?.names || []).map((n: string) => ({ value: n, label: n })))
+      })
+      .catch(() => { if (!cancelled) setDeptNameOptions([]) })
+    return () => { cancelled = true }
+  }, [displayDepartment])
 
   const load = async (p = 1) => {
     setLoading(true)
@@ -282,7 +300,16 @@ function DeptPersonnelTab() {
   const openEdit = (record?: any) => {
     if (record) {
       setEditing(record)
-      form.setFieldsValue(record)
+      // 逗号分隔姓名串 → 数组（多选下拉的值）；trim 与保存侧对齐，防止存量数据带空格
+      const splitNames = (v: string | null | undefined) =>
+        v ? v.split(',').map((s) => s.trim()).filter(Boolean) : []
+      form.setFieldsValue({
+        ...record,
+        training_admin: splitNames(record.training_admin),
+        department_head: splitNames(record.department_head),
+        safety_officer: splitNames(record.safety_officer),
+        level1_trainer: splitNames(record.level1_trainer),
+      })
     } else {
       setEditing(null)
       form.resetFields()
@@ -292,10 +319,22 @@ function DeptPersonnelTab() {
 
   const handleSave = async () => {
     const vals = await form.validateFields()
+    // 数组拼回逗号分隔姓名串；清空后的多选值是 undefined，必须显式转 null
+    //（JSON.stringify 会把 undefined 字段丢掉，后端 exclude_unset 就当没改，清空存不上）
+    const joinNames = (v: unknown) => Array.isArray(v)
+      ? v.map((s) => String(s).trim()).filter(Boolean).join(',')
+      : null
+    const payload = {
+      ...vals,
+      training_admin: joinNames(vals.training_admin),
+      department_head: joinNames(vals.department_head),
+      safety_officer: joinNames(vals.safety_officer),
+      level1_trainer: joinNames(vals.level1_trainer),
+    }
     setSaving(true)
     try {
-      if (editing) await updateDeptTrainingPersonnel(editing.id, vals)
-      else await createDeptTrainingPersonnel(vals)
+      if (editing) await updateDeptTrainingPersonnel(editing.id, payload)
+      else await createDeptTrainingPersonnel(payload)
       message.success(editing ? '已更新' : '已创建')
       setModalOpen(false)
       load(page)
@@ -385,10 +424,20 @@ function DeptPersonnelTab() {
           <Form.Item name="department" label="部门" rules={[{ required: true }]}>
             <Select options={depts} showSearch placeholder="选择部门" />
           </Form.Item>
-          <Form.Item name="training_admin" label="培训管理员"><Input placeholder="多人用逗号分隔" /></Form.Item>
-          <Form.Item name="department_head" label="部门负责人"><Input placeholder="多人用逗号分隔" /></Form.Item>
-          <Form.Item name="safety_officer" label="安全员"><Input placeholder="多人用逗号分隔" /></Form.Item>
-          <Form.Item name="level1_trainer" label="一级培训师"><Input placeholder="多人用逗号分隔" /></Form.Item>
+          {/* 四个人员字段：下拉选本部门在职名单人员，名单外的人（跨部门安全员等）保留手输；
+              逗号/中文逗号分隔可一次录入多人 */}
+          <Form.Item name="training_admin" label="培训管理员">
+            <Select mode="tags" tokenSeparators={[',', '，']} showSearch placeholder="选择或输入姓名，可多人" options={nameOptions} />
+          </Form.Item>
+          <Form.Item name="department_head" label="部门负责人">
+            <Select mode="tags" tokenSeparators={[',', '，']} showSearch placeholder="选择或输入姓名，可多人" options={nameOptions} />
+          </Form.Item>
+          <Form.Item name="safety_officer" label="安全员">
+            <Select mode="tags" tokenSeparators={[',', '，']} showSearch placeholder="选择或输入姓名，可多人" options={nameOptions} />
+          </Form.Item>
+          <Form.Item name="level1_trainer" label="一级培训师">
+            <Select mode="tags" tokenSeparators={[',', '，']} showSearch placeholder="选择或输入姓名，可多人" options={nameOptions} />
+          </Form.Item>
         </Form>
       </Modal>
     </div>
