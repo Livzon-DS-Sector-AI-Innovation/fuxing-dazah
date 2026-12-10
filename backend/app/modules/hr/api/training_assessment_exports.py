@@ -258,7 +258,7 @@ async def export_training_qa_record(
     trainee_target: str = Form("", description="培训对象全文（厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）"),
     session: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    """从培训通知页直接导出问答实操记录表（无评分数据，供打印后手写）。"""
+    """从培训通知页直接导出问答实操记录表（有题目时得分情况自动随机生成，见 qa_auto_scores）。"""
     import json as _json
 
     from app.modules.hr.qa_record_generator import generate_qa_record
@@ -277,6 +277,7 @@ async def export_training_qa_record(
             training_department=training_department,
             questions=questions,
             trainee_names=trainee_names,
+            auto_fill_scores=True,
             trainee_target=trainee_target or None,
             template_bytes=tb,
         ),

@@ -168,11 +168,12 @@ class TestWrittenExamMaterials:
 
 
 class TestQaMaterials:
-    async def test_record_sheet_has_questions_and_blank_result_rows(
+    async def test_record_sheet_auto_fills_score_columns(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
         """考核方式是问答：多出一份现场问答/实操记录表——考题印在上面（带参考答案），
-        受训人一人一行，答题结果/考核日期/总分留空现场写。"""
+        受训人一人一行，得分情况导出时按考核矩阵随机赋分的口径自动生成（12-10 用户拍板，
+        不再留空手写）：答题结果写明错题或全对、考核日期随培训日期写出、总分为数字。"""
         d_init = _unique_dept("安环")
         member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_init)
         subject = f"廉洁培训{_rand()}"
@@ -192,7 +193,11 @@ class TestQaMaterials:
         assert f"{d_init}全体员工，及其余部门负责人/培训师/安全员" in text
         trainee_rows = [row for row in rows if row and row[0] == member.name]
         assert len(trainee_rows) == 1
-        assert trainee_rows[0][1:] == ["", "", ""]  # 答题结果 / 考核日期 / 总分：培训前留空
+        result, assessed, total = trainee_rows[0][1:]
+        # 得分情况：写明错题或全对；这套题 2 题 × 10 分分值较粗，随机赋分收敛为全对满分 20
+        assert "题错误" in result or result == "全对，所有题目回答正确"
+        assert assessed  # 考核日期跟着培训日期写出
+        assert total.isdigit() and int(total) == 20
         assert "问答" in _docx_text(files["培训通知.docx"])
 
     async def test_record_sheet_without_questions_keeps_blank_rows(

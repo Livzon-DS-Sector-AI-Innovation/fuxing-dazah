@@ -566,8 +566,9 @@ async def build_assessment_documents(
     """一级/二级通用的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
 
     问答和笔试在纸面上的用法不一样，所以出的东西也不同：
-    - 问答：一份现场问答/实操记录表就够了——考题印在上面，考官拿着逐人问、逐人记，
-      受训人一人一行（答题结果/考核日期/总分留空现场写）。没有题目时考题区留空白行手写；
+    - 问答：一份现场问答/实操记录表——考题印在上面，得分情况导出时按考核矩阵随机赋分
+      的口径自动生成（12-10 用户拍板；不落库，重新导出会重新随机），
+      受训人一人一行；没有题目时考题区留空白行手写、得分跟着留空；
     - 笔试：试卷是学员卷，人手一份，不能带答案；参考答案单独一份给阅卷的人。
       没有题目时不出试卷（没法印空白卷），页面上会提示先设置题目；
     - 其他考核方式、或计划没填也没在批次上改：不出考核材料。
@@ -586,6 +587,7 @@ async def build_assessment_documents(
                 training_department=training_department,
                 questions=to_record_rows(questions),
                 trainee_names=trainee_names,
+                auto_fill_scores=True,
                 trainer_name=(trainer or "")[:64],
                 trainee_target=trainee_target,
                 template_bytes=tb,

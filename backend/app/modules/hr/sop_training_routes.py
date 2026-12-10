@@ -976,7 +976,7 @@ async def generate_record_materials(
             ), template_bytes=tpl_signin)
             zf.writestr("培训通知.docx", notif_buf.getvalue())
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
-            # 考核记录按考核方式：问答→问答实操记录表（题库按文件编号出题，无题留空白行手写）
+            # 考核记录按考核方式：问答→问答实操记录表（题库按文件编号出题，得分情况自动随机生成；无题留空白行手写）
             if assessment == "问答":
                 from app.modules.hr.qa_record_generator import generate_qa_record
 
@@ -987,6 +987,7 @@ async def generate_record_materials(
                         training_method=_method_label(record.method),
                         training_department=initiator,
                         questions=questions, trainee_names=names,
+                        auto_fill_scores=True,
                         trainer_name=lead_trainer or "",
                         trainee_group=trainee_group,
                         template_bytes=tpl_qa,
@@ -1281,7 +1282,7 @@ async def batch_generate_materials(
             ), template_bytes=tpl_signin)
             zf.writestr("培训通知.docx", notif_buf.getvalue())
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
-            # 考核记录按考核方式：问答→问答实操记录表（按 SOP 编号匹配题库，无题留空白行手写）；笔试→试卷（有题才含）
+            # 考核记录按考核方式：问答→问答实操记录表（按 SOP 编号匹配题库，得分情况自动随机生成；无题留空白行手写）；笔试→试卷（有题才含）
             questions = await _lookup_exam_questions(session, file_nos)
             if assessment == "问答":
                 from app.modules.hr.qa_record_generator import generate_qa_record
@@ -1293,6 +1294,7 @@ async def batch_generate_materials(
                         training_method=_method_label(method_val),
                         training_department=dept,
                         questions=questions, trainee_names=names,
+                        auto_fill_scores=True,
                         trainer_name=trainer or "",
                         trainee_group=trainee_group,
                         template_bytes=tpl_qa,

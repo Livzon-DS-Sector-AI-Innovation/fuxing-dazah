@@ -78,7 +78,7 @@ export default function FactoryLevel2AssessmentSection({
       </div>
       <div className="text-sm">
         {batch.assessment_method === '问答'
-          ? '另出一份问答实操记录表：考题印在上面，考官逐人问、逐人记。'
+          ? '另出一份问答实操记录表：考题印在上面，得分情况按考核矩阵随机赋分的口径自动生成（重新导出会重新随机）。'
           : '另出培训试卷和参考答案：试卷人手一份不带答案，参考答案单独给阅卷的人。'}
       </div>
       <div className="flex items-center gap-3 flex-wrap">
