@@ -539,12 +539,12 @@ class TestTrainingLedgerScope:
     @pytest.mark.asyncio
     async def test_batch_scores_restricted_uses_roster_department(self, db_session: AsyncSession) -> None:
         """受限用户批量改成绩按档案体现部门做数据范围校验：本部门台账可改并落库。"""
-        from app.modules.hr.api.training_ledgers import (
+        from app.modules.hr.api.training_ledgers import batch_update_scores
+        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
+        from app.modules.hr.schemas.training_ledgers import (
             BatchScoreRequest,
             BatchScoreUpdate,
-            batch_update_scores,
         )
-        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
 
         no = f"E{uuid4().hex[:8]}"
         db_session.add(TrainingRosterProfile(
@@ -862,7 +862,7 @@ class TestLeaveCountScope:
 class TestScoreParsing:
     def test_text_grades_are_counted(self) -> None:
         """成绩解析认文字等级：优秀 90 / 合格 80 / 不合格 0，数字串转成数值。"""
-        from app.modules.hr.api.training_ledgers import _parse_score
+        from app.modules.hr.service.training_ledgers import _parse_score
         assert _parse_score("优秀") == 90
         assert _parse_score("合格") == 80
         assert _parse_score("不合格") == 0
