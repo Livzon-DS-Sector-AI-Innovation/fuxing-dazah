@@ -6,6 +6,7 @@
 """
 
 import uuid
+import zipfile
 from datetime import date
 from io import BytesIO
 
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.main import app
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.models import Employee, TrainingRosterProfile
+from app.modules.hr.training_template_store import load_training_template_bytes
 from app.platform.identity.models import User
 
 
@@ -60,6 +62,17 @@ def _row_of(content: bytes, name: str) -> list[str]:
     rows = [row for row in _table_rows(content) if any(name in cell for cell in row)]
     assert rows, f"「{name}」不在花名册里"
     return rows[0]
+
+
+def _header_xml(content: bytes) -> str:
+    """花名册 docx 的页眉正文（word/header1.xml 去掉 XML 声明），逐字节比较用。
+
+    python-docx 回存会把声明写成单引号、声明后的换行归一成 LF（内容不变），
+    比较前摘掉声明和它后面的换行。
+    """
+    with zipfile.ZipFile(BytesIO(content)) as zf:
+        raw = zf.read("word/header1.xml").decode("utf-8")
+    return raw.split("?>", 1)[-1].lstrip()
 
 
 class TestRosterExportSource:
@@ -140,3 +153,27 @@ class TestRosterExportSource:
 
         denied = await client.get("/api/v1/hr/roster", params={"department": other})
         assert denied.status_code == 403
+
+
+class TestRosterExportHeader:
+    async def test_header_page_number_kept_verbatim(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """导出原样保留模板页眉：页码「第␣␣页，共␣␣页」模板写成什么样就导出什么样。
+
+        页眉页码是表单格式的一部分（SOP 表单的手填空线），生成器曾往页眉
+        「第/共」后面补「____」，用户真实表单模板本身带下划线空格空线，
+        导出变成「第____␣␣页」既跟模板对不上又被挤到换行。护栏：导出文件
+        的页眉逐字节等于当次导出加载的模板（自定义版优先，无则仓库默认）的页眉。
+        """
+        r = _rand()
+        dept = f"页眉部{r}"
+        person = await _add_person(
+            db_session, name=f"页眉人{r}", archive_department=dept, roster_department=dept,
+        )
+        source, _source_kind = await load_training_template_bytes(db_session, "roster")
+
+        res = await client.get("/api/v1/hr/roster", params={"department": dept})
+        assert res.status_code == 200, res.text
+        assert person.name in {cell for row in _table_rows(res.content) for cell in row}
+        assert _header_xml(res.content) == _header_xml(source)

@@ -24,15 +24,8 @@ def generate_roster_sync(
     raw = template_bytes or find_hr_template_bytes("roster")
     doc = Document(BytesIO(raw))
 
-    # 修正页眉：保持 run 结构，仅加下划线
-    for section in doc.sections:
-        for p in section.header.paragraphs:
-            for r in p.runs:
-                t = r.text or ''
-                if t.strip() == '第':
-                    r.text = '第____'
-                elif t.strip() == '共':
-                    r.text = '共____'
+    # 页眉（页码「第␣␣页，共␣␣页」等）是表单格式的一部分，模板写什么样导出就什么样，
+    # 这里不做任何改写——以前往「第/共」后面补「____」会把用户真实表单的页码挤变形。
 
     table = doc.tables[0]
     if len(table.rows) < 2 or not employees:
