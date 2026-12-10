@@ -292,12 +292,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, str | dict[str, str] | None]] = [
     # 试用期安全考试（安全办录入；查看随档案读权限）
     (r"/probation-safety-exams", {"GET": "hr:profile:read", "POST": "hr:probation:exam:manage",
                                   "DELETE": "hr:probation:exam:manage"}),
-    # 劳动合同台账（部门负责人在数据范围内可审批/办理本部门合同）
-    # 登记部门续签意见：部门负责人仅凭 hr:contract:approve 即可，HR 的 manage 可代登记。
-    # 子串匹配、首条命中即止：必须排在通配的 /labor-contracts/.* 之前
-    # （映射表的类型标注没覆盖「任一权限」的元组写法，与下方同类条目一致，按既定口径忽略）
-    (r"/labor-contracts/.*/dept-decision", {"POST": ("hr:contract:manage", "hr:contract:approve")}),  # type: ignore[dict-item]
-    (r"/labor-contracts", {"GET": "hr:contract:read", "POST": "hr:contract:manage"}),
+    # 劳动合同档案：查看 / 管理（录入、编辑、删除、扫描件归档、批量导入）
+    # 路径是子串匹配、首条命中即止：列表条目加 $ 锚定，带子路径的才轮到下一条
+    # （否则 /labor-contracts/{id} 也会先命中列表条目，PUT/DELETE 的权限码永远取不到）
+    (r"/labor-contracts$", {"GET": "hr:contract:read", "POST": "hr:contract:manage"}),
     (r"/labor-contracts/.*", {"GET": "hr:contract:read", "POST": "hr:contract:manage",
                               "PUT": "hr:contract:manage", "DELETE": "hr:contract:manage"}),
     # 离职办理（权限复用离职台账读写）。路径是子串匹配、首个命中即止：

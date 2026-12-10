@@ -1,13 +1,12 @@
 'use client'
 
 // 劳动合同界面的语义标签与共用单元格。
-// 颜色只表达「要不要关注」：生效中 / 未归档是常态用中性色，公告期用警示色，
-// 续签办理中用主色，到期未续签用风险色，已归档用完成色，已续签取代只描边（历史行）。
+// 颜色只表达「要不要关注」：未归档是常态用中性色，临近到期用警示色，已到期用风险色，已归档用完成色。
 
 import type { ReactNode } from 'react'
 import { Tag } from 'antd'
 import { contractExpiryNote } from '@/lib/hr'
-import type { ContractArchiveStatus, LaborContract, LaborContractStatus } from '@/types/hr'
+import type { ContractArchiveStatus, LaborContract } from '@/types/hr'
 import EmployeeAvatar from '../employee/EmployeeAvatar'
 import styles from './laborContract.module.css'
 
@@ -34,29 +33,7 @@ export function ToneTag({ tone = 'neutral', children, className }: {
   )
 }
 
-const STATUS_TONE: Record<LaborContractStatus, Tone> = {
-  active: 'neutral',
-  pending_renewal: 'warning',
-  renewing: 'progress',
-  superseded: 'history',
-  terminated: 'neutral',
-  expired_unrenewed: 'risk',
-}
-
-/** 合同状态标签；label 缺省时按状态取通用叫法 */
-export function ContractStatusTag({ status, label }: { status: LaborContractStatus; label?: string | null }) {
-  const FALLBACK: Record<LaborContractStatus, string> = {
-    active: '生效中',
-    pending_renewal: '公告期',
-    renewing: '续签办理中',
-    superseded: '已续签取代',
-    terminated: '已终止',
-    expired_unrenewed: '到期未续签',
-  }
-  return <ToneTag tone={STATUS_TONE[status]}>{label || FALLBACK[status]}</ToneTag>
-}
-
-/** 归档状态标签：已归档用完成色，未归档保持中性（档案库里未归档是常态） */
+/** 归档状态标签：已归档用完成色，未归档保持中性（存量扫描件还没导入时未归档是常态） */
 export function ArchiveStatusTag({ status }: { status?: ContractArchiveStatus | null }) {
   return status === 'archived'
     ? <ToneTag tone="done">已归档</ToneTag>
@@ -97,9 +74,9 @@ export function PersonCell({ name, employeeNumber, department, position, avatarU
   )
 }
 
-/** 合同格：签订次序 + 期限，第二行起止日期（临近到期 / 已到期时带一句提示） */
+/** 合同格：签订次数 + 期限，第二行起止日期（这位员工最新的一份临近到期 / 已到期时带一句提示） */
 export function ContractCell({ contract, endDateText }: {
-  contract: Pick<LaborContract, 'seq_label' | 'term_label' | 'start_date' | 'end_date' | 'status'>
+  contract: Pick<LaborContract, 'seq_label' | 'term_label' | 'start_date' | 'end_date' | 'is_latest'>
   /** 到期日的写法，如离职台账里的「无固定期限」 */
   endDateText?: (contract: Pick<LaborContract, 'end_date'>) => string
 }) {

@@ -53,7 +53,7 @@ def test_register_declares_every_hr_task_exactly_once(
     monkeypatch: pytest.MonkeyPatch,
     stubbed_callbacks: list[str],  # noqa: ARG001 — 夹具只为打桩
 ) -> None:
-    """转正提醒只经聚合函数登记一次；员工同步、合同到期提醒、职称同步一个不漏。"""
+    """转正提醒只经聚合函数登记一次；员工同步、职称同步一个不漏，劳动合同（只是电子档案）不再登记任务。"""
     monkeypatch.setattr(
         lifecycle, "get_settings", lambda: _settings(title_review_sync=True)
     )
@@ -62,10 +62,6 @@ def test_register_declares_every_hr_task_exactly_once(
     lifecycle.HR_EXTENSION.register(host)
 
     assert sorted(host.scheduler.tasks) == [
-        "hr.contract.approval_sync",
-        "hr.contract.archive_reminder",
-        "hr.contract.reminder",
-        "hr.contract.renewal_announcement",
         "hr.employee_sync.reconcile",
         "hr.offboarding.approval_sync",
         "hr.offboarding.clearance_due_reminder",

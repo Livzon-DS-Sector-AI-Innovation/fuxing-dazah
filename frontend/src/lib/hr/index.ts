@@ -10,21 +10,24 @@ export {
   stepperIndex,
 } from './offboardingFlow'
 export {
-  ATTENTION_HINT,
-  CONTRACT_EXPIRED_CARD,
-  CONTRACT_STAGE_CARDS,
-  CONTRACT_TODO_CARDS,
   contractExpiryNote,
-  NOTICE_PERIOD_DAYS,
-  noticeKindLabel,
-  noticeStatusMeta,
-  rowIdleText,
-  rowNextAction,
-  toStepItems,
-  type ContractStageKey,
+  EXPIRING_SOON_DAYS,
   type ExpiryNote,
-  type RowAction,
 } from './contractFlow'
+export {
+  IMPORT_STATE_TEXT,
+  draftProblems,
+  dropStaleFlags,
+  formatSize,
+  idCardChecksumOk,
+  maskIdCard,
+  reviewState,
+  SEQUENCE_FAILED_FLAG,
+  seqBlocked,
+  seqLabel,
+  type ImportDraft,
+  type ImportReviewState,
+} from './contractImport'
 export {
   CANDIDATE_STATUS_COLORS,
   candidateStatusColor,

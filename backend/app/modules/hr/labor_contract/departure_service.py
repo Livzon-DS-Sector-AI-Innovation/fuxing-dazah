@@ -1,27 +1,24 @@
-"""离职合同台账 · 规则与流程衔接（P3）：终止方式判定、离职人员合同归入、人工项维护。
+"""离职合同台账 · 规则与建档（P3）：终止方式判定、离职人员按离职记录建档、人工项维护。
 
 - 终止方式 = 人工更正值 > 自动判定（没有任何合同信息 = 无合同记录；否则离职日期不早于
   合同到期日 = 到期终止，再按离职类型归类），离职类型取值以离职台账真实数据为准
   （个人原因/实习结束/退休/部门劝退/调合成公司…）
-- 办结衔接：已离职人员的未完结合同统一置 terminated 并关联离职记录（两本台账不交叉、
-  不再参与到期预警）；离职日期未到（办理中）的不动，撤销离职后状态不必回滚。
-  每日扫描见 reconcile_departed_contracts；离职办结时按单个员工执行见
-  terminate_for_employee（判定与写法相同，只 flush 不 commit，由调用方提交）
-- 没有合同行的历史离职人员，归档扫描件时按离职记录合同信息建一份已终止合同
+- 合同是电子档案，没有状态流转：离职人员合同按工号从 hr.labor_contracts 实时聚合，
+  终止方式由离职记录与合同到期日现算，不往合同行上写终止状态
+- 没有合同行的历史离职人员，归档扫描件时按离职记录合同信息建一份合同
 
-列表查询与行装配见 departure_ledger.py。SQLAlchemy async 铁律：UPDATE 后不直接
-序列化 updated_at（上层按需重查）。
+列表查询与行装配见 departure_ledger.py。
 """
 
 import logging
-from datetime import UTC, date, datetime, time
+from datetime import date
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import LaborContract
+from app.modules.hr.labor_contract.service import term_from_dates
 from app.modules.hr.models import DepartureRecord
 
 logger = logging.getLogger(__name__)
@@ -115,21 +112,6 @@ def derive_termination_type(
     return TERMINATION_OTHER
 
 
-def term_from_dates(start: date, end: date | None) -> tuple[str, int | None]:
-    """按起止日期推期限（离职记录建档/兜底展示用）：整 3/6 年按标准期限，其余记实际年数。"""
-    if end is None:
-        return LaborContract.TERM_OPEN, None
-    raw_years = (end - start).days / 365.25
-    if raw_years < 1:  # 先判再取整：7 个月四舍五入会变成「1 年」
-        return LaborContract.TERM_FIXED, None
-    years = round(raw_years)
-    if years == 3:
-        return LaborContract.TERM_FIXED_3Y, 3
-    if years == 6:
-        return LaborContract.TERM_FIXED_6Y, 6
-    return LaborContract.TERM_FIXED, years
-
-
 def term_label(term_type: str | None, term_years: int | None) -> str | None:
     if term_type is None:
         return None
@@ -161,107 +143,13 @@ def can_build_from_departure(departure: DepartureRecord | None) -> bool:
 
 
 # ═══════════════════════════════════════════════════════════════
-# 流程衔接：终止 → 离职台账
+# 建档 / 人工项维护
 # ═══════════════════════════════════════════════════════════════
-
-async def latest_departures(db: AsyncSession, numbers: list[str]) -> dict[str, DepartureRecord]:
-    """按工号批量取最新一条离职记录（离职日期最近者优先，空值排最后）。"""
-    result: dict[str, DepartureRecord] = {}
-    for chunk in chunks(numbers):
-        rows = (await db.execute(
-            select(DepartureRecord).where(
-                DepartureRecord.employee_number.in_(chunk),
-                DepartureRecord.is_deleted.is_(False),
-            ).order_by(
-                DepartureRecord.offboarding_date.desc().nulls_last(),
-                DepartureRecord.created_at.desc(),
-            )
-        )).scalars().all()
-        for row in rows:
-            if row.employee_number:
-                result.setdefault(row.employee_number, row)
-    return result
-
-
-def _has_departed(departure: DepartureRecord | None, employee_number: str, left: set[str], as_of: date) -> bool:
-    """「已离职」判定：有离职记录且离职日期不晚于 as_of，或员工档案状态为离职。"""
-    left_date = departure.offboarding_date if departure else None
-    return (left_date is not None and left_date <= as_of) or employee_number in left
-
-
-async def _terminate_for_departure(
-    contract: LaborContract, departure: DepartureRecord | None, left_date: date | None,
-) -> None:
-    """已离职员工的合同置 terminated：原因按离职类型 / 离职日期推导，关联离职记录。"""
-    termination_type = derive_termination_type(
-        departure.offboarding_type if departure else None, left_date, contract.end_date,
-    )
-    contract.status = LaborContract.STATUS_TERMINATED
-    contract.terminated_reason = (
-        TERMINATION_LABELS[termination_type]
-        if termination_type != TERMINATION_NONE else "员工离职，合同解除"
-    )
-    contract.terminated_at = datetime.now(UTC)
-    if departure is not None and contract.departure_record_id is None:
-        contract.departure_record_id = departure.id
-
-
-async def reconcile_departed_contracts(db: AsyncSession) -> list[LaborContract]:
-    """已离职人员的未完结合同统一归入离职台账：置 terminated 并关联离职记录。
-
-    「已离职」= 有离职记录且离职日期已到，或员工档案状态为离职。归入后不再参与
-    到期预警（扫描按状态过滤）。离职日期未到（办理中）的不动。
-    """
-    open_rows = await repo.list_open_contracts(db)
-    if not open_rows:
-        return []
-    numbers = sorted({c.employee_number for c in open_rows})
-    departure_map = await latest_departures(db, numbers)
-    left = await repo.map_left_employees(db, numbers)
-    today = date.today()
-    reconciled: list[LaborContract] = []
-    for contract in open_rows:
-        departure = departure_map.get(contract.employee_number)
-        left_date = departure.offboarding_date if departure else None
-        if not _has_departed(departure, contract.employee_number, left, today):
-            continue
-        await _terminate_for_departure(contract, departure, left_date)
-        reconciled.append(contract)
-    if reconciled:
-        await db.flush()
-        logger.info("离职人员合同归入离职台账: %d 份", len(reconciled))
-    return reconciled
-
-
-async def terminate_for_employee(
-    db: AsyncSession, *, employee_number: str, departed_on: date,
-) -> int:
-    """离职办结时按单个员工终止未完结合同（判定与写法同 reconcile_departed_contracts）。
-
-    以 departed_on 为判定基准日：该工号最新一条离职记录的离职日期不晚于它，或员工档案
-    已是离职状态，即视为已离职。只 flush 不 commit，由调用方（离职办结）统一提交。
-    返回处理条数；不满足条件或没有未完结合同时返回 0，可重复调用。
-    """
-    open_rows = await repo.list_open_contracts(db, employee_number=employee_number)
-    if not open_rows:
-        return 0
-    departure = (await latest_departures(db, [employee_number])).get(employee_number)
-    left = await repo.map_left_employees(db, [employee_number])
-    if not _has_departed(departure, employee_number, left, departed_on):
-        return 0
-    for contract in open_rows:
-        await _terminate_for_departure(
-            contract, departure, departure.offboarding_date if departure else None,
-        )
-    await db.flush()
-    logger.info("离职办结终止合同: %s %d 份", employee_number, len(open_rows))
-    return len(open_rows)
-
 
 async def ensure_departure_contract(
     db: AsyncSession, departure: DepartureRecord, *, user=None,
 ) -> LaborContract:
-    """没有合同行的离职人员，按离职记录合同信息建一份已终止合同（扫描件挂接用）。
+    """没有合同行的离职人员，按离职记录合同信息建一份合同（扫描件归档用）。
 
     已有合同行时返回签订次数最高的一份，不重复建档。
     """
@@ -277,7 +165,6 @@ async def ensure_departure_contract(
     if end is not None and end < start:  # 脏数据：到期日早于起始日按无固定期限处理
         end = None
     term_type, term_years = term_from_dates(start, end)
-    termination_type = derive_termination_type(departure.offboarding_type, departure.offboarding_date, end)
     contract = LaborContract(
         employee_number=departure.employee_number,
         name=departure.name,
@@ -289,10 +176,6 @@ async def ensure_departure_contract(
         start_date=start,
         end_date=end,
         sign_date=None,
-        status=LaborContract.STATUS_TERMINATED,
-        terminated_reason=TERMINATION_LABELS[termination_type],
-        terminated_at=datetime.combine(departure.offboarding_date or date.today(), time.min, tzinfo=UTC),
-        departure_record_id=departure.id,
         origin=LaborContract.ORIGIN_MIGRATION,
         remark="离职合同台账建档（按离职记录合同信息）",
         created_by=user.id if user is not None else None,
@@ -319,3 +202,4 @@ async def update_procedure(
     departure.contract_original_status = original_status
     departure.updated_by = user.id if user is not None else None
     await db.flush()
+

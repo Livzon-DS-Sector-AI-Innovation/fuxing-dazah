@@ -15,12 +15,12 @@ from sqlalchemy import select
 
 from app.core.exceptions import AppException
 from app.core.file_storage import cleanup_object
-from app.modules.hr.labor_contract import archive_service, departure_service
+from app.modules.hr.labor_contract import archive_service, departure_service, service
 from app.modules.hr.labor_contract import departure_ledger as ledger
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import ContractArchiveVersion, LaborContract
 from app.modules.hr.models import DepartureRecord
-from tests.modules.hr.test_labor_contract_archive import prune_empty_archive_dirs
+from tests.modules.hr.labor_contract_fixtures import prune_empty_archive_dirs
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 API = "/api/v1/hr"
@@ -74,13 +74,13 @@ def test_derive_termination_type_rules(offboarding_type, leave, contract_end, ha
 
 
 def test_term_from_dates():
-    """离职记录按起止日期建档：整 3/6 年按标准期限，其余记实际年数，不足一年如实标注。"""
-    assert departure_service.term_from_dates(date(2023, 1, 1), date(2026, 1, 1)) == ("fixed_3y", 3)
-    assert departure_service.term_from_dates(date(2020, 1, 1), date(2026, 1, 1)) == ("fixed_6y", 6)
-    assert departure_service.term_from_dates(date(2022, 7, 1), date(2031, 7, 1)) == ("fixed", 9)
-    assert departure_service.term_from_dates(date(2026, 1, 1), date(2026, 8, 1)) == ("fixed", None)
+    """按合同实际起止日期归纳米期限：整 3/6 年按标准期限，其余记实际年数，不足一年如实标注。"""
+    assert service.term_from_dates(date(2023, 1, 1), date(2026, 1, 1)) == ("fixed_3y", 3)
+    assert service.term_from_dates(date(2020, 1, 1), date(2026, 1, 1)) == ("fixed_6y", 6)
+    assert service.term_from_dates(date(2022, 7, 1), date(2031, 7, 1)) == ("fixed", 9)
+    assert service.term_from_dates(date(2026, 1, 1), date(2026, 8, 1)) == ("fixed", None)
     assert departure_service.term_label("fixed", None) == "不足 1 年"
-    assert departure_service.term_from_dates(date(2026, 1, 1), None) == ("open", None)
+    assert service.term_from_dates(date(2026, 1, 1), None) == ("open", None)
 
 
 def test_derive_certificate_status_prefers_offboarding_case():
@@ -143,7 +143,6 @@ async def test_sql_termination_filter_matches_python_rule(db_session):
         department=with_rows.department, position="专员", seq_no=1,
         term_type=LaborContract.TERM_FIXED_3Y, term_years=3,
         start_date=date(2026, 1, 1), end_date=date(2029, 1, 1),
-        status=LaborContract.STATUS_TERMINATED,
     ))
     await db_session.flush()
 
@@ -203,7 +202,6 @@ async def test_build_view_fallback_and_contract_rows(db_session):
         department=with_rows.department, position="专员", seq_no=1,
         term_type=LaborContract.TERM_FIXED_3Y, term_years=3,
         start_date=date(2023, 2, 1), end_date=date(2029, 2, 1),
-        status=LaborContract.STATUS_TERMINATED, terminated_reason="员工辞职解除",
     )
     db_session.add(contract)
     await db_session.flush()
@@ -243,9 +241,8 @@ async def test_ensure_departure_contract_and_update_procedure(db_session):
     departure = await _departure(db_session, department="建档测试")
     built = await departure_service.ensure_departure_contract(db_session, departure)
     assert (await departure_service.ensure_departure_contract(db_session, departure)).id == built.id
-    assert built.status == LaborContract.STATUS_TERMINATED
+    assert built.seq_no == 1 and built.origin == LaborContract.ORIGIN_MIGRATION
     assert (built.term_type, built.term_years) == (LaborContract.TERM_FIXED_3Y, 3)
-    assert built.departure_record_id == departure.id
 
     missing_start = await _departure(db_session, department="建档测试", contract_start=None, contract_end=None)
     with pytest.raises(AppException, match="缺少合同起始日期"):
@@ -328,7 +325,7 @@ async def test_departure_ledger_endpoints(db_session, client):
         res = await client.post(f"{base}/contract-archive", files={"file": ("a.png", PNG, "image/png")})
         assert res.status_code == 200, res.text
         data = res.json()["data"]
-        assert data["contract"]["status"] == "terminated"
+        assert data["contract"]["seq_no"] == 1
         assert data["contract"]["archive_status"] == "archived"
         assert [v["version_no"] for v in data["versions"]] == [1]
         _, rows = await ledger.page_rows(db_session, department=department)

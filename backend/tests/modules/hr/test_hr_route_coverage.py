@@ -79,6 +79,11 @@ def test_nested_routes_get_their_own_permission() -> None:
         # 资料下载（花名册/个人培训登记表）：2026-12-08 起随培训域
         ("GET", "/api/v1/hr/roster", "hr:training:read"),
         ("GET", "/api/v1/hr/training-registration", "hr:training:read"),
+        # 劳动合同：列表条目锚定 $ 后，带子路径的编辑/删除才轮到通配条目取管理权限
+        ("GET", "/api/v1/hr/labor-contracts", "hr:contract:read"),
+        ("PUT", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
+        ("DELETE", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
+        ("POST", "/api/v1/hr/labor-contracts/batch-import/commit", "hr:contract:manage"),
     ]
     wrong = [
         f"{method} {path} → {_first_match_permission(path, method)!r}（应为 {expected!r}）"

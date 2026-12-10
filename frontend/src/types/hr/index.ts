@@ -348,7 +348,7 @@ export interface Department {
   name: string
   code: string
   description?: string
-  /** 部门负责人（劳动合同续签审批提醒接收人；转正审批第二级） */
+  /** 部门负责人（转正审批第二级） */
   department_manager_name?: string | null
   /** 分管领导（转正审批第三级） */
   supervising_leader_name?: string | null
@@ -1878,7 +1878,7 @@ export interface CertificateUploadInput {
 // ─── 台账 Excel 导入（两步预检式）───
 
 /** 可导入的台账类型（与后端 ledger_import.LEDGER_IMPORT_SPECS 对齐） */
-export type LedgerImportLedger = 'onboarding' | 'departure' | 'training' | 'incident' | 'contract'
+export type LedgerImportLedger = 'onboarding' | 'departure' | 'training' | 'incident'
 
 /** 预检结果：新增/重复/错误统计及明细（明细截断 50 条） */
 export interface LedgerImportPrecheck {
@@ -1901,20 +1901,12 @@ export interface LedgerImportResult {
   errors: string[]
 }
 
-// ─── 劳动合同管理 ───
-
-/** 劳动合同状态（与后端 LaborContract.STATUS_* 对齐） */
-export type LaborContractStatus =
-  | 'active'
-  | 'pending_renewal'
-  | 'renewing'
-  | 'superseded'
-  | 'terminated'
-  | 'expired_unrenewed'
+// ─── 劳动合同档案 ───
 
 export type LaborContractTermType = 'fixed_3y' | 'fixed_6y' | 'fixed' | 'open'
 
-/** 劳动合同（一份合同一行；期限/状态标签由后端按签订次数计算下发） */
+/** 一份劳动合同档案。合同没有流转状态（续签在飞书审批里办，系统只管档案）：
+ *  起止日期与签订次数 + 扫描件 */
 export interface LaborContract {
   id: string
   employee_number: string
@@ -1923,36 +1915,24 @@ export interface LaborContract {
   avatar_url?: string | null
   department: string
   position?: string | null
+  /** 第几次签订 */
   seq_no: number
   seq_label: string
+  /** 期限只是合同实际起止日期的归纳 */
   term_type: LaborContractTermType
   term_label: string
   term_years?: number | null
   start_date?: string | null
+  /** 空 = 无固定期限 */
   end_date?: string | null
   sign_date?: string | null
-  status: LaborContractStatus
-  status_label: string
   remark?: string | null
-  dept_decision?: 'agree' | 'disagree' | null
-  dept_decision_label?: string | null
-  dept_decision_by?: string | null
-  dept_decision_at?: string | null
-  approval_mode?: 'feishu' | 'manual' | null
-  approval_mode_label?: string | null
-  approval_instance_code?: string | null
-  stamped_at?: string | null
-  /** 员工领取时间（到人事办公室领取合同原件即签收） */
-  delivered_at?: string | null
-  terminated_reason?: string | null
-  terminated_at?: string | null
-  departure_record_id?: string | null
-  /** 这份合同怎么来的：续签生成 / 手工录入 / Excel 导入 / 存量迁移（null 视同存量迁移） */
+  /** 这份合同怎么来的：手工录入 / 批量导入 / 离职台账建档 */
   origin?: ContractOrigin | null
   origin_label?: string | null
-  /** 员工档案学历（按工号带出；「先本科及以上」补扫用） */
-  education?: string | null
-  /** 电子归档（与合同状态正交）：合同行上的当前版扫描件快照 */
+  /** 是不是这位员工最新的一份合同：到期提示只看最新的一份 */
+  is_latest?: boolean
+  /** 电子档案：合同行上的当前版扫描件快照 */
   archive_status?: ContractArchiveStatus
   archive_status_label?: string
   archive_file_name?: string | null
@@ -1961,90 +1941,13 @@ export interface LaborContract {
   updated_at?: string | null
 }
 
-export type ContractOrigin = 'renewal' | 'manual' | 'import' | 'migration'
-
-/** 进度步骤（后端按合同状态推导，前端只渲染） */
-export interface ContractProgressStep {
-  /** expiry_alert / dept_approval / renew_notice / stamp / deliver / archive */
-  key: string
-  title: string
-  state: 'done' | 'current' | 'pending' | 'skipped'
-  at?: string | null
-  note?: string | null
-}
-
-/** 通知留痕（部门审批提醒 / 续签 / 领取；存量数据里可能还有早期下线的 sign，按历史通知展示） */
-export interface ContractNotice {
-  kind: 'dept_approval' | 'renew' | 'collect' | 'sign' | string
-  recipient_name?: string | null
-  status: 'sent' | 'failed' | 'skipped'
-  error_message?: string | null
-  created_at?: string | null
-}
-
-/** 发送一次通知的结果 */
-export interface ContractNoticeResult {
-  status: 'sent' | 'failed' | 'skipped'
-  error?: string | null
-  recipient_name?: string | null
-}
-
-/** 合同详情（含同一员工历次合同） */
-export interface LaborContractDetail extends LaborContract {
-  history: LaborContract[]
-  /** 飞书原生审批为可选增强：配置了审批定义编码才为 true（默认站内审批） */
-  renewal_approval_configured?: boolean
-  /** 归档能力随数据范围变化，由后端下发：can_archive 上传/删除扫描件（仅 HR）；
-   *  can_access_file 原件预览/下载（HR 与员工本人） */
-  can_archive?: boolean
-  can_access_file?: boolean
-  /** 六步进度与通知留痕（后端推导） */
-  progress?: ContractProgressStep[]
-  notices?: ContractNotice[]
-}
-
-/** 「待我处理」口径键（与后端 stats 一致）；attention = 五项待办的并集 */
-export type ContractTodoKey =
-  | 'pending_dept_approval'
-  | 'to_renew'
-  | 'to_stamp'
-  | 'to_deliver'
-  | 'to_archive'
-  | 'pending_renewal'
-  | 'expired_unrenewed'
-  | 'attention'
-
-export interface LaborContractStats {
-  pending_dept_approval: number
-  to_renew: number
-  to_stamp: number
-  to_deliver: number
-  to_archive: number
-  pending_renewal: number
-  expired_unrenewed: number
-  attention_total: number
-}
-
-/** 转入离职办理后新建的离职办理单（精简视图，用于跳转） */
-export interface ContractOffboardingHandoff {
-  id: string
-  case_no: string
-  status: string
-  status_label: string
-  offboarding_date: string
-  offboarding_type: string
-}
+export type ContractOrigin = 'manual' | 'import' | 'migration'
 
 export interface LaborContractListParams {
-  status?: string
   keyword?: string
+  /** 只看每人最新一份合同里 N 天内到期的 */
   expiring_days?: number
   department?: string
-  /** 「待我处理」口径（键名同 stats） */
-  todo?: ContractTodoKey
-  /** true 时返回已续签取代 / 已终止的历史行 */
-  include_history?: boolean
-  education?: string
   page?: number
   page_size?: number
 }
@@ -2052,12 +1955,15 @@ export interface LaborContractListParams {
 export interface LaborContractCreateInput {
   employee_number: string
   start_date: string
+  /** 空 = 无固定期限 */
+  end_date?: string | null
   sign_date?: string | null
+  /** 空 = 放进这位员工的合同时间线自动推算 */
   seq_no?: number | null
   remark?: string | null
 }
 
-/** 录入预推：签订次序与期限（缺省按入职日期+期限规则推算） */
+/** 录入预推：缺省签订次数（这位员工已有的合同 + 新合同排成时间线推算） */
 export interface ContractEntryPreview {
   employee_number: string
   seq_no: number
@@ -2069,19 +1975,26 @@ export interface ContractEntryPreview {
   existing_contracts: number
 }
 
+/** 编辑是整体替换：表单里的值都要带上，没传的会被清空 */
 export interface LaborContractUpdateInput {
-  start_date?: string
-  sign_date?: string
-  position?: string
-  remark?: string
-}
-
-export interface LaborContractRenewInput {
+  seq_no: number
   start_date: string
+  end_date?: string | null
   sign_date?: string | null
+  position?: string | null
+  remark?: string | null
 }
 
-// ─── 劳动合同 · 电子档案库（P2）───
+/** 合同详情（含同一员工历次合同） */
+export interface LaborContractDetail extends LaborContract {
+  history: LaborContract[]
+  /** 归档能力随数据范围变化，由后端下发：can_archive 上传/删除扫描件（仅 HR）；
+   *  can_access_file 原件预览/下载（HR 与员工本人） */
+  can_archive?: boolean
+  can_access_file?: boolean
+}
+
+// ─── 合同扫描件（电子档案）───
 
 export type ContractArchiveStatus = 'unarchived' | 'archived'
 
@@ -2113,41 +2026,7 @@ export interface ContractAccessLog {
   created_at?: string | null
 }
 
-/** 电子档案库台账行：合同 + 是否离职人员 + 归档能力（后端按数据范围下发） */
-export interface ContractArchiveRow extends LaborContract {
-  is_departed: boolean
-  can_archive?: boolean
-  can_access_file?: boolean
-}
-
-export interface ContractArchiveStats {
-  in_service_unarchived: number
-  in_service_archived: number
-  departed_unarchived: number
-  departed_archived: number
-  /** 上传/批量挂接等归档写操作：仅 HR（后端按数据范围下发） */
-  can_archive?: boolean
-}
-
-/** 未归档份数按部门（档案库部门下拉） */
-export interface ContractArchiveDepartment {
-  department: string
-  unarchived: number
-}
-
-export interface ContractArchiveListParams {
-  archive_status?: ContractArchiveStatus
-  /** 在职 / 离职 / 全部（后两者仅 HR 可用，其他范围自动收敛为在职） */
-  population?: 'in_service' | 'departed' | 'all'
-  keyword?: string
-  department?: string
-  /** 学历（逗号分隔多值，IN 匹配员工档案学历） */
-  education?: string
-  page?: number
-  page_size?: number
-}
-
-/** 员工历次合同视图（员工档案「合同」页签：一人一事一档） */
+/** 员工历次合同视图（员工档案「劳动合同」页签：一人一事一档） */
 export interface EmployeeContractsView {
   contracts: LaborContract[]
   /** 原件调阅权限：HR 与员工本人为 true，部门范围只有基本信息 */
@@ -2156,75 +2035,109 @@ export interface EmployeeContractsView {
   can_archive?: boolean
 }
 
-/** 批量挂接：可选的合同（多份待选 / 补选时挑签订次数） */
-export interface ContractImportContractOption {
-  id: string
-  seq_no: number
-  seq_label: string
-  period: string
-  status_label: string
-  archive_status: ContractArchiveStatus
-}
+// ─── 存量合同批量导入（逐份上传 PDF → 识别对人 → 核对 → 推算次数 → 导入）───
 
+/** 员工简况（识别对上的人 / 同名等待选的候选人） */
 export interface ContractImportPerson {
   employee_number: string
   name: string
   department: string
-  source: 'employee' | 'departure'
+  position?: string | null
+  hire_date?: string | null
 }
 
-/** 批量挂接预检行 */
-export interface ContractImportRow {
-  filename: string
-  status: 'ok' | 'ambiguous' | 'unmatched' | 'invalid'
-  error?: string | null
-  number_hint?: string | null
-  seq_hint?: number | null
-  remark?: string | null
-  employee?: ContractImportPerson | null
-  contract?: ContractImportContractOption | null
-  /** 多份合同待选时的候选 */
-  candidates?: ContractImportContractOption[]
-  /** 离职人员无合同行：提交时按离职记录合同信息建档 */
-  build_from_departure: boolean
-  storage_key?: string | null
-  content_type?: string | null
-  size: number
-  /** 已有扫描件：导入后升为新版本，旧版转历史 */
-  replaces?: { version_no: number; file_name: string } | null
-  dup_in_batch: boolean
+/** 核对提示：error 必须处理才能导入，hint 请人确认 */
+export interface ContractImportFlag {
+  level: 'error' | 'hint'
+  code: string
+  text: string
 }
 
-export interface ContractImportPrecheck {
-  rows: ContractImportRow[]
-  summary: {
-    total: number
-    ok: number
-    ambiguous: number
-    unmatched: number
-    invalid: number
-    replaces: number
-    builds: number
-  }
+/** 识别时实际读的那块页面（核对页放大同一块给人比对） */
+export interface ContractScanRegion {
+  page: number
+  /** x0, y0, x1, y1，相对页面宽高的 0~1 比例 */
+  rect: [number, number, number, number]
 }
 
-/** 批量挂接补选：员工/离职人员 + 其合同清单 */
-export interface ContractImportOption extends ContractImportPerson {
-  contracts: ContractImportContractOption[]
-  build_from_departure: boolean
+/** 一份扫描件上识别出的合同信息（未落库，全部等人确认） */
+export interface ContractScanRecognition {
+  /** 手写姓名的辨认结果，只给人看、不参与对人 */
+  name?: string | null
+  /** 完整值：录入人员要对着扫描件逐位确认 */
+  id_card?: string | null
+  /** 校验位是否正确 */
+  id_card_valid?: boolean
+  term_kind?: 'fixed' | 'open' | 'task' | null
+  start_date?: string | null
+  /** 空 = 无固定期限 */
+  end_date?: string | null
+  /** 「有固定期限：__年」横线上写的年数原文 */
+  years_text?: string | null
+  /** 模型说哪里字迹拿不准 */
+  notes?: string[]
+  /** 封面 / 期限各是在哪一步读出来的：region 按模板版式 / located 版式偏移、按锚点重新定位 / page 整页 */
+  sources?: { person?: string; term?: string }
+  regions?: { person?: ContractScanRegion; term?: ContractScanRegion }
 }
 
-/** 批量挂接提交行：contract_id 与 employee_number 二选一（后者用于离职人员建档后挂接） */
-export interface ContractImportCommitRow {
+/** 上传一份扫描件后得到的核对行 */
+export interface ContractImportFile {
+  key: string
   storage_key: string
   filename: string
-  contract_id?: string | null
-  employee_number?: string | null
-  remark?: string | null
+  size: number
+  page_count: number
+  /** failed = 识别没做成（文件读不了、AI 不可用），这一行转手工填写 */
+  status: 'recognized' | 'failed'
+  error?: string | null
+  recognized?: ContractScanRecognition | null
+  employee?: ContractImportPerson | null
+  /** 对不上唯一的人时供选择的候选人 */
+  candidates?: ContractImportPerson[]
+  flags: ContractImportFlag[]
+}
+
+/** 核对页补选员工（按姓名 / 工号搜在职员工） */
+export type ContractImportOption = ContractImportPerson
+
+/** 送推算的一行：核对页确认的员工与起止日期 */
+export interface ContractImportSequenceInput {
+  key: string
+  employee_number: string
+  start_date: string
+  end_date?: string | null
+  /** 人工明确填写的次数；空 = 推算 */
+  seq_no?: number | null
+}
+
+export interface ContractImportSequenceResult {
+  key: string
+  /** 空 = 这一行不能导入（看 flags） */
+  seq_no: number | null
+  /** 系统里已有同一份合同（同工号、同起始日）：导入时只挂扫描件 */
+  existing_contract: {
+    id: string
+    seq_no: number
+    archive_status: ContractArchiveStatus
+  } | null
+  flags: ContractImportFlag[]
+}
+
+export interface ContractImportCommitRow {
+  key: string
+  storage_key: string
+  filename: string
+  employee_number: string
+  start_date: string
+  end_date?: string | null
+  seq_no: number
+  existing_contract_id?: string | null
 }
 
 export interface ContractImportCommitResult {
   results: {
+    key: string
     filename: string
     employee_name?: string | null
     seq_label?: string | null
@@ -2272,9 +2185,6 @@ export interface DepartureContractView {
     term_label: string
     start_date?: string | null
     end_date?: string | null
-    status: string
-    status_label: string
-    terminated_reason?: string | null
     archive_status: ContractArchiveStatus
     archive_status_label: string
   }[]

@@ -27,7 +27,7 @@ async def test_reminder_test_send_reports_resolved_and_unresolved(client):
         patch("app.platform.integrations.feishu.notification.send_user_card", side_effect=fake_send),
     ):
         res = await client.post("/api/v1/hr/reminder-settings/test", json={
-            "kind": "contract",
+            "kind": "probation",
             "receivers": ["张三", "李四", "同名者", "ou_direct", "张三"],
         })
 

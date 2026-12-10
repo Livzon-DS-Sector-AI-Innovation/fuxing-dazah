@@ -1,4 +1,4 @@
-"""合同电子档案库（P2）：扫描件上传/版本保留/代理下载/调阅留痕/未归档清单。
+"""合同扫描件归档：上传/版本保留/代理下载/调阅留痕。
 
 对象存储与审计照搬证件资料库（app/core/file_storage + 平台审计）：
 - 一份合同一个合并文件（需求：逐页合并一份、不拆分）；换传即升版本，旧版本保留可查
@@ -10,14 +10,12 @@
 SQLAlchemy async 铁律：INSERT flush 返回即可；UPDATE 后不直接读 updated_at（上层重查）。
 """
 
-import logging
 import uuid as uuid_mod
-from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, ForbiddenException
@@ -35,15 +33,12 @@ from app.modules.hr.labor_contract.models import (
     ContractArchiveVersion,
     LaborContract,
 )
-from app.modules.hr.models import DepartureRecord
-
-logger = logging.getLogger(__name__)
 
 MODULE = "hr"
 RESOURCE_TYPE = "hr_labor_contract"
 
 # 合同扫描件：常见图片 + PDF，与证件资料库同上限
-_ALLOWED_EXTENSIONS: dict[str, str] = {
+ALLOWED_EXTENSIONS: dict[str, str] = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".png": "image/png",
@@ -51,30 +46,10 @@ _ALLOWED_EXTENSIONS: dict[str, str] = {
     ".bmp": "image/bmp",
     ".pdf": "application/pdf",
 }
-_MAX_SIZE = 20 * 1024 * 1024
-
-UNARCHIVED_EXPORT_HEADERS = [
-    "部门", "工号", "姓名", "岗位", "学历", "签订次数", "合同期限", "起始日", "到期日",
-    "签订日", "领取时间", "人员状态", "合同状态",
-]
+MAX_SIZE = 20 * 1024 * 1024
 
 # 换传（已有当前版本再上传）必须写明原因：作废或重签的保留原版本并注明原因，不直接覆盖
-REPLACE_REASON_REQUIRED_MESSAGE = "已有扫描件，换传新版本必须填写换传原因"
-
-# 学历筛选项：由高到低的已知取值；未列出的排其后。明显脏值（含「-」或超过 8 个字）不进字典
-EDUCATION_RANK = ("博士", "硕士", "本科", "大专", "中专", "高中", "初中", "小学")
-_EDUCATION_MAX_LENGTH = 8
-
-
-def sort_education_options(values: Iterable[str | None]) -> list[str]:
-    """学历筛选项字典：去空、去脏值，按由高到低排列（未列明的取值按字典序排在其后）。"""
-    cleaned = {
-        value.strip() for value in values
-        if value and value.strip() and "-" not in value and len(value.strip()) <= _EDUCATION_MAX_LENGTH
-    }
-    return sorted(cleaned, key=lambda v: (
-        EDUCATION_RANK.index(v) if v in EDUCATION_RANK else len(EDUCATION_RANK), v,
-    ))
+REPLACE_REASON_REQUIRED_MESSAGE = "已有扫描件，替换必须填写原因"
 
 
 def archive_display_name(contract: LaborContract, ext: str) -> str:
@@ -104,7 +79,7 @@ def version_dict(version: ContractArchiveVersion) -> dict[str, Any]:
 
 
 def ensure_can_archive(ctx: HrAccessContext) -> None:
-    """扫描件归档（上传/批量挂接/删除版本）仅限 HR：全量数据范围。"""
+    """扫描件归档（上传/批量导入/删除版本）仅限 HR：全量数据范围。"""
     if not ctx.is_unrestricted:
         raise ForbiddenException("数据范围限制：合同扫描件归档仅限 HR（全量数据范围）")
 
@@ -119,7 +94,7 @@ def can_access_file(ctx: HrAccessContext, contract: LaborContract) -> bool:
 
 
 # ═══════════════════════════════════════════════════════════════
-# 上传 / 版本化（单个上传与批量挂接共用的入库核心）
+# 上传 / 版本化（单个上传与批量导入共用的入库核心）
 # ═══════════════════════════════════════════════════════════════
 
 async def create_archive_version(
@@ -135,7 +110,7 @@ async def create_archive_version(
     """
     _, ext, mime = validate_upload(
         filename, file_bytes,
-        allowed=_ALLOWED_EXTENSIONS, max_size=_MAX_SIZE,
+        allowed=ALLOWED_EXTENSIONS, max_size=MAX_SIZE,
         kind_label="图片/PDF 扫描件", default_name="contract",
     )
     old_current = await repo.get_current_version(db, contract.id)
@@ -173,6 +148,16 @@ async def create_archive_version(
         cleanup_object(MODULE, key)
         raise
     return version
+
+
+async def rename_versions(db: AsyncSession, contract: LaborContract) -> None:
+    """合同的次数或起止日期改了，已归档扫描件的展示名跟着改（存储 key 不动）。"""
+    for version in await repo.list_versions(db, contract.id):
+        ext = version.storage_key.rsplit(".", 1)[-1]
+        version.file_name = archive_display_name(contract, ext)
+        if version.is_current:
+            contract.archive_file_name = version.file_name
+    await db.flush()
 
 
 async def delete_version(
@@ -278,93 +263,3 @@ async def list_access_logs(
         "created_at": log.created_at.isoformat() if log.created_at else None,
     } for log, version_no in rows]
     return total, items
-
-
-# ═══════════════════════════════════════════════════════════════
-# 未归档清单（补扫清单导出 / 归档缺失周提醒共用口径）
-# ═══════════════════════════════════════════════════════════════
-
-async def resolve_departed(
-    db: AsyncSession, contracts: list[LaborContract],
-) -> set[str]:
-    """这批合同里属于离职人员的工号集合（口径同 repository.departed_expr）。"""
-    numbers = list({c.employee_number for c in contracts})
-    left = await repo.map_left_employees(db, numbers)
-    if not numbers:
-        return left
-    departed_rows = (await db.execute(
-        select(DepartureRecord.employee_number).where(
-            DepartureRecord.employee_number.in_(numbers),
-            DepartureRecord.is_deleted.is_(False),
-        )
-    )).scalars().all()
-    return left | set(departed_rows)
-
-
-def unarchived_export_rows(
-    contracts: list[LaborContract], departed: set[str],
-    education: Mapping[str, str | None] | None = None,
-) -> list[list[str]]:
-    """补扫清单行（调用前已按部门-工号-签订次数排好序）；education 为 {工号: 学历}。"""
-    taught = education or {}
-    rows: list[list[str]] = []
-    for c in contracts:
-        rows.append([
-            c.department, c.employee_number, c.name, c.position or "",
-            taught.get(c.employee_number) or "",
-            c.seq_label, c.term_label,
-            c.start_date.isoformat() if c.start_date else "",
-            c.end_date.isoformat() if c.end_date else "无固定期限",
-            c.sign_date.isoformat() if c.sign_date else "",
-            c.delivered_at.strftime("%Y-%m-%d %H:%M") if c.delivered_at else "",
-            "离职" if c.employee_number in departed else "在职",
-            c.status_label,
-        ])
-    return rows
-
-
-async def archive_stats(db: AsyncSession) -> dict[str, int]:
-    """档案库概览：在职/离职 × 未归档/已归档 的合同份数。"""
-    inner = (
-        select(
-            LaborContract.archive_status.label("archive_status"),
-            repo.departed_expr().label("departed"),
-        )
-        .where(LaborContract.is_deleted.is_(False))
-        .subquery()
-    )
-    rows = (await db.execute(
-        select(inner.c.archive_status, inner.c.departed, func.count())
-        .group_by(inner.c.archive_status, inner.c.departed)
-    )).all()
-    stats = {
-        "in_service_unarchived": 0, "in_service_archived": 0,
-        "departed_unarchived": 0, "departed_archived": 0,
-    }
-    for archive_status, is_departed, count in rows:
-        key = ("departed_" if is_departed else "in_service_") + (
-            "archived" if archive_status == LaborContract.ARCHIVE_ARCHIVED else "unarchived"
-        )
-        stats[key] = stats.get(key, 0) + int(count)
-    return stats
-
-
-async def unarchived_by_department(
-    db: AsyncSession, *, departments: frozenset[str] | None = None,
-) -> list[dict[str, Any]]:
-    """未归档份数按部门分组（档案库部门下拉 + 概览；按合同快照部门，跟随台账真实取值）。"""
-    conds: list[ColumnElement[bool]] = [
-        LaborContract.is_deleted.is_(False),
-        LaborContract.archive_status == LaborContract.ARCHIVE_UNARCHIVED,
-    ]
-    if departments is not None:
-        if not departments:
-            return []
-        conds.append(LaborContract.department.in_(departments))
-    rows = (await db.execute(
-        select(LaborContract.department, func.count())
-        .where(*conds)
-        .group_by(LaborContract.department)
-        .order_by(func.count().desc(), LaborContract.department.asc())
-    )).all()
-    return [{"department": department, "unarchived": int(count)} for department, count in rows]
