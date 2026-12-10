@@ -210,6 +210,37 @@ export async function fetchFactoryBatchCoverage(batchId: string): Promise<Factor
   return res.data
 }
 
+/**
+ * 二级转训选题的题目池：一级培训生成的题——批次上存的那套 + 题库里按这场培训的
+ * 培训主题归档的题；其他题库的题目不在池里（12-10 用户口径：二级只能选一级生成的题库）。
+ */
+export async function fetchFactoryQuestionPool(
+  batchId: string,
+): Promise<{ subject: string; questions: AssessmentQuestion[] }> {
+  const res = await fetchHrApi<{ code: number; data: { subject: string; questions: AssessmentQuestion[] } }>(
+    `/hr/factory-training/batches/${batchId}/question-pool`,
+    { errorMessage: '获取题目池失败' },
+  )
+  return res.data
+}
+
+/**
+ * 保存一个部门二级转训的考核题目（按部门存）。
+ * questions 传列表 = 存这个部门自己的那套（空数组 = 明确清空）；传 null = 回到用批次（一级）那套。
+ * 生成二级材料时没自选的部门用批次那套题。返回整份批次详情（含各部门 records）。
+ */
+export async function setFactoryRecordQuestions(
+  batchId: string,
+  recordId: string,
+  questions: AssessmentQuestion[] | null,
+): Promise<FactoryBatchDetail> {
+  const res = await fetchHrApi<{ code: number; message: string; data: FactoryBatchDetail }>(
+    `/hr/factory-training/batches/${batchId}/records/${recordId}/questions`,
+    { method: 'PUT', body: JSON.stringify({ questions }), errorMessage: '保存考核题目失败' },
+  )
+  return res.data
+}
+
 // ─── 二级转训材料（培训通知 + 培训签到表 + 培训效果评估表） ───
 
 /**

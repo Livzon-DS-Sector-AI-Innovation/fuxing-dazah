@@ -7,6 +7,9 @@
   见 resolve_training_method，台账同口径），授课人=转训人；没有起止时间，课时空；
 - 考核方式沿用年度计划明细的考核方式（只取主方式）；病产假人数按该部门培训名单统计、写进
   评估表统计区（培训对象给了全文，通知/签到表不再附病产假附注，与一级材料一致）；
+- 考核材料按这场培训的考核方式加（12-10 用户：二级跟一级一样，问答要可选题目）：
+  问答 → 问答实操记录表；笔试 → 试卷 + 参考答案（没题不出试卷）；其他 → 不出。
+  题目按部门存（records/{id}/questions）：这个部门自己选过用自己的，没选过用批次（一级）那套；
 - 效果评估表默认预填统计（12-04 用户：「名单人员默认全都到」+ 要优秀/合格人数）：全员实到、
   全员参加考核，优秀占 20%~60% 随机、其余合格、不合格恒 0——口径同 SOP 全套材料；
   调用方可传入改过的统计，或指定留空。
@@ -23,7 +26,7 @@
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -187,6 +190,16 @@ def batch_questions(batch: FactoryTrainingBatch) -> list[dict[str, Any]]:
     return normalize_questions(batch.assessment_questions)
 
 
+def record_questions(
+    record: FactoryTrainingDeptRecord, batch: FactoryTrainingBatch
+) -> list[dict[str, Any]]:
+    """一个部门二级转训用的考核题目：这个部门自己选过（含明确清空的空列表）用自己的，
+    没选过（null）用批次（一级）那套——二级转训考的是同一场培训的内容，默认同一套题。"""
+    if record.assessment_questions is not None:
+        return normalize_questions(record.assessment_questions)
+    return batch_questions(batch)
+
+
 async def count_leave_by_department(
     session: AsyncSession, department: str
 ) -> tuple[int, int]:
@@ -221,6 +234,10 @@ async def build_level2_documents(
     evaluation_stats：评估表统计 {actual_count, exam_count, excellent_count, qualified_count}；
     缺省（None）按默认口径预填（全员实到），传 {} 表示统计区留空。
     培训对象写「部门全体员工」，与同套材料同一句（level2_trainee_target）。
+    考核材料按这场培训的考核方式出（12-10 用户：二级跟一级一样，问答要可选题目，
+    题目只能从一级培训生成的题库里选——批次那套 + 题库里按培训主题关联的题）：
+    问答 → 问答实操记录表（题目这个部门自己选过用自己那套，没选过用批次那套）；
+    笔试 → 试卷 + 参考答案（没题不出试卷）；其他 → 不出考核材料。
     """
     if len(batch.subject or "") > _SUBJECT_MAX_LEN:
         raise AppException(
@@ -311,11 +328,25 @@ async def build_level2_documents(
             template_bytes=tb,
         ),
     )
-    return [
+    documents = [
         ("培训通知.docx", notification.getvalue()),
         ("培训签到表.docx", sign_in.getvalue()),
         ("培训效果评估表.docx", evaluation.getvalue()),
     ]
+    documents += await build_assessment_documents(
+        session,
+        assessment_method=assessment_method,
+        training_method=training_method,
+        training_department=record.department,
+        subject=batch.subject,
+        training_date=training_date,
+        questions=record_questions(record, batch),
+        trainee_names=names,
+        trainer=trainer,
+        # 培训对象写「部门全体员工」，与同套的通知/签到表/评估表同一句
+        trainee_target=level2_trainee_target(record.department),
+    )
+    return documents
 
 
 def face_to_face_range(duration_hours: float | None) -> tuple[str, str]:
@@ -504,7 +535,35 @@ async def build_level1_assessment_documents(
     trainee_target: str,
     trainee_names: list[str],
 ) -> list[tuple[str, bytes]]:
-    """一级培训的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
+    """一级培训的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。"""
+    return await build_assessment_documents(
+        session,
+        assessment_method=assessment_method,
+        training_method=training_method,
+        training_department=LEVEL1_DEPARTMENT,
+        subject=batch.subject,
+        training_date=batch.level1_date,
+        questions=batch_questions(batch),
+        trainee_names=trainee_names,
+        trainer=trainer,
+        trainee_target=trainee_target,
+    )
+
+
+async def build_assessment_documents(
+    session: AsyncSession,
+    *,
+    assessment_method: str | None,
+    training_method: str | None,
+    training_department: str,
+    subject: str,
+    training_date: date | None,
+    questions: list[dict[str, Any]],
+    trainee_names: list[str],
+    trainer: str | None,
+    trainee_target: str | None = None,
+) -> list[tuple[str, bytes]]:
+    """一级/二级通用的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
 
     问答和笔试在纸面上的用法不一样，所以出的东西也不同：
     - 问答：一份现场问答/实操记录表就够了——考题印在上面，考官拿着逐人问、逐人记，
@@ -512,20 +571,19 @@ async def build_level1_assessment_documents(
     - 笔试：试卷是学员卷，人手一份，不能带答案；参考答案单独一份给阅卷的人。
       没有题目时不出试卷（没法印空白卷），页面上会提示先设置题目；
     - 其他考核方式、或计划没填也没在批次上改：不出考核材料。
-    题目取批次上存的那套（batch_questions），与考核矩阵录成绩用的是同一份。
+    培训对象写 trainee_target 全文（一级的统一句、二级的「部门全体员工」）。
     """
     if assessment_method not in ("问答", "笔试"):
         return []
-    questions = batch_questions(batch)
     if assessment_method == "问答":
         record = await render_training_document(
             session,
             "qa_record",
             lambda tb: generate_qa_record(
-                training_content=batch.subject,
-                training_date=batch.level1_date,
+                training_content=subject,
+                training_date=training_date,
                 training_method=(training_method or "")[:32],
-                training_department=LEVEL1_DEPARTMENT,
+                training_department=training_department,
                 questions=to_record_rows(questions),
                 trainee_names=trainee_names,
                 trainer_name=(trainer or "")[:64],
@@ -540,9 +598,9 @@ async def build_level1_assessment_documents(
         session,
         "exam_paper",
         lambda tb: generate_exam_paper_docx(
-            subject=batch.subject,
-            department=LEVEL1_DEPARTMENT,
-            training_date=batch.level1_date,
+            subject=subject,
+            department=training_department,
+            training_date=training_date,
             training_method=(training_method or "")[:32],
             questions=questions,
             full_score=total_score(questions),
@@ -554,7 +612,7 @@ async def build_level1_assessment_documents(
         session,
         "exam_paper",
         lambda tb: generate_exam_answer_key_docx(
-            subject=batch.subject, questions=questions, template_bytes=tb,
+            subject=subject, questions=questions, template_bytes=tb,
         ),
     )
     return [

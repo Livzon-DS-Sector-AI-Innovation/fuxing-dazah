@@ -102,15 +102,35 @@ interface QuestionPickerModalProps {
   initialQuestions: AssessmentQuestion[]
   /** 培训执行批次上已设置的题目：有就一键带出 */
   presetQuestions?: AssessmentQuestion[]
+  /**
+   * 受限定模式（二级转训专用）：只允许从这个题目池里勾选——池 = 一级培训生成的题
+   * （批次上存的那套 + 题库里按这场培训的主题归档的题）。传入（哪怕空数组）即启用：
+   * 不显示题库检索、上传、AI 生成和手工录入，其他题库的题目不出现。
+   */
+  scopedPool?: AssessmentQuestion[]
   /** 确认选题：拿到最终的题目（题干为空的行已剔除） */
   onConfirm: (questions: AssessmentQuestion[]) => Promise<void> | void
   onClose: () => void
 }
 
 export default function QuestionPickerModal({
-  open, subject, assessmentMethod, initialQuestions, presetQuestions, onConfirm, onClose,
+  open, subject, assessmentMethod, initialQuestions, presetQuestions, scopedPool, onConfirm, onClose,
 }: QuestionPickerModalProps) {
   const { message } = App.useApp()
+
+  // 二级转训的受限定模式：勾选池里的题就是选题，没有其他来源
+  const scoped = scopedPool !== undefined
+  // 题目对号：按题干 + 选项内容（池里的题和已存的题都是同一来源规整出来的，能对上）
+  const poolKeyOf = (q: AssessmentQuestion) =>
+    `${q.question}|${(q.options || []).map((o) => `${o.label}.${o.text}`).join(',')}`
+  const poolRows: Row[] = (scopedPool || []).map((q, i) => ({
+    ...q,
+    type: q.type ?? inferType(q.question, q.answer),
+    key: `pool-${i}`,
+  }))
+  const [poolChecked, setPoolChecked] = useState<Key[]>(() =>
+    poolRows.filter((row) => initialQuestions.some((q) => poolKeyOf(q) === poolKeyOf(row))).map((row) => row.key),
+  )
 
   // 已选题目
   const [rows, setRows] = useState<Row[]>(() => initialQuestions.map(newRow))
@@ -307,6 +327,20 @@ export default function QuestionPickerModal({
   }
 
   const handleConfirm = async () => {
+    if (scoped) {
+      // 受限定模式：勾选的池内题就是这场二级转训要考的题（全部取消=清空，回到用批次那套的口径由调用方定）
+      const picked = poolRows.filter((row) => poolChecked.includes(row.key)).map(toRow)
+      setSaving(true)
+      try {
+        await onConfirm(picked)
+        onClose()
+      } catch (err: unknown) {
+        message.error(errorText(err, '保存题目失败'))
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
     const valid = rows.filter((row) => row.question.trim())
     if (valid.length === 0) {
       message.warning('请先选题：从题库选、上传题目、AI 生成或手工录入')
@@ -358,6 +392,36 @@ export default function QuestionPickerModal({
   const { Text } = Typography
   const totalScore = rows.reduce((sum, row) => sum + (row.score || 0), 0)
   const hasBankable = rows.some((row) => row.source !== '题库')
+
+  // 受限定模式（二级转训）的题目池表：只勾选，不编辑——要改题去「生成一级材料」弹窗里改
+  const poolColumns: ColumnsType<Row> = [
+    { title: '序号', width: 48, align: 'center', render: (_v, _row, index) => index + 1 },
+    {
+      title: '题型', dataIndex: 'type', width: 72,
+      render: (type: AssessmentQuestionType) => <Tag>{ASSESSMENT_QUESTION_TYPE_LABELS[type]}</Tag>,
+    },
+    {
+      title: '题目', dataIndex: 'question',
+      render: (_v, row) => (
+        <span className="whitespace-pre-wrap">
+          {row.options?.length
+            ? [row.question, ...row.options.map((o) => `${o.label}. ${o.text}`)].join('\n')
+            : row.question}
+        </span>
+      ),
+    },
+    { title: '参考答案', dataIndex: 'answer', width: 200, ellipsis: true },
+    { title: '分值', dataIndex: 'score', width: 64, align: 'center' },
+    {
+      title: '来源 / 编号', key: 'src', width: 170,
+      render: (_v, row) => (
+        <Space size={4} wrap>
+          <Tag color={SOURCE_TAG_COLORS[row.source] ?? 'default'}>{row.source || '—'}</Tag>
+          {row.file_no ? <Text type="secondary" className="text-xs">{row.file_no}</Text> : null}
+        </Space>
+      ),
+    },
+  ]
 
   const bankColumns: ColumnsType<QuestionBankItem> = [
     { title: '文件编号', dataIndex: 'file_no', width: 150, ellipsis: true, render: (v: string | null) => v || '—' },
@@ -451,12 +515,37 @@ export default function QuestionPickerModal({
         <Space>
           <Button onClick={onClose}>取消</Button>
           <Button type="primary" loading={saving} onClick={() => { void handleConfirm() }}>
-            确定选题（{rows.length} 题）
+            确定选题（{scoped ? poolChecked.length : rows.length} 题）
           </Button>
         </Space>
       }
     >
-      <div className="space-y-3">
+      {scoped ? (
+        <div className="space-y-3">
+          <Alert
+            type="info"
+            showIcon
+            title={
+              poolRows.length > 0
+                ? `二级转训只能从一级培训生成的题目里勾选：这里是批次上那套题，加上题库里按培训主题「${subject}」归档的题；其他题库的题目不显示`
+                : '一级还没生成题目：先在「生成一级材料」弹窗里设置题目（生成的题会按这场培训的主题归档，二级才能在这里勾选）'
+            }
+          />
+          <Table
+            rowKey="key"
+            size="small"
+            dataSource={poolRows}
+            rowSelection={{ selectedRowKeys: poolChecked, onChange: (keys) => setPoolChecked(keys) }}
+            pagination={poolRows.length > 10 ? { pageSize: 10, showSizeChanger: false } : false}
+            columns={poolColumns}
+            scroll={{ y: 380 }}
+          />
+          <div className="text-[13px] text-[var(--color-steel)]">
+            已勾选 {poolChecked.length} 题 · 满分 {poolRows.filter((row) => poolChecked.includes(row.key)).reduce((sum, row) => sum + (row.score || 0), 0)} 分；确认后这个部门就考这些题。
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
         {(presetQuestions?.length ?? 0) > 0 && (
           <Alert
             type="info"
@@ -626,7 +715,8 @@ export default function QuestionPickerModal({
             同时存入题库（带编号的按编号、其余按培训主题归类，下次可以直接从题库选；题库里已有的不重复入库）
           </Checkbox>
         )}
-      </div>
+        </div>
+      )}
     </Modal>
   )
 }

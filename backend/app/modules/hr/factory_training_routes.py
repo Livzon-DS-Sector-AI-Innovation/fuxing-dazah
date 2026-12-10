@@ -32,9 +32,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import AppException, ForbiddenException
 from app.core.response import success_response
-from app.modules.hr.assessment_questions import normalize_questions
+from app.modules.hr.assessment_questions import (
+    normalize_question,
+    normalize_questions,
+    question_text,
+)
 from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.factory_training_materials import (
+    batch_questions,
     build_level1_documents,
     build_level2_documents,
     is_registered,
@@ -69,7 +74,7 @@ from app.modules.hr.factory_training_service import (
     sync_dept_records,
     write_ledgers_for_record,
 )
-from app.modules.hr.models import FactoryTrainingBatch, FactoryTrainingDeptRecord
+from app.modules.hr.models import FactoryTrainingBatch, FactoryTrainingDeptRecord, QuestionBank
 from app.modules.hr.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
@@ -153,6 +158,19 @@ class BatchQuestionsBody(BaseModel):
     questions: list[dict[str, Any]] = Field(
         default_factory=list,
         description="[{type,question,options,answer,score,source}]；题干为空的行丢弃，传空列表=清除",
+    )
+
+
+class RecordQuestionsBody(BaseModel):
+    """一个部门二级转训的考核题目（按部门存）。
+
+    questions 传列表 = 存这个部门自己的那套（空列表 = 明确清空，考题区空白手写/不出试卷）；
+    不传（null）= 回到用批次（一级）那套。生成二级材料时没自选的部门用批次那套题。
+    """
+
+    questions: list[dict[str, Any]] | None = Field(
+        None,
+        description="null=回到跟随批次那套；列表=存这套（题干为空的行丢弃，空列表=明确清空）",
     )
 
 
@@ -286,6 +304,8 @@ def _record_response(record: FactoryTrainingDeptRecord) -> dict[str, Any]:
         "training_date": record.training_date.isoformat() if record.training_date else None,
         "trainees": record.trainees or [],
         "status": record.status,
+        # 这个部门自己选的考核题目（null=用批次那套，空列表=明确清空）；二级材料生成时定
+        "assessment_questions": record.assessment_questions,
         "ledgers_written_at": (
             record.ledgers_written_at.isoformat() if record.ledgers_written_at else None
         ),
@@ -674,6 +694,45 @@ async def set_batch_questions(
     )
 
 
+@router.get("/batches/{batch_id}/question-pool", summary="二级转训可选的题目池")
+async def get_batch_question_pool(
+    batch_id: str,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
+):
+    """二级转训选题的题目池（12-10 用户口径：二级只能选一级培训生成的题库）：
+
+    - 批次上存的那套题（一级材料印的就是它）；
+    - 题库里按这场培训的培训主题归档的题（一级生成时存题库按主题/编号关联，这里按主题取回）。
+    其他题库的题目不进这个池。题目重复时批次那套优先。看得到这场培训就能取池（同批次详情）。"""
+    batch = await get_batch_or_404(session, batch_id)
+    pool: dict[str, dict[str, Any]] = {}
+    for q in batch_questions(batch):
+        pool.setdefault(question_text(q), q)
+    rows = (
+        await session.execute(
+            select(QuestionBank).where(
+                QuestionBank.is_deleted == False,  # noqa: E712
+                QuestionBank.subject == (batch.subject or "").strip(),
+            ).order_by(QuestionBank.usage_count.desc(), QuestionBank.id)
+        )
+    ).scalars().all()
+    for row in rows:
+        q = normalize_question({
+            "question": row.question,
+            "answer": row.answer or "",
+            "score": row.score,
+            "source": row.source or "题库",
+            "file_no": row.file_no,
+        })
+        if q:
+            pool.setdefault(question_text(q), q)
+    return success_response(data={
+        "subject": batch.subject,
+        "questions": list(pool.values()),
+    })
+
+
 @router.get("/batches/{batch_id}/coverage", summary="全厂覆盖核查")
 async def get_batch_coverage(
     batch_id: str,
@@ -754,6 +813,33 @@ async def update_record(
     return success_response(data=data, message="更新成功")
 
 
+@router.put("/batches/{batch_id}/records/{record_id}/questions", summary="保存这个部门的考核题目")
+async def set_record_questions(
+    batch_id: str,
+    record_id: str,
+    payload: RecordQuestionsBody,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+):
+    """二级转训的考核题目按部门存：这个部门自己选过用自己的，没选过用批次（一级）那套。
+
+    questions 传列表 = 存这套（空列表 = 明确清空，问答考题区空白手写、笔试不出试卷）；
+    不传（null）= 回到用批次那套。二级转训考的是同一场培训的内容，大多数部门不用动。
+    权限与二级登记同一口径：按部门范围校验，越界 403。"""
+    batch = await get_batch_or_404(session, batch_id)
+    record = await get_record_or_404(session, batch_id, record_id)
+    _ensure_record_in_scope(hr_scope, record)
+    record.assessment_questions = (
+        None if payload.questions is None else normalize_questions(payload.questions)
+    )
+    await session.flush()
+    await session.refresh(record)  # updated_at 过期列显式刷新（同 update_record 流程）
+    await session.commit()
+    return success_response(
+        data=await _batch_detail_response(session, batch, hr_scope), message="考核题目已保存"
+    )
+
+
 @router.post("/batches/{batch_id}/records/{record_id}/write-ledger", summary="二级名单写入培训台账")
 async def write_record_ledgers(
     batch_id: str,
@@ -807,8 +893,9 @@ async def export_batch_materials(
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:document", "hr:training:factory")),
 ) -> StreamingResponse:
     """已登记（转训日期+参训名单）的部门各出一套材料，按部门分文件夹打包 zip；未登记的部门跳过。
-    每套 = 培训通知+签到表+效果评估表。评估表默认按全员实到预填统计（优秀 20%~60% 随机、
-    其余合格），可按部门传入改过的统计或整体留空。
+    每套 = 培训通知+签到表+效果评估表，外加按考核方式出的考核材料（问答→问答实操记录表、
+    笔试→试卷+参考答案，题目这个部门自己选过用自己那套、没选过用批次那套）。评估表默认按
+    全员实到预填统计（优秀 20%~60% 随机、其余合格），可按部门传入改过的统计或整体留空。
     出材料不算改动、不卡数据范围：看得到这场培训就能下（含各部门的二级材料）。"""
     batch = await get_batch_or_404(session, batch_id)
     records = [r for r in await _list_records(session, batch_id) if is_registered(r)]
@@ -850,8 +937,9 @@ async def export_record_materials(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:document", "hr:training:factory")),
 ) -> StreamingResponse:
-    """一个部门的 培训通知+签到表+效果评估表 打包成 zip（根目录平铺）；
-    须先登记转训日期与参训名单。
+    """一个部门的 培训通知+签到表+效果评估表 + 按考核方式出的考核材料 打包成 zip（根目录平铺）；
+    须先登记转训日期与参训名单。考核材料同一级口径：问答→问答实操记录表、笔试→试卷+参考答案
+    （题目这个部门自己选过用自己那套、没选过用批次那套）。
     评估表默认按全员实到预填统计，可传入改过的统计或留空。出材料不算改动、不卡数据范围：
     培训管理员要能下载各部门的二级材料（2026-12-10）；登记、写台账才按部门范围校验。"""
     batch = await get_batch_or_404(session, batch_id)

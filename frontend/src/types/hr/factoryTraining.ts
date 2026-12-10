@@ -100,6 +100,10 @@ export interface FactoryDeptRecord {
   training_date: string | null
   trainees: { employee_number: string; name: string }[]
   status: string
+  /**
+   * 这个部门自己选的考核题目：null=用批次（一级）那套；[] 这个部门明确清空（考题区空白手写/不出试卷）
+   */
+  assessment_questions: AssessmentQuestion[] | null
   ledgers_written_at: string | null
 }
 
