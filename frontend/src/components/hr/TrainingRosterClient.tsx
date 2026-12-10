@@ -13,6 +13,7 @@ import {
   fetchDepartmentsAction,
   fetchEmployeeClassifications,
   fetchTrainingRoster,
+  fetchTrainingRosterFilterOptions,
   exportTrainingRoster,
   saveEmployeeTag,
   updateTrainingRosterEntry,
@@ -22,12 +23,13 @@ import { usePermission } from '@/hooks/usePermission'
 import { useHasPermission, useUnsavedConfirm } from '@/hooks/hr'
 import { usePermissionStore } from '@/stores/permission'
 import { downloadBase64File, EMPLOYEE_STATUS_TAG_COLORS, classificationChipColors, ORPHAN_TAG_CHIP_COLOR, sortByTrainingDepartment } from '@/lib/hr'
-import type { Department, EmployeeClassification } from '@/types/hr'
+import type { Department, EmployeeClassification, TrainingRosterFilterOptions, TrainingRosterFilters } from '@/types/hr'
 import PageHeader from './PageHeader'
 import { PageGuideButton } from './shared/PageGuideButton'
 import RosterTagCell from './training-roster/RosterTagCell'
 import ClassificationManagerDrawer from './training-roster/ClassificationManagerDrawer'
 import RosterFollowSettingsDrawer from './training-roster/RosterFollowSettingsDrawer'
+import { applyRosterColumnFilters, RosterFilterChips } from './training-roster/rosterColumnFilters'
 
 /** 固定选项（口径与员工档案表单一致） */
 const FIXED_OPTIONS: Record<string, { value: string; label: string }[]> = {
@@ -141,6 +143,10 @@ export default function TrainingRosterClient() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [keyword, setKeyword] = useState('')
+  // ── 列头筛选（字段 → 值）：与部门页签 / 关键词是「并且」，「下载名单」沿用同一组条件 ──
+  const [filters, setFilters] = useState<TrainingRosterFilters>({})
+  // 各可筛列的下拉选项 = 这一列在名单上出现过的取值，进页面取一次
+  const [filterOptions, setFilterOptions] = useState<TrainingRosterFilterOptions>({})
   const [activeTab, setActiveTab] = useState('all')
   const [departments, setDepartments] = useState<Department[]>([])
   const [scopedDepartments, setScopedDepartments] = useState<string[] | null>(null)
@@ -243,7 +249,7 @@ export default function TrainingRosterClient() {
   )
   const tabDepartment = activeTab === 'uncategorized' ? '未分类' : activeDepartment
 
-  const load = useCallback(async (p: number, ps: number, kw: string, dept: string) => {
+  const load = useCallback(async (p: number, ps: number, kw: string, dept: string, fieldFilters: TrainingRosterFilters = {}) => {
     const seq = ++seqRef.current
     setLoading(true)
     try {
@@ -251,6 +257,7 @@ export default function TrainingRosterClient() {
         page: p, page_size: ps,
         keyword: kw || undefined,
         department: dept || undefined,
+        filters: fieldFilters,
       })
       if (seq !== seqRef.current) return
       setRows(res.data || [])
@@ -279,6 +286,20 @@ export default function TrainingRosterClient() {
       .catch(() => { if (!cancelled) setPositions([]) })
     return () => { cancelled = true }
   }, [load])
+
+  // 列头筛选的下拉选项：与名单同权限、同数据范围。取不到时提示一声（下拉会停在没有可选值上），
+  // 不静默——否则筛选用不了却看不出原因
+  useEffect(() => {
+    let cancelled = false
+    fetchTrainingRosterFilterOptions()
+      .then((o) => { if (!cancelled) setFilterOptions(o) })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setFilterOptions({})
+        message.error(err instanceof Error ? err.message : '加载名单筛选选项失败')
+      })
+    return () => { cancelled = true }
+  }, [message])
 
   /** 某人的某字段是否跟随员工档案：按人例外优先于全局字段规则，
    *  但都只作用于可跟随字段——「全部跟随」不代表档案里没有的字段也变只读 */
@@ -321,8 +342,8 @@ export default function TrainingRosterClient() {
   const handleSearch = useCallback((value: string) => {
     setKeyword(value)
     setPage(1)
-    void load(1, pageSize, value, tabDepartment)
-  }, [load, pageSize, tabDepartment])
+    void load(1, pageSize, value, tabDepartment, filters)
+  }, [filters, load, pageSize, tabDepartment])
 
   const handleTabChange = useCallback((key: string) => {
     setActiveTab(key)
@@ -330,16 +351,23 @@ export default function TrainingRosterClient() {
     const dept = key === 'all' || key === 'uncategorized'
       ? (key === 'uncategorized' ? '未分类' : '')
       : departments.find(d => d.id === key)?.name || ''
-    void load(1, pageSize, keyword, dept)
-  }, [departments, keyword, load, pageSize])
+    void load(1, pageSize, keyword, dept, filters)
+  }, [departments, filters, keyword, load, pageSize])
 
   const handlePageChange = useCallback((p: number, ps: number) => {
     setPage(p)
     setPageSize(ps)
-    void load(p, ps, keyword, tabDepartment)
-  }, [keyword, load, tabDepartment])
+    void load(p, ps, keyword, tabDepartment, filters)
+  }, [filters, keyword, load, tabDepartment])
 
-  // ── 名单下载（按当前搜索/部门筛选导出全量） ──
+  /** 列头筛选变化（选中 / 清除都走这里）：回到第一页按新条件取，与切页签 / 搜索同一套竞态协议 */
+  const handleFiltersChange = useCallback((next: TrainingRosterFilters) => {
+    setFilters(next)
+    setPage(1)
+    void load(1, pageSize, keyword, tabDepartment, next)
+  }, [keyword, load, pageSize, tabDepartment])
+
+  // ── 名单下载（按当前搜索 / 部门页签 / 列头筛选导出全量） ──
 
   const [exporting, setExporting] = useState(false)
   const handleDownload = useCallback(async () => {
@@ -349,6 +377,7 @@ export default function TrainingRosterClient() {
       const { base64, filename } = await exportTrainingRoster({
         keyword: keyword || undefined,
         department: tabDepartment || undefined,
+        filters,
       })
       downloadBase64File(base64, filename || '培训人员名单.xlsx')
       message.success('名单已下载')
@@ -357,7 +386,7 @@ export default function TrainingRosterClient() {
     } finally {
       setExporting(false)
     }
-  }, [keyword, message, tabDepartment])
+  }, [filters, keyword, message, tabDepartment])
 
   // ── 编辑弹窗 ──
 
@@ -422,7 +451,7 @@ export default function TrainingRosterClient() {
       if (!result.ok) throw new Error(result.error)
       message.success('已保存（不会被员工档案同步覆盖）')
       setEditing(null)
-      void load(page, pageSize, keyword, tabDepartment)
+      void load(page, pageSize, keyword, tabDepartment, filters)
     } catch (err) {
       message.error(err instanceof Error ? err.message : '保存失败')
     } finally {
@@ -515,8 +544,10 @@ export default function TrainingRosterClient() {
         ),
       })
     }
-    return base
-  }, [canManage, openEdit, classifications, colorOf, handleTagsChange, handleCreateClassification, showFollowTag])
+    // 列头筛选：可筛的列在列头上带漏斗，选中即生效（见 rosterColumnFilters）
+    // eslint-disable-next-line react-hooks/refs -- 回调只在用户点选时执行（事件处理器内经 seqRef 丢弃过期响应，非渲染期读写）
+    return applyRosterColumnFilters(base, { options: filterOptions, filters, onChange: handleFiltersChange })
+  }, [canManage, openEdit, classifications, colorOf, handleTagsChange, handleCreateClassification, showFollowTag, filterOptions, filters, handleFiltersChange])
 
   const visibleDepartments = scopedDepartments
     ? departments.filter(d => scopedDepartments.includes(d.name))
@@ -533,8 +564,8 @@ export default function TrainingRosterClient() {
   /** 分类管理抽屉里的写操作：改名/删除/增减人员都会改变名单上的标签，清单和当前页一起刷新 */
   const handleClassificationChanged = useCallback(async () => {
     await loadClassifications()
-    void load(page, pageSize, keyword, tabDepartment)
-  }, [loadClassifications, load, page, pageSize, keyword, tabDepartment])
+    void load(page, pageSize, keyword, tabDepartment, filters)
+  }, [filters, loadClassifications, load, page, pageSize, keyword, tabDepartment])
 
   return (
     <div className="space-y-4">
@@ -564,7 +595,7 @@ export default function TrainingRosterClient() {
             </Button>
             <Button
               icon={<ReloadOutlined />}
-              onClick={() => load(page, pageSize, keyword, tabDepartment)}
+              onClick={() => load(page, pageSize, keyword, tabDepartment, filters)}
               loading={loading}
             >
               刷新
@@ -583,6 +614,9 @@ export default function TrainingRosterClient() {
           ? `人员随员工档案自动增减（总表只管进出）；「${followedLabels.join('、')}」随员工档案自动同步，名单上不可手动修改（个别人员可在「跟随设置」里设例外）；其余字段由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护，导出的「员工花名册」备注列写的就是它。`
           : '独立维护的脱敏名册：人员随员工档案自动增减（总表只管进出）；名单上的信息由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同、级别等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护，导出的「员工花名册」备注列写的就是它。'}
       />
+
+      {/* 已启用的列头筛选：列头图标只在看得到那一列时才知道筛了什么，这里列出来、可单独清除 */}
+      <RosterFilterChips filters={filters} onChange={handleFiltersChange} />
 
       <Tabs
         activeKey={activeTab}
@@ -685,7 +719,7 @@ export default function TrainingRosterClient() {
       {followOpen && (
         <RosterFollowSettingsDrawer
           onClose={() => setFollowOpen(false)}
-          onApplied={() => { void load(page, pageSize, keyword, tabDepartment) }}
+          onApplied={() => { void load(page, pageSize, keyword, tabDepartment, filters) }}
         />
       )}
     </div>

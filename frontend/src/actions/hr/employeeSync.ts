@@ -4,7 +4,9 @@ import { revalidatePath } from 'next/cache'
 import type {
   EmployeeSyncConfig, EmployeeSyncStats, RosterFollowConfig, RosterFollowConfigInput,
   RosterFollowMode, RosterFollowPreview, RosterFollowSource,
+  TrainingRosterFilterOptions, TrainingRosterFilters,
 } from '@/types/hr'
+import { rosterFiltersToParams } from '@/lib/hr'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 
 // ─── 员工档案多维表格同步 ───
@@ -90,6 +92,8 @@ export async function fetchTrainingRoster(params?: {
   keyword?: string
   page?: number
   page_size?: number
+  /** 列头筛选（与「下载名单」同口径） */
+  filters?: TrainingRosterFilters
 }): Promise<{
   data: TrainingRosterRow[]
   meta?: {
@@ -106,9 +110,21 @@ export async function fetchTrainingRoster(params?: {
   if (params?.keyword) qs.set('keyword', params.keyword)
   if (params?.page) qs.set('page', String(params.page))
   qs.set('page_size', String(params?.page_size ?? 20))
+  for (const [key, value] of Object.entries(rosterFiltersToParams(params?.filters ?? {}))) {
+    qs.set(key, value)
+  }
   return fetchHrApi(`/hr/employee-sync/training-roster?${qs.toString()}`, {
     errorMessage: '加载培训人员名单失败',
   })
+}
+
+/** 培训人员名单列头筛选的下拉选项：各可筛选列在名单上出现过的取值（后端按数据范围聚合）。 */
+export async function fetchTrainingRosterFilterOptions(): Promise<TrainingRosterFilterOptions> {
+  const res = await fetchHrApi<{ code: number; message: string; data: TrainingRosterFilterOptions }>(
+    '/hr/employee-sync/training-roster/filter-options',
+    { errorMessage: '加载名单筛选选项失败' },
+  )
+  return res.data || {}
 }
 
 /** 取全量名单（自动翻页）：选人/通知/统计等无翻页 UI 的场景必须用它，防止超过单页上限时静默漏人。 */
@@ -194,10 +210,15 @@ export async function saveTrainingRosterFollowConfig(
 export async function exportTrainingRoster(params?: {
   department?: string
   keyword?: string
+  /** 列头筛选：与列表同一组条件，下载的就是列表当前筛选出的那些人 */
+  filters?: TrainingRosterFilters
 }): Promise<{ base64: string; filename: string | null }> {
   const qs = new URLSearchParams()
   if (params?.department) qs.set('department', params.department)
   if (params?.keyword) qs.set('keyword', params.keyword)
+  for (const [key, value] of Object.entries(rosterFiltersToParams(params?.filters ?? {}))) {
+    qs.set(key, value)
+  }
   return fetchHrDownload(
     `/hr/employee-sync/training-roster/export?${qs.toString()}`,
     { errorMessage: '下载培训人员名单失败' },

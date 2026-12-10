@@ -18,6 +18,22 @@
 """
 
 import re
+from typing import Any
+
+from sqlalchemy import (
+    Case,
+    ColumnExpressionArgument,
+    Function,
+    Integer,
+    and_,
+    case,
+    cast,
+    false,
+    func,
+    literal,
+    not_,
+    or_,
+)
 
 REPORT_LEVEL_FIELD = "report_level"
 REPORT_LEVEL_LABEL = "报表用职级"
@@ -78,3 +94,62 @@ def compute_report_level(
         return LEVEL_MANAGER
     # M 序列职务未命中关键词（高级工程师/总经理助理等）保底经理级
     return LEVEL_MANAGER if is_m_track else LEVEL_OTHER
+
+
+# SQL 侧的正则：与上面两个同义，但数字写 [0-9]（PostgreSQL 的 \d 不保证只匹配 ASCII 数字）
+_S_LEVEL_SQL_PATTERN = r"^[Ss][0-9]+$"
+_M_LEVEL_SQL_PATTERN = r"^[Mm][0-9]+$"
+_GM_DUTY = "总经理"
+# str.strip() 会去掉的首尾空白里，真实数据会出现的那几种：半角 / 全角空格、制表、换行、不换行空格。
+# 中文数据首尾带全角空格很常见，SQL 侧不去掉的话同一行筛选时会被判成另一个分级
+_STRIP_CHARS = " \t\n\r\v\f\u00a0\u3000"
+
+
+def _sql_strip(value: ColumnExpressionArgument[str | None]) -> Function[Any]:
+    return func.btrim(func.coalesce(value, ""), _STRIP_CHARS)
+
+
+def report_level_sql(
+    level: ColumnExpressionArgument[str | None],
+    duty: ColumnExpressionArgument[str | None],
+    job_category: ColumnExpressionArgument[str | None],
+) -> Case[Any]:
+    """同一套分级规则的 SQL 表达式：名单按「报表用职级」筛选时在数据库侧判定。
+
+    名单行上的分级是 compute_report_level 在 Python 里即时算的；名单分页在数据库，
+    筛选只能在 SQL 里按同一规则判，否则「筛出来的人」和「行上显示的分级」对不上。
+    改分级规则时两处一起改（tests 用一组输入逐个比对两边的判定）。
+    """
+    lvl = _sql_strip(level)
+    d = _sql_strip(duty)
+    # 取数字前先判是不是 S 职级：CASE 保证只在命中时才做整数转换（「实习转试用S7」转整数会报错）
+    is_senior_s = case(
+        (
+            lvl.regexp_match(_S_LEVEL_SQL_PATTERN),
+            cast(func.substr(lvl, 2), Integer) >= _S_LEVEL_THRESHOLD,
+        ),
+        else_=false(),
+    )
+    is_m_track = lvl.regexp_match(_M_LEVEL_SQL_PATTERN)
+    in_scope = or_(
+        is_senior_s, is_m_track,
+        _sql_strip(job_category) == MANAGEMENT_CATEGORY,
+    )
+    # 「工程师 → 总监级」只对 S13 及以上生效，其余总监关键词不分序列（见 _S_DIRECTOR_KEYWORDS）
+    has_director_keyword = or_(*(
+        and_(
+            d.contains(keyword),
+            is_senior_s if keyword not in _DIRECTOR_KEYWORDS else literal(True),
+        )
+        for keyword in _S_DIRECTOR_KEYWORDS
+    ))
+    # M 序列保底经理级，其余保底其他人员
+    manager_floor = case((is_m_track, literal(LEVEL_MANAGER)), else_=literal(LEVEL_OTHER))
+    return case(
+        (not_(in_scope), literal(LEVEL_OTHER)),
+        (d == "", manager_floor),
+        (d == _GM_DUTY, literal(LEVEL_GM)),
+        (has_director_keyword, literal(LEVEL_DIRECTOR)),
+        (and_(d.contains("经理"), not_(d.contains(_GM_DUTY))), literal(LEVEL_MANAGER)),
+        else_=manager_floor,
+    )

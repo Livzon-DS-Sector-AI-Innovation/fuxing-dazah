@@ -2640,6 +2640,91 @@ export interface RosterFollowPreview {
   dry_run: boolean
 }
 
+// ─── 培训人员名单的列头筛选 ───
+
+/** 名单列头筛选的下拉选项：各可筛选列在名单上出现过的取值（后端聚合，跟随数据变化） */
+export interface TrainingRosterFilterOptions {
+  actual_department?: string[]
+  team?: string[]
+  position?: string[]
+  duty?: string[]
+  report_level?: string[]
+  job_category?: string[]
+  variety?: string[]
+  concurrent_variety?: string[]
+  education?: string[]
+  status_category?: string[]
+  work_status?: string[]
+  certificates?: string[]
+  /** 「资格」是多项，选项是出现过的单项 */
+  qualification?: string[]
+  training_id?: string[]
+  dept_head_trainer?: string[]
+  safety_training_score?: string[]
+}
+
+/**
+ * 培训人员名单的列头筛选（页面状态）：下拉为单值；日期列为 [起, 止]（YYYY-MM-DD）。
+ * 键 = 名单行字段名；「资格」列的键是 qualification（包含其中一项）。
+ * 列表与「下载名单」共用，保证所见即所得。
+ */
+export interface TrainingRosterFilters {
+  actual_department?: string
+  team?: string
+  position?: string
+  duty?: string
+  report_level?: string
+  job_category?: string
+  variety?: string
+  concurrent_variety?: string
+  education?: string
+  status_category?: string
+  work_status?: string
+  certificates?: string
+  qualification?: string
+  training_id?: string
+  dept_head_trainer?: string
+  safety_training_score?: string
+  graduation_date?: [string, string]
+  hire_date?: [string, string]
+  departure_date?: [string, string]
+  safety_training_date?: [string, string]
+  culture_training_date?: [string, string]
+  gmp_training_date?: [string, string]
+}
+
+/** 名单列表 / 导出接口的筛选参数：下拉列原样传，日期区间拆成 <字段>_after / <字段>_before */
+export interface TrainingRosterFilterParams {
+  actual_department?: string
+  team?: string
+  position?: string
+  duty?: string
+  report_level?: string
+  job_category?: string
+  variety?: string
+  concurrent_variety?: string
+  education?: string
+  status_category?: string
+  work_status?: string
+  certificates?: string
+  qualification?: string
+  training_id?: string
+  dept_head_trainer?: string
+  safety_training_score?: string
+  graduation_date_after?: string
+  graduation_date_before?: string
+  hire_date_after?: string
+  hire_date_before?: string
+  departure_date_after?: string
+  departure_date_before?: string
+  safety_training_date_after?: string
+  safety_training_date_before?: string
+  culture_training_date_after?: string
+  culture_training_date_before?: string
+  gmp_training_date_after?: string
+  gmp_training_date_before?: string
+}
+
 // ─── 考核题目（考核矩阵选题 / 题库 / 厂级一级材料共用的统一形态） ───
 
 export type {
