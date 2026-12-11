@@ -207,22 +207,41 @@ async def parse_certificate(
     return success_response(data=result, message="识别完成，请核对后保存")
 
 
-# ── 批量导入（ZIP 一次性上传，两步预检式） ──
+# ── 批量导入（逐份上传入暂存 → 逐份识别对人 → 一键确认，两步式） ──
 
 
-@router.post("/certificates/batch-import/precheck", summary="证件批量导入预检（ZIP；文件名解析+员工匹配，附件入暂存）")
-async def batch_import_precheck(
-    file: UploadFile = File(..., description="证件扫描件 ZIP 包（≤200MB、≤200 个文件，支持子文件夹）"),
-    session: AsyncSession = Depends(get_db),
+@router.post("/certificates/batch-import/files", summary="证件批量导入上传（单个图片/PDF：校验入暂存，不识别）")
+async def batch_import_upload(
+    file: UploadFile = File(..., description="证件扫描件（图片/PDF，一次一个）"),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     data = await file.read()
     if not data:
-        raise HTTPException(422, "ZIP 包不能为空")
+        raise HTTPException(422, "文件不能为空")
     try:
-        return success_response(data=await batch_import.precheck_import(session, hr_scope, zip_bytes=data))
+        return success_response(data=batch_import.stage_upload(file.filename, data))
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@router.post("/certificates/batch-import/files/discard", summary="批量导入移除暂存文件（确认页里删掉的、没导入的）")
+async def batch_import_discard(
+    payload: batch_import.StagedKeysPayload,
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    return success_response(data={"removed": batch_import.discard_staged(payload.storage_keys)})
+
+
+@router.post("/certificates/batch-import/recognize", summary="证件批量导入识别（一份暂存文件：逐页识别并判断能否自动归属）")
+async def batch_import_recognize(
+    payload: batch_import.RecognizePayload,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    return success_response(data=await batch_import.recognize_staged(
+        session, hr_scope, key=payload.key,
+        storage_key=payload.storage_key, filename=payload.filename,
+    ))
 
 
 @router.get("/certificates/batch-import/employee-options", summary="批量导入补选员工（姓名/工号模糊搜索，数据范围收敛）")

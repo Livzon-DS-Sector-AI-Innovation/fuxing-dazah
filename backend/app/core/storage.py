@@ -126,8 +126,12 @@ def delete_object(module: str, object_key: str) -> None:
     )
 
 
-def list_objects(module: str, prefix: str = "") -> list[str]:
-    """列出对象键（可选前缀过滤）。MinIO 未启用返回空列表。"""
+def list_objects(module: str, prefix: str = "", *, recursive: bool = False) -> list[str]:
+    """列出对象键（可选前缀过滤）。MinIO 未启用返回空列表。
+
+    recursive=False 时只列前缀下第一层（下一层的「目录」以 ``前缀/`` 的形式返回，不是文件键）；
+    要按前缀清理整棵子树的文件时必须传 recursive=True，否则拿到的是目录条目、删不掉任何文件。
+    """
     client = _get_client()
     if client is None:
         return []
@@ -135,6 +139,7 @@ def list_objects(module: str, prefix: str = "") -> list[str]:
         objs = client.list_objects(
             bucket_name=_module_bucket(module),
             prefix=prefix,
+            recursive=recursive,
         )
         return [o.object_name for o in objs]
     except Exception:

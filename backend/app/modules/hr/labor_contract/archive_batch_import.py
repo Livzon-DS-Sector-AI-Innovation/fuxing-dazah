@@ -228,7 +228,9 @@ def cleanup_stale_staging(*, today: date | None = None) -> int:
     today = today or date.today()
     cutoff = (today - timedelta(days=STAGING_MAX_AGE_DAYS)).strftime("%Y%m%d")
     if object_storage.is_enabled():
-        keys = object_storage.list_objects(archive_service.MODULE, STAGING_PREFIX)
+        keys = object_storage.list_objects(
+            archive_service.MODULE, STAGING_PREFIX, recursive=True,
+        )
     else:
         root = local_root(archive_service.MODULE) / STAGING_PREFIX
         keys = [str(p.relative_to(local_root(archive_service.MODULE))) for p in root.rglob("*") if p.is_file()]

@@ -7,7 +7,9 @@ import type {
   CertificateImportCommitResult,
   CertificateImportCommitRow,
   CertificateImportEmployeeOption,
-  CertificateImportPrecheck,
+  CertificateImportFile,
+  CertificateImportRecognizeResult,
+  CertificateImportStageResult,
   CertificateRequirement,
   CertificateUploadInput,
   EmployeeCertificate,
@@ -143,27 +145,51 @@ export async function deleteCertificateRequirement(requirementId: string): Promi
   })
 }
 
-/** 证件批量导入预检（ZIP 上传：文件名解析+员工匹配，附件入服务端暂存）
+/** 证件批量导入：上传一个扫描件（图片 / PDF）入暂存；这里只校验，不识别。
  *
  * 失败不抛错而是结构化返回：Server Action 抛出的错误在生产构建里会被 Next 脱敏成
  * 「An error occurred in the Server Components render…」，后端的中文提示（权限不足/
- * 非有效 ZIP/超限等）到不了用户眼前。
+ * 类型不支持/超限等）到不了用户眼前。
  */
-export async function precheckCertificateBatchImport(
+export async function stageCertificateImportFile(
   file: File,
-): Promise<{ ok: true; data: CertificateImportPrecheck } | { ok: false; error: string }> {
+): Promise<{ ok: true; data: CertificateImportStageResult } | { ok: false; error: string }> {
   const fd = new FormData()
   fd.append('file', file)
   try {
-    const res = await fetchHrApi<{ data: CertificateImportPrecheck }>('/hr/certificates/batch-import/precheck', {
+    const res = await fetchHrApi<{ data: CertificateImportStageResult }>('/hr/certificates/batch-import/files', {
       method: 'POST',
       body: fd,
-      errorMessage: '批量导入预检失败',
+      errorMessage: '上传失败',
     })
     return { ok: true, data: res.data }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '批量导入预检失败' }
+    return { ok: false, error: err instanceof Error ? err.message : '上传失败' }
   }
+}
+
+/** 证件批量导入：识别一份暂存文件（逐页读证件并对人）；结构化返回理由同上传 */
+export async function recognizeCertificateImportFile(
+  file: Pick<CertificateImportFile, 'key' | 'storage_key' | 'filename'>,
+): Promise<{ ok: true; data: CertificateImportRecognizeResult } | { ok: false; error: string }> {
+  try {
+    const res = await fetchHrApi<{ data: CertificateImportRecognizeResult }>(
+      '/hr/certificates/batch-import/recognize',
+      { method: 'POST', body: JSON.stringify(file), errorMessage: '识别失败' },
+    )
+    return { ok: true, data: res.data }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '识别失败' }
+  }
+}
+
+/** 证件批量导入：确认页里移除的、没导入的暂存文件从服务端删掉 */
+export async function discardCertificateImportFiles(storageKeys: string[]): Promise<{ data: { removed: number } }> {
+  return fetchHrApi('/hr/certificates/batch-import/files/discard', {
+    method: 'POST',
+    body: JSON.stringify({ storage_keys: storageKeys }),
+    errorMessage: '移除暂存文件失败',
+  })
 }
 
 /** 批量导入补选员工（姓名/工号模糊搜索，数据范围收敛） */

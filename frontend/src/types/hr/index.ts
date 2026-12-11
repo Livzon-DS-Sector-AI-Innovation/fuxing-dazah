@@ -1773,45 +1773,76 @@ export interface CertificateImportEmployeeOption {
   department: string | null
 }
 
-/** 批量导入预检行：一行 = 一个文件的一个类别；文件名里写了多类证件的文件会拆成多行（filename 相同） */
+/** 证件批量导入的状态：ok=自动归属 / unmatched=没对上员工 / ambiguous=重名待选 /
+ *  conflict=有互相矛盾的地方要人工确认 / unreliable=没识别出证件内容 */
+export type CertificateImportStatus = 'ok' | 'unmatched' | 'ambiguous' | 'conflict' | 'unreliable'
+
+/** 自动归属是按什么对上人的：身份证号 / 证件上的姓名 / 文件名里的姓名或工号 */
+export type CertificateImportMatchKind = 'id_card' | 'name' | 'filename'
+
+/** 识别行：一行 = 一个文件的一个类别；一份文件含几类证件就拆成几行（key、filename 相同） */
 export interface CertificateImportRow {
-  /** 行唯一标识；同一文件拆出的多行 filename 相同，行键/勾选/编辑一律用它 */
+  /** 行唯一标识；同一文件拆出的多行文件名相同，行键/勾选/编辑一律用它 */
   row_id: string
+  /** 所属文件的标识 */
+  key: string
   filename: string
-  /** ok=自动匹配 / unmatched=未匹配 / ambiguous=重名待选 / invalid=不可导入 */
-  status: 'ok' | 'unmatched' | 'ambiguous' | 'invalid'
+  status: CertificateImportStatus
+  /** 没能自动归属的原因 */
   error: string | null
+  /** 对上了人、但值得看一眼的提示 */
+  notes: string[]
+  match_kind: CertificateImportMatchKind | null
+  /** 证件上读到的姓名，只作参考（生僻字可能读错） */
   name_hint: string | null
-  employee_number_hint: string | null
   employee: CertificateImportEmployeeOption | null
-  /** 重名候选（ambiguous 时） */
+  /** 重名、或档案里重复登记同一个身份证号时的候选 */
   candidates: CertificateImportEmployeeOption[]
   category: CertificateCategory
-  /** false = 文件名里没识别出类别，默认「其他」待确认 */
+  /** false = 证件类型没认出来，默认「其他」待确认 */
   category_matched: boolean
   /** 暂存键（确认提交时原样带回） */
-  storage_key: string | null
-  content_type: string | null
+  storage_key: string
+  content_type: string
   size: number
+  /** 识别出的登记要素；没读准的留空 */
+  certificate_name: string | null
+  certificate_no: string | null
+  issue_date: string | null
+  expiry_date: string | null
+  is_permanent: boolean
+  remark: string | null
+  /** 识别时没读准、留空待补的字段名 */
+  pending: string[]
   /** 该员工该类别已有当前版本 → 本次导入将升版本换证 */
   replaces: { version_no: number; expiry_date: string | null; is_permanent: boolean } | null
-  /** 同批同「员工×类别」多个文件 → 提交会被拒，需合并或改类别 */
-  dup_in_batch: boolean
+  /** 这一行存原件的第几页（从 1 起）：一份文件里有多类证件时各存各的页，不重复存；
+   *  空或等于全部页 = 存整个文件。确认提交时原样带回 */
+  pages: number[]
 }
 
-export interface CertificateImportPrecheck {
+/** 批量导入里入暂存的一个文件 */
+export interface CertificateImportFile {
+  key: string
+  storage_key: string
+  filename: string
+  size: number
+  page_count: number
+  content_type: string
+}
+
+/** 上传一个扫描件的结果：入暂存的文件 + 不合法的文件及原因 */
+export interface CertificateImportStageResult {
+  staged: CertificateImportFile[]
+  invalid: { filename: string; error: string }[]
+}
+
+/** 一份暂存文件的识别结果；识别没做成时 status=failed、rows 为空，可以重试 */
+export interface CertificateImportRecognizeResult {
+  key: string
+  status: 'recognized' | 'failed'
+  error: string | null
   rows: CertificateImportRow[]
-  summary: {
-    /** ZIP 里的文件数 */
-    files: number
-    /** 行数；文件名写了多类证件的按类别拆行后多于文件数 */
-    total: number
-    ok: number
-    unmatched: number
-    ambiguous: number
-    invalid: number
-    replaces: number
-  }
 }
 
 /** 批量导入确认提交行 */
@@ -1826,6 +1857,8 @@ export interface CertificateImportCommitRow {
   expiry_date?: string | null
   is_permanent?: boolean
   remark?: string | null
+  /** 只存原件的这几页（识别行给的）；不带 = 存整个文件 */
+  pages?: number[]
 }
 
 export interface CertificateImportCommitResult {

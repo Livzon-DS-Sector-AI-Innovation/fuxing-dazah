@@ -69,6 +69,10 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("GET", "/api/v1/hr/certificates/missing/export", "hr:certificate:read"),
         ("GET", "/api/v1/hr/certificates/access-logs", "hr:certificate:audit"),
         ("POST", "/api/v1/hr/certificates/batch-import/commit", "hr:certificate:manage"),
+        # 证件批量导入：上传 / 识别 / 移除暂存都是写操作；只有补选员工是读
+        ("POST", "/api/v1/hr/certificates/batch-import/files", "hr:certificate:manage"),
+        ("POST", "/api/v1/hr/certificates/batch-import/files/discard", "hr:certificate:manage"),
+        ("POST", "/api/v1/hr/certificates/batch-import/recognize", "hr:certificate:manage"),
         ("GET", "/api/v1/hr/probation-reviews", "hr:profile:read"),
         ("POST", "/api/v1/hr/probation-safety-exams", "hr:probation:exam:manage"),
         # 培训台账表头：读权限，不能被 /training-ledgers/{record_id} 当成记录详情
