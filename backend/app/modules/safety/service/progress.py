@@ -18,6 +18,7 @@ from app.modules.safety.constants import (
     LEVEL_COMPLETED,
     LEVEL_NAMES,
     LEVEL_ORDER,
+    LEVEL_PENDING_CONFIRM,
     LEVEL_PENDING_EXAM,
     LEVEL_PENDING_RESULT,
     LEVEL_PENDING_RETAKE,
@@ -61,7 +62,6 @@ _PLANNED_TRAINER_FIELD: dict[Level, str] = {
     Level.TEAM: "team_trainer_name",
 }
 
-TASK_CARD_DELIVERED_REASON = "任务卡已送达"
 EXAM_INVITE_DELIVERED_REASON = "考试邀请卡送达"
 
 
@@ -73,11 +73,18 @@ def trainer_name(archive: TrainingArchive, row: TrainingLevelProgress) -> str | 
 
 
 def main_status(levels: Sequence[TrainingLevelProgress]) -> str:
-    """主线总状态：三级都完成＝待签上岗证；有一级离开「待启动」＝引导中；否则待启动。"""
+    """主线总状态：三级都完成＝待签上岗证；有一级进到「培训中」及以后＝引导中；否则待启动。
+
+    M6：「待确认时间」（预选已生成、等培训师确认）与「待启动」一样不算开始——
+    公司级培训师确认（进「培训中」）才算引导开始。
+    """
     statuses = {row.level_code: row.level_status for row in levels}
     if all(statuses.get(level.value) == LEVEL_COMPLETED for level in LEVEL_ORDER):
         return STATUS_PENDING_WORK_CERT
-    if any(statuses.get(level.value) not in (None, LEVEL_PENDING_START) for level in LEVEL_ORDER):
+    if any(
+        statuses.get(level.value) not in (None, LEVEL_PENDING_START, LEVEL_PENDING_CONFIRM)
+        for level in LEVEL_ORDER
+    ):
         return STATUS_IN_PROGRESS
     return STATUS_PENDING_START
 
@@ -123,6 +130,8 @@ def todo_hint(
                 return "等部门级培训师确认班组级培训负责人"
             return f"等{name}培训任务卡送达"
         who = f"{name}培训师（{trainer}）" if trainer else f"{name}培训师"
+        if row.level_status == LEVEL_PENDING_CONFIRM:
+            return f"等{who}确定培训时间"
         if row.level_status == LEVEL_PENDING_SCHEDULE:
             return f"等{who}约课"
         if row.level_status == LEVEL_TRAINING:
@@ -147,7 +156,7 @@ def todo_hint(
             for record in (sign_records or [])
         )
         if manager_captured:
-            return "上岗证已签，等安环科终审归档"
+            return "上岗证已签，等系统自动归档"
         return "三级培训已完成，等部门经理签上岗证"
     return None
 
@@ -223,40 +232,6 @@ async def refresh_overall_status(
         reason=reason,
     )
     touch_transit(archive, at)
-    return True
-
-
-async def mark_task_card_delivered(
-    db: AsyncSession, archive: TrainingArchive, level_code: str, *, at: datetime
-) -> bool:
-    """任务卡送达：该级「待启动 → 待约课」，记本级开始日，留痕（系统）。
-
-    该级已经不在「待启动」（比如同一张卡重发了一次）就不动，返回 False。
-    级次状态变了就标记中转表待更新——部门级、班组级送达时总状态不变（还是「引导中」），
-    但级次状态和「待办提示」都变了。
-    """
-    levels = await repository.list_level_progress(db, archive.id)
-    row = next((item for item in levels if item.level_code == level_code), None)
-    if row is None or row.level_status != LEVEL_PENDING_START:
-        return False
-    old = row.level_status
-    row.level_status = LEVEL_PENDING_SCHEDULE
-    row.level_started_date = at.date()
-    await record_change(
-        db,
-        archive_id=archive.id,
-        entity=ENTITY_LEVEL_PROGRESS,
-        entity_id=str(row.id),
-        field_name="level_status",
-        old_value=old,
-        new_value=LEVEL_PENDING_SCHEDULE,
-        operator=Operator.system(),
-        reason=TASK_CARD_DELIVERED_REASON,
-    )
-    touch_transit(archive, at)
-    await refresh_overall_status(
-        db, archive, levels, at=at, reason=TASK_CARD_DELIVERED_REASON
-    )
     return True
 
 

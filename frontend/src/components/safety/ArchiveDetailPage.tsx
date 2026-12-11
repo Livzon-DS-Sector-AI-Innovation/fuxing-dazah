@@ -98,6 +98,7 @@ const levelColumns: ColumnsType<LevelProgress> = [
   { title: '状态', dataIndex: 'level_status', width: 120, render: (value: string) => <LevelStatusPill status={value} /> },
   { title: '应修学时', dataIndex: 'required_hours', width: 100, align: 'right' },
   { title: '实际学时', dataIndex: 'actual_hours', width: 100, align: 'right', render: (value: string | number | null) => fmtHours(value) },
+  { title: '选中培训日', dataIndex: 'scheduled_dates', width: 220, render: (value: string[] | null) => (value?.length ? value.join('、') : '—') },
   { title: '确认培训师', dataIndex: 'trainer_confirmed_name', width: 140, render: (value: string | null) => value ?? '—' },
   { title: '本级完成日', dataIndex: 'level_completed_date', width: 130, render: (value: string | null) => fmtDate(value) },
   { title: '内容版本', dataIndex: 'training_content_version', width: 120, render: (value: string | null) => value ?? '—' },

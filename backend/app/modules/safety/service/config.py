@@ -104,25 +104,19 @@ EXAM_PAPER_KEYS: dict[str, str] = {
     "team": KEY_EXAM_TEAM_PAPER,
 }
 
-#: 中转表三张表的 table_id 键（progress 进度总表／level 进度级次表／sign 签字表）
+#: 中转表「人员档案表」的 table_id 键（M6 三表合一：一人一行，培训＋签字全在一条记录）
 BITABLE_TABLE_KEYS: dict[str, str] = {
-    "progress": "bitable.progress_table_id",
-    "level": "bitable.level_table_id",
-    "sign": "bitable.sign_table_id",
+    "person": "bitable.person_table_id",
 }
 
-#: 三张表各自的「字段名 → field_id」键
+#: 人员档案表的「字段名 → field_id」键
 BITABLE_FIELD_ID_KEYS: dict[str, str] = {
-    "progress": "bitable.progress_field_ids",
-    "level": "bitable.level_field_ids",
-    "sign": "bitable.sign_field_ids",
+    "person": "bitable.person_field_ids",
 }
 
-#: 三张表的中文名
+#: 人员档案表的中文名
 BITABLE_TABLE_LABELS: dict[str, str] = {
-    "progress": "进度总表",
-    "level": "进度级次表",
-    "sign": "签字表",
+    "person": "人员档案表",
 }
 
 SETTING_DESCRIPTIONS: dict[str, str] = {
@@ -159,8 +153,8 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_FOLLOWUP_REPEAT_DAYS: "同一情形两次催办的间隔天数（0＝只催一次）",
     KEY_FOLLOWUP_UNREACHED_DAYS: "员工触达失败后多少天提醒部门级培训师（自然日）",
     KEY_FOLLOWUP_TEAM_CONFIRM_DAYS: "班组级负责人确认卡送出多少天没确认就催（自然日）",
-    KEY_FOLLOWUP_TASK_DAYS: "任务卡送出多少天没约课就催培训师（自然日）",
-    KEY_FOLLOWUP_COMPLETE_DAYS: "约了课多少天没确认培训完成就催（自然日，从结束日与约课较晚者算）",
+    KEY_FOLLOWUP_TASK_DAYS: "确定培训时间卡送出多少天没确认就催培训师（自然日）",
+    KEY_FOLLOWUP_COMPLETE_DAYS: "确认的培训日全部过去多少天还没点「培训已完成」就催（自然日，从最后选中日与送卡较晚者算）",
     KEY_FOLLOWUP_EXAM_HOURS: "考试邀请送出多少小时没取到成绩就催员工（自然小时）",
     KEY_FOLLOWUP_NO_EXAM_DAYS: "考试邀请送出多少天一直没考就提醒安环科线下催考（自然日）",
     KEY_FOLLOWUP_SCORE_ERROR_HOURS: "取分步骤出错多少小时后提醒安环科检查链路（自然小时）",

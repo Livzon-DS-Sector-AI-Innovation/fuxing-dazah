@@ -17,7 +17,6 @@ import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,19 +39,14 @@ from app.modules.safety.constants import (
     SIGN_ROLE_EDUCATEE,
     SIGN_ROLE_EDUCATOR,
     SIGN_ROLE_MANAGER,
-    SIGN_ROLE_NAMES,
     SIGN_ROW_PENDING,
-    Issue,
     Level,
-    sign_issue_field,
 )
 from app.modules.safety.feishu.bitable_client import BitableClient, open_bitable
-from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.models import SignRecord, TrainingArchive, TrainingLevelProgress
 from app.modules.safety.service import base_access
 from app.modules.safety.service.base_access import ensure_signer_grant
 from app.modules.safety.service.change_log import (
-    ENTITY_ARCHIVE,
     ENTITY_LEVEL_PROGRESS,
     ENTITY_SIGN_RECORD,
     Operator,
@@ -60,7 +54,6 @@ from app.modules.safety.service.change_log import (
 )
 from app.modules.safety.service.config import SafetySettings, load_settings
 from app.modules.safety.service.outbox import enqueue_card, sign_card_key, work_cert_key
-from app.modules.safety.service.person_resolution import refresh_issue
 from app.modules.safety.service.progress import _PLANNED_TRAINER_FIELD, touch_transit
 from app.modules.safety.service.transit_sync import SessionFactory
 
@@ -332,10 +325,11 @@ async def _build_one(
     settings: SafetySettings,
     record_id: uuid.UUID,
 ) -> str:
-    """一个签字点的建行→授权→排卡。返回 built/row_built/queued/failed/exhausted/skipped/breaker。
+    """一个签字点的挂行→授权→排卡。返回 built/row_built/queued/failed/exhausted/skipped/breaker。
 
-    出口值用最小粒度方便统计；一轮里多次进入（先建行、授权到了再排卡）靠
-    repository.list_sign_records_for_build 的条件推进。
+    M6 人员档案表一人一行：行由中转表同步步负责创建，这里只把签字点「挂」到人员行上
+    （不再逐点建行/查重复用）。出口值用最小粒度方便统计；一轮里多次进入（先挂行、
+    授权到了再排卡）靠 repository.list_sign_records_for_build 的条件推进。
     """
     async with session_factory() as db:
         record = await repository.get_sign_record_by_id(db, record_id)
@@ -348,40 +342,19 @@ async def _build_one(
         archive = await repository.get_archive(db, record.archive_id)
         if archive is None:
             return "skipped"
-        issue_field = sign_issue_field(record.level_code, record.sign_role)
         account = record.signee_feishu_user_id or ""
         if not account:
             account = await _fallback_account(db, archive, record)
             await db.commit()  # 快照回写（若有）落库
         if not account:
             return "skipped"  # 账号还没解析（补正回填会补）；不算失败
+        person_row = archive.transit_progress_record_id or ""
+
+    if not person_row:
+        return "skipped"  # 人员档案行还没同步（transit 步负责建行）；下一轮再看
 
     if record.bitable_record_id is None:
-        # 重试幂等：请求可能已发出但响应丢了，先按（档案、级次、签字点）查一次，
-        # 已有行直接复用——否则签字表会多出一行孤儿行
-        adopted = await _adopt_existing_row(client, settings, archive, record)
-        if adopted is not None:
-            await _record_row_built(session_factory, record_id, adopted)
-            return "row_built"
-        fields = {
-            "档案编号": archive.archive_no,
-            "姓名": archive.name,
-            "级次": "上岗证"
-            if record.level_code == SIGN_LEVEL_WORK_CERT
-            else LEVEL_NAMES[Level(record.level_code)],
-            "签字点": SIGN_ROLE_NAMES.get(record.sign_role, record.sign_role),
-            "应签人": [{"id": account}],
-        }
-        try:
-            row_id = await client.create_record(
-                settings.bitable_app_token,
-                settings.bitable_table_ids["sign"],
-                fields,
-                user_id_type="user_id",
-            )
-        except FeishuError as exc:
-            return await _record_build_failure(session_factory, record_id, issue_field, exc)
-        await _record_row_built(session_factory, record_id, row_id)
+        await _record_row_built(session_factory, record_id, person_row)
         return "row_built"
 
     if not settings.push_enabled:
@@ -487,100 +460,6 @@ async def _work_cert_summary(db: AsyncSession, archive: TrainingArchive) -> dict
     }
 
 
-def _as_text(value: object) -> str:
-    """search 返回的文本字段是富文本数组，单条 GET 是纯字符串；两种都兼容。"""
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        return "".join(
-            item.get("text", "") if isinstance(item, dict) else str(item) for item in value
-        )
-    return str(value)
-
-
-def _signee_ids(fields: dict[str, Any]) -> list[str]:
-    """「应签人」字段里的 id 列表（search 与单条 GET 的形状都兼容）。"""
-    signees = fields.get("应签人")
-    if isinstance(signees, dict):
-        signees = [signees]
-    if not isinstance(signees, list):
-        return []
-    return [str(item.get("id") or "") for item in signees if isinstance(item, dict)]
-
-
-async def _adopt_existing_row(
-    client: BitableClient,
-    settings: SafetySettings,
-    archive: TrainingArchive,
-    record: SignRecord,
-) -> str | None:
-    """按（档案编号、级次、签字点）带过滤、翻页查签字表，四字段全相符才复用。
-
-    整改 #5：原来不带过滤、只查第一页——表过 100 行后幂等静默失效；命中也不核对
-    「应签人」，旧行删行失败留在表里时，新签字人的记录会把旧行认过来（取证时判
-    「应签人被改」卡人工）。应签人不符的行不复用、记 warning 留排查线索。查询失败
-    按「无已有行」处理，走正常建行（下一轮重试还会再查）。
-    """
-    expected_level = (
-        "上岗证"
-        if record.level_code == SIGN_LEVEL_WORK_CERT
-        else LEVEL_NAMES[Level(record.level_code)]
-    )
-    expected_point = SIGN_ROLE_NAMES.get(record.sign_role, record.sign_role)
-    expected_signer = record.signee_feishu_user_id or ""
-    filter_info: dict[str, Any] = {
-        "conjunction": "and",
-        "conditions": [
-            {"field_name": "档案编号", "operator": "is", "value": [archive.archive_no]},
-            {"field_name": "级次", "operator": "is", "value": [expected_level]},
-            {"field_name": "签字点", "operator": "is", "value": [expected_point]},
-        ],
-    }
-    try:
-        page_token: str | None = None
-        while True:
-            data = await client.search_records(
-                settings.bitable_app_token,
-                settings.bitable_table_ids["sign"],
-                filter_info=filter_info,
-                page_token=page_token,
-            )
-            for item in data.get("items") or []:
-                record_id = str(item.get("record_id") or "")
-                if not record_id:
-                    continue
-                fields = item.get("fields") or {}
-                if (
-                    _as_text(fields.get("档案编号")) != archive.archive_no
-                    or _as_text(fields.get("级次")) != expected_level
-                    or _as_text(fields.get("签字点")) != expected_point
-                ):
-                    continue
-                row_signers = _signee_ids(fields)
-                if expected_signer not in row_signers:
-                    # 应签人对不上就不复用——记录本身账号还没解析到（空串）时
-                    # 同样偏保守不复用：宁可重试建行，不认领一行的归属说不清
-                    logger.warning(
-                        "safety 签字表已有行的应签人不符，不复用"
-                        "（档案 %s，%s/%s，应签 %s，行上 %s）",
-                        archive.id,
-                        record.level_code,
-                        record.sign_role,
-                        expected_signer or "未设置",
-                        "、".join(row_signers) or "未设置",
-                    )
-                    continue
-                return record_id
-            if not data.get("has_more") or not data.get("page_token"):
-                return None
-            page_token = str(data["page_token"])
-    except FeishuError as exc:
-        logger.warning("safety 建行查重失败，按无已有行处理：%s", exc)
-        return None
-
-
 async def _record_row_built(
     session_factory: SessionFactory, record_id: uuid.UUID, bitable_record_id: str
 ) -> None:
@@ -596,46 +475,3 @@ async def _record_row_built(
         await db.commit()
 
 
-async def _record_build_failure(
-    session_factory: SessionFactory,
-    record_id: uuid.UUID,
-    issue_field: str,
-    exc: FeishuError,
-) -> str:
-    """建行失败记账：传输类熔断不计次；业务码计次，用尽标档案异常。"""
-    async with session_factory() as db:
-        record = await repository.get_sign_record_by_id(db, record_id)
-        if record is None:
-            return "failed"
-        record.error = str(exc)
-        if exc.code is None:
-            await db.commit()
-            return "breaker"
-        record.attempts += 1
-        outcome = "failed"
-        if record.attempts >= SIGN_MAX_ATTEMPTS:
-            outcome = "exhausted"
-            archive = await repository.get_archive(db, record.archive_id)
-            if archive is not None:
-                old = archive.issues or []
-                issues = refresh_issue(
-                    old,
-                    [Issue.SIGN_ROW_NOT_BUILT],
-                    Issue.SIGN_ROW_NOT_BUILT,
-                    issue_field,
-                )
-                if issues != old:
-                    archive.issues = issues or None
-                    await record_change(
-                        db,
-                        archive_id=archive.id,
-                        entity=ENTITY_ARCHIVE,
-                        entity_id=str(archive.id),
-                        field_name="issues",
-                        old_value=old,
-                        new_value=issues or None,
-                        operator=Operator.system(),
-                        reason="签字表建行失败",
-                    )
-        await db.commit()
-        return outcome

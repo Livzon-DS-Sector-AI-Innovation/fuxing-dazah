@@ -1,4 +1,4 @@
-"""建档后写中转表（service/transit_sync.py）：进度总表 1 行＋进度级次表 3 行。
+"""建档后写中转表（service/transit_sync.py）：人员档案表一人一行。
 
 平台库是唯一真相：中转表写失败不回滚档案，只把出错信息记到档案上，下一轮自动重试；
 没 bootstrap、没凭证时一次飞书请求都不发；传输类失败后本轮熔断。
@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.core.time import now
+from app.core.time import APP_TZ, now
 from app.modules.safety.feishu.bitable_client import BitableClient
 from app.modules.safety.feishu.client import FeishuClient
 from app.modules.safety.models import TrainingArchive
@@ -40,9 +40,6 @@ from tests.modules.safety.conftest import (
     unique_tag,
 )
 from tests.modules.safety.fake_bitable import FakeBitable
-
-LEVEL_CODES = ("company", "department", "team")
-LEVEL_NAMES_IN_ROW = ("公司级", "部门级", "班组级")
 
 
 def fake_feishu_client(fake: FakeBitable) -> FeishuClient:
@@ -112,7 +109,7 @@ async def batch_create_sizes(fake: FakeBitable, since: int = 0) -> list[int]:
 
 
 def one_row(fake: FakeBitable, table_id: str, archive: TrainingArchive) -> dict[str, object]:
-    """假表里这份档案唯一的那一行（主表用）。"""
+    """假表里这份档案唯一的那一行（人员档案表一人一行）。"""
     rows = list(stored_rows(fake, table_id, numbers([archive])).values())
     assert len(rows) == 1
     return rows[0]
@@ -129,12 +126,19 @@ async def archive_id_by_number(db: AsyncSession, employee_number: str) -> uuid.U
     return (await db.execute(stmt)).scalar_one()
 
 
-def expected_progress_row(archive: TrainingArchive, **overrides: object) -> dict[str, object]:
+def ts(day: date) -> int:
+    """日期 → 飞书日期字段的毫秒时间戳（与 transit_sync._timestamp 同口径）。"""
+    return int(datetime(day.year, day.month, day.day, tzinfo=APP_TZ).timestamp() * 1000)
+
+
+def expected_person_row(archive: TrainingArchive, **overrides: object) -> dict[str, object]:
+    """新建人员档案行该有的字段（None/空值不带；状态三列在、其余级次列为空不带）。"""
     row: dict[str, object] = {
         "档案编号": archive.archive_no,
         "姓名": archive.name,
         "部门": archive.department,
         "岗位": "萃取操作工",
+        "入职日期": ts(archive.hire_date),
         "当前级次": "公司级",
         "总状态": "待启动",
         "公司级状态": "待启动",
@@ -148,7 +152,7 @@ def expected_progress_row(archive: TrainingArchive, **overrides: object) -> dict
 # ── 正常写入 ──
 
 
-async def test_writes_one_progress_row_and_three_level_rows_then_marks_synced(
+async def test_writes_one_person_row_per_archive_then_marks_synced(
     db_session: AsyncSession,
     shared_session_factory: SessionFactory,
     archive_factory: ArchiveFactory,
@@ -166,39 +170,26 @@ async def test_writes_one_progress_row_and_three_level_rows_then_marks_synced(
 
     assert (stats.synced, stats.failed, stats.breaker_tripped) == (2, 0, False)
 
-    progress_rows = stored_rows(fake, settings.bitable_table_ids["progress"], wanted)
-    level_rows = stored_rows(fake, settings.bitable_table_ids["level"], wanted)
-    progress_id_by_no = {str(f["档案编号"]): rid for rid, f in progress_rows.items()}
-    level_id_by_key = {
-        (str(f["档案编号"]), str(f["级次"])): rid for rid, f in level_rows.items()
+    person_table = settings.bitable_table_ids["person"]
+    rows = stored_rows(fake, person_table, wanted)
+    record_id_by_no = {str(f["档案编号"]): rid for rid, f in rows.items()}
+    # 一人一行：每份档案一条记录，值与档案一致；部门级培训师有就带、没有不带
+    by_no = {str(f["档案编号"]): f for f in rows.values()}
+    assert by_no == {
+        trainer.archive_no: expected_person_row(trainer, 部门级培训师="M1TEST-安全员"),
+        plain.archive_no: expected_person_row(plain),
     }
-    # 主表每人 1 行、10 个字段（含待办提示），值与档案一致
-    progress_by_no = {str(f["档案编号"]): f for f in progress_rows.values()}
-    assert progress_by_no == {
-        trainer.archive_no: expected_progress_row(trainer),
-        plain.archive_no: expected_progress_row(plain),
-    }
-    # 级次表每人 3 行；部门级培训师有就带、没有不带；学时/考核/完成日为空不带
-    assert set(level_id_by_key) == {(no, name) for no in wanted for name in LEVEL_NAMES_IN_ROW}
-    by_key = {(f["档案编号"], f["级次"]): f for f in level_rows.values()}
-    assert by_key[(trainer.archive_no, "部门级")] == {
-        "档案编号": trainer.archive_no,
-        "姓名": trainer.name,
-        "级次": "部门级",
-        "状态": "待启动",
-        "培训师": "M1TEST-安全员",
-    }
-    assert "培训师" not in by_key[(plain.archive_no, "部门级")]
-    assert all(not {"实际学时", "考核结果", "本级完成日"} & set(f) for f in by_key.values())
+    assert "部门级培训师" not in by_no[plain.archive_no]
+    # 学时/考核/完成日/培训日此刻都为空，不带
+    assert all(
+        not {"公司级学时", "公司级考核", "公司级完成日", "公司级培训日"} & set(f)
+        for f in rows.values()
+    )
 
     for archive in (trainer, plain):
         row = await get_archive(db_session, archive.id)
         assert row is not None
-        assert row.transit_progress_record_id == progress_id_by_no[archive.archive_no]
-        assert row.transit_level_record_ids == {
-            code: level_id_by_key[(archive.archive_no, name)]
-            for code, name in zip(LEVEL_CODES, LEVEL_NAMES_IN_ROW, strict=True)
-        }
+        assert row.transit_progress_record_id == record_id_by_no[archive.archive_no]
         assert row.transit_synced_at is not None
         assert row.transit_sync_error is None
 
@@ -214,15 +205,15 @@ async def test_archives_are_synced_in_batches_of_twenty(
     stats = await sync_pending(shared_session_factory, client=client, archive_ids=ids(archives))
 
     assert (stats.synced, stats.failed) == (45, 0)
-    # 每批先主表后级次表：主表 20/20/5，级次 60/60/15
-    assert await batch_create_sizes(fake) == [20, 60, 20, 60, 5, 15]
+    # 一人一行：一个批量新建请求一批（20/20/5），没有级次表的第二波
+    assert await batch_create_sizes(fake) == [20, 20, 5]
     assert await errors_of(db_session, archives) == [None] * 45
 
 
 # ── 失败不回滚档案 ──
 
 
-async def test_write_failure_keeps_archive_and_levels_then_next_round_recovers(
+async def test_write_failure_keeps_archive_then_next_round_recovers(
     db_session: AsyncSession,
     shared_session_factory: SessionFactory,
     archive_factory: ArchiveFactory,
@@ -234,7 +225,7 @@ async def test_write_failure_keeps_archive_and_levels_then_next_round_recovers(
     failed = await sync_pending(shared_session_factory, client=client, archive_ids=ids(archives))
 
     assert (failed.synced, failed.failed, failed.breaker_tripped) == (0, 2, False)
-    assert len(await list_level_progress(db_session, archives[0].id)) == 3  # 档案与三行进度仍在
+    assert len(await list_level_progress(db_session, archives[0].id)) == 3  # 档案与三级进度仍在
     for archive in archives:
         row = await get_archive(db_session, archive.id)
         assert row is not None
@@ -248,39 +239,7 @@ async def test_write_failure_keeps_archive_and_levels_then_next_round_recovers(
 
     assert (recovered.synced, recovered.failed) == (2, 0)
     assert await errors_of(db_session, archives) == [None, None]
-    assert fake.calls("batch_create") == 3  # 失败 1 次＋成功后主表、级次表各 1 次
-
-
-async def test_level_table_failure_then_retry_adds_only_level_rows(
-    db_session: AsyncSession,
-    shared_session_factory: SessionFactory,
-    archive_factory: ArchiveFactory,
-) -> None:
-    fake, client, settings = await bootstrapped(db_session)
-    archives = await make_archives(archive_factory, 2)
-    fake.fail_next("batch_create", 1254045, skip=1)  # 主表成功，级次表失败
-    wanted = numbers(archives)
-
-    first = await sync_pending(shared_session_factory, client=client, archive_ids=ids(archives))
-
-    assert (first.synced, first.failed) == (0, 2)
-    assert len(stored_rows(fake, settings.bitable_table_ids["progress"], wanted)) == 2
-    assert stored_rows(fake, settings.bitable_table_ids["level"], wanted) == {}
-    row = await get_archive(db_session, archives[0].id)
-    assert row is not None
-    assert row.transit_progress_record_id is not None  # 主表 record_id 已回写
-    assert row.transit_level_record_ids is None
-    assert "1254045" in (row.transit_sync_error or "")
-    assert row.transit_synced_at is None
-
-    second = await sync_pending(
-        shared_session_factory, client=client, archive_ids=ids(archives)
-    )
-
-    assert (second.synced, second.failed) == (2, 0)
-    assert await batch_create_sizes(fake) == [2, 6, 6]  # 主表 1 次；级次表失败 1 次、重试 1 次
-    assert len(stored_rows(fake, settings.bitable_table_ids["progress"], wanted)) == 2  # 主表没重复建行
-    assert len(stored_rows(fake, settings.bitable_table_ids["level"], wanted)) == 6
+    assert fake.calls("batch_create") == 2  # 失败 1 次＋成功 1 次（一批 2 条）
 
 
 # ── 未配置：不外呼 ──
@@ -375,15 +334,15 @@ async def mark_changed(db: AsyncSession, archive: TrainingArchive) -> None:
 
 def updated_record_ids(fake: FakeBitable, since: int = 0) -> list[list[str]]:
     """每次批量更新请求改了哪些 record_id；since 限定只看第几个请求之后的。"""
-    ids: list[list[str]] = []
+    updated: list[list[str]] = []
     for request in fake.requests[since:]:
         if request.url.path.endswith("/records/batch_update"):
             body: dict[str, list[dict[str, object]]] = json.loads(request.content)
-            ids.append([str(record["record_id"]) for record in body["records"]])
-    return ids
+            updated.append([str(record["record_id"]) for record in body["records"]])
+    return updated
 
 
-async def test_changed_archive_updates_its_existing_rows(
+async def test_changed_archive_updates_its_existing_row(
     db_session: AsyncSession,
     shared_session_factory: SessionFactory,
     archive_factory: ArchiveFactory,
@@ -391,37 +350,24 @@ async def test_changed_archive_updates_its_existing_rows(
     fake, client, settings = await bootstrapped(db_session)
     archive = await archive_factory(tag=unique_tag(), suffix="U")
     await sync_pending(shared_session_factory, client=client, archive_ids=ids([archive]))
-    progress_table = settings.bitable_table_ids["progress"]
-    level_table = settings.bitable_table_ids["level"]
-    wanted = numbers([archive])
-    (progress_id,) = stored_rows(fake, progress_table, wanted)
-    level_ids = list(stored_rows(fake, level_table, wanted))
-    assert len(level_ids) == 3
+    person_table = settings.bitable_table_ids["person"]
+    (person_id,) = stored_rows(fake, person_table, numbers([archive]))
 
     await mark_changed(db_session, archive)
     stats = await sync_pending(shared_session_factory, client=client, archive_ids=ids([archive]))
 
     assert (stats.synced, stats.failed) == (1, 0)
-    # 没有新建行；主表一次、级次表一次批量更新
-    assert fake.calls("batch_create") == 2
-    assert sorted(map(sorted, updated_record_ids(fake))) == [[progress_id], sorted(level_ids)]
-    assert one_row(fake, progress_table, archive) == expected_progress_row(
+    # 没有新建行；一次批量更新改的就是那一行
+    assert fake.calls("batch_create") == 1
+    assert updated_record_ids(fake) == [[person_id]]
+    # 空文本列以空串清空、被假件弹出：行上只剩有值的列
+    assert one_row(fake, person_table, archive) == expected_person_row(
         archive,
         总状态="引导中",
         公司级状态="待约课",
+        公司级培训师="许垚鹏",
         待办提示="等公司级培训师（许垚鹏）约课",
     )
-    by_level = {
-        fields["级次"]: fields for fields in stored_rows(fake, level_table, wanted).values()
-    }
-    assert by_level["公司级"] == {
-        "档案编号": archive.archive_no,
-        "姓名": archive.name,
-        "级次": "公司级",
-        "状态": "待约课",
-        "培训师": "许垚鹏",
-    }
-    assert [by_level[name]["状态"] for name in ("部门级", "班组级")] == ["待启动", "待启动"]
     row = await get_archive(db_session, archive.id)
     assert row is not None
     assert row.transit_dirty_at is None  # 同步成功才清
@@ -430,7 +376,7 @@ async def test_changed_archive_updates_its_existing_rows(
     # 不欠了：再跑一轮什么都不做
     again = await sync_pending(shared_session_factory, client=client, archive_ids=ids([archive]))
     assert (again.synced, again.failed) == (0, 0)
-    assert fake.calls("batch_update") == 2
+    assert fake.calls("batch_update") == 1
 
 
 async def test_update_clears_a_text_field_that_became_empty(
@@ -441,15 +387,15 @@ async def test_update_clears_a_text_field_that_became_empty(
     fake, client, settings = await bootstrapped(db_session)
     archive = await archive_factory(tag=unique_tag(), suffix="C")
     await sync_pending(shared_session_factory, client=client, archive_ids=ids([archive]))
-    progress_table = settings.bitable_table_ids["progress"]
-    assert one_row(fake, progress_table, archive)["待办提示"] == "等公司级培训任务卡送达"
+    person_table = settings.bitable_table_ids["person"]
+    assert one_row(fake, person_table, archive)["待办提示"] == "等公司级培训任务卡送达"
 
     # 没有待办了：文本字段写空字符串，把原来的提示清掉
     with patch.object(transit_sync, "todo_hint", return_value=None):
         await mark_changed(db_session, archive)
         await sync_pending(shared_session_factory, client=client, archive_ids=ids([archive]))
 
-    row = one_row(fake, progress_table, archive)
+    row = one_row(fake, person_table, archive)
     assert "待办提示" not in row
     assert row["总状态"] == "引导中"
 
@@ -463,7 +409,7 @@ async def test_update_failure_keeps_the_archive_pending_and_next_round_recovers(
     archive = await archive_factory(tag=unique_tag(), suffix="F")
     await sync_pending(shared_session_factory, client=client, archive_ids=ids([archive]))
     await mark_changed(db_session, archive)
-    progress_table = settings.bitable_table_ids["progress"]
+    person_table = settings.bitable_table_ids["person"]
     fake.fail_next("batch_update", 1254045)
 
     failed = await sync_pending(shared_session_factory, client=client, archive_ids=ids([archive]))
@@ -474,7 +420,7 @@ async def test_update_failure_keeps_the_archive_pending_and_next_round_recovers(
     assert row.transit_dirty_at is not None  # 还欠着
     assert "1254045" in (row.transit_sync_error or "")
     assert (
-        one_row(fake, progress_table, archive)["总状态"] == "待启动"
+        one_row(fake, person_table, archive)["总状态"] == "待启动"
     )  # 中转表还是旧值，平台状态不受影响
 
     recovered = await sync_pending(
@@ -486,7 +432,7 @@ async def test_update_failure_keeps_the_archive_pending_and_next_round_recovers(
     assert row is not None
     assert row.transit_dirty_at is None
     assert row.transit_sync_error is None
-    assert one_row(fake, progress_table, archive)["总状态"] == "引导中"
+    assert one_row(fake, person_table, archive)["总状态"] == "引导中"
 
 
 async def test_a_change_made_while_syncing_is_not_marked_as_synced(
@@ -501,7 +447,7 @@ async def test_a_change_made_while_syncing_is_not_marked_as_synced(
     later: datetime | None = None
 
     class EditingClient(BitableClient):
-        """主表更新完的那一刻，档案又被改了一次（像并发的卡片回调）。"""
+        """人员行更新完的那一刻，档案又被改了一次（像并发的卡片回调）。"""
 
         async def batch_update_records(
             self,
@@ -515,7 +461,7 @@ async def test_a_change_made_while_syncing_is_not_marked_as_synced(
             result = await super().batch_update_records(
                 app_token, table_id, records, user_id_type=user_id_type
             )
-            if table_id == settings.bitable_table_ids["progress"]:
+            if table_id == settings.bitable_table_ids["person"]:
                 async with shared_session_factory() as db:
                     current = await get_archive(db, archive.id)
                     assert current is not None
@@ -559,15 +505,15 @@ async def test_a_batch_with_new_and_changed_archives_creates_some_rows_and_updat
     )
 
     assert (stats.synced, stats.failed) == (2, 0)
-    # 这一轮只给新档案建行：主表 1 行、级次表 3 行
-    assert await batch_create_sizes(fake, since=requests_before) == [1, 3]
-    # 只更新有变化的那个档案的 4 行
+    # 这一轮只给新档案建行（一人一行：1 条）
+    assert await batch_create_sizes(fake, since=requests_before) == [1]
+    # 只更新有变化的那份档案的一行
     row = await get_archive(db_session, changed.id)
     assert row is not None
-    assert sorted(map(sorted, updated_record_ids(fake, since=requests_before))) == sorted(
-        [[row.transit_progress_record_id or ""], list((row.transit_level_record_ids or {}).values())]
-    )
-    assert fake.calls("batch_update") == 2
+    assert updated_record_ids(fake, since=requests_before) == [
+        [row.transit_progress_record_id or ""]
+    ]
+    assert fake.calls("batch_update") == 1
 
 
 # ── 熔断 ──
@@ -598,12 +544,12 @@ async def test_business_failure_does_not_trip_the_breaker(
 ) -> None:
     fake, client, _settings = await bootstrapped(db_session)
     archives = await make_archives(archive_factory, 25)
-    fake.fail_next("batch_create", 1254045)  # 只有第一批的主表那一次失败
+    fake.fail_next("batch_create", 1254045)  # 只有第一批那一次失败
 
     stats = await sync_pending(shared_session_factory, client=client, archive_ids=ids(archives))
 
     assert (stats.synced, stats.failed, stats.breaker_tripped) == (5, 20, False)
-    assert await batch_create_sizes(fake) == [20, 5, 15]  # 第一批主表失败；第二批（5 人）照常写完
+    assert await batch_create_sizes(fake) == [20, 5]  # 第一批失败；第二批（5 人）照常写完
 
 
 # ── 扫描器接上中转表 ──
@@ -621,22 +567,31 @@ async def test_scan_builds_then_syncs_transit(
 
     assert (stats.built, stats.transit_synced, stats.transit_failed) == (1, 1, 0)
     archive_no = f"2026-{number}"
-    progress_rows = stored_rows(fake, settings.bitable_table_ids["progress"], {archive_no})
-    assert list(progress_rows.values()) == [
-        {
-            "档案编号": archive_no,
-            "姓名": f"M1TEST-{number}",
-            "部门": dept,
-            "岗位": "萃取操作工",
-            "当前级次": "公司级",
-            "总状态": "待启动",
-            "公司级状态": "待启动",
-            "部门级状态": "待启动",
-            "班组级状态": "待启动",
-            "待办提示": "等公司级培训任务卡送达",
-        }
-    ]
-    assert len(stored_rows(fake, settings.bitable_table_ids["level"], {archive_no})) == 3
+    person_rows = stored_rows(fake, settings.bitable_table_ids["person"], {archive_no})
+    (fields,) = list(person_rows.values())
+    prefill_from = date(2026, 12, 1)  # 入职日＝预选起点
+    assert fields == {
+        "档案编号": archive_no,
+        "姓名": f"M1TEST-{number}",
+        "部门": dept,
+        "岗位": "萃取操作工",
+        "入职日期": ts(prefill_from),
+        "当前级次": "公司级",
+        "总状态": "待启动",
+        "公司级状态": "待确认时间",
+        "部门级状态": "待确认时间",
+        "班组级状态": "待确认时间",
+        "公司级培训日": json.dumps([prefill_from.isoformat()], ensure_ascii=False),
+        "部门级培训日": json.dumps(
+            [(prefill_from + timedelta(days=offset)).isoformat() for offset in (1, 2)],
+            ensure_ascii=False,
+        ),
+        "班组级培训日": json.dumps(
+            [(prefill_from + timedelta(days=offset)).isoformat() for offset in range(3, 9)],
+            ensure_ascii=False,
+        ),
+        "待办提示": "等公司级培训师确定培训时间",
+    }
 
 
 async def test_scan_without_bootstrap_still_builds_and_flags_transit(

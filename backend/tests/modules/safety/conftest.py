@@ -508,6 +508,32 @@ def archive_factory(db_session: AsyncSession) -> ArchiveFactory:
 
     return _make
 
+async def set_level_schedule(
+    db: AsyncSession,
+    archive: TrainingArchive,
+    level_code: str,
+    *,
+    dates: list[date],
+) -> TrainingLevelProgress:
+    """把某一级摆到「待确认时间」并写预选日期（M6 建档后的状态；测试场景用）。"""
+    from app.modules.safety import repository as safety_repository
+
+    row = next(
+        r
+        for r in await safety_repository.list_level_progress(db, archive.id)
+        if r.level_code == level_code
+    )
+    row.level_status = "待确认时间"
+    row.scheduled_dates = [day.isoformat() for day in dates]
+    await db.flush()
+    return row
+
+
+def confirm_form(dates: Sequence[date]) -> dict[str, str]:
+    """确定培训时间卡的表单回传：day1…dayN（与卡上日期控件的 name 一致）。"""
+    return {f"day{index}": f"{day.isoformat()} +0800" for index, day in enumerate(dates, 1)}
+
+
 # ── 文件存储 ──
 
 

@@ -118,7 +118,7 @@ def _why(delivery: CardDelivery) -> str:
 async def office_recipient(
     db: AsyncSession, settings: SafetySettings, *, session_factory: SessionFactory | None
 ) -> str | None:
-    """安环科的收件人（终审卡用）：设置里的收件人姓名，退而取公司级培训师。"""
+    """安环科的收件人（待补正卡与跟进提醒用）：设置里的收件人姓名，退而取公司级培训师。"""
     return await _recipient(db, settings, session_factory=session_factory)
 
 

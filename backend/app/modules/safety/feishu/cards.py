@@ -20,10 +20,10 @@ from app.modules.safety.constants import (
     ACTION_ACK,
     ACTION_ASSIGN_TEAM,
     ACTION_COMPLETE,
-    ACTION_CONFIRM_ARCHIVE,
+    ACTION_CONFIRM_SCHEDULE,
     ACTION_CONFIRM_TEAM,
-    ACTION_SCHEDULE,
     LEVEL_COMPLETED,
+    LEVEL_DAY_COUNTS,
     LEVEL_NAMES,
     LEVEL_ORDER,
     LEVEL_PENDING_EXAM,
@@ -249,16 +249,25 @@ def form_row(label: str, component: dict[str, Any]) -> dict[str, Any]:
 
 
 def date_picker(
-    name: str, *, placeholder: str, required: bool = False
+    name: str, *, placeholder: str, required: bool = False, default: str = ""
 ) -> dict[str, Any]:
-    """日期选择器。回传形如 "2026-12-07 +0800"。必填项手机端会拦，不发回调。"""
-    return {
+    """日期选择器。回传形如 "2026-12-07 +0800"。必填项手机端会拦，不发回调。
+    default 是预填的日期（ISO 文本），给确定培训时间卡用。"""
+    payload: dict[str, Any] = {
         "tag": "date_picker",
         "name": name,
         "required": required,
         "width": "fill",
         "placeholder": plain_text(placeholder),
     }
+    if default:
+        payload["default_value"] = default
+    return payload
+
+
+def date_set_text(dates: Sequence[date]) -> str:
+    """选中的培训日集合 → 「2026-12-11、2026-12-14」这样的列表文本（升序输入）。"""
+    return "、".join(day.isoformat() for day in dates)
 
 
 def text_input(
@@ -331,13 +340,15 @@ def task_card(
     start_date: date | None = None,
     end_date: date | None = None,
     actual_hours: Decimal | None = None,
+    scheduled_dates: Sequence[date] | None = None,
     notice: str | None = None,
 ) -> dict[str, Any]:
-    """任务卡：培训师在这张卡上约课、点「培训已完成」。形态按级次状态定。
+    """确定培训时间卡（M6 取代任务卡）：培训师在这张卡上确定时间、点「培训已完成」。
 
-    - 待启动／待约课：填培训日期的表单（开始日期必填，可以早于今天）；
-    - 培训中：显示日期，填实际学时并点「培训已完成」（带二次确认，防误触）；
-    - 已完成：只显示结果。
+    - 待启动／待确认时间（含存量「待约课」）：确定培训时间的表单——每级一个日期
+      控件×本级天数，预选值预填，改完提交即确认（学时＝天数×8 自动算）；
+    - 培训中：显示选中的培训日，点「培训已完成」（带二次确认，防误触）；
+    - 已完成／考试在途／等签字：只显示结果。
     token 是这张卡的投递标识，写在按钮里；处理回调时以消息 id 找到的投递为准，它只做一致性校验。
     notice 是给培训师的提示（比如填错了），显示在表单上方。
     """
@@ -402,15 +413,6 @@ def task_card(
         form = _form(
             "complete_form",
             [
-                form_row(
-                    "实际学时 *",
-                    text_input(
-                        "hours",
-                        placeholder="填实际学时",
-                        default=str(required_hours),
-                        max_length=6,
-                    ),
-                ),
                 submit_button(
                     "培训已完成",
                     name="complete",
@@ -425,27 +427,38 @@ def task_card(
             template="blue",
         )
 
-    form = _form(
-        "schedule_form",
-        [
-            form_row("开始日期 *", date_picker("start_date", placeholder="选择开始日期", required=True)),
-            form_row("结束日期", date_picker("end_date", placeholder="选填，单日培训不用填")),
-            submit_button(
-                "确认约课",
-                name="schedule",
-                value={"a": ACTION_SCHEDULE, "d": token},
-                confirm=("确认约课？", "确认后员工会收到上课通知。"),
+    # 确定培训时间（M6：预选的日期直接在卡上改，提交即确认）
+    days = LEVEL_DAY_COUNTS[level.value]
+    prefilled = list(scheduled_dates or [])
+    rows = [
+        form_row(
+            f"第 {index} 天" + (" *" if index == 1 else ""),
+            date_picker(
+                f"day{index}",
+                placeholder="选择培训日期",
+                required=index == 1,
+                default=prefilled[index - 1].isoformat() if index <= len(prefilled) else "",
             ),
-        ],
+        )
+        for index in range(1, days + 1)
+    ]
+    rows.append(
+        submit_button(
+            "确定培训时间",
+            name="confirm_schedule",
+            value={"a": ACTION_CONFIRM_SCHEDULE, "d": token},
+            confirm=("确定培训时间？", "确认后员工会收到上课通知，后续级次自动顺延。"),
+        ),
     )
+    form = _form("confirm_schedule_form", rows)
     return envelope(
-        f"请安排{level_name}培训",
+        f"请确定{level_name}培训时间",
         [
             markdown("\n".join(head)),
             divider(),
             *notice_block,
             form,
-            markdown("培训日期可以早于今天；结束日期不早于开始日期。"),
+            markdown("预选日期可以直接改；确认后学时按天数×8 自动算，后续级次从最后一天次日起顺延。"),
         ],
         template="blue",
     )
@@ -457,21 +470,20 @@ def notice_card(
     level: Level,
     items: Sequence[str],
     required_hours: int,
-    start_date: date,
-    end_date: date | None,
+    dates: Sequence[date],
     token: str,
     acknowledged_at: datetime | None = None,
 ) -> dict[str, Any]:
-    """上课通知卡：培训日期、本级清单、「收到」按钮。
+    """上课通知卡：选中的培训日、本级清单、「收到」按钮。
 
     点了「收到」之后按钮换成已收到的时间（acknowledged_at）。「收到」是普通按钮：
     回调里没有按钮名，按 value 里的动作名路由。
     """
     level_name = LEVEL_NAMES[level]
     lines = [
-        f"**{name}**，你的{level_name}安全培训已经约好，请按时参加：",
+        f"**{name}**，你的{level_name}安全培训时间已经确定，请按时参加：",
         "",
-        f"**培训日期**：{date_range_text(start_date, end_date)}　**应修学时**：{required_hours} 学时",
+        f"**培训日期**：{date_set_text(dates)}　**应修学时**：{required_hours} 学时",
         "",
         "**培训内容**",
     ]
@@ -738,92 +750,3 @@ def work_cert_card_captured(*, employee: str, signed_at: str) -> dict[str, Any]:
     )
 
 
-def final_review_card(
-    *,
-    employee: str,
-    archive_no: str,
-    levels_line: str,
-    signs_line: str,
-    issues_lines: list[str],
-    token: str | None = None,
-    archived: bool = False,
-    changed: bool = False,
-) -> dict[str, Any]:
-    """终审卡（安环科）：三级情况、七个签字点状态与在册异常；确认归档（二次确认）。
-
-    archived＝已归档的回执形态；changed＝档案在终审在途时被更正过，提示处理完会重发。
-    token 是这张卡的投递标识：给了才渲染「确认归档」按钮（回执与暂缓形态没有按钮）。
-    """
-    head = [
-        f"**员工**：{employee}　**档案编号**：{archive_no}",
-        f"**三级进度**：{levels_line}",
-        f"**签字存证**：{signs_line}",
-    ]
-    if issues_lines:
-        head += ["", "**在册异常**（不阻断归档，确认时一并留痕）"]
-        head += [f"- {line}" for line in issues_lines]
-    if archived:
-        return envelope(
-            f"已归档：{employee}",
-            [markdown("\n".join(head))],
-            template="green",
-        )
-    elements = [markdown("\n".join(head))]
-    if changed:
-        elements += [
-            divider(),
-            markdown("**档案有变更**：更正已落到档案，处理完会重新发卡确认。"),
-        ]
-        return envelope(f"终审暂缓：{employee}", elements, template="orange")
-    elements += [
-        divider(),
-        markdown("确认归档后档案固定，修改与重发接口一律拒绝。"),
-    ]
-    if token:
-        form = _form(
-            "archive_form",
-            [
-                submit_button(
-                    "确认归档",
-                    name="confirm_archive",
-                    value={"a": ACTION_CONFIRM_ARCHIVE, "d": token},
-                    confirm=(
-                        "确认归档？",
-                        "归档后档案固定，修改与重发接口一律拒绝，一期没有撤销归档。",
-                    ),
-                ),
-            ],
-        )
-        elements += [divider(), form]
-    return envelope(f"请终审归档：{employee}", elements, template="blue")
-
-
-def cert_result_card(
-    *, employee: str, approved_date: str, view_link: str
-) -> dict[str, Any]:
-    """员工结果卡：已批准上岗，可去进度总表看自己的档案。"""
-    head = [
-        f"**{employee}**，你的三级安全培训档案已归档。",
-        "",
-        f"**批准上岗日期**：{approved_date}",
-        "感谢配合完成三级安全培训，上岗后注意安全。",
-    ]
-    return envelope(
-        f"已批准上岗：{employee}",
-        [markdown("\n".join(head)), divider(), url_button("查看我的档案", view_link)],
-        template="green",
-    )
-
-
-def trainer_notice_card(*, employee: str, levels_line: str) -> dict[str, Any]:
-    """归档通知（三位培训师）：告知档案已归档，无按钮。"""
-    head = [
-        f"你培训的员工 **{employee}** 三级安全培训档案已归档。",
-        "",
-        f"**你负责的级次**：{levels_line}",
-    ]
-    return envelope(
-        f"已归档：{employee}",
-        [markdown("\n".join(head))],
-        template="green",
-    )

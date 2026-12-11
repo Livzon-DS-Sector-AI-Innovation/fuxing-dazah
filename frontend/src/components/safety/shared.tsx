@@ -69,6 +69,7 @@ const ARCHIVE_STATUS_PILL: Record<ArchiveStatus, CSSProperties> = {
 
 const LEVEL_STATUS_PILL: Record<LevelStatus, CSSProperties> = {
   待启动: PILL.neutral,
+  待确认时间: PILL.info,
   待约课: PILL.info,
   培训中: PILL.purple,
   待考试: PILL.info,
@@ -255,6 +256,7 @@ export const FIELD_LABELS: Record<string, string> = {
   overall_status: '档案状态',
   current_level: '当前级次',
   level_status: '级次状态',
+  scheduled_dates: '选中培训日',
   training_start_date: '培训开始日期',
   training_end_date: '培训结束日期',
   actual_hours: '实际学时',

@@ -106,7 +106,7 @@ async def test_gate_holds_level_and_creates_session(
     row = await level_of(sc, "company")
     assert row.level_status == LEVEL_PENDING_EXAM
     assert sc.archive.overall_status == "引导中"  # 考试不算完成，也不放行
-    assert await card_types(sc) == ["welcome", "task", "notice", "exam_invite"]
+    assert await card_types(sc) == ["welcome", "task", "task", "notice", "exam_invite"]
 
     session = await exam_session_of(shared_session_factory, sc.archive.id)
     assert session.session_no == 1
@@ -163,7 +163,7 @@ async def test_enabled_without_paper_releases_as_m2(
     row = await level_of(sc, "company")
     # 卷没配全：运行时按开关未就绪走 M2 原路，M4 起原路＝进签字闸门
     assert row.level_status == LEVEL_PENDING_SIGN
-    assert await card_types(sc) == ["welcome", "task", "notice"]  # 不放行
+    assert await card_types(sc) == ["welcome", "task", "task", "notice"]  # 不放行（部门级的卡是确认时级联排的）
     async with shared_session_factory() as db:
         assert await repository.list_exam_sessions(db, sc.archive.id) == []
 

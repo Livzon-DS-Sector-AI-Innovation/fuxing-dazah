@@ -2,25 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from app.core.time import APP_TZ
 from app.modules.safety.constants import (
     AUDIENCE_ACCOUNT_FIELDS,
-    CARD_CERT_RESULT,
     CARD_CORRECTION,
     CARD_EXAM_INVITE,
     CARD_EXAM_RESULT,
-    CARD_FINAL,
     CARD_NAMES,
     CARD_NOTICE,
     CARD_RESULT,
     CARD_SIGN,
     CARD_TASK,
     CARD_TEAM_CONFIRM,
-    CARD_TRAINER_NOTICE,
     CARD_WELCOME,
     CARD_WORK_CERT,
     LEVEL_NAMES,
@@ -30,11 +27,9 @@ from app.modules.safety.constants import (
     Level,
 )
 from app.modules.safety.feishu.cards import (
-    cert_result_card,
     correction_card,
     exam_invite_card,
     exam_result_card,
-    final_review_card,
     notice_card,
     record_deep_link,
     result_card,
@@ -43,7 +38,6 @@ from app.modules.safety.feishu.cards import (
     task_card,
     team_confirm_card,
     team_confirmed_card,
-    trainer_notice_card,
     welcome_card,
     work_cert_card,
     work_cert_card_captured,
@@ -82,12 +76,12 @@ def resolve_recipient(delivery: CardDelivery, archive: TrainingArchive) -> str |
 
 
 def progress_row_link(archive: TrainingArchive, settings: SafetySettings) -> str | None:
-    """进度总表那一行的链接（给看得见整张表的人用：安环科、培训师）。"""
+    """人员档案表那一行的链接（给看得见整张表的人用：安环科、培训师）。"""
     record_id = archive.transit_progress_record_id
     if not record_id or not settings.transit_ready:
         return None
     return record_deep_link(
-        settings.bitable_app_token, settings.bitable_table_ids["progress"], record_id
+        settings.bitable_app_token, settings.bitable_table_ids["person"], record_id
     )
 
 
@@ -131,8 +125,20 @@ def task_card_for(
         start_date=row.training_start_date,
         end_date=row.training_end_date,
         actual_hours=row.actual_hours,
+        scheduled_dates=_scheduled_dates_of(row),
         notice=notice,
     )
+
+
+def _scheduled_dates_of(row: TrainingLevelProgress) -> list[date]:
+    """级次行上选中的培训日集合（ISO 字符串 → date；坏值跳过）。"""
+    result: list[date] = []
+    for raw in row.scheduled_dates or []:
+        try:
+            result.append(date.fromisoformat(str(raw)))
+        except ValueError:
+            continue
+    return result
 
 
 def notice_card_for(
@@ -142,17 +148,17 @@ def notice_card_for(
     *,
     acknowledged_at: datetime | None = None,
 ) -> dict[str, Any]:
-    if row.training_start_date is None:
+    dates = _scheduled_dates_of(row)
+    if not dates:
         raise FeishuError(
-            SEND_ACTION, None, f"「{row.level_code}」还没约课，发不出上课通知"
+            SEND_ACTION, None, f"「{row.level_code}」还没确定培训时间，发不出上课通知"
         )
     return notice_card(
         name=archive.name,
         level=Level(row.level_code),
         items=content_items(row),
         required_hours=row.required_hours,
-        start_date=row.training_start_date,
-        end_date=row.training_end_date,
+        dates=dates,
         token=str(delivery.id),
         acknowledged_at=acknowledged_at,
     )
@@ -323,12 +329,6 @@ def build_card(
         return sign_card_for(delivery, archive, settings)
     if delivery.card_type == CARD_WORK_CERT:
         return work_cert_card_for(delivery, archive, settings, levels)
-    if delivery.card_type == CARD_FINAL:
-        return final_card_for(delivery, archive)
-    if delivery.card_type == CARD_CERT_RESULT:
-        return cert_result_card_for(delivery, archive, settings)
-    if delivery.card_type == CARD_TRAINER_NOTICE:
-        return trainer_notice_card_for(delivery, archive)
     raise FeishuError(SEND_ACTION, None, f"不认识的卡片类型：{delivery.card_type}")
 
 
@@ -336,11 +336,11 @@ def build_card(
 
 
 def _sign_link(settings: SafetySettings, payload: dict[str, Any]) -> str:
-    """签字表那一行的深链；行没建出来时这张卡发不出去（不该发生，建行成功才排卡）。"""
+    """人员档案表那一行的深链；行没建出来时这张卡发不出去（不该发生，行同步成功才排卡）。"""
     record_id = str(payload.get("record_id") or "")
-    sign_table = settings.bitable_table_ids.get("sign") or ""
+    sign_table = settings.bitable_table_ids.get("person") or ""
     if not record_id or not sign_table:
-        raise FeishuError(SEND_ACTION, None, "签字卡缺少签字表行，发不出去")
+        raise FeishuError(SEND_ACTION, None, "签字卡缺少人员档案行，发不出去")
     return record_deep_link(settings.bitable_app_token, sign_table, record_id)
 
 
@@ -428,42 +428,3 @@ def work_cert_card_captured_for(
 ) -> dict[str, Any]:
     """上岗证卡·已取证（原地更新）：绿卡、无按钮（M5 顺手修 4）。"""
     return work_cert_card_captured(employee=archive.name, signed_at=signed_at_text)
-
-
-def final_card_for(delivery: CardDelivery, archive: TrainingArchive) -> dict[str, Any]:
-    """终审卡：三级进度、签字存证汇总与在册异常在排卡时快照；带「确认归档」按钮。"""
-    payload = delivery.payload or {}
-    return final_review_card(
-        employee=archive.name,
-        archive_no=archive.archive_no,
-        levels_line=str(payload.get("levels_line") or ""),
-        signs_line=str(payload.get("signs_line") or ""),
-        issues_lines=list(payload.get("issues_lines") or []),
-        token=str(delivery.id),
-    )
-
-
-def cert_result_card_for(
-    delivery: CardDelivery, archive: TrainingArchive, settings: SafetySettings
-) -> dict[str, Any]:
-    """员工结果卡：批准上岗日期与进度总表那一行的链接在排卡时快照。"""
-    payload = delivery.payload or {}
-    approved_date = str(payload.get("approved_date") or "")
-    record_id = str(archive.transit_progress_record_id or "")
-    progress_table = settings.bitable_table_ids.get("progress") or ""
-    view_link = (
-        record_deep_link(settings.bitable_app_token, progress_table, record_id)
-        if record_id and progress_table
-        else ""
-    )
-    return cert_result_card(
-        employee=archive.name, approved_date=approved_date, view_link=view_link
-    )
-
-
-def trainer_notice_card_for(delivery: CardDelivery, archive: TrainingArchive) -> dict[str, Any]:
-    """归档通知（培训师）：负责的级次在排卡时快照。"""
-    payload = delivery.payload or {}
-    return trainer_notice_card(
-        employee=archive.name, levels_line=str(payload.get("levels_line") or "")
-    )

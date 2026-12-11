@@ -16,6 +16,8 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 
 from fastapi import status
@@ -31,11 +33,9 @@ from app.modules.safety.constants import (
     AUDIENCE_DEPT_MANAGER,
     AUDIENCE_DEPT_TRAINER,
     AUDIENCE_TEAM_TRAINER,
-    CARD_FINAL,
     CARD_TASK,
     CARD_TEAM_CONFIRM,
     CARD_WORK_CERT,
-    DELIVERY_PENDING,
     DELIVERY_SENT,
     DELIVERY_SUPERSEDED,
     EXAM_RESULT_FAIL,
@@ -43,9 +43,7 @@ from app.modules.safety.constants import (
     LEVEL_COMPLETED,
     LEVEL_NAMES,
     LEVEL_PENDING_RETAKE,
-    LEVEL_PENDING_SCHEDULE,
     LEVEL_PENDING_SIGN,
-    LEVEL_PENDING_START,
     SIGN_LEVEL_WORK_CERT,
     SIGN_ROLE_MANAGER,
     SIGN_ROW_PENDING,
@@ -54,9 +52,9 @@ from app.modules.safety.constants import (
     Issue,
     Level,
     exam_issue_field,
+    person_sign_field,
 )
 from app.modules.safety.feishu.bitable_client import BitableClient
-from app.modules.safety.feishu.cards import final_review_card
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.models import (
     ExamSession,
@@ -88,12 +86,24 @@ from app.modules.safety.service.exam_flow import (
 from app.modules.safety.service.outbox import enqueue_card, task_key, team_confirm_key
 from app.modules.safety.service.person_resolution import AccountLookup, refresh_issue
 from app.modules.safety.service.progress import level_row, touch_transit
-from app.modules.safety.service.task_card_actions import hours_problem
+from app.modules.safety.service.schedule_flow import recascade_from_anchor
 
 EMPLOYEE_ID_FIELD = "feishu_user_id"
 
 #: 级次记录上可更正的三个字段
 LEVEL_FIELDS = ("training_start_date", "training_end_date", "actual_hours")
+
+#: 实际学时最多写到小数点后一位（列是 Numeric(5, 1)；M6 起确认链路的学时自动算，这里只管后台入口）
+TOO_PRECISE_HOURS_MESSAGE = "实际学时最多写到小数点后一位，例如 7.5"
+
+
+def hours_problem(hours: Decimal, required_hours: int) -> str | None:
+    """后台更正的实际学时够不够格：最多一位小数、不少于应修学时；有问题返回提示文字。"""
+    if hours != hours.quantize(Decimal("0.1")):
+        return TOO_PRECISE_HOURS_MESSAGE
+    if hours < required_hours:
+        return f"实际学时不能少于应修学时（{required_hours} 学时）"
+    return None
 
 
 logger = logging.getLogger(__name__)
@@ -162,12 +172,13 @@ _CARD_ROLES: dict[tuple[str, str | None], str] = {
 
 def _plan_level_changes(
     items: Sequence[LevelCorrectionIn], levels: Sequence[TrainingLevelProgress]
-) -> list[tuple[TrainingLevelProgress, str, object, object]]:
-    """校验并算出级次记录上要改的字段：(级次行, 字段, 原值, 新值)。
+) -> tuple[list[tuple[TrainingLevelProgress, str, object, object]], set[str]]:
+    """校验并算出级次记录上要改的字段：(级次行, 字段, 原值, 新值)＋改了日期的级次。
 
     任何一项不过就抛 400——校验在写入之前，整个更正都不生效。
     """
     planned: list[tuple[TrainingLevelProgress, str, object, object]] = []
+    date_rows: set[str] = set()
     for item in items:
         name = LEVEL_NAMES[Level(item.level_code)]
         row = level_row(levels, item.level_code)
@@ -176,14 +187,14 @@ def _plan_level_changes(
         provided = item.model_fields_set - {"level_code"}
         if "actual_hours" in provided and row.level_status != LEVEL_COMPLETED:
             raise AppException(
-                message=f"{name}还没完成：实际学时要等培训师在任务卡上确认培训完成后才能更正"
+                message=f"{name}还没完成：实际学时要等培训师确认培训完成后才能更正"
             )
         if provided & {
             "training_start_date",
             "training_end_date",
-        } and row.level_status in (LEVEL_PENDING_START, LEVEL_PENDING_SCHEDULE):
+        } and not row.scheduled_dates:
             raise AppException(
-                message=f"{name}还没约课：培训日期要等培训师在任务卡上约课之后才能更正"
+                message=f"{name}还没确定培训时间：培训日期要等培训师确认之后才能更正"
             )
         start = (
             item.training_start_date
@@ -208,7 +219,18 @@ def _plan_level_changes(
         for field in LEVEL_FIELDS:
             if field in provided and getattr(item, field) != getattr(row, field):
                 planned.append((row, field, getattr(row, field), getattr(item, field)))
-    return planned
+        if start is not None and provided & {"training_start_date", "training_end_date"}:
+            # M6：选中培训日的集合跟着改（后台按区间连排），后续级在应用后级联顺延
+            end_day = end if end is not None else start
+            span: list[str] = []
+            day = start
+            while day <= end_day:
+                span.append(day.isoformat())
+                day += timedelta(days=1)
+            if span != (row.scheduled_dates or []):
+                planned.append((row, "scheduled_dates", row.scheduled_dates, span))
+                date_rows.add(row.level_code)
+    return planned, date_rows
 
 
 async def _plan_exam_resets(
@@ -370,7 +392,7 @@ async def correct_archive(
             "档案已归档，不能再更正（入档即固定；一期没有撤销归档）",
         )
     levels = await repository.list_level_progress(db, archive_id)
-    level_changes = _plan_level_changes(payload.levels, levels)
+    level_changes, date_rows = _plan_level_changes(payload.levels, levels)
     reset_plans = await _plan_exam_resets(db, archive, levels, payload.exam_resets)
     sign_reset_plans = await _plan_sign_resets(db, archive, payload.sign_resets)
     provided = payload.fields.model_fields_set
@@ -482,7 +504,14 @@ async def correct_archive(
             operator=operator,
             reason=payload.reason,
         )
-    await _stale_final_card(db, client, archive)  # 终审卡在途时档案被更正：原地更新「终审暂缓」
+    # M6：更正了培训日期的级次，后续未确认级从「最后选中日次日」级联顺延（不发卡）
+    for code in date_rows:
+        anchor = level_row(levels, code)
+        if anchor is not None:
+            await recascade_from_anchor(
+                db, archive, anchor, levels,
+                operator=operator, at=now(), reason=payload.reason,
+            )
     reissued = await _reissue_cards(db, archive, levels, renamed)
     reset_issued = await _apply_exam_resets(
         db, archive, reset_plans, operator=operator, reason=payload.reason
@@ -616,17 +645,21 @@ async def _void_sign_records(
                 reason=reason,
             )
         if client is not None and record.bitable_record_id:
+            # M6 一人一行：作废＝清掉该点在人员档案行上的签字字段（旧签字不许
+            # 留给下一个签字人）——这是「平台不写签字字段」铁律的唯一例外，
+            # 与输入签字清除同源。平台侧照常作废重建。
             try:
-                await client.delete_record(
+                await client.update_record_fields(
                     settings.bitable_app_token,
-                    settings.bitable_table_ids["sign"],
+                    settings.bitable_table_ids["person"],
                     record.bitable_record_id,
+                    {person_sign_field(record.level_code, record.sign_role): None},
+                    action="作废签字点清签字字段",
                 )
             except FeishuError as exc:
-                # 删不掉的行留给人工清理；平台侧照常作废重建。
-                # 补一条可见留痕（整改 #5）：只记日志的话，安环科在页面和
-                # 卡片上都看不到这行残留，建行查重还会因应签人不符拒认它
-                logger.warning("safety 更正作废签字行删行失败：%s", exc)
+                # 清不掉的签名留给人工清理；平台侧照常作废重建。补一条可见
+                # 留痕：只记日志的话，安环科在页面和卡片上都看不到这个残留
+                logger.warning("safety 更正作废清签字字段失败：%s", exc)
                 await record_change(
                     db,
                     archive_id=archive.id,
@@ -636,7 +669,7 @@ async def _void_sign_records(
                     old_value=record.bitable_record_id,
                     new_value=None,
                     operator=operator,
-                    reason=f"飞书侧旧行未删除（{exc.code}），需人工清理",
+                    reason=f"飞书侧旧签字未清除（{exc.code}），需人工清理",
                 )
         # 换签字人的重建：应签人从档案现取（更正事务里字段已更新）；
         # 安环科重置（同人）时档案没变，现取结果与旧快照一致，两种路径共用
@@ -717,47 +750,3 @@ async def _fresh_signee(
     )
 
 
-async def _stale_final_card(
-    db: AsyncSession, client: BitableClient | None, archive: TrainingArchive
-) -> None:
-    """终审卡在途期间档案被更正：把已发的那张原地更新成「终审暂缓」形态（尽力而为）。
-
-    卡面更新需要卡片客户端；更新失败只记日志。更正涉及的签字点重取后，
-    `_after_work_cert` 会按已有张数升版次重新发终审卡。
-    """
-    deliveries = await repository.list_card_deliveries(db, archive.id)
-    finals = [card for card in deliveries if card.card_type == CARD_FINAL]
-    if not finals:
-        return
-    stale = [card for card in finals if card.status in (DELIVERY_SENT, DELIVERY_PENDING)]
-    if not stale:
-        return
-    card = stale[-1]
-    payload = card.payload or {}
-    view = final_review_card(
-        employee=archive.name,
-        archive_no=archive.archive_no,
-        levels_line=str(payload.get("levels_line") or ""),
-        signs_line=str(payload.get("signs_line") or ""),
-        issues_lines=list(payload.get("issues_lines") or []),
-        changed=True,
-    )
-    if client is None or not card.message_id:
-        return
-    try:
-        from app.modules.safety.feishu.card_client import open_card_client
-
-        await open_card_client().update_card(card.message_id, view)
-        await record_change(
-            db,
-            archive_id=archive.id,
-            entity=ENTITY_SIGN_RECORD,
-            entity_id=str(card.id),
-            field_name="card",
-            old_value="终审在途",
-            new_value="终审暂缓（档案有变更）",
-            operator=Operator.system(),
-            reason="档案更正，终审卡原地更新",
-        )
-    except Exception as exc:  # noqa: BLE001 — 尽力而为
-        logger.warning("safety 终审卡原地更新失败：%s", exc)

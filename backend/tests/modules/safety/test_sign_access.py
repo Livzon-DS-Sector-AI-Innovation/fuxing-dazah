@@ -84,22 +84,26 @@ async def test_setup_creates_the_signer_role_with_field_permissions(
 
     settings = await load_settings(db_session)
     app_token = settings.bitable_app_token
-    sign_table = settings.bitable_table_ids["sign"]
+    person_table = settings.bitable_table_ids["person"]
     role = fake.role(app_token, "签字人")
     assert role is not None
     assert result.signer_role_id == role["role_id"]
     assert result.signer_role_created is True
     assert result.signer_role_updated is False
     table_role = role["table_roles"][0]
-    assert table_role["table_id"] == sign_table
+    assert table_role["table_id"] == person_table
     assert table_role["table_perm"] == 2
-    assert table_role["rec_rule"]["conditions"] == [
-        {"field_name": "应签人", "operator": "contains", "value": None}
-    ]
-    assert table_role["other_perm"] == 0
-    for name in ("档案编号", "姓名", "级次", "签字点", "应签人", "修改人", "最后更新时间"):
+    # M6 一人一行：行上没有「应签人」字段，记录规则放不了——签字人可见全部行
+    assert "rec_rule" not in table_role
+    # 字段级权限：七个签字字段＋批准上岗日期可编辑（3），其余显式可阅读（1）
+    for name in ("档案编号", "姓名", "部门", "岗位", "入职日期", "当前级次", "总状态", "待办提示", "员工"):
         assert table_role["field_perm"][name] == 1
-    for name in ("签字", "批准上岗日期"):
+    for name in (
+        "公司级受教育人签字", "公司级教育人签字",
+        "部门级受教育人签字", "部门级教育人签字",
+        "班组级受教育人签字", "班组级教育人签字",
+        "上岗证签字", "批准上岗日期",
+    ):
         assert table_role["field_perm"][name] == 3
     assert table_role["allow_add_record"] is False
     assert table_role["allow_delete_record"] is False

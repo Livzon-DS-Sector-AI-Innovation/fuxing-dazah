@@ -90,6 +90,7 @@ class LevelProgressOut(BaseModel):
     level_status: str
     required_hours: int
     actual_hours: Decimal | None = None
+    scheduled_dates: list[str] | None = None
     training_start_date: date | None = None
     training_end_date: date | None = None
     level_started_date: date | None = None

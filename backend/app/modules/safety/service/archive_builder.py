@@ -20,7 +20,7 @@ from app.modules.hr.public_api import (
 from app.modules.safety.constants import (
     ARCHIVE_NO_SEPARATOR,
     LEVEL_ORDER,
-    LEVEL_PENDING_START,
+    LEVEL_PENDING_CONFIRM,
     LEVEL_REQUIRED_HOURS,
     STATUS_PENDING_START,
     Issue,
@@ -34,6 +34,7 @@ from app.modules.safety.models import (
 )
 from app.modules.safety.service.identity import IdentityResolver
 from app.modules.safety.service.outbox import queue_initial_cards
+from app.modules.safety.service.schedule_flow import initial_scheduled_dates
 from app.modules.safety.service.trainers import (
     SOURCE_DIRECT_MANAGER,
     TeamTrainerSuggestion,
@@ -248,14 +249,16 @@ def plan_archive(
 
 async def create_archive(db: AsyncSession, plan: ArchivePlan) -> TrainingArchive:
     """写入一名新员工的档案、三行级次进度，并把最初的两张卡排进发卡出口表
-    （欢迎卡、公司级任务卡）。不提交事务。
+    （欢迎卡、公司级确定培训时间卡）。不提交事务。
 
+    M6：建档即按入职日预选三级培训日（存选中的天集合），级次直接置「待确认时间」。
     INSERT 后 flush 即可：PostgreSQL 方言的 INSERT 带 RETURNING，id 与时间戳自动回填。
     """
     archive = TrainingArchive(**plan.archive_columns())
     db.add(archive)
     await db.flush()
 
+    scheduled = initial_scheduled_dates(plan.hire_date)
     for level in LEVEL_ORDER:
         snapshot = plan.content.get(level)
         is_team = level is Level.TEAM
@@ -263,8 +266,9 @@ async def create_archive(db: AsyncSession, plan: ArchivePlan) -> TrainingArchive
             TrainingLevelProgress(
                 archive_id=archive.id,
                 level_code=level.value,
-                level_status=LEVEL_PENDING_START,
+                level_status=LEVEL_PENDING_CONFIRM,
                 required_hours=LEVEL_REQUIRED_HOURS[level],
+                scheduled_dates=scheduled[level.value],
                 training_content_version=snapshot.version if snapshot else None,
                 training_content_snapshot=(
                     [dict(item) for item in snapshot.items] if snapshot else None

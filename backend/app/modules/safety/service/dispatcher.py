@@ -33,6 +33,7 @@ from app.modules.safety.service.correction_cards import (
     queue_correction_cards,
 )
 from app.modules.safety.service.repair import RepairStats, repair_pending
+from app.modules.safety.service.schedule_flow import promote_arrived_training
 from app.modules.safety.service.transit_sync import SessionFactory, sync_pending
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,7 @@ class DispatchStats:
 
     events_retried: int = 0
     archives_repaired: int = 0
+    levels_promoted: int = 0
     cards_sent: int = 0
     cards_unreachable: int = 0
     cards_retrying: int = 0
@@ -84,7 +86,6 @@ class DispatchStats:
     sign_capture_breaker: bool = False
     sign_watch_date_updates: int = 0
     sign_watch_mismatches: int = 0
-    sign_final_retries: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -101,7 +102,6 @@ class DispatchStats:
         self.sign_capture_breaker = capture.breaker_tripped
         self.sign_watch_date_updates += capture.watch_date_updates
         self.sign_watch_mismatches += capture.watch_mismatches
-        self.sign_final_retries += capture.final_retries
 
     def add_sign(self, sign: sign_flow.SignBuildStats) -> None:
         """把一轮建签字行的统计累加进来。"""
@@ -243,9 +243,11 @@ class Dispatcher:
 
         M4 起取分排在发卡之前、建签字行紧随其后：这一轮取到的合格成绩，这一轮
         就把签字行建出来、签字卡排进队列；发卡一步把这一轮新排的卡一起送出。
+        M6 起确认过的级次在发卡前到点升级「培训中」（卡片的形态跟着级次状态走）。
         """
         return (
             self._repair_archives,
+            self._promote_schedules,
             self._grant_access,
             self._fetch_scores,
             self._build_sign_rows,
@@ -278,6 +280,10 @@ class Dispatcher:
         排在最前面：这一轮接着发的卡就能发给对的人。"""
         repair: RepairStats = await repair_pending(self._sessions)
         stats.archives_repaired = repair.repaired
+
+    async def _promote_schedules(self, stats: DispatchStats) -> None:
+        """确认过的级次到点了进「培训中」（M6：培训师提前确认的，起始日到达自动开工）。"""
+        stats.levels_promoted = await promote_arrived_training(self._sessions, at=self._clock())
 
     async def _grant_access(self, stats: DispatchStats) -> None:
         """给还没授权的档案开通「只看本人那一行」，排在做权限初始化之后的欢迎卡才带得上链接

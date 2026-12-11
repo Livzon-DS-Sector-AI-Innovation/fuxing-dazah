@@ -78,10 +78,6 @@ def work_cert_key(archive_id: uuid.UUID, edition: int = 1) -> str:
     return base if edition == 1 else f"{base}:{edition}"
 
 
-def final_key(archive_id: uuid.UUID, edition: int = 1) -> str:
-    """终审卡的去重键：档案＋版次（档案变更后重发升版）。"""
-    base = f"final:{archive_id}"
-    return base if edition == 1 else f"{base}:{edition}"
 
 
 def correction_key(scope: str) -> str:

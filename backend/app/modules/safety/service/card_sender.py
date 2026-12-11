@@ -30,7 +30,6 @@ from app.modules.safety.constants import (
     AUDIENCE_EMPLOYEE,
     CARD_EXAM_INVITE,
     CARD_NAMES,
-    CARD_TASK,
     CARD_WELCOME,
     DELIVERY_FAILED,
     DELIVERY_LOST,
@@ -56,7 +55,6 @@ from app.modules.safety.service.progress import (
     MANAGED_OVERALL_STATUSES,
     employee_can_open_archive,
     mark_exam_invite_delivered,
-    mark_task_card_delivered,
     refresh_overall_status,
 )
 from app.modules.safety.service.transit_sync import SessionFactory
@@ -233,11 +231,9 @@ class CardSender:
             delivery.next_attempt_at = None
             archive = await repository.get_archive(db, delivery.archive_id)
             if archive is not None:
-                if delivery.card_type == CARD_TASK and delivery.level_code:
-                    await mark_task_card_delivered(
-                        db, archive, delivery.level_code, at=moment
-                    )
-                elif delivery.card_type == CARD_EXAM_INVITE and delivery.level_code:
+                # M6：确定培训时间卡送达不改级次状态（建档即「待确认时间」，确认与否
+                # 只看 trainer_confirmed_at）；考试邀请卡送达照旧置「待成绩回流」
+                if delivery.card_type == CARD_EXAM_INVITE and delivery.level_code:
                     await mark_exam_invite_delivered(
                         db, archive, delivery.level_code, at=moment
                     )

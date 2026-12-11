@@ -263,7 +263,7 @@ async def test_retake_pass_releases_next_level(
     row = next(r for r in rows if r.level_code == "company")
     # M4 签字闸门：补考合格同样停「待签字」，签齐才放行（放行在 06 卡）
     assert row.level_status == LEVEL_PENDING_SIGN
-    assert (await card_types(sc)).count("task") == 1  # 只有公司级任务卡，部门级没发
+    assert (await card_types(sc)).count("task") == 2  # 部门级只有确认时级联的那张卡
 
 
 # ── 次数用完 ──

@@ -63,14 +63,26 @@ EMPLOYEE_ROLE_NAME = "员工"
 #: 开启高级权限时飞书自动建的默认角色：对所有数据表可编辑，没角色的协作者按它访问
 DEFAULT_ROLE_NAME = "普通用户"
 EMPLOYEE_FIELD = "员工"
-#: 「签字人」角色：只对签字表可编辑（记录条件「应签人 包含 本人」、字段级权限、关增删）
+#: 「签字人」角色：对人员档案表可编辑签字字段（M6 一人一行，无应签人字段——
+#: 记录规则放不了「只看自己要签的行」，改为全行可见、字段级权限收紧）
 SIGNER_ROLE_NAME = "签字人"
 
-#: 签字表权限：可编辑（v2 取值 2）
+#: 人员档案表权限：可编辑（v2 取值 2）
 TABLE_EDITABLE = 2
-#: 签字表上可阅读／可编辑的字段（拍板①：只放行「签字」「批准上岗日期」可编辑）
-SIGNER_READ_FIELDS = ("档案编号", "姓名", "级次", "签字点", "应签人", "修改人", "最后更新时间")
-SIGNER_EDIT_FIELDS = ("签字", "批准上岗日期")
+#: 人员档案表上可编辑的字段（M6：七个签字字段＋批准上岗日期；其余全表可阅读）
+SIGNER_EDIT_FIELDS = (
+    "公司级受教育人签字",
+    "公司级教育人签字",
+    "部门级受教育人签字",
+    "部门级教育人签字",
+    "班组级受教育人签字",
+    "班组级教育人签字",
+    "上岗证签字",
+    "批准上岗日期",
+)
+#: 字段级权限里可阅读的字段（除可编辑外的人员档案表全部字段）；飞书 field_perm
+#: 只配出现过的字段，没配的默认可阅读——这里显式列出以防默认行为变化
+SIGNER_READ_FIELDS = ("档案编号", "姓名", "部门", "岗位", "入职日期", "当前级次", "总状态", "待办提示", "员工")
 
 #: 数据表权限：0 无权限、1 可阅读
 TABLE_NO_ACCESS = 0
@@ -158,30 +170,19 @@ def employee_role_rules(progress_table: str) -> list[dict[str, Any]]:
     ]
 
 
-def signer_role_rules(sign_table: str) -> list[dict[str, Any]]:
-    """角色「签字人」对签字表的权限（v2 权限点位）：
+def signer_role_rules(person_table: str) -> list[dict[str, Any]]:
+    """角色「签字人」对人员档案表的权限（v2 权限点位，M6 一人一行口径）：
 
-    可编辑；记录条件「应签人 包含 访问者本人」，未命中记录禁止查看（other_perm 0）；
-    字段权限只放行「签字」「批准上岗日期」可编辑（3），其余可阅读（1）；
-    关闭新增与删除记录。2026-12-08 在一次性 Base 上真机验证过这套形状。
+    可编辑；不设记录规则（一人一行后行上没有「应签人」字段，放不了「只看自己要签的
+    行」——签字人可见全部行）；字段权限只放行七个签字字段＋「批准上岗日期」可编辑（3），
+    其余显式可阅读（1）；关闭新增与删除记录。字段级权限的形状 2026-12-08 真机验证过。
     """
     field_perm: dict[str, int] = {name: 1 for name in SIGNER_READ_FIELDS}
     field_perm.update({name: 3 for name in SIGNER_EDIT_FIELDS})
     return [
         {
-            "table_id": sign_table,
+            "table_id": person_table,
             "table_perm": TABLE_EDITABLE,
-            "rec_rule": {
-                "conditions": [
-                    {
-                        "field_name": "应签人",
-                        "operator": "contains",
-                        "value": None,
-                    }
-                ],
-                "conjunction": "and",
-            },
-            "other_perm": 0,
             "field_perm": field_perm,
             "allow_add_record": False,
             "allow_delete_record": False,
@@ -189,25 +190,17 @@ def signer_role_rules(sign_table: str) -> list[dict[str, Any]]:
     ]
 
 
-def _signer_rules_ok(role: dict[str, Any], sign_table: str) -> bool:
-    """飞书存的角色规则与拍板①一致吗（不一致就重写）。"""
+def _signer_rules_ok(role: dict[str, Any], person_table: str) -> bool:
+    """飞书存的角色规则与 M6 口径一致吗（不一致就重写）。"""
     table_role = next(
         (
             item
             for item in role.get("table_roles") or []
-            if item.get("table_id") == sign_table
+            if item.get("table_id") == person_table
         ),
         None,
     )
     if table_role is None or table_role.get("table_perm") != TABLE_EDITABLE:
-        return False
-    rec_rule = table_role.get("rec_rule") or {}
-    conditions = rec_rule.get("conditions") or []
-    has_condition = any(
-        item.get("field_name") == "应签人" and item.get("operator") == "contains"
-        for item in conditions
-    )
-    if not has_condition or rec_rule.get("other_perm") not in (0, None):
         return False
     field_perm = table_role.get("field_perm") or {}
     if any(field_perm.get(name) != 1 for name in SIGNER_READ_FIELDS):
@@ -277,14 +270,14 @@ async def _setup(
     operator: Operator,
 ) -> AccessSetupResult:
     app_token = settings.bitable_app_token
-    progress_table = settings.bitable_table_ids["progress"]
+    person_table = settings.bitable_table_ids["person"]
     result = AccessSetupResult(
         app_token=app_token,
         role_id=settings.employee_role_id,
         signer_role_id=settings.signer_role_id,
     )
     result.employee_field_created = await _ensure_employee_field(
-        client, app_token, progress_table
+        client, app_token, person_table
     )
 
     if not (await client.get_app(app_token)).get("is_advanced"):
@@ -318,7 +311,7 @@ async def _setup(
         result.role_id = await client.create_role(
             app_token,
             role_name=EMPLOYEE_ROLE_NAME,
-            table_roles=employee_role_rules(progress_table),
+            table_roles=employee_role_rules(person_table),
         )
         result.role_created = True
     else:
@@ -326,7 +319,7 @@ async def _setup(
 
     # 「签字人」角色走 v2 接口（field_perm／增删记录开关是高级权限 2.0 的点位；
     # 两个在用 Base 实测都是 advance_version=v2）
-    sign_table = settings.bitable_table_ids.get("sign") or ""
+    sign_table = settings.bitable_table_ids.get("person") or ""
     signer_roles = await client.list_roles_v2(app_token)
     signer_role = next(
         (role for role in signer_roles if role.get("role_name") == SIGNER_ROLE_NAME), None
@@ -362,7 +355,7 @@ async def _setup(
             operator=operator,
             reason=SETUP_REASON,
         )
-    await _self_check(client, app_token, progress_table)
+    await _self_check(client, app_token, person_table)
     return result
 
 
@@ -545,7 +538,7 @@ async def _grant_one(
         await client.add_role_member(app_token, settings.employee_role_id, account)
         await client.batch_update_records(
             app_token,
-            settings.bitable_table_ids["progress"],
+            settings.bitable_table_ids["person"],
             [{"record_id": record_id, "fields": {EMPLOYEE_FIELD: [{"id": account}]}}],
             user_id_type="user_id",
         )

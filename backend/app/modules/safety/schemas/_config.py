@@ -62,12 +62,8 @@ class SafetySettingsIn(BaseModel):
     correction_recipient_employee_no: str | None = Field(default=None, max_length=32)
     bitable_app_token: str | None = Field(default=None, max_length=64)
     bitable_employee_role_id: str | None = Field(default=None, max_length=64)
-    bitable_progress_table_id: str | None = Field(default=None, max_length=64)
-    bitable_level_table_id: str | None = Field(default=None, max_length=64)
-    bitable_sign_table_id: str | None = Field(default=None, max_length=64)
-    bitable_progress_field_ids: dict[str, str] | None = None
-    bitable_level_field_ids: dict[str, str] | None = None
-    bitable_sign_field_ids: dict[str, str] | None = None
+    bitable_person_table_id: str | None = Field(default=None, max_length=64)
+    bitable_person_field_ids: dict[str, str] | None = None
     exam_company_enabled: bool | None = None
     exam_department_enabled: bool | None = None
     exam_team_enabled: bool | None = None
@@ -134,12 +130,8 @@ class SafetySettingsOut(BaseModel):
     bitable_app_token: str
     bitable_employee_role_id: str
     bitable_access_setup_error: str
-    bitable_progress_table_id: str
-    bitable_level_table_id: str
-    bitable_sign_table_id: str
-    bitable_progress_field_ids: dict[str, str]
-    bitable_level_field_ids: dict[str, str]
-    bitable_sign_field_ids: dict[str, str]
+    bitable_person_table_id: str
+    bitable_person_field_ids: dict[str, str]
     exam_company_enabled: bool
     exam_department_enabled: bool
     exam_team_enabled: bool

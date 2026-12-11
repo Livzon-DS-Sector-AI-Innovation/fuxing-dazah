@@ -53,7 +53,7 @@ from tests.modules.safety.test_card_events import (
     pk,
     stored_events,
 )
-from tests.modules.safety.test_transit_sync import fake_feishu_client
+from tests.modules.safety.test_transit_sync import fake_feishu_client, ts
 
 #: 一条回调在 FAILED_AT 处理失败；退避 1 分钟后到期
 FAILED_AT = datetime(2026, 12, 7, 10, 0, tzinfo=APP_TZ)
@@ -209,6 +209,7 @@ async def test_a_round_sends_cards_then_syncs_the_transit_table_then_retries_cal
     assert stats.as_dict() == {
         "events_retried": 1,
         "archives_repaired": 3,
+        "levels_promoted": 0,
         "cards_sent": 2,
         "cards_unreachable": 1,
         "cards_retrying": 1,
@@ -247,7 +248,6 @@ async def test_a_round_sends_cards_then_syncs_the_transit_table_then_retries_cal
         "sign_capture_breaker": False,
         "sign_watch_date_updates": 0,
         "sign_watch_mismatches": 0,
-        "sign_final_retries": 0,
     }
 
 
@@ -413,7 +413,7 @@ async def test_a_delivered_task_card_reaches_the_transit_table_in_the_same_round
 
     first = await dispatcher.run()
 
-    # 任务卡发出、级次推进，同一轮里中转表跟上；欢迎卡等进度总表那一行建好
+    # 任务卡发出、级次推进，同一轮里中转表跟上；欢迎卡等人员档案那一行建好
     assert (
         first.cards_sent,
         first.cards_deferred,
@@ -421,35 +421,27 @@ async def test_a_delivered_task_card_reaches_the_transit_table_in_the_same_round
         first.transit_failed,
     ) == (1, 1, 1, 0)
     settings = await load_settings(db_session)
-    progress_rows = [
+    person_rows = [
         fields
-        for fields in fake.tables[settings.bitable_table_ids["progress"]]["records"].values()
+        for fields in fake.tables[settings.bitable_table_ids["person"]]["records"].values()
         if fields.get("档案编号") == archive.archive_no
     ]
-    assert progress_rows == [
+    assert person_rows == [
         {
             "档案编号": archive.archive_no,
             "姓名": archive.name,
             "部门": archive.department,
             "岗位": "萃取操作工",
+            "入职日期": ts(archive.hire_date),
             "当前级次": "公司级",
-            "总状态": "引导中",
-            "公司级状态": "待约课",
+            "总状态": "待启动",
+            "公司级状态": "待启动",
+            "公司级培训师": "许垚鹏",
             "部门级状态": "待启动",
             "班组级状态": "待启动",
-            "待办提示": "等公司级培训师（许垚鹏）约课",
+            "待办提示": "等公司级培训任务卡送达",
         }
     ]
-    level_rows = [
-        fields
-        for fields in fake.tables[settings.bitable_table_ids["level"]]["records"].values()
-        if fields.get("档案编号") == archive.archive_no
-    ]
-    assert {fields["级次"]: fields["状态"] for fields in level_rows} == {
-        "公司级": "待约课",
-        "部门级": "待启动",
-        "班组级": "待启动",
-    }
     async with shared_session_factory() as db:
         row = await get_archive(db, archive.id)
     assert row is not None
@@ -464,7 +456,7 @@ async def test_a_delivered_task_card_reaches_the_transit_table_in_the_same_round
     assert len(sent) == 1
     link = record_deep_link(
         settings.bitable_app_token,
-        settings.bitable_table_ids["progress"],
+        settings.bitable_table_ids["person"],
         row.transit_progress_record_id or "",
     )
     assert link in json.dumps(sent[0], ensure_ascii=False)
@@ -545,11 +537,11 @@ async def test_access_is_granted_before_the_cards_go_out_so_the_welcome_card_lin
         row = await get_archive(db, archive.id)
     assert row is not None
     record_id = row.transit_progress_record_id or ""
-    record = fake.tables[settings.bitable_table_ids["progress"]]["records"][record_id]
+    record = fake.tables[settings.bitable_table_ids["person"]]["records"][record_id]
     assert record["员工"] == [{"id": "u_emp"}]
     sent = fake.sent_cards("u_emp")
     assert len(sent) == 1
-    link = record_deep_link(settings.bitable_app_token, settings.bitable_table_ids["progress"], record_id)
+    link = record_deep_link(settings.bitable_app_token, settings.bitable_table_ids["person"], record_id)
     assert link in json.dumps(sent[0], ensure_ascii=False)
 
 

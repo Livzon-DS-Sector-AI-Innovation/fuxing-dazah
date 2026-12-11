@@ -32,6 +32,7 @@ from app.modules.safety.constants import (
     EMPLOYEE_CARD_TYPES,
     EXAM_PENDING_ANSWER,
     LEVEL_NAMES,
+    LEVEL_PENDING_CONFIRM,
     LEVEL_PENDING_RESULT,
     LEVEL_PENDING_SCHEDULE,
     LEVEL_PENDING_SIGN,
@@ -207,8 +208,11 @@ def _level_case(
         return None
     trainer = f"{LEVEL_NAMES[level]}培训师"
 
-    # 没约课：任务卡已送出，级次还停在「待约课」
-    if row.level_status == LEVEL_PENDING_SCHEDULE:
+    # 没确认培训时间（M6）：确定培训时间卡已送出，级次还停在「待确认时间」且没人确认过
+    if (
+        row.level_status in (LEVEL_PENDING_CONFIRM, LEVEL_PENDING_SCHEDULE)
+        and row.trainer_confirmed_at is None
+    ):
         since = _sent_at_of(deliveries, card_type=CARD_TASK, level_code=level.value)
         if since is not None and _days_since(since, now) >= settings.followup_task_days:
             return FollowupCase(
@@ -217,18 +221,18 @@ def _level_case(
                 since=since,
                 who=trainer,
                 audience=_trainer_audience(level),
-                action="重发任务卡（催约课）",
+                action="重发确定培训时间卡（催确定培训时间）",
             )
 
-    # 约了课没确认完成：级次停在「培训中」，从培训结束日与约课时间较晚者算起
+    # 确认的培训日已全部过去还没点完成（M6）：级次停在「培训中」，
+    # 从最后选中日与卡片送达时间较晚者算起
     if row.level_status == LEVEL_TRAINING:
         scheduled_at = _sent_at_of(
             deliveries, card_type=CARD_NOTICE, level_code=level.value
         ) or _sent_at_of(deliveries, card_type=CARD_TASK, level_code=level.value)
-        if row.training_end_date is not None and scheduled_at is not None:
-            end = datetime.combine(
-                row.training_end_date, datetime.min.time(), tzinfo=now.tzinfo
-            )
+        last_day = _last_scheduled_day(row)
+        if last_day is not None and scheduled_at is not None:
+            end = datetime.combine(last_day, datetime.min.time(), tzinfo=now.tzinfo)
             since = max(end, scheduled_at)
             if _days_since(since, now) >= settings.followup_complete_days:
                 return FollowupCase(
@@ -237,7 +241,7 @@ def _level_case(
                     since=since,
                     who=trainer,
                     audience=_trainer_audience(level),
-                    action="重发任务卡（催确认培训完成）",
+                    action="重发确定培训时间卡（催确认培训完成）",
                 )
 
     # 考试：邀请送出还没取到成绩——48 小时内催员工，过了没考天数转安环科线下催考
@@ -281,6 +285,19 @@ def _level_case(
     return None
 
 
+def _last_scheduled_day(row: TrainingLevelProgress) -> date | None:
+    """选中的培训日里最晚的一天（M6 口径）；没预选的存量行回退培训结束日期。"""
+    days: list[date] = []
+    for raw in row.scheduled_dates or []:
+        try:
+            days.append(date.fromisoformat(str(raw)))
+        except ValueError:
+            continue
+    if days:
+        return max(days)
+    return row.training_end_date
+
+
 def _pending_sign_since(
     sign_records: list[SignRecord], deliveries: list[CardDelivery], level_code: str
 ) -> datetime | None:
@@ -304,9 +321,12 @@ def _team_confirm_case(
     settings: SafetySettings,
     now: datetime,
 ) -> FollowupCase | None:
-    """班组级负责人确认卡送出还没确认：催分管安全员（确认前班组级不启动）。"""
+    """班组级负责人确认卡送出还没确认：催分管安全员（确认前班组级开不了工）。
+
+    M6：班组级的级次状态建档即「待确认时间」，这里按「负责人还没定」判断。
+    """
     row = _row_of(levels, Level.TEAM.value)
-    if row is None or row.level_status != LEVEL_PENDING_START:
+    if row is None or row.level_status not in (LEVEL_PENDING_START, LEVEL_PENDING_CONFIRM):
         return None
     if archive.team_trainer_name:
         return None  # 已确认

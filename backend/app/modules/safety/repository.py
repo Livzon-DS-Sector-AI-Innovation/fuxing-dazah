@@ -29,7 +29,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.time import now
 from app.modules.hr.public_api import normalize_department
 from app.modules.safety.constants import (
-    CARD_FINAL,
     DELIVERY_PENDING,
     DELIVERY_SENDING,
     DELIVERY_UNREACHABLE,
@@ -1098,49 +1097,6 @@ async def list_captured_work_cert_records(
         ).scalar_one()
         logger.warning(
             "safety 上岗证盯行清单达到上限 %d，还有 %d 条记录本轮盯不到", limit, total - len(rows)
-        )
-    return rows
-
-
-async def list_archives_awaiting_final(
-    db: AsyncSession, *, limit: int
-) -> list[TrainingArchive]:
-    """待补发终审卡的档案（整改 #2）：总状态「待签上岗证」、名下活行都已取证、
-    且从没排过终审卡。复核遇到飞书读失败被扣发的，下一轮从这里补跑发放；
-    排过终审卡（无论什么状态）的不进来，去重键按张数排，不会多发。
-    """
-    has_live = select(SignRecord.archive_id).where(
-        SignRecord.is_deleted.is_(False),
-        SignRecord.status != SIGN_VOIDED,
-    )
-    uncaptured = select(SignRecord.archive_id).where(
-        SignRecord.is_deleted.is_(False),
-        SignRecord.status != SIGN_VOIDED,
-        SignRecord.status != SIGN_CAPTURED,
-    )
-    final_issued = select(CardDelivery.archive_id).where(
-        CardDelivery.card_type == CARD_FINAL
-    )
-    conditions = (
-        TrainingArchive.is_deleted.is_(False),
-        TrainingArchive.overall_status == STATUS_PENDING_WORK_CERT,
-        TrainingArchive.id.in_(has_live),
-        TrainingArchive.id.not_in(uncaptured),
-        TrainingArchive.id.not_in(final_issued),
-    )
-    stmt = (
-        select(TrainingArchive)
-        .where(*conditions)
-        .order_by(TrainingArchive.created_at)
-        .limit(limit)
-    )
-    rows = list((await db.execute(stmt)).scalars().all())
-    if len(rows) >= limit:
-        total = (
-            await db.execute(select(func.count()).select_from(TrainingArchive).where(*conditions))
-        ).scalar_one()
-        logger.warning(
-            "safety 待补终审卡清单达到上限 %d，还有 %d 份档案本轮补不到", limit, total - len(rows)
         )
     return rows
 

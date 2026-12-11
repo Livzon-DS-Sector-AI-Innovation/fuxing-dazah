@@ -1,4 +1,4 @@
-"""上课通知卡：培训日期、本级清单、「收到」按钮；点了「收到」之后的样子。"""
+"""上课通知卡：选中的培训日、本级清单、「收到」按钮；点了「收到」之后的样子。"""
 
 from __future__ import annotations
 
@@ -17,22 +17,21 @@ def build(**overrides: Any) -> dict[str, Any]:
         "level": Level.COMPANY,
         "items": ["厂级安全制度", "消防常识"],
         "required_hours": 8,
-        "start_date": date(2026, 12, 10),
-        "end_date": date(2026, 12, 10),
+        "dates": [date(2026, 12, 10)],
         "token": TOKEN,
     }
     return notice_card(**{**fields, **overrides})
 
 
 def test_notice_card_shows_dates_content_and_an_ack_button() -> None:
-    card = build(end_date=date(2026, 12, 12))
+    card = build(dates=[date(2026, 12, 10), date(2026, 12, 12)])
 
     assert card["header"]["title"]["content"] == "公司级培训上课通知"
     text = texts_of(card)
     for expected in (
         "王小明",
-        "你的公司级安全培训已经约好",
-        "2026-12-10 ～ 2026-12-12",
+        "你的公司级安全培训时间已经确定",
+        "2026-12-10、2026-12-12",
         "8 学时",
         "1. 厂级安全制度",
         "2. 消防常识",

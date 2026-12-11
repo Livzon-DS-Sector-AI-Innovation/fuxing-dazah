@@ -159,6 +159,7 @@ async def test_pass_score_releases_next_level(
     assert await card_types(sc) == [
         "welcome",
         "task",
+        "task",
         "notice",
         "exam_invite",
         "exam_result",
@@ -297,7 +298,7 @@ async def test_failed_score_holds_level_for_retake(
     row = level_row(levels, "company")
     assert row is not None and row.level_status == LEVEL_PENDING_RETAKE
     assert archive is not None and archive.current_level == "company"  # 没放行
-    assert (await card_types(sc)).count("task") == 1  # 没有部门级任务卡
+    assert (await card_types(sc)).count("task") == 2  # 部门级只有确认时级联的那张卡
     assert todo_hint(archive, levels) == "等补考冷却结束，自动安排补考"
 
     result_card = await delivery_of(sc, "exam_result", "company")

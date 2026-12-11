@@ -18,10 +18,6 @@ from app.main import app
 from app.modules.safety import repository
 from app.modules.safety.constants import (
     AUDIENCE_DEPT_MANAGER,
-    AUDIENCE_SAFETY_OFFICE,
-    CARD_CERT_RESULT,
-    CARD_FINAL,
-    CARD_TRAINER_NOTICE,
     CARD_WORK_CERT,
     DELIVERY_SUPERSEDED,
     SIGN_CAPTURED,
@@ -30,6 +26,7 @@ from app.modules.safety.constants import (
     SIGN_VOIDED,
     STATUS_ARCHIVED,
     make_issue,
+    person_sign_field,
     sign_issue_field,
 )
 from app.modules.safety.models import ArchiveChangeLog, SignRecord
@@ -47,11 +44,12 @@ from tests.modules.safety.test_base_access import (
     bootstrapped,
     patched_client,
 )
-from tests.modules.safety.test_card_actions_flow import DONE, REJECTED, click, process
 from tests.modules.safety.test_card_sender import deliveries as list_deliveries
 
 OPERATOR = Operator.from_user(make_test_user())
-SAFETY_USER = "u_safety"
+
+#: 上岗证点在人员档案行上的签字字段（M6 一人一行）
+FIELD_MANAGER = person_sign_field("work_cert", "manager")
 
 
 async def _seven_captured_scene(
@@ -71,11 +69,7 @@ async def _seven_captured_scene(
     client = await bootstrapped(db_session, fake)
     await setup_access(db_session, client, operator=OPERATOR)
     await repository.upsert_raw_settings(db_session, {"push.enabled": "true"})
-    from tests.modules.safety.conftest import add_identity_user
 
-    await add_identity_user(
-        db_session, name="安环科张三", employee_no=f"SAFETY-{tag}", feishu_user_id=SAFETY_USER
-    )
     archive = await archive_factory(
         tag=f"archive-{tag}",
         suffix="01",
@@ -104,6 +98,17 @@ async def _seven_captured_scene(
         await sign_flow.open_work_cert_point(db, stored, at=now())
         await db.commit()
 
+    # 人员档案行（M6 一人一行：七个签字点全挂这一行）
+    settings = await load_settings(db_session)
+    created = await client.batch_create_records(
+        settings.bitable_app_token,
+        settings.bitable_table_ids["person"],
+        [{"档案编号": archive.archive_no, "姓名": "张三"}],
+    )
+    person_row = str(created[0]["record_id"])
+    archive.transit_progress_record_id = person_row
+    await db_session.flush()
+
     # 七个签字点全部「已取证」（取证机制的细节在 06 卡测，这里只造终审态）
     async with shared_session_factory() as db:
         points = [
@@ -125,6 +130,7 @@ async def _seven_captured_scene(
                     signee_name="张三",
                     signee_feishu_user_id="u_emp",
                     status=SIGN_CAPTURED,
+                    bitable_record_id=person_row,
                 )
             )
         work_cert = await repository.get_sign_record(
@@ -132,113 +138,94 @@ async def _seven_captured_scene(
         )
         assert work_cert is not None
         work_cert.status = SIGN_CAPTURED
+        work_cert.bitable_record_id = person_row
         await db.commit()
 
-    # 终审卡：入队＋标记已发（收件人安环科，给点击用的 message_id）
-    async with shared_session_factory() as db:
-        await enqueue_card(
-            db,
-            archive_id=archive.id,
-            card_type=CARD_FINAL,
-            audience=AUDIENCE_SAFETY_OFFICE,
-            dedupe_key=f"final:{archive.id}",
-            payload={"recipient": SAFETY_USER},
-        )
-        await db.commit()
-    async with shared_session_factory() as db:
-        cards = [
-            card
-            for card in await repository.list_card_deliveries(db, archive.id)
-            if card.card_type == CARD_FINAL
-        ]
-        card = cards[0]
-        card.recipient_feishu_user_id = SAFETY_USER
-        card.status = "sent"
-        card.message_id = f"om_final_{uuid.uuid4().hex[:8]}"
-        await db.commit()
     return fake, client, archive
 
 
-async def test_confirm_archive_rejects_until_all_seven_captured(
+async def test_auto_archive_waits_until_all_seven_captured(
     db_session: AsyncSession,
     shared_session_factory: SessionFactory,
     archive_factory: Any,
 ) -> None:
+    """差一个签字点不归档（负例）；补齐后条件齐即归档。"""
     fake, _client, archive = await _seven_captured_scene(
         db_session, shared_session_factory, archive_factory, tag="reject"
     )
+    from app.modules.safety.constants import SIGN_PENDING_SIGN
+    from app.modules.safety.service.archive_actions import auto_archive_if_ready
+
     # 摘掉一个签字点的取证（上岗证点回待签）
     async with shared_session_factory() as db:
-        from app.modules.safety.constants import SIGN_PENDING_SIGN
-
         records = await repository.list_sign_records(db, archive.id)
         work_cert = next(r for r in records if r.level_code == "work_cert")
         work_cert.status = SIGN_PENDING_SIGN
         await db.commit()
+
     async with shared_session_factory() as db:
-        cards = [
-            card
-            for card in await repository.list_card_deliveries(db, archive.id)
-            if card.card_type == CARD_FINAL
-        ]
-        delivery = cards[0]
-
-    outcome = await process(
-        shared_session_factory,
-        click(delivery.message_id or "", user=SAFETY_USER, action="confirm_archive", token=str(delivery.id)),
-    )
-
-    assert outcome == REJECTED
+        levels = await repository.list_level_progress(db, archive.id)
+        stored = await repository.get_archive(db, archive.id)
+        assert stored is not None
+        archived = await auto_archive_if_ready(db, stored, levels, at=now())
+        await db.commit()
+    assert archived is False
     async with shared_session_factory() as db:
         stored = await repository.get_archive(db, archive.id)
         assert stored is not None
         assert stored.overall_status == "待签上岗证"  # 没归档
 
+    # 条件齐：当场归档
+    async with shared_session_factory() as db:
+        stored = await repository.get_archive(db, archive.id)
+        assert stored is not None
+        records = await repository.list_sign_records(db, archive.id)
+        next(r for r in records if r.level_code == "work_cert").status = SIGN_CAPTURED
+        archived = await auto_archive_if_ready(db, stored, levels, at=now())
+        await db.commit()
+    assert archived is True
 
-async def test_confirm_archive_fixes_and_notifies(
+
+async def test_auto_archive_fixates_and_logs_without_cards(
     db_session: AsyncSession,
     shared_session_factory: SessionFactory,
     archive_factory: Any,
 ) -> None:
+    """自动归档：逐字段留痕、不发任何卡；已归档的再查不动（入档即固定）。"""
     fake, client, archive = await _seven_captured_scene(
         db_session, shared_session_factory, archive_factory, tag="ok"
     )
+    from app.modules.safety.service.archive_actions import auto_archive_if_ready
+
     async with shared_session_factory() as db:
-        cards = [
-            card
-            for card in await repository.list_card_deliveries(db, archive.id)
-            if card.card_type == CARD_FINAL
-        ]
-        delivery = cards[0]
-
-    outcome = await process(
-        shared_session_factory,
-        click(delivery.message_id or "", user=SAFETY_USER, action="confirm_archive", token=str(delivery.id)),
-    )
-
-    assert outcome == DONE
+        levels = await repository.list_level_progress(db, archive.id)
+        stored = await repository.get_archive(db, archive.id)
+        assert stored is not None
+        archived = await auto_archive_if_ready(db, stored, levels, at=now())
+        await db.commit()
+    assert archived is True
     async with shared_session_factory() as db:
         stored = await repository.get_archive(db, archive.id)
         cards = await repository.list_card_deliveries(db, archive.id)
         assert stored is not None
     assert stored.overall_status == STATUS_ARCHIVED
     assert stored.archived_at is not None
-    assert stored.archived_by_name == "安环科张三"  # 操作人姓名查身份库（受众映射里没有安环科）
-    result_cards = [c for c in cards if c.card_type == CARD_CERT_RESULT]
-    notices = [c for c in cards if c.card_type == CARD_TRAINER_NOTICE]
-    assert len(result_cards) == 1 and len(notices) == 3
+    assert stored.archived_by_name == "系统自动归档"
+    # M6 自动归档不发任何卡（没有结果卡、没有培训师通知）
+    assert not [c for c in cards if c.card_type in ("cert_result", "trainer_notice")]
     # 留痕：overall_status／archived_at／操作人各一条
     from tests.modules.safety.test_card_sender import change_logs
 
     logs = await change_logs(shared_session_factory, archive.id)
     archived_logs = [log for log in logs if log[1] in ("overall_status", "archived_at", "archived_by_name")]
     assert len(archived_logs) == 3
-    # 再点一次：幂等（已归档）
-    outcome = await process(
-        shared_session_factory,
-        click(delivery.message_id or "", user=SAFETY_USER, action="confirm_archive", token=str(delivery.id)),
-    )
-    assert outcome == DONE
+    assert {log[4] for log in archived_logs} == {"system"}
+
+    # 已归档的档案再查一遍：不动（入档即固定）
+    async with shared_session_factory() as db:
+        stored = await repository.get_archive(db, archive.id)
+        assert stored is not None
+        assert await auto_archive_if_ready(db, stored, levels, at=now()) is False
 
 
 async def test_a_legacy_archive_with_only_the_work_cert_point_can_be_archived(
@@ -246,24 +233,18 @@ async def test_a_legacy_archive_with_only_the_work_cert_point_can_be_archived(
     shared_session_factory: SessionFactory,
     archive_factory: Any,
 ) -> None:
-    """存量档案（三级完成、没有六级签字记录、只有上岗证点已取证）能确认归档。"""
+    """存量档案（三级完成、没有六级签字记录、只有上岗证点已取证）也能自动归档。"""
     fake, _client, archive = await _seven_captured_scene(
         db_session, shared_session_factory, archive_factory, tag="legacy", level_records=False
     )
+    from app.modules.safety.service.archive_actions import auto_archive_if_ready
+
     async with shared_session_factory() as db:
-        cards = [
-            card
-            for card in await repository.list_card_deliveries(db, archive.id)
-            if card.card_type == CARD_FINAL
-        ]
-        delivery = cards[0]
-
-    outcome = await process(
-        shared_session_factory,
-        click(delivery.message_id or "", user=SAFETY_USER, action="confirm_archive", token=str(delivery.id)),
-    )
-
-    assert outcome == DONE
+        levels = await repository.list_level_progress(db, archive.id)
+        stored = await repository.get_archive(db, archive.id)
+        assert stored is not None
+        assert await auto_archive_if_ready(db, stored, levels, at=now()) is True
+        await db.commit()
     async with shared_session_factory() as db:
         stored = await repository.get_archive(db, archive.id)
     assert stored is not None
@@ -292,20 +273,14 @@ async def test_a_partially_legacy_archive_can_be_archived(
                 )
             )
         await db.commit()
+    from app.modules.safety.service.archive_actions import auto_archive_if_ready
+
     async with shared_session_factory() as db:
-        cards = [
-            card
-            for card in await repository.list_card_deliveries(db, archive.id)
-            if card.card_type == CARD_FINAL
-        ]
-        delivery = cards[0]
-
-    outcome = await process(
-        shared_session_factory,
-        click(delivery.message_id or "", user=SAFETY_USER, action="confirm_archive", token=str(delivery.id)),
-    )
-
-    assert outcome == DONE
+        levels = await repository.list_level_progress(db, archive.id)
+        stored = await repository.get_archive(db, archive.id)
+        assert stored is not None
+        assert await auto_archive_if_ready(db, stored, levels, at=now()) is True
+        await db.commit()
     async with shared_session_factory() as db:
         stored = await repository.get_archive(db, archive.id)
     assert stored is not None
@@ -343,20 +318,13 @@ async def test_an_opened_point_that_is_not_captured_still_blocks(
             )
         )
         await db.commit()
+    from app.modules.safety.service.archive_actions import auto_archive_if_ready
+
     async with shared_session_factory() as db:
-        cards = [
-            card
-            for card in await repository.list_card_deliveries(db, archive.id)
-            if card.card_type == CARD_FINAL
-        ]
-        delivery = cards[0]
-
-    outcome = await process(
-        shared_session_factory,
-        click(delivery.message_id or "", user=SAFETY_USER, action="confirm_archive", token=str(delivery.id)),
-    )
-
-    assert outcome == REJECTED
+        levels = await repository.list_level_progress(db, archive.id)
+        stored = await repository.get_archive(db, archive.id)
+        assert stored is not None
+        assert await auto_archive_if_ready(db, stored, levels, at=now()) is False
     async with shared_session_factory() as db:
         stored = await repository.get_archive(db, archive.id)
     assert stored is not None
@@ -369,7 +337,7 @@ async def test_renaming_the_manager_voids_the_work_cert_and_requeues_for_the_new
     archive_factory: Any,
     db_client: Any,
 ) -> None:
-    """换部门经理：旧上岗证行作废（删行留档）、批准日期清掉、新点待建行；旧经理的卡作废，新经理收到新卡。"""
+    """换部门经理：旧上岗证点作废（人员行上的签字字段清掉）、批准日期清掉、新点待建行；旧卡作废，新经理收到新卡。"""
     fake, client, archive = await _seven_captured_scene(
         db_session, shared_session_factory, archive_factory, tag="mgrrename"
     )
@@ -380,7 +348,6 @@ async def test_renaming_the_manager_voids_the_work_cert_and_requeues_for_the_new
         records = await repository.list_sign_records(db, archive.id)
         work_cert = next(r for r in records if r.level_code == "work_cert")
         work_cert.card_edition = 1  # 旧卡按第 1 版发出
-        work_cert.bitable_record_id = "rec_wc_old"
         await enqueue_card(
             db,
             archive_id=archive.id,
@@ -402,8 +369,13 @@ async def test_renaming_the_manager_voids_the_work_cert_and_requeues_for_the_new
         old_card.message_id = f"om_wc_{uuid.uuid4().hex[:8]}"
         await db.commit()
     settings = await load_settings_for(db_session)
-    sign_table = settings.bitable_table_ids["sign"]
-    fake.tables[sign_table]["records"]["rec_wc_old"] = {"姓名": ["张三"]}
+    person_table = settings.bitable_table_ids["person"]
+    person_row = archive.transit_progress_record_id or ""
+    # 旧经理在人员行上签过上岗证（作废时该字段要被清掉）
+    fake.sign_record(
+        settings.bitable_app_token, person_table, person_row,
+        png=b"\x89PNG fake", field_name=FIELD_MANAGER, signer_id="u_manager",
+    )
     stub = KickRecorder()
     app.dependency_overrides[get_card_dispatcher] = lambda: stub
 
@@ -419,7 +391,7 @@ async def test_renaming_the_manager_voids_the_work_cert_and_requeues_for_the_new
         assert stored is not None
         assert stored.department_manager_name == "新经理"
         assert stored.department_manager_feishu_user_id == "u_mgr2"
-        assert stored.approved_work_date is None  # 旧经理的批准随行作废
+        assert stored.approved_work_date is None  # 旧经理的批准随作废清掉
         assert stored.overall_status == "待签上岗证"  # 三级不受影响
         assert all(row.level_status == "已完成" for row in await repository.list_level_progress(db, archive.id))
         certs = [
@@ -430,9 +402,10 @@ async def test_renaming_the_manager_voids_the_work_cert_and_requeues_for_the_new
         assert (new_record.signee_name, new_record.signee_feishu_user_id) == ("新经理", "u_mgr2")
         cards = await repository.list_card_deliveries(db, archive.id)
         assert next(c for c in cards if c.id == old_card.id).status == DELIVERY_SUPERSEDED
-    assert "rec_wc_old" not in fake.tables[sign_table]["records"]  # 飞书侧旧行已删
+    # 飞书侧旧签字已清（M6 一人一行：作废＝清字段，行本身保留）
+    assert FIELD_MANAGER not in fake.tables[person_table]["records"][person_row]
 
-    # 重建链路：建行 → 授权 → 给新经理排上岗证卡（版次接续）
+    # 重建链路：挂行 → 授权 → 给新经理排上岗证卡（版次接续）
     await sign_flow.build_sign_rows(shared_session_factory, client, settings)
     async with shared_session_factory() as db:
         cards = await repository.list_card_deliveries(db, archive.id)
@@ -449,7 +422,7 @@ async def test_renaming_manager_back_voids_the_interim_and_requeues(
     archive_factory: Any,
     db_client: Any,
 ) -> None:
-    """换回原经理（A→B→A）：现任 B 的活行被作废删行、给 A 重开点并发新卡（M5 整改 #1）。"""
+    """换回原经理（A→B→A）：现任 B 的活点被作废（签字字段清掉）、给 A 重开点并发新卡（M5 整改 #1）。"""
     fake, client, archive = await _seven_captured_scene(
         db_session, shared_session_factory, archive_factory, tag="mgrback"
     )
@@ -462,7 +435,6 @@ async def test_renaming_manager_back_voids_the_interim_and_requeues(
             r for r in await repository.list_sign_records(db, archive.id) if r.level_code == "work_cert"
         )
         work_cert.card_edition = 1  # 旧卡按第 1 版发出
-        work_cert.bitable_record_id = "rec_wc_a"
         await enqueue_card(
             db,
             archive_id=archive.id,
@@ -473,8 +445,13 @@ async def test_renaming_manager_back_voids_the_interim_and_requeues(
         )
         await db.commit()
     settings = await load_settings_for(db_session)
-    sign_table = settings.bitable_table_ids["sign"]
-    fake.tables[sign_table]["records"]["rec_wc_a"] = {"姓名": ["张三"]}
+    person_table = settings.bitable_table_ids["person"]
+    person_row = archive.transit_progress_record_id or ""
+    # A 在人员行上签过上岗证（作废时清掉）
+    fake.sign_record(
+        settings.bitable_app_token, person_table, person_row,
+        png=b"\x89PNG fake", field_name=FIELD_MANAGER, signer_id="u_manager",
+    )
     stub = KickRecorder()
     app.dependency_overrides[get_card_dispatcher] = lambda: stub
 
@@ -484,13 +461,14 @@ async def test_renaming_manager_back_voids_the_interim_and_requeues(
             json={"reason": "换人", "fields": {"department_manager_name": "新经理"}},
         )
         assert res.status_code == 200, res.text
-    assert "rec_wc_a" not in fake.tables[sign_table]["records"]  # A 的旧行已删
+    assert FIELD_MANAGER not in fake.tables[person_table]["records"][person_row]  # A 的旧签字已清
     await sign_flow.build_sign_rows(shared_session_factory, client, settings)
     async with shared_session_factory() as db:
         interim = await repository.get_sign_record(db, archive.id, "work_cert", "manager")
         assert interim is not None and interim.signee_name == "新经理"
         b_row_id = interim.bitable_record_id
-        assert b_row_id  # B 的行已在飞书建出
+        assert b_row_id  # B 的点已挂到人员行上
+    assert b_row_id == person_row  # M6 一人一行：B 与 A 共用人员行
 
     with patched_client(client):
         res = await db_client.post(
@@ -498,7 +476,7 @@ async def test_renaming_manager_back_voids_the_interim_and_requeues(
             json={"reason": "换回原经理", "fields": {"department_manager_name": "王经理"}},
         )
         assert res.status_code == 200, res.text
-    assert b_row_id not in fake.tables[sign_table]["records"]  # B 的活行在飞书侧已删
+    assert FIELD_MANAGER not in fake.tables[person_table]["records"][b_row_id or ""]  # B 的签字字段已清
     await sign_flow.build_sign_rows(shared_session_factory, client, settings)
     async with shared_session_factory() as db:
         live = await repository.get_sign_record(db, archive.id, "work_cert", "manager")
@@ -509,7 +487,7 @@ async def test_renaming_manager_back_voids_the_interim_and_requeues(
             for r in await repository.list_sign_records(db, archive.id)
             if r.level_code == "work_cert"
         ]
-        assert [r.status for r in certs].count(SIGN_VOIDED) == 2  # A、B 两行都已作废留档
+        assert [r.status for r in certs].count(SIGN_VOIDED) == 2  # A、B 两个点都已作废留档
         cards = [
             c
             for c in await repository.list_card_deliveries(db, archive.id)
@@ -537,11 +515,7 @@ async def test_sign_reset_works_after_a_rename(
             r for r in await repository.list_sign_records(db, archive.id) if r.level_code == "work_cert"
         )
         work_cert.card_edition = 1
-        work_cert.bitable_record_id = "rec_wc_r"
         await db.commit()
-    settings = await load_settings_for(db_session)
-    sign_table = settings.bitable_table_ids["sign"]
-    fake.tables[sign_table]["records"]["rec_wc_r"] = {"姓名": ["张三"]}
     stub = KickRecorder()
     app.dependency_overrides[get_card_dispatcher] = lambda: stub
 
@@ -570,13 +544,13 @@ async def test_sign_reset_works_after_a_rename(
         assert (live.signee_name, live.signee_feishu_user_id) == ("新经理", "u_mgr2")
 
 
-async def test_voided_row_delete_failure_is_recorded_for_manual_cleanup(
+async def test_voided_field_clear_failure_is_recorded_for_manual_cleanup(
     db_session: AsyncSession,
     shared_session_factory: SessionFactory,
     archive_factory: Any,
     db_client: Any,
 ) -> None:
-    """删行失败：变更记录写明「飞书侧旧行未删除，需人工清理」，不再只有日志（M5 整改 #5）。"""
+    """作废清签字字段失败：变更记录写明「飞书侧旧签字未清除，需人工清理」，不再只有日志（M5 整改 #5）。"""
     fake, client, archive = await _seven_captured_scene(
         db_session, shared_session_factory, archive_factory, tag="delfail"
     )
@@ -588,12 +562,15 @@ async def test_voided_row_delete_failure_is_recorded_for_manual_cleanup(
             r for r in await repository.list_sign_records(db, archive.id) if r.level_code == "work_cert"
         )
         work_cert.card_edition = 1
-        work_cert.bitable_record_id = "rec_del_fail"
         await db.commit()
     settings = await load_settings_for(db_session)
-    sign_table = settings.bitable_table_ids["sign"]
-    fake.tables[sign_table]["records"]["rec_del_fail"] = {"姓名": ["张三"]}
-    fake.fail_next("delete_record", 1254043, times=1)
+    person_table = settings.bitable_table_ids["person"]
+    person_row = archive.transit_progress_record_id or ""
+    fake.sign_record(
+        settings.bitable_app_token, person_table, person_row,
+        png=b"\x89PNG fake", field_name=FIELD_MANAGER, signer_id="u_manager",
+    )
+    fake.fail_next("update_record", 1254040, times=1)
     stub = KickRecorder()
     app.dependency_overrides[get_card_dispatcher] = lambda: stub
 
@@ -617,8 +594,8 @@ async def test_voided_row_delete_failure_is_recorded_for_manual_cleanup(
             .scalars()
             .all()
         )
-    assert logs, "删行失败要留一条可见的变更记录"
-    assert "rec_del_fail" in fake.tables[sign_table]["records"]  # 行确实删失败留着
+    assert logs, "清签字字段失败要留一条可见的变更记录"
+    assert FIELD_MANAGER in fake.tables[person_table]["records"][person_row]  # 字段确实没清掉留着
 
 
 async def test_filling_only_the_manager_account_requeues_the_work_cert(
@@ -741,6 +718,24 @@ async def test_sign_reset_voids_and_rebuilds(
         )
         await db.commit()
     settings = await load_settings_for(db_session)
+    # 人员档案行（M6 一人一行：由中转表同步步建好；测试里直接预建）
+    created = await client.batch_create_records(
+        settings.bitable_app_token,
+        settings.bitable_table_ids["person"],
+        [{"档案编号": archive.archive_no, "姓名": "张三"}],
+    )
+    person_row = str(created[0]["record_id"])
+    archive.transit_progress_record_id = person_row
+    await db_session.flush()
+    # 受教育人在人员行上签过字（重置时该字段要被清掉）
+    fake.sign_record(
+        settings.bitable_app_token,
+        settings.bitable_table_ids["person"],
+        person_row,
+        png=b"\x89PNG fake",
+        field_name=person_sign_field("company", "educatee"),
+        signer_id="u_emp",
+    )
     await sign_flow.build_sign_rows(shared_session_factory, client, settings)
     async with shared_session_factory() as db:
         records = {r.sign_role: r for r in await repository.list_sign_records(db, archive.id, level_code="company")}
@@ -767,9 +762,11 @@ async def test_sign_reset_voids_and_rebuilds(
     assert {r.status for r in educator} == {SIGN_VOIDED, SIGN_ROW_PENDING}
     new_record = next(r for r in educator if r.status == SIGN_ROW_PENDING)
     assert new_record.card_edition == old_edition  # 版次接着走，不撞旧卡的键
-    # 飞书侧旧行已删
-    sign_table = settings.bitable_table_ids["sign"]
-    assert old_row_id not in fake.tables[sign_table]["records"]
+    # 飞书侧旧签字已清（行保留，字段清掉）
+    assert old_row_id == person_row  # M6 一人一行：新旧点共用人员行
+    assert person_sign_field("company", "educatee") not in fake.tables[
+        settings.bitable_table_ids["person"]
+    ]["records"][person_row]
 
 
 async def test_trainer_rename_voids_captured_and_rewinds_level(
@@ -974,57 +971,3 @@ async def test_detail_includes_sign_records_and_image(
         f"/api/v1/safety/archives/{archive.id}/signatures/{uuid.uuid4()}/image"
     )
     assert res.status_code == 404
-
-
-async def test_final_card_carries_the_confirm_button(
-    db_session: AsyncSession,
-    shared_session_factory: SessionFactory,
-    archive_factory: Any,
-    patch_cards: Any,
-) -> None:
-    """终审卡（排卡后的产物）必须带「确认归档」按钮＋投递标识——归档动作的入口。"""
-    import json as json_mod
-
-    from app.modules.safety.service.card_builder import build_card
-
-    fake = FakeBitable()
-    await bootstrapped(db_session, fake)
-    await repository.upsert_raw_settings(db_session, {"push.enabled": "true"})
-    archive = await archive_factory(
-        tag="finalbtn", suffix="01", name="张三", level="team", extra={"feishu_user_id": "u_emp"}
-    )
-    async with shared_session_factory() as db:
-        stored = await repository.get_archive(db, archive.id)
-        assert stored is not None
-        stored.overall_status = "待签上岗证"
-        for row in await repository.list_level_progress(db, archive.id):
-            row.level_status = "已完成"
-        await sign_flow.open_work_cert_point(db, stored, at=now())
-        await db.commit()
-    settings = await load_settings_for(db_session)
-    # 直接造终审卡的出口行（排卡逻辑在 05/06 卡测过）
-    from app.modules.safety.service.outbox import enqueue_card, final_key
-
-    async with shared_session_factory() as db:
-        await enqueue_card(
-            db,
-            archive_id=archive.id,
-            card_type=CARD_FINAL,
-            audience=AUDIENCE_SAFETY_OFFICE,
-            dedupe_key=final_key(archive.id),
-            payload={"recipient": "u_office", "levels_line": "x", "signs_line": "s"},
-        )
-        await db.commit()
-        cards = [
-            card
-            for card in await repository.list_card_deliveries(db, archive.id)
-            if card.card_type == CARD_FINAL
-        ]
-        delivery = cards[0]
-        levels = await repository.list_level_progress(db, archive.id)
-
-    card = build_card(delivery, stored, levels, settings)
-    text = json_mod.dumps(card, ensure_ascii=False)
-    assert "confirm_archive" in text
-    assert str(delivery.id) in text  # 投递标识在按钮 value 里
-    assert "确认归档" in text

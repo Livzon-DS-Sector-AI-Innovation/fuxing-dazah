@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.safety import repository
+from app.modules.safety.constants import PERSON_TABLE_NAME
 from app.modules.safety.feishu.bitable_client import (
     BitableClient,
     FieldSpec,
@@ -52,56 +53,54 @@ class TableSpec:
     fields: tuple[FieldSpec, ...]
 
 
-#: 三张中转表（表名用业务名）。签字表只建表不建行；平台对它只建行、不回写——
-#: 签字之后一旦再写，修改人系统字段就会变成机器人。
+#: 人员档案表（M6 三表合一：一人一行，培训记录＋七个签字＋批准上岗日期全在一条记录）。
+#: 平台对签字字段只在取证时写「已取证」态（附件 token 由当事人在表上签字产生）；
+#: 换人作废／重置时清空对应点的签字字段（M6 铁律的唯一例外与输入签字清除同源）。
 TABLES: tuple[TableSpec, ...] = (
     TableSpec(
-        "progress",
-        "进度总表",
+        "person",
+        PERSON_TABLE_NAME,
         (
             _text("档案编号"),
             _text("姓名"),
             _text("部门"),
             _text("岗位"),
+            _date("入职日期"),
             _text("当前级次"),
             _text("总状态"),
-            _text("公司级状态"),
-            _text("部门级状态"),
-            _text("班组级状态"),
             _text("待办提示"),
             # 「员工」人员字段：高级权限下角色「员工」只读「员工」字段包含访问者本人的记录
             FieldSpec("员工", 11),
-        ),
-    ),
-    TableSpec(
-        "level",
-        "进度级次表",
-        (
-            _text("档案编号"),
-            _text("姓名"),
-            _text("级次"),
-            _text("状态"),
-            FieldSpec("实际学时", 2),
-            _text("考核结果"),
-            _text("培训师"),
-            _date("本级完成日"),
-        ),
-    ),
-    TableSpec(
-        "sign",
-        "签字表",
-        (
-            _text("档案编号"),
-            _text("姓名"),
-            _text("级次"),
-            _text("签字点"),
-            FieldSpec("应签人", 11),
-            FieldSpec("签字", 17, ui_type="Signature"),
-            FieldSpec("修改人", 1004),
-            FieldSpec(
-                "最后更新时间", 1002, field_property={"date_formatter": "yyyy-MM-dd HH:mm"}
-            ),
+            _text("公司级培训日"),
+            _text("部门级培训日"),
+            _text("班组级培训日"),
+            _text("公司级状态"),
+            _text("部门级状态"),
+            _text("班组级状态"),
+            FieldSpec("公司级学时", 2),
+            FieldSpec("部门级学时", 2),
+            FieldSpec("班组级学时", 2),
+            _text("公司级考核"),
+            _text("部门级考核"),
+            _text("班组级考核"),
+            _text("公司级培训师"),
+            _text("部门级培训师"),
+            _text("班组级培训师"),
+            _date("公司级完成日"),
+            _date("部门级完成日"),
+            _date("班组级完成日"),
+            FieldSpec("公司级受教育人签字", 17, ui_type="Signature"),
+            FieldSpec("公司级教育人签字", 17, ui_type="Signature"),
+            FieldSpec("部门级受教育人签字", 17, ui_type="Signature"),
+            FieldSpec("部门级教育人签字", 17, ui_type="Signature"),
+            FieldSpec("班组级受教育人签字", 17, ui_type="Signature"),
+            FieldSpec("班组级教育人签字", 17, ui_type="Signature"),
+            FieldSpec("上岗证签字", 17, ui_type="Signature"),
             _date("批准上岗日期"),
+            # 取证证据链靠的系统字段：不建 API 不返回（M0 实测）——签字时间读「最后更新时间」，
+            # 修改人只作「谁最后碰了这一行」的参考留档（一人一行后无法按点归属）
+            FieldSpec("修改人", 1004),
+            FieldSpec("最后更新时间", 1002, field_property={"date_formatter": "yyyy-MM-dd HH:mm"}),
         ),
     ),
 )

@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.modules.safety.models._shared import NOT_DELETED
@@ -195,6 +196,11 @@ class TrainingLevelProgress(BaseModel):
     )
     training_content_snapshot: Mapped[list[dict[str, Any]] | None] = mapped_column(
         JSON, nullable=True, comment="培训内容快照 [{item_no, text}]（建档时预置）"
+    )
+    scheduled_dates: Mapped[list[str] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="选中的培训日集合（升序 ISO 日期字符串数组；M6 培训时间预选，培训师可改）",
     )
 
     trainer_confirmed_name: Mapped[str | None] = mapped_column(

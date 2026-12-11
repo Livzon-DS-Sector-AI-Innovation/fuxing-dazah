@@ -42,12 +42,8 @@ DEFAULTS: dict[str, object] = {
     "bitable_app_token": "",
     "bitable_employee_role_id": "",
     "bitable_access_setup_error": "",
-    "bitable_progress_table_id": "",
-    "bitable_level_table_id": "",
-    "bitable_sign_table_id": "",
-    "bitable_progress_field_ids": {},
-    "bitable_level_field_ids": {},
-    "bitable_sign_field_ids": {},
+    "bitable_person_table_id": "",
+    "bitable_person_field_ids": {},
     "exam_company_enabled": False,
     "exam_department_enabled": False,
     "exam_team_enabled": False,
@@ -183,10 +179,8 @@ async def test_saved_values_drive_the_scan_config(
             "exam_pass_score": 90,
             "followup_remind_days": {"company": 2, "department": 4, "team": 8},
             "bitable_app_token": "bascan",
-            "bitable_progress_table_id": "tblp",
-            "bitable_level_table_id": "tbll",
-            "bitable_sign_table_id": "tbls",
-            "bitable_progress_field_ids": {"档案编号": "fld1"},
+            "bitable_person_table_id": "tblp",
+            "bitable_person_field_ids": {"档案编号": "fld1"},
         },
     )
 
@@ -201,7 +195,7 @@ async def test_saved_values_drive_the_scan_config(
         "department": 4,
         "team": 8,
     }
-    assert stored["bitable.progress_field_ids"] == json.dumps(
+    assert stored["bitable.person_field_ids"] == json.dumps(
         {"档案编号": "fld1"}, ensure_ascii=False
     )
 

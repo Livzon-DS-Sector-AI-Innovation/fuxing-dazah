@@ -59,14 +59,11 @@ CARD_EXAM_INVITE = "exam_invite"  # 考试邀请卡（员工；补考用同型�
 CARD_EXAM_RESULT = "exam_result"  # 成绩卡（员工；合格／不合格）
 CARD_SIGN = "sign"  # 签字卡（员工／培训师；退回卡用同型卡加原因行）
 CARD_WORK_CERT = "work_cert"  # 上岗证卡（部门经理）
-CARD_FINAL = "final"  # 终审卡（安环科）
-CARD_TRAINER_NOTICE = "trainer_notice"  # 归档通知（三位培训师，无按钮）
-CARD_CERT_RESULT = "cert_result"  # 员工结果卡（已批准上岗）
 
 #: 卡片类型的中文名（留痕原因、接口与页面共用）
 CARD_NAMES: dict[str, str] = {
     CARD_WELCOME: "欢迎卡",
-    CARD_TASK: "任务卡",
+    CARD_TASK: "确定培训时间卡",
     CARD_NOTICE: "上课通知卡",
     CARD_TEAM_CONFIRM: "班组级确认卡",
     CARD_CORRECTION: "待补正卡",
@@ -75,9 +72,6 @@ CARD_NAMES: dict[str, str] = {
     CARD_EXAM_RESULT: "成绩卡",
     CARD_SIGN: "签字卡",
     CARD_WORK_CERT: "上岗证卡",
-    CARD_FINAL: "终审卡",
-    CARD_TRAINER_NOTICE: "归档通知",
-    CARD_CERT_RESULT: "上岗结果卡",
 }
 
 AUDIENCE_EMPLOYEE = "employee"
@@ -117,16 +111,15 @@ AUDIENCE_LABELS: dict[str, str] = {
 }
 
 # ── 卡片上按钮的动作名（写在按钮 value 的 "a" 里；普通按钮的回调不回传 name，只能按它路由） ──
-ACTION_SCHEDULE = "schedule"  # 任务卡：确认约课
-ACTION_COMPLETE = "complete"  # 任务卡：培训已完成
+ACTION_CONFIRM_SCHEDULE = "confirm_schedule"  # 确定培训时间卡：确定选中的培训日（M6 取代约课）
+ACTION_COMPLETE = "complete"  # 确定培训时间卡：培训已完成
 ACTION_ACK = "ack"  # 上课通知卡：收到
 ACTION_CONFIRM_TEAM = "confirm_team"  # 班组级确认卡：从候选里确认负责人
-ACTION_CONFIRM_ARCHIVE = "confirm_archive"  # 终审卡：确认归档（二次确认）
 ACTION_ASSIGN_TEAM = "assign_team"  # 班组级确认卡：指定他人（填姓名）
 
 #: 发给员工的卡：这些卡触达不了时，总状态显示「触达失败」
 EMPLOYEE_CARD_TYPES: frozenset[str] = frozenset(
-    {CARD_WELCOME, CARD_NOTICE, CARD_EXAM_INVITE, CARD_EXAM_RESULT, CARD_SIGN, CARD_CERT_RESULT}
+    {CARD_WELCOME, CARD_NOTICE, CARD_EXAM_INVITE, CARD_EXAM_RESULT, CARD_SIGN}
 )
 #: 算「触达不了」的发送状态
 UNREACHED_DELIVERY_STATUSES: frozenset[str] = frozenset(
@@ -181,9 +174,11 @@ STATUS_UNREACHED = "触达失败"
 STATUS_STALLED = "停滞"
 STATUS_TERMINATED = "已终止"
 
-# ── 级次状态（待启动 → 待约课 → 培训中 → … → 已完成）──
+# ── 级次状态（待启动 → 待确认时间 → 培训中 → … → 已完成；M6 起取代「待约课」）──
 LEVEL_PENDING_START = "待启动"
 LEVEL_PENDING_SCHEDULE = "待约课"
+#: M6：预选已生成、等培训师「确定培训时间」（取代「待约课」的推进语义）
+LEVEL_PENDING_CONFIRM = "待确认时间"
 LEVEL_TRAINING = "培训中"
 LEVEL_PENDING_EXAM = "待考试"
 LEVEL_PENDING_RESULT = "待成绩回流"
@@ -225,6 +220,31 @@ SIGN_ROLE_NAMES: dict[str, str] = {
     SIGN_ROLE_EDUCATOR: "教育人",
     SIGN_ROLE_MANAGER: "部门经理",
 }
+
+# ── 人员档案表（M6 三表合一）──
+#: 中转表只剩一张「人员档案表」：一人一行，培训记录＋七个签字＋批准上岗日期全在一条记录
+PERSON_TABLE_NAME = "人员档案表"
+#: 每级培训天数（每天 8 学时：公司 8、部门 16、班组 48，总 72 小时）
+LEVEL_DAY_COUNTS: dict[str, int] = {
+    Level.COMPANY.value: 1,
+    Level.DEPARTMENT.value: 2,
+    Level.TEAM.value: 6,
+}
+#: 签字点 → 人员档案表的签字附件字段名（一人一行，七个签字字段）
+PERSON_SIGN_FIELDS: dict[tuple[str, str], str] = {
+    (Level.COMPANY.value, SIGN_ROLE_EDUCATEE): "公司级受教育人签字",
+    (Level.COMPANY.value, SIGN_ROLE_EDUCATOR): "公司级教育人签字",
+    (Level.DEPARTMENT.value, SIGN_ROLE_EDUCATEE): "部门级受教育人签字",
+    (Level.DEPARTMENT.value, SIGN_ROLE_EDUCATOR): "部门级教育人签字",
+    (Level.TEAM.value, SIGN_ROLE_EDUCATEE): "班组级受教育人签字",
+    (Level.TEAM.value, SIGN_ROLE_EDUCATOR): "班组级教育人签字",
+    (SIGN_LEVEL_WORK_CERT, SIGN_ROLE_MANAGER): "上岗证签字",
+}
+
+
+def person_sign_field(level_code: str, sign_role: str) -> str:
+    """签字点在人员档案表上的签字附件字段名；未知的点返回空串。"""
+    return PERSON_SIGN_FIELDS.get((level_code, sign_role), "")
 
 #: 签字记录的状态：待建行 → 待签 → 已取证；旁支：不一致（修改人不符或行被改）、已作废（换签字人）
 SIGN_ROW_PENDING = "待建行"

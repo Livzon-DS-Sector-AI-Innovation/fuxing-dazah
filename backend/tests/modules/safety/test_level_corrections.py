@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -18,7 +18,7 @@ from app.core.time import now
 from app.main import app
 from app.modules.safety import repository
 from app.modules.safety.constants import (
-    ACTION_SCHEDULE,
+    ACTION_CONFIRM_SCHEDULE,
     AUDIENCE_COMPANY_TRAINER,
     AUDIENCE_DEPT_TRAINER,
     CARD_TASK,
@@ -48,6 +48,7 @@ from app.modules.safety.service import action_support
 from app.modules.safety.service.action_support import SUPERSEDED_MESSAGE
 from app.modules.safety.service.card_events import EventOutcome
 from app.modules.safety.service.outbox import task_key, team_confirm_key
+from app.modules.safety.service.schedule_prefill import prefill
 from tests.modules.safety.conftest import ArchiveFactory, unique_tag
 from tests.modules.safety.test_base_access import KickRecorder
 from tests.modules.safety.test_repair_and_corrections import person
@@ -74,11 +75,30 @@ async def scheduled(
     start: date | None = date(2026, 12, 10),
     end: date | None = date(2026, 12, 12),
 ) -> TrainingLevelProgress:
-    """这一级已经约过课。"""
+    """这一级已经确认过培训时间（M6：日期集合＋「培训中」），后续级按预选顺延就位。"""
     row = await level(db, archive_id, code)
     row.level_status = LEVEL_TRAINING
     row.training_start_date = start
     row.training_end_date = end
+    if start is not None:
+        days: list[str] = []
+        day = start
+        last = end or start
+        while day <= last:
+            days.append(day.isoformat())
+            day += timedelta(days=1)
+        row.scheduled_dates = days
+        # 后续未确认级按预选顺延（直接摆好，不留变更记录）
+        archive = await get_archive(db, archive_id)
+        levels = await list_level_progress(db, archive_id)
+        preselected = prefill(
+            archive.hire_date, {code: [date.fromisoformat(text) for text in days]}
+        )
+        for other in levels:
+            if other.level_code != code:
+                other.scheduled_dates = [
+                    item.isoformat() for item in preselected[other.level_code]
+                ]
     await db.flush()
     return row
 
@@ -138,8 +158,8 @@ async def logs(db: AsyncSession, archive_id: uuid.UUID) -> list[tuple[str | None
 
 
 def click_on(card: CardDelivery, user_id: str) -> CardCallbackEvent:
-    """这个人点了这张卡上的「确认约课」。"""
-    value = {"a": ACTION_SCHEDULE, "d": str(card.id)}
+    """这个人点了这张卡上的「确定培训时间」。"""
+    value = {"a": ACTION_CONFIRM_SCHEDULE, "d": str(card.id)}
     return CardCallbackEvent(
         event_id="evt-1",
         event_type="card.action.trigger",
@@ -147,7 +167,7 @@ def click_on(card: CardDelivery, user_id: str) -> CardCallbackEvent:
         token=None,
         operator_user_id=user_id,
         operator_open_id=None,
-        action_name=ACTION_SCHEDULE,
+        action_name=ACTION_CONFIRM_SCHEDULE,
         action_value=value,
         form_value={},
         payload={},
@@ -196,6 +216,7 @@ async def test_training_dates_of_a_scheduled_level_can_be_corrected(
         "2026-12-11",
         "2026-12-13",
     )
+    # M6：日期集合跟着改（区间连排），后续未确认级的预选级联顺延
     assert await logs(db_session, archive.id) == [
         (
             "level_progress",
@@ -212,6 +233,33 @@ async def test_training_dates_of_a_scheduled_level_can_be_corrected(
             "training_end_date",
             "2026-12-12",
             "2026-12-13",
+            "safety测试用户",
+            DATE_REASON,
+        ),
+        (
+            "level_progress",
+            str(company.id),
+            "scheduled_dates",
+            '["2026-12-10", "2026-12-11", "2026-12-12"]',
+            '["2026-12-11", "2026-12-12", "2026-12-13"]',
+            "safety测试用户",
+            DATE_REASON,
+        ),
+        (
+            "level_progress",
+            str((await level(db_session, archive.id, "department")).id),
+            "scheduled_dates",
+            '["2026-12-13", "2026-12-14"]',
+            '["2026-12-14", "2026-12-15"]',
+            "safety测试用户",
+            DATE_REASON,
+        ),
+        (
+            "level_progress",
+            str((await level(db_session, archive.id, "team")).id),
+            "scheduled_dates",
+            '["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20"]',
+            '["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21"]',
             "safety测试用户",
             DATE_REASON,
         ),
@@ -309,10 +357,11 @@ async def test_dates_cannot_be_corrected_before_the_level_is_scheduled(
     db_client: AsyncClient, db_session: AsyncSession, archive_factory: ArchiveFactory
 ) -> None:
     archive = await archive_factory(tag=unique_tag()[:6], suffix="01")
-    # 任务卡还没送达（待启动）、已送达但还没约课（待约课）：都不能由后台改日期
-    for status in ("待启动", LEVEL_PENDING_SCHEDULE):
+    # 没确认过培训时间（没预选日期）：后台不能改日期
+    for status in ("待启动", LEVEL_PENDING_SCHEDULE, "待确认时间"):
         row = await level(db_session, archive.id, "company")
         row.level_status = status
+        row.scheduled_dates = None
         await db_session.flush()
 
         res = await correct(
@@ -329,7 +378,7 @@ async def test_dates_cannot_be_corrected_before_the_level_is_scheduled(
         assert res.status_code == 400
         assert (
             res.json()["message"]
-            == "公司级还没约课：培训日期要等培训师在任务卡上约课之后才能更正"
+            == "公司级还没确定培训时间：培训日期要等培训师确认之后才能更正"
         )
     assert await logs(db_session, archive.id) == []
 
@@ -352,7 +401,7 @@ async def test_hours_cannot_be_corrected_before_the_level_is_completed(
     assert res.status_code == 400
     assert (
         res.json()["message"]
-        == "公司级还没完成：实际学时要等培训师在任务卡上确认培训完成后才能更正"
+        == "公司级还没完成：实际学时要等培训师确认培训完成后才能更正"
     )
     assert await logs(db_session, archive.id) == []
 
@@ -381,6 +430,9 @@ async def test_an_end_date_without_a_start_date_is_rejected(
 ) -> None:
     archive = await archive_factory(tag=unique_tag()[:6], suffix="01")
     await scheduled(db_session, archive.id, start=None, end=None)
+    row = await level(db_session, archive.id, "company")
+    row.scheduled_dates = ["2026-12-10"]  # 有日期集合（老数据形态），但没开始日期
+    await db_session.flush()
 
     res = await correct(
         db_client,

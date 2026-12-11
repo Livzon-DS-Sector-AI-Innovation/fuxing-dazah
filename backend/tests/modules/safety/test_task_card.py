@@ -1,4 +1,5 @@
-"""任务卡的构建：约课表单、培训已完成表单、已完成形态；表单写法遵守真机验证结论。"""
+"""确定培训时间卡的构建：确认表单（日期控件×本级天数、预选值预填）、培训已完成形态；
+表单写法遵守真机验证结论。"""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from typing import Any
 
 from app.modules.safety.constants import (
     LEVEL_COMPLETED,
+    LEVEL_PENDING_CONFIRM,
     LEVEL_PENDING_SCHEDULE,
     LEVEL_PENDING_START,
     LEVEL_TRAINING,
@@ -63,42 +65,68 @@ def texts_of(card: dict[str, Any]) -> str:
     return "\n".join(found)
 
 
-# ── 待约课 ──
+# ── 待确认时间（含待启动／存量的待约课） ──
 
 
-def test_pending_levels_show_a_schedule_form_with_two_date_pickers() -> None:
-    for status in (LEVEL_PENDING_START, LEVEL_PENDING_SCHEDULE):
-        card = build(status)
+def test_pending_levels_show_a_confirm_form_with_one_picker_per_day() -> None:
+    for status in (LEVEL_PENDING_START, LEVEL_PENDING_CONFIRM, LEVEL_PENDING_SCHEDULE):
+        card = build(status, scheduled_dates=[date(2026, 12, 5)])
 
         form = form_of(card)
         pickers = [node for node in components(form) if node["tag"] == "date_picker"]
-        assert [picker["name"] for picker in pickers] == ["start_date", "end_date"]
-        # 开始日期必填：手机端就会拦住，不发回调
-        assert [picker["required"] for picker in pickers] == [True, False]
+        # 公司级 1 天：一个日期控件，预选值预填
+        assert [picker["name"] for picker in pickers] == ["day1"]
+        assert [picker["required"] for picker in pickers] == [True]
+        assert pickers[0]["default_value"] == "2026-12-05"
 
         button = next(node for node in components(form) if node["tag"] == "button")
         assert button["form_action_type"] == "submit"
-        assert button["name"] == "schedule"
-        assert button["behaviors"] == [{"type": "callback", "value": {"a": "schedule", "d": TOKEN}}]
+        assert button["name"] == "confirm_schedule"
+        assert button["behaviors"] == [
+            {"type": "callback", "value": {"a": "confirm_schedule", "d": TOKEN}}
+        ]
         # 提交按钮带二次确认弹窗
-        assert button["confirm"]["title"]["content"] == "确认约课？"
+        assert button["confirm"]["title"]["content"] == "确定培训时间？"
 
         text = texts_of(card)
         for expected in (
-            "请安排公司级培训",
+            "请确定公司级培训时间",
             "王小明（萃取车间 · 萃取操作工）",
             "8 学时",
             "1. 厂级安全制度",
             "2. 消防常识",
-            "可以早于今天",
+            "后续级次从最后一天次日起顺延",
         ):
             assert expected in text
 
 
-# ── 已约课 ──
+def test_department_level_form_has_two_pickers_and_team_has_six() -> None:
+    department = build(
+        LEVEL_PENDING_CONFIRM, level=Level.DEPARTMENT, required_hours=16
+    )
+    pickers = [node["name"] for node in components(form_of(department)) if node["tag"] == "date_picker"]
+    assert pickers == ["day1", "day2"]
+
+    team = build(LEVEL_PENDING_CONFIRM, level=Level.TEAM, required_hours=48)
+    pickers = [node["name"] for node in components(form_of(team)) if node["tag"] == "date_picker"]
+    assert pickers == [f"day{index}" for index in range(1, 7)]
 
 
-def test_training_level_shows_dates_and_asks_for_actual_hours() -> None:
+def test_prefilled_dates_fill_every_picker() -> None:
+    card = build(
+        LEVEL_PENDING_CONFIRM,
+        level=Level.DEPARTMENT,
+        required_hours=16,
+        scheduled_dates=[date(2026, 12, 11), date(2026, 12, 14)],  # 用户例：不连排也行
+    )
+    pickers = [node for node in components(form_of(card)) if node["tag"] == "date_picker"]
+    assert [picker["default_value"] for picker in pickers] == ["2026-12-11", "2026-12-14"]
+
+
+# ── 培训中 ──
+
+
+def test_training_level_shows_dates_and_a_complete_button() -> None:
     card = build(
         LEVEL_TRAINING, start_date=date(2026, 12, 10), end_date=date(2026, 12, 12)
     )
@@ -108,10 +136,8 @@ def test_training_level_shows_dates_and_asks_for_actual_hours() -> None:
     assert "请确认公司级培训已完成" in text
 
     form = form_of(card)
-    hours = next(node for node in components(form) if node["tag"] == "input")
-    assert hours["name"] == "hours"
-    assert hours["default_value"] == "8"  # 预填应修学时
-    assert hours["max_length"] == 6
+    # M6：学时在确认时间时按天数×8 写好了，表单里只剩提交按钮
+    assert not [node for node in components(form) if node["tag"] == "input"]
 
     button = next(node for node in components(form) if node["tag"] == "button")
     assert button["name"] == "complete"
@@ -163,19 +189,19 @@ def test_fractional_hours_are_kept() -> None:
 
 
 def test_a_notice_is_shown_right_above_the_form_so_it_stays_visible() -> None:
-    card = build(LEVEL_PENDING_SCHEDULE, notice="结束日期不能早于开始日期，请重新填写")
+    card = build(LEVEL_PENDING_CONFIRM, notice="有日期看不懂，请重新选择")
 
     nodes = components(card)
-    notice_at = next(i for i, node in enumerate(nodes) if "请重新填写" in str(node.get("content")))
+    notice_at = next(i for i, node in enumerate(nodes) if "请重新选择" in str(node.get("content")))
     form_at = next(i for i, node in enumerate(nodes) if node["tag"] == "form")
     assert notice_at + 1 == form_at
     # 表单原样保留：培训师改了可以再交一次
     pickers = [node["name"] for node in components(form_of(card)) if node["tag"] == "date_picker"]
-    assert pickers == ["start_date", "end_date"]
+    assert pickers == ["day1"]
 
 
 def test_without_a_notice_the_form_follows_the_divider_directly() -> None:
-    nodes = components(build(LEVEL_PENDING_SCHEDULE))
+    nodes = components(build(LEVEL_PENDING_CONFIRM))
 
     form_at = next(i for i, node in enumerate(nodes) if node["tag"] == "form")
     assert nodes[form_at - 1]["tag"] == "hr"
@@ -186,7 +212,8 @@ def test_without_a_notice_the_form_follows_the_divider_directly() -> None:
 
 def test_every_form_follows_the_verified_card_rules() -> None:
     for card in (
-        build(LEVEL_PENDING_SCHEDULE),
+        build(LEVEL_PENDING_CONFIRM),
+        build(LEVEL_PENDING_CONFIRM, level=Level.TEAM),
         build(LEVEL_TRAINING),
         build(LEVEL_TRAINING, level=Level.TEAM),
     ):

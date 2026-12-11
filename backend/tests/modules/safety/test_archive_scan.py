@@ -196,10 +196,17 @@ async def test_scan_builds_archive_from_hr_with_three_level_snapshots(
 
     levels = await _levels_by_code(db_session, archive.id)
     assert set(levels) == {"company", "department", "team"}
-    for code, hours in (("company", 8), ("department", 16), ("team", 48)):
+    for code, hours, count in (("company", 8, 1), ("department", 16, 2), ("team", 48, 6)):
         level = levels[code]
-        assert level.level_status == "待启动"
+        assert level.level_status == "待确认时间"  # M6：建档即预选、等培训师确认
         assert level.required_hours == hours
+        from datetime import timedelta as _td
+
+        start = date(2026, 12, 10)
+        offset = {"company": 0, "department": 1, "team": 3}[code]
+        assert level.scheduled_dates == [
+            (start + _td(days=offset + index)).isoformat() for index in range(count)
+        ]
         assert level.training_content_version == SEED_VERSION
         assert level.training_content_snapshot == _expected_snapshot(SEED_ITEMS[code])
         # M3 起级次进度不再存考试列：考试记录全部收进 exam_sessions（10A 拍板）

@@ -166,7 +166,7 @@ async def with_transit_row(
     status: str = "待启动",
     **extra: Any,
 ) -> TrainingArchive:
-    """一份档案：有账号（缺省 u_emp），进度总表里它那一行已经建好。"""
+    """一份档案：有账号（缺省 u_emp），人员档案表里它那一行已经建好。"""
     issues = extra.pop("issues", None)  # 异常标记是造数函数自己的参数，不进 extra
     archive = await archive_factory(
         tag=unique_tag()[:6],
@@ -177,7 +177,7 @@ async def with_transit_row(
     )
     created = await client.batch_create_records(
         settings.bitable_app_token,
-        settings.bitable_table_ids["progress"],
+        settings.bitable_table_ids["person"],
         [{"档案编号": archive.archive_no}],
     )
     archive.transit_progress_record_id = str(created[0]["record_id"])
@@ -223,9 +223,9 @@ async def test_setup_opens_advanced_permissions_locks_the_default_role_and_creat
     fake = FakeBitable()
     client = await bootstrapped(db_session, fake)
     settings = await load_settings(db_session)
-    app_token, progress = (
+    app_token, person = (
         settings.bitable_app_token,
-        settings.bitable_table_ids["progress"],
+        settings.bitable_table_ids["person"],
     )
     start = len(fake.requests)
 
@@ -254,10 +254,10 @@ async def test_setup_opens_advanced_permissions_locks_the_default_role_and_creat
     assert default_role["table_roles"] == [
         {"table_id": table_id, "table_perm": 0} for table_id in table_ids
     ]
-    # 角色「员工」：只对进度总表可阅读，且只读「员工」字段包含访问者本人的记录
+    # 角色「员工」：只对人员档案表可阅读，且只读「员工」字段包含访问者本人的记录
     assert role["table_roles"] == [
         {
-            "table_id": progress,
+            "table_id": person,
             "table_perm": 1,
             "rec_rule": {
                 "conditions": [
@@ -278,7 +278,7 @@ async def test_setup_opens_advanced_permissions_locks_the_default_role_and_creat
     assert [(row.old_value, row.new_value, row.operator_name) for row in logs] == [
         ("", role["role_id"], "safety测试用户")
     ]
-    assert fake.tables[progress]["records"] == {}
+    assert fake.tables[person]["records"] == {}
 
 
 async def test_a_second_setup_only_reads_and_self_checks(
@@ -308,13 +308,13 @@ async def test_setup_adds_the_employee_field_to_an_old_base(
 ) -> None:
     fake = FakeBitable()
     client = await bootstrapped(db_session, fake)
-    progress = (await load_settings(db_session)).bitable_table_ids["progress"]
-    fake.drop_field(progress, "员工")  # M1 时期建的 Base 没有这个字段
+    person = (await load_settings(db_session)).bitable_table_ids["person"]
+    fake.drop_field(person, "员工")  # 旧 Base 没有这个字段
 
     result = await setup_access(db_session, client, operator=Operator.system())
 
     assert result.employee_field_created is True
-    assert fake.field(progress, "员工")["type"] == 11
+    assert fake.field(person, "员工")["type"] == 11
     again = await setup_access(db_session, client, operator=Operator.system())
     assert again.employee_field_created is False
 
@@ -439,10 +439,10 @@ async def test_a_pending_archive_gets_access_in_three_steps(
 
     stats = await grant(shared_session_factory, client)
 
-    app_token, role_id, progress = (
+    app_token, role_id, person = (
         settings.bitable_app_token,
         settings.employee_role_id,
-        settings.bitable_table_ids["progress"],
+        settings.bitable_table_ids["person"],
     )
     assert stats.as_dict() == {**EMPTY_STATS, "granted": 1}
     # 协作者（可阅读）→ 「员工」角色成员 → 那一行的「员工」字段
@@ -451,7 +451,7 @@ async def test_a_pending_archive_gets_access_in_three_steps(
         ("POST", f"/open-apis/bitable/v1/apps/{app_token}/roles/{role_id}/members"),
         (
             "POST",
-            f"/open-apis/bitable/v1/apps/{app_token}/tables/{progress}/records/batch_update",
+            f"/open-apis/bitable/v1/apps/{app_token}/tables/{person}/records/batch_update",
         ),
     ]
     assert fake.requests[-1].url.params["user_id_type"] == "user_id"
@@ -733,7 +733,7 @@ async def test_an_account_change_grants_the_new_one_and_drops_the_old_one_from_t
     assert stats.as_dict() == {**EMPTY_STATS, "granted": 1}
     assert fake.role_members(app_token, role_id) == ["u_new"]
     assert fake.collaborators(app_token) == {"u_new": "view"}
-    record = fake.tables[settings.bitable_table_ids["progress"]]["records"][
+    record = fake.tables[settings.bitable_table_ids["person"]]["records"][
         archive.transit_progress_record_id or ""
     ]
     assert record["员工"] == [{"id": "u_new"}]

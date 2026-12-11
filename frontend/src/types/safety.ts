@@ -20,6 +20,7 @@ export type ArchiveStatus =
 /** 级次进度状态（后端 constants.LEVEL_*） */
 export type LevelStatus =
   | '待启动'
+  | '待确认时间'
   | '待约课'
   | '培训中'
   | '待考试'
@@ -107,6 +108,8 @@ export interface LevelProgress {
   required_hours: number
   /** 十进制数按字符串序列化 */
   actual_hours: string | number | null
+  /** 选中的培训日集合（ISO 日期字符串，升序；M6 预选，培训师可改） */
+  scheduled_dates: string[] | null
   training_start_date: string | null
   training_end_date: string | null
   level_started_date: string | null
@@ -178,16 +181,20 @@ export type CardType =
   | 'result'
   | 'exam_invite'
   | 'exam_result'
+  | 'sign'
+  | 'work_cert'
 
 export const CARD_NAMES: Record<CardType, string> = {
   welcome: '欢迎卡',
-  task: '任务卡',
+  task: '确定培训时间卡',
   notice: '上课通知卡',
   team_confirm: '班组级确认卡',
   correction: '待补正卡',
   result: '结果卡',
   exam_invite: '考试邀请卡',
   exam_result: '成绩卡',
+  sign: '签字卡',
+  work_cert: '上岗证卡',
 }
 
 /** 卡片投递状态（后端 constants.DELIVERY_*） */

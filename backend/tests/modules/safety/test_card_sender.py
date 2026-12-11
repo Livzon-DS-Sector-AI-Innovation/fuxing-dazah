@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import APP_TZ
 from app.modules.safety.constants import (
-    AUDIENCE_DEPT_TRAINER,
     CARD_TASK,
     CARD_WELCOME,
     DELIVERY_FAILED,
@@ -27,11 +26,8 @@ from app.modules.safety.constants import (
     DELIVERY_SENDING,
     DELIVERY_SENT,
     DELIVERY_UNREACHABLE,
-    LEVEL_COMPLETED,
-    LEVEL_PENDING_SCHEDULE,
     MAX_SEND_ATTEMPTS,
     SEND_RETRY_BACKOFF,
-    STATUS_IN_PROGRESS,
     STATUS_UNREACHED,
     UNREACHABLE_RECHECK_INTERVAL,
 )
@@ -56,7 +52,6 @@ from app.modules.safety.service.card_sender import CardSender, SendStats, quiet_
 from app.modules.safety.service.outbox import (
     enqueue_card,
     queue_initial_cards,
-    task_key,
     welcome_key,
 )
 from tests.modules.safety.conftest import ArchiveFactory, SessionFactory, unique_tag
@@ -163,11 +158,9 @@ def card_text(card_json: dict[str, Any]) -> str:
     return json.dumps(card_json, ensure_ascii=False)
 
 
-#: 任务卡送达后的两条留痕
-DELIVERED_LOGS = [
-    ("level_progress", "level_status", "待启动", "待约课", "system", "任务卡已送达"),
-    ("archive", "overall_status", "待启动", "引导中", "system", "任务卡已送达"),
-]
+#: 欢迎卡触达失败／恢复的留痕（M6 起确定培训时间卡送达不改级次状态）
+UNREACHED_LOG = ("archive", "overall_status", "待启动", "触达失败", "system", "欢迎卡无法触达")
+RECOVERED_LOG = ("archive", "overall_status", "触达失败", "待启动", "system", "欢迎卡已送达")
 
 
 # ── 推送开关 ──
@@ -226,7 +219,7 @@ async def test_push_on_sends_the_welcome_card_to_the_employee_and_the_task_card_
     # 中转表没配置：欢迎卡不带「查看我的档案」
     assert "查看我的档案" not in card_text(fake.sent_cards("u_emp")[0])
     task_text = card_text(fake.sent_cards("u_trainer")[0])
-    assert "请安排公司级培训" in task_text
+    assert "请确定公司级培训时间" in task_text
     assert str(task.id) in task_text  # 按钮里带这张卡的投递标识
 
     # 都发过了：再跑一轮什么都不发
@@ -234,11 +227,12 @@ async def test_push_on_sends_the_welcome_card_to_the_employee_and_the_task_card_
     assert fake.calls("send_message") == 2
 
 
-async def test_delivered_task_card_moves_the_level_to_pending_schedule_and_logs_it(
+async def test_delivered_task_card_leaves_the_level_status_untouched(
     db_session: AsyncSession,
     shared_session_factory: SessionFactory,
     archive_factory: ArchiveFactory,
 ) -> None:
+    """M6：确定培训时间卡送达不改级次状态（确认与否只看 trainer_confirmed_at）。"""
     archive = await make_archive(archive_factory)
     await queue_initial(shared_session_factory, archive)
     await enable_push(db_session, archive.department)
@@ -246,49 +240,10 @@ async def test_delivered_task_card_moves_the_level_to_pending_schedule_and_logs_
     await make_sender(shared_session_factory, FakeFeishu(), Clock(AT)).run()
 
     level = await company_level(shared_session_factory, archive.id)
-    assert (level.level_status, level.level_started_date) == (LEVEL_PENDING_SCHEDULE, AT.date())
+    assert (level.level_status, level.level_started_date) == ("待启动", None)
     row = await archive_row(shared_session_factory, archive.id)
-    # 第一张任务卡送达：引导中；中转表待更新
-    assert (row.overall_status, row.transit_dirty_at) == (STATUS_IN_PROGRESS, AT)
-    assert sorted(await change_logs(shared_session_factory, archive.id)) == sorted(DELIVERED_LOGS)
-
-
-async def test_a_later_level_task_card_delivery_also_marks_the_transit_row_dirty(
-    db_session: AsyncSession,
-    shared_session_factory: SessionFactory,
-    archive_factory: ArchiveFactory,
-) -> None:
-    """部门级、班组级的任务卡送达时总状态不变（还是「引导中」），但级次状态和「待办提示」变了，
-    中转表照样要跟着更新。"""
-    archive = await make_archive(
-        archive_factory,
-        status=STATUS_IN_PROGRESS,
-        department_trainer_name="M2TEST-安全员",
-        department_trainer_feishu_user_id="u_officer",
-    )
-    archive.current_level = "department"  # 公司级已完成，走到部门级
-    company = await company_level(shared_session_factory, archive.id)
-    company.level_status = LEVEL_COMPLETED
-    await db_session.flush()
-    async with shared_session_factory() as db:
-        await enqueue_card(
-            db,
-            archive_id=archive.id,
-            card_type=CARD_TASK,
-            audience=AUDIENCE_DEPT_TRAINER,
-            dedupe_key=task_key(archive.id, "department"),
-            level_code="department",
-        )
-        await db.commit()
-    await enable_push(db_session, archive.department)
-
-    await make_sender(shared_session_factory, FakeFeishu(), Clock(AT)).run()
-
-    rows = await list_level_progress(db_session, archive.id)
-    department = next(row for row in rows if row.level_code == "department")
-    assert department.level_status == LEVEL_PENDING_SCHEDULE
-    row = await archive_row(shared_session_factory, archive.id)
-    assert (row.overall_status, row.transit_dirty_at) == (STATUS_IN_PROGRESS, AT)
+    assert (row.overall_status, row.transit_dirty_at) == ("待启动", None)
+    assert await change_logs(shared_session_factory, archive.id) == []
 
 
 # ── 欢迎卡的「查看我的档案」 ──
@@ -306,9 +261,7 @@ async def test_welcome_card_waits_for_its_transit_row_then_carries_the_archive_l
         db_session,
         {
             "bitable.app_token": "basABC",
-            "bitable.progress_table_id": "tblP",
-            "bitable.level_table_id": "tblL",
-            "bitable.sign_table_id": "tblS",
+            "bitable.person_table_id": "tblP",
         },
     )
     fake = FakeFeishu()
@@ -356,9 +309,7 @@ async def test_welcome_card_stops_waiting_after_an_hour(
         db_session,
         {
             "bitable.app_token": "basABC",
-            "bitable.progress_table_id": "tblP",
-            "bitable.level_table_id": "tblL",
-            "bitable.sign_table_id": "tblS",
+            "bitable.person_table_id": "tblP",
         },
     )
     async with shared_session_factory() as db:
@@ -387,9 +338,7 @@ async def test_welcome_card_waits_for_access_once_the_scheme_is_initialized(
         db_session,
         {
             "bitable.app_token": "basABC",
-            "bitable.progress_table_id": "tblP",
-            "bitable.level_table_id": "tblL",
-            "bitable.sign_table_id": "tblS",
+            "bitable.person_table_id": "tblP",
             "bitable.employee_role_id": "rolE",  # 做过权限初始化
         },
     )
@@ -451,9 +400,7 @@ async def test_welcome_card_stops_waiting_for_access_after_an_hour(
         db_session,
         {
             "bitable.app_token": "basABC",
-            "bitable.progress_table_id": "tblP",
-            "bitable.level_table_id": "tblL",
-            "bitable.sign_table_id": "tblS",
+            "bitable.person_table_id": "tblP",
             "bitable.employee_role_id": "rolE",
         },
     )
@@ -504,14 +451,9 @@ async def test_employee_without_an_account_is_unreachable_while_the_trainer_side
     row = await archive_row(shared_session_factory, archive.id)
     assert row.overall_status == STATUS_UNREACHED  # 总状态显示「触达失败」
     level = await company_level(shared_session_factory, archive.id)
-    assert level.level_status == LEVEL_PENDING_SCHEDULE  # 级次照常推进
+    assert level.level_status == "待启动"  # M6：卡送达不动级次，级次等培训师确认
     # 总状态先盖上「触达失败」；之后任务卡送达、主线走到「引导中」，显示的值没变，不再留痕
-    assert sorted(await change_logs(shared_session_factory, archive.id)) == sorted(
-        [
-            DELIVERED_LOGS[0],
-            ("archive", "overall_status", "待启动", "触达失败", "system", "欢迎卡无法触达"),
-        ]
-    )
+    assert sorted(await change_logs(shared_session_factory, archive.id)) == sorted([UNREACHED_LOG])
 
     # 复查时间没到：不发也不查
     clock.now = AT + timedelta(minutes=14)
@@ -533,13 +475,9 @@ async def test_employee_without_an_account_is_unreachable_while_the_trainer_side
     assert welcome.recipient_feishu_user_id == "u_emp"
     assert fake.sent_cards("u_emp")[0]["header"]["title"]["content"] == "欢迎加入 · 三级安全培训"
     row = await archive_row(shared_session_factory, archive.id)
-    assert row.overall_status == STATUS_IN_PROGRESS
+    assert row.overall_status == "待启动"  # 主线状态（级次没动过），不再盖「触达失败」
     assert sorted(await change_logs(shared_session_factory, archive.id)) == sorted(
-        [
-            DELIVERED_LOGS[0],
-            ("archive", "overall_status", "待启动", "触达失败", "system", "欢迎卡无法触达"),
-            ("archive", "overall_status", "触达失败", "引导中", "system", "欢迎卡已送达"),
-        ]
+        [UNREACHED_LOG, RECOVERED_LOG]
     )
 
 
@@ -621,7 +559,7 @@ async def test_recipient_is_resolved_from_the_archive_at_send_time(
         "u_new",
         "om2",
     )
-    assert fake.sent_cards("u_new")[0]["header"]["title"]["content"] == "请安排公司级培训"
+    assert fake.sent_cards("u_new")[0]["header"]["title"]["content"] == "请确定公司级培训时间"
 
 
 # ── 失败、重试、丢失 ──

@@ -475,7 +475,7 @@ async def test_a_trainer_who_cannot_be_reached_gets_one_card_per_card_type(
         "recipient": "u_office",
         "title": f"培训师收不到卡：{archive.name}",
         "lines": [
-            "公司级培训师 M2TEST-许垚鹏 没有可用的飞书账号，任务卡发不出去。",
+            "公司级培训师 M2TEST-许垚鹏 没有可用的飞书账号，确定培训时间卡发不出去。",
             f"档案：{archive.name}（{archive.archive_no}），{archive.department}。",
             "处理之后卡会自动补发。",
         ],
@@ -661,9 +661,7 @@ async def test_a_correction_card_goes_to_the_office_with_a_link_to_the_row(
         db_session,
         {
             "bitable.app_token": "basABC",
-            "bitable.progress_table_id": "tblP",
-            "bitable.level_table_id": "tblL",
-            "bitable.sign_table_id": "tblS",
+            "bitable.person_table_id": "tblP",
         },
     )
     await unreachable_card(

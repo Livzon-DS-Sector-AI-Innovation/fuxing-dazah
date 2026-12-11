@@ -90,9 +90,9 @@ async def test_settings_fall_back_to_defaults_when_never_saved(
     assert (settings.quiet_start, settings.quiet_end) == (dtime(21, 0), dtime(9, 0))
     assert settings.company_trainer_name == ""
     assert settings.bitable_app_token == ""
-    # 三张表的键始终齐全（值待 bootstrap 回写），调用方不必自己记表名
-    assert settings.bitable_table_ids == {"progress": "", "level": "", "sign": ""}
-    assert settings.bitable_field_ids == {"progress": {}, "level": {}, "sign": {}}
+    # 人员档案表的键始终在（值待 bootstrap 回写），调用方不必自己记表名
+    assert settings.bitable_table_ids == {"person": ""}
+    assert settings.bitable_field_ids == {"person": {}}
     assert settings.not_ready_reason == "未配置启用日期"
     assert settings.transit_ready is False
     # 跟进（M5）默认值：阈值表见 M5 任务书第四节第 5 项
@@ -140,12 +140,8 @@ async def test_saved_settings_round_trip(db_session: AsyncSession) -> None:
             "dept_officer.default_name": " 许垚鹏 ",
             "correction.recipient_name": "许康福",
             "bitable.app_token": "bascan",
-            "bitable.progress_table_id": "tblp",
-            "bitable.level_table_id": "tbll",
-            "bitable.sign_table_id": "tbls",
-            "bitable.progress_field_ids": '{"档案编号": "fld1"}',
-            "bitable.level_field_ids": "{}",
-            "bitable.sign_field_ids": '{"签字": "flds"}',
+            "bitable.person_table_id": "tblp",
+            "bitable.person_field_ids": '{"档案编号": "fld1"}',
         },
     )
 
@@ -162,16 +158,8 @@ async def test_saved_settings_round_trip(db_session: AsyncSession) -> None:
     assert settings.default_dept_officer_name == "许垚鹏"
     assert settings.correction_recipient_name == "许康福"
     assert settings.bitable_app_token == "bascan"
-    assert settings.bitable_table_ids == {
-        "progress": "tblp",
-        "level": "tbll",
-        "sign": "tbls",
-    }
-    assert settings.bitable_field_ids == {
-        "progress": {"档案编号": "fld1"},
-        "level": {},
-        "sign": {"签字": "flds"},
-    }
+    assert settings.bitable_table_ids == {"person": "tblp"}
+    assert settings.bitable_field_ids == {"person": {"档案编号": "fld1"}}
     assert settings.not_ready_reason is None
     assert settings.transit_ready is True
 

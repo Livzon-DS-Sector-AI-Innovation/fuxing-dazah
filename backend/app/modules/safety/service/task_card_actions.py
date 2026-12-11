@@ -1,34 +1,37 @@
-"""任务卡上的按钮：约课、培训已完成（培训完成即本级完成并放行下一级）。"""
+"""确定培训时间卡上的按钮（M6 取代任务卡动作）：确定培训时间、培训已完成。
+
+M6 流程：建档即预选三级培训日（schedule_flow），培训师在这张卡上改日期提交
+（confirm_schedule，学时＝天数×8 自动算、后续级自动顺延）；培训结束后点
+「培训已完成」——考试开关开着且试卷配全的级次立即建场次＋推考试邀请卡，
+关着的走 M4 签字闸门。
+"""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, InvalidOperation
-from typing import Any
+from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import now
 from app.modules.safety.constants import (
     ACTION_COMPLETE,
-    ACTION_SCHEDULE,
+    ACTION_CONFIRM_SCHEDULE,
     AUDIENCE_DEPT_TRAINER,
-    AUDIENCE_EMPLOYEE,
-    CARD_NOTICE,
-    CARD_TASK,
     CARD_TEAM_CONFIRM,
     LEVEL_NAMES,
+    LEVEL_PENDING_CONFIRM,
     LEVEL_PENDING_EXAM,
-    LEVEL_PENDING_SCHEDULE,
     LEVEL_PENDING_SIGN,
     LEVEL_TRAINING,
     Level,
 )
-from app.modules.safety.feishu.cards import date_range_text
+from app.modules.safety.feishu.cards import date_range_text, date_set_text
 from app.modules.safety.feishu.ws_client import CardCallbackEvent
 from app.modules.safety.models import TrainingArchive, TrainingLevelProgress
+from app.modules.safety.service import schedule_flow
 from app.modules.safety.service.action_registry import action
 from app.modules.safety.service.action_support import (
     Click,
@@ -46,31 +49,15 @@ from app.modules.safety.service.change_log import (
 )
 from app.modules.safety.service.config import load_settings
 from app.modules.safety.service.exam_flow import queue_exam_invite, start_exam_session
-from app.modules.safety.service.outbox import (
-    enqueue_card,
-    notice_key,
-    task_key,
-    team_confirm_key,
-)
+from app.modules.safety.service.outbox import enqueue_card, team_confirm_key
 from app.modules.safety.service.progress import refresh_overall_status, touch_transit
 from app.modules.safety.service.sign_flow import begin_signing
 from app.modules.safety.service.transit_sync import SessionFactory
 
-SCHEDULE_REASON = "培训师在任务卡上约课"
+CONFIRM_SCHEDULE_REASON = schedule_flow.CONFIRM_SCHEDULE_REASON
 COMPLETE_REASON = "培训师确认培训完成"
 STALE_MESSAGE = "这一步已处理"
 NO_LEVEL_MESSAGE = "找不到这一级的培训记录"
-
-MISSING_START_MESSAGE = "请选择开始日期"
-BAD_DATE_MESSAGE = "日期看不懂，请重新选择"
-END_BEFORE_START_MESSAGE = "结束日期不能早于开始日期，请重新填写"
-
-MISSING_HOURS_MESSAGE = "请填写实际学时"
-BAD_HOURS_MESSAGE = "实际学时要填数字，例如 8 或 7.5"
-NOT_POSITIVE_HOURS_MESSAGE = "实际学时要大于 0"
-TOO_PRECISE_HOURS_MESSAGE = "实际学时最多写到小数点后一位，例如 7.5"
-#: 实际学时列是 Numeric(5, 1)：最多写到 9999.9
-HOURS_CEILING = Decimal("10000")
 
 #: 本级完成之后放行哪一级（再往后由 M3 的考试、M4 的签字接手）
 NEXT_LEVEL: dict[str, str] = {
@@ -88,100 +75,11 @@ class Applied:
     fallback: Fallback | None = None
 
 
-def parse_form_date(raw: object) -> date | None:
-    """表单里的日期：真机回传 "2026-12-07 +0800"，取前 10 位。看不懂返回 None。"""
-    if not isinstance(raw, str):
-        return None
-    text = raw.strip()
-    if not text:
-        return None
-    try:
-        return date.fromisoformat(text[:10])
-    except ValueError:
-        return None
-
-
-def read_training_dates(form_value: Mapping[str, Any]) -> tuple[date, date | None] | str:
-    """读约课表单里的开始、结束日期；有问题时返回给培训师看的提示文字。
-
-    开始日期必填（手机端会拦，这里再防一道）；结束日期选填；日期可以早于今天。
-    """
-    if not form_value.get("start_date"):
-        return MISSING_START_MESSAGE
-    start = parse_form_date(form_value["start_date"])
-    if start is None:
-        return BAD_DATE_MESSAGE
-    if not form_value.get("end_date"):
-        return start, None
-    end = parse_form_date(form_value["end_date"])
-    if end is None:
-        return BAD_DATE_MESSAGE
-    if end < start:
-        return END_BEFORE_START_MESSAGE
-    return start, end
-
-
-def hours_problem(hours: Decimal, required_hours: int) -> str | None:
-    """已经解析出来的实际学时够不够格：最多一位小数、不少于应修学时。
-
-    有问题返回给培训师看的提示文字；卡片上的「培训已完成」和后台的级次更正共用。
-    """
-    if hours != hours.quantize(Decimal("0.1")):
-        return TOO_PRECISE_HOURS_MESSAGE
-    if hours < required_hours:
-        return f"实际学时不能少于应修学时（{required_hours} 学时）"
-    return None
-
-
-def read_hours(raw: object, required_hours: int) -> Decimal | str:
-    """读「实际学时」文本框：正数、不小于应修学时、最多一位小数。
-
-    有问题时返回给培训师看的提示文字。没有数字键盘，培训师是在文本框里打的。
-    """
-    if not isinstance(raw, str) or not raw.strip():
-        return MISSING_HOURS_MESSAGE
-    try:
-        hours = Decimal(raw.strip())
-    except InvalidOperation:
-        return BAD_HOURS_MESSAGE
-    if not hours.is_finite() or hours >= HOURS_CEILING:
-        return BAD_HOURS_MESSAGE
-    if hours <= 0:
-        return NOT_POSITIVE_HOURS_MESSAGE
-    problem = hours_problem(hours, required_hours)
-    return hours.quantize(Decimal("0.1")) if problem is None else problem
-
-
 def _current_state_line(row: TrainingLevelProgress) -> str:
-    if row.training_start_date is not None:
-        return f"培训日期：{date_range_text(row.training_start_date, row.training_end_date)}"
-    return "还没约课。"
-
-
-async def _record_fields(
-    db: AsyncSession,
-    found: Click,
-    row: TrainingLevelProgress,
-    changes: Sequence[tuple[str, object]],
-    operator: Operator,
-    reason: str,
-) -> None:
-    """把级次进度上变化的字段写回并逐字段留痕（没变的不记）。"""
-    for field, new in changes:
-        old = getattr(row, field)
-        if old != new:
-            setattr(row, field, new)
-            await record_change(
-                db,
-                archive_id=found.archive.id,
-                entity=ENTITY_LEVEL_PROGRESS,
-                entity_id=str(row.id),
-                field_name=field,
-                old_value=old,
-                new_value=new,
-                operator=operator,
-                reason=reason,
-            )
+    dates = schedule_flow.dates_of(row)
+    if dates:
+        return f"培训日期：{date_set_text(dates)}"
+    return "还没确定培训时间。"
 
 
 async def _handle_task_click[T](
@@ -192,7 +90,7 @@ async def _handle_task_click[T](
     read: Callable[[CardCallbackEvent, TrainingLevelProgress], T | str],
     apply: Callable[[AsyncSession, Click, TrainingLevelProgress, T], Awaitable[Applied]],
 ) -> EventOutcome:
-    """任务卡上表单提交的通用流程：核对本人 → 看这一级是不是在等这个操作 → 读表单 → 落库 → 更新卡片。"""
+    """卡上表单提交的通用流程：核对本人 → 看这一级是不是在等这个操作 → 读表单 → 落库 → 更新卡片。"""
     async with sessions() as db:
         found = await find_click(db, event)
         if isinstance(found, EventOutcome):
@@ -234,57 +132,48 @@ async def _handle_task_click[T](
     return outcome
 
 
-async def _schedule(
-    db: AsyncSession, found: Click, row: TrainingLevelProgress, dates: tuple[date, date | None]
+async def _confirm_schedule(
+    db: AsyncSession,
+    found: Click,
+    row: TrainingLevelProgress,
+    dates: list[date],
 ) -> Applied:
-    start, end = dates
+    """确认选中的培训日：写回、算学时、级联顺延、排下一级确认卡与上课通知。"""
+    moment = now()
+    archive = found.archive
     operator = Operator.from_feishu(found.operator_name, found.operator_feishu_user_id)
-    await _record_fields(
-        db,
-        found,
-        row,
-        [
-            ("training_start_date", start),
-            ("training_end_date", end or start),  # 没填结束日期＝单日
-            ("level_status", LEVEL_TRAINING),
-        ],
-        operator,
-        SCHEDULE_REASON,
+    what_next = await schedule_flow.apply_confirmed_dates(
+        db, archive, row, found.levels, dates, operator=operator, at=moment
     )
-    touch_transit(found.archive, now())
-    await enqueue_card(
-        db,
-        archive_id=found.archive.id,
-        card_type=CARD_NOTICE,
-        audience=AUDIENCE_EMPLOYEE,
-        dedupe_key=notice_key(found.archive.id, row.level_code),
-        level_code=row.level_code,
-    )
-    when = date_range_text(start, end)
+    await refresh_overall_status(db, archive, found.levels, at=moment, reason=CONFIRM_SCHEDULE_REASON)
+    ordered = sorted(set(dates))
     return Applied(
-        EventOutcome.done(f"已约课：{when}"),
+        EventOutcome.done(f"培训时间已确定：{date_set_text(ordered)}"),
+        notice=what_next,
         fallback=Fallback(
-            f"{LEVEL_NAMES[Level(row.level_code)]}培训已约课",
+            f"{LEVEL_NAMES[Level(row.level_code)]}培训时间已确定",
             [
-                f"员工：{found.archive.name}（{found.archive.department}）",
-                f"培训日期：{when}",
+                f"员工：{archive.name}（{archive.department}）",
+                f"培训日期：{date_set_text(ordered)}",
+                f"实际学时：{len(ordered) * 8} 学时",
                 "员工会收到上课通知。",
+                what_next,
             ],
         ),
     )
 
 
-@action(ACTION_SCHEDULE)
-async def schedule_training(
+@action(ACTION_CONFIRM_SCHEDULE)
+async def confirm_schedule(
     sessions: SessionFactory, event: CardCallbackEvent
 ) -> EventOutcome:
-    """任务卡上「确认约课」：写培训起止日期，该级 → 培训中，给员工排一张上课通知卡。"""
+    """确定培训时间卡上「确定培训时间」：写回选中的天集合，该级到点进「培训中」。"""
     return await _handle_task_click(
         sessions,
         event,
-        expected_status=LEVEL_PENDING_SCHEDULE,
-        read=lambda event, row: read_training_dates(event.form_value),
-        apply=_schedule,
+        expected_status=LEVEL_PENDING_CONFIRM,
+        read=lambda event, row: schedule_flow.read_submitted_dates(event.form_value),
+        apply=_confirm_schedule,
     )
 
 
@@ -295,9 +184,11 @@ async def release_next_level(
     *,
     operator: Operator,
 ) -> str:
-    """本级完成后的下一张卡：公司级完成 → 部门级任务卡；部门级完成 → 班组级确认卡。
+    """本级完成后的下一张卡：公司级完成 → 部门级（时间已在确认时排好卡，不重排）；
+    部门级完成 → 班组级负责人确认卡。同时把「当前级次」挪到下一级。
 
-    同时把「当前级次」挪到下一级。返回写回任务卡的说明。
+    M6 起三级的时间在确认链路里就定了：公司级完成不再发部门级的卡，
+    班组级仍要等部门级培训师在这张确认卡上定负责人。
     """
     following = NEXT_LEVEL.get(row.level_code)
     if following is None:
@@ -317,15 +208,7 @@ async def release_next_level(
             reason=COMPLETE_REASON,
         )
     if following == Level.DEPARTMENT.value:
-        await enqueue_card(
-            db,
-            archive_id=archive.id,
-            card_type=CARD_TASK,
-            audience=AUDIENCE_DEPT_TRAINER,
-            dedupe_key=task_key(archive.id, following),
-            level_code=following,
-        )
-        return "接下来是部门级培训，任务卡已排队发出。"
+        return "接下来是部门级培训（时间已确认）。"
     await enqueue_card(
         db,
         archive_id=archive.id,
@@ -338,33 +221,42 @@ async def release_next_level(
 
 
 async def _complete(
-    db: AsyncSession, found: Click, row: TrainingLevelProgress, hours: Decimal
+    db: AsyncSession, found: Click, row: TrainingLevelProgress, _parsed: None
 ) -> Applied:
-    """本级完成：实际学时、本级完成日、确认培训师与时间。
+    """本级完成：确认培训师与时间（学时在确认时间时已按天数×8 写好）。
 
     该级考试开关开着且试卷配全：级次停「待考试」，建场次、给员工排考试邀请卡，
-    不放行下一级（合格后由取分流程放行）；否则按 M2 原路放行下一级。
+    不放行下一级（合格后由取分流程放行）；否则按 M4 原路进签字闸门。
     """
     moment = now()
     archive = found.archive
     operator = Operator.from_feishu(found.operator_name, found.operator_feishu_user_id)
     settings = await load_settings(db)
     exam_on = settings.exam_ready_for(row.level_code)
-    await _record_fields(
-        db,
-        found,
-        row,
-        [
-            # 完成日不在这里写：级次要到签字齐（M4）才算完成，日期记签字齐那天
-            ("actual_hours", hours),
-            ("level_status", LEVEL_PENDING_EXAM if exam_on else LEVEL_PENDING_SIGN),
-            ("trainer_confirmed_name", found.operator_name),
-            ("trainer_confirmed_feishu_user_id", found.operator_feishu_user_id),
-            ("trainer_confirmed_at", moment),
-        ],
-        operator,
-        COMPLETE_REASON,
-    )
+    hours = row.actual_hours if row.actual_hours is not None else Decimal(row.required_hours)
+    changes: list[tuple[str, object]] = [
+        # 完成日不在这里写：级次要到签字齐（M4）才算完成，日期记签字齐那天
+        ("level_status", LEVEL_PENDING_EXAM if exam_on else LEVEL_PENDING_SIGN),
+        ("trainer_confirmed_name", found.operator_name),
+        ("trainer_confirmed_feishu_user_id", found.operator_feishu_user_id),
+        ("trainer_confirmed_at", moment),
+    ]
+    for field, new in changes:
+        old = getattr(row, field)
+        if old == new:
+            continue
+        setattr(row, field, new)
+        await record_change(
+            db,
+            archive_id=archive.id,
+            entity=ENTITY_LEVEL_PROGRESS,
+            entity_id=str(row.id),
+            field_name=field,
+            old_value=old,
+            new_value=new,
+            operator=operator,
+            reason=COMPLETE_REASON,
+        )
     if exam_on:
         session = await start_exam_session(
             db, archive=archive, row=row, settings=settings, operator=operator, at=moment
@@ -407,11 +299,11 @@ async def _complete(
 async def complete_training(
     sessions: SessionFactory, event: CardCallbackEvent
 ) -> EventOutcome:
-    """任务卡上「培训已完成」：本级完成，下一级的卡自动排队发出。"""
+    """确定培训时间卡上「培训已完成」：立即推卷（考试开着时），下一级的卡自动排队发出。"""
     return await _handle_task_click(
         sessions,
         event,
         expected_status=LEVEL_TRAINING,
-        read=lambda event, row: read_hours(event.form_value.get("hours"), row.required_hours),
+        read=lambda event, row: None,
         apply=_complete,
     )

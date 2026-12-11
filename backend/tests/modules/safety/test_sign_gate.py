@@ -90,7 +90,7 @@ async def test_exam_pass_holds_for_signing(
     assert by_role[SIGN_ROLE_EDUCATOR].signee_name  # 培训师姓名有快照
 
     # 不放行：部门级任务卡不发（成绩卡是 M3 既有行为）
-    assert await card_types(sc) == ["welcome", "task", "notice", "exam_invite", "exam_result"]
+    assert await card_types(sc) == ["welcome", "task", "task", "notice", "exam_invite", "exam_result"]
 
     # 留痕：级次状态 → 待签字（change_logs 返回 (实体, 字段, 原值, 新值, 操作人类型, 原因)）
     logs = await change_logs(shared_session_factory, sc.archive.id)
@@ -121,7 +121,7 @@ async def test_complete_without_exam_holds_for_signing(
 
     records = await sign_records_of(shared_session_factory, sc.archive.id, "company")
     assert {r.sign_role for r in records} == {SIGN_ROLE_EDUCATEE, SIGN_ROLE_EDUCATOR}
-    assert await card_types(sc) == ["welcome", "task", "notice"]
+    assert await card_types(sc) == ["welcome", "task", "task", "notice"]
 
 
 async def test_begin_signing_is_idempotent(

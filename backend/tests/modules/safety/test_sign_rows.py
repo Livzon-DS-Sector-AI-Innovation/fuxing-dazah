@@ -1,9 +1,10 @@
-"""建签字行、签字卡与重发（M4，05 卡）：建行→授权→排卡的顺序与记账。
+"""签字点挂行、签字卡与重发（M4→M6）：挂行→授权→排卡的顺序与记账。
 
-外部行为：行建好、授权成功才排签字卡（卡上才有深链）；行字段一次写齐（应签人按
-user_id）；快照为空时按档案现取并补快照；账号没解析时不建行不发卡、不算失败；
-建行失败业务码计次、用尽标档案异常；传输类熔断不计次；重复调度不重复排卡；
-上岗证段兜底开点并给部门经理排队卡。
+M6 一人一行：人员档案行由中转表同步步建好（测试里直接预建），建签字行的调度步
+只把签字点「挂」到那一行上（不再逐点建行/查重复用），然后授权、排卡。外部行为：
+挂行＋授权成功才排签字卡（卡上才有深链）；账号没解析时不挂行不发卡、不算失败；
+授权失败按授权的记账走（见 test_sign_access）；重复调度不重复排卡；
+上岗证段兜底开点并给部门经理排上岗证卡。
 """
 
 from __future__ import annotations
@@ -24,15 +25,13 @@ from app.modules.safety.constants import (
     SIGN_ROLE_MANAGER,
     SIGN_ROW_PENDING,
     SIGN_VOIDED,
-    Issue,
 )
 from app.modules.safety.feishu.bitable_client import BitableClient
-from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.models import SignRecord
 from app.modules.safety.service import sign_flow
 from app.modules.safety.service.base_access import setup_access
 from app.modules.safety.service.change_log import Operator
-from app.modules.safety.service.config import load_settings
+from app.modules.safety.service.config import SafetySettings, load_settings
 from app.modules.safety.service.transit_sync import SessionFactory
 from tests.modules.safety.conftest import make_test_user
 from tests.modules.safety.fake_bitable import FakeBitable
@@ -41,22 +40,6 @@ from tests.modules.safety.test_card_sender import deliveries as list_deliveries
 
 OPERATOR = Operator.from_user(make_test_user())
 USER = make_test_user()
-
-
-class _FailingCreate:
-    """包住真客户端：只换掉「单条建行」的行为。"""
-
-    def __init__(self, inner: BitableClient, behavior: str) -> None:
-        self._inner = inner
-        self._behavior = behavior
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
-
-    async def create_record(self, *args: Any, **kwargs: Any) -> str:
-        if self._behavior == "rejected":
-            raise FeishuError("签字表建行", 1254290, "field validation failed")
-        raise FeishuError("签字表建行", None, "connection reset")
 
 
 async def _sign_scene(
@@ -69,8 +52,8 @@ async def _sign_scene(
     employee_account: str | None = "u_emp",
     trainer_account: str | None = "u_trainer",
     manager_account: str | None = "u_manager",
-) -> Any:
-    """授权方案就绪＋档案带着三级培训师与部门经理账号＋公司级两个签字点已开。"""
+) -> tuple[FakeBitable, BitableClient, Any]:
+    """授权方案就绪＋档案带着三级培训师与部门经理账号＋人员档案行已建＋公司级两个签字点已开。"""
     fake = FakeBitable()
     client = await bootstrapped(db_session, fake)
     await setup_access(db_session, client, operator=OPERATOR)
@@ -89,7 +72,37 @@ async def _sign_scene(
             "department_manager_name": "王经理",
         },
     )
+    settings = await load_settings(db_session)
+    created = await client.batch_create_records(
+        settings.bitable_app_token,
+        settings.bitable_table_ids["person"],
+        [{"档案编号": archive.archive_no, "姓名": "张三"}],
+    )
+    archive.transit_progress_record_id = str(created[0]["record_id"])
+    await db_session.flush()
     return fake, client, archive
+
+
+async def _open_level_points(
+    shared_session_factory: SessionFactory, archive: Any, level: str = "company"
+) -> None:
+    """开本级两个签字点（等价 begin_signing 的开点部分，不动状态）。"""
+    async with shared_session_factory() as db:
+        archived = await repository.get_archive(db, archive.id)
+        assert archived is not None
+        row = next(
+            r
+            for r in await repository.list_level_progress(db, archive.id)
+            if r.level_code == level
+        )
+        await sign_flow.begin_signing(
+            db,
+            archive=archived,
+            row=row,
+            levels=await repository.list_level_progress(db, archive.id),
+            at=now_fn(),
+        )
+        await db.commit()
 
 
 async def test_builds_rows_and_queues_cards(
@@ -100,22 +113,10 @@ async def test_builds_rows_and_queues_cards(
     fake, client, archive = await _sign_scene(
         db_session, shared_session_factory, archive_factory, tag="ok"
     )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
+    await _open_level_points(shared_session_factory, archive)
     settings = await load_settings(db_session)
+    person_row = archive.transit_progress_record_id or ""
+    person_table = settings.bitable_table_ids["person"]
 
     stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
 
@@ -123,28 +124,24 @@ async def test_builds_rows_and_queues_cards(
     async with shared_session_factory() as db:
         records = await repository.list_sign_records(db, archive.id, level_code="company")
     assert {r.sign_role for r in records} == {"educatee", "educator"}
-    sign_table = settings.bitable_table_ids["sign"]
+    # M6 一人一行：两个签字点共用人员档案表的那一行，行上没有级次/应签人列
     for record in records:
         assert record.status == SIGN_PENDING_SIGN
-        assert record.bitable_record_id is not None
+        assert record.bitable_record_id == person_row
         assert record.granted_at is not None
-        row = fake.tables[sign_table]["records"][record.bitable_record_id]
+        row = fake.tables[person_table]["records"][person_row]
         assert row["档案编号"] == archive.archive_no
         assert row["姓名"] == "张三"
-        assert row["级次"] == "公司级"
-        assert row["应签人"] == [
-            {"id": "u_emp" if record.sign_role == "educatee" else "u_trainer"}
-        ]
     queued = await list_deliveries(shared_session_factory, archive.id)
     sign_cards = [row for row in queued if row.card_type == CARD_SIGN]
     assert len(sign_cards) == 2
     for card in sign_cards:
         assert card.audience in ("employee", "company_trainer")
         payload = card.payload or {}
-        assert payload["record_id"]
+        assert payload["record_id"] == person_row  # 深链到人员档案行
         assert payload["level_code"] == "company"
 
-    # 再跑一轮：不重复建行、不重复排卡
+    # 再跑一轮：不重复挂行、不重复排卡
     stats_again = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
     assert (stats_again.rows_built, stats_again.cards_queued) == (0, 0)
     queued_again = await list_deliveries(shared_session_factory, archive.id)
@@ -190,27 +187,14 @@ async def test_missing_account_skips_without_failure(
     fake, client, archive = await _sign_scene(
         db_session, shared_session_factory, archive_factory, tag="noacc", trainer_account=None
     )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
+    await _open_level_points(shared_session_factory, archive)
     settings = await load_settings(db_session)
 
     stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
 
-    # 员工行照常建；培训师账号没解析——不建行、不发卡、也不算失败
+    # 员工点照常挂行排卡；培训师账号没解析——不挂行、不发卡、也不算失败
     assert stats.rows_built == 1
+    assert stats.cards_queued == 1
     assert stats.failed == 0
     async with shared_session_factory() as db:
         records = await repository.list_sign_records(db, archive.id, level_code="company")
@@ -221,84 +205,35 @@ async def test_missing_account_skips_without_failure(
     assert len([card for card in queued if card.card_type == CARD_SIGN]) == 1
 
 
-async def test_build_failure_exhausts_and_flags(
+async def test_row_attachment_skips_until_the_person_row_exists(
     db_session: AsyncSession,
     shared_session_factory: SessionFactory,
     archive_factory: Any,
 ) -> None:
+    """人员档案行还没同步（transit 步负责建）：签字点不挂行也不算失败，下一轮再看。"""
     fake, client, archive = await _sign_scene(
-        db_session, shared_session_factory, archive_factory, tag="fail"
+        db_session, shared_session_factory, archive_factory, tag="norow"
     )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
+    archive.transit_progress_record_id = None  # 行还没建
+    await _open_level_points(shared_session_factory, archive)
     settings = await load_settings(db_session)
-    failing: Any = _FailingCreate(client, "rejected")
 
-    for _ in range(sign_flow.SIGN_MAX_ATTEMPTS):
-        stats = await sign_flow.build_sign_rows(shared_session_factory, failing, settings)
-    assert stats.exhausted >= 1
+    stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
+
+    assert (stats.rows_built, stats.cards_queued, stats.failed) == (0, 0, 0)
     async with shared_session_factory() as db:
         records = await repository.list_sign_records(db, archive.id, level_code="company")
-        assert all(r.attempts == sign_flow.SIGN_MAX_ATTEMPTS for r in records)
-        assert all(r.error is not None for r in records)
-        refreshed = await repository.get_archive(db, archive.id)
-        assert refreshed is not None
-        # 同 code 组只留一条标记（M2 口径），指向其中一个失败点
-        assert any(
-            issue.get("code") == Issue.SIGN_ROW_NOT_BUILT.value
-            for issue in (refreshed.issues or [])
-        )
+    assert all(r.bitable_record_id is None for r in records)
 
-
-async def test_transport_failure_does_not_burn_attempts(
-    db_session: AsyncSession,
-    shared_session_factory: SessionFactory,
-    archive_factory: Any,
-) -> None:
-    fake, client, archive = await _sign_scene(
-        db_session, shared_session_factory, archive_factory, tag="net"
+    # 行建好之后，下一轮照常挂行、授权、排卡
+    created = await client.batch_create_records(
+        settings.bitable_app_token,
+        settings.bitable_table_ids["person"],
+        [{"档案编号": archive.archive_no, "姓名": "张三"}],
     )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
-    settings = await load_settings(db_session)
-    broken: Any = _FailingCreate(client, "transport")
-
-    stats = await sign_flow.build_sign_rows(shared_session_factory, broken, settings)
-
-    assert stats.breaker_tripped is True
-    assert stats.rows_built == 0
-    async with shared_session_factory() as db:
-        records = await repository.list_sign_records(db, archive.id, level_code="company")
-        assert all(r.attempts == 0 for r in records)
-
-
-
+    archive.transit_progress_record_id = str(created[0]["record_id"])
+    stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
+    assert (stats.rows_built, stats.cards_queued) == (2, 2)
 
 
 # ── 手动重发签字卡 ──
@@ -310,28 +245,14 @@ async def _built_scene(
     archive_factory: Any,
     *,
     tag: str,
-) -> tuple[FakeBitable, BitableClient, Any]:
+) -> tuple[FakeBitable, BitableClient, SafetySettings, Any]:
     fake, client, archive = await _sign_scene(
         db_session, shared_session_factory, archive_factory, tag=tag
     )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
+    await _open_level_points(shared_session_factory, archive)
     settings = await load_settings(db_session)
     await sign_flow.build_sign_rows(shared_session_factory, client, settings)
-    return fake, client, archive
+    return fake, client, settings, archive
 
 
 async def test_resend_queues_the_next_edition(
@@ -340,7 +261,7 @@ async def test_resend_queues_the_next_edition(
     archive_factory: Any,
     db_client: Any,
 ) -> None:
-    _fake, _client, archive = await _built_scene(
+    _fake, _client, _settings, archive = await _built_scene(
         db_session, shared_session_factory, archive_factory, tag="resend"
     )
     async with shared_session_factory() as db:
@@ -382,7 +303,7 @@ async def test_resend_rejects_pending_captured_and_archived(
     archive_factory: Any,
     db_client: Any,
 ) -> None:
-    _fake, _client, archive = await _built_scene(
+    _fake, _client, _settings, archive = await _built_scene(
         db_session, shared_session_factory, archive_factory, tag="rej"
     )
     async with shared_session_factory() as db:
@@ -436,7 +357,7 @@ async def test_push_off_grants_nothing_and_queues_no_card(
     shared_session_factory: SessionFactory,
     archive_factory: Any,
 ) -> None:
-    """推送开关＝产生外部效果的总开关：关着时建行照做，但不授权、不排卡。"""
+    """推送开关＝产生外部效果的总开关：关着时挂行照做，但不授权、不排卡。"""
     fake, client, archive = await _sign_scene(
         db_session, shared_session_factory, archive_factory, tag="pushoff"
     )
@@ -461,201 +382,15 @@ async def test_push_off_grants_nothing_and_queues_no_card(
 
     stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
 
-    assert stats.rows_built == 2  # 建行照做（写中转表不受推送开关约束）
+    assert stats.rows_built == 2  # 挂行照做（写中转表不受推送开关约束）
     assert stats.cards_queued == 0  # 不排卡
     async with shared_session_factory() as db:
         records = {r.sign_role: r for r in await repository.list_sign_records(db, archive.id, level_code="company")}
     cards = await list_deliveries(shared_session_factory, archive.id)
     for record in records.values():
-        assert record.bitable_record_id is not None  # 行建了
+        assert record.bitable_record_id is not None  # 行挂上了
         assert record.granted_at is None  # 没授权
     assert not [card for card in cards if card.card_type == CARD_SIGN]
-
-
-async def test_a_lost_create_response_adopts_the_existing_row(
-    db_session: AsyncSession,
-    shared_session_factory: SessionFactory,
-    archive_factory: Any,
-) -> None:
-    """建行请求发出但响应丢了：重试前按（档案、级次、签字点）查到已有行，复用不重建。"""
-    fake, client, archive = await _sign_scene(
-        db_session, shared_session_factory, archive_factory, tag="adopt"
-    )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
-    settings = await load_settings(db_session)
-    sign_table = settings.bitable_table_ids["sign"]
-    # 模拟上次请求已成功、响应丢失：行已经在签字表里，平台记录还不知道 record_id
-    fake.tables[sign_table]["records"]["rec_lost"] = {
-        "档案编号": archive.archive_no,
-        "姓名": "张三",
-        "级次": "公司级",
-        "签字点": "受教育人",
-        "应签人": [{"id": "u_emp"}],
-    }
-
-    stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
-
-    assert fake.calls("create_record") == 1  # 只真建了教育人那一行
-    assert (stats.rows_built, stats.cards_queued) == (2, 2)  # 复用的行也算「建好」
-    async with shared_session_factory() as db:
-        records = {
-            r.sign_role: r
-            for r in await repository.list_sign_records(db, archive.id, level_code="company")
-        }
-    assert records["educatee"].bitable_record_id == "rec_lost"  # 复用已有行
-    assert records["educatee"].status == SIGN_PENDING_SIGN
-    assert records["educatee"].granted_at is not None
-    assert fake.tables[sign_table]["records"].get("rec_lost") is not None  # 没有第二行
-
-
-async def test_adopt_scans_past_the_first_page_and_matches_the_signer(
-    db_session: AsyncSession,
-    shared_session_factory: SessionFactory,
-    archive_factory: Any,
-) -> None:
-    """建行查重翻页取全＋核对应签人：目标行在第二页也能认领；应签人不符的行不复用（M5 整改 #5）。"""
-    fake, client, archive = await _sign_scene(
-        db_session, shared_session_factory, archive_factory, tag="adoptpage"
-    )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
-    settings = await load_settings(db_session)
-    sign_table = settings.bitable_table_ids["sign"]
-    # 101 行同（档案、级次、签字点）但应签人是别人的行——旧行删行失败留下的残迹；
-    # 目标行（应签人相符）插在最后，落在第二页
-    for n in range(101):
-        fake.tables[sign_table]["records"][f"rec_wrong_{n}"] = {
-            "档案编号": archive.archive_no,
-            "姓名": "张三",
-            "级次": "公司级",
-            "签字点": "受教育人",
-            "应签人": [{"id": "u_other"}],
-        }
-    fake.tables[sign_table]["records"]["rec_target"] = {
-        "档案编号": archive.archive_no,
-        "姓名": "张三",
-        "级次": "公司级",
-        "签字点": "受教育人",
-        "应签人": [{"id": "u_emp"}],
-    }
-
-    stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
-
-    assert fake.calls("search") >= 2  # 翻页取全，没有停在第一页
-    assert fake.calls("create_record") == 1  # 只真建了教育人那一行
-    assert (stats.rows_built, stats.cards_queued) == (2, 2)
-    async with shared_session_factory() as db:
-        records = {
-            r.sign_role: r
-            for r in await repository.list_sign_records(db, archive.id, level_code="company")
-        }
-    assert records["educatee"].bitable_record_id == "rec_target"  # 认领的是应签人相符的那行
-
-
-async def test_a_row_with_a_different_signer_is_not_adopted(
-    db_session: AsyncSession,
-    shared_session_factory: SessionFactory,
-    archive_factory: Any,
-) -> None:
-    """旧行应签人不符：不复用，正常建新行（M5 整改 #5）。"""
-    fake, client, archive = await _sign_scene(
-        db_session, shared_session_factory, archive_factory, tag="adoptwrong"
-    )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
-    settings = await load_settings(db_session)
-    sign_table = settings.bitable_table_ids["sign"]
-    fake.tables[sign_table]["records"]["rec_old_mgr"] = {
-        "档案编号": archive.archive_no,
-        "姓名": "张三",
-        "级次": "公司级",
-        "签字点": "受教育人",
-        "应签人": [{"id": "u_former"}],  # 旧经理删行失败留下的行
-    }
-
-    stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
-
-    assert fake.calls("create_record") == 2  # 两行都真建了，旧行没被认领
-    assert (stats.rows_built, stats.cards_queued) == (2, 2)
-    async with shared_session_factory() as db:
-        records = {
-            r.sign_role: r
-            for r in await repository.list_sign_records(db, archive.id, level_code="company")
-        }
-    assert records["educatee"].bitable_record_id != "rec_old_mgr"
-    assert records["educatee"].bitable_record_id in fake.tables[sign_table]["records"]
-
-
-async def test_a_failed_lookup_still_builds(
-    db_session: AsyncSession,
-    shared_session_factory: SessionFactory,
-    archive_factory: Any,
-) -> None:
-    """建行查重失败：按「无已有行」处理，正常建行（M5 整改 #5）。"""
-    fake, client, archive = await _sign_scene(
-        db_session, shared_session_factory, archive_factory, tag="adoptfail"
-    )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
-    settings = await load_settings(db_session)
-    fake.fail_next("search", 1254290, times=5)
-
-    stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
-
-    assert (stats.rows_built, stats.cards_queued) == (2, 2)
 
 
 async def test_voided_rows_do_not_enter_the_build_batch(
@@ -663,26 +398,12 @@ async def test_voided_rows_do_not_enter_the_build_batch(
     shared_session_factory: SessionFactory,
     archive_factory: Any,
 ) -> None:
-    """作废行不进建行批次：换人留下的旧行（已建行、没授权过）不再被授权、排卡（M5 整改 #1 连带缺陷）。"""
+    """作废记录不进挂行批次：换人留下的旧点（已挂行、没授权过）不再被授权、排卡（M5 整改 #1 连带缺陷）。"""
     fake, client, archive = await _sign_scene(
         db_session, shared_session_factory, archive_factory, tag="voidbuild"
     )
-    async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
-        await db.commit()
-    # 第一轮：推送关着建行——行建好、但没授权没排卡
+    await _open_level_points(shared_session_factory, archive)
+    # 第一轮：推送关着挂行——行挂上、但没授权没排卡
     await repository.upsert_raw_settings(db_session, {"push.enabled": ""})
     settings = await load_settings(db_session)
     stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
@@ -694,7 +415,7 @@ async def test_voided_rows_do_not_enter_the_build_batch(
         }
         records["educatee"].status = SIGN_VOIDED  # 模拟换人作废：行还在飞书、没授权过
         await db.commit()
-    # 开推送再跑：作废行不该被授权、更不该领走签字卡
+    # 开推送再跑：作废记录不该被授权、更不该领走签字卡
     await repository.upsert_raw_settings(db_session, {"push.enabled": "true"})
     settings = await load_settings(db_session)
     stats = await sign_flow.build_sign_rows(shared_session_factory, client, settings)
@@ -709,9 +430,9 @@ async def test_voided_rows_do_not_enter_the_build_batch(
             if card.card_type == CARD_SIGN
         ]
     assert certs["educatee"].status == SIGN_VOIDED
-    assert certs["educatee"].granted_at is None  # 作废行没被授权
-    assert certs["educator"].granted_at is not None  # 活行照常授权
-    assert len(cards) == 1  # 只有教育人的卡；作废行没有领走版次
+    assert certs["educatee"].granted_at is None  # 作废记录没被授权
+    assert certs["educator"].granted_at is not None  # 活记录照常授权
+    assert len(cards) == 1  # 只有教育人的卡；作废记录没有领走版次
     assert (certs["educator"].card_edition or 0) == 1
 
 
@@ -720,24 +441,12 @@ async def test_orphaned_pending_rows_do_not_fill_the_build_batch(
     shared_session_factory: SessionFactory,
     archive_factory: Any,
 ) -> None:
-    """指向已删（或不存在）档案的「待建行」记录不进建行批次（开发库 24 条孤儿的教训）。"""
+    """指向已删（或不存在）档案的「待建行」记录不进批次（开发库 24 条孤儿的教训）。"""
     fake, client, archive = await _sign_scene(
         db_session, shared_session_factory, archive_factory, tag="orphan"
     )
+    await _open_level_points(shared_session_factory, archive)
     async with shared_session_factory() as db:
-        archived = await repository.get_archive(db, archive.id)
-        assert archived is not None
-        await sign_flow.begin_signing(
-            db,
-            archive=archived,
-            row=next(
-                r
-                for r in await repository.list_level_progress(db, archive.id)
-                if r.level_code == "company"
-            ),
-            levels=await repository.list_level_progress(db, archive.id),
-            at=now_fn(),
-        )
         db.add(
             SignRecord(
                 archive_id=uuid.uuid4(),  # 指向不存在的档案
