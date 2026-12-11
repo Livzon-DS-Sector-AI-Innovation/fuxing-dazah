@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { cookies } from 'next/headers'
+import type { NotificationLog, NotificationLogDeleteResult } from '@/types/hr'
 import { fetchHrApi } from './_helpers'
 import { API_BASE } from './_utils'
 
@@ -82,12 +83,43 @@ export async function sendReminderTest(payload: {
 
 // ─── 通知记录 ───
 
-export async function fetchNotificationLogs(params?: { page_size?: number }): Promise<{ data: unknown[] }> {
+export async function fetchNotificationLogs(params?: { page_size?: number }): Promise<{ data: NotificationLog[] }> {
   const pageSize = params?.page_size || 100
   return fetchHrApi(`/hr/notification-logs?page_size=${pageSize}`, { errorMessage: '获取通知记录失败' })
 }
 
+export async function deleteNotificationLog(id: string): Promise<NotificationLogDeleteResult> {
+  try {
+    const res = await fetchHrApi<{ message?: string }>(`/hr/notification-logs/${id}`, {
+      method: 'DELETE',
+      errorMessage: '删除失败',
+    })
+    revalidatePath('/hr/notifications')
+    return { ok: true, message: res.message || '已删除' }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
+}
+
+export async function deleteNotificationLogs(ids: string[]): Promise<NotificationLogDeleteResult> {
+  try {
+    const res = await fetchHrApi<{ message?: string }>('/hr/notification-logs/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+      errorMessage: '删除失败',
+    })
+    revalidatePath('/hr/notifications')
+    return { ok: true, message: res.message || '已删除' }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
+}
+
 // ─── 用户多部门访问授权 ───
+// 这几个写操作统一结构化返回：重复授权之类的业务校验在后端是 400，Server Action 里直接抛，
+// 错误消息会被生产构建脱敏成英文，页面上就提示不出原因
+
+type DeptAccessResult<T> = { ok: true; data: T } | { ok: false; error: string }
 
 export async function fetchTrainingAdmins(): Promise<{ data: unknown[] }> {
   return fetchHrApi('/hr/training-admins', { errorMessage: '加载培训管理员列表失败' })
@@ -103,21 +135,50 @@ export async function fetchUserDeptAccess(params?: { page?: number; page_size?: 
   return fetchHrApi(`/hr/user-department-access?page=${page}&page_size=${pageSize}`, { errorMessage: '加载访问授权失败' })
 }
 
-export async function createUserDeptAccess(data: { user_id: string; department: string }): Promise<{ message: string }> {
-  const res = await fetchHrApi('/hr/user-department-access', {
-    method: 'POST',
-    body: JSON.stringify(data),
-    errorMessage: '添加授权失败',
-  })
-  revalidatePath('/hr/settings')
-  return res
+// scopes = 可管理内容；不传或空数组 = 全部内容
+export async function createUserDeptAccess(data: {
+  user_id: string
+  department: string
+  scopes?: string[]
+}): Promise<DeptAccessResult<null>> {
+  try {
+    await fetchHrApi('/hr/user-department-access', {
+      method: 'POST',
+      body: JSON.stringify(data),
+      errorMessage: '添加授权失败',
+    })
+    revalidatePath('/hr/settings')
+    return { ok: true, data: null }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '添加授权失败' }
+  }
 }
 
-export async function deleteUserDeptAccess(id: string): Promise<{ message: string }> {
-  const res = await fetchHrApi(`/hr/user-department-access/${id}`, {
-    method: 'DELETE',
-    errorMessage: '移除授权失败',
-  })
-  revalidatePath('/hr/settings')
-  return res
+export async function updateUserDeptAccessScopes(
+  id: string,
+  scopes: string[],
+): Promise<DeptAccessResult<{ id: string; scopes: string[] }>> {
+  try {
+    const res = await fetchHrApi(`/hr/user-department-access/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ scopes }),
+      errorMessage: '保存可管理内容失败',
+    })
+    return { ok: true, data: res.data }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '保存可管理内容失败' }
+  }
+}
+
+export async function deleteUserDeptAccess(id: string): Promise<DeptAccessResult<null>> {
+  try {
+    await fetchHrApi(`/hr/user-department-access/${id}`, {
+      method: 'DELETE',
+      errorMessage: '移除授权失败',
+    })
+    revalidatePath('/hr/settings')
+    return { ok: true, data: null }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '移除授权失败' }
+  }
 }

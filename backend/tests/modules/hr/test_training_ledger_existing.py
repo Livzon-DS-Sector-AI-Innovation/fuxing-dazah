@@ -14,7 +14,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.api.training_ledgers import check_existing_training_ledgers
-from app.modules.hr.deps import HrAccessContext, _resource_for_path
+from app.modules.hr.deps import HrAccessContext, _resources_for_path
 
 _TAG = uuid4().hex[:8].upper()
 
@@ -155,4 +155,4 @@ def test_check_existing_maps_to_training_read_permission() -> None:
     matched = next(val for pat, val in _HR_PATH_PERMISSIONS if re.search(pat, path))
     assert isinstance(matched, dict)
     assert matched.get("GET") == "hr:training:read"
-    assert _resource_for_path(path, "GET") == "training"
+    assert _resources_for_path(path, "GET") == ("training",)

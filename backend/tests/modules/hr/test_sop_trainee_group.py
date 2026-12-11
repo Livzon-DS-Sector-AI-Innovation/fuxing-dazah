@@ -57,28 +57,36 @@ def _notif_input(**kw: Any) -> TrainingNotificationInput:
 class TestTraineeTextUnit:
     def test_notification_default_all_members(self) -> None:
         """缺省群体词=全体成员，病产假附注保留（培训通知页等既有入口行为不变）。"""
-        from app.modules.hr.notification_document_generator import _compute_trainee_text
+        from app.modules.hr.service.notification_document_generator import (
+            _compute_trainee_text,
+        )
         assert _compute_trainee_text(_notif_input()) == (
             "「甲部门」全体成员（2人）（病假1人、产假2人除外）"
         )
 
     def test_notification_master_group(self) -> None:
         """总表材料：全体成员及相关一级培训师。"""
-        from app.modules.hr.notification_document_generator import _compute_trainee_text
+        from app.modules.hr.service.notification_document_generator import (
+            _compute_trainee_text,
+        )
         assert _compute_trainee_text(_notif_input(trainee_group="全体成员及相关一级培训师")) == (
             "「甲部门」全体成员及相关一级培训师（2人）（病假1人、产假2人除外）"
         )
 
     def test_notification_labeled_group_omits_leave_note(self) -> None:
         """标签选人：群体词=标签名，附注省略。"""
-        from app.modules.hr.notification_document_generator import _compute_trainee_text
+        from app.modules.hr.service.notification_document_generator import (
+            _compute_trainee_text,
+        )
         data = _notif_input(trainee_group="班组长", omit_leave_note=True)
         assert _compute_trainee_text(data) == "「甲部门」班组长（2人）"
 
     def test_signin_same_rules(self) -> None:
         """签到表培训对象与通知同口径：缺省写全体成员并带病产假附注，标签选人时只写标签群体。"""
         from app.modules.hr.schemas import TrainingSignInSheetInput
-        from app.modules.hr.signin_document_generator import _compute_trainee_text
+        from app.modules.hr.service.signin_document_generator import (
+            _compute_trainee_text,
+        )
 
         base: dict[str, Any] = dict(training_date=date(2026, 1, 1), department="甲部门", topic="内容")
         default = TrainingSignInSheetInput(**base, sick_count=1, maternity_count=2)
@@ -88,11 +96,11 @@ class TestTraineeTextUnit:
 
     async def test_evaluation_and_qa_record_group(self) -> None:
         """评估表/问答实操记录表与同套材料同口径。"""
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
-        from app.modules.hr.qa_record_generator import generate_qa_record
+        from app.modules.hr.service.qa_record_generator import generate_qa_record
 
         ev = generate_training_evaluation(TrainingEvaluationInput(
             subject="主题", department="甲部门", trainee_names=["张三"],

@@ -6,7 +6,7 @@
 import logging
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -111,12 +111,88 @@ async def sync_now(
     return success_response(data=stats, message="同步完成")
 
 
+class TrainingRosterFilterParams:
+    """培训人员名单列表 / 导出共用的列头筛选 Query 参数（类依赖注入）。
+
+    两个端点共用同一依赖，导出与列表天然同口径（下载的名单 = 列表当前筛选结果）。
+    精确匹配项的取值来源是 /training-roster/filter-options；字段名与
+    roster_filters.ROSTER_*_FILTER_FIELDS 对齐。
+    注：不用 Pydantic 查询参数模型——FastAPI 0.136 下与其他内联 Query 参数共存时
+    会静默失效（与员工档案的 EmployeeFieldFilterParams 同样的取舍），类依赖无此问题。
+    """
+
+    def __init__(
+        self,
+        actual_department: str | None = Query(None, description="实际部门（精确）"),
+        team: str | None = Query(None, description="班组（精确）"),
+        position: str | None = Query(None, description="职位（精确）"),
+        duty: str | None = Query(None, description="职务（精确）"),
+        report_level: str | None = Query(None, description="报表用职级（精确）"),
+        job_category: str | None = Query(None, description="岗位类别（精确）"),
+        variety: str | None = Query(None, description="品种（精确）"),
+        concurrent_variety: str | None = Query(None, description="兼任品种（精确）"),
+        education: str | None = Query(None, description="学历（精确）"),
+        status_category: str | None = Query(None, description="用工性质（精确）"),
+        work_status: str | None = Query(None, description="员工状态（精确）"),
+        certificates: str | None = Query(None, description="证书（精确）"),
+        qualification: str | None = Query(None, description="资格（包含这一项）"),
+        training_id: str | None = Query(None, description="培训编号（精确）"),
+        dept_head_trainer: str | None = Query(None, description="部门负责人/一级培训师（精确）"),
+        safety_training_score: str | None = Query(None, description="入职安全培训成绩（精确）"),
+        graduation_date_after: date | None = Query(None, description="毕业时间起（含）"),
+        graduation_date_before: date | None = Query(None, description="毕业时间止（含）"),
+        hire_date_after: date | None = Query(None, description="入职日期起（含）"),
+        hire_date_before: date | None = Query(None, description="入职日期止（含）"),
+        departure_date_after: date | None = Query(None, description="离职时间起（含）"),
+        departure_date_before: date | None = Query(None, description="离职时间止（含）"),
+        safety_training_date_after: date | None = Query(None, description="入职安全培训日期起（含）"),
+        safety_training_date_before: date | None = Query(None, description="入职安全培训日期止（含）"),
+        culture_training_date_after: date | None = Query(None, description="企业文化培训日期起（含）"),
+        culture_training_date_before: date | None = Query(None, description="企业文化培训日期止（含）"),
+        gmp_training_date_after: date | None = Query(None, description="GMP基础培训时间起（含）"),
+        gmp_training_date_before: date | None = Query(None, description="GMP基础培训时间止（含）"),
+    ):
+        self.actual_department = actual_department
+        self.team = team
+        self.position = position
+        self.duty = duty
+        self.report_level = report_level
+        self.job_category = job_category
+        self.variety = variety
+        self.concurrent_variety = concurrent_variety
+        self.education = education
+        self.status_category = status_category
+        self.work_status = work_status
+        self.certificates = certificates
+        self.qualification = qualification
+        self.training_id = training_id
+        self.dept_head_trainer = dept_head_trainer
+        self.safety_training_score = safety_training_score
+        self.graduation_date_after = graduation_date_after
+        self.graduation_date_before = graduation_date_before
+        self.hire_date_after = hire_date_after
+        self.hire_date_before = hire_date_before
+        self.departure_date_after = departure_date_after
+        self.departure_date_before = departure_date_before
+        self.safety_training_date_after = safety_training_date_after
+        self.safety_training_date_before = safety_training_date_before
+        self.culture_training_date_after = culture_training_date_after
+        self.culture_training_date_before = culture_training_date_before
+        self.gmp_training_date_after = gmp_training_date_after
+        self.gmp_training_date_before = gmp_training_date_before
+
+    def to_filters(self) -> dict[str, str | date]:
+        """非空的筛选值：键 = 名单行字段名（日期区间为 <字段>_after / <字段>_before）。"""
+        return {key: value for key, value in vars(self).items() if value}
+
+
 @router.get("/training-roster", summary="培训专用脱敏名单（仅白名单字段，敏感信息不出库）")
 async def get_training_roster(
     department: str | None = None,
     keyword: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    field_filters: TrainingRosterFilterParams = Depends(),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     _ctx: HrAccessContext = Depends(require_hr_basic),
@@ -128,6 +204,7 @@ async def get_training_roster(
     scoped_departments 供前端收敛部门页签（null=不受限），follow_fields 为
     已设为跟随档案的字段、followable_fields 为可跟随的字段范围，行上的
     follow_mode 为按人例外（编辑弹窗据此判定哪些字段置只读）。
+    field_filters 是列头筛选，与部门 / 关键词取「并且」。
     """
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
@@ -136,6 +213,7 @@ async def get_training_roster(
         department=department, keyword=keyword,
         page=max(page, 1), page_size=min(max(page_size, 1), _ROSTER_PAGE_SIZE_CAP),
         scoped_departments=scoped, follow_cfg=follow_cfg,
+        filters=field_filters.to_filters(),
     )
     return success_response(data=rows, meta={
         "total": total, "page": page, "page_size": page_size,
@@ -149,11 +227,12 @@ async def get_training_roster(
 async def export_training_roster(
     department: str | None = None,
     keyword: str | None = None,
+    field_filters: TrainingRosterFilterParams = Depends(),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     _ctx: HrAccessContext = Depends(require_hr_basic),
 ) -> StreamingResponse:
-    """导出当前筛选范围的全量名单（数据范围与列表接口一致）。"""
+    """导出当前筛选范围的全量名单（数据范围与列表接口一致，列头筛选与列表同口径）。"""
     from io import BytesIO
     from urllib.parse import quote
 
@@ -174,6 +253,7 @@ async def export_training_roster(
         department=department, keyword=keyword,
         page=1, page_size=1_000_000,  # 导出全量，不受列表分页上限约束
         scoped_departments=scoped,
+        filters=field_filters.to_filters(),
     )
 
     # 列 = 白名单列 + 「报表用职级」（紧跟「职务」列，与前端列序一致）；
@@ -224,7 +304,9 @@ async def get_training_roster_departments(
     """培训管理里「选部门带人」的下拉选项：培训人员名单上出现过的体现部门。
 
     受训名单按名单的体现部门取人，所以下拉不能取部门表——部门表里的部门名在名单上
-    可能根本没有（新旧组织架构并存），选了带不出人。数据范围与名单页一致。
+    可能根本没有（新旧组织架构并存），选了带不出人。受限时只列数据范围内（本部门 +
+    部门授权）的体现部门本身，与名单页「体现部门或实际部门」的展示口径不同：下游
+    下载 / 写入都按部门名校验范围，列范围外的部门会能选不能下（2026-12-10 用户口径）。
     """
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     departments = await EmployeeSyncService(session).training_roster_departments(
@@ -233,6 +315,43 @@ async def get_training_roster_departments(
     return success_response(data=departments, meta={
         "scoped_departments": sorted(scoped) if scoped is not None else None,
     })
+
+
+# 同样必须注册在 PUT /training-roster/{employee_number} 之前（否则 "filter-options" 被当成工号）
+@router.get("/training-roster/filter-options", summary="培训人员名单筛选选项（各列现有取值聚合）")
+async def get_training_roster_filter_options(
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+    _ctx: HrAccessContext = Depends(require_hr_basic),
+) -> JSONResponse:
+    """名单页列头筛选的下拉选项：各可筛选列在名单上出现过的取值（跟随数据变化）。
+
+    数据范围与名单列表一致（体现部门或实际部门在授权范围内的行），不设权限码——
+    能看名单的人就能取，与名单列表同一个口径。
+    """
+    scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
+    options = await EmployeeSyncService(session).training_roster_filter_options(
+        scoped_departments=scoped,
+    )
+    return success_response(data=options)
+
+
+# 同样必须注册在 PUT /training-roster/{employee_number} 之前（否则 "edit-options" 被当成工号）
+@router.get("/training-roster/edit-options", summary="编辑名单用的部门 / 职位 / 品种选项（全量，不按数据范围过滤）")
+async def get_training_roster_edit_options(
+    session: AsyncSession = Depends(get_db),
+    _ctx: HrAccessContext = Depends(require_hr_access("hr:training:manage")),
+) -> JSONResponse:
+    """名单编辑弹窗里「体现部门 / 实际部门 / 职位 / 品种 / 兼任品种」的选项，谁能编辑名单谁就能取。
+
+    全量、不按数据范围过滤：数据范围只管培训管理员能改谁，不管能改成什么——
+    体现部门可以改成任何部门。不走部门表 / 职位表自己的接口：那两个按范围收敛，
+    并且要组织架构、职位读权限，纯培训角色调不通，编辑弹窗的部门下拉就是空的。
+    品种 / 兼任品种共用一份选项 = 名单上出现过的值（「——」也是其中一项，表示没有品种）。
+    """
+    return success_response(
+        data=await EmployeeSyncService(session).training_roster_edit_options(),
+    )
 
 
 # 跟随规则路由必须注册在 PUT /training-roster/{employee_number} 之前：
@@ -342,7 +461,12 @@ async def update_training_roster(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     _ctx: HrAccessContext = Depends(require_hr_access("hr:training:manage")),
 ) -> JSONResponse:
-    """编辑名单条目（编辑结果不被员工档案同步覆盖；受限用户仅可编辑授权部门）。"""
+    """编辑名单条目（编辑结果不被员工档案同步覆盖）。
+
+    数据范围受限的培训管理员：仅可编辑授权部门的人员，可以把 TA 的体现部门改成任何部门；
+    工号谁都改不了。姓名、实际部门恒跟随员工档案（2026-12-10 用户口径），对谁都不可改、
+    入参一律忽略——要改去员工档案（同步启用期在源表改）。
+    """
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     data = payload.model_dump(exclude_unset=True)

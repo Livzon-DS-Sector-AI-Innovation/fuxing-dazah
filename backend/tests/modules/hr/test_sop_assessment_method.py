@@ -30,20 +30,20 @@ def _zip_names(content: bytes) -> set[str]:
 class TestEffectiveAssessment:
     def test_explicit_value_wins(self) -> None:
         """登记时显式填写的考核方式优先，不因培训方式是 R 而被默认值覆盖。"""
-        from app.modules.hr.sop_training_routes import _effective_assessment
+        from app.modules.hr.service.sop_training import _effective_assessment
 
         assert _effective_assessment("笔试", "R") == "笔试"
 
     def test_default_by_method(self) -> None:
         """考核方式没填时按培训方式取默认：阅读理解（R）→阅读并理解、理论培训（T）→问答。"""
-        from app.modules.hr.sop_training_routes import _effective_assessment
+        from app.modules.hr.service.sop_training import _effective_assessment
 
         assert _effective_assessment(None, "R") == "阅读并理解"
         assert _effective_assessment(None, "T") == "问答"
 
     def test_no_method_falls_back_to_reading(self) -> None:
         """考核方式与培训方式都为空（历史数据）时回落到阅读并理解。"""
-        from app.modules.hr.sop_training_routes import _effective_assessment
+        from app.modules.hr.service.sop_training import _effective_assessment
 
         assert _effective_assessment(None, None) == "阅读并理解"
 

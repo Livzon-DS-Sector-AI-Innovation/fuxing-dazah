@@ -1,4 +1,4 @@
-"""HR 测试共享工厂（非夹具）：造员工、受限数据范围覆写。
+"""HR 测试共享工厂（非夹具）：造员工、受限数据范围覆写、临时切换权限码。
 
 各测试文件不要重复实现这些工具。随机值统一用 conftest 的 ``_rand``。
 """
@@ -6,7 +6,10 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager
 from datetime import date
+from typing import Any
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +20,15 @@ from app.modules.hr.schemas import EmployeeCreate
 from app.modules.hr.service import EmployeeService
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+
+
+def as_role(perms: set[str]) -> AbstractContextManager[Any]:
+    """把当前用户临时换成只有这些权限码的角色（with 内生效）。"""
+
+    async def _perms(user_id: str, db: object) -> set[str]:
+        return set(perms)
+
+    return patch("app.platform.permission.deps.get_user_permissions", new=_perms)
 
 
 async def make_employee(

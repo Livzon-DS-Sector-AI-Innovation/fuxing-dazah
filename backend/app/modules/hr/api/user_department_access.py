@@ -7,9 +7,13 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.response import paginated_response, success_response
+from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, require_hr_access
-from app.modules.hr.schemas.user_department_access import UserDepartmentAccessCreate
+from app.modules.hr.grant_scopes import grant_scope_catalog
+from app.modules.hr.schemas.user_department_access import (
+    UserDepartmentAccessCreate,
+    UserDepartmentAccessUpdate,
+)
 from app.modules.hr.service.user_department_access import UserDepartmentAccessService
 
 router = APIRouter(tags=["HR-多部门访问控制"])
@@ -33,7 +37,11 @@ async def list_user_dept_access(
     _ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
 ) -> JSONResponse:
     data, total = await UserDepartmentAccessService(session).list_access(page, page_size)
-    return paginated_response(data=data, page=page, page_size=page_size, total=total)
+    # 可管理内容的目录随列表下发：设置页的下拉和列都读这一份，不在前端另抄
+    return success_response(data=data, meta={
+        "page": page, "page_size": page_size, "total": total,
+        "grant_scopes": grant_scope_catalog(),
+    })
 
 
 @router.post("/user-department-access", summary="添加多部门访问授权")
@@ -47,6 +55,23 @@ async def create_user_dept_access(
     except ValueError as e:
         raise HTTPException(400, str(e))
     return success_response(message="授权已添加", status_code=201)
+
+
+@router.put("/user-department-access/{mapping_id}", summary="修改授权的可管理内容")
+async def update_user_dept_access(
+    mapping_id: UUID,
+    payload: UserDepartmentAccessUpdate,
+    session: AsyncSession = Depends(get_db),
+    _ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
+) -> JSONResponse:
+    """只改「可管理内容」：传空 = 恢复成全部内容。要换人或换部门，移除后重新授权。"""
+    try:
+        data = await UserDepartmentAccessService(session).update_scopes(mapping_id, payload)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if data is None:
+        raise HTTPException(404, "授权记录不存在")
+    return success_response(data=data, message="授权已更新")
 
 
 @router.delete("/user-department-access/{mapping_id}", summary="移除多部门访问授权")

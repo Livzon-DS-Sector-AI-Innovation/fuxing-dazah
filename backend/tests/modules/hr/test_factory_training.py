@@ -24,26 +24,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.modules.hr.factory_training_materials import (
-    clean_assessment_method,
-    default_evaluation_stats,
-    face_to_face_range,
-    level1_time_fields,
-)
-from app.modules.hr.factory_training_notify import (
-    build_cascade_card,
-    collect_cascade_tasks,
-    preview_cascade_notify,
-    send_cascade_notify,
-)
-from app.modules.hr.factory_training_service import (
-    apply_extras,
-    clean_trainer_text,
-    compute_level1_roster,
-    resolve_lecturers,
-    split_role_names,
-    split_trainer_names,
-)
 from app.modules.hr.models import (
     AnnualTrainingPlan,
     AnnualTrainingPlanItem,
@@ -52,6 +32,26 @@ from app.modules.hr.models import (
     FactoryTrainingDeptRecord,
     TrainingLedger,
     TrainingRosterProfile,
+)
+from app.modules.hr.service.factory_training import (
+    apply_extras,
+    clean_trainer_text,
+    compute_level1_roster,
+    resolve_lecturers,
+    split_role_names,
+    split_trainer_names,
+)
+from app.modules.hr.service.factory_training_materials import (
+    clean_assessment_method,
+    default_evaluation_stats,
+    face_to_face_range,
+    level1_time_fields,
+)
+from app.modules.hr.service.factory_training_notify import (
+    build_cascade_card,
+    collect_cascade_tasks,
+    preview_cascade_notify,
+    send_cascade_notify,
 )
 
 
@@ -531,7 +531,7 @@ class TestBatchApi:
             # 路由内 Depends(require_hr_access(...)) 的闭包与本次调用实例不同，
             # 用闭包内依赖一致的方式：直接覆盖 require_permission 链上游不可行，
             # 这里覆盖 session 级依赖没有意义——改为断言服务函数本身（纯函数守卫）。
-            from app.modules.hr.factory_training_routes import (
+            from app.modules.hr.service.factory_training import (
                 _ensure_record_in_scope,
             )
             ctx = await _restricted_scope()
@@ -595,14 +595,18 @@ class TestWriteLedgers:
     async def test_write_ledgers_creates_one_row_per_trainee_and_dedups(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """写台账：一人一条（方式=转训、讲师=转训人），重复调用查重跳过。"""
+        """写台账：一人一条（方式取年度计划明细的培训方式、讲师=转训人），重复调用查重跳过。"""
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
         member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
         await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
         subject = f"2026年度安全培训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="自学"
+        )
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id),
         })
         batch_id = res.json()["data"]["id"]
         detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
@@ -634,7 +638,7 @@ class TestWriteLedgers:
             )
         ).scalars().all()
         assert len(ledgers) == 1
-        assert ledgers[0].training_method == "转训"
+        assert ledgers[0].training_method == "自学"  # 方式取年度计划明细，不再写「转训」
         assert ledgers[0].trainer == trainer.name
         assert ledgers[0].training_date == date(2026, 12, 10)
 
@@ -917,15 +921,22 @@ class TestLevel2Materials:
     async def _create_batch_with_level2(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> tuple[str, dict[str, Any], TrainingRosterProfile, TrainingRosterProfile, str]:
-        """建一个带二级记录的批次（发起部门与转训部门都是随机唯一值），返回批次与二级记录。"""
+        """建一个带二级记录的批次（发起部门与转训部门都是随机唯一值），返回批次与二级记录。
+
+        批次挂一条计划明细（培训方式=自学）：二级材料与台账的培训方式跟一级一样取年度计划明细。
+        """
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
         member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
         await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
         subject = f"数据完整性转训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="自学"
+        )
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": subject,
             "initiator_department": d_init, "level1_all_departments": [],
+            "plan_item_id": str(item.id),
         })
         assert res.status_code == 201, res.text
         batch_id = res.json()["data"]["id"]
@@ -981,13 +992,13 @@ class TestLevel2Materials:
             sign_in = _docx_text(zf.read(f"{dept}/培训签到表.docx"))
             evaluation = _docx_text(zf.read(f"{dept}/培训效果评估表.docx"))
 
-        # 通知与评估表带人数；签到表本身列名单，培训对象不重复写人数
+        # 培训对象写「X部门全体员工」（跟一级材料同一写法，不带人数）；签到表本身列名单
         for text, label in ((notification, "通知"), (evaluation, "评估表")):
-            assert f"「{dept}」转训参训人员（1人）" in text, f"{label}的培训对象应写转训参训人员：{text[:200]}"
-        assert f"「{dept}」转训参训人员" in sign_in
+            assert f"{dept}全体员工" in text, f"{label}的培训对象应写部门全体员工：{text[:200]}"
+        assert f"{dept}全体员工" in sign_in
         # 通知：主题/方式/授课人/日期都取批次与登记信息
         assert subject in notification
-        assert "转训" in notification            # 培训方式
+        assert "自学" in notification            # 培训方式跟一级一样取年度计划明细，不再写「转训」
         assert trainer.name in notification      # 授课人=转训人
         # 培训日期=登记的转训日期；材料里的日期统一写 2026.12.10，不再出现 2026-12-10
         assert "2026.12.10" in notification

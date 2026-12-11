@@ -8,7 +8,6 @@ import { DepartmentTrainingPosition, Employee, TrainingCandidate } from '@/types
 import { downloadBase64File } from '@/lib/hr'
 import {
   fetchTrainingCandidates,
-  fetchOnboardingFilterOptionsAction,
   fetchTrainingPositionsByDepartment,
   fetchTrainers,
   downloadPrejobTrainingPlan,
@@ -75,6 +74,9 @@ export default function OnboardingPrejobClient() {
     try {
       const d = await fetchTrainingCandidates({ keyword, year: hireYear, includeCompleted: showCompleted })
       if (seq !== loadSeq.current) return
+      // 年份选项随候选人一起下发（入职年份 ∪ 最近异动年份）：与候选人是同一批人、同一个数据范围。
+      // 以前另调入职台账的筛选选项接口，那个接口要入职台账读权限，纯培训角色拿不到
+      if (d.meta?.years) setHireYears(d.meta.years)
       const list = d.data || []
       // 已选员工不在新名单里（写入台账后被隐藏、或搜索词不匹配）时保留其选项，否则下拉框只能显示原始 id
       const sel = selectedRef.current
@@ -144,11 +146,6 @@ export default function OnboardingPrejobClient() {
     fetchTrainers({ page_size: 200 })
       .then(res => setTrainers((res.data||[]).map((t:any) => ({value:t.name,label:`${t.name}(${t.department})`}))))
       .catch(() => {})
-  }, [])
-
-  // 入职年份候选项（与入职台账页同源聚合）
-  useEffect(() => {
-    fetchOnboardingFilterOptionsAction().then(res => setHireYears(res.years || [])).catch(() => {})
   }, [])
 
   const [sopMethods, setSopMethods] = useState<Record<string, string>>({})

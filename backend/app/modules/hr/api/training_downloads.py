@@ -1,9 +1,8 @@
 """培训资料下载与待培训人员路由：花名册、个人培训登记表、待培训人员列表。"""
 
-from datetime import date
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,10 +10,12 @@ from app.core.database import get_db
 from app.core.response import success_response
 from app.modules.hr.api._deps import get_onboarding_service
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
+from app.modules.hr.service import training_downloads as svc
 from app.modules.hr.service.records import OnboardingRecordService
-from app.modules.hr.training_template_store import render_training_document
 
 router = APIRouter()
+
+_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 @router.get("/roster", summary="下载花名册")
@@ -29,26 +30,10 @@ async def download_roster(
     通知/签到表一致（只认体现部门）。名单里没有性别，按工号回查员工档案补上。
     「备注」列写名单上的员工状态（在岗/产假/病假/事假）。
     """
-    from app.modules.hr.roster_generator import generate_roster_sync
-    from app.modules.hr.training_person import load_export_people
-
-    people, department = await load_export_people(session, hr_scope, department)
-    # 元组形态与 generate_roster_sync 的入参标注一致（list 不变型，需按入参宽度声明）
-    employees: list[tuple[str | None, str | None, str | None, str | None, date | str | None, str | None]] = [
-        (
-            p.name, p.department, p.gender,
-            p.education or "", p.hire_date, p.work_status,
-        )
-        for p in people
-    ]
-    buffer = await render_training_document(
-        session, "roster",
-        lambda tb: generate_roster_sync(employees, department, template_bytes=tb),
-    )
-    filename = f"花名册_{department or '全部'}.docx"
+    buffer, filename = await svc.download_roster(session, hr_scope, department)
     return StreamingResponse(
         iter([buffer.read()]),
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        media_type=_DOCX_MIME,
         headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(filename)}"}
     )
 
@@ -56,47 +41,23 @@ async def download_roster(
 @router.get("/training-registration", summary="下载个人培训登记表")
 async def download_training_registration(
     department: str | None = Query(None),
+    employee_number: str | None = Query(None, description="传了就只下载这个人的一页"),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> StreamingResponse:
-    """按部门下载个人培训登记表，整个部门合并为一个 docx 文件。
+    """下载个人培训登记表（Word）：按部门整包，或只下载某一个人。
 
+    按部门：整个部门合并为一个 docx 文件，每人一页；不选部门下载全部。
+    传 employee_number：只下载名单上这个人的那一页（与 department 互斥）。
     数据源是培训人员名单：人员、体现部门、体现岗位、职称、学历、毕业时间、入职日期都取名单
     （与花名册、培训通知同口径）；性别 / 毕业院校 / 专业名单里没有，按工号回查员工档案补上。
     """
-    from app.modules.hr.training_person import load_export_people
-    from app.modules.hr.training_registration_generator import (
-        generate_training_registration_sync,
+    buffer, filename = await svc.download_training_registration(
+        session, hr_scope, department, employee_number,
     )
-
-    people, department = await load_export_people(session, hr_scope, department)
-    if not people:
-        # 一个人都没有时模板的 {姓名}/{体现部门} 占位符会原样露出来：直接点名，不给一页空模板
-        raise HTTPException(404, f"「{department or '全部'}」在培训人员名单中没有在职人员")
-    records = [
-        {
-            "姓名": p.name or "",
-            "性别": p.gender,
-            "体现部门": p.department or "",
-            "体现岗位": p.position or p.job_category or "未设置",
-            "学历": p.education or "",
-            "毕业院校": p.school or "",
-            "专业": p.major or "",
-            "证书": p.qualification_text,  # 模板这一栏的标题是「职 称」：取名单的职称／职业资格
-            "毕业时间": str(p.graduation_date) if p.graduation_date else "",
-            "入职日期": str(p.hire_date) if p.hire_date else "",
-        }
-        for p in people
-    ]
-
-    buffer = await render_training_document(
-        session, "training_registration",
-        lambda tb: generate_training_registration_sync(records, template_bytes=tb),
-    )
-    filename = f"个人培训登记表_{department or '全部'}.docx"
     return StreamingResponse(
         iter([buffer.read()]),
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        media_type=_DOCX_MIME,
         headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(filename)}"}
     )
 
@@ -117,32 +78,7 @@ async def training_candidates(
     transfers 按生效日期降序，[0] 即最近一次异动。
     毕业院校名单里没有，按工号回查员工档案补上。
     """
-    candidates, transfer_map = await service.list_training_candidates(
-        hr_scope=hr_scope,
-        keyword=keyword,
-        year=year,
-        include_completed=include_completed,
+    data, meta = await svc.training_candidates(
+        service, hr_scope, keyword, year, include_completed,
     )
-    # 来源标签与入职台账列表同口径：按工号取入职台账记录的 source
-    sources = await service.ledger_sources(
-        [p.employee_number for p, _ in candidates if p.employee_number]
-    )
-    return success_response(data=[
-        {
-            # 旧入口按员工档案主键导出，保留；档案里查不到时退回工号
-            "id": str(p.id) if p.id else p.employee_number,
-            "employee_number": p.employee_number,
-            "name": p.name,
-            "department": p.department,
-            "position": p.position,
-            "hire_date": str(p.hire_date) if p.hire_date else None,
-            "education": p.education,
-            "school": p.school,
-            "graduation_date": str(p.graduation_date) if p.graduation_date else None,
-            "source": sources.get(p.employee_number) or "新入职",
-            "transfers": transfer_map.get(p.employee_number, []),
-            "employee_id": str(p.id) if p.id else None,
-            "prejob_completed": completed,
-        }
-        for p, completed in candidates
-    ])
+    return success_response(data=data, meta=meta)

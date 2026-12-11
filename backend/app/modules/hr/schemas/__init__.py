@@ -1,5 +1,13 @@
 """HR 请求/响应模型入口：re-export 各领域模型。"""
 
+from app.modules.hr.schemas.ai_exam import (
+    ChoiceOption,
+    ChoiceQuestion,
+    ExamExportRequest,
+    ExamGenerateResponse,
+    TrueFalseQuestion,
+)
+from app.modules.hr.schemas.annual_training_plans import CreatePlanItemBody
 from app.modules.hr.schemas.employee import (
     EmployeeBase,
     EmployeeCreate,
@@ -22,6 +30,20 @@ from app.modules.hr.schemas.employee_info_collection import (
     RejectPayload,
 )
 from app.modules.hr.schemas.employee_tags import EmployeeTagSave
+from app.modules.hr.schemas.exam_papers import SaveExamPaperRequest
+from app.modules.hr.schemas.factory_training import (
+    BatchMaterialsBody,
+    BatchQuestionsBody,
+    EvaluationStatsBody,
+    FactoryBatchCreateBody,
+    FactoryBatchUpdateBody,
+    FactoryRecordUpdateBody,
+    Level1ExclusionsBody,
+    Level1ExtrasBody,
+    Level1RosterPreviewBody,
+    RecordMaterialsBody,
+    RecordQuestionsBody,
+)
 from app.modules.hr.schemas.incidents import IncidentCreate, IncidentUpdate
 from app.modules.hr.schemas.organization import (
     DepartmentBase,
@@ -56,6 +78,11 @@ from app.modules.hr.schemas.probation import (
     ProbationCreatePayload,
     SafetyExamPayload,
 )
+from app.modules.hr.schemas.qa_assessments import (
+    QaAssessmentCreateBody,
+    QaScoreSaveBody,
+)
+from app.modules.hr.schemas.question_bank import AddQuestionItems
 from app.modules.hr.schemas.records import (
     DepartureRecordBase,
     DepartureRecordCreate,
@@ -101,7 +128,10 @@ from app.modules.hr.schemas.recruitment import (
     RecruitmentPositionInfoSummary,
     RecruitmentPositionInfoUpdate,
 )
-from app.modules.hr.schemas.system_settings import SystemSettingsUpdate
+from app.modules.hr.schemas.system_settings import (
+    NotificationLogBatchDelete,
+    SystemSettingsUpdate,
+)
 from app.modules.hr.schemas.training import (
     AnnualTrainingPlanBase,
     AnnualTrainingPlanCreate,
@@ -134,15 +164,32 @@ from app.modules.hr.schemas.training import (
     TrainingNotificationInput,
     TrainingSignInSheetInput,
 )
+from app.modules.hr.schemas.training_assessment_exports import QaRecordExportRequest
+from app.modules.hr.schemas.training_documents import (
+    AssessmentScoreInput,
+    PrejobTrainingItems,
+    TrainingExportRequest,
+    TrainingItem,
+)
+from app.modules.hr.schemas.training_ledgers import BatchScoreRequest
+from app.modules.hr.schemas.training_resources import (
+    DeptTrainingPersonnelCreateBody,
+    PositionTrainingCreate,
+    TrainerCreate,
+)
 from app.modules.hr.schemas.turnover_analysis import (
     AiSuggestion,
     TurnoverAnalysisResponse,
     TurnoverMetrics,
     TurnoverRawData,
 )
-from app.modules.hr.schemas.user_department_access import UserDepartmentAccessCreate
+from app.modules.hr.schemas.user_department_access import (
+    UserDepartmentAccessCreate,
+    UserDepartmentAccessUpdate,
+)
 
 __all__ = [
+    "AddQuestionItems",
     "AiEvaluationResponse",
     "AiSuggestion",
     "AnnualTrainingPlanBase",
@@ -155,7 +202,11 @@ __all__ = [
     "AnnualTrainingPlanListResponse",
     "AnnualTrainingPlanResponse",
     "AnnualTrainingPlanUpdate",
+    "AssessmentScoreInput",
+    "BatchMaterialsBody",
+    "BatchQuestionsBody",
     "BatchScoreItem",
+    "BatchScoreRequest",
     "BatchScoreUpdate",
     "CandidateAnalysisReportIn",
     "CandidateAnalysisReportOut",
@@ -169,6 +220,9 @@ __all__ = [
     "CategoryScoreInput",
     "CategoryScoreResponse",
     "CertificateUpdatePayload",
+    "ChoiceOption",
+    "ChoiceQuestion",
+    "CreatePlanItemBody",
     "DecideReviewRequest",
     "DepartmentBase",
     "DepartmentCreate",
@@ -179,6 +233,7 @@ __all__ = [
     "DepartureRecordResponse",
     "DepartureRecordUpdate",
     "DeptTrainingPersonnelCreate",
+    "DeptTrainingPersonnelCreateBody",
     "DeptTrainingPersonnelListResponse",
     "DeptTrainingPersonnelResponse",
     "DeptTrainingPersonnelUpdate",
@@ -192,6 +247,12 @@ __all__ = [
     "EmployeeResponse",
     "EmployeeTagSave",
     "EmployeeUpdate",
+    "EvaluationStatsBody",
+    "ExamExportRequest",
+    "ExamGenerateResponse",
+    "FactoryBatchCreateBody",
+    "FactoryBatchUpdateBody",
+    "FactoryRecordUpdateBody",
     "FinalizePayload",
     "IncidentCreate",
     "IncidentUpdate",
@@ -206,6 +267,10 @@ __all__ = [
     "JobRequirementCreate",
     "JobRequirementResponse",
     "JobRequirementUpdate",
+    "Level1ExclusionsBody",
+    "Level1ExtrasBody",
+    "Level1RosterPreviewBody",
+    "NotificationLogBatchDelete",
     "OffboardingRecordBase",
     "OffboardingRecordCreate",
     "OffboardingRecordResponse",
@@ -231,21 +296,32 @@ __all__ = [
     "PerformanceSelfSubmit",
     "PositionCreate",
     "PositionHeadcountUpdate",
+    "PositionTrainingCreate",
+    "PrejobTrainingItems",
     "ProbationCreatePayload",
     "PushReviewRequest",
+    "QaAssessmentCreateBody",
+    "QaRecordExportRequest",
+    "QaScoreSaveBody",
     "RECRUITMENT_INFO_MAX_LENGTH",
+    "RecordMaterialsBody",
+    "RecordQuestionsBody",
     "RecruitmentPositionInfoResponse",
     "RecruitmentPositionInfoSummary",
     "RecruitmentPositionInfoUpdate",
     "RejectPayload",
     "RequirementPayload",
     "SafetyExamPayload",
+    "SaveExamPaperRequest",
     "SopCatalogListResponse",
     "SopCatalogResponse",
     "SystemSettingsUpdate",
+    "TrainerCreate",
     "TrainerListResponse",
     "TrainerResponse",
     "TrainingEvaluationInput",
+    "TrainingExportRequest",
+    "TrainingItem",
     "TrainingLedgerBase",
     "TrainingLedgerCreate",
     "TrainingLedgerListResponse",
@@ -256,9 +332,11 @@ __all__ = [
     "TrainingNotificationInput",
     "TrainingSignInSheetInput",
     "TransferCreate",
+    "TrueFalseQuestion",
     "TurnoverAnalysisResponse",
     "TurnoverMetrics",
     "TurnoverRawData",
     "UserDepartmentAccessCreate",
+    "UserDepartmentAccessUpdate",
     "mask_sensitive_fields",
 ]

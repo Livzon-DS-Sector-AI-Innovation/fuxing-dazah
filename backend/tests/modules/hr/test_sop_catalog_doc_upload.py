@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.models import SopCatalog
-from app.modules.hr.sop_catalog_doc_parser import (
+from app.modules.hr.service.sop_catalog_doc_parser import (
     _truncate_version,
     parse_catalog_document,
 )

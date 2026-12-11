@@ -290,7 +290,7 @@ class TestMaterialsHelpers:
     async def test_query_leave_counts(self, db_session: AsyncSession) -> None:
         """病产假人数按体现部门统计：实际部门在本部门、体现部门在别处的人不算进来。"""
         from app.modules.hr import models as hr_models
-        from app.modules.hr.sop_training_routes import _query_leave_counts
+        from app.modules.hr.service.sop_training import _query_leave_counts
 
         dept, other = f"材料测试部{_rand()}", f"材料他部{_rand()}"
         for name, no, status, d in [
@@ -314,7 +314,7 @@ class TestMaterialsHelpers:
     async def test_lookup_exam_questions_by_file_no(self, db_session: AsyncSession) -> None:
         """组卷按文件编号查题库：只取本文件编号的题，别的编号（OTHER）不混进来。"""
         from app.modules.hr import models as hr_models
-        from app.modules.hr.sop_training_routes import _lookup_exam_questions
+        from app.modules.hr.service.sop_training import _lookup_exam_questions
 
         file_no = f"SOP-{_rand()}"
         q1 = hr_models.QuestionBank(file_no=file_no, question="题目一", answer="答案一", score=10, source="手工录入")
@@ -327,7 +327,7 @@ class TestMaterialsHelpers:
 
     def test_generate_exam_docx(self) -> None:
         """组卷生成器对给定题目产出一个非空的 docx（zip 签名完整）。"""
-        from app.modules.hr.sop_training_routes import _generate_exam_docx
+        from app.modules.hr.service.sop_training import _generate_exam_docx
 
         buf = _generate_exam_docx("测试主题", [
             {"file_no": "SOP-1", "question": "题目一", "answer": "答案一", "score": 10},
@@ -340,11 +340,11 @@ class TestMaterialsHelpers:
     async def test_entry_personnel_excludes_leave(self, db_session: AsyncSession) -> None:
         """二级表分类人员拉取：排除病假/产假；跨部门联动带出，受限用户只看授权部门。"""
         from app.modules.hr import models as hr_models
-        from app.modules.hr.deps import HrAccessContext
-        from app.modules.hr.sop_training_routes import (
+        from app.modules.hr.api.sop_training import (
             sop_entry_classifications,
             sop_entry_personnel,
         )
+        from app.modules.hr.deps import HrAccessContext
 
         dept, other = f"拉人测试部{_rand()}", f"拉人他部{_rand()}"
         tag = f"分类{_rand()}"
@@ -404,7 +404,7 @@ class TestMaterialsHelpers:
     async def test_entry_multi_classification_and_tags(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """分类多选：PUT 以「；」连接存储（去重/清洗）；生成打标每人写全部所选分类标签。"""
         from app.modules.hr.models import SopTrainingEntry
-        from app.modules.hr.sop_training_routes import _link_classification_tags
+        from app.modules.hr.service.sop_training import _link_classification_tags
 
         e = SopTrainingEntry(record_id=None, department="甲部门")
         db_session.add(e)
@@ -439,7 +439,7 @@ class TestDeptTrainerLookup:
     async def test_lookup_prefers_config_table(self, db_session: AsyncSession) -> None:
         """配置表有值时优先返回，不看内训师台账。"""
         from app.modules.hr.models import DeptTrainingPersonnel, HrTrainer
-        from app.modules.hr.sop_training_routes import _lookup_level1_trainer
+        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         db_session.add(DeptTrainingPersonnel(
             display_department="甲部门", department="甲部门", level1_trainer="张培训师"))
         db_session.add(HrTrainer(name="王讲师", department="甲部门", is_level1="一级培训师"))
@@ -450,7 +450,7 @@ class TestDeptTrainerLookup:
     async def test_lookup_falls_back_to_trainers_ledger(self, db_session: AsyncSession) -> None:
         """配置表未配置 → 兜底取内训师台账 is_level1=一级培训师（页面新增口径）的行。"""
         from app.modules.hr.models import HrTrainer
-        from app.modules.hr.sop_training_routes import _lookup_level1_trainer
+        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         db_session.add(HrTrainer(name="王讲师", department="乙部门", is_level1="一级培训师"))
         db_session.add(HrTrainer(name="李讲师", department="乙部门", is_level1="-"))
         await db_session.flush()
@@ -460,7 +460,7 @@ class TestDeptTrainerLookup:
     async def test_lookup_fallback_matches_legacy_yes_value(self, db_session: AsyncSession) -> None:
         """历史存量 is_level1=是 仍可兜底命中。"""
         from app.modules.hr.models import HrTrainer
-        from app.modules.hr.sop_training_routes import _lookup_level1_trainer
+        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         db_session.add(HrTrainer(name="陈讲师", department="乙部门", is_level1="是"))
         await db_session.flush()
         assert await _lookup_level1_trainer(db_session, "乙部门") == "陈讲师"
@@ -468,7 +468,7 @@ class TestDeptTrainerLookup:
     @pytest.mark.asyncio
     async def test_lookup_empty_when_nothing_configured(self, db_session: AsyncSession) -> None:
         """两级都无数据 → 返回 None（不阻塞登记）。"""
-        from app.modules.hr.sop_training_routes import _lookup_level1_trainer
+        from app.modules.hr.service.sop_training import _lookup_level1_trainer
         assert await _lookup_level1_trainer(db_session, "无配置部门") is None
 
 

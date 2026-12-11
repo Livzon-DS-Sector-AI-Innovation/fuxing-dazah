@@ -24,7 +24,9 @@ from httpx import AsyncClient
 
 from app.modules.hr.docx_markers import clear_unused_markers, replace_markers
 from app.modules.hr.schemas import TrainingSignInSheetInput
-from app.modules.hr.signin_document_generator import generate_training_sign_in_sheet
+from app.modules.hr.service.signin_document_generator import (
+    generate_training_sign_in_sheet,
+)
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 # 仓库默认模板：表头 5 行 + 1 行签到模板行 + 1 行培训师签字行
@@ -178,7 +180,11 @@ class TestSigninSheetFlowsAcrossPages:
         assert snap is not None and snap.get(qn("w:val")) == "0"
 
     def test_template_without_footer_stays_without_footer(self) -> None:
-        """默认模板只有页眉、没有页脚：导出不能凭空多出页脚（空页脚会把正文往上顶），页眉里的页码标记照常换成 Word 页码域。"""
+        """默认模板只有页眉、没有页脚：导出不能凭空多出页脚（空页脚会把正文往上顶）。
+
+        页眉的「第/共」页码栏保留但留空（员工手写）：{页码} {总页数} 清成空白，
+        不生成 Word 页码域，也不把标记字面量留在导出文件里。
+        """
         doc = _sheet(_names(41))
         sect_pr = _sect_pr(doc)
 
@@ -186,8 +192,12 @@ class TestSigninSheetFlowsAcrossPages:
         assert _part_names(doc, "footer") == []
         assert [ref.get(qn("w:type")) for ref in sect_pr.findall(qn("w:headerReference"))] == ["default"]
         assert sect_pr.findall(qn("w:footerReference")) == []
-        header_xml = doc.sections[0].header._element.xml
-        assert 'w:instr=" PAGE "' in header_xml and 'w:instr=" NUMPAGES "' in header_xml
+        header = doc.sections[0].header
+        header_xml = header._element.xml
+        assert 'w:instr=" PAGE "' not in header_xml and 'w:instr=" NUMPAGES "' not in header_xml
+        header_text = "\n".join(p.text for p in header.paragraphs)
+        assert "第   页/page" in header_text and "共   页/in total" in header_text
+        assert "{页码}" not in header_text and "{总页数}" not in header_text
 
 
 class TestMarkerReplacementDoesNotInventHeaders:

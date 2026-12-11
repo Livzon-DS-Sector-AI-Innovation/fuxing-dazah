@@ -23,6 +23,7 @@ from app.modules.hr.api.employee_info_collection import (
 from app.modules.hr.api.employee_tags import router as employee_tags_router
 from app.modules.hr.api.employees import router as employees_router
 from app.modules.hr.api.exam_papers import router as exam_papers_router
+from app.modules.hr.api.factory_training import router as factory_training_router
 from app.modules.hr.api.headcount import router as headcount_router
 from app.modules.hr.api.incidents import router as incidents_router
 from app.modules.hr.api.interviews import router as interview_router
@@ -39,6 +40,7 @@ from app.modules.hr.api.recruitment_position_info import (
     router as recruitment_position_info_router,
 )
 from app.modules.hr.api.resume_screening import router as resume_screening_router
+from app.modules.hr.api.sop_training import router as sop_training_router
 from app.modules.hr.api.system_settings import router as system_settings_router
 from app.modules.hr.api.training_assessment_exports import (
     router as training_assessment_exports_router,
@@ -47,12 +49,12 @@ from app.modules.hr.api.training_documents import router as training_documents_r
 from app.modules.hr.api.training_downloads import router as training_downloads_router
 from app.modules.hr.api.training_ledgers import router as training_ledgers_router
 from app.modules.hr.api.training_resources import router as training_resources_router
+from app.modules.hr.api.training_templates import router as training_template_router
 from app.modules.hr.api.transfers import router as transfers_router
 from app.modules.hr.api.turnover_analysis import router as analysis_router
 from app.modules.hr.api.user_department_access import router as uda_router
 from app.modules.hr.deps import require_hr_basic
 from app.modules.hr.employee_sync.routes import router as employee_sync_router
-from app.modules.hr.factory_training_routes import router as factory_training_router
 from app.modules.hr.labor_contract.archive_routes import (
     router as labor_contract_archive_router,
 )
@@ -63,9 +65,7 @@ from app.modules.hr.labor_contract.routes import router as labor_contract_router
 from app.modules.hr.offboarding.ledger.routes import router as departure_ledger_router
 from app.modules.hr.offboarding.routes import router as offboarding_router
 from app.modules.hr.reminder.routes import router as reminder_router
-from app.modules.hr.sop_training_routes import router as sop_training_router
 from app.modules.hr.title_review.routes import router as title_review_router
-from app.modules.hr.training_template_routes import router as training_template_router
 from app.shared.module_api import create_module_router
 from app.shared.module_registry import MODULES_BY_CODE
 

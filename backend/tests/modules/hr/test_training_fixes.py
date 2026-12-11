@@ -33,7 +33,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -51,7 +51,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -72,7 +72,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -95,7 +95,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -119,7 +119,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -139,7 +139,7 @@ class TestDocumentGenerators:
         from docx import Document
 
         from app.modules.hr.schemas import TrainingSignInSheetInput
-        from app.modules.hr.signin_document_generator import (
+        from app.modules.hr.service.signin_document_generator import (
             generate_training_sign_in_sheet,
         )
 
@@ -162,7 +162,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
@@ -191,7 +191,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
@@ -211,7 +211,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
@@ -235,7 +235,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.qa_record_generator import generate_qa_record
+        from app.modules.hr.service.qa_record_generator import generate_qa_record
 
         buf = generate_qa_record(
             training_content="合规培训", training_method="问答", trainee_names=["学员甲"],
@@ -258,7 +258,7 @@ class TestDocumentGenerators:
 
         from docx import Document
 
-        from app.modules.hr.training_registration_generator import (
+        from app.modules.hr.service.training_registration_generator import (
             generate_training_registration_sync,
         )
 
@@ -267,14 +267,14 @@ class TestDocumentGenerators:
         body = "\n".join(p.text for p in doc.paragraphs)
         assert "{#台账}" not in body and "{/台账}" not in body
 
-    def test_signin_multi_page_header_uses_word_page_fields(self) -> None:
-        """30 人跨页签到表的页眉用 Word 域（PAGE/NUMPAGES）取页码，不把页码写死。"""
+    def test_signin_multi_page_header_keeps_blank_page_number_fields(self) -> None:
+        """签到表页眉的「第/共」页码栏不再自动生成 Word 页码域：清成空白、栏目保留，员工打印后手写。"""
         from io import BytesIO
 
         from docx import Document
 
         from app.modules.hr.schemas import TrainingSignInSheetInput
-        from app.modules.hr.signin_document_generator import (
+        from app.modules.hr.service.signin_document_generator import (
             generate_training_sign_in_sheet,
         )
 
@@ -285,8 +285,12 @@ class TestDocumentGenerators:
             employee_departments={n: "生产部" for n in names},
         ))
         doc = Document(BytesIO(buf.getvalue()))
-        xml = doc.sections[0].header._element.xml
-        assert 'w:instr=" PAGE "' in xml and 'w:instr=" NUMPAGES "' in xml
+        header = doc.sections[0].header
+        xml = header._element.xml
+        assert 'w:instr=" PAGE "' not in xml and 'w:instr=" NUMPAGES "' not in xml
+        text = "\n".join(p.text for p in header.paragraphs)
+        assert "第   页" in text and "共   页" in text
+        assert "{页码}" not in text and "{总页数}" not in text
 
 
 class TestTrainingEvaluationEndpoint:
@@ -535,12 +539,12 @@ class TestTrainingLedgerScope:
     @pytest.mark.asyncio
     async def test_batch_scores_restricted_uses_roster_department(self, db_session: AsyncSession) -> None:
         """受限用户批量改成绩按档案体现部门做数据范围校验：本部门台账可改并落库。"""
-        from app.modules.hr.api.training_ledgers import (
+        from app.modules.hr.api.training_ledgers import batch_update_scores
+        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
+        from app.modules.hr.schemas.training_ledgers import (
             BatchScoreRequest,
             BatchScoreUpdate,
-            batch_update_scores,
         )
-        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
 
         no = f"E{uuid4().hex[:8]}"
         db_session.add(TrainingRosterProfile(
@@ -575,14 +579,14 @@ class TestTrainingLedgerScope:
 class TestPermissionResourceMapping:
     def test_sop_entry_get_maps_to_training_resource(self) -> None:
         """权限资源映射：二级表（sop-training-entries，含人员接口）的 GET 都归到 training 资源。"""
-        from app.modules.hr.deps import _resource_for_path
-        assert _resource_for_path("/api/v1/hr/sop-training-entries/personnel", "GET") == "training"
-        assert _resource_for_path("/api/v1/hr/sop-training-entries", "GET") == "training"
+        from app.modules.hr.deps import _resources_for_path
+        assert _resources_for_path("/api/v1/hr/sop-training-entries/personnel", "GET") == ("training",)
+        assert _resources_for_path("/api/v1/hr/sop-training-entries", "GET") == ("training",)
 
     def test_training_roster_get_maps_to_training_resource(self) -> None:
         """权限资源映射：花名册培训视图（training-roster）的 GET 归到 training 资源。"""
-        from app.modules.hr.deps import _resource_for_path
-        assert _resource_for_path("/api/v1/hr/employee-sync/training-roster", "GET") == "training"
+        from app.modules.hr.deps import _resources_for_path
+        assert _resources_for_path("/api/v1/hr/employee-sync/training-roster", "GET") == ("training",)
 
 
 class TestRosterGuards:
@@ -608,22 +612,37 @@ class TestRosterGuards:
         assert emp.is_deleted is False
 
     @pytest.mark.asyncio
-    async def test_roster_edit_rejects_new_out_of_scope_department(self, db_session: AsyncSession) -> None:
-        """受限用户编辑花名册把部门改成授权外的部门时抛 PermissionError，不允许越权调部门。"""
+    async def test_roster_edit_allows_new_out_of_scope_department(self, db_session: AsyncSession) -> None:
+        """测试目标：范围受限的培训管理员可以把授权范围内的人改到范围外的体现部门
+        （2026-12-09 用户口径：培训管理员保留修改培训人员名单的功能，体现部门不用过滤）。
+        数据范围只管「能改谁」——范围外的人仍然改不了。"""
         from app.modules.hr.employee_sync.service import EmployeeSyncService
         from app.modules.hr.models import TrainingRosterProfile
 
         number = f"E{uuid4().hex[:8]}"
+        other = f"E{uuid4().hex[:8]}"
         db_session.add(TrainingRosterProfile(
             employee_number=number, name="王五", department="甲部门",
+            position="操作工", status="在职",
+        ))
+        db_session.add(TrainingRosterProfile(
+            employee_number=other, name="赵六", department="丙部门",
             position="操作工", status="在职",
         ))
         await db_session.flush()
 
         service = EmployeeSyncService(db_session)
+        await service.update_roster_entry(
+            number, {"department": "乙部门"}, scoped_departments={"甲部门"},
+        )
+        db_session.expire_all()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["department"] == "乙部门"
+
+        # 范围外的人：改不了
         with pytest.raises(PermissionError):
             await service.update_roster_entry(
-                number, {"department": "乙部门"}, scoped_departments={"甲部门"},
+                other, {"department": "甲部门"}, scoped_departments={"甲部门"},
             )
 
     @pytest.mark.asyncio
@@ -793,8 +812,8 @@ class TestLeaveCountScope:
     @pytest.mark.asyncio
     async def test_only_display_department_counted(self, db_session: AsyncSession) -> None:
         """部门口径只认体现部门：实际部门在本部门、体现部门在别处的人不算进来。"""
-        from app.modules.hr.api.training_documents import _query_leave_counts
         from app.modules.hr.models import TrainingRosterProfile
+        from app.modules.hr.service.training_documents import _query_leave_counts
 
         dept, other = f"请假口径部{uuid4().hex[:6]}", f"请假他部{uuid4().hex[:6]}"
         db_session.add_all([
@@ -818,8 +837,8 @@ class TestLeaveCountScope:
 
         测试库连开发库（读有真实名单），先取基线再断言增量。
         """
-        from app.modules.hr.api.training_documents import _query_leave_counts
         from app.modules.hr.models import TrainingRosterProfile
+        from app.modules.hr.service.training_documents import _query_leave_counts
 
         base_sick, base_maternity = await _query_leave_counts(db_session, "厂级")
         db_session.add_all([
@@ -843,7 +862,7 @@ class TestLeaveCountScope:
 class TestScoreParsing:
     def test_text_grades_are_counted(self) -> None:
         """成绩解析认文字等级：优秀 90 / 合格 80 / 不合格 0，数字串转成数值。"""
-        from app.modules.hr.api.training_ledgers import _parse_score
+        from app.modules.hr.service.training_ledgers import _parse_score
         assert _parse_score("优秀") == 90
         assert _parse_score("合格") == 80
         assert _parse_score("不合格") == 0

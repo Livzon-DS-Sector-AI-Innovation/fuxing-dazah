@@ -13,6 +13,7 @@
 
 import logging
 import re
+import uuid
 from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -24,9 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenException
+from app.modules.hr.grant_scopes import grant_covers_scopes, grant_scope_for_path
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission, require_user
-from app.platform.permission.repository import PermissionRepository
+from app.platform.permission.repository import PermissionRepository, widest_data_scope
 
 if TYPE_CHECKING:
     # 仅类型标注用：避免模块加载期引入 HR 模型
@@ -57,20 +59,25 @@ async def _resolve_own_department(db: AsyncSession, user: User) -> str | None:
 
 async def _resolve_scoped_departments(
     db: AsyncSession, user: User, department: str | None,
+    scope_key: str | None = None,
 ) -> frozenset[str]:
-    """多部门数据范围：本人部门 + user_department_access 授权部门合并。"""
+    """多部门数据范围：本人部门 + user_department_access 授权部门合并。
+
+    scope_key 是当前请求所属的功能（grant_scope_for_path）：授权记录选了「可管理内容」时，
+    这个部门只在勾选的功能上生效；没选（全部内容）照常生效。本人部门不受约束。
+    """
     from app.modules.hr.models import HrUserDepartmentAccess
 
     dept_set: set[str] = set()
     if department:
         dept_set.add(department)
-    extra_depts = (await db.execute(
-        select(HrUserDepartmentAccess.department).where(
+    grants = (await db.execute(
+        select(HrUserDepartmentAccess.department, HrUserDepartmentAccess.scopes).where(
             HrUserDepartmentAccess.user_id == user.id,
             HrUserDepartmentAccess.is_deleted == False,  # noqa: E712
         )
-    )).scalars().all()
-    dept_set.update(extra_depts)
+    )).all()
+    dept_set.update(dept for dept, scopes in grants if grant_covers_scopes(scopes, scope_key))
     return frozenset(dept_set)
 
 
@@ -196,25 +203,29 @@ def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccess
     用法:
         ctx: HrAccessContext = Depends(require_hr_access("hr:profile:read"))
 
-    从首个权限码解析 resource（如 "hr:profile:read" → "profile"），
-    传递给数据范围计算，确保只有拥有该 resource 权限的角色参与范围合并。
+    从权限码解析 resource（如 "hr:profile:read" → "profile"），传给数据范围计算，
+    确保只有拥有该 resource 权限的角色参与范围合并。元组（任一满足）横跨资源时
+    按用户实际持有的资源分别解析再取最宽（员工标签的写 = 档案 或 培训）。
     """
     perm_dep = require_permission(*codes)
-    _resource = codes[0].split(":")[1] if codes and ":" in codes[0] else None
+    _resources = tuple(
+        dict.fromkeys(c.split(":")[1] for c in codes if c and ":" in c)
+    )
 
     async def _dependency(
+        request: Request,
         user: User = Depends(perm_dep),
         db: AsyncSession = Depends(get_db),
     ) -> HrAccessContext:
-        scope = await _perm_repo.get_effective_data_scope(
-            db, user.id, "hr", resource=_resource,
-        )
+        scope = await _effective_data_scope(db, user.id, _resources)
         # 写接口不做 fail-closed：部门解析不出时交给 ensure_dept_writable 拒绝
         department = (
             await _resolve_own_department(db, user) if scope != "all" else None
         )
         scoped_departments = (
-            await _resolve_scoped_departments(db, user, department)
+            await _resolve_scoped_departments(
+                db, user, department, grant_scope_for_path(request.url.path),
+            )
             if scope in ("department", "department_and_children")
             else frozenset()
         )
@@ -230,24 +241,57 @@ def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccess
     return _dependency
 
 
-def _resource_for_path(path: str, method: str) -> str | None:
-    """按路径+方法在 _HR_PATH_PERMISSIONS 中查找权限码，提取 resource 段。
+def _resources_for_path(path: str, method: str) -> tuple[str, ...]:
+    """按路径+方法在 _HR_PATH_PERMISSIONS 中取匹配规则的 resource 段集合。
 
-    用于数据范围按 resource 计算：只有拥有该 resource 权限的角色参与范围合并，
-    避免用户凭其他资源的 data_scope=all 角色在整个 HR 模块被抬权。
-    规则值也可用 {"resource": "..."} 显式指定（不设权限码、仅约束范围计算）。
+    与 _HR_PATH_PERMISSIONS 一样子串匹配、首条命中即止。「任一满足」的权限元组
+    可能横跨资源（员工标签的写 = 档案 或 培训），数据范围要按用户实际持有的资源
+    分别解析再取最宽，所以返回集合而不是单个 resource；规则显式给 {"resource": ...}
+    时以它为准。没登记的路径返回空元组（调用方按 resource=None 全角色合并，原口径）。
     """
     for pattern, val in _HR_PATH_PERMISSIONS:
         if re.search(pattern, path):
-            code = val.get(method) or val.get("*") if isinstance(val, dict) else val
-            if isinstance(code, (tuple, list)):
-                code = code[0]
-            if code and ":" in code:
-                return code.split(":")[1]
-            if isinstance(val, dict) and val.get("resource"):
-                return str(val["resource"])
-            return None
-    return None
+            if isinstance(val, dict):
+                code = val.get(method) or val.get("*")
+                codes: list[str] = []
+                if isinstance(code, (tuple, list)):
+                    codes = list(code)
+                elif isinstance(code, str) and ":" in code:
+                    codes = [code]
+                resources = [c.split(":")[1] for c in codes if c and ":" in c]
+                explicit = val.get("resource")
+                if explicit:
+                    resources.append(str(explicit))
+            elif isinstance(val, (tuple, list)):
+                resources = [c.split(":")[1] for c in val if c and ":" in c]
+            elif isinstance(val, str) and ":" in val:
+                resources = [val.split(":")[1]]
+            else:
+                resources = []
+            ordered: list[str] = []
+            for r in resources:
+                if r not in ordered:
+                    ordered.append(r)
+            return tuple(ordered)
+    return ()
+
+
+async def _effective_data_scope(
+    db: AsyncSession, user_id: uuid.UUID, resources: tuple[str, ...],
+) -> str:
+    """数据范围按资源集合解析：逐资源取各自最宽，再合并取总最宽。
+
+    权限门禁按「元组任一满足」放行，数据范围就得跟用户实际持有的资源走——
+    只按第一个码的资源算，凭培训权限过门禁的培训管理员会被解析成「仅本人」
+    （培训角色没有档案权限），打标签这类操作全被 403（2026-12-10）。
+    """
+    if not resources:
+        return await _perm_repo.get_effective_data_scope(db, user_id, "hr")
+    scopes = [
+        await _perm_repo.get_effective_data_scope(db, user_id, "hr", resource=resource)
+        for resource in resources
+    ]
+    return widest_data_scope(scopes)
 
 
 async def get_hr_scope(
@@ -266,12 +310,12 @@ async def get_hr_scope(
     user = await get_current_user(request, db=db, settings=settings)
     if user is None:
         raise ForbiddenException("请先登录")
-    resource = _resource_for_path(request.url.path, request.method)
-    scope = await _perm_repo.get_effective_data_scope(db, user.id, "hr", resource=resource)
+    resources = _resources_for_path(request.url.path, request.method)
+    scope = await _effective_data_scope(db, user.id, resources)
     # DEBUG 级：每个 HR 请求都会走到这里，INFO 会刷屏且把用户名写进日志
     _logger.debug(
-        "get_hr_scope: user=%s path=%s method=%s resource=%s scope=%s",
-        user.name, request.url.path, request.method, resource, scope,
+        "get_hr_scope: user=%s path=%s method=%s resources=%s scope=%s",
+        user.name, request.url.path, request.method, resources, scope,
     )
     department: str | None = None
     scoped_departments: frozenset[str] = frozenset()
@@ -280,7 +324,9 @@ async def get_hr_scope(
         # 列表/导出口径 fail-closed：部门无法解析时 403，而不是放开成全公司数据
         if not department:
             raise ForbiddenException("数据范围限制：无法确定您的部门，请联系管理员")
-        scoped_departments = await _resolve_scoped_departments(db, user, department)
+        scoped_departments = await _resolve_scoped_departments(
+            db, user, department, grant_scope_for_path(request.url.path),
+        )
 
     return HrAccessContext(
         user=user,
@@ -296,6 +342,12 @@ async def get_hr_scope(
 #   权限码字符串 / method→权限码字典（值可为多授权码元组，任一命中即可）/
 #   多授权码元组 / None（不设权限码，仅参与 resource 推导）
 _HrPermRule = str | dict[str, str | tuple[str, ...]] | tuple[str, ...]
+
+# 厂级培训的权限口径（元组 = 任一满足）：查看 / 生成材料 / 其余操作分别跟培训查看 / 培训文档 / 培训管理，
+# 单独的厂级培训权限对全部接口照常有效。路由内的 require_hr_access 与这里保持一致。
+_FACTORY_TRAINING_READ = ("hr:training:read", "hr:training:factory")
+_FACTORY_TRAINING_DOCUMENT = ("hr:training:document", "hr:training:factory")
+_FACTORY_TRAINING_MANAGE = ("hr:training:manage", "hr:training:factory")
 _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 员工档案
     (r"/employee-info-collections", {"GET": "hr:profile:read", "POST": "hr:profile:update"}),
@@ -345,17 +397,31 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
                      "PUT": "hr:profile:update", "DELETE": "hr:profile:delete"}),
     # 花名册（2026-12-08 资料下载挪入培训管理，权限随培训域：数据源是培训人员名单，
     # 与名单页同权限；数据范围按 training 资源计算，部门受限的培训角色只导出授权部门）。
-    # 结尾锚定 $：避免子串匹配遮住 /factory-training/batches/{id}/roster/*（其门禁在 handler 内校验 hr:training:factory）
+    # 结尾锚定 $：避免子串匹配遮住 /factory-training/batches/{id}/roster/*（其门禁在 handler 内校验培训管理权限）
     (r"/roster$", "hr:training:read"),
     # 培训导出模板管理（用户自维护 docx 模板）
     (r"/training-export-templates.*", "hr:training:template"),
-    # 厂级培训两级管理（批次/一级名单/二级转训；只读计算接口在路由内用 hr:training:read）
-    (r"/factory-training.*", "hr:training:factory"),
-    # 组织架构
-    (r"/departments/", {"GET": "hr:org:read", "POST": "hr:org:manage",
-                        "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
-    (r"/departments$", {"GET": "hr:org:read", "POST": "hr:org:manage",
-                        "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
+    # 厂级培训两级管理（批次/一级名单/二级转训）。2026-12-09 起与 SOP 培训同一套口径：
+    # 查看 = 培训查看、生成材料 = 培训文档、其余操作 = 培训管理；单独的厂级培训权限对全部接口照常有效
+    # （_FACTORY_TRAINING_* 均为任一满足）。此前所有接口只认 hr:training:factory，而这个权限码
+    # 默认只有超管有，其他人打开厂级培训页面直接 403。
+    # 子串匹配、首条命中即止：只读的和生成材料的条目要排在通配条目之前
+    # （元组 = 任一权限满足即可）
+    (r"/factory-training/suggest-level1-departments", _FACTORY_TRAINING_READ),
+    (r"/factory-training/level1-roster", _FACTORY_TRAINING_READ),
+    (r"/factory-training/batches/.*/coverage", _FACTORY_TRAINING_READ),
+    (r"/factory-training/plans/.*/cascade-notify-preview", _FACTORY_TRAINING_READ),
+    (r"/factory-training/.*materials", _FACTORY_TRAINING_DOCUMENT),
+    (r"/factory-training.*", {"GET": _FACTORY_TRAINING_READ, "POST": _FACTORY_TRAINING_MANAGE,
+                              "PUT": _FACTORY_TRAINING_MANAGE, "DELETE": _FACTORY_TRAINING_MANAGE}),
+    # 组织架构。必须锚定到 /hr/departments：规则是子串匹配、首条命中即止，
+    # 不锚定的话其它模块里以 /departments 结尾的接口（名单 / SOP 目录 / 培训台账 / 岗位培训内容的
+    # 部门下拉、职称部门）都会被它截走，被要求组织架构读权限——纯培训角色没有，下拉接口 403、
+    # 页面显示「暂无数据」（2026-12-09 线上）。锚定后这些接口各自命中本模块的规则。
+    (r"/hr/departments/", {"GET": "hr:org:read", "POST": "hr:org:manage",
+                           "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
+    (r"/hr/departments$", {"GET": "hr:org:read", "POST": "hr:org:manage",
+                           "PUT": "hr:org:manage", "DELETE": "hr:org:manage"}),
     # 班组（组织架构）& 职位 & 内训师 & SOP/岗位培训（培训内容）
     (r"/positions", {"GET": "hr:position:read", "POST": "hr:position:manage",
                      "PUT": "hr:position:manage", "DELETE": "hr:position:manage"}),
@@ -384,7 +450,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/employee-tags", {"GET": "hr:profile:read",
                          "POST": ("hr:profile:update", "hr:training:manage"),
                          "DELETE": ("hr:profile:update", "hr:training:manage")}),
-    (r"/employee-classifications", {"GET": "hr:profile:read",
+    # 分类清单的读也放开给培训查看：清单挂在培训人员名单页上（胶囊配色 / 可勾选项 / 分类人员），
+    # 与上面的写操作同一口径——以前写得进去却读不出来，只能靠勾档案读权限绕。清单按创建人隔离，
+    # 数据范围在这里用不上
+    (r"/employee-classifications", {"GET": ("hr:profile:read", "hr:training:read"),
                                     "POST": ("hr:profile:update", "hr:training:manage"),
                                     "PUT": ("hr:profile:update", "hr:training:manage"),
                                     "DELETE": ("hr:profile:update", "hr:training:manage")}),
@@ -466,8 +535,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/training-evaluations", "hr:training:document"),
     (r"/training-evaluation", "hr:training:document"),
     (r"/training-assessment-scores/export", "hr:training:export"),
-    # 邮件通知记录（offer / 离职证明发送日志）
-    (r"/notification-logs", {"GET": "hr:profile:read"}),
+    # 邮件通知记录（offer / 离职证明发送日志）：查看走档案读权限；
+    # 删除（行内 / 勾选批量）与数据管理同口径，需系统设置管理权限
+    (r"/notification-logs", {"GET": "hr:profile:read", "DELETE": "hr:settings:manage",
+                             "POST": "hr:settings:manage"}),
     # 培训登记表（资料下载，同上随培训域）
     (r"/training-registration", "hr:training:read"),
     # 员工异动
@@ -498,7 +569,7 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 系统设置
     (r"/system-settings", {"GET": "hr:settings:manage", "PUT": "hr:settings:manage", "POST": "hr:settings:manage"}),
     (r"/user-department-access", {"GET": "hr:settings:manage", "POST": "hr:settings:manage",
-                                   "DELETE": "hr:settings:manage"}),
+                                   "PUT": "hr:settings:manage", "DELETE": "hr:settings:manage"}),
     (r"/data-management", {"GET": "hr:settings:manage", "POST": "hr:settings:manage"}),
     # 员工同步配置/触发（系统设置域）
     (r"/employee-sync/config", {"GET": "hr:settings:manage", "PUT": "hr:settings:manage"}),
@@ -511,7 +582,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/resume-screening", "hr:recruitment:manage"),
     # 流失分析 / 员工异动种类（档案域报表与字典）
     (r"/turnover-analysis", "hr:profile:read"),
-    (r"/employee-varieties", "hr:profile:read"),
+    # 培训通知的品种筛选：读的是培训人员名单，培训查看即可——纯培训角色不必为了这一个接口
+    # 去勾「查看员工档案」（勾了侧边栏就会亮出整个「人员管理」）。数据范围按首个权限码的资源算，
+    # 这个接口本身不按部门收敛，范围用不上
+    (r"/employee-varieties", {"GET": ("hr:profile:read", "hr:training:read")}),
     # 培训管理员查询（培训域辅助接口）
     (r"/training-admins", "hr:training:read"),
     # SOP 培训记录（培训域；具体子路径在通用条目之前）
@@ -535,6 +609,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     # 人事提醒：测试发送（真实发飞书卡片），仅系统配置权限可用
     (r"/reminder-settings", "hr:settings:manage"),
     # 职称评审（具体子路径在通用条目之前）
+    # 部门下拉（评审组配置用）：与处理器内的 hr:title:read 一致，不要求组织架构读权限
+    (r"/title/departments", "hr:title:read"),
     (r"/title/activities/.*/bind-tables", "hr:title:manage"),
     (r"/title/activities/.*/open", "hr:title:manage"),
     (r"/title/activities/.*/review", "hr:title:manage"),

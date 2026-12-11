@@ -4,7 +4,9 @@ import { revalidatePath } from 'next/cache'
 import type {
   EmployeeSyncConfig, EmployeeSyncStats, RosterFollowConfig, RosterFollowConfigInput,
   RosterFollowMode, RosterFollowPreview, RosterFollowSource,
+  TrainingRosterFilterOptions, TrainingRosterFilters,
 } from '@/types/hr'
+import { rosterFiltersToParams } from '@/lib/hr'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 
 // ─── 员工档案多维表格同步 ───
@@ -90,6 +92,8 @@ export async function fetchTrainingRoster(params?: {
   keyword?: string
   page?: number
   page_size?: number
+  /** 列头筛选（与「下载名单」同口径） */
+  filters?: TrainingRosterFilters
 }): Promise<{
   data: TrainingRosterRow[]
   meta?: {
@@ -106,9 +110,21 @@ export async function fetchTrainingRoster(params?: {
   if (params?.keyword) qs.set('keyword', params.keyword)
   if (params?.page) qs.set('page', String(params.page))
   qs.set('page_size', String(params?.page_size ?? 20))
+  for (const [key, value] of Object.entries(rosterFiltersToParams(params?.filters ?? {}))) {
+    qs.set(key, value)
+  }
   return fetchHrApi(`/hr/employee-sync/training-roster?${qs.toString()}`, {
     errorMessage: '加载培训人员名单失败',
   })
+}
+
+/** 培训人员名单列头筛选的下拉选项：各可筛选列在名单上出现过的取值（后端按数据范围聚合）。 */
+export async function fetchTrainingRosterFilterOptions(): Promise<TrainingRosterFilterOptions> {
+  const res = await fetchHrApi<{ code: number; message: string; data: TrainingRosterFilterOptions }>(
+    '/hr/employee-sync/training-roster/filter-options',
+    { errorMessage: '加载名单筛选选项失败' },
+  )
+  return res.data || {}
 }
 
 /** 取全量名单（自动翻页）：选人/通知/统计等无翻页 UI 的场景必须用它，防止超过单页上限时静默漏人。 */
@@ -140,6 +156,26 @@ export async function fetchTrainingRosterDepartments(): Promise<{
 }> {
   return fetchHrApi('/hr/employee-sync/training-roster/departments', {
     errorMessage: '加载培训部门清单失败',
+  })
+}
+
+/**
+ * 名单编辑弹窗的选项：「体现部门 / 实际部门」下拉 = 部门表的全部部门，「职位」下拉 = 职位表的
+ * 全部职位，都按培训系统的部门顺序排（后端排好，页面直接用）；「品种 / 兼任品种」下拉共用
+ * 一份 = 名单上出现过的值（「——」也是一项，表示没有品种；按名称排，「——」在最前）。
+ * 全量、不按数据范围过滤——数据范围只管培训管理员能改谁，不管能把人改成哪个部门；
+ * 也不取组织架构 / 职位表自己的接口：那两个按范围收敛，纯培训角色没有读权限、调不通。
+ * 需要培训管理权限（谁能编辑名单谁才能取）。
+ */
+export async function fetchTrainingRosterEditOptions(): Promise<{
+  data: {
+    departments: string[]
+    positions: { department: string; name: string }[]
+    varieties: string[]
+  }
+}> {
+  return fetchHrApi('/hr/employee-sync/training-roster/edit-options', {
+    errorMessage: '加载名单编辑选项失败',
   })
 }
 
@@ -194,10 +230,15 @@ export async function saveTrainingRosterFollowConfig(
 export async function exportTrainingRoster(params?: {
   department?: string
   keyword?: string
+  /** 列头筛选：与列表同一组条件，下载的就是列表当前筛选出的那些人 */
+  filters?: TrainingRosterFilters
 }): Promise<{ base64: string; filename: string | null }> {
   const qs = new URLSearchParams()
   if (params?.department) qs.set('department', params.department)
   if (params?.keyword) qs.set('keyword', params.keyword)
+  for (const [key, value] of Object.entries(rosterFiltersToParams(params?.filters ?? {}))) {
+    qs.set(key, value)
+  }
   return fetchHrDownload(
     `/hr/employee-sync/training-roster/export?${qs.toString()}`,
     { errorMessage: '下载培训人员名单失败' },

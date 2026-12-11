@@ -11,6 +11,7 @@ import io
 import uuid
 from datetime import date
 from io import BytesIO
+from urllib.parse import unquote
 
 from docx import Document
 from httpx import AsyncClient
@@ -122,6 +123,122 @@ class TestTrainingRegistrationSource:
         for archive_only in ("女", "走查大学", "制药工程"):
             assert archive_only in text
         assert left.name not in text
+
+    async def test_download_one_person_by_employee_number(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """按工号只下载一个人：文档里只有他这一页，同部门的别人不带，文件名带姓名和工号。
+
+        单人下载和按部门下载用的是同一份模板、同一套字段（名单的体现部门 / 岗位 / 职称，
+        档案补的性别 / 院校 / 专业）：部门里只有他一个人时，两种下载的内容逐字相同。
+        """
+        archive_dept, roster_dept = f"档案部{_rand()}", f"名单部{_rand()}"
+        _, target = await _add_person(
+            db_session, archive_department=archive_dept, roster_department=roster_dept,
+            roster_position="名单岗位", qualifications=["初级药师"],
+        )
+        _, colleague = await _add_person(
+            db_session, archive_department=archive_dept, roster_department=roster_dept,
+        )
+
+        res = await client.get(
+            "/api/v1/hr/training-registration", params={"employee_number": target.employee_number},
+        )
+        assert res.status_code == 200, res.text
+        assert f"个人培训登记表_{target.name}_{target.employee_number}.docx" in unquote(
+            res.headers["content-disposition"]
+        )
+        # 一人一张表：同部门的同事没有跟着出来
+        assert len(Document(BytesIO(res.content)).tables) == 1
+        text = _docx_text(res.content)
+        assert target.name in text and colleague.name not in text
+        assert roster_dept in text and "名单岗位" in text and "初级药师" in text
+        assert archive_dept not in text
+        for archive_only in ("女", "走查大学", "制药工程"):
+            assert archive_only in text
+
+        alone_dept = f"独人部{_rand()}"
+        _, alone = await _add_person(
+            db_session, archive_department=alone_dept, roster_department=alone_dept,
+        )
+        single = await client.get(
+            "/api/v1/hr/training-registration", params={"employee_number": alone.employee_number},
+        )
+        by_department = await client.get(
+            "/api/v1/hr/training-registration", params={"department": alone_dept},
+        )
+        assert single.status_code == 200, single.text
+        assert by_department.status_code == 200, by_department.text
+        assert _docx_text(single.content) == _docx_text(by_department.content)
+
+    async def test_download_one_person_rejects_departed_and_missing(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """按工号下载只出在职的人：已离职的、不在培训人员名单的都点名 404，不出登记表也不回落员工档案。"""
+        dept = f"单工部{_rand()}"
+        _, left = await _add_person(
+            db_session, archive_department=dept, roster_department=dept, status="离职",
+        )
+        number = f"ARCH{_rand()}"
+        db_session.add(Employee(
+            employee_number=number, name=f"只在档案{_rand()}", department=f"档案部{_rand()}",
+            position="操作工", status="在职", hire_date=date(2026, 6, 1),
+        ))
+        await db_session.flush()
+
+        departed = await client.get(
+            "/api/v1/hr/training-registration", params={"employee_number": left.employee_number},
+        )
+        assert departed.status_code == 404, departed.text
+        assert "已离职" in departed.text
+
+        missing = await client.get(
+            "/api/v1/hr/training-registration", params={"employee_number": number},
+        )
+        assert missing.status_code == 404, missing.text
+        assert "培训人员名单里没有工号" in missing.text
+
+    async def test_download_one_person_respects_data_scope(
+        self, db_session: AsyncSession, test_user: User, client: AsyncClient,
+    ) -> None:
+        """数据范围受限的人按工号点名下载：授权部门的人可以，其它部门的人 403。
+
+        工号是有规律的，不能靠猜工号把全公司的登记表一个个下走。
+        """
+        mine, other = f"授权部{_rand()}", f"未授权部{_rand()}"
+        _, inside = await _add_person(db_session, archive_department=mine, roster_department=mine)
+        _, outside = await _add_person(db_session, archive_department=other, roster_department=other)
+
+        async def _scoped() -> HrAccessContext:
+            return HrAccessContext(
+                user=test_user, data_scope="department", department=mine,
+                employee_number=test_user.employee_no, scoped_departments=frozenset({mine}),
+            )
+
+        app.dependency_overrides[get_hr_scope] = _scoped
+        allowed = await client.get(
+            "/api/v1/hr/training-registration", params={"employee_number": inside.employee_number},
+        )
+        assert allowed.status_code == 200, allowed.text
+        denied = await client.get(
+            "/api/v1/hr/training-registration", params={"employee_number": outside.employee_number},
+        )
+        assert denied.status_code == 403, denied.text
+        assert outside.name not in denied.text
+
+    async def test_department_and_employee_number_are_exclusive(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """部门和工号同时传时 400 点名二选一：整部门一包和一个人一页是两种文件，不替调用方猜。"""
+        dept = f"互斥部{_rand()}"
+        _, profile = await _add_person(db_session, archive_department=dept, roster_department=dept)
+
+        res = await client.get(
+            "/api/v1/hr/training-registration",
+            params={"department": dept, "employee_number": profile.employee_number},
+        )
+        assert res.status_code == 400, res.text
+        assert "只能传一个" in res.text
 
 
 class TestOnboardingTrainingDocuments:
@@ -299,3 +416,39 @@ class TestRosterDepartmentsEndpoint:
         departments = await _roster_departments(client)
         assert mine in departments
         assert other not in departments
+
+    async def test_scoped_departments_exclude_display_dept_matched_via_actual(
+        self, db_session: AsyncSession, test_user: User, client: AsyncClient,
+    ) -> None:
+        """受限用户的部门清单只列授权部门本身，不按实际部门带出范围外的体现部门。
+
+        名单上存在「体现部门在范围外、实际部门（跟随档案部门）在范围内」的人时，
+        名单页按体现部门或实际部门的口径仍能看到这个人，但选部门下拉（资料下载 /
+        培训通知 / 台账新建 / SOP 培训共用）不再列出该体现部门：下游下载与写入都按
+        部门名做范围校验（resolve_export_department / ensure_dept_writable），列出来
+        会能选不能下（2026-12-10 收紧口径，真实数据里 QA 部就这样混进来 1 个人）。
+        """
+        mine, outside = f"授权部{_rand()}", f"范围外部{_rand()}"
+        _, cross = await _add_person(
+            db_session, archive_department=mine, roster_department=outside,
+        )
+        cross.actual_department = mine  # 体现部门在范围外、实际部门在范围内的人
+        await _add_person(db_session, archive_department=mine, roster_department=mine)
+        await db_session.flush()
+
+        async def _scoped() -> HrAccessContext:
+            return HrAccessContext(
+                user=test_user, data_scope="department", department=mine,
+                employee_number=test_user.employee_no, scoped_departments=frozenset({mine}),
+            )
+
+        app.dependency_overrides[get_hr_scope] = _scoped
+        # 名单页口径不变：这个人按「实际部门在范围内」仍出现在名单列表里
+        roster = await client.get("/api/v1/hr/employee-sync/training-roster")
+        assert roster.status_code == 200, roster.text
+        names = {row["name"] for row in roster.json()["data"]}
+        assert cross.name in names
+        # 收紧后的下拉：只有授权部门本身，范围外的体现部门不再出现
+        departments = await _roster_departments(client)
+        assert departments.get(mine) == 1
+        assert outside not in departments

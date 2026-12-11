@@ -23,8 +23,8 @@ const choiceOf = (batch: FactoryBatchDetail): MethodChoice => {
   return batch.assessment_method_override as '问答' | '笔试'
 }
 
-/** 按考核方式，这次会多出哪几份考核材料 */
-export const level1AssessmentDocs = (
+/** 按考核方式，这次会多出哪几份考核材料（一级、二级同口径） */
+export const assessmentDocs = (
   method: string | null, questionCount: number,
 ): string[] => {
   if (method === '问答') return ['问答实操记录表']
@@ -52,7 +52,7 @@ export default function FactoryLevel1AssessmentSection({ batch, onBatchChange }:
       ? `跟随年度计划（${planMethod}）`
       : `跟随年度计划（${planMethod}，不出考核材料）`
     : '跟随年度计划（年度计划没填，不出考核材料）'
-  const docs = level1AssessmentDocs(batch.assessment_method, batch.assessment_questions.length)
+  const docs = assessmentDocs(batch.assessment_method, batch.assessment_questions.length)
 
   const handleMethodChange = async (value: MethodChoice) => {
     setSavingMethod(true)
@@ -122,7 +122,7 @@ export default function FactoryLevel1AssessmentSection({ batch, onBatchChange }:
         </Button>
         <Text type="secondary" className="text-xs">
           {batch.assessment_method === '问答'
-            ? '问答实操记录表的考题区印这套题；没有题目时考题区留空白行手写'
+            ? '问答实操记录表的考题区印这套题，得分情况导出时自动生成；没有题目时考题区和得分留空白行手写'
             : '从题库选、上传题目、AI 生成都可以'}
         </Text>
       </div>

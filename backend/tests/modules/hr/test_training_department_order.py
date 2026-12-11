@@ -17,7 +17,6 @@ from sqlalchemy import String, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.employee_sync.service import EmployeeSyncService
-from app.modules.hr.factory_training_service import compute_level1_roster
 from app.modules.hr.models import (
     HrDepartment,
     HrTrainer,
@@ -25,7 +24,8 @@ from app.modules.hr.models import (
     TrainingLedger,
     TrainingRosterProfile,
 )
-from app.modules.hr.training_department_order import (
+from app.modules.hr.service.factory_training import compute_level1_roster
+from app.modules.hr.service.training_department_order import (
     _UNLISTED_RANK,
     TRAINING_DEPARTMENT_ORDER,
     sort_by_training_department,

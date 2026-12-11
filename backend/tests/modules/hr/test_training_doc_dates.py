@@ -18,7 +18,7 @@ from docx import Document
 from httpx import AsyncClient
 
 from app.modules.hr.docx_markers import iter_document_paragraphs
-from app.modules.hr.training_person import TrainingPerson
+from app.modules.hr.service.training_person import TrainingPerson
 
 # 文档里不该再出现的 ISO 日期（前后不接数字或连字符，避免误伤编号、电话）
 ISO_DATE_RE = re.compile(r"(?<![\d-])\d{4}-\d{2}-\d{2}(?![\d-])")
@@ -80,7 +80,7 @@ class TestFormatDocDate:
 
 class TestNotificationAndSignInDates:
     def _notification(self, **kwargs: Any) -> str:
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -122,7 +122,7 @@ class TestNotificationAndSignInDates:
     def test_sign_in_sheet_training_date_is_dotted(self) -> None:
         """签到表与通知同口径：培训日期写 2026.12.08，多时段逐个转换。"""
         from app.modules.hr.schemas import TrainingSignInSheetInput
-        from app.modules.hr.signin_document_generator import (
+        from app.modules.hr.service.signin_document_generator import (
             generate_training_sign_in_sheet,
         )
 
@@ -141,7 +141,7 @@ class TestNotificationAndSignInDates:
 class TestAssessmentDocumentsDates:
     def test_evaluation_training_date_is_dotted(self) -> None:
         """效果评估表原本就是点分写法，统一后保持不变。"""
-        from app.modules.hr.evaluation_document_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
             TrainingEvaluationInput,
             generate_training_evaluation,
         )
@@ -158,7 +158,7 @@ class TestAssessmentDocumentsDates:
         考核日期有的调用方传 ISO 文本（通知页带成绩导出），有的传日期对象（考核历史导出），
         两种都要转换；只给名单不给成绩时考核日期留空。
         """
-        from app.modules.hr.qa_record_generator import generate_qa_record
+        from app.modules.hr.service.qa_record_generator import generate_qa_record
 
         buf = generate_qa_record(
             training_content="测试培训", training_date=HIRE_DATE, training_department="甲部门",
@@ -187,7 +187,7 @@ class TestAssessmentDocumentsDates:
 
     def test_assessment_score_sheet_training_date_is_dotted(self) -> None:
         """实操考核成绩单：信息行的培训日期由接口传来的 ISO 文本写成 2026.12.08。"""
-        from app.modules.hr.assessment_score_generator import (
+        from app.modules.hr.service.assessment_score_generator import (
             generate_assessment_score_sheet,
         )
 
@@ -202,7 +202,9 @@ class TestAssessmentDocumentsDates:
 class TestOnboardingDocumentsDates:
     def test_training_record_dates_are_dotted(self) -> None:
         """新员工培训记录：报到日期写 2026.12.08，转正日期（入职+3个月-1天）写 2027.03.07。"""
-        from app.modules.hr.training_record_generator import generate_training_record
+        from app.modules.hr.service.training_record_generator import (
+            generate_training_record,
+        )
 
         text = _docx_text(generate_training_record(_person()).getvalue())
         assert "2026.12.08" in text
@@ -212,7 +214,7 @@ class TestOnboardingDocumentsDates:
 
     def test_onboarding_training_record_dates_are_dotted(self) -> None:
         """员工档案页的入职培训记录（另一个入口）同样是点分写法。"""
-        from app.modules.hr.document_generator import (
+        from app.modules.hr.service.document_generator import (
             generate_onboarding_training_record,
         )
 
@@ -223,7 +225,7 @@ class TestOnboardingDocumentsDates:
 
     def test_work_permit_date_range_is_dotted(self) -> None:
         """上岗证：培训起止日期取计划最早和最晚一天，写成 2026.12.01 ~ 2026.12.20。"""
-        from app.modules.hr.work_permit_generator import generate_work_permit
+        from app.modules.hr.service.work_permit_generator import generate_work_permit
 
         text = _docx_text(generate_work_permit(_person(), training_items=[
             {"content": "SOP-A", "trainer": "张三", "plan_date": "2026-12-20"},
@@ -234,7 +236,7 @@ class TestOnboardingDocumentsDates:
 
     def test_prejob_plan_dates_are_dotted(self) -> None:
         """岗前培训计划：毕业时间、入职日期、每条培训的计划完成期限都是点分写法。"""
-        from app.modules.hr.prejob_document_generator import (
+        from app.modules.hr.service.prejob_document_generator import (
             generate_prejob_training_plan,
         )
 
@@ -251,7 +253,7 @@ class TestOnboardingDocumentsDates:
 class TestRosterAndRegistrationDates:
     def test_registration_dates_are_dotted(self) -> None:
         """个人培训登记表：进公司时间、毕业时间写点分；模板里的过滤器写法照常识别。"""
-        from app.modules.hr.training_registration_generator import (
+        from app.modules.hr.service.training_registration_generator import (
             generate_training_registration_sync,
         )
 
@@ -265,10 +267,10 @@ class TestRosterAndRegistrationDates:
 
     def test_registration_fills_plain_date_marker(self) -> None:
         """自定义模板把日期标记写成不带过滤器的 {入职日期}：也要填上，不把标记露在导出里。"""
-        from app.modules.hr.template_utils import find_hr_template_bytes
-        from app.modules.hr.training_registration_generator import (
+        from app.modules.hr.service.training_registration_generator import (
             generate_training_registration_sync,
         )
+        from app.modules.hr.template_utils import find_hr_template_bytes
 
         template = _with_marker(find_hr_template_bytes("training_registration"), " customDate:'YYYY.MM.DD'", "")
         text = _docx_text(generate_training_registration_sync([{
@@ -280,7 +282,7 @@ class TestRosterAndRegistrationDates:
 
     def test_roster_hire_date_is_dotted(self) -> None:
         """培训花名册：每行入职日期写 2026.12.08；不带过滤器的 {入职日期} 也填。"""
-        from app.modules.hr.roster_generator import generate_roster_sync
+        from app.modules.hr.service.roster_generator import generate_roster_sync
         from app.modules.hr.template_utils import find_hr_template_bytes
 
         # 行元素按 generate_roster_sync 的入参口径标注（str/date 可空），兼容两种调用

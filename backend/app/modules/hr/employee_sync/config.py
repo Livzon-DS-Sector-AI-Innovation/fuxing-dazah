@@ -86,12 +86,13 @@ ROSTER_INITIAL_FIELDS: tuple[str, ...] = tuple(
 )
 
 # 「组织字段一次性刷新」的字段分桶（换数据源后对齐新档案，保留培训字段本地编辑）
-# - 刷新：组织/身份/教育等跟随档案的字段（actual_department/进厂/入丽珠时间
-#   在员工表已下线，名单侧保留各自独立的列与本地值）
+# - 刷新：组织/身份/教育等跟随档案的字段（进厂/入丽珠时间在员工表已下线，
+#   名单侧保留各自独立的列与本地值）
 # - 仅空值补齐：档案有值但名单为空时补，不覆盖本地编辑
-# - 其余（实际部门/班组/品种/培训编号/一级培训师/4 个培训字段/资格等）一律保留名单本地值
+# - 其余（班组/品种/培训编号/一级培训师/4 个培训字段/资格等）一律保留名单本地值；
+#   姓名与实际部门不在此列——恒跟随档案（见下），由每轮对账自动同步（同人员状态）
 ROSTER_ORG_REFRESH_FIELDS: tuple[str, ...] = (
-    "name", "department", "position", "duty",
+    "department", "position", "duty",
     "job_category", "level", "education", "graduation_date", "status_category",
     "work_start_date",
     "hire_date", "departure_date",
@@ -99,17 +100,34 @@ ROSTER_ORG_REFRESH_FIELDS: tuple[str, ...] = (
 ROSTER_FILL_IF_EMPTY_FIELDS: tuple[str, ...] = ("certificates",)
 
 # ── 名单字段「跟随档案」规则 ──
-# 可配置为跟随的字段 = 名单列里在员工档案有同名来源的那些。实际部门/班组/兼任部门·
-# 品种/品种/进厂·入丽珠时间/培训编号/一级培训师/4 个培训字段/资格在员工档案没有来源
+# 可配置为跟随的字段 = 名单列里在员工档案有同名来源的那些。班组/兼任部门·
+# 品种/进厂·入丽珠时间/培训编号/一级培训师/4 个培训字段/资格在员工档案没有来源
 # （换数据源时已下线），只能在名单维护，不在此列。
 ROSTER_FOLLOWABLE_FIELDS: tuple[str, ...] = (
-    "name", "department", "position", "duty", "job_category", "level",
+    "department", "position", "duty", "job_category", "level",
     "education", "graduation_date", "status_category",
     "work_start_date", "hire_date", "departure_date", "certificates",
 )
 # 人员状态恒跟随（病假/产假/离职统计都靠它），不开放关闭，
 # 由 sync_roster_membership 与离职/复职处维护，不走本配置
 ROSTER_LOCKED_FOLLOW_FIELD = "status"
+# 名单字段恒跟随档案的镜像映射（2026-12-10 用户口径：姓名、实际部门都按员工档案走，
+# 档案更新时名单联动）：roster attr → Employee attr。实际部门的档案来源是唯一的部门列
+# （hr.employees.actual_department 已随换数据源删除，e7c5b1f93a2d）；姓名同名直取。
+# 同人员状态：不走跟随配置（原来姓名可配置为跟随，现纳入恒跟随一并从可配置清单移除）、
+# 人员/部门例外挡不住、每轮对账覆盖、名单上一律不可改（要改去档案/源表）
+ROSTER_MIRRORED_FIELDS: dict[str, str] = {
+    "name": "name",
+    "actual_department": "department",
+}
+
+
+def roster_mirrored_value(attr: str, employee_value: str | None) -> str:
+    """名单恒跟随字段的镜像取值。实际部门在档案空部门时兜底「未分类」（与体现部门
+    同款）；姓名兜底空串（NOT NULL 约定，同职位）。"""
+    if attr == "actual_department":
+        return employee_value or "未分类"
+    return employee_value or ""
 # 白名单里不在名单页和「下载名单」Excel 上显示的字段。人员状态照常随员工档案同步
 # （上面的统计都读它），只是培训名单上不再体现；花名册取人排除离职仍从名单数据里读它
 ROSTER_HIDDEN_FIELDS: tuple[str, ...] = ("status",)
@@ -181,18 +199,20 @@ def roster_follow_options() -> dict[str, list[dict[str, str]]]:
     label_by_attr["level"] = _LEVEL_LABEL
     # 白名单里实际部门的列名是「部门」，配置页与「体现部门」并列展示，按名单页的叫法写清楚
     label_by_attr["actual_department"] = "实际部门"
+    # 恒跟随 = 人员状态（统计依赖）+ 姓名/实际部门（镜像档案），都不开放配置
+    locked_attrs = (ROSTER_LOCKED_FOLLOW_FIELD, *ROSTER_MIRRORED_FIELDS)
 
     def _item(attr: str) -> dict[str, str]:
         return {"attr": attr, "label": label_by_attr.get(attr, attr)}
 
     unsupported = tuple(
         attr for attr in TRAINING_ROSTER_FIELDS.values()
-        if attr not in ("employee_number", ROSTER_LOCKED_FOLLOW_FIELD)
+        if attr not in ("employee_number", *locked_attrs)
         and attr not in ROSTER_FOLLOWABLE_FIELDS
     )
     return {
         "followable": [_item(attr) for attr in ROSTER_FOLLOWABLE_FIELDS],
-        "locked": [_item(ROSTER_LOCKED_FOLLOW_FIELD)],
+        "locked": [_item(attr) for attr in locked_attrs],
         "unsupported": [_item(attr) for attr in unsupported],
     }
 

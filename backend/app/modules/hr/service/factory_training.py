@@ -1,0 +1,1678 @@
+"""厂级培训两级化领域逻辑：一级名单合成、批次与二级转训记录、覆盖核查。
+
+一级培训 = 发起部门在职全员 + HR 勾选的「全员参加一级」部门在职全员
++ 全部一级培训师/部门负责人/安全员（部门培训人员配置表，培训师兜底内训师台账
+is_level1），按工号去重——一人身兼数职只保留一条，roles/reasons 合并。
+二级培训 = 未全员参加一级的部门由其参加一级培训的角色人转训，参训人员从培训
+人员名单直接勾选，服务端按工号去重并剔除已在一级名单的人，确保全厂
+一人有且仅一条参训记录。
+
+两类人不当学员：
+- 授课人（年度计划「培训师」列里的名单员工）是来讲课的，一级、二级名单都不进，
+  覆盖核查也不算漏训；
+- 二级培训师默认 = 该部门参加一级培训的角色人，二级名单同样不带出他们。
+
+名单口径与培训通知一致：只认体现部门、剔除离职/待审批/病假/产假，
+「未分类」不是体现部门、不参与。
+"""
+from __future__ import annotations
+
+import logging
+import re
+import zipfile
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
+from io import BytesIO
+from typing import Any
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import AppException, ForbiddenException, NotFoundException
+from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.models import (
+    AnnualTrainingPlanItem,
+    DeptTrainingPersonnel,
+    FactoryTrainingBatch,
+    FactoryTrainingDeptRecord,
+    HrTrainer,
+    QuestionBank,
+    TrainingLedger,
+    TrainingRosterProfile,
+)
+from app.modules.hr.schemas.factory_training import (
+    BatchMaterialsBody,
+    BatchQuestionsBody,
+    EvaluationStatsBody,
+    FactoryBatchCreateBody,
+    FactoryBatchUpdateBody,
+    FactoryRecordUpdateBody,
+    Level1ExclusionsBody,
+    Level1ExtrasBody,
+    Level1RosterPreviewBody,
+    RecordMaterialsBody,
+    RecordQuestionsBody,
+)
+from app.modules.hr.service.assessment_questions import (
+    normalize_question,
+    normalize_questions,
+    question_text,
+)
+from app.modules.hr.service.training_department_order import (
+    sort_by_training_department,
+    sort_training_departments,
+)
+
+logger = logging.getLogger(__name__)
+
+ROLE_HEAD = "部门负责人"
+ROLE_SAFETY = "安全员"
+ROLE_TRAINER = "一级培训师"
+# 参加一级培训后回部门转训的角色；二级培训师默认值按这个顺序排
+CASCADE_ROLE_ORDER = (ROLE_TRAINER, ROLE_HEAD, ROLE_SAFETY)
+# 授课人在一级名单快照里的标记：不是学员，出材料/展示名单时剔除
+ROLE_LECTURER = "授课人"
+
+# 与培训通知前端 pickTrainees 口径一致：这些状态不出席培训
+NOT_ATTENDEE_STATUSES = {"离职", "待审批", "病假", "产假"}
+# HrTrainer.is_level1 的历史存量取值兼容（与 sop_training 归一化口径一致）
+_LEVEL1_TRAINER_VALUES = ["一级培训师", "是", "1", "true", "True"]
+# 年度计划「培训师」列的分隔符：人名之间常用顿号/逗号/斜杠/空格
+_TRAINER_SEPARATORS = re.compile(r"[、，,；;／/\s]+")
+
+
+def split_role_names(raw: str | None) -> list[str]:
+    """角色列（可能逗号/顿号分隔多人）拆成有序去重的姓名列表。"""
+    if not raw:
+        return []
+    names: list[str] = []
+    for part in raw.replace("，", ",").replace("、", ",").replace("；", ";").replace(";", ",").split(","):
+        name = part.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def split_trainer_names(raw: str | None) -> list[str]:
+    """年度计划「培训师」列拆成有序去重的词（人名之间用顿号/逗号/斜杠/空格分隔）。
+
+    这一列也常写「外部机构」「视频教学」这类非人名的描述，这里原样当词返回，
+    是不是名单里的员工交给 resolve_lecturers 判断；纯横杠的占位符不算。
+    """
+    if not raw:
+        return []
+    tokens: list[str] = []
+    for part in _TRAINER_SEPARATORS.split(raw):
+        token = part.strip()
+        if token and token.strip("-—－") and token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def clean_trainer_text(raw: str | None) -> str | None:
+    """培训师文本规整：压掉多余空白；没填或只写了横杠当没填。材料上的「授课人」用它。"""
+    if not raw:
+        return None
+    text = re.sub(r"\s+", " ", raw).strip()
+    return text if text.strip("-—－") else None
+
+
+# 材料上「培训对象」里角色的叫法与出场顺序：只写勾选的角色，按这个顺序排
+TRAINEE_TARGET_ROLE_LABELS: tuple[tuple[str, str], ...] = (
+    (ROLE_HEAD, "负责人"),
+    (ROLE_TRAINER, "培训师"),
+    (ROLE_SAFETY, "安全员"),
+)
+
+
+def level1_trainee_target(
+    all_departments: Sequence[str | None], include_roles: list[str] | None
+) -> str:
+    """一级培训材料上的「培训对象」（12-08 用户定）：
+    「发起部门、勾选部门…全体员工，及其余部门负责人/培训师/安全员」。
+
+    all_departments：全员参加一级的部门，发起部门在首位，按顺序去重（空值跳过）；
+    include_roles：带出的角色分类（None = 全部三类），只写勾选的——只勾了培训师就写
+    「及其余部门培训师」，一类都没勾时不写「及其余部门…」。一个部门都没有时返回空串。
+    培训通知页的页面预览是同一写法（TrainingNotificationClient.factoryTraineeText），改这里要同步改。
+    """
+    departments: list[str] = []
+    for department in all_departments or []:
+        name = (department or "").strip()
+        if name and name not in departments:
+            departments.append(name)
+    if not departments:
+        return ""
+    included = (
+        set(include_roles)
+        if include_roles is not None
+        else {ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER}
+    )
+    roles = [label for role, label in TRAINEE_TARGET_ROLE_LABELS if role in included]
+    target = f"{'、'.join(departments)}全体员工"
+    if roles:
+        target += f"，及其余部门{'/'.join(roles)}"
+    return target
+
+
+async def resolve_lecturers(
+    session: AsyncSession, trainer_text: str | None
+) -> tuple[list[dict[str, str]], list[str]]:
+    """培训师文本 → 名单里的员工（这场培训的授课人）。
+
+    每个词按姓名在在职名单里找：唯一命中就是授课人；同名多条时判断不了是哪一位，
+    不剔除并给出提示（宁可在签到表上多一个人，也不把同名同事漏掉培训）；
+    找不到的词是「外部机构」这类非名单人员，不算授课人。
+    返回 ([{employee_number,name}], warnings)。
+    """
+    tokens = split_trainer_names(trainer_text)
+    if not tokens:
+        return [], []
+    profiles = await load_active_profiles(session)
+    lecturers: dict[str, dict[str, str]] = {}
+    warnings: list[str] = []
+    for token in tokens:
+        matched = [p for p in profiles if p.name == token]
+        if len(matched) == 1:
+            lecturers[matched[0].employee_number] = {
+                "employee_number": matched[0].employee_number,
+                "name": matched[0].name,
+            }
+        elif len(matched) > 1:
+            warnings.append(
+                f"培训师「{token}」在培训名单中有 {len(matched)} 条同名档案，"
+                f"判断不了是哪一位，没有从名单中剔除，请核对签到表"
+            )
+    return list(lecturers.values()), warnings
+
+
+async def load_plan_item(
+    session: AsyncSession, plan_item_id: str | None
+) -> AnnualTrainingPlanItem | None:
+    """批次关联的年度计划明细；没关联或明细已删除时为 None。"""
+    if not plan_item_id:
+        return None
+    return (
+        await session.execute(
+            select(AnnualTrainingPlanItem).where(
+                AnnualTrainingPlanItem.id == plan_item_id,
+                AnnualTrainingPlanItem.is_deleted == False,  # noqa: E712
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def resolve_trainer_text(
+    session: AsyncSession, batch: FactoryTrainingBatch
+) -> str | None:
+    """批次的培训师文本：发起执行时填过就用它（填空串=明确没有授课人）；
+    旧批次没有这一列，回落到年度计划明细的「培训师」列。"""
+    if batch.trainer_text is not None:
+        return clean_trainer_text(batch.trainer_text)
+    plan_item = await load_plan_item(session, batch.plan_item_id)
+    return clean_trainer_text(plan_item.position_and_count if plan_item else None)
+
+
+async def batch_lecturers(
+    session: AsyncSession, batch: FactoryTrainingBatch
+) -> list[dict[str, str]]:
+    """批次的授课人名单：合成快照时记在 level1_meta 里；没记过的旧批次按培训师文本现算（不落库）。"""
+    meta = batch.level1_meta or {}
+    if "lecturers" in meta:
+        return normalize_trainers(meta.get("lecturers"))
+    lecturers, _ = await resolve_lecturers(session, await resolve_trainer_text(session, batch))
+    return lecturers
+
+
+async def load_role_config(session: AsyncSession) -> dict[str, dict[str, list[str]]]:
+    """部门培训人员配置 → {体现部门: {角色: [姓名]}}，同部门多品种行合并去重。"""
+    rows = (
+        await session.execute(
+            select(DeptTrainingPersonnel).where(DeptTrainingPersonnel.is_deleted == False)  # noqa: E712
+        )
+    ).scalars().all()
+    config: dict[str, dict[str, list[str]]] = {}
+    for row in rows:
+        dept_roles = config.setdefault(row.display_department, {})
+        for role, value in (
+            (ROLE_HEAD, row.department_head),
+            (ROLE_SAFETY, row.safety_officer),
+            (ROLE_TRAINER, row.level1_trainer),
+        ):
+            for name in split_role_names(value):
+                bucket = dept_roles.setdefault(role, [])
+                if name not in bucket:
+                    bucket.append(name)
+    return config
+
+
+async def load_training_admins(session: AsyncSession) -> dict[str, list[str]]:
+    """部门培训人员配置 → {体现部门: [培训管理员姓名]}，同部门多品种行合并去重。"""
+    rows = (
+        await session.execute(
+            select(DeptTrainingPersonnel).where(DeptTrainingPersonnel.is_deleted == False)  # noqa: E712
+        )
+    ).scalars().all()
+    admins: dict[str, list[str]] = {}
+    for row in rows:
+        bucket = admins.setdefault(row.display_department, [])
+        for name in split_role_names(row.training_admin):
+            if name not in bucket:
+                bucket.append(name)
+    return admins
+
+
+async def _fallback_trainers(session: AsyncSession) -> dict[str, list[str]]:
+    """内训师台账 is_level1 兜底：配置表没给某部门一级培训师时用（与 SOP 查找链同口径）。"""
+    rows = (
+        await session.execute(
+            select(HrTrainer).where(
+                HrTrainer.is_deleted == False,  # noqa: E712
+                HrTrainer.is_level1.in_(_LEVEL1_TRAINER_VALUES),
+            ).order_by(HrTrainer.created_at.asc())
+        )
+    ).scalars().all()
+    by_dept: dict[str, list[str]] = {}
+    for row in rows:
+        if not row.department or not row.name:
+            continue
+        bucket = by_dept.setdefault(row.department, [])
+        if row.name not in bucket:
+            bucket.append(row.name)
+    return by_dept
+
+
+async def load_active_profiles(session: AsyncSession) -> list[TrainingRosterProfile]:
+    """在职名单档案：只认体现部门（排除空/未分类），病假产假等不可出席状态不入名单。"""
+    rows = (
+        await session.execute(
+            select(TrainingRosterProfile).where(
+                TrainingRosterProfile.is_deleted == False,  # noqa: E712
+                TrainingRosterProfile.status.notin_(NOT_ATTENDEE_STATUSES),
+                TrainingRosterProfile.department.isnot(None),
+                TrainingRosterProfile.department != "",
+                TrainingRosterProfile.department != "未分类",
+            )
+        )
+    ).scalars().all()
+    return list(rows)
+
+
+def _resolve_person(
+    name: str,
+    department: str,
+    role: str,
+    by_name: dict[str, list[TrainingRosterProfile]],
+) -> tuple[TrainingRosterProfile | None, str | None]:
+    """角色姓名 → 名单档案。优先限定该部门；歧义/查不到时返回警告不自动带入。"""
+    candidates = by_name.get(name, [])
+    same_dept = [p for p in candidates if p.department == department]
+    pool = same_dept or candidates
+    if len(pool) == 1:
+        if same_dept:
+            return pool[0], None
+        return pool[0], (
+            f"{role}「{name}」（{department}）在本部门名单中无档案，"
+            f"按体现部门「{pool[0].department}」带入"
+        )
+    if len(pool) > 1:
+        scope = f"部门「{department}」" if same_dept else "全厂"
+        return None, (
+            f"{role}「{name}」（{department}）在{scope}存在 {len(pool)} 条同名档案，"
+            f"未自动带入，请在名单中手动补充"
+        )
+    return None, f"{role}「{name}」（{department}）在培训名单中没有在职档案"
+
+
+async def compute_level1_roster(
+    session: AsyncSession,
+    *,
+    initiator_department: str,
+    level1_all_departments: list[str],
+    include_roles: list[str] | None = None,
+    lecturer_numbers: set[str] | None = None,
+) -> dict[str, Any]:
+    """合成一级培训名单（不落库），同时给出部门两级归属与建议勾选部门。
+
+    include_roles：要带出的角色分类（ROLE_HEAD/ROLE_SAFETY/ROLE_TRAINER 子集），
+    None = 全部三类。它决定哪些角色人进一级名单，也就决定了哪些部门能开展二级——
+    参加一级培训的角色人就是该部门的二级培训师。
+    lecturer_numbers：授课人的工号——讲课的人不是学员，留在名单里打「授课人」标记
+    （出材料、展示名单时按标记剔除，见 batch_trainees）。
+
+    返回 {
+      rows: [{employee_number,name,department,roles,reasons}]（按部门+工号排序、已去重，
+             含打了「授课人」标记的授课人）,
+      dept_plan: {部门: {mode: level1_all|level2|none, trainers: [已解析姓名], member_count}},
+      warnings: [角色解析/数据问题提示],
+      suggested_departments: [没有角色人参加一级、开展不了二级转训的部门]（前端预勾建议）,
+      level1_full_departments: [全员参加一级的部门]（发起部门在首位，已去重）
+    }
+    这是按规则合成的名单；手动移出/补充后的最终名单见 apply_manual_adjustments。
+    """
+    profiles = await load_active_profiles(session)
+    by_name: dict[str, list[TrainingRosterProfile]] = {}
+    for p in profiles:
+        by_name.setdefault(p.name, []).append(p)
+
+    role_config = await load_role_config(session)
+    fallback = await _fallback_trainers(session)
+
+    warnings: list[str] = []
+    rows: dict[str, dict[str, Any]] = {}
+
+    def add(profile: TrainingRosterProfile, role: str | None, reason: str) -> None:
+        row = rows.setdefault(
+            profile.employee_number,
+            {
+                "employee_number": profile.employee_number,
+                "name": profile.name,
+                "department": profile.department,
+                "roles": [],
+                "reasons": [],
+            },
+        )
+        if role and role not in row["roles"]:
+            row["roles"].append(role)
+        if reason and reason not in row["reasons"]:
+            row["reasons"].append(reason)
+
+    # 1) 发起部门全员 + 2) 勾选「全员参加一级」的部门全员
+    level1_all: list[str] = []
+    for dept in [initiator_department, *level1_all_departments]:
+        if not dept or dept in level1_all:
+            continue
+        level1_all.append(dept)
+        members = [p for p in profiles if p.department == dept]
+        reason = (
+            "发起部门全员" if dept == initiator_department else "勾选部门全员"
+        )
+        for p in members:
+            add(p, None, reason)
+        if not members:
+            # 发起部门同样点名：选了名单里没有的部门名时，发起部门全员会静默落空
+            kind = "发起部门" if dept == initiator_department else "勾选部门"
+            warnings.append(f"{kind}「{dept}」在培训名单中没有在职人员（部门名是否与名单一致？）")
+
+    # 3) 角色人（跨部门带人：负责人/安全员/培训师按配置部门解析）；
+    #    分类可勾选（include_roles），未勾的分类不带入名单
+    included = set(include_roles) if include_roles is not None else {ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER}
+    for dept in sorted(set(role_config) | set(fallback)):
+        dept_roles = role_config.get(dept, {})
+        trainers = list(dept_roles.get(ROLE_TRAINER, [])) or list(fallback.get(dept, []))
+        role_specs = [
+            (ROLE_TRAINER, trainers if ROLE_TRAINER in included else []),
+            (ROLE_HEAD, dept_roles.get(ROLE_HEAD, []) if ROLE_HEAD in included else []),
+            (ROLE_SAFETY, dept_roles.get(ROLE_SAFETY, []) if ROLE_SAFETY in included else []),
+        ]
+        for role, names in role_specs:
+            for name in names:
+                profile, warning = _resolve_person(name, dept, role, by_name)
+                if warning:
+                    warnings.append(warning)
+                if profile:
+                    add(profile, role, f"{role}（{dept}）")
+
+    # 4) 授课人：讲课的人不是学员，不出现在签到表上。留在名单里打「授课人」标记——
+    #    出材料、展示名单时按标记剔除；二级名单不带出他，覆盖核查不算漏训；
+    #    他同时是本部门角色人时，照常算该部门的二级培训师
+    by_number = {p.employee_number: p for p in profiles}
+    for number in lecturer_numbers or ():
+        profile = by_number.get(number)
+        if profile:
+            add(profile, ROLE_LECTURER, ROLE_LECTURER)
+
+    # 部门两级归属按这份规则名单算（部门按培训系统的部门顺序，同一部门内按工号）
+    ordered_rows = sort_by_training_department(
+        sorted(rows.values(), key=lambda r: r["employee_number"]),
+        key=lambda r: r["department"],
+    )
+    dept_plan = build_dept_plan(profiles, ordered_rows, level1_all)
+    suggested = [dept for dept, plan in dept_plan.items() if plan["mode"] == "none"]
+    return {
+        "rows": ordered_rows,
+        "dept_plan": dept_plan,
+        "warnings": warnings,
+        "suggested_departments": suggested,
+        # 全员参加一级的部门（发起部门在首位，已去重）：手动移出后重算部门归属要用
+        "level1_full_departments": level1_all,
+    }
+
+
+def build_dept_plan(
+    profiles: Sequence[TrainingRosterProfile],
+    roster_rows: list[dict[str, Any]],
+    level1_full_departments: Sequence[str],
+) -> dict[str, dict[str, Any]]:
+    """部门两级归属：全员进一级 / 走二级转训 / 两者皆非（覆盖核查会点名）。
+
+    能不能开展二级，看这个部门有没有角色人进了一级名单——那个人就是二级培训师。
+    按传进来的名单算：手动移出角色人后，他所在的部门可能就开展不了二级了。
+    """
+    dept_plan: dict[str, dict[str, Any]] = {}
+    for dept in sort_training_departments({p.department for p in profiles}):
+        members = [p for p in profiles if p.department == dept]
+        cascade = cascade_trainers_for(roster_rows, dept)
+        if dept in level1_full_departments:
+            mode = "level1_all"
+        elif cascade:
+            mode = "level2"
+        else:
+            mode = "none"
+        dept_plan[dept] = {
+            "mode": mode,
+            "trainers": [t["name"] for t in cascade],
+            "member_count": len(members),
+        }
+    return dept_plan
+
+
+async def apply_manual_adjustments(
+    session: AsyncSession,
+    roster_result: dict[str, Any],
+    *,
+    exclusions: list[dict[str, Any]] | None = None,
+    extras: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """规则名单经手动调整后的最终名单（不落库）：并入手动补充、剔除手动移出，
+    部门两级归属按调整后的名单重算。
+
+    批次快照和通知页预览都走这里，两边口径才一致：手动补的人不在规则名单内，重算时
+    不带上会从通知名单里悄悄消失；被移出的人不在一级名单里，也不再是所在部门的
+    二级培训师——那个部门可能就开展不了二级了。同一个人既补又移时按移出算
+    （两个接口各自保证互斥，这里只是兜底）。
+    """
+    if not exclusions and not extras:
+        return roster_result
+    profiles = await load_active_profiles(session)
+    rows, extra_warnings = apply_extras(
+        roster_result["rows"], extras or [], {p.employee_number: p for p in profiles}
+    )
+    rows = apply_exclusions(rows, exclusions)
+    dept_plan = build_dept_plan(profiles, rows, roster_result.get("level1_full_departments") or [])
+    return {
+        **roster_result,
+        "rows": rows,
+        "dept_plan": dept_plan,
+        "suggested_departments": [d for d, p in dept_plan.items() if p["mode"] == "none"],
+        "warnings": [*roster_result["warnings"], *extra_warnings],
+    }
+
+
+def apply_exclusions(
+    roster_rows: list[dict[str, Any]],
+    exclusions: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """把手动移出的人从名单里剔除（按工号）。
+
+    名单里本来就没有的工号不算错：人已经不在规则名单里（离职、角色配置变了），
+    移出记录留着也无妨——哪天规则又把他带回来，仍然移出。
+    """
+    numbers = exclusion_numbers(exclusions)
+    if not numbers:
+        return list(roster_rows)
+    return [
+        row for row in roster_rows
+        if str(row.get("employee_number") or "").strip() not in numbers
+    ]
+
+
+def exclusion_numbers(exclusions: list[dict[str, Any]] | None) -> set[str]:
+    """移出名单里的工号集合（去空）。"""
+    return {
+        str(item.get("employee_number") or "").strip() for item in exclusions or []
+    } - {""}
+
+
+def normalize_exclusions(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """手动移出名单规整：按工号去重、去空；姓名/部门/身份/缘由留着给「已移出」列表展示。
+
+    was_extra 标记「这个人原本是手动补进来的」：规则名单里没有他，恢复时得把他补回手动补充，
+    否则点了恢复名单里也不会有他。标记由保存移出名单的接口按当时的手动补充名单判定。
+    """
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items or []:
+        number = str(item.get("employee_number") or "").strip()
+        if not number or number in seen:
+            continue
+        seen.add(number)
+        result.append({
+            "employee_number": number,
+            "name": str(item.get("name") or "").strip(),
+            "department": str(item.get("department") or "").strip(),
+            "roles": [str(r) for r in item.get("roles") or []],
+            "reasons": [str(r) for r in item.get("reasons") or []],
+            "was_extra": bool(item.get("was_extra")),
+        })
+    return result
+
+
+def _number_of(item: dict[str, Any]) -> str:
+    return str(item.get("employee_number") or "").strip()
+
+
+def apply_exclusions_to_batch(
+    batch: FactoryTrainingBatch, exclusions: list[dict[str, Any]]
+) -> None:
+    """把一份全量移出名单记到批次上，并同步手动补充名单（两个名单互斥）。
+
+    - 刚移出的人还在手动补充里的，从补充名单拿掉，记上 was_extra；
+    - 之前移出、这次不在名单里的 = 恢复：原来是手动补的补回手动补充，规则带得回来的等重算。
+    """
+    incoming = {_number_of(x): x for x in exclusions}
+    previous = {_number_of(x): x for x in batch.level1_exclusions or []}
+    extras = batch.level1_extras or []
+    for number, item in incoming.items():
+        was_extra = (
+            any(_number_of(e) == number for e in extras)
+            or (number in previous and bool(previous[number].get("was_extra")))
+        )
+        item["was_extra"] = was_extra
+
+    kept_extras = [e for e in extras if _number_of(e) not in incoming]
+    kept_numbers = {_number_of(e) for e in kept_extras}
+    restored = [
+        {"employee_number": number, "name": str(item.get("name") or "")}
+        for number, item in previous.items()
+        if item.get("was_extra") and number not in incoming and number not in kept_numbers
+    ]
+    batch.level1_extras = kept_extras + restored
+    batch.level1_exclusions = exclusions
+
+
+def effective_level1_numbers(batch: FactoryTrainingBatch) -> set[str]:
+    """一级名单快照里的全部工号（学员 + 授课人，已含手动补充）。
+
+    这个集合表示「已经和一级培训打过交道、不能再当二级学员」的人；
+    当学员用的是 batch_trainees。
+    """
+    numbers: set[str] = set()
+    for row in batch.level1_roster or []:
+        number = str(row.get("employee_number") or "").strip()
+        if number:
+            numbers.add(number)
+    return numbers
+
+
+def is_lecturer_row(row: dict[str, Any]) -> bool:
+    """名单里的一行是不是打了「授课人」标记的授课人。"""
+    return ROLE_LECTURER in (row.get("roles") or [])
+
+
+async def batch_trainees(
+    session: AsyncSession, batch: FactoryTrainingBatch
+) -> list[dict[str, Any]]:
+    """一级名单里的学员（授课人除外）：签到表、通知、评估表和页面名单都用它。
+
+    新快照的授课人带「授课人」标记；加这一列之前发起的旧批次没有标记，
+    按培训师文本现算后剔除（见 batch_lecturers）。
+    """
+    excluded = {item["employee_number"] for item in await batch_lecturers(session, batch)}
+    return [
+        row
+        for row in batch.level1_roster or []
+        if not is_lecturer_row(row)
+        and str(row.get("employee_number") or "") not in excluded
+    ]
+
+
+async def non_trainee_numbers(session: AsyncSession, batch: FactoryTrainingBatch) -> set[str]:
+    """不当二级学员带出的人 = 一级名单 ∪ 授课人（一人只当一次学员，讲课的人根本不当学员）。"""
+    numbers = effective_level1_numbers(batch)
+    numbers.update(item["employee_number"] for item in await batch_lecturers(session, batch))
+    return numbers
+
+
+def cascade_trainers_for(roster_rows: list[dict[str, Any]], department: str) -> list[dict[str, str]]:
+    """部门的二级培训师默认值：一级名单里该部门参加一级培训的角色人。
+
+    一级培训师/部门负责人/安全员参加一级培训的目的就是回部门转训，所以都自动成为
+    该部门的二级培训师；按 CASCADE_ROLE_ORDER 排。角色按配置部门认（名单 reasons 里
+    记着「角色（部门）」），人被按别的体现部门带进名单时也对得上。
+    授课人同时是本部门角色人的（如安全员讲安全课）照常算——课就是他讲的。
+    """
+    found: dict[str, dict[str, str]] = {}
+    for role in CASCADE_ROLE_ORDER:
+        reason = f"{role}（{department}）"
+        for row in roster_rows:
+            if reason in (row.get("reasons") or []):
+                number = str(row.get("employee_number") or "").strip()
+                if number:
+                    found.setdefault(number, {
+                        "employee_number": number,
+                        "name": str(row.get("name") or ""),
+                        "role": role,
+                    })
+    return list(found.values())
+
+
+def normalize_trainers(value: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """二级培训师/授课人列表规整为 [{employee_number,name,role}]：去空、按工号去重、保持顺序。"""
+    seen: set[str] = set()
+    result: list[dict[str, str]] = []
+    for item in value or []:
+        number = str(item.get("employee_number") or "").strip()
+        if not number or number in seen:
+            continue
+        seen.add(number)
+        result.append({
+            "employee_number": number,
+            "name": str(item.get("name") or "").strip(),
+            "role": str(item.get("role") or ""),
+        })
+    return result
+
+
+def trainer_names_of(record: FactoryTrainingDeptRecord) -> list[str]:
+    """二级培训师姓名（有序去重）；没有 trainers 的旧数据回落到单人的转训人。"""
+    trainers = normalize_trainers(record.trainers)
+    if trainers:
+        return [t["name"] for t in trainers if t["name"]]
+    return [record.trainer_name] if record.trainer_name else []
+
+
+def sync_primary_trainer(record: FactoryTrainingDeptRecord) -> None:
+    """首位二级培训师同步到单人的转训人两列（旧数据展示、台账讲师都读它）。"""
+    trainers = normalize_trainers(record.trainers)
+    record.trainer_employee_number = trainers[0]["employee_number"] if trainers else None
+    record.trainer_name = trainers[0]["name"] if trainers else None
+
+
+def _refresh_trainers(
+    record: FactoryTrainingDeptRecord,
+    new_default: list[dict[str, str]],
+    old_default: list[dict[str, str]],
+) -> None:
+    """按最新一级名单重算默认二级培训师；人工改过的（含改成空）保留不动。
+
+    没改过的判断：当前培训师仍是上一版名单算出的默认值。从未设置过 trainers 的
+    旧数据一律按默认值刷新。
+    """
+    current = normalize_trainers(record.trainers)
+    if record.trainers is not None and current != old_default:
+        return
+    record.trainers = new_default
+    sync_primary_trainer(record)
+
+
+async def sync_dept_records(
+    session: AsyncSession,
+    batch: FactoryTrainingBatch,
+    roster_result: dict[str, Any],
+    previous_roster: list[dict[str, Any]] | None = None,
+) -> dict[str, list[str]]:
+    """按最新 dept_plan 同步二级转训记录：新增走二级的部门，删除未被认领的已取消部门记录。
+
+    新记录的二级培训师 = 该部门参加一级培训的角色人；已有记录按最新一级名单重算
+    默认培训师，人工改过的不动（previous_roster 是重算前的名单快照，用来判断改没改过）。
+    只删除「未认领」的记录（无附件、无名单、仍待转训），已登记过的记录保留。
+    撤掉过的部门后来又要开展二级时，把软删的那条记录复活：表上 (批次, 部门) 是唯一约束，
+    软删的行也占着位，再插一条会撞约束。
+    返回 {created: [部门], removed: [部门]}。
+    """
+    existing = (
+        await session.execute(
+            select(FactoryTrainingDeptRecord).where(
+                FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+                FactoryTrainingDeptRecord.batch_id == str(batch.id),
+            )
+        )
+    ).scalars().all()
+    by_dept = {r.department: r for r in existing}
+    # 这个批次下已撤掉（软删）的记录，用到才查
+    archived: dict[str, FactoryTrainingDeptRecord] | None = None
+
+    created: list[str] = []
+    removed: list[str] = []
+    level2_depts = {
+        dept
+        for dept, plan in (roster_result.get("dept_plan") or {}).items()
+        if plan.get("mode") == "level2"
+    }
+
+    for dept in sorted(level2_depts):
+        default_trainers = cascade_trainers_for(roster_result["rows"], dept)
+        record = by_dept.get(dept)
+        if record is None:
+            if archived is None:
+                archived_rows = (
+                    await session.execute(
+                        select(FactoryTrainingDeptRecord).where(
+                            FactoryTrainingDeptRecord.batch_id == str(batch.id),
+                            FactoryTrainingDeptRecord.is_deleted.is_(True),
+                        )
+                    )
+                ).scalars().all()
+                archived = {r.department: r for r in archived_rows}
+            record = archived.get(dept)
+            if record is not None:
+                # 撤掉时它还没登记过（无附件、无名单）：培训师换成最新默认值，状态回到待转训
+                record.is_deleted = False
+                record.status = "待转训"
+                record.trainers = default_trainers
+                sync_primary_trainer(record)
+            else:
+                session.add(
+                    FactoryTrainingDeptRecord(
+                        batch_id=str(batch.id),
+                        department=dept,
+                        trainers=default_trainers,
+                        trainer_employee_number=(
+                            default_trainers[0]["employee_number"] if default_trainers else None
+                        ),
+                        trainer_name=default_trainers[0]["name"] if default_trainers else None,
+                        status="待转训",
+                    )
+                )
+            created.append(dept)
+            continue
+        _refresh_trainers(
+            record, default_trainers, cascade_trainers_for(previous_roster or [], dept)
+        )
+
+    for dept, record in by_dept.items():
+        if dept in level2_depts:
+            continue
+        untouched = (
+            not record.attachment_key
+            and not (record.trainees or [])
+            and record.status == "待转训"
+        )
+        if untouched:
+            record.is_deleted = True
+            removed.append(dept)
+
+    await session.flush()
+    return {"created": created, "removed": removed}
+
+
+async def get_batch_or_404(session: AsyncSession, batch_id: str) -> FactoryTrainingBatch:
+    batch = (
+        await session.execute(
+            select(FactoryTrainingBatch).where(
+                FactoryTrainingBatch.id == batch_id,
+                FactoryTrainingBatch.is_deleted == False,  # noqa: E712
+            )
+        )
+    ).scalar_one_or_none()
+    if not batch:
+        raise NotFoundException("厂级培训批次", str(batch_id))
+    return batch
+
+
+async def get_record_or_404(
+    session: AsyncSession, batch_id: str, record_id: str
+) -> FactoryTrainingDeptRecord:
+    record = (
+        await session.execute(
+            select(FactoryTrainingDeptRecord).where(
+                FactoryTrainingDeptRecord.id == record_id,
+                FactoryTrainingDeptRecord.batch_id == batch_id,
+                FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+            )
+        )
+    ).scalar_one_or_none()
+    if not record:
+        raise NotFoundException("二级转训记录", str(record_id))
+    return record
+
+
+async def compute_coverage(session: AsyncSession, batch: FactoryTrainingBatch) -> dict[str, Any]:
+    """全厂覆盖核查：在职名单（除未分类）对比 一级名单∪授课人∪各部门二级名单，找出漏训的人。
+
+    授课人讲过这门课，不算漏训。手动移出的人是 HR 明确说这场培训不需要的，也不算漏训，
+    单独列在 excluded 里（没被二级转训覆盖到的才算，在二级学了的就是已覆盖）。
+    """
+    profiles = await load_active_profiles(session)
+    covered = await non_trainee_numbers(session, batch)
+    records = (
+        await session.execute(
+            select(FactoryTrainingDeptRecord).where(
+                FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+                FactoryTrainingDeptRecord.batch_id == str(batch.id),
+            )
+        )
+    ).scalars().all()
+    for record in records:
+        for trainee in record.trainees or []:
+            number = str(trainee.get("employee_number") or "").strip()
+            if number:
+                covered.add(number)
+
+    excluded_numbers = exclusion_numbers(batch.level1_exclusions)
+    not_covered = [p for p in profiles if p.employee_number not in covered]
+    # 名单顺序：部门按培训系统的部门顺序，同一部门内按工号
+    def _sorted(profiles_left: list[TrainingRosterProfile]) -> list[dict[str, str]]:
+        rows = sorted(
+            (
+                {"employee_number": p.employee_number, "name": p.name, "department": p.department}
+                for p in profiles_left
+            ),
+            key=lambda r: r["employee_number"],
+        )
+        return sort_by_training_department(rows, key=lambda r: r["department"])
+
+    excluded = _sorted([p for p in not_covered if p.employee_number in excluded_numbers])
+    uncovered = _sorted([p for p in not_covered if p.employee_number not in excluded_numbers])
+    return {
+        "total_active": len(profiles),
+        "covered_count": len(profiles) - len(uncovered) - len(excluded),
+        "uncovered": uncovered,
+        "excluded": excluded,
+        "excluded_count": len(excluded),
+    }
+
+
+async def write_ledgers_for_record(
+    session: AsyncSession,
+    batch: FactoryTrainingBatch,
+    record: FactoryTrainingDeptRecord,
+    *,
+    operator_id: Any,
+) -> dict[str, int]:
+    """二级转训名单写入培训台账（一人一条，方式取年度计划明细的培训方式——与二级/一级材料
+    同一写法、不再写「转训」（12-10 用户），讲师=该部门二级培训师），同工号+同日期+同主题查重跳过。"""
+    if not record.training_date:
+        raise AppException(status_code=422, message="请先填写二级转训日期，再写入培训台账")
+    if not (record.trainees or []):
+        raise AppException(status_code=422, message="该部门还没有二级参训名单，请先勾选参训人员")
+    trainer = "、".join(trainer_names_of(record)) or None
+    plan_item = await load_plan_item(session, batch.plan_item_id)
+    training_method = clean_trainer_text(plan_item.training_method if plan_item else None)
+    written = skipped = 0
+    for trainee in record.trainees or []:
+        number = str(trainee.get("employee_number") or "").strip()
+        if not number:
+            continue
+        dup = (
+            await session.execute(
+                select(TrainingLedger).where(
+                    TrainingLedger.employee_number == number,
+                    TrainingLedger.training_date == record.training_date,
+                    TrainingLedger.training_subject == batch.subject,
+                    TrainingLedger.is_deleted == False,  # noqa: E712
+                )
+            )
+        ).scalar_one_or_none()
+        if dup:
+            skipped += 1
+            continue
+        session.add(
+            TrainingLedger(
+                employee_number=number,
+                training_date=record.training_date,
+                training_subject=batch.subject,
+                training_method=training_method,
+                trainer=trainer,
+                source_type="factory_l2",
+                source_id=str(record.id),  # record 全局唯一，且 source_id 列只有 64 宽
+                created_by=operator_id,
+            )
+        )
+        written += 1
+    record.ledgers_written_at = datetime.now(UTC)
+    await session.flush()
+    return {"written": written, "skipped": skipped}
+
+
+def apply_extras(
+    roster_rows: list[dict[str, Any]],
+    extras: list[dict[str, str]],
+    profiles_by_number: dict[str, TrainingRosterProfile],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """把手动补充的一级人员并入名单：按工号对齐档案，重复/查不到的给提示。"""
+    warnings: list[str] = []
+    merged: dict[str, dict[str, Any]] = {
+        str(row.get("employee_number") or ""): row for row in roster_rows
+    }
+    for extra in extras:
+        number = str(extra.get("employee_number") or "").strip()
+        name = str(extra.get("name") or "").strip()
+        if not number:
+            continue
+        if number in merged:
+            warnings.append(f"手动补充的「{name or number}」已在一级名单中，忽略")
+            continue
+        profile = profiles_by_number.get(number)
+        merged[number] = {
+            "employee_number": number,
+            "name": profile.name if profile else name,
+            "department": profile.department if profile else "",
+            "roles": ["手动补充"],
+            "reasons": ["手动补充"],
+        }
+    # 手动补充的人并入后整体重排：部门按培训系统的部门顺序，同一部门内按工号
+    ordered = sort_by_training_department(
+        sorted(merged.values(), key=lambda r: r["employee_number"]),
+        key=lambda r: r.get("department") or "",
+    )
+    return ordered, warnings
+
+
+def today() -> date:
+    return datetime.now(UTC).date()
+
+
+# ─── 路由下沉：api/factory_training.py 瘦身迁入的业务逻辑 ───
+
+
+# ─── 工具 ───
+
+
+_KNOWN_ROLES = {ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER}
+
+
+def _normalize_include_roles(roles: list[str] | None) -> list[str] | None:
+    """角色分类取值收敛到已知三类；None 原样返回（=默认全部）。未知值忽略。"""
+    if roles is None:
+        return None
+    return [r for r in roles if r in _KNOWN_ROLES]
+
+
+def _ensure_batch_manage_scope(hr_scope: HrAccessContext, *, factory_wide: bool = False) -> None:
+    """厂级培训的批次级操作谁能做。
+
+    厂级培训对培训管理员开放（2026-12-10 用户口径：培训管理员要能发起厂级培训、调整一级名单）：
+    受限范围只要解析得出部门就能做——本部门始终算，授权部门要这条授权勾了「厂级培训」才算；
+    仅本人范围的账号没有可归属的部门，做不了。
+    factory_wide=True 的是会波及全厂的动作（删除场次、通知各部门培训管理员转训），仍只开放给全量数据权限。
+    """
+    if hr_scope.is_unrestricted:
+        return
+    if factory_wide:
+        raise ForbiddenException("这一步会影响全厂，仅全量数据权限可操作")
+    if not hr_scope.scoped_departments:
+        raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
+
+
+def _ensure_record_in_scope(hr_scope: HrAccessContext, record: FactoryTrainingDeptRecord) -> None:
+    """二级转训记录按部门归属校验数据范围，越界抛 403。"""
+    if hr_scope.is_unrestricted:
+        return
+    if not hr_scope.scoped_departments:
+        raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
+    if record.department not in hr_scope.scoped_departments:
+        raise ForbiddenException(f"数据范围限制：仅可操作授权部门记录（{record.department}）")
+
+
+async def _batch_response(session: AsyncSession, batch: FactoryTrainingBatch) -> dict[str, Any]:
+    # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
+    from app.modules.hr.service.factory_training_materials import (
+        load_plan_assessment_method,
+        resolve_assessment_method,
+    )
+
+    # 材料上写的考核方式：批次上改过用改的（空串=不出考核材料），没改过跟随年度计划明细
+    method, method_source = await resolve_assessment_method(session, batch)
+    return {
+        "id": str(batch.id),
+        "year": batch.year,
+        "plan_item_id": batch.plan_item_id,
+        "subject": batch.subject,
+        "trainer_text": await resolve_trainer_text(session, batch),
+        "initiator_department": batch.initiator_department,
+        "level1_date": batch.level1_date.isoformat() if batch.level1_date else None,
+        "level1_all_departments": batch.level1_all_departments or [],
+        "level1_include_roles": batch.level1_include_roles or [ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER],
+        # 对外的名单只有学员；授课人单独给（不是学员，二级名单也不带出他）
+        "level1_roster": await batch_trainees(session, batch),
+        "level1_meta": batch.level1_meta or {},
+        "level1_extras": batch.level1_extras or [],
+        # 手动移出的人：不在一级名单里，刷新名单也不会回来，可恢复
+        "level1_exclusions": batch.level1_exclusions or [],
+        "lecturers": await batch_lecturers(session, batch),
+        "assessment_method_override": batch.assessment_method,
+        "plan_assessment_method": await load_plan_assessment_method(session, batch.plan_item_id),
+        "assessment_method": method,
+        "assessment_method_source": method_source,
+        "assessment_questions": batch.assessment_questions or [],
+        "status": batch.status,
+        "remark": batch.remark,
+        "created_at": batch.created_at.isoformat() if batch.created_at else None,
+        "updated_at": batch.updated_at.isoformat() if batch.updated_at else None,
+    }
+
+
+def _record_response(record: FactoryTrainingDeptRecord) -> dict[str, Any]:
+    trainers = normalize_trainers(record.trainers)
+    if not trainers and record.trainer_employee_number:
+        # 旧数据只有单人的转训人两列
+        trainers = [{
+            "employee_number": record.trainer_employee_number,
+            "name": record.trainer_name or "",
+            "role": "",
+        }]
+    return {
+        "id": str(record.id),
+        "batch_id": str(record.batch_id),
+        "department": record.department,
+        "trainer_employee_number": record.trainer_employee_number,
+        "trainer_name": record.trainer_name,
+        "trainers": trainers,
+        "training_date": record.training_date.isoformat() if record.training_date else None,
+        "trainees": record.trainees or [],
+        "status": record.status,
+        # 这个部门自己选的考核题目（null=用批次那套，空列表=明确清空）；二级材料生成时定
+        "assessment_questions": record.assessment_questions,
+        "ledgers_written_at": (
+            record.ledgers_written_at.isoformat() if record.ledgers_written_at else None
+        ),
+    }
+
+
+async def _list_records(session: AsyncSession, batch_id: str) -> list[FactoryTrainingDeptRecord]:
+    records = (
+        await session.execute(
+            select(FactoryTrainingDeptRecord).where(
+                FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+                FactoryTrainingDeptRecord.batch_id == str(batch_id),
+            )
+        )
+    ).scalars().all()
+    # 各部门二级记录按培训系统的部门顺序排
+    return sort_by_training_department(records, key=lambda r: r.department)
+
+
+async def _recompute_snapshot(session: AsyncSession, batch: FactoryTrainingBatch) -> dict[str, Any]:
+    """按当前名单/角色配置重算一级名单快照（并入手动补充、剔除手动移出，授课人打标记），同步二级记录。"""
+    trainer_text = await resolve_trainer_text(session, batch)
+    lecturers, lecturer_warnings = await resolve_lecturers(session, trainer_text)
+    previous_roster = batch.level1_roster or []
+    roster_result = await compute_level1_roster(
+        session,
+        initiator_department=batch.initiator_department,
+        level1_all_departments=batch.level1_all_departments or [],
+        include_roles=batch.level1_include_roles,
+        lecturer_numbers={item["employee_number"] for item in lecturers},
+    )
+    # 手动调整：并入手动补充、剔除手动移出；部门两级归属按调整后的名单重算
+    roster_result = await apply_manual_adjustments(
+        session,
+        roster_result,
+        exclusions=batch.level1_exclusions or [],
+        extras=batch.level1_extras or [],
+    )
+    warnings = [*roster_result["warnings"], *lecturer_warnings]
+    if batch.trainer_text is None and trainer_text:
+        batch.trainer_text = trainer_text  # 加这一列之前发起的批次：回填，之后不再依赖计划明细
+    batch.level1_roster = roster_result["rows"]
+    batch.level1_meta = {
+        "warnings": warnings,
+        "dept_plan": roster_result["dept_plan"],
+        "lecturers": lecturers,
+    }
+    sync_result = await sync_dept_records(
+        session, batch, roster_result, previous_roster=previous_roster
+    )
+    return {
+        "warnings": warnings,
+        "level2_created": sync_result["created"],
+        "level2_removed": sync_result["removed"],
+    }
+
+
+# ─── 只读计算接口（通知页复用） ───
+
+
+async def suggest_level1_departments(session: AsyncSession) -> dict[str, Any]:
+    """建议全员参加一级培训的部门：没有角色人参加一级、开展不了二级转训的部门作预勾建议。"""
+    result = await compute_level1_roster(
+        session, initiator_department="", level1_all_departments=[]
+    )
+    return {
+        "departments": sort_training_departments(result["dept_plan"]),
+        "suggested_departments": result["suggested_departments"],
+        "warnings": result["warnings"],
+    }
+
+
+async def preview_level1_roster(
+    session: AsyncSession, payload: Level1RosterPreviewBody
+) -> dict[str, Any]:
+    """合成厂级一级培训名单（预览，不落库）：口径与培训执行批次快照一致，授课人单独给出。"""
+    lecturers, lecturer_warnings = await resolve_lecturers(session, payload.trainer_text)
+    result = await compute_level1_roster(
+        session,
+        initiator_department=payload.initiator_department,
+        level1_all_departments=payload.level1_all_departments,
+        include_roles=_normalize_include_roles(payload.include_roles),
+        lecturer_numbers={item["employee_number"] for item in lecturers},
+    )
+    # 手动调整在含授课人的完整名单上做：授课人同时是本部门角色人时，照常算该部门的二级培训师
+    result = await apply_manual_adjustments(
+        session, result, exclusions=payload.exclusions, extras=payload.extras
+    )
+    result["warnings"] = [*result["warnings"], *lecturer_warnings]
+    # 对外只给学员名单，授课人单独给（口径同培训执行批次）
+    result["rows"] = [row for row in result["rows"] if not is_lecturer_row(row)]
+    result["lecturers"] = lecturers
+    return result
+
+
+# ─── 批次 ───
+
+
+async def list_batches(
+    session: AsyncSession, year: int | None, plan_item_id: str | None
+) -> list[dict[str, Any]]:
+    """厂级培训批次列表：每个批次带一级名单统计与各部门二级完成数。"""
+    query = select(FactoryTrainingBatch).where(FactoryTrainingBatch.is_deleted == False)  # noqa: E712
+    if year:
+        query = query.where(FactoryTrainingBatch.year == year)
+    if plan_item_id:
+        query = query.where(FactoryTrainingBatch.plan_item_id == plan_item_id)
+    batches = (
+        await session.execute(
+            query.order_by(FactoryTrainingBatch.year.desc(), FactoryTrainingBatch.created_at.desc())
+        )
+    ).scalars().all()
+    items = []
+    for batch in batches:
+        item = await _batch_response(session, batch)
+        records = await _list_records(session, str(batch.id))
+        item["level2_total"] = len(records)
+        item["level2_done"] = sum(1 for r in records if r.status == "已完成")
+        item["level1_count"] = len(item["level1_roster"])  # 学员数，不含授课人
+        items.append(item)
+    return items
+
+
+async def create_batch(
+    session: AsyncSession, hr_scope: HrAccessContext, payload: FactoryBatchCreateBody
+) -> dict[str, Any]:
+    """创建批次并合成一级名单快照；走二级转训的部门自动生成待转训记录。"""
+    _ensure_batch_manage_scope(hr_scope)
+    if payload.plan_item_id:
+        item = (
+            await session.execute(
+                select(AnnualTrainingPlanItem).where(
+                    AnnualTrainingPlanItem.id == payload.plan_item_id,
+                    AnnualTrainingPlanItem.is_deleted == False,  # noqa: E712
+                )
+            )
+        ).scalar_one_or_none()
+        if not item:
+            raise HTTPException(404, "关联的年度计划明细不存在")
+        dup = (
+            await session.execute(
+                select(FactoryTrainingBatch).where(
+                    FactoryTrainingBatch.plan_item_id == payload.plan_item_id,
+                    FactoryTrainingBatch.is_deleted == False,  # noqa: E712
+                )
+            )
+        ).scalar_one_or_none()
+        if dup:
+            raise HTTPException(422, "该计划明细已发起过执行（一个条目对应一个批次）")
+    batch = FactoryTrainingBatch(
+        year=payload.year,
+        plan_item_id=payload.plan_item_id,
+        level1_include_roles=_normalize_include_roles(payload.include_roles),
+        subject=payload.subject,
+        # 原样存（空串=明确没有授课人，不能再回落到计划明细）
+        trainer_text=payload.trainer_text,
+        initiator_department=payload.initiator_department,
+        level1_date=payload.level1_date,
+        level1_all_departments=payload.level1_all_departments,
+        level1_roster=[],
+        level1_extras=[],
+        remark=payload.remark,
+        created_by=hr_scope.user.id,
+    )
+    session.add(batch)
+    await session.flush()
+    result = await _recompute_snapshot(session, batch)
+    # 服务端默认列（created_at/updated_at）在 INSERT 后被标记过期，
+    # 异步会话下响应前必须显式 refresh，否则同步访问触发 MissingGreenlet
+    await session.refresh(batch)
+    await session.commit()
+    data = await _batch_response(session, batch)
+    data.update(result)
+    return data
+
+
+def _records_in_scope(
+    hr_scope: HrAccessContext, records: list[FactoryTrainingDeptRecord],
+) -> list[FactoryTrainingDeptRecord]:
+    """二级记录按部门范围过滤（记录里带参训名单）：受限用户只拿得到授权部门的，全量范围原样返回。"""
+    if hr_scope.is_unrestricted:
+        return records
+    return [r for r in records if r.department in hr_scope.scoped_departments]
+
+
+async def _batch_detail_response(
+    session: AsyncSession, batch: FactoryTrainingBatch, hr_scope: HrAccessContext,
+) -> dict[str, Any]:
+    """批次 + 当前用户看得到的各部门二级记录，和详情接口同一个形状。
+
+    「改批次 / 刷新名单 / 补人 / 移出 / 存题目」这些写接口都返回它：前端拿到返回会直接替换页面上的批次，
+    不带 records 的话「二级转训登记」页签会空到重新进入为止。批次级操作 2026-12-10 起对培训管理员开放，
+    记录与详情接口同一口径按部门过滤——否则刷新一下名单，页签里就带出别的部门的参训名单。
+    """
+    data = await _batch_response(session, batch)
+    records = _records_in_scope(hr_scope, await _list_records(session, str(batch.id)))
+    data["records"] = [_record_response(r) for r in records]
+    return data
+
+
+async def get_batch(
+    session: AsyncSession, hr_scope: HrAccessContext, batch_id: str
+) -> dict[str, Any]:
+    """厂级培训批次详情：批次 + 按部门范围过滤后的各部门二级记录。"""
+    batch = await get_batch_or_404(session, batch_id)
+    records = await _list_records(session, batch_id)
+    if not hr_scope.is_unrestricted and not hr_scope.scoped_departments:
+        raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
+    data = await _batch_response(session, batch)
+    records = _records_in_scope(hr_scope, records)
+    data["records"] = [_record_response(r) for r in records]
+    return data
+
+
+async def update_batch(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    batch_id: str,
+    payload: FactoryBatchUpdateBody,
+) -> dict[str, Any]:
+    """更新批次；勾选的「全员部门」/发起部门/授课人变化后重算名单快照并同步二级记录。"""
+    _ensure_batch_manage_scope(hr_scope)
+    batch = await get_batch_or_404(session, batch_id)
+    updates = payload.model_dump(exclude_unset=True)
+    if payload.status and payload.status not in ("进行中", "已完成"):
+        raise HTTPException(422, "状态仅支持 进行中/已完成")
+    if "assessment_method" in updates and updates["assessment_method"] not in (None, "", "问答", "笔试"):
+        raise HTTPException(422, "考核方式仅支持 问答 / 笔试 / 不出考核材料")
+    if "include_roles" in updates:
+        # 请求字段叫 include_roles，列名是 level1_include_roles：直接 setattr 会写到
+        # 一个不存在的属性上，勾选的角色类别一直改不动
+        updates["level1_include_roles"] = _normalize_include_roles(updates.pop("include_roles"))
+    resync = (
+        "level1_all_departments" in updates
+        or "initiator_department" in updates
+        or "level1_include_roles" in updates
+        or "trainer_text" in updates
+    )
+    for field, value in updates.items():
+        setattr(batch, field, value)
+    await session.flush()
+    result = await _recompute_snapshot(session, batch) if resync else {
+        "warnings": [], "level2_created": [], "level2_removed": [],
+    }
+    await session.refresh(batch)  # updated_at 带 onupdate，UPDATE 后过期，响应前显式刷新
+    await session.commit()
+    data = await _batch_detail_response(session, batch, hr_scope)
+    data.update(result)
+    return data
+
+
+async def delete_batch(session: AsyncSession, hr_scope: HrAccessContext, batch_id: str) -> None:
+    """删除厂级培训批次（软删），各部门二级记录一并软删；全厂性质动作。"""
+    _ensure_batch_manage_scope(hr_scope, factory_wide=True)
+    batch = await get_batch_or_404(session, batch_id)
+    batch.is_deleted = True
+    records = await _list_records(session, batch_id)
+    for record in records:
+        record.is_deleted = True
+    await session.commit()
+
+
+async def refresh_batch_roster(
+    session: AsyncSession, hr_scope: HrAccessContext, batch_id: str
+) -> dict[str, Any]:
+    """按当前名单/角色配置重新合成一级名单（保留手动补充），并同步二级记录。"""
+    _ensure_batch_manage_scope(hr_scope)
+    batch = await get_batch_or_404(session, batch_id)
+    result = await _recompute_snapshot(session, batch)
+    await session.refresh(batch)  # updated_at 过期列显式刷新（同 update_batch）
+    await session.commit()
+    data = await _batch_detail_response(session, batch, hr_scope)
+    data.update(result)
+    return data
+
+
+async def set_batch_extras(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    batch_id: str,
+    payload: Level1ExtrasBody,
+) -> dict[str, Any]:
+    """规则名单之外手动补人（如勾选遗漏部门的关键人员）；保存后并入快照。"""
+    _ensure_batch_manage_scope(hr_scope)
+    batch = await get_batch_or_404(session, batch_id)
+    batch.level1_extras = payload.extras
+    # 补进来 = 这个人要参加：之前移出过的不再算移出（两个名单互斥，以最后一次操作为准）
+    added = {str(e.get("employee_number") or "").strip() for e in payload.extras} - {""}
+    if added:
+        batch.level1_exclusions = [
+            x for x in batch.level1_exclusions or []
+            if str(x.get("employee_number") or "") not in added
+        ]
+    await session.flush()
+    result = await _recompute_snapshot(session, batch)
+    await session.refresh(batch)  # updated_at 过期列显式刷新（同 update_batch）
+    await session.commit()
+    data = await _batch_detail_response(session, batch, hr_scope)
+    data["warnings"] = result["warnings"]
+    return data
+
+
+async def set_batch_exclusions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    batch_id: str,
+    payload: Level1ExclusionsBody,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """把这场培训不需要的人移出一级名单；保存后二级记录跟着重算，返回 (批次详情, 移出名单)。"""
+    _ensure_batch_manage_scope(hr_scope)
+    batch = await get_batch_or_404(session, batch_id)
+    exclusions = normalize_exclusions(payload.exclusions)
+    missing = [x for x in exclusions if not x["name"]]
+    if missing:
+        profiles = {p.employee_number: p for p in await load_active_profiles(session)}
+        for item in exclusions:
+            profile = profiles.get(item["employee_number"])
+            if not item["name"] and profile:
+                item["name"] = profile.name
+    apply_exclusions_to_batch(batch, exclusions)
+    await session.flush()
+    result = await _recompute_snapshot(session, batch)
+    await session.refresh(batch)
+    await session.commit()
+    data = await _batch_detail_response(session, batch, hr_scope)
+    data["warnings"] = result["warnings"]
+    return data, exclusions
+
+
+async def set_batch_questions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    batch_id: str,
+    payload: BatchQuestionsBody,
+) -> dict[str, Any]:
+    """保存考核题目（一级材料的考核材料与考核矩阵共用这套题）；传全量题目，空列表=清除。"""
+    _ensure_batch_manage_scope(hr_scope)
+    batch = await get_batch_or_404(session, batch_id)
+    batch.assessment_questions = normalize_questions(payload.questions)
+    await session.flush()
+    await session.refresh(batch)
+    await session.commit()
+    return await _batch_detail_response(session, batch, hr_scope)
+
+
+async def get_batch_question_pool(session: AsyncSession, batch_id: str) -> dict[str, Any]:
+    """二级转训选题的题目池：批次上存的那套题 + 题库按这场培训主题归档的题，批次那套优先。"""
+    batch = await get_batch_or_404(session, batch_id)
+    # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
+    from app.modules.hr.service.factory_training_materials import batch_questions
+
+    pool: dict[str, dict[str, Any]] = {}
+    for q in batch_questions(batch):
+        pool.setdefault(question_text(q), q)
+    rows = (
+        await session.execute(
+            select(QuestionBank).where(
+                QuestionBank.is_deleted == False,  # noqa: E712
+                QuestionBank.subject == (batch.subject or "").strip(),
+            ).order_by(QuestionBank.usage_count.desc(), QuestionBank.id)
+        )
+    ).scalars().all()
+    for row in rows:
+        bank_question = normalize_question({
+            "question": row.question,
+            "answer": row.answer or "",
+            "score": row.score,
+            "source": row.source or "题库",
+            "file_no": row.file_no,
+        })
+        if bank_question:
+            pool.setdefault(question_text(bank_question), bank_question)
+    return {
+        "subject": batch.subject,
+        "questions": list(pool.values()),
+    }
+
+
+async def get_batch_coverage(session: AsyncSession, batch_id: str) -> dict[str, Any]:
+    """全厂覆盖核查：在职名单对比 一级名单∪各部门二级名单，返回未覆盖人员（漏训点名）。"""
+    batch = await get_batch_or_404(session, batch_id)
+    coverage = await compute_coverage(session, batch)
+    return coverage
+
+
+# ─── 二级转训记录 ───
+
+
+async def update_record(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    batch_id: str,
+    record_id: str,
+    payload: FactoryRecordUpdateBody,
+) -> dict[str, Any]:
+    """改二级培训师/转训日期/名单/状态。二级培训师须已参加一级培训；名单按工号去重并剔一级人员。"""
+    batch = await get_batch_or_404(session, batch_id)
+    record = await get_record_or_404(session, batch_id, record_id)
+    _ensure_record_in_scope(hr_scope, record)
+    updates = payload.model_dump(exclude_unset=True)
+    if payload.status and payload.status not in ("待转训", "已完成"):
+        raise HTTPException(422, "状态仅支持 待转训/已完成")
+    level1_numbers = effective_level1_numbers(batch)
+    roster_names = {
+        str(row.get("employee_number") or ""): str(row.get("name") or "")
+        for row in batch.level1_roster or []
+    }
+    if payload.trainers is not None:
+        trainers = normalize_trainers(payload.trainers)
+        if any(t["employee_number"] not in level1_numbers for t in trainers):
+            raise HTTPException(
+                422, "二级培训师须已参加一级培训（不在一级名单中，可先在批次详情手动补充）"
+            )
+        for trainer in trainers:
+            trainer["name"] = trainer["name"] or roster_names.get(trainer["employee_number"], "")
+        updates["trainers"] = trainers
+        updates["trainer_employee_number"] = trainers[0]["employee_number"] if trainers else None
+        updates["trainer_name"] = trainers[0]["name"] if trainers else None
+    elif updates.get("trainer_employee_number"):
+        if updates["trainer_employee_number"] not in level1_numbers:
+            raise HTTPException(
+                422, "转训人须已参加一级培训（不在一级名单中，可先在批次详情手动补充）"
+            )
+        updates["trainers"] = [{
+            "employee_number": updates["trainer_employee_number"],
+            "name": roster_names.get(updates["trainer_employee_number"], ""),
+            "role": "",
+        }]
+        updates["trainer_name"] = updates["trainers"][0]["name"] or updates.get("trainer_name")
+    trainees_dropped = 0
+    if updates.get("trainees") is not None:
+        # 手动勾选的名单同样保证一人有且仅一次：剔一级成员与授课人、按工号去重（前端预过滤后的兜底）
+        excluded = await non_trainee_numbers(session, batch)
+        seen: set[str] = set()
+        cleaned: list[dict[str, Any]] = []
+        for t in updates["trainees"] or []:
+            number = str(t.get("employee_number") or "").strip()
+            if not number or number in excluded or number in seen:
+                trainees_dropped += 1
+                continue
+            seen.add(number)
+            cleaned.append({"employee_number": number, "name": str(t.get("name") or "").strip()})
+        updates["trainees"] = cleaned
+    for field, value in updates.items():
+        setattr(record, field, value)
+    await session.commit()
+    data = _record_response(record)
+    data["trainees_dropped"] = trainees_dropped
+    return data
+
+
+async def set_record_questions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    batch_id: str,
+    record_id: str,
+    payload: RecordQuestionsBody,
+) -> dict[str, Any]:
+    """二级转训的考核题目按部门存：null=回到用批次那套，列表=存这套（空列表=明确清空）。"""
+    batch = await get_batch_or_404(session, batch_id)
+    record = await get_record_or_404(session, batch_id, record_id)
+    _ensure_record_in_scope(hr_scope, record)
+    record.assessment_questions = (
+        None if payload.questions is None else normalize_questions(payload.questions)
+    )
+    await session.flush()
+    await session.refresh(record)  # updated_at 过期列显式刷新（同 update_record 流程）
+    await session.commit()
+    return await _batch_detail_response(session, batch, hr_scope)
+
+
+async def write_record_ledgers(
+    session: AsyncSession, hr_scope: HrAccessContext, batch_id: str, record_id: str
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """二级名单写入培训台账（与二级材料同口径、同工号+同日期+同主题查重跳过），返回 (记录详情, 写入结果)。"""
+    batch = await get_batch_or_404(session, batch_id)
+    record = await get_record_or_404(session, batch_id, record_id)
+    _ensure_record_in_scope(hr_scope, record)
+    result = await write_ledgers_for_record(session, batch, record, operator_id=hr_scope.user.id)
+    await session.commit()
+    return {**_record_response(record), **result}, result
+
+
+# ─── 二级转训材料 ───
+
+
+def _resolve_stats(blank: bool, provided: EvaluationStatsBody | None) -> dict[str, Any] | None:
+    """评估表统计取值：留空 → {}；调用方给了统计 → 字典；否则 None（按默认口径全员实到预填）。"""
+    if blank:
+        return {}
+    return provided.model_dump() if provided is not None else None
+
+
+async def export_batch_materials(
+    session: AsyncSession, batch_id: str, payload: BatchMaterialsBody | None
+) -> tuple[BytesIO, str]:
+    """已登记的部门各出一套二级转训材料，按部门分文件夹打包 zip，返回 (zip缓冲, 批次主题)。"""
+    # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
+    from app.modules.hr.service.factory_training_materials import (
+        build_level2_documents,
+        is_registered,
+        resolve_assessment_method,
+        resolve_training_method,
+    )
+
+    batch = await get_batch_or_404(session, batch_id)
+    records = [r for r in await _list_records(session, batch_id) if is_registered(r)]
+    if not records:
+        raise AppException(
+            status_code=422,
+            message="没有已登记的二级转训记录：请先在各部门「登记」里填写转训日期并勾选参训名单",
+        )
+    # 考核方式：批次上改过（这场实际怎么考）用改的，没改过取年度计划明细——与一级材料同一口径
+    # 培训方式：直接取年度计划明细，与一级材料同一写法（12-10 用户：自学就写自学，不再写「转训」）
+    assessment_method, _ = await resolve_assessment_method(session, batch)
+    training_method = await resolve_training_method(session, batch)
+    stats_by_dept = (payload.evaluation_stats if payload else None) or {}
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for record in records:
+            documents = await build_level2_documents(
+                session,
+                batch,
+                record,
+                assessment_method,
+                training_method,
+                _resolve_stats(bool(payload and payload.blank), stats_by_dept.get(record.department)),
+            )
+            for filename, data in documents:
+                zf.writestr(f"{record.department}/{filename}", data)
+    return buf, batch.subject
+
+
+async def export_record_materials(
+    session: AsyncSession, batch_id: str, record_id: str, payload: RecordMaterialsBody | None
+) -> tuple[BytesIO, str, date | None]:
+    """单个部门的二级转训材料打包成 zip（根目录平铺），返回 (zip缓冲, 部门名, 转训日期)。"""
+    # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
+    from app.modules.hr.service.factory_training_materials import (
+        build_level2_documents,
+        is_registered,
+        resolve_assessment_method,
+        resolve_training_method,
+    )
+
+    batch = await get_batch_or_404(session, batch_id)
+    record = await get_record_or_404(session, batch_id, record_id)
+    if not is_registered(record):
+        raise AppException(
+            status_code=422,
+            message=f"「{record.department}」还没有登记二级转训：请先填写转训日期并勾选参训名单",
+        )
+    # 考核方式：批次上改过（这场实际怎么考）用改的，没改过取年度计划明细——与一级材料同一口径
+    # 培训方式：直接取年度计划明细，与一级材料同一写法（12-10 用户：自学就写自学，不再写「转训」）
+    assessment_method, _ = await resolve_assessment_method(session, batch)
+    training_method = await resolve_training_method(session, batch)
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for filename, data in await build_level2_documents(
+            session,
+            batch,
+            record,
+            assessment_method,
+            training_method,
+            _resolve_stats(
+                bool(payload and payload.blank), payload.evaluation_stats if payload else None
+            ),
+        ):
+            zf.writestr(filename, data)
+    return buf, record.department, record.training_date
+
+
+# ─── 一级培训材料 ───
+
+
+async def export_level1_materials(
+    session: AsyncSession, batch_id: str, payload: RecordMaterialsBody | None
+) -> tuple[BytesIO, str, date | None]:
+    """一级培训的一套材料打包成 zip（根目录平铺），返回 (zip缓冲, 批次主题, 一级培训日期)。"""
+    # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
+    from app.modules.hr.service.factory_training_materials import build_level1_documents
+
+    batch = await get_batch_or_404(session, batch_id)
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for filename, data in await build_level1_documents(
+            session,
+            batch,
+            _resolve_stats(
+                bool(payload and payload.blank), payload.evaluation_stats if payload else None
+            ),
+        ):
+            zf.writestr(filename, data)
+    return buf, batch.subject, batch.level1_date
+
+
+# ─── 转训通知（飞书通知各部门培训管理员） ───
+
+
+async def get_cascade_notify_preview(
+    session: AsyncSession, hr_scope: HrAccessContext, plan_id: str
+) -> dict[str, Any]:
+    """这份年度计划下各部门的待转训内容与培训管理员（发送前确认清单）；全厂性质动作。"""
+    # factory_training_notify 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
+    from app.modules.hr.service.factory_training_notify import preview_cascade_notify
+
+    _ensure_batch_manage_scope(hr_scope, factory_wide=True)
+    return await preview_cascade_notify(session, plan_id)
+
+
+async def send_cascade_notification(
+    session: AsyncSession, hr_scope: HrAccessContext, plan_id: str
+) -> dict[str, Any]:
+    """把各部门的待转训内容用飞书卡片发给该部门培训管理员；全厂性质动作。"""
+    # factory_training_notify 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
+    from app.modules.hr.service.factory_training_notify import send_cascade_notify
+
+    _ensure_batch_manage_scope(hr_scope, factory_wide=True)
+    result = await send_cascade_notify(session, plan_id)
+    return result

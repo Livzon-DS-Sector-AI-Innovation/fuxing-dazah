@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from app.modules.hr import ai_exam_service
 from app.modules.hr import config as hr_config
+from app.modules.hr.service import ai_exam as ai_exam_service
 
 SAMPLE_TEXT = (
     "操作人员必须经过培训合格后才能上岗操作设备。"

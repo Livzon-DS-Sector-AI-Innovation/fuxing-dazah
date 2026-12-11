@@ -499,23 +499,37 @@ export async function deleteAnnualPlanItem(planId: string, itemId: string) {
   })
 }
 
+/** 修改单条计划明细（编辑弹窗整行回传；清空的字段显式传 null，后端按传了 null 清空处理） */
+export async function updateAnnualPlanItem(planId: string, itemId: string, data: Record<string, unknown>) {
+  return fetchHrApi(`/hr/annual-training-plans/${planId}/items/${itemId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+    errorMessage: '保存失败',
+  })
+}
+
 // ─── SOP 目录 / 岗位培训内容 ───
 
 export async function fetchSopDepartments(): Promise<{ data: string[] }> {
   return fetchHrApi('/hr/sop-catalog/departments', { errorMessage: '获取部门列表失败' })
 }
 
-/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重后按培训系统的部门顺序排 */
+/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重后按培训系统的部门顺序排。
+ *  纯培训角色没有组织架构查看权限，组织架构部门那一路会 403——这时不能整段失败，
+ *  否则内训师页 / SOP 目录页的部门下拉是空的；拿得到就并上，SOP 目录部门拿不到才报错。 */
 export async function fetchTrainingDepartmentOptions(): Promise<{ data: string[] }> {
-  const [deptsRes, sopRes] = await Promise.all([
+  const [deptsRes, sopRes] = await Promise.allSettled([
     fetchHrApi('/hr/departments?page=1&page_size=200', { errorMessage: '获取部门列表失败' }),
     fetchHrApi('/hr/sop-catalog/departments', { errorMessage: '获取部门列表失败' }),
   ])
+  if (sopRes.status === 'rejected') throw sopRes.reason
   const names = new Set<string>()
-  for (const d of deptsRes?.data || []) {
-    if (d?.name) names.add(d.name as string)
+  if (deptsRes.status === 'fulfilled') {
+    for (const d of deptsRes.value?.data || []) {
+      if (d?.name) names.add(d.name as string)
+    }
   }
-  for (const d of sopRes?.data || []) {
+  for (const d of sopRes.value?.data || []) {
     if (d) names.add(d as string)
   }
   return { data: sortTrainingDepartments(names) }
@@ -834,6 +848,14 @@ export async function uploadDeptTrainingPersonnel(formData: FormData): Promise<{
     method: 'POST',
     body: formData,
     errorMessage: '上传失败',
+  })
+}
+
+// 部门培训人员弹窗四个人员字段（培训管理员/部门负责人/安全员/一级培训师）的
+// 下拉选项：该「体现部门」的在职名单人员。名单外的人前端保留手输。
+export async function fetchDeptPersonnelNameOptions(displayDepartment: string): Promise<{ data: { names: string[] } }> {
+  return fetchHrApi(`/hr/dept-training-personnel/name-options?display_department=${encodeURIComponent(displayDepartment)}`, {
+    errorMessage: '获取人员选项失败',
   })
 }
 
