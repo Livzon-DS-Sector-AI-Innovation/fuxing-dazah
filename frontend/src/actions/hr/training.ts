@@ -13,7 +13,6 @@ import {
   AnnualTrainingPlanCreateInput,
   TrainingSignInSheetData,
   TrainingNotificationData,
-  SopCatalogItem,
   SopTrainingRecord,
   SopTrainingEntry,
   SopTrainingPersonnel,
@@ -22,7 +21,6 @@ import {
   SopEvaluationStats,
   SopMaterialsPreview,
   ClassificationMember,
-  DepartmentTrainingPosition,
   EmployeeClassification,
 } from '@/types/hr'
 import type { TrainingTemplateDef, TrainingTemplateVersion } from '@/types/hr/trainingTemplates'
@@ -498,43 +496,6 @@ export async function fetchTrainingDepartmentOptions(): Promise<{ data: string[]
   return { data: sortTrainingDepartments(names) }
 }
 
-export async function fetchSopCatalog(params?: {
-  department?: string
-  page?: number
-  page_size?: number
-}): Promise<{ data: SopCatalogItem[]; meta?: { total: number } }> {
-  const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 200 })
-  return fetchHrApi(`/hr/sop-catalog${qs}`, { errorMessage: '加载SOP目录失败' })
-}
-
-/** SOP 目录全量（可限一个部门）。后端单页上限 200 条：先取首页拿 total，其余页并发取。
- *  翻页期间若有增删，页边界上可能读到重复行——按 id 去重兜住 */
-export async function fetchAllSopCatalog(department?: string): Promise<{ data: SopCatalogItem[] }> {
-  const PAGE_SIZE = 200
-  const first = await fetchSopCatalog({ department, page: 1, page_size: PAGE_SIZE })
-  const pageCount = Math.ceil((first.meta?.total ?? first.data.length) / PAGE_SIZE)
-  const rest = await Promise.all(
-    Array.from({ length: Math.max(pageCount - 1, 0) }, (_, i) =>
-      fetchSopCatalog({ department, page: i + 2, page_size: PAGE_SIZE })),
-  )
-  const byId = new Map<string, SopCatalogItem>()
-  for (const item of [first, ...rest].flatMap((page) => page.data)) byId.set(item.id, item)
-  return { data: [...byId.values()] }
-}
-
-export async function deleteSopItem(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
-  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
-  try {
-    const res = await fetchHrApi(`/hr/sop-catalog/${id}`, {
-    method: 'DELETE',
-    errorMessage: '删除失败',
-  })
-    return { ok: true, data: res }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
-  }
-}
-
 // ─── SOP 培训文件登记表 ───
 
 export async function fetchSopRecordYears(): Promise<{ code: number; message: string; data: string[] }> {
@@ -780,20 +741,6 @@ export async function exportSopTrainingEntries(params?: {
 }
 
 /** 按部门列培训岗位及各自的培训大类（入职培训页选择培训岗位用） */
-export async function fetchTrainingPositionsByDepartment(
-  department: string,
-): Promise<{ data: DepartmentTrainingPosition[] }> {
-  const qs = buildQueryString({ department })
-  return fetchHrApi(`/hr/position-trainings/by-department${qs}`, { errorMessage: '加载培训岗位失败' })
-}
-
-export async function createPositionTraining(data: Record<string, unknown>) {
-  return fetchHrApi('/hr/position-trainings', {
-    method: 'POST',
-    body: JSON.stringify(data),
-    errorMessage: '创建失败',
-  })
-}
 
 // ─── 内训师台账 ───
 

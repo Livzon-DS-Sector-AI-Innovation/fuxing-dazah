@@ -551,6 +551,17 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
                                     "POST": ("hr:profile:update", "hr:training:manage"),
                                     "PUT": ("hr:profile:update", "hr:training:manage"),
                                     "DELETE": ("hr:profile:update", "hr:training:manage")}),
+    # SOP 目录（重制）。子串匹配首条命中即止，具体路径必须排在通用规则前面：
+    # 岗位管理目录的写操作 = 培训管理 或 独立的岗位目录权限（培训管理员只管自己部门的岗位）；
+    # 上传导入 / 过时文件库仍只认 hr:training:manage；SOP 主数据（documents）没有删除接口。
+    (r"/sop-catalog/directory", {
+        "GET": "hr:training:read",
+        "POST": ("hr:training:manage", "hr:training:position:manage"),
+        "PUT": ("hr:training:manage", "hr:training:position:manage"),
+        "DELETE": ("hr:training:manage", "hr:training:position:manage"),
+    }),
+    (r"/sop-catalog/import", {"GET": "hr:training:read", "POST": "hr:training:manage"}),
+    (r"/sop-catalog/obsolete", {"GET": "hr:training:read", "POST": "hr:training:manage"}),
     (r"/sop-catalog", {"GET": "hr:training:read", "POST": "hr:training:manage",
                        "PUT": "hr:training:manage", "DELETE": "hr:training:manage"}),
     # SOP培训文件登记表（查看/编辑对所有人开放）

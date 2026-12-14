@@ -112,16 +112,17 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("PUT", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
         ("DELETE", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
         ("POST", "/api/v1/hr/labor-contracts/batch-import/commit", "hr:contract:manage"),
-        # SOP 目录（重制）：都挂在 /sop-catalog 下，查看是培训读权限、其余是培训管理权限。
-        # 岗位的路径刻意不叫 positions，免得先撞上组织架构的岗位管理规则
+        # SOP 目录（重制）：都挂在 /sop-catalog 下，查看是培训读权限。
+        # 岗位管理目录的写操作 = 培训管理 或 独立岗位目录权限（培训管理员只管自己部门岗位）；
+        # 上传导入 / 过时文件库仍只认培训管理。岗位路径刻意不叫 positions，免得撞组织架构规则
         ("GET", "/api/v1/hr/sop-catalog/directory/departments", "hr:training:read"),
         ("GET", "/api/v1/hr/sop-catalog/directory", "hr:training:read"),
-        ("POST", "/api/v1/hr/sop-catalog/directory", "hr:training:manage"),
+        ("POST", "/api/v1/hr/sop-catalog/directory", ("hr:training:manage", "hr:training:position:manage")),
         ("GET", "/api/v1/hr/sop-catalog/directory/x1", "hr:training:read"),
-        ("PUT", "/api/v1/hr/sop-catalog/directory/x1", "hr:training:manage"),
-        ("DELETE", "/api/v1/hr/sop-catalog/directory/x1", "hr:training:manage"),
-        ("POST", "/api/v1/hr/sop-catalog/directory/x1/items", "hr:training:manage"),
-        ("DELETE", "/api/v1/hr/sop-catalog/directory/x1/items/x2", "hr:training:manage"),
+        ("PUT", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:manage", "hr:training:position:manage")),
+        ("DELETE", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:manage", "hr:training:position:manage")),
+        ("POST", "/api/v1/hr/sop-catalog/directory/x1/items", ("hr:training:manage", "hr:training:position:manage")),
+        ("DELETE", "/api/v1/hr/sop-catalog/directory/x1/items/x2", ("hr:training:manage", "hr:training:position:manage")),
         ("GET", "/api/v1/hr/sop-catalog/documents", "hr:training:read"),
         ("POST", "/api/v1/hr/sop-catalog/import", "hr:training:manage"),
         ("GET", "/api/v1/hr/sop-catalog/obsolete", "hr:training:read"),

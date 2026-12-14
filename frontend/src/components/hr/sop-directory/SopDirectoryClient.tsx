@@ -8,9 +8,8 @@
 // 过时库里的一笔登记会同时改变岗位管理目录和 SOP 目录。
 
 import { useCallback, useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { Alert, Button, Tabs, Tooltip, type TabsProps } from 'antd'
-import { HistoryOutlined, UploadOutlined } from '@ant-design/icons'
+import { Alert, Button, Tabs, type TabsProps } from 'antd'
+import { UploadOutlined } from '@ant-design/icons'
 import { fetchSopDirectoryDepartmentOptions } from '@/actions/hr'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
@@ -24,12 +23,12 @@ import PositionsTab from './PositionsTab'
 
 type TabKey = 'positions' | 'documents' | 'obsolete'
 
-const LEGACY_PATH = '/hr/training/sop-catalog/legacy'
-
 export default function SopDirectoryClient() {
-  // 水合安全的权限判断：写操作按钮按它出现
+  // 水合安全的权限判断：写操作按钮按它出现。
+  // 岗位管理目录的写操作 = 培训管理 或 独立岗位目录权限（培训管理员只管自己部门岗位）；
+  // 上传导入/过时文件库仍只认培训管理
   const canManage = useHasPermission('hr:training:manage')
-  const router = useRouter()
+  const canManagePositions = useHasPermission('hr:training:manage', 'hr:training:position:manage')
 
   const [activeTab, setActiveTab] = useState<TabKey>('positions')
   const [departments, setDepartments] = useState<string[]>([])
@@ -79,7 +78,7 @@ export default function SopDirectoryClient() {
         <PositionsTab
           key={positionsKey}
           active={activeTab === 'positions'}
-          canManage={canManage}
+          canManage={canManagePositions}
           departments={departments}
           defaultDepartment={focusDepartment}
           refreshSeq={refreshSeq}
@@ -130,11 +129,6 @@ export default function SopDirectoryClient() {
                 上传目录文件
               </Button>
             )}
-            <Tooltip title="旧版 SOP 目录：「新员工入职培训」的培训内容目前仍从那里取">
-              <Button icon={<HistoryOutlined />} onClick={() => router.push(LEGACY_PATH)}>
-                旧版目录
-              </Button>
-            </Tooltip>
             <PageGuideButton />
           </>
         }

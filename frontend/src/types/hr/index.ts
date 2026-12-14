@@ -311,15 +311,6 @@ export interface TrainingCandidate {
 }
 
 /** 部门下的培训岗位及其培训大类（岗位培训关联表与 SOP 目录取并集） */
-export interface DepartmentTrainingPosition {
-  position_name: string
-  categories: {
-    training_category: string
-    trainer: string | null
-    training_method: string | null
-  }[]
-}
-
 export interface EmployeeResponse {
   code: number
   message: string
@@ -589,15 +580,6 @@ export interface TrainingLedgerListResponse {
 /** SOP 目录条目：某部门、某岗位需要培训的一份 SOP/文件，新员工入职培训的培训内容从这里取。
  *  position_name 为空 = GMP 文件目录 Word 文档解析出的条目，只挂在部门下。
  *  导入的岗位名多带部门前缀（如「提炼工程一部精制操作工」），组织架构岗位表里对不上 */
-export interface SopCatalogItem {
-  id: string
-  file_name: string
-  sop_number: string | null
-  category: string | null
-  department: string | null
-  position_name: string | null
-}
-
 // ─── SOP 培训文件登记表 / 二级表 ───
 
 export interface SopTrainingRecord {

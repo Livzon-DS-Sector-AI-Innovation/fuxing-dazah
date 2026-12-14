@@ -1,14 +1,16 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, App, Button, Card, Empty, Select, Space, DatePicker, Switch, Tag, Typography } from 'antd'
-import { DownloadOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Card, Empty, Input, Modal, Select, Space, DatePicker, Spin, Switch, Tag, Typography } from 'antd'
+import { CloseOutlined, DownloadOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { DepartmentTrainingPosition, TrainingCandidate } from '@/types/hr'
+import { TrainingCandidate } from '@/types/hr'
+import type { SopPosition } from '@/types/hr/sopDirectory'
 import { downloadBase64File } from '@/lib/hr'
 import {
   fetchTrainingCandidates,
-  fetchTrainingPositionsByDepartment,
+  fetchSopPositions,
+  fetchSopPositionDetail,
   fetchTrainers,
   downloadPrejobTrainingPlan,
   downloadEmployeeTrainingRecord,
@@ -21,16 +23,16 @@ const CELL = { border: '1px solid #999', padding: '6px 10px', fontSize: '13px' }
 const LABEL = { ...CELL, background: '#f5f5f5', fontWeight: 600, textAlign: 'center' as const, width: '15%' }
 const VALUE = { ...CELL }
 
-// 本人岗位名常与 SOP 目录里的培训岗位不同（如「万古纯化」对「工艺员」）。
-// 完全一致时自动选中；否则只有唯一一个「互相包含」的候选才自动选中，多个候选交给人判断
-const matchTrainingPosition = (positions: DepartmentTrainingPosition[], employeePosition: string) => {
-  const exact = positions.find((p) => p.position_name === employeePosition)
-  if (exact) return exact
-  if (!employeePosition) return undefined
-  const fuzzy = positions.filter(
-    (p) => p.position_name.includes(employeePosition) || employeePosition.includes(p.position_name),
-  )
-  return fuzzy.length === 1 ? fuzzy[0] : undefined
+// 培训内容行：引用岗位在新目录里关联的 SOP（逐份一行），培训管理员可在表格里删行/补自定义行。
+interface PlanRow {
+  id: string
+  sop_number: string
+  file_name: string
+  /** 适用对象分组名（品种/车间等），自定义行为「自定义」 */
+  group_label?: string
+  department: string
+  trainer?: string | null
+  training_method?: string | null
 }
 
 export default function OnboardingPrejobClient() {
@@ -48,11 +50,16 @@ export default function OnboardingPrejobClient() {
   const [downloadingWord, setDownloadingWord] = useState(false)
   const [downloadingRecord, setDownloadingRecord] = useState(false)
   const [downloadingPermit, setDownloadingPermit] = useState(false)
-  const [selectedSops, setSelectedSops] = useState<any[]>([])
-  // 培训岗位：按员工部门从 SOP 目录带出供选择（匹配规则见 matchTrainingPosition）
-  const [trainingPositions, setTrainingPositions] = useState<DepartmentTrainingPosition[]>([])
+  const [selectedSops, setSelectedSops] = useState<PlanRow[]>([])
+  // 培训岗位：新岗位管理目录里该部门的岗位，手动下拉选择（档案岗位名与新目录是两套体系，不自动匹配）
+  const [trainingPositions, setTrainingPositions] = useState<SopPosition[]>([])
   const [trainingPosition, setTrainingPosition] = useState<string | undefined>(undefined)
   const [positionsLoading, setPositionsLoading] = useState(false)
+  // 岗位培训内容（关联的 SOP 明细）加载中
+  const [sopsLoading, setSopsLoading] = useState(false)
+  // 自定义培训内容行（SOP 清单之外补一行，如公司制度等）
+  const [customRowOpen, setCustomRowOpen] = useState(false)
+  const [customRowName, setCustomRowName] = useState('')
   const [trainers, setTrainers] = useState<{value:string,label:string}[]>([])
 
   // 请求序号守卫：慢响应回来时若已有更新的查询，丢弃旧结果
@@ -60,6 +67,8 @@ export default function OnboardingPrejobClient() {
   const keywordRef = useRef<string | undefined>(undefined)
   // 已选员工的同步镜像：刷新名单时要把它保留在选项里，但不能因此触发重新查询
   const selectedRef = useRef<TrainingCandidate | null>(null)
+  // 培训内容请求序号守卫：快速切换岗位时丢弃旧岗位的响应
+  const sopLoadSeq = useRef(0)
 
   // 转岗/晋升员工按最近一次异动的目标部门/岗位取培训口径（transfers 降序，[0] 最近一次）。
   // 异动记录不回写员工档案，档案同步跟进前以异动目标为准
@@ -95,43 +104,17 @@ export default function OnboardingPrejobClient() {
     loadEmployees(keyword.trim() || undefined)
   }
 
-  // 把某个培训岗位的培训大类装进计划表：每个大类一行
-  const applyTrainingPosition = (position: DepartmentTrainingPosition, department: string) => {
-    setTrainingPosition(position.position_name)
-    setSelectedSops(position.categories.map((c) => ({
-      id: c.training_category,
-      sop_number: '',
-      file_name: c.training_category,
-      department,
-      category: c.training_category,
-      trainer: c.trainer,
-      training_method: c.training_method,
-    })))
-  }
-
-  // 选中员工后，按其（异动后）部门取培训岗位；岗位能对上则自动选中并加载培训内容
+  // 选中员工后，按其（异动后）部门加载新岗位管理目录里的培训岗位供手动选择。
+  // 员工再次切换后丢弃上一次请求的响应，避免把上一名员工的培训内容填进来
+  // （加载态在 handleSelectEmployee 里进入，effect 只负责回填结果）
   useEffect(() => {
     if (!selectedEmployee) return
     const dept = effectiveDepartment
-    const pos = effectivePosition
-
-    // 员工再次切换后丢弃上一次请求的响应，避免把上一名员工的培训内容填进来
-    // （加载态在 handleSelectEmployee 里进入，effect 只负责回填结果）
     let outdated = false
-    fetchTrainingPositionsByDepartment(dept)
-      .then(res => {
+    fetchSopPositions({ department: dept })
+      .then((res) => {
         if (outdated) return
-        const positions = res.data || []
-        setTrainingPositions(positions)
-        const matched = matchTrainingPosition(positions, pos)
-        if (!matched) {
-          // 对不上时留空让人选，表格里有提示
-          setTrainingPosition(undefined)
-          setSelectedSops([])
-          return
-        }
-        applyTrainingPosition(matched, dept)
-        message.success(`已按培训岗位「${matched.position_name}」加载 ${matched.categories.length} 个培训大类`)
+        setTrainingPositions(res.data || [])
       })
       .catch((err) => {
         if (outdated) return
@@ -168,14 +151,72 @@ export default function OnboardingPrejobClient() {
     setSopPlanDates({})
   }
 
-  // 切换培训岗位：培训内容整体换成该岗位的大类，上一岗位填过的培训方式/培训师/完成期限一并清空
+  // 切换培训岗位：培训内容整体换成该岗位在新目录里关联的 SOP（逐份一行），
+  // 上一岗位填过的培训方式/培训师/完成期限一并清空
   const handleTrainingPositionChange = (name: string) => {
-    const position = trainingPositions.find((p) => p.position_name === name)
-    if (!position || !selectedEmployee) return
-    applyTrainingPosition(position, effectiveDepartment)
+    setTrainingPosition(name)
     setSopMethods({})
     setSopTrainers({})
     setSopPlanDates({})
+    const position = trainingPositions.find((p) => p.name === name)
+    if (!position || !selectedEmployee) {
+      setSelectedSops([])
+      return
+    }
+    const seq = ++sopLoadSeq.current
+    setSopsLoading(true)
+    fetchSopPositionDetail(position.id)
+      .then((res) => {
+        if (seq !== sopLoadSeq.current) return
+        const rows: PlanRow[] = []
+        for (const group of res.data.groups || []) {
+          for (const item of group.items || []) {
+            rows.push({
+              id: item.id,
+              sop_number: item.sop_number || '',
+              file_name: item.file_name || '',
+              group_label: group.label || undefined,
+              department: effectiveDepartment,
+            })
+          }
+        }
+        setSelectedSops(rows)
+        if (!rows.length) {
+          message.info(`「${name}」还没有关联 SOP，请先在 SOP 目录的岗位管理目录中给该岗位添加文件`)
+        }
+      })
+      .catch((err) => {
+        if (seq !== sopLoadSeq.current) return
+        setSelectedSops([])
+        message.error('加载培训内容失败: ' + (err instanceof Error ? err.message : '未知错误'))
+      })
+      .finally(() => { if (seq === sopLoadSeq.current) setSopsLoading(false) })
+  }
+
+  // 删掉一行培训内容：引用的行只是从本次计划中移除，不影响岗位目录里的关联
+  const removeSopRow = (rowId: string) => {
+    setSelectedSops((prev) => prev.filter((s) => s.id !== rowId))
+    setSopMethods((prev) => { const next = { ...prev }; delete next[rowId]; return next })
+    setSopTrainers((prev) => { const next = { ...prev }; delete next[rowId]; return next })
+    setSopPlanDates((prev) => { const next = { ...prev }; delete next[rowId]; return next })
+  }
+
+  // 加一行自定义培训内容（不在 SOP 清单里的事项，如公司制度等）
+  const addCustomRow = () => {
+    const name = customRowName.trim()
+    if (!name) {
+      message.warning('请输入培训内容名称')
+      return
+    }
+    setSelectedSops((prev) => [...prev, {
+      id: `custom-${Date.now()}`,
+      sop_number: '',
+      file_name: name,
+      group_label: '自定义',
+      department: effectiveDepartment,
+    }])
+    setCustomRowOpen(false)
+    setCustomRowName('')
   }
 
   const updateSopMethod = (sopId: string, method: string) => {
@@ -413,29 +454,38 @@ export default function OnboardingPrejobClient() {
 
           {/* ===== Part II & IV: 培训计划 + 完成确认 (匹配模板) ===== */}
           <Card className="no-print-padding">
-            {/* 培训岗位：员工实际岗位名常与 SOP 目录里的培训岗位不同，按部门选择 */}
+            {/* 培训岗位：新岗位管理目录里该部门的岗位，手动选择；培训内容=岗位关联的 SOP */}
             <div className="no-print mb-3 flex flex-wrap items-center gap-2">
               <span className="text-sm font-medium">培训岗位</span>
               <Select
                 showSearch
-                placeholder={trainingPositions.length ? '请选择培训岗位' : '该部门暂无培训岗位'}
+                placeholder={positionsLoading ? '正在加载培训岗位…' : trainingPositions.length ? '请选择培训岗位' : '该部门暂无培训岗位'}
                 value={trainingPosition}
                 onChange={handleTrainingPositionChange}
                 loading={positionsLoading}
                 disabled={!trainingPositions.length}
-                options={trainingPositions.map((p) => ({ value: p.position_name, label: p.position_name }))}
+                options={trainingPositions.map((p) => ({ value: p.name, label: p.name }))}
                 optionFilterProp="label"
                 style={{ width: 200 }}
               />
+              {sopsLoading && <Spin size="small" />}
+              <Button size="small" icon={<PlusOutlined />} disabled={!trainingPosition} onClick={() => { setCustomRowOpen(true); setCustomRowName('') }}>
+                添加培训内容
+              </Button>
               <Typography.Text type="secondary">
                 {latestTransfer
                   ? `按异动后岗位培训：${effectivePosition || '-'}（${effectiveDepartment}）`
                   : `本人岗位：${selectedEmployee.position || '-'}（${selectedEmployee.department}）`}
               </Typography.Text>
+              {!positionsLoading && !trainingPositions.length && (
+                <Typography.Text type="warning">请先在 SOP 目录的岗位管理目录中配置该部门的岗位</Typography.Text>
+              )}
               {trainingPositions.length > 0 && !trainingPosition && (
-                <Typography.Text type="warning">本人岗位未匹配到培训内容，请选择培训岗位</Typography.Text>
+                <Typography.Text type="warning">请选择培训岗位</Typography.Text>
               )}
             </div>
+            {/* 岗位文件多时屏幕上滚动查看，打印时展开全文 */}
+            <div className="plan-table-wrap">
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <colgroup>
                 <col style={{ width: '4%' }} /><col style={{ width: '10%' }} /><col style={{ width: '10%' }} />
@@ -465,11 +515,24 @@ export default function OnboardingPrejobClient() {
                   <td style={CELL}>员工/日期</td>
                   <td style={CELL}>培训师/日期</td>
                 </tr>
-                {/* 培训明细行 */}
+                {/* 培训明细行：每行=岗位关联的一份 SOP（可移除），也可以补自定义行 */}
                 {selectedSops.length > 0 ? selectedSops.map((item, i) => (
-                  <tr key={i}>
-                    <td style={{...CELL, textAlign: 'center'}}>{i + 1}</td>
-                    <td style={CELL} colSpan={4}>{item.sop_number ? `${item.sop_number} ` : ''}{item.file_name || ''}</td>
+                  <tr key={item.id}>
+                    <td style={{...CELL, textAlign: 'center'}}>
+                      {i + 1}
+                      <Button
+                        className="no-print"
+                        type="text"
+                        size="small"
+                        icon={<CloseOutlined />}
+                        title="从本次计划移除（不影响岗位目录里的关联）"
+                        onClick={() => removeSopRow(item.id)}
+                      />
+                    </td>
+                    <td style={CELL} colSpan={4}>
+                      {item.group_label && <Tag style={{ marginInlineEnd: 4 }}>{item.group_label}</Tag>}
+                      {item.sop_number ? `${item.sop_number} ` : ''}{item.file_name || ''}
+                    </td>
                     <td style={CELL} colSpan={2}>
                       <DatePicker size="small" style={{ width: '100%' }} placeholder="完成期限"
                         value={sopPlanDates[item.id] ? dayjs(sopPlanDates[item.id]) : null}
@@ -493,9 +556,11 @@ export default function OnboardingPrejobClient() {
                   <tr><td style={CELL} colSpan={13}>
                     {positionsLoading
                       ? '正在加载培训岗位…'
-                      : trainingPositions.length
-                        ? '请选择培训岗位，加载对应的培训内容'
-                        : `「${effectiveDepartment}」暂无培训岗位，请先在 SOP 目录中配置该部门的适用岗位`}
+                      : sopsLoading
+                        ? '正在加载培训内容…'
+                        : trainingPositions.length
+                          ? '请选择培训岗位，加载岗位关联的 SOP'
+                          : `「${effectiveDepartment}」暂无培训岗位，请先在 SOP 目录的岗位管理目录中配置`}
                   </td></tr>
                 )}
                 {/* Part III: 审核批准 */}
@@ -518,13 +583,35 @@ export default function OnboardingPrejobClient() {
                 </tr>
               </tbody>
             </table>
+            </div>
           </Card>
         </div>
       )}
+
+      <Modal
+        title="添加培训内容"
+        open={customRowOpen}
+        onOk={addCustomRow}
+        onCancel={() => setCustomRowOpen(false)}
+        okText="添加"
+        cancelText="取消"
+        width={420}
+      >
+        <Input
+          placeholder="培训内容名称（如：公司制度宣贯）"
+          value={customRowName}
+          onChange={(e) => setCustomRowName(e.target.value)}
+          onPressEnter={addCustomRow}
+          autoFocus
+        />
+      </Modal>
       <style>{`
+        /* 培训内容行多时屏幕上滚动查看；打印时去掉滚动、展开全文分页 */
+        .plan-table-wrap { max-height: 480px; overflow-y: auto; }
         @media print {
           .no-print { display: none !important; }
           .no-print-padding .ant-card-body { padding: 0 !important; }
+          .plan-table-wrap { max-height: none; overflow: visible; }
         }
       `}</style>
     </div>

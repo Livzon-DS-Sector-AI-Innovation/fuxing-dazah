@@ -27,10 +27,6 @@ export async function uploadAnnualTrainingPlans(
   }
 }
 
-export async function uploadSopCatalog(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number; errors?: string[] } }> {
-  return fetchHrUpload('/hr/sop-catalog/upload', formData, '上传失败')
-}
-
 export async function uploadTrainers(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number } }> {
   return fetchHrUpload('/hr/trainers/upload', formData, '上传失败')
 }
