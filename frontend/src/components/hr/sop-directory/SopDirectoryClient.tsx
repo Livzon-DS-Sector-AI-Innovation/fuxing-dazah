@@ -68,6 +68,10 @@ export default function SopDirectoryClient() {
     setPositionsKey((k) => k + 1)
     setRefreshSeq((n) => n + 1)
     setActiveTab('positions')
+    // 导入的部门可能是首屏下拉里没有的新部门：刷新部门选项，新增岗位/再导入才选得到
+    fetchSopDirectoryDepartmentOptions()
+      .then((r) => setDepartments(r.data || []))
+      .catch(() => { /* 刷新失败保留现有选项，不阻断导入结果展示 */ })
   }, [])
 
   const items: TabsProps['items'] = [
