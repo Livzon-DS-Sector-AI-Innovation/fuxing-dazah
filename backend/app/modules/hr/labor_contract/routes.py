@@ -113,6 +113,8 @@ async def _ensure_in_scope(
     ctx.ensure_can_access_department(contract.department)
     if await repo.is_departed(db, contract.employee_number):
         raise ForbiddenException("数据范围限制：离职人员合同仅限 HR 在离职台账查看")
+    # 品种限定：同部门里只放开授权品种的人（review 1：此前只查部门，品种限定用户在合同上不生效）
+    await ctx.ensure_person_visible(db, contract.employee_number)
 
 
 def _scope_departments(ctx: HrAccessContext) -> frozenset[str] | None:
@@ -174,6 +176,7 @@ async def list_contracts(
         keyword=keyword,
         expiring_within_days=expiring_days,
         employee_number=employee_number,
+        visible_employee_numbers=ctx.visible_employee_numbers,
         offset=(page - 1) * page_size,
         limit=page_size,
     )
@@ -208,6 +211,7 @@ async def entry_preview(
 
         raise NotFoundException("员工档案", f"工号 {employee_number}")
     ctx.ensure_can_access_employee(employee)
+    await ctx.ensure_person_visible(db, employee.employee_number)
     return success_response(data=await service.preview_entry(
         db, employee_number=employee_number, start_date=start_date,
     ))
@@ -228,6 +232,7 @@ async def create_contract(
 
         raise NotFoundException("员工档案", f"工号 {payload.employee_number}")
     ctx.ensure_can_access_employee(employee)
+    await ctx.ensure_person_visible(db, employee.employee_number)
     contract = await service.create_contract(
         db,
         employee_number=payload.employee_number,

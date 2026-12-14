@@ -711,6 +711,60 @@ class TestWriteLedgers:
         assert res3.json()["data"]["written"] == 0
         assert res3.json()["data"]["skipped"] == len(roster_numbers)
 
+    async def test_write_level1_ledgers_excludes_lecturer_flagged_rows(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """review 3：存量批次的一级快照里留着带「授课人」标记的行（早于「授课人不进名单」口径），
+        一级写台账时授课人不写成学员，只写真实学员。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=member.name)
+        subject = f"2026年度厂级培训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="面授"
+        )
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+        })
+        assert res.status_code in (200, 201), res.text
+        batch_id = res.json()["data"]["id"]
+        # 模拟存量快照：直接把授课人行补进 level1_roster（带「授课人」标记）
+        batch = await db_session.get(FactoryTrainingBatch, uuid.UUID(batch_id))
+        roster = list(batch.level1_roster or [])
+        roster.append({
+            "employee_number": lecturer.employee_number,
+            "name": lecturer.name,
+            "department": d_train,
+            "roles": ["授课人"],
+            "position": "讲师",
+        })
+        batch.level1_roster = roster
+        await db_session.commit()
+
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res2.status_code == 200, res2.text
+        written = res2.json()["data"]["written"]
+        # 名单里有授课人+学员，写入数 = 快照里非授课人行数
+        trainee_rows = [r for r in roster if "授课人" not in (r.get("roles") or [])]
+        assert written == len(trainee_rows)
+
+        lecturer_ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == lecturer.employee_number,
+            )
+        )).scalars().all()
+        assert lecturer_ledgers == []  # 授课人不写台账
+        member_ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == member.employee_number,
+            )
+        )).scalars().all()
+        assert len(member_ledgers) == 1 and member_ledgers[0].source_type == "factory_l1"
+
     async def test_write_level1_ledgers_requires_level1_date(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:

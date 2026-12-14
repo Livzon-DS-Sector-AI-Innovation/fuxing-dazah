@@ -876,6 +876,16 @@ async def sync_sop_entry_sessions(
         _parse_entry_training_date(row.get("training_date"))
         _clean_classification(row.get("classification"))
 
+    # 乐观锁（review 5）：弹窗打开后该部门条目被改过（含别人新加的一条）就拒绝
+    opened_at = payload.get("opened_at")
+    if opened_at:
+        opened_dt = datetime.fromisoformat(str(opened_at))
+        for e in existing:
+            if e.updated_at is not None and e.updated_at > opened_dt:
+                raise HTTPException(
+                    400, "分场次安排已在他处变更（有条目被新增或修改），请关闭弹窗重新打开后再保存"
+                )
+
     # 自动命名（多场时给空名行补「第一批…」），再做提交列表内的场次名唯一性校验
     _auto_entry_session_names(rows_payload)
     seen_names: dict[str | None, str] = {}
@@ -903,6 +913,8 @@ async def sync_sop_entry_sessions(
         classification = _clean_classification(row.get("classification"))
         training_date = _parse_entry_training_date(row.get("training_date"))
         entry = by_id[str(row.get("entry_id"))] if row.get("entry_id") else None
+        # review 5：已生成材料的条目锁住人员名单与日期/场次名（材料已留痕，覆盖会两者对不上）
+        locked = entry is not None and entry.status != "待生成"
         if entry is None:
             entry = SopTrainingEntry(
                 record_id=str(record_id),
@@ -911,8 +923,20 @@ async def sync_sop_entry_sessions(
             )
             session.add(entry)
         else:
+            if locked:
+                if name != _clean_entry_session_name(entry.session_name):
+                    raise HTTPException(
+                        400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料，不能修改场次名"
+                    )
+                if training_date != entry.training_date:
+                    raise HTTPException(
+                        400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料，不能修改日期"
+                    )
             entry.session_name = name
         entry.training_date = training_date
+        if locked:
+            # 人员名单保留原快照（材料已留痕），不按当前口径重算
+            continue
         tags = [t for t in str(classification or "").split("；") if t]
         if tags:
             people = await classification_people.personnel_by_classifications(session, hr_scope, tags)

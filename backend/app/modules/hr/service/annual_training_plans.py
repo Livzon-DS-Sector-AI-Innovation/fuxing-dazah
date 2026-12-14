@@ -188,6 +188,13 @@ async def update_annual_training_plan(
 ) -> dict[str, Any]:
     """更新年度培训计划：先做数据范围校验（厂级不放开写）。"""
     await _ensure_annual_plan_in_scope(plan_id, hr_scope, session)
+    # review 2：受限用户不能把计划部门改成「厂级」（绕过「厂级归全量管理员」），
+    # 新部门也必须在授权范围内（此前只查计划现在的部门，不查要改成的部门）
+    if not hr_scope.is_unrestricted and payload.department is not None:
+        if payload.department == "厂级":
+            raise ForbiddenException("数据范围限制：仅全量管理员可把计划设为厂级")
+        if payload.department and payload.department not in hr_scope.scoped_departments:
+            raise ForbiddenException(f"数据范围限制：您无权把计划改到部门 '{payload.department}'")
     plan = await service.update_plan(plan_id, payload)
     return AnnualTrainingPlanResponse.model_validate(plan).model_dump(mode="json")
 

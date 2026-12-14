@@ -9,7 +9,7 @@
  * 由服务端自动命名「第一批…」、列表里删掉的行会删除对应条目（已生成材料的删不动）。
  * 转训日期会落到生成的材料与写台账的默认日期上。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, DatePicker, Modal, Select, Space, Tag, Tooltip, message } from 'antd'
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -29,7 +29,6 @@ interface Props {
   /** 保存成功后回调（调用方刷新列表） */
   onSaved: () => void
 }
-
 interface SessionRow {
   key: number
   entryId: string | null
@@ -45,6 +44,11 @@ let rowSeq = 0
 export default function SopEntrySessionsModal({
   open, recordId, recordLabel, department, entries, onClose, onSaved,
 }: Props) {
+  // 乐观锁基线（review 5）：打开时该部门条目最新的 updated_at；后端保存时发现之后有变更会 400
+  const openedAt = useMemo(() => {
+    const times = entries.map((e) => e.updated_at).filter((t): t is string => !!t)
+    return times.length ? times.reduce((a, b) => (a > b ? a : b)) : null
+  }, [entries])
   const [rows, setRows] = useState<SessionRow[]>(() => entries.map((e) => ({
     key: ++rowSeq,
     entryId: e.id,
@@ -125,7 +129,7 @@ export default function SopEntrySessionsModal({
     }
     setSaving(true)
     try {
-      const { traineesDropped } = await syncSopEntrySessions(recordId, {
+      const res = await syncSopEntrySessions(recordId, {
         department,
         sessions: rows.map((r) => ({
           entry_id: r.entryId,
@@ -133,7 +137,13 @@ export default function SopEntrySessionsModal({
           training_date: r.date ? r.date.format('YYYY-MM-DD') : null,
           classification: r.tags.length ? r.tags : null,
         })),
+        opened_at: openedAt,
       })
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      const { traineesDropped } = res.data
       onSaved()
       message.success(
         traineesDropped > 0

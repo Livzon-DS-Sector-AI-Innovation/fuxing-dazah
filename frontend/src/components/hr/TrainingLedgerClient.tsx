@@ -339,6 +339,10 @@ export default function TrainingLedgerClient({
     setAdminDeleting(true)
     try {
       const res = await batchDeleteTrainingLedgers(adminSelectedIds)
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
       message.success(res.message || `已删除 ${res.data.deleted} 条台账记录`)
       setAdminSelectedIds([])
       loadAdminData()

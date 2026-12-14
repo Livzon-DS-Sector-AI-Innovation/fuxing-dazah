@@ -111,6 +111,8 @@ export interface FactoryDeptRecord {
    */
   assessment_questions: AssessmentQuestion[] | null
   ledgers_written_at: string | null
+  /** 最近修改时间（分场次弹窗乐观锁 opened_at 用它） */
+  updated_at: string | null
 }
 
 /** 分场次安排的一行（带 recordId=改已有场，不带=新建） */
@@ -127,6 +129,8 @@ export interface FactoryDeptSessionsSyncInput {
   /** 二级培训师（部门级，套用到提交的全部场次）；须已参加一级培训 */
   trainers?: { employee_number: string; name: string; role?: string }[]
   sessions: FactoryDeptSessionRowInput[]
+  /** 弹窗打开时该部门场次的最新 updated_at（乐观锁：后端发现之后有变更则 422） */
+  opened_at?: string | null
 }
 
 export interface FactoryBatchDetail extends FactoryTrainingBatch {

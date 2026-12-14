@@ -27,6 +27,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, ForbiddenException, NotFoundException
@@ -935,12 +936,18 @@ async def write_level1_ledgers(
     operator_id: Any,
 ) -> dict[str, int]:
     """一级名单写入培训台账（一人一条，方式取年度计划明细的培训方式，讲师=授课人），
-    同工号+同日期+同主题查重跳过。名单=一级快照+手动补充人员（按工号兜底去重，
-    正常情况下 extras 已在刷新名单时并入快照）；授课人不进名单、不写台账。"""
+    同工号+同日期+同主题查重跳过。名单=一级学员快照（授课人剔除）+手动补充人员
+    （按工号兜底去重，正常情况下 extras 已在刷新名单时并入快照）；授课人不进名单、不写台账。"""
     if not batch.level1_date:
         raise HTTPException(422, "请先填写一级培训日期，再写入培训台账")
     trainees: dict[str, dict[str, Any]] = {}
-    for row in (batch.level1_roster or []) + (batch.level1_extras or []):
+    # review 3：学员取 batch_trainees（剔除带「授课人」标记的行；旧批次无标记的按培训师文本现算剔除），
+    # 再并上手动补充人员——此前直接并 level1_roster 快照，授课人会被写成学员
+    for row in await batch_trainees(session, batch):
+        number = str(row.get("employee_number") or "").strip()
+        if number:
+            trainees.setdefault(number, row)
+    for row in batch.level1_extras or []:
         number = str(row.get("employee_number") or "").strip()
         if number:
             trainees.setdefault(number, row)
@@ -1128,6 +1135,7 @@ def _record_response(record: FactoryTrainingDeptRecord) -> dict[str, Any]:
         "ledgers_written_at": (
             record.ledgers_written_at.isoformat() if record.ledgers_written_at else None
         ),
+        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
     }
 
 
@@ -1661,13 +1669,17 @@ def _auto_session_names(rows: Sequence[Any]) -> None:
 async def _department_all_trainees(
     session: AsyncSession, hr_scope: HrAccessContext, department: str,
 ) -> list[dict[str, str]]:
-    """部门「全量人员」：培训名单该部门在册在职在岗人员（品种限定下只取可见工号）。"""
+    """部门「全量人员」：培训名单该部门在册在岗人员（品种限定下只取可见工号）。
+
+    review 4：不加 status == "在职"——模块统一出席口径 attendee_conditions
+    是「非离职、非待审批，且员工状态在岗」，试用期/产假复岗等非「在职」状态的
+    在岗人员也必须进全量名单，否则二级转训系统性漏人。
+    """
     rows = (
         await session.execute(
             select(TrainingRosterProfile.employee_number, TrainingRosterProfile.name).where(
                 TrainingRosterProfile.is_deleted == False,  # noqa: E712
                 TrainingRosterProfile.department == department,
-                TrainingRosterProfile.status == "在职",
                 *attendee_conditions(),
             )
         )
@@ -1746,6 +1758,14 @@ async def sync_dept_sessions(
             raise HTTPException(422, f"「{payload.department}」的场次名称「{label}」在列表里重复了，换一个")
         seen_names[name] = label
 
+    # 乐观锁（review 5）：弹窗打开后该部门场次被改过（含别人新加的一场）就拒绝，避免静默覆盖/误删
+    if payload.opened_at is not None:
+        for r in existing:
+            if r.updated_at is not None and r.updated_at > payload.opened_at:
+                raise HTTPException(
+                    422, "分场次安排已在他处变更（有场次被新增或修改），请关闭弹窗重新打开后再保存"
+                )
+
     # 删除：不在提交列表里的场次；已完成/已写台账/带附件的删不动（材料与台账要留痕）
     deletable: list[FactoryTrainingDeptRecord] = []
     for r in existing:
@@ -1787,6 +1807,11 @@ async def sync_dept_sessions(
         tags = [str(t or "").strip() for t in row.classification_tags or []]
         tags = [t for t in tags if t]
         record = by_id[str(row.record_id)] if row.record_id else None
+        # review 5：已完成/已写台账/带附件的场次锁住名单与日期/场次名——材料、台账与名单
+        # 已留痕，整批覆盖会三者对不上；这类场次只允许改状态
+        locked = record is not None and (
+            record.status != "待转训" or record.ledgers_written_at or record.attachment_key
+        )
         if record is None:
             record = FactoryTrainingDeptRecord(
                 batch_id=str(batch.id),
@@ -1801,6 +1826,19 @@ async def sync_dept_sessions(
             )
             session.add(record)
         else:
+            if locked:
+                if name != _clean_session_name(record.session_name):
+                    raise HTTPException(
+                        422,
+                        f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
+                        "已完成或已写台账，不能修改场次名",
+                    )
+                if row.training_date != record.training_date:
+                    raise HTTPException(
+                        422,
+                        f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
+                        "已完成或已写台账，不能修改日期",
+                    )
             record.session_name = name
             record.trainers = dept_trainers
             record.trainer_employee_number = (
@@ -1810,6 +1848,9 @@ async def sync_dept_sessions(
         record.training_date = row.training_date
         if row.status:
             record.status = row.status
+        if locked:
+            # 名单/分类标签保留原快照（材料与台账已留痕），不按当前名单重算
+            continue
         if tags:
             people = await personnel_by_classifications(session, hr_scope, tags)
             # 品种限定兜底：标签带出来的人也必须在可见工号集里（接口本身已过滤，双保险）
@@ -1840,7 +1881,12 @@ async def sync_dept_sessions(
             record.classification_tags = tags
     for r in deletable:
         r.is_deleted = True
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # review 11 的部分唯一索引：并发保存撞「同部门场次名唯一」时转 422，不吐 500
+        await session.rollback()
+        raise HTTPException(422, "保存冲突：同部门出现了重名场次（可能与他人同时保存），请刷新后重试")
     data = await _batch_detail_response(session, batch, hr_scope)
     data["trainees_dropped"] = trainees_dropped
     return data
@@ -1926,6 +1972,9 @@ async def update_record(
     for field, value in updates.items():
         setattr(record, field, value)
     await session.commit()
+    # UPDATE 后 re-fetch（异步铁律）：updated_at 是 onupdate 列，commit 后过期，
+    # 直接读会懒加载触发 MissingGreenlet（review 5 新增 updated_at 出参后暴露）
+    record = await get_record_or_404(session, batch_id, str(record.id))
     data = _record_response(record)
     data["trainees_dropped"] = trainees_dropped
     return data
@@ -1960,6 +2009,8 @@ async def write_record_ledgers(
     _ensure_record_in_scope(hr_scope, record)
     result = await write_ledgers_for_record(session, batch, record, operator_id=hr_scope.user.id)
     await session.commit()
+    # UPDATE 后 re-fetch（异步铁律，同上）
+    record = await get_record_or_404(session, batch_id, record_id)
     return {**_record_response(record), **result}, result
 
 

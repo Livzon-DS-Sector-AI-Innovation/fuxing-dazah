@@ -1,13 +1,13 @@
 'use client'
 
-// 给岗位添加文件：从 SOP 目录（主数据）里搜、勾选，加到岗位上。
-// 文件只能引用目录里已有的，不能在这里新建；已经在这个岗位下的不能再选。
+// 给板块添加文件：从 SOP 目录（主数据）里搜、勾选，加到板块下。
+// 文件只能引用目录里已有的，不能在这里新建；已经在这个板块下的不能再选。
 
 import { useEffect, useState } from 'react'
 import { App, AutoComplete, Button, Empty, Input, Modal, Select, Table } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { addSopPositionItems, fetchSopDocuments } from '@/actions/hr'
-import type { SopDocument, SopPositionDetail } from '@/types/hr/sopDirectory'
+import { addSopSectionItems, fetchSopDocuments } from '@/actions/hr'
+import type { SopDocument, SopSectionDetail } from '@/types/hr/sopDirectory'
 import { DocumentNameCell, FileTypeTag, ToneTag } from './SopCells'
 import { formatDate } from './helpers'
 import styles from './sopDirectory.module.css'
@@ -21,8 +21,8 @@ const TYPE_OPTIONS = [
 
 interface Props {
   open: boolean
-  /** 正在给它添加文件的岗位 */
-  position: SopPositionDetail | null
+  /** 正在给它添加文件的板块 */
+  section: SopSectionDetail | null
   onClose: () => void
   onAdded: () => void
 }
@@ -52,11 +52,11 @@ const columns: ColumnsType<SopDocument> = [
     key: 'linked',
     width: 88,
     align: 'right',
-    render: (_, r) => <span className={styles.cellNum}>{r.position_count}</span>,
+    render: (_, r) => <span className={styles.cellNum}>{r.section_count}</span>,
   },
 ]
 
-export default function AddItemsModal({ open, position, onClose, onAdded }: Props) {
+export default function AddItemsModal({ open, section, onClose, onAdded }: Props) {
   const { message } = App.useApp()
   const [keyword, setKeyword] = useState('')
   const [fileType, setFileType] = useState<string | undefined>()
@@ -98,11 +98,11 @@ export default function AddItemsModal({ open, position, onClose, onAdded }: Prop
   }, [open, keyword, fileType, page, refreshTick, queryKey])
 
   const existing = new Set(
-    (position?.groups ?? []).flatMap((group) => group.items.map((item) => item.sop_document_id)),
+    (section?.groups ?? []).flatMap((group) => group.items.map((item) => item.sop_document_id)),
   )
-  // 选已有的适用对象就并进那一组；填新的就在岗位下新开一组
+  // 选已有的适用对象就并进那一组；填新的就在板块下新开一组
   const subjects = [...new Set(
-    (position?.groups ?? []).flatMap((group) => (group.subject ? [group.subject] : [])),
+    (section?.groups ?? []).flatMap((group) => (group.subject ? [group.subject] : [])),
   )]
   const stateColumn: ColumnsType<SopDocument> = [
     {
@@ -110,33 +110,39 @@ export default function AddItemsModal({ open, position, onClose, onAdded }: Prop
       key: 'state',
       width: 124,
       render: (_, r) => (existing.has(r.id)
-        ? <ToneTag tone="neutral">已在岗位下</ToneTag>
+        ? <ToneTag tone="neutral">已在板块下</ToneTag>
         : <span className={styles.cellMuted}>—</span>),
     },
   ]
   const tableColumns: ColumnsType<SopDocument> = [...columns, ...stateColumn]
 
   const handleSubmit = async () => {
-    if (!position || selectedIds.length === 0) return
+    if (!section || selectedIds.length === 0) return
     setSubmitting(true)
-    const res = await addSopPositionItems({
-      positionId: position.position.id,
-      sopDocumentIds: selectedIds,
-      subject: subject.trim() || undefined,
-    })
-    setSubmitting(false)
-    if (!res.ok) {
-      message.error(res.error)
-      return
+    try {
+      const res = await addSopSectionItems({
+        sectionId: section.section.id,
+        sopDocumentIds: selectedIds,
+        subject: subject.trim() || undefined,
+      })
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      message.success(res.message)
+      onAdded()
+    } catch (err) {
+      // review 7：请求本身没跑成（断网/重启/请求被拒）时不卡加载态
+      message.error(err instanceof Error ? err.message : '请求失败，请重试')
+    } finally {
+      setSubmitting(false)
     }
-    message.success(res.message)
-    onAdded()
   }
 
   return (
     <Modal
       open={open}
-      title={`给「${position?.position.name ?? ''}」添加文件`}
+      title={`给「${section?.section.name ?? ''}」添加文件`}
       width={900}
       onCancel={onClose}
       destroyOnHidden
@@ -210,8 +216,8 @@ export default function AddItemsModal({ open, position, onClose, onAdded }: Prop
             />
           </div>
           <p className={styles.hint}>
-            岗位下已有的适用对象可以直接选，文件会并入那一组；输入新的名称就在这个岗位下新开一组。
-            标了「已在岗位下」的文件不能再选。
+            板块下已有的适用对象可以直接选，文件会并入那一组；输入新的名称就在这个板块下新开一组。
+            标了「已在板块下」的文件不能再选。
           </p>
         </div>
       </div>

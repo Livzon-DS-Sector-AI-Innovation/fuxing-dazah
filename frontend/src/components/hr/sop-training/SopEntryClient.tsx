@@ -252,7 +252,11 @@ export default function SopEntryClient() {
 
   const handleDeleteSession = async (e: SopTrainingEntry) => {
     try {
-      await deleteSopTrainingEntry(e.id)
+      const res = await deleteSopTrainingEntry(e.id)
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
       message.success(`已删除场次「${e.session_name}」`)
       refresh()
     } catch (err) {
@@ -265,6 +269,10 @@ export default function SopEntryClient() {
     setLedgerWriting(true)
     try {
       const res = await writeSopEntryLedgers(ledgerTarget.id, ledgerDate.format('YYYY-MM-DD'))
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
       message.success(res.message)
       setLedgerOpen(false)
       refresh()

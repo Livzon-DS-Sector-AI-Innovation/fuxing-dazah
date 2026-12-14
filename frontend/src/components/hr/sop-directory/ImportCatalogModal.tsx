@@ -1,14 +1,14 @@
 'use client'
 
-// 上传目录文件：一批文件对应一个部门，写入 SOP 目录（主数据）并挂到岗位上。
-// 岗位、适用对象从文件名里识别（「文件目录(部门简称-岗位-对象) -中英文.doc」），不用逐份指定。
+// 上传目录文件：一批文件对应一个部门，写入 SOP 目录（主数据）并挂到板块下。
+// 板块、适用对象从文件名里识别（「文件目录(部门简称-板块-对象) -中英文.doc」），不用逐份指定。
 // 调用方每打开一次换一个 key，已选的文件和表单内容不会带到下一次。
 
 import { useState } from 'react'
 import { App, Checkbox, Form, Modal, Upload } from 'antd'
 import type { UploadProps } from 'antd'
 import { InboxOutlined } from '@ant-design/icons'
-import { importSopDirectory } from '@/actions/hr'
+import { importSopDirectoryDirect } from '@/lib/api/hr/sopDirectory'
 import type { SopImportResult } from '@/types/hr/sopDirectory'
 import DepartmentInput from './DepartmentInput'
 import styles from './sopDirectory.module.css'
@@ -51,6 +51,10 @@ export default function ImportCatalogModal({
         message.error(`「${file.name}」不是 Word 文档，请移除（只支持 .doc / .docx）`)
         return Upload.LIST_IGNORE
       }
+      if (files.length >= MAX_FILES) {
+        message.warning(`一次最多上传 ${MAX_FILES} 份文件，请分批上传`)
+        return Upload.LIST_IGNORE
+      }
       if (file.size > MAX_BYTES) {
         message.error(`「${file.name}」超过 20MB`)
         return Upload.LIST_IGNORE
@@ -75,22 +79,25 @@ export default function ImportCatalogModal({
       message.warning('请先选择要上传的目录文件')
       return
     }
-    if (files.length > MAX_FILES) {
-      message.warning(`一次最多上传 ${MAX_FILES} 份文件，请分批上传`)
-      return
-    }
     setImporting(true)
-    const res = await importSopDirectory({
-      department: (values.department ?? '').trim(),
-      files: files.map((item) => item.file),
-      markSuperseded: values.mark_superseded,
-    })
-    setImporting(false)
-    if (!res.ok) {
-      message.error(res.error)
-      return
+    try {
+      // review 7：客户端直传（文件不走 Server Action，避免 bodySizeLimit 413）；
+      // try/catch/finally 保证请求失败时按钮不永久转圈
+      const res = await importSopDirectoryDirect({
+        department: (values.department ?? '').trim(),
+        files: files.map((item) => item.file),
+        markSuperseded: values.mark_superseded,
+      })
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      onImported((values.department ?? '').trim(), res.data)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导入失败，请重试')
+    } finally {
+      setImporting(false)
     }
-    onImported((values.department ?? '').trim(), res.data)
   }
 
   return (
@@ -116,8 +123,8 @@ export default function ImportCatalogModal({
           label="这批文件所属的部门"
           validateStatus={unknownDepartment ? 'warning' : undefined}
           extra={unknownDepartment
-            ? `「${department}」不在已有部门里，导入后文件和岗位会归到这个新名称下。请确认名称没有写错；确实是一个新部门的话可以直接用。`
-            : '从已有部门里选；列表里没有的可以直接输入。目录文件里写的部门简称只用来识别岗位，文件归到这里的部门下。'}
+            ? `「${department}」不在已有部门里，导入后文件和板块会归到这个新名称下。请确认名称没有写错；确实是一个新部门的话可以直接用。`
+            : '从已有部门里选；列表里没有的可以直接输入。目录文件里写的部门简称只用来识别板块，文件归到这里的部门下。'}
           rules={[{ required: true, whitespace: true, message: '请选择或输入部门' }]}
         >
           <DepartmentInput options={departments} />
@@ -139,10 +146,10 @@ export default function ImportCatalogModal({
           <Checkbox>重新上传比对</Checkbox>
         </Form.Item>
         <p className={styles.hint}>
-          勾选后，同一岗位同一适用对象的目录重新上传时，旧版有、新版没有的文件按过时处理：从岗位上移除并进
-          「过时文件库」；别的岗位还在用的只从这个岗位移除。只是补充上传、不是整套替换时，可以取消勾选。
+          勾选后，同一板块同一适用对象的目录重新上传时，旧版有、新版没有的文件按过时处理：从板块下移除并进
+          「过时文件库」；别的板块还在用的只从这个板块移除。只是补充上传、不是整套替换时，可以取消勾选。
           <br />
-          文件名按 <code>文件目录(部门简称-岗位-对象) -中英文.doc</code> 命名：岗位、适用对象从文件名里识别，
+          文件名按 <code>文件目录(部门简称-板块-对象) -中英文.doc</code> 命名：板块、适用对象从文件名里识别，
           「中英文」之后的后缀（A线 / REC）算作同一对象的另一份目录。
         </p>
       </Form>

@@ -64,6 +64,11 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     () => (batch?.records || []).filter((r) => r.department === department),
     [batch, department],
   )
+  // 乐观锁基线（review 5）：打开时该部门场次的最新 updated_at；后端保存时发现之后有变更会 422
+  const openedAt = useMemo(() => {
+    const times = deptRecords.map((r) => r.updated_at).filter((t): t is string => !!t)
+    return times.length ? times.reduce((a, b) => (a > b ? a : b)) : null
+  }, [deptRecords])
   const [rows, setRows] = useState<SessionRow[]>(() => deptRecords.map((r) => ({
     key: ++rowSeq,
     recordId: r.id,
@@ -157,7 +162,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     }
     setSaving(true)
     try {
-      const { detail, traineesDropped } = await syncFactoryDeptSessions(batch.id, {
+      const res = await syncFactoryDeptSessions(batch.id, {
         department,
         trainers: trainerNumbers.map((number) => {
           const hit = [...(batch.level1_roster || []), ...(batch.lecturers || [])]
@@ -171,7 +176,13 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
           classification_tags: r.tags.length ? r.tags : null,
           status: r.status,
         })),
+        opened_at: openedAt,
       })
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      const { detail, traineesDropped } = res.data
       onSaved(detail)
       const total = rows.reduce((n, r) => n + (peopleCountOf(r) ?? 0), 0)
       message.success(

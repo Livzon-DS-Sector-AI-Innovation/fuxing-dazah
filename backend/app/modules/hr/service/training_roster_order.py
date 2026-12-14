@@ -13,15 +13,18 @@
 
 排序在数据库侧做（名单分页）：名单页、下载名单、花名册 / 个人培训登记表取人都走同一个
 名单查询，共用这个顺序。
+
+review 8（性能）：第 3 键「组里职位最高的人」此前是关联子查询——外层每一行都回查一次
+整组（1291 行名单实测 2407ms，执行计划逐行子计划，分页躲不开）。改为 GROUP BY 派生表
+（部门 + 岗位类别 → 组内最高排序位）一次聚合，名单查询 LEFT JOIN 上它。
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import ColumnElement, ScalarSelect, func, select
-from sqlalchemy.orm import aliased
+from sqlalchemy import Select, and_, func, select
+from sqlalchemy.sql.selectable import Subquery
 
 from app.modules.hr.employee_sync.report_level import (
     group_leader_rank_sql,
@@ -36,40 +39,53 @@ from app.modules.hr.service.training_department_order import (
 )
 
 
-def _group_position_rank() -> ScalarSelect[Any]:
-    """小组的排序位：这个部门里同岗位类别的人中，最高的「报表用职级 + 职级」。
+def _group_position_rank_table() -> Subquery:
+    """小组排序位派生表：一次 GROUP BY 算出「部门 + 岗位类别 → 组内最高排序位」。
 
-    按部门 + 岗位类别回查名单上整个组的人，不受当前筛选影响——筛掉领导、只看某一职级时，
+    按部门 + 岗位类别聚合名单上整个组的人，不受当前筛选影响——筛掉领导、只看某一职级时，
     小组之间的先后和完整名单保持一致。没填岗位类别的算一组。
     """
-    member = aliased(TrainingRosterProfile)
     rank = position_rank_sql(
-        report_level_rank_sql(report_level_sql(member.level, member.duty, member.job_category)),
-        level_rank_sql(member.level),
+        report_level_rank_sql(report_level_sql(
+            TrainingRosterProfile.level, TrainingRosterProfile.duty,
+            TrainingRosterProfile.job_category,
+        )),
+        level_rank_sql(TrainingRosterProfile.level),
     )
+    # coalesce 表达式必须 SELECT / GROUP BY 复用同一个对象：分开构造会生成两个不同绑参名，
+    # PostgreSQL 按语法匹配 GROUP BY 表达式时对不上，报 job_category 未聚合
+    job_category = func.coalesce(TrainingRosterProfile.job_category, "")
     return (
-        select(func.max(rank))
-        .where(
-            member.department == TrainingRosterProfile.department,
-            func.coalesce(member.job_category, "") == func.coalesce(TrainingRosterProfile.job_category, ""),
-            member.is_deleted.is_(False),
+        select(
+            TrainingRosterProfile.department.label("department"),
+            job_category.label("job_category"),
+            func.max(rank).label("group_rank"),
         )
-        .correlate(TrainingRosterProfile)
-        .scalar_subquery()
+        .where(TrainingRosterProfile.is_deleted.is_(False))
+        .group_by(TrainingRosterProfile.department, job_category)
+        .subquery()
     )
 
 
-def training_roster_order() -> Sequence[ColumnElement[Any]]:
-    """名单查询的 order_by 键（依次生效），见模块说明。"""
+def apply_training_roster_order(stmt: Select[Any]) -> Select[Any]:
+    """名单查询：LEFT JOIN 小组排序位派生表，并按完整顺序排序（键依次生效，见模块说明）。"""
+    group_rank = _group_position_rank_table()
+    stmt = stmt.outerjoin(
+        group_rank,
+        and_(
+            group_rank.c.department == TrainingRosterProfile.department,
+            group_rank.c.job_category == func.coalesce(TrainingRosterProfile.job_category, ""),
+        ),
+    )
     report_level = report_level_sql(
         TrainingRosterProfile.level, TrainingRosterProfile.duty, TrainingRosterProfile.job_category,
     )
-    return [
+    return stmt.order_by(
         training_department_order_sql(TrainingRosterProfile.department),
         report_level_rank_sql(report_level).desc(),
-        func.coalesce(_group_position_rank(), 0).desc(),
+        func.coalesce(group_rank.c.group_rank, 0).desc(),
         TrainingRosterProfile.job_category.asc(),
         group_leader_rank_sql(TrainingRosterProfile.duty).asc(),
         level_rank_sql(TrainingRosterProfile.level).desc(),
         TrainingRosterProfile.employee_number.asc(),
-    ]
+    )

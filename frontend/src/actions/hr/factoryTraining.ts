@@ -328,20 +328,45 @@ export async function sendFactoryCascadeNotify(planId: string): Promise<FactoryC
 
 // ─── 二级转训记录 ───
 
+// 写操作统一结构化返回（review 6）：'use server' 生产构建会把 throw 的错误脱敏成英文摘要，
+// 这里改成 {ok:false, error} 把中文原因带回页面（同 sopDirectory.ts 的 write() 口径）
+type WriteResult<T> =
+  | { ok: true; data: T; message: string }
+  | { ok: false; error: string }
+
+async function writeOp<T>(
+  fallback: string,
+  run: () => Promise<{ code: number; message: string; data: T }>,
+): Promise<WriteResult<T>> {
+  try {
+    const res = await run()
+    return { ok: true, data: res.data, message: res.message }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : fallback }
+  }
+}
+
 /** 登记弹窗的培训场次整批保存（日期 + 标签/全量选人）：返回整份批次详情 + trainees_dropped */
 export async function syncFactoryDeptSessions(
   batchId: string,
   data: FactoryDeptSessionsSyncInput,
-): Promise<{ detail: FactoryBatchDetail; traineesDropped: number }> {
-  const res = await fetchHrApi<{
-    code: number
-    data: FactoryBatchDetail & { trainees_dropped?: number }
-  }>(
-    `/hr/factory-training/batches/${batchId}/dept-sessions`,
-    { method: 'PUT', body: JSON.stringify(data), errorMessage: '保存培训场次失败' },
-  )
-  const { trainees_dropped, ...detail } = res.data
-  return { detail, traineesDropped: trainees_dropped ?? 0 }
+): Promise<WriteResult<{ detail: FactoryBatchDetail; traineesDropped: number }>> {
+  return writeOp('保存培训场次失败', async () => {
+    const res = await fetchHrApi<{
+      code: number
+      message: string
+      data: FactoryBatchDetail & { trainees_dropped?: number }
+    }>(
+      `/hr/factory-training/batches/${batchId}/dept-sessions`,
+      { method: 'PUT', body: JSON.stringify(data), errorMessage: '保存培训场次失败' },
+    )
+    const { trainees_dropped, ...detail } = res.data
+    return {
+      code: res.code,
+      message: res.message,
+      data: { detail, traineesDropped: trainees_dropped ?? 0 },
+    }
+  })
 }
 
 export async function updateFactoryDeptRecord(
@@ -413,19 +438,24 @@ export async function writeFactoryRecordLedgers(
 
 export async function writeFactoryLevel1Ledgers(
   batchId: string,
-): Promise<{ message: string; written: number; skipped: number; writtenAt: string | null }> {
-  const res = await fetchHrApi<{
-    code: number
-    message: string
-    data: { written: number; skipped: number; level1_ledgers_written_at: string | null }
-  }>(`/hr/factory-training/batches/${batchId}/write-level1-ledger`, {
-    method: 'POST',
-    errorMessage: '一级名单写入培训台账失败',
+): Promise<WriteResult<{ written: number; skipped: number; writtenAt: string | null }>> {
+  return writeOp('一级名单写入培训台账失败', async () => {
+    const res = await fetchHrApi<{
+      code: number
+      message: string
+      data: { written: number; skipped: number; level1_ledgers_written_at: string | null }
+    }>(`/hr/factory-training/batches/${batchId}/write-level1-ledger`, {
+      method: 'POST',
+      errorMessage: '一级名单写入培训台账失败',
+    })
+    return {
+      code: res.code,
+      message: res.message,
+      data: {
+        written: res.data?.written ?? 0,
+        skipped: res.data?.skipped ?? 0,
+        writtenAt: res.data?.level1_ledgers_written_at ?? null,
+      },
+    }
   })
-  return {
-    message: res.message,
-    written: res.data?.written ?? 0,
-    skipped: res.data?.skipped ?? 0,
-    writtenAt: res.data?.level1_ledgers_written_at ?? null,
-  }
 }

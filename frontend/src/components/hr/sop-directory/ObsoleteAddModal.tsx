@@ -44,14 +44,20 @@ export default function ObsoleteAddModal({ open, onClose, onAdded }: Props) {
       return
     }
     setSubmitting(true)
-    const res = await addSopObsolete(numbers, reason.trim())
-    setSubmitting(false)
-    if (!res.ok) {
-      message.error(res.error)
-      return
+    try {
+      const res = await addSopObsolete(numbers, reason.trim())
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      setResult(res.data)
+      if (res.data.registered > 0) onAdded()
+    } catch (err) {
+      // review 7：请求本身没跑成时不卡加载态
+      message.error(err instanceof Error ? err.message : '请求失败，请重试')
+    } finally {
+      setSubmitting(false)
     }
-    setResult(res.data)
-    if (res.data.registered > 0) onAdded()
   }
 
   const handleClose = () => {

@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import struct
 
-import olefile
+import olefile  # type: ignore[import-untyped]
 
-# olefile 运行时接受 str / list[str] 形式的流路径，类型桩只标了 bytes，调用处按 list-item 忽略
+# olefile 无类型桩（types-olefile 已移除，避免污染其他模块的 mypy），运行时接受 str / list[str] 流路径
 
 _WORD_MAGIC = 0xA5EC
 _FLAG_ENCRYPTED = 0x0100
@@ -35,7 +35,7 @@ def is_legacy_word(content: bytes) -> bool:
     except Exception:
         return False
     try:
-        return bool(ole.exists(["WordDocument"]))  # type: ignore[list-item]
+        return bool(ole.exists(["WordDocument"]))
     finally:
         ole.close()
 
@@ -126,7 +126,7 @@ def read_legacy_word_rows(content: bytes) -> list[list[list[str]]]:
         raise ValueError("不是有效的 Word 文档")
     ole = olefile.OleFileIO(content)
     try:
-        wd = ole.openstream(["WordDocument"]).read()  # type: ignore[list-item]
+        wd = ole.openstream(["WordDocument"]).read()
         table_name = (
             "1Table"
             if (
@@ -135,9 +135,9 @@ def read_legacy_word_rows(content: bytes) -> list[list[list[str]]]:
             )
             else "0Table"
         )
-        if not ole.exists([table_name]):  # type: ignore[list-item]
+        if not ole.exists([table_name]):
             raise ValueError("Word 文档结构异常（缺少 Table 流）")
-        table = ole.openstream([table_name]).read()  # type: ignore[list-item]
+        table = ole.openstream([table_name]).read()
     finally:
         ole.close()
     text = _read_text(wd, table)

@@ -82,7 +82,7 @@ from app.modules.hr.service.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
 )
-from app.modules.hr.service.training_roster_order import training_roster_order
+from app.modules.hr.service.training_roster_order import apply_training_roster_order
 
 logger = logging.getLogger(__name__)
 
@@ -1288,7 +1288,7 @@ class EmployeeSyncService:
         total = (await self.session.execute(count_stmt)).scalar() or 0
         # 部门按培训系统的部门顺序分组、部门内按职位由高到低（报表用职级 → 小组 → 组长在前 → 职级 → 工号）：
         # 名单页、下载名单、花名册共用这个顺序，规则见 training_roster_order
-        stmt = stmt.order_by(*training_roster_order()).offset((page - 1) * page_size).limit(page_size)
+        stmt = apply_training_roster_order(stmt).offset((page - 1) * page_size).limit(page_size)
         profiles = (await self.session.execute(stmt)).scalars().all()
         tags_by_employee = await self._roster_tags([p.employee_number for p in profiles])
         if follow_cfg is None:

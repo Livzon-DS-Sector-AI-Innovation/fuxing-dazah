@@ -93,9 +93,15 @@ export default function ObsoleteTab({ active, canManage, departments, refreshSeq
 
   const handleRestoreRow = async (row: SopObsoleteDocument) => {
     setRemovingIds((ids) => [...ids, row.id])
-    const res = await removeSopObsolete([row.id])
-    setRemovingIds((ids) => ids.filter((id) => id !== row.id))
-    finishRestore(res)
+    try {
+      const res = await removeSopObsolete([row.id])
+      finishRestore(res)
+    } catch (err) {
+      // review 7：请求本身没跑成时不卡加载态
+      message.error(err instanceof Error ? err.message : '请求失败，请重试')
+    } finally {
+      setRemovingIds((ids) => ids.filter((id) => id !== row.id))
+    }
   }
 
   const handleRestoreSelected = () => {
@@ -106,9 +112,14 @@ export default function ObsoleteTab({ active, canManage, departments, refreshSeq
       cancelText: '取消',
       onOk: async () => {
         setBatchRemoving(true)
-        const res = await removeSopObsolete(selectedKeys)
-        setBatchRemoving(false)
-        finishRestore(res)
+        try {
+          const res = await removeSopObsolete(selectedKeys)
+          finishRestore(res)
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : '请求失败，请重试')
+        } finally {
+          setBatchRemoving(false)
+        }
       },
     })
   }

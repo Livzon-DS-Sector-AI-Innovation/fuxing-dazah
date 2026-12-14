@@ -474,6 +474,10 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     setLevel1LedgerWriting(true)
     try {
       const res = await writeFactoryLevel1Ledgers(batch.id)
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
       message.success(res.message)
       await loadDetail(batch.id)
     } catch (err) {

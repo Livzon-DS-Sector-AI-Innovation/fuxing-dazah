@@ -5,6 +5,7 @@
 类定义与拆包前保持逐字一致（前端契约不变）。
 """
 from datetime import date as date_type
+from datetime import datetime as dt_datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -149,6 +150,10 @@ class DeptSessionsSyncBody(BaseModel):
     )
     sessions: list[DeptSessionRow] = Field(
         default_factory=list, description="该部门提交后的全量场次列表；列表外已有的场次会被删除"
+    )
+    opened_at: dt_datetime | None = Field(
+        None,
+        description="弹窗打开时该部门场次的最新 updated_at（乐观锁）：保存时发现场次在此之后被改过则 422",
     )
 
 
