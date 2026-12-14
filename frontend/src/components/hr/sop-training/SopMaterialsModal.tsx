@@ -27,14 +27,24 @@ interface SopMaterialsModalProps {
   width?: number
 }
 
-/** 随机口径（用户拍板）：全员实到（应到-病产假），优秀占参加考核人数 20%~60% 随机，其余全合格 */
+/** 随机口径（用户拍板）：全员实到，优秀占参加考核人数 20%~60% 随机，其余全合格。
+ *  应到人数（expected_count）本就不含请假的人（名单的「员工状态」非在岗的不进名单），不再减病产假 */
 export function randomStats(base: SopMaterialsPreview): SopEvaluationStats {
-  const actual = Math.max(base.expected_count - base.sick_leave - base.maternity_leave, 0)
+  const actual = Math.max(base.expected_count, 0)
   const exam = actual
   const excellent = exam > 0
     ? Math.min(Math.max(1, Math.round(exam * (0.2 + Math.random() * 0.4))), exam)
     : 0
   return { actual_count: actual, exam_count: exam, excellent_count: excellent, qualified_count: exam - excellent }
+}
+
+/** 「名单外另有病假 x 人、产假 y 人…」的各项，只列有人数的 */
+function leaveParts(base: SopMaterialsPreview): string[] {
+  const parts: string[] = []
+  if (base.sick_leave > 0) parts.push(`病假 ${base.sick_leave} 人`)
+  if (base.maternity_leave > 0) parts.push(`产假 ${base.maternity_leave} 人`)
+  if (base.personal_leave > 0) parts.push(`事假 ${base.personal_leave} 人`)
+  return parts
 }
 
 export default function SopMaterialsModal({
@@ -109,8 +119,9 @@ export default function SopMaterialsModal({
       />
       <div className="text-[13px] text-[var(--color-steel)] mb-2">
         应到人数 <b className="text-[var(--color-text)]">{base ? base.expected_count : '…'}</b>
-        {base && (base.sick_leave > 0 || base.maternity_leave > 0) && (
-          <>（名单外另有病假 {base.sick_leave} 人、产假 {base.maternity_leave} 人）</>
+        {base && (base.sick_leave > 0 || base.maternity_leave > 0 || base.personal_leave > 0) && (
+          <>（名单外另有
+            {leaveParts(base).join('、')}，评估表「缺席原因」栏照此填写）</>
         )}
       </div>
       <div className="grid grid-cols-2 gap-x-4 gap-y-2">

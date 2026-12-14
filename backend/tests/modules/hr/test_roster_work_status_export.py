@@ -1,8 +1,9 @@
 """「员工花名册」导出的「备注」列 = 培训人员名单上的员工状态（在岗/产假/病假/事假）。
 
 业务背景：花名册模板最后一列是「备注 Remarks」，数据行那一格原来填的是「人员状态」
-（在职/试用期），2026-12-08 起改写名单上维护的「员工状态」——休产假/病假/事假的人在
-花名册的备注里看得到。此前上传过的自定义模板，备注格里仍是旧标记 {人员状态}，导出时按
+（在职/试用期），2026-12-08 起改写名单上维护的「员工状态」；2026-12-11 起员工状态非在岗
+（产假/病假/事假）的人不出在花名册上（人数由培训效果评估表的「缺席原因」栏去写），
+所以导出的备注恒为「在岗」。此前上传过的自定义模板，备注格里仍是旧标记 {人员状态}，导出时按
 同一口径兼容。共享开发库有真实名单，人员全部用随机工号/部门名隔离，断言只围绕自己造的数据。
 """
 
@@ -81,24 +82,47 @@ def test_default_template_remark_cell_uses_work_status_marker() -> None:
     assert LEGACY_MARKER in markers
 
 
-async def test_export_remark_is_work_status_not_employment_status(
+async def test_export_skips_people_not_on_duty(
     db_session: AsyncSession, client: AsyncClient,
 ) -> None:
-    """测试目标：导出花名册时「备注」列写名单上的员工状态——休产假/事假的人看得到假别；
-    人员状态仍是「在职」「试用期」的人不再因此出现在备注里（默认都在岗）。"""
+    """测试目标：员工状态非在岗（产假/病假/事假）的人不出在花名册上（2026-12-11 用户口径）；
+    人员状态是「试用期」但员工状态在岗的人照常在册，备注写「在岗」。"""
     dept, tag = f"花名册状态部{_rand()}", _rand()
-    on_maternity, on_leave, probationer = f"产假人{tag}", f"事假人{tag}", f"试用期人{tag}"
+    on_maternity, on_sick, on_leave, probationer = (
+        f"产假人{tag}", f"病假人{tag}", f"事假人{tag}", f"试用期人{tag}",
+    )
     await _add_person(db_session, name=on_maternity, department=dept, work_status="产假")
+    await _add_person(db_session, name=on_sick, department=dept, work_status="病假")
     await _add_person(db_session, name=on_leave, department=dept, work_status="事假")
     await _add_person(db_session, name=probationer, department=dept, status="试用期")
 
     res = await client.get("/api/v1/hr/roster", params={"department": dept})
     assert res.status_code == 200, res.text
 
-    assert _remark_of(res.content, on_maternity) == "产假"
-    assert _remark_of(res.content, on_leave) == "事假"
-    # 人员状态是「试用期」的人：备注写的是员工状态（默认在岗），不再写「试用期」
+    names_in_roster = {
+        cell.text.strip()
+        for row in Document(BytesIO(res.content)).tables[0].rows
+        for cell in row.cells
+    }
+    assert on_maternity not in names_in_roster
+    assert on_sick not in names_in_roster
+    assert on_leave not in names_in_roster
+    # 人员状态是「试用期」的人：员工状态默认在岗，照常在册，备注写的是在岗
     assert _remark_of(res.content, probationer) == "在岗"
+
+
+async def test_export_department_with_nobody_on_duty_is_404(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """测试目标：一个部门的人全都不在岗时下载花名册，返回 404 并点名原因——
+    不给一份占位符原样露出来的空模板。"""
+    dept, tag = f"全员请假部{_rand()}", _rand()
+    await _add_person(db_session, name=f"产假人{tag}", department=dept, work_status="产假")
+    await _add_person(db_session, name=f"事假人{tag}", department=dept, work_status="事假")
+
+    res = await client.get("/api/v1/hr/roster", params={"department": dept})
+    assert res.status_code == 404, res.text
+    assert "没有在岗人员" in res.json()["message"]
 
 
 def test_legacy_marker_template_outputs_the_same_remark() -> None:

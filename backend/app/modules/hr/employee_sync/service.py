@@ -63,6 +63,10 @@ from app.modules.hr.employee_sync.roster_filters import (
     roster_filter_options,
 )
 from app.modules.hr.employee_sync.roster_varieties import roster_variety_options
+from app.modules.hr.employee_sync.variety_scope import (
+    roster_visible_condition,
+    row_visible,
+)
 from app.modules.hr.models import (
     DepartureRecord,
     Employee,
@@ -77,8 +81,8 @@ from app.modules.hr.service import EmployeeService
 from app.modules.hr.service.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
-    training_department_order_sql,
 )
+from app.modules.hr.service.training_roster_order import training_roster_order
 
 logger = logging.getLogger(__name__)
 
@@ -1220,6 +1224,7 @@ class EmployeeSyncService:
         page: int = 1,
         page_size: int = 20,
         scoped_departments: set[str] | None = None,
+        visible_employee_numbers: frozenset[str] | None = None,
         follow_cfg: RosterFollowConfig | None = None,
         filters: RosterFieldFilters | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -1230,6 +1235,8 @@ class EmployeeSyncService:
         （同步兜底占位），不带这类人。
         scoped_departments 非空时按用户数据范围过滤（体现部门或实际部门
         在授权范围内的行），与员工档案/SOP二级表共用「用户多部门访问授权」。
+        visible_employee_numbers 非空时按品种限定收窄（部门数据权限的品种限定
+        已算好的可见工号集，规则见 variety_scope）。
         filters 是列头筛选（键见 roster_filters），与部门 / 关键词是「并且」关系。
         返回 (rows, total)。rows 每行 dict 的 key 为 ORM 字段名，
         另带 tags（该人的分类标签名列表）、follow_mode（生效的例外模式，空串 = 无例外）
@@ -1262,6 +1269,10 @@ class EmployeeSyncService:
             )
             stmt = stmt.where(scope_cond)
             count_stmt = count_stmt.where(scope_cond)
+        if visible_employee_numbers is not None:
+            variety_cond = roster_visible_condition(visible_employee_numbers)
+            stmt = stmt.where(variety_cond)
+            count_stmt = count_stmt.where(variety_cond)
         if keyword:
             like = f"%{keyword}%"
             cond = or_(
@@ -1275,11 +1286,9 @@ class EmployeeSyncService:
             count_stmt = count_stmt.where(cond)
 
         total = (await self.session.execute(count_stmt)).scalar() or 0
-        # 部门按培训系统的部门顺序分组、同一部门内按工号：名单页、下载名单、花名册共用这个顺序
-        stmt = stmt.order_by(
-            training_department_order_sql(TrainingRosterProfile.department),
-            TrainingRosterProfile.employee_number,
-        ).offset((page - 1) * page_size).limit(page_size)
+        # 部门按培训系统的部门顺序分组、部门内按职位由高到低（报表用职级 → 小组 → 组长在前 → 职级 → 工号）：
+        # 名单页、下载名单、花名册共用这个顺序，规则见 training_roster_order
+        stmt = stmt.order_by(*training_roster_order()).offset((page - 1) * page_size).limit(page_size)
         profiles = (await self.session.execute(stmt)).scalars().all()
         tags_by_employee = await self._roster_tags([p.employee_number for p in profiles])
         if follow_cfg is None:
@@ -1313,9 +1322,13 @@ class EmployeeSyncService:
 
     async def training_roster_filter_options(
         self, *, scoped_departments: set[str] | None = None,
+        visible_employee_numbers: frozenset[str] | None = None,
     ) -> dict[str, list[str]]:
         """名单页列头筛选的下拉选项：各可筛选列在名单上出现过的取值（数据范围与名单列表同口径）。"""
-        return await roster_filter_options(self.session, scoped_departments=scoped_departments)
+        return await roster_filter_options(
+            self.session, scoped_departments=scoped_departments,
+            visible_employee_numbers=visible_employee_numbers,
+        )
 
     async def _employee_departments(self, employee_numbers: list[str]) -> dict[str, str]:
         """工号 → 员工档案里的体现部门（部门例外按它匹配，不是名单上的部门）。"""
@@ -1424,6 +1437,7 @@ class EmployeeSyncService:
     async def update_roster_entry(
         self, employee_number: str, data: dict[str, Any],
         scoped_departments: set[str] | None = None,
+        scoped_varieties: dict[str, frozenset[str]] | None = None,
         updated_by: UUID | None = None,
     ) -> TrainingRosterProfile:
         """编辑名单条目（工号不可改；仅接受白名单字段）。
@@ -1432,6 +1446,7 @@ class EmployeeSyncService:
         - 只能编辑授权部门的人员——数据范围只管「能改谁」；
         - 改成的体现部门不按范围拦（2026-12-09 用户口径：培训管理员保留修改培训人员名单的
           功能，可以把人改到任何部门，改出授权范围后这个人就不在其名单里了）。
+        scoped_varieties 非空（授权带品种限定）时再按行可见规则拦（与名单列表同一规则）。
         姓名、实际部门恒跟随档案（2026-12-10 用户口径），对谁都不可改、入参一律忽略。
         清空有值的非空列（姓名/体现部门/职位）抛 RosterRequiredFieldError；
         员工状态取值不合法抛 RosterInvalidFieldError。
@@ -1449,6 +1464,15 @@ class EmployeeSyncService:
             for d in (profile.department, profile.actual_department) if d
         ):
             raise PermissionError(f"数据范围限制：仅可操作授权部门（{profile.department}）")
+        if scoped_varieties and not row_visible(
+            department=profile.department,
+            actual_department=profile.actual_department,
+            variety=profile.variety,
+            concurrent_variety=profile.concurrent_variety,
+            scoped_departments=frozenset(scoped_departments or set()),
+            restrictions=scoped_varieties,
+        ):
+            raise PermissionError("数据范围限制：仅可操作授权品种关联的人员")
         # status 随总表自动同步，不开放手动编辑（改了也会被下轮对账覆盖）；
         # 实际部门同理——恒跟随档案部门，对谁都忽略（2026-12-10 用户口径）；
         # 已设为「跟随档案」的字段同理（人员例外 > 部门例外 > 全局规则）；

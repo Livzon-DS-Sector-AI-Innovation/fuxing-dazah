@@ -384,7 +384,7 @@ export default function AssessmentFlow({
       >
         <div className="space-y-3 py-2">
           <p className="text-sm text-gray-600">
-            按比例随机分配「优秀 / 合格 / 不合格」三档成绩，错题位置随机分布。
+            按比例随机分配「优秀 / 合格 / 不合格」三档成绩，错题位置随机分布，优秀成绩恒高于合格成绩。
             生成后可继续在矩阵中点击格子微调，最后「同步到台账」保存。
           </p>
           <div className="flex items-center gap-3">

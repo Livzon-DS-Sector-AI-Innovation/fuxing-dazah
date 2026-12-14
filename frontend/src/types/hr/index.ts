@@ -663,11 +663,13 @@ export interface SopEvaluationStats {
   qualified_count: number
 }
 
-/** 生成材料弹窗的统计基数（materials-preview 接口返回） */
+/** 生成材料弹窗的统计基数（materials-preview 接口返回）：请假人数按培训名单的「员工状态」统计，
+ *  不占应到人数，写评估表「缺席原因」栏 */
 export interface SopMaterialsPreview {
   expected_count: number
   sick_leave: number
   maternity_leave: number
+  personal_leave: number
 }
 
 export interface SopPersonnelOption {

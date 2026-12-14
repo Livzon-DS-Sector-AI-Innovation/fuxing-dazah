@@ -5,8 +5,9 @@
 - 培训对象写「X部门全体员工」（跟一级材料的写法一致，见 level2_trainee_target）；
 - 主办/落款=转训部门，培训方式跟一级材料一样取年度计划明细（自学就写自学，不再写「转训」，
   见 resolve_training_method，台账同口径），授课人=转训人；没有起止时间，课时空；
-- 考核方式沿用年度计划明细的考核方式（只取主方式）；病产假人数按该部门培训名单统计、写进
-  评估表统计区（培训对象给了全文，通知/签到表不再附病产假附注，与一级材料一致）；
+- 考核方式沿用年度计划明细的考核方式（只取主方式）；病假/产假/事假人数按该部门培训名单的
+  「员工状态」统计（training_attendees）、写进评估表统计区（培训对象给了全文，通知/签到表
+  不再附病产假附注，与一级材料一致）；
 - 考核材料按这场培训的考核方式加（12-10 用户：二级跟一级一样，问答要可选题目）：
   问答 → 问答实操记录表；笔试 → 试卷 + 参考答案（没题不出试卷）；其他 → 不出。
   题目按部门存（records/{id}/questions）：这个部门自己选过用自己的，没选过用批次（一级）那套；
@@ -29,7 +30,6 @@ import random
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -37,7 +37,6 @@ from app.modules.hr.models import (
     AnnualTrainingPlanItem,
     FactoryTrainingBatch,
     FactoryTrainingDeptRecord,
-    TrainingRosterProfile,
 )
 from app.modules.hr.schemas import TrainingSignInSheetInput
 from app.modules.hr.service.assessment_questions import (
@@ -69,6 +68,7 @@ from app.modules.hr.service.qa_record_generator import generate_qa_record
 from app.modules.hr.service.signin_document_generator import (
     generate_training_sign_in_sheet,
 )
+from app.modules.hr.service.training_attendees import query_leave_counts
 from app.modules.hr.service.training_template_store import render_training_document
 
 LEVEL1_DEPARTMENT = "厂级"
@@ -103,11 +103,14 @@ def default_evaluation_stats(expected: int) -> dict[str, int]:
     }
 
 
-def evaluation_stats_kwargs(stats: dict[str, Any] | None, expected: int) -> dict[str, Any]:
+def evaluation_stats_kwargs(
+    stats: dict[str, Any] | None, expected: int, on_personal_leave: int = 0,
+) -> dict[str, Any]:
     """评估表统计 → TrainingEvaluationInput 字段；不预填（stats 为空）或名单为空时返回 {}。
 
     校验同 SOP 全套材料：不合格恒 0（优秀+合格=参加考核），实到≤应到、考核≤实到。
-    病假/产假不在本次名单里（另行统计），事假 = 应到 − 实到；参与率 = 实到/应到，合格率恒 100%。
+    病假/产假/事假的人不在本次名单里（另行统计），事假栏 = 名单上标了事假的人数
+    （on_personal_leave）+ 应到 − 实到；参与率 = 实到/应到，合格率恒 100%。
     """
     if not stats or expected <= 0:
         return {}
@@ -136,7 +139,7 @@ def evaluation_stats_kwargs(stats: dict[str, Any] | None, expected: int) -> dict
         "excellent_count": excellent,
         "qualified_count": qualified,
         "unqualified_count": 0,
-        "personal_leave": max(expected - actual, 0),
+        "personal_leave": on_personal_leave + max(expected - actual, 0),
         "participation_rate": f"{round(actual / expected * 100)}%",
         "pass_rate": "100%" if exam else None,
     }
@@ -202,25 +205,6 @@ def record_questions(
     return batch_questions(batch)
 
 
-async def count_leave_by_department(
-    session: AsyncSession, department: str
-) -> tuple[int, int]:
-    """部门病假/产假人数（培训人员名单口径，只认体现部门）。"""
-    rows = (
-        await session.execute(
-            select(TrainingRosterProfile.status, func.count())
-            .where(
-                TrainingRosterProfile.is_deleted == False,  # noqa: E712
-                TrainingRosterProfile.department == department,
-                TrainingRosterProfile.status.in_(("病假", "产假")),
-            )
-            .group_by(TrainingRosterProfile.status)
-        )
-    ).all()
-    counts = {row[0]: row[1] for row in rows}
-    return counts.get("病假", 0), counts.get("产假", 0)
-
-
 async def build_level2_documents(
     session: AsyncSession,
     batch: FactoryTrainingBatch,
@@ -256,9 +240,10 @@ async def build_level2_documents(
     stats = (
         default_evaluation_stats(len(names)) if evaluation_stats is None else evaluation_stats
     )
-    stats_fields = evaluation_stats_kwargs(stats, len(names))
+    # 病假/产假/事假的人不在参训名单里，人数按该部门培训名单的「员工状态」统计、写进评估表
+    leave = await query_leave_counts(session, record.department)
+    stats_fields = evaluation_stats_kwargs(stats, len(names), on_personal_leave=leave.personal)
     date_text = training_date.isoformat()
-    sick, maternity = await count_leave_by_department(session, record.department)
     # 只写日期：二级转训不登记起止时间，课时空
     time_slots = [{"date": date_text, "start": "", "end": ""}]
     departments = {name: record.department for name in names}
@@ -279,8 +264,8 @@ async def build_level2_documents(
                 trainee_target=level2_trainee_target(record.department),
                 issuer_department=record.department,
                 issue_date=training_date,
-                sick_count=sick,
-                maternity_count=maternity,
+                sick_count=leave.sick,
+                maternity_count=leave.maternity,
             ),
             template_bytes=tb,
         ),
@@ -302,8 +287,8 @@ async def build_level2_documents(
                 employee_names=names,
                 employee_departments=departments,
                 trainee_target=level2_trainee_target(record.department),
-                sick_count=sick,
-                maternity_count=maternity,
+                sick_count=leave.sick,
+                maternity_count=leave.maternity,
             ),
             template_bytes=tb,
         ),
@@ -321,8 +306,8 @@ async def build_level2_documents(
                 trainee_names=names,
                 # 部门总人数=本次转训应到人数；病产假另列（与 SOP 全套材料同口径）
                 expected_count=len(names),
-                sick_leave=sick,
-                maternity_leave=maternity,
+                sick_leave=leave.sick,
+                maternity_leave=leave.maternity,
                 **stats_fields,
                 department=record.department,
                 trainee_target=level2_trainee_target(record.department),

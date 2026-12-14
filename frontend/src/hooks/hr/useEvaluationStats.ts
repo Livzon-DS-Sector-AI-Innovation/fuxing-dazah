@@ -6,8 +6,10 @@ import type { SopEvaluationStats } from '@/types/hr'
 
 /** 评估表默认统计：名单人员全部实到、全部参加考核，优秀按 20%~60% 随机（至少 1 人），其余合格 */
 export function defaultEvaluationStats(count: number): SopEvaluationStats | null {
-  // 病假/产假的人不在名单里（评估表「缺席原因」栏另行列示），所以实到基数就是名单人数
-  return count > 0 ? randomStats({ expected_count: count, sick_leave: 0, maternity_leave: 0 }) : null
+  // 请假的人（员工状态非在岗）不在名单里（评估表「缺席原因」栏另行列示），所以实到基数就是名单人数
+  return count > 0
+    ? randomStats({ expected_count: count, sick_leave: 0, maternity_leave: 0, personal_leave: 0 })
+    : null
 }
 
 /** 统计填得不对时返回提示文字；留空（null）或填对返回 '' */
