@@ -360,6 +360,10 @@ class FactoryTrainingBatch(BaseModel):
         JSON, nullable=True,
         comment="考核题目快照 [{type,question,answer,score,source}]：一级材料与考核矩阵共用",
     )
+    level1_ledgers_written_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="最近一次按一级名单写入培训台账时间",
+    )
 
 
 class FactoryTrainingDeptRecord(BaseModel):
@@ -638,6 +642,9 @@ class SopTrainingEntry(BaseModel):
     generated_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="生成材料操作人")
     generated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="生成材料时间"
+    )
+    ledgers_written_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="最近一次写入培训台账时间"
     )
 
 
