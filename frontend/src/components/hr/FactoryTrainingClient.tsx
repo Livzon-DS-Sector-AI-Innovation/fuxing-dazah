@@ -919,7 +919,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     {
       title: '操作',
       key: 'actions',
-      width: 200,
+      // 通知/编辑/执行·进入/删除四个按钮一行实际约 248px，列宽 200 时删除图标被裁出固定列
+      // 整个看不见（用户以为没有删除按钮，2026-12-14）。
+      width: 264,
       fixed: 'right',
       render: (_: unknown, item: PlanItemLite) => {
         const b = batchByItem[item.id]
@@ -1293,8 +1295,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             columns={itemColumns}
             dataSource={planItems}
             pagination={false}
-            // 窄屏九列的宽度之和：再窄才出横向滚动，操作列始终固定在右侧
-            scroll={{ x: 1068 }}
+            // 窄屏九列的宽度之和（操作列 264）：再窄才出横向滚动，操作列始终固定在右侧
+            scroll={{ x: 1146 }}
             locale={{ emptyText: '厂级计划还没有明细，点右上角「新建计划」添加，或返回计划列表上传 Excel' }}
           />
         </Card>

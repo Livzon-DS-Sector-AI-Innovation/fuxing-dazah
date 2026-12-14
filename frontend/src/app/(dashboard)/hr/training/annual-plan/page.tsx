@@ -253,7 +253,11 @@ function PlanDetailView({ planId }: { planId: string }) {
     try {
       // 整行回传：清空的字段显式传 null（undefined 会被 JSON.stringify 丢掉，「清空」就存不上了）
       const payload: Record<string, unknown> = {
-        month: vals.month ? vals.month.format('YYYY-MM') : null,
+        // 月份：存量 Excel 导入的「3月」这类解析不了的值，编辑弹窗回显为空；用户没动它就保存时
+        // 原值带回，不然动个别的字段月份就被清掉。解析得了的值回显在控件里，清空 = 真清空传 null
+        month: vals.month
+          ? vals.month.format('YYYY-MM')
+          : (editingItem && editingItem.month && !dayjs(editingItem.month).isValid() ? editingItem.month : null),
         duration_hours: vals.duration_hours ?? null,
         training_method: vals.training_method ?? null,
         assessment_method: vals.assessment_method ?? null,
