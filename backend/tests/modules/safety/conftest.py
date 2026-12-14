@@ -38,6 +38,9 @@ from app.modules.safety.models import (
     DeptSafetyOfficer,
     ExamSession,
     FollowupLog,
+    LearnCourse,
+    LearnLesson,
+    LearnMedia,
     SignatureReturn,
     SignRecord,
     TrainingArchive,
@@ -212,7 +215,16 @@ async def db_session() -> AsyncIterator[AsyncSession]:
             # 限额吃满（到期查询按 next_attempt_at 排序、空值排最后），测试自己入队的卡
             # 挤不进窗口，表现为 message_id 全是 None。考试场次表一并隔离；M4 的签字
             # 记录与退回记录同样整表软删（建行/取证批次按表扫描，遗留行会占满批次）。
-            for model in (CardDelivery, ExamSession, FollowupLog, SignRecord, SignatureReturn):
+            for model in (
+                CardDelivery,
+                ExamSession,
+                FollowupLog,
+                LearnCourse,
+                LearnLesson,
+                LearnMedia,
+                SignRecord,
+                SignatureReturn,
+            ):
                 existing_ids = (await session.execute(select(model.id))).scalars().all()
                 if existing_ids:
                     await session.execute(

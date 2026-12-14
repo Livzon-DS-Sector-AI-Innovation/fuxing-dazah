@@ -92,6 +92,24 @@ KEY_FOLLOWUP_LAST_RUN_DATE = "followup.last_run_date"
 #: 取分步骤最近一次出错的时刻（系统写入、接口只读；空＝正常）
 KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT = "exam.last_score_fetch_error_at"
 
+# ── 在线学习（L1 定义的 15 个键；分别从 L2/L3/L4 起生效）──
+KEY_LEARN_DAILY_HOUR_CAP = "learn.daily_hour_cap"
+KEY_LEARN_CHALLENGE_INTERVAL_MINUTES = "learn.challenge_interval_minutes"
+KEY_LEARN_CHALLENGE_TIMEOUT_SECONDS = "learn.challenge_timeout_seconds"
+KEY_LEARN_MAX_UPLOAD_MB = "learn.max_upload_mb"
+KEY_LEARN_ASSIGN_DEADLINE_DAYS = "learn.assign_deadline_days"
+KEY_LEARN_AUTO_ASSIGN_BY_LEVEL = "learn.auto_assign_by_level"
+KEY_LEARN_GATE_REQUIRED = "learn.gate_required"
+KEY_FOLLOWUP_LEARN_DAYS = "followup.learn_days"
+KEY_LEARN_FACE_MODE = "learn.face_mode"
+KEY_LEARN_FACE_INTERVAL_MINUTES = "learn.face_interval_minutes"
+KEY_LEARN_FACE_LIVENESS = "learn.face_liveness"
+KEY_LEARN_FACE_THRESHOLD = "learn.face_threshold"
+KEY_LEARN_SNAPSHOT_RETENTION_DAYS = "learn.snapshot_retention_days"
+KEY_LEARN_ENROLL_ID_CHECK = "learn.enroll_id_check"
+#: 人脸凭证或服务的异常提示（系统写入、接口只读；空＝正常）
+KEY_LEARN_FACE_WARNING = "learn.face_warning"
+
 #: 每级的考试开关与试卷信息键（按级次 code 取）
 EXAM_ENABLED_KEYS: dict[str, str] = {
     "company": KEY_EXAM_COMPANY_ENABLED,
@@ -162,6 +180,21 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_FOLLOWUP_WORK_CERT_HOURS: "上岗证卡送出多少小时没签就重发（自然小时）",
     KEY_FOLLOWUP_LAST_RUN_DATE: "跟进轮最近一次跑的日期（系统写入；空＝还没跑过）",
     KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT: "取分步骤最近一次出错的时刻（系统写入；空＝正常）",
+    KEY_LEARN_DAILY_HOUR_CAP: "单日计入上限（小时）：防异常刷时长，超过的部分不计（L2 生效）",
+    KEY_LEARN_CHALLENGE_INTERVAL_MINUTES: "点按验证间隔（分钟）：±25% 随机（L2 生效）",
+    KEY_LEARN_CHALLENGE_TIMEOUT_SECONDS: "点按验证等待时限（秒）：超时暂停计时（L2 生效）",
+    KEY_LEARN_MAX_UPLOAD_MB: "单个媒体上传上限（MB）",
+    KEY_LEARN_ASSIGN_DEADLINE_DAYS: "手工指派学习任务的默认期限（天）；按级次自动指派的截止时间是该级最后一个培训日（L2 生效）",
+    KEY_LEARN_AUTO_ASSIGN_BY_LEVEL: "建档与级次启动时自动指派该级线上课（true/false）（L3 生效）",
+    KEY_LEARN_GATE_REQUIRED: "必修线上课没学完时不能点「培训完成」（true/false）（L3 生效）",
+    KEY_FOLLOWUP_LEARN_DAYS: "该级线上必修课送出多少天没学完就催（自然日）（L3 生效）",
+    KEY_LEARN_FACE_MODE: "人脸核验模式（required=必做/optional=可选/off=关闭）；核验服务不可用时自动降级为点按验证（L4 生效）",
+    KEY_LEARN_FACE_INTERVAL_MINUTES: "会话中人脸核验间隔（分钟）（L4 生效）",
+    KEY_LEARN_FACE_LIVENESS: "人脸核验是否加静态活体（true/false）（L4 生效）",
+    KEY_LEARN_FACE_THRESHOLD: "人脸比对相似度阈值（50–95）（L4 生效）",
+    KEY_LEARN_SNAPSHOT_RETENTION_DAYS: "学习抓拍留存天数（0＝不清理）（L4 生效）",
+    KEY_LEARN_ENROLL_ID_CHECK: "注册底照时是否核身份证二要素（true/false）（L4 生效）",
+    KEY_LEARN_FACE_WARNING: "人脸凭证或服务的异常提示（系统写入；空＝正常）",
     **{
         key: f"中转表{BITABLE_TABLE_LABELS[name]}的 table_id"
         for name, key in BITABLE_TABLE_KEYS.items()
@@ -239,6 +272,30 @@ DEFAULT_FOLLOWUP_NO_EXAM_DAYS = 3
 DEFAULT_FOLLOWUP_SCORE_ERROR_HOURS = 1
 DEFAULT_FOLLOWUP_SIGN_HOURS = 48
 DEFAULT_FOLLOWUP_WORK_CERT_HOURS = 48
+
+# ── 在线学习默认值与边界（L1；照分期实施方案 5.2 表）──
+DEFAULT_LEARN_DAILY_HOUR_CAP = 8
+LEARN_DAILY_HOUR_CAP_BOUNDS = (1, 24)
+DEFAULT_LEARN_CHALLENGE_INTERVAL_MINUTES = 10
+LEARN_CHALLENGE_INTERVAL_MINUTES_BOUNDS = (2, 60)
+DEFAULT_LEARN_CHALLENGE_TIMEOUT_SECONDS = 90
+LEARN_CHALLENGE_TIMEOUT_SECONDS_BOUNDS = (30, 300)
+DEFAULT_LEARN_MAX_UPLOAD_MB = 500
+LEARN_MAX_UPLOAD_MB_BOUNDS = (50, 2048)
+DEFAULT_LEARN_ASSIGN_DEADLINE_DAYS = 14
+LEARN_ASSIGN_DEADLINE_DAYS_BOUNDS = (1, 180)
+DEFAULT_FOLLOWUP_LEARN_DAYS = 3
+#: 人脸核验模式（required=必做/optional=可选/off=关闭）；核验服务不可用时自动降级
+DEFAULT_LEARN_FACE_MODE = "required"
+LEARN_FACE_MODES: tuple[str, ...] = ("required", "optional", "off")
+DEFAULT_LEARN_FACE_INTERVAL_MINUTES = 30
+LEARN_FACE_INTERVAL_MINUTES_BOUNDS = (10, 240)
+DEFAULT_LEARN_FACE_LIVENESS = True
+DEFAULT_LEARN_FACE_THRESHOLD = 70
+LEARN_FACE_THRESHOLD_BOUNDS = (50, 95)
+DEFAULT_LEARN_SNAPSHOT_RETENTION_DAYS = 0
+LEARN_SNAPSHOT_RETENTION_DAYS_BOUNDS = (0, 3650)
+DEFAULT_LEARN_ENROLL_ID_CHECK = False
 
 # ── 签字默认值（M4；阈值与带宽来自 2026-12-08 阶段 A1 九张样本实测，见 M4 开发报告）──
 #: 平均笔画宽度达到它判「输入签字」：手写样本全域 3.9–5.1px，粗印刷体输入签字 5.9px
@@ -326,6 +383,38 @@ class SafetySettings:
     followup_last_run_date: str = ""
     #: 取分步骤最近一次出错的时刻（空＝正常）
     score_fetch_error_at: str = ""
+
+    # ── 在线学习（L1 定义的 15 个键）──
+    #: 单日计入上限（小时），防异常刷时长（L2 生效）
+    learn_daily_hour_cap: int = DEFAULT_LEARN_DAILY_HOUR_CAP
+    #: 点按验证间隔（分钟），±25% 随机（L2 生效）
+    learn_challenge_interval_minutes: int = DEFAULT_LEARN_CHALLENGE_INTERVAL_MINUTES
+    #: 点按验证等待时限（秒）（L2 生效）
+    learn_challenge_timeout_seconds: int = DEFAULT_LEARN_CHALLENGE_TIMEOUT_SECONDS
+    #: 单个媒体上传上限（MB）（L1 就用）
+    learn_max_upload_mb: int = DEFAULT_LEARN_MAX_UPLOAD_MB
+    #: 手工指派学习任务的默认期限（天）（L2 生效）
+    learn_assign_deadline_days: int = DEFAULT_LEARN_ASSIGN_DEADLINE_DAYS
+    #: 建档与级次启动时自动指派该级线上课（L3 生效）
+    learn_auto_assign_by_level: bool = True
+    #: 必修线上课没学完时不能点「培训完成」（L3 生效）
+    learn_gate_required: bool = True
+    #: 该级线上必修课送出多少天没学完就催（自然日）（L3 生效）
+    followup_learn_days: int = DEFAULT_FOLLOWUP_LEARN_DAYS
+    #: 人脸核验模式；核验服务不可用时自动降级（L4 生效）
+    learn_face_mode: str = DEFAULT_LEARN_FACE_MODE
+    #: 会话中人脸核验间隔（分钟）（L4 生效）
+    learn_face_interval_minutes: int = DEFAULT_LEARN_FACE_INTERVAL_MINUTES
+    #: 人脸核验是否加静态活体（L4 生效）
+    learn_face_liveness: bool = True
+    #: 人脸比对相似度阈值（L4 生效）
+    learn_face_threshold: int = DEFAULT_LEARN_FACE_THRESHOLD
+    #: 学习抓拍留存天数，0 不清理（L4 生效）
+    learn_snapshot_retention_days: int = DEFAULT_LEARN_SNAPSHOT_RETENTION_DAYS
+    #: 注册底照时是否核身份证二要素（L4 生效）
+    learn_enroll_id_check: bool = False
+    #: 人脸凭证或服务的异常提示（系统写入；空＝正常）
+    learn_face_warning: str = ""
 
     def exam_enabled_for(self, level_code: str) -> bool:
         """某一级的考试开关是否打开。"""
@@ -470,6 +559,14 @@ def _parse_bool(raw: str) -> bool:
     return raw.strip().lower() in {"true", "1", "yes", "on"}
 
 
+def _parse_bool_or(raw: str, *, default: bool) -> bool:
+    """布尔设置；没配回默认值（配了按真假文本解析）。"""
+    text = raw.strip()
+    if not text:
+        return default
+    return _parse_bool(text)
+
+
 def _parse_clock(raw: str, key: str, default: dtime) -> dtime:
     """时刻文本（HH:MM）；没配或配坏了回退默认值。"""
     text = raw.strip()
@@ -480,6 +577,17 @@ def _parse_clock(raw: str, key: str, default: dtime) -> dtime:
     except ValueError:
         logger.warning("safety 模块设置 %s 不是合法时刻 %r，已回退默认值", key, text)
         return default
+
+
+def _parse_enum(raw: str, *, key: str, options: tuple[str, ...], default: str) -> str:
+    """枚举设置；没配或不在选项里回默认值。"""
+    text = raw.strip()
+    if not text:
+        return default
+    if text in options:
+        return text
+    logger.warning("safety 模块设置 %s 不是合法取值 %r，已回退默认值", key, text)
+    return default
 
 
 def settings_from_kv(kv: Mapping[str, str]) -> SafetySettings:
@@ -609,6 +717,64 @@ def settings_from_kv(kv: Mapping[str, str]) -> SafetySettings:
             bounds=MAX_RETURNS_BOUNDS,
             default=DEFAULT_MAX_RETURNS,
         ),
+        learn_daily_hour_cap=_parse_bounded_int(
+            kv.get(KEY_LEARN_DAILY_HOUR_CAP, "").strip(),
+            bounds=LEARN_DAILY_HOUR_CAP_BOUNDS,
+            default=DEFAULT_LEARN_DAILY_HOUR_CAP,
+        ),
+        learn_challenge_interval_minutes=_parse_bounded_int(
+            kv.get(KEY_LEARN_CHALLENGE_INTERVAL_MINUTES, "").strip(),
+            bounds=LEARN_CHALLENGE_INTERVAL_MINUTES_BOUNDS,
+            default=DEFAULT_LEARN_CHALLENGE_INTERVAL_MINUTES,
+        ),
+        learn_challenge_timeout_seconds=_parse_bounded_int(
+            kv.get(KEY_LEARN_CHALLENGE_TIMEOUT_SECONDS, "").strip(),
+            bounds=LEARN_CHALLENGE_TIMEOUT_SECONDS_BOUNDS,
+            default=DEFAULT_LEARN_CHALLENGE_TIMEOUT_SECONDS,
+        ),
+        learn_max_upload_mb=_parse_bounded_int(
+            kv.get(KEY_LEARN_MAX_UPLOAD_MB, "").strip(),
+            bounds=LEARN_MAX_UPLOAD_MB_BOUNDS,
+            default=DEFAULT_LEARN_MAX_UPLOAD_MB,
+        ),
+        learn_assign_deadline_days=_parse_bounded_int(
+            kv.get(KEY_LEARN_ASSIGN_DEADLINE_DAYS, "").strip(),
+            bounds=LEARN_ASSIGN_DEADLINE_DAYS_BOUNDS,
+            default=DEFAULT_LEARN_ASSIGN_DEADLINE_DAYS,
+        ),
+        learn_auto_assign_by_level=_parse_bool_or(
+            kv.get(KEY_LEARN_AUTO_ASSIGN_BY_LEVEL, ""), default=True
+        ),
+        learn_gate_required=_parse_bool_or(kv.get(KEY_LEARN_GATE_REQUIRED, ""), default=True),
+        followup_learn_days=_parse_bounded_int(
+            kv.get(KEY_FOLLOWUP_LEARN_DAYS, "").strip(),
+            bounds=(1, 90),
+            default=DEFAULT_FOLLOWUP_LEARN_DAYS,
+        ),
+        learn_face_mode=_parse_enum(
+            kv.get(KEY_LEARN_FACE_MODE, ""),
+            key=KEY_LEARN_FACE_MODE,
+            options=LEARN_FACE_MODES,
+            default=DEFAULT_LEARN_FACE_MODE,
+        ),
+        learn_face_interval_minutes=_parse_bounded_int(
+            kv.get(KEY_LEARN_FACE_INTERVAL_MINUTES, "").strip(),
+            bounds=LEARN_FACE_INTERVAL_MINUTES_BOUNDS,
+            default=DEFAULT_LEARN_FACE_INTERVAL_MINUTES,
+        ),
+        learn_face_liveness=_parse_bool_or(kv.get(KEY_LEARN_FACE_LIVENESS, ""), default=True),
+        learn_face_threshold=_parse_bounded_int(
+            kv.get(KEY_LEARN_FACE_THRESHOLD, "").strip(),
+            bounds=LEARN_FACE_THRESHOLD_BOUNDS,
+            default=DEFAULT_LEARN_FACE_THRESHOLD,
+        ),
+        learn_snapshot_retention_days=_parse_bounded_int(
+            kv.get(KEY_LEARN_SNAPSHOT_RETENTION_DAYS, "").strip(),
+            bounds=LEARN_SNAPSHOT_RETENTION_DAYS_BOUNDS,
+            default=DEFAULT_LEARN_SNAPSHOT_RETENTION_DAYS,
+        ),
+        learn_enroll_id_check=_parse_bool_or(kv.get(KEY_LEARN_ENROLL_ID_CHECK, ""), default=False),
+        learn_face_warning=kv.get(KEY_LEARN_FACE_WARNING, "").strip(),
     )
 
 

@@ -319,3 +319,38 @@ ISSUE_MESSAGES: dict[Issue, str] = {
 def make_issue(code: Issue, field: str | None = None) -> dict[str, str | None]:
     """一条异常标记：``{"code", "message", "field"}``。"""
     return {"code": code.value, "message": ISSUE_MESSAGES[code], "field": field}
+
+
+# ── 在线学习（L1；课程库与媒体处理管线，学习与计时在 L2）──
+#: 课程带级次标签：三级之外还有「通用」（不挂在某一级的课）
+LEARN_LEVEL_TAGS: tuple[str, ...] = ("company", "department", "team", "common")
+
+COURSE_DRAFT = "draft"  # 草稿
+COURSE_PUBLISHED = "published"  # 已发布
+COURSE_UNPUBLISHED = "unpublished"  # 已下架
+COURSE_STATUS_NAMES: dict[str, str] = {
+    COURSE_DRAFT: "草稿",
+    COURSE_PUBLISHED: "已发布",
+    COURSE_UNPUBLISHED: "已下架",
+}
+
+LESSON_VIDEO = "video"  # 视频小节
+LESSON_DOC = "doc"  # 教材小节（PDF、图片）
+
+# ── 媒体处理状态（六态固定）──
+MEDIA_UPLOADING = "uploading"  # 上传中
+MEDIA_PENDING = "pending"  # 待处理
+MEDIA_PROCESSING = "processing"  # 处理中
+MEDIA_READY = "ready"  # 就绪
+MEDIA_UNTRANSCODED = "untranscoded"  # 未转码（无 ffmpeg 环境，原片可播）
+MEDIA_FAILED = "failed"  # 处理失败（重试耗尽）
+#: 终态（处理任务不再扫）
+MEDIA_TERMINAL_STATUSES: frozenset[str] = frozenset(
+    {MEDIA_READY, MEDIA_UNTRANSCODED, MEDIA_FAILED}
+)
+#: 可发布／可挂上已发布课程的媒体状态
+MEDIA_PUBLISHABLE_STATUSES: frozenset[str] = frozenset({MEDIA_READY, MEDIA_UNTRANSCODED})
+#: 还在处理链路里走的状态（列表页「转码中 n/m」与轮询的判断用；不含 failed）
+MEDIA_IN_FLIGHT_STATUSES: frozenset[str] = frozenset(
+    {MEDIA_UPLOADING, MEDIA_PENDING, MEDIA_PROCESSING}
+)

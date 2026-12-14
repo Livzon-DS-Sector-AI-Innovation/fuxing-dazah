@@ -340,9 +340,10 @@ export const moduleMenus: ModuleMenu[] = [
     label: "安全管理",
     icon: "shield",
     path: "/safety",
-    // 权限码与后端 safety/permissions.py 对齐；本里程碑只有档案页，按档案读权限可见
-    permissions: ["safety:archive:read"],
+    // 权限码与后端 safety/permissions.py 对齐；有档案读或课程库读任一权限即见菜单
+    permissions: ["safety:archive:read", "safety:learn:read"],
     children: [
+      { key: "learn-courses", label: "课程库", path: "/safety/learn/courses", permissions: ["safety:learn:read"] },
       { key: "archives", label: "三级培训档案", path: "/safety", permissions: ["safety:archive:read"] },
     ],
   },

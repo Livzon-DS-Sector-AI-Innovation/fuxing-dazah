@@ -164,3 +164,40 @@ FOLLOWUP_SCAN_TASK = TaskDefinition(
     timeout_seconds=600,
     module="safety",
 )
+
+
+# ── 媒体处理（L1 在线学习）──
+MEDIA_PROCESS_INTERVAL_SECONDS = 30
+MEDIA_PROCESS_TASK_NAME = "safety.learn.media.process"
+
+
+async def run_scheduled_media_process() -> None:
+    """定时一轮媒体处理：认领一个交给后台任务，协程本身不等处理完。
+
+    平台调度器超时会取消协程——真正的转码在后台任务里，这里只护认领。
+    会话工厂与时钟可注入（``media_processor`` 构造参数，测试用假件）。
+    """
+    from app.modules.safety.service.learn_media_process import (
+        RoundAlreadyRunningError,
+        media_processor,
+    )
+
+    try:
+        stats = await media_processor.run_round()
+    except RoundAlreadyRunningError:
+        logger.info("safety 媒体处理：上一轮认领仍在进行，跳过本轮")
+        return
+    if stats.claimed:
+        logger.info("safety 媒体处理：认领并已交后台任务 %s", stats.as_dict())
+
+
+MEDIA_PROCESS_TASK = TaskDefinition(
+    name=MEDIA_PROCESS_TASK_NAME,
+    schedule=ScheduleConfig(
+        strategy=ScheduleStrategy.INTERVAL,
+        interval_seconds=MEDIA_PROCESS_INTERVAL_SECONDS,
+    ),
+    coro=run_scheduled_media_process,
+    timeout_seconds=60,
+    module="safety",
+)

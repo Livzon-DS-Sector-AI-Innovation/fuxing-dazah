@@ -17,7 +17,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
     libpango-1.0-0 libpangocairo-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
     libffi8 shared-mime-info \
-    libreoffice-writer-nogui fonts-liberation && \
+    libreoffice-writer-nogui fonts-liberation \
+    ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
 # 走清华 PyPI 装 uv，不直连 ghcr.io（国内无 CDN，拉这个 19MB 镜像常卡几分钟）

@@ -254,3 +254,72 @@ export interface SafetyArchiveListParams {
   page?: number
   page_size?: number
 }
+
+// ── 在线学习（L1：课程库；学习与计时在 L2）──
+
+/** 课程级次标签（company/department/team 之外还有不挂级的 common） */
+export type LearnLevelTag = 'company' | 'department' | 'team' | 'common'
+/** 课程状态 */
+export type LearnCourseStatus = 'draft' | 'published' | 'unpublished'
+/** 媒体处理状态（六态固定） */
+export type LearnMediaStatus = 'uploading' | 'pending' | 'processing' | 'ready' | 'untranscoded' | 'failed'
+
+export interface LearnMedia {
+  id: string
+  media_type: 'video' | 'doc'
+  original_filename: string
+  extension: string
+  content_type: string
+  size_bytes: number
+  sha256: string
+  status: LearnMediaStatus
+  attempts: number
+  duration_seconds: number | null
+  width: number | null
+  height: number | null
+  page_count: number | null
+  last_error: string | null
+  processed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface LearnLesson {
+  id: string
+  course_id: string
+  title: string
+  lesson_type: 'video' | 'doc'
+  media_id: string | null
+  media_status: LearnMediaStatus | null
+  media_filename: string | null
+  /** 版本号：换媒体 +1（L2 据此要求重学），改标题不变 */
+  version: number
+  position: number
+}
+
+export interface LearnCourse {
+  id: string
+  title: string
+  level_tag: LearnLevelTag
+  is_required: boolean
+  description: string | null
+  status: LearnCourseStatus
+  published_at: string | null
+  lesson_count: number
+  total_duration_seconds: number | null
+  lesson_status_counts: Record<string, number>
+  created_at: string
+  updated_at: string
+}
+
+export interface LearnCourseDetail extends LearnCourse {
+  lessons: LearnLesson[]
+}
+
+export interface LearnCourseListParams {
+  level?: string
+  status?: string
+  keyword?: string
+  page?: number
+  page_size?: number
+}

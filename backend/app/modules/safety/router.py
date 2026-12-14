@@ -17,6 +17,7 @@ from app.core.response import paginated_response, success_response
 from app.core.time import now
 from app.modules.safety.feishu.bitable_client import open_bitable
 from app.modules.safety.feishu.client import FeishuError
+from app.modules.safety.router_learn import router as learn_router
 from app.modules.safety.schemas import (
     ArchiveCorrectionIn,
     BootstrapIn,
@@ -57,6 +58,8 @@ from app.platform.permission.deps import require_permission, require_user
 from app.shared.module_registry import MODULES_BY_CODE
 
 router = APIRouter()
+
+router.include_router(learn_router)  # 在线学习子域（L1）：/safety/learn/*
 
 _module = MODULES_BY_CODE["safety"]
 
@@ -347,11 +350,15 @@ async def upsert_dept_officer(
 # ── 模块设置 ──
 
 
-@router.get("/settings", summary="模块设置（当前值与字段说明）")
+@router.get("/settings", summary="模块设置（当前值、字段说明与字段 meta）")
 async def get_settings(_user: ReadConfig, db: DbSession) -> JSONResponse:
     values, descriptions = await settings_admin.get_settings_view(db)
     return success_response(
-        data={"values": values.model_dump(mode="json"), "descriptions": descriptions}
+        data={
+            "values": values.model_dump(mode="json"),
+            "descriptions": descriptions,
+            "meta": settings_admin.build_settings_meta(),
+        }
     )
 
 

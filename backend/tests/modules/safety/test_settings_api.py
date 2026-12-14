@@ -57,6 +57,21 @@ DEFAULTS: dict[str, object] = {
     "sign_typed_stroke_threshold": 5.8,
     "sign_typed_uncertain_band": 0.9,
     "sign_max_returns": 3,
+    "learn_daily_hour_cap": 8,
+    "learn_challenge_interval_minutes": 10,
+    "learn_challenge_timeout_seconds": 90,
+    "learn_max_upload_mb": 500,
+    "learn_assign_deadline_days": 14,
+    "learn_auto_assign_by_level": True,
+    "learn_gate_required": True,
+    "followup_learn_days": 3,
+    "learn_face_mode": "required",
+    "learn_face_interval_minutes": 30,
+    "learn_face_liveness": True,
+    "learn_face_threshold": 70,
+    "learn_snapshot_retention_days": 0,
+    "learn_enroll_id_check": False,
+    "learn_face_warning": "",
 }
 
 

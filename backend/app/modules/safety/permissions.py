@@ -39,4 +39,20 @@ PERMISSIONS: list[PermissionDef] = [
         "manage",
         "维护模块设置与部门安全员配置，初始化飞书中转表",
     ),
+    PermissionDef(
+        "safety:learn:read",
+        "查看在线课程库",
+        "safety",
+        "learn",
+        "read",
+        "查看课程库与媒体处理状态（学习台账在 L4 开放）",
+    ),
+    PermissionDef(
+        "safety:learn:manage",
+        "维护在线课程库",
+        "safety",
+        "learn",
+        "manage",
+        "维护课程与小节、上传媒体、发布与下架、处理媒体异常",
+    ),
 ]

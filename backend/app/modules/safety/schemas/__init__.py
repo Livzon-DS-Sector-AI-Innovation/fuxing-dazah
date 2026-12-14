@@ -36,6 +36,17 @@ from app.modules.safety.schemas._config import (
     TrainingContentOut,
 )
 from app.modules.safety.schemas._followup import FollowupRoundStatsOut
+from app.modules.safety.schemas._learn import (
+    CourseCreateIn,
+    CourseDetailOut,
+    CourseOut,
+    CourseUpdateIn,
+    LearnMediaOut,
+    LessonCreateIn,
+    LessonOut,
+    LessonReorderIn,
+    LessonUpdateIn,
+)
 
 __all__ = [
     "AccessStatusOut",
@@ -48,6 +59,10 @@ __all__ = [
     "CardDeliveryOut",
     "ChangeLogOut",
     "CorrectionFieldsIn",
+    "CourseCreateIn",
+    "CourseDetailOut",
+    "CourseOut",
+    "CourseUpdateIn",
     "DeptOfficerIn",
     "DeptOfficerOut",
     "DispatchStatsOut",
@@ -60,6 +75,11 @@ __all__ = [
     "ExamSessionOut",
     "FollowupRoundStatsOut",
     "IssueOut",
+    "LearnMediaOut",
+    "LessonCreateIn",
+    "LessonOut",
+    "LessonReorderIn",
+    "LessonUpdateIn",
     "LevelCorrectionIn",
     "LevelProgressOut",
     "SafetySettingsIn",

@@ -87,6 +87,20 @@ class SafetySettingsIn(BaseModel):
     followup_score_error_hours: int | None = Field(default=None, ge=1, le=720)
     followup_sign_hours: int | None = Field(default=None, ge=1, le=720)
     followup_work_cert_hours: int | None = Field(default=None, ge=1, le=720)
+    learn_daily_hour_cap: int | None = Field(default=None, ge=1, le=24)
+    learn_challenge_interval_minutes: int | None = Field(default=None, ge=2, le=60)
+    learn_challenge_timeout_seconds: int | None = Field(default=None, ge=30, le=300)
+    learn_max_upload_mb: int | None = Field(default=None, ge=50, le=2048)
+    learn_assign_deadline_days: int | None = Field(default=None, ge=1, le=180)
+    learn_auto_assign_by_level: bool | None = None
+    learn_gate_required: bool | None = None
+    followup_learn_days: int | None = Field(default=None, ge=1, le=90)
+    learn_face_mode: Literal["required", "optional", "off"] | None = None
+    learn_face_interval_minutes: int | None = Field(default=None, ge=10, le=240)
+    learn_face_liveness: bool | None = None
+    learn_face_threshold: int | None = Field(default=None, ge=50, le=95)
+    learn_snapshot_retention_days: int | None = Field(default=None, ge=0, le=3650)
+    learn_enroll_id_check: bool | None = None
 
     @field_validator("followup_remind_days")
     @classmethod
@@ -158,6 +172,21 @@ class SafetySettingsOut(BaseModel):
     followup_work_cert_hours: int
     followup_last_run_date: str
     exam_last_score_fetch_error_at: str
+    learn_daily_hour_cap: int
+    learn_challenge_interval_minutes: int
+    learn_challenge_timeout_seconds: int
+    learn_max_upload_mb: int
+    learn_assign_deadline_days: int
+    learn_auto_assign_by_level: bool
+    learn_gate_required: bool
+    followup_learn_days: int
+    learn_face_mode: str
+    learn_face_interval_minutes: int
+    learn_face_liveness: bool
+    learn_face_threshold: int
+    learn_snapshot_retention_days: int
+    learn_enroll_id_check: bool
+    learn_face_warning: str
 
 
 # ── 部门安全员配置 ──

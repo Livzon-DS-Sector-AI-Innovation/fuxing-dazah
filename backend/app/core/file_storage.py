@@ -8,13 +8,17 @@ MinIO 开启时走 ``app.core.storage``（每模块独立 bucket：``{PREFIX}-{m
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import mimetypes
 import os
 import re
+import shutil
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile
 
@@ -104,6 +108,9 @@ def magic_matches(extension: str, data: bytes) -> bool:
         return data[:6] in (b"GIF87a", b"GIF89a")
     if extension == ".webp":
         return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    # mp4 与 mov 同源（ISO-BMFF 家族）：第 5–8 字节是 brand 头 "ftyp"
+    if extension in {".mp4", ".mov"}:
+        return data[4:8] == b"ftyp"
     return False
 
 
@@ -219,3 +226,129 @@ def cleanup_object(module: str, key: str) -> None:
         delete_object(module, key)
     except Exception:
         logger.exception("Unable to clean up stored object %s/%s", module, key)
+
+
+# ───────────────────────── 流式原语（大文件；L1 在线学习）─────────────────────────
+
+
+def _guess_local_type(path: Path) -> str:
+    return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+
+
+def store_object_from_file(
+    module: str,
+    key: str,
+    file_path: str | Path,
+    content_type: str = "application/octet-stream",
+) -> str:
+    """按文件路径写入对象（不经内存），返回 key；不安全的 key 直接拒绝。
+
+    MinIO 走 fput_object；本地回退把文件移进 ``local_root``（tmp 与目标同盘，
+    ``os.replace`` 原子改名）。
+    """
+    if not is_safe_key(key):
+        raise ValueError("对象存储键不安全")
+    if object_storage.is_enabled():
+        return object_storage.upload_file_object(module, key, file_path, content_type)
+    path = local_root(module) / key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(file_path, path)
+    except OSError:
+        shutil.move(str(file_path), str(path))
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return key
+
+
+def read_object_range(
+    module: str, key: str, offset: int, length: int
+) -> tuple[BinaryIO, str, int] | None:
+    """按范围读对象，返回 (流, content_type, 对象总大小)；不存在或 key 不安全返回 None。
+
+    **流的 close/release 由调用方负责**（MinIO 分支的连接不还会被 iOS 的高频
+    中断请求耗光）。总大小取自响应的 Content-Range 尾段，缺失时回落 stat。
+    """
+    if not is_safe_key(key):
+        return None
+    if object_storage.is_enabled():
+        resp = object_storage.get_object_range(module, key, offset, length)
+        if resp is None:
+            return None
+        try:
+            content_type = resp.getheader("Content-Type") or "application/octet-stream"
+            total = _total_size_from_range(resp.getheader("Content-Range"))
+            if total < 0:
+                stat = object_storage.stat_object_info(module, key)
+                total = stat.size if stat is not None else -1
+            return resp, content_type, total
+        except Exception:
+            with contextlib.suppress(Exception):
+                resp.close()
+            _release_quietly(resp)
+            raise
+    root = local_root(module)
+    path = root / key
+    if not path.is_file() or not _inside(root, path):
+        return None
+    handle = path.open("rb")
+    handle.seek(offset)
+    return handle, _guess_local_type(path), path.stat().st_size
+
+
+def _release_quietly(resp: BinaryIO) -> None:
+    """出错时尽力释放连接（本地分支没有 release_conn，忽略）。"""
+    release = getattr(resp, "release_conn", None)
+    if release is not None:
+        try:
+            release()
+        except Exception:
+            logger.exception("Unable to release storage connection")
+
+
+def _total_size_from_range(content_range: str | None) -> int:
+    """``bytes 10-19/100`` 的尾段是总大小；解析不了返回 -1。"""
+    if not content_range or "/" not in content_range:
+        return -1
+    tail = content_range.rsplit("/", 1)[-1].strip()
+    try:
+        return int(tail)
+    except ValueError:
+        return -1
+
+
+def stat_object(module: str, key: str) -> object_storage.ObjectStatInfo | None:
+    """取对象元信息；不存在或 key 不安全返回 None。"""
+    if not is_safe_key(key):
+        return None
+    if object_storage.is_enabled():
+        return object_storage.stat_object_info(module, key)
+    root = local_root(module)
+    path = root / key
+    if not path.is_file() or not _inside(root, path):
+        return None
+    file_stat = path.stat()
+    return object_storage.ObjectStatInfo(
+        size=file_stat.st_size,
+        etag="",
+        content_type=_guess_local_type(path),
+        last_modified=datetime.fromtimestamp(file_stat.st_mtime, tz=UTC),
+    )
+
+
+def download_object(module: str, key: str, dest_path: str | Path) -> bool:
+    """下载对象到本地文件（处理管线取原片用）；不存在或 key 不安全返回 False。"""
+    if not is_safe_key(key):
+        return False
+    if object_storage.is_enabled():
+        return object_storage.download_object_to_file(module, key, str(dest_path))
+    root = local_root(module)
+    path = root / key
+    if not path.is_file() or not _inside(root, path):
+        return False
+    dest = Path(dest_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(path, dest)
+    return True

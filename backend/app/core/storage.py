@@ -17,8 +17,10 @@ Usage:
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from datetime import datetime
 from io import BytesIO
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 from app.core.config import get_settings
 
@@ -30,6 +32,16 @@ logger = logging.getLogger(__name__)
 _client: Minio | None = None
 _enabled: bool | None = None
 _known_buckets: set[str] = set()
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectStatInfo:
+    """对象元信息（stat_object_info 的返回；本地回退分支也用它）。"""
+
+    size: int
+    etag: str
+    content_type: str
+    last_modified: datetime | None = None
 
 
 def _init() -> None:
@@ -113,6 +125,86 @@ def get_object(module: str, object_key: str) -> tuple[bytes, str] | None:
         return data, ct
     except S3Error:
         return None
+
+
+def upload_file_object(
+    module: str,
+    object_key: str,
+    file_path: str | BinaryIO,
+    content_type: str = "application/octet-stream",
+) -> str:
+    """按文件路径上传对象（不经内存），返回 object_key。"""
+    client = _get_client()
+    if client is None:
+        raise RuntimeError("MinIO is not enabled")
+    _ensure_bucket(module)
+    client.fput_object(
+        bucket_name=_module_bucket(module),
+        object_name=object_key,
+        file_path=str(file_path),
+        content_type=content_type,
+    )
+    return object_key
+
+
+def stat_object_info(module: str, object_key: str) -> ObjectStatInfo | None:
+    """取对象元信息（大小、ETag、类型、修改时间）；不存在返回 None。"""
+    client = _get_client()
+    if client is None:
+        return None
+    from minio.error import S3Error
+    try:
+        stat = client.stat_object(
+            bucket_name=_module_bucket(module),
+            object_name=object_key,
+        )
+    except S3Error:
+        return None
+    return ObjectStatInfo(
+        size=stat.size or 0,
+        etag=stat.etag or "",
+        content_type=stat.content_type or "application/octet-stream",
+        last_modified=stat.last_modified,
+    )
+
+
+def get_object_range(
+    module: str, object_key: str, offset: int, length: int
+) -> BinaryIO | None:
+    """按范围读对象，返回流式响应；**调用方负责 close 与 release_conn**。
+
+    不存在返回 None。响应头里的 Content-Type 与 Content-Range 由调用方按需取。
+    """
+    client = _get_client()
+    if client is None:
+        return None
+    from minio.error import S3Error
+    try:
+        return client.get_object(
+            bucket_name=_module_bucket(module),
+            object_name=object_key,
+            offset=offset,
+            length=length,
+        )
+    except S3Error:
+        return None
+
+
+def download_object_to_file(module: str, object_key: str, dest_path: str) -> bool:
+    """下载对象到本地文件（fget_object）；不存在返回 False。"""
+    client = _get_client()
+    if client is None:
+        raise RuntimeError("MinIO is not enabled")
+    from minio.error import S3Error
+    try:
+        client.fget_object(
+            bucket_name=_module_bucket(module),
+            object_name=object_key,
+            file_path=str(dest_path),
+        )
+    except S3Error:
+        return False
+    return True
 
 
 def delete_object(module: str, object_key: str) -> None:

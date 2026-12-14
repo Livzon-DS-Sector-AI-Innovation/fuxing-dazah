@@ -16,6 +16,7 @@ from app.platform.scheduler import SchedulerRegistry, ScheduleStrategy
 SCAN_TASK_NAME = "safety.archive.auto_scan"
 DISPATCH_TASK_NAME = "safety.cards.dispatch"
 FOLLOWUP_TASK_NAME = "safety.followup.scan"
+MEDIA_PROCESS_TASK_NAME = "safety.learn.media.process"
 WS_LOOP_NAME = "safety.feishu.ws"
 
 
@@ -32,6 +33,7 @@ def test_register_declares_both_tasks_exactly_once() -> None:
         SCAN_TASK_NAME,
         DISPATCH_TASK_NAME,
         FOLLOWUP_TASK_NAME,
+        MEDIA_PROCESS_TASK_NAME,
     ]
 
 

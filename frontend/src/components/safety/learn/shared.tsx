@@ -1,0 +1,78 @@
+'use client'
+
+import { Tag } from 'antd'
+import type { LearnCourse, LearnCourseStatus, LearnLevelTag, LearnMediaStatus } from '@/types/safety'
+
+/** 级次标签的中文名与配色（对照模拟图：公司级紫、部门级蓝、班组级橙、通用灰） */
+export const LEARN_LEVEL_LABELS: Record<LearnLevelTag, { label: string; color: string }> = {
+  company: { label: '公司级', color: 'purple' },
+  department: { label: '部门级', color: 'blue' },
+  team: { label: '班组级', color: 'orange' },
+  common: { label: '通用', color: 'default' },
+}
+
+export const LEARN_COURSE_STATUS_LABELS: Record<
+  LearnCourseStatus,
+  { label: string; color: string }
+> = {
+  draft: { label: '草稿', color: 'default' },
+  published: { label: '已发布', color: 'green' },
+  unpublished: { label: '已下架', color: 'red' },
+}
+
+export const LEARN_MEDIA_STATUS_LABELS: Record<LearnMediaStatus, { label: string; color: string }> =
+  {
+    uploading: { label: '上传中', color: 'default' },
+    pending: { label: '待处理', color: 'default' },
+    processing: { label: '转码中', color: 'gold' },
+    ready: { label: '就绪', color: 'green' },
+    untranscoded: { label: '未转码', color: 'blue' },
+    failed: { label: '失败', color: 'red' },
+  }
+
+/** 媒体处理的终态：到齐就停止轮询 */
+export const MEDIA_TERMINAL_STATUSES = new Set(['ready', 'untranscoded', 'failed'])
+
+/** 还在处理链路里走的小节数（转码中 n/m 与轮询判断；不含 failed 与未挂媒体） */
+export function learnCourseInFlight(course: LearnCourse): number {
+  const counts = course.lesson_status_counts ?? {}
+  return (counts.uploading ?? 0) + (counts.pending ?? 0) + (counts.processing ?? 0)
+}
+
+/** 发布按钮置灰的原因；null 表示可发布（与后端发布校验同口径） */
+export function learnCoursePublishBlockReason(course: LearnCourse): string | null {
+  if (course.lesson_count === 0) return '课程还没有小节'
+  if ((course.lesson_status_counts?.unassigned ?? 0) > 0) return '还有小节没挂媒体'
+  if (learnCourseInFlight(course) > 0) return '还有小节的媒体没就绪'
+  if ((course.lesson_status_counts?.failed ?? 0) > 0) return '有媒体处理失败，先处理再发布'
+  return null
+}
+
+export function LearnLevelTagView({ level }: { level: LearnLevelTag }) {
+  const meta = LEARN_LEVEL_LABELS[level] ?? { label: level, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+export function LearnCourseStatusTag({ status }: { status: LearnCourseStatus }) {
+  const meta = LEARN_COURSE_STATUS_LABELS[status] ?? { label: status, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+export function LearnMediaStatusTag({ status }: { status: LearnMediaStatus | null }) {
+  if (!status) return <Tag>未挂媒体</Tag>
+  const meta = LEARN_MEDIA_STATUS_LABELS[status] ?? { label: status, color: 'default' }
+  return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+/** 秒 → 「N 分钟」（不足 1 分钟按 1 分钟） */
+export function formatLearnDuration(seconds: number | null | undefined): string {
+  if (seconds == null) return '—'
+  return `${Math.max(1, Math.round(seconds / 60))} 分钟`
+}
+
+/** 字节数 → 展示文本 */
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
