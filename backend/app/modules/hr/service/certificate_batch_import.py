@@ -354,6 +354,7 @@ async def commit_import(
             results.append(result)
             continue
         ctx.ensure_can_access_employee(employee)
+        await ctx.ensure_person_visible(session, employee.employee_number)
         result["employee_name"] = employee.name
 
         pair = (r.employee_id, r.category)

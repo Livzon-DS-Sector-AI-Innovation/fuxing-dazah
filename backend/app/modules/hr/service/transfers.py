@@ -31,6 +31,7 @@ class TransferService:
             if not emp:
                 raise HTTPException(404, "员工不存在")
             hr_scope.ensure_can_access_employee(emp)
+            await hr_scope.ensure_person_visible(self.repo.session, emp.employee_number)
         return await self.repo.list_by_employee(
             employee_id=employee_id, page=page, page_size=page_size,
         )
@@ -42,6 +43,7 @@ class TransferService:
         emp = await self.repo.get_employee(payload.employee_id)
         if emp:
             hr_scope.ensure_can_access_employee(emp)
+            await hr_scope.ensure_person_visible(self.repo.session, emp.employee_number)
         t = TransferRecord(
             employee_id=payload.employee_id,
             transfer_type=payload.transfer_type,

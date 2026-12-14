@@ -79,6 +79,7 @@ async def notify_probation_start(
     if employee is None:
         raise HTTPException(404, "员工不存在")
     hr_scope.ensure_can_access_employee(employee)
+    await hr_scope.ensure_person_visible(session, employee.employee_number)
     failure = await notify_start_regularization(session, employee)
     if failure:
         raise HTTPException(400, failure)

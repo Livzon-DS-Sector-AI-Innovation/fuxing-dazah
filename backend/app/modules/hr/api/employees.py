@@ -168,7 +168,8 @@ async def get_employee_filter_options(
     service: EmployeeService = Depends(get_employee_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    # 数据范围与员工列表一致：unrestricted 全量；多部门 IN 收敛；self_only 收敛到本人档案
+    # 数据范围与员工列表一致：unrestricted 全量；多部门 IN 收敛；self_only 收敛到本人档案；
+    # 授权带品种限定时与列表同口径再按可见工号集收窄
     departments: set[str] | None = None
     employee_number: str | None = None
     if not hr_scope.is_unrestricted:
@@ -177,7 +178,8 @@ async def get_employee_filter_options(
         else:
             employee_number = hr_scope.employee_number
     options = await service.list_filter_options(
-        departments=departments, employee_number=employee_number
+        departments=departments, employee_number=employee_number,
+        visible_employee_numbers=hr_scope.visible_employee_numbers,
     )
     return success_response(data=options)
 
@@ -209,6 +211,7 @@ async def get_employee_by_number(
 ) -> JSONResponse:
     employee = await service.get_employee_by_number(employee_number)
     hr_scope.ensure_can_access_employee(employee)
+    await hr_scope.ensure_person_visible(service.repo.session, employee.employee_number)
     return success_response(
         data=mask_sensitive_fields(EmployeeResponse.model_validate(employee).model_dump(mode="json"), has_sensitive),
     )
@@ -251,6 +254,7 @@ async def get_employee(
 ) -> JSONResponse:
     employee = await service.get_employee(employee_id)
     hr_scope.ensure_can_access_employee(employee)
+    await hr_scope.ensure_person_visible(session, employee.employee_number)
     data = mask_sensitive_fields(
         EmployeeResponse.model_validate(employee).model_dump(mode="json"), has_sensitive,
     )
@@ -271,6 +275,7 @@ async def update_employee(
 ) -> JSONResponse:
     employee = await service.get_employee(employee_id)
     hr_scope.ensure_can_access_employee(employee)
+    await hr_scope.ensure_person_visible(service.repo.session, employee.employee_number)
     # 目标部门也必须在数据范围内（防止把员工移出/移入越权部门）
     if "department" in payload.model_fields_set and payload.department:
         hr_scope.ensure_dept_writable([payload.department])
@@ -291,6 +296,7 @@ async def delete_employee(
 ) -> JSONResponse:
     employee = await service.get_employee(employee_id)
     hr_scope.ensure_can_access_employee(employee)
+    await hr_scope.ensure_person_visible(service.repo.session, employee.employee_number)
     await service.delete_employee(employee_id)
     return success_response(message="员工删除成功")
 

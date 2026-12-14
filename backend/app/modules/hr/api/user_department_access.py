@@ -36,11 +36,19 @@ async def list_user_dept_access(
     session: AsyncSession = Depends(get_db),
     _ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
 ) -> JSONResponse:
+    from app.modules.hr.employee_sync.roster_varieties import roster_variety_options
+    from app.modules.hr.employee_sync.variety_scope import NO_VARIETY_MARK
+
     data, total = await UserDepartmentAccessService(session).list_access(page, page_size)
-    # 可管理内容的目录随列表下发：设置页的下拉和列都读这一份，不在前端另抄
+    # 可管理内容的目录与品种选项随列表下发：设置页的下拉和列都读这一份，不在前端另抄。
+    # 品种选项 = 名单上出现过的值去掉「——」（它表示没填品种，作为限定值没有意义）
+    grant_varieties = [
+        v for v in await roster_variety_options(session) if v != NO_VARIETY_MARK
+    ]
     return success_response(data=data, meta={
         "page": page, "page_size": page_size, "total": total,
         "grant_scopes": grant_scope_catalog(),
+        "grant_varieties": grant_varieties,
     })
 
 
@@ -57,16 +65,16 @@ async def create_user_dept_access(
     return success_response(message="授权已添加", status_code=201)
 
 
-@router.put("/user-department-access/{mapping_id}", summary="修改授权的可管理内容")
+@router.put("/user-department-access/{mapping_id}", summary="修改授权的可管理内容与品种限定")
 async def update_user_dept_access(
     mapping_id: UUID,
     payload: UserDepartmentAccessUpdate,
     session: AsyncSession = Depends(get_db),
     _ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
 ) -> JSONResponse:
-    """只改「可管理内容」：传空 = 恢复成全部内容。要换人或换部门，移除后重新授权。"""
+    """改「可管理内容」与「品种限定」：都传空 = 全部内容 + 不限定。要换人或换部门，移除后重新授权。"""
     try:
-        data = await UserDepartmentAccessService(session).update_scopes(mapping_id, payload)
+        data = await UserDepartmentAccessService(session).update_grant(mapping_id, payload)
     except ValueError as e:
         raise HTTPException(400, str(e))
     if data is None:

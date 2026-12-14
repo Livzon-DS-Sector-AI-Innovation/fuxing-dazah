@@ -130,6 +130,25 @@ def normalize_scopes(values: list[str] | None) -> list[str] | None:
     return normalized or None
 
 
+def normalize_grant_varieties(values: list[str] | None) -> list[str] | None:
+    """把接口传入的品种限定收敛成入库形态：去空白、去重保序，空归一成 None（不限定）。
+
+    不校验取值是否在名单现有品种里——品种选项从名单数据长出来，与名单品种编辑同一口径
+    （见 employee_sync/roster_varieties）。「——」表示没填品种，作为限定值没有意义
+    （没填品种的人恒可见），丢弃。与 NO_VARIETY_MARK（variety_scope）同一写法，这里
+    不 import 是为了保持本模块零模型依赖（deps 在模块加载期引入本文件）。
+    """
+    if not values:
+        return None
+    normalized: list[str] = []
+    for value in values:
+        item = value.strip()
+        if not item or item == "——" or item in normalized:
+            continue
+        normalized.append(item)
+    return normalized or None
+
+
 def grant_scope_catalog() -> list[dict[str, str]]:
     """给设置页的目录（授权列表接口的 meta.grant_scopes）。"""
     return [
