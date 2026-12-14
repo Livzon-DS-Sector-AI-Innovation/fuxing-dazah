@@ -8,14 +8,9 @@
 // 两层结构：板块（/sections）= QA 文件目录的收纳单位，上传自动建；岗位（/directory）=
 // 检验员这类真岗位，勾选若干板块，文件清单 = 板块并集。
 
-import { sortTrainingDepartments } from '@/lib/hr'
 import type {
-  SopDocument,
-  SopDocumentListParams,
   SopImportResult,
   SopObsoleteAddResult,
-  SopObsoleteDocument,
-  SopObsoleteListParams,
   SopObsoleteRemoveResult,
   SopPosition,
   SopPositionDetail,
@@ -24,12 +19,6 @@ import type {
   SopWriteResult,
 } from '@/types/hr/sopDirectory'
 import { fetchHrApi } from './_helpers'
-import { buildQueryString } from './_utils'
-
-interface PagedEnvelope<T> {
-  data: T[]
-  meta: { total: number; page: number; page_size: number }
-}
 
 interface Envelope<T> {
   message: string
@@ -43,48 +32,6 @@ async function write<T>(fallback: string, run: () => Promise<Envelope<T>>): Prom
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : fallback }
   }
-}
-
-// ─── 部门选项 ───
-
-/** 部门下拉：组织架构里的部门 ∪ 目录里出现过的部门，去重后按培训系统的部门顺序排。
- *  纯培训角色没有组织架构查看权限，那一路会 403——不能整段失败，拿得到就并上。 */
-export async function fetchSopDirectoryDepartmentOptions(): Promise<{ data: string[] }> {
-  const [orgRes, dirRes] = await Promise.allSettled([
-    fetchHrApi<{ data: { name?: string }[] }>(
-      '/hr/departments?page=1&page_size=200',
-      { errorMessage: '获取部门列表失败' },
-    ),
-    fetchHrApi<{ data: string[] }>('/hr/sop-catalog/directory/departments', {
-      errorMessage: '获取部门列表失败',
-    }),
-  ])
-  if (dirRes.status === 'rejected' && orgRes.status === 'rejected') throw dirRes.reason
-  const names = new Set<string>()
-  if (orgRes.status === 'fulfilled') {
-    for (const item of orgRes.value.data ?? []) if (item?.name) names.add(item.name)
-  }
-  if (dirRes.status === 'fulfilled') {
-    for (const name of dirRes.value.data ?? []) if (name) names.add(name)
-  }
-  return { data: sortTrainingDepartments(names) }
-}
-
-// ─── 文件板块 ───
-
-export async function fetchSopSections(params: {
-  department?: string
-  keyword?: string
-}): Promise<{ data: SopSection[] }> {
-  return fetchHrApi(`/hr/sop-catalog/sections${buildQueryString(params)}`, {
-    errorMessage: '获取板块列表失败',
-  })
-}
-
-export async function fetchSopSectionDetail(id: string): Promise<{ data: SopSectionDetail }> {
-  return fetchHrApi(`/hr/sop-catalog/sections/${encodeURIComponent(id)}`, {
-    errorMessage: '获取板块文件失败',
-  })
 }
 
 export async function createSopSection(input: {
@@ -146,23 +93,6 @@ export async function removeSopSectionItem(
   ))
 }
 
-// ─── 岗位目录 ───
-
-export async function fetchSopPositions(params: {
-  department?: string
-  keyword?: string
-}): Promise<{ data: SopPosition[] }> {
-  return fetchHrApi(`/hr/sop-catalog/directory${buildQueryString(params)}`, {
-    errorMessage: '获取岗位列表失败',
-  })
-}
-
-export async function fetchSopPositionDetail(id: string): Promise<{ data: SopPositionDetail }> {
-  return fetchHrApi(`/hr/sop-catalog/directory/${encodeURIComponent(id)}`, {
-    errorMessage: '获取岗位文件失败',
-  })
-}
-
 export async function createSopPosition(input: {
   department: string
   name: string
@@ -206,16 +136,6 @@ export async function setSopPositionSections(
   ))
 }
 
-// ─── SOP 目录（主数据） ───
-
-export async function fetchSopDocuments(
-  params: SopDocumentListParams,
-): Promise<PagedEnvelope<SopDocument>> {
-  return fetchHrApi(`/hr/sop-catalog/documents${buildQueryString(params)}`, {
-    errorMessage: '获取 SOP 目录失败',
-  })
-}
-
 // ─── 上传导入 ───
 
 export async function importSopDirectory(input: {
@@ -234,17 +154,6 @@ export async function importSopDirectory(input: {
   }))
 }
 
-// ─── 过时文件库 ───
-
-export async function fetchSopObsolete(
-  params: SopObsoleteListParams,
-): Promise<PagedEnvelope<SopObsoleteDocument>> {
-  return fetchHrApi(`/hr/sop-catalog/obsolete${buildQueryString(params)}`, {
-    errorMessage: '获取过时文件库失败',
-  })
-}
-
-/** 手工登记过时编号：登记的同时从 SOP 目录和所有板块下剔除 */
 export async function addSopObsolete(
   numbers: string[],
   reason?: string,

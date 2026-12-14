@@ -17,6 +17,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
@@ -684,7 +685,11 @@ async def create_sop_position(
         created_by=hr_scope.user.id,
     )
     session.add(position)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        # review 11：并发同时建同名岗位——先查后写挡不住，唯一索引兜底，冲突转 409
+        raise HTTPException(409, f"「{department}」下已经有名为「{name}」的岗位")
     return _position_dict(position)
 
 
@@ -702,7 +707,10 @@ async def rename_sop_position(
     hr_scope.ensure_dept_writable([position.department])
     await _ensure_unique_position_name(session, position.department, name, exclude=position.id)
     position.name = name
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        raise HTTPException(409, f"「{position.department}」下已经有名为「{name}」的岗位")
     # UPDATE 后 updated_at 不回填到内存对象，按规矩重新查一次再返回
     row = await _get_position(session, position_id)
     counts = await _position_link_counts(session, [row.id])

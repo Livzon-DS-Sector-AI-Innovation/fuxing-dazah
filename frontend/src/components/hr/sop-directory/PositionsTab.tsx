@@ -12,7 +12,8 @@ import {
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
-import { deleteSopPosition, fetchSopPositions } from '@/actions/hr'
+import { deleteSopPosition } from '@/actions/hr'
+import { fetchSopPositions } from '@/lib/api/hr/sopDirectory'
 import type { SopPosition } from '@/types/hr/sopDirectory'
 import { STICKY_HEADER } from '../labor-contract/stickyHeader'
 import PositionDetailDrawer, { type PositionTarget } from './PositionDetailDrawer'

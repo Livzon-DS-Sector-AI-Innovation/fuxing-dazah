@@ -22,13 +22,8 @@ import {
 } from 'antd'
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
-import {
-  fetchAllTrainingRoster,
-  fetchFactoryClassificationOptions,
-  fetchFactoryClassificationPersonnel,
-  syncFactoryDeptSessions,
-  type TrainingRosterRow,
-} from '@/actions/hr'
+import { fetchAllTrainingRoster, syncFactoryDeptSessions, type TrainingRosterRow } from '@/actions/hr'
+import { fetchFactoryClassificationOptions, fetchFactoryClassificationPersonnel } from '@/lib/api/hr/sopDirectory'
 import { isOnDuty } from '@/lib/hr'
 import type { FactoryBatchDetail } from '@/types/hr/factoryTraining'
 

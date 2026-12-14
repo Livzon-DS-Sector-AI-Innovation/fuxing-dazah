@@ -14,7 +14,8 @@ import {
   ReloadOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
-import { deleteSopSection, fetchSopSections } from '@/actions/hr'
+import { deleteSopSection } from '@/actions/hr'
+import { fetchSopSections } from '@/lib/api/hr/sopDirectory'
 import type { SopSection } from '@/types/hr/sopDirectory'
 import { STICKY_HEADER } from '../labor-contract/stickyHeader'
 import SectionDetailDrawer, { type SectionTarget } from './SectionDetailDrawer'

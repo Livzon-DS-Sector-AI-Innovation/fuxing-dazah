@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Tabs, type TabsProps } from 'antd'
 import { UploadOutlined } from '@ant-design/icons'
-import { fetchSopDirectoryDepartmentOptions } from '@/actions/hr'
+import { fetchSopDirectoryDepartmentOptions } from '@/lib/api/hr/sopDirectory'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { useHasPermission } from '@/hooks/hr'

@@ -66,6 +66,12 @@ class CatalogKey:
     subject: str
     variant: str = ""
 
+    def __post_init__(self) -> None:
+        # review 12：sop_sections.name / sop_section_items.subject 列宽都是 128，
+        # 超长的岗位名/对象名在解析层截断（文件名里写多长都不再让整次导入 500）
+        object.__setattr__(self, "position_name", self.position_name[:128])
+        object.__setattr__(self, "subject", self.subject[:128])
+
     @property
     def label(self) -> str:
         """这组文件在岗位下的名字：对象（后缀）；文件名里没有对象时只有岗位名。"""
@@ -280,6 +286,9 @@ def normalize_sop_number(raw: str) -> tuple[str, str | None]:
     # 类型段里夹在字母之间的数字 0 是字母 O 的笔误（S0P → SOP）
     type_ = re.sub(r"0(?=[A-Za-z])", "O", match.group("type")).upper()
     number = f"{type_}.{match.group('dept').zfill(2)}.{match.group('serial')}"
+    if len(number) > 64:
+        # review 12：sop_number 列宽 64，超长抛 ValueError——导入流程记成单文件失败，不拖垮整批
+        raise ValueError(f"文件编号「{number}」过长（超过 64 字符），无法导入")
     return number, match.group("version") or match.group("glued")
 
 
@@ -431,6 +440,10 @@ def _file_type_of(text: str) -> str | None:
 # ═══════════════════════════════════════════════════════════════
 
 
+# review 12：docx 解压后主文档 XML 的上限——20MB 的压缩包解压可以远超，解析前先看 zip 元数据
+MAX_DOCX_XML_BYTES = 200 * 1024 * 1024
+
+
 def read_document_rows(content: bytes) -> list[list[list[str]]]:
     """Word 文档正文里的表格 → 行 → 单元格 → 段落（.doc 直读，.docx 走 python-docx）。"""
     if content.startswith(b"\xd0\xcf\x11\xe0"):
@@ -439,6 +452,12 @@ def read_document_rows(content: bytes) -> list[list[list[str]]]:
         return read_legacy_word_rows(content)
     if not _is_docx(content):
         raise ValueError("仅支持 GMP 文件目录的 Word 文档（.doc / .docx）")
+    # review 12：.docx 是 zip——解析前先看 word/document.xml 的解压后大小，
+    # 超限直接报「文件异常」，防止 20MB 压缩包炸出几百 MB 的 XML 拖垮进程内存
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        info = zf.getinfo("word/document.xml")
+        if info.file_size > MAX_DOCX_XML_BYTES:
+            raise ValueError("文件异常：文档内容过大，请检查文件是否损坏")
     from docx import Document
     from docx.oxml.ns import qn
 

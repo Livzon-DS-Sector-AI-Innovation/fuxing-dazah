@@ -7,7 +7,8 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { App, Button, Drawer, Empty, Popconfirm, Skeleton, Spin, Table } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { EditOutlined, PlusOutlined } from '@ant-design/icons'
-import { fetchSopSectionDetail, removeSopSectionItem } from '@/actions/hr'
+import { removeSopSectionItem } from '@/actions/hr'
+import { fetchSopSectionDetail } from '@/lib/api/hr/sopDirectory'
 import type {
   SopSection,
   SopSectionDetail,

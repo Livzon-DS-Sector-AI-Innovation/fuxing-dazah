@@ -7,11 +7,8 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { App, Button, Checkbox, Drawer, Empty, Skeleton, Spin, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { EditOutlined, SaveOutlined } from '@ant-design/icons'
-import {
-  fetchSopPositionDetail,
-  fetchSopSections,
-  setSopPositionSections,
-} from '@/actions/hr'
+import { setSopPositionSections } from '@/actions/hr'
+import { fetchSopPositionDetail, fetchSopSections } from '@/lib/api/hr/sopDirectory'
 import type {
   SopPosition,
   SopPositionDetail,

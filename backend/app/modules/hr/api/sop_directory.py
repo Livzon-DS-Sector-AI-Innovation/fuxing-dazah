@@ -39,6 +39,7 @@ from app.modules.hr.service import sop_directory_obsolete as obsolete_svc
 router = APIRouter(tags=["HR-SOP目录"])
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_FILES = import_svc.MAX_FILES
 
 
 # ─── 部门 ───
@@ -318,9 +319,12 @@ async def import_sop_catalog(
         raise HTTPException(
             400, f"只支持 Word 文档（.doc / .docx），请移除：{'、'.join(bad[:5])}"
         )
+    # review 12：文件数先判（不先读内容），读取按上限+1 截断——误传大文件不会整个读进内存
+    if len(files) > MAX_FILES:
+        raise HTTPException(400, f"一次最多上传 {MAX_FILES} 份文件，请分批上传")
     loaded: list[tuple[str, bytes]] = []
     for file, name in zip(files, names, strict=True):
-        content = await file.read()
+        content = await file.read(MAX_FILE_BYTES + 1)
         if not content:
             raise HTTPException(400, f"「{name}」是空文件")
         if len(content) > MAX_FILE_BYTES:

@@ -6,12 +6,9 @@ import { CloseOutlined, DownloadOutlined, PlusOutlined } from '@ant-design/icons
 import dayjs from 'dayjs'
 import { TrainingCandidate } from '@/types/hr'
 import { downloadBase64File } from '@/lib/hr'
+import { fetchSopPositionDetail, fetchSopPositions, fetchSopSectionDetail, fetchSopSections } from '@/lib/api/hr/sopDirectory'
 import {
   fetchTrainingCandidates,
-  fetchSopPositions,
-  fetchSopPositionDetail,
-  fetchSopSections,
-  fetchSopSectionDetail,
   fetchTrainers,
   downloadPrejobTrainingPlan,
   downloadEmployeeTrainingRecord,
