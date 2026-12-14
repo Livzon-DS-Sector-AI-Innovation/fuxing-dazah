@@ -52,7 +52,9 @@ from app.modules.hr.models.sop_directory import (
     SopDocument,
     SopObsoleteDocument,
     SopPosition,
-    SopPositionItem,
+    SopPositionSection,
+    SopSection,
+    SopSectionItem,
 )
 from app.modules.hr.models.training import (
     AnnualTrainingPlan,
@@ -129,7 +131,9 @@ __all__ = [
     "SopDocument",
     "SopObsoleteDocument",
     "SopPosition",
-    "SopPositionItem",
+    "SopPositionSection",
+    "SopSection",
+    "SopSectionItem",
     "SopTrainingEntry",
     "SopTrainingMaster",
     "SopTrainingRecord",

@@ -1,6 +1,7 @@
-"""SOP 目录（重制）的请求 / 响应模型：岗位管理目录、SOP 主数据、过时文件库、导入。
+"""SOP 目录（重制）的请求 / 响应模型：文件板块、岗位目录、SOP 主数据、过时文件库、导入。
 
 字段与 ORM 模型（models/sop_directory.py）一一对应；聚合出来的数量、分组由 service 组装成同名字段。
+板块 = QA 文件目录的收纳单位（管理制度、物料检验…）；岗位 = 检验员这类真岗位，勾选若干板块。
 """
 
 from datetime import date
@@ -11,17 +12,20 @@ from pydantic import BaseModel, ConfigDict, Field
 NUMBER_MAX_LENGTH = 64
 
 
-class SopPositionCreate(BaseModel):
+# ── 文件板块 ──
+
+
+class SopSectionCreate(BaseModel):
     department: str = Field(..., min_length=1, max_length=128, description="所属部门")
-    name: str = Field(..., min_length=1, max_length=128, description="岗位名称")
+    name: str = Field(..., min_length=1, max_length=128, description="板块名称")
 
 
-class SopPositionRename(BaseModel):
-    name: str = Field(..., min_length=1, max_length=128, description="新的岗位名称")
+class SopSectionRename(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128, description="新的板块名称")
 
 
-class SopPositionItemsAdd(BaseModel):
-    """把 SOP 目录里已有的文件加到岗位上（只能引用，不能在这里新建或删除 SOP 主数据）。"""
+class SopSectionItemsAdd(BaseModel):
+    """把 SOP 目录里已有的文件加到板块下（只能引用，不能在这里新建或删除 SOP 主数据）。"""
 
     sop_document_ids: list[UUID] = Field(..., min_length=1, description="要添加的文件")
     subject: str | None = Field(
@@ -34,22 +38,7 @@ class SopPositionItemsAdd(BaseModel):
     )
 
 
-class SopDocumentResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: UUID
-    sop_number: str
-    file_name: str
-    file_name_en: str | None = None
-    file_type: str | None = None
-    department: str | None = None
-    version: str | None = None
-    effective_date: date | None = None
-    # 关联它的岗位数（service 组装）
-    position_count: int = 0
-
-
-class SopPositionItemResponse(BaseModel):
+class SopSectionItemResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -67,17 +56,17 @@ class SopPositionItemResponse(BaseModel):
     effective_date: date | None = None
 
 
-class SopPositionItemGroup(BaseModel):
-    """岗位下的一组文件：一份上传的目录（同一适用对象 + 后缀），或手工添加的那一组。"""
+class SopSectionItemGroup(BaseModel):
+    """板块下的一组文件：一份上传的目录（同一适用对象 + 后缀），或手工添加的那一组。"""
 
     subject: str | None = None
     variant: str | None = None
     label: str
     source: str
-    items: list[SopPositionItemResponse] = Field(default_factory=list)
+    items: list[SopSectionItemResponse] = Field(default_factory=list)
 
 
-class SopPositionResponse(BaseModel):
+class SopSectionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -88,23 +77,110 @@ class SopPositionResponse(BaseModel):
     group_count: int = 0
 
 
+class SopSectionListResponse(BaseModel):
+    code: int = 0
+    message: str = "ok"
+    data: list[SopSectionResponse] = Field(default_factory=list)
+
+
+class SopSectionDetailData(BaseModel):
+    """一个板块的详情：板块本身 + 按适用对象分好的文件。"""
+
+    section: SopSectionResponse
+    groups: list[SopSectionItemGroup] = Field(default_factory=list)
+
+
+class SopSectionDetailResponse(BaseModel):
+    code: int = 0
+    message: str = "ok"
+    data: SopSectionDetailData
+
+
+# ── 岗位目录 ──
+
+
+class SopPositionCreate(BaseModel):
+    department: str = Field(..., min_length=1, max_length=128, description="所属部门")
+    name: str = Field(..., min_length=1, max_length=128, description="岗位名称")
+
+
+class SopPositionRename(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128, description="新的岗位名称")
+
+
+class SopPositionSectionsSet(BaseModel):
+    """整体保存岗位勾选的板块（全量替换，界面是勾选列表）。"""
+
+    section_ids: list[UUID] = Field(default_factory=list, description="勾选的板块")
+
+
+class SopPositionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    department: str
+    name: str
+    # 下面两项由 service 组装
+    section_count: int = 0
+    file_count: int = 0
+
+
+class SopPositionSectionBrief(BaseModel):
+    """岗位挂的一个板块（详情里用）。"""
+
+    id: UUID
+    name: str
+    file_count: int = 0
+
+
+class SopPositionFileGroup(BaseModel):
+    """岗位文件清单里的一组：某板块下同一适用对象的文件。"""
+
+    section_id: UUID
+    section_name: str
+    subject: str | None = None
+    variant: str | None = None
+    label: str
+    source: str
+    items: list[SopSectionItemResponse] = Field(default_factory=list)
+
+
+class SopPositionDetailData(BaseModel):
+    """一个岗位的详情：岗位本身 + 挂的板块 + 文件清单（板块并集，同份文件只出现一次）。"""
+
+    position: SopPositionResponse
+    sections: list[SopPositionSectionBrief] = Field(default_factory=list)
+    groups: list[SopPositionFileGroup] = Field(default_factory=list)
+
+
 class SopPositionListResponse(BaseModel):
     code: int = 0
     message: str = "ok"
     data: list[SopPositionResponse] = Field(default_factory=list)
 
 
-class SopPositionDetailData(BaseModel):
-    """一个岗位的详情：岗位本身 + 按适用对象分好的文件。"""
-
-    position: SopPositionResponse
-    groups: list[SopPositionItemGroup] = Field(default_factory=list)
-
-
 class SopPositionDetailResponse(BaseModel):
     code: int = 0
     message: str = "ok"
     data: SopPositionDetailData
+
+
+# ── SOP 主数据 / 过时文件库 / 导入 ──
+
+
+class SopDocumentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    sop_number: str
+    file_name: str
+    file_name_en: str | None = None
+    file_type: str | None = None
+    department: str | None = None
+    version: str | None = None
+    effective_date: date | None = None
+    # 引用它的板块数（service 组装）
+    section_count: int = 0
 
 
 class SopObsoleteAdd(BaseModel):

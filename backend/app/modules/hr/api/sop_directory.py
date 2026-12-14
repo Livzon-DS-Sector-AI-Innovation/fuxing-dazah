@@ -1,9 +1,12 @@
-"""SOP 目录（重制）路由：岗位管理目录、SOP 主数据、导入、过时文件库（HTTP 层）。
+"""SOP 目录（重制）路由：文件板块、岗位目录、SOP 主数据、导入、过时文件库（HTTP 层）。
 
 业务逻辑见 service/sop_directory*.py，这里只做入参解析、依赖注入和响应封装。
-路径都挂在 /sop-catalog 下，沿用 deps._HR_PATH_PERMISSIONS 里已有的那条规则（GET 培训查看、
-其余培训管理）和部门数据权限的 sop_catalog 项。岗位刻意不叫 /positions：权限规则是子串匹配、
-首条命中即止，带上它会先撞上组织架构的岗位管理规则。
+路径都挂在 /sop-catalog 下，沿用 deps._HR_PATH_PERMISSIONS 里的规则（GET 培训读、写培训管理
+或独立的岗位目录权限）和部门数据权限的 sop_catalog 项。岗位路径刻意不叫 /positions：权限规则
+是子串匹配、首条命中即止，带上它会先撞上组织架构的岗位管理规则。
+
+两层结构：板块（sop-catalog/sections）= QA 文件目录的收纳单位，上传自动建；岗位
+（sop-catalog/directory）= 检验员这类真岗位，勾选若干板块，文件清单 = 板块并集。
 """
 
 from uuid import UUID
@@ -20,9 +23,14 @@ from app.modules.hr.schemas.sop_directory import (
     SopObsoleteRemove,
     SopPositionCreate,
     SopPositionDetailResponse,
-    SopPositionItemsAdd,
     SopPositionListResponse,
     SopPositionRename,
+    SopPositionSectionsSet,
+    SopSectionCreate,
+    SopSectionDetailResponse,
+    SopSectionItemsAdd,
+    SopSectionListResponse,
+    SopSectionRename,
 )
 from app.modules.hr.service import sop_directory as svc
 from app.modules.hr.service import sop_directory_import as import_svc
@@ -33,7 +41,7 @@ router = APIRouter(tags=["HR-SOP目录"])
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
 
-# ─── 岗位管理目录 ───
+# ─── 部门 ───
 
 
 @router.get("/sop-catalog/directory/departments", summary="SOP目录里的部门")
@@ -41,15 +49,130 @@ async def list_sop_directory_departments(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """岗位管理目录、SOP 主数据里出现过的部门（范围受限的用户只返回授权部门）。"""
+    """板块、岗位、SOP 主数据里出现过的部门（范围受限的用户只返回授权部门）。"""
     return success_response(
         data=await svc.list_sop_directory_departments(session, hr_scope)
     )
 
 
+# ─── 文件板块 ───
+
+
+@router.get(
+    "/sop-catalog/sections",
+    summary="文件板块：板块列表",
+    response_model=SopSectionListResponse,
+)
+async def list_sop_sections(
+    department: str | None = Query(None, description="部门筛选"),
+    keyword: str | None = Query(None, description="板块名称关键词"),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    return success_response(
+        data=await svc.list_sop_sections(session, hr_scope, department, keyword)
+    )
+
+
+@router.post(
+    "/sop-catalog/sections",
+    summary="文件板块：新增板块",
+    response_model=SopSectionListResponse,
+)
+async def create_sop_section(
+    payload: SopSectionCreate,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    return success_response(
+        data=[await svc.create_sop_section(session, hr_scope, payload)],
+        message="新增成功",
+        status_code=201,
+    )
+
+
+@router.get(
+    "/sop-catalog/sections/{section_id}",
+    summary="文件板块：板块下的文件",
+    response_model=SopSectionDetailResponse,
+)
+async def get_sop_section(
+    section_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """一个板块的详情：按适用对象分好组的文件清单。"""
+    return success_response(
+        data=await svc.get_sop_section_detail(session, hr_scope, section_id)
+    )
+
+
+@router.put("/sop-catalog/sections/{section_id}", summary="文件板块：板块改名")
+async def rename_sop_section(
+    section_id: UUID,
+    payload: SopSectionRename,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    return success_response(
+        data=await svc.rename_sop_section(session, hr_scope, section_id, payload),
+        message="已保存",
+    )
+
+
+@router.delete("/sop-catalog/sections/{section_id}", summary="文件板块：删除板块")
+async def delete_sop_section(
+    section_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """删除板块及其下的文件关联；SOP 主数据不受影响，挂它的岗位文件清单随之变短。"""
+    await svc.delete_sop_section(session, hr_scope, section_id)
+    return success_response(message="已删除板块")
+
+
+@router.post(
+    "/sop-catalog/sections/{section_id}/items", summary="文件板块：给板块添加文件"
+)
+async def add_sop_section_items(
+    section_id: UUID,
+    payload: SopSectionItemsAdd,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """把 SOP 目录里已有的文件加到板块下（只能引用，不能新建）。"""
+    outcome = await svc.add_sop_section_items(session, hr_scope, section_id, payload)
+    message = (
+        f"已添加 {outcome['added']} 份文件"
+        if outcome["added"]
+        else "所选文件都已在板块下"
+    )
+    return success_response(
+        data=outcome["detail"], message=message, meta={"added": outcome["added"]}
+    )
+
+
+@router.delete(
+    "/sop-catalog/sections/{section_id}/items/{item_id}",
+    summary="文件板块：从板块移除文件",
+)
+async def remove_sop_section_item(
+    section_id: UUID,
+    item_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """只解除板块与文件的关联；SOP 主数据和其它板块不受影响。"""
+    await svc.remove_sop_section_item(session, hr_scope, section_id, item_id)
+    return success_response(message="已从板块移除")
+
+
+# ─── 岗位目录 ───
+
+
 @router.get(
     "/sop-catalog/directory",
-    summary="岗位管理目录：岗位列表",
+    summary="岗位目录：岗位列表",
     response_model=SopPositionListResponse,
 )
 async def list_sop_positions(
@@ -58,6 +181,7 @@ async def list_sop_positions(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    """检验员这类真岗位，带板块数、文件数（所挂板块文件的并集）。"""
     return success_response(
         data=await svc.list_sop_positions(session, hr_scope, department, keyword)
     )
@@ -65,7 +189,7 @@ async def list_sop_positions(
 
 @router.post(
     "/sop-catalog/directory",
-    summary="岗位管理目录：新增岗位",
+    summary="岗位目录：新增岗位",
     response_model=SopPositionListResponse,
 )
 async def create_sop_position(
@@ -82,7 +206,7 @@ async def create_sop_position(
 
 @router.get(
     "/sop-catalog/directory/{position_id}",
-    summary="岗位管理目录：岗位下的文件",
+    summary="岗位目录：岗位详情",
     response_model=SopPositionDetailResponse,
 )
 async def get_sop_position(
@@ -90,13 +214,13 @@ async def get_sop_position(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """一个岗位的详情：按适用对象分好组的文件清单。"""
+    """岗位详情：挂的板块 + 文件清单（板块并集，同一份文件只出现一次）。"""
     return success_response(
         data=await svc.get_sop_position_detail(session, hr_scope, position_id)
     )
 
 
-@router.put("/sop-catalog/directory/{position_id}", summary="岗位管理目录：岗位改名")
+@router.put("/sop-catalog/directory/{position_id}", summary="岗位目录：岗位改名")
 async def rename_sop_position(
     position_id: UUID,
     payload: SopPositionRename,
@@ -109,51 +233,37 @@ async def rename_sop_position(
     )
 
 
-@router.delete("/sop-catalog/directory/{position_id}", summary="岗位管理目录：删除岗位")
+@router.put(
+    "/sop-catalog/directory/{position_id}/sections",
+    summary="岗位目录：保存岗位勾选的板块",
+    response_model=SopPositionDetailResponse,
+)
+async def set_sop_position_sections(
+    position_id: UUID,
+    payload: SopPositionSectionsSet,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """全量替换岗位勾选的板块；岗位的文件清单 = 所挂板块文件的并集。"""
+    outcome = await svc.set_sop_position_sections(
+        session, hr_scope, position_id, payload
+    )
+    count = len(outcome["sections"])
+    return success_response(
+        data=outcome,
+        message=f"已挂上 {count} 个板块" if count else "已保存（未勾选任何板块）",
+    )
+
+
+@router.delete("/sop-catalog/directory/{position_id}", summary="岗位目录：删除岗位")
 async def delete_sop_position(
     position_id: UUID,
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """删除岗位及其下的文件关联；SOP 主数据不受影响。"""
+    """删除岗位及其勾选的板块关联；板块、板块下的文件和其它岗位不受影响。"""
     await svc.delete_sop_position(session, hr_scope, position_id)
     return success_response(message="已删除岗位")
-
-
-@router.post(
-    "/sop-catalog/directory/{position_id}/items", summary="岗位管理目录：给岗位添加文件"
-)
-async def add_sop_position_items(
-    position_id: UUID,
-    payload: SopPositionItemsAdd,
-    session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(get_hr_scope),
-) -> JSONResponse:
-    """把 SOP 目录里已有的文件加到岗位上（只能引用，不能新建）。"""
-    outcome = await svc.add_sop_position_items(session, hr_scope, position_id, payload)
-    message = (
-        f"已添加 {outcome['added']} 份文件"
-        if outcome["added"]
-        else "所选文件都已在岗位下"
-    )
-    return success_response(
-        data=outcome["detail"], message=message, meta={"added": outcome["added"]}
-    )
-
-
-@router.delete(
-    "/sop-catalog/directory/{position_id}/items/{item_id}",
-    summary="岗位管理目录：从岗位移除文件",
-)
-async def remove_sop_position_item(
-    position_id: UUID,
-    item_id: UUID,
-    session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(get_hr_scope),
-) -> JSONResponse:
-    """只解除岗位与文件的关联；SOP 主数据和其它岗位不受影响。"""
-    await svc.remove_sop_position_item(session, hr_scope, position_id, item_id)
-    return success_response(message="已从岗位移除")
 
 
 # ─── SOP 主数据 ───
@@ -165,7 +275,7 @@ async def list_sop_documents(
     file_type: str | None = Query(None, description="标准文件 / 记录"),
     keyword: str | None = Query(None, description="编号或名称关键词"),
     linked: bool | None = Query(
-        None, description="true=已关联岗位，false=未关联岗位，不传=全部"
+        None, description="true=已关联板块，false=未关联板块，不传=全部"
     ),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
@@ -201,7 +311,7 @@ async def import_sop_catalog(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """上传 QA 下发的文件目录：写 SOP 主数据、挂到岗位上，命中过时文件库的自动剔除。"""
+    """上传 QA 下发的文件目录：写 SOP 主数据、挂到板块下，命中过时文件库的自动剔除。"""
     names = [file.filename or "" for file in files]
     bad = [name for name in names if not name.lower().endswith((".doc", ".docx"))]
     if bad:
@@ -267,11 +377,14 @@ async def add_sop_obsolete(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """登记过时编号，同时把它们从 SOP 目录和所有岗位上剔除。"""
+    """登记过时编号，同时把它们从 SOP 目录和所有板块下剔除。"""
     outcome = await obsolete_svc.add_sop_obsolete(session, hr_scope, payload)
     message = f"已登记 {outcome['registered']} 个过时编号"
     if outcome["documents"]:
-        message += f"，从 SOP 目录剔除 {len(outcome['documents'])} 份、涉及岗位关联 {len(outcome['items'])} 处"
+        message += (
+            f"，从 SOP 目录剔除 {len(outcome['documents'])} 份、"
+            f"涉及板块文件关联 {len(outcome['items'])} 处"
+        )
     return success_response(data=outcome, message=message)
 
 
@@ -281,10 +394,10 @@ async def remove_sop_obsolete(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """移出过时文件库 = 撤销剔除：SOP 主数据和当初因过时剔除的岗位关联原样恢复。"""
+    """移出过时文件库 = 撤销剔除：SOP 主数据和当初因过时剔除的板块文件关联原样恢复。"""
     outcome = await obsolete_svc.remove_sop_obsolete(session, hr_scope, payload)
     return success_response(
         data=outcome,
         message=f"已移出 {outcome['removed']} 个编号，恢复 {outcome['restored_documents']} 份文件、"
-        f"{outcome['restored_items']} 处岗位关联",
+        f"{outcome['restored_items']} 处板块文件关联",
     )

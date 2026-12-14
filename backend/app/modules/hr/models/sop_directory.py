@@ -1,8 +1,11 @@
-"""SOP 目录的表：SOP 主数据、岗位、岗位-文件关联、过时文件库。
+"""SOP 目录的表：SOP 主数据、板块、岗位、岗位-板块关联、过时文件库。
 
 SOP 目录由三个基底组成：
 - 【SOP目录】= sop_documents：全公司的文件清单，一个编号一行，只由上传目录文件写入；
-- 【岗位管理目录】= sop_positions + sop_position_items：各部门的岗位，以及每个岗位要培训的文件；
+- 【文件板块】= sop_sections + sop_section_items：QA 文件目录的收纳单位（管理制度、物料检验、
+  发酵生产（一）…），上传时按文件名自动建，每个板块下挂着要培训的文件；
+- 【岗位目录】= sop_positions + sop_position_sections：检验员这类真岗位，勾选若干板块，
+  岗位的培训文件清单 = 所挂板块文件的并集；
 - 【过时文件库】= sop_obsolete_documents：已作废的编号，上传和存量目录里命中的一律剔除。
 
 与旧的 hr.sop_catalog / hr.position_trainings 是两组表：旧表还在给入职培训供数，这里不动它。
@@ -48,10 +51,12 @@ class SopDocument(BaseModel):
     )
 
 
-class SopPosition(BaseModel):
-    __tablename__ = "sop_positions"
+class SopSection(BaseModel):
+    """文件板块：QA 文件目录的收纳单位（管理制度、物料检验…），上传时自动建。"""
+
+    __tablename__ = "sop_sections"
     __table_args__ = (
-        Index("ix_sop_positions_department", "department"),
+        Index("ix_sop_sections_department", "department"),
         {"schema": "hr"},
     )
 
@@ -59,25 +64,25 @@ class SopPosition(BaseModel):
         String(128), nullable=False, comment="所属部门"
     )
     name: Mapped[str] = mapped_column(
-        String(128), nullable=False, comment="岗位名称（部门内唯一）"
+        String(128), nullable=False, comment="板块名称（部门内唯一）"
     )
     sort_order: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0", comment="排序"
     )
 
 
-class SopPositionItem(BaseModel):
-    """岗位与文件的关联：一行 = 岗位要培训的一份文件。"""
+class SopSectionItem(BaseModel):
+    """板块与文件的关联：一行 = 板块里要培训的一份文件。"""
 
-    __tablename__ = "sop_position_items"
+    __tablename__ = "sop_section_items"
     __table_args__ = (
-        Index("ix_sop_position_items_position", "position_id"),
-        Index("ix_sop_position_items_document", "sop_document_id"),
+        Index("ix_sop_section_items_section", "section_id"),
+        Index("ix_sop_section_items_document", "sop_document_id"),
         {"schema": "hr"},
     )
 
-    position_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), nullable=False, comment="岗位 ID（逻辑关联，无外键）"
+    section_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="板块 ID（逻辑关联，无外键）"
     )
     sop_document_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), nullable=False, comment="SOP 主数据 ID（逻辑关联，无外键）"
@@ -95,7 +100,7 @@ class SopPositionItem(BaseModel):
         nullable=False,
         default="upload",
         server_default="upload",
-        comment="来源：upload=上传目录带入，manual=在岗位上手工添加",
+        comment="来源：upload=上传目录带入，manual=在板块下手工添加",
     )
     source_file: Mapped[str | None] = mapped_column(
         String(256), comment="最近一次带入它的目录文件名"
@@ -105,14 +110,55 @@ class SopPositionItem(BaseModel):
         nullable=False,
         default=0,
         server_default="0",
-        comment="所在分组在岗位内的排序：按分组第一次出现的先后，重新上传不变",
+        comment="所在分组在板块内的排序：按分组第一次出现的先后，重新上传不变",
     )
     sort_order: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0", comment="组内排序"
     )
     removed_reason: Mapped[str | None] = mapped_column(
         String(16),
-        comment="软删原因：obsolete=因过时剔除（移出过时库时原样恢复）；空=手工移除或随岗位删除",
+        comment="软删原因：obsolete=因过时剔除（移出过时库时原样恢复）；空=手工移除或随板块删除",
+    )
+
+
+class SopPosition(BaseModel):
+    """岗位：检验员这类真岗位，按部门手工维护；勾选若干板块得到培训文件清单。"""
+
+    __tablename__ = "sop_positions"
+    __table_args__ = (
+        Index("ix_sop_positions_department", "department"),
+        {"schema": "hr"},
+    )
+
+    department: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment="所属部门"
+    )
+    name: Mapped[str] = mapped_column(
+        String(128), nullable=False, comment="岗位名称（部门内唯一）"
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="排序"
+    )
+
+
+class SopPositionSection(BaseModel):
+    """岗位与板块的关联：岗位勾选的板块；文件清单 = 所挂板块文件的并集。"""
+
+    __tablename__ = "sop_position_sections"
+    __table_args__ = (
+        Index("ix_sop_position_sections_position", "position_id"),
+        Index("ix_sop_position_sections_section", "section_id"),
+        {"schema": "hr"},
+    )
+
+    position_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="岗位 ID（逻辑关联，无外键）"
+    )
+    section_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="板块 ID（逻辑关联，无外键）"
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="板块在岗位内的排序"
     )
 
 

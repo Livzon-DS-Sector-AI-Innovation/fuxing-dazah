@@ -1,12 +1,14 @@
-"""SOP 目录导入：上传 QA 下发的 GMP 文件目录（.doc / .docx），写入 SOP 主数据并挂到岗位上。
+"""SOP 目录导入：上传 QA 下发的 GMP 文件目录（.doc / .docx），写入 SOP 主数据并挂到板块下。
 
-一次上传 = 一个部门的一批文件，每个文件对应「一个岗位 + 一个适用对象（+ 后缀）」：
+一次上传 = 一个部门的一批文件，每个文件对应「一个板块 + 一个适用对象（+ 后缀）」：
 1. 解析（sop_directory_parser）；单份失败不影响其它文件；
 2. 命中过时文件库的编号直接剔除，不入库；
-3. 文件主数据按编号 upsert；岗位不存在就新建；文件挂到岗位对应的分组下；
-4. 勾了「重新上传比对」时，同一分组里上次上传带入、这次没有出现的文件从分组移除——没有别的岗位
-   引用它的，进过时文件库并从 SOP 目录剔除；别的岗位还在用的，只是从这一组移除。
-   手工添加到岗位上的文件不参与比对，重新上传不会动它们。
+3. 文件主数据按编号 upsert；板块不存在就新建；文件挂到板块对应的分组下；
+4. 勾了「重新上传比对」时，同一分组里上次上传带入、这次没有出现的文件从分组移除——没有别的板块
+   引用它的，进过时文件库并从 SOP 目录剔除；别的板块还在用的，只是从这一组移除。
+   手工添加到板块下的文件不参与比对，重新上传不会动它们。
+
+文件名括号里的那段（管理制度、物料检验…）是板块名，不是岗位名——岗位在岗位目录里勾选板块。
 """
 
 import asyncio
@@ -19,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
-from app.modules.hr.models import SopDocument, SopPosition, SopPositionItem
+from app.modules.hr.models import SopDocument, SopSection, SopSectionItem
 from app.modules.hr.service.sop_directory import (
     RESOURCE_TYPE,
     SOURCE_UPLOAD,
@@ -44,7 +46,7 @@ from app.platform.audit.service import record_audit_log
 MAX_FILES = 100
 SUPERSEDED_REASON = "重新上传目录后不再出现"
 
-# 「岗位 ID, 文件 ID, 对象, 后缀」→ 关联行
+# 「板块 ID, 文件 ID, 对象, 后缀」→ 关联行
 ItemKey = tuple[UUID, UUID, "str | None", "str | None"]
 
 
@@ -74,7 +76,7 @@ def _entry(entry: CatalogEntry, key: CatalogKey, filename: str) -> dict[str, Any
     return {
         "sop_number": entry.sop_number,
         "file_name": entry.file_name,
-        "position": key.position_name,
+        "section": key.position_name,
         "group": group_label(key.subject or None, key.variant or None, SOURCE_UPLOAD),
         "file": filename,
     }
@@ -134,58 +136,58 @@ async def _link_groups(
     session: AsyncSession,
     hr_scope: HrAccessContext,
     groups: dict[CatalogKey, list[tuple[CatalogEntry, str]]],
-    positions: dict[str, SopPosition],
+    sections: dict[str, SopSection],
     documents: dict[str, SopDocument],
     result: dict[str, Any],
     mark_superseded: bool,
-) -> list[tuple[SopPositionItem, CatalogKey]]:
-    """把每份文件挂到岗位对应的分组下；返回「这次没再出现」的旧关联，留给调用方判定是否过时。
+) -> list[tuple[SopSectionItem, CatalogKey]]:
+    """把每份文件挂到板块对应的分组下；返回「这次没再出现」的旧关联，留给调用方判定是否过时。
 
     比对按文件 ID 做：消失的文件不在这一批里，不能指望从这一批的主数据里查到它。
     """
-    active: dict[ItemKey, SopPositionItem] = {}
-    removed: dict[ItemKey, SopPositionItem] = {}
-    for chunk in chunks([position.id for position in positions.values()]):
+    active: dict[ItemKey, SopSectionItem] = {}
+    removed: dict[ItemKey, SopSectionItem] = {}
+    for chunk in chunks([section.id for section in sections.values()]):
         query = await session.execute(
-            select(SopPositionItem)
-            .where(SopPositionItem.position_id.in_(chunk))
-            .order_by(SopPositionItem.created_at)
+            select(SopSectionItem)
+            .where(SopSectionItem.section_id.in_(chunk))
+            .order_by(SopSectionItem.created_at)
         )
         for link in query.scalars().all():
             item_key = (
-                link.position_id,
+                link.section_id,
                 link.sop_document_id,
                 link.subject,
                 link.variant,
             )
             (removed if link.is_deleted else active)[item_key] = link
 
-    # 分组在岗位内的先后：已有的组（含之前移除过的）沿用原序号，这次新出现的组排在该岗位最后
+    # 分组在板块内的先后：已有的组（含之前移除过的）沿用原序号，这次新出现的组排在该板块最后
     rank_of_group: dict[tuple[UUID, GroupKey], int] = {}
     next_rank: dict[UUID, int] = {}
     for link in [*active.values(), *removed.values()]:
-        scoped = (link.position_id, group_key(link))
+        scoped = (link.section_id, group_key(link))
         rank_of_group[scoped] = min(
             rank_of_group.get(scoped, link.group_order), link.group_order
         )
-        next_rank[link.position_id] = (
-            max(next_rank.get(link.position_id, -1), link.group_order) + 1
+        next_rank[link.section_id] = (
+            max(next_rank.get(link.section_id, -1), link.group_order) + 1
         )
 
-    pending: list[tuple[SopPositionItem, CatalogKey]] = []
+    pending: list[tuple[SopSectionItem, CatalogKey]] = []
     for key, entries in groups.items():
-        position = positions[key.position_name]
+        section = sections[key.position_name]
         subject, variant = key.subject or None, key.variant or None
-        scoped = (position.id, (subject, variant, "" if subject else SOURCE_UPLOAD))
+        scoped = (section.id, (subject, variant, "" if subject else SOURCE_UPLOAD))
         if scoped not in rank_of_group:
-            rank_of_group[scoped] = next_rank.get(position.id, 0)
-            next_rank[position.id] = rank_of_group[scoped] + 1
+            rank_of_group[scoped] = next_rank.get(section.id, 0)
+            next_rank[section.id] = rank_of_group[scoped] + 1
         group_order = rank_of_group[scoped]
         # 这一组里上次上传带入的关联：重新上传只在它们之间比对，手工添加的不动
         previous = [
             link
             for link in active.values()
-            if link.position_id == position.id
+            if link.section_id == section.id
             and link.source == SOURCE_UPLOAD
             and (link.subject, link.variant) == (subject, variant)
         ]
@@ -193,7 +195,7 @@ async def _link_groups(
         for order, (entry, filename) in enumerate(entries):
             document = documents[entry.sop_number]
             fresh_ids.add(document.id)
-            item_key = (position.id, document.id, subject, variant)
+            item_key = (section.id, document.id, subject, variant)
             linked = active.get(item_key)
             if linked is not None:
                 # 这份目录现在带入了它：之前是手工加的，也从现在起按上传带入的对待
@@ -205,8 +207,8 @@ async def _link_groups(
             # 之前从这组移除过的关联：恢复原行，不反复堆软删行
             revived = removed.get(item_key)
             if revived is None:
-                revived = SopPositionItem(
-                    position_id=position.id,
+                revived = SopSectionItem(
+                    section_id=section.id,
                     sop_document_id=document.id,
                     subject=subject,
                     variant=variant,
@@ -229,7 +231,7 @@ async def _link_groups(
             (
                 link
                 for link in active.values()
-                if link.position_id == position.id
+                if link.section_id == section.id
                 and (link.subject, link.variant) == (subject, variant)
                 and link.sop_document_id not in fresh_ids
                 and (link.source != SOURCE_UPLOAD or not mark_superseded)
@@ -255,11 +257,11 @@ async def _link_groups(
 async def _resolve_superseded(
     session: AsyncSession,
     hr_scope: HrAccessContext,
-    pending: list[tuple[SopPositionItem, CatalogKey]],
+    pending: list[tuple[SopSectionItem, CatalogKey]],
     groups: dict[CatalogKey, list[tuple[CatalogEntry, str]]],
     result: dict[str, Any],
 ) -> None:
-    """这次没再出现的旧关联：文件没有别的岗位在用 → 过时；还有岗位在用 → 只是从这一组移除。"""
+    """这次没再出现的旧关联：文件没有别的板块在用 → 过时；还有板块在用 → 只是从这一组移除。"""
     documents_by_id: dict[UUID, SopDocument] = {}
     for chunk in chunks([link.sop_document_id for link, _ in pending]):
         query = await session.execute(
@@ -270,10 +272,10 @@ async def _resolve_superseded(
     used_ids: set[UUID] = set()
     for chunk in chunks([link.sop_document_id for link, _ in pending]):
         query = await session.execute(
-            select(SopPositionItem.sop_document_id)
+            select(SopSectionItem.sop_document_id)
             .where(
-                SopPositionItem.sop_document_id.in_(chunk),
-                SopPositionItem.is_deleted.is_(False),
+                SopSectionItem.sop_document_id.in_(chunk),
+                SopSectionItem.is_deleted.is_(False),
             )
             .distinct()
         )
@@ -288,7 +290,7 @@ async def _resolve_superseded(
                 {
                     "sop_number": document.sop_number,
                     "file_name": document.file_name,
-                    "position": key.position_name,
+                    "section": key.position_name,
                     "group": group_label(
                         key.subject or None, key.variant or None, SOURCE_UPLOAD
                     ),
@@ -311,7 +313,7 @@ async def _resolve_superseded(
         result["obsoleted"].append(
             {
                 **entry,
-                "position": key.position_name,
+                "section": key.position_name,
                 "group": group_label(
                     key.subject or None, key.variant or None, SOURCE_UPLOAD
                 ),
@@ -345,14 +347,14 @@ async def import_sop_catalog_files(
         "linked_new": 0,
         "documents_created": 0,
         "documents_updated": 0,
-        "positions_created": [],
+        "sections_created": [],
         "skipped_obsolete": [],
         "obsoleted": [],
         "detached": [],
         "warnings": [],
     }
     # 解析是纯 CPU，放到线程里，免得一次传几十份时卡住事件循环。
-    # 再按「岗位 + 对象 + 后缀」归并：同一组可能来自多份文件（文件名只差个编号的两份）
+    # 再按「板块 + 对象 + 后缀」归并：同一组可能来自多份文件（文件名只差个编号的两份）
     groups: dict[CatalogKey, list[tuple[CatalogEntry, str]]] = {}
     parsed_files = await asyncio.to_thread(_parse_files, files, department)
     for filename, catalog, error in parsed_files:
@@ -385,32 +387,32 @@ async def import_sop_catalog_files(
             del groups[key]
     result["entries"] = sum(len(entries) for entries in groups.values())
 
-    # 岗位：部门下已有的复用，没有的新建
+    # 板块：部门下已有的复用，没有的新建
     query = await session.execute(
-        select(SopPosition).where(
-            SopPosition.department == department,
-            SopPosition.is_deleted.is_(False),
+        select(SopSection).where(
+            SopSection.department == department,
+            SopSection.is_deleted.is_(False),
         )
     )
-    positions = {position.name: position for position in query.scalars().all()}
+    sections = {section.name: section for section in query.scalars().all()}
     order_query = await session.execute(
-        select(SopPosition.sort_order)
-        .where(SopPosition.department == department)
-        .order_by(SopPosition.sort_order.desc())
+        select(SopSection.sort_order)
+        .where(SopSection.department == department)
+        .order_by(SopSection.sort_order.desc())
         .limit(1)
     )
     next_order = (order_query.scalar() or 0) + 10
     for key in groups:
-        if key.position_name in positions:
+        if key.position_name in sections:
             continue
-        positions[key.position_name] = SopPosition(
+        sections[key.position_name] = SopSection(
             department=department,
             name=key.position_name,
             sort_order=next_order,
             created_by=hr_scope.user.id,
         )
-        session.add(positions[key.position_name])
-        result["positions_created"].append(key.position_name)
+        session.add(sections[key.position_name])
+        result["sections_created"].append(key.position_name)
         next_order += 10
     await session.flush()
 
@@ -419,7 +421,7 @@ async def import_sop_catalog_files(
         session,
         hr_scope,
         groups,
-        positions,
+        sections,
         documents,
         result,
         mark_superseded,
@@ -439,7 +441,7 @@ async def import_sop_catalog_files(
             "entries": result["entries"],
             "linked_new": result["linked_new"],
             "documents_created": result["documents_created"],
-            "positions_created": result["positions_created"],
+            "sections_created": result["sections_created"],
             "skipped_obsolete": len(result["skipped_obsolete"]),
             "obsoleted": len(result["obsoleted"]),
             "detached": len(result["detached"]),

@@ -2,8 +2,8 @@
 
 过时库是唯一会让文件离开 SOP 目录的途径：
 - 上传目录文件时，命中的编号直接跳过（sop_directory_import 调 obsolete_numbers）；
-- 手工登记的、或重新上传目录后自动识别出的编号，从 SOP 主数据和所有岗位上剔除，并记进库里；
-- 移出过时库 = 撤销这次剔除：主数据和当初因过时剔除的岗位关联原样恢复。关联行上的
+- 手工登记的、或重新上传目录后自动识别出的编号，从 SOP 主数据和所有板块下剔除，并记进库里；
+- 移出过时库 = 撤销这次剔除：主数据和当初因过时剔除的板块文件关联原样恢复。关联行上的
   removed_reason='obsolete' 就是为此留的记号——手工移除的关联没有这个记号，不会被复活。
 """
 
@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
-from app.modules.hr.models import SopDocument, SopObsoleteDocument, SopPositionItem
+from app.modules.hr.models import SopDocument, SopObsoleteDocument, SopSectionItem
 from app.modules.hr.schemas.sop_directory import SopObsoleteAdd, SopObsoleteRemove
 from app.modules.hr.service.sop_directory import (
     RESOURCE_TYPE,
@@ -70,15 +70,15 @@ async def documents_by_number(
 
 async def _items_for_documents(
     session: AsyncSession, document_ids: Sequence[UUID]
-) -> list[SopPositionItem]:
+) -> list[SopSectionItem]:
     if not document_ids:
         return []
-    items: list[SopPositionItem] = []
+    items: list[SopSectionItem] = []
     for chunk in chunks(document_ids):
         result = await session.execute(
-            select(SopPositionItem).where(
-                SopPositionItem.sop_document_id.in_(chunk),
-                SopPositionItem.is_deleted.is_(False),
+            select(SopSectionItem).where(
+                SopSectionItem.sop_document_id.in_(chunk),
+                SopSectionItem.is_deleted.is_(False),
             )
         )
         items.extend(result.scalars().all())
@@ -101,11 +101,11 @@ async def retire_documents(
     source: str,
     user_id: UUID | None,
 ) -> dict[str, Any]:
-    """把这些编号对应的文件从 SOP 目录和所有岗位上剔除，并登记进过时库。
+    """把这些编号对应的文件从 SOP 目录和所有板块下剔除，并登记进过时库。
 
     目录里找不到的编号也登记（之后上传遇到它照样跳过）。已在库里的不重复登记。
     返回四个清单，给调用方报数和记审计：registered（本次新登记 / 恢复登记的编号）、
-    documents（这次真从目录里剔除的）、missing（目录里本来就没有的）、items（被解除的岗位关联）。
+    documents（这次真从目录里剔除的）、missing（目录里本来就没有的）、items（被解除的板块文件关联）。
     """
     numbers = list(dict.fromkeys(numbers))
     documents = await documents_by_number(session, numbers)
@@ -170,7 +170,7 @@ async def retire_documents(
 async def restore_documents(
     session: AsyncSession, rows: Sequence[SopObsoleteDocument]
 ) -> dict[str, Any]:
-    """撤销剔除：主数据恢复、当初因过时剔除的岗位关联恢复。"""
+    """撤销剔除：主数据恢复、当初因过时剔除的板块文件关联恢复。"""
     numbers = [row.sop_number for row in rows]
     restored_documents = 0
     document_ids: list[UUID] = []
@@ -199,14 +199,14 @@ async def restore_documents(
 
 async def _removed_by_obsolete(
     session: AsyncSession, document_ids: Sequence[UUID]
-) -> list[SopPositionItem]:
-    items: list[SopPositionItem] = []
+) -> list[SopSectionItem]:
+    items: list[SopSectionItem] = []
     for chunk in chunks(document_ids):
         result = await session.execute(
-            select(SopPositionItem).where(
-                SopPositionItem.sop_document_id.in_(chunk),
-                SopPositionItem.is_deleted.is_(True),
-                SopPositionItem.removed_reason == REMOVED_BY_OBSOLETE,
+            select(SopSectionItem).where(
+                SopSectionItem.sop_document_id.in_(chunk),
+                SopSectionItem.is_deleted.is_(True),
+                SopSectionItem.removed_reason == REMOVED_BY_OBSOLETE,
             )
         )
         items.extend(result.scalars().all())
@@ -298,7 +298,7 @@ async def add_sop_obsolete(
     hr_scope: HrAccessContext,
     payload: SopObsoleteAdd,
 ) -> dict[str, Any]:
-    """手工登记过时编号：登记的同时从 SOP 目录和所有岗位上剔除。"""
+    """手工登记过时编号：登记的同时从 SOP 目录和所有板块下剔除。"""
     numbers: list[str] = []
     errors: list[str] = []
     for raw in payload.numbers:
@@ -357,7 +357,7 @@ async def remove_sop_obsolete(
     hr_scope: HrAccessContext,
     payload: SopObsoleteRemove,
 ) -> dict[str, Any]:
-    """移出过时库 = 撤销剔除：主数据、当初因过时剔除的岗位关联原样恢复。"""
+    """移出过时库 = 撤销剔除：主数据、当初因过时剔除的板块文件关联原样恢复。"""
     rows = (
         (
             await session.execute(

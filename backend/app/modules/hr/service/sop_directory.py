@@ -1,12 +1,14 @@
-"""SOP 目录（重制）：岗位管理目录、SOP 主数据的查询与手工维护。
+"""SOP 目录（重制）：文件板块、岗位目录、SOP 主数据的查询与手工维护。
 
-- 岗位管理目录：培训管理员按部门维护岗位，给岗位增删要培训的文件。文件只能从 SOP 主数据里挑，
-  不能在岗位上新建或改写；
+- 文件板块：QA 文件目录的收纳单位（管理制度、物料检验…），上传目录文件自动建，培训管理员可以
+  改名 / 删除、手工增删板块下的文件。文件只能从 SOP 主数据里挑，不能在板块下新建或改写；
+- 岗位目录：检验员这类真岗位，勾选若干板块。岗位的培训文件清单 = 所挂板块文件的并集（同一份
+  文件只出现一次）；板块文件变了，岗位清单跟着变；
 - SOP 主数据：一个编号一行，只由上传目录文件写入，页面上不提供删除——想让一份文件从目录里消失，
   走过时文件库。
 
 过时文件库、导入分别在 sop_directory_obsolete.py / sop_directory_import.py。
-数据范围：范围受限的用户只能看到、操作授权部门下的岗位和文件。
+数据范围：范围受限的用户只能看到、操作授权部门下的板块、岗位和文件。
 """
 
 from collections.abc import Sequence
@@ -18,11 +20,20 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
-from app.modules.hr.models import SopDocument, SopPosition, SopPositionItem
+from app.modules.hr.models import (
+    SopDocument,
+    SopPosition,
+    SopPositionSection,
+    SopSection,
+    SopSectionItem,
+)
 from app.modules.hr.schemas.sop_directory import (
     SopPositionCreate,
-    SopPositionItemsAdd,
     SopPositionRename,
+    SopPositionSectionsSet,
+    SopSectionCreate,
+    SopSectionItemsAdd,
+    SopSectionRename,
 )
 from app.modules.hr.service.sop_directory_parser import normalize_directory_name
 from app.modules.hr.service.training_department_order import (
@@ -60,18 +71,18 @@ def keyword_filter(keyword: str | None, *columns: Any) -> list[Any]:
 async def document_scope_conditions(
     session: AsyncSession, hr_scope: HrAccessContext
 ) -> list[Any]:
-    """受限用户看得到、引用得到的文件：授权部门的，加上挂在这几个部门的岗位下的（含已移除的关联）。
+    """受限用户看得到、引用得到的文件：授权部门的，加上挂在这几个部门的板块下的（含已移除的关联）。
 
     同一份文件常出现在几个部门的目录里（QC 的检验规程也列在生产部门的目录中），主数据归第一个
-    上传它的部门。只按主数据的部门卡的话，培训管理员把这类文件从岗位上移除后就再也加不回来。
+    上传它的部门。只按主数据的部门卡的话，培训管理员把这类文件从板块里移除后就再也加不回来。
     """
     scoped = visible_departments(hr_scope)
     if scoped is None:
         return []
     linked = (
-        select(SopPositionItem.sop_document_id)
-        .join(SopPosition, SopPosition.id == SopPositionItem.position_id)
-        .where(SopPosition.department.in_(scoped), SopPosition.is_deleted.is_(False))
+        select(SopSectionItem.sop_document_id)
+        .join(SopSection, SopSection.id == SopSectionItem.section_id)
+        .where(SopSection.department.in_(scoped), SopSection.is_deleted.is_(False))
     )
     return [or_(SopDocument.department.in_(scoped), SopDocument.id.in_(linked))]
 
@@ -82,11 +93,11 @@ async def document_scope_conditions(
 async def list_sop_directory_departments(
     session: AsyncSession, hr_scope: HrAccessContext
 ) -> list[str]:
-    """目录里出现过的部门（岗位 ∪ 文件），按培训系统的部门顺序排。"""
+    """目录里出现过的部门（板块 ∪ 文件），按培训系统的部门顺序排。"""
     scoped = visible_departments(hr_scope)
     names: set[str] = set()
     for model, column in (
-        (SopPosition, SopPosition.department),
+        (SopSection, SopSection.department),
         (SopDocument, SopDocument.department),
     ):
         stmt = (
@@ -100,11 +111,11 @@ async def list_sop_directory_departments(
     return sort_training_departments(names)
 
 
-# ── 岗位 ──
+# ── 文件板块 ──
 
 
-def _position_dict(
-    row: SopPosition, item_count: int = 0, group_count: int = 0
+def _section_dict(
+    row: SopSection, item_count: int = 0, group_count: int = 0
 ) -> dict[str, Any]:
     return {
         "id": str(row.id),
@@ -116,7 +127,7 @@ def _position_dict(
 
 
 def group_label(subject: str | None, variant: str | None, source: str) -> str:
-    """岗位下一组文件的名字：对象（后缀）；没写对象时按来源区分。"""
+    """板块下一组文件的名字：对象（后缀）；没写对象时按来源区分。"""
     if subject:
         return f"{subject}（{variant}）" if variant else subject
     return MANUAL_LABEL if source == SOURCE_MANUAL else NO_SUBJECT_LABEL
@@ -126,176 +137,184 @@ def group_label(subject: str | None, variant: str | None, source: str) -> str:
 GroupKey = tuple[str | None, str | None, str]
 
 
-def group_key(item: SopPositionItem) -> GroupKey:
+def group_key(item: SopSectionItem) -> GroupKey:
     """有适用对象时只看「对象 + 后缀」（手工加的并进同一组）；没对象时按来源区分——
     上传带入的叫「未分对象」，手工添加的叫「手工添加」。"""
     return (item.subject, item.variant, item.source if not item.subject else "")
 
 
 async def _group_counts(
-    session: AsyncSession, position_ids: Sequence[UUID]
+    session: AsyncSession, section_ids: Sequence[UUID]
 ) -> dict[UUID, tuple[int, int]]:
-    """每个岗位下的文件数、分组数（分组口径见 group_key）。"""
-    if not position_ids:
+    """每个板块下的文件数、分组数（分组口径见 group_key）。"""
+    if not section_ids:
         return {}
     rows = await session.execute(
         select(
-            SopPositionItem.position_id,
-            SopPositionItem.subject,
-            SopPositionItem.variant,
-            SopPositionItem.source,
+            SopSectionItem.section_id,
+            SopSectionItem.subject,
+            SopSectionItem.variant,
+            SopSectionItem.source,
         )
         .where(
-            SopPositionItem.position_id.in_(position_ids),
-            SopPositionItem.is_deleted.is_(False),
+            SopSectionItem.section_id.in_(section_ids),
+            SopSectionItem.is_deleted.is_(False),
         )
-        .order_by(SopPositionItem.id)
+        .order_by(SopSectionItem.id)
     )
     counts: dict[UUID, list[Any]] = {}
-    for position_id, subject, variant, source in rows.all():
-        entry = counts.setdefault(position_id, [0, set()])
+    for section_id, subject, variant, source in rows.all():
+        entry = counts.setdefault(section_id, [0, set()])
         entry[0] += 1
         entry[1].add((subject, variant, source if not subject else ""))
-    return {pid: (entry[0], len(entry[1])) for pid, entry in counts.items()}
+    return {sid: (entry[0], len(entry[1])) for sid, entry in counts.items()}
 
 
-async def list_sop_positions(
+async def list_sop_sections(
     session: AsyncSession,
     hr_scope: HrAccessContext,
     department: str | None = None,
     keyword: str | None = None,
 ) -> list[dict[str, Any]]:
-    """岗位列表（带文件数、分组数）。全部部门视图下先按培训系统的部门顺序、部门内再按岗位先后。"""
-    stmt = select(SopPosition).where(SopPosition.is_deleted.is_(False))
+    """板块列表（带文件数、分组数）。全部部门视图下先按培训系统的部门顺序、部门内再按板块先后。"""
+    stmt = select(SopSection).where(SopSection.is_deleted.is_(False))
     scoped = visible_departments(hr_scope)
     if scoped is not None:
-        stmt = stmt.where(SopPosition.department.in_(scoped))
+        stmt = stmt.where(SopSection.department.in_(scoped))
     if department:
-        stmt = stmt.where(SopPosition.department == department)
-    for condition in keyword_filter(keyword, SopPosition.name):
+        stmt = stmt.where(SopSection.department == department)
+    for condition in keyword_filter(keyword, SopSection.name):
         stmt = stmt.where(condition)
     rows = list(
         (
             await session.execute(
-                stmt.order_by(SopPosition.sort_order, SopPosition.name, SopPosition.id)
+                stmt.order_by(SopSection.sort_order, SopSection.name, SopSection.id)
             )
         )
         .scalars()
         .all()
     )
     if not department:
-        # 稳定排序：部门内保持上面查出来的岗位先后
+        # 稳定排序：部门内保持上面查出来的板块先后
         rows = sort_by_training_department(rows, key=lambda row: row.department)
     counts = await _group_counts(session, [row.id for row in rows])
-    return [_position_dict(row, *counts.get(row.id, (0, 0))) for row in rows]
+    return [_section_dict(row, *counts.get(row.id, (0, 0))) for row in rows]
 
 
-async def _get_position(session: AsyncSession, position_id: UUID) -> SopPosition:
+async def _get_section(session: AsyncSession, section_id: UUID) -> SopSection:
     row = (
         await session.execute(
-            select(SopPosition).where(
-                SopPosition.id == position_id, SopPosition.is_deleted.is_(False)
+            select(SopSection).where(
+                SopSection.id == section_id, SopSection.is_deleted.is_(False)
             )
         )
     ).scalar_one_or_none()
     if row is None:
-        raise HTTPException(404, "岗位不存在或已删除")
+        raise HTTPException(404, "板块不存在或已删除")
     return row
 
 
-async def _ensure_unique_name(
+async def _ensure_unique_section_name(
     session: AsyncSession, department: str, name: str, exclude: UUID | None = None
 ) -> None:
-    stmt = select(SopPosition.id).where(
-        SopPosition.department == department,
-        SopPosition.name == name,
-        SopPosition.is_deleted.is_(False),
+    stmt = select(SopSection.id).where(
+        SopSection.department == department,
+        SopSection.name == name,
+        SopSection.is_deleted.is_(False),
     )
     if exclude is not None:
-        stmt = stmt.where(SopPosition.id != exclude)
+        stmt = stmt.where(SopSection.id != exclude)
     if (await session.execute(stmt.limit(1))).first() is not None:
-        raise HTTPException(409, f"「{department}」下已经有名为「{name}」的岗位")
+        raise HTTPException(409, f"「{department}」下已经有名为「{name}」的板块")
 
 
-async def create_sop_position(
+async def create_sop_section(
     session: AsyncSession,
     hr_scope: HrAccessContext,
-    payload: SopPositionCreate,
+    payload: SopSectionCreate,
 ) -> dict[str, Any]:
-    """新增一个空岗位；之后再把文件加进来。"""
+    """新增一个空板块；之后再把文件加进来。"""
     department, name = (
         payload.department.strip(),
         normalize_directory_name(payload.name),
     )
     if not name:
-        raise HTTPException(400, "岗位名称不能为空")
+        raise HTTPException(400, "板块名称不能为空")
     hr_scope.ensure_dept_writable([department])
-    await _ensure_unique_name(session, department, name)
+    await _ensure_unique_section_name(session, department, name)
     last = (
         await session.execute(
-            select(func.max(SopPosition.sort_order)).where(
-                SopPosition.department == department
+            select(func.max(SopSection.sort_order)).where(
+                SopSection.department == department
             )
         )
     ).scalar()
-    position = SopPosition(
+    section = SopSection(
         department=department,
         name=name,
         sort_order=(last or 0) + 10,
         created_by=hr_scope.user.id,
     )
-    session.add(position)
+    session.add(section)
     await session.flush()
-    return _position_dict(position)
+    return _section_dict(section)
 
 
-async def rename_sop_position(
+async def rename_sop_section(
     session: AsyncSession,
     hr_scope: HrAccessContext,
-    position_id: UUID,
-    payload: SopPositionRename,
+    section_id: UUID,
+    payload: SopSectionRename,
 ) -> dict[str, Any]:
-    """岗位改名（文件关联不变）。"""
+    """板块改名（文件关联不变）。"""
     name = normalize_directory_name(payload.name)
     if not name:
-        raise HTTPException(400, "岗位名称不能为空")
-    position = await _get_position(session, position_id)
-    hr_scope.ensure_dept_writable([position.department])
-    await _ensure_unique_name(session, position.department, name, exclude=position.id)
-    position.name = name
+        raise HTTPException(400, "板块名称不能为空")
+    section = await _get_section(session, section_id)
+    hr_scope.ensure_dept_writable([section.department])
+    await _ensure_unique_section_name(session, section.department, name, exclude=section.id)
+    section.name = name
     await session.flush()
     # UPDATE 后 updated_at 不回填到内存对象，按规矩重新查一次再返回
-    row = await _get_position(session, position_id)
+    row = await _get_section(session, section_id)
     counts = await _group_counts(session, [row.id])
-    return _position_dict(row, *counts.get(row.id, (0, 0)))
+    return _section_dict(row, *counts.get(row.id, (0, 0)))
 
 
-async def delete_sop_position(
-    session: AsyncSession, hr_scope: HrAccessContext, position_id: UUID
+async def delete_sop_section(
+    session: AsyncSession, hr_scope: HrAccessContext, section_id: UUID
 ) -> dict[str, Any]:
-    """删除岗位：连同它下面的文件关联一起软删。SOP 主数据不受影响。"""
-    position = await _get_position(session, position_id)
-    hr_scope.ensure_dept_writable([position.department])
-    counts = await _group_counts(session, [position.id])
+    """删除板块：连同它下面的文件关联一起软删。SOP 主数据不受影响；挂它的岗位文件清单会随之变短。"""
+    section = await _get_section(session, section_id)
+    hr_scope.ensure_dept_writable([section.department])
+    counts = await _group_counts(session, [section.id])
     await session.execute(
-        update(SopPositionItem)
+        update(SopSectionItem)
         .where(
-            SopPositionItem.position_id == position.id,
-            SopPositionItem.is_deleted.is_(False),
+            SopSectionItem.section_id == section.id,
+            SopSectionItem.is_deleted.is_(False),
         )
         .values(is_deleted=True, removed_reason=None)
     )
-    position.is_deleted = True
+    await session.execute(
+        update(SopPositionSection)
+        .where(
+            SopPositionSection.section_id == section.id,
+            SopPositionSection.is_deleted.is_(False),
+        )
+        .values(is_deleted=True)
+    )
+    section.is_deleted = True
     await session.flush()
     summary = {
-        "id": str(position.id),
-        "department": position.department,
-        "name": position.name,
-        "removed_items": counts.get(position.id, (0, 0))[0],
+        "id": str(section.id),
+        "department": section.department,
+        "name": section.name,
+        "removed_items": counts.get(section.id, (0, 0))[0],
     }
     await record_audit_log(
         session,
-        action="hr.sop_directory.position.delete",
+        action="hr.sop_directory.section.delete",
         user=hr_scope.user,
         resource_type=RESOURCE_TYPE,
         extra=summary,
@@ -303,10 +322,10 @@ async def delete_sop_position(
     return summary
 
 
-# ── 岗位下的文件 ──
+# ── 板块下的文件 ──
 
 
-def _item_dict(item: SopPositionItem, document: SopDocument) -> dict[str, Any]:
+def _item_dict(item: SopSectionItem, document: SopDocument) -> dict[str, Any]:
     return {
         "id": str(item.id),
         "subject": item.subject,
@@ -327,32 +346,32 @@ def _item_dict(item: SopPositionItem, document: SopDocument) -> dict[str, Any]:
 
 async def _load_items(
     session: AsyncSession,
-    position_id: UUID,
+    section_id: UUID,
     *,
     only_active: bool = True,
-) -> list[tuple[SopPositionItem, SopDocument]]:
-    """岗位下的文件关联（连同文件主数据）：先按分组的先后，再按组内顺序。"""
+) -> list[tuple[SopSectionItem, SopDocument]]:
+    """板块下的文件关联（连同文件主数据）：先按分组的先后，再按组内顺序。"""
     stmt = (
-        select(SopPositionItem, SopDocument)
-        .join(SopDocument, SopDocument.id == SopPositionItem.sop_document_id)
-        .where(SopPositionItem.position_id == position_id)
+        select(SopSectionItem, SopDocument)
+        .join(SopDocument, SopDocument.id == SopSectionItem.sop_document_id)
+        .where(SopSectionItem.section_id == section_id)
     )
     if only_active:
         stmt = stmt.where(
-            SopPositionItem.is_deleted.is_(False), SopDocument.is_deleted.is_(False)
+            SopSectionItem.is_deleted.is_(False), SopDocument.is_deleted.is_(False)
         )
     # 排序都落在存下来的序号上：同一事务写入的行 created_at 相同、id 是随机的，靠它们排不出稳定顺序
     stmt = stmt.order_by(
-        SopPositionItem.group_order,
-        SopPositionItem.sort_order,
-        SopPositionItem.created_at,
-        SopPositionItem.id,
+        SopSectionItem.group_order,
+        SopSectionItem.sort_order,
+        SopSectionItem.created_at,
+        SopSectionItem.id,
     )
     return [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
 
 
 def _build_groups(
-    rows: Sequence[tuple[SopPositionItem, SopDocument]],
+    rows: Sequence[tuple[SopSectionItem, SopDocument]],
 ) -> list[dict[str, Any]]:
     """按分组（group_key）归拢，保持先后顺序。"""
     groups: dict[GroupKey, dict[str, Any]] = {}
@@ -375,33 +394,33 @@ def _build_groups(
     return list(groups.values())
 
 
-async def get_sop_position_detail(
+async def get_sop_section_detail(
     session: AsyncSession,
     hr_scope: HrAccessContext,
-    position_id: UUID,
+    section_id: UUID,
 ) -> dict[str, Any]:
-    """岗位详情：岗位本身 + 分好组的文件。"""
-    position = await _get_position(session, position_id)
-    hr_scope.ensure_can_access_department(position.department)
-    rows = await _load_items(session, position.id)
+    """板块详情：板块本身 + 分好组的文件。"""
+    section = await _get_section(session, section_id)
+    hr_scope.ensure_can_access_department(section.department)
+    rows = await _load_items(session, section.id)
     return {
-        "position": _position_dict(position, len(rows), len(_build_groups(rows))),
+        "section": _section_dict(section, len(rows), len(_build_groups(rows))),
         "groups": _build_groups(rows),
     }
 
 
-async def add_sop_position_items(
+async def add_sop_section_items(
     session: AsyncSession,
     hr_scope: HrAccessContext,
-    position_id: UUID,
-    payload: SopPositionItemsAdd,
+    section_id: UUID,
+    payload: SopSectionItemsAdd,
 ) -> dict[str, Any]:
-    """把 SOP 目录里已有的文件加到岗位上。已在岗位下（同一组）的不重复加。
+    """把 SOP 目录里已有的文件加到板块下。已在板块下（同一组）的不重复加。
 
-    加进已有的分组就排在那组的最后；是一个新的适用对象（或没写对象的手工组），就在岗位下新开一组、排在最后。
+    加进已有的分组就排在那组的最后；是一个新的适用对象（或没写对象的手工组），就在板块下新开一组、排在最后。
     """
-    position = await _get_position(session, position_id)
-    hr_scope.ensure_dept_writable([position.department])
+    section = await _get_section(session, section_id)
+    hr_scope.ensure_dept_writable([section.department])
     subject = (payload.subject or "").strip() or None
     variant = (payload.variant or "").strip() or None
     target_key = (subject, variant, SOURCE_MANUAL if not subject else "")
@@ -437,10 +456,10 @@ async def add_sop_position_items(
         if any(row.id not in visible_ids for row in documents):
             raise HTTPException(
                 403,
-                "数据范围限制：所选文件属于其它部门、也没在本部门的岗位下使用，无权引用",
+                "数据范围限制：所选文件属于其它部门、也没在本部门的板块下使用，无权引用",
             )
 
-    history = await _load_items(session, position.id, only_active=False)
+    history = await _load_items(session, section.id, only_active=False)
     active_keys = {
         (item.sop_document_id, item.subject, item.variant)
         for item, _ in history
@@ -452,7 +471,7 @@ async def add_sop_position_items(
         for item, _ in history
         if item.is_deleted
     }
-    # 分组排序：加进已有的组沿用它的序号，新组排在这个岗位的最后
+    # 分组排序：加进已有的组沿用它的序号，新组排在这个板块的最后
     group_order = next(
         (item.group_order for item, _ in history if group_key(item) == target_key),
         max((item.group_order for item, _ in history), default=-1) + 1,
@@ -476,8 +495,8 @@ async def add_sop_position_items(
             revived.group_order = group_order
         else:
             base_order += 1
-            revived = SopPositionItem(
-                position_id=position.id,
+            revived = SopSectionItem(
+                section_id=section.id,
                 sop_document_id=document.id,
                 subject=subject,
                 variant=variant,
@@ -489,32 +508,32 @@ async def add_sop_position_items(
             session.add(revived)
         added += 1
     await session.flush()
-    rows = await _load_items(session, position.id)
+    rows = await _load_items(session, section.id)
     return {
         "added": added,
         "existed": existed,
         "detail": {
-            "position": _position_dict(position, len(rows), len(_build_groups(rows))),
+            "section": _section_dict(section, len(rows), len(_build_groups(rows))),
             "groups": _build_groups(rows),
         },
     }
 
 
-async def remove_sop_position_item(
+async def remove_sop_section_item(
     session: AsyncSession,
     hr_scope: HrAccessContext,
-    position_id: UUID,
+    section_id: UUID,
     item_id: UUID,
 ) -> dict[str, Any]:
-    """从岗位上移除一份文件。只解除关联，SOP 主数据里还在，别的岗位照常引用。"""
-    position = await _get_position(session, position_id)
-    hr_scope.ensure_dept_writable([position.department])
+    """从板块里移除一份文件。只解除关联，SOP 主数据里还在，别的板块照常引用。"""
+    section = await _get_section(session, section_id)
+    hr_scope.ensure_dept_writable([section.department])
     item = (
         await session.execute(
-            select(SopPositionItem).where(
-                SopPositionItem.id == item_id,
-                SopPositionItem.position_id == position.id,
-                SopPositionItem.is_deleted.is_(False),
+            select(SopSectionItem).where(
+                SopSectionItem.id == item_id,
+                SopSectionItem.section_id == section.id,
+                SopSectionItem.is_deleted.is_(False),
             )
         )
     ).scalar_one_or_none()
@@ -537,6 +556,350 @@ async def remove_sop_position_item(
     }
 
 
+# ── 岗位目录 ──
+
+
+def _position_dict(
+    row: SopPosition, section_count: int = 0, file_count: int = 0
+) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "department": row.department,
+        "name": row.name,
+        "section_count": section_count,
+        "file_count": file_count,
+    }
+
+
+async def _position_link_counts(
+    session: AsyncSession, position_ids: Sequence[UUID]
+) -> dict[UUID, tuple[int, int]]:
+    """每个岗位挂的板块数、文件数（所挂板块下有效文件的并集，同一份文件只算一次）。"""
+    if not position_ids:
+        return {}
+    rows = await session.execute(
+        select(
+            SopPositionSection.position_id,
+            func.count(func.distinct(SopPositionSection.section_id)),
+            func.count(func.distinct(SopSectionItem.sop_document_id)),
+        )
+        .join(
+            SopSectionItem,
+            (SopSectionItem.section_id == SopPositionSection.section_id)
+            & SopSectionItem.is_deleted.is_(False),
+        )
+        .where(
+            SopPositionSection.position_id.in_(position_ids),
+            SopPositionSection.is_deleted.is_(False),
+        )
+        .group_by(SopPositionSection.position_id)
+    )
+    return {
+        row[0]: (int(row[1] or 0), int(row[2] or 0)) for row in rows.all()
+    }
+
+
+async def list_sop_positions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    department: str | None = None,
+    keyword: str | None = None,
+) -> list[dict[str, Any]]:
+    """岗位列表（带板块数、文件数）。全部部门视图下先按培训系统的部门顺序、部门内再按岗位先后。"""
+    stmt = select(SopPosition).where(SopPosition.is_deleted.is_(False))
+    scoped = visible_departments(hr_scope)
+    if scoped is not None:
+        stmt = stmt.where(SopPosition.department.in_(scoped))
+    if department:
+        stmt = stmt.where(SopPosition.department == department)
+    for condition in keyword_filter(keyword, SopPosition.name):
+        stmt = stmt.where(condition)
+    rows = list(
+        (
+            await session.execute(
+                stmt.order_by(SopPosition.sort_order, SopPosition.name, SopPosition.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not department:
+        rows = sort_by_training_department(rows, key=lambda row: row.department)
+    counts = await _position_link_counts(session, [row.id for row in rows])
+    return [_position_dict(row, *counts.get(row.id, (0, 0))) for row in rows]
+
+
+async def _get_position(session: AsyncSession, position_id: UUID) -> SopPosition:
+    row = (
+        await session.execute(
+            select(SopPosition).where(
+                SopPosition.id == position_id, SopPosition.is_deleted.is_(False)
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(404, "岗位不存在或已删除")
+    return row
+
+
+async def _ensure_unique_position_name(
+    session: AsyncSession, department: str, name: str, exclude: UUID | None = None
+) -> None:
+    stmt = select(SopPosition.id).where(
+        SopPosition.department == department,
+        SopPosition.name == name,
+        SopPosition.is_deleted.is_(False),
+    )
+    if exclude is not None:
+        stmt = stmt.where(SopPosition.id != exclude)
+    if (await session.execute(stmt.limit(1))).first() is not None:
+        raise HTTPException(409, f"「{department}」下已经有名为「{name}」的岗位")
+
+
+async def create_sop_position(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    payload: SopPositionCreate,
+) -> dict[str, Any]:
+    """新增一个空岗位；之后勾选板块把文件带进来。"""
+    department, name = (
+        payload.department.strip(),
+        normalize_directory_name(payload.name),
+    )
+    if not name:
+        raise HTTPException(400, "岗位名称不能为空")
+    hr_scope.ensure_dept_writable([department])
+    await _ensure_unique_position_name(session, department, name)
+    last = (
+        await session.execute(
+            select(func.max(SopPosition.sort_order)).where(
+                SopPosition.department == department
+            )
+        )
+    ).scalar()
+    position = SopPosition(
+        department=department,
+        name=name,
+        sort_order=(last or 0) + 10,
+        created_by=hr_scope.user.id,
+    )
+    session.add(position)
+    await session.flush()
+    return _position_dict(position)
+
+
+async def rename_sop_position(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    position_id: UUID,
+    payload: SopPositionRename,
+) -> dict[str, Any]:
+    """岗位改名（板块关联不变）。"""
+    name = normalize_directory_name(payload.name)
+    if not name:
+        raise HTTPException(400, "岗位名称不能为空")
+    position = await _get_position(session, position_id)
+    hr_scope.ensure_dept_writable([position.department])
+    await _ensure_unique_position_name(session, position.department, name, exclude=position.id)
+    position.name = name
+    await session.flush()
+    # UPDATE 后 updated_at 不回填到内存对象，按规矩重新查一次再返回
+    row = await _get_position(session, position_id)
+    counts = await _position_link_counts(session, [row.id])
+    return _position_dict(row, *counts.get(row.id, (0, 0)))
+
+
+async def delete_sop_position(
+    session: AsyncSession, hr_scope: HrAccessContext, position_id: UUID
+) -> dict[str, Any]:
+    """删除岗位：连同它勾选的板块关联一起软删。板块、板块下的文件和其它岗位不受影响。"""
+    position = await _get_position(session, position_id)
+    hr_scope.ensure_dept_writable([position.department])
+    counts = await _position_link_counts(session, [position.id])
+    await session.execute(
+        update(SopPositionSection)
+        .where(
+            SopPositionSection.position_id == position.id,
+            SopPositionSection.is_deleted.is_(False),
+        )
+        .values(is_deleted=True)
+    )
+    position.is_deleted = True
+    await session.flush()
+    summary = {
+        "id": str(position.id),
+        "department": position.department,
+        "name": position.name,
+        "removed_sections": counts.get(position.id, (0, 0))[0],
+    }
+    await record_audit_log(
+        session,
+        action="hr.sop_directory.position.delete",
+        user=hr_scope.user,
+        resource_type=RESOURCE_TYPE,
+        extra=summary,
+    )
+    return summary
+
+
+async def _load_position_links(
+    session: AsyncSession, position_id: UUID
+) -> list[tuple[SopPositionSection, SopSection]]:
+    """岗位挂的板块，按勾选先后排。"""
+    rows = await session.execute(
+        select(SopPositionSection, SopSection)
+        .join(SopSection, SopSection.id == SopPositionSection.section_id)
+        .where(
+            SopPositionSection.position_id == position_id,
+            SopPositionSection.is_deleted.is_(False),
+            SopSection.is_deleted.is_(False),
+        )
+        .order_by(
+            SopPositionSection.sort_order,
+            SopPositionSection.created_at,
+            SopPositionSection.id,
+        )
+    )
+    return [(row[0], row[1]) for row in rows.all()]
+
+
+async def _position_detail(
+    session: AsyncSession, position: SopPosition
+) -> dict[str, Any]:
+    """岗位详情（不含权限判断）：挂的板块 + 文件清单（板块并集，同一份文件只出现一次）。"""
+    links = await _load_position_links(session, position.id)
+    section_ids = [section.id for _, section in links]
+    items_by_section: dict[UUID, list[tuple[SopSectionItem, SopDocument]]] = {}
+    if section_ids:
+        rows = await session.execute(
+            select(SopSectionItem, SopDocument)
+            .join(SopDocument, SopDocument.id == SopSectionItem.sop_document_id)
+            .where(
+                SopSectionItem.section_id.in_(section_ids),
+                SopSectionItem.is_deleted.is_(False),
+                SopDocument.is_deleted.is_(False),
+            )
+            .order_by(
+                SopSectionItem.section_id,
+                SopSectionItem.group_order,
+                SopSectionItem.sort_order,
+                SopSectionItem.created_at,
+                SopSectionItem.id,
+            )
+        )
+        for item, document in rows.all():
+            items_by_section.setdefault(item.section_id, []).append((item, document))
+
+    sections: list[dict[str, Any]] = []
+    groups: list[dict[str, Any]] = []
+    seen_documents: set[UUID] = set()
+    for link, section in links:
+        section_rows = items_by_section.get(section.id, [])
+        sections.append(
+            {
+                "id": str(section.id),
+                "name": section.name,
+                "file_count": len(section_rows),
+            }
+        )
+        for group in _build_groups(section_rows):
+            fresh = [item for item in group["items"] if item["sop_document_id"] not in seen_documents]
+            if not fresh:
+                continue
+            for item in fresh:
+                seen_documents.add(item["sop_document_id"])
+            groups.append(
+                {
+                    "section_id": str(section.id),
+                    "section_name": section.name,
+                    "subject": group["subject"],
+                    "variant": group["variant"],
+                    "label": group["label"],
+                    "source": group["source"],
+                    "items": fresh,
+                }
+            )
+    file_count = len(seen_documents)
+    return {
+        "position": _position_dict(position, len(links), file_count),
+        "sections": sections,
+        "groups": groups,
+    }
+
+
+async def get_sop_position_detail(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    position_id: UUID,
+) -> dict[str, Any]:
+    """岗位详情：岗位本身 + 挂的板块 + 文件清单（板块并集）。"""
+    position = await _get_position(session, position_id)
+    hr_scope.ensure_can_access_department(position.department)
+    return await _position_detail(session, position)
+
+
+async def set_sop_position_sections(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    position_id: UUID,
+    payload: SopPositionSectionsSet,
+) -> dict[str, Any]:
+    """整体保存岗位勾选的板块（全量替换，界面是勾选列表）。
+
+    口径：岗位只挂同部门的板块——板块的文件跟着 QA 的目录走，跨部门挂会把别的部门上传时
+    重新整理的文件也带进本部门岗位的清单里，先不放开。
+    """
+    position = await _get_position(session, position_id)
+    hr_scope.ensure_dept_writable([position.department])
+    wanted = list(dict.fromkeys(payload.section_ids))
+    sections_by_id: dict[UUID, SopSection] = {}
+    if wanted:
+        rows = (
+            (
+                await session.execute(
+                    select(SopSection).where(
+                        SopSection.id.in_(wanted), SopSection.is_deleted.is_(False)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        sections_by_id = {row.id: row for row in rows}
+        missing = [str(sid) for sid in wanted if sid not in sections_by_id]
+        if missing:
+            raise HTTPException(400, "有板块已被删除或不存在，请刷新后重试")
+        outside = sorted(
+            {row.department for row in sections_by_id.values() if row.department != position.department}
+        )
+        if outside:
+            raise HTTPException(
+                400, f"岗位只能勾选同部门的板块（{'、'.join(outside)} 的板块不行）"
+            )
+
+    history = await session.execute(
+        select(SopPositionSection).where(SopPositionSection.position_id == position.id)
+    )
+    existing = {row.section_id: row for row in history.scalars().all()}
+    keep = set(sections_by_id)
+    for section_id, link in existing.items():
+        if section_id not in keep and not link.is_deleted:
+            link.is_deleted = True
+    for order, section_id in enumerate(wanted):
+        new_link = existing.get(section_id)
+        if new_link is None:
+            new_link = SopPositionSection(
+                position_id=position.id,
+                section_id=section_id,
+                created_by=hr_scope.user.id,
+            )
+            session.add(new_link)
+        new_link.is_deleted = False
+        new_link.sort_order = order
+    await session.flush()
+    return await _position_detail(session, position)
+
+
 # ── SOP 主数据 ──
 
 
@@ -551,14 +914,14 @@ async def list_sop_documents(
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[dict[str, Any]], int]:
-    """SOP 主数据分页列表，带每个编号被多少个岗位引用。
+    """SOP 主数据分页列表，带每个编号被多少个板块引用。
 
-    linked：True 只看已关联岗位的，False 只看还没关联任何岗位的，None 不限。
+    linked：True 只看已关联板块的，False 只看还没关联任何板块的，None 不限。
     """
     active_items = (
-        select(SopPositionItem.sop_document_id, func.count().label("n"))
-        .where(SopPositionItem.is_deleted.is_(False))
-        .group_by(SopPositionItem.sop_document_id)
+        select(SopSectionItem.sop_document_id, func.count().label("n"))
+        .where(SopSectionItem.is_deleted.is_(False))
+        .group_by(SopSectionItem.sop_document_id)
         .subquery()
     )
     count_column = func.coalesce(active_items.c.n, 0)
@@ -611,7 +974,7 @@ async def list_sop_documents(
                 "effective_date": document.effective_date.isoformat()
                 if document.effective_date
                 else None,
-                "position_count": int(linked_count or 0),
+                "section_count": int(linked_count or 0),
             }
         )
     return result, total
