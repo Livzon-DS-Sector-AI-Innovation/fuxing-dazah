@@ -1504,14 +1504,22 @@ export default function TrainingNotificationClient() {
               >
                 导出成绩单
               </Button>
-              <Button
-                type="default"
-                icon={<BookOutlined />}
-                onClick={handleAddToLedger}
-                loading={addingToLedger}
+              {/* 问答考核的台账走考核矩阵「同步到台账」（带考核成绩），通用按钮置灰防重复写 */}
+              <Tooltip
+                title={assessmentMethodWatch === '问答'
+                  ? '问答考核请使用下方考核矩阵的「同步到台账」，台账会带上考核成绩'
+                  : undefined}
               >
-                添加到培训台账
-              </Button>
+                <Button
+                  type="default"
+                  icon={<BookOutlined />}
+                  onClick={handleAddToLedger}
+                  loading={addingToLedger}
+                  disabled={assessmentMethodWatch === '问答'}
+                >
+                  添加到培训台账
+                </Button>
+              </Tooltip>
             </Space>
           </Form.Item>
         </Form>
