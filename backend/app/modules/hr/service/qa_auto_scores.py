@@ -2,7 +2,7 @@
 
 口径与考核矩阵的「随机生成成绩」（qa_assessments.random_qa_scores）一致：
 - 优秀/合格线按满分比例取（缺省 90%/80%，题目分值合计不足 100 时也成立）；
-- 人数分配缺省 优秀 30%、其余全部合格（不产生不合格）；
+- 人数分配缺省 优秀 70%、合格 30%（12-14 用户定：优秀人数恒多于合格人数），不产生不合格；
 - 按每人错题扣分把总分落进对应区间；题目分值较粗落不进区间时取最接近的组合；
 - 优秀档每人的总分必须严格大于合格档每人（12-14 用户要求）：合格档因分值粗
   兜底落到优秀档最低分之上时，无条件压到合格线下方，宁可低于合格线也不同分；
@@ -101,7 +101,7 @@ def build_auto_score_rows(
     trainee_names: list[str] | None,
     assessed_date: date | None = None,
     *,
-    excellent_ratio: float = 0.3,
+    excellent_ratio: float = 0.7,
     pass_ratio: float | None = None,
     excellent_line: int | None = None,
     pass_line: int | None = None,

@@ -103,12 +103,30 @@ export interface FactoryDeptRecord {
   trainers: FactoryLevel2Trainer[]
   training_date: string | null
   trainees: { employee_number: string; name: string }[]
+  /** 该场按分类拉人时选的标签（保存时快照，回显用；null=未按标签/手动名单） */
+  classification_tags: string[] | null
   status: string
   /**
    * 这个部门自己选的考核题目：null=用批次（一级）那套；[] 这个部门明确清空（考题区空白手写/不出试卷）
    */
   assessment_questions: AssessmentQuestion[] | null
   ledgers_written_at: string | null
+}
+
+/** 分场次安排的一行（带 recordId=改已有场，不带=新建） */
+export interface FactoryDeptSessionRowInput {
+  record_id?: string | null
+  session_name?: string | null
+  training_date?: string | null
+  classification_tags?: string[] | null
+}
+
+/** 一个部门的场次整批保存（列表=提交后的全量场次，列表外的已有场次会被删除） */
+export interface FactoryDeptSessionsSyncInput {
+  department: string
+  /** 二级培训师（部门级，套用到提交的全部场次）；须已参加一级培训 */
+  trainers?: { employee_number: string; name: string; role?: string }[]
+  sessions: FactoryDeptSessionRowInput[]
 }
 
 export interface FactoryBatchDetail extends FactoryTrainingBatch {

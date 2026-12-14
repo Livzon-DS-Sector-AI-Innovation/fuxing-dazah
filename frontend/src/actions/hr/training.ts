@@ -710,6 +710,32 @@ export async function createSopTrainingEntry(data: {
   return { message: res.message, data: res.data }
 }
 
+/** 安排场次：同登记一个部门的场次按「日期 + 标签/全量」整批保存（增/改/删），
+ * 保存时按标签/全量把人快照进各场人员；返回该部门刷新后的条目列表 + traineesDropped */
+export async function syncSopEntrySessions(
+  recordId: string,
+  data: {
+    department: string
+    sessions: {
+      entry_id?: string | null
+      session_name?: string | null
+      training_date?: string | null
+      /** 分类标签名列表；非空=按标签快照人员，空=全量人员 */
+      classification?: string[] | null
+    }[]
+  },
+): Promise<{ entries: SopTrainingEntry[]; traineesDropped: number }> {
+  const res = await fetchHrApi<{
+    code: number
+    data: { entries: SopTrainingEntry[]; trainees_dropped?: number }
+  }>(
+    `/hr/sop-training-records/${recordId}/entry-sessions`,
+    { method: 'PUT', body: JSON.stringify(data), errorMessage: '保存培训场次失败' },
+  )
+  revalidatePath('/hr/training/sop-secondary')
+  return { entries: res.data.entries || [], traineesDropped: res.data.trainees_dropped ?? 0 }
+}
+
 /** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */
 export async function deleteSopTrainingEntry(id: string): Promise<{ message: string }> {
   const res = await fetchHrApi<{ code: number; message: string }>(

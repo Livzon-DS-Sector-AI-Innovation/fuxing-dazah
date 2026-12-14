@@ -221,12 +221,23 @@ function PlanDetailView({ planId }: { planId: string }) {
 
   const openCreate = () => {
     setEditingItem(null)
-    createForm.resetFields()
     setCreateOpen(true)
   }
 
   const openEdit = (record: any) => {
     setEditingItem(record)
+    setCreateOpen(true)
+  }
+
+  // 弹窗预填：Form 元素在弹窗里、首次 open 那次提交才挂载，点击回调里对未挂载实例
+  // resetFields/setFieldsValue 会触发 antd「useForm is not connected」告警（2026-12-14），
+  // 挪到 open 之后的 effect 回填。弹窗没配 destroyOnHidden，重开还留着旧值，所以每次
+  // 打开先 reset；编辑（editingItem 非空）再整行带出。
+  useEffect(() => {
+    if (!createOpen) return
+    createForm.resetFields()
+    const record = editingItem
+    if (!record) return
     // 月份/实施日期存量有「2026-03」这类可解析的，也有 Excel 导入的「3月」这类——解析不了就留空让人重选
     const month = record.month && dayjs(record.month).isValid() ? dayjs(record.month) : undefined
     // 培训对象存的是「，」连接的串（Excel 导入可能是逗号/顿号），拆回数组供多选下拉回显
@@ -244,8 +255,9 @@ function PlanDetailView({ planId }: { planId: string }) {
       notes: record.notes || undefined,
       remarks: record.remarks || undefined,
     })
-    setCreateOpen(true)
-  }
+    // editingItem 取打开那一刻的行，刻意不进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createOpen])
 
   const handleOk = async () => {
     const vals = await createForm.validateFields()

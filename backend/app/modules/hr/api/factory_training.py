@@ -31,6 +31,7 @@ from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.schemas.factory_training import (
     BatchMaterialsBody,
     BatchQuestionsBody,
+    DeptSessionsSyncBody,
     FactoryBatchCreateBody,
     FactoryBatchUpdateBody,
     FactoryRecordCreateBody,
@@ -265,6 +266,20 @@ async def update_record(
     名单里已在一级或属于授课人的人被服务端剔除。"""
     data = await svc.update_record(session, hr_scope, batch_id, record_id, payload)
     return success_response(data=data, message="更新成功")
+
+
+@router.put("/batches/{batch_id}/dept-sessions", summary="分场次安排：一个部门的场次按「日期+标签」整批保存")
+async def sync_dept_sessions(
+    batch_id: str,
+    payload: DeptSessionsSyncBody,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+) -> JSONResponse:
+    """分场次安排弹窗一次保存：每行一个场次（日期 + 分类标签 → 保存时按标签快照该场名单）。
+    带 record_id=改已有场、不带=新建；列表里没有的已有场次按「待转训+没写台账+无附件」
+    口径软删，删不动的 422 报出场次名。返回批次详情（带全量 records）+ trainees_dropped。"""
+    data = await svc.sync_dept_sessions(session, hr_scope, batch_id, payload)
+    return success_response(data=data, message="分场次安排已保存")
 
 
 @router.put("/batches/{batch_id}/records/{record_id}/questions", summary="保存这个部门的考核题目")

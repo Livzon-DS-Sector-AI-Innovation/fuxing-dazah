@@ -1,17 +1,17 @@
 'use client'
 
-// SOP 培训二级表：总表「转培训」后，任务按涉及部门派发到这里，各部门培训管理员在这里定分类人员、生成培训材料。
-// 一个部门一张表：部门页签上直接显示待生成数；单条生成或勾选多条合并生成一套，生成即完成（带出培训师、状态置已生成）。
+// SOP 培训二级表：总表「转培训」后，任务按涉及部门派发到这里，各部门培训管理员在这里安排场次、生成培训材料。
+// 一个部门一张表：部门页签上直接显示待生成数；「安排场次」按场填日期+选人（标签/全量），
+// 单条生成或勾选多条合并生成一套，生成即完成（带出培训师、状态置已生成）。
 
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { App, Button, DatePicker, Empty, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Table, Tabs, Tooltip } from 'antd'
+import { App, Button, DatePicker, Empty, Input, Modal, Popconfirm, Segmented, Select, Space, Table, Tabs, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { DeleteOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { DeleteOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
-  createSopTrainingEntry,
   deleteSopTrainingEntry,
   exportSopTrainingEntries,
   fetchSopTrainingEntries,
@@ -25,7 +25,7 @@ import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingEntry } from '
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { ClassificationChip } from '@/components/hr/training-roster/classificationChip'
-import SopEntryPersonnelModal from './SopEntryPersonnelModal'
+import SopEntrySessionsModal from './SopEntrySessionsModal'
 import SopMaterialsModal, { randomStats } from './SopMaterialsModal'
 import { FileCell, MethodTimeCell, SoftTag, entryStatusTagMeta, splitSopEntryClassifications } from './cells'
 import styles from './sop-training.module.css'
@@ -91,20 +91,16 @@ export default function SopEntryClient() {
   const [materialsInit, setMaterialsInit] = useState<SopEvaluationStats | null>(null)
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
-  const [personnelEntry, setPersonnelEntry] = useState<SopTrainingEntry | null>(null)
-  const [personnelOpen, setPersonnelOpen] = useState(false)
-  // 每次打开换 key：弹窗整体重新挂载，初值不用靠 effect 重置
-  const [personnelSeq, setPersonnelSeq] = useState(0)
+  // 「安排场次」弹窗（按登记记录 + 部门铺场次行）：null=关着；条件渲染=每次打开全新挂载
+  const [sessionsTarget, setSessionsTarget] = useState<{
+    recordId: string; recordLabel: string; department: string
+  } | null>(null)
   // 写台账弹窗：选培训日期后按分类人员（或部门名单兜底）写入统一培训台账
   const [ledgerTarget, setLedgerTarget] = useState<SopTrainingEntry | null>(null)
   const [ledgerOpen, setLedgerOpen] = useState(false)
   const [ledgerDate, setLedgerDate] = useState<Dayjs | null>(null)
   const [ledgerWriting, setLedgerWriting] = useState(false)
   const [ledgerSeq, setLedgerSeq] = useState(0)
-  // 「加一场」（同部门同登记分批次培训）小弹窗：选登记记录 + 部门 + 填场次名
-  const [sessionOpen, setSessionOpen] = useState(false)
-  const [sessionForm] = Form.useForm<{ record_id?: string; department?: string; session_name?: string }>()
-  const [sessionCreating, setSessionCreating] = useState(false)
 
   // 一次取全（后端已按数据范围过滤），部门页签/状态/文件筛选都在前端做
   useEffect(() => {
@@ -159,18 +155,6 @@ export default function SopEntryClient() {
       label: `${e.file_name ?? '（登记记录已删除）'}${e.file_no ? `（${e.file_no}）` : ''}`,
     }))
   }, [scoped])
-
-  // 「加一场」弹窗里的登记记录选项：跨全部部门取（加场不限于当前页签的部门）
-  const recordOptionsAll = useMemo(() => {
-    const seen = new Map<string, SopTrainingEntry>()
-    for (const e of entries) {
-      if (e.record_id && !seen.has(e.record_id)) seen.set(e.record_id, e)
-    }
-    return [...seen.values()].map((e) => ({
-      value: e.record_id as string,
-      label: `${e.file_name ?? '（登记记录已删除）'}${e.file_no ? `（${e.file_no}）` : ''}`,
-    }))
-  }, [entries])
 
   const kw = keyword.trim().toLowerCase()
   // 部门页签 + 登记文件筛选之后的集合：状态筛选上的计数按它算（关键词不参与计数）
@@ -242,59 +226,28 @@ export default function SopEntryClient() {
     syncUrl({ record: undefined })
   }
 
-  const openPersonnel = (e: SopTrainingEntry) => {
-    setPersonnelEntry(e)
-    setPersonnelSeq((s) => s + 1)
-    setPersonnelOpen(true)
+  // 「安排场次」：行按钮打开该登记该部门的场次行弹窗（每行=日期+标签/全量选人）
+  const openSessions = (e: SopTrainingEntry) => {
+    if (!e.record_id) {
+      message.error('该条目没有关联的登记记录，不能安排场次')
+      return
+    }
+    setSessionsTarget({
+      recordId: e.record_id,
+      recordLabel: e.file_name ?? '（登记记录已删除）',
+      department: e.department,
+    })
   }
 
-  // 写台账弹窗：日期默认今天；没配分类人员的条目按该部门培训名单在册参训人员写入
+  // 写台账弹窗：日期默认条目上安排的转训日期（没安排按今天）；没配分类人员的条目按该部门培训名单在册参训人员写入
   const openLedger = (e: SopTrainingEntry) => {
     setLedgerTarget(e)
-    setLedgerDate(dayjs())
+    setLedgerDate(e.training_date ? dayjs(e.training_date) : dayjs())
     setLedgerSeq((s) => s + 1)
     setLedgerOpen(true)
   }
 
   // ─── 同部门多场（分批次培训）───
-
-  const openSessionCreate = () => {
-    sessionForm.resetFields()
-    setSessionOpen(true)
-  }
-
-  // 选了登记记录后，部门选项 = 这条记录已派发条目的部门（即涉及部门）
-  const sessionRecordId = Form.useWatch('record_id', sessionForm)
-  const sessionDeptOptions = useMemo(() => {
-    if (!sessionRecordId) return []
-    return sortTrainingDepartments(
-      [...new Set(entries.filter((e) => e.record_id === sessionRecordId).map((e) => e.department))],
-    ).map((d) => ({ label: d, value: d }))
-  }, [entries, sessionRecordId])
-
-  const handleCreateSession = async () => {
-    let values: { record_id?: string; department?: string; session_name?: string }
-    try {
-      values = await sessionForm.validateFields()
-    } catch {
-      return
-    }
-    setSessionCreating(true)
-    try {
-      await createSopTrainingEntry({
-        record_id: values.record_id as string,
-        department: values.department as string,
-        session_name: (values.session_name || '').trim() || null,
-      })
-      message.success('已加一场：选好「分类人员」后即可单独生成这一场的材料')
-      setSessionOpen(false)
-      refresh()
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '加一场失败')
-    } finally {
-      setSessionCreating(false)
-    }
-  }
 
   const handleDeleteSession = async (e: SopTrainingEntry) => {
     try {
@@ -432,12 +385,29 @@ export default function SopEntryClient() {
       ),
     },
     {
-      title: '分类人员',
+      title: '转训日期',
+      dataIndex: 'training_date',
+      width: 100,
+      render: (v: string | null) => v || <span className={styles.placeholder}>—</span>,
+    },
+    {
+      title: '参训人员',
       key: 'personnel',
       render: (_, e) => {
         const classifications = splitSopEntryClassifications(e.classification)
-        if (!classifications.length) return <span className={styles.placeholder}>未设置分类</span>
         const names = e.personnel.map((p) => p.name)
+        if (!classifications.length) {
+          // 安排场次没选标签 = 全量人员：直接展示人数，不再显示「未设置分类」
+          return names.length > 0 ? (
+            <div className="min-w-0">
+              <div className={`${styles.cellSecondary}`} title={names.join('、')}>
+                全量人员 {names.slice(0, 3).join('、')}{names.length > 3 ? ` 等 ${names.length} 人` : ''}
+              </div>
+            </div>
+          ) : (
+            <span className={styles.placeholder}>还没安排人员</span>
+          )
+        }
         return (
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1">
@@ -467,8 +437,8 @@ export default function SopEntryClient() {
         canManage || canGenerateDoc ? (
           <Space size={4}>
             {canManage && (
-              <Button type="text" size="small" onClick={() => openPersonnel(e)}>
-                分类人员
+              <Button type="text" size="small" onClick={() => openSessions(e)}>
+                安排场次
               </Button>
             )}
             {canGenerateDoc && (
@@ -516,14 +486,9 @@ export default function SopEntryClient() {
     <div className="space-y-4">
       <PageHeader
         title="SOP培训二级表"
-        description="总表「转培训」后，任务按涉及部门派发到这里；选择分类人员后生成材料即完成，自动带出本部门一级培训师；勾选多条 SOP 可合并生成一套培训材料；同一部门人太多一次训不完，可「加一场」分批次培训"
+        description="总表「转培训」后，任务按涉及部门派发到这里；行内「安排场次」按场填转训日期、选参训人员（分类标签或全量人员），日期不同就是不同场次，人太多一次训不完点「+ 添加一场」；生成材料即完成，自动带出本部门一级培训师；勾选多条 SOP 可合并生成一套培训材料"
         actions={
           <Space>
-            {canManage && (
-              <Button icon={<PlusOutlined />} onClick={openSessionCreate}>
-                加一场
-              </Button>
-            )}
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => { void handleExport() }}>
               导出培训清单
             </Button>
@@ -643,17 +608,20 @@ export default function SopEntryClient() {
         }}
       />
 
-      {/* 两个弹窗是同级元素，key 带前缀——计数器都从 0 起，光写数字首帧会撞 key */}
-      <SopEntryPersonnelModal
-        key={`personnel-${personnelSeq}`}
-        open={personnelOpen}
-        entry={personnelEntry}
-        onClose={() => setPersonnelOpen(false)}
-        onSaved={() => {
-          setPersonnelOpen(false)
-          refresh()
-        }}
-      />
+      {/* 安排场次弹窗（日期+标签/全量选人）：条件渲染=每次打开全新挂载，按当前条目铺行 */}
+      {sessionsTarget && (
+        <SopEntrySessionsModal
+          open
+          recordId={sessionsTarget.recordId}
+          recordLabel={sessionsTarget.recordLabel}
+          department={sessionsTarget.department}
+          entries={entries.filter(
+            (e) => e.record_id === sessionsTarget.recordId && e.department === sessionsTarget.department,
+          )}
+          onClose={() => setSessionsTarget(null)}
+          onSaved={refresh}
+        />
+      )}
 
       <SopMaterialsModal
         key={`materials-${materialsSeq}`}
@@ -689,56 +657,6 @@ export default function SopEntryClient() {
                 : null}
           </div>
         </div>
-      </Modal>
-
-      {/* 同部门加一场（分批次培训）：选登记记录 + 部门 + 填场次名 */}
-      <Modal
-        title="加一场"
-        open={sessionOpen}
-        okText="创建"
-        confirmLoading={sessionCreating}
-        onOk={() => { void handleCreateSession() }}
-        onCancel={() => setSessionOpen(false)}
-        width={460}
-        destroyOnHidden
-      >
-        <Form form={sessionForm} layout="vertical" className="mt-2">
-          <Form.Item
-            name="record_id"
-            label="登记记录"
-            rules={[{ required: true, message: '请选择登记记录' }]}
-            extra="给哪一条登记的涉及部门加场"
-          >
-            <Select
-              showSearch
-              optionFilterProp="label"
-              placeholder="选择登记记录"
-              options={recordOptionsAll}
-              onChange={() => sessionForm.setFieldsValue({ department: undefined })}
-            />
-          </Form.Item>
-          <Form.Item
-            name="department"
-            label="部门"
-            rules={[{ required: true, message: '请选择部门' }]}
-          >
-            <Select
-              showSearch
-              optionFilterProp="label"
-              placeholder="先选登记记录，再选部门"
-              options={sessionDeptOptions}
-              disabled={!sessionRecordId}
-            />
-          </Form.Item>
-          <Form.Item
-            name="session_name"
-            label="场次名称"
-            rules={[{ required: true, message: '请填场次名称（如：第一批）' }]}
-            extra="同部门多场时用于区分（如「第一批」「第二批」）；每场各自选分类人员、各自生成材料"
-          >
-            <Input placeholder="如：第一批" maxLength={64} allowClear />
-          </Form.Item>
-        </Form>
       </Modal>
     </div>
   )

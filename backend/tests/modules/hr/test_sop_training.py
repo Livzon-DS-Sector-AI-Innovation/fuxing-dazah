@@ -1,14 +1,30 @@
 """SOP 培训文件登记表 + 二级表接口测试"""
 
+import io
 import json
+import zipfile
+from datetime import date
+from typing import Any
 from uuid import uuid4
 
 import pytest
+from docx import Document
 from httpx import AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
+
+
+def _docx_text(content: bytes) -> str:
+    """抽取 docx 全文（段落 + 表格单元格），断言材料内容用。"""
+    doc = Document(io.BytesIO(content))
+    parts = [p.text for p in doc.paragraphs]
+    for t in doc.tables:
+        for row in t.rows:
+            for cell in row.cells:
+                parts.extend(p.text for p in cell.paragraphs)
+    return "\n".join(parts)
 
 
 class TestSopRegisterFlow:
@@ -778,3 +794,213 @@ class TestSopWriteLedgers:
         )
         res = await client.post(f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger", json={})
         assert res.status_code == 422
+
+
+class TestSopEntrySessionSync:
+    """分场次安排（日期 + 分类标签选人）：同登记一个部门的场次整批保存——
+    按标签快照人员并落转训日期、无标签不动手动人员、已生成条目删不动、材料按条目日期落。"""
+
+    def _rand(self) -> str:
+        return uuid4().hex[:8]
+
+    async def _make_record(
+        self, db_session: AsyncSession, departments: list[str]
+    ) -> SopTrainingRecord:
+        """造一条已提交的登记记录（涉及部门=departments）。"""
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"分场次{uuid4().hex[:8]}", file_no=f"SOP-SYNC-{uuid4().hex[:8]}",
+            involved_departments=json.dumps(departments), status="已提交",
+            initiator_department="QA",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        return rec
+
+    async def _tag(self, db_session: AsyncSession, employee_number: str, tag_name: str) -> None:
+        """打分类标签（created_by=测试用户姓名，分类拉人按创建人隔离）。"""
+        from app.modules.hr.models import EmployeeTag
+
+        db_session.add(EmployeeTag(
+            employee_number=employee_number, tag_name=tag_name, created_by="HR测试员",
+        ))
+        await db_session.flush()
+
+    def _entries(self, data: dict[str, Any]) -> list[dict[str, Any]]:
+        return data["entries"]
+
+    @pytest.mark.asyncio
+    async def test_sync_creates_entries_with_tag_snapshot_and_date(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """行带标签：保存时按标签把人快照进该场人员、标签与转训日期各自落库；
+        同场同登记两条（默认+具名）各自独立。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"仓储部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}", f"WL{uuid4().hex[:6]}"]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"学员{i}", department=dept, position="操作工",
+            ))
+        tag = f"白班{uuid4().hex[:4]}"
+        for no in nos:
+            await self._tag(db_session, no, tag)
+        rec = await self._make_record(db_session, [dept])
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"training_date": "2026-12-20", "classification": [tag]},
+                {"session_name": "第一批", "training_date": "2026-12-25", "classification": [tag]},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        entries = self._entries(res.json()["data"])
+        assert len(entries) == 2
+        default = next(e for e in entries if e["session_name"] is None)
+        named = next(e for e in entries if e["session_name"] == "第一批")
+        for e in (default, named):
+            assert sorted(p["employee_number"] for p in e["personnel"]) == sorted(nos)
+            assert e["training_date"] in ("2026-12-20", "2026-12-25")
+            assert tag in (e["classification"] or "")
+            assert e["status"] == "待生成"
+
+    @pytest.mark.asyncio
+    async def test_sync_row_without_tags_snapshots_all_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """行不带标签 = 全量人员：该部门培训名单在册在职在岗的人快照进条目人员，
+        分类清空、转训日期照存。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"质量部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}", f"WL{uuid4().hex[:6]}"]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"全量学员{i}", department=dept, position="操作工",
+            ))
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(record_id=str(rec.id), department=dept))
+        await db_session.flush()
+        entries = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        entry_id = entries[0]["id"]
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"entry_id": entry_id, "training_date": "2026-12-21"},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        kept = self._entries(res.json()["data"])[0]
+        assert sorted(p["employee_number"] for p in kept["personnel"]) == sorted(nos)
+        assert kept["classification"] is None  # 全量不挂分类
+        assert kept["training_date"] == "2026-12-21"
+
+    @pytest.mark.asyncio
+    async def test_sync_auto_names_sessions_when_multiple_rows(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """多场时场次名自动命名：第一条空名保持默认条目，其余空名按「第一批/第二批」顺延。"""
+        dept = f"雁栖部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(record_id=str(rec.id), department=dept))
+        await db_session.flush()
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"training_date": "2026-12-20"},
+                {"training_date": "2026-12-25"},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        entries = self._entries(res.json()["data"])
+        names = sorted(e["session_name"] or "" for e in entries)
+        assert names == ["", "第一批"]
+
+    @pytest.mark.asyncio
+    async def test_sync_rejects_duplicate_names_and_protects_generated(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """一次保存里场次名重复 400；列表里去掉已生成条目 400 并报出条目名。"""
+        dept = f"发酵部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(
+            record_id=str(rec.id), department=dept, session_name="第一批", status="已生成",
+        ))
+        await db_session.flush()
+
+        dup = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"session_name": "第二批"},
+                {"session_name": "第二批"},
+            ]},
+        )
+        assert dup.status_code == 400, dup.text
+
+        drop_generated = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": []},
+        )
+        assert drop_generated.status_code == 400, drop_generated.text
+        assert "第一批" in drop_generated.json()["message"]
+
+    @pytest.mark.asyncio
+    async def test_generated_materials_use_entry_training_date(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """分场次安排里填了转训日期：生成的培训通知按它落培训日期（没填的按当天）。"""
+        from app.modules.hr.models import DeptTrainingPersonnel
+
+        dept = f"包装部{uuid4().hex[:6]}"
+        db_session.add(DeptTrainingPersonnel(
+            display_department=dept, department=dept, level1_trainer="张培训师",
+        ))
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"落日期{uuid4().hex[:8]}", file_no=f"SOP-DATE-{uuid4().hex[:8]}",
+            involved_departments=json.dumps([dept]), status="已提交", initiator_department="QA",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department=dept, training_date=date(2026, 12, 20),
+            personnel=json.dumps([{"employee_number": f"WL{uuid4().hex[:6]}", "name": "学员"}]),
+        )
+        db_session.add(e)
+        await db_session.flush()
+
+        res = await client.post("/api/v1/hr/sop-training-entries/batch-materials", json={"ids": [str(e.id)]})
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
+            text = _docx_text(zf.read("培训通知.docx"))
+        assert "2026.12.20" in text
+
+    @pytest.mark.asyncio
+    async def test_export_entries_includes_training_date_column(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """导出培训清单含「转训日期」列：表头在「状态」之后，值 = 条目日期。"""
+        from io import BytesIO as _BytesIO
+
+        from openpyxl import load_workbook
+
+        dept = f"设备部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(
+            record_id=str(rec.id), department=dept, training_date=date(2026, 12, 22),
+        ))
+        await db_session.flush()
+
+        res = await client.get("/api/v1/hr/sop-training-entries/export", params={"department": dept})
+        assert res.status_code == 200, res.text
+        wb = load_workbook(_BytesIO(res.content))
+        ws = wb.active
+        assert ws is not None
+        headers = [c.value for c in ws[1]]
+        assert "转训日期" in headers
+        row = [c.value for c in ws[2]]
+        assert row[headers.index("转训日期")] == "2026-12-22"

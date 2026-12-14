@@ -7,6 +7,7 @@ import type {
   FactoryCascadePreview,
   FactoryCascadeSendResult,
   FactoryCoverageResult,
+  FactoryDeptSessionsSyncInput,
   FactoryLevel1Exclusion,
   FactoryLevel1RosterResult,
   FactoryLevel2Trainer,
@@ -322,16 +323,20 @@ export async function sendFactoryCascadeNotify(planId: string): Promise<FactoryC
 
 // ─── 二级转训记录 ───
 
-/** 同部门加一场（分批次转训）：返回整份批次详情（含全量 records），前端直接刷新列表 */
-export async function createFactoryDeptRecord(
+/** 登记弹窗的培训场次整批保存（日期 + 标签/全量选人）：返回整份批次详情 + trainees_dropped */
+export async function syncFactoryDeptSessions(
   batchId: string,
-  data: { department: string; session_name?: string | null },
-): Promise<FactoryBatchDetail> {
-  const res = await fetchHrApi<{ code: number; data: FactoryBatchDetail }>(
-    `/hr/factory-training/batches/${batchId}/records`,
-    { method: 'POST', body: JSON.stringify(data), errorMessage: '加一场失败' },
+  data: FactoryDeptSessionsSyncInput,
+): Promise<{ detail: FactoryBatchDetail; traineesDropped: number }> {
+  const res = await fetchHrApi<{
+    code: number
+    data: FactoryBatchDetail & { trainees_dropped?: number }
+  }>(
+    `/hr/factory-training/batches/${batchId}/dept-sessions`,
+    { method: 'PUT', body: JSON.stringify(data), errorMessage: '保存培训场次失败' },
   )
-  return res.data
+  const { trainees_dropped, ...detail } = res.data
+  return { detail, traineesDropped: trainees_dropped ?? 0 }
 }
 
 export async function updateFactoryDeptRecord(

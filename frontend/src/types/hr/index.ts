@@ -642,6 +642,8 @@ export interface SopTrainingEntry {
   trainer: string | null
   status: string
   complete_time: string | null
+  /** 转训日期（安排场次时按场填；生成材料/写台账默认取它，没填按当天） */
+  training_date: string | null
   /** 自定义分类，多选按「；」连接（对应创建人员工标签），展示用 splitSopEntryClassifications 拆 */
   classification: string | null
   personnel: SopTrainingPersonnel[]

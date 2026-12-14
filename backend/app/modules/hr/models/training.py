@@ -422,6 +422,10 @@ class FactoryTrainingDeptRecord(BaseModel):
         JSON, nullable=True,
         comment="这个部门自己选的考核题目快照 [{type,question,options,answer,score,source}]；null=用批次（一级）那套",
     )
+    classification_tags: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该场按分类拉人时选的标签（保存时快照，回显用；空=未按标签/手动名单）",
+    )
 
 
 class SopCatalog(BaseModel):
@@ -649,6 +653,9 @@ class SopTrainingEntry(BaseModel):
         String(16), nullable=False, default="待生成", server_default="待生成", comment="待生成/已生成"
     )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="该部门培训完成时间/课时")
+    training_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True, comment="转训日期（分场次安排里按场填；空=材料按当天落）"
+    )
     classification: Mapped[str | None] = mapped_column(
         String(256), nullable=True, comment="自定义分类，多选按「；」连接（对应创建人员工标签）"
     )
