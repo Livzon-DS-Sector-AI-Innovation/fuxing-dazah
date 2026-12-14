@@ -1,4 +1,4 @@
-"""QA 考核测试：成绩保存与台账同步逻辑"""
+"""QA 考核测试：成绩保存与台账同步逻辑、随机赋分规则"""
 
 from datetime import date
 from uuid import uuid4
@@ -81,3 +81,34 @@ class TestQaScoreSync:
             {"id": exist[0]},
         )).scalar()
         assert result == "95", f"台账分数应更新为95，实际为{result}"
+
+
+class TestRandomScores:
+    @pytest.mark.asyncio
+    async def test_random_scores_keep_excellent_above_pass(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """随机生成成绩：优秀档每人的分数必须严格大于合格档（12-14 新规则）。
+
+        1 题 100 分的粗分值场次，旧口径按「距区间更近」兜底会全员满分、
+        优秀与合格同分；现在合格档压到合格线下方——10 人 × 优秀率 30%
+        应恰好 3 人 100 分（优秀），其余 7 人 0 分，等级按分数回算保持一致。
+        """
+        from app.modules.hr.models import QaAssessment
+
+        aid = uuid4()
+        db_session.add(QaAssessment(
+            id=aid, subject="随机赋分规则测试", department="生产部",
+            full_score=100, excellent_line=90, pass_line=80, question_count=1,
+            questions=[{"question": "唯一一道题", "answer": "答案", "score": 100}],
+            trainee_names=[f"员工{i}" for i in range(10)],
+        ))
+        await db_session.flush()
+
+        res = await client.post(f"/api/v1/hr/qa-assessments/{aid}/random-scores?excellent_ratio=0.3")
+        assert res.status_code == 200, res.text
+        scores = res.json()["data"]["scores"]
+        assert len(scores) == 10
+        excellent = [s for s in scores if s["grade"] == "优秀"]
+        assert len(excellent) == 3, f"优秀应恰好 round(10*0.3)=3 人：{[s['total_score'] for s in scores]}"
+        assert all(s["total_score"] == 100 for s in excellent)
+        assert all(s["total_score"] < 80 for s in scores if s["grade"] != "优秀"), \
+            f"非优秀成绩应全部低于合格线（粗分值下压到线下）：{[s['total_score'] for s in scores]}"

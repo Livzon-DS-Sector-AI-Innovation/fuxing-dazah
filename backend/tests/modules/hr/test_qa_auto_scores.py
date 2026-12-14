@@ -159,3 +159,68 @@ def test_random_module_default_path_still_works_without_seed() -> None:
     rows = build_auto_score_rows(QUESTIONS, names, ASSESSED)
     assert len(rows) == 12
     assert all(0 <= r["total_score"] <= 50 for r in rows)
+
+
+def test_excellent_strictly_above_pass_with_single_coarse_question() -> None:
+    """「优秀 > 合格」规则：优秀档每人的总分必须严格大于合格档每人。
+
+    1 题 100 分是最极端的粗分值——唯一可选分数只有 100/0，旧口径按「距区间更近」
+    兜底时合格档也拿满分，与优秀档同分；现在合格档压到合格线（80）下方：
+    10 人 × 优秀率 30% 恰好 3 人 100 分（全对），其余 0 分（第1题错误）。
+    """
+    coarse = [{"file_no": "X", "question": "唯一一道题", "answer": "答案", "score": 100}]
+    rows = build_auto_score_rows(coarse, [f"员工{i}" for i in range(10)], ASSESSED, seed=11)
+    scores = [r["total_score"] for r in rows]
+    assert scores.count(100) == 3, f"应恰好优秀率分配的人数得满分：{scores}"
+    assert all(s == 0 for s in scores if s != 100), f"其余人应压到合格线下方：{scores}"
+    for r in rows:
+        expected = "全对，所有题目回答正确" if r["total_score"] == 100 else "第1题错误，其他题目正确"
+        assert r["result_text"] == expected, f"答题结果要与总分对得上：{r}"
+
+
+def test_excellent_above_pass_across_seeds_and_coarse_question_sets() -> None:
+    """跨 100 个种子守住规则：优秀线以上的人数恒等于优秀率分配数，且优秀档最低分
+    严格高于其余人最高分。
+
+    用 10/8/2 的粗分值题组（满分 20，合格档常被兜底顶到 18 与优秀档同分），
+    防止将来改动把这条规则改回去。
+    """
+    coarse = [
+        {"file_no": "X", "question": f"第{i}题", "answer": "答案", "score": s}
+        for i, s in enumerate([10, 8, 2], start=1)
+    ]
+    names = [f"员工{i}" for i in range(7)]
+    for seed in range(100):
+        rows = build_auto_score_rows(coarse, names, ASSESSED, seed=seed)
+        scores = [r["total_score"] for r in rows]
+        excellent = [s for s in scores if s >= 18]  # 优秀线 round(20*0.9)=18
+        others = [s for s in scores if s < 18]
+        assert len(excellent) == 2, f"seed={seed} 优秀线以上应恰好 round(7*0.3)=2 人：{scores}"
+        assert excellent and others and min(excellent) > max(others), \
+            f"seed={seed} 优秀档必须严格高于其余档：{scores}"
+
+
+def test_rule_applies_when_fail_band_exists() -> None:
+    """有不合格档（传合格率）时规则同样成立：优秀档恒高于其余档，不合格档照旧落合格线下。
+
+    1 题 100 分、优秀率 30% + 合格率 50%：3 人满分优秀，其余 7 人（含不合格档）
+    全部 0 分——粗分值下合格档同样被压到线下，规则优先。
+    """
+    coarse = [{"file_no": "X", "question": "唯一一道题", "answer": "答案", "score": 100}]
+    rows = build_auto_score_rows(
+        coarse, [f"员工{i}" for i in range(10)], ASSESSED,
+        excellent_ratio=0.3, pass_ratio=0.5, seed=5,
+    )
+    scores = [r["total_score"] for r in rows]
+    assert scores.count(100) == 3, f"优秀应恰好 3 人：{scores}"
+    assert all(s == 0 for s in scores if s != 100), f"合格/不合格档都应低于优秀档：{scores}"
+
+
+def test_fine_grained_questions_keep_original_distribution() -> None:
+    """常规分值（5×10）下规则不改变既有分布：优秀恒满分全对，其余落 [40,44] 合格区间。"""
+    names = [f"员工{i}" for i in range(7)]
+    for seed in range(30):
+        rows = build_auto_score_rows(QUESTIONS, names, ASSESSED, seed=seed)
+        scores = [r["total_score"] for r in rows]
+        assert scores.count(50) == 2, f"seed={seed}：{scores}"
+        assert all(40 <= s < 45 for s in scores if s != 50), f"seed={seed}：{scores}"
