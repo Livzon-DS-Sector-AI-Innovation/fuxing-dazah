@@ -22,8 +22,8 @@ const TYPE_OPTIONS = [
 ]
 
 const LINKED_OPTIONS = [
-  { value: 'true', label: '已关联岗位' },
-  { value: 'false', label: '未关联岗位' },
+  { value: 'true', label: '已关联板块' },
+  { value: 'false', label: '未关联板块' },
 ]
 
 const columns: ColumnsType<SopDocument> = [
@@ -48,12 +48,12 @@ const columns: ColumnsType<SopDocument> = [
     render: (_, r) => <span className={styles.cellNum}>{formatDate(r.effective_date)}</span>,
   },
   {
-    title: '关联岗位',
+    title: '关联板块',
     key: 'linked',
     width: 100,
     align: 'right',
-    render: (_, r) => (r.position_count > 0
-      ? <span className={styles.cellNum}>{r.position_count}</span>
+    render: (_, r) => (r.section_count > 0
+      ? <span className={styles.cellNum}>{r.section_count}</span>
       : <span className={styles.cellMuted}>未关联</span>),
   },
 ]

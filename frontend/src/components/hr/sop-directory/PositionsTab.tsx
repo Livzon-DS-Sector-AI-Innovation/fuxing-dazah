@@ -1,7 +1,7 @@
 'use client'
 
-// 岗位管理目录：按部门列出岗位，点开一个岗位看它要培训的文件（按适用对象分组）。
-// 培训管理员可以增删岗位、给岗位添加 / 移除文件；文件只能从 SOP 目录里引用，不能在这里新建。
+// 岗位目录：按部门列出真岗位（检验员这类），点开一个岗位勾选它要挂的文件板块。
+// 培训管理员可以增删岗位；岗位的文件清单 = 所挂板块文件的并集，板块在「文件板块」页签维护。
 
 import { useEffect, useState } from 'react'
 import { App, Button, Empty, Input, Select, Table, Tooltip } from 'antd'
@@ -11,7 +11,6 @@ import {
   EditOutlined,
   PlusOutlined,
   ReloadOutlined,
-  UploadOutlined,
 } from '@ant-design/icons'
 import { deleteSopPosition, fetchSopPositions } from '@/actions/hr'
 import type { SopPosition } from '@/types/hr/sopDirectory'
@@ -27,14 +26,10 @@ interface Props {
   active: boolean
   canManage: boolean
   departments: string[]
-  /** 上传导入完成后定位到这个部门 */
-  defaultDepartment?: string
   /** 页面里发生过写操作后的计数：变了就重拉 */
   refreshSeq: number
   /** 本页签里发生了写操作 */
   onChanged: () => void
-  /** 空状态里的「上传目录文件」 */
-  onUpload: () => void
 }
 
 const departmentColumn: ColumnsType<SopPosition> = [
@@ -43,26 +38,26 @@ const departmentColumn: ColumnsType<SopPosition> = [
 
 const countColumns: ColumnsType<SopPosition> = [
   {
-    title: '适用对象',
-    key: 'groups',
-    width: 100,
+    title: '板块',
+    key: 'sections',
+    width: 90,
     align: 'right',
-    render: (_, r) => <span className={styles.cellNum}>{r.group_count}</span>,
+    render: (_, r) => <span className={styles.cellNum}>{r.section_count}</span>,
   },
   {
     title: '文件',
-    key: 'items',
-    width: 100,
+    key: 'files',
+    width: 90,
     align: 'right',
-    render: (_, r) => <span className={styles.cellNum}>{r.item_count}</span>,
+    render: (_, r) => <span className={styles.cellNum}>{r.file_count}</span>,
   },
 ]
 
 export default function PositionsTab({
-  active, canManage, departments, defaultDepartment, refreshSeq, onChanged, onUpload,
+  active, canManage, departments, refreshSeq, onChanged,
 }: Props) {
   const { message, modal } = App.useApp()
-  const [department, setDepartment] = useState<string | undefined>(defaultDepartment || undefined)
+  const [department, setDepartment] = useState<string | undefined>(undefined)
   const [keyword, setKeyword] = useState('')
   const [positions, setPositions] = useState<SopPosition[]>([])
   // 屏上这批数据对应的查询条件；null = 还没加载过
@@ -127,14 +122,14 @@ export default function PositionsTab({
     onChanged()
     // 抽屉正开着的就是它：标题跟着改
     setDrawerTarget((prev) => (prev?.id === saved.id ? { ...prev, name: saved.name } : prev))
-    // 新建的岗位是空的，直接打开它接着添加文件
+    // 新建的岗位是空的，直接打开它接着勾板块
     if (formMode === 'create') openPosition(saved)
   }
 
   const handleDelete = (position: SopPosition) => {
     modal.confirm({
       title: `删除岗位「${position.name}」？`,
-      content: `会连同它下面的 ${position.item_count} 份文件关联一起删除。SOP 目录里的文件本身不受影响，之后可以再挂到别的岗位上。`,
+      content: `会连同它勾选的 ${position.section_count} 个板块关联一起删除。板块、板块下的文件和别的岗位不受影响；入职培训里也选不到这个岗位了。`,
       okText: '删除',
       okButtonProps: { danger: true },
       cancelText: '取消',
@@ -213,7 +208,7 @@ export default function PositionsTab({
     ? '岗位列表没有加载出来。'
     : filtered
       ? '没有符合条件的岗位。'
-      : '还没有岗位。上传 QA 下发的 GMP 文件目录，会按文件里的岗位自动建立；也可以先手动新增一个空岗位。'
+      : '还没有岗位。检验员这类真岗位在这里建，建好后勾选文件板块得到培训文件清单。'
 
   return (
     <div className="flex flex-col gap-4">
@@ -270,14 +265,9 @@ export default function PositionsTab({
                   <Button onClick={() => setRefreshTick((n) => n + 1)}>重新加载</Button>
                 )}
                 {!failed && !filtered && canManage && (
-                  <div className={styles.cellLine}>
-                    <Button type="primary" icon={<UploadOutlined />} onClick={onUpload}>
-                      上传目录文件
-                    </Button>
-                    <Button icon={<PlusOutlined />} onClick={openCreate}>
-                      新增岗位
-                    </Button>
-                  </div>
+                  <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                    新增岗位
+                  </Button>
                 )}
               </Empty>
             ),

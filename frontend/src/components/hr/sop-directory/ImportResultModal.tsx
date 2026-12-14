@@ -22,7 +22,7 @@ interface KeyedEntry extends SopImportEntry {
 const entryColumns: ColumnsType<KeyedEntry> = [
   { title: '文件编号', dataIndex: 'sop_number', key: 'number', width: 170 },
   { title: '文件名称', dataIndex: 'file_name', key: 'name', render: (_, r) => r.file_name || '—' },
-  { title: '岗位', dataIndex: 'position', key: 'position', width: 180, render: (_, r) => r.position || '—' },
+  { title: '板块', dataIndex: 'section', key: 'section', width: 180, render: (_, r) => r.section || '—' },
   { title: '适用对象', dataIndex: 'group', key: 'group', width: 150, render: (_, r) => r.group || '—' },
   {
     title: '目录文件',
@@ -104,7 +104,7 @@ function buildSections(result: SopImportResult): Section[] {
     },
     {
       key: 'detached',
-      label: `从这个岗位移除、别的岗位还在用（${result.detached.length} 条）`,
+      label: `从这个板块移除、别的板块还在用（${result.detached.length} 条）`,
       count: result.detached.length,
       body: <EntryTable rows={result.detached} />,
     },
@@ -127,7 +127,7 @@ interface Props {
 
 export default function ImportResultModal({ open, result, department, onClose }: Props) {
   const sections = result ? buildSections(result) : []
-  const created = result?.positions_created ?? []
+  const created = result?.sections_created ?? []
 
   return (
     <Modal
@@ -146,14 +146,14 @@ export default function ImportResultModal({ open, result, department, onClose }:
             部门「{department}」：读取 {result.files - result.failed.length} / {result.files} 份文件，解析出{' '}
             {result.entries} 条文件——SOP 目录新增 {result.documents_created} 份、更新 {result.documents_updated} 份
             {created.length > 0
-              ? `；新建岗位 ${created.length} 个（${created.slice(0, 6).join('、')}${created.length > 6 ? ' 等' : ''}）。`
+              ? `；新建板块 ${created.length} 个（${created.slice(0, 6).join('、')}${created.length > 6 ? ' 等' : ''}）。`
               : '。'}
           </p>
 
           <div className={styles.cellLine}>
-            {created.length > 0 && <ToneTag tone="progress">新建岗位 {created.length}</ToneTag>}
+            {created.length > 0 && <ToneTag tone="progress">新建板块 {created.length}</ToneTag>}
             {result.obsoleted.length > 0 && <ToneTag tone="warning">识别为过时 {result.obsoleted.length}</ToneTag>}
-            {result.detached.length > 0 && <ToneTag tone="neutral">仅从岗位移除 {result.detached.length}</ToneTag>}
+            {result.detached.length > 0 && <ToneTag tone="neutral">仅从板块移除 {result.detached.length}</ToneTag>}
             {result.skipped_obsolete.length > 0 && (
               <ToneTag tone="neutral">命中过时库未入库 {result.skipped_obsolete.length}</ToneTag>
             )}
@@ -173,7 +173,7 @@ export default function ImportResultModal({ open, result, department, onClose }:
 
           {result.obsoleted.length > 0 && (
             <p className={styles.note}>
-              识别错的，到「过时文件库」里找到这个编号点「移出并恢复」，文件会回到 SOP 目录和原来的岗位上。
+              识别错的，到「过时文件库」里找到这个编号点「移出并恢复」，文件会回到 SOP 目录和原来的板块下。
             </p>
           )}
         </div>

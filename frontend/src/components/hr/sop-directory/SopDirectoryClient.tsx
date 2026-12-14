@@ -1,11 +1,12 @@
 'use client'
 
-// SOP 目录（重制）：页签外壳 + 上传导入。三个页签各管各的数据，切走的页签保持挂载。
-// - 岗位管理目录：各部门的岗位，以及每个岗位要培训的文件（培训管理员可增删）；
+// SOP 目录（重制）：页签外壳 + 上传导入。四个页签各管各的数据，切走的页签保持挂载。
+// - 文件板块：QA 文件目录的收纳单位（管理制度、物料检验…），上传目录文件自动建；
+// - 岗位目录：检验员这类真岗位，勾选文件板块得到培训文件清单（培训管理员可增删岗位）；
 // - SOP 目录：全公司的文件清单，只由上传目录文件写入；
 // - 过时文件库：已作废的编号，上传时自动剔除。
-// 任何一个页签里发生过写操作（导入、改岗位、登记 / 移出过时），刷新计数 +1，在前台的页签据此重拉——
-// 过时库里的一笔登记会同时改变岗位管理目录和 SOP 目录。
+// 任何一个页签里发生过写操作（导入、改板块 / 岗位、登记 / 移出过时），刷新计数 +1，
+// 在前台的页签据此重拉——过时库里的一笔登记会同时影响板块、岗位清单和 SOP 目录。
 
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Tabs, type TabsProps } from 'antd'
@@ -20,19 +21,20 @@ import ImportCatalogModal from './ImportCatalogModal'
 import ImportResultModal from './ImportResultModal'
 import ObsoleteTab from './ObsoleteTab'
 import PositionsTab from './PositionsTab'
+import SectionsTab from './SectionsTab'
 
-type TabKey = 'positions' | 'documents' | 'obsolete'
+type TabKey = 'sections' | 'positions' | 'documents' | 'obsolete'
 
 export default function SopDirectoryClient() {
   // 水合安全的权限判断：写操作按钮按它出现。
-  // 岗位管理目录的写操作 = 培训管理 或 独立岗位目录权限（培训管理员只管自己部门岗位）；
+  // 文件板块 / 岗位目录的写操作 = 培训管理 或 独立岗位目录权限（培训管理员只管自己部门）；
   // 上传导入/过时文件库仍只认培训管理
   const canManage = useHasPermission('hr:training:manage')
   const canManagePositions = useHasPermission('hr:training:manage', 'hr:training:position:manage')
 
-  const [activeTab, setActiveTab] = useState<TabKey>('positions')
+  const [activeTab, setActiveTab] = useState<TabKey>('sections')
   const [departments, setDepartments] = useState<string[]>([])
-  // 部门选项拉不到不阻断页面：上传和新增岗位时可以直接输入部门名
+  // 部门选项拉不到不阻断页面：上传和新增板块 / 岗位时可以直接输入部门名
   const [departmentsFailed, setDepartmentsFailed] = useState(false)
   const [refreshSeq, setRefreshSeq] = useState(0)
 
@@ -41,9 +43,9 @@ export default function SopDirectoryClient() {
   const [importKey, setImportKey] = useState(0)
   const [importOutcome, setImportOutcome] = useState<{ department: string; result: SopImportResult } | null>(null)
   const [resultOpen, setResultOpen] = useState(false)
-  // 导入完成后岗位管理目录定位到那个部门：换 key 让页签带着新的默认部门重新挂载
+  // 导入完成后文件板块定位到那个部门：换 key 让页签带着新的默认部门重新挂载
   const [focusDepartment, setFocusDepartment] = useState<string | undefined>()
-  const [positionsKey, setPositionsKey] = useState(0)
+  const [sectionsKey, setSectionsKey] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -65,10 +67,10 @@ export default function SopDirectoryClient() {
     setImportOutcome({ department, result })
     setResultOpen(true)
     setFocusDepartment(department)
-    setPositionsKey((k) => k + 1)
+    setSectionsKey((k) => k + 1)
     setRefreshSeq((n) => n + 1)
-    setActiveTab('positions')
-    // 导入的部门可能是首屏下拉里没有的新部门：刷新部门选项，新增岗位/再导入才选得到
+    setActiveTab('sections')
+    // 导入的部门可能是首屏下拉里没有的新部门：刷新部门选项，新增板块/岗位、再导入才选得到
     fetchSopDirectoryDepartmentOptions()
       .then((r) => setDepartments(r.data || []))
       .catch(() => { /* 刷新失败保留现有选项，不阻断导入结果展示 */ })
@@ -76,18 +78,31 @@ export default function SopDirectoryClient() {
 
   const items: TabsProps['items'] = [
     {
-      key: 'positions',
-      label: '岗位管理目录',
+      key: 'sections',
+      label: '文件板块',
       children: (
-        <PositionsTab
-          key={positionsKey}
-          active={activeTab === 'positions'}
+        <SectionsTab
+          key={sectionsKey}
+          active={activeTab === 'sections'}
           canManage={canManagePositions}
           departments={departments}
           defaultDepartment={focusDepartment}
           refreshSeq={refreshSeq}
           onChanged={() => setRefreshSeq((n) => n + 1)}
           onUpload={() => { setImportKey((k) => k + 1); setImportOpen(true) }}
+        />
+      ),
+    },
+    {
+      key: 'positions',
+      label: '岗位目录',
+      children: (
+        <PositionsTab
+          active={activeTab === 'positions'}
+          canManage={canManagePositions}
+          departments={departments}
+          refreshSeq={refreshSeq}
+          onChanged={() => setRefreshSeq((n) => n + 1)}
         />
       ),
     },
@@ -121,7 +136,7 @@ export default function SopDirectoryClient() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="SOP目录"
-        description="上传 QA 下发的 GMP 文件目录建立全公司的文件清单，再按岗位维护要培训的文件；过时的编号进过时文件库，上传时自动剔除。"
+        description="上传 QA 下发的 GMP 文件目录建立全公司的文件清单（按板块收纳），再建岗位勾选板块得到各岗位的培训文件清单；过时的编号进过时文件库，上传时自动剔除。"
         actions={
           <>
             {canManage && (
@@ -143,7 +158,7 @@ export default function SopDirectoryClient() {
           type="warning"
           showIcon
           message="部门列表没有加载出来"
-          description="上传目录文件、新增岗位时可以直接输入部门名；也可以刷新页面重试。"
+          description="上传目录文件、新增板块 / 岗位时可以直接输入部门名；也可以刷新页面重试。"
         />
       )}
 
