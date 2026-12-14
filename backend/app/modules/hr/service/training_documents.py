@@ -102,6 +102,8 @@ async def export_onboarding_training_record_with_items(
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    # 记录表导出 = 入职培训完成：落 prejob_export 台账行（完成判定依据）
+    await _sync_prejob_record_to_ledger(session, person.employee_number, items)
     return buffer, person
 
 
@@ -126,6 +128,8 @@ async def export_training_record(
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    # 记录表导出 = 培训完成：落 prejob_export 台账行（完成判定依据）
+    await _sync_prejob_record_to_ledger(session, person.employee_number, items)
     return buffer, person
 
 
@@ -160,6 +164,57 @@ async def _latest_transfer(
             TransferRecord.is_deleted == False,  # noqa: E712
         ).order_by(TransferRecord.effective_date.desc()).limit(1)
     )).scalar_one_or_none()
+
+
+
+async def _sync_prejob_record_to_ledger(
+    session: AsyncSession, emp_no: str, training_items: list[dict[str, Any]],
+) -> int:
+    """入职培训记录表导出时同步到培训台账（source_type=prejob_export）。
+
+    台账的 prejob_export 行是「入职培训已完成」的判定依据（见
+    training_person._prejob_completed_exists）。此前完成标记只有岗前计划
+    （prejob，培训尚未开展，不算完成）和手工台账录入两条路，页面导出
+    记录表从不落库，未完成名单一直清不掉。幂等：同员工+同课程只建一条。
+    """
+    synced = 0
+    for item in training_items:
+        subject = str(item.get("content") or "").strip()
+        if not subject:
+            continue
+        exist = (await session.execute(
+            text(
+                "SELECT 1 FROM hr.training_ledgers "
+                "WHERE employee_number = :en AND training_subject = :sub "
+                "AND source_type = 'prejob_export' AND is_deleted = false LIMIT 1"
+            ),
+            {"en": emp_no, "sub": subject},
+        )).first()
+        if exist:
+            continue
+        raw = str(item.get("plan_date") or "").strip()
+        try:
+            train_date = date.fromisoformat(raw[:10])
+        except ValueError:
+            train_date = date.today()
+        await session.execute(
+            text(
+                "INSERT INTO hr.training_ledgers "
+                "(id, employee_number, training_date, training_subject, training_method, trainer, source_type) "
+                "VALUES (gen_random_uuid(), :en, :d, :sub, :method, :trainer, 'prejob_export')"
+            ),
+            {
+                "en": emp_no,
+                "d": train_date,
+                "sub": subject,
+                "method": str(item.get("method") or "") or None,
+                "trainer": str(item.get("trainer") or "") or None,
+            },
+        )
+        synced += 1
+    if synced:
+        await session.flush()
+    return synced
 
 
 async def _effective_position_fields(

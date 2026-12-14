@@ -14,7 +14,7 @@ import {
   fetchEnvRecords, createEnvRecord, deleteEnvRecord, exportEnvRecords, fetchEnvTrend,
   fetchEnvPlans,
   handleEnvRecord, importEnvPoints, importEnvRecords, downloadEnvImportTemplate,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import EnvTrendChart from './EnvTrendChart'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
@@ -111,7 +111,8 @@ export default function EnvMonitor() {
   const [recordsLoading, setRecordsLoading] = useState(false)
   const [judgeFilter, setJudgeFilter] = useState<string | undefined>()
   const [handleStatusFilter, setHandleStatusFilter] = useState<string | undefined>()
-  const [dateRange, setDateRange] = useState<[Dayjs, Dayjs] | null>(null)
+  // 默认查最近 30 天：记录按天累积，不设默认范围的话运行一两年后这个页签就是全量拉取
+  const [dateRange, setDateRange] = useState<[Dayjs, Dayjs] | null>([dayjs().subtract(29, 'day'), dayjs()])
   const [recordOpen, setRecordOpen] = useState(false)
   const [recordSaving, setRecordSaving] = useState(false)
   const [recordForm] = Form.useForm()

@@ -27,7 +27,7 @@ import {
   fetchMonthlyReport, exportMonthlyReport,
   downloadImportTemplate, importMaterialDict, importMaterialContainers,
   fetchSlowMoving, updateContainerLocation, fetchMaterialRequests,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 import { MaterialStockOverview } from './MaterialStockOverview'
 import { SegmentedFilter } from '../shared/SegmentedFilter'
@@ -254,10 +254,16 @@ export default function MaterialContainers() {
         count: values.count,
         material_request_id: values.material_request_id || undefined,
       }))
+      // 赋码已成功：标签下载单独兜底，不能因为标签失败把整单报成「赋码失败」，
+      // 否则操作员重试会对同一批物料再赋一批码
       const nos = res.data.map((c) => c.container_no)
-      const blob = await unwrap(downloadContainerLabels(nos))
-      downloadBlob(blob, `物料标签-${values.material_code}-${nos.length}张.pdf`)
-      message.success(`${res.message}，标签已开始下载`)
+      try {
+        const blob = await unwrap(downloadContainerLabels(nos))
+        downloadBlob(blob, `物料标签-${values.material_code}-${nos.length}张.pdf`)
+        message.success(`${res.message}，标签已开始下载`)
+      } catch (err: unknown) {
+        message.warning(`${res.message}；标签下载失败（${getErrMsg(err)}），请到列表勾选补印`)
+      }
       try {
         localStorage.setItem('material-gen-memory', JSON.stringify({
           material_code: values.material_code, material_name: values.material_name,

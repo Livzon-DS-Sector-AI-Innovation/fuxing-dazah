@@ -145,13 +145,13 @@ export default function DepartmentClient({
   }
 
   const handleDelete = async (id: string) => {
-    try {
-      await deleteDepartment(id)
-      message.success('删除成功')
-      loadData()
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '删除失败')
+    const r = await deleteDepartment(id)
+    if (!r.ok) {
+      message.error(r.error)
+      return
     }
+    message.success('删除成功')
+    loadData()
   }
 
   // 加载部门下的员工

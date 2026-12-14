@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { App, Table, Button, Space, Modal, Input, Select, Popconfirm, Switch, Tabs, Tag, Checkbox, Tooltip, TimePicker } from 'antd'
+import { App, Table, Button, Space, Modal, Input, Select, Popconfirm, Switch, Tabs, Tag, Checkbox, TimePicker } from 'antd'
 import { PlusOutlined, EditOutlined, DeleteOutlined, UserAddOutlined } from '@ant-design/icons'
 import type { TableColumnsType } from 'antd'
 import { DepartmentItem, DepartmentHead, PersonnelCandidate } from '@/types/meter'

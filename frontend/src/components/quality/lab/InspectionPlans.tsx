@@ -9,7 +9,7 @@ import type { InspectionPlan } from '@/types/quality'
 import {
   fetchInspectionPlans, createInspectionPlan, updateInspectionPlanStatus,
   importInspectionPlans, downloadInspectionPlanTemplate,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 export default function InspectionPlans({ onBuildTask }: { onBuildTask?: (batch: string, product: string) => void } = {}) {

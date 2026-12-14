@@ -12,6 +12,7 @@ probation_reminder.open_ids 的填法保持一致。
 
 import logging
 from dataclasses import dataclass, field
+from datetime import date
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,3 +82,41 @@ async def resolve_receivers(db: AsyncSession, entries: list[str]) -> list[str]:
             logger.warning("提醒接收人按姓名解析失败，按 open_id 原样发送: %s", entry)
             resolved.append(entry)
     return resolved
+
+
+async def last_run_on(db: AsyncSession, reminder_type: str) -> date | None:
+    """FIXED_TIME 提醒的「今天这一轮已经跑过」日期；没跑过/值损坏当没跑过。
+
+    调度器的 last_run 是进程内存，服务重启后到点任务会立即补跑——发卡类
+    提醒据此在 KV 里落当天日期挡住补跑（合同到期提醒同款机制的公共实现）。
+    """
+    from datetime import date as _date  # noqa: DTZ001
+
+    key = f"{KEY_PREFIX}.{reminder_type}.last_run_on"
+    value = (await db.execute(
+        select(SystemSetting.value).where(
+            SystemSetting.key == key,
+            SystemSetting.is_deleted.is_(False),
+        )
+    )).scalar_one_or_none()
+    try:
+        return _date.fromisoformat(value or "")
+    except ValueError:
+        return None
+
+
+async def mark_ran(db: AsyncSession, reminder_type: str, today: date) -> None:
+    """记下「今天这一轮已经跑过」并提交（有这一行就改，软删的行复活）。"""
+    key = f"{KEY_PREFIX}.{reminder_type}.last_run_on"
+    row = (await db.execute(
+        select(SystemSetting).where(SystemSetting.key == key)
+    )).scalar_one_or_none()
+    if row is None:
+        db.add(SystemSetting(
+            key=key, value=today.isoformat(),
+            description="提醒任务最近一次扫描的日期（挡服务重启后的补跑）",
+        ))
+    else:
+        row.value = today.isoformat()
+        row.is_deleted = False
+    await db.commit()

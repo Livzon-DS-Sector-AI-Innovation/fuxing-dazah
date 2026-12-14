@@ -1,5 +1,6 @@
 """候选人管理接口"""
 
+import asyncio
 import os
 from typing import Any
 from uuid import UUID, uuid4
@@ -59,9 +60,10 @@ async def parse_cv(file: UploadFile = Form(..., alias="resume")) -> JSONResponse
     safe_name = os.path.basename(file.filename).replace("\\", "_").replace("/", "_")
     if not safe_name or safe_name in (".", ".."):
         safe_name = "resume.pdf"
-    # 先解析后存储：畸形/加密 PDF 直接 400，不落垃圾文件
+    # 先解析后存储：畸形/加密 PDF 直接 400，不落垃圾文件。
+    # pdfplumber 是同步 CPU 活（大 PDF 秒级），放线程池防卡住事件循环（其他用户请求全停）
     try:
-        r = parse_resume_pdf(content)
+        r = await asyncio.to_thread(parse_resume_pdf, content)
     except Exception as e:
         # 固定文案：不把内部异常细节回传客户端
         raise HTTPException(400, "简历解析失败：文件损坏、加密或非标准 PDF") from e
@@ -178,14 +180,33 @@ async def get_candidate(
     return success_response(data=CandidateResponse.model_validate(r).model_dump(mode="json"))
 
 
+async def _ensure_candidate_in_scope(
+    service: CandidateService, cid: UUID, hr_scope: HrAccessContext,
+) -> None:
+    """候选人数据范围校验（与详情路由同口径；审核深链命中审核人即放行）。
+
+    改/删/流转/日志/报告等路由与详情同一套范围规则，防跨部门操作与信息外泄。
+    """
+    await service.ensure_accessible(await service.get(cid), hr_scope)
+
+
+
 @router.put("/candidates/{cid}", summary="更新候选人")
-async def update_candidate(cid: UUID, payload: CandidateUpdate, service: CandidateService = Depends(get_service)) -> JSONResponse:
+async def update_candidate(
+    cid: UUID, payload: CandidateUpdate, service: CandidateService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     r = await service.update(cid, payload)
     return success_response(data=CandidateResponse.model_validate(r).model_dump(mode="json"), message="已更新")
 
 
 @router.delete("/candidates/{cid}", summary="删除候选人")
-async def delete_candidate(cid: UUID, service: CandidateService = Depends(get_service)) -> JSONResponse:
+async def delete_candidate(
+    cid: UUID, service: CandidateService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     try:
         await service.delete(cid)
     except ValueError as e:
@@ -203,6 +224,7 @@ async def push_review(
 ) -> JSONResponse:
     from app.modules.hr.service import CandidateReviewService
     rv_service = CandidateReviewService(session)
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     try:
         # 发起人取当前用户（前端占位 'HR' 时用真实姓名，保证审核结果通知能找到推送人）
         pushed_by = payload.pushed_by
@@ -231,6 +253,7 @@ async def onboard_candidate(
 ) -> JSONResponse:
     from app.core.exceptions import NotFoundException
 
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     try:
         onboarding, emp_no = await service.onboard_and_commit(cid, operator=hr_scope.user.name)
     except NotFoundException as e:
@@ -291,6 +314,7 @@ async def push_onboarding_review(
 ) -> JSONResponse:
     from app.modules.hr.schemas import CandidateReviewResponse
     from app.modules.hr.service import CandidateReviewService
+    await _ensure_candidate_in_scope(CandidateService(session), cid, hr_scope)
     rv_service = CandidateReviewService(session)
     try:
         # 发起人取当前用户（前端占位 'HR' 时用真实姓名，保证审核卡/结果通知能找到人）
@@ -310,7 +334,10 @@ async def push_onboarding_review(
 async def get_onboarding_tasks(
     cid: UUID,
     session: AsyncSession = Depends(get_db),
+    service: CandidateService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     from app.modules.hr.schemas import OnboardingTaskResponse
     from app.modules.hr.service import OnboardingTaskService
     tasks = await OnboardingTaskService(session).list_by_candidate(cid)
@@ -323,7 +350,10 @@ async def update_onboarding_task(
     task_id: UUID,
     payload: OnboardingTaskUpdate,
     session: AsyncSession = Depends(get_db),
+    service: CandidateService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     from app.modules.hr.schemas import OnboardingTaskResponse
     from app.modules.hr.service import OnboardingTaskService
     task = await OnboardingTaskService(session).update(
@@ -339,6 +369,7 @@ async def transition_status(
     service: CandidateService = Depends(get_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     try:
         r = await service.transition_status(
             cid, payload.status, payload.remark, operator=hr_scope.user.name,
@@ -349,7 +380,11 @@ async def transition_status(
 
 
 @router.get("/candidates/{cid}/status-logs", summary="候选人状态流转日志")
-async def get_status_logs(cid: UUID, service: CandidateService = Depends(get_service)) -> JSONResponse:
+async def get_status_logs(
+    cid: UUID, service: CandidateService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     logs = await service.get_status_logs(cid)
     return success_response(data=[{
         "id": str(log.id),
@@ -365,13 +400,14 @@ async def get_status_logs(cid: UUID, service: CandidateService = Depends(get_ser
 async def list_candidate_reviews(
     cid: UUID,
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     """历次部门审核 / 入职审批记录（推给了谁、备注、结果）。"""
     from app.modules.hr.repository import CandidateReviewRepository
     from app.modules.hr.schemas import CandidateReviewResponse
 
     # 复用详情校验：候选人不存在时 get 抛 404，而不是返回空列表
-    await CandidateService(session).get(cid)
+    await _ensure_candidate_in_scope(CandidateService(session), cid, hr_scope)
     reviews = await CandidateReviewRepository(session).list_by_candidate(cid)
     return success_response(data=[
         CandidateReviewResponse.model_validate(rv).model_dump(mode="json") for rv in reviews
@@ -430,7 +466,9 @@ async def send_offer(
     additional_terms: str = Form(""),
     service: CandidateService = Depends(get_service),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    await _ensure_candidate_in_scope(service, cid, hr_scope)
     from datetime import date as date_type
 
     from app.modules.hr.mail_service import send_email
@@ -506,7 +544,10 @@ async def preview_offer(
 async def list_analysis_reports(
     candidate_id: UUID,
     service: CandidateAnalysisService = Depends(get_candidate_analysis_service),
+    cand_service: CandidateService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    await _ensure_candidate_in_scope(cand_service, candidate_id, hr_scope)
     reports = await service.list_by_candidate(candidate_id)
     return success_response(data=[
         CandidateAnalysisReportOut.model_validate(r).model_dump(mode="json") for r in reports
@@ -518,8 +559,11 @@ async def generate_analysis_report(
     candidate_id: UUID,
     payload: CandidateAnalysisReportIn,
     service: CandidateAnalysisService = Depends(get_candidate_analysis_service),
+    cand_service: CandidateService = Depends(get_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     """基于面试记录自动生成多维度胜任度报告（面试建议自动联动写入面试备注）。"""
+    await _ensure_candidate_in_scope(cand_service, candidate_id, hr_scope)
     interview_id = payload.interview_id
     if not interview_id:
         raise HTTPException(400, "请提供面试记录ID")

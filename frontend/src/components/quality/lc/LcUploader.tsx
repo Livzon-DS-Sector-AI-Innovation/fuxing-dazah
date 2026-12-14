@@ -4,7 +4,7 @@ import { useState, useCallback } from 'react'
 import { Upload, App, Typography, Input } from 'antd'
 import { InboxOutlined, FileExcelOutlined } from '@ant-design/icons'
 import type { UploadFile } from 'antd'
-import { uploadLcExcel } from '@/actions/quality'
+import { uploadLcExcel } from '@/lib/api/quality'
 import type { UploadLcResponse } from '@/types/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
@@ -30,6 +30,7 @@ export default function LcUploader({ onResult }: Props) {
       if (password) formData.append('password', password)
 
       const result = await unwrap(uploadLcExcel(formData))
+      setFileList([]) // 成功后清掉文件条目：列表是「当前待处理文件」，不是历史记录
       if (result.task_link) {
         message.success(
           `解析成功并已自动关联检验任务：填入 ${result.task_link.filled.length} 项` +
@@ -41,6 +42,8 @@ export default function LcUploader({ onResult }: Props) {
       }
       onResult(result)
     } catch (err: unknown) {
+      // 失败标红文件条目：不然文件还挂在列表里，看起来像已受理
+      setFileList((prev) => prev.map((f) => ({ ...f, status: 'error' as const })))
       message.error(getErrMsg(err) || '解析失败')
     } finally {
       setUploading(false)
@@ -66,7 +69,8 @@ export default function LcUploader({ onResult }: Props) {
             message.error('仅支持 .xlsx 或 .xls 格式')
             return false
           }
-          setFileList([file as UploadFile])
+          // UploadFile 必须带 uid（列表渲染的 key/识别都靠它），裸 File 会有 key 告警
+          setFileList([{ uid: `${Date.now()}`, name: file.name, originFileObj: file } as UploadFile])
           handleUpload(file)
           return false
         }}

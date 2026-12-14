@@ -547,7 +547,9 @@ async def random_qa_scores(
     if updates:
         await session.execute(
             text("UPDATE hr.qa_assessment_scores SET wrong_questions=:wq, total_score=:ts, "
-                 "employee_number=:en, assessed_date=:ad, grade=:g, result_text=:rt WHERE id=:id"),
+                 # 与 save_qa_scores 同口径：空工号不覆盖原值（防行从此匹配不上人）
+                 "employee_number=COALESCE(NULLIF(:en,''), employee_number), "
+                 "assessed_date=:ad, grade=:g, result_text=:rt WHERE id=:id"),
             updates,
         )
     if inserts:

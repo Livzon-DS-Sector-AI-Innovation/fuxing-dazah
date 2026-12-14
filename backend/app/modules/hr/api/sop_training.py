@@ -23,6 +23,27 @@ router = APIRouter(tags=["HR-SOP培训"])
 # ─── 登记表 ───
 
 
+async def _ensure_sop_record_in_scope(
+    session: AsyncSession, record_id: UUID, hr_scope: HrAccessContext,
+) -> None:
+    """登记记录数据范围校验：按发起部门判定，越界抛 403。
+
+    提交会向所有涉及部门的培训管理员群发通知、删除/编辑会影响各部门二级表，
+    须与创建路由同口径（非全量范围仅可操作本部门发起的记录）。
+    """
+    if hr_scope.is_unrestricted:
+        return
+    from app.modules.hr.models import SopTrainingRecord
+
+    record = await session.get(SopTrainingRecord, record_id)
+    if record is None or record.is_deleted:
+        from app.core.exceptions import NotFoundException
+
+        raise NotFoundException("培训文件登记记录", str(record_id))
+    hr_scope.ensure_can_access_department(record.initiator_department)
+
+
+
 @router.get("/sop-training-records/years", summary="登记年份列表")
 async def list_sop_record_years(
     session: AsyncSession = Depends(get_db),
@@ -72,8 +93,10 @@ async def create_sop_record(
 async def submit_sop_record(
     record_id: UUID,
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     """转培训：自动收录到相关部门二级表，并飞书通知对应培训管理员（返回通知名单）。"""
+    await _ensure_sop_record_in_scope(session, record_id, hr_scope)
     data, message = await svc.submit_sop_record(session, record_id)
     return success_response(data=data, message=message)
 
@@ -92,7 +115,9 @@ async def update_sop_record(
     record_id: UUID,
     payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    await _ensure_sop_record_in_scope(session, record_id, hr_scope)
     await svc.update_sop_record(session, record_id, payload)
     return success_response(message="已更新")
 
@@ -101,7 +126,9 @@ async def update_sop_record(
 async def delete_sop_record(
     record_id: UUID,
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    await _ensure_sop_record_in_scope(session, record_id, hr_scope)
     await svc.delete_sop_record(session, record_id)
     return success_response(message="已删除")
 

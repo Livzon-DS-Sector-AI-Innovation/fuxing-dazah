@@ -6,8 +6,9 @@ import {
   FolderOpenOutlined, PlusOutlined, SearchOutlined, UploadOutlined, WarningOutlined,
 } from '@ant-design/icons'
 
+import { uploadSopCatalog } from '@/lib/api/hr'
 import {
-  deleteSopItem, fetchAllSopCatalog, fetchPositions, fetchTrainingDepartmentOptions, uploadSopCatalog,
+  deleteSopItem, fetchAllSopCatalog, fetchPositions, fetchTrainingDepartmentOptions,
 } from '@/actions/hr'
 import { sortTrainingDepartments } from '@/lib/hr'
 import { useHasPermission } from '@/hooks/hr'
@@ -236,12 +237,14 @@ export default function SopCatalogManager({ title, description, notice }: SopCat
   const handleDelete = async (item: SopCatalogItem) => {
     setDeletingIds((ids) => [...ids, item.id])
     try {
-      await deleteSopItem(item.id)
+      const r = await deleteSopItem(item.id)
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
       // 页面只展示目录条目（联动的岗位培训内容不在页面上），删成功后本地移除即可，不必重拉
       setItems((prev) => prev.filter((it) => it.id !== item.id))
       message.success(`已删除「${item.file_name}」`)
-    } catch (err) {
-      message.error(errText(err, '删除失败'))
     } finally {
       setDeletingIds((ids) => ids.filter((id) => id !== item.id))
     }
@@ -249,12 +252,12 @@ export default function SopCatalogManager({ title, description, notice }: SopCat
 
   const handleClear = async (group: SopGroup) => {
     setClearingKey(group.key)
-    const results = await Promise.allSettled(group.items.map((item) => deleteSopItem(item.id)))
+    const results = await Promise.all(group.items.map(async (item) => {
+      const r = await deleteSopItem(item.id)
+      return r.ok ? item.id : null
+    }))
     // 逐条删，成功的才算删掉；有失败的留在页面上，提示重试
-    const removed = new Set<string>()
-    group.items.forEach((item, index) => {
-      if (results[index].status === 'fulfilled') removed.add(item.id)
-    })
+    const removed = new Set<string>(results.filter((x): x is string => !!x))
     if (removed.size > 0) setItems((prev) => prev.filter((item) => !removed.has(item.id)))
     setClearingKey(null)
     const failed = group.items.length - removed.size

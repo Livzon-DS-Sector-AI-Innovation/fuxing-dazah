@@ -9,7 +9,7 @@ import { SettingOutlined } from '@ant-design/icons'
 import styles from './employee.module.css'
 
 /** 列分组（key 与 columns.tsx 的列 key 一致；标题与表头一致） */
-export const COLUMN_GROUPS: { title: string; keys: { key: string; label: string }[] }[] = [
+const COLUMN_GROUPS: { title: string; keys: { key: string; label: string }[] }[] = [
   {
     title: '基本信息',
     keys: [
@@ -63,12 +63,12 @@ export const COLUMN_GROUPS: { title: string; keys: { key: string; label: string 
 ]
 
 /** 全部列 key（操作列不在其中，恒显示） */
-export const ALL_COLUMN_KEYS: string[] = COLUMN_GROUPS.flatMap(g => g.keys.map(k => k.key))
+const ALL_COLUMN_KEYS: string[] = COLUMN_GROUPS.flatMap(g => g.keys.map(k => k.key))
 
 /** 默认视图「常用列」。
  *  联系电话不在这里：它一列就占 116px，放进来后 1366 宽（侧栏展开）下「部门」「职务」会被挤到只剩 60 多px。
  *  要看电话在列设置里勾上，或点行内「查看详情」。 */
-export const COMMON_COLUMN_KEYS: string[] = [
+const COMMON_COLUMN_KEYS: string[] = [
   'employee_number', 'name', 'department', 'position', 'duty', 'level', 'status_category', 'status',
   'hire_date', 'education',
 ]

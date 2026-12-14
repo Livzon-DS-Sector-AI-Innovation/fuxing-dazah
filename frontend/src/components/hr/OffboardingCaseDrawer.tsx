@@ -138,11 +138,21 @@ export default function OffboardingCaseDrawer({
   const editable = canManage && !!d && (status === 'draft' || (status === 'approving' && !d.resignation_instance_code))
 
   /** 执行一个流转动作 → 刷详情 + 通知外层刷新；失败弹错不中断 */
-  const act = async (fn: () => Promise<unknown>, successText: string) => {
+  /** 已迁移为 { ok, data | error } 结构化返回的 action 的失败分支判定（未迁移的旧 action 原样走成功提示） */
+function isFailedActionResult(v: unknown): v is { ok: false; error: string } {
+  return !!v && typeof v === 'object' && 'ok' in v && (v as { ok: unknown }).ok === false
+}
+
+const act = async (fn: () => Promise<unknown>, successText: string) => {
     if (!d) return
     setActing(true)
     try {
-      await fn()
+      const r = await fn()
+      // 已迁移为结构化返回的 action 不再 throw：在这里统一按 ok 分支提示
+      if (isFailedActionResult(r)) {
+        message.error(r.error)
+        return
+      }
       message.success(successText)
       await reload()
     } catch (e) {
@@ -171,7 +181,11 @@ export default function OffboardingCaseDrawer({
     setActing(true)
     try {
       const res = await submitOffboardingApproval(d.id)
-      const [head, ...rest] = (res.message || '').split('；')
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      const [head, ...rest] = (res.data.message || '').split('；')
       if (rest.length) message.warning(`${head}；${rest.join('；')}`, 8)
       else message.success(head || '已提交')
       await reload()

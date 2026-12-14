@@ -15,7 +15,7 @@ export interface MissingGroup {
 }
 
 /** 工号按数字比：位数不同的工号（如 99 与 100）也能排对；没有工号的排在后面 */
-export function compareEmployeeNumber(a: string, b: string): number {
+function compareEmployeeNumber(a: string, b: string): number {
   if (a === b) return 0
   if (!a) return 1
   if (!b) return -1

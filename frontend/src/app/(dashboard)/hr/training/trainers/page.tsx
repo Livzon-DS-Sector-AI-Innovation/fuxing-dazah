@@ -13,10 +13,11 @@ import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 
 import {
   fetchTrainingDepartmentOptions, fetchTrainers, createTrainer, updateTrainer, deleteTrainer,
-  uploadTrainers, clearTrainers,
+  clearTrainers,
   fetchDeptTrainingPersonnel, createDeptTrainingPersonnel, updateDeptTrainingPersonnel,
-  deleteDeptTrainingPersonnel, uploadDeptTrainingPersonnel, fetchDeptPersonnelNameOptions,
+  deleteDeptTrainingPersonnel, fetchDeptPersonnelNameOptions,
 } from '@/actions/hr'
+import { uploadDeptTrainingPersonnel, uploadTrainers } from '@/lib/api/hr'
 
 // ─── 内训师台账 Tab ───
 
@@ -129,13 +130,13 @@ function TrainersTab() {
   }
 
   const handleDelete = async (id: string) => {
-    try {
-      await deleteTrainer(id)
-      message.success('已删除')
-      load(page)
-    } catch {
-      message.error('删除失败')
+    const r = await deleteTrainer(id)
+    if (!r.ok) {
+      message.error(r.error)
+      return
     }
+    message.success('已删除')
+    load(page)
   }
 
   return (
@@ -344,13 +345,13 @@ function DeptPersonnelTab() {
   }
 
   const handleDelete = async (id: string) => {
-    try {
-      await deleteDeptTrainingPersonnel(id)
-      message.success('已删除')
-      load(page)
-    } catch {
-      message.error('删除失败')
+    const r = await deleteDeptTrainingPersonnel(id)
+    if (!r.ok) {
+      message.error(r.error)
+      return
     }
+    message.success('已删除')
+    load(page)
   }
 
   return (

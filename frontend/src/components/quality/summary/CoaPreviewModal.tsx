@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Modal, Spin, Result, Button } from 'antd'
-import { fetchReportPreviewHtml } from '@/actions/quality'
+import { fetchReportPreviewHtml } from '@/lib/api/quality'
 import { unwrap } from '@/lib/quality'
 
 interface Props {

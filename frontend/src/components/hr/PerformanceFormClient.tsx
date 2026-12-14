@@ -22,7 +22,6 @@ export function PerformanceBackButton() {
 
 export default function PerformanceFormClient() {
   const params = useParams()
-  const router = useRouter()
   const { message } = App.useApp()
   const evalId = params.id as string
   const [loading, setLoading] = useState(true)

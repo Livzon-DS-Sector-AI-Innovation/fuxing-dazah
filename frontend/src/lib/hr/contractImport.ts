@@ -87,7 +87,9 @@ export function seqBlocked(row: { seq_no: number | null; seq_flags: ContractImpo
 /** 身份证号给人看的写法：列表里只露前 6 后 4（核对面板里给全值，要逐位对） */
 export function maskIdCard(value: string): string {
   const id = value.trim()
-  if (id.length < 10) return id
+  if (!id) return id
+  // 长度 ≤10 时「前6后4」会露出全串（0 个星），改只露后 4 位
+  if (id.length <= 10) return `${'*'.repeat(Math.max(id.length - 4, 2))}${id.slice(-4)}`
   return `${id.slice(0, 6)}${'*'.repeat(id.length - 10)}${id.slice(-4)}`
 }
 

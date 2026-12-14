@@ -39,7 +39,8 @@ import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import SopRecordFormModal from './SopRecordFormModal'
 import SopQaGenerateModal from './SopQaGenerateModal'
-import SopMaterialsModal, { randomStats } from './SopMaterialsModal'
+import SopMaterialsModal from './SopMaterialsModal'
+import { randomStats } from '@/lib/hr'
 import {
   ChangeTypeFilter,
   DepartmentCell,
@@ -270,13 +271,13 @@ export default function SopMasterClient() {
       okButtonProps: { danger: true },
       cancelText: '取消',
       onOk: async () => {
-        try {
-          await deleteSopTrainingRecord(r.id)
-          message.success('已删除')
-          refresh()
-        } catch (e) {
-          message.error(e instanceof Error ? e.message : '删除失败')
+        const res = await deleteSopTrainingRecord(r.id)
+        if (!res.ok) {
+          message.error(res.error)
+          return
         }
+        message.success('已删除')
+        refresh()
       },
     })
   }
@@ -321,16 +322,16 @@ export default function SopMasterClient() {
       okText: '确认转培训',
       cancelText: '取消',
       onOk: async () => {
-        try {
-          const res = await submitSopTrainingRecord(r.id)
-          const notified: string[] = res.data?.notified_admins || []
-          message.success(
-            notified.length ? `已转培训，已通知 ${notified.join('、')}` : '已转培训，已派发给各部门二级表',
-          )
-          refresh()
-        } catch (e) {
-          message.error(e instanceof Error ? e.message : '转培训失败')
+        const res = await submitSopTrainingRecord(r.id)
+        if (!res.ok) {
+          message.error(res.error)
+          return
         }
+        const notified: string[] = res.data.data?.notified_admins || []
+        message.success(
+          notified.length ? `已转培训，已通知 ${notified.join('、')}` : '已转培训，已派发给各部门二级表',
+        )
+        refresh()
       },
     })
   }

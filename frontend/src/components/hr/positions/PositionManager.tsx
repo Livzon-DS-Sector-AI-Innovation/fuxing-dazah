@@ -38,7 +38,6 @@ interface NavItem {
   count: number
 }
 
-const errText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback)
 const byName = (a: string, b: string) => a.localeCompare(b, 'zh-CN')
 const normalize = (list: PositionOption[]): PositionOption[] =>
   list.map((p) => ({ ...p, categories: p.categories ?? [] }))
@@ -243,11 +242,13 @@ export default function PositionManager() {
   const handleDelete = async (row: PositionRow) => {
     setDeletingId(row.id)
     try {
-      await deletePositionByName(row.name, row.department)
+      const r = await deletePositionByName(row.name, row.department)
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
       message.success(`已删除岗位「${row.name}」`)
       await refresh()
-    } catch (err) {
-      message.error(errText(err, '删除失败'))
     } finally {
       setDeletingId(null)
     }

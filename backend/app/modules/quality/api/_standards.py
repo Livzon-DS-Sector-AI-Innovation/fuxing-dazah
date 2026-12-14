@@ -64,6 +64,8 @@ async def preview_standard_doc(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="文件为空")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="文件超过 10MB")
     try:
         text = await extract_text_async(content, filename)
     except Exception:
@@ -220,6 +222,8 @@ async def import_standard_doc(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="文件为空")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="文件超过 10MB")
     try:
         text = await extract_text_async(content, filename)
     except Exception:

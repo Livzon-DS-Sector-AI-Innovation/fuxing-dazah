@@ -6,7 +6,7 @@ import { PlusOutlined, DownloadOutlined, SearchOutlined } from '@ant-design/icon
 import dayjs from 'dayjs'
 import { useHasPermission } from '@/hooks/quality'
 import type { MicroRecord } from '@/types/quality'
-import { fetchMicroRecords, createMicroRecord, updateMicroRecord, deleteMicroRecord, uploadMicroPhotos, exportMicroRecords, fetchMicroPhotoDataUrl } from '@/actions/quality'
+import { fetchMicroRecords, createMicroRecord, updateMicroRecord, deleteMicroRecord, uploadMicroPhotos, exportMicroRecords, fetchMicroPhotoDataUrl } from '@/lib/api/quality'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const JUDGE_META: Record<string, { label: string; color: string }> = {

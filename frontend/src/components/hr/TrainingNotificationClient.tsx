@@ -30,7 +30,6 @@ import {
   UploadOutlined,
   RobotOutlined,
   FormOutlined,
-  DatabaseOutlined,
   SearchOutlined,
   PlusOutlined,
   MinusCircleOutlined,
@@ -49,18 +48,17 @@ import {
   checkExistingTrainingLedgers,
   createTrainingLedger,
   createTrainingLedgerPage,
-  exportQaRecord,
   saveExamPaper,
   fetchTrainers,
   previewFactoryLevel1Roster,
   upsertTrainingEvaluation,
-  generateAssessmentQuestions,
   fetchQuestionBank,
   exportScoreReport,
   exportQaRecordWithScores,
   exportTrainingAssessmentScores,
   exportTrainingEvaluation,
 } from '@/actions/hr'
+import { generateAssessmentQuestions } from '@/lib/api/hr'
 import {
   countLeave,
   downloadBase64File,
@@ -135,10 +133,13 @@ const docDepartment = (traineeDepts: string[] | undefined, department?: string) 
 // 授课人文本拆姓名（与后端 split_trainer_names 同一规则）：年度计划「培训师」列可能是多人
 const splitTrainerNames = (text: string | undefined) =>
   (text || '').split(/[、，,；;／/\s]+/).map((s) => s.trim()).filter((s) => s && !/^[-—－]+$/.test(s))
+// 应出席人员下拉的 option value 是「姓名::工号」复合键（同名不同工号可同时选中、台账按工号写对人）；
+// 发给后端或展示给人看的场合取姓名部分
+const nameOfKey = (key: string) => (key.includes('::') ? key.split('::')[0] : key)
 // 授课人不是学员：应出席人员里去掉与授课人同名的（培训师不出现在任何级别的签到表上）
 const withoutTrainer = (names: string[], trainer: string | undefined) => {
   const trainers = new Set(splitTrainerNames(trainer))
-  return trainers.size ? names.filter((n) => !trainers.has(n)) : names
+  return trainers.size ? names.filter((n) => !trainers.has(nameOfKey(n))) : names
 }
 
 const defaultTimeRange = () => [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')]
@@ -150,11 +151,6 @@ const ASSESSMENT_METHODS = [
   { value: '笔试', label: '笔试' },
   { value: '问答', label: '问答' },
 ]
-
-const TD_LABEL = {
-  border: '1px solid #1f2937',
-  padding: '8px',
-} as React.CSSProperties
 
 // 出席名单口径：按部门取人只认体现部门，由名单接口统一保证；这里再剔除离职/待审批和员工状态
 // 非在岗的人（病假/产假/事假），与 SOP 培训文档、导出通知 / 签到表的服务端口径一致
@@ -227,6 +223,9 @@ export default function TrainingNotificationClient() {
   // 下面两份放 ref：loadEmployees 会被早先渲染创建的回调（跳转回填、建议部门加载完）调用，
   // 那些闭包里的 state 是过期值
   const level1SuggestionsRef = useRef<string[]>([])
+  // 名单请求序号：改勾选部门（串行多部门取人）时后发先至的旧名单要丢弃，
+  // 否则 applyRoster 会把上一个部门组合的人回填进来，台账按错名单写人
+  const rosterSeqRef = useRef(0)
   // 关联批次的手动补人：改勾选部门/角色重算名单时一并带上，口径与批次快照一致
   const factoryExtrasRef = useRef<{ employee_number: string; name: string }[]>([])
   // 关联批次的手动移出：改勾选重算时这些人仍然不带，和一级名单页签里看到的一致
@@ -250,8 +249,6 @@ export default function TrainingNotificationClient() {
   const [generatingAssessment, setGeneratingAssessment] = useState(false)
   const [assessmentFile, setAssessmentFile] = useState<File | null>(null)
   const [assessmentQuestions, setAssessmentQuestions] = useState<any>(null)
-  const [trainingMethod, setTrainingMethod] = useState<string | undefined>(undefined)
-  const [assessmentMethod, setAssessmentMethod] = useState<string | undefined>(undefined)
   // 学员错题评分：{ traineeName: { wrongIndices: number[], score: number } }
   const [traineeScoreMap, setTraineeScoreMap] = useState<Record<string, { wrongIndices: number[]; score: number }>>({})
   // 题库选题
@@ -283,7 +280,7 @@ export default function TrainingNotificationClient() {
     const current: string[] = form.getFieldValue('employee_names') || []
     const previous = new Set(splitTrainerNames(previousTrainer))
     const keep = new Set(withoutTrainer(current, nextTrainer))
-    for (const o of employees) if (previous.has(o.value)) keep.add(o.value)
+    for (const o of employees) if (previous.has(nameOfKey(o.value))) keep.add(o.value)
     // 按名单顺序回填；不在当前选项里的（别的路径补进来的人）原样跟在后面
     const ordered = employees.map((o) => o.value).filter((n) => keep.has(n))
     const extra = current.filter((n) => keep.has(n) && !ordered.includes(n))
@@ -306,19 +303,21 @@ export default function TrainingNotificationClient() {
     } catch { setTrainerEmployees([]) }
   }
 
-  // 把一批名单回填为「应出席受训人员」并全选，同时维护 姓名→工号/部门 映射
+  // 把一批名单回填为「应出席受训人员」并全选，同时维护 复合键→工号/部门 映射。
+  // 下拉 option value 用「姓名::工号」复合键：同名不同工号的员工各自成行、台账按工号写对人
   const applyRoster = (activeList: any[]) => {
     const numberMap: Record<string, string> = {}
     const deptMap: Record<string, string> = {}
     for (const e of activeList) {
-      if (e.name && e.employee_number) numberMap[e.name] = e.employee_number
-      if (e.name && e.department) deptMap[e.name] = e.department
+      const key = `${e.name}::${e.employee_number || ''}`
+      if (e.name && e.employee_number) numberMap[key] = e.employee_number
+      if (e.name && e.department) deptMap[key] = e.department
     }
     // 按「姓名+工号」去重：兼任部门重叠时同一人只保留一条，同名不同工号视为两人
     const dedupeKey = (e: any) => `${e.name}::${e.employee_number || ''}`
     const uniqueFull = Array.from(new Map(activeList.map((e) => [dedupeKey(e), e])).values())
     const uniqueList = uniqueFull.map((e) => ({
-      value: e.name,
+      value: dedupeKey(e),
       label: `${e.name} - ${e.department || ''} (${e.employee_number || ''})`,
     }))
     setEmployees(uniqueList)
@@ -410,8 +409,12 @@ export default function TrainingNotificationClient() {
     loadVarieties(['厂级'])
   }
 
+  // 名单请求序号守卫：见上方 rosterSeqRef 声明处的说明
   const loadEmployees = async (depts: string[]) => {
+    const seq = ++rosterSeqRef.current
+    const isStale = () => seq !== rosterSeqRef.current
     if (!depts || depts.length === 0) {
+      if (isStale()) return
       setEmployees([])
       setAllDeptEmployees([])
       setVarieties([])
@@ -431,7 +434,7 @@ export default function TrainingNotificationClient() {
       setLeaveCounts(NO_LEAVE)
       if (!initiator) {
         message.warning('厂级培训请先选择主办部门（发起部门），再加载一级名单')
-        applyRoster([])
+        if (!isStale()) applyRoster([])
         return
       }
       setLevel1Loading(true)
@@ -446,16 +449,18 @@ export default function TrainingNotificationClient() {
           // 授课人不是学员：现算的一级名单里不带上名单内的授课人
           trainer_text: form.getFieldValue('trainer') || undefined,
         })
+        if (isStale()) return
         // 后端已按工号去重并剔除离职/非在岗等不可出席状态；再补 status / work_status 字段以复用下游逻辑
         applyRoster(res.rows.map((e) => ({ ...e, status: '在职', work_status: '在岗' })))
         if (res.warnings.length) {
           message.warning(`一级名单合成有 ${res.warnings.length} 条提示，请在年度培训计划的厂级培训执行页核对`)
         }
       } catch (err: any) {
+        if (isStale()) return
         message.error(err.message || '合成一级名单失败')
         applyRoster([])
       } finally {
-        setLevel1Loading(false)
+        if (!isStale()) setLevel1Loading(false)
       }
     } else {
       const allFull: any[] = []
@@ -471,10 +476,11 @@ export default function TrainingNotificationClient() {
           leave.personal += l.personal
         } catch { /* ignore */ }
       }
+      if (isStale()) return
       setLeaveCounts(leave)
       applyRoster(allFull)
     }
-    await loadVarieties(depts)
+    if (!isStale()) await loadVarieties(depts)
   }
 
   useEffect(() => {
@@ -535,12 +541,13 @@ export default function TrainingNotificationClient() {
     }
     setTrainerDept(deptName)
     fetchAllTrainingRoster({ department: deptName }).then(res => {
+      // 应出席人员 value 用复合键（同名不同工号可区分）；培训师下拉的 value 必须是姓名（trainer 字段发后端的是姓名）
       const emps = pickTrainees(res.data).map((e: any) => ({
-        value: e.name, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
+        value: `${e.name}::${e.employee_number}`, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
         employee_number: e.employee_number,
       }))
       setEmployees(emps)
-      setTrainerEmployees(emps)
+      setTrainerEmployees(emps.map((e: any) => ({ value: nameOfKey(e.value), label: e.label })))
       setLeaveCounts(countLeave(res.data))
       const deptMap2: Record<string, string> = {}
       emps.forEach((e: any) => { if (e.value) deptMap2[e.value] = deptName })
@@ -602,7 +609,7 @@ export default function TrainingNotificationClient() {
         content: values.content,
         // 传实际受训员工姓名（缺省回落部门列表），通知人数按真实人数展示
         trainee_names: (values.employee_names && values.employee_names.length)
-          ? values.employee_names
+          ? values.employee_names.map(nameOfKey)
           : traineeDepts,
         ...(isFactoryLevel
           ? {
@@ -654,8 +661,8 @@ export default function TrainingNotificationClient() {
         location: values.location,
         training_method: values.training_method,
         assessment_method: values.assessment_method,
-        employee_names: values.employee_names || [],
-        employee_departments: values.employee_names?.length ? Object.fromEntries(values.employee_names.map((n: string) => [n, nameToDeptMap[n] || ''])) : {},
+        employee_names: (values.employee_names || []).map(nameOfKey),
+        employee_departments: values.employee_names?.length ? Object.fromEntries(values.employee_names.map((n: string) => [nameOfKey(n), nameToDeptMap[n] || ''])) : {},
         ...factoryTargetField(traineeDepts, values),
         ...(isFactoryLevel && employeeNumbers.length ? { employee_numbers: employeeNumbers } : {}),
       }
@@ -690,11 +697,12 @@ export default function TrainingNotificationClient() {
       return
     }
 
-    // 收集有工号的员工
+    // 收集有工号的员工（selectedNames 是「姓名::工号」复合键，台账按工号写人）
     const targets: { name: string; number: string }[] = []
     const missing: string[] = []
-    for (const name of selectedNames) {
-      const num = nameToNumberMap[name]
+    for (const key of selectedNames) {
+      const num = nameToNumberMap[key]
+      const name = nameOfKey(key)
       if (num) {
         targets.push({ name, number: num })
       } else {
@@ -795,16 +803,30 @@ export default function TrainingNotificationClient() {
             if (totalMin > 0) durationHours = Math.round(totalMin / 30) / 2
           }
 
+          // 逐条写、逐条计成败：部分失败时明确告知谁成功谁失败，重试时已成功的人靠上面的查重兜底跳过
+          const okNames: string[] = []
+          const failedNames: string[] = []
           for (const target of freshTargets) {
-            await createTrainingLedger({
-              employee_number: target.number,
-              training_date: trainingDate,
-              training_subject: subject,
-              training_method: method,
-              duration_hours: durationHours,
-              trainer: trainerFull,
-              source_type: 'notification',
-            })
+            try {
+              await createTrainingLedger({
+                employee_number: target.number,
+                training_date: trainingDate,
+                training_subject: subject,
+                training_method: method,
+                duration_hours: durationHours,
+                trainer: trainerFull,
+                source_type: 'notification',
+              })
+              okNames.push(target.name)
+            } catch {
+              failedNames.push(target.name)
+            }
+          }
+          if (failedNames.length > 0) {
+            message.warning(
+              `以下 ${failedNames.length} 人写入失败：${failedNames.join('、')}` +
+              (okNames.length > 0 ? `（其余 ${okNames.length} 人已写入，重试请只选失败的人）` : ''),
+            )
           }
           // 同步写入评估补录表（培训内容+部门+应到人数）
           try {
@@ -817,9 +839,11 @@ export default function TrainingNotificationClient() {
               assessment_method: values.assessment_method || '',
             })
           } catch { message.warning('评估补录同步失败，请手动录入') }
-          message.success(
-            `已成功为 ${freshTargets.map((t) => t.name).join('、')} 添加培训台账记录${dupNames.length ? `，跳过 ${dupNames.length} 名当天已有同主题记录的人员` : ''}`
-          )
+          if (okNames.length > 0) {
+            message.success(
+              `已成功为 ${okNames.join('、')} 添加培训台账记录${dupNames.length ? `，跳过 ${dupNames.length} 名当天已有同主题记录的人员` : ''}`
+            )
+          }
 
           // 对没有专属菜单页面的员工，询问是否新建页面
           if (noPage.length > 0) {
@@ -852,11 +876,11 @@ export default function TrainingNotificationClient() {
             // 台账页面齐全时顺势引导去台账查看（跨页衔接）
             modal.confirm({
               title: '已添加培训台账记录',
-              content: `已为 ${targets.map((t) => t.name).join('、')} 写入台账，是否前往台账页查看？`,
+              content: `已为 ${freshTargets.map((t) => t.name).join('、')} 写入台账，是否前往台账页查看？`,
               okText: '去台账查看',
               cancelText: '留在本页',
               onOk: () => {
-                router.push(`/hr/training/ledger?employee_number=${targets[0].number}`)
+                router.push(`/hr/training/ledger?employee_number=${freshTargets[0].number}`)
               },
             })
           }
@@ -907,34 +931,6 @@ export default function TrainingNotificationClient() {
   const getTrainingDate = (values: any): string => {
     const d = isDualMode ? values.face_date : values.time_slots?.[0]?.date
     return d ? d.format('YYYY-MM-DD') : ''
-  }
-
-  const handleExportQaRecord = async () => {
-    const values = form.getFieldsValue()
-    // 双模式：记录表取面授日期；单模式：time_slots 首个日期
-    const firstDate = isDualMode ? values.face_date : (values.time_slots || [])[0]?.date
-    // 表头信息取自培训通知表单；已用 AI 出题则带上题目（后端导出时按题目自动生成得分情况），否则考题区留空手写
-    const qs = (assessmentQuestions?.questions || []).map((q: any) => ({
-      file_no: q.file_no || '',
-      question: q.question || q.content || '',
-      answer: q.answer || '',
-      score: q.score || 10,
-    }))
-    try {
-      await exportQaRecord({
-        training_content: [values.subject, values.content].filter(Boolean).join(' - '),
-        training_date: firstDate ? firstDate.format('YYYY-MM-DD') : '',
-        training_method: values.training_method || '问答',
-        training_department: docDepartment(values.trainee_departments, values.department),
-        questions: qs,
-        trainee_names: values.employee_names || [],
-        // 厂级一级培训：培训对象与通知/签到/评估表同一句
-        ...factoryTargetField(values.trainee_departments, values),
-      })
-      message.success('问答实操记录表已导出')
-    } catch (err: any) {
-      message.error(err.message || '导出失败')
-    }
   }
 
   const trainingMethodWatch = Form.useWatch('training_method', form)
@@ -1008,10 +1004,6 @@ export default function TrainingNotificationClient() {
     }).filter(Boolean)
     return parts.join('；') || '****.**.**'
   })()
-  const singleDateStr = firstSlotDate ? firstSlotDate.format('YYYY.MM.DD') : '****.**.**'
-  const issueDateStr = issueDateValue
-    ? issueDateValue.format('YYYY年MM月DD日')
-    : dateStr
   const topicStr = [subjectValue, contentValue].filter(Boolean).join(' ')
 
   const assessmentMethodValue = formValues?.assessment_method || ''
@@ -1070,7 +1062,7 @@ export default function TrainingNotificationClient() {
         training_method: values.training_method || undefined,
         trainer: values.trainer || undefined,
         assessment_method: values.assessment_method || undefined,
-        trainee_names: previewNames,
+        trainee_names: previewNames.map(nameOfKey),
         department: docDepartment(traineeDepts, values.department) || undefined,
         // 厂级一级培训：培训对象与通知/签到/问答记录表同一句
         ...factoryTargetField(traineeDepts, values),
@@ -1192,7 +1184,7 @@ export default function TrainingNotificationClient() {
               <Form.List name="time_slots" initialValue={[{ date: null, time: [dayjs('08:00', 'HH:mm'), dayjs('12:00', 'HH:mm')] }]}>
                 {(fields, { add, remove }) => (
                   <div className="md:col-span-2 space-y-2">
-                    {fields.map(({ key, name, ...rest }, index) => (
+                    {fields.map(({ key, name }, index) => (
                       <Space key={key} className="w-full" align="start" wrap>
                         <Form.Item
                           name={[name, 'date']}
@@ -1408,7 +1400,7 @@ export default function TrainingNotificationClient() {
                     value: d.value,
                   }))}
                   className="w-full"
-                  onChange={(vals: string[]) => {
+                  onChange={() => {
                     // 勾选变化 → 一级名单需要重新合成
                     const depts: string[] = form.getFieldValue('trainee_departments') || []
                     if (depts.includes('厂级')) loadEmployees(depts)
@@ -1437,12 +1429,10 @@ export default function TrainingNotificationClient() {
                     (e.variety || '').includes(v) || (e.concurrent_variety || '').includes(v)
                   )
                 )
-                // 按「姓名+工号」去重后取姓名列表
+                // 按「姓名+工号」复合键去重后回填（与下拉 option value 一致，同名不同工号各自成行）
                 const dedupeKey = (e: any) => `${e.name}::${e.employee_number || ''}`
-                const names = Array.from(new Set(
-                  Array.from(new Map(filtered.map((e: any) => [dedupeKey(e), e])).values())
-                    .map((e: any) => e.name)
-                ))
+                const names = Array.from(new Map(filtered.map((e: any) => [dedupeKey(e), e])).values())
+                  .map((e: any) => dedupeKey(e))
                 form.setFieldsValue({
                   employee_names: withoutTrainer(names, form.getFieldValue('trainer')),
                   variety_filter: vals,
@@ -1461,7 +1451,7 @@ export default function TrainingNotificationClient() {
               placeholder="选择应出席受训人员"
               // 与授课人同名的人置灰并标出来，不能再勾回应出席
               options={employees.map((o) =>
-                trainerNames.has(o.value) ? { ...o, disabled: true, label: `${o.label}（授课人）` } : o,
+                trainerNames.has(nameOfKey(o.value)) ? { ...o, disabled: true, label: `${o.label}（授课人）` } : o,
               )}
               className="w-full"
             />
@@ -1541,8 +1531,7 @@ export default function TrainingNotificationClient() {
             }
             trainingMethod={trainingMethodWatch || ''}
             trainer={trainerWatch}
-            employeeNames={previewNames}
-            employeeNumberMap={nameToNumberMap}
+            trainees={previewNames.map((key) => ({ key, name: nameOfKey(key), number: nameToNumberMap[key] }))}
             // 厂级培训：建考核场次时把培训对象这句存下来，考核矩阵和考核历史导出记录表/评估表照它写
             traineeTarget={traineeDepts.includes('厂级') ? previewTraineeText : undefined}
             // 厂级培训：培训执行批次上设置过的考核题目带过来，和一级材料上印的是同一套题
@@ -1755,11 +1744,11 @@ export default function TrainingNotificationClient() {
                           签名+日期<br /><span className="text-xs">Signature + date</span>
                         </td>
                       </tr>
-                      {/* Employee rows */}
-                      {Array.from({ length: signInPageSize }).map((_, ri) => (
+                        {/* Employee rows */}
+                        {Array.from({ length: signInPageSize }).map((_, ri) => (
                         <tr key={ri} style={{ height: '28px' }}>
                           <td className="border border-gray-400 p-1 text-center">
-                            {pageNames[ri] || ''}
+                            {pageNames[ri] ? nameOfKey(pageNames[ri]) : ''}
                           </td>
                           <td className="border border-gray-400 p-1 text-center" colSpan={2}>
                             {pageNames[ri] ? (nameToDeptMap[pageNames[ri]] || traineeDepts[0] || deptValue) : ''}
@@ -1919,7 +1908,8 @@ export default function TrainingNotificationClient() {
                         <div key={q.id} className={`flex items-center gap-2 py-1 px-2 cursor-pointer rounded ${selectedBankIds.has(q.id) ? 'bg-blue-50' : ''}`}
                           onClick={() => {
                             const next = new Set(selectedBankIds)
-                            next.has(q.id) ? next.delete(q.id) : next.add(q.id)
+                            if (next.has(q.id)) next.delete(q.id)
+                            else next.add(q.id)
                             setSelectedBankIds(next)
                           }}>
                           <input type="checkbox" checked={selectedBankIds.has(q.id)} readOnly className="shrink-0" />
@@ -1989,7 +1979,7 @@ export default function TrainingNotificationClient() {
                               const computedScore = maxScore - data.wrongIndices.reduce((s: number, i: number) => s + (questions[i]?.score || 10), 0)
                               return (
                                 <tr key={name}>
-                                  <td className="border px-2 py-1 font-medium whitespace-nowrap">{name}</td>
+                                  <td className="border px-2 py-1 font-medium whitespace-nowrap">{nameOfKey(name)}</td>
                                   {questions.map((q: any, qi: number) => {
                                     const isWrong = data.wrongIndices.includes(qi)
                                     return (
@@ -2054,7 +2044,7 @@ export default function TrainingNotificationClient() {
                   const maxScore = questions.reduce((s: number, q: any) => s + (q.score || 0), 0)
                   const scores = traineeNames.map((name: string) => {
                     const data = traineeScoreMap[name] || { wrongIndices: [], score: maxScore }
-                    return { name, department: nameToDeptMap[name] || docDepartment(v.trainee_departments, v.department), wrong_questions: data.wrongIndices, total_score: maxScore - data.wrongIndices.reduce((s: number, i: number) => s + (questions[i]?.score || 0), 0) }
+                    return { name: nameOfKey(name), department: nameToDeptMap[name] || docDepartment(v.trainee_departments, v.department), wrong_questions: data.wrongIndices, total_score: maxScore - data.wrongIndices.reduce((s: number, i: number) => s + (questions[i]?.score || 0), 0) }
                   })
                   try {
                     const r = await exportScoreReport({
@@ -2077,7 +2067,7 @@ export default function TrainingNotificationClient() {
                   const scores = traineeNames.map((name: string) => {
                     const data = traineeScoreMap[name] || { wrongIndices: [], score: maxScore }
                     const computed = maxScore - data.wrongIndices.reduce((s: number, i: number) => s + (questions[i]?.score || 0), 0)
-                    return { name, wrong_questions: data.wrongIndices, total_score: computed }
+                    return { name: nameOfKey(name), wrong_questions: data.wrongIndices, total_score: computed }
                   })
                   try {
                     const r = await exportQaRecordWithScores({
@@ -2085,8 +2075,8 @@ export default function TrainingNotificationClient() {
                       training_date: getTrainingDate(v) || '',
                       training_method: v.training_method || '问答',
                       training_department: docDepartment(v.trainee_departments, v.department),
-                      questions_json: JSON.stringify(questions),
-                      trainee_names_json: JSON.stringify(traineeNames),
+                        questions_json: JSON.stringify(questions),
+                        trainee_names_json: JSON.stringify(traineeNames.map(nameOfKey)),
                       scores_json: JSON.stringify(scores),
                       // 厂级一级培训：培训对象与通知/签到/评估表同一句
                       ...factoryTargetField(v.trainee_departments, v),
@@ -2116,7 +2106,7 @@ export default function TrainingNotificationClient() {
           <Button key="cancel" onClick={() => setScoreModalOpen(false)}>取消</Button>,
           <Button key="export" type="primary" loading={exportingScore} onClick={async () => {
             const scores = previewNames.map(name => ({
-              name,
+              name: nameOfKey(name),
               department: nameToDeptMap[name] || traineeDepts[0] || deptValue || '',
               score: scoreMap[name] || 0,
             }))
@@ -2153,7 +2143,7 @@ export default function TrainingNotificationClient() {
               {previewNames.map((name, idx) => (
                 <tr key={idx}>
                   <td className="border p-2 text-center">{idx + 1}</td>
-                  <td className="border p-2">{name}</td>
+                  <td className="border p-2">{nameOfKey(name)}</td>
                   <td className="border p-2">{nameToDeptMap[name] || traineeDepts[0] || deptValue}</td>
                   <td className="border p-1">
                     <InputNumber min={0} max={100} size="small" className="w-full"

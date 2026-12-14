@@ -42,8 +42,8 @@ interface AssessmentFlowProps {
   trainingDate: string
   trainingMethod: string
   trainer?: string
-  employeeNames: string[]
-  employeeNumberMap: Record<string, string>
+  /** 应出席学员：key 是父层下拉的复合键（姓名::工号，同名不同工号各自成行），name/number 直接给足 */
+  trainees: { key: string; name: string; number?: string }[]
   /** 培训对象全文（厂级一级培训与通知/签到/评估表同一句）：建场次时存下，之后导出记录表/评估表照这句写 */
   traineeTarget?: string
   /** 培训执行批次上已设置的考核题目（厂级培训）：选题弹窗里一键带出，和一级材料印的题一致 */
@@ -51,6 +51,8 @@ interface AssessmentFlowProps {
 }
 
 interface ScoreRow {
+  /** 与父层下拉复合键一致：同名学员各自行，错题标记互不串 */
+  key: string
   employee_name: string
   employee_number?: string
   wrong: Set<number>
@@ -62,7 +64,7 @@ const questionLine = (q: AssessmentQuestion): string =>
 
 export default function AssessmentFlow({
   subject, department, trainingDate, trainingMethod, trainer,
-  employeeNames, employeeNumberMap, traineeTarget, presetQuestions,
+  trainees, traineeTarget, presetQuestions,
 }: AssessmentFlowProps) {
   const { message, modal } = App.useApp()
 
@@ -101,7 +103,7 @@ export default function AssessmentFlow({
         questions: pickedQuestions.map((q) => ({
           file_no: q.file_no ?? null, question: questionLine(q), answer: q.answer, score: q.score,
         })),
-        trainee_names: employeeNames,
+        trainee_names: trainees.map((t) => t.name),
         trainee_target: traineeTarget,
       })
       const id = data.data?.id
@@ -111,10 +113,11 @@ export default function AssessmentFlow({
       fetchQaAssessmentDetail(id)
         .then((d) => setAssessment((d.data as any)?.assessment || null))
         .catch(() => {})
-      // 初始化成绩行
-      setScoreRows(employeeNames.map((name) => ({
-        employee_name: name,
-        employee_number: employeeNumberMap[name],
+      // 初始化成绩行（按复合键区分同名学员）
+      setScoreRows(trainees.map((t) => ({
+        key: t.key,
+        employee_name: t.name,
+        employee_number: t.number,
         wrong: new Set<number>(),
       })))
       setAssessedDate(trainingDate ? dayjs(trainingDate) : null)
@@ -148,11 +151,12 @@ export default function AssessmentFlow({
     return { total, grade }
   }
 
-  const toggleWrong = (name: string, q: number) => {
+  const toggleWrong = (key: string, q: number) => {
     setScoreRows((rows) => rows.map((r) => {
-      if (r.employee_name !== name) return r
+      if (r.key !== key) return r
       const wrong = new Set(r.wrong)
-      wrong.has(q) ? wrong.delete(q) : wrong.add(q)
+      if (wrong.has(q)) wrong.delete(q)
+      else wrong.add(q)
       return { ...r, wrong }
     }))
   }
@@ -262,7 +266,7 @@ export default function AssessmentFlow({
           render: (_: any, row: ScoreRow) => (
             <Tag color={row.wrong.has(q) ? 'red' : 'green'}
               style={{ cursor: 'pointer', marginInlineEnd: 0, userSelect: 'none' }}
-              onClick={() => toggleWrong(row.employee_name, q)}>
+              onClick={() => toggleWrong(row.key, q)}>
               {row.wrong.has(q) ? '✗' : '✓'}
             </Tag>
           ),
@@ -289,7 +293,7 @@ export default function AssessmentFlow({
           <Space orientation="vertical" className="w-full">
             <div className="text-sm text-gray-600">
               培训内容：<b>{subject}</b> · 部门：{department} · 方式：{trainingMethod}
-              {trainer ? ` · 培训师：${trainer}` : ''} · 受训 {employeeNames.length} 人
+              {trainer ? ` · 培训师：${trainer}` : ''} · 受训 {trainees.length} 人
             </div>
             <div className="flex items-center gap-3">
               <Button icon={<DatabaseOutlined />} type="primary" onClick={() => {
@@ -299,7 +303,7 @@ export default function AssessmentFlow({
               }}>
                 选题（已选 {pickedQuestions.length} 题）
               </Button>
-              {employeeNames.length === 0 ? (
+              {trainees.length === 0 ? (
                 <span className="text-orange-600 text-sm">请先在表单中选择受训部门及应出席人员</span>
               ) : (
                 <Button
@@ -353,7 +357,7 @@ export default function AssessmentFlow({
             </div>
             <p className="text-xs text-gray-500">默认全对（绿✓），点击格子标记错题（红✗），点击「同步到台账」保存并写入台账</p>
             <Table
-              rowKey="employee_name" size="small" dataSource={scoreRows} columns={scoreColumns}
+              rowKey="key" size="small" dataSource={scoreRows} columns={scoreColumns}
               pagination={false} scroll={{ x: 'max-content' }}
             />
           </div>

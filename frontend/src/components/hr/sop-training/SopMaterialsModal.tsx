@@ -8,6 +8,7 @@
 import { useState, type ReactNode } from 'react'
 import { Alert, App, Button, InputNumber, Modal, Space, Typography } from 'antd'
 import type { SopEvaluationStats, SopMaterialsPreview } from '@/types/hr'
+import { randomStats } from '@/lib/hr'
 
 interface SopMaterialsModalProps {
   open: boolean
@@ -27,18 +28,7 @@ interface SopMaterialsModalProps {
   width?: number
 }
 
-/** 随机口径（用户拍板）：全员实到，优秀占参加考核人数 20%~60% 随机，其余全合格。
- *  应到人数（expected_count）本就不含请假的人（名单的「员工状态」非在岗的不进名单），不再减病产假 */
-export function randomStats(base: SopMaterialsPreview): SopEvaluationStats {
-  const actual = Math.max(base.expected_count, 0)
-  const exam = actual
-  const excellent = exam > 0
-    ? Math.min(Math.max(1, Math.round(exam * (0.2 + Math.random() * 0.4))), exam)
-    : 0
-  return { actual_count: actual, exam_count: exam, excellent_count: excellent, qualified_count: exam - excellent }
-}
-
-/** 「名单外另有病假 x 人、产假 y 人…」的各项，只列有人数的 */
+/** 「名单外另有病假 x 人、产假 y 人…」的各项，只列有人数的（评估表「缺席原因」栏照此填写） */
 function leaveParts(base: SopMaterialsPreview): string[] {
   const parts: string[] = []
   if (base.sick_leave > 0) parts.push(`病假 ${base.sick_leave} 人`)

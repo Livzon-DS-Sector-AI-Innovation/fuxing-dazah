@@ -11,7 +11,7 @@ import {
   autofillTrainingExportTemplate,
   inspectTrainingExportTemplate,
   uploadTrainingExportTemplate,
-} from '@/actions/hr/training'
+} from '@/lib/api/hr'
 import type { TrainingTemplateDef } from '@/types/hr/trainingTemplates'
 
 interface Props {

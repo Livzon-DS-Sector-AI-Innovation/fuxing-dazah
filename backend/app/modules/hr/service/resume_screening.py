@@ -371,7 +371,10 @@ class ResumeScreeningService:
 
         if len(file_bytes) > _FILE_SIZE_LIMIT:
             raise ValueError("简历文件过大（上限 10MB）")
-        resume_text = extract_pdf_full_text(file_bytes)
+        # pdfplumber 同步解析放线程池，防 10MB 大 PDF 卡住事件循环
+        import asyncio as _asyncio
+
+        resume_text = await _asyncio.to_thread(extract_pdf_full_text, file_bytes)
 
         from app.modules.hr.ai_service import AiChatService
         from app.modules.hr.config import HR_AI_MODEL

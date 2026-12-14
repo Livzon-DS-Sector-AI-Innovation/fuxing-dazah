@@ -1,4 +1,4 @@
-'use server'
+'use client'
 
 import { qualityFetch, qualityFetchBlob } from './_http'
 import type { ActionResult, MaterialContainerItem, MaterialDictItem, MaterialMovementItem, MaterialRequestItem, MaterialStandardItemRow, MaterialStandardRow, MaterialSummaryItem, MonthlyReportItem, PurchaseSuggestion, SlowMovingItem, StocktakeItem, StocktakeSheet, SupplierItem } from '@/types/quality'
@@ -24,11 +24,12 @@ export async function fetchMaterialContainers(page = 1, status?: string, batchNo
 }
 
 export async function moveMaterialContainer(containerNo: string, opType: 'in' | 'out' | 'auto' | 'return', relatedDoc?: string, remark?: string): Promise<ActionResult<{ message: string; data: MaterialContainerItem }>> {
-  return qualityFetch<{ message: string; data: MaterialContainerItem }>(`/api/v1/quality/material/containers/${containerNo}/move`, { method: 'POST', json: { op_type: opType, related_doc: relatedDoc, remark }, fallback: '操作失败' })
+  // 容器号含用户自建物料代码（可含中文等字符），路径段必须编码（与 fetchContainerDetail 同口径）
+  return qualityFetch<{ message: string; data: MaterialContainerItem }>(`/api/v1/quality/material/containers/${encodeURIComponent(containerNo)}/move`, { method: 'POST', json: { op_type: opType, related_doc: relatedDoc, remark }, fallback: '操作失败' })
 }
 
 export async function updateMaterialContainerStatus(containerNo: string, status: 'in_warehouse' | 'qualified' | 'void', remark?: string): Promise<ActionResult<{ message: string; data: MaterialContainerItem }>> {
-  return qualityFetch<{ message: string; data: MaterialContainerItem }>(`/api/v1/quality/material/containers/${containerNo}/status`, { method: 'PUT', json: { status, remark }, fallback: '状态变更失败' })
+  return qualityFetch<{ message: string; data: MaterialContainerItem }>(`/api/v1/quality/material/containers/${encodeURIComponent(containerNo)}/status`, { method: 'PUT', json: { status, remark }, fallback: '状态变更失败' })
 }
 
 export async function downloadContainerLabels(containerNos: string[], reprint = false): Promise<ActionResult<Blob>> {
@@ -188,7 +189,7 @@ export async function fetchSlowMoving(minAge = 30): Promise<ActionResult<{ data:
 }
 
 export async function updateContainerLocation(containerNo: string, location: string): Promise<ActionResult<{ message: string; data: MaterialContainerItem }>> {
-  return qualityFetch<{ message: string; data: MaterialContainerItem }>(`/api/v1/quality/material/containers/${containerNo}/location`, { method: 'PUT', json: { location }, fallback: '库位更新失败' })
+  return qualityFetch<{ message: string; data: MaterialContainerItem }>(`/api/v1/quality/material/containers/${encodeURIComponent(containerNo)}/location`, { method: 'PUT', json: { location }, fallback: '库位更新失败' })
 }
 
 export async function createMaterialRequest(input: {

@@ -6,7 +6,7 @@ import { DownloadOutlined, SearchOutlined, EyeOutlined } from '@ant-design/icons
 import { useRouter, useSearchParams } from 'next/navigation'
 import { REPORT_AUDIT_META } from '@/types/quality'
 import type { ReportAuditStatus, ReportRecord } from '@/types/quality'
-import { fetchReportRecords, downloadReportFile } from '@/actions/quality'
+import { fetchReportRecords, downloadReportFile } from '@/lib/api/quality'
 import { useHasPermission, useQualityQuery } from '@/hooks/quality'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 import CoaPreviewModal from './CoaPreviewModal'
@@ -121,7 +121,8 @@ export function ReportRegistry() {
       <Table columns={columns} scroll={{ x: 960 }}
         dataSource={data}
         rowKey="id"
-        loading={query.isFetching}
+        // 首次加载才遮罩：翻页时 isFetching 会把 keepPreviousData 的旧数据也蒙上，每页闪一次
+        loading={query.isLoading}
         pagination={{ current: page, pageSize: 20, total, onChange: (p) => setPage(p) }}
         size="small" />
 

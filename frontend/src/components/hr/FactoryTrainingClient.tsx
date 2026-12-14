@@ -72,7 +72,8 @@ import {
   writeFactoryRecordLedgers,
 } from '@/actions/hr'
 import FactoryDeptSessionsModal from '@/components/hr/FactoryDeptSessionsModal'
-import SopMaterialsModal, { randomStats } from '@/components/hr/sop-training/SopMaterialsModal'
+import SopMaterialsModal from '@/components/hr/sop-training/SopMaterialsModal'
+import { randomStats } from '@/lib/hr'
 import FactoryLevel1AssessmentSection, { assessmentDocs } from '@/components/hr/FactoryLevel1AssessmentSection'
 import FactoryLevel2AssessmentSection from '@/components/hr/FactoryLevel2AssessmentSection'
 import { downloadBase64File, isOnDuty } from '@/lib/hr'
@@ -164,7 +165,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
 
   // ─── 详情态 ───
   const [batch, setBatch] = useState<FactoryBatchDetail | null>(null)
-  const [itemsView, setItemsView] = useState(true) // 计划模式：条目列表 ↔ 批次详情
   const [createItem, setCreateItem] = useState<PlanItemLite | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [coverage, setCoverage] = useState<FactoryCoverageResult | null>(null)
@@ -323,7 +323,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       if (planMode) {
         // 从计划明细发起：直接进入批次详情继续登记二级转训
         openDetail(res.batch.id)
-        setItemsView(false)
       }
     } catch (err: any) {
       if (err?.errorFields) return // 表单校验错误
@@ -341,14 +340,14 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   }
 
   const handleDeleteBatch = async (batchId: string) => {
-    try {
-      await deleteFactoryBatch(batchId)
-      message.success('批次已删除')
-      if (batch?.id === batchId) setBatch(null)
-      loadBatches()
-    } catch (err: any) {
-      message.error(err.message || '删除失败')
+    const r = await deleteFactoryBatch(batchId)
+    if (!r.ok) {
+      message.error(r.error)
+      return
     }
+    message.success('批次已删除')
+    if (batch?.id === batchId) setBatch(null)
+    loadBatches()
   }
 
   // ─── 详情操作 ───
@@ -886,7 +885,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             {!b ? (
               <Button type="primary" size="small" onClick={() => executeItem(item)}>执行</Button>
             ) : (
-              <Button size="small" onClick={() => { openDetail(b.id); setItemsView(false) }}>
+              <Button size="small" onClick={() => { openDetail(b.id) }}>
                 进入
               </Button>
             )}
@@ -914,7 +913,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         // ─────────── 批次详情 ───────────
         <div className="space-y-4">
           <Space>
-            <Button icon={<ArrowLeftOutlined />} onClick={() => { setBatch(null); setCreateItem(null); loadBatches(); if (planMode) setItemsView(true) }}>
+            <Button icon={<ArrowLeftOutlined />} onClick={() => { setBatch(null); setCreateItem(null); loadBatches() }}>
               返回列表
             </Button>
             <Button icon={<ReloadOutlined />} onClick={handleRefreshRoster} loading={detailLoading}>

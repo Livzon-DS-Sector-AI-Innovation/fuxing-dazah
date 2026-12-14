@@ -4,7 +4,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, asc, delete, desc, func, or_, select
+from sqlalchemy import and_, asc, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -267,8 +267,18 @@ class AnnualTrainingPlanItemRepository:
         await self.session.flush()
 
     async def delete_by_plan_id(self, plan_id: UUID) -> None:
+        """软删计划全部明细（与 delete_plan 同口径）。
+
+        批量编辑会删旧建新（新 UUID），厂级培训批次引用的是旧明细行：
+        硬删会让 plan_item_id 悬空，批次材料拿不到培训师/培训方式。软删保住旧行。
+        """
         await self.session.execute(
-            delete(AnnualTrainingPlanItem).where(AnnualTrainingPlanItem.plan_id == plan_id)
+            update(AnnualTrainingPlanItem)
+            .where(
+                AnnualTrainingPlanItem.plan_id == plan_id,
+                AnnualTrainingPlanItem.is_deleted.is_(False),
+            )
+            .values(is_deleted=True)
         )
         await self.session.flush()
 

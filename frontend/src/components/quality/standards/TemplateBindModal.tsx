@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { App, Modal, Select, Typography } from 'antd'
-import { bindTemplate, fetchTemplatePaths, unbindDocCoaBinding } from '@/actions/quality'
+import { bindTemplate, fetchTemplatePaths, unbindDocCoaBinding } from '@/lib/api/quality'
 import { useQualityMutation, useQualityQuery } from '@/hooks/quality'
 import { templateSimilarityScore } from '@/lib/quality'
 import type { StandardDocument } from '@/types/quality'

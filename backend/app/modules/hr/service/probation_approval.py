@@ -542,6 +542,31 @@ async def handle_extend_submit(payload: dict[str, Any], user_id: str) -> dict[st
         if employee is None:
             return toast("error", "员工档案不存在，请联系人事")
 
+        # 身份校验 fail-closed：评估意见卡会发给部门经理（飞书审批部门经理节点的
+        # 操作人），但卡片可被转发——任何拿到卡片的人都能以部门经理名义提交结论。
+        # 提交人必须解析为该员工的部门经理/分管领导本人，解析不到/对不上都拒绝。
+        if not open_id:
+            return toast("error", "卡片数据缺失，无法确认提交人身份")
+        from app.modules.hr.service import probation as probation_service
+
+        dept_manager_name, leader_name = await probation_service._resolve_department_approvers(db, employee)
+        expected_names = {
+            n for n in (dept_manager_name, leader_name, review.dept_manager_name)
+            if n
+        }
+        submitter_ok = False
+        for name in expected_names:
+            expected_open_id = await probation_service._resolve_open_id_by_name(name)
+            if expected_open_id and open_id == expected_open_id:
+                submitter_ok = True
+                break
+        if not submitter_ok:
+            logger.warning(
+                "评估意见卡提交人身份校验失败: review=%s 提交人=%s 预期=%s",
+                review.id, open_id, "、".join(sorted(expected_names)) or "（未配置）",
+            )
+            return toast("error", "请使用收到本环节卡片的部门经理飞书账号提交（他人代交请联系人事）")
+
         conclusion_raw = str(form_value.get("conclusion") or "").strip()
         conclusion = _CONCLUSION_ALIASES.get(conclusion_raw)
         # 升级前发出的旧「延长建议」卡只有日期栏，没有结论和意见：填了日期即视为建议延长

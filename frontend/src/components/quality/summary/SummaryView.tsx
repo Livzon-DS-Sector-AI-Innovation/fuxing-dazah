@@ -1,13 +1,13 @@
 'use client'
 
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { Card, Table, Select, DatePicker, Space, App, Tag, Typography, Button, Switch, theme, Empty } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { DownloadOutlined } from '@ant-design/icons'
 import { TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskStatus, SummaryMatrix, SummaryMatrixRow, SummaryTrend } from '@/types/quality'
-import { fetchSummaryMatrix, fetchSummaryProducts, fetchItemTrend, exportSummaryMatrix } from '@/actions/quality'
+import { fetchSummaryMatrix, fetchSummaryProducts, fetchItemTrend, exportSummaryMatrix } from '@/lib/api/quality'
 import TrendChart from './TrendChart'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
@@ -56,8 +56,11 @@ export default function SummaryView() {
 
   useEffect(() => { (async () => { await load() })() }, [load])
 
+  // 趋势请求序号：追加勾选项目时丢弃上一轮整包响应，防止旧轮次覆盖新选择
+  const trendSeqRef = useRef(0)
   useEffect(() => {
-    (async () => {
+    const seq = ++trendSeqRef.current
+    ;(async () => {
       if (!trendItems.length) { setTrendMap({}); setTrendError(null); return }
       setTrendLoading(true)
       setTrendError(null)
@@ -69,6 +72,7 @@ export default function SummaryView() {
           return [item, null] as const
         }
       }))
+      if (seq !== trendSeqRef.current) return
       setTrendMap(Object.fromEntries(entries))
       setTrendLoading(false)
     })()

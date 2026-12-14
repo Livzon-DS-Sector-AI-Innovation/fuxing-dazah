@@ -9,10 +9,11 @@ import {
   EditOutlined, DeleteOutlined, SwapOutlined, WarningOutlined, CommentOutlined,
   CheckCircleOutlined, InfoCircleOutlined,
 } from '@ant-design/icons'
+import { parseResumeAction } from '@/lib/api/hr'
 import {
   createJobRequirement, updateJobRequirement, deleteJobRequirement,
   createCandidate, deleteCandidate,
-  sendOfferAction, parseResumeAction, transitionCandidateStatus,
+  sendOfferAction, transitionCandidateStatus,
   fetchPositions, fetchCandidates, fetchJobRequirements, fetchPendingReviews,
   fetchCandidateComparison, fetchRecruitmentStats, previewOffer,
   decideCandidateReview,
@@ -349,7 +350,8 @@ export default function RecruitmentClient() {
   const toggleJob = (jobId: string) => {
     setExpandedJobs(prev => {
       const next = new Set(prev)
-      next.has(jobId) ? next.delete(jobId) : next.add(jobId)
+      if (next.has(jobId)) next.delete(jobId)
+      else next.add(jobId)
       return next
     })
   }

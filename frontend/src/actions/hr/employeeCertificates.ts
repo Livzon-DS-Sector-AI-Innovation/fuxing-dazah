@@ -1,5 +1,6 @@
 'use server'
 
+import { revalidatePath } from 'next/cache'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 import type {
   CertificateAccessLog,
@@ -7,7 +8,8 @@ import type {
   CertificateImportCommitResult,
   CertificateImportCommitRow,
   CertificateImportEmployeeOption,
-  CertificateImportPrecheck,
+  CertificateImportFile,
+  CertificateImportRecognizeResult,
   CertificateRequirement,
   CertificateUploadInput,
   EmployeeCertificate,
@@ -51,48 +53,6 @@ export async function fetchEmployeeCertificates(employeeId: string): Promise<{ d
   return fetchHrApi(`/hr/employees/${employeeId}/certificates`, { errorMessage: '获取员工证件失败' })
 }
 
-/** 证件扫描件要素识别（视觉模型预填，人工核对后保存） */
-export async function parseCertificateFile(file: File): Promise<{
-  data: {
-    certificate_no: string | null
-    holder_name: string | null
-    issue_date: string | null
-    expiry_date: string | null
-    is_permanent: boolean
-    certificate_name: string | null
-  }
-}> {
-  const fd = new FormData()
-  fd.append('file', file)
-  return fetchHrApi('/hr/certificates/parse', {
-    method: 'POST',
-    body: fd,
-    errorMessage: '证件识别失败',
-  })
-}
-
-/** 上传/换证（同类别自动升版本，旧版保留可查） */
-export async function uploadEmployeeCertificate(
-  employeeId: string,
-  input: CertificateUploadInput,
-  file: File,
-): Promise<{ code: number; message: string; data: EmployeeCertificate }> {
-  const fd = new FormData()
-  fd.append('file', file)
-  fd.append('category', input.category)
-  if (input.certificate_name) fd.append('certificate_name', input.certificate_name)
-  if (input.certificate_no) fd.append('certificate_no', input.certificate_no)
-  if (input.issue_date) fd.append('issue_date', input.issue_date)
-  if (input.expiry_date) fd.append('expiry_date', input.expiry_date)
-  fd.append('is_permanent', String(input.is_permanent ?? false))
-  if (input.remark) fd.append('remark', input.remark)
-  return fetchHrApi(`/hr/employees/${employeeId}/certificates`, {
-    method: 'POST',
-    body: fd,
-    errorMessage: '上传证件失败',
-  })
-}
-
 /** 证件原件下载（base64，调阅留审计） */
 export async function downloadCertificateFile(certificateId: string): Promise<{ base64: string; filename: string | null }> {
   return fetchHrDownload(`/hr/certificates/${certificateId}/file?download=true`, { errorMessage: '下载证件失败' })
@@ -108,19 +68,29 @@ export async function updateEmployeeCertificate(
   certificateId: string,
   changes: Partial<CertificateUploadInput>,
 ): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/certificates/${certificateId}`, {
+  const res = await fetchHrApi(`/hr/certificates/${certificateId}`, {
     method: 'PUT',
     body: JSON.stringify(changes),
     errorMessage: '更正失败',
   })
+  // 员工档案页服务端渲染证件首屏，更正后要失效（同文件其它写操作同口径）
+  revalidatePath('/hr/profile')
+  return res
 }
 
 /** 删除证件（软删；当前版本删除后最新历史版本自动顶替） */
-export async function deleteEmployeeCertificate(certificateId: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/certificates/${certificateId}`, {
-    method: 'DELETE',
-    errorMessage: '删除失败',
-  })
+export async function deleteEmployeeCertificate(certificateId: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/certificates/${certificateId}`, {
+      method: 'DELETE',
+      errorMessage: '删除失败',
+    })
+    revalidatePath('/hr/profile')
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }
 
 /** 应交证件清单配置 */
@@ -136,34 +106,41 @@ export async function addCertificateRequirement(category: CertificateCategory, a
   })
 }
 
-export async function deleteCertificateRequirement(requirementId: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/certificates/requirements/${requirementId}`, {
+export async function deleteCertificateRequirement(requirementId: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/certificates/requirements/${requirementId}`, {
     method: 'DELETE',
     errorMessage: '删除应交配置失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除应交配置失败' }
+  }
 }
 
-/** 证件批量导入预检（ZIP 上传：文件名解析+员工匹配，附件入服务端暂存）
- *
- * 失败不抛错而是结构化返回：Server Action 抛出的错误在生产构建里会被 Next 脱敏成
- * 「An error occurred in the Server Components render…」，后端的中文提示（权限不足/
- * 非有效 ZIP/超限等）到不了用户眼前。
- */
-export async function precheckCertificateBatchImport(
-  file: File,
-): Promise<{ ok: true; data: CertificateImportPrecheck } | { ok: false; error: string }> {
-  const fd = new FormData()
-  fd.append('file', file)
+/** 证件批量导入：识别一份暂存文件（逐页读证件并对人）；结构化返回理由同上传 */
+export async function recognizeCertificateImportFile(
+  file: Pick<CertificateImportFile, 'key' | 'storage_key' | 'filename'>,
+): Promise<{ ok: true; data: CertificateImportRecognizeResult } | { ok: false; error: string }> {
   try {
-    const res = await fetchHrApi<{ data: CertificateImportPrecheck }>('/hr/certificates/batch-import/precheck', {
-      method: 'POST',
-      body: fd,
-      errorMessage: '批量导入预检失败',
-    })
+    const res = await fetchHrApi<{ data: CertificateImportRecognizeResult }>(
+      '/hr/certificates/batch-import/recognize',
+      { method: 'POST', body: JSON.stringify(file), errorMessage: '识别失败' },
+    )
     return { ok: true, data: res.data }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '批量导入预检失败' }
+    return { ok: false, error: err instanceof Error ? err.message : '识别失败' }
   }
+}
+
+/** 证件批量导入：确认页里移除的、没导入的暂存文件从服务端删掉 */
+export async function discardCertificateImportFiles(storageKeys: string[]): Promise<{ data: { removed: number } }> {
+  return fetchHrApi('/hr/certificates/batch-import/files/discard', {
+    method: 'POST',
+    body: JSON.stringify({ storage_keys: storageKeys }),
+    errorMessage: '移除暂存文件失败',
+  })
 }
 
 /** 批量导入补选员工（姓名/工号模糊搜索，数据范围收敛） */

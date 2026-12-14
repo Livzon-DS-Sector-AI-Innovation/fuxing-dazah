@@ -53,7 +53,11 @@ export default function PerformanceCategoryClient() {
   const [deptSaving, setDeptSaving] = useState(false)
 
   const openDeptWeights = async (cat: any) => {
+    // 先清上一个项目的残留：加载失败时打开的弹窗不能拿旧项目的数据冒充新项目的（保存即串写）
     setDeptCategory(cat)
+    setDeptList([])
+    setDeptWeights({})
+    let loaded = false
     try {
       const [depsRes, dwRes] = await Promise.all([
         fetchDepartmentsAction({ page_size: 200 }),
@@ -63,8 +67,10 @@ export default function PerformanceCategoryClient() {
       const map: Record<string, number> = {}
       for (const dw of dwRes.data || []) map[dw.department] = dw.weight
       setDeptWeights(map)
+      loaded = true
     } catch { message.error('加载部门列表失败') }
-    setDeptModalOpen(true)
+    // 只有加载成功才开弹窗：失败时留在列表页，保存按钮没机会把空/旧权重写到新项目名下
+    if (loaded) setDeptModalOpen(true)
   }
 
   const saveDeptWeightsHandler = async () => {
@@ -128,8 +134,12 @@ export default function PerformanceCategoryClient() {
               <Button size="small" icon={<EditOutlined />} aria-label={`编辑「${r.name}」`} onClick={() => { setEditing(r); form.setFieldsValue(r); setModalOpen(true) }} />
             </Tooltip>
             <Popconfirm title="确认删除？" onConfirm={async () => {
-              try { await deletePerformanceCategory(r.id); load() }
-              catch (e: any) { message.error(e?.message || '删除失败') }
+              const res = await deletePerformanceCategory(r.id)
+              if (!res.ok) {
+                message.error(res.error)
+                return
+              }
+              load()
             }}>
               <Tooltip title="删除">
                 <Button size="small" danger icon={<DeleteOutlined />} aria-label={`删除「${r.name}」`} />

@@ -4,7 +4,7 @@
    probation_reminder.open_ids（逗号分隔 open_id，系统设置界面可直接改），
    未配置仅记日志——前端转正面板/员工列表倒计时始终可见，不依赖推送。
    去重：以「到期日窗口 + 无未办结流程」为口径，员工发起或 HR 发起后自然不再提醒；
-   同一员工同一天重复运行由调度器 FIXED_TIME 保证至多一轮。
+   同一天重复运行（含服务重启后的调度器补跑）由 KV last_run_on 保证至多一轮。
 2. 重点岗位满 60 天安全考试提醒：提醒员工本人 + 对接 HR 参加安全办考试；
    每员工仅提醒一次（hr.probation_remind_logs 防重复轰炸），考试合格或
    发起转正后不再触发。
@@ -43,6 +43,9 @@ DAYS_AHEAD_FOR_LEADER = 30
 SAFETY_EXAM_DAYS_AFTER_HIRE = 60
 
 KEY_REMINDER_OPEN_IDS = "probation_reminder.open_ids"
+# 「7 天到期提醒今天这一轮已经跑过」的日期：挡住服务重启后的补跑重发
+# （调度器 last_run 是进程内存，重启后 FIXED_TIME 到点任务立即补跑）
+_DUE_SOON_TYPE = "probation_due_soon"
 
 _PROBATION_CATEGORIES = ("试用期", "实习转试用", "实习生")
 
@@ -117,10 +120,16 @@ async def _send_user_card(open_id: str, card: dict[str, Any]) -> bool:
 
 
 async def _remind_hr_due_soon(db: AsyncSession, receivers: list[str]) -> None:
+    from app.modules.hr.reminder.config import last_run_on, mark_ran
+
+    today = date.today()
+    if await last_run_on(db, _DUE_SOON_TYPE) == today:
+        logger.info("试用期 7 天到期提醒今天已经跑过，跳过（服务重启后的补跑不重发）")
+        return
     employees = (await db.execute(_probation_employees_query())).scalars().all()
     active_ids = await _active_review_employee_ids(db)
 
-    deadline = date.today() + timedelta(days=REMIND_DAYS_AHEAD)
+    deadline = today + timedelta(days=REMIND_DAYS_AHEAD)
     due = [
         e for e in employees
         if e.id not in active_ids
@@ -154,6 +163,8 @@ async def _remind_hr_due_soon(db: AsyncSession, receivers: list[str]) -> None:
     }
     for open_id in receivers:
         await _send_user_card(open_id, card)
+    # 发送后落「今天已跑」标记（未配接收人仅日志的分支也算跑过：重复跑同样只是日志）
+    await mark_ran(db, _DUE_SOON_TYPE, today)
 
 
 # ─────────────────── 2. 重点岗位满 60 天安全考试提醒 ───────────────────

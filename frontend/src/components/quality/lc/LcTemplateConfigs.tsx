@@ -13,7 +13,7 @@ import {
   testCalc,
   autoDetectTemplate,
   autoCreateTemplate,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import CalcForm from './CalcForm'
 import { unwrap, getErrMsg } from '@/lib/quality'
 

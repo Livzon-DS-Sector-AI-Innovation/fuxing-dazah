@@ -9,12 +9,12 @@ import { useEffect, useState } from 'react'
 import { App, Button, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { DeleteOutlined, DownloadOutlined, DownOutlined, EyeOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons'
+import { uploadContractArchive } from '@/lib/api/hr'
 import {
   deleteContractArchiveVersion,
   downloadContractArchiveFile,
   fetchContractAccessLogs,
   fetchContractArchiveVersions,
-  uploadContractArchive,
 } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr/download'
 import { formatDateTime } from '@/lib/hr/format'
@@ -99,14 +99,14 @@ export default function ContractArchivePanel({
       okText: '删除',
       okButtonProps: { danger: true },
       onOk: async () => {
-        try {
-          const r = await deleteContractArchiveVersion(contractId, v.id)
-          message.success(r.message || '已删除')
-          setVersions(r.data.versions)
-          onChanged?.(r.data.contract)
-        } catch (e) {
-          message.error(e instanceof Error ? e.message : '删除失败')
+        const r = await deleteContractArchiveVersion(contractId, v.id)
+        if (!r.ok) {
+          message.error(r.error)
+          return
         }
+        message.success(r.data.message || '已删除')
+        setVersions(r.data.data.versions)
+        onChanged?.(r.data.data.contract)
       },
     })
   }
@@ -206,11 +206,16 @@ export default function ContractArchivePanel({
         replacing={replacing}
         onCancel={() => setUploadOpen(false)}
         onSubmit={async (file, remark) => {
-          const r = await uploadContractArchive(contractId, file, remark, replacing ? remark : undefined)
-          message.success(r.message || '已归档')
-          setVersions(r.data.versions)
-          setUploadOpen(false)
-          onChanged?.(r.data.contract)
+          // fetchHrUpload 失败只 throw：这里不接住的话弹窗像「点了没反应」，用户会反复重传
+          try {
+            const r = await uploadContractArchive(contractId, file, remark, replacing ? remark : undefined)
+            message.success(r.message || '已归档')
+            setVersions(r.data.versions)
+            setUploadOpen(false)
+            onChanged?.(r.data.contract)
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : '上传归档失败')
+          }
         }}
       />
 

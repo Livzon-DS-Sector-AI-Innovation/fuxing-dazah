@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Table, Tag, Input, Space, Button, App, Select, Modal, Form, DatePicker, Progress, Popconfirm,
+  Table, Tag, Input, InputNumber, Space, Button, App, Select, Modal, Form, DatePicker, Progress, Popconfirm,
 } from 'antd'
 import {
   SearchOutlined, PlusOutlined, FormOutlined, StopOutlined, DeleteOutlined,
@@ -12,7 +12,7 @@ import dayjs from 'dayjs'
 import { useHasPermission } from '@/hooks/quality'
 import { type StandardDocument, TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskListItem, TestTaskStatus } from '@/types/quality'
-import { fetchTestTasks, createTestTask, updateTestTaskStatus, deleteTestTask, updateTestTaskReportDate, fetchStandardDocuments, fetchStandardItems, resolveBatchStandard } from '@/actions/quality'
+import { fetchTestTasks, createTestTask, updateTestTaskStatus, deleteTestTask, updateTestTaskReportDate, fetchStandardDocuments, fetchStandardItems, resolveBatchStandard } from '@/lib/api/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
 /** 批号解析结果（后端统一收敛点） */
@@ -293,26 +293,39 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
     createForm.validateFields(['batch_number']).catch(() => { /* 错误由表单字段呈现 */ })
   }, [matchedCode, createForm])
 
-  // 选中标准文件后，加载其全部检验项目合并（默认全选）；规格唯一时自动默认
+  // 选中标准文件后，加载其检验项目合并（首次默认全选）；增量只拉新勾选的文档，
+  // 且保留用户已取消勾选的项目——此前任何一次勾选变化都会把 sop_ids 重置为全选，
+  // 用户手动去掉的项目被悄悄勾回，建出的任务混入不想做的项目
+  const sopItemsCacheRef = useRef(new Map<string, { label: string; value: string }[]>())
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      createForm.setFieldValue('sop_ids', undefined)
       createForm.setFieldValue('specification', undefined)
-      setSopOptions([])
-      if (!matchedDocIds?.length) return
+      if (!matchedDocIds?.length) {
+        setSopOptions([])
+        createForm.setFieldValue('sop_ids', undefined)
+        return
+      }
+      const cache = sopItemsCacheRef.current
+      const added = matchedDocIds.filter((id) => !cache.has(id))
       setSopLoading(true)
       try {
-        const opts: { label: string; value: string }[] = []
-        for (const docId of matchedDocIds) {
+        const addedOpts = await Promise.all(added.map(async (docId) => {
           const res = await unwrap(fetchStandardItems(docId))
-          for (const it of res.data || []) {
-            opts.push({ label: `${it.sop_no || '无SOP号'} ${it.item_name}`, value: it.id })
-          }
-        }
+          const opts = (res.data || []).map((it) => ({ label: `${it.sop_no || '无SOP号'} ${it.item_name}`, value: it.id }))
+          cache.set(docId, opts)
+          return opts
+        }))
         if (cancelled) return
+        const opts = matchedDocIds.flatMap((id) => cache.get(id) ?? [])
         setSopOptions(opts)
-        createForm.setFieldValue('sop_ids', opts.map((o) => o.value))
+        const prev = createForm.getFieldValue('sop_ids') as string[] | undefined
+        const addedIds = addedOpts.flat().map((o) => o.value)
+        const next = prev == null
+          ? opts.map((o) => o.value) // 首次进入或切换产品后重置：默认全选
+          // 已有选择：保留仍存在的项 + 新勾选文档的项目默认勾上，用户取消过的不再复活
+          : [...prev.filter((id) => opts.some((o) => o.value === id)), ...addedIds.filter((id) => !prev.includes(id))]
+        createForm.setFieldValue('sop_ids', next)
         if (specOptions.length === 1) {
           createForm.setFieldValue('specification', specOptions[0])
         }
@@ -339,7 +352,8 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
         production_date: values.production_date ? values.production_date.format('YYYY-MM-DD') : undefined,
         specification: values.specification,
         report_date: values.report_date ? values.report_date.format('YYYY-MM-DD') : undefined,
-        culture_days: values.culture_days,
+        // InputNumber 清空是 null：不传该字段，别让空值撞后端 int 校验
+        culture_days: values.culture_days ?? undefined,
         standard_document_ids: values.standard_document_ids,
         standard_item_ids: values.sop_ids,
       }))
@@ -606,7 +620,7 @@ export default function TaskFillIn({ createPreset, onCreatePresetConsumed }: {
                 name="culture_days" label="培养天数（微生物样品，可选）"
                 tooltip="填写后若未给出报日期，出报日期自动=生产日期+培养天数"
               >
-                <Input type="number" min={0} max={120} />
+                <InputNumber min={0} max={120} precision={0} style={{ width: '100%' }} />
               </Form.Item>
         </Form>
       </Modal>

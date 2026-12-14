@@ -5,7 +5,7 @@ import { Card, Table, Tag, Select, App, Typography, Space, Input } from 'antd'
 import { FileSearchOutlined, FormOutlined } from '@ant-design/icons'
 import { useRouter } from 'next/navigation'
 import type { SopSummaryItem, SopSummaryBatch } from '@/types/quality'
-import { fetchTaskSopSummary } from '@/actions/quality'
+import { fetchTaskSopSummary } from '@/lib/api/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography

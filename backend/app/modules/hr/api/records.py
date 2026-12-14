@@ -339,8 +339,11 @@ async def export_departure_records(
 async def create_departure_record(
     payload: DepartureRecordCreate,
     service: DepartureRecordService = Depends(get_departure_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
     has_sensitive: bool = Depends(check_sensitive_permission),
 ) -> JSONResponse:
+    # 目标部门须在数据范围内（与更新/删除同口径，防跨部门代录离职台账）
+    hr_scope.ensure_dept_writable([payload.department])
     record = await service.create_record(payload)
     return success_response(
         data=mask_sensitive_fields(
@@ -405,9 +408,12 @@ async def delete_departure_record(
 async def preview_departure_certificate(
     record_id: UUID,
     service: DepartureRecordService = Depends(get_departure_service),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> HTMLResponse:
     certificate_service = TerminationCertificateService(service.repo.session)
     record = await service.get_record(record_id)
+    # 证明正文含完整身份证号：与其它离职台账路由同口径做部门范围校验
+    hr_scope.ensure_dept_writable([record.department])
     html = await certificate_service.preview_html(record)
     return HTMLResponse(content=html)
 
@@ -417,8 +423,11 @@ async def send_departure_certificate(
     record_id: UUID, employee_email: str = Form(...),
     service: DepartureRecordService = Depends(get_departure_service),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     certificate_service = TerminationCertificateService(session)
     record = await service.get_record(record_id)
+    # 外发邮件带完整身份证号：与其它离职台账路由同口径做部门范围校验
+    hr_scope.ensure_dept_writable([record.department])
     await certificate_service.send_certificate(record, employee_email)
     return success_response(message="离职证明已发送")

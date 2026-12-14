@@ -792,3 +792,31 @@ async def test_api_create_and_list(client: AsyncClient, db_session: AsyncSession
     assert mine and mine[0]["direct_manager_name"] == "王直属"
     assert mine[0]["status_label"] == "直属上级待评"
     assert mine[0]["probation_end"]  # 列表含到期日
+
+
+async def test_review_submit_rejects_missing_approver_open_id() -> None:
+    """本环节审批人未绑定飞书（open_id 为空）时提交必须拒绝（fail-closed）。
+
+    业务目标：此前 expected_open_id 为空会整个跳过身份校验，被转发的卡片
+    任何人都能以审批人名义写入结论；无 open_id 时本就不该有人持卡，HR 面板兜底。
+    """
+    rid, eid = await _setup_callback_case()
+    try:
+        async with _test_session_factory() as s:
+            r = await s.get(ProbationReview, rid)
+            assert r is not None
+            r.direct_manager_open_id = None  # 第一级审批人未绑定飞书
+            await s.commit()
+        with patch("app.core.database.async_session_factory", _test_session_factory):
+            result = await handle_review_submit(_payload(rid, {
+                "conclusion": "通过", "comment": "x",
+            }, open_id="ou_anyone"), "u9")
+        assert result is not None
+        assert result["toast"]["type"] == "error"
+        assert "未绑定飞书" in result["toast"]["content"]
+        async with _test_session_factory() as s:
+            r = await s.get(ProbationReview, rid)
+            assert r is not None
+            assert r.status == "pending_step1"  # 未被篡改
+    finally:
+        await _cleanup_case(rid, eid)

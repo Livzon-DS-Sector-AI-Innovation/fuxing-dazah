@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, Request
-from sqlalchemy import Select, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -175,7 +175,10 @@ class HrAccessContext:
 
         - all：原样返回（调用方可继续使用前端传入的 department 筛选参数）
         - self_only：按工号过滤到本人
-        - department / department_and_children：按体现部门过滤（支持多部门）
+        - department / department_and_children：按体现部门过滤（支持多部门）；
+          培训名单等带「实际部门」列的表按 体现部门 OR 实际部门 放行——与
+          _ensure_ledger_employee_in_scope 等写入口径一致，否则受限用户刚
+          写入的台账行在自己的列表里永远不可见
         - 授权带品种限定时，人员列表再按可见工号集收窄（名单行直接按工号；
           员工档案允许「不在名单上的人」——没有品种信息恒可见）
         """
@@ -183,9 +186,20 @@ class HrAccessContext:
             return stmt
         if self.data_scope == "self_only":
             return stmt.where(employee.employee_number == self.employee_number)
-        # 按体现部门过滤（新数据源只有一个「部门」概念，无实际部门回落）
+        actual = getattr(employee, "actual_department", None)
         if self.scoped_departments:
-            stmt = stmt.where(employee.department.in_(self.scoped_departments))
+            if actual is not None:
+                stmt = stmt.where(or_(
+                    employee.department.in_(self.scoped_departments),
+                    actual.in_(self.scoped_departments),
+                ))
+            else:
+                stmt = stmt.where(employee.department.in_(self.scoped_departments))
+        elif actual is not None:
+            stmt = stmt.where(or_(
+                employee.department == self.department,
+                actual == self.department,
+            ))
         else:
             stmt = stmt.where(employee.department == self.department)
         if self.visible_employee_numbers is not None:
@@ -698,9 +712,12 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/title/activities/.*/review", "hr:title:manage"),
     (r"/title/activities/.*/close", "hr:title:manage"),
     (r"/title/activities/.*/reconcile", "hr:title:manage"),
-    (r"/title/activities/.*/results", "hr:title:read"),
+    (r"/title/activities/.*/results", "hr:title:scores:read"),
     (r"/title/activities/.*/summary", "hr:title:read"),
-    (r"/title/activities/.*/export", "hr:title:manage"),
+    # results/export/roster-export 的 handler 均要求 scores:read（成绩保密口径）；
+    # 映射与 handler 取交集，若此处仍写 read/manage，只有成绩查看权限的人会被门禁挡住
+    (r"/title/activities/.*/export", "hr:title:scores:read"),
+    (r"/title/activities/.*/roster-export", "hr:title:scores:read"),
     (r"/title/activities/.*/applications", "hr:title:read"),
     (r"/title/activities", {"GET": "hr:title:read", "POST": "hr:title:manage",
                             "PUT": "hr:title:manage", "DELETE": "hr:title:manage"}),

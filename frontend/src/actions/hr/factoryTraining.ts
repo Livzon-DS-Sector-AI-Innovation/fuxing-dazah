@@ -127,12 +127,17 @@ export async function updateFactoryBatch(
   return { batch: batch as FactoryBatchDetail, warnings, level2_created, level2_removed }
 }
 
-export async function deleteFactoryBatch(batchId: string): Promise<{ message: string }> {
-  const res = await fetchHrApi<{ code: number; message: string }>(
-    `/hr/factory-training/batches/${batchId}`,
-    { method: 'DELETE', errorMessage: '删除批次失败' },
-  )
-  return { message: res.message }
+export async function deleteFactoryBatch(batchId: string): Promise<{ ok: true; data: { message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi<{ code: number; message: string }>(
+      `/hr/factory-training/batches/${batchId}`,
+      { method: 'DELETE', errorMessage: '删除批次失败' },
+    )
+    return { ok: true, data: { message: res.message } }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除批次失败' }
+  }
 }
 
 export async function refreshFactoryBatchRoster(

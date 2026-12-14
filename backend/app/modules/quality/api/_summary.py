@@ -32,6 +32,7 @@ from app.modules.quality.service import (
     lc_report_service,
     test_task_service,
 )
+from app.modules.quality.service.helpers import date_end_exclusive
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission
 
@@ -94,7 +95,7 @@ async def history_summary(
     _user: User = Depends(require_permission("quality:report:read")),
 ) -> JSONResponse:
     dt_from = datetime.fromisoformat(date_from) if date_from else None
-    dt_to = datetime.fromisoformat(date_to) if date_to else None
+    dt_to = date_end_exclusive(date_to)
 
     summary = await get_summary_by_product(
         db, product_name=product_name, date_from=dt_from, date_to=dt_to

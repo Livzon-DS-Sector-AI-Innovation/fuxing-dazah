@@ -9,6 +9,7 @@ backend/assets/hr/ 仓库默认模板。生成器保持同步函数、接收
 只管存取与校验，不 commit、不写审计（由路由层负责，与合同档案库同约定）。
 """
 
+import asyncio
 import base64
 import logging
 import re
@@ -78,14 +79,16 @@ async def load_training_template_bytes(db: AsyncSession, key: str) -> tuple[byte
     get_template_def(key)  # 校验注册键存在
     row = await get_current_version(db, key)
     if row is not None:
-        obj = read_object(MODULE, row.storage_key)
+        # MinIO/磁盘读是同步 IO，放线程池：批量导出按部门×模板反复读，
+        # 直接在事件循环里做会卡住所有用户的请求
+        obj = await asyncio.to_thread(read_object, MODULE, row.storage_key)
         if obj is not None:
             return obj[0], "custom"
         logger.warning(
             "培训导出模板 %s 当前版对象丢失（storage_key=%s），回退仓库默认模板",
             key, row.storage_key,
         )
-    return find_hr_template_bytes(key), "default"
+    return await asyncio.to_thread(find_hr_template_bytes, key), "default"
 
 
 async def render_training_document(

@@ -204,6 +204,18 @@ async def create_case(
     db: AsyncSession = Depends(get_db),
     ctx: HrAccessContext = Depends(require_hr_access("hr:departure:manage")),
 ) -> JSONResponse:
+    # 数据范围：目标员工部门须在授权范围内（台账发起时档案可能已软删，同服务口径兜底查）
+    from app.modules.hr.offboarding import repository as offboarding_repo
+
+    employee = await offboarding_repo.get_employee(db, payload.employee_id)
+    if employee is None and payload.departure_record_id:
+        employee = await offboarding_repo.get_employee_including_deleted(db, payload.employee_id)
+    if employee is None:
+        from app.core.exceptions import NotFoundException
+
+        raise NotFoundException("员工档案", str(payload.employee_id))
+    if not ctx.is_unrestricted:
+        ctx.ensure_can_access_department(employee.department)
     case = await service.create_case(
         db,
         employee_id=payload.employee_id,

@@ -13,7 +13,7 @@ import {
   destroyRetainedSample,
   deleteRetainedSample,
   exportRetainedSamples,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 
 const TYPE_META: Record<string, { label: string; color: string }> = {

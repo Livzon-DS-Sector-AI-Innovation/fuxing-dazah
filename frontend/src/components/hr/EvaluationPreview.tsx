@@ -8,7 +8,7 @@
 import { Button, InputNumber, Space } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import type { SopEvaluationStats } from '@/types/hr'
-import { randomStats } from './sop-training/SopMaterialsModal'
+import { randomStats } from '@/lib/hr'
 
 interface Props {
   topicStr: string; dateStr: string; trainingMethodValue: string

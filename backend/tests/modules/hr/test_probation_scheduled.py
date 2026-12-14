@@ -31,6 +31,21 @@ from tests.modules.hr.test_probation import _mk_probation_employee
 
 
 @pytest.fixture(autouse=True)
+def _rollback_only_session(monkeypatch: pytest.MonkeyPatch, db_session: AsyncSession) -> None:
+    """提醒任务的 KV 落库（mark_ran）在自管会话里会 commit；测试借出的是回滚式会话。
+
+    把 commit 换成 flush：KV 在事务内可见（同测二连跑能验证守卫），又不把测试数据提交进共享库。
+    """
+    from unittest.mock import AsyncMock
+
+    async def _flush() -> None:
+        await db_session.flush()
+
+    monkeypatch.setattr(db_session, "commit", AsyncMock(side_effect=_flush))
+
+
+
+@pytest.fixture(autouse=True)
 def _fixed_duration_cache() -> Iterator[None]:
     """锁定时长缓存（一般3/重点6），隔离 system_settings 里的运行值。"""
     original = dict(probation_config._cache)
@@ -207,3 +222,60 @@ async def test_run_probation_reminder_sends_nothing_without_due_data(db_session:
 
     await probation_scheduled.run_probation_reminder(db_session)  # 注入测试会话，避免跨事件循环连接
     assert sent == []
+
+
+# ─── 1b. 7 天到期提醒的重启补跑去重 ───
+
+
+@pytest.mark.asyncio
+async def test_remind_hr_due_soon_skips_when_already_ran_today(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """调度器 last_run 不跨重启：当天已跑过之后再触发（重启补跑）不重发。
+
+    业务目标：FIXED_TIME 任务在服务重启后会立即补跑，此前 7 天到期提醒没有
+    当日去重，每次白天发版 HR 与负责人都会再收一轮重复卡片。
+    """
+    from app.modules.hr.models import SystemSetting
+
+    due = _mk_probation_employee(db_session)  # 入职 83 天：3 月期剩约 7 天
+    await db_session.flush()
+    _lock_employees(monkeypatch, due)
+    sent = _capture_cards(monkeypatch)
+
+    db_session.add(SystemSetting(
+        key="hr_reminder.probation_due_soon.last_run_on",
+        value=date.today().isoformat(),
+    ))
+    await db_session.flush()
+
+    await probation_scheduled._remind_hr_due_soon(db_session, ["ou_hr_x"])
+    assert sent == []  # 已跑过：一张都不发
+
+
+@pytest.mark.asyncio
+async def test_remind_hr_due_soon_marks_ran_today(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """正常跑完一轮后落「今天已跑」KV，第二轮不再发。"""
+    from sqlalchemy import select as _select
+
+    from app.modules.hr.models import SystemSetting
+
+    due = _mk_probation_employee(db_session)
+    await db_session.flush()
+    _lock_employees(monkeypatch, due)
+    sent = _capture_cards(monkeypatch)
+
+    await probation_scheduled._remind_hr_due_soon(db_session, ["ou_hr_x"])
+    assert len(sent) == 1
+
+    value = (await db_session.execute(
+        _select(SystemSetting.value).where(
+            SystemSetting.key == "hr_reminder.probation_due_soon.last_run_on"
+        )
+    )).scalar_one_or_none()
+    assert value == date.today().isoformat()
+
+    await probation_scheduled._remind_hr_due_soon(db_session, ["ou_hr_x"])
+    assert len(sent) == 1  # 第二轮被守卫拦下

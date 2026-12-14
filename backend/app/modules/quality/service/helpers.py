@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Coroutine
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,24 @@ def _norm_date_str(s: str | None) -> str | None:
     if not s:
         return None
     return s.strip().replace(".", "-").replace("/", "-")
+
+
+def date_end_exclusive(text: str | None) -> datetime | None:
+    """结束日期字符串 → 不含时区的排他上界（供 ``created_at < 上界`` 使用）。
+
+    纯日期（或恰好 00:00）按「含当天」处理：2026-01-05 → 2026-01-06 00:00。
+    此前各处用 ``<= 00:00``，用户选的结束日当天的数据被静默丢掉。
+    带具体时间的输入按原时刻返回（语义就是该时刻前的数据）。
+    """
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None and dt.hour == 0 and dt.minute == 0 and dt.second == 0:
+        return dt + timedelta(days=1)
+    return dt
 
 
 @dataclass(frozen=True)

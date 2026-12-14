@@ -272,15 +272,15 @@ export default function CertificateDetailDrawer({
       okText: '删除',
       okButtonProps: { danger: true },
       onOk: async () => {
-        try {
-          await deleteEmployeeCertificate(cert.id)
-          message.success('已删除')
-          if (employeeId) await load(employeeId)
-          onChanged()
-          onRemoved()
-        } catch (e) {
-          message.error(e instanceof Error ? e.message : '删除失败')
+        const r = await deleteEmployeeCertificate(cert.id)
+        if (!r.ok) {
+          message.error(r.error)
+          return
         }
+        message.success('已删除')
+        if (employeeId) await load(employeeId)
+        onChanged()
+        onRemoved()
       },
     })
   }

@@ -324,3 +324,34 @@ async def test_api_update_plan_item_batch_route_not_swallowed(client: AsyncClien
     assert resp.status_code == 200, resp.text
     saved = (await client.get(f"/api/v1/hr/annual-training-plans/{plan_id}/items")).json()["data"]
     assert [i["content_and_textbook"] for i in saved] == ["整表替换"]
+
+
+@pytest.mark.asyncio
+async def test_batch_update_soft_deletes_keeps_batch_reference(db_session: AsyncSession) -> None:
+    """批量编辑明细改为软删：厂级批次引用的旧明细行仍可读（开班时点值不丢）。
+
+    业务目标：此前批量编辑硬删旧明细再新建（新 UUID），已开批次的
+    plan_item_id 悬空，材料生成的培训师/培训方式/考核方式静默退化为空。
+    """
+    from app.modules.hr.models import AnnualTrainingPlanItem
+    from app.modules.hr.service.factory_training import load_plan_item
+
+    plan = await _make_plan(db_session)
+    svc = AnnualTrainingPlanItemService(db_session)
+    first = await svc.batch_update_items(plan.id, AnnualTrainingPlanItemBatchUpdate(items=[
+        AnnualTrainingPlanItemCreate(month="1月", content_and_textbook="旧课程", training_method="面授"),
+    ]))
+    old_item = first[0]
+
+    # HR 批量编辑计划（旧明细被替换）
+    await svc.batch_update_items(plan.id, AnnualTrainingPlanItemBatchUpdate(items=[
+        AnnualTrainingPlanItemCreate(month="2月", content_and_textbook="新课程", training_method="自学"),
+    ]))
+    live = await svc.list_items(plan.id)
+    assert [i.content_and_textbook for i in live] == ["新课程"]  # 列表只见新明细
+
+    # 旧行仍存在（软删），批次按 plan_item_id 仍能读到开班时点的值
+    row = await db_session.get(AnnualTrainingPlanItem, old_item.id)
+    assert row is not None and row.is_deleted is True
+    resolved = await load_plan_item(db_session, str(old_item.id))
+    assert resolved is not None and resolved.training_method == "面授"

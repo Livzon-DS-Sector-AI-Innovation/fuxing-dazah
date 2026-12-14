@@ -81,7 +81,9 @@ export default function InfoCollectionWorkspace({ items, loading, reload }: Info
     done: items.filter(i => i.status === 'approved' || i.status === 'rejected'),
   }
   const list = groups[tab]
-  const pageItems = list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+  // 列表变短（采纳/驳回后 reload）时页码回夹，别停在越界空页上
+  const safePage = Math.min(page, Math.max(1, Math.ceil(list.length / PAGE_SIZE)))
+  const pageItems = list.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
 
   const searchEmployees = async (keyword: string) => {
     const seq = ++searchSeq.current
@@ -135,13 +137,13 @@ export default function InfoCollectionWorkspace({ items, loading, reload }: Info
       content: '将写入飞书源表并更新本地档案，下轮同步结果一致。',
       okText: '采纳',
       onOk: async () => {
-        try {
-          const r = await approveInfoCollection(item.id)
-          message.success(r.message || '已采纳')
-          reload()
-        } catch (e) {
-          message.error(e instanceof Error ? e.message : '采纳失败')
+        const r = await approveInfoCollection(item.id)
+        if (!r.ok) {
+          message.error(r.error)
+          return
         }
+        message.success(r.data.message || '已采纳')
+        reload()
       },
     })
   }
@@ -163,11 +165,13 @@ export default function InfoCollectionWorkspace({ items, loading, reload }: Info
     setRejecting(true)
     try {
       const r = await rejectInfoCollection(rejectTarget.id, values.reason!)
-      message.success(r.message || '已驳回')
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
+      message.success(r.data.message || '已驳回')
       setRejectOpen(false)
       reload()
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '驳回失败')
     } finally {
       setRejecting(false)
     }
@@ -308,7 +312,7 @@ export default function InfoCollectionWorkspace({ items, loading, reload }: Info
           <span>{loading ? '加载中' : `共 ${list.length} 份`}</span>
           <Pagination
             size="small"
-            current={page}
+            current={safePage}
             pageSize={PAGE_SIZE}
             total={list.length}
             hideOnSinglePage

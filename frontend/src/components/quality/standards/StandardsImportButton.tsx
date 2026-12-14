@@ -3,7 +3,7 @@
 import { App, Button, Upload } from 'antd'
 import { UploadOutlined } from '@ant-design/icons'
 import { useHasPermission, useQualityMutation } from '@/hooks/quality'
-import { importStandardDocPreview } from '@/actions/quality'
+import { importStandardDocPreview } from '@/lib/api/quality'
 import type { StandardImportDraft } from '@/types/quality'
 
 interface StandardsImportButtonProps {

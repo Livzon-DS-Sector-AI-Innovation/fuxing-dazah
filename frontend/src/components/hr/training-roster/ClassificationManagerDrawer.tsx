@@ -121,7 +121,11 @@ function ManagerBody({ classifications, colorOf, onChanged }: {
   const handleDelete = async (c: EmployeeClassification) => {
     setDeletingId(c.id)
     try {
-      await deleteEmployeeClassification(c.id)
+      const r = await deleteEmployeeClassification(c.id)
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
       await onChanged()
       message.success(`分类「${c.name}」已删除`)
     } catch (err) {
@@ -385,9 +389,13 @@ function MemberPanel({ classification, colorOf, onChanged }: MemberPanelProps) {
     setRemoving(true)
     try {
       const r = await removeClassificationMembers(classification.id, nos)
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
       await reload()
       await onChanged()
-      message.success(r.message || `已移除 ${nos.length} 人`)
+      message.success(r.data.message || `已移除 ${nos.length} 人`)
     } catch (err) {
       message.error(errText(err, '移除失败'))
     } finally {

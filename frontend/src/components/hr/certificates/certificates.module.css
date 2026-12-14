@@ -85,6 +85,16 @@
   color: var(--color-ink);
 }
 
+/* 单元格主行且下面还有副行：列上的省略只管单元格自己的文字，管不到堆叠里的这一行，要自己收 */
+.cellName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
 .cellSub {
   display: block;
   max-width: 100%;
@@ -510,4 +520,36 @@
   background: var(--color-surface);
   font-size: 13px;
   color: var(--color-ink);
+}
+
+/* 批量导入的上传 / 识别进度：原生 progress（读屏自带进度条语义）+ 一句完成情况。
+   原生条只用 accent-color 调成品牌色：动 border / background 会悄悄丢掉默认样式 */
+.importProgress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  font-size: 13px;
+  color: var(--color-slate);
+  font-variant-numeric: tabular-nums;
+}
+
+.importProgress progress {
+  flex: 0 1 320px;
+  inline-size: 320px;
+  block-size: 6px;
+  accent-color: var(--color-primary);
+}
+
+/* 确认页里已自动归属的行默认折叠：原生 details，页内搜索能搜到、读屏能展开 */
+.importAutoGroup > summary {
+  padding: 6px 0;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-charcoal);
+}
+
+.importAutoGroup[open] > summary {
+  margin-bottom: 8px;
 }

@@ -28,7 +28,7 @@ import {
   createRetainedSample,
   fetchLcTemplateConfigs,
   submitCalcFill,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import CoaPreviewModal from '../summary/CoaPreviewModal'
 import CalcForm from '../lc/CalcForm'
 import ChromatogramModal from '../lc/ChromatogramModal'
@@ -92,6 +92,9 @@ export default function TaskDetail({ id }: { id: string }) {
   // 解析结果确认弹窗（可先修正数值）
   const [confirmRow, setConfirmRow] = useState<TestResultItem | null>(null)
   const [confirmValue, setConfirmValue] = useState<number | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  // 双人复核提交中：复核通过是核心写路径，双击不能并发两次
+  const [approving, setApproving] = useState(false)
   const [calcSaving, setCalcSaving] = useState(false)
   const [calcTableNo, setCalcTableNo] = useState<string | undefined>()
   const [calcDate, setCalcDate] = useState<Dayjs | null>(dayjs())
@@ -102,6 +105,8 @@ export default function TaskDetail({ id }: { id: string }) {
   const [calcConfigs, setCalcConfigs] = useState<LcTemplateConfig[]>([])
 
   const [attachments, setAttachments] = useState<TaskAttachment[]>([])
+  // 附件块「加载失败」要和「确实没有」区分开：审核人不能据失败空态误判任务无原始证据
+  const [attLoadFailed, setAttLoadFailed] = useState(false)
   const [reviews, setReviews] = useState<TaskReviewRecord[]>([])
   const [taskReports, setTaskReports] = useState<TaskReportItem[]>([])
   // 已通过的复核人数：按复核人去重（后端已禁止同一人重复计，防御性去重）
@@ -121,6 +126,11 @@ export default function TaskDetail({ id }: { id: string }) {
         unwrap(fetchTaskReviews(id)).catch(() => null),
         unwrap(fetchTaskReports(id)).catch(() => null),
       ])
+      setAttLoadFailed(atts === null)
+      if (revs === null || reps === null) {
+        // 复核/报告单加载失败不能装作「没有」：提示一句，审核人别据空态下判断
+        message.warning('复核记录或报告单加载失败，当前显示可能不完整，可稍后刷新重试')
+      }
       setAttachments(atts?.data || [])
       setReviews(revs?.data || [])
       setTaskReports(reps?.data || [])
@@ -129,7 +139,7 @@ export default function TaskDetail({ id }: { id: string }) {
     } finally {
       setLoading(false)
     }
-  }, [id])
+  }, [id, message])
 
   useEffect(() => { (async () => { await loadDetail() })() }, [loadDetail])
 
@@ -461,6 +471,8 @@ export default function TaskDetail({ id }: { id: string }) {
 
   // 双人复核：两名不同复核人通过后任务完成
   const handleApprove = async (thenGenerateCoa: boolean) => {
+    if (approving) return // 复核通过是核心写路径，双击不能并发两次
+    setApproving(true)
     try {
       const res = await unwrap(approveTaskReview(id))
       const count = res.data?.approved_count ?? 0
@@ -475,6 +487,8 @@ export default function TaskDetail({ id }: { id: string }) {
       }
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '复核失败')
+    } finally {
+      setApproving(false)
     }
   }
 
@@ -615,9 +629,9 @@ export default function TaskDetail({ id }: { id: string }) {
         )}
         {detail.status === 'pending_review' && canReview && (
           <>
-            <Button type="primary" icon={<CheckCircleOutlined />} onClick={() => handleApprove(false)}>复核通过（{approvedCount}/2）</Button>
+            <Button type="primary" icon={<CheckCircleOutlined />} loading={approving} onClick={() => handleApprove(false)}>复核通过（{approvedCount}/2）</Button>
             {canGenerateReport && (
-              <Button type="primary" icon={<FileTextOutlined />} loading={generatingCoa}
+              <Button type="primary" icon={<FileTextOutlined />} loading={approving || generatingCoa}
                 onClick={() => handleApprove(true)}>
                 复核通过并生成 COA
               </Button>
@@ -735,7 +749,14 @@ export default function TaskDetail({ id }: { id: string }) {
           )}
         </Space>
         {attachments.length === 0 ? (
-          <Text type="secondary">暂无附件。上传计算表解析时会自动归档原始文件，也可手动上传图谱等证据。</Text>
+          attLoadFailed ? (
+            <Space size={8}>
+              <Text type="danger">附件加载失败，无法确认本批原始证据是否已归档。</Text>
+              <Button size="small" onClick={() => loadDetail()}>重试</Button>
+            </Space>
+          ) : (
+            <Text type="secondary">暂无附件。上传计算表解析时会自动归档原始文件，也可手动上传图谱等证据。</Text>
+          )
         ) : (
           <Table
             rowKey="id"
@@ -1040,8 +1061,10 @@ export default function TaskDetail({ id }: { id: string }) {
         title="确认解析结果归入"
         open={!!confirmRow}
         onCancel={() => setConfirmRow(null)}
+        confirmLoading={confirming}
         onOk={async () => {
           if (!confirmRow) return
+          setConfirming(true)
           try {
             await unwrap(confirmTaskResult(id, confirmRow.id, confirmValue ?? undefined))
             message.success('已确认归入')
@@ -1049,6 +1072,8 @@ export default function TaskDetail({ id }: { id: string }) {
             loadDetail()
           } catch (err: unknown) {
             message.error(getErrMsg(err) || '确认失败')
+          } finally {
+            setConfirming(false)
           }
         }}
         okText="确认归入"

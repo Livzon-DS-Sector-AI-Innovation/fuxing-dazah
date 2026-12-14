@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   App,
   Button,
@@ -22,7 +22,8 @@ import {
   SearchOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
-import { fetchQuestionBank, addQuestionBankItems, deleteQuestionBankItem, importQuestionBankDocx } from '@/actions/hr'
+import { fetchQuestionBank, addQuestionBankItems, deleteQuestionBankItem } from '@/actions/hr'
+import { importQuestionBankDocx } from '@/lib/api/hr'
 import { QuestionBankItem } from '@/types/hr'
 import PageHeader from './PageHeader'
 import { PageGuideButton } from './shared/PageGuideButton'
@@ -36,23 +37,38 @@ export default function QuestionBankClient() {
   const [loading, setLoading] = useState(false)
   const [fileNo, setFileNo] = useState('')
   const [keyword, setKeyword] = useState('')
+  // 输入草稿与已提交查询分离：只有点「搜索」/回车才发请求（此前每敲一键发一次）
+  const [fileNoQuery, setFileNoQuery] = useState('')
+  const [keywordQuery, setKeywordQuery] = useState('')
 
   const [addOpen, setAddOpen] = useState(false)
   const [adding, setAdding] = useState(false)
   const [addForm] = Form.useForm()
 
+  // 请求序号：连续检索时旧关键词的慢响应晚归要丢弃，别盖到新结果上
+  const loadSeqRef = useRef(0)
   const loadBank = useCallback(async (p = 1) => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     try {
-      const res = await fetchQuestionBank({ file_no: fileNo, keyword, page: p, page_size: 50 })
+      const res = await fetchQuestionBank({ file_no: fileNoQuery, keyword: keywordQuery, page: p, page_size: 50 })
+      if (seq !== loadSeqRef.current) return
       setItems(res.data || [])
       setTotal(res.meta?.total || 0)
       setPage(p)
-    } catch (err: any) { message.error(err.message || '检索失败') }
-    finally { setLoading(false) }
-  }, [fileNo, keyword, message])
+    } catch (err: any) {
+      if (seq === loadSeqRef.current) message.error(err.message || '检索失败')
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false)
+    }
+  }, [fileNoQuery, keywordQuery, message])
 
   useEffect(() => { loadBank(1) }, [loadBank])
+
+  const commitSearch = () => {
+    setFileNoQuery(fileNo)
+    setKeywordQuery(keyword)
+  }
 
   const handleAdd = async () => {
     const values = await addForm.validateFields()
@@ -93,10 +109,16 @@ export default function QuestionBankClient() {
       <Card>
         <Space wrap className="mb-3">
           <Input placeholder="SOP/文件编号" value={fileNo} onChange={e => setFileNo(e.target.value)}
+            onPressEnter={commitSearch}
             style={{ width: 180 }} allowClear />
           <Input placeholder="题干/主题关键词" value={keyword} onChange={e => setKeyword(e.target.value)}
+            onPressEnter={commitSearch}
             style={{ width: 220 }} allowClear />
-          <Button icon={<SearchOutlined />} onClick={() => loadBank(1)}>搜索</Button>
+          <Button icon={<SearchOutlined />} onClick={() => {
+            // 查询词没变时也要能手动刷新；变了就走 commitSearch 触发 effect 重查
+            if (fileNo === fileNoQuery && keyword === keywordQuery) loadBank(1)
+            else commitSearch()
+          }}>搜索</Button>
         </Space>
         <Table rowKey="id" loading={loading} dataSource={items}
           pagination={{ current: page, pageSize: 50, total, onChange: (p) => loadBank(p) }}
@@ -112,8 +134,15 @@ export default function QuestionBankClient() {
             { title: '操作', width: 60,
               render: (_: any, item: QuestionBankItem) => (
                 <Popconfirm title="确认删除该题？" onConfirm={async () => {
-                  try { await deleteQuestionBankItem(item.id); message.success('已删除'); loadBank(page) }
-                  catch (err: any) { message.error(err.message || '删除失败') }
+                  const r = await deleteQuestionBankItem(item.id)
+                  if (!r.ok) {
+                    message.error(r.error)
+                    return
+                  }
+                  message.success('已删除')
+                  // 删的是本页最后一条且不是第一页时回退一页，否则停在越界空页
+                  if (items.length === 1 && page > 1) loadBank(page - 1)
+                  else loadBank(page)
                 }}>
                   <Tooltip title="删除">
                     <Button size="small" danger icon={<DeleteOutlined />} aria-label="删除" />

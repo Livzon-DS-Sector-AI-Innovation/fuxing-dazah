@@ -1,6 +1,7 @@
-'use server'
+'use client'
 
 import { qualityFetch, qualityFetchBlob } from './_http'
+import { getErrMsg } from '@/lib/quality'
 import type { ActionResult, InspectionPlan, LabItem, MicroRecord } from '@/types/quality'
 
 export async function fetchLabItems(itemType?: string, q?: string): Promise<ActionResult<{ data: LabItem[] }>> {
@@ -74,12 +75,25 @@ export async function uploadMicroPhotos(recordId: string, files: File[]): Promis
   return qualityFetch<{ message: string; data: { photo_keys: string[] } }>(`/api/v1/quality/micro-records/${recordId}/photos`, { method: 'POST', body: formData, fallback: '照片上传失败' })
 }
 
-/** 取微生物照片并转成 data URL 供预览。Server Action 跑在 Node 里，没有浏览器的 FileReader，用 Buffer 转 base64。 */
+/** 把 Blob 读成 data URL。读取过程自包含，用标准的 Promise 包装即可；没有类型的 Blob 补 image/jpeg，否则 data URL 的 MIME 为空、浏览器不会当图片渲染。 */
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error ?? new Error('读取照片失败'))
+    reader.readAsDataURL(blob.type ? blob : new Blob([blob], { type: 'image/jpeg' }))
+  })
+}
+
+/** 取微生物照片并转成 data URL 供预览。 */
 export async function fetchMicroPhotoDataUrl(recordId: string, key: string): Promise<ActionResult<string>> {
   const res = await qualityFetchBlob(`/api/v1/quality/micro-records/${recordId}/photos/${encodeURIComponent(key)}`, { fallback: '照片加载失败' })
   if (!res.success) return res
-  const blob = res.data
-  return { success: true, data: `data:${blob.type || 'image/jpeg'};base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}` }
+  try {
+    return { success: true, data: await blobToDataUrl(res.data) }
+  } catch (err) {
+    return { success: false, error: getErrMsg(err) }
+  }
 }
 
 export async function exportMicroRecords(batchNo?: string): Promise<ActionResult<Blob>> {

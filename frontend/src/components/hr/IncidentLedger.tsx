@@ -101,13 +101,13 @@ export default function IncidentLedger() {
   }
 
   const onDelete = async (item: IncidentRecord) => {
-    try {
-      await deleteIncident(item.id)
-      message.success('已删除')
-      load()
-    } catch (err: unknown) {
-      message.error((err instanceof Error ? err.message : String(err)) || '删除失败')
+    const r = await deleteIncident(item.id)
+    if (!r.ok) {
+      message.error(r.error || '删除失败')
+      return
     }
+    message.success('已删除')
+    load()
   }
 
   return (

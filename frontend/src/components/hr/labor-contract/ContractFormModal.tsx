@@ -91,7 +91,11 @@ function ContractFormDialog({ open, mode, contract, onClose, onSaved }: Props) {
   const openEnded = Form.useWatch('open_ended', form) ?? false
   const chosenSeq = typeof seqOption === 'number' ? seqOption : null
 
+  // 选人搜索序号：全模块唯一没守卫的远程搜索，慢响应晚归会把「李四」的
+  // 输入框配上「张三」的候选，误选后合同录到错误员工名下
+  const employeeSearchSeqRef = useRef(0)
   const searchEmployees = async (keyword: string) => {
+    const seq = ++employeeSearchSeqRef.current
     setEmployeeSearching(true)
     try {
       const { fetchEmployeesAction } = await import('@/actions/hr')
@@ -101,6 +105,7 @@ function ContractFormDialog({ open, mode, contract, onClose, onSaved }: Props) {
         page: 1,
         page_size: 20,
       })
+      if (seq !== employeeSearchSeqRef.current) return
       setEmployeeOptions(
         d.data.map((e) => ({
           value: e.employee_number,
@@ -108,7 +113,9 @@ function ContractFormDialog({ open, mode, contract, onClose, onSaved }: Props) {
         })),
       )
     } catch { /* 静默：保留下拉里的上一次结果 */ }
-    finally { setEmployeeSearching(false) }
+    finally {
+      if (seq === employeeSearchSeqRef.current) setEmployeeSearching(false)
+    }
   }
 
   /** 换了员工或起始日就重新推算；到期日跟着推算结果走（人手动改过的不动） */

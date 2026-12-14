@@ -109,7 +109,11 @@ export default function TrainingTemplatesClient() {
   const handleActivate = async (t: TrainingTemplateDef, v: TrainingTemplateVersion) => {
     try {
       const r = await activateTrainingExportTemplateVersion(t.key, v.id)
-      message.success(r.message || `已切换到 v${v.version_no}`)
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
+      message.success(r.data.message || `已切换到 v${v.version_no}`)
       await openHistory(t)
       await refresh()
     } catch (e) {

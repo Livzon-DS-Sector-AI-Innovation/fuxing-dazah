@@ -18,13 +18,13 @@ export interface ClearanceRow {
   confirmed_by?: string | null
 }
 
-export const CATEGORY_LABELS: Record<ClearanceCategory, string> = {
+const CATEGORY_LABELS: Record<ClearanceCategory, string> = {
   admin: '行政后勤部',
   finance: '财务部',
   hr: '人力资源部',
   work: '工作部门',
 }
-export const CATEGORY_ORDER: ClearanceCategory[] = ['admin', 'finance', 'hr', 'work']
+const CATEGORY_ORDER: ClearanceCategory[] = ['admin', 'finance', 'hr', 'work']
 
 const STATUS_OPTIONS = [
   { value: 'pending', label: '待确认' },
@@ -32,7 +32,7 @@ const STATUS_OPTIONS = [
   { value: 'deducted', label: '有扣补' },
 ]
 
-export const emptyRow = (category: ClearanceCategory): ClearanceRow => ({
+const emptyRow = (category: ClearanceCategory): ClearanceRow => ({
   category,
   item_name: '',
   status: 'pending',

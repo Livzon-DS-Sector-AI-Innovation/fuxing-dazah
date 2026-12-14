@@ -1,11 +1,11 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Alert, App, Button, Card, Empty, Input, InputNumber, Space, Table, Tag, Tooltip, Typography, Upload } from 'antd'
 import type { TableColumnsType, UploadFile } from 'antd'
 import { DownloadOutlined, FilePdfOutlined, QuestionCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { exportPeakResults, parsePeakResults } from '@/actions/quality'
+import { exportPeakResults, parsePeakResults } from '@/lib/api/quality'
 import { useHasPermission } from '@/hooks/quality'
 import type { PeakResultPeak, PeakResultSample, PeakResultsResponse, PeakResultsSettings, PeakSummaryRow } from '@/types/quality'
 import { unwrap, getErrMsg, downloadBlob } from '@/lib/quality'
@@ -143,11 +143,16 @@ export function PeakResultsPanel() {
   // 行的 key 按顺序号给：行名可能重复（容差下分行时两行的行名有机会算成一样），不能拿行名当 key
   const summaryRows = useMemo(() => (result?.summary ?? []).map((row, index) => ({ ...row, key: String(index) })), [result])
 
+  // 解析序号：移除文件会立刻用剩余文件重算，旧一轮的响应晚归时丢弃，
+  // 防止汇总表里出现已被移除文件的数据
+  const parseSeqRef = useRef(0)
   const runParse = async (batch: File[], next: PeakResultsSettings) => {
+    const seq = ++parseSeqRef.current
     setBusy('parse')
     setParseError(null)
     try {
       const data = await unwrap(parsePeakResults(buildForm(batch, next)))
+      if (seq !== parseSeqRef.current) return
       setResult(data)
       setParsedSettings({ ...next, mainName: next.mainName.trim() })
       setSelectedIndex(0)
@@ -158,11 +163,12 @@ export function PeakResultsPanel() {
         message.warning('没有解析出任何样品，原因见下方')
       }
     } catch (err: unknown) {
+      if (seq !== parseSeqRef.current) return
       // 解析失败就不留旧结果，免得拿过期数据导出
       setResult(null)
       setParseError(getErrMsg(err) || '解析失败')
     } finally {
-      setBusy(null)
+      if (seq === parseSeqRef.current) setBusy(null)
     }
   }
 

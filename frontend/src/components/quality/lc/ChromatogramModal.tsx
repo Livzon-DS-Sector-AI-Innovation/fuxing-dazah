@@ -5,7 +5,7 @@ import { Alert, App, Button, DatePicker, Input, InputNumber, Modal, Select, Spac
 import { InboxOutlined } from '@ant-design/icons'
 import type { TableColumnsType } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
-import { fetchLcTemplateConfigs, parseChromatogram, submitCalcFill } from '@/actions/quality'
+import { fetchLcTemplateConfigs, parseChromatogram, submitCalcFill } from '@/lib/api/quality'
 import { mapPeaksToInputs } from '@/lib/quality/peak-mapping'
 import type { ChromatogramPeak, LcTemplateConfig } from '@/types/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
@@ -177,7 +177,14 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
       <Upload.Dragger
         accept=".jpg,.jpeg,.png,.webp,.bmp,.pdf"
         showUploadList={false}
-        beforeUpload={(f) => { void onUpload(f, slot); return false }}
+        beforeUpload={(f) => {
+          // 与 LcUploader 同款 10MB 上限：不设限的超大图会让 MinerU 解析占住长时间
+          if (f.size > 10 * 1024 * 1024) {
+            message.error('文件大小不能超过 10MB')
+            return false
+          }
+          void onUpload(f, slot); return false
+        }}
         disabled={parsingSlot !== null}
         style={{ marginBottom: 8, marginTop: 4 }}
       >

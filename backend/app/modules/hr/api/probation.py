@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -132,8 +133,11 @@ async def cancel_probation_review(
 async def list_probation_safety_exams(
     employee_id: UUID | None = Query(None),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    return success_response(data=await list_safety_exams(session, employee_id=employee_id))
+    return success_response(data=await list_safety_exams(
+        session, employee_id=employee_id, hr_scope=hr_scope,
+    ))
 
 
 @router.post("/probation-safety-exams", summary="录入安全考试结果（安全办）")
@@ -158,7 +162,23 @@ async def create_probation_safety_exam(
 async def delete_probation_safety_exam(
     exam_id: UUID,
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    # 删除按员工部门做数据范围校验（与列表同口径）
+    if not hr_scope.is_unrestricted:
+        from app.modules.hr.models import Employee, ProbationSafetyExam
+
+        exam = (await session.execute(
+            select(ProbationSafetyExam).where(
+                ProbationSafetyExam.id == exam_id,
+                ProbationSafetyExam.is_deleted.is_(False),
+            )
+        )).scalar_one_or_none()
+        if exam is None:
+            raise HTTPException(404, "考试记录不存在")
+        employee = await session.get(Employee, exam.employee_id)
+        if employee is not None:
+            hr_scope.ensure_can_access_employee(employee)
     try:
         await delete_safety_exam(session, exam_id)
     except ValueError as e:

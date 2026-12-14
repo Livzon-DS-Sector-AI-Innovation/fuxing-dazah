@@ -34,11 +34,17 @@ export async function finalizeProbationReview(
 }
 
 /** 取消进行中的评估 */
-export async function cancelProbationReview(id: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/probation-reviews/${id}/cancel`, {
+export async function cancelProbationReview(id: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/probation-reviews/${id}/cancel`, {
     method: 'POST',
     errorMessage: '取消失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '取消失败' }
+  }
 }
 
 /** 安全考试结果列表（重点岗位 60 天节点） */
@@ -63,9 +69,15 @@ export async function createProbationSafetyExam(input: {
 }
 
 /** 删除安全考试记录（软删） */
-export async function deleteProbationSafetyExam(id: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/probation-safety-exams/${id}`, {
+export async function deleteProbationSafetyExam(id: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/probation-safety-exams/${id}`, {
     method: 'DELETE',
     errorMessage: '删除考试记录失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除考试记录失败' }
+  }
 }
