@@ -684,6 +684,8 @@ export async function updateSopTrainingEntry(id: string, data: {
   trainer?: string
   personnel?: SopTrainingPersonnel[]
   complete_time?: string
+  /** 场次名称（改名用）；空串=改回默认条目 */
+  session_name?: string | null
 }) {
   const res = await fetchHrApi(`/hr/sop-training-entries/${id}`, {
     method: 'PUT',
@@ -692,6 +694,52 @@ export async function updateSopTrainingEntry(id: string, data: {
   })
   revalidatePath('/hr/training/sop-secondary')
   return res
+}
+
+/** 同部门同登记加一场（分批次培训）：新建一条附加二级表条目（状态待生成），返回新条目详情 */
+export async function createSopTrainingEntry(data: {
+  record_id: string
+  department: string
+  session_name?: string | null
+}): Promise<{ message: string; data: SopTrainingEntry }> {
+  const res = await fetchHrApi<{ code: number; message: string; data: SopTrainingEntry }>(
+    '/hr/sop-training-entries',
+    { method: 'POST', body: JSON.stringify(data), errorMessage: '加一场失败' },
+  )
+  revalidatePath('/hr/training/sop-secondary')
+  return { message: res.message, data: res.data }
+}
+
+/** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */
+export async function deleteSopTrainingEntry(id: string): Promise<{ message: string }> {
+  const res = await fetchHrApi<{ code: number; message: string }>(
+    `/hr/sop-training-entries/${id}`,
+    { method: 'DELETE', errorMessage: '删除失败' },
+  )
+  revalidatePath('/hr/training/sop-secondary')
+  return { message: res.message }
+}
+
+/** 二级表条目写入培训台账：配了分类人员按人员写，没配按该部门培训名单在册参训人员写 */
+export async function writeSopEntryLedgers(
+  id: string,
+  trainingDate: string,
+): Promise<{ message: string; written: number; skipped: number }> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: { written: number; skipped: number }
+  }>(`/hr/sop-training-entries/${id}/write-ledger`, {
+    method: 'POST',
+    body: JSON.stringify({ training_date: trainingDate }),
+    errorMessage: '写入培训台账失败',
+  })
+  revalidatePath('/hr/training/sop-secondary')
+  return {
+    message: res.message,
+    written: res.data?.written ?? 0,
+    skipped: res.data?.skipped ?? 0,
+  }
 }
 
 /** 多条SOP生成一套培训材料（zip：通知+签到表+评估表，考核记录按考核方式——问答→问答实操记录表 / 笔试→试卷（题库有题才含））

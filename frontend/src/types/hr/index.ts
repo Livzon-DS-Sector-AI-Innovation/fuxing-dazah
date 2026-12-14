@@ -634,6 +634,8 @@ export interface SopTrainingEntry {
   id: string
   record_id: string | null
   department: string
+  /** 场次名称（同部门多场/分批次培训时的标识；null=默认条目） */
+  session_name: string | null
   file_name: string | null
   file_no: string | null
   method: string | null
@@ -646,6 +648,8 @@ export interface SopTrainingEntry {
   personnel_count: number
   generated_by: string | null
   generated_at: string | null
+  /** 最近一次写入培训台账的时间（null=还没写过） */
+  ledgers_written_at: string | null
   created_at: string
   updated_at: string
 }

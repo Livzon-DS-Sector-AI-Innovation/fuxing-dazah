@@ -6,14 +6,18 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { App, Button, Empty, Input, Segmented, Select, Space, Table, Tabs, Tooltip } from 'antd'
+import { App, Button, DatePicker, Empty, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Table, Tabs, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { DeleteOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import dayjs, { type Dayjs } from 'dayjs'
 import {
+  createSopTrainingEntry,
+  deleteSopTrainingEntry,
   exportSopTrainingEntries,
   fetchSopTrainingEntries,
   generateSopTrainingMaterials,
   previewSopBatchMaterials,
+  writeSopEntryLedgers,
 } from '@/actions/hr'
 import { downloadBase64File, ORPHAN_TAG_CHIP_COLOR, classificationChipColors, sortTrainingDepartments } from '@/lib/hr'
 import { useHasPermission } from '@/hooks/hr'
@@ -91,6 +95,16 @@ export default function SopEntryClient() {
   const [personnelOpen, setPersonnelOpen] = useState(false)
   // 每次打开换 key：弹窗整体重新挂载，初值不用靠 effect 重置
   const [personnelSeq, setPersonnelSeq] = useState(0)
+  // 写台账弹窗：选培训日期后按分类人员（或部门名单兜底）写入统一培训台账
+  const [ledgerTarget, setLedgerTarget] = useState<SopTrainingEntry | null>(null)
+  const [ledgerOpen, setLedgerOpen] = useState(false)
+  const [ledgerDate, setLedgerDate] = useState<Dayjs | null>(null)
+  const [ledgerWriting, setLedgerWriting] = useState(false)
+  const [ledgerSeq, setLedgerSeq] = useState(0)
+  // 「加一场」（同部门同登记分批次培训）小弹窗：选登记记录 + 部门 + 填场次名
+  const [sessionOpen, setSessionOpen] = useState(false)
+  const [sessionForm] = Form.useForm<{ record_id?: string; department?: string; session_name?: string }>()
+  const [sessionCreating, setSessionCreating] = useState(false)
 
   // 一次取全（后端已按数据范围过滤），部门页签/状态/文件筛选都在前端做
   useEffect(() => {
@@ -145,6 +159,18 @@ export default function SopEntryClient() {
       label: `${e.file_name ?? '（登记记录已删除）'}${e.file_no ? `（${e.file_no}）` : ''}`,
     }))
   }, [scoped])
+
+  // 「加一场」弹窗里的登记记录选项：跨全部部门取（加场不限于当前页签的部门）
+  const recordOptionsAll = useMemo(() => {
+    const seen = new Map<string, SopTrainingEntry>()
+    for (const e of entries) {
+      if (e.record_id && !seen.has(e.record_id)) seen.set(e.record_id, e)
+    }
+    return [...seen.values()].map((e) => ({
+      value: e.record_id as string,
+      label: `${e.file_name ?? '（登记记录已删除）'}${e.file_no ? `（${e.file_no}）` : ''}`,
+    }))
+  }, [entries])
 
   const kw = keyword.trim().toLowerCase()
   // 部门页签 + 登记文件筛选之后的集合：状态筛选上的计数按它算（关键词不参与计数）
@@ -222,6 +248,79 @@ export default function SopEntryClient() {
     setPersonnelOpen(true)
   }
 
+  // 写台账弹窗：日期默认今天；没配分类人员的条目按该部门培训名单在册参训人员写入
+  const openLedger = (e: SopTrainingEntry) => {
+    setLedgerTarget(e)
+    setLedgerDate(dayjs())
+    setLedgerSeq((s) => s + 1)
+    setLedgerOpen(true)
+  }
+
+  // ─── 同部门多场（分批次培训）───
+
+  const openSessionCreate = () => {
+    sessionForm.resetFields()
+    setSessionOpen(true)
+  }
+
+  // 选了登记记录后，部门选项 = 这条记录已派发条目的部门（即涉及部门）
+  const sessionRecordId = Form.useWatch('record_id', sessionForm)
+  const sessionDeptOptions = useMemo(() => {
+    if (!sessionRecordId) return []
+    return sortTrainingDepartments(
+      [...new Set(entries.filter((e) => e.record_id === sessionRecordId).map((e) => e.department))],
+    ).map((d) => ({ label: d, value: d }))
+  }, [entries, sessionRecordId])
+
+  const handleCreateSession = async () => {
+    let values: { record_id?: string; department?: string; session_name?: string }
+    try {
+      values = await sessionForm.validateFields()
+    } catch {
+      return
+    }
+    setSessionCreating(true)
+    try {
+      await createSopTrainingEntry({
+        record_id: values.record_id as string,
+        department: values.department as string,
+        session_name: (values.session_name || '').trim() || null,
+      })
+      message.success('已加一场：选好「分类人员」后即可单独生成这一场的材料')
+      setSessionOpen(false)
+      refresh()
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '加一场失败')
+    } finally {
+      setSessionCreating(false)
+    }
+  }
+
+  const handleDeleteSession = async (e: SopTrainingEntry) => {
+    try {
+      await deleteSopTrainingEntry(e.id)
+      message.success(`已删除场次「${e.session_name}」`)
+      refresh()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败')
+    }
+  }
+
+  const handleWriteLedger = async () => {
+    if (!ledgerTarget || !ledgerDate) return
+    setLedgerWriting(true)
+    try {
+      const res = await writeSopEntryLedgers(ledgerTarget.id, ledgerDate.format('YYYY-MM-DD'))
+      message.success(res.message)
+      setLedgerOpen(false)
+      refresh()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '写入培训台账失败')
+    } finally {
+      setLedgerWriting(false)
+    }
+  }
+
   // 点「生成材料」（行上单条或头部勾选批量）先拉统计基数（按钮转圈），到手后带着随机初值开弹窗；
   // 基数拉不到也开（可手填/无统计导出）。生成即完成：后端会带出培训师、关联分类标签并置「已生成」。
   const handleGenerateMaterials = async (ids: string[]) => {
@@ -280,6 +379,14 @@ export default function SopEntryClient() {
     ...(activeDept === ALL_DEPARTMENTS
       ? [{ title: '部门', dataIndex: 'department', width: 148, ellipsis: true }]
       : []),
+    {
+      title: '场次',
+      dataIndex: 'session_name',
+      width: 92,
+      // 同部门多场（分批次培训）时的标识；默认条目显示 —
+      render: (v: string | null) =>
+        v || <span className={styles.placeholder}>默认</span>,
+    },
     {
       title: '培训文件',
       key: 'file',
@@ -355,7 +462,7 @@ export default function SopEntryClient() {
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 236,
       render: (_, e) =>
         canManage || canGenerateDoc ? (
           <Space size={4}>
@@ -375,6 +482,22 @@ export default function SopEntryClient() {
                 生成材料
               </Button>
             )}
+            {canManage && (
+              <Tooltip title={e.ledgers_written_at ? `最近一次写入：${e.ledgers_written_at.slice(0, 16).replace('T', ' ')}` : undefined}>
+                <Button size="small" onClick={() => openLedger(e)}>
+                  {e.ledgers_written_at ? '重写台账' : '写台账'}
+                </Button>
+              </Tooltip>
+            )}
+            {canManage && e.session_name && isPending(e) && (
+              <Popconfirm
+                title={`删除场次「${e.session_name}」？`}
+                description="只影响这一场，登记记录与其他场次不受影响"
+                onConfirm={() => { void handleDeleteSession(e) }}
+              >
+                <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="删除场次" />
+              </Popconfirm>
+            )}
           </Space>
         ) : (
           <span className={styles.placeholder}>—</span>
@@ -393,9 +516,14 @@ export default function SopEntryClient() {
     <div className="space-y-4">
       <PageHeader
         title="SOP培训二级表"
-        description="总表「转培训」后，任务按涉及部门派发到这里；选择分类人员后生成材料即完成，自动带出本部门一级培训师；勾选多条 SOP 可合并生成一套培训材料"
+        description="总表「转培训」后，任务按涉及部门派发到这里；选择分类人员后生成材料即完成，自动带出本部门一级培训师；勾选多条 SOP 可合并生成一套培训材料；同一部门人太多一次训不完，可「加一场」分批次培训"
         actions={
           <Space>
+            {canManage && (
+              <Button icon={<PlusOutlined />} onClick={openSessionCreate}>
+                加一场
+              </Button>
+            )}
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => { void handleExport() }}>
               导出培训清单
             </Button>
@@ -536,6 +664,82 @@ export default function SopEntryClient() {
         onExport={(stats) => { void handleMaterialsExport(stats) }}
         loading={generating}
       />
+
+      <Modal
+        key={`ledger-${ledgerSeq}`}
+        open={ledgerOpen}
+        title={ledgerTarget ? `「${ledgerTarget.department}」写培训台账` : '写培训台账'}
+        okText="写入"
+        okButtonProps={{ disabled: !ledgerDate }}
+        confirmLoading={ledgerWriting}
+        onOk={() => { void handleWriteLedger() }}
+        onCancel={() => setLedgerOpen(false)}
+        destroyOnHidden
+      >
+        <div className="space-y-3 text-sm">
+          <div>
+            <div className="mb-1 text-gray-500">培训日期（写入培训台账的日期）</div>
+            <DatePicker value={ledgerDate} onChange={setLedgerDate} style={{ width: 200 }} />
+          </div>
+          <div className="text-gray-500">
+            {ledgerTarget && ledgerTarget.personnel_count > 0
+              ? `将按分类人员写入 ${ledgerTarget.personnel_count} 条台账记录（同工号+同日期+同主题已存在的自动跳过）。`
+              : ledgerTarget
+                ? `该条目未配置分类人员：将按「${ledgerTarget.department}」培训名单的在册参训人员写入台账记录。`
+                : null}
+          </div>
+        </div>
+      </Modal>
+
+      {/* 同部门加一场（分批次培训）：选登记记录 + 部门 + 填场次名 */}
+      <Modal
+        title="加一场"
+        open={sessionOpen}
+        okText="创建"
+        confirmLoading={sessionCreating}
+        onOk={() => { void handleCreateSession() }}
+        onCancel={() => setSessionOpen(false)}
+        width={460}
+        destroyOnHidden
+      >
+        <Form form={sessionForm} layout="vertical" className="mt-2">
+          <Form.Item
+            name="record_id"
+            label="登记记录"
+            rules={[{ required: true, message: '请选择登记记录' }]}
+            extra="给哪一条登记的涉及部门加场"
+          >
+            <Select
+              showSearch
+              optionFilterProp="label"
+              placeholder="选择登记记录"
+              options={recordOptionsAll}
+              onChange={() => sessionForm.setFieldsValue({ department: undefined })}
+            />
+          </Form.Item>
+          <Form.Item
+            name="department"
+            label="部门"
+            rules={[{ required: true, message: '请选择部门' }]}
+          >
+            <Select
+              showSearch
+              optionFilterProp="label"
+              placeholder="先选登记记录，再选部门"
+              options={sessionDeptOptions}
+              disabled={!sessionRecordId}
+            />
+          </Form.Item>
+          <Form.Item
+            name="session_name"
+            label="场次名称"
+            rules={[{ required: true, message: '请填场次名称（如：第一批）' }]}
+            extra="同部门多场时用于区分（如「第一批」「第二批」）；每场各自选分类人员、各自生成材料"
+          >
+            <Input placeholder="如：第一批" maxLength={64} allowClear />
+          </Form.Item>
+        </Form>
+      </Modal>
     </div>
   )
 }

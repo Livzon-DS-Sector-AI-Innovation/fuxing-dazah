@@ -12,7 +12,7 @@ import type {
   FactoryLevel2Trainer,
 } from '@/types/hr/factoryTraining'
 import type { AssessmentQuestion } from '@/types/hr/assessmentQuestions'
-import type { SopEvaluationStats } from '@/types/hr'
+import type { SopEvaluationStats, SopPersonnelOption } from '@/types/hr'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 import { buildQueryString } from './_utils'
 
@@ -322,6 +322,18 @@ export async function sendFactoryCascadeNotify(planId: string): Promise<FactoryC
 
 // ─── 二级转训记录 ───
 
+/** 同部门加一场（分批次转训）：返回整份批次详情（含全量 records），前端直接刷新列表 */
+export async function createFactoryDeptRecord(
+  batchId: string,
+  data: { department: string; session_name?: string | null },
+): Promise<FactoryBatchDetail> {
+  const res = await fetchHrApi<{ code: number; data: FactoryBatchDetail }>(
+    `/hr/factory-training/batches/${batchId}/records`,
+    { method: 'POST', body: JSON.stringify(data), errorMessage: '加一场失败' },
+  )
+  return res.data
+}
+
 export async function updateFactoryDeptRecord(
   batchId: string,
   recordId: string,
@@ -333,6 +345,8 @@ export async function updateFactoryDeptRecord(
     training_date?: string | null
     trainees?: { employee_number: string; name: string }[]
     status?: string
+    /** 场次名称（改名用）；空串=改回默认场次 */
+    session_name?: string | null
   },
 ): Promise<{ message: string; traineesDropped: number }> {
   const res = await fetchHrApi<{ code: number; message: string; data: { trainees_dropped?: number } }>(
@@ -340,6 +354,32 @@ export async function updateFactoryDeptRecord(
     { method: 'PUT', body: JSON.stringify(data), errorMessage: '更新二级转训记录失败' },
   )
   return { message: res.message, traineesDropped: res.data?.trainees_dropped ?? 0 }
+}
+
+// ─── 分类标签拉人（与 SOP 二级表同一套口径，分批次转训用） ───
+
+/** 当前用户的分类选项（清单+打过的标签）与人数；只认本人创建的、跨部门联动 */
+export async function fetchFactoryClassificationOptions(): Promise<
+  { tag_name: string; count: number }[]
+> {
+  const res = await fetchHrApi<{ code: number; data: { tag_name: string; count: number }[] }>(
+    '/hr/factory-training/classification-options',
+    { errorMessage: '获取分类选项失败' },
+  )
+  return res.data
+}
+
+/** 按分类拉人（可传多个取并集）：排除离职/待审批与非在岗，数据范围同培训名单 */
+export async function fetchFactoryClassificationPersonnel(
+  classification: string[],
+): Promise<SopPersonnelOption[]> {
+  const params = new URLSearchParams()
+  for (const c of classification) params.append('classification', c)
+  const res = await fetchHrApi<{ code: number; data: SopPersonnelOption[] }>(
+    `/hr/factory-training/classification-personnel?${params.toString()}`,
+    { errorMessage: '按分类拉人失败' },
+  )
+  return res.data
 }
 
 export async function writeFactoryRecordLedgers(

@@ -33,6 +33,7 @@ from app.modules.hr.schemas.factory_training import (
     BatchQuestionsBody,
     FactoryBatchCreateBody,
     FactoryBatchUpdateBody,
+    FactoryRecordCreateBody,
     FactoryRecordUpdateBody,
     Level1ExclusionsBody,
     Level1ExtrasBody,
@@ -40,6 +41,7 @@ from app.modules.hr.schemas.factory_training import (
     RecordMaterialsBody,
     RecordQuestionsBody,
 )
+from app.modules.hr.service import classification_people
 from app.modules.hr.service import factory_training as svc
 
 logger = logging.getLogger(__name__)
@@ -207,7 +209,48 @@ async def get_batch_coverage(
     return success_response(data=await svc.get_batch_coverage(session, batch_id))
 
 
+@router.get("/classification-options", summary="分类标签选项（按分类分批转训用）")
+async def classification_options(
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
+) -> JSONResponse:
+    """当前用户在员工档案里的分类（清单+打过的标签）与各分类人数。
+
+    与 SOP 二级表同一套口径（共享 classification_people）：只认本人创建的分类、
+    跨部门联动、受限用户只统计授权部门内的人员。二级转训登记里按分类拉人分批次用。"""
+    return success_response(
+        data=await classification_people.classification_options(session, hr_scope)
+    )
+
+
+@router.get("/classification-personnel", summary="按分类标签拉人")
+async def classification_personnel(
+    classification: list[str] = Query(..., description="分类名，可传多个取并集"),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
+) -> JSONResponse:
+    """所选分类（并集）的人员清单：跨部门联动、只认本人打的标签，排除离职/待审批与非在岗。
+    与 SOP 二级表同一套口径（共享 classification_people），数据范围同培训名单。"""
+    return success_response(
+        data=await classification_people.personnel_by_classifications(session, hr_scope, classification)
+    )
+
+
 # ─── 二级转训记录 ───
+
+
+@router.post("/batches/{batch_id}/records", summary="同部门加一场（分批次转训）")
+async def create_record(
+    batch_id: str,
+    payload: FactoryRecordCreateBody,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+) -> JSONResponse:
+    """给走二级转训的部门再建一条记录（同部门多场、每场各自登记名单/日期/材料）。
+    部门须在这一批的二级转训计划里；同部门至多一条默认场次、具名场次不重名。
+    返回批次详情（带全量 records）。"""
+    data = await svc.create_record(session, hr_scope, batch_id, payload)
+    return success_response(data=data, message="已加一场")
 
 
 @router.put("/batches/{batch_id}/records/{record_id}", summary="更新二级转训记录")
@@ -218,7 +261,7 @@ async def update_record(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
-    """改二级培训师/转训日期/名单/状态。二级培训师须已参加一级培训，不在名单会校验拦截；
+    """改二级培训师/转训日期/名单/状态/场次名。二级培训师须已参加一级培训，不在名单会校验拦截；
     名单里已在一级或属于授课人的人被服务端剔除。"""
     data = await svc.update_record(session, hr_scope, batch_id, record_id, payload)
     return success_response(data=data, message="更新成功")
@@ -323,13 +366,15 @@ async def export_record_materials(
     （题目这个部门自己选过用自己那套、没选过用批次那套）。
     评估表默认按全员实到预填统计，可传入改过的统计或留空。出材料不算改动、不卡数据范围：
     培训管理员要能下载各部门的二级材料（2026-12-10）；登记、写台账才按部门范围校验。"""
-    buf, department, training_date = await svc.export_record_materials(
+    buf, department, training_date, session_name = await svc.export_record_materials(
         session, batch_id, record_id, payload
     )
-    return _zip_response(
-        buf,
-        f"二级转训材料_{_safe_filename(department)}_{training_date}.zip",
-    )
+    # 同部门多场时 zip 名带场次段区分；默认场次（空场次名）保持原命名
+    parts = [_safe_filename(department)]
+    if session_name:
+        parts.append(_safe_filename(session_name, limit=20))
+    parts.append(str(training_date))
+    return _zip_response(buf, f"二级转训材料_{'_'.join(parts)}.zip")
 
 
 # ─── 一级培训材料 ───

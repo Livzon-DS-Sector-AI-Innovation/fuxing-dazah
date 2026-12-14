@@ -320,7 +320,8 @@ async def _register(client: AsyncClient, batch_id: str, record_id: str, member: 
     res = await client.put(
         f"{_FACTORY}/batches/{batch_id}/records/{record_id}",
         json={
-            "training_date": "2026-12-10",
+            # 二级转训日期不得早于一级培训日期（2026-12-14 起后端 422 同口径）
+            "training_date": "2026-12-25",
             "trainees": [{"employee_number": member.employee_number, "name": member.name}],
         },
     )

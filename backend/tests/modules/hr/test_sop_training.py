@@ -8,7 +8,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.models import SopTrainingEntry
+from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
 
 
 class TestSopRegisterFlow:
@@ -288,15 +288,18 @@ def _rand(prefix: str = "") -> str:
 
 class TestMaterialsHelpers:
     async def test_query_leave_counts(self, db_session: AsyncSession) -> None:
-        """病产假人数按体现部门统计：实际部门在本部门、体现部门在别处的人不算进来。"""
+        """病产假人数按体现部门统计（看名单的「员工状态」）：实际部门在本部门、体现部门在别处的人不算进来。"""
         from app.modules.hr import models as hr_models
-        from app.modules.hr.service.sop_training import _query_leave_counts
+        from app.modules.hr.service.training_attendees import (
+            LeaveCounts,
+            query_leave_counts,
+        )
 
         dept, other = f"材料测试部{_rand()}", f"材料他部{_rand()}"
-        for name, no, status, d in [
+        for name, no, work_status, d in [
             ("病假甲", f"B{_rand()}", "病假", dept),
             ("产假乙", f"M{_rand()}", "产假", dept),
-            ("在职丙", f"Z{_rand()}", "在职", dept),
+            ("在职丙", f"Z{_rand()}", "在岗", dept),
             # 体现部门在别处、实际部门在本部门的产假：不算本部门（只认体现部门）
             ("产假丁", f"M{_rand()}", "产假", other),
         ]:
@@ -304,12 +307,10 @@ class TestMaterialsHelpers:
             db_session.add(hr_models.TrainingRosterProfile(
                 name=name, employee_number=no, department=d,
                 actual_department=dept if d == other else None,
-                position="工程师", status=status,
+                position="工程师", status="在职", work_status=work_status,
             ))
         await db_session.flush()
-        sick, maternity = await _query_leave_counts(db_session, dept)
-        assert sick == 1
-        assert maternity == 1
+        assert await query_leave_counts(db_session, dept) == LeaveCounts(sick=1, maternity=1)
 
     async def test_lookup_exam_questions_by_file_no(self, db_session: AsyncSession) -> None:
         """组卷按文件编号查题库：只取本文件编号的题，别的编号（OTHER）不混进来。"""
@@ -348,16 +349,17 @@ class TestMaterialsHelpers:
 
         dept, other = f"拉人测试部{_rand()}", f"拉人他部{_rand()}"
         tag = f"分类{_rand()}"
-        for name, no, status, d in [
-            ("正常甲", f"N{_rand()}", "在职", dept),
+        for name, no, work_status, d in [
+            ("正常甲", f"N{_rand()}", "在岗", dept),
             ("病假乙", f"B{_rand()}", "病假", dept),
             ("产假丙", f"M{_rand()}", "产假", dept),
-            ("他部丁", f"S{_rand()}", "在职", other),
+            ("事假戊", f"P{_rand()}", "事假", dept),
+            ("他部丁", f"S{_rand()}", "在岗", other),
         ]:
-            # 人员口径 = 培训人员名单（脱敏独立数据集）
+            # 人员口径 = 培训人员名单（脱敏独立数据集）；请假看「员工状态」
             db_session.add(hr_models.TrainingRosterProfile(
                 name=name, employee_number=no, department=d,
-                position="工程师", status=status,
+                position="工程师", status="在职", work_status=work_status,
             ))
             await db_session.flush()
             db_session.add(hr_models.EmployeeTag(
@@ -378,7 +380,7 @@ class TestMaterialsHelpers:
                 scoped_departments=scoped,
             )
 
-        # 全范围用户：跨部门联动，标签成员全部带出（病假/产假仍排除）
+        # 全范围用户：跨部门联动，标签成员全部带出（员工状态非在岗的仍排除）
         res = await sop_entry_personnel(
             classification=[tag], session=db_session, hr_scope=_scope("all", frozenset()),
         )
@@ -503,3 +505,276 @@ class TestTrainerUploadLevel1Normalization:
             "归一甲": "一级培训师",
             "归一乙": "-",
         }
+
+
+class TestSopEntrySessions:
+    """SOP 二级表同部门多场（分批次培训）：加一场、场次名唯一、删除仅限待生成、
+    编辑登记不清掉涉及部门下的手动场次、导出清单带场次列。"""
+
+    async def _record_with_default_entry(
+        self, db_session: AsyncSession, department: str = "甲部门"
+    ) -> tuple[SopTrainingRecord, SopTrainingEntry]:
+        """造一条已提交登记 + 该部门默认二级表条目，返回 (登记记录, 默认条目)。"""
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"分批培训{uuid4().hex[:8]}",
+            involved_departments=json.dumps([department]), status="已提交",
+            initiator_department="QA",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        e = SopTrainingEntry(record_id=str(rec.id), department=department)
+        db_session.add(e)
+        await db_session.flush()
+        return rec, e
+
+    @pytest.mark.asyncio
+    async def test_create_entry_adds_session_for_involved_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """同部门加一场：涉及部门下出现第二条条目，带场次名、状态待生成。"""
+        rec, _default = await self._record_with_default_entry(db_session)
+        res = await client.post("/api/v1/hr/sop-training-entries", json={
+            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
+        })
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["session_name"] == "第一批"
+        assert res.json()["data"]["status"] == "待生成"
+        rows = (await db_session.execute(
+            text("SELECT session_name FROM hr.sop_training_entries "
+                 "WHERE record_id = :rid AND is_deleted = false ORDER BY created_at"),
+            {"rid": str(rec.id)},
+        )).fetchall()
+        assert [r[0] for r in rows] == [None, "第一批"]
+
+    @pytest.mark.asyncio
+    async def test_create_entry_rejects_outside_department_and_duplicates(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """加场拦截：部门不在涉及部门 400、具名重名 400、再建默认条目 400。"""
+        rec, _default = await self._record_with_default_entry(db_session)
+        outside = await client.post("/api/v1/hr/sop-training-entries", json={
+            "record_id": str(rec.id), "department": "丙部门", "session_name": "第一批",
+        })
+        assert outside.status_code == 400, outside.text
+        first = await client.post("/api/v1/hr/sop-training-entries", json={
+            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
+        })
+        assert first.status_code == 200, first.text
+        dup = await client.post("/api/v1/hr/sop-training-entries", json={
+            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
+        })
+        assert dup.status_code == 400, dup.text
+        second_default = await client.post("/api/v1/hr/sop-training-entries", json={
+            "record_id": str(rec.id), "department": "甲部门", "session_name": None,
+        })
+        assert second_default.status_code == 400, second_default.text
+
+    @pytest.mark.asyncio
+    async def test_delete_entry_only_pending(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """删除场次：待生成的能删（软删）；已生成的 400 拒删（删了会让已完成培训失据）。"""
+        rec, _default = await self._record_with_default_entry(db_session)
+        created = await client.post("/api/v1/hr/sop-training-entries", json={
+            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
+        })
+        entry_id = created.json()["data"]["id"]
+        deleted = await client.delete(f"/api/v1/hr/sop-training-entries/{entry_id}")
+        assert deleted.status_code == 200, deleted.text
+        alive = (await db_session.execute(
+            text("SELECT count(*) FROM hr.sop_training_entries "
+                 "WHERE id = :eid AND is_deleted = false"),
+            {"eid": entry_id},
+        )).scalar()
+        assert alive == 0
+
+        generated = SopTrainingEntry(
+            record_id=str(rec.id), department="甲部门", session_name="已生成场", status="已生成",
+        )
+        db_session.add(generated)
+        await db_session.flush()
+        refused = await client.delete(f"/api/v1/hr/sop-training-entries/{generated.id}")
+        assert refused.status_code == 400, refused.text
+
+    @pytest.mark.asyncio
+    async def test_update_record_keeps_manual_sessions_of_involved_departments(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """编辑登记触发条目同步时：涉及部门下的手动场次保留；部门被移出时默认与场次一起清掉。"""
+        rec, _default = await self._record_with_default_entry(db_session)
+        created = await client.post("/api/v1/hr/sop-training-entries", json={
+            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
+        })
+        assert created.status_code == 200, created.text
+
+        kept = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}",
+            json={"involved_departments": ["甲部门"]},
+        )
+        assert kept.status_code == 200, kept.text
+        rows = (await db_session.execute(
+            text("SELECT session_name FROM hr.sop_training_entries "
+                 "WHERE record_id = :rid AND is_deleted = false"),
+            {"rid": str(rec.id)},
+        )).fetchall()
+        assert {r[0] for r in rows} == {None, "第一批"}
+
+        removed = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}",
+            json={"involved_departments": ["乙部门"]},
+        )
+        assert removed.status_code == 200, removed.text
+        rows = (await db_session.execute(
+            text("SELECT department, is_deleted FROM hr.sop_training_entries "
+                 "WHERE record_id = :rid"),
+            {"rid": str(rec.id)},
+        )).fetchall()
+        # 部门被移出：甲部门的默认条目与手动场次（都未生成）一起清掉；新涉及部门补一条默认条目
+        assert all(r[1] for r in rows if r[0] == "甲部门")
+        assert any(r[0] == "乙部门" and not r[1] for r in rows)
+
+    @pytest.mark.asyncio
+    async def test_export_includes_session_column(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """二级表清单导出带「场次」列：表头含场次、行值写场次名（默认条目留空）。"""
+        import io
+
+        from openpyxl import load_workbook
+
+        rec, _default = await self._record_with_default_entry(db_session)
+        created = await client.post("/api/v1/hr/sop-training-entries", json={
+            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
+        })
+        assert created.status_code == 200, created.text
+
+        res = await client.get("/api/v1/hr/sop-training-entries/export")
+        assert res.status_code == 200, res.text
+        wb = load_workbook(io.BytesIO(res.content))
+        ws = wb.active
+        assert ws is not None
+        headers = [c.value for c in ws[1]]
+        assert "场次" in headers
+        idx = headers.index("场次")
+        body = {
+            (row[0].value, row[idx].value)
+            for row in ws.iter_rows(min_row=2) if row[0].value == "甲部门"
+        }
+        assert ("甲部门", None) in body or ("甲部门", "") in body  # 默认条目场次留空
+        assert ("甲部门", "第一批") in body
+
+
+# ─── 二级表写入培训台账 ───
+
+
+class TestSopWriteLedgers:
+    async def _entry(
+        self, db_session: AsyncSession, *, department: str,
+        file_name: str, personnel: list[dict[str, str]] | None,
+        trainer: str | None = None,
+    ) -> SopTrainingEntry:
+        """造一条可写台账的二级表记录（登记记录 + 可选分类人员）。"""
+        from app.modules.hr.models import SopTrainingRecord
+        rec = SopTrainingRecord(
+            year="2026", file_name=file_name, file_no=f"SOP-WL-{uuid4().hex[:8]}",
+            involved_departments=json.dumps([department]), status="已提交",
+            initiator_department="QA",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department=department, trainer=trainer,
+            personnel=json.dumps(personnel) if personnel is not None else None,
+        )
+        db_session.add(e)
+        await db_session.flush()
+        return e
+
+    @pytest.mark.asyncio
+    async def test_write_ledgers_uses_personnel_and_dedups(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """配了分类人员的条目按人员写台账：一人一条（主题=登记文件名、讲师=条目培训师、
+        来源=SOP培训），重复调用查重跳过并回写最近写入时间。"""
+        from app.modules.hr.models import TrainingLedger
+
+        file_name = f"写台账{uuid4().hex[:8]}"
+        e = await self._entry(
+            db_session, department="甲部门", file_name=file_name, trainer="张培训师",
+            personnel=[
+                {"employee_number": f"WL{uuid4().hex[:6]}", "name": "学员甲"},
+                {"employee_number": f"WL{uuid4().hex[:6]}", "name": "学员乙"},
+            ],
+        )
+        res = await client.post(
+            f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger",
+            json={"training_date": "2026-12-14"},
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["written"] == 2
+
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.source_type == "sop_training",
+                TrainingLedger.source_id == str(e.id),
+            )
+        )).scalars().all()
+        assert len(rows) == 2
+        assert {r.employee_number for r in rows} == {
+            p["employee_number"] for p in json.loads(e.personnel or "[]")
+        }
+        assert all(r.training_subject == file_name for r in rows)
+        assert all(r.trainer == "张培训师" for r in rows)
+        await db_session.refresh(e)
+        assert e.ledgers_written_at is not None
+
+        res2 = await client.post(
+            f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger",
+            json={"training_date": "2026-12-14"},
+        )
+        assert res2.status_code == 200
+        assert res2.json()["data"]["written"] == 0
+        assert res2.json()["data"]["skipped"] == 2
+
+    @pytest.mark.asyncio
+    async def test_write_ledgers_falls_back_to_department_roster(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """没配分类人员的条目按该部门培训名单在册参训人员写：病假/离职的人不写。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"写台账部门{uuid4().hex[:6]}"
+        db_session.add(TrainingRosterProfile(
+            employee_number=f"WL{uuid4().hex[:6]}", name="在岗", department=dept,
+            position="操作工", status="在职", work_status="在岗",
+        ))
+        db_session.add(TrainingRosterProfile(
+            employee_number=f"WL{uuid4().hex[:6]}", name="病假", department=dept,
+            position="操作工", status="在职", work_status="病假",
+        ))
+        db_session.add(TrainingRosterProfile(
+            employee_number=f"WL{uuid4().hex[:6]}", name="离职", department=dept,
+            position="操作工", status="离职", work_status="在岗",
+        ))
+        await db_session.flush()
+        e = await self._entry(
+            db_session, department=dept, file_name=f"兜底{uuid4().hex[:8]}", personnel=None,
+        )
+        res = await client.post(
+            f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger",
+            json={"training_date": "2026-12-14"},
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["written"] == 1  # 只有在岗的人写台账
+
+    @pytest.mark.asyncio
+    async def test_write_ledgers_requires_date(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """没选培训日期时写台账被 422 拦截。"""
+        e = await self._entry(
+            db_session, department="甲部门", file_name=f"没日期{uuid4().hex[:8]}",
+            personnel=[{"employee_number": f"WL{uuid4().hex[:6]}", "name": "学员"}],
+        )
+        res = await client.post(f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger", json={})
+        assert res.status_code == 422

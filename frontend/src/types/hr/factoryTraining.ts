@@ -95,6 +95,8 @@ export interface FactoryDeptRecord {
   id: string
   batch_id: string
   department: string
+  /** 场次名称（同部门多场/分批次转训时的标识；null=默认场次） */
+  session_name: string | null
   trainer_employee_number: string | null
   trainer_name: string | null
   /** 该部门的二级培训师（首位同步到上面单人两列） */

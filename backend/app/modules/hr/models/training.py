@@ -14,7 +14,6 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -371,6 +370,8 @@ class FactoryTrainingDeptRecord(BaseModel):
 
     trainers 是该部门的二级培训师（默认=参加一级培训的 一级培训师/部门负责人/安全员）；
     trainer_employee_number / trainer_name 保留首位培训师，兼容旧数据与台账讲师列。
+    同部门可登记多场（分批次转训）：每场一条记录，session_name 区分（空=默认场次），
+    每场各自的名单/日期/培训师/考核题/材料互相独立。
     """
 
     __tablename__ = "factory_training_dept_records"
@@ -378,7 +379,9 @@ class FactoryTrainingDeptRecord(BaseModel):
         Index("ix_factory_rec_batch", "batch_id"),
         Index("ix_factory_rec_department", "department"),
         Index("ix_factory_rec_status", "status"),
-        UniqueConstraint("batch_id", "department", name="uq_factory_rec_batch_dept"),
+        # 同部门允许多场（每场一条记录、session_name 区分）：唯一性由 service 层保证
+        # （同部门至多一条空场次名 + 具名场次不重名），不在库上建约束——软删行会占位，
+        # 重复添加→删除→再添加会被唯一约束误伤（见 backend/AGENTS.md 代码设计注意）
         {"schema": "hr"},
     )
 
@@ -386,6 +389,10 @@ class FactoryTrainingDeptRecord(BaseModel):
         String(36), nullable=False, comment="厂级培训批次 ID"
     )
     department: Mapped[str] = mapped_column(String(128), nullable=False, comment="转训部门")
+    session_name: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="场次名称（同部门多场时的标识，如「第一批」；空=默认/唯一场次）",
+    )
     trainer_employee_number: Mapped[str | None] = mapped_column(
         String(32), nullable=True, comment="转训人工号（默认该部门一级培训师）"
     )
@@ -612,7 +619,12 @@ class SopTrainingRecord(BaseModel):
 
 
 class SopTrainingEntry(BaseModel):
-    """SOP 培训二级表：登记提交后按培训涉及部门自动生成的部门级培训记录。"""
+    """SOP 培训二级表：登记提交后按培训涉及部门自动生成的部门级培训记录。
+
+    同部门同登记可加多场（分批次培训）：手工加的场次条目 session_name 区分（空=默认条目），
+    每条各自的分类/人员/培训师/完成时间/材料互相独立；_sync_entries 只按涉及部门收敛，
+    不会动涉及部门下的附加场次。
+    """
 
     __tablename__ = "sop_training_entries"
     __table_args__ = (
@@ -627,6 +639,10 @@ class SopTrainingEntry(BaseModel):
     )
     department: Mapped[str] = mapped_column(
         String(128), nullable=False, comment="培训部门"
+    )
+    session_name: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="场次名称（同部门多场时的标识，如「第一批」；空=默认/唯一条目）",
     )
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（生成材料时自动带出当前培训师）")
     status: Mapped[str] = mapped_column(

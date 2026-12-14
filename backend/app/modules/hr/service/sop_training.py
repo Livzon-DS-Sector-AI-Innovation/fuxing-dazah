@@ -20,7 +20,13 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
-from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
+from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord, TrainingLedger
+from app.modules.hr.service import classification_people
+from app.modules.hr.service.training_attendees import (
+    LeaveCounts,
+    attendee_sql,
+    query_leave_counts,
+)
 from app.modules.hr.service.training_department_order import (
     training_department_order_sql,
 )
@@ -581,6 +587,7 @@ def _entry_dict(e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord]) -
         "id": str(e.id),
         "record_id": e.record_id,
         "department": e.department,
+        "session_name": e.session_name,
         "file_name": rec.file_name if rec else None,
         "file_no": rec.file_no if rec else None,
         "method": rec.method if rec else None,
@@ -592,6 +599,7 @@ def _entry_dict(e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord]) -
         "personnel_count": len(personnel),
         "generated_by": e.generated_by,
         "generated_at": str(e.generated_at) if e.generated_at else None,
+        "ledgers_written_at": str(e.ledgers_written_at) if e.ledgers_written_at else None,
         "created_at": str(e.created_at),
         "updated_at": str(e.updated_at),
     }
@@ -642,12 +650,162 @@ async def update_sop_entry(
         if len(joined) > 256:
             raise HTTPException(400, "分类名称过长（多选合计最多 256 字）")
         payload["classification"] = joined or None
-    for key in ("classification", "trainer", "complete_time"):
+    if "session_name" in payload:
+        payload["session_name"] = await _ensure_entry_session_available(
+            session, e.record_id, e.department, payload.get("session_name"), exclude_entry_id=e.id,
+        )
+    for key in ("classification", "trainer", "complete_time", "session_name"):
         if key in payload:
             setattr(e, key, payload[key])
     if "personnel" in payload:
         e.personnel = json.dumps(payload["personnel"], ensure_ascii=False)
     await session.commit()
+
+
+def _clean_entry_session_name(value: Any) -> str | None:
+    """场次名称规整：去首尾空格，空串归一成 None（=默认条目），限长 64。"""
+    cleaned = str(value or "").strip()
+    return cleaned[:64] or None
+
+
+async def _ensure_entry_session_available(
+    session: AsyncSession,
+    record_id: str | None,
+    department: str,
+    session_name: Any,
+    exclude_entry_id: Any = None,
+) -> str | None:
+    """同登记同部门场次名唯一性：至多一条空场次名（默认条目），具名场次不重名。返回规整后的名称。"""
+    name = _clean_entry_session_name(session_name)
+    stmt = select(SopTrainingEntry).where(
+        SopTrainingEntry.is_deleted == False,  # noqa: E712
+        SopTrainingEntry.department == department,
+    )
+    if record_id:
+        stmt = stmt.where(SopTrainingEntry.record_id == record_id)
+    else:
+        stmt = stmt.where(SopTrainingEntry.record_id.is_(None))
+    siblings = (await session.execute(stmt)).scalars().all()
+    for other in siblings:
+        if exclude_entry_id is not None and str(other.id) == str(exclude_entry_id):
+            continue
+        if other.session_name == name:
+            label = name or "默认条目（空场次名）"
+            raise HTTPException(400, f"「{department}」已有{label}，换一个场次名称")
+    return name
+
+
+async def create_sop_entry(
+    session: AsyncSession, hr_scope: HrAccessContext, payload: dict[str, Any],
+) -> dict[str, Any]:
+    """同部门同登记加一场（分批次培训）：手工新建一条附加二级表条目（状态待生成）。
+
+    部门须在该登记的涉及部门里；同部门至多一条默认条目、具名场次不重名。
+    返回新条目详情。"""
+    record_id = str(payload.get("record_id") or "").strip()
+    department = str(payload.get("department") or "").strip()
+    if not record_id or not department:
+        raise HTTPException(400, "请指定培训部门与所属登记记录")
+    rec = await session.get(SopTrainingRecord, UUID(record_id))
+    if not rec or rec.is_deleted:
+        raise HTTPException(404, "登记记录不存在")
+    # 数据范围：受限用户只能在自己授权部门下加场（与条目编辑同一口径）
+    if not hr_scope.is_unrestricted:
+        scoped = hr_scope.scoped_departments
+        if not scoped or department not in scoped:
+            raise HTTPException(403, f"数据范围限制：仅可操作授权部门（{department}）")
+    related = list(dict.fromkeys(
+        str(d).strip() for d in _json_loads(rec.involved_departments) if str(d).strip()
+    ))
+    if department not in related:
+        raise HTTPException(400, f"「{department}」不在这条登记的涉及部门里，不能加场")
+    session_name = await _ensure_entry_session_available(
+        session, record_id, department, payload.get("session_name")
+    )
+    e = SopTrainingEntry(
+        record_id=record_id,
+        department=department,
+        session_name=session_name,
+    )
+    session.add(e)
+    await session.commit()
+    return await _entry_dict_by_id(session, e.id)
+
+
+async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID) -> None:
+    """删除（软删）手工加的场次条目：只有「待生成」的能删，已生成的删了会让已完成培训失据。"""
+    e = await session.get(SopTrainingEntry, entry_id)
+    if not e or e.is_deleted:
+        raise HTTPException(404, "记录不存在")
+    _ensure_entry_in_scope(hr_scope, e)
+    if e.status != "待生成":
+        raise HTTPException(400, "已生成的场次不能删除")
+    e.is_deleted = True
+    await session.commit()
+
+
+async def _entry_dict_by_id(session: AsyncSession, entry_id: Any) -> dict[str, Any]:
+    e = await session.get(SopTrainingEntry, entry_id)
+    if not e:
+        raise HTTPException(404, "记录不存在")
+    record_ids = [e.record_id] if e.record_id else []
+    record_map = await _records_by_ids(session, record_ids)
+    return _entry_dict(e, record_map)
+
+
+async def write_ledgers_for_entry(
+    session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, training_date: date,
+) -> dict[str, int]:
+    """二级表条目写入培训台账（一人一条、来源=SOP培训），同工号+同日期+同主题查重跳过。
+
+    参训人员口径：条目配了分类人员（personnel）用之；没配则按培训名单该条目部门
+    （体现部门）的在册参训人员兜底——与生成材料的取人口径一致（training_attendees）。
+    """
+    e = await session.get(SopTrainingEntry, entry_id)
+    if not e or e.is_deleted:
+        raise HTTPException(404, "记录不存在")
+    _ensure_entry_in_scope(hr_scope, e)
+    rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
+    if rec is None:
+        raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
+    trainees = _json_loads(e.personnel)
+    if not trainees:
+        rows = (await session.execute(text(
+            "SELECT employee_number, name FROM hr.training_roster_profiles "
+            f"WHERE department = :dept AND is_deleted = false AND {attendee_sql()} "
+            "ORDER BY name"
+        ), {"dept": e.department})).fetchall()
+        trainees = [{"employee_number": r[0], "name": r[1]} for r in rows]
+    subject = (rec.file_name or "")[:256]
+    written = skipped = 0
+    for person in trainees:
+        number = str(person.get("employee_number") or "").strip()
+        if not number:
+            continue
+        dup = (await session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.employee_number == number,
+                TrainingLedger.training_date == training_date,
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.is_deleted == False,  # noqa: E712
+            )
+        )).scalar_one_or_none()
+        if dup:
+            skipped += 1
+            continue
+        session.add(TrainingLedger(
+            employee_number=number,
+            training_date=training_date,
+            training_subject=subject,
+            trainer=e.trainer,
+            source_type="sop_training",
+            source_id=str(e.id),  # entry 全局唯一，且 source_id 列只有 64 宽
+            created_by=hr_scope.user.id,
+        ))
+        written += 1
+    e.ledgers_written_at = datetime.now(UTC)
+    await session.commit()
+    return {"written": written, "skipped": skipped}
 
 
 async def _mark_generated(session: AsyncSession, e: SopTrainingEntry, operator: str) -> None:
@@ -705,35 +863,16 @@ async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, 
     await session.flush()
 
 
-async def _query_leave_counts(session: AsyncSession, department: str) -> tuple[int, int]:
-    """统计部门病假/产假人数（无则 0）；与员工查询口径一致：只认体现部门。"""
-    sick = maternity = 0
-    try:
-        result = await session.execute(
-            text(
-                "SELECT status, count(*) FROM hr.training_roster_profiles "
-                "WHERE department = :dept "
-                "AND is_deleted = false AND status IN ('病假', '产假') GROUP BY status"
-            ),
-            {"dept": department},
-        )
-        for row in result.fetchall():
-            if row[0] == "病假":
-                sick = row[1]
-            elif row[0] == "产假":
-                maternity = row[1]
-    except Exception:
-        pass
-    return sick, maternity
-
-
 def _evaluation_stats_kwargs(
-    stats: dict[str, Any], expected: int, sick: int, maternity: int
+    stats: dict[str, Any], expected: int, leave: LeaveCounts,
 ) -> dict[str, Any]:
     """评估表统计预填：校验弹窗传来的统计并换算成 TrainingEvaluationInput kwargs。
 
-    口径（用户拍板）：不合格恒为 0（优秀+合格=参加考核）；事假=应到-实到-病产假（负则 0）；
-    参与率=实到/应到、合格率恒 100%。expected 为 0 时（名单为空）不预填，原样返回 {}。
+    口径（用户拍板）：不合格恒为 0（优秀+合格=参加考核）；参与率=实到/应到、合格率恒 100%。
+    expected 为 0 时（名单为空）不预填，原样返回 {}。
+    事假栏 = 名单上标了事假的人（leave.personal，不在本次名单里）+ 应到而未到的人：
+    病假 / 产假 / 事假的人本来就不在名单里、不占应到，事假只按 应到 − 实到 算，不再减病产假
+    （以前那一步会把没到的在岗人数算少）。
     """
     def _int(key: str) -> int:
         try:
@@ -755,7 +894,7 @@ def _evaluation_stats_kwargs(
         raise HTTPException(400, f"实到人数（{actual}）不能超过应到人数（{expected}）")
     if exam > actual:
         raise HTTPException(400, f"参加考核人数（{exam}）不能超过实到人数（{actual}）")
-    personal_leave = max(expected - actual - sick - maternity, 0)
+    personal_leave = leave.personal + max(expected - actual, 0)
     participation = f"{round(actual / expected * 100)}%" if expected else None
     return {
         "actual_count": actual,
@@ -863,11 +1002,11 @@ async def generate_record_materials(
         raise HTTPException(400, "该记录未配置发起部门（主办部门）")
 
     # ── 人员口径：主办部门名单内人员（只认体现部门）+ 各涉及部门的一级培训师（去重）──
+    # 非在岗（病假/产假/事假）的人不进名单，人数记到评估表「缺席原因」栏（training_attendees）
     emp_rows = (await session.execute(
         text(
             "SELECT name, status FROM hr.training_roster_profiles "
-            "WHERE department = :dept "
-            "AND is_deleted = false AND status NOT IN ('离职', '待审批', '病假', '产假') "
+            f"WHERE department = :dept AND is_deleted = false AND {attendee_sql()} "
             "ORDER BY name"
         ),
         {"dept": initiator},
@@ -887,7 +1026,7 @@ async def generate_record_materials(
         if t not in name_depts:
             name_depts[t] = tdept or initiator
     names = list(name_depts.keys())
-    sick, maternity = await _query_leave_counts(session, initiator)
+    leave = await query_leave_counts(session, initiator)
 
     questions = await _lookup_exam_questions(session, _record_file_nos(record))
     assessment = _effective_assessment(record.assessment_method, record.method)
@@ -909,7 +1048,7 @@ async def generate_record_materials(
                 department=initiator, training_date=today, subject=subject,
                 trainer=lead_trainer, content=record.change_note or "",
                 trainee_names=names, issuer_department=initiator,
-                issue_date=today, sick_count=sick, maternity_count=maternity,
+                issue_date=today, sick_count=leave.sick, maternity_count=leave.maternity,
                 training_method=_method_label(record.method),
                 assessment_method=assessment,
                 trainee_group=trainee_group,
@@ -918,7 +1057,7 @@ async def generate_record_materials(
                 training_date=today, department=initiator, training_subject=subject,
                 topic=record.change_note or subject, instructor=lead_trainer,
                 employee_names=names, employee_departments=name_depts,
-                sick_count=sick, maternity_count=maternity,
+                sick_count=leave.sick, maternity_count=leave.maternity,
                 assessment_method=assessment,
                 trainee_group=trainee_group,
             ), template_bytes=tpl_signin)
@@ -960,12 +1099,12 @@ async def generate_record_materials(
                     assessment_method=assessment,
                     trainee_names=names,
                     expected_count=len(names),
-                    # 病产假与通知/签到表同口径（主办部门在职名单状态统计）
-                    sick_leave=sick, maternity_leave=maternity,
+                    # 病产假与通知/签到表同口径（主办部门培训名单的员工状态统计）
+                    sick_leave=leave.sick, maternity_leave=leave.maternity,
                     # 弹窗预填的评估表统计（可选）：校验与比率换算见 _evaluation_stats_kwargs
                     **_evaluation_stats_kwargs(
                         (payload or {}).get("evaluation_stats") or {},
-                        expected=len(names), sick=sick, maternity=maternity,
+                        expected=len(names), leave=leave,
                     ),
                     trainee_group=trainee_group,
                 ), template_bytes=tpl_evaluation).getvalue(),
@@ -982,7 +1121,8 @@ async def preview_record_materials(
 ) -> dict[str, Any]:
     """弹窗预填用：返回单条材料导出时的应到人数（主办部门名单∪涉及部门一级培训师）与病产假数。
 
-    口径与 materials 接口的人员查询一致（两处同步改）。
+    口径与 materials 接口的人员查询一致（两处同步改）：非在岗（病假/产假/事假）的人不进名单，
+    人数按培训名单的「员工状态」统计（training_attendees）。
     """
 
     record = (
@@ -1002,13 +1142,12 @@ async def preview_record_materials(
             if not hr_scope.scoped_departments or initiator not in hr_scope.scoped_departments:
                 raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
     name_set: set[str] = set()
-    sick = maternity = 0
+    leave = LeaveCounts()
     if initiator:
         emp_rows = (await session.execute(
             text(
                 "SELECT name FROM hr.training_roster_profiles "
-                "WHERE department = :dept "
-                "AND is_deleted = false AND status NOT IN ('离职', '待审批', '病假', '产假') "
+                f"WHERE department = :dept AND is_deleted = false AND {attendee_sql()} "
                 "ORDER BY name"
             ),
             {"dept": initiator},
@@ -1020,11 +1159,12 @@ async def preview_record_materials(
             if level1:
                 trainer_map.setdefault(level1, dept)
         name_set = {r[0] for r in emp_rows} | set(trainer_map)
-        sick, maternity = await _query_leave_counts(session, initiator)
+        leave = await query_leave_counts(session, initiator)
     return {
         "expected_count": len(name_set),
-        "sick_leave": sick,
-        "maternity_leave": maternity,
+        "sick_leave": leave.sick,
+        "maternity_leave": leave.maternity,
+        "personal_leave": leave.personal,
     }
 
 
@@ -1060,11 +1200,12 @@ async def preview_batch_materials(
             if nm and nm not in names:
                 names.append(nm)
     dept = str(rows[0].department or "").strip()
-    sick, maternity = await _query_leave_counts(session, dept) if dept else (0, 0)
+    leave = await query_leave_counts(session, dept) if dept else LeaveCounts()
     return {
         "expected_count": len(names),
-        "sick_leave": sick,
-        "maternity_leave": maternity,
+        "sick_leave": leave.sick,
+        "maternity_leave": leave.maternity,
+        "personal_leave": leave.personal,
     }
 
 
@@ -1174,20 +1315,20 @@ async def batch_generate_materials(
     trainee_group = "、".join(groups) or None
     # 该部门培训师
     trainer = next((e.trainer for e in rows if e.trainer), None) or await _lookup_level1_trainer(session, dept)
-    # 分类人员并集（过滤病假/产假/离职/待审批）
+    # 分类人员并集（过滤非在岗 / 离职 / 待审批：病假/产假/事假的人不进名单）
     if emp_nos:
         leave_rows = (await session.execute(
             text(
-                "SELECT employee_number, status FROM hr.training_roster_profiles "
-                "WHERE employee_number = ANY(:nos) AND is_deleted = false "
-                "AND status IN ('病假', '产假', '离职', '待审批')"
+                "SELECT employee_number FROM hr.training_roster_profiles "
+                f"WHERE employee_number = ANY(:nos) AND is_deleted = false "
+                f"AND NOT ({attendee_sql()})"
             ),
             {"nos": emp_nos},
         )).fetchall()
         excluded = {r[0] for r in leave_rows}
         keep = [(no, nm) for no, nm in zip(emp_nos, names) if no not in excluded]
         names = [nm for _, nm in keep]
-    sick, maternity = await _query_leave_counts(session, dept)
+    leave = await query_leave_counts(session, dept)
 
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
     from app.modules.hr.service.training_template_store import (
@@ -1205,7 +1346,7 @@ async def batch_generate_materials(
                 department=dept, training_date=today, subject=subject,
                 trainer=trainer or "", content=content, trainee_names=names,
                 issuer_department=dept, issue_date=today,
-                sick_count=sick, maternity_count=maternity,
+                sick_count=leave.sick, maternity_count=leave.maternity,
                 training_method=_method_label(method_val),
                 assessment_method=assessment,
                 trainee_group=trainee_group,
@@ -1215,7 +1356,7 @@ async def batch_generate_materials(
                 training_date=today, department=dept, training_subject=subject,
                 topic=content, instructor=trainer or "",
                 employee_names=names, employee_departments={n: dept for n in names},
-                sick_count=sick, maternity_count=maternity,
+                sick_count=leave.sick, maternity_count=leave.maternity,
                 assessment_method=assessment,
                 trainee_group=trainee_group,
                 omit_leave_note=bool(groups),
@@ -1259,12 +1400,12 @@ async def batch_generate_materials(
                     assessment_method=assessment,
                     trainee_names=names,
                     expected_count=len(names),
-                    # 病产假与通知/签到表同口径（部门在职名单状态统计）
-                    sick_leave=sick, maternity_leave=maternity,
+                    # 病产假与通知/签到表同口径（部门培训名单的员工状态统计）
+                    sick_leave=leave.sick, maternity_leave=leave.maternity,
                     # 弹窗预填的评估表统计（可选）：校验与比率换算见 _evaluation_stats_kwargs
                     **_evaluation_stats_kwargs(
                         payload.get("evaluation_stats") or {},
-                        expected=len(names), sick=sick, maternity=maternity,
+                        expected=len(names), leave=leave,
                     ),
                     trainee_group=trainee_group,
                 ), template_bytes=tpl_evaluation).getvalue(),
@@ -1284,101 +1425,15 @@ async def batch_generate_materials(
 async def sop_entry_classifications(
     session: AsyncSession, hr_scope: HrAccessContext,
 ) -> list[dict[str, Any]]:
-    """二级表分类选项 = 当前用户在员工档案里的分类（清单 + 打过的标签）。
-
-    员工档案「分类管理」建的清单即使尚未打标签（0 人）也展示；
-    直接在员工行上打的标签（如「分类1/分类2」）同样出现——都是本人创建的
-    分类，按创建人过滤，看不到别人的分类/测试数据。
-    人数按标签全量统计（分类人员跨部门联动，不按二级表记录的部门过滤）；
-    受限用户只统计授权部门内的人员。
-    """
-    creator = hr_scope.user.name or hr_scope.user.employee_no or ""
-    # 数据范围：受限用户只能看授权部门内的人员（员工标签/分类属于员工 PII）
-    dept_filter = ""
-    tag_params: dict[str, Any] = {"creator": creator}
-    if not hr_scope.is_unrestricted:
-        if not hr_scope.scoped_departments:
-            raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
-        dept_filter = "AND p.department = ANY(:scoped)"
-        tag_params["scoped"] = sorted(hr_scope.scoped_departments)
-    # ① 本人的分类清单（员工档案「分类管理」）
-    catalog = (await session.execute(
-        text(
-            "SELECT name FROM hr.employee_classifications "
-            "WHERE is_deleted = false AND created_by = :creator ORDER BY created_at"
-        ),
-        {"creator": creator},
-    )).fetchall()
-    # ② 本人打过的标签计数（直接打标签没建清单的分类也在这里）
-    # 人员口径 = 培训人员名单（脱敏独立数据集），不再读员工总表
-    tag_rows = (await session.execute(
-        text(f"""
-            SELECT t.tag_name, count(DISTINCT t.employee_number)
-            FROM hr.employee_tags t
-            JOIN hr.training_roster_profiles p ON p.employee_number = t.employee_number
-            WHERE t.is_deleted = false AND p.is_deleted = false
-              AND t.created_by = :creator
-              AND p.status NOT IN ('离职', '待审批', '病假', '产假')
-              {dept_filter}
-            GROUP BY t.tag_name
-        """),
-        tag_params,
-    )).fetchall()
-    counts = {r[0]: r[1] for r in tag_rows}
-    result: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for r in catalog:
-        name = r[0]
-        if name in seen:
-            continue
-        seen.add(name)
-        result.append({"tag_name": name, "count": counts.get(name, 0)})
-    for name, cnt in sorted(counts.items()):
-        if name in seen:
-            continue
-        seen.add(name)
-        result.append({"tag_name": name, "count": cnt})
-    return result
+    """二级表分类选项（口径见 classification_people.classification_options）。"""
+    return await classification_people.classification_options(session, hr_scope)
 
 
 async def sop_entry_personnel(
     session: AsyncSession, hr_scope: HrAccessContext, classification: list[str],
 ) -> list[dict[str, Any]]:
-    """按自定义分类拉取人员（可传多个分类取并集；标签可多打，人员可重复分类）。
-
-    分类人员跨部门联动：只认本人打的标签，不按二级表记录的部门过滤；
-    受限用户只返回授权部门内的人员。排除离职/待审批/病假/产假。
-    """
-    # 数据范围：受限用户只能查授权部门（员工姓名/工号/岗位/状态属于 PII）
-    creator = hr_scope.user.name or hr_scope.user.employee_no or ""
-    dept_filter = ""
-    params: dict[str, Any] = {"tags": [c for c in classification if c.strip()], "creator": creator}
-    if not params["tags"]:
-        raise HTTPException(400, "请至少选择一个分类")
-    if not hr_scope.is_unrestricted:
-        if not hr_scope.scoped_departments:
-            raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
-        dept_filter = "AND p.department = ANY(:scoped)"
-        params["scoped"] = sorted(hr_scope.scoped_departments)
-    # 人员口径 = 培训人员名单（脱敏独立数据集，状态由培训管理独立维护）；
-    # 与分类选项一致，只看本人打的标签，避免同名分类串到别人的测试数据
-    rows = (await session.execute(
-        text(f"""
-            SELECT DISTINCT p.employee_number, p.name, p.position, p.status
-            FROM hr.training_roster_profiles p
-            JOIN hr.employee_tags t ON t.employee_number = p.employee_number
-            WHERE t.is_deleted = false AND p.is_deleted = false
-              AND t.tag_name = ANY(:tags) AND t.created_by = :creator
-              AND p.status NOT IN ('离职', '待审批', '病假', '产假')
-              {dept_filter}
-            ORDER BY p.employee_number
-        """),
-        params,
-    )).fetchall()
-    return [
-        {"employee_number": r[0], "name": r[1], "position": r[2], "status": r[3]}
-        for r in rows
-    ]
+    """按自定义分类拉取人员（口径见 classification_people.personnel_by_classifications）。"""
+    return await classification_people.personnel_by_classifications(session, hr_scope, classification)
 
 
 async def export_sop_entries(
@@ -1418,7 +1473,7 @@ async def export_sop_entries(
     ws = wb.active
     assert ws is not None
     ws.title = "SOP培训清单"
-    headers = ["部门", "文件名称", "文件编号", "培训方式", "培训师", "状态", "完成时间/课时", "自定义分类", "分类人员", "生成人", "生成时间"]
+    headers = ["部门", "场次", "文件名称", "文件编号", "培训方式", "培训师", "状态", "完成时间/课时", "自定义分类", "分类人员", "生成人", "生成时间"]
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
@@ -1428,6 +1483,7 @@ async def export_sop_entries(
         names = "、".join(str(p.get("name", "")) for p in _json_loads(e.personnel) if p.get("name"))
         ws.append([
             e.department,
+            e.session_name or "",
             rec.file_name if rec else "",
             rec.file_no if rec else "",
             rec.method if rec else "",
@@ -1435,7 +1491,7 @@ async def export_sop_entries(
             e.classification or "", names, e.generated_by or "",
             str(e.generated_at)[:19] if e.generated_at else "",
         ])
-    for col, width in zip("ABCDEFGHIJK", (18, 44, 20, 10, 14, 10, 20, 16, 40, 12, 20)):
+    for col, width in zip("ABCDEFGHIJKL", (18, 14, 44, 20, 10, 14, 10, 20, 16, 40, 12, 20)):
         ws.column_dimensions[col].width = width
     buf = BytesIO()
     wb.save(buf)
