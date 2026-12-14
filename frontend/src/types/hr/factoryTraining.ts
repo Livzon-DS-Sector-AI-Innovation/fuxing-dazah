@@ -82,6 +82,8 @@ export interface FactoryTrainingBatch {
   assessment_questions: AssessmentQuestion[]
   status: string
   remark: string | null
+  /** 最近一次按一级名单写入培训台账的时间（null=还没写过） */
+  level1_ledgers_written_at: string | null
   created_at: string | null
   updated_at: string | null
   level1_count?: number

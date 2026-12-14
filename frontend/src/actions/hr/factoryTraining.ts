@@ -360,3 +360,22 @@ export async function writeFactoryRecordLedgers(
     skipped: res.data?.skipped ?? 0,
   }
 }
+
+export async function writeFactoryLevel1Ledgers(
+  batchId: string,
+): Promise<{ message: string; written: number; skipped: number; writtenAt: string | null }> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: { written: number; skipped: number; level1_ledgers_written_at: string | null }
+  }>(`/hr/factory-training/batches/${batchId}/write-level1-ledger`, {
+    method: 'POST',
+    errorMessage: '一级名单写入培训台账失败',
+  })
+  return {
+    message: res.message,
+    written: res.data?.written ?? 0,
+    skipped: res.data?.skipped ?? 0,
+    writtenAt: res.data?.level1_ledgers_written_at ?? null,
+  }
+}

@@ -41,6 +41,7 @@ import type { ColumnsType } from 'antd/es/table'
 import {
   ArrowLeftOutlined,
   BellOutlined,
+  BookOutlined,
   DeleteOutlined,
   EditOutlined,
   FileZipOutlined,
@@ -68,6 +69,7 @@ import {
   setFactoryBatchExclusions,
   setFactoryBatchExtras,
   updateFactoryDeptRecord,
+  writeFactoryLevel1Ledgers,
   writeFactoryRecordLedgers,
 } from '@/actions/hr'
 import SopMaterialsModal, { randomStats } from '@/components/hr/sop-training/SopMaterialsModal'
@@ -196,6 +198,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   const [recordForm] = Form.useForm()
   // 生成材料中（一级整套 / 单个二级部门 / 整批打包共用，防止重复点击重复下载）
   const [materialsBusy, setMaterialsBusy] = useState(false)
+  const [level1LedgerWriting, setLevel1LedgerWriting] = useState(false)
   // 点「生成材料」先弹评估表统计：点按钮时定下基数与默认值，换 key 重挂载
   const [materialsOpen, setMaterialsOpen] = useState(false)
   const [materialsTarget, setMaterialsTarget] = useState<MaterialsTarget | null>(null)
@@ -500,6 +503,21 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       await loadDetail(batch.id)
     } catch (err: any) {
       message.error(err.message || '写台账失败')
+    }
+  }
+
+  // 一级名单写台账：批次级动作，按一级名单（含手动补充、不含授课人）一人一条，查重跳过
+  const handleWriteLevel1Ledgers = async () => {
+    if (!batch) return
+    setLevel1LedgerWriting(true)
+    try {
+      const res = await writeFactoryLevel1Ledgers(batch.id)
+      message.success(res.message)
+      await loadDetail(batch.id)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '一级写台账失败')
+    } finally {
+      setLevel1LedgerWriting(false)
     }
   }
 
@@ -1080,6 +1098,25 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
                             生成一级材料
                           </Button>
                         </Tooltip>
+                        <Popconfirm
+                          title={`把一级名单的 ${(batch.level1_roster || []).length} 人写入培训台账？`}
+                          description={
+                            batch.level1_ledgers_written_at
+                              ? `最近一次写入：${batch.level1_ledgers_written_at.slice(0, 16).replace('T', ' ')}；重写按查重规则只补没写过的人`
+                              : '一级培训日期 + 讲师 + 培训方式按批次口径写入'
+                          }
+                          onConfirm={handleWriteLevel1Ledgers}
+                        >
+                          <Tooltip title={batch.level1_date ? undefined : '先填一级培训日期，才能写台账'}>
+                            <Button
+                              icon={<BookOutlined />}
+                              loading={level1LedgerWriting}
+                              disabled={!batch.level1_date || (batch.level1_roster || []).length === 0}
+                            >
+                              一级写台账{batch.level1_ledgers_written_at ? '（已写）' : ''}
+                            </Button>
+                          </Tooltip>
+                        </Popconfirm>
                       </Space>
                     </div>
                     {showExcluded && (

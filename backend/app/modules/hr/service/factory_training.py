@@ -917,6 +917,59 @@ async def write_ledgers_for_record(
     return {"written": written, "skipped": skipped}
 
 
+async def write_level1_ledgers(
+    session: AsyncSession,
+    batch: FactoryTrainingBatch,
+    *,
+    operator_id: Any,
+) -> dict[str, int]:
+    """一级名单写入培训台账（一人一条，方式取年度计划明细的培训方式，讲师=授课人），
+    同工号+同日期+同主题查重跳过。名单=一级快照+手动补充人员（按工号兜底去重，
+    正常情况下 extras 已在刷新名单时并入快照）；授课人不进名单、不写台账。"""
+    if not batch.level1_date:
+        raise HTTPException(422, "请先填写一级培训日期，再写入培训台账")
+    trainees: dict[str, dict[str, Any]] = {}
+    for row in (batch.level1_roster or []) + (batch.level1_extras or []):
+        number = str(row.get("employee_number") or "").strip()
+        if number:
+            trainees.setdefault(number, row)
+    if not trainees:
+        raise HTTPException(422, "该批次还没有一级名单，请先发起执行生成名单")
+    plan_item = await load_plan_item(session, batch.plan_item_id)
+    training_method = clean_trainer_text(plan_item.training_method if plan_item else None)
+    written = skipped = 0
+    for number in trainees:
+        dup = (
+            await session.execute(
+                select(TrainingLedger).where(
+                    TrainingLedger.employee_number == number,
+                    TrainingLedger.training_date == batch.level1_date,
+                    TrainingLedger.training_subject == batch.subject,
+                    TrainingLedger.is_deleted == False,  # noqa: E712
+                )
+            )
+        ).scalar_one_or_none()
+        if dup:
+            skipped += 1
+            continue
+        session.add(
+            TrainingLedger(
+                employee_number=number,
+                training_date=batch.level1_date,
+                training_subject=batch.subject,
+                training_method=training_method,
+                trainer=clean_trainer_text(batch.trainer_text),
+                source_type="factory_l1",
+                source_id=str(batch.id),  # batch 全局唯一，且 source_id 列只有 64 宽
+                created_by=operator_id,
+            )
+        )
+        written += 1
+    batch.level1_ledgers_written_at = datetime.now(UTC)
+    await session.flush()
+    return {"written": written, "skipped": skipped}
+
+
 def apply_extras(
     roster_rows: list[dict[str, Any]],
     extras: list[dict[str, str]],
@@ -1030,6 +1083,9 @@ async def _batch_response(session: AsyncSession, batch: FactoryTrainingBatch) ->
         "assessment_questions": batch.assessment_questions or [],
         "status": batch.status,
         "remark": batch.remark,
+        "level1_ledgers_written_at": (
+            batch.level1_ledgers_written_at.isoformat() if batch.level1_ledgers_written_at else None
+        ),
         "created_at": batch.created_at.isoformat() if batch.created_at else None,
         "updated_at": batch.updated_at.isoformat() if batch.updated_at else None,
     }
@@ -1537,6 +1593,23 @@ async def write_record_ledgers(
     result = await write_ledgers_for_record(session, batch, record, operator_id=hr_scope.user.id)
     await session.commit()
     return {**_record_response(record), **result}, result
+
+
+async def write_batch_level1_ledgers(
+    session: AsyncSession, hr_scope: HrAccessContext, batch_id: str
+) -> dict[str, Any]:
+    """一级名单写入培训台账（批次级动作，权限口径同编辑批次），返回写入结果与最近写入时间。"""
+    _ensure_batch_manage_scope(hr_scope)
+    batch = await get_batch_or_404(session, batch_id)
+    result = await write_level1_ledgers(session, batch, operator_id=hr_scope.user.id)
+    await session.commit()
+    return {
+        "batch_id": str(batch.id),
+        "level1_ledgers_written_at": (
+            str(batch.level1_ledgers_written_at) if batch.level1_ledgers_written_at else None
+        ),
+        **result,
+    }
 
 
 # ─── 二级转训材料 ───

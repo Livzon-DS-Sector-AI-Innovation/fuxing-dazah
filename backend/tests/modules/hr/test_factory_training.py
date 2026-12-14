@@ -660,6 +660,64 @@ class TestWriteLedgers:
         )
         assert res2.status_code == 422
 
+    async def test_write_level1_ledgers_writes_roster_and_dedups(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """一级写台账：按一级名单一人一条（方式取年度计划明细、来源=factory_l1、讲师=授课人），
+        重复调用查重跳过并回写最近写入时间。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        subject = f"2026年度厂级培训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="面授"
+        )
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+        })
+        assert res.status_code in (200, 201), res.text
+        batch_id = res.json()["data"]["id"]
+        # 名单人数不假设：本地库各部角色配置都会进一级名单，只要求训师在其中
+        detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+        roster_numbers = {r["employee_number"] for r in detail["level1_roster"]}
+        assert trainer.employee_number in roster_numbers
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res2.status_code == 200, res2.text
+        data = res2.json()["data"]
+        # 一人一条、写完回写时间
+        assert data["written"] == len(roster_numbers)
+        assert data["level1_ledgers_written_at"]
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == trainer.employee_number,
+            )
+        )).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].source_type == "factory_l1"
+        assert rows[0].training_method == "面授"
+        assert rows[0].training_date == date(2026, 12, 1)
+
+        res3 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res3.status_code == 200
+        assert res3.json()["data"]["written"] == 0
+        assert res3.json()["data"]["skipped"] == len(roster_numbers)
+
+    async def test_write_level1_ledgers_requires_level1_date(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """没填一级培训日期时一级写台账被 422 拦截。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"年度培训{_rand()}", "initiator_department": d_init,
+        })
+        batch_id = res.json()["data"]["id"]
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res2.status_code == 422
+
 
 # ─── 批次关联年度计划明细 ───
 

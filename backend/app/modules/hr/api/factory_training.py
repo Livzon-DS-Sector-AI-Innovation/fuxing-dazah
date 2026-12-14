@@ -257,6 +257,22 @@ async def write_record_ledgers(
     return success_response(data=data, message=message)
 
 
+@router.post("/batches/{batch_id}/write-level1-ledger", summary="一级名单写入培训台账")
+async def write_batch_level1_ledgers(
+    batch_id: str,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+) -> JSONResponse:
+    """按一级名单（含手动补充人员、不含授课人）逐人写培训台账（方式取年度计划明细的
+    培训方式、讲师=授课人），同工号+同日期+同主题查重跳过；需先填一级培训日期。
+    批次级动作，数据范围口径同编辑批次。"""
+    result = await svc.write_batch_level1_ledgers(session, hr_scope, batch_id)
+    message = f"已写入 {result['written']} 条台账记录"
+    if result["skipped"]:
+        message += f"，{result['skipped']} 条已存在跳过"
+    return success_response(data=result, message=message)
+
+
 # ─── 二级转训材料 ───
 
 
