@@ -42,11 +42,17 @@ export async function fetchContractArchiveVersions(contractId: string): Promise<
 export async function deleteContractArchiveVersion(
   contractId: string,
   versionId: string
-): Promise<ArchiveMutation> {
-  return fetchHrApi(`/hr/labor-contracts/${contractId}/archive/${versionId}`, {
+): Promise<{ ok: true; data: ArchiveMutation } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/labor-contracts/${contractId}/archive/${versionId}`, {
     method: 'DELETE',
     errorMessage: '删除扫描件归档记录失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除归档版本失败' }
+  }
 }
 
 /** 合同扫描件原件下载（base64，调阅留痕） */
@@ -151,12 +157,18 @@ export async function sequenceContractImport(
 /** 批量导入提交（按核对页确认的行建合同并挂扫描件） */
 export async function commitContractImport(
   rows: ContractImportCommitRow[]
-): Promise<{ data: ContractImportCommitResult }> {
-  return fetchHrApi('/hr/labor-contracts/batch-import/commit', {
+): Promise<{ ok: true; data: { data: ContractImportCommitResult } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi('/hr/labor-contracts/batch-import/commit', {
     method: 'POST',
     body: JSON.stringify({ rows }),
     errorMessage: '导入失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '导入提交失败' }
+  }
 }
 
 // ─── 离职合同台账 ───

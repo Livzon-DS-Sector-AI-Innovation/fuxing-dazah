@@ -59,6 +59,11 @@ async function doFetch(path: string, options: QualityFetchOptions): Promise<Resp
       init.body = options.body
     }
     const res = await fetch(`${API_BASE_URL}${path}`, init)
+    // 会话过期跳登录（与 http-client 同口径）：proxy 只拦页面导航，坐着的用户靠这里送回登录页
+    if (typeof window !== 'undefined' && res.status === 401) {
+      window.location.href = '/login'
+      return '登录已过期，正在跳转...'
+    }
     if (!res.ok) return await toError(res, options.fallback)
     return res
   } catch (err) {

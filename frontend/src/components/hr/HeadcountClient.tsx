@@ -11,6 +11,7 @@ import {
   TeamOutlined, AimOutlined, MinusCircleOutlined, DashboardOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
 import { fetchHeadcountPlans, triggerEmployeeSync, exportHeadcountPlans } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr'
 import { usePermission } from '@/hooks/usePermission'
@@ -34,7 +35,8 @@ interface HeadcountClientProps {
 }
 
 function formatSyncTime(iso: string | null): string {
-  return iso ? iso.replace('T', ' ') : '从未同步'
+  // last_sync_at 是 UTC ISO 串，必须转本地时间（同仓 TrainingTemplatesClient 同口径），直接 replace 会把 UTC 当北京时间显示
+  return iso ? dayjs(iso).format('YYYY-MM-DD HH:mm') : '从未同步'
 }
 
 /** 缺编 badge：缺=红 / 满编=绿 / 超编=橙 */

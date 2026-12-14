@@ -97,21 +97,32 @@ export async function updateOffboardingCase(id: string, payload: {
 }
 
 /** 取消离职办理 */
-export async function cancelOffboardingCase(id: string) {
-  const res = await fetchHrApi(`/hr/offboarding-cases/${id}/cancel`, {
-    method: 'POST',
+export async function cancelOffboardingCase(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/offboarding-cases/${id}/cancel`, {
+        method: 'POST',
     errorMessage: '取消失败',
   })
   revalidatePath('/hr/departure')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '取消失败' }
+  }
 }
 
 /** 发起离职审批（体检门禁 + 飞书编排，未配置降级站内）；message 里带提前天数提示 */
-export async function submitOffboardingApproval(id: string): Promise<{ code: number; message: string; data: OffboardingCase }> {
-  return fetchHrApi(`/hr/offboarding-cases/${id}/submit-approval`, {
+export async function submitOffboardingApproval(id: string): Promise<{ ok: true; data: { code: number; message: string; data: OffboardingCase } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/offboarding-cases/${id}/submit-approval`, {
     method: 'POST',
     errorMessage: '发起离职审批失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '发起离职审批失败' }
+  }
 }
 
 /** 站内登记办结（approving / clearing 降级推进） */
@@ -179,11 +190,17 @@ export async function resendOffboardingDelivery(
 
 
 /** HR 手动发起清退交接飞书审批（没到建议发起日但需要提前办时） */
-export async function submitOffboardingClearance(id: string): Promise<{ code: number; message: string; data: OffboardingCase }> {
-  return fetchHrApi(`/hr/offboarding-cases/${id}/submit-clearance`, {
+export async function submitOffboardingClearance(id: string): Promise<{ ok: true; data: { code: number; message: string; data: OffboardingCase } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/offboarding-cases/${id}/submit-clearance`, {
     method: 'POST',
     errorMessage: '发起清退交接审批失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '发起清退交接审批失败' }
+  }
 }
 
 /** 登记交接人与部门办事员（传空字符串清空） */
@@ -240,15 +257,20 @@ export async function signOffboardingSignature(id: string, payload: OffboardingS
 }
 
 /** 办结（档案 / 证件 / 花名册 / 入职台账 / 离职台账联动） */
-export async function closeOffboardingCase(id: string, payload: { account_deactivated: boolean }) {
-  const res = await fetchHrApi(`/hr/offboarding-cases/${id}/close`, {
-    method: 'POST',
+export async function closeOffboardingCase(id: string, payload: { account_deactivated: boolean }): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/offboarding-cases/${id}/close`, {
+        method: 'POST',
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),
     errorMessage: '办结失败',
   })
   revalidatePath('/hr/departure')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '办结失败' }
+  }
 }
 
 /** 下载证明 PDF */
@@ -354,9 +376,15 @@ export async function updateDepartureView(
   })
 }
 
-export async function deleteDepartureView(id: string) {
-  return fetchHrApi(`/hr/departure-ledger/saved-views/${id}`, {
+export async function deleteDepartureView(id: string): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/departure-ledger/saved-views/${id}`, {
     method: 'DELETE',
     errorMessage: '删除视图失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除视图失败' }
+  }
 }

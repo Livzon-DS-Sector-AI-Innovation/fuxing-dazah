@@ -27,7 +27,6 @@ import {
   SaveOutlined,
   EditOutlined,
   ExportOutlined,
-  SearchOutlined,
   ReloadOutlined,
   ImportOutlined,
 } from '@ant-design/icons'
@@ -119,7 +118,6 @@ export default function TrainingLedgerClient({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editForm, setEditForm] = useState<Partial<TrainingLedgerRecord>>({})
   const [saving, setSaving] = useState(false)
-  const [searchEmpNo, setSearchEmpNo] = useState(employeeNumber || '')
   const [searching, setSearching] = useState(false)
   const [searchOptions, setSearchOptions] = useState<{ value: string; label: string }[]>([])
 
@@ -244,7 +242,10 @@ export default function TrainingLedgerClient({
     } catch { /* ignore */ }
   }
 
+  // 管理端请求序号：连点筛选/翻页时慢响应晚归要丢弃，防止旧筛选的数据盖到新筛选下
+  const adminSeqRef = useRef(0)
   const loadAdminData = async () => {
+    const seq = ++adminSeqRef.current
     setAdminLoading(true)
     try {
       const res = await fetchTrainingLedgersAdmin({
@@ -255,18 +256,20 @@ export default function TrainingLedgerClient({
         page: adminPage,
         page_size: adminPageSize,
       })
+      if (seq !== adminSeqRef.current) return
       setAdminRecords(res.data || [])
       setAdminTotal(res.meta?.total || 0)
       setAdminEditMap({})
       setAdminDirtyIds(new Set())
     } catch (err: any) {
-      message.error(err.message || '加载失败')
+      if (seq === adminSeqRef.current) message.error(err.message || '加载失败')
     } finally {
-      setAdminLoading(false)
+      if (seq === adminSeqRef.current) setAdminLoading(false)
     }
   }
 
   const loadAdminStats = async () => {
+    const seq = adminSeqRef.current
     try {
       const res = await fetchTrainingLedgerStats({
         department: filterDept,
@@ -274,6 +277,7 @@ export default function TrainingLedgerClient({
         date_from: adminDateRange ? adminDateRange[0] : undefined,
         date_to: adminDateRange ? adminDateRange[1] : undefined,
       })
+      if (seq !== adminSeqRef.current) return
       setStats(res.data)
     } catch { /* ignore */ }
   }
@@ -358,9 +362,16 @@ export default function TrainingLedgerClient({
       }
       const uniqueEmployees = [...new Set(records.map(r => r.employee_number))]
       const scores = records.filter(r => r.assessment_result).map(r => ({ name: r.employee_name || r.employee_number, result: r.assessment_result }))
-      const excellentCount = scores.filter(s => Number(s.result) >= 90).length
-      const qualifiedCount = scores.filter(s => Number(s.result) >= 60 && Number(s.result) < 90).length
-      const unqualifiedCount = scores.filter(s => Number(s.result) < 60).length
+      // 成绩是自由文本（可填「合格/免考」等），非数字的归入「未分级」并提示：
+      // NaN 比较全为 false，此前这类记录哪个档都不进，三档人数与考试人数对不上且无告警
+      const numeric = scores.filter(s => !Number.isNaN(Number(s.result)))
+      const unclassified = scores.length - numeric.length
+      if (unclassified > 0) {
+        message.warning(`有 ${unclassified} 条成绩不是数字（如「合格/免考」），未计入优秀/合格/不合格三档统计`)
+      }
+      const excellentCount = numeric.filter(s => Number(s.result) >= 90).length
+      const qualifiedCount = numeric.filter(s => Number(s.result) >= 60 && Number(s.result) < 90).length
+      const unqualifiedCount = numeric.filter(s => Number(s.result) < 60).length
 
       const r = await exportTrainingEvaluationReport({
         department: filterDept,
@@ -417,6 +428,8 @@ export default function TrainingLedgerClient({
   }
 
   const handleEdit = (record: TrainingLedgerRecord) => {
+    // 切到别的行编辑时，未保存的 new- 草稿行一并移除，别留在列表里当幽灵空行
+    setRecords((prev) => prev.filter((r) => !r.id.startsWith('new-') || r.id === record.id))
     setEditingId(record.id)
     setEditForm({ ...record })
   }
@@ -471,7 +484,11 @@ export default function TrainingLedgerClient({
       return
     }
     try {
-      await deleteTrainingLedger(record.id)
+      const r = await deleteTrainingLedger(record.id)
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
       setRecords((prev) => prev.filter((r) => r.id !== record.id))
       message.success('删除成功')
     } catch (err: any) {

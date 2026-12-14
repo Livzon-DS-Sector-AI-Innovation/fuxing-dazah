@@ -1,4 +1,4 @@
-export { logApiError, logApiSuccess, logAction, logError, logWarn } from './logger'
+export { logApiError, logError } from './logger'
 export { extractErrorMessage } from './apiError'
 export { fieldFiltersToParams } from './employeeFilters'
 export { rosterFiltersToParams } from './rosterFilters'
@@ -62,3 +62,4 @@ export {
   sortTrainingDepartments,
   trainingDepartmentRank,
 } from './departmentOrder'
+export { randomStats } from './evaluationStats'

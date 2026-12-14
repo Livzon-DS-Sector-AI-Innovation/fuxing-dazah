@@ -32,6 +32,8 @@ export async function saveEmployeeSyncConfig(input: {
   revalidatePath('/hr/settings')
   revalidatePath('/hr/profile')
   revalidatePath('/hr/headcount')
+  // 离职台账页头也服务端渲染「绑定状态 + 上次同步时间」，绑定/同步后要一并失效
+  revalidatePath('/hr/departure')
   return res
 }
 
@@ -42,6 +44,7 @@ export async function triggerEmployeeSync(): Promise<{ data: EmployeeSyncStats; 
   )
   revalidatePath('/hr/profile')
   revalidatePath('/hr/headcount')
+  revalidatePath('/hr/departure')
   return res
 }
 

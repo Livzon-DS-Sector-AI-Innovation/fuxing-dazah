@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useMemo, useState } from 'react'
-import { randomStats } from '@/components/hr/sop-training/SopMaterialsModal'
+import { randomStats } from '@/lib/hr'
 import type { SopEvaluationStats } from '@/types/hr'
 
 /** 评估表默认统计：名单人员全部实到、全部参加考核，优秀按 20%~60% 随机（至少 1 人），其余合格 */
@@ -32,7 +32,9 @@ export function evaluationStatsIssue(stats: SopEvaluationStats | null, expected:
  */
 export function useEvaluationStats(names: readonly string[]) {
   const key = names.join('|')
-  const defaultStats = useMemo(() => defaultEvaluationStats(names.length), [names.length])
+  // 键用整份名单（不是人数）：两份同人数的名单要各自生成默认统计，不能沿用上一份的随机数
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- names.length 由 key 派生（同人数不同名单必须重算）
+  const defaultStats = useMemo(() => defaultEvaluationStats(names.length), [key])
   const [edit, setEdit] = useState<{ key: string; stats: SopEvaluationStats | null } | null>(null)
   const stats = edit && edit.key === key ? edit.stats : defaultStats
   const setStats = useCallback(

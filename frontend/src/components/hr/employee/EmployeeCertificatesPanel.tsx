@@ -125,7 +125,13 @@ export default function EmployeeCertificatesPanel({ employeeId }: { employeeId: 
 
   const handleUpload = async () => {
     if (!file) { msg.warning('请选择证件扫描件（图片/PDF）'); return }
-    const v = await form.validateFields()
+    // 校验失败走行内红字提示：不接住的话 rejection 沿 Modal onOk 抛出变成 unhandled rejection
+    let v: Awaited<ReturnType<typeof form.validateFields>>
+    try {
+      v = await form.validateFields()
+    } catch {
+      return
+    }
     setUploading(true)
     try {
       const r = await uploadEmployeeCertificate(employeeId, {
@@ -194,11 +200,13 @@ export default function EmployeeCertificatesPanel({ employeeId }: { employeeId: 
       content: '软删除；若删除的是当前版本，最新历史版本将自动顶替。',
       okText: '删除', okButtonProps: { danger: true },
       onOk: async () => {
-        try {
-          await deleteEmployeeCertificate(cert.id)
-          msg.success('已删除')
-          void load()
-        } catch (e) { msg.error(e instanceof Error ? e.message : '删除失败') }
+        const r = await deleteEmployeeCertificate(cert.id)
+        if (!r.ok) {
+          msg.error(r.error)
+          return
+        }
+        msg.success('已删除')
+        void load()
       },
     })
   }

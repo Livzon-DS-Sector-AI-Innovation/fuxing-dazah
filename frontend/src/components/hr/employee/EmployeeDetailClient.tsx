@@ -325,11 +325,13 @@ function SafetyExamSection({ employeeId, isKeyPosition }: { employeeId: string; 
           ...(canManage ? [{
             title: '操作', width: 80, render: (_: unknown, r: ProbationSafetyExamItem) => (
               <Popconfirm title="删除该记录？" okText="删除" okButtonProps={{ danger: true }} onConfirm={async () => {
-                try {
-                  await deleteProbationSafetyExam(r.id)
-                  msg.success('已删除')
-                  void load()
-                } catch (e) { msg.error(e instanceof Error ? e.message : '删除失败') }
+                const res = await deleteProbationSafetyExam(r.id)
+                if (!res.ok) {
+                  msg.error(res.error)
+                  return
+                }
+                msg.success('已删除')
+                void load()
               }}>
                 <Button size="small" type="text" danger>删除</Button>
               </Popconfirm>

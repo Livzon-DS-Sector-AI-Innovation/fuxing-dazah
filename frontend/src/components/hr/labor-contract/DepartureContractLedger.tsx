@@ -556,10 +556,15 @@ export default function DepartureContractLedger() {
         onCancel={() => setArchiveTarget(null)}
         onSubmit={async (file, remark) => {
           if (!archiveTarget) return
-          const res = await archiveDepartureContract(archiveTarget.id, file, remark)
-          message.success(res.message || '已归档')
-          setArchiveTarget(null)
-          void load()
+          // fetchHrUpload 失败只 throw：不接住的话弹窗像「点了没反应」，用户会反复重传
+          try {
+            const res = await archiveDepartureContract(archiveTarget.id, file, remark)
+            message.success(res.message || '已归档')
+            setArchiveTarget(null)
+            void load()
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : '上传归档失败')
+          }
         }}
       />
     </div>

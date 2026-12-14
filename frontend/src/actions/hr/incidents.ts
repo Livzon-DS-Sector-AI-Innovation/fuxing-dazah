@@ -41,6 +41,12 @@ export async function updateIncident(id: string, input: Partial<IncidentRecord>)
   })
 }
 
-export async function deleteIncident(id: string): Promise<{ message: string }> {
-  return fetchHrApi(`/hr/incidents/${id}`, { method: 'DELETE', errorMessage: '删除失败' })
+export async function deleteIncident(id: string): Promise<{ ok: true; data: { message: string } } | { ok: false; error: string }> {
+  // 结构化返回：Server Action 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi<{ message: string }>(`/hr/incidents/${id}`, { method: 'DELETE', errorMessage: '删除失败' })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }

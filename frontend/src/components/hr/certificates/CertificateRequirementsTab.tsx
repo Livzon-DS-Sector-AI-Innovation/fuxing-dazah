@@ -122,8 +122,12 @@ export default function CertificateRequirementsTab({ missing, onChanged }: Props
         await addCertificateRequirement(category, next)
       }
       // 新范围生效之后再去掉别的范围：万一中途失败，只会多要求、不会漏要求
+      // （失败即中止：删除已结构化返回，继续删剩下行的意义不大，重试会跳过已删的）
       for (const row of rows) {
-        if (row.category === category && row.applies_to !== next) await deleteCertificateRequirement(row.id)
+        if (row.category === category && row.applies_to !== next) {
+          const r = await deleteCertificateRequirement(row.id)
+          if (!r.ok) throw new Error(r.error)
+        }
       }
       const label = SCOPE_OPTIONS.find((o) => o.value === next)?.label
       message.success(`${CERTIFICATE_CATEGORY_LABELS[category]}已设为${label}`)

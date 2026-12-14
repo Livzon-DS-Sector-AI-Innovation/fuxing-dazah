@@ -4,7 +4,7 @@
 // 分类仅本人创建的可见，可多选（「；」连接存储）；选分类后跨部门联动带出
 // 所选分类的并集人员并默认全选（已保存过人员的记录不覆盖），可再调整。
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Form, Modal, Select } from 'antd'
 import { fetchSopClassifications, fetchSopPersonnel, updateSopTrainingEntry } from '@/actions/hr'
 import { useUnsavedConfirm } from '@/hooks/hr'
@@ -102,18 +102,23 @@ export default function SopEntryPersonnelModal({
     }
   }
 
+  // 分类人员请求序号：快速改选分类时旧分类的慢响应晚归要丢弃，
+  // 否则默认全选会填成上一个分类的人、保存进错的登记
+  const personnelSeqRef = useRef(0)
   const handleClassificationChange = async (values: string[]) => {
+    const seq = ++personnelSeqRef.current
     form.setFieldsValue({ personnel: [] })
     setPersonnelOptions([])
     if (!values.length) return
     setPersonnelLoading(true)
     try {
       const people = await loadPersonnel(values)
+      if (seq !== personnelSeqRef.current) return
       setPersonnelOptions(people)
       // 默认全选所选分类的并集人员，可自由调整
       form.setFieldsValue({ personnel: people.map((p) => p.employee_number) })
     } finally {
-      setPersonnelLoading(false)
+      if (seq === personnelSeqRef.current) setPersonnelLoading(false)
     }
   }
 

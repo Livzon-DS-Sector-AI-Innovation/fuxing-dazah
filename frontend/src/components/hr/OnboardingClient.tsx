@@ -2,7 +2,7 @@
 
 import styles from "./lifecycleTable.module.css"
 import { useState, useCallback, useEffect, useRef } from 'react'
-import { App, Button, Card, Table, Space, Input, Tag, Select, Tooltip } from 'antd'
+import { App, Button, Table, Input, Tag, Select, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { SearchOutlined, PlusOutlined, ImportOutlined } from '@ant-design/icons'
 import { OnboardingRecord } from '@/types/hr'

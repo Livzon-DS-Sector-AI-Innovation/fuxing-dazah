@@ -177,7 +177,14 @@ export default function ChromatogramModal({ open, taskId, title, productName, on
       <Upload.Dragger
         accept=".jpg,.jpeg,.png,.webp,.bmp,.pdf"
         showUploadList={false}
-        beforeUpload={(f) => { void onUpload(f, slot); return false }}
+        beforeUpload={(f) => {
+          // 与 LcUploader 同款 10MB 上限：不设限的超大图会让 MinerU 解析占住长时间
+          if (f.size > 10 * 1024 * 1024) {
+            message.error('文件大小不能超过 10MB')
+            return false
+          }
+          void onUpload(f, slot); return false
+        }}
         disabled={parsingSlot !== null}
         style={{ marginBottom: 8, marginTop: 4 }}
       >

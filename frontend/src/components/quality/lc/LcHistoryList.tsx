@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Table, Tag, Input, Space, Button, App, Popconfirm, Empty, Typography } from 'antd'
 import { SearchOutlined, DeleteOutlined, EyeOutlined, ExperimentOutlined } from '@ant-design/icons'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -27,7 +27,10 @@ export default function LcHistoryList() {
     () => searchParams.get('batch_number') || ''
   )
 
+  // 请求序号：改筛选连点搜索时丢弃过期响应，防止旧关键词的慢响应覆盖新结果
+  const loadSeqRef = useRef(0)
   const load = useCallback(async (p: number) => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     try {
       const res = await unwrap(fetchInspectionRecords(
@@ -35,12 +38,13 @@ export default function LcHistoryList() {
         batchSearch || undefined,
         p,
       ))
+      if (seq !== loadSeqRef.current) return
       setData(res.data)
       setTotal(res.meta.total)
     } catch {
-      message.error('加载失败')
+      if (seq === loadSeqRef.current) message.error('加载失败')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
   }, [productSearch, batchSearch, message])
 
@@ -50,7 +54,12 @@ export default function LcHistoryList() {
     try {
       await unwrap(deleteInspectionRecord(id))
       message.success('已删除')
-      load(page)
+      // 删的是本页最后一条且不是第一页时回退一页，否则停在越界空页
+      if (data.length === 1 && page > 1) {
+        setPage(page - 1)
+      } else {
+        load(page)
+      }
     } catch {
       message.error('删除失败')
     }

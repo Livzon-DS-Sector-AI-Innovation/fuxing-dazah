@@ -334,12 +334,14 @@ function ImportDialog({ onClose, onImported }: { onClose: () => void; onImported
     setImporting(true)
     try {
       const r = await commitContractImport(payload)
-      setResult(r.data)
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
+      setResult(r.data.data)
       setStage('result')
       onImported()
-      void discardLeftovers(r.data)
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '导入失败')
+      void discardLeftovers(r.data.data)
     } finally {
       setImporting(false)
     }

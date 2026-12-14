@@ -21,18 +21,30 @@ export async function createInfoCollections(employeeIds: string[]): Promise<{
 }
 
 /** 采纳：写入飞书源表并预更新本地档案 */
-export async function approveInfoCollection(id: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/employee-info-collections/${id}/approve`, {
+export async function approveInfoCollection(id: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/employee-info-collections/${id}/approve`, {
     method: 'POST',
     errorMessage: '采纳失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '采纳失败' }
+  }
 }
 
 /** 驳回：记录原因并给员工重发填写卡片 */
-export async function rejectInfoCollection(id: string, reason: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/employee-info-collections/${id}/reject`, {
+export async function rejectInfoCollection(id: string, reason: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/employee-info-collections/${id}/reject`, {
     method: 'POST',
     body: JSON.stringify({ reason }),
     errorMessage: '驳回失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '驳回失败' }
+  }
 }

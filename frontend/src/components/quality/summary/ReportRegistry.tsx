@@ -121,7 +121,8 @@ export function ReportRegistry() {
       <Table columns={columns} scroll={{ x: 960 }}
         dataSource={data}
         rowKey="id"
-        loading={query.isFetching}
+        // 首次加载才遮罩：翻页时 isFetching 会把 keepPreviousData 的旧数据也蒙上，每页闪一次
+        loading={query.isLoading}
         pagination={{ current: page, pageSize: 20, total, onChange: (p) => setPage(p) }}
         size="small" />
 

@@ -227,14 +227,14 @@ export default function ContractDetailDrawer({ contractId, canManage, onClose, o
       okText: '删除',
       okButtonProps: { danger: true },
       onOk: async () => {
-        try {
-          await deleteLaborContract(contract.id)
-          message.success('合同已删除')
-          onClose()
-          onChanged()
-        } catch (e) {
-          message.error(e instanceof Error ? e.message : '删除失败')
+        const r = await deleteLaborContract(contract.id)
+        if (!r.ok) {
+          message.error(r.error)
+          return
         }
+        message.success('合同已删除')
+        onClose()
+        onChanged()
       },
     })
   }

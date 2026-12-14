@@ -37,7 +37,7 @@ const ACTIVE_STATUSES = ['pending_step1', 'pending_step2', 'pending_step3', 'pen
 const CONCLUSION_COLOR: Record<string, string> = { 通过: 'green', 延长: 'orange', 不通过: 'red' }
 
 /** 需要人事动手的进行中状态：第三级已同意待确认生效 / 部门经理建议延长待处理 */
-export const needsHrAction = (status: string) => status === 'pending_step3' || status === 'extend_pending'
+const needsHrAction = (status: string) => status === 'pending_step3' || status === 'extend_pending'
 
 /** 页签角标：等人事处理的转正事项数 */
 export function countProbationHrActions(items: ProbationReviewItem[]): number {
@@ -176,19 +176,21 @@ export default function ProbationWorkspace({ items, loading, reload }: Probation
   }
 
   const handleCancel = async (item: ProbationReviewItem) => {
-    try {
-      const r = await cancelProbationReview(item.id)
-      message.success(r.message || '已撤回')
-      reload()
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '撤回失败')
+    const r = await cancelProbationReview(item.id)
+    if (!r.ok) {
+      message.error(r.error)
+      return
     }
+    message.success(r.data.message || '已撤回')
+    reload()
   }
 
   const pending = items.filter(i => ACTIVE_STATUSES.includes(i.status))
   const done = items.filter(i => !ACTIVE_STATUSES.includes(i.status))
   const list = tab === 'pending' ? pending : done
-  const pageItems = list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+  // 列表变短（采纳/驳回后 reload）时页码回夹，别停在越界空页上
+  const safePage = Math.min(page, Math.max(1, Math.ceil(list.length / PAGE_SIZE)))
+  const pageItems = list.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
 
   const columns: TableColumnsType<ProbationReviewItem> = [
     {
@@ -350,7 +352,7 @@ export default function ProbationWorkspace({ items, loading, reload }: Probation
           <span>{loading ? '加载中' : `共 ${list.length} 条`}</span>
           <Pagination
             size="small"
-            current={page}
+            current={safePage}
             pageSize={PAGE_SIZE}
             total={list.length}
             hideOnSinglePage

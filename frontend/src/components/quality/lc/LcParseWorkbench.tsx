@@ -50,7 +50,7 @@ export function LcParseWorkbench() {
         initialItems={(result?.task_link?.items ?? []).map((it) => ({
           result_id: it.result_id, item_name: it.item_name,
           result_value: it.result_value, is_pass: it.is_pass,
-          draft: it.result_value, done: false,
+          draft: it.result_value, edited: false, done: false,
         }))}
         onClose={closeConfirm}
         onDone={closeConfirm}

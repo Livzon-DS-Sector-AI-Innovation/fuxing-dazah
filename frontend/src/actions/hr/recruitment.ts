@@ -5,7 +5,6 @@ import {
   AiActionResult,
   Candidate,
   CandidateCreateInput,
-  CandidateUpdateInput,
   CandidateStatusTransition,
   JobRequirementCreateInput,
   JobRequirementUpdateInput,
@@ -77,13 +76,6 @@ export async function updateCandidateAction(id: string, data: Record<string, unk
     method: 'PUT',
     body: JSON.stringify(data),
     errorMessage: '更新失败',
-  })
-}
-
-export async function deleteCandidateAction(id: string): Promise<void> {
-  await fetchHrApi(`/hr/candidates/${id}`, {
-    method: 'DELETE',
-    errorMessage: '删除失败',
   })
 }
 
@@ -192,16 +184,6 @@ export async function createCandidate(data: CandidateCreateInput) {
     method: 'POST',
     body: JSON.stringify(data),
     errorMessage: '创建候选人失败',
-  })
-  revalidatePath('/hr/recruitment')
-  return res
-}
-
-export async function updateCandidate(id: string, data: CandidateUpdateInput) {
-  const res = await fetchHrApi(`/hr/candidates/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(data),
-    errorMessage: '更新候选人失败',
   })
   revalidatePath('/hr/recruitment')
   return res

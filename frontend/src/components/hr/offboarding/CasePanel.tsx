@@ -52,7 +52,7 @@ export function fmtTime(value?: string | null, fallback = '—'): string {
   return value ? dayjs(value).format('YYYY-MM-DD HH:mm') : fallback
 }
 
-export interface DaysUntil {
+interface DaysUntil {
   days: number
   text: string
   /** 距离职日 ≤ 2 天（含已过）：清退交接应于离职日前 2 天发起，此时还没走出清退就算临期 */

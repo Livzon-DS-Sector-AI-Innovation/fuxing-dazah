@@ -39,7 +39,11 @@ export default function ScanStation() {
 
   useEffect(() => { if (scanMode === 'stocktake') { (async () => { await loadStocktakes() })() } }, [scanMode])
 
+  // 同步重入守卫：扫码枪两枪间隔可能小于一帧渲染，disabled={scanBusy} 来不及生效
+  const scanBusyRef = useRef(false)
+
   const handleScan = async (raw: string) => {
+    if (scanBusyRef.current) return
     // 兼容富文本二维码：从扫描内容中提取容器号（首行 MC-xxx）；
     // 物料代码可为中文（如 万古），用「非空白/分隔符」匹配而非仅 ASCII
     const matched = raw.match(/MC-[^\s,，;；]+/)
@@ -50,52 +54,52 @@ export default function ScanStation() {
       setScanValue('')
       return
     }
+    scanBusyRef.current = true
     setScanBusy(true)
-    if (scanMode === 'stocktake') {
-      if (!stActive) {
-        message.warning('请先选择进行中的盘点单')
-        setScanBusy(false)
-        setScanValue('')
-        scanInputRef.current?.focus()
+    try {
+      if (scanMode === 'stocktake') {
+        if (!stActive) {
+          message.warning('请先选择进行中的盘点单')
+          return
+        }
+        try {
+          const res = await unwrap(scanStocktake(stActive, no))
+          // 只有「在库匹配」计成功：盘盈/系统不存在是异常记录，混进成功统计会误判盘点干净
+          const ok = res.data.result === 'matched'
+          setStStats((p) => ({ scanned: p.scanned + 1, extra: p.extra + (ok ? 0 : 1) }))
+          if (ok) setOkCount((n) => n + 1)
+          else setFailCount((n) => n + 1)
+          setResults((prev) => [{ no, ok, detail: res.message, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
+          if (ok) message.success(`${no} ${res.message}`)
+          else message.warning(`${no} ${res.message}`)
+        } catch (err: unknown) {
+          const detail = getErrMsg(err) || '盘点扫码失败'
+          setFailCount((n) => n + 1)
+          setResults((prev) => [{ no, ok: false, detail, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
+          message.error(`${no}：${detail}`)
+        }
         return
       }
       try {
-        const res = await unwrap(scanStocktake(stActive, no))
-        setStStats((p) => ({ scanned: p.scanned + 1, extra: p.extra + (res.data.result !== 'matched' ? 1 : 0) }))
-        // 此前盘点成功不计入「成功」统计，只有失败路径在计数
+        const res = await unwrap(moveMaterialContainer(no, scanMode))
         setOkCount((n) => n + 1)
-        setResults((prev) => [{ no, ok: true, detail: res.message, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
+        setResults((prev) => [{
+          no,
+          ok: true,
+          detail: `已${res.message}`,
+          at: dayjs().format('HH:mm:ss'),
+        }, ...prev].slice(0, 50))
         message.success(`${no} ${res.message}`)
+        // 容器状态已变：通知物料赋码页等其它标签页刷新（此前只有结束盘点才广播）
+        broadcastSignal('material-changed')
       } catch (err: unknown) {
-        const detail = getErrMsg(err) || '盘点扫码失败'
+        const detail = getErrMsg(err) || '操作失败'
         setFailCount((n) => n + 1)
         setResults((prev) => [{ no, ok: false, detail, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
         message.error(`${no}：${detail}`)
-      } finally {
-        setScanBusy(false)
-        setScanValue('')
-        scanInputRef.current?.focus()
       }
-      return
-    }
-    try {
-      const res = await unwrap(moveMaterialContainer(no, scanMode))
-      setOkCount((n) => n + 1)
-      setResults((prev) => [{
-        no,
-        ok: true,
-        detail: `已${res.message}`,
-        at: dayjs().format('HH:mm:ss'),
-      }, ...prev].slice(0, 50))
-      message.success(`${no} ${res.message}`)
-      // 容器状态已变：通知物料赋码页等其它标签页刷新（此前只有结束盘点才广播）
-      broadcastSignal('material-changed')
-    } catch (err: unknown) {
-      const detail = getErrMsg(err) || '操作失败'
-      setFailCount((n) => n + 1)
-      setResults((prev) => [{ no, ok: false, detail, at: dayjs().format('HH:mm:ss') }, ...prev].slice(0, 50))
-      message.error(`${no}：${detail}`)
     } finally {
+      scanBusyRef.current = false
       setScanBusy(false)
       setScanValue('')
       // 连续扫码：保持焦点
@@ -110,6 +114,8 @@ export default function ScanStation() {
       message.success(res.message)
       broadcastSignal('material-changed')
       setStStats({ scanned: 0, extra: 0 })
+      // 结束后清选择：留着会显示原始 UUID，继续扫码会打到已结束的盘点单上
+      setStActive(undefined)
       loadStocktakes()
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '结束盘点失败')

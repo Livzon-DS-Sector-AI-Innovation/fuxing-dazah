@@ -40,11 +40,13 @@ export default function ClosePanel({
   const close = async () => {
     setBusy(true)
     try {
-      await closeOffboardingCase(detail.id, { account_deactivated: deactivated })
+      const r = await closeOffboardingCase(detail.id, { account_deactivated: deactivated })
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
       message.success('已办结，档案与各台账已同步')
       await onChanged()
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '办结失败')
     } finally {
       setBusy(false)
     }

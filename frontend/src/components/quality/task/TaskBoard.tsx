@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App, Button, Card, DatePicker, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Tabs, Tag, Typography } from 'antd'
 import { ReloadOutlined, SettingOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -40,6 +40,9 @@ export default function TaskBoard() {
   const { message, modal } = App.useApp()
   const canAssign = useHasPermission('quality:task:create')
   const [plans, setPlans] = useState<PlanBoardItem[]>([])
+  // 每个计划最新已保存的排班：连续选人时后一次 PUT 必须基于服务端返回的最新结果算，
+  // 读渲染闭包里的 plan.assignments 会把前一次选人静默冲掉（丢失更新）
+  const savedAssignmentsRef = useRef(new Map<string, PlanBoardItem['assignments']>())
   const [personnel, setPersonnel] = useState<PersonnelItem[]>([])
   const [shiftTeams, setShiftTeams] = useState<{ id: string; name: string; group_key: string; member_ids: string[]; member_names: string[]; seq: number }[]>([])
   const [groups, setGroups] = useState<{ group: string; configured: boolean; teams: { id: string; name: string }[]; members: { id: string; name: string }[]; all_members: { id: string; name: string }[] }[]>([])
@@ -71,6 +74,8 @@ export default function TaskBoard() {
         unwrap(fetchShiftGroups()).catch(() => null),
       ])
       setPlans(boardRes.data)
+      // 服务端是唯一真源：整板重载后刷新「最新已保存排班」缓存
+      for (const p of boardRes.data) savedAssignmentsRef.current.set(p.plan_id, p.assignments)
       setScopeGroups(boardRes.meta?.scope_groups ?? [])
       setPersonnel(personRes.data.items ?? [])
       setShiftTeams(teamsRes?.data ?? [])
@@ -199,12 +204,15 @@ export default function TaskBoard() {
 
   const onAssign = async (plan: PlanBoardItem, sopNo: string, assigneeId: string | undefined) => {
     if (!canAssign) return
-    const existing = plan.assignments
+    const current = savedAssignmentsRef.current.get(plan.plan_id) ?? plan.assignments
+    const existing = current
       .filter((a) => a.sop_no !== sopNo)
       .map((a) => ({ sop_no: a.sop_no, assignee_id: a.assignee_id }))
     if (assigneeId) existing.push({ sop_no: sopNo, assignee_id: assigneeId })
     try {
       const res = await unwrap(savePlanAssignments(plan.plan_id, existing))
+      // 立刻记下服务端返回的最新排班：load() 返回前用户再选人时基于这份算
+      savedAssignmentsRef.current.set(plan.plan_id, res.data.assignments)
       message.success(res.message)
       load()
     } catch (err: unknown) {

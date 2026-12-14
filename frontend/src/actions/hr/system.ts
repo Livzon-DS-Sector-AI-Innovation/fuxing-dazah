@@ -1,29 +1,15 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { cookies } from 'next/headers'
 import type { NotificationLog, NotificationLogDeleteResult } from '@/types/hr'
 import { fetchHrApi } from './_helpers'
-import { API_BASE } from './_utils'
 
 // ─── 数据管理 ───
 
 export async function fetchDataTables(): Promise<{ data: unknown[] }> {
-  const cookieStore = await cookies()
-  const allCookies = cookieStore.getAll().map(c => `${c.name}=${c.value}`).join('; ')
-  const res = await fetch(`${API_BASE}/hr/data-management/tables`, {
-    headers: { Cookie: allCookies },
-    cache: 'no-store',
-  })
-  const text = await res.text()
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`)
-  }
-  try {
-    return JSON.parse(text)
-  } catch {
-    throw new Error(`Invalid JSON response: ${text.slice(0, 200)}`)
-  }
+  // 走统一封装（Bearer + impersonate 口径、错误文案解析）：此前手工转发全部浏览器
+  // Cookie 并把响应体拼进 throw（生产会被 digest 脱敏），属于多余暴露面
+  return fetchHrApi('/hr/data-management/tables', { errorMessage: '加载数据表失败' })
 }
 
 export async function clearDataTables(tables: string[]): Promise<{ message: string }> {

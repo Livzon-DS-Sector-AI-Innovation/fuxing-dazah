@@ -46,7 +46,7 @@ interface Props {
   onSelectActivity: (id: string) => void
 }
 
-export default function TitleReviewActivityTab({ activities, onRefresh, onSelectActivity }: Props) {
+export default function TitleReviewActivityTab({ activities, onRefresh }: Props) {
   const { message, modal } = App.useApp()
   const { hasPermission } = usePermission()
   const [form] = Form.useForm()
@@ -149,7 +149,13 @@ export default function TitleReviewActivityTab({ activities, onRefresh, onSelect
   const runAction = async (fn: (id: string) => Promise<any>, id: string, successMsg: string) => {
     try {
       const d = await fn(id)
-      message.success(d.message || successMsg)
+      // 已迁移为结构化返回的 action 不再 throw：统一按 ok 分支提示；未迁移的原样走
+      if (d && typeof d === 'object' && 'ok' in d) {
+        if (!d.ok) { message.error(d.error); return }
+        message.success(d.data?.message || successMsg)
+      } else {
+        message.success(d.message || successMsg)
+      }
       onRefresh()
     } catch (err: any) {
       message.error(err.message || '操作失败')
@@ -319,13 +325,13 @@ export default function TitleReviewActivityTab({ activities, onRefresh, onSelect
               title="确认删除该活动？"
               description="将同时删除该活动下的全部申报、评委与评分数据，不可恢复。"
               onConfirm={async () => {
-                try {
-                  await deleteTitleActivity(r.id)
-                  message.success('已删除')
-                  onRefresh()
-                } catch (err: any) {
-                  message.error(err.message || '删除失败')
+                const res = await deleteTitleActivity(r.id)
+                if (!res.ok) {
+                  message.error(res.error)
+                  return
                 }
+                message.success('已删除')
+                onRefresh()
               }}
             >
               <Tooltip title="删除活动">
@@ -489,13 +495,13 @@ export default function TitleReviewActivityTab({ activities, onRefresh, onSelect
                   <Popconfirm
                     title="确认删除？"
                     onConfirm={async () => {
-                      try {
-                        await deleteTitleCommittee(r.id)
-                        message.success('已删除')
-                        setCommittees(await fetchTitleCommittees().then((c) => c?.data || []))
-                      } catch (err: any) {
-                        message.error(err.message || '删除失败')
+                      const res = await deleteTitleCommittee(r.id)
+                      if (!res.ok) {
+                        message.error(res.error)
+                        return
                       }
+                      message.success('已删除')
+                      setCommittees(await fetchTitleCommittees().then((c) => c?.data || []))
                     }}
                   >
                     <Tooltip title="删除评审组">

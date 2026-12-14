@@ -61,7 +61,10 @@ export default function DepartureViewControls({
       message.warning('请填写视图名称')
       return
     }
-    await onSave({ name: overwrite && activeView ? activeView.name : trimmed, isDefault: asDefault, overwrite })
+    // 父级失败时会 message.error 后 re-throw：这里接住（提示已给，弹窗保持打开），别留 unhandled rejection
+    try {
+      await onSave({ name: overwrite && activeView ? activeView.name : trimmed, isDefault: asDefault, overwrite })
+    } catch { return }
     setSaveOpen(false)
   }
 
@@ -72,7 +75,9 @@ export default function DepartureViewControls({
       message.warning('请填写视图名称')
       return
     }
-    await onRename(renaming, trimmed)
+    try {
+      await onRename(renaming, trimmed)
+    } catch { return }
     setRenaming(null)
   }
 

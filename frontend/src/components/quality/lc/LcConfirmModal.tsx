@@ -11,6 +11,8 @@ export interface LcConfirmItem {
   result_value: number | null
   is_pass: boolean | null
   draft: number | null
+  /** 用户碰过数值输入框（包括清空）：已清空时禁止确认归入，防止解析原值被静默归入 */
+  edited: boolean
   done: boolean
 }
 
@@ -36,15 +38,27 @@ export function LcConfirmModal({ open, taskId, initialItems, onClose, onDone }: 
 
   const markDone = (resultId: string) => setItems((prev) => prev.map((x) => (x.result_id === resultId ? { ...x, done: true } : x)))
 
+  // 已清空的行不能确认归入：提交「无值」后端会按解析原值归入，与操作员清空意图相反；
+  // 正确去处是进任务在表格里直接编辑该行（后端同口径）
+  const isCleared = (it: LcConfirmItem) => it.edited && it.draft === null
+
   const confirmAll = async () => {
-    for (const it of items) {
-      if (it.done) continue
+    const cleared = items.filter((it) => !it.done && isCleared(it))
+    const pending = items.filter((it) => !it.done && !isCleared(it))
+    if (cleared.length > 0 && pending.length === 0) {
+      message.warning(`「${cleared[0].item_name}」等 ${cleared.length} 项数值已清空：请填回数值再确认，或进任务直接编辑该行`)
+      return
+    }
+    for (const it of pending) {
       try {
         await confirmOne.mutateAsync({ resultId: it.result_id, value: it.draft ?? undefined })
       } catch {
         return // 失败提示已由 mutation 统一弹出；已归入的保持已归入，下次接着确认
       }
       markDone(it.result_id)
+    }
+    if (cleared.length > 0) {
+      message.warning(`已跳过清空数值的 ${cleared.length} 项（进任务后可直接编辑该行）：${cleared.map((it) => it.item_name).join('、')}`)
     }
     message.success('已全部确认归入')
     onDone()
@@ -77,7 +91,7 @@ export function LcConfirmModal({ open, taskId, initialItems, onClose, onDone }: 
             title: '数值（可改）', key: 'value', width: 150,
             render: (_: unknown, it: LcConfirmItem) => (
               <InputNumber size="small" precision={2} value={it.draft}
-                onChange={(v) => setItems((prev) => prev.map((x) => (x.result_id === it.result_id ? { ...x, draft: v === null ? null : Number(v) } : x)))}
+                onChange={(v) => setItems((prev) => prev.map((x) => (x.result_id === it.result_id ? { ...x, draft: v === null ? null : Number(v), edited: true } : x)))}
                 style={{ width: '100%' }} />
             ),
           },
@@ -93,6 +107,10 @@ export function LcConfirmModal({ open, taskId, initialItems, onClose, onDone }: 
               : (
                 <Button size="small" type="primary" loading={confirmOne.isPending}
                   onClick={async () => {
+                    if (isCleared(it)) {
+                      message.warning(`「${it.item_name}」数值已清空：请填回数值再确认，或进任务直接编辑该行`)
+                      return
+                    }
                     try {
                       await confirmOne.mutateAsync({ resultId: it.result_id, value: it.draft ?? undefined })
                       message.success('已归入')

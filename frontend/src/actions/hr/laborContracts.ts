@@ -70,9 +70,15 @@ export async function updateLaborContract(
 }
 
 /** 删除合同（录错的合同；合同行与扫描件一起软删，腾出的签订次数可以重新录入） */
-export async function deleteLaborContract(id: string): Promise<{ message: string }> {
-  return fetchHrApi(`/hr/labor-contracts/${id}`, {
+export async function deleteLaborContract(id: string): Promise<{ ok: true; data: { message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/labor-contracts/${id}`, {
     method: 'DELETE',
     errorMessage: '删除合同失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除合同失败' }
+  }
 }

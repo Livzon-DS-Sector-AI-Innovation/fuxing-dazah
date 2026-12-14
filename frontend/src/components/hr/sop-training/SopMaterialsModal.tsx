@@ -8,6 +8,7 @@
 import { useState, type ReactNode } from 'react'
 import { Alert, App, Button, InputNumber, Modal, Space, Typography } from 'antd'
 import type { SopEvaluationStats, SopMaterialsPreview } from '@/types/hr'
+import { randomStats } from '@/lib/hr'
 
 interface SopMaterialsModalProps {
   open: boolean
@@ -25,16 +26,6 @@ interface SopMaterialsModalProps {
   header?: ReactNode
   /** 弹窗宽度，缺省 480 */
   width?: number
-}
-
-/** 随机口径（用户拍板）：全员实到（应到-病产假），优秀占参加考核人数 20%~60% 随机，其余全合格 */
-export function randomStats(base: SopMaterialsPreview): SopEvaluationStats {
-  const actual = Math.max(base.expected_count - base.sick_leave - base.maternity_leave, 0)
-  const exam = actual
-  const excellent = exam > 0
-    ? Math.min(Math.max(1, Math.round(exam * (0.2 + Math.random() * 0.4))), exam)
-    : 0
-  return { actual_count: actual, exam_count: exam, excellent_count: excellent, qualified_count: exam - excellent }
 }
 
 export default function SopMaterialsModal({

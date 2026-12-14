@@ -9,7 +9,7 @@ import { downloadBase64File } from '@/lib/hr'
 export default function PreJobPlanClient() {
   const { message } = App.useApp()
   const [employees, setEmployees] = useState<TrainingRosterRow[]>([])
-  const [loading, setLoading] = useState(false)
+  const [, setLoading] = useState(false)
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
   const [downloading, setDownloading] = useState(false)
 
@@ -149,17 +149,15 @@ export default function PreJobPlanClient() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(() => {
-                    const contents: string[] = []
-                    return Array.from({ length: 10 }, (_, i) => (
-                      <tr key={i} className="border border-gray-300">
-                        <td className="border border-gray-300 px-3 py-2 text-center">{i + 1}</td>
-                        <td className="border border-gray-300 px-3 py-2 h-8">{contents[i] || ''}</td>
-                        <td className="border border-gray-300 px-3 py-2"></td>
-                        <td className="border border-gray-300 px-3 py-2"></td>
-                      </tr>
-                    ))
-                  })()}
+                  {Array.from({ length: 10 }, (_, i) => (
+                    // 培训内容栏留空手写（与导出 docx 的预填口径一致）；此前有一份恒空的 contents 死数组
+                    <tr key={i} className="border border-gray-300">
+                      <td className="border border-gray-300 px-3 py-2 text-center">{i + 1}</td>
+                      <td className="border border-gray-300 px-3 py-2 h-8"></td>
+                      <td className="border border-gray-300 px-3 py-2"></td>
+                      <td className="border border-gray-300 px-3 py-2"></td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

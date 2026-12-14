@@ -44,13 +44,19 @@ export async function saveQaAssessmentScores(id: string, data: QaScoreSaveInput)
   })
 }
 
-export async function deleteQaAssessment(id: string) {
-  const res = await fetchHrApi(`/hr/qa-assessments/${id}`, {
+export async function deleteQaAssessment(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi
+    (`/hr/qa-assessments/${id}`, {
     method: 'DELETE',
     errorMessage: '删除考核场次失败',
   })
   revalidatePath('/hr/training/notification')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除考核场次失败' }
+  }
 }
 
 /** 同步考核成绩到培训台账 */
@@ -121,11 +127,17 @@ export async function addQuestionBankItems(items: {
   })
 }
 
-export async function deleteQuestionBankItem(id: string) {
-  return fetchHrApi(`/hr/question-bank/${id}`, {
+export async function deleteQuestionBankItem(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/question-bank/${id}`, {
     method: 'DELETE',
     errorMessage: '删除题目失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除题目失败' }
+  }
 }
 
 /** 按文件编号批量统计题库题数（精确匹配，同材料打包口径；无题编号返回 0） */

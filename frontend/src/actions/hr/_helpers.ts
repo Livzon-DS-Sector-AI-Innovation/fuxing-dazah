@@ -23,7 +23,7 @@ export async function fetchHrApi<T = any>(
   let response: Response
   try {
     const authHeaders = await getAuthHeaders()
-    const { headers: optHeaders, errorMessage: _errorMessage, ...restOptions } = options || {}
+    const { headers: optHeaders, ...restOptions } = options || {}
     const headers: Record<string, string> = { ...authHeaders, ...(optHeaders as Record<string, string> | undefined) }
     if (restOptions.body instanceof FormData) {
       delete headers['Content-Type']
@@ -57,7 +57,7 @@ export async function fetchHrText(
   let response: Response
   try {
     const authHeaders = await getAuthHeaders()
-    const { headers: optHeaders, errorMessage: _errorMessage, ...restOptions } = options || {}
+    const { headers: optHeaders, ...restOptions } = options || {}
     const headers: Record<string, string> = { ...authHeaders, ...(optHeaders as Record<string, string> | undefined) }
     if (restOptions.body instanceof FormData) {
       delete headers['Content-Type']
@@ -93,7 +93,7 @@ export async function fetchHrDownload(
   let response: Response
   try {
     const authHeaders = await getAuthHeaders()
-    const { headers: optHeaders, errorMessage: _errorMessage, ...restOptions } = options || {}
+    const { headers: optHeaders, ...restOptions } = options || {}
     const headers: Record<string, string> = { ...authHeaders, ...(optHeaders as Record<string, string> | undefined) }
     if (restOptions.body instanceof FormData) {
       delete headers['Content-Type']

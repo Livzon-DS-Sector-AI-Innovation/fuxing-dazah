@@ -1,10 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, App, Button, Card, Empty, Select, Space, Input, DatePicker, Switch, Tag, Typography } from 'antd'
+import { Alert, App, Button, Card, Empty, Select, Space, DatePicker, Switch, Tag, Typography } from 'antd'
 import { DownloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { DepartmentTrainingPosition, Employee, TrainingCandidate } from '@/types/hr'
+import { DepartmentTrainingPosition, TrainingCandidate } from '@/types/hr'
 import { downloadBase64File } from '@/lib/hr'
 import {
   fetchTrainingCandidates,
@@ -180,14 +180,6 @@ export default function OnboardingPrejobClient() {
 
   const updateSopMethod = (sopId: string, method: string) => {
     setSopMethods(prev => ({ ...prev, [sopId]: method }))
-  }
-
-  const toggleSop = (sop: any) => {
-    setSelectedSops(prev => {
-      const exists = prev.find(s => s.id === sop.id)
-      if (exists) return prev.filter(s => s.id !== sop.id)
-      return [...prev, sop]
-    })
   }
 
   const buildItems = () => selectedSops.map(s => ({

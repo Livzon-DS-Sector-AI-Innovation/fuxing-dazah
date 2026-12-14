@@ -1,5 +1,6 @@
 'use server'
 
+import { revalidatePath } from 'next/cache'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 import type {
   CertificateAccessLog,
@@ -67,19 +68,29 @@ export async function updateEmployeeCertificate(
   certificateId: string,
   changes: Partial<CertificateUploadInput>,
 ): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/certificates/${certificateId}`, {
+  const res = await fetchHrApi(`/hr/certificates/${certificateId}`, {
     method: 'PUT',
     body: JSON.stringify(changes),
     errorMessage: '更正失败',
   })
+  // 员工档案页服务端渲染证件首屏，更正后要失效（同文件其它写操作同口径）
+  revalidatePath('/hr/profile')
+  return res
 }
 
 /** 删除证件（软删；当前版本删除后最新历史版本自动顶替） */
-export async function deleteEmployeeCertificate(certificateId: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/certificates/${certificateId}`, {
-    method: 'DELETE',
-    errorMessage: '删除失败',
-  })
+export async function deleteEmployeeCertificate(certificateId: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/certificates/${certificateId}`, {
+      method: 'DELETE',
+      errorMessage: '删除失败',
+    })
+    revalidatePath('/hr/profile')
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }
 
 /** 应交证件清单配置 */
@@ -95,11 +106,17 @@ export async function addCertificateRequirement(category: CertificateCategory, a
   })
 }
 
-export async function deleteCertificateRequirement(requirementId: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/certificates/requirements/${requirementId}`, {
+export async function deleteCertificateRequirement(requirementId: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/certificates/requirements/${requirementId}`, {
     method: 'DELETE',
     errorMessage: '删除应交配置失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除应交配置失败' }
+  }
 }
 
 /** 证件批量导入：识别一份暂存文件（逐页读证件并对人）；结构化返回理由同上传 */
