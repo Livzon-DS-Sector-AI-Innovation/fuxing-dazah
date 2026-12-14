@@ -54,13 +54,13 @@ import {
   fetchTrainers,
   previewFactoryLevel1Roster,
   upsertTrainingEvaluation,
-  generateAssessmentQuestions,
   fetchQuestionBank,
   exportScoreReport,
   exportQaRecordWithScores,
   exportTrainingAssessmentScores,
   exportTrainingEvaluation,
 } from '@/actions/hr'
+import { generateAssessmentQuestions } from '@/lib/api/hr'
 import { downloadBase64File, sortTrainingDepartments } from '@/lib/hr'
 import { evaluationStatsIssue, useEvaluationStats, useUnsavedConfirm } from '@/hooks/hr'
 import { moduleMenus, type SubMenuItem } from '@/lib/menu-config'

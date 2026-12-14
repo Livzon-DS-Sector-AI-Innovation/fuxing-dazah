@@ -12,7 +12,7 @@ import dayjs from 'dayjs'
 import { useHasPermission } from '@/hooks/quality'
 import { type StandardDocument, TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskListItem, TestTaskStatus } from '@/types/quality'
-import { fetchTestTasks, createTestTask, updateTestTaskStatus, deleteTestTask, updateTestTaskReportDate, fetchStandardDocuments, fetchStandardItems, resolveBatchStandard } from '@/actions/quality'
+import { fetchTestTasks, createTestTask, updateTestTaskStatus, deleteTestTask, updateTestTaskReportDate, fetchStandardDocuments, fetchStandardItems, resolveBatchStandard } from '@/lib/api/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
 /** 批号解析结果（后端统一收敛点） */

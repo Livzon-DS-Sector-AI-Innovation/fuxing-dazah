@@ -6,7 +6,7 @@ import { DownloadOutlined, SearchOutlined, EyeOutlined } from '@ant-design/icons
 import { useRouter, useSearchParams } from 'next/navigation'
 import { REPORT_AUDIT_META } from '@/types/quality'
 import type { ReportAuditStatus, ReportRecord } from '@/types/quality'
-import { fetchReportRecords, downloadReportFile } from '@/actions/quality'
+import { fetchReportRecords, downloadReportFile } from '@/lib/api/quality'
 import { useHasPermission, useQualityQuery } from '@/hooks/quality'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 import CoaPreviewModal from './CoaPreviewModal'

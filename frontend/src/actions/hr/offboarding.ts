@@ -134,15 +134,6 @@ export async function saveClearanceItems(id: string, items: Record<string, unkno
   })
 }
 
-/** 离岗体检登记（multipart，可带报告附件） */
-export async function registerOffboardingHealthCheck(id: string, formData: FormData) {
-  return fetchHrApi(`/hr/offboarding-cases/${id}/health-check`, {
-    method: 'POST',
-    body: formData,
-    errorMessage: '体检登记失败',
-  })
-}
-
 /** 下载体检报告附件 */
 export async function downloadOffboardingHealthCheck(id: string, filename: string) {
   const file = await fetchHrDownload(`/hr/offboarding-cases/${id}/health-check-file`, {

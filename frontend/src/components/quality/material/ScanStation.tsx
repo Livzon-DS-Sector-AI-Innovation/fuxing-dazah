@@ -5,7 +5,7 @@ import { Input, Space, Button, App, Segmented, Tag, Typography, Card, Statistic,
 import { ScanOutlined, ClearOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { useHasPermission } from '@/hooks/quality'
-import { moveMaterialContainer, fetchStocktakes, scanStocktake, finishStocktake } from '@/actions/quality'
+import { moveMaterialContainer, fetchStocktakes, scanStocktake, finishStocktake } from '@/lib/api/quality'
 import { broadcastSignal } from '@/hooks/quality'
 import type { InputRef } from 'antd'
 import type { StocktakeSheet } from '@/types/quality'

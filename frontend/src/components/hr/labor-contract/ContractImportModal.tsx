@@ -7,11 +7,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Modal, Progress, Steps, Table, Upload } from 'antd'
 import { InboxOutlined } from '@ant-design/icons'
+import { uploadContractScan } from '@/lib/api/hr'
 import {
   commitContractImport,
   discardContractScans,
   recognizeContractScans,
-  uploadContractScan,
 } from '@/actions/hr'
 import {
   draftProblems, dropStaleFlags, formatSize, reviewState, SEQUENCE_FAILED_FLAG, seqBlocked,

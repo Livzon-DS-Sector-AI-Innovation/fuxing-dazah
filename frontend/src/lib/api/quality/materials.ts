@@ -1,4 +1,4 @@
-'use server'
+'use client'
 
 import { qualityFetch, qualityFetchBlob } from './_http'
 import type { ActionResult, MaterialContainerItem, MaterialDictItem, MaterialMovementItem, MaterialRequestItem, MaterialStandardItemRow, MaterialStandardRow, MaterialSummaryItem, MonthlyReportItem, PurchaseSuggestion, SlowMovingItem, StocktakeItem, StocktakeSheet, SupplierItem } from '@/types/quality'

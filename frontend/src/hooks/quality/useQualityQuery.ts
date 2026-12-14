@@ -1,6 +1,6 @@
 'use client'
 
-// 质量模块取数的统一入口：Server Action（返回 ActionResult）→ React Query。
+// 质量模块取数的统一入口：直连请求函数（lib/api/quality，返回 ActionResult）→ React Query。
 // 竞态防护、静默刷新不闪 loading、轮询、失败提示都由这里兜底，组件里不再手写
 // useState + useCallback + useEffect 三件套。
 
@@ -25,7 +25,7 @@ interface QualityQueryOptions {
 
 /**
  * 取数 hook。key 决定缓存与去重：同一 key 多处使用只发一次请求，参数变化才算新查询。
- * action 是返回 ActionResult 的 Server Action，不接收参数——查询参数通过闭包传入，
+ * action 是 lib/api/quality 里返回 ActionResult 的请求函数，不接收参数——查询参数通过闭包传入，
  * 并且必须同时体现在 key 里，否则参数变了也不会重新取。
  */
 export function useQualityQuery<T>(key: QueryKey, action: () => Promise<ActionResult<T>>, options: QualityQueryOptions = {}) {

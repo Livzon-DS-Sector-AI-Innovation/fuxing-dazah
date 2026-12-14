@@ -1,4 +1,4 @@
-'use server'
+'use client'
 
 import { qualityFetch, qualityFetchBlob } from './_http'
 import type { ActionResult, ChromatogramPeak, InspectionRecordDetail, InspectionRecordListItem, LcTemplateConfig, PeakResultsResponse, UploadLcResponse } from '@/types/quality'

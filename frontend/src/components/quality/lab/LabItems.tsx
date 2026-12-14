@@ -7,7 +7,7 @@ import dayjs from 'dayjs'
 import { useHasPermission } from '@/hooks/quality'
 import { LAB_ITEM_TYPE_META } from '@/types/quality'
 import type { LabItem, LabItemType } from '@/types/quality'
-import { fetchLabItems, createLabItem, updateLabItem, deleteLabItem } from '@/actions/quality'
+import { fetchLabItems, createLabItem, updateLabItem, deleteLabItem } from '@/lib/api/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
 export default function LabItems() {

@@ -5,7 +5,7 @@ import { Alert, App, Button, DatePicker, Input, InputNumber, Modal, Select, Spac
 import { InboxOutlined } from '@ant-design/icons'
 import type { TableColumnsType } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
-import { fetchLcTemplateConfigs, parseChromatogram, submitCalcFill } from '@/actions/quality'
+import { fetchLcTemplateConfigs, parseChromatogram, submitCalcFill } from '@/lib/api/quality'
 import { mapPeaksToInputs } from '@/lib/quality/peak-mapping'
 import type { ChromatogramPeak, LcTemplateConfig } from '@/types/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'

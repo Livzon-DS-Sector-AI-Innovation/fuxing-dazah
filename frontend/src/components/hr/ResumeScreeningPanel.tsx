@@ -10,8 +10,8 @@ import type { ColumnsType } from 'antd/es/table'
 import {
   convertScreeningResult, deleteScreeningResult,
   fetchJobRequirements, fetchScreeningResults, fetchScreeningResumePreview,
-  type CandidateProfile, type ResumeScreeningResultItem, type ScreeningSection,
 } from '@/actions/hr'
+import type { CandidateProfile, ResumeScreeningResultItem, ScreeningSection } from '@/types/hr'
 import { base64ToObjectUrl, RECOMMENDATION_LEVEL_TAG_COLORS } from '@/lib/hr'
 
 

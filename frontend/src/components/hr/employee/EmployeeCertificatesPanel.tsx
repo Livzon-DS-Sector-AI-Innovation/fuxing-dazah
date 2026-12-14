@@ -11,14 +11,13 @@ import {
   type CertificateUploadInput,
   type EmployeeCertificatesView,
 } from '@/types/hr'
+import { parseCertificateFile, uploadEmployeeCertificate } from '@/lib/api/hr'
 import {
   deleteEmployeeCertificate,
   downloadCertificateFile,
   fetchEmployeeCertificates,
-  parseCertificateFile,
   previewCertificateFile,
   updateEmployeeCertificate,
-  uploadEmployeeCertificate,
 } from '@/actions/hr'
 import { usePermission } from '@/hooks/usePermission'
 import { certificateDaysLeft, certificateExpiryNote } from '@/lib/hr'

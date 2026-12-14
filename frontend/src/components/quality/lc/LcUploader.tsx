@@ -4,7 +4,7 @@ import { useState, useCallback } from 'react'
 import { Upload, App, Typography, Input } from 'antd'
 import { InboxOutlined, FileExcelOutlined } from '@ant-design/icons'
 import type { UploadFile } from 'antd'
-import { uploadLcExcel } from '@/actions/quality'
+import { uploadLcExcel } from '@/lib/api/quality'
 import type { UploadLcResponse } from '@/types/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
 

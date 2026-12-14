@@ -335,15 +335,6 @@ export async function upsertTrainingEvaluation(data: {
   })
 }
 
-/** AI 生成考核内容（上传培训材料，FormData 转发） */
-export async function generateAssessmentQuestions(formData: FormData): Promise<{ data: unknown }> {
-  return fetchHrApi('/hr/training-notification/generate-assessment', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '生成失败',
-  })
-}
-
 /** 导出成绩单（docx，含错题得分） */
 export async function exportScoreReport(data: {
   training_content: string
@@ -462,26 +453,6 @@ export async function fetchAnnualPlanItems(params?: { year?: number; keyword?: s
   return fetchHrApi(`/hr/annual-plan-items${qs}`, { errorMessage: '加载失败' })
 }
 
-/** 上传年度计划明细（Excel）
- *
- * 失败不抛错而是结构化返回：Server Action 抛出的错误在生产构建里会被 Next 脱敏成
- * 「An error occurred in the Server Components render…」，后端的中文提示到不了用户眼前。
- */
-export async function uploadAnnualTrainingPlans(
-  formData: FormData,
-): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
-  try {
-    const res = await fetchHrApi<{ message?: string }>('/hr/annual-training-plans/upload', {
-      method: 'POST',
-      body: formData,
-      errorMessage: '上传失败',
-    })
-    return { ok: true, message: res.message || '上传成功' }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '上传失败' }
-  }
-}
-
 /** 新建单条计划明细 */
 export async function createAnnualPlanItem(planId: string, data: Record<string, unknown>) {
   return fetchHrApi(`/hr/annual-training-plans/${planId}/items`, {
@@ -557,14 +528,6 @@ export async function fetchAllSopCatalog(department?: string): Promise<{ data: S
   const byId = new Map<string, SopCatalogItem>()
   for (const item of [first, ...rest].flatMap((page) => page.data)) byId.set(item.id, item)
   return { data: [...byId.values()] }
-}
-
-export async function uploadSopCatalog(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number; errors?: string[] } }> {
-  return fetchHrApi('/hr/sop-catalog/upload', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传失败',
-  })
 }
 
 export async function deleteSopItem(id: string) {
@@ -793,14 +756,6 @@ export async function deleteTrainer(id: string) {
   })
 }
 
-export async function uploadTrainers(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number } }> {
-  return fetchHrApi('/hr/trainers/upload', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传失败',
-  })
-}
-
 export async function clearTrainers() {
   return fetchHrApi('/hr/trainers', {
     method: 'DELETE',
@@ -840,14 +795,6 @@ export async function deleteDeptTrainingPersonnel(id: string) {
   return fetchHrApi(`/hr/dept-training-personnel/${id}`, {
     method: 'DELETE',
     errorMessage: '删除失败',
-  })
-}
-
-export async function uploadDeptTrainingPersonnel(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number } }> {
-  return fetchHrApi('/hr/dept-training-personnel/upload', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传失败',
   })
 }
 
@@ -946,7 +893,7 @@ export async function previewSopMasterMaterials(recordId: string): Promise<SopMa
   return res.data
 }
 
-// ─── 培训导出模板管理（hr:training:template） ───
+// ─── 培训导出模板管理（hr:training:template）；上传向导的三个上传接口见 lib/api/hr/training.ts ───
 
 export async function listTrainingExportTemplates(): Promise<{
   code: number; message: string; data: TrainingTemplateDef[]
@@ -954,48 +901,11 @@ export async function listTrainingExportTemplates(): Promise<{
   return fetchHrApi('/hr/training-export-templates', { errorMessage: '获取模板清单失败' })
 }
 
-/** 上传向导预检：自动识别 docx 里实际出现的 {占位符}（只识别，不校验） */
-export async function inspectTrainingExportTemplate(formData: FormData): Promise<{
-  code: number; message: string; data: { markers: string[] }
-}> {
-  return fetchHrApi('/hr/training-export-templates/inspect', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '识别占位符失败',
-  })
-}
-
-/** 上传向导：按标签对照自动生成缺失的 {占位符}（返回改好的文件，未入库） */
-export async function autofillTrainingExportTemplate(key: string, formData: FormData): Promise<{
-  code: number; message: string; data: {
-    file_base64: string | null
-    placements: { marker: string; where: string }[]
-    missing: string[]
-    message?: string
-  }
-}> {
-  return fetchHrApi(`/hr/training-export-templates/autofill`, {
-    method: 'POST',
-    body: formData,
-    errorMessage: '自动生成占位符失败',
-  })
-}
-
 export async function listTrainingExportTemplateVersions(key: string): Promise<{
   code: number; message: string; data: TrainingTemplateVersion[]
 }> {
   return fetchHrApi(`/hr/training-export-templates/${encodeURIComponent(key)}/versions`, {
     errorMessage: '获取版本历史失败',
-  })
-}
-
-export async function uploadTrainingExportTemplate(key: string, formData: FormData): Promise<{
-  code: number; message: string; data: TrainingTemplateVersion
-}> {
-  return fetchHrApi(`/hr/training-export-templates/${encodeURIComponent(key)}/upload`, {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传失败',
   })
 }
 

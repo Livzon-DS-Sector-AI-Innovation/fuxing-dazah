@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { App, Button, InputNumber, Modal, Table, Tag, Typography } from 'antd'
-import { confirmTaskResult } from '@/actions/quality'
+import { confirmTaskResult } from '@/lib/api/quality'
 import { useQualityMutation } from '@/hooks/quality'
 
 export interface LcConfirmItem {

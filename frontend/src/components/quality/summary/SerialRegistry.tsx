@@ -6,7 +6,7 @@ import { PrinterOutlined, SearchOutlined, DownloadOutlined, FileExcelOutlined, E
 import dayjs from 'dayjs'
 import { REPORT_AUDIT_META } from '@/types/quality'
 import type { DailyReportItem, MonthlyReportSummary, ReportAuditStatus } from '@/types/quality'
-import { fetchDailyReports, fetchMonthlyReports, downloadReportFile } from '@/actions/quality'
+import { fetchDailyReports, fetchMonthlyReports, downloadReportFile } from '@/lib/api/quality'
 import { useHasPermission, useQualityQuery } from '@/hooks/quality'
 import { unwrap, downloadBlob, getErrMsg, exportDailyReportsXlsx, exportMonthlyReportsXlsx } from '@/lib/quality'
 import CoaPreviewModal from './CoaPreviewModal'

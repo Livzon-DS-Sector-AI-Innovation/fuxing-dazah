@@ -9,7 +9,8 @@ import { App, Alert, Button, Descriptions, Modal, Space, Typography, Upload } fr
 import { DownloadOutlined, InboxOutlined } from '@ant-design/icons'
 import type { UploadProps } from 'antd'
 import type { LedgerImportLedger, LedgerImportPrecheck, LedgerImportResult } from '@/types/hr'
-import { downloadLedgerTemplate, precheckLedgerImport, commitLedgerImport } from '@/actions/hr'
+import { downloadLedgerTemplate } from '@/actions/hr'
+import { precheckLedgerImport, commitLedgerImport } from '@/lib/api/hr'
 import { downloadBase64File } from '@/lib/hr'
 
 const { Dragger } = Upload

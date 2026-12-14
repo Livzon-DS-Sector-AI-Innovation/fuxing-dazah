@@ -13,7 +13,7 @@ import {
   fetchMaterialRequests, createMaterialRequest, sampleMaterialRequest,
   createMaterialInspectionTask, releaseMaterialRequest,
   fetchMaterialDict, createMaterialStandard, fetchMaterialStandards, fetchMaterialStandardItems, createMaterialStandardItem,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
 const VERDICT_LABEL: Record<string, { label: string; color: string }> = {

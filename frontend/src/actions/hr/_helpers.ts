@@ -1,25 +1,13 @@
 'use server'
 
 import { getAuthHeaders } from '@/lib/auth'
+import { extractErrorMessage } from '@/lib/hr/apiError'
 import { logApiError } from '@/lib/hr/logger'
 import { API_BASE } from './_utils'
 
 interface HrRequestInit extends RequestInit {
   /** HTTP 失败且后端未返回 message/detail 时使用的中文报错 */
   errorMessage?: string
-}
-
-/** 从错误响应体中提取后端 message / detail（仅接受字符串） */
-async function extractErrorMessage(response: Response): Promise<string> {
-  try {
-    const err = await response.json()
-    if (typeof err?.message === 'string' && err.message) return err.message
-    if (typeof err?.detail === 'string' && err.detail) return err.detail
-    if (Array.isArray(err?.detail) && err.detail.length > 0) {
-      return err.detail.map((e: any) => `${e.loc?.join('.') || ''}: ${e.msg}`).join('; ')
-    }
-  } catch { /* 非 JSON 响应体 */ }
-  return ''
 }
 
 /**

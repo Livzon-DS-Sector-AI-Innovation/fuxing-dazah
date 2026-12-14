@@ -13,10 +13,11 @@ import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 
 import {
   fetchTrainingDepartmentOptions, fetchTrainers, createTrainer, updateTrainer, deleteTrainer,
-  uploadTrainers, clearTrainers,
+  clearTrainers,
   fetchDeptTrainingPersonnel, createDeptTrainingPersonnel, updateDeptTrainingPersonnel,
-  deleteDeptTrainingPersonnel, uploadDeptTrainingPersonnel, fetchDeptPersonnelNameOptions,
+  deleteDeptTrainingPersonnel, fetchDeptPersonnelNameOptions,
 } from '@/actions/hr'
+import { uploadDeptTrainingPersonnel, uploadTrainers } from '@/lib/api/hr'
 
 // ─── 内训师台账 Tab ───
 

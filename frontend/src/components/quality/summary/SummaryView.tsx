@@ -7,7 +7,7 @@ import type { ColumnsType } from 'antd/es/table'
 import { DownloadOutlined } from '@ant-design/icons'
 import { TASK_STATUS_META } from '@/types/quality'
 import type { TestTaskStatus, SummaryMatrix, SummaryMatrixRow, SummaryTrend } from '@/types/quality'
-import { fetchSummaryMatrix, fetchSummaryProducts, fetchItemTrend, exportSummaryMatrix } from '@/actions/quality'
+import { fetchSummaryMatrix, fetchSummaryProducts, fetchItemTrend, exportSummaryMatrix } from '@/lib/api/quality'
 import TrendChart from './TrendChart'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 

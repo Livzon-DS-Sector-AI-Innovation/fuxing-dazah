@@ -1,4 +1,4 @@
-'use server'
+'use client'
 
 import { qualityFetch } from './_http'
 import type { ActionResult, StandardDocument, StandardImportDraft, StandardImportDraftItem, StandardItem } from '@/types/quality'

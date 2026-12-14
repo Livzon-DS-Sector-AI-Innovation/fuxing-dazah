@@ -10,8 +10,8 @@ import { App, Button, DatePicker, Form, Input, Modal, Select, Table, Tooltip } f
 import type { ColumnsType } from 'antd/es/table'
 import type { Dayjs } from 'dayjs'
 import { DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { archiveDepartureContract } from '@/lib/api/hr'
 import {
-  archiveDepartureContract,
   exportDepartureContracts,
   fetchDepartureContractFilterOptions,
   fetchDepartureContracts,

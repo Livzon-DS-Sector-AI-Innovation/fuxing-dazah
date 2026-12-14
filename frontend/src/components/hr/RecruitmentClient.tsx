@@ -9,10 +9,11 @@ import {
   EditOutlined, DeleteOutlined, SwapOutlined, WarningOutlined, CommentOutlined,
   CheckCircleOutlined, InfoCircleOutlined,
 } from '@ant-design/icons'
+import { parseResumeAction } from '@/lib/api/hr'
 import {
   createJobRequirement, updateJobRequirement, deleteJobRequirement,
   createCandidate, deleteCandidate,
-  sendOfferAction, parseResumeAction, transitionCandidateStatus,
+  sendOfferAction, transitionCandidateStatus,
   fetchPositions, fetchCandidates, fetchJobRequirements, fetchPendingReviews,
   fetchCandidateComparison, fetchRecruitmentStats, previewOffer,
   decideCandidateReview,

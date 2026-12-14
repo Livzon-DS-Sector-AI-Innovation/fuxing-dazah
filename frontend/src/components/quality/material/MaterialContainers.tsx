@@ -27,7 +27,7 @@ import {
   fetchMonthlyReport, exportMonthlyReport,
   downloadImportTemplate, importMaterialDict, importMaterialContainers,
   fetchSlowMoving, updateContainerLocation, fetchMaterialRequests,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 import { MaterialStockOverview } from './MaterialStockOverview'
 import { SegmentedFilter } from '../shared/SegmentedFilter'

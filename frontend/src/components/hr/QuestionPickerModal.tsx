@@ -24,13 +24,8 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import type { UploadFile } from 'antd/es/upload/interface'
 import { DeleteOutlined, PlusOutlined, RobotOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons'
-import {
-  fetchQuestionBank,
-  generateExamQuestions,
-  generateQaQuestions,
-  parseQuestionFile,
-  syncQaToBank,
-} from '@/actions/hr'
+import { generateExamQuestions, generateQaQuestions, parseQuestionFile } from '@/lib/api/hr'
+import { fetchQuestionBank, syncQaToBank } from '@/actions/hr'
 import { ASSESSMENT_QUESTION_TYPE_LABELS } from '@/types/hr'
 import type { AssessmentQuestion, AssessmentQuestionType, QuestionBankItem } from '@/types/hr'
 

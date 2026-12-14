@@ -9,7 +9,8 @@ import { Alert, App, Button, Input, InputNumber, Modal, Radio, Space, Table, Typ
 import type { ColumnsType } from 'antd/es/table'
 import type { UploadFile } from 'antd/es/upload/interface'
 import { RobotOutlined, UploadOutlined } from '@ant-design/icons'
-import { fetchQuestionBankCounts, generateQaQuestions, syncQaToBank } from '@/actions/hr'
+import { fetchQuestionBankCounts, syncQaToBank } from '@/actions/hr'
+import { generateQaQuestions } from '@/lib/api/hr'
 
 interface SopQaFileOption {
   file_name: string

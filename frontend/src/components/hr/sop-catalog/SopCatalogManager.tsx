@@ -6,8 +6,9 @@ import {
   FolderOpenOutlined, PlusOutlined, SearchOutlined, UploadOutlined, WarningOutlined,
 } from '@ant-design/icons'
 
+import { uploadSopCatalog } from '@/lib/api/hr'
 import {
-  deleteSopItem, fetchAllSopCatalog, fetchPositions, fetchTrainingDepartmentOptions, uploadSopCatalog,
+  deleteSopItem, fetchAllSopCatalog, fetchPositions, fetchTrainingDepartmentOptions,
 } from '@/actions/hr'
 import { sortTrainingDepartments } from '@/lib/hr'
 import { useHasPermission } from '@/hooks/hr'

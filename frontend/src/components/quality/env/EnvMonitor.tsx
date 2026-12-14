@@ -14,7 +14,7 @@ import {
   fetchEnvRecords, createEnvRecord, deleteEnvRecord, exportEnvRecords, fetchEnvTrend,
   fetchEnvPlans,
   handleEnvRecord, importEnvPoints, importEnvRecords, downloadEnvImportTemplate,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import EnvTrendChart from './EnvTrendChart'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 

@@ -1,13 +1,17 @@
-// quality 模块 Server Action 的 HTTP 封装（仅服务端使用；本文件不带 'use server'）。
+'use client'
+
+// quality 模块的 HTTP 封装（浏览器直连后端，仅客户端使用）。
 //
-// 约定：一律返回 ActionResult、不 throw。生产构建下 action 抛出的错误会被脱敏成通用文案，
-// 用户看不到后端给的真实原因（如「批号已存在」）；失败原因在这里从响应体里解析好带回来。
-import { getServerToken, getImpersonateToken } from '@/lib/auth'
+// 约定：一律返回 ActionResult、不 throw——hooks/quality 与 lib/quality 的 unwrap 都依赖这个契约，
+// 失败原因在这里从响应体里解析好带回来。模块内有整包载荷（不 pick）、纯文本、文件流、multipart
+// 等多种响应与请求形态，http-client 的 apiGet/apiPost 适配不了，所以自带一层而不是走它。
 import { formatApiErrorMessage } from '@/lib/http-client'
 import { getErrMsg } from '@/lib/quality/error'
 import type { ActionResult } from '@/types/quality'
 
-const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:8000'
+// 浏览器优先走 Next rewrite，避免跨端口时 httpOnly auth cookie 丢失；
+// 服务端调用再使用显式后端地址。
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || (typeof window === 'undefined' ? 'http://localhost:8000' : '')
 
 interface QualityFetchOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
@@ -21,16 +25,6 @@ interface QualityFetchOptions {
   pick?: 'data'
   /** 后端没给出原因时的兜底文案；传函数时可按状态码区分 */
   fallback?: string | ((status: number) => string)
-}
-
-/** 转发用户的登录态与代理身份。不设 Content-Type：JSON 请求由 doFetch 按需补，文件上传不能有。 */
-async function authHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {}
-  const token = await getServerToken()
-  if (token) headers['Authorization'] = `Bearer ${token}`
-  const impToken = await getImpersonateToken()
-  if (impToken) headers['Cookie'] = `impersonate_token=${impToken}`
-  return headers
 }
 
 /** 把失败响应体解析成可展示的文案；解析不了（空 body、网关的 HTML 错误页等）就用兜底文案。自己绝不抛错。 */
@@ -51,12 +45,12 @@ async function toError(res: Response, fallback?: QualityFetchOptions['fallback']
   return res.status >= 500 ? `${msg}（HTTP ${res.status}）` : msg
 }
 
-/** 发请求；成功给 Response，失败给已解析好的文案。 */
+/** 发请求；成功给 Response，失败给已解析好的文案。登录态靠 credentials 带同站 cookie（auth_token / impersonate_token）。 */
 async function doFetch(path: string, options: QualityFetchOptions): Promise<Response | string> {
   try {
     const method = options.method ?? 'GET'
-    const headers = await authHeaders()
-    const init: RequestInit = { method, headers }
+    const headers: Record<string, string> = {}
+    const init: RequestInit = { method, headers, credentials: 'include' }
     if (method === 'GET') init.cache = 'no-store'
     if (options.json !== undefined) {
       headers['Content-Type'] = 'application/json'

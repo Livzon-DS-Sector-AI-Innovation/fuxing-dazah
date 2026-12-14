@@ -5,7 +5,7 @@ import { Alert, App, Button, Card, Empty, Input, InputNumber, Space, Table, Tag,
 import type { TableColumnsType, UploadFile } from 'antd'
 import { DownloadOutlined, FilePdfOutlined, QuestionCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import { exportPeakResults, parsePeakResults } from '@/actions/quality'
+import { exportPeakResults, parsePeakResults } from '@/lib/api/quality'
 import { useHasPermission } from '@/hooks/quality'
 import type { PeakResultPeak, PeakResultSample, PeakResultsResponse, PeakResultsSettings, PeakSummaryRow } from '@/types/quality'
 import { unwrap, getErrMsg, downloadBlob } from '@/lib/quality'

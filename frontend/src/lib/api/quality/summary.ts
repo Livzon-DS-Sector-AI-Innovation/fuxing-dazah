@@ -1,4 +1,4 @@
-'use server'
+'use client'
 
 import { qualityFetch, qualityFetchBlob } from './_http'
 import type { ActionResult, DailyReportItem, MonthlyReportSummary, QualityAlerts, QualityDashboard, SummaryMatrix, SummaryTrend } from '@/types/quality'

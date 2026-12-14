@@ -1,6 +1,6 @@
 'use client'
 
-// 质量模块写操作（新增/修改/删除/导入等）的统一入口：Server Action → React Query mutation。
+// 质量模块写操作（新增/修改/删除/导入等）的统一入口：直连请求函数 → React Query mutation。
 // 失败提示、成功提示、写后让相关查询失效重取，都由这里兜底。
 
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query'
@@ -19,7 +19,7 @@ interface QualityMutationOptions<TData> {
   onError?: (err: Error) => void
 }
 
-/** 写操作 hook。action 是返回 ActionResult 的 Server Action，接收一个参数对象。 */
+/** 写操作 hook。action 是 lib/api/quality 里返回 ActionResult 的请求函数，接收一个参数对象。 */
 export function useQualityMutation<TVars, TData>(
   action: (vars: TVars) => Promise<ActionResult<TData>>,
   options: QualityMutationOptions<TData> = {},

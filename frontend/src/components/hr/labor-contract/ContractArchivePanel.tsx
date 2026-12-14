@@ -9,12 +9,12 @@ import { useEffect, useState } from 'react'
 import { App, Button, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { DeleteOutlined, DownloadOutlined, DownOutlined, EyeOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons'
+import { uploadContractArchive } from '@/lib/api/hr'
 import {
   deleteContractArchiveVersion,
   downloadContractArchiveFile,
   fetchContractAccessLogs,
   fetchContractArchiveVersions,
-  uploadContractArchive,
 } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr/download'
 import { formatDateTime } from '@/lib/hr/format'

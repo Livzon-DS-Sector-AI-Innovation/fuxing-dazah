@@ -22,12 +22,12 @@ import type {
 } from '@/types/hr'
 import { CERTIFICATE_CATEGORY_LABELS } from '@/types/hr'
 import { confirmAsync } from '../labor-contract/confirm'
+import { stageCertificateImportFile } from '@/lib/api/hr'
 import {
   commitCertificateBatchImport,
   discardCertificateImportFiles,
   fetchBatchImportEmployeeOptions,
   recognizeCertificateImportFile,
-  stageCertificateImportFile,
 } from '@/actions/hr'
 import styles from './certificates.module.css'
 

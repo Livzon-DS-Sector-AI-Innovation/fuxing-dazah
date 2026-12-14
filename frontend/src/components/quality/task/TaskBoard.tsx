@@ -11,7 +11,7 @@ import {
   fetchPlanBoard, fetchPersonnel, savePlanAssignments, notifyPlanAssignments,
   fetchShiftTeams, createShiftTeam, updateShiftTeam, deleteShiftTeam,
   fetchShiftConfig, saveShiftConfig, fetchShiftGroups, saveShiftItemGroups,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
 
 const { Text } = Typography

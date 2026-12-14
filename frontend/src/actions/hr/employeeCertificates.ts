@@ -9,7 +9,6 @@ import type {
   CertificateImportEmployeeOption,
   CertificateImportFile,
   CertificateImportRecognizeResult,
-  CertificateImportStageResult,
   CertificateRequirement,
   CertificateUploadInput,
   EmployeeCertificate,
@@ -51,48 +50,6 @@ export async function exportMissingCertificates(department?: string): Promise<{ 
 /** 员工证件视图（六类分组+待补交标注） */
 export async function fetchEmployeeCertificates(employeeId: string): Promise<{ data: EmployeeCertificatesView }> {
   return fetchHrApi(`/hr/employees/${employeeId}/certificates`, { errorMessage: '获取员工证件失败' })
-}
-
-/** 证件扫描件要素识别（视觉模型预填，人工核对后保存） */
-export async function parseCertificateFile(file: File): Promise<{
-  data: {
-    certificate_no: string | null
-    holder_name: string | null
-    issue_date: string | null
-    expiry_date: string | null
-    is_permanent: boolean
-    certificate_name: string | null
-  }
-}> {
-  const fd = new FormData()
-  fd.append('file', file)
-  return fetchHrApi('/hr/certificates/parse', {
-    method: 'POST',
-    body: fd,
-    errorMessage: '证件识别失败',
-  })
-}
-
-/** 上传/换证（同类别自动升版本，旧版保留可查） */
-export async function uploadEmployeeCertificate(
-  employeeId: string,
-  input: CertificateUploadInput,
-  file: File,
-): Promise<{ code: number; message: string; data: EmployeeCertificate }> {
-  const fd = new FormData()
-  fd.append('file', file)
-  fd.append('category', input.category)
-  if (input.certificate_name) fd.append('certificate_name', input.certificate_name)
-  if (input.certificate_no) fd.append('certificate_no', input.certificate_no)
-  if (input.issue_date) fd.append('issue_date', input.issue_date)
-  if (input.expiry_date) fd.append('expiry_date', input.expiry_date)
-  fd.append('is_permanent', String(input.is_permanent ?? false))
-  if (input.remark) fd.append('remark', input.remark)
-  return fetchHrApi(`/hr/employees/${employeeId}/certificates`, {
-    method: 'POST',
-    body: fd,
-    errorMessage: '上传证件失败',
-  })
 }
 
 /** 证件原件下载（base64，调阅留审计） */
@@ -143,29 +100,6 @@ export async function deleteCertificateRequirement(requirementId: string): Promi
     method: 'DELETE',
     errorMessage: '删除应交配置失败',
   })
-}
-
-/** 证件批量导入：上传一个扫描件（图片 / PDF）入暂存；这里只校验，不识别。
- *
- * 失败不抛错而是结构化返回：Server Action 抛出的错误在生产构建里会被 Next 脱敏成
- * 「An error occurred in the Server Components render…」，后端的中文提示（权限不足/
- * 类型不支持/超限等）到不了用户眼前。
- */
-export async function stageCertificateImportFile(
-  file: File,
-): Promise<{ ok: true; data: CertificateImportStageResult } | { ok: false; error: string }> {
-  const fd = new FormData()
-  fd.append('file', file)
-  try {
-    const res = await fetchHrApi<{ data: CertificateImportStageResult }>('/hr/certificates/batch-import/files', {
-      method: 'POST',
-      body: fd,
-      errorMessage: '上传失败',
-    })
-    return { ok: true, data: res.data }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '上传失败' }
-  }
 }
 
 /** 证件批量导入：识别一份暂存文件（逐页读证件并对人）；结构化返回理由同上传 */

@@ -32,7 +32,8 @@ import {
   ExamExportData,
   TrueFalseQuestion,
 } from '@/types/hr'
-import { generateExamQuestions, exportExam, saveExamPaper, generateQaQuestions, syncQaToBank } from '@/actions/hr'
+import { exportExam, saveExamPaper, syncQaToBank } from '@/actions/hr'
+import { generateExamQuestions, generateQaQuestions } from '@/lib/api/hr'
 import { downloadBase64File } from '@/lib/hr'
 
 const { Title, Text } = Typography

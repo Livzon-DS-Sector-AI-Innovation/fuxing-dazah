@@ -795,6 +795,27 @@ export interface AnnualTrainingPlanItemBatchUpdateInput {
 
 // ─── 招聘相关类型 ───
 
+/**
+ * 简历解析结果（POST /hr/candidates/parse-resume 的 data）：后端规则抽取 + LLM 补全，
+ * 字段口径以 hr/service/resume_parser.py 为准。抽取不到时字符串字段为空串或 null，
+ * 工作年限由最早一段工作经历的起始年份推算、推不出为 null。
+ */
+export interface ResumeParseResult {
+  name: string | null
+  phone: string | null
+  email: string | null
+  gender: string | null
+  school: string | null
+  education: string | null
+  major: string | null
+  current_company: string | null
+  work_years: number | null
+  expected_salary: string | null
+  source: string | null
+  /** 解析后落盘的对象键 / 路径，建档时写进候选人的 resume_url */
+  resume_file_path: string
+}
+
 export interface JobRequirement {
   id: string
   position_name: string
@@ -2049,6 +2070,12 @@ export interface ContractArchiveVersion {
   uploaded_at?: string | null
 }
 
+/** 扫描件归档类写操作（上传 / 删除一次归档）的返回：归档后的合同与全部版本 */
+export interface ArchiveMutation {
+  data: { contract: LaborContract; versions: ContractArchiveVersion[] }
+  message: string
+}
+
 /** 合同扫描件调阅/下载记录 */
 export interface ContractAccessLog {
   id: string
@@ -2706,3 +2733,14 @@ export interface NotificationLog {
 export type NotificationLogDeleteResult =
   | { ok: true; message: string }
   | { ok: false; error: string }
+
+// ─── AI 简历筛选 ───
+
+export type {
+  AiActionResult,
+  CandidateProfile,
+  DimensionAssessmentItem,
+  ResumeScreeningResultItem,
+  ScreeningScoreRow,
+  ScreeningSection,
+} from './resumeScreening'

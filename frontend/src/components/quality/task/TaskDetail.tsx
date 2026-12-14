@@ -28,7 +28,7 @@ import {
   createRetainedSample,
   fetchLcTemplateConfigs,
   submitCalcFill,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import CoaPreviewModal from '../summary/CoaPreviewModal'
 import CalcForm from '../lc/CalcForm'
 import ChromatogramModal from '../lc/ChromatogramModal'

@@ -12,7 +12,7 @@ import type { TemplateNode } from '@/types/quality'
 import {
   fetchTemplates, uploadTemplate, createTemplateFolder, deleteTemplateFolder, deleteTemplateFile,
   downloadTemplateFile,
-} from '@/actions/quality'
+} from '@/lib/api/quality'
 import LcTemplateConfigs from '../lc/LcTemplateConfigs'
 import { unwrap, downloadBlob, getErrMsg } from '@/lib/quality'
 

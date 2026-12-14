@@ -9,9 +9,9 @@ import { logError, sortByTrainingDepartment } from '@/lib/hr'
 import { useDebounce } from '@/hooks/hr'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
+import { uploadAnnualTrainingPlans } from '@/lib/api/hr'
 import {
   fetchAnnualPlanItems,
-  uploadAnnualTrainingPlans,
   fetchPlanItems,
   fetchAnnualTrainingPlans,
   deleteAnnualPlanItem,

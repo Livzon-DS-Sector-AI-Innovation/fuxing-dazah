@@ -6,7 +6,7 @@ import { SearchOutlined, DeleteOutlined, EyeOutlined, ExperimentOutlined } from 
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useHasPermission } from '@/hooks/quality'
 import type { InspectionRecordListItem } from '@/types/quality'
-import { fetchInspectionRecords, deleteInspectionRecord } from '@/actions/quality'
+import { fetchInspectionRecords, deleteInspectionRecord } from '@/lib/api/quality'
 import { unwrap } from '@/lib/quality'
 
 export default function LcHistoryList() {

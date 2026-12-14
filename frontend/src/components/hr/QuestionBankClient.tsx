@@ -22,7 +22,8 @@ import {
   SearchOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
-import { fetchQuestionBank, addQuestionBankItems, deleteQuestionBankItem, importQuestionBankDocx } from '@/actions/hr'
+import { fetchQuestionBank, addQuestionBankItems, deleteQuestionBankItem } from '@/actions/hr'
+import { importQuestionBankDocx } from '@/lib/api/hr'
 import { QuestionBankItem } from '@/types/hr'
 import PageHeader from './PageHeader'
 import { PageGuideButton } from './shared/PageGuideButton'

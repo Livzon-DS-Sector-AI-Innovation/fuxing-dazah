@@ -4,7 +4,7 @@ import { Button, Card, Descriptions, Space, Spin, Table, Tag, Typography } from 
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useRouter } from 'next/navigation'
 import { useQualityQuery } from '@/hooks/quality'
-import { fetchInspectionRecord } from '@/actions/quality'
+import { fetchInspectionRecord } from '@/lib/api/quality'
 import LcReportView from './LcReportView'
 
 /** 液相解析记录详情：展示解析留痕，以及在线计算表提交时的快照。 */

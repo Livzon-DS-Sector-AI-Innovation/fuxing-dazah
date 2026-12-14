@@ -2,6 +2,7 @@
 
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 import type {
+  ArchiveMutation,
   ContractAccessLog,
   ContractArchiveVersion,
   ContractImportCommitResult,
@@ -15,17 +16,11 @@ import type {
   DepartureContractProcedureInput,
   DepartureContractView,
   EmployeeContractsView,
-  LaborContract,
 } from '@/types/hr'
 
 interface PagedEnvelope<T> {
   data: T[]
   meta: { total: number; page: number; page_size: number }
-}
-
-interface ArchiveMutation {
-  data: { contract: LaborContract; versions: ContractArchiveVersion[] }
-  message: string
 }
 
 /** 员工历次合同（员工档案「合同」页签） */
@@ -35,29 +30,11 @@ export async function fetchEmployeeContracts(employeeNumber: string): Promise<{ 
   })
 }
 
-// ─── 扫描件归档记录 / 上传 / 原件调阅 ───
+// ─── 扫描件归档记录 / 原件调阅（上传见 lib/api/hr/laborContractArchive.ts） ───
 
 export async function fetchContractArchiveVersions(contractId: string): Promise<{ data: ContractArchiveVersion[] }> {
   return fetchHrApi(`/hr/labor-contracts/${contractId}/archive/versions`, {
     errorMessage: '获取扫描件归档记录失败',
-  })
-}
-
-/** 上传合同扫描件（已有扫描件则替换为当前，原来的留作历史归档）。替换时 reason 必填（后端 422 拦截） */
-export async function uploadContractArchive(
-  contractId: string,
-  file: File,
-  remark?: string,
-  reason?: string
-): Promise<ArchiveMutation> {
-  const fd = new FormData()
-  fd.append('file', file)
-  if (remark?.trim()) fd.append('remark', remark.trim())
-  if (reason?.trim()) fd.append('reason', reason.trim())
-  return fetchHrApi(`/hr/labor-contracts/${contractId}/archive`, {
-    method: 'POST',
-    body: fd,
-    errorMessage: '上传扫描件失败',
   })
 }
 
@@ -114,17 +91,6 @@ export async function fetchContractImportOptions(keyword: string): Promise<{ dat
     `/hr/labor-contracts/batch-import/options?keyword=${encodeURIComponent(keyword)}`,
     { errorMessage: '搜索员工失败' }
   )
-}
-
-/** 上传一份合同扫描件（PDF）：服务端校验入暂存，当场识别封面姓名 / 身份证号与合同期限并对人 */
-export async function uploadContractScan(file: File): Promise<{ data: ContractImportFile }> {
-  const fd = new FormData()
-  fd.append('file', file)
-  return fetchHrApi('/hr/labor-contracts/batch-import/files', {
-    method: 'POST',
-    body: fd,
-    errorMessage: '上传扫描件失败',
-  })
 }
 
 /** 暂存扫描件某一页的整页图（base64 JPEG，核对页预览用） */
@@ -236,21 +202,5 @@ export async function updateDepartureContractProcedure(
     method: 'PUT',
     body: JSON.stringify(input),
     errorMessage: '保存失败',
-  })
-}
-
-/** 离职人员合同扫描件归档（无合同行时按离职记录合同信息建档） */
-export async function archiveDepartureContract(
-  recordId: string,
-  file: File,
-  remark?: string
-): Promise<ArchiveMutation> {
-  const fd = new FormData()
-  fd.append('file', file)
-  if (remark?.trim()) fd.append('remark', remark.trim())
-  return fetchHrApi(`/hr/departure-records/${recordId}/contract-archive`, {
-    method: 'POST',
-    body: fd,
-    errorMessage: '归档失败',
   })
 }
