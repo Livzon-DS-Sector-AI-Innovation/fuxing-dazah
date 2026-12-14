@@ -148,22 +148,24 @@ class AnnualTrainingPlanRepository:
         return result.scalar_one_or_none()
 
     async def get_by_year_and_department(
-        self, year: int, department: str, *, created_by: UUID | None = None,
+        self, year: int, department: str, *,
+        created_by: UUID | None = None, ignore_owner: bool = False,
     ) -> AnnualTrainingPlan | None:
         """按年度+部门+上传人查重：created_by=None 表示存量「无上传人」这一类，不是「不过滤」。
 
         独立计划形态（2026-12-14）下不同上传人的同名计划共存，重复只在自己名下判。
+        ignore_owner=True（review 10：厂级计划是全厂唯一一份）时不做上传人分桶——否则
+        同一年度会出现多张「厂级」计划，厂级行归哪一张看谁先传。
         """
-        owner_cond = (
-            AnnualTrainingPlan.created_by.is_(None)
-            if created_by is None
-            else AnnualTrainingPlan.created_by == created_by
-        )
         result = await self.session.execute(
             select(AnnualTrainingPlan).where(
                 AnnualTrainingPlan.year == year,
                 AnnualTrainingPlan.department == department,
-                owner_cond,
+                *([] if ignore_owner else [(
+                    AnnualTrainingPlan.created_by.is_(None)
+                    if created_by is None
+                    else AnnualTrainingPlan.created_by == created_by
+                )]),
                 AnnualTrainingPlan.is_deleted.is_(False),
             )
         )

@@ -87,6 +87,26 @@ async def notify_probation_start(
     return success_response(message=f"已推送转正发起通知给 {employee.name}")
 
 
+async def _review_employee_in_scope(
+    session: AsyncSession, hr_scope: HrAccessContext, review_id: UUID,
+) -> None:
+    """按 review.employee_id 查员工并校验数据范围与品种可见性（review 9：finalize/cancel 共用）。"""
+    from app.modules.hr.models.probation import ProbationReview
+
+    review = (await session.execute(
+        select(ProbationReview).where(
+            ProbationReview.id == review_id, ProbationReview.is_deleted.is_(False),
+        )
+    )).scalar_one_or_none()
+    if review is None:
+        raise HTTPException(404, "评估记录不存在")
+    employee = await EmployeeRepository(session).get_by_id(review.employee_id)
+    if employee is None:
+        raise HTTPException(404, "员工不存在")
+    hr_scope.ensure_can_access_employee(employee)
+    await hr_scope.ensure_person_visible(session, employee.employee_number)
+
+
 @router.post("/probation-reviews/{review_id}/finalize", summary="HR 确认生效（兜底重试 / 线下沟通完毕直接生效 / 办结「建议延长待处理」）")
 async def finalize_probation_review(
     review_id: UUID,
@@ -94,6 +114,9 @@ async def finalize_probation_review(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    # review 9：确认生效会改写员工性质——按 review 的 employee_id 校验数据范围与品种可见性
+    # （口径同「推送转正通知」；此前这两个最敏感的写口只认 review_id，范围外员工可被改状态）
+    await _review_employee_in_scope(session, hr_scope, review_id)
     try:
         result = await finalize_review(
             session, review_id, payload.hr_note, reviewer=hr_scope.user.name,
@@ -119,6 +142,8 @@ async def cancel_probation_review(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    # review 9：同 finalize，取消评估也要校验数据范围与品种可见性
+    await _review_employee_in_scope(session, hr_scope, review_id)
     try:
         await cancel_review(session, review_id, operator=hr_scope.user.name)
     except ValueError as e:

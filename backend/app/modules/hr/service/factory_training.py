@@ -956,18 +956,18 @@ async def write_level1_ledgers(
     plan_item = await load_plan_item(session, batch.plan_item_id)
     training_method = clean_trainer_text(plan_item.training_method if plan_item else None)
     written = skipped = 0
+    # review 17：一次 IN 查回全部已存在工号（同日期+同主题），循环里只做内存判断——
+    # 名单几十人时省几十次往返，也缩短唯一性并发窗口
+    existing_numbers = set((await session.execute(
+        select(TrainingLedger.employee_number).where(
+            TrainingLedger.training_date == batch.level1_date,
+            TrainingLedger.training_subject == batch.subject,
+            TrainingLedger.employee_number.in_(list(trainees)),
+            TrainingLedger.is_deleted.is_(False),
+        )
+    )).scalars().all())
     for number in trainees:
-        dup = (
-            await session.execute(
-                select(TrainingLedger).where(
-                    TrainingLedger.employee_number == number,
-                    TrainingLedger.training_date == batch.level1_date,
-                    TrainingLedger.training_subject == batch.subject,
-                    TrainingLedger.is_deleted == False,  # noqa: E712
-                )
-            )
-        ).scalar_one_or_none()
-        if dup:
+        if number in existing_numbers:
             skipped += 1
             continue
         session.add(
@@ -1376,6 +1376,27 @@ async def update_batch(
         or "level1_include_roles" in updates
         or "trainer_text" in updates
     )
+    # review 14：一级日期改晚时，已有二级场次的日期不得早于新一级日期——登记/整批保存只挡
+    # 「当时那一刻」，改完一级日期后违反规则的场次会原样留库、甚至直接写台账
+    if "level1_date" in updates and updates["level1_date"] != batch.level1_date:
+        new_level1 = updates["level1_date"]
+        late_records = (await session.execute(
+            select(FactoryTrainingDeptRecord).where(
+                FactoryTrainingDeptRecord.is_deleted.is_(False),
+                FactoryTrainingDeptRecord.batch_id == str(batch.id),
+                FactoryTrainingDeptRecord.training_date.is_not(None),
+                FactoryTrainingDeptRecord.training_date < new_level1,
+            )
+        )).scalars().all()
+        if late_records:
+            names = "、".join(
+                f"「{r.department}·{r.session_name or '默认场次'}」" for r in late_records
+            )
+            raise HTTPException(
+                422,
+                f"以下场次的转训日期早于新的一级培训日期（{new_level1.isoformat()}）："
+                f"{names}；请先调整这些场次的日期或改回一级日期",
+            )
     for field, value in updates.items():
         setattr(batch, field, value)
     await session.flush()
