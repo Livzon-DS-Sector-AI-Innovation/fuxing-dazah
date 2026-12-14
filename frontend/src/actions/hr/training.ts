@@ -90,6 +90,16 @@ export async function deleteTrainingLedger(
   })
 }
 
+export async function batchDeleteTrainingLedgers(
+  ids: string[]
+): Promise<{ code: number; message: string; data: { deleted: number } }> {
+  return fetchHrApi('/hr/training-ledgers/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+    errorMessage: '批量删除培训台账记录失败',
+  })
+}
+
 // ─── 培训台账页面 ───
 
 export async function fetchTrainingLedgerPages(): Promise<{

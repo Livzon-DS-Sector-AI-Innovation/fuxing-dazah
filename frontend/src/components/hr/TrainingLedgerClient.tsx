@@ -41,6 +41,7 @@ import {
   fetchTrainingLedgers,
   fetchTrainingLedgersAdmin,
   batchUpdateScores,
+  batchDeleteTrainingLedgers,
   fetchTrainingLedgerStats,
   fetchLedgerDepartments,
   fetchLedgerSubjects,
@@ -93,6 +94,9 @@ const SOURCE_TYPE_LABELS: Record<string, string> = {
   qa_assessment: '问答考核',
   prejob: '入职培训',
   prejob_export: '入职培训',
+  factory_l1: '厂级培训',
+  factory_l2: '厂级培训',
+  sop_training: 'SOP培训',
 }
 
 export default function TrainingLedgerClient({
@@ -138,6 +142,8 @@ export default function TrainingLedgerClient({
   const [adminEditMap, setAdminEditMap] = useState<Record<string, string>>({})
   const [adminDirtyIds, setAdminDirtyIds] = useState<Set<string>>(new Set())
   const [adminSaving, setAdminSaving] = useState(false)
+  const [adminSelectedIds, setAdminSelectedIds] = useState<string[]>([])
+  const [adminDeleting, setAdminDeleting] = useState(false)
   const [evalExporting, setEvalExporting] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
 
@@ -321,6 +327,22 @@ export default function TrainingLedgerClient({
       message.error(err.message || '保存失败')
     } finally {
       setAdminSaving(false)
+    }
+  }
+
+  const handleAdminBatchDelete = async () => {
+    if (adminSelectedIds.length === 0) return
+    setAdminDeleting(true)
+    try {
+      const res = await batchDeleteTrainingLedgers(adminSelectedIds)
+      message.success(res.message || `已删除 ${res.data.deleted} 条台账记录`)
+      setAdminSelectedIds([])
+      loadAdminData()
+      loadAdminStats()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败')
+    } finally {
+      setAdminDeleting(false)
     }
   }
 
@@ -579,6 +601,19 @@ export default function TrainingLedgerClient({
               批量保存成绩
             </Button>
             {canImport && (
+              <Popconfirm
+                title={`确定删除选中的 ${adminSelectedIds.length} 条台账记录？`}
+                description="删除后列表与统计中将不再显示"
+                okButtonProps={{ danger: true }}
+                onConfirm={handleAdminBatchDelete}
+              >
+                <Button danger icon={<DeleteOutlined />}
+                  loading={adminDeleting} disabled={adminSelectedIds.length === 0}>
+                  删除选中{adminSelectedIds.length > 0 ? ` (${adminSelectedIds.length})` : ''}
+                </Button>
+              </Popconfirm>
+            )}
+            {canImport && (
               <Button icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>导入</Button>
             )}
             <Button icon={<ExportOutlined />} onClick={handleExportEvaluation} disabled={!filterDept} loading={evalExporting}>
@@ -594,6 +629,11 @@ export default function TrainingLedgerClient({
           loading={adminLoading}
           size="small"
           scroll={{ x: 1000 }}
+          rowSelection={canImport ? {
+            selectedRowKeys: adminSelectedIds,
+            onChange: (keys) => setAdminSelectedIds(keys as string[]),
+            preserveSelectedRowKeys: true,
+          } : undefined}
           pagination={{
             current: adminPage,
             pageSize: adminPageSize,

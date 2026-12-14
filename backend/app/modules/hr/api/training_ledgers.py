@@ -17,7 +17,10 @@ from app.modules.hr.schemas.training import (
     TrainingLedgerPageCreate,
     TrainingLedgerUpdate,
 )
-from app.modules.hr.schemas.training_ledgers import BatchScoreRequest
+from app.modules.hr.schemas.training_ledgers import (
+    BatchDeleteRequest,
+    BatchScoreRequest,
+)
 from app.modules.hr.service import training_ledgers as svc
 from app.modules.hr.service.training import (
     TrainingLedgerPageService,
@@ -79,6 +82,17 @@ async def batch_update_scores(
     """批量更新培训台账中的考核成绩字段（受限用户仅可更新授权范围内记录）。"""
     updated = await svc.batch_update_scores(session, hr_scope, body)
     return success_response(data={"updated": updated}, message=f"已更新 {updated} 条")
+
+
+@router.post("/training-ledgers/batch-delete", summary="批量删除培训台账记录（软删）")
+async def batch_delete_training_ledgers(
+    body: BatchDeleteRequest,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """勾选多条台账记录批量软删（受限用户任一越界整批拒绝）。"""
+    deleted = await svc.batch_delete_training_ledgers(session, hr_scope, body.ids)
+    return success_response(data={"deleted": deleted}, message=f"已删除 {deleted} 条台账记录")
 
 
 @router.get("/training-ledgers/pages", summary="已创建的培训台账页面列表")
