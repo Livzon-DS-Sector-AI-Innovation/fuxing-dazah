@@ -744,6 +744,10 @@ export interface AnnualTrainingPlan {
   year: number
   department: string
   status: string
+  /** 上传人用户 ID（上传/新建链路写入；存量老计划为空） */
+  created_by?: string | null
+  /** 上传人姓名（列表接口反查 identity.users 回填） */
+  uploader_name?: string | null
   created_at?: string
   updated_at?: string
 }

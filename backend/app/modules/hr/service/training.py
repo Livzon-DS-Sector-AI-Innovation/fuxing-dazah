@@ -155,14 +155,20 @@ class AnnualTrainingPlanService:
             raise NotFoundException("年度培训计划", str(plan_id))
         return plan
 
-    async def create_plan(self, data: AnnualTrainingPlanCreate) -> AnnualTrainingPlan:
-        existing = await self.repo.get_by_year_and_department(data.year, data.department)
+    async def create_plan(
+        self, data: AnnualTrainingPlanCreate, *, created_by: UUID | None = None,
+    ) -> AnnualTrainingPlan:
+        """创建计划并落 created_by；查重按「同年度同部门同上传人」——独立计划形态下
+        不同上传人的同名计划共存，重复只在自己名下判（created_by=None 即存量无上传人一类）。"""
+        existing = await self.repo.get_by_year_and_department(
+            data.year, data.department, created_by=created_by,
+        )
         if existing:
             # 提示里带上年度和部门：页面把这句话原样弹给用户，只写「年度培训计划已存在」看不出是哪一份
             raise DuplicateException(
                 f"{data.year}年「{data.department}」的年度培训计划", f"{data.year}年-{data.department}"
             )
-        plan = AnnualTrainingPlan(**data.model_dump())
+        plan = AnnualTrainingPlan(**data.model_dump(), created_by=created_by)
         return await self.repo.create(plan)
 
     async def update_plan(self, plan_id: UUID, data: AnnualTrainingPlanUpdate) -> AnnualTrainingPlan:
@@ -198,6 +204,8 @@ class AnnualTrainingPlanService:
         year: int | None = None,
         department: str | None = None,
         departments: set[str] | None = None,
+        visible_owner_id: UUID | None = None,
+        legacy_departments: set[str] | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[AnnualTrainingPlan], int]:
@@ -205,6 +213,8 @@ class AnnualTrainingPlanService:
             year=year,
             department=department,
             departments=departments,
+            visible_owner_id=visible_owner_id,
+            legacy_departments=legacy_departments,
             page=page,
             page_size=page_size,
         )

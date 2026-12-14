@@ -4,7 +4,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, asc, delete, desc, func, select
+from sqlalchemy import and_, asc, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -147,15 +147,28 @@ class AnnualTrainingPlanRepository:
         )
         return result.scalar_one_or_none()
 
-    async def get_by_year_and_department(self, year: int, department: str) -> AnnualTrainingPlan | None:
+    async def get_by_year_and_department(
+        self, year: int, department: str, *, created_by: UUID | None = None,
+    ) -> AnnualTrainingPlan | None:
+        """按年度+部门+上传人查重：created_by=None 表示存量「无上传人」这一类，不是「不过滤」。
+
+        独立计划形态（2026-12-14）下不同上传人的同名计划共存，重复只在自己名下判。
+        """
+        owner_cond = (
+            AnnualTrainingPlan.created_by.is_(None)
+            if created_by is None
+            else AnnualTrainingPlan.created_by == created_by
+        )
         result = await self.session.execute(
             select(AnnualTrainingPlan).where(
                 AnnualTrainingPlan.year == year,
                 AnnualTrainingPlan.department == department,
+                owner_cond,
                 AnnualTrainingPlan.is_deleted.is_(False),
             )
         )
-        return result.scalar_one_or_none()
+        # first() 而非 scalar_one_or_none：同名计划理论上可能并存多行（并发等），查重取其一即可
+        return result.scalars().first()
 
     async def list_plans(
         self,
@@ -163,6 +176,8 @@ class AnnualTrainingPlanRepository:
         year: int | None = None,
         department: str | None = None,
         departments: set[str] | None = None,
+        visible_owner_id: UUID | None = None,
+        legacy_departments: set[str] | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[AnnualTrainingPlan], int]:
@@ -170,7 +185,18 @@ class AnnualTrainingPlanRepository:
 
         if year is not None:
             stmt = stmt.where(AnnualTrainingPlan.year == year)
-        if departments is not None:
+        if visible_owner_id is not None:
+            # 仅自己可见（2026-12-14）：「厂级」 + 自己上传 + 存量（无上传人）授权部门计划。
+            # legacy_departments 空集合时 in_(set()) 生成恒假条件，fail-closed 不退化
+            stmt = stmt.where(or_(
+                AnnualTrainingPlan.department == "厂级",
+                AnnualTrainingPlan.created_by == visible_owner_id,
+                and_(
+                    AnnualTrainingPlan.created_by.is_(None),
+                    AnnualTrainingPlan.department.in_(legacy_departments or set()),
+                ),
+            ))
+        elif departments is not None:
             # 数据范围：授权部门 + 「厂级」（厂级培训所有部门可见）
             # 空集合必须 fail-closed（in_([]) 生成恒假条件），不能退化为不过滤
             stmt = stmt.where(AnnualTrainingPlan.department.in_(departments))
