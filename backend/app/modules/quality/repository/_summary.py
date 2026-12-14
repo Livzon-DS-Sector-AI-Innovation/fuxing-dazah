@@ -44,6 +44,8 @@ async def get_summary_by_product(
     批次口径：按 (产品, 批号) 去重合并两个数据源——
     ① 检验任务（completed 且全部结果已判定，判定以结果行为准，一手数据优先）；
     ② 液相检验记录（同批多次上传取最新一条的 all_pass）。
+    date_to 为排他上界（created_at < date_to）：纯日期输入由调用方换算成次日 00:00，
+    保证「结束日期选哪天就含哪天全天」。
     """
     batches: dict[tuple[str, str], bool] = {}
 
@@ -57,7 +59,7 @@ async def get_summary_by_product(
     if date_from:
         task_stmt = task_stmt.where(QualityTestTask.created_at >= date_from)
     if date_to:
-        task_stmt = task_stmt.where(QualityTestTask.created_at <= date_to)
+        task_stmt = task_stmt.where(QualityTestTask.created_at < date_to)
     tasks = list((await db.execute(task_stmt)).scalars())
     for t in tasks:
         rows = await list_test_results(db, t.id)
@@ -77,7 +79,7 @@ async def get_summary_by_product(
     if date_from:
         rec_stmt = rec_stmt.where(InspectionRecord.created_at >= date_from)
     if date_to:
-        rec_stmt = rec_stmt.where(InspectionRecord.created_at <= date_to)
+        rec_stmt = rec_stmt.where(InspectionRecord.created_at < date_to)
     record_rows = (await db.execute(rec_stmt)).all()
     record_batches: dict[tuple[str, str], tuple[datetime, bool]] = {}
     for p, b, ap, ct in record_rows:
@@ -101,7 +103,7 @@ async def get_summary_by_product(
     if date_from:
         prog_stmt = prog_stmt.where(QualityTestTask.created_at >= date_from)
     if date_to:
-        prog_stmt = prog_stmt.where(QualityTestTask.created_at <= date_to)
+        prog_stmt = prog_stmt.where(QualityTestTask.created_at < date_to)
     # set[Any]：SQLAlchemy 的 Row 是 Sequence 而非 tuple 子类，无法标注为
     # set[tuple[str, str]]（运行时行为与 set[tuple[str, str]] 完全一致）
     in_progress_batches: set[Any] = set((await db.execute(prog_stmt)).all())

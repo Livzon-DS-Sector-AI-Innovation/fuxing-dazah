@@ -15,6 +15,8 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr.models import SopTrainingEntry
+
 
 def _rand() -> str:
     return uuid4().hex[:8]
@@ -169,3 +171,33 @@ class TestMergedMaterials:
         )
         assert res.status_code == 200, res.text
         assert "问答实操记录表.docx" in _zip_names(res.content)
+
+
+class TestBatchMaterialsSameNameDedup:
+    @pytest.mark.asyncio
+    async def test_preview_counts_same_name_different_number_separately(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """同名不同工号的两个人都计入应到人数（去重键=工号，空工号退化为姓名）。
+
+        业务目标：此前按姓名去重，第二条同名人员被静默吞掉——通知/签到表/评估表
+        少一个人，应到人数与请假排除口径全部失真。空工号无法与有号者判同一人，
+        按不同人保留（宁多勿漏）。
+        """
+        entry = SopTrainingEntry(
+            record_id=None, department="同名测试部",
+            personnel=json.dumps([
+                {"name": "李四", "employee_number": f"SN1{_rand()}"},
+                {"name": "李四", "employee_number": f"SN2{_rand()}"},
+                {"name": "李四", "employee_number": ""},  # 空工号退化为姓名去重
+            ], ensure_ascii=False),
+        )
+        db_session.add(entry)
+        await db_session.flush()
+
+        res = await client.post(
+            "/api/v1/hr/sop-training-entries/materials-preview",
+            json={"ids": [str(entry.id)]},
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["expected_count"] == 3  # 两个有号同名 + 一个空号同名

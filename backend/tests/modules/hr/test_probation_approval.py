@@ -8,6 +8,7 @@ factory 的地方按 _test_session_factory 真实 commit 并自行清理）。
 import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -425,6 +426,22 @@ async def _setup_feishu_review(status: str = "pending") -> tuple[uuid.UUID, uuid
         return r.id, e.id
 
 
+@contextmanager
+def _manager_identity(mapping: dict[str, str] | None = None) -> Iterator[AsyncMock]:
+    """把 姓名→open_id 解析打桩（默认 李经理→ou_dm）：评估意见卡按部门经理校验身份。
+
+    生产实现走飞书通讯录；测试里 ou_dm 即部门经理本人（与 _extend_payload 的提交人一致）。
+    """
+    resolved = {"李经理": "ou_dm", "赵领导": "ou_leader"} if mapping is None else mapping
+
+    async def _fake(name: str) -> str | None:
+        return resolved.get(name)
+
+    with patch.object(probation_service, "_resolve_open_id_by_name", new=_fake):
+        yield _fake
+
+
+
 def _extend_payload(rid: uuid.UUID, form: dict[str, Any]) -> dict[str, Any]:
     """平台卡片分发统一挂 _form_value / _open_id，与 event_handler 的口径一致。"""
     return {"action": probation_approval.CARD_ACTION_EXTEND, "review_id": str(rid),
@@ -440,6 +457,7 @@ async def test_opinion_submit_archives_and_flags_extend() -> None:
         with (
             patch("app.core.database.async_session_factory", _test_session_factory),
             patch.object(probation_approval, "_notify_hr", new=AsyncMock()) as notify,
+            _manager_identity(),
         ):
             r = await probation_approval.handle_extend_submit(_extend_payload(rid, {
                 "conclusion": "extend", "opinion": "还需再观察", "extend_to": new_end,
@@ -468,6 +486,7 @@ async def test_opinion_submit_agree_leaves_flow_untouched() -> None:
         with (
             patch("app.core.database.async_session_factory", _test_session_factory),
             patch.object(probation_approval, "_notify_hr", new=AsyncMock()) as notify,
+            _manager_identity(),
         ):
             r = await probation_approval.handle_extend_submit(_extend_payload(rid, {
                 "conclusion": "agree", "opinion": "表现良好",
@@ -490,7 +509,10 @@ async def test_opinion_submit_rejects_extend_without_date() -> None:
     """建议延长但没填日期：拒绝提交，什么都不落库。"""
     rid, eid = await _setup_feishu_review()
     try:
-        with patch("app.core.database.async_session_factory", _test_session_factory):
+        with (
+            patch("app.core.database.async_session_factory", _test_session_factory),
+            _manager_identity(),
+        ):
             r = await probation_approval.handle_extend_submit(_extend_payload(rid, {
                 "conclusion": "extend", "opinion": "再观察",
             }), "u")
@@ -518,6 +540,7 @@ async def test_legacy_extend_card_still_records_suggestion() -> None:
         with (
             patch("app.core.database.async_session_factory", _test_session_factory),
             patch.object(probation_approval, "_notify_hr", new=AsyncMock()),
+            _manager_identity(),
         ):
             r = await probation_approval.handle_extend_submit({
                 "action": probation_approval.CARD_ACTION_EXTEND, "review_id": str(rid),
@@ -591,3 +614,35 @@ def test_feishu_instance_url() -> None:
     url = probation_approval.feishu_instance_url("INST-X")
     assert url is not None
     assert "INST-X" in url
+
+
+@pytest.mark.asyncio
+async def test_opinion_submit_rejects_forwarded_card_stranger() -> None:
+    """评估意见卡被转发给他人后提交：身份对不上部门经理必须拒绝，什么都不落库。
+
+    业务目标：此前 handle_extend_submit 完全不校验提交人，任何拿到卡片的人
+    都能以部门经理名义归档「同意转正/建议延长」，进而影响 HR 的办结处理。
+    """
+    rid, eid = await _setup_feishu_review()
+    try:
+        with (
+            patch("app.core.database.async_session_factory", _test_session_factory),
+            patch.object(probation_approval, "_notify_hr", new=AsyncMock()) as notify,
+            _manager_identity(),
+        ):
+            r = await probation_approval.handle_extend_submit({
+                "action": probation_approval.CARD_ACTION_EXTEND, "review_id": str(rid),
+                "_open_id": "ou_stranger", "_form_value": {
+                    "conclusion": "agree", "opinion": "我是被转发的人",
+                },
+            }, "u")
+            assert r is not None
+            assert r["toast"]["type"] == "error"
+            assert "部门经理" in r["toast"]["content"]
+            notify.assert_not_awaited()
+        async with _test_session_factory() as s:
+            row = await s.get(ProbationReview, rid)
+            assert row is not None
+            assert row.manager_opinion is None and row.manager_conclusion is None
+    finally:
+        await _cleanup_case(rid, eid)

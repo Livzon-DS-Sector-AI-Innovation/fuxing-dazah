@@ -91,19 +91,21 @@ def extract_peak_table(markdown: str) -> list[dict[str, Any]]:
                 if not seq:
                     continue
                 name = f"峰{seq}"
-            # 原始面积列优先（不含 %）；全部面积列都是 %面积时才取第一个
+            # 原始面积列优先（不含 %）；全部面积列都是 %面积时才取第一个。
+            # 面积先去千分位逗号再取数：VLM 输出常见 "7,269,604"，不去逗号
+            # 正则只会咬到开头的 7，峰面积差六个数量级（保留时间列同理）
             cols = [c for c in area_cols if "%" not in header[c]] or area_cols or [len(row) - 1]
             area: float | None = None
             for c in cols:
                 if c >= len(row):
                     continue
-                m = re.search(r"-?\d+(?:\.\d+)?", str(row[c]))
+                m = re.search(r"-?\d+(?:\.\d+)?", str(row[c]).replace(",", ""))
                 if m:
                     area = round(float(m.group(0)), 2)
                     break
             rt: float | None = None
             if rt_col is not None and rt_col < len(row):
-                m = re.search(r"-?\d+(?:\.\d+)?", str(row[rt_col]))
+                m = re.search(r"-?\d+(?:\.\d+)?", str(row[rt_col]).replace(",", ""))
                 if m:
                     rt = round(float(m.group(0)), 3)
             peaks.append({"name": name, "area": area, "rt": rt})

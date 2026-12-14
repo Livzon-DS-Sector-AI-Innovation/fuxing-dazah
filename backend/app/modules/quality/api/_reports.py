@@ -451,14 +451,16 @@ def _find_parsed_value(raw_data: dict[str, Any], item_name: str) -> float | None
             v = c.get("report_value")
             return float(v) if v is not None else None
     report = raw_data.get("report") or raw_data
+    # 旧解析器（万古霉素）存的是小数形式（0.956 = 95.6%），填报侧入库时已 ×100；
+    # 此处不乘会导致一致性检查把每一行都报「解析值与填报值不一致」
     for field in ("vancomycin_b", "total_impurities"):
         v = report.get(field)
         if isinstance(v, dict) and norm(str(v.get("name", ""))) == target:
             rv = v.get("rounded_first")
-            return float(rv) if rv is not None else None
+            return float(rv) * 100 if rv is not None else None
     for imp in report.get("impurity_results") or []:
         if isinstance(imp, dict) and norm(str(imp.get("name", ""))) == target:
             rv = imp.get("second_percent") or imp.get("first_percent")
-            return float(rv) if rv is not None else None
+            return float(rv) * 100 if rv is not None else None
     return None
 

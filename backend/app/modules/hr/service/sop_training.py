@@ -1054,10 +1054,14 @@ async def preview_batch_materials(
     for row in rows:
         _ensure_entry_in_scope(hr_scope, row)
     names: list[str] = []
+    seen: set[str] = set()
     for e in rows:
         for p in _json_loads(e.personnel) or []:
             nm = str(p.get("name", "")).strip()
-            if nm and nm not in names:
+            # 去重键用工号（空工号退化为姓名），与导出同口径，防同名被吞
+            key = str(p.get("employee_number", "")).strip() or f"#{nm}"
+            if nm and key not in seen:
+                seen.add(key)
                 names.append(nm)
     dept = str(rows[0].department or "").strip()
     sick, maternity = await _query_leave_counts(session, dept) if dept else (0, 0)
@@ -1110,6 +1114,7 @@ async def batch_generate_materials(
     file_nos: list[str] = []
     names: list[str] = []
     emp_nos: list[str] = []
+    _seen_keys: set[str] = set()
     for e in rows:
         rec = record_map.get(e.record_id or "")
         # 既有隐患（保持原行为，未修）：SopTrainingEntry 没有 file_name 列 —— 关联记录缺失
@@ -1127,7 +1132,11 @@ async def batch_generate_materials(
         for p in personnel:
             nm = str(p.get("name", "")).strip()
             no = str(p.get("employee_number", "")).strip()
-            if nm and nm not in names:
+            # 去重键用工号（空工号退化为姓名）：同名不同人会各自保留，
+            # 此前按姓名去重会把第二个人静默丢掉（应到人数、请假排除全错）
+            key = no or f"#{nm}"
+            if nm and key not in _seen_keys:
+                _seen_keys.add(key)
                 names.append(nm)
                 emp_nos.append(no)
 

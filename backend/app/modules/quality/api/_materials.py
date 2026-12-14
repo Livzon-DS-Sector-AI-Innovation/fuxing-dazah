@@ -762,6 +762,8 @@ async def import_dict_endpoint(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="文件为空")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="文件超过 10MB")
     result = await material_container_service.import_dict_rows(db, content)
     return success_response(
         data=result,
@@ -778,6 +780,8 @@ async def import_containers_endpoint(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="文件为空")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="文件超过 10MB")
     result = await material_container_service.import_container_rows(db, content)
     return success_response(
         data=result,
@@ -1269,6 +1273,8 @@ async def import_inspection_plans_endpoint(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="文件为空")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="文件超过 10MB")
     import io as _io
 
     import openpyxl

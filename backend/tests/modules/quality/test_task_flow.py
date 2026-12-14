@@ -423,3 +423,26 @@ async def test_calc_form_unmatched_and_status_guard(db_session: AsyncSession) ->
     await db_session.flush()
     with pytest.raises(AppException):
         await TestTaskService.submit_calc_form(db_session, task, None, None, [("水分", 1.0)])
+
+
+async def test_calc_form_verdict_flips_record_all_pass(db_session: AsyncSession) -> None:
+    """在线计算表提交后，检验记录 all_pass 必须按任务行判定回写。
+
+    业务目标：汇总合格率与批次详情「总体判定」以 InspectionRecord.all_pass 为准；
+    此前 calc-fill 与旧解析创建记录恒 True，超限批次被统计成合格。
+    """
+    from app.modules.quality.repository import get_inspection_by_batch
+    from app.modules.quality.service import TestTaskService
+
+    doc = await _make_doc(db_session, "HAF")
+    task, _rows = await _make_task_with_rows(db_session, doc)  # 水分 ≤3.0% auto 行
+    await TestTaskService.submit_calc_form(db_session, task, None, None, [("水分", 3.5)])
+    rec = await get_inspection_by_batch(db_session, task.product_name, task.batch_number)
+    assert rec is not None and rec.all_pass is False
+
+    # 合格值（另建任务）保持 True；manual 行无判定不参与口径
+    doc2 = await _make_doc(db_session, "HAF")
+    task2, _rows2 = await _make_task_with_rows(db_session, doc2)
+    await TestTaskService.submit_calc_form(db_session, task2, None, None, [("水分", 2.0)])
+    rec2 = await get_inspection_by_batch(db_session, task2.product_name, task2.batch_number)
+    assert rec2 is not None and rec2.all_pass is True

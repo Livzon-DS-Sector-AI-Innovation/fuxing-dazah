@@ -136,7 +136,9 @@ def compute_external_std(cfg: dict[str, Any], inputs: dict[str, Any]) -> dict[st
         std_present = [a for a in std_areas if a is not None]
         std_avg = sum(std_present) / len(std_present) if std_present else None
         std_rsd = _rsd(std_present)
-        std_vol = _num(inputs.get(f"{key}_std_vol")) or 1.0
+        # purity 缺省 1 是文档口径；std_vol 漏填按缺数据处理（此前 or 1.0 会把
+        # 真实体积 10ml 静默换成 1，ppm 直接大一个体积倍数且无任何标记）
+        std_vol = _num(inputs.get(f"{key}_std_vol"))
         purity = _num(inputs.get(f"{key}_std_purity")) or 1.0
         ppm_vals: list[float | None] = []
         for i in range(1, samples + 1):

@@ -451,8 +451,14 @@ async def handle_review_submit(payload: dict[str, Any], user_id: str) -> dict[st
         )).scalar_one_or_none()
         if review is None or review.status not in ACTIVE_STATUSES:
             return toast("error", "该评估任务不存在或已结束")
+        # 身份校验 fail-closed：卡片可被转发，审批人 open_id 缺失时放行会让
+        # 任何拿到卡片的人以审批人名义写入结论（此前缺 open_id 时校验被整个跳过）
         _, expected_open_id = _current_approver(review)
-        if open_id and expected_open_id and open_id != expected_open_id:
+        if not open_id:
+            return toast("error", "卡片数据缺失，无法确认提交人身份")
+        if not expected_open_id:
+            return toast("error", "本环节审批人未绑定飞书账号，请联系人事在转正面板处理")
+        if open_id != expected_open_id:
             return toast("error", "请使用收到本环节卡片的飞书账号提交")
 
         employee = (await session.execute(
@@ -804,6 +810,7 @@ async def cancel_review(session: AsyncSession, review_id: UUID, operator: str) -
 
 async def list_safety_exams(
     session: AsyncSession, employee_id: UUID | None = None,
+    hr_scope: "HrAccessContext | None" = None,
 ) -> list[dict[str, Any]]:
     stmt = (
         select(ProbationSafetyExam, Employee)
@@ -813,6 +820,12 @@ async def list_safety_exams(
     )
     if employee_id:
         stmt = stmt.where(ProbationSafetyExam.employee_id == employee_id)
+    # 数据范围与转正评估列表同口径（按员工部门过滤），防跨部门看到考试成绩
+    if hr_scope is not None and not hr_scope.is_unrestricted:
+        if hr_scope.data_scope == "self_only":
+            stmt = stmt.where(Employee.employee_number == hr_scope.employee_number)
+        else:
+            stmt = hr_scope.apply_list_scope(stmt, Employee)
     rows = (await session.execute(stmt)).all()
     return [{
         "id": str(x.id),

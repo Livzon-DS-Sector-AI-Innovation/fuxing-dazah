@@ -190,14 +190,17 @@ async def resolve_lecturers(
 async def load_plan_item(
     session: AsyncSession, plan_item_id: str | None
 ) -> AnnualTrainingPlanItem | None:
-    """批次关联的年度计划明细；没关联或明细已删除时为 None。"""
+    """批次关联的年度计划明细；没关联时为 None。
+
+    不筛 is_deleted：批量编辑计划会软删旧明细并新建（新 UUID），已开批次
+    引用的旧行虽被软删仍要可读——批次保持开班时点的计划值（培训师/方式等）。
+    """
     if not plan_item_id:
         return None
     return (
         await session.execute(
             select(AnnualTrainingPlanItem).where(
                 AnnualTrainingPlanItem.id == plan_item_id,
-                AnnualTrainingPlanItem.is_deleted == False,  # noqa: E712
             )
         )
     ).scalar_one_or_none()

@@ -199,6 +199,15 @@ async def entry_preview(
     db: AsyncSession = Depends(get_db),
     ctx: HrAccessContext = Depends(require_hr_access("hr:contract:read")),
 ) -> JSONResponse:
+    # 预推返回目标员工的司龄/合同份数：与详情路由同口径校验数据范围
+    from app.modules.hr.labor_contract import repository as lc_repo
+
+    employee = await lc_repo.get_employee(db, employee_number)
+    if employee is None:
+        from app.core.exceptions import NotFoundException
+
+        raise NotFoundException("员工档案", f"工号 {employee_number}")
+    ctx.ensure_can_access_employee(employee)
     return success_response(data=await service.preview_entry(
         db, employee_number=employee_number, start_date=start_date,
     ))
@@ -210,6 +219,15 @@ async def create_contract(
     db: AsyncSession = Depends(get_db),
     ctx: HrAccessContext = Depends(require_hr_access("hr:contract:manage")),
 ) -> JSONResponse:
+    # 目标员工须在数据范围内（与更新/删除同口径，防跨部门代录合同）
+    from app.modules.hr.labor_contract import repository as lc_repo
+
+    employee = await lc_repo.get_employee(db, payload.employee_number)
+    if employee is None:
+        from app.core.exceptions import NotFoundException
+
+        raise NotFoundException("员工档案", f"工号 {payload.employee_number}")
+    ctx.ensure_can_access_employee(employee)
     contract = await service.create_contract(
         db,
         employee_number=payload.employee_number,

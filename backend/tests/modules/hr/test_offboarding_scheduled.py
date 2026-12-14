@@ -38,6 +38,21 @@ FEISHU_DEFINITION = {
 
 
 @pytest.fixture(autouse=True)
+def _rollback_only_session(monkeypatch: pytest.MonkeyPatch, db_session: AsyncSession) -> None:
+    """提醒任务 mark_ran 在自管会话里会 commit；测试借出的是回滚式会话。
+
+    把 commit 换成 flush：KV 在事务内可见（同测二连跑能验证守卫），又不把测试数据提交进共享库。
+    """
+    from unittest.mock import AsyncMock
+
+    async def _flush() -> None:
+        await db_session.flush()
+
+    monkeypatch.setattr(db_session, "commit", AsyncMock(side_effect=_flush))
+
+
+
+@pytest.fixture(autouse=True)
 def sent_cards(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     """拦截全部外呼：卡片发送记下（接收人, 卡片）；姓名解析打桩；审批实例接口默认禁止。"""
     sent: list[tuple[str, dict[str, Any]]] = []
@@ -378,3 +393,47 @@ async def test_department_manager_open_ids_resolves_and_skips_unresolved(db_sess
     assert open_ids == {"ou_manager_a", "ou_manager_b"}
 
     assert await ob_scheduled._department_manager_open_ids(db_session, set()) == set()
+
+
+async def test_reminders_run_once_a_day_across_restart(
+    db_session: AsyncSession, sent_cards: list[tuple[str, dict[str, Any]]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """时限提醒与清退催办同一天第二轮（服务重启后的调度器补跑）不重发。
+
+    业务目标：FIXED_TIME 的 last_run 是进程内存，白天发版重启后任务会立即补跑；
+    此前没有当日 KV 守卫，HR 与部门负责人每次发版都再收一轮重复卡片。
+    """
+    employee = await _due_employee(db_session, days_ahead=10)  # 超期：第一轮就会发卡
+    db_session.add(HrDepartment(
+        name=employee.department, code=_rand("DEPT"), department_manager_name="负责人乙",
+    ))
+    case = await _make_case(
+        db_session, employee, status=OffboardingCase.STATUS_APPROVING,
+        offboarding_date=date.today() + timedelta(days=1),  # 距离职日 ≤2 天：清退催办命中
+    )
+    await _configure(db_session, "offboarding_lead")
+    await _configure(db_session, "offboarding_clearance_due")
+    _only_own_employees(monkeypatch, {employee.employee_number})
+    _borrow_test_session(monkeypatch, db_session)
+
+    await ob_scheduled.run_lead_reminder()
+    await ob_scheduled.run_clearance_due_reminder()
+    first_round = len(sent_cards)
+    assert first_round >= 2  # 时限提醒 + 催办各至少一张
+
+    await ob_scheduled.run_lead_reminder()  # 重启补跑场景：同日第二轮
+    await ob_scheduled.run_clearance_due_reminder()
+    assert len(sent_cards) == first_round  # 一张都不重发
+
+    from sqlalchemy import select as _select
+
+    values = dict((await db_session.execute(
+        _select(SystemSetting.key, SystemSetting.value).where(
+            SystemSetting.key.in_([
+                "hr_reminder.offboarding_lead.last_run_on",
+                "hr_reminder.offboarding_clearance_due.last_run_on",
+            ])
+        )
+    )).all())
+    assert set(values.values()) == {date.today().isoformat()}
+    assert case.case_no  # sanity：用例数据就位

@@ -306,3 +306,41 @@ async def test_api_delete_training_ledger(client: AsyncClient) -> None:
     await client.delete(f"/api/v1/hr/training-ledgers/{record_id}")
     resp2 = await client.get(f"/api/v1/hr/training-ledgers/{record_id}")
     assert resp2.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_list_scope_matches_actual_department(
+    db_session: AsyncSession, test_user: object,
+) -> None:
+    """受限列表口径：体现部门 OR 实际部门 任一命中即可见（与写入口径一致）。
+
+    业务目标：写入口径接受「体现部门=装配车间、实际部门=安环部」的安环部
+    受限用户；此前列表只按体现部门过滤，该用户刚写入的台账行永远不可见。
+    """
+    from sqlalchemy import select
+
+    from app.modules.hr.models import TrainingRosterProfile
+    from tests.modules.hr.support import scoped_override
+
+    scope = await scoped_override(
+        test_user, frozenset({"安环部scope测试"}),
+    )()
+
+    def _mk(number: str, dept: str, actual: str | None) -> TrainingRosterProfile:
+        return TrainingRosterProfile(
+            employee_number=number, name=f"scope{number}",
+            department=dept, actual_department=actual, position="操作工",
+        )
+
+    db_session.add_all([
+        _mk(_rand("S1"), "装配车间scope测试", "安环部scope测试"),  # 实际部门命中
+        _mk(_rand("S2"), "安环部scope测试", None),                 # 体现部门命中
+        _mk(_rand("S3"), "装配车间scope测试", "生产部scope测试"),   # 都不命中
+    ])
+    await db_session.flush()
+
+    stmt = scope.apply_list_scope(select(TrainingRosterProfile), TrainingRosterProfile)
+    rows = (await db_session.execute(stmt)).scalars().all()
+    assert len(rows) == 2
+    assert any(r.actual_department == "安环部scope测试" for r in rows)
+    assert all(r.department != "装配车间scope测试" or r.actual_department == "安环部scope测试" for r in rows)

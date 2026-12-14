@@ -71,3 +71,28 @@ async def test_attachment_delete_requires_auth(client: AsyncClient) -> None:
         "00000000-0000-0000-0000-000000000000"
     )
     assert res.status_code == 401
+
+
+async def test_summary_date_to_includes_whole_end_day(db_session: AsyncSession) -> None:
+    """结束日期过滤必须含当天全天（排他上界，次日 00:00 前）。
+
+    业务目标：历史汇总选 date_to=2026-01-05 时当天创建的批次要计入、
+    次日的批次不计入；此前 ``<= 当天00:00`` 把结束日整天数据静默丢掉。
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.modules.quality.service.helpers import date_end_exclusive
+
+    tz = ZoneInfo("Asia/Shanghai")
+    product = f"汇总测试{uuid.uuid4().hex[:4]}"
+    t_end_day = await _make_task(db_session, product, _rand_batch(), "completed", filled=True)
+    t_end_day.created_at = datetime(2026, 1, 5, 14, 30, tzinfo=tz)
+    t_next_day = await _make_task(db_session, product, _rand_batch(), "completed", filled=True)
+    t_next_day.created_at = datetime(2026, 1, 6, 9, 0, tzinfo=tz)
+    await db_session.flush()
+
+    upper = date_end_exclusive("2026-01-05")
+    assert upper == datetime(2026, 1, 6, 0, 0, 0)  # 纯日期 → 次日 00:00（会话时区解释）
+    s = await get_summary_by_product(db_session, product_name=product, date_to=upper)
+    assert s["total"] == 1  # 只含 1/5 当天那批，1/6 的不计入

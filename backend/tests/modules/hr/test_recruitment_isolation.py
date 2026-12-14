@@ -211,3 +211,41 @@ async def test_push_review_records_real_pusher(
         select(CandidateReview).where(CandidateReview.candidate_id == c.id)
     )).scalar_one()
     assert rv.pushed_by == test_user.name
+
+
+async def test_candidate_mutations_blocked_outside_scope(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """越界候选人的改/删/状态流转/日志/审核记录/入职任务全部 403。
+
+    业务目标：此前只有详情与简历预览做范围校验，改/删/流转等写操作可
+    跨部门触达任意候选人 ID（含手机号邮箱等 PII 的状态日志与审核记录读取）。
+    """
+    dept_a, dept_b = _rand("隔离部门A"), _rand("隔离部门B")
+    jd_b = _mk_jd(db_session, dept_b)
+    c_b = _mk_candidate(db_session, jd_b, status="待筛选")
+    await db_session.flush()
+    use_scope(app, test_user, departments=frozenset({dept_a}))
+
+    put = await client.put(
+        f"/api/v1/hr/candidates/{c_b.id}", json={"phone": "13800000000"},
+    )
+    assert put.status_code == 403, put.text
+
+    deleted = await client.delete(f"/api/v1/hr/candidates/{c_b.id}")
+    assert deleted.status_code == 403
+
+    status_flip = await client.put(
+        f"/api/v1/hr/candidates/{c_b.id}/status",
+        json={"status": "初试通过", "remark": "越界流转"},
+    )
+    assert status_flip.status_code == 403
+
+    logs = await client.get(f"/api/v1/hr/candidates/{c_b.id}/status-logs")
+    assert logs.status_code == 403
+
+    reviews = await client.get(f"/api/v1/hr/candidates/{c_b.id}/reviews")
+    assert reviews.status_code == 403
+
+    tasks = await client.get(f"/api/v1/hr/candidates/{c_b.id}/onboarding-tasks")
+    assert tasks.status_code == 403

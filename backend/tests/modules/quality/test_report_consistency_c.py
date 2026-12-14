@@ -157,3 +157,28 @@ async def test_consistency_c1_skip_when_config_gone(db_session: AsyncSession) ->
     d = await _consistency(db_session, report.id)
     assert d["calc_mismatches"] == []  # 配置已删：复算跳过，不误报
     assert d["peak_area_mismatches"] == []  # 峰面积全部吻合
+
+
+def test_find_parsed_value_legacy_fractions_scaled_to_percent() -> None:
+    """旧解析 raw_data 的小数值（0.956 = 95.6%）取值时必须 ×100 对齐填报口径。
+
+    业务目标：一致性检查 A 拿解析值对比 result_value（入库时已 ×100）；
+    此前不乘会把旧解析的每一行都误报「解析值与填报值不一致」，真错反而被淹没。
+    """
+    from app.modules.quality.api._reports import _find_parsed_value
+
+    raw = {
+        "report": {
+            "vancomycin_b": {"name": "万古霉素B", "rounded_first": 0.9563},
+            "total_impurities": {"name": "总杂质", "rounded_first": 0.021},
+            "impurity_results": [
+                {"name": "杂质F", "first_percent": 0.0031, "second_percent": None},
+            ],
+        },
+    }
+    assert abs(_find_parsed_value(raw, "万古霉素B") - 95.63) < 1e-9
+    assert abs(_find_parsed_value(raw, "总杂质") - 2.1) < 1e-9
+    assert abs(_find_parsed_value(raw, "杂质F") - 0.31) < 1e-9
+    # 通用解析 components 本就是百分数，不走 ×100 分支
+    raw_generic = {"components": [{"name": "水分", "report_value": 2.5}]}
+    assert _find_parsed_value(raw_generic, "水分") == 2.5

@@ -4,13 +4,36 @@ from pathlib import Path
 
 import pytest
 
+
+def _setup_template_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """自建最小模板目录（不依赖本机 报告模板/ 真实文件），返回模板绝对路径。
+
+    _common 与 storage 两处模块级 REPORT_TEMPLATE_DIR 都要换，否则
+    ensure_template_local 仍按原目录解析。
+    """
+    from docx import Document
+
+    import app.modules.quality.api._common as common
+    import app.modules.quality.storage as storage
+
+    template = tmp_path / "3205.docx"
+    doc = Document()
+    doc.add_paragraph("批号 {{批号}} 流水号 {{流水号}} 水分 {{水分}}")
+    doc.save(str(template))
+    monkeypatch.setattr(common, "REPORT_TEMPLATE_DIR", tmp_path)
+    monkeypatch.setattr(storage, "REPORT_TEMPLATE_DIR", tmp_path)
+    return template
+
+
 # ── _render_cao_file：模板填充落盘 ──
 
 
-def test_render_coa_file_fills_placeholders() -> None:
+def test_render_coa_file_fills_placeholders(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
     from app.modules.quality.api._common import _render_cao_file
-    from app.modules.quality.storage import REPORT_TEMPLATE_DIR
 
+    template = _setup_template_dir(monkeypatch, tmp_path)
     fill_data = {
         "批号": "HAFTEST001",
         "产品名称": "测试产品",
@@ -19,7 +42,7 @@ def test_render_coa_file_fills_placeholders() -> None:
         "水分_判定": "合格",
     }
     output_path, output_filename, content = _render_cao_file(
-        REPORT_TEMPLATE_DIR / "3205.docx",
+        template,
         fill_data,
         "测试产品",
         "HAFTEST001",
@@ -27,6 +50,7 @@ def test_render_coa_file_fills_placeholders() -> None:
     try:
         assert output_path.exists()
         assert output_filename.startswith("COA-测试产品-HAFTEST001")
+        assert output_path.parent == tmp_path / "_generated"  # 必须落在 _generated 内
         assert content  # 文件非空
         # 流水号应已填充进文档（docx 内部是 zip，直接读段落验证）
         from docx import Document
@@ -38,17 +62,43 @@ def test_render_coa_file_fills_placeholders() -> None:
         output_path.unlink(missing_ok=True)
 
 
-def test_render_coa_file_unique_filename_with_serial() -> None:
-    from app.modules.quality.api._common import _render_cao_file
-    from app.modules.quality.storage import REPORT_TEMPLATE_DIR
+def test_render_coa_file_sanitizes_product_name_in_filename(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """产品名里的路径分隔符必须消毒：输出只能落在 _generated 目录内。
 
+    业务目标：产品名来自用户填写的报告数据，带 ../ 时此前会写到
+    _generated 之外（批号/流水号早已消毒，产品名漏了）。
+    """
+    from app.modules.quality.api._common import _render_cao_file
+
+    template = _setup_template_dir(monkeypatch, tmp_path)
+    output_path, output_filename, _ = _render_cao_file(
+        template,
+        {"批号": "HAFTEST003", "流水号": "26092304"},
+        "../逃逸产品",
+        "HAFTEST003",
+    )
+    try:
+        assert "/" not in output_filename
+        assert output_path.parent == tmp_path / "_generated"
+    finally:
+        output_path.unlink(missing_ok=True)
+
+
+def test_render_coa_file_unique_filename_with_serial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from app.modules.quality.api._common import _render_cao_file
+
+    template = _setup_template_dir(monkeypatch, tmp_path)
     p1, f1, _ = _render_cao_file(
-        REPORT_TEMPLATE_DIR / "3205.docx",
+        template,
         {"批号": "HAFTEST002", "流水号": "26092302"},
         "测试产品", "HAFTEST002",
     )
     p2, f2, _ = _render_cao_file(
-        REPORT_TEMPLATE_DIR / "3205.docx",
+        template,
         {"批号": "HAFTEST002", "流水号": "26092303"},
         "测试产品", "HAFTEST002",
     )
