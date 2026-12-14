@@ -1,0 +1,130 @@
+'use client'
+
+// 登记过时编号弹窗：粘贴或逐行填写文件编号 → 登记的同时从 SOP 目录和所有岗位上剔除。
+// 提交后不直接关：留在弹窗里把结果说清楚（登记了几个、几个本来就在库里、几个目录里没找到）。
+// 调用方每打开一次换一个 key，输入内容和结果不会带到下一次。
+
+import { useState } from 'react'
+import { App, Button, Input, Modal } from 'antd'
+import { addSopObsolete } from '@/actions/hr'
+import type { SopObsoleteAddResult } from '@/types/hr/sopDirectory'
+import { splitNumbers } from './helpers'
+import styles from './sopDirectory.module.css'
+
+interface Props {
+  open: boolean
+  onClose: () => void
+  onAdded: () => void
+}
+
+function NumberList({ title, numbers }: { title: string; numbers: string[] }) {
+  if (numbers.length === 0) return null
+  return (
+    <div>
+      <p className={styles.sectionTitle}>{title}（{numbers.length}）</p>
+      <ul className={`${styles.cellNum} m-0 pl-5`}>
+        {numbers.slice(0, 100).map((number) => <li key={number}>{number}</li>)}
+      </ul>
+      {numbers.length > 100 && <p className={styles.hint}>其余 {numbers.length - 100} 个未列出</p>}
+    </div>
+  )
+}
+
+export default function ObsoleteAddModal({ open, onClose, onAdded }: Props) {
+  const { message } = App.useApp()
+  const [text, setText] = useState('')
+  const [reason, setReason] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [result, setResult] = useState<SopObsoleteAddResult | null>(null)
+
+  const handleAdd = async () => {
+    const numbers = splitNumbers(text)
+    if (numbers.length === 0) {
+      message.warning('请先填写文件编号')
+      return
+    }
+    setSubmitting(true)
+    const res = await addSopObsolete(numbers, reason.trim())
+    setSubmitting(false)
+    if (!res.ok) {
+      message.error(res.error)
+      return
+    }
+    setResult(res.data)
+    if (res.data.registered > 0) onAdded()
+  }
+
+  const handleClose = () => {
+    setResult(null)
+    onClose()
+  }
+
+  return (
+    <Modal
+      open={open}
+      title="登记过时编号"
+      width={620}
+      onCancel={handleClose}
+      destroyOnHidden
+      footer={result ? (
+        <Button type="primary" onClick={handleClose}>完成</Button>
+      ) : (
+        <>
+          <Button onClick={onClose}>取消</Button>
+          <Button type="primary" danger loading={submitting} onClick={() => { void handleAdd() }}>
+            登记并剔除
+          </Button>
+        </>
+      )}
+    >
+      {result ? (
+        <div className="flex flex-col gap-3">
+          <p className={styles.summary}>
+            {result.registered > 0
+              ? `已登记 ${result.registered} 个过时编号，从 SOP 目录剔除 ${result.documents.length} 份文件、涉及岗位关联 ${result.items.length} 处。`
+              : '没有新登记的编号。'}
+          </p>
+          <NumberList title="此前已在过时文件库里" numbers={result.already_obsolete} />
+          <NumberList
+            title="目录里没找到、照样登记（之后上传遇到照样剔除）"
+            numbers={result.not_in_directory}
+          />
+          {result.errors.length > 0 && (
+            <div>
+              <p className={styles.sectionTitle}>认不出的写法（{result.errors.length}）</p>
+              <ul className={`${styles.hint} m-0 pl-5`}>
+                {result.errors.map((error) => <li key={error}>{error}</li>)}
+              </ul>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <div>
+            <p className={styles.hint}>
+              每行一个文件编号，也可以用逗号、空格分隔；可以带版本号（如 SOP.06.4701.003），按去掉版本号的编号登记。
+            </p>
+            <Input.TextArea
+              aria-label="文件编号"
+              rows={6}
+              value={text}
+              placeholder={'SOP.06.4701.003\nREC.06.4701.002'}
+              onChange={(e) => setText(e.target.value)}
+            />
+          </div>
+          <Input
+            aria-label="过时说明"
+            placeholder="过时说明（选填，如：工艺作废、被新版替代）"
+            maxLength={256}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <p className={styles.hint}>
+            登记后，这些编号的文件会立刻从 SOP 目录和所有岗位上移除；之后上传的目录里再出现它们也会被剔除。
+            登记错了可以在列表里「移出并恢复」。
+          </p>
+        </div>
+      )}
+    </Modal>
+  )
+}

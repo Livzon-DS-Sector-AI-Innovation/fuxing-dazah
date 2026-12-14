@@ -40,6 +40,7 @@ from app.modules.hr.api.recruitment_position_info import (
     router as recruitment_position_info_router,
 )
 from app.modules.hr.api.resume_screening import router as resume_screening_router
+from app.modules.hr.api.sop_directory import router as sop_directory_router
 from app.modules.hr.api.sop_training import router as sop_training_router
 from app.modules.hr.api.system_settings import router as system_settings_router
 from app.modules.hr.api.training_assessment_exports import (
@@ -115,4 +116,5 @@ router.include_router(qa_assessments_router)
 router.include_router(training_assessment_exports_router)
 router.include_router(annual_training_plans_router)
 router.include_router(training_resources_router)
+router.include_router(sop_directory_router)
 router.include_router(exam_papers_router)

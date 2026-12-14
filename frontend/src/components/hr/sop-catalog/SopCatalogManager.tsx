@@ -79,7 +79,15 @@ function NavButton({ item, active, onClick }: { item: NavItem; active: boolean; 
   )
 }
 
-export default function SopCatalogManager() {
+interface SopCatalogManagerProps {
+  /** 页头标题，默认「SOP目录」；旧版入口（/hr/training/sop-catalog/legacy）传「SOP目录（旧版）」 */
+  title?: string
+  description?: string
+  /** 页头下面的一块提示（旧版入口用它说明与重制后的 SOP目录的关系） */
+  notice?: ReactNode
+}
+
+export default function SopCatalogManager({ title, description, notice }: SopCatalogManagerProps = {}) {
   const { message, modal } = App.useApp()
   const canManage = useHasPermission('hr:training:manage')
 
@@ -420,8 +428,8 @@ export default function SopCatalogManager() {
   return (
     <div className="flex min-h-0 flex-col gap-4 xl:h-full">
       <PageHeader
-        title="SOP目录"
-        description="维护各部门、各岗位需要培训的 SOP 文件；新员工入职培训的培训内容从这里取"
+        title={title ?? 'SOP目录'}
+        description={description ?? '维护各部门、各岗位需要培训的 SOP 文件；新员工入职培训的培训内容从这里取'}
         actions={
           <>
             {canManage && (
@@ -436,6 +444,7 @@ export default function SopCatalogManager() {
           </>
         }
       />
+      {notice}
 
       <div className="grid grid-cols-1 overflow-hidden rounded-[var(--rounded-lg)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] xl:min-h-0 xl:flex-1 xl:grid-cols-[240px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">
         {/* 左栏：部门导航。窄屏不显示，改用右栏顶部的部门下拉 */}
