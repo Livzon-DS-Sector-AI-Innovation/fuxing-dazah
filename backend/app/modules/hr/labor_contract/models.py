@@ -66,6 +66,14 @@ class LaborContract(BaseModel):
         ORIGIN_MIGRATION: "离职台账建档",
     }
 
+    # ─── 台账来源（虚拟合并行的来源标识，不是数据库字段）───
+    SOURCE_CONTRACT = "contract"
+    SOURCE_EMPLOYEE_ARCHIVE = "employee_archive"
+    SOURCE_LABELS = {
+        SOURCE_CONTRACT: "电子合同",
+        SOURCE_EMPLOYEE_ARCHIVE: "员工档案合同期",
+    }
+
     # ─── 员工快照（录入时固化，员工异动不回写历史合同行）───
     employee_number: Mapped[str] = mapped_column(
         String(32), nullable=False, comment="工号"

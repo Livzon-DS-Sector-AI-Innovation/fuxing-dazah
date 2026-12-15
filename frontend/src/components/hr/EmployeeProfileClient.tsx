@@ -11,7 +11,7 @@
 
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { App, Button, Space, Tabs } from 'antd'
+import { App, Button, Tabs } from 'antd'
 import { DownloadOutlined, FormOutlined, SyncOutlined, TeamOutlined } from '@ant-design/icons'
 import type { Department, Employee, EmployeeFieldFilters, EmployeeFilterOptions, EmployeeSyncBanner } from '@/types/hr'
 import { exportEmployees, triggerEmployeeSync } from '@/actions/hr'
@@ -237,20 +237,6 @@ export default function EmployeeProfileClient({
         className={styles.tabs}
         activeKey={view}
         onChange={(key) => setView(key as View)}
-        tabBarExtraContent={view === 'roster' ? {
-          right: (
-            <Space>
-              {syncMode && canSync && (
-                <Button icon={<SyncOutlined />} loading={syncing} onClick={handleSyncNow}>
-                  立即同步
-                </Button>
-              )}
-              <Button icon={<DownloadOutlined />} onClick={handleExport}>
-                导出 Excel
-              </Button>
-            </Space>
-          ),
-        } : undefined}
         items={[
           {
             key: 'roster',
@@ -288,7 +274,23 @@ export default function EmployeeProfileClient({
                         onShowAll={columnSettings.showAll}
                       />
                     )}
-                    onRefresh={handleRefresh}
+                    actions={(
+                      <>
+                        {syncMode && canSync && (
+                          <Button
+                            size="small"
+                            icon={<SyncOutlined />}
+                            loading={syncing}
+                            onClick={handleSyncNow}
+                          >
+                            立即同步
+                          </Button>
+                        )}
+                        <Button size="small" icon={<DownloadOutlined />} onClick={handleExport}>
+                          导出 Excel
+                        </Button>
+                      </>
+                    )}
                   />
                 )}
                 chips={<FilterChips filters={filters} onChange={setFilters} />}

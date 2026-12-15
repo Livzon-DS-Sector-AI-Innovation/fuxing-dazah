@@ -1,13 +1,13 @@
 'use client'
 
-// 名册工具栏：部门范围 / 关键词 / 状态 +「筛选」浮层，右侧是列设置与刷新。
+// 名册工具栏：部门范围 / 关键词 / 状态 +「筛选」浮层，右侧是列设置与名册主操作。
 // 字段级筛选在 columnFilters 的浮层里，不占页面版面。
 // 搜索框显示值由本地 state 即时回显——若直接受控于防抖后的查询值，防抖窗口内
 // 列表响应回来触发重渲染会把 DOM 值弹回旧值（打字 / 删除吃字）。
 
 import { useState, type ReactNode } from 'react'
-import { Button, Input, Select, Tooltip } from 'antd'
-import { ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { Input, Select } from 'antd'
+import { SearchOutlined } from '@ant-design/icons'
 import styles from './employee.module.css'
 
 const STATUS_OPTIONS = [
@@ -35,7 +35,8 @@ interface ProfileToolbarProps {
   filterControl: ReactNode
   /** 右侧的视图操作：列设置 */
   side: ReactNode
-  onRefresh: () => void
+  /** 右侧的名册主操作：立即同步 / 导出 Excel */
+  actions?: ReactNode
 }
 
 export default function ProfileToolbar({
@@ -49,7 +50,7 @@ export default function ProfileToolbar({
   departmentOptions,
   filterControl,
   side,
-  onRefresh,
+  actions,
 }: ProfileToolbarProps) {
   // 本地即时回显；外部值变化（回车提交 / 跨页恢复 / 清空）时在渲染期回同步
   // （React 官方 adjust-state-during-render 模式，替代 effect 同步派生 state）
@@ -108,9 +109,7 @@ export default function ProfileToolbar({
       </search>
       <div className={styles.tableCardBarSide}>
         {side}
-        <Tooltip title="刷新">
-          <Button size="small" aria-label="刷新" icon={<ReloadOutlined />} onClick={onRefresh} />
-        </Tooltip>
+        {actions}
       </div>
     </>
   )

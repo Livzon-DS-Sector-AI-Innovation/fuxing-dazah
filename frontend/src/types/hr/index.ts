@@ -1915,10 +1915,14 @@ export interface LedgerImportResult {
 
 export type LaborContractTermType = 'fixed_3y' | 'fixed_6y' | 'fixed' | 'open'
 
+/** 台账行的来源：电子合同档案，或员工档案里登记的合同期（只读兜底） */
+export type ContractSource = 'contract' | 'employee_archive'
+
 /** 一份劳动合同档案。合同没有流转状态（续签在飞书审批里办，系统只管档案）：
  *  起止日期与签订次数 + 扫描件 */
 export interface LaborContract {
-  id: string
+  /** 员工档案合同期虚拟行没有合同 id（只读，不能编辑/调阅扫描件） */
+  id: string | null
   employee_number: string
   name: string
   /** 飞书头像（按工号对齐通讯录账号带出；台账列表与详情有） */
@@ -1926,7 +1930,7 @@ export interface LaborContract {
   department: string
   position?: string | null
   /** 第几次签订 */
-  seq_no: number
+  seq_no: number | null
   seq_label: string
   /** 期限只是合同实际起止日期的归纳 */
   term_type: LaborContractTermType
@@ -1940,18 +1944,20 @@ export interface LaborContract {
   /** 这份合同怎么来的：手工录入 / 批量导入 / 离职台账建档 */
   origin?: ContractOrigin | null
   origin_label?: string | null
+  source: ContractSource
+  source_label?: string | null
   /** 是不是这位员工最新的一份合同：到期提示只看最新的一份 */
   is_latest?: boolean
   /** 电子档案：合同行上的当前版扫描件快照 */
-  archive_status?: ContractArchiveStatus
-  archive_status_label?: string
+  archive_status?: ContractArchiveStatus | null
+  archive_status_label?: string | null
   archive_file_name?: string | null
   archive_uploaded_at?: string | null
   created_at?: string | null
   updated_at?: string | null
 }
 
-export type ContractOrigin = 'manual' | 'import' | 'migration'
+export type ContractOrigin = 'manual' | 'import' | 'migration' | 'employee_archive'
 
 export interface LaborContractListParams {
   keyword?: string

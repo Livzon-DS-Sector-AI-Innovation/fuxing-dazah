@@ -164,9 +164,9 @@ function ContractFormDialog({ open, mode, contract, onClose, onSaved }: Props) {
           remark: values.remark?.trim() || null,
         })
         saved = r.data
-      } else if (contract) {
+      } else if (contract?.id) {
         const r = await updateLaborContract(contract.id, {
-          seq_no: typeof values.seq_option === 'number' ? values.seq_option : contract.seq_no,
+          seq_no: typeof values.seq_option === 'number' ? values.seq_option : (contract.seq_no ?? 1),
           start_date: values.start_date!.format('YYYY-MM-DD'),
           end_date: values.open_ended || !values.end_date ? null : values.end_date.format('YYYY-MM-DD'),
           sign_date: values.sign_date ? values.sign_date.format('YYYY-MM-DD') : null,

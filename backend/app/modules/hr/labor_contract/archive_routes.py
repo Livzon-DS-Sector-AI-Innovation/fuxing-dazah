@@ -28,6 +28,7 @@ from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import ContractArchiveVersion
 from app.modules.hr.labor_contract.routes import (
     _contract_dict,
+    _employee_archive_dict,
     _ensure_in_scope,
 )
 from app.platform.audit.service import record_audit_log
@@ -70,6 +71,7 @@ async def list_by_employee(
     ctx: HrAccessContext = Depends(require_hr_access("hr:contract:read")),
 ) -> Response:
     contracts = await repo.list_by_employee(db, employee_number)
+    employee = None
     if not ctx.is_unrestricted:
         if ctx.data_scope == "self_only":
             # 员工本人：仅本人合同
@@ -83,12 +85,21 @@ async def list_by_employee(
             if employee is None:
                 raise NotFoundException("员工档案", f"工号 {employee_number}")
             ctx.ensure_can_access_employee(employee)
+    if not contracts:
+        employee = await repo.get_employee(db, employee_number)
+    roster_row = (
+        _employee_archive_dict(employee)
+        if employee is not None
+        and employee.contract_end_date is not None
+        and not await repo.is_departed(db, employee_number)
+        else None
+    )
     latest = await repo.max_seq_by_employee(db, [employee_number])
     return success_response(data={
         "contracts": [
             _contract_dict(c, is_latest=latest.get(c.employee_number) == c.seq_no)
             for c in contracts
-        ],
+        ] if contracts else ([roster_row] if roster_row else []),
         # 原件调阅权限随人：HR 与员工本人可看，部门范围只有基本信息
         "can_access_file": bool(contracts) and archive_service.can_access_file(ctx, contracts[-1]),
         "can_archive": ctx.is_unrestricted,

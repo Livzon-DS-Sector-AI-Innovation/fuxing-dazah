@@ -170,16 +170,18 @@ export default function ContractDetailDrawer({ contractId, canManage, onClose, o
             </section>
 
             {/* 扫描件：历次归档 / 上传替换 / 原件调阅留痕（能力由后端按数据范围下发） */}
-            <ContractArchivePanel
-              contractId={c.id}
-              archiveStatus={c.archive_status}
-              canManage={!!c.can_archive}
-              canAccessFile={!!c.can_access_file}
-              onChanged={() => {
-                if (currentId) void load(currentId)
-                onChanged()
-              }}
-            />
+            {c.id && (
+              <ContractArchivePanel
+                contractId={c.id}
+                archiveStatus={c.archive_status}
+                canManage={!!c.can_archive}
+                canAccessFile={!!c.can_access_file}
+                onChanged={() => {
+                  if (currentId) void load(currentId)
+                  onChanged()
+                }}
+              />
+            )}
 
             {c.history.length > 1 && (
               <section className={styles.section} aria-label="历次合同">
@@ -189,12 +191,12 @@ export default function ContractDetailDrawer({ contractId, canManage, onClose, o
                 </div>
                 <Table<LaborContract>
                   className={styles.historyTable}
-                  rowKey="id"
+                  rowKey={(r) => r.id ?? `history:${r.employee_number}:${r.seq_no}`}
                   size="small"
                   pagination={false}
                   dataSource={[...c.history].reverse()}
                   rowClassName={(r) => (r.id === c.id ? 'ant-table-row-current' : 'cursor-pointer')}
-                  onRow={(r) => ({ onClick: () => { if (r.id !== c.id) switchTo(r.id) } })}
+                  onRow={(r) => ({ onClick: () => { if (r.id && r.id !== c.id) switchTo(r.id) } })}
                   columns={historyColumns}
                 />
               </section>
@@ -203,7 +205,7 @@ export default function ContractDetailDrawer({ contractId, canManage, onClose, o
         )}
       </Spin>
 
-      {c && (
+      {c?.id && (
         <ContractFormModal
           open={editOpen}
           mode="edit"
@@ -211,7 +213,7 @@ export default function ContractDetailDrawer({ contractId, canManage, onClose, o
           onClose={() => setEditOpen(false)}
           onSaved={() => {
             setEditOpen(false)
-            void load(c.id)
+            if (c.id) void load(c.id)
             onChanged()
           }}
         />
@@ -221,13 +223,15 @@ export default function ContractDetailDrawer({ contractId, canManage, onClose, o
 
   /** 删除录错的合同：合同行与扫描件一起软删（后台仍可找回），腾出的签订次数可以重新录入 */
   async function handleDelete(contract: LaborContractDetail) {
+    const contractId = contract.id
+    if (!contractId) return
     confirmAsync(modal, {
       title: `删除 ${contract.name} 的这份合同？`,
       content: `${contract.seq_label}（${contract.start_date || '—'} 起）的档案信息和扫描件会一并删除；之后这次签订可以重新录入。`,
       okText: '删除',
       okButtonProps: { danger: true },
       onOk: async () => {
-        const r = await deleteLaborContract(contract.id)
+        const r = await deleteLaborContract(contractId)
         if (!r.ok) {
           message.error(r.error)
           return

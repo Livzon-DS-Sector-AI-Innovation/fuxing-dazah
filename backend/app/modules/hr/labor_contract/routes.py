@@ -22,6 +22,7 @@ from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.labor_contract import archive_service, service
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import LaborContract
+from app.modules.hr.models import Employee
 from app.platform.audit.service import record_audit_log
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,8 @@ def _contract_dict(c: LaborContract, *, is_latest: bool = False) -> dict[str, An
         "sign_date": c.sign_date.isoformat() if c.sign_date else None,
         "origin": c.origin,
         "origin_label": c.origin_label,
+        "source": LaborContract.SOURCE_CONTRACT,
+        "source_label": LaborContract.SOURCE_LABELS[LaborContract.SOURCE_CONTRACT],
         "remark": c.remark,
         "archive_status": c.archive_status,
         "archive_status_label": LaborContract.ARCHIVE_LABELS.get(c.archive_status, c.archive_status),
@@ -92,6 +95,42 @@ def _contract_dict(c: LaborContract, *, is_latest: bool = False) -> dict[str, An
         "is_latest": is_latest,
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+    }
+
+
+def _employee_archive_dict(e: Employee) -> dict[str, Any]:
+    """员工档案合同期虚拟行：只读，没有合同 id / 扫描件，期限按档案起止日期归纳。"""
+    start, end = e.contract_start_date, e.contract_end_date
+    if start is not None and end is not None:
+        term_type, term_years = service.term_from_dates(start, end)
+    else:
+        term_type, term_years = LaborContract.TERM_FIXED, None
+    return {
+        "id": None,
+        "employee_number": e.employee_number,
+        "name": e.name,
+        "department": e.department,
+        "position": e.position,
+        "seq_no": None,
+        "seq_label": LaborContract.SOURCE_LABELS[LaborContract.SOURCE_EMPLOYEE_ARCHIVE],
+        "term_type": term_type,
+        "term_label": LaborContract.TERM_LABELS.get(term_type, term_type),
+        "term_years": term_years,
+        "start_date": start.isoformat() if start else None,
+        "end_date": end.isoformat() if end else None,
+        "sign_date": None,
+        "origin": LaborContract.SOURCE_EMPLOYEE_ARCHIVE,
+        "origin_label": "员工档案",
+        "source": LaborContract.SOURCE_EMPLOYEE_ARCHIVE,
+        "source_label": LaborContract.SOURCE_LABELS[LaborContract.SOURCE_EMPLOYEE_ARCHIVE],
+        "remark": None,
+        "archive_status": None,
+        "archive_status_label": None,
+        "archive_file_name": None,
+        "archive_uploaded_at": None,
+        "is_latest": True,
+        "created_at": None,
+        "updated_at": None,
     }
 
 
@@ -168,7 +207,7 @@ async def list_contracts(
 ) -> JSONResponse:
     # 在职台账只放在职人员合同（两本台账不交叉），离职人员合同见离职台账「合同台账」页签
     employee_number, departments = _list_scope(ctx, department)
-    total, rows = await repo.list_page(
+    total, refs = await repo.list_ledger_page(
         db,
         departments=departments,
         keyword=keyword,
@@ -177,17 +216,38 @@ async def list_contracts(
         offset=(page - 1) * page_size,
         limit=page_size,
     )
-    latest = await repo.max_seq_by_employee(db, [c.employee_number for c in rows])
+    contract_ids = [
+        r.id for r in refs
+        if r.source == LaborContract.SOURCE_CONTRACT and r.id is not None
+    ]
+    contracts = {
+        c.id: c for c in await repo.list_by_ids(db, contract_ids)
+    }
+    employees = await repo.map_employees_by_numbers(db, [
+        r.employee_number for r in refs
+        if r.source == LaborContract.SOURCE_EMPLOYEE_ARCHIVE
+    ])
+    latest = await repo.max_seq_by_employee(db, [c.employee_number for c in contracts.values()])
     # 员工飞书头像：按工号对齐通讯录同步的账号表，没对齐到的为空（前端回落姓名首字）
-    avatars = await feishu_identity.load_feishu_profiles(db, [c.employee_number for c in rows])
+    avatars = await feishu_identity.load_feishu_profiles(db, [r.employee_number for r in refs])
+    data: list[dict[str, Any]] = []
+    for ref in refs:
+        if ref.source == LaborContract.SOURCE_CONTRACT:
+            contract = contracts.get(ref.id) if ref.id is not None else None
+            if contract is None:
+                continue
+            row = _contract_dict(
+                contract, is_latest=latest.get(contract.employee_number) == contract.seq_no,
+            )
+        else:
+            employee = employees.get(ref.employee_number)
+            if employee is None:
+                continue
+            row = _employee_archive_dict(employee)
+        row["avatar_url"] = feishu_identity.avatar_url_of(avatars, ref.employee_number)
+        data.append(row)
     return paginated_response(
-        data=[
-            {
-                **_contract_dict(c, is_latest=latest.get(c.employee_number) == c.seq_no),
-                "avatar_url": feishu_identity.avatar_url_of(avatars, c.employee_number),
-            }
-            for c in rows
-        ],
+        data=data,
         total=total, page=page, page_size=page_size,
     )
 

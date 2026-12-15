@@ -9,7 +9,7 @@ export default function LaborContractsPage() {
     <>
       <PageHeading
         title="劳动合同"
-        subtitle="在职员工的电子劳动合同档案：历次合同的签订次数、期限和扫描件都在这里。合同快到期时列表里会提示，续签本身在飞书审批里办。"
+        subtitle="在职员工的劳动合同档案：历次电子合同、期限和扫描件都在这里；只在员工档案登记了合同期的，按「员工档案合同期」只读并列展示。合同快到期时列表会提示，续签本身在飞书审批里办。"
         actions={<PageGuideButton />}
       />
       <PermissionGuard

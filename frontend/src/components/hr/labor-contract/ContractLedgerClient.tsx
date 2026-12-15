@@ -16,7 +16,7 @@ import type { LaborContract, LaborContractListParams } from '@/types/hr'
 import ContractDetailDrawer from './ContractDetailDrawer'
 import ContractFormModal from './ContractFormModal'
 import ContractImportModal from './ContractImportModal'
-import { ArchiveStatusTag, ContractCell, PersonCell } from './ContractCells'
+import { ArchiveSourceTag, ContractArchiveCell, ContractCell, PersonCell } from './ContractCells'
 import styles from './laborContract.module.css'
 import { STICKY_HEADER } from './stickyHeader'
 
@@ -100,7 +100,7 @@ export default function ContractLedgerClient() {
           employeeNumber={r.employee_number}
           department={r.department}
           position={r.position}
-          onOpen={() => setDetailId(r.id)}
+          onOpen={r.id ? () => setDetailId(r.id) : undefined}
         />
       ),
     },
@@ -109,7 +109,10 @@ export default function ContractLedgerClient() {
       title: '签订日', key: 'sign_date', width: 120,
       render: (_, r) => <span className={r.sign_date ? styles.cellNum : styles.cellMuted}>{r.sign_date || '—'}</span>,
     },
-    { title: '扫描件', key: 'archive', width: 96, render: (_, r) => <ArchiveStatusTag status={r.archive_status} /> },
+    {
+      title: '扫描件', key: 'archive', width: 96,
+      render: (_, r) => <ContractArchiveCell source={r.source} status={r.archive_status} />,
+    },
   ]
 
   const narrowed = !!(keyword || department || expiringDays)
@@ -165,16 +168,26 @@ export default function ContractLedgerClient() {
         )}
       </div>
 
+      <div className={styles.sourceLegend} role="note">
+        <ArchiveSourceTag />
+        <span className={styles.sourceLegendText}>
+          员工档案里登记了合同期、但没有电子合同的，按只读行列出；补录电子合同后，这一行自动转为电子合同档案。
+        </span>
+      </div>
+
       <div className={styles.table}>
         <Table<LaborContract>
-          rowKey="id"
+          rowKey={(r) => r.id ?? `archive:${r.employee_number}`}
           size="middle"
           sticky={STICKY_HEADER}
           loading={loading}
           columns={columns}
           dataSource={rows}
           // 整行可点开合同详情：编辑、扫描件都在详情里，不要求先发现「姓名能点」
-          onRow={(r) => ({ onClick: () => setDetailId(r.id), style: { cursor: 'pointer' } })}
+          rowClassName={(r) => (r.source === 'employee_archive' ? styles.archiveRow : '')}
+          onRow={(r) => (r.id
+            ? { onClick: () => setDetailId(r.id), style: { cursor: 'pointer' } }
+            : {})}
           scroll={{ x: 880 }}
           // 加载中传空白：loading 期间结果性文案会显示在加载圈下面
           locale={{ emptyText: loading ? null : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyText} /> }}
@@ -183,7 +196,7 @@ export default function ContractLedgerClient() {
             pageSize,
             total,
             showSizeChanger: true,
-            showTotal: (t) => `共 ${t} 份合同`,
+            showTotal: (t) => `共 ${t} 条合同记录`,
             onChange: (p, ps) => { setPage(p); setPageSize(ps) },
           }}
         />

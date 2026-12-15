@@ -4,7 +4,7 @@
 // 颜色只表达「要不要关注」：未归档是常态用中性色，临近到期用警示色，已到期用风险色，已归档用完成色。
 
 import type { ReactNode } from 'react'
-import { Tag } from 'antd'
+import { Tag, Tooltip } from 'antd'
 import { contractExpiryNote } from '@/lib/hr'
 import type { ContractArchiveStatus, LaborContract } from '@/types/hr'
 import EmployeeAvatar from '../employee/EmployeeAvatar'
@@ -38,6 +38,36 @@ export function ArchiveStatusTag({ status }: { status?: ContractArchiveStatus | 
   return status === 'archived'
     ? <ToneTag tone="done">已归档</ToneTag>
     : <ToneTag tone="neutral">未归档</ToneTag>
+}
+
+/** 员工档案合同期的来源签：像档案袋上的骑缝签，只读行才带 */
+export function ArchiveSourceTag({ hint = true }: { hint?: boolean }) {
+  const tag = (
+    <span className={styles.archiveTag}>
+      <span className={styles.archiveSeal} aria-hidden="true">档</span>
+      <span>员工档案合同期</span>
+    </span>
+  )
+  return hint ? (
+    <Tooltip title="来自员工档案「合同结束日期」，只读；录入电子合同后自动转为电子合同行">
+      {tag}
+    </Tooltip>
+  ) : tag
+}
+
+/** 扫描件格：员工档案合同期没有电子件，直接留空位（不显示「未归档」误导成待上传） */
+export function ContractArchiveCell({ source, status }: {
+  source?: LaborContract['source']
+  status?: ContractArchiveStatus | null
+}) {
+  if (source === 'employee_archive') {
+    return (
+      <Tooltip title="员工档案合同期没有电子合同和扫描件">
+        <span className={styles.cellMuted} aria-label="无扫描件">—</span>
+      </Tooltip>
+    )
+  }
+  return <ArchiveStatusTag status={status} />
 }
 
 /** 员工格：头像 + 姓名（点开合同详情）+ 工号，第二行部门 / 岗位 */
@@ -76,7 +106,7 @@ export function PersonCell({ name, employeeNumber, department, position, avatarU
 
 /** 合同格：签订次数 + 期限，第二行起止日期（这位员工最新的一份临近到期 / 已到期时带一句提示） */
 export function ContractCell({ contract, endDateText }: {
-  contract: Pick<LaborContract, 'seq_label' | 'term_label' | 'start_date' | 'end_date' | 'is_latest'>
+  contract: Pick<LaborContract, 'source' | 'seq_label' | 'term_label' | 'start_date' | 'end_date' | 'is_latest'>
   /** 到期日的写法，如离职台账里的「无固定期限」 */
   endDateText?: (contract: Pick<LaborContract, 'end_date'>) => string
 }) {
@@ -85,7 +115,9 @@ export function ContractCell({ contract, endDateText }: {
   return (
     <div className={styles.cellStack}>
       <div className={styles.cellLine}>
-        <span className={styles.cellMain}>{contract.seq_label}</span>
+        {contract.source === 'employee_archive'
+          ? <ArchiveSourceTag />
+          : <span className={styles.cellMain}>{contract.seq_label}</span>}
         <span className={styles.cellCode}>{contract.term_label}</span>
       </div>
       <div className={styles.cellLine}>

@@ -53,7 +53,7 @@ CARD_MAX_LINES = 60
 # 「今天这一轮已经跑过」的日期，挡住服务重启后的补跑
 KEY_LAST_RUN_ON = f"{KEY_PREFIX}.{REMINDER_TYPE}.last_run_on"
 # 卡片行里标在签订次数位置上的出处说明：到期日取自员工档案的「合同期」
-ROSTER_LABEL = "员工档案合同期"
+ROSTER_LABEL = LaborContract.SOURCE_LABELS[LaborContract.SOURCE_EMPLOYEE_ARCHIVE]
 
 
 @dataclass(slots=True)

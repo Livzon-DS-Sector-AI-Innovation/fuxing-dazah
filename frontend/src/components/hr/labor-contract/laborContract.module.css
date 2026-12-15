@@ -149,6 +149,64 @@
   color: var(--color-steel);
 }
 
+/* ===== 员工档案合同期（只读来源行） =====
+   来源签做成档案袋骑缝签的样子：左侧一枚小方章写「档」，文字用压深一档的青绿，
+   只在员工档案补录行和台账图例里出现，不抢状态标签的语义色。 */
+.archiveTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px 0 3px;
+  border: 1px solid color-mix(in srgb, var(--color-brand-teal) 28%, var(--color-hairline));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--color-brand-teal) 6%, var(--color-canvas));
+  color: color-mix(in srgb, var(--color-brand-teal) 52%, var(--color-ink));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.archiveSeal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid color-mix(in srgb, var(--color-brand-teal) 34%, var(--color-canvas));
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-brand-teal) 12%, var(--color-canvas));
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 台账顶部的一行来源说明：贴在表格上沿，像档案夹上的索引纸条 */
+.sourceLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-hairline);
+  border-left: 2px solid color-mix(in srgb, var(--color-brand-teal) 62%, var(--color-ink));
+  border-radius: var(--rounded-sm);
+  background: var(--color-surface-soft);
+}
+
+.sourceLegendText {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-slate);
+}
+
+/* 来源行在表格最左侧留一道窄的档案色边，扫一眼就能和电子合同行分开 */
+.archiveRow > td:first-child {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--color-brand-teal) 55%, transparent);
+}
+
 /* 员工姓名：点开合同详情 */
 .nameButton {
   padding: 0;

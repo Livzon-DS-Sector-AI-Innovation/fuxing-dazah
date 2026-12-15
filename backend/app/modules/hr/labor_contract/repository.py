@@ -1,18 +1,25 @@
 """劳动合同数据读写：只做查询与持久化，不含业务语义判断。"""
 
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, exists, func, not_, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Uuid,
+    cast,
+    exists,
+    func,
+    literal,
+    not_,
+    null,
+    or_,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.labor_contract.models import ContractArchiveVersion, LaborContract
 from app.modules.hr.models import DepartureRecord, Employee
-
-# 台账人群口径（两本台账不交叉）：在职台账只放在职人员合同，离职人员合同归离职台账
-POPULATION_IN_SERVICE = "in_service"
-POPULATION_DEPARTED = "departed"
-POPULATION_ALL = "all"
 
 
 def departed_expr() -> ColumnElement[bool]:
@@ -47,14 +54,9 @@ def employee_departed_expr() -> ColumnElement[bool]:
     return or_(Employee.status == "离职", has_departure)
 
 
-def population_conds(population: str) -> list[ColumnElement[bool]]:
-    """台账人群条件：in_service 在职 / departed 离职 / all 全部（始终排除软删行）。"""
-    conds: list[ColumnElement[bool]] = [LaborContract.is_deleted.is_(False)]
-    if population == POPULATION_IN_SERVICE:
-        conds.append(not_(departed_expr()))
-    elif population == POPULATION_DEPARTED:
-        conds.append(departed_expr())
-    return conds
+def in_service_conds() -> list[ColumnElement[bool]]:
+    """在职台账条件：未软删且未离职（两本台账不交叉，离职人员合同归离职台账）。"""
+    return [LaborContract.is_deleted.is_(False), not_(departed_expr())]
 
 
 def latest_of_employee_expr() -> ColumnElement[bool]:
@@ -89,67 +91,129 @@ async def list_by_employee(
     return list(rows)
 
 
-async def list_page(
+@dataclass(frozen=True, slots=True)
+class LedgerRef:
+    """台账里的一行指向哪里：电子合同行指向合同 id，档案行只有工号。"""
+
+    source: str
+    id: UUID | None
+    employee_number: str
+
+
+async def list_ledger_page(
     db: AsyncSession,
     *,
     departments: frozenset[str] | None = None,
     keyword: str | None = None,
     expiring_within_days: int | None = None,
     employee_number: str | None = None,
-    population: str = POPULATION_IN_SERVICE,
     offset: int = 0,
     limit: int = 20,
-) -> tuple[int, list[LaborContract]]:
-    """台账分页查询。departments 为 None 表示不限部门（HR 全量）。
+) -> tuple[int, list[LedgerRef]]:
+    """在职劳动合同台账：电子合同 + 员工档案合同期（按员工去重）。
 
-    employee_number：self_only 数据范围按工号收敛到本人；
-    population：in_service（缺省，在职台账）/ departed（离职人员合同）/ all（全部）；
-    expiring_within_days：每人最新一份合同的到期日落在 [今天, 今天 + N 天]——
-    旧合同到期日再近也不再续签，不算到期。按到期日排序时才带这个条件。
+    员工档案只有第一次合同的起止日期，续签不会写回档案，所以只给没有任何未删除
+    电子合同的员工补一条「员工档案合同期」虚拟行；有电子合同的员工不再出档案行。
+    两个来源先各自套同样的筛选条件再 UNION ALL，总数、排序、分页都以合并后的行算。
     """
-    conds = population_conds(population)
+    if departments is not None and not departments:
+        return 0, []
+    kw = f"%{(keyword or '').strip()}%" if keyword else None
+    today = date.today()
+    deadline = today + timedelta(days=expiring_within_days) if expiring_within_days is not None else None
+
+    contract_conds = in_service_conds()
     if departments is not None:
-        if not departments:
-            return 0, []
-        conds.append(LaborContract.department.in_(departments))
-    if keyword:
-        kw = f"%{keyword.strip()}%"
-        conds.append(or_(
+        contract_conds.append(LaborContract.department.in_(departments))
+    if kw:
+        contract_conds.append(or_(
             LaborContract.name.ilike(kw),
             LaborContract.employee_number.ilike(kw),
         ))
     if employee_number:
-        conds.append(LaborContract.employee_number == employee_number)
-    if expiring_within_days is not None:
-        today = date.today()
-        deadline = today.fromordinal(today.toordinal() + expiring_within_days)
-        conds.append(LaborContract.end_date.is_not(None))
-        conds.append(LaborContract.end_date >= today)
-        conds.append(LaborContract.end_date <= deadline)
-        conds.append(latest_of_employee_expr())
+        contract_conds.append(LaborContract.employee_number == employee_number)
+    if deadline is not None:
+        contract_conds.extend([
+            LaborContract.end_date.is_not(None),
+            LaborContract.end_date >= today,
+            LaborContract.end_date <= deadline,
+            latest_of_employee_expr(),
+        ])
+    contract_branch = select(
+        literal(LaborContract.SOURCE_CONTRACT).label("source"),
+        LaborContract.id.label("id"),
+        LaborContract.employee_number.label("employee_number"),
+        LaborContract.end_date.label("end_date"),
+        LaborContract.seq_no.label("seq_no"),
+    ).where(*contract_conds)
 
+    roster_conds: list[ColumnElement[bool]] = [
+        Employee.is_deleted.is_(False),
+        Employee.contract_end_date.is_not(None),
+        not_(employee_departed_expr()),
+        ~exists().where(
+            LaborContract.employee_number == Employee.employee_number,
+            LaborContract.is_deleted.is_(False),
+        ),
+    ]
+    if departments is not None:
+        roster_conds.append(Employee.department.in_(departments))
+    if kw:
+        roster_conds.append(or_(
+            Employee.name.ilike(kw),
+            Employee.employee_number.ilike(kw),
+        ))
+    if employee_number:
+        roster_conds.append(Employee.employee_number == employee_number)
+    if deadline is not None:
+        roster_conds.extend([
+            Employee.contract_end_date >= today,
+            Employee.contract_end_date <= deadline,
+        ])
+    roster_branch = select(
+        literal(LaborContract.SOURCE_EMPLOYEE_ARCHIVE).label("source"),
+        cast(null(), Uuid).label("id"),
+        Employee.employee_number.label("employee_number"),
+        Employee.contract_end_date.label("end_date"),
+        literal(0).label("seq_no"),
+    ).where(*roster_conds)
+
+    ledger = contract_branch.union_all(roster_branch).subquery()
     total = (await db.execute(
-        select(func.count()).select_from(LaborContract).where(*conds)
+        select(func.count()).select_from(ledger)
     )).scalar_one()
-    # 平时按人归拢（同一员工的合同挨着、最新一份在前）；看到期时按到期日从近到远
     ordering = (
-        (LaborContract.end_date.asc(), LaborContract.employee_number.asc())
-        if expiring_within_days is not None else
-        (LaborContract.employee_number.asc(), LaborContract.seq_no.desc())
+        (ledger.c.end_date.asc(), ledger.c.employee_number.asc())
+        if deadline is not None else
+        (ledger.c.employee_number.asc(), ledger.c.seq_no.desc())
     )
     rows = (await db.execute(
-        select(LaborContract).where(*conds)
-        .order_by(*ordering)
-        .offset(offset).limit(limit)
+        select(ledger).order_by(*ordering).offset(offset).limit(limit)
+    )).all()
+    return int(total), [
+        LedgerRef(source=row.source, id=row.id, employee_number=row.employee_number)
+        for row in rows
+    ]
+
+
+async def list_by_ids(db: AsyncSession, contract_ids: list[UUID]) -> list[LaborContract]:
+    """按 id 批量取未删除合同（台账分页后回表序列化）。"""
+    if not contract_ids:
+        return []
+    rows = (await db.execute(
+        select(LaborContract).where(
+            LaborContract.id.in_(contract_ids),
+            LaborContract.is_deleted.is_(False),
+        )
     )).scalars().all()
-    return int(total), list(rows)
+    return list(rows)
 
 
 async def list_latest_in_service(db: AsyncSession) -> list[LaborContract]:
     """每位在职人员签订次数最高的那份合同（含无固定期限的）：到期提醒按人只看最新的一份。"""
     rows = (await db.execute(
         select(LaborContract).where(
-            *population_conds(POPULATION_IN_SERVICE), latest_of_employee_expr(),
+            *in_service_conds(), latest_of_employee_expr(),
         )
     )).scalars().all()
     return list(rows)
