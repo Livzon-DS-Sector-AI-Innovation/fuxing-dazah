@@ -114,16 +114,19 @@ async def _upsert_documents(
                 created_by=hr_scope.user.id,
                 **fields,
             )
-            session.add(documents[number])
             result["documents_created"] += 1
+            # add 必须放在保存点里面：begin_nested 一进入会先 flush 掉会话里其它待写
+            # 对象、保存点在这之后才开——INSERT 若发生在保存点外，撞唯一索引时整笔
+            # 事务一起回滚，恢复分支没机会跑（对象也已被逐出会话、接着查询只会
+            # PendingRollbackError），和没兜底一样 500
             try:
                 async with session.begin_nested():
+                    session.add(documents[number])
                     await session.flush()
             except IntegrityError:
                 # review 2nd-3：并发导入同时带入同一个新编号——唯一索引兜底。
-                # 保存点回滚刚插入的行，改按并发赢家的行复用合并，不 500
-                failed = documents[number]
-                session.expunge(failed)
+                # 保存点回滚刚插入的行（对象随保存点一并被逐出，不用手动 expunge），
+                # 改按并发赢家的已提交行复用合并，不 500
                 existing = (await documents_by_number(session, [number])).get(number)
                 if existing is None:
                     raise

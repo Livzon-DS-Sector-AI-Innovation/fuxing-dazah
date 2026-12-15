@@ -8,23 +8,29 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Sequence
 from typing import Any
 
+import pytest
 from docx import Document
 from httpx import AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import app.modules.hr.service.sop_directory_import as sop_directory_import
 from app.main import app
+from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import (
     SopDocument,
     SopPositionSection,
     SopSection,
     SopSectionItem,
 )
+from app.modules.hr.service.sop_directory_obsolete import documents_by_number
+from app.modules.hr.service.sop_directory_parser import CatalogEntry, CatalogKey
 from app.platform.audit.models import AuditLog
 from app.platform.identity.models import User
-from tests.modules.hr.conftest import _rand
+from tests.modules.hr.conftest import _rand, _test_session_factory
 from tests.modules.hr.support import as_role, use_scope
 
 IMPORT = "/api/v1/hr/sop-catalog/import"
@@ -353,6 +359,73 @@ async def test_import_skips_numbers_in_obsolete_library(client: AsyncClient) -> 
     assert await _document(client, _sop(1)) is None
     position = (await _sections(client, dept))[0]
     assert _numbers(await _detail(client, position["id"])) == [_sop(2)]
+
+
+async def test_concurrent_import_reuses_winning_transaction_row(
+    db_session: AsyncSession,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """测试目标：两个并发导入同时带入同一个新编号，后到的一方撞 sop_documents 编号唯一索引后
+    按保存点兜底：不抛错，改用并发赢家已提交的那一行复用合并（库里仍只有一行），本次写入的
+    非空字段合并进去、赢家的空部门补齐，计数从 created 退回、记到 updated。"""
+    number = _sop(9)
+    # 并发赢家：另一个会话把这个新编号真实提交进库（回滚救不回已提交的行，测完物理删除）
+    async with _test_session_factory() as other:
+        winner = SopDocument(sop_number=number, file_name="并发赢家先到的行")
+        other.add(winner)
+        await other.flush()
+        winner_id = winner.id
+        await other.commit()
+
+    # 复刻竞态时序：_upsert_documents 的初始读取发生在赢家提交之前（查不到它），
+    # flush 才撞上唯一索引；恢复分支里的第二次读取照常走真查询
+    real_documents_by_number = documents_by_number
+    first_read = True
+
+    async def staged_documents_by_number(
+        session: AsyncSession, numbers: Sequence[str]
+    ) -> dict[str, SopDocument]:
+        """第一次调用返回空（赢家还不可见），之后委托真查询。"""
+        nonlocal first_read
+        if first_read:
+            first_read = False
+            return {}
+        return await real_documents_by_number(session, numbers)
+
+    monkeypatch.setattr(sop_directory_import, "documents_by_number", staged_documents_by_number)
+
+    hr_scope = HrAccessContext(
+        user=test_user,
+        data_scope="all",
+        department=None,
+        employee_number=test_user.employee_no,
+    )
+    entry = CatalogEntry(sop_number=number, file_name="后到的目录行", version="002")
+    groups: dict[CatalogKey, list[tuple[CatalogEntry, str]]] = {
+        CatalogKey(position_name="并发板块", subject="并发对象"): [(entry, "目录文件.docx")],
+    }
+    result: dict[str, Any] = {"documents_created": 0, "documents_updated": 0}
+
+    documents = await sop_directory_import._upsert_documents(
+        db_session, hr_scope, groups, "并发导入部", result
+    )
+
+    # 不抛错即走到这里：复用的是赢家那一行，不是自己新建又被保存点回滚的那行
+    assert documents[number].id == winner_id
+    assert (documents[number].file_name, documents[number].version) == ("后到的目录行", "002")
+    assert documents[number].department == "并发导入部"  # 赢家没填部门，本次上传补齐
+    assert result == {"documents_created": 0, "documents_updated": 1}
+    total = (await db_session.execute(
+        select(func.count()).select_from(SopDocument).where(SopDocument.sop_number == number)
+    )).scalar()
+    assert total == 1
+
+    # 收尾：先回滚本事务（释放赢家行上的更新锁），再物理删掉真实提交的那一行
+    await db_session.rollback()
+    async with _test_session_factory() as cleanup:
+        await cleanup.execute(delete(SopDocument).where(SopDocument.sop_number == number))
+        await cleanup.commit()
 
 
 # ══ 重新上传比对 ══
