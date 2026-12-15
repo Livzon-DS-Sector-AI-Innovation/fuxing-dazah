@@ -138,21 +138,6 @@ export async function setSopPositionSections(
 
 // ─── 上传导入 ───
 
-export async function importSopDirectory(input: {
-  department: string
-  files: File[]
-  markSuperseded: boolean
-}): Promise<SopWriteResult<SopImportResult>> {
-  const fd = new FormData()
-  fd.append('department', input.department)
-  fd.append('mark_superseded', String(input.markSuperseded))
-  for (const file of input.files) fd.append('files', file, file.name)
-  return write('导入失败', () => fetchHrApi<Envelope<SopImportResult>>('/hr/sop-catalog/import', {
-    method: 'POST',
-    body: fd,
-    errorMessage: '导入失败',
-  }))
-}
 
 export async function addSopObsolete(
   numbers: string[],

@@ -379,9 +379,14 @@ class FactoryTrainingDeptRecord(BaseModel):
         Index("ix_factory_rec_batch", "batch_id"),
         Index("ix_factory_rec_department", "department"),
         Index("ix_factory_rec_status", "status"),
-        # 同部门允许多场（每场一条记录、session_name 区分）：唯一性由 service 层保证
-        # （同部门至多一条空场次名 + 具名场次不重名），不在库上建约束——软删行会占位，
-        # 重复添加→删除→再添加会被唯一约束误伤（见 backend/AGENTS.md 代码设计注意）
+        # 同部门允许多场（每场一条记录、session_name 区分）：同批次同部门场次名唯一，
+        # 库级兜底用部分唯一索引（is_deleted=false，软删行不占位，不会重复添加→删除→再添加误伤），
+        # 与迁移 bbb26a6e300d 同名同谓词——声明在模型里，autogenerate 才不会带出 drop_index
+        Index(
+            "ix_factory_dept_records_session_unique",
+            "batch_id", "department", text("COALESCE(session_name, '')"),
+            unique=True, postgresql_where=text("is_deleted = false"),
+        ),
         {"schema": "hr"},
     )
 

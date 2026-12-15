@@ -44,16 +44,22 @@ export default function SectionFormModal({
     const values = await form.validateFields().catch(() => null)
     if (!values) return
     setSaving(true)
-    const res = renaming && section
-      ? await renameSopSection(section.id, values.name.trim())
-      : await createSopSection({ department: (values.department ?? '').trim(), name: values.name.trim() })
-    setSaving(false)
-    if (!res.ok) {
-      message.error(res.error)
-      return
+    try {
+      const res = renaming && section
+        ? await renameSopSection(section.id, values.name.trim())
+        : await createSopSection({ department: (values.department ?? '').trim(), name: values.name.trim() })
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      message.success(res.message)
+      onSaved(res.data)
+    } catch (err) {
+      // review 2nd-7：请求本身没跑成时不卡加载态
+      message.error(err instanceof Error ? err.message : '请求失败，请重试')
+    } finally {
+      setSaving(false)
     }
-    message.success(res.message)
-    onSaved(res.data)
   }
 
   return (

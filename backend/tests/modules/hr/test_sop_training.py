@@ -295,6 +295,22 @@ class TestSopRegisterFlow:
 # ─── 全套材料生成（P0a/P1a）───
 
 
+async def _add_entry(client: AsyncClient, rec_id: str, dept: str, session_name: str | None):
+    """加一条场次（review 2nd-4：POST /sop-training-entries 已删，改走整批保存——弹窗同口径）：
+    当前该部门条目原样 + 新条目一行。返回响应（data={entries, trainees_dropped}）。"""
+    entries = (await client.get(
+        "/api/v1/hr/sop-training-entries", params={"record_id": rec_id, "department": dept},
+    )).json()["data"]
+    sessions = [
+        {"entry_id": e["id"], "session_name": e.get("session_name"), "training_date": e.get("training_date")}
+        for e in entries
+    ]
+    sessions.append({"session_name": session_name})
+    return await client.put(
+        f"/api/v1/hr/sop-training-records/{rec_id}/entry-sessions",
+        json={"department": dept, "sessions": sessions},
+    )
+
 def _rand(prefix: str = "") -> str:
     return f"{prefix}{uuid4().hex[:8].upper()}"
 
@@ -549,12 +565,11 @@ class TestSopEntrySessions:
     ) -> None:
         """同部门加一场：涉及部门下出现第二条条目，带场次名、状态待生成。"""
         rec, _default = await self._record_with_default_entry(db_session)
-        res = await client.post("/api/v1/hr/sop-training-entries", json={
-            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
-        })
+        res = await _add_entry(client, str(rec.id), "甲部门", "第一批")
         assert res.status_code == 200, res.text
-        assert res.json()["data"]["session_name"] == "第一批"
-        assert res.json()["data"]["status"] == "待生成"
+        created = next(e for e in res.json()["data"]["entries"] if e["session_name"] == "第一批")
+        assert created["session_name"] == "第一批"
+        assert created["status"] == "待生成"
         rows = (await db_session.execute(
             text("SELECT session_name FROM hr.sop_training_entries "
                  "WHERE record_id = :rid AND is_deleted = false ORDER BY created_at"),
@@ -568,22 +583,16 @@ class TestSopEntrySessions:
     ) -> None:
         """加场拦截：部门不在涉及部门 400、具名重名 400、再建默认条目 400。"""
         rec, _default = await self._record_with_default_entry(db_session)
-        outside = await client.post("/api/v1/hr/sop-training-entries", json={
-            "record_id": str(rec.id), "department": "丙部门", "session_name": "第一批",
-        })
+        outside = await _add_entry(client, str(rec.id), "丙部门", "第一批")
         assert outside.status_code == 400, outside.text
-        first = await client.post("/api/v1/hr/sop-training-entries", json={
-            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
-        })
+        first = await _add_entry(client, str(rec.id), "甲部门", "第一批")
         assert first.status_code == 200, first.text
-        dup = await client.post("/api/v1/hr/sop-training-entries", json={
-            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
-        })
+        dup = await _add_entry(client, str(rec.id), "甲部门", "第一批")
         assert dup.status_code == 400, dup.text
-        second_default = await client.post("/api/v1/hr/sop-training-entries", json={
-            "record_id": str(rec.id), "department": "甲部门", "session_name": None,
-        })
-        assert second_default.status_code == 400, second_default.text
+        # 再建默认条目不再 400：整批保存自动命名「第二批」（旧单条接口的拦截已随接口删除）
+        second_default = await _add_entry(client, str(rec.id), "甲部门", None)
+        assert second_default.status_code == 200, second_default.text
+        assert any(e["session_name"] == "第二批" for e in second_default.json()["data"]["entries"])
 
     @pytest.mark.asyncio
     async def test_delete_entry_only_pending(
@@ -591,10 +600,8 @@ class TestSopEntrySessions:
     ) -> None:
         """删除场次：待生成的能删（软删）；已生成的 400 拒删（删了会让已完成培训失据）。"""
         rec, _default = await self._record_with_default_entry(db_session)
-        created = await client.post("/api/v1/hr/sop-training-entries", json={
-            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
-        })
-        entry_id = created.json()["data"]["id"]
+        created = await _add_entry(client, str(rec.id), "甲部门", "第一批")
+        entry_id = next(e for e in created.json()["data"]["entries"] if e["session_name"] == "第一批")["id"]
         deleted = await client.delete(f"/api/v1/hr/sop-training-entries/{entry_id}")
         assert deleted.status_code == 200, deleted.text
         alive = (await db_session.execute(
@@ -618,9 +625,7 @@ class TestSopEntrySessions:
     ) -> None:
         """编辑登记触发条目同步时：涉及部门下的手动场次保留；部门被移出时默认与场次一起清掉。"""
         rec, _default = await self._record_with_default_entry(db_session)
-        created = await client.post("/api/v1/hr/sop-training-entries", json={
-            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
-        })
+        created = await _add_entry(client, str(rec.id), "甲部门", "第一批")
         assert created.status_code == 200, created.text
 
         kept = await client.put(
@@ -659,9 +664,7 @@ class TestSopEntrySessions:
         from openpyxl import load_workbook
 
         rec, _default = await self._record_with_default_entry(db_session)
-        created = await client.post("/api/v1/hr/sop-training-entries", json={
-            "record_id": str(rec.id), "department": "甲部门", "session_name": "第一批",
-        })
+        created = await _add_entry(client, str(rec.id), "甲部门", "第一批")
         assert created.status_code == 200, created.text
 
         res = await client.get("/api/v1/hr/sop-training-entries/export")

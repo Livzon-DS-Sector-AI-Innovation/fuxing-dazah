@@ -163,18 +163,6 @@ async def list_sop_entries(
     )
 
 
-@router.post("/sop-training-entries", summary="同部门加一场（分批次培训）")
-async def create_sop_entry(
-    payload: dict[str, Any],
-    session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(get_hr_scope),
-) -> JSONResponse:
-    """给某条登记的涉及部门再建一条二级表条目（同部门多场、每场各自选分类人员/生成材料）。
-    部门须在这条登记的涉及部门里；同部门至多一条默认条目、具名场次不重名。"""
-    data = await svc.create_sop_entry(session, hr_scope, payload)
-    return success_response(data=data, message="已加一场")
-
-
 @router.put("/sop-training-records/{record_id}/entry-sessions", summary="分场次安排：一个部门的场次按「日期+标签」整批保存")
 async def sync_sop_entry_sessions(
     record_id: UUID,

@@ -257,7 +257,11 @@ async def create_sop_section(
         created_by=hr_scope.user.id,
     )
     session.add(section)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        # review 2nd-3：并发建同名板块——先查后写挡不住，唯一索引兜底，冲突转 409
+        raise HTTPException(409, f"「{department}」下已经有名为「{name}」的板块")
     return _section_dict(section)
 
 
@@ -275,7 +279,10 @@ async def rename_sop_section(
     hr_scope.ensure_dept_writable([section.department])
     await _ensure_unique_section_name(session, section.department, name, exclude=section.id)
     section.name = name
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        raise HTTPException(409, f"「{section.department}」下已经有名为「{name}」的板块")
     # UPDATE 后 updated_at 不回填到内存对象，按规矩重新查一次再返回
     row = await _get_section(session, section_id)
     counts = await _group_counts(session, [row.id])
@@ -584,7 +591,9 @@ async def _position_link_counts(
             func.count(func.distinct(SopPositionSection.section_id)),
             func.count(func.distinct(SopSectionItem.sop_document_id)),
         )
-        .join(
+        # review 2nd-9：outerjoin——岗位挂的板块还没有文件时也要统计到（内连接会让整行消失，
+        # 列表显示 0 个板块、详情页却是 1 个）
+        .outerjoin(
             SopSectionItem,
             (SopSectionItem.section_id == SopPositionSection.section_id)
             & SopSectionItem.is_deleted.is_(False),

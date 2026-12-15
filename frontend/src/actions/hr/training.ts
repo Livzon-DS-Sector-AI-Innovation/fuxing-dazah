@@ -15,7 +15,6 @@ import {
   TrainingNotificationData,
   SopTrainingRecord,
   SopTrainingEntry,
-  SopTrainingPersonnel,
   SopClassificationOption,
   SopPersonnelOption,
   SopEvaluationStats,
@@ -25,7 +24,7 @@ import {
 } from '@/types/hr'
 import type { TrainingTemplateDef, TrainingTemplateVersion } from '@/types/hr/trainingTemplates'
 import { sortTrainingDepartments } from '@/lib/hr'
-import { fetchHrApi, fetchHrDownload } from './_helpers'
+import { fetchHrApi, fetchHrDownload, type WriteResult, writeOp } from './_helpers'
 import { buildQueryString } from './_utils'
 
 // ─── 培训台账 ───
@@ -90,24 +89,6 @@ export async function deleteTrainingLedger(
     return { ok: true, data: res }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : '删除培训台账记录失败' }
-  }
-}
-
-// 写操作统一结构化返回（review 6）：'use server' 生产构建会把 throw 的错误脱敏成英文摘要，
-// 这里改成 {ok:false, error} 把中文原因带回页面（同 sopDirectory.ts 的 write() 口径）
-type WriteResult<T> =
-  | { ok: true; data: T; message: string }
-  | { ok: false; error: string }
-
-async function writeOp<T>(
-  fallback: string,
-  run: () => Promise<{ code: number; message: string; data: T }>,
-): Promise<WriteResult<T>> {
-  try {
-    const res = await run()
-    return { ok: true, data: res.data, message: res.message }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : fallback }
   }
 }
 
@@ -624,36 +605,9 @@ export async function fetchSopTrainingEntries(params?: {
   return fetchHrApi(`/hr/sop-training-entries${qs}`, { errorMessage: '获取二级表失败' })
 }
 
-export async function updateSopTrainingEntry(id: string, data: {
-  classification?: string
-  trainer?: string
-  personnel?: SopTrainingPersonnel[]
-  complete_time?: string
-  /** 场次名称（改名用）；空串=改回默认条目 */
-  session_name?: string | null
-}) {
-  const res = await fetchHrApi(`/hr/sop-training-entries/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(data),
-    errorMessage: '保存失败',
-  })
-  revalidatePath('/hr/training/sop-secondary')
-  return res
-}
 
-/** 同部门同登记加一场（分批次培训）：新建一条附加二级表条目（状态待生成），返回新条目详情 */
-export async function createSopTrainingEntry(data: {
-  record_id: string
-  department: string
-  session_name?: string | null
-}): Promise<{ message: string; data: SopTrainingEntry }> {
-  const res = await fetchHrApi<{ code: number; message: string; data: SopTrainingEntry }>(
-    '/hr/sop-training-entries',
-    { method: 'POST', body: JSON.stringify(data), errorMessage: '加一场失败' },
-  )
-  revalidatePath('/hr/training/sop-secondary')
-  return { message: res.message, data: res.data }
-}
+
+
 
 /** 安排场次：同登记一个部门的场次按「日期 + 标签/全量」整批保存（增/改/删），
  * 保存时按标签/全量把人快照进各场人员；返回该部门刷新后的条目列表 + traineesDropped */

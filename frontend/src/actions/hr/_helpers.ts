@@ -131,3 +131,22 @@ export async function fetchHrDownload(
   const filename = filenameMatch ? decodeURIComponent(filenameMatch[1]) : null
   return { base64: buffer.toString('base64'), filename }
 }
+
+// ─── 写操作结构化返回（review 6 / 2nd-4 合并到一处）───
+// 'use server' 生产构建会把 throw 的错误脱敏成英文摘要，{ok:false, error} 把中文原因带回页面
+
+export type WriteResult<T> =
+  | { ok: true; data: T; message: string }
+  | { ok: false; error: string }
+
+export async function writeOp<T>(
+  fallback: string,
+  run: () => Promise<{ code: number; message: string; data: T }>,
+): Promise<WriteResult<T>> {
+  try {
+    const res = await run()
+    return { ok: true, data: res.data, message: res.message }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : fallback }
+  }
+}

@@ -63,6 +63,26 @@ def _unique_dept(prefix: str) -> str:
     return f"{prefix}{_rand()}"
 
 
+async def _add_session(client: AsyncClient, batch_id: str, dept: str, session_name: str | None):
+    """加一场（review 2nd-4：POST /records 单条接口已删，测试改走整批保存——弹窗同口径）：
+    当前该部门场次原样 + 新场一行。返回响应（data=批次详情带全量 records）。"""
+    detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+    sessions = [
+        {
+            "record_id": r["id"],
+            "session_name": r.get("session_name"),
+            "training_date": r.get("training_date"),
+            "classification_tags": r.get("classification_tags") or None,
+            "status": r.get("status") or "待转训",
+        }
+        for r in detail["records"] if r["department"] == dept
+    ]
+    sessions.append({"session_name": session_name, "training_date": None})
+    return await client.put(
+        f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+        json={"department": dept, "sessions": sessions},
+    )
+
 async def _add_profile(
     db_session: AsyncSession,
     *,
@@ -2089,10 +2109,7 @@ class TestLevel2Sessions:
             db_session, client
         )
         assert record["session_name"] is None  # 存量口径：自动建的记录没有场次名
-        res = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": "第一批"},
-        )
+        res = await _add_session(client, batch_id, dept, "第一批")
         assert res.status_code == 200, res.text
         records = self._records_for(res.json()["data"], dept)
         assert len(records) == 2
@@ -2106,39 +2123,30 @@ class TestLevel2Sessions:
         batch_id, _record, _trainer, _a, _b, _dept = await self._create_batch_with_level2(
             db_session, client
         )
-        res = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": _unique_dept("未参与"), "session_name": "第一批"},
-        )
+        res = await _add_session(client, batch_id, _unique_dept("未参与"), "第一批")
         assert res.status_code == 422, res.text
 
     async def test_session_name_uniqueness_within_department(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """同部门场次名唯一：具名重名 422、再建一条默认场次 422、改名撞名 422、改回空撞默认 422。"""
+        """同部门场次名唯一：整批保存具名重名 422、再建默认场次自动命名；改名撞已有场次名 422、改回空撞默认 422。"""
         batch_id, record, _trainer, _a, _b, dept = await self._create_batch_with_level2(
             db_session, client
         )
-        first = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": "第一批"},
-        )
+        first = await _add_session(client, batch_id, dept, "第一批")
         assert first.status_code == 200, first.text
         named_id = next(
             r for r in self._records_for(first.json()["data"], dept)
             if r["session_name"] == "第一批"
         )["id"]
 
-        dup = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": "第一批"},
-        )
+        dup = await _add_session(client, batch_id, dept, "第一批")
         assert dup.status_code == 422, dup.text
-        second_default = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": None},
-        )
-        assert second_default.status_code == 422, second_default.text
+        # 再建默认场次不再 422：整批保存自动命名「第二批」（旧单条接口的拦截已随接口删除）
+        second_default = await _add_session(client, batch_id, dept, None)
+        assert second_default.status_code == 200, second_default.text
+        names = sorted(r["session_name"] or "" for r in self._records_for(second_default.json()["data"], dept))
+        assert names == ["", "第一批", "第二批"]
 
         rename = await client.put(
             f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}",
@@ -2147,9 +2155,14 @@ class TestLevel2Sessions:
         assert rename.status_code == 200, rename.text
         clash = await client.put(
             f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}",
-            json={"session_name": "第二批"},
+            json={"session_name": "第二批"},  # 撞已自动命名的第二批
         )
-        assert clash.status_code == 200, clash.text
+        assert clash.status_code == 422, clash.text
+        rename_free = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}",
+            json={"session_name": "第三批"},  # 空闲名放行
+        )
+        assert rename_free.status_code == 200, rename_free.text
         back_to_default = await client.put(
             f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}",
             json={"session_name": ""},  # 撞默认场次（record 那条就是空场次名）
@@ -2163,10 +2176,7 @@ class TestLevel2Sessions:
         batch_id, record, trainer, member, _b, dept = await self._create_batch_with_level2(
             db_session, client
         )
-        added = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": "第一批"},
-        )
+        added = await _add_session(client, batch_id, dept, "第一批")
         assert added.status_code == 200, added.text
         await self._register(client, batch_id, record["id"], member)
 
@@ -2188,10 +2198,7 @@ class TestLevel2Sessions:
         batch_id, record, _trainer, member_a, member_b, dept = await self._create_batch_with_level2(
             db_session, client
         )
-        added = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": "第一批"},
-        )
+        added = await _add_session(client, batch_id, dept, "第一批")
         named_id = next(
             r for r in self._records_for(added.json()["data"], dept)
             if r["session_name"] == "第一批"
@@ -2214,10 +2221,7 @@ class TestLevel2Sessions:
         batch_id, record, _trainer, member_a, _b, dept = await self._create_batch_with_level2(
             db_session, client
         )
-        added = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": "第一批"},
-        )
+        added = await _add_session(client, batch_id, dept, "第一批")
         named_id = next(
             r for r in self._records_for(added.json()["data"], dept)
             if r["session_name"] == "第一批"
@@ -2248,10 +2252,7 @@ class TestLevel2Sessions:
         batch_id, record, _trainer, member_a, member_b, dept = await self._create_batch_with_level2(
             db_session, client
         )
-        added = await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": "第一批"},
-        )
+        added = await _add_session(client, batch_id, dept, "第一批")
         named_id = next(
             r for r in self._records_for(added.json()["data"], dept)
             if r["session_name"] == "第一批"
@@ -2468,10 +2469,7 @@ class TestDeptSessionSync:
         batch_id, record, _trainer, member_a, _b, dept = await self._create_batch_with_level2(
             db_session, client
         )
-        await client.post(
-            f"/api/v1/hr/factory-training/batches/{batch_id}/records",
-            json={"department": dept, "session_name": "第一批"},
-        )
+        await _add_session(client, batch_id, dept, "第一批")
 
         # 保留默认场、去掉「第一批」：未登记过，可删
         res = await client.put(

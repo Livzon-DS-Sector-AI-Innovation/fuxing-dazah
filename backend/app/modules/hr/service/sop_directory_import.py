@@ -18,6 +18,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
@@ -115,6 +116,25 @@ async def _upsert_documents(
             )
             session.add(documents[number])
             result["documents_created"] += 1
+            try:
+                async with session.begin_nested():
+                    await session.flush()
+            except IntegrityError:
+                # review 2nd-3：并发导入同时带入同一个新编号——唯一索引兜底。
+                # 保存点回滚刚插入的行，改按并发赢家的行复用合并，不 500
+                failed = documents[number]
+                session.expunge(failed)
+                existing = (await documents_by_number(session, [number])).get(number)
+                if existing is None:
+                    raise
+                for fname, value in fields.items():
+                    if value is not None and getattr(existing, fname) != value:
+                        setattr(existing, fname, value)
+                existing.department = existing.department or department
+                existing.is_deleted = False
+                documents[number] = existing
+                result["documents_created"] -= 1
+                result["documents_updated"] += 1
             continue
         was_retired = document.is_deleted
         changed = [

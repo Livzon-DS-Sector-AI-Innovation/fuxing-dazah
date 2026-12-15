@@ -4,6 +4,7 @@ review 11：SOP 目录「先查后写」的唯一性加库级兜底——三个�
 部分唯一索引（软删行不占坑，同 hr.employees 的部分唯一索引口径）：
 
 - sop_positions(department, name)：部门内岗位名唯一
+- sop_sections(department, name)：部门内板块名唯一（上传自动建板块/手动新建/改名同口径）
 - sop_documents(sop_number)：文件编号全局唯一
 - factory_training_dept_records(batch_id, department, COALESCE(session_name,''))：
   同批次同部门的场次名唯一（空名=默认场次，COALESCE 后同组）
@@ -38,6 +39,14 @@ def upgrade() -> None:
         postgresql_where=sa.text("is_deleted = false"),
     )
     op.create_index(
+        "ix_sop_sections_dept_name_unique",
+        "sop_sections",
+        ["department", "name"],
+        unique=True,
+        schema="hr",
+        postgresql_where=sa.text("is_deleted = false"),
+    )
+    op.create_index(
         "ix_sop_documents_number_unique",
         "sop_documents",
         ["sop_number"],
@@ -60,4 +69,5 @@ def downgrade() -> None:
         "ix_factory_dept_records_session_unique", table_name="factory_training_dept_records", schema="hr"
     )
     op.drop_index("ix_sop_documents_number_unique", table_name="sop_documents", schema="hr")
+    op.drop_index("ix_sop_sections_dept_name_unique", table_name="sop_sections", schema="hr")
     op.drop_index("ix_sop_positions_dept_name_unique", table_name="sop_positions", schema="hr")

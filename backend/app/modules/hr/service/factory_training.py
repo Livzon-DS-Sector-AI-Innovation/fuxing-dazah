@@ -50,7 +50,6 @@ from app.modules.hr.schemas.factory_training import (
     EvaluationStatsBody,
     FactoryBatchCreateBody,
     FactoryBatchUpdateBody,
-    FactoryRecordCreateBody,
     FactoryRecordUpdateBody,
     Level1ExclusionsBody,
     Level1ExtrasBody,
@@ -1619,43 +1618,6 @@ async def _ensure_session_name_available(
             label = name or "默认场次（空场次名）"
             raise HTTPException(422, f"「{department}」已有{label}，换一个场次名称")
     return name
-
-
-async def create_record(
-    session: AsyncSession,
-    hr_scope: HrAccessContext,
-    batch_id: str,
-    payload: FactoryRecordCreateBody,
-) -> dict[str, Any]:
-    """同部门加一场（分批次转训）：为走二级的部门再建一条记录（空培训师=登记时再带）。
-
-    部门须在该批次的二级转训计划里（dept_plan mode=level2）；同部门至多一条默认场次、
-    具名场次不重名。返回批次详情（带全量 records，前端直接刷新列表）。
-    """
-    batch = await get_batch_or_404(session, batch_id)
-    _ensure_department_in_scope(hr_scope, payload.department)
-    dept_plan = (batch.level1_meta or {}).get("dept_plan") or {}
-    plan = dept_plan.get(payload.department)
-    if not plan or plan.get("mode") != "level2":
-        raise HTTPException(422, f"「{payload.department}」不在这一批的二级转训部门里，不能加场")
-    session_name = await _ensure_session_name_available(
-        session, batch_id, payload.department, payload.session_name
-    )
-    default_trainers = cascade_trainers_for(batch.level1_roster or [], payload.department)
-    record = FactoryTrainingDeptRecord(
-        batch_id=str(batch.id),
-        department=payload.department,
-        session_name=session_name,
-        trainers=default_trainers,
-        trainer_employee_number=(
-            default_trainers[0]["employee_number"] if default_trainers else None
-        ),
-        trainer_name=default_trainers[0]["name"] if default_trainers else None,
-        status="待转训",
-    )
-    session.add(record)
-    await session.commit()
-    return await _batch_detail_response(session, batch, hr_scope)
 
 
 _BATCH_NUMERALS = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十",

@@ -97,14 +97,6 @@ class RecordQuestionsBody(BaseModel):
     )
 
 
-class FactoryRecordCreateBody(BaseModel):
-    """同部门加一场（分批次转训）：新建一条该部门的附加二级转训记录。"""
-
-    department: str = Field(..., min_length=1, max_length=128, description="转训部门")
-    session_name: str | None = Field(
-        None, max_length=64, description="场次名称（如「第一批」）；空=默认场次"
-    )
-
 
 class FactoryRecordUpdateBody(BaseModel):
     trainers: list[dict[str, str]] | None = Field(

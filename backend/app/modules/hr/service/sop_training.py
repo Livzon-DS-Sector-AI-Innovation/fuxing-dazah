@@ -720,43 +720,6 @@ async def _ensure_entry_session_available(
     return name
 
 
-async def create_sop_entry(
-    session: AsyncSession, hr_scope: HrAccessContext, payload: dict[str, Any],
-) -> dict[str, Any]:
-    """同部门同登记加一场（分批次培训）：手工新建一条附加二级表条目（状态待生成）。
-
-    部门须在该登记的涉及部门里；同部门至多一条默认条目、具名场次不重名。
-    返回新条目详情。"""
-    record_id = str(payload.get("record_id") or "").strip()
-    department = str(payload.get("department") or "").strip()
-    if not record_id or not department:
-        raise HTTPException(400, "请指定培训部门与所属登记记录")
-    rec = await session.get(SopTrainingRecord, UUID(record_id))
-    if not rec or rec.is_deleted:
-        raise HTTPException(404, "登记记录不存在")
-    # 数据范围：受限用户只能在自己授权部门下加场（与条目编辑同一口径）
-    if not hr_scope.is_unrestricted:
-        scoped = hr_scope.scoped_departments
-        if not scoped or department not in scoped:
-            raise HTTPException(403, f"数据范围限制：仅可操作授权部门（{department}）")
-    related = list(dict.fromkeys(
-        str(d).strip() for d in _json_loads(rec.involved_departments) if str(d).strip()
-    ))
-    if department not in related:
-        raise HTTPException(400, f"「{department}」不在这条登记的涉及部门里，不能加场")
-    session_name = await _ensure_entry_session_available(
-        session, record_id, department, payload.get("session_name")
-    )
-    e = SopTrainingEntry(
-        record_id=record_id,
-        department=department,
-        session_name=session_name,
-    )
-    session.add(e)
-    await session.commit()
-    return await _entry_dict_by_id(session, e.id)
-
-
 async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID) -> None:
     """删除（软删）手工加的场次条目：只有「待生成」的能删，已生成的删了会让已完成培训失据。"""
     e = await session.get(SopTrainingEntry, entry_id)
@@ -913,8 +876,11 @@ async def sync_sop_entry_sessions(
         classification = _clean_classification(row.get("classification"))
         training_date = _parse_entry_training_date(row.get("training_date"))
         entry = by_id[str(row.get("entry_id"))] if row.get("entry_id") else None
-        # review 5：已生成材料的条目锁住人员名单与日期/场次名（材料已留痕，覆盖会两者对不上）
-        locked = entry is not None and entry.status != "待生成"
+        # review 2nd-1：已生成材料 **或已写台账** 的条目锁住人员名单与日期/场次名
+        # （写台账不要求先生成材料，「已写台账、待生成」是合法状态，同样不能覆盖）
+        locked = entry is not None and (
+            entry.status != "待生成" or entry.ledgers_written_at is not None
+        )
         if entry is None:
             entry = SopTrainingEntry(
                 record_id=str(record_id),

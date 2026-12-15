@@ -1022,6 +1022,12 @@ class EmployeeService:
             found: AnnualTrainingPlan | None = None
             if owner_filter is not None:
                 found = candidates[0] if candidates else None
+            elif name == "厂级":
+                # review 2nd-2：「厂级」是全厂唯一一份——存量（无上传人）优先，
+                # 否则只要有就用那一份，不按上传人分桶（防同年度冒出多张厂级计划）
+                found = next((c for c in candidates if c.created_by is None), None)
+                if found is None:
+                    found = candidates[0] if candidates else None
             else:
                 found = next((c for c in candidates if c.created_by is None), None)
                 if found is None and uploader_id is not None:

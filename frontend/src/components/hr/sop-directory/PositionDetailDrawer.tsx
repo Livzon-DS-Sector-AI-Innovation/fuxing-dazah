@@ -117,7 +117,9 @@ export default function PositionDetailDrawer({
       }
     })()
     return () => { cancelled = true }
-  }, [open, target])
+    // review 2nd-6：依赖带上 refreshTick——「重新加载」按钮改的是它，之前这里不依赖它，
+    // 板块列表永远不重拉，加载失败后只能关掉抽屉重开
+  }, [open, target, refreshTick])
 
   // 换了一个岗位打开时，不拿上一个岗位的内容垫一下
   const shown = detail && detail.position.id === target?.id ? detail : null
@@ -133,16 +135,22 @@ export default function PositionDetailDrawer({
   const handleSaveSections = async () => {
     if (!target) return
     setSavingSections(true)
-    const res = await setSopPositionSections(target.id, checkedIds)
-    setSavingSections(false)
-    if (!res.ok) {
-      message.error(res.error)
-      return
+    try {
+      const res = await setSopPositionSections(target.id, checkedIds)
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      message.success(res.message || '已保存')
+      setDetail(res.data)
+      setCheckedIds(res.data.sections.map((s) => s.id))
+      onChanged()
+    } catch (err) {
+      // review 2nd-7：请求本身没跑成时不卡加载态
+      message.error(err instanceof Error ? err.message : '请求失败，请重试')
+    } finally {
+      setSavingSections(false)
     }
-    message.success(res.message || '已保存')
-    setDetail(res.data)
-    setCheckedIds(res.data.sections.map((s) => s.id))
-    onChanged()
   }
 
   let body: ReactNode

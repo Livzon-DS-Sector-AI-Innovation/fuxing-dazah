@@ -14,7 +14,7 @@ SOP 目录由三个基底组成：
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import Date, Index, Integer, String, Uuid
+from sqlalchemy import Date, Index, Integer, String, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.base_model import BaseModel
@@ -25,6 +25,11 @@ class SopDocument(BaseModel):
     __table_args__ = (
         Index("ix_sop_documents_number", "sop_number"),
         Index("ix_sop_documents_department", "department"),
+        # 文件编号全局唯一（review 2nd-3）：同迁移 bbb26a6e300d，声明防 autogenerate drop_index
+        Index(
+            "ix_sop_documents_number_unique", "sop_number",
+            unique=True, postgresql_where=text("is_deleted = false"),
+        ),
         {"schema": "hr"},
     )
 
@@ -57,6 +62,12 @@ class SopSection(BaseModel):
     __tablename__ = "sop_sections"
     __table_args__ = (
         Index("ix_sop_sections_department", "department"),
+        # 部门内板块名唯一（review 2nd-3）：部分唯一索引与迁移 bbb26a6e300d 同名同谓词，
+        # 声明在模型里，autogenerate 才不会带出 drop_index
+        Index(
+            "ix_sop_sections_dept_name_unique", "department", "name",
+            unique=True, postgresql_where=text("is_deleted = false"),
+        ),
         {"schema": "hr"},
     )
 
@@ -127,6 +138,11 @@ class SopPosition(BaseModel):
     __tablename__ = "sop_positions"
     __table_args__ = (
         Index("ix_sop_positions_department", "department"),
+        # 部门内岗位名唯一（review 2nd-3）：同迁移 bbb26a6e300d，声明防 autogenerate drop_index
+        Index(
+            "ix_sop_positions_dept_name_unique", "department", "name",
+            unique=True, postgresql_where=text("is_deleted = false"),
+        ),
         {"schema": "hr"},
     )
 

@@ -34,7 +34,6 @@ from app.modules.hr.schemas.factory_training import (
     DeptSessionsSyncBody,
     FactoryBatchCreateBody,
     FactoryBatchUpdateBody,
-    FactoryRecordCreateBody,
     FactoryRecordUpdateBody,
     Level1ExclusionsBody,
     Level1ExtrasBody,
@@ -238,20 +237,6 @@ async def classification_personnel(
 
 
 # ─── 二级转训记录 ───
-
-
-@router.post("/batches/{batch_id}/records", summary="同部门加一场（分批次转训）")
-async def create_record(
-    batch_id: str,
-    payload: FactoryRecordCreateBody,
-    session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
-) -> JSONResponse:
-    """给走二级转训的部门再建一条记录（同部门多场、每场各自登记名单/日期/材料）。
-    部门须在这一批的二级转训计划里；同部门至多一条默认场次、具名场次不重名。
-    返回批次详情（带全量 records）。"""
-    data = await svc.create_record(session, hr_scope, batch_id, payload)
-    return success_response(data=data, message="已加一场")
 
 
 @router.put("/batches/{batch_id}/records/{record_id}", summary="更新二级转训记录")

@@ -14,7 +14,7 @@ import type {
 } from '@/types/hr/factoryTraining'
 import type { AssessmentQuestion } from '@/types/hr/assessmentQuestions'
 import type { SopEvaluationStats } from '@/types/hr'
-import { fetchHrApi, fetchHrDownload } from './_helpers'
+import { fetchHrApi, fetchHrDownload, type WriteResult, writeOp } from './_helpers'
 import { buildQueryString } from './_utils'
 
 // ─── 只读计算（培训通知页复用，hr:training:read） ───
@@ -328,24 +328,6 @@ export async function sendFactoryCascadeNotify(planId: string): Promise<FactoryC
 
 // ─── 二级转训记录 ───
 
-// 写操作统一结构化返回（review 6）：'use server' 生产构建会把 throw 的错误脱敏成英文摘要，
-// 这里改成 {ok:false, error} 把中文原因带回页面（同 sopDirectory.ts 的 write() 口径）
-type WriteResult<T> =
-  | { ok: true; data: T; message: string }
-  | { ok: false; error: string }
-
-async function writeOp<T>(
-  fallback: string,
-  run: () => Promise<{ code: number; message: string; data: T }>,
-): Promise<WriteResult<T>> {
-  try {
-    const res = await run()
-    return { ok: true, data: res.data, message: res.message }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : fallback }
-  }
-}
-
 /** 登记弹窗的培训场次整批保存（日期 + 标签/全量选人）：返回整份批次详情 + trainees_dropped */
 export async function syncFactoryDeptSessions(
   batchId: string,
@@ -369,27 +351,6 @@ export async function syncFactoryDeptSessions(
   })
 }
 
-export async function updateFactoryDeptRecord(
-  batchId: string,
-  recordId: string,
-  data: {
-    /** 二级培训师（须已参加一级培训），传空数组=清除 */
-    trainers?: FactoryLevel2Trainer[]
-    trainer_employee_number?: string | null
-    trainer_name?: string | null
-    training_date?: string | null
-    trainees?: { employee_number: string; name: string }[]
-    status?: string
-    /** 场次名称（改名用）；空串=改回默认场次 */
-    session_name?: string | null
-  },
-): Promise<{ message: string; traineesDropped: number }> {
-  const res = await fetchHrApi<{ code: number; message: string; data: { trainees_dropped?: number } }>(
-    `/hr/factory-training/batches/${batchId}/records/${recordId}`,
-    { method: 'PUT', body: JSON.stringify(data), errorMessage: '更新二级转训记录失败' },
-  )
-  return { message: res.message, traineesDropped: res.data?.trainees_dropped ?? 0 }
-}
 
 export async function writeFactoryRecordLedgers(
   batchId: string,

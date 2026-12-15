@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Card, Empty, Input, Modal, Select, Space, DatePicker, Spin, Switch, Tag, Typography } from 'antd'
 import { CloseOutlined, DownloadOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
@@ -32,6 +32,64 @@ interface PlanRow {
   trainer?: string | null
   training_method?: string | null
 }
+
+interface SopRowProps {
+  item: PlanRow
+  index: number
+  planDate?: string
+  trainer?: string
+  method?: string
+  trainerOptions: { value: string; label: string }[]
+  onRemove: (id: string) => void
+  onPlanDateChange: (id: string, value: string) => void
+  onTrainerChange: (id: string, value: string) => void
+  onMethodChange: (id: string, value: string) => void
+}
+
+/** 培训内容行（review 2nd-8）：React.memo——行数多时填一格只重渲染这一行，
+ *  回调全部由父组件给稳定的按 id 函数，避免整表每次重渲染。 */
+const SopTrainingRow = memo(function SopTrainingRow({
+  item, index, planDate, trainer, method, trainerOptions,
+  onRemove, onPlanDateChange, onTrainerChange, onMethodChange,
+}: SopRowProps) {
+  return (
+    <tr>
+      <td style={{...CELL, textAlign: 'center'}}>
+        {index + 1}
+        <Button
+          className="no-print"
+          type="text"
+          size="small"
+          icon={<CloseOutlined />}
+          title="从本次计划移除（不影响岗位目录里的关联）"
+          onClick={() => onRemove(item.id)}
+        />
+      </td>
+      <td style={CELL} colSpan={4}>
+        {item.group_label && <Tag style={{ marginInlineEnd: 4 }}>{item.group_label}</Tag>}
+        {item.sop_number ? `${item.sop_number} ` : ''}{item.file_name || ''}
+      </td>
+      <td style={CELL} colSpan={2}>
+        <DatePicker size="small" style={{ width: '100%' }} placeholder="完成期限"
+          value={planDate ? dayjs(planDate) : null}
+          onChange={(d) => onPlanDateChange(item.id, d ? d.format('YYYY-MM-DD') : '')} />
+      </td>
+      <td style={CELL} colSpan={2}>
+        <Select size="small" value={trainer || undefined}
+          onChange={v => onTrainerChange(item.id, v)}
+          options={trainerOptions} placeholder="选培训师" style={{ width: '100%' }}
+          showSearch filterOption={(input, option) => (option?.label||'').toLowerCase().includes(input.toLowerCase())} />
+      </td>
+      <td style={CELL}>
+        <Select size="small" value={method || undefined}
+          onChange={v => onMethodChange(item.id, v)}
+          options={[{value:'面授',label:'面授'},{value:'自学',label:'自学'},{value:'自学+面授',label:'自学+面授'}]}
+          placeholder="选择" style={{ width: '100%' }} />
+      </td>
+      <td style={CELL}></td><td style={CELL}></td><td style={CELL}></td>
+    </tr>
+  )
+})
 
 export default function OnboardingPrejobClient() {
   const { message, modal } = App.useApp()
@@ -160,6 +218,10 @@ export default function OnboardingPrejobClient() {
     setSopMethods({})
     setSopTrainers({})
     setSopPlanDates({})
+    // review 2nd-5：让上一位员工的在途培训内容请求失效——否则 A 的响应会把 A 的
+    // 培训内容填进 B 的计划表（此前序号守卫只在切换岗位时递增，换员工不失效）
+    sopLoadSeq.current += 1
+    setSopsLoading(false)
   }
 
   // 切换培训岗位：培训内容整体换成该岗位（或兜底板块）关联的 SOP（逐份一行），
@@ -216,12 +278,22 @@ export default function OnboardingPrejobClient() {
   }
 
   // 删掉一行培训内容：引用的行只是从本次计划中移除，不影响岗位目录里的关联
-  const removeSopRow = (rowId: string) => {
+  // （review 2nd-8：行级回调全部稳定引用，配合 React.memo 行组件只重渲染改动行）
+  const handleRemoveRow = useCallback((rowId: string) => {
     setSelectedSops((prev) => prev.filter((s) => s.id !== rowId))
     setSopMethods((prev) => { const next = { ...prev }; delete next[rowId]; return next })
     setSopTrainers((prev) => { const next = { ...prev }; delete next[rowId]; return next })
     setSopPlanDates((prev) => { const next = { ...prev }; delete next[rowId]; return next })
-  }
+  }, [])
+  const handlePlanDateChange = useCallback((id: string, value: string) => {
+    setSopPlanDates(prev => ({ ...prev, [id]: value }))
+  }, [])
+  const handleTrainerChange = useCallback((id: string, value: string) => {
+    setSopTrainers(prev => ({ ...prev, [id]: value }))
+  }, [])
+  const handleMethodChange = useCallback((id: string, value: string) => {
+    setSopMethods(prev => ({ ...prev, [id]: value }))
+  }, [])
 
   // 加一行自定义培训内容（不在 SOP 清单里的事项，如公司制度等）
   const addCustomRow = () => {
@@ -239,10 +311,6 @@ export default function OnboardingPrejobClient() {
     }])
     setCustomRowOpen(false)
     setCustomRowName('')
-  }
-
-  const updateSopMethod = (sopId: string, method: string) => {
-    setSopMethods(prev => ({ ...prev, [sopId]: method }))
   }
 
   const buildItems = () => selectedSops.map(s => ({
@@ -541,41 +609,19 @@ export default function OnboardingPrejobClient() {
                 </tr>
                 {/* 培训明细行：每行=岗位关联的一份 SOP（可移除），也可以补自定义行 */}
                 {selectedSops.length > 0 ? selectedSops.map((item, i) => (
-                  <tr key={item.id}>
-                    <td style={{...CELL, textAlign: 'center'}}>
-                      {i + 1}
-                      <Button
-                        className="no-print"
-                        type="text"
-                        size="small"
-                        icon={<CloseOutlined />}
-                        title="从本次计划移除（不影响岗位目录里的关联）"
-                        onClick={() => removeSopRow(item.id)}
-                      />
-                    </td>
-                    <td style={CELL} colSpan={4}>
-                      {item.group_label && <Tag style={{ marginInlineEnd: 4 }}>{item.group_label}</Tag>}
-                      {item.sop_number ? `${item.sop_number} ` : ''}{item.file_name || ''}
-                    </td>
-                    <td style={CELL} colSpan={2}>
-                      <DatePicker size="small" style={{ width: '100%' }} placeholder="完成期限"
-                        value={sopPlanDates[item.id] ? dayjs(sopPlanDates[item.id]) : null}
-                        onChange={(d) => setSopPlanDates(prev => ({...prev, [item.id]: d ? d.format('YYYY-MM-DD') : ''}))} />
-                    </td>
-                    <td style={CELL} colSpan={2}>
-                      <Select size="small" value={sopTrainers[item.id] || undefined}
-                        onChange={v => setSopTrainers(prev => ({...prev, [item.id]: v}))}
-                        options={trainers} placeholder="选培训师" style={{ width: '100%' }}
-                        showSearch filterOption={(input, option) => (option?.label||'').toLowerCase().includes(input.toLowerCase())} />
-                    </td>
-                    <td style={CELL}>
-                      <Select size="small" value={sopMethods[item.id] || undefined}
-                        onChange={v => updateSopMethod(item.id, v)}
-                        options={[{value:'面授',label:'面授'},{value:'自学',label:'自学'},{value:'自学+面授',label:'自学+面授'}]}
-                        placeholder="选择" style={{ width: '100%' }} />
-                    </td>
-                    <td style={CELL}></td><td style={CELL}></td><td style={CELL}></td>
-                  </tr>
+                  <SopTrainingRow
+                    key={item.id}
+                    item={item}
+                    index={i}
+                    planDate={sopPlanDates[item.id]}
+                    trainer={sopTrainers[item.id]}
+                    method={sopMethods[item.id]}
+                    trainerOptions={trainers}
+                    onRemove={handleRemoveRow}
+                    onPlanDateChange={handlePlanDateChange}
+                    onTrainerChange={handleTrainerChange}
+                    onMethodChange={handleMethodChange}
+                  />
                 )) : (
                   <tr><td style={CELL} colSpan={13}>
                     {positionsLoading
