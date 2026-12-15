@@ -74,7 +74,7 @@ export function LearnCourseEditor({ courseId }: Props) {
   const [addModalOpen, setAddModalOpen] = useState(false)
   const [addForm] = Form.useForm<{ title: string; lesson_type: 'video' | 'doc'; media_id?: string }>()
   const [pendingOrder, setPendingOrder] = useState<LearnLesson[] | null>(null)
-  const [pickedMediaId, setPickedMediaId] = useState<string | null>(null)
+  const [pickedMedia, setPickedMedia] = useState<{ id: string; filename: string } | null>(null)
 
   const courseQuery = useQuery({
     queryKey: ['safety', 'learn', 'course', courseId],
@@ -99,6 +99,7 @@ export function LearnCourseEditor({ courseId }: Props) {
       queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'courses'] })
       router.replace(`/safety/learn/courses/${created.id}`)
     },
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const updateMutation = useMutation({
     mutationFn: (values: CourseFormValues) =>
@@ -108,6 +109,7 @@ export function LearnCourseEditor({ courseId }: Props) {
       queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'course', courseId] })
       queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'courses'] })
     },
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const publishMutation = useMutation({
     mutationFn: () => publishLearnCourse(courseId as string),
@@ -115,6 +117,7 @@ export function LearnCourseEditor({ courseId }: Props) {
       messageApi.success('已发布')
       invalidateCourse()
     },
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const unpublishMutation = useMutation({
     mutationFn: () => unpublishLearnCourse(courseId as string),
@@ -122,6 +125,7 @@ export function LearnCourseEditor({ courseId }: Props) {
       messageApi.success('已下架')
       invalidateCourse()
     },
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const deleteMutation = useMutation({
     mutationFn: () => deleteLearnCourse(courseId as string),
@@ -130,6 +134,7 @@ export function LearnCourseEditor({ courseId }: Props) {
       queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'courses'] })
       router.push('/safety/learn/courses')
     },
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const addLessonMutation = useMutation({
     mutationFn: (values: { title: string; lesson_type: 'video' | 'doc'; media_id?: string | null }) =>
@@ -138,11 +143,13 @@ export function LearnCourseEditor({ courseId }: Props) {
       messageApi.success('小节已添加')
       invalidateCourse()
     },
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const updateLessonMutation = useMutation({
     mutationFn: ({ lessonId, values }: { lessonId: string; values: { title?: string; media_id?: string } }) =>
       updateLearnLesson(lessonId, values),
     onSuccess: invalidateCourse,
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const deleteLessonMutation = useMutation({
     mutationFn: (lessonId: string) => deleteLearnLesson(lessonId),
@@ -150,12 +157,18 @@ export function LearnCourseEditor({ courseId }: Props) {
       messageApi.success('小节已删除')
       invalidateCourse()
     },
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const reorderMutation = useMutation({
     mutationFn: (ids: string[]) => reorderLearnLessons(courseId as string, ids),
     onSuccess: () => {
       setPendingOrder(null)
       invalidateCourse()
+    },
+    onError: (error) => {
+      // 排序失败回滚：界面不能停在没生效的顺序上（L1 验收 P2-3）
+      setPendingOrder(null)
+      messageApi.error((error as Error).message)
     },
   })
 
@@ -201,7 +214,7 @@ export function LearnCourseEditor({ courseId }: Props) {
       })
     } else {
       addForm.setFieldsValue({ media_id: media.id })
-      setPickedMediaId(media.id)
+      setPickedMedia({ id: media.id, filename: media.original_filename })
     }
   }
 
@@ -275,21 +288,24 @@ export function LearnCourseEditor({ courseId }: Props) {
           <Button
             size="middle"
             icon={<ArrowUpOutlined />}
+            style={{ height: 40 }}
             disabled={index === 0 || reorderMutation.isPending}
             onClick={() => moveLesson(index, -1)}
           />
           <Button
             size="middle"
             icon={<ArrowDownOutlined />}
+            style={{ height: 40 }}
             disabled={index === lessons.length - 1 || reorderMutation.isPending}
             onClick={() => moveLesson(index, 1)}
           />
-          <Button size="middle" icon={<SwapOutlined />} onClick={() => openPicker(lesson.lesson_type, lesson.id)}>
+          <Button size="middle" icon={<SwapOutlined />} style={{ height: 40 }} onClick={() => openPicker(lesson.lesson_type, lesson.id)}>
             换媒体
           </Button>
           {lesson.media_status === 'failed' && lesson.media_id !== null && (
             <Button
               size="middle"
+              style={{ height: 40 }}
               loading={reprocessMutation.isPending}
               onClick={() => reprocessMutation.mutate(lesson.media_id as string)}
             >
@@ -300,7 +316,7 @@ export function LearnCourseEditor({ courseId }: Props) {
             title="删除这一节？已发布课程删除直接生效。"
             onConfirm={() => deleteLessonMutation.mutate(lesson.id)}
           >
-            <Button size="middle" danger icon={<DeleteOutlined />} />
+            <Button size="middle" danger icon={<DeleteOutlined />} style={{ height: 40 }} />
           </Popconfirm>
         </Space>
       </div>
@@ -372,7 +388,12 @@ export function LearnCourseEditor({ courseId }: Props) {
           layout={isMobile ? 'vertical' : 'horizontal'}
           labelCol={isMobile ? undefined : { span: 4 }}
           wrapperCol={isMobile ? undefined : { span: 16 }}
-          initialValues={{ level_tag: 'company', is_required: true }}
+          initialValues={{
+            title: course?.title,
+            level_tag: course?.level_tag ?? 'company',
+            is_required: course?.is_required ?? true,
+            description: course?.description,
+          }}
           onFinish={(values) => saveCourse(values)}
           key={course?.id ?? 'new'}
         >
@@ -380,11 +401,10 @@ export function LearnCourseEditor({ courseId }: Props) {
             name="title"
             label="课程名称"
             rules={[{ required: true, message: '请输入课程名称' }]}
-            initialValue={course?.title}
           >
             <Input placeholder="如：入厂安全须知" maxLength={128} />
           </Form.Item>
-          <Form.Item name="level_tag" label="级次" initialValue={course?.level_tag ?? 'company'}>
+          <Form.Item name="level_tag" label="级次">
             <Select
               options={(Object.keys(LEARN_LEVEL_LABELS) as LearnLevelTag[]).map((level) => ({
                 value: level,
@@ -392,13 +412,13 @@ export function LearnCourseEditor({ courseId }: Props) {
               }))}
             />
           </Form.Item>
-          <Form.Item name="is_required" label="性质" initialValue={course?.is_required ?? true}>
+          <Form.Item name="is_required" label="性质">
             <Radio.Group>
               <Radio value={true}>必修</Radio>
               <Radio value={false}>选修</Radio>
             </Radio.Group>
           </Form.Item>
-          <Form.Item name="description" label="简介" initialValue={course?.description}>
+          <Form.Item name="description" label="简介">
             <TextArea rows={3} placeholder="这门课讲什么（可空）" />
           </Form.Item>
           <Form.Item wrapperCol={isMobile ? undefined : { offset: 4, span: 16 }}>
@@ -425,9 +445,10 @@ export function LearnCourseEditor({ courseId }: Props) {
               type="primary"
               onClick={() => {
                 addForm.resetFields()
+                setPickedMedia(null) // 「已选」标签不跨弹窗残留（L1 验收 P2-4）
                 setAddModalOpen(true)
               }}
-              style={{ height: 36 }}
+              style={{ height: 44 }}
             >
               添加小节
             </Button>
@@ -507,7 +528,7 @@ export function LearnCourseEditor({ courseId }: Props) {
               <Button onClick={() => openPicker(addForm.getFieldValue('lesson_type') ?? 'video')}>
                 选已有媒体 / 上传
               </Button>
-              {pickedMediaId && <Tag color="green">已选</Tag>}
+              {pickedMedia && <Tag color="green">已选：{pickedMedia.filename}</Tag>}
             </Space>
           </Form.Item>
         </Form>

@@ -32,7 +32,7 @@ from app.modules.safety.service import learn_courses
 from app.modules.safety.service.fakes_learn import FakeTranscoder
 from app.modules.safety.service.learn_media_process import MediaProcessor
 from app.modules.safety.service.learn_transcode import ProbeResult
-from tests.modules.safety.conftest import log_window
+from tests.modules.safety.conftest import SessionFactory, log_window
 
 HD_PROBE = ProbeResult(codec_name="h264", audio_codec="aac", width=1280, height=720, duration_seconds=120.0)
 
@@ -287,7 +287,7 @@ async def test_publish_and_unpublish_flow_with_logs(
 async def test_delete_course_releases_media(
     db_client: AsyncClient,
     db_session: AsyncSession,
-    shared_session_factory,
+    shared_session_factory: SessionFactory,
     storage_root: Path,
 ) -> None:
     course, lessons, medias = await _full_course(db_session, storage_root, lesson_count=1)
@@ -432,7 +432,10 @@ async def test_media_can_be_attached_after_upload(
 
 
 async def test_delete_lesson_renumbers_and_traces(
-    db_client: AsyncClient, db_session: AsyncSession, shared_session_factory, storage_root: Path
+    db_client: AsyncClient,
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    storage_root: Path,
 ) -> None:
     course, lessons, medias = await _full_course(db_session, storage_root, lesson_count=3)
 
@@ -487,3 +490,60 @@ async def test_course_write_requires_manage_permission(
 
     res = await db_client.get("/api/v1/safety/learn/courses")
     assert res.status_code == 403  # read_only_permissions 里没有 learn:read
+
+
+# ── L1 整改回归（验收 P3 小项）──
+
+
+async def test_publish_twice_returns_409(
+    db_client: AsyncClient, db_session: AsyncSession, storage_root: Path
+) -> None:
+    """已发布的课程再点发布回 409，不再重复落发布留痕。"""
+    course, _lessons, _medias = await _full_course(db_session, storage_root, lesson_count=1)
+
+    res = await db_client.post(f"/api/v1/safety/learn/courses/{course.id}/publish")
+    assert res.status_code == 200, res.text
+    res = await db_client.post(f"/api/v1/safety/learn/courses/{course.id}/publish")
+    assert res.status_code == 409
+    assert len(await _logs(db_session, course.id)) == 1  # 只有一条发布留痕
+
+
+async def test_reorder_missing_course_returns_404(db_client: AsyncClient) -> None:
+    """重排不存在的课程回 404，不是 422。"""
+    res = await db_client.post(
+        f"/api/v1/safety/learn/courses/{uuid.uuid4()}/lessons/reorder",
+        json={"lesson_ids": [str(uuid.uuid4())]},
+    )
+    assert res.status_code == 404
+
+
+async def test_blank_title_is_rejected(db_client: AsyncClient) -> None:
+    """全空格标题先剥后校验：剥成空串被 min_length 拦下。"""
+    res = await db_client.post(
+        "/api/v1/safety/learn/courses",
+        json={"title": "   ", "level_tag": "common"},
+    )
+    assert res.status_code == 422
+
+    res = await db_client.post(
+        "/api/v1/safety/learn/courses",
+        json={"title": "  L1TEST-带空格  ", "level_tag": "common"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["title"] == "L1TEST-带空格"
+
+
+async def test_update_lesson_returns_media_status(
+    db_client: AsyncClient, db_session: AsyncSession, storage_root: Path
+) -> None:
+    """PUT /lessons 的响应带 media_status（与 POST /lessons 一致）。"""
+    course, lessons, _medias = await _full_course(db_session, storage_root, lesson_count=1)
+
+    res = await db_client.put(
+        f"/api/v1/safety/learn/lessons/{lessons[0].id}",
+        json={"title": "L1TEST-改标题"},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["media_status"] == MEDIA_READY
+    assert data["media_filename"] is not None

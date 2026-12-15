@@ -1,7 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { Alert, Button, Empty, Grid, List, Modal, Progress, Spin, Upload } from 'antd'
+import { Alert, Button, Empty, Grid, Modal, Progress, Spin, Upload } from 'antd'
 import { UploadOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchLearnMedia, fetchLearnMedias, uploadLearnMedia } from '@/lib/api/safety-learn'
@@ -30,6 +30,7 @@ export function MediaPicker({ lessonType, open, onClose, onSelect }: Props) {
   const [uploadSpeed, setUploadSpeed] = useState('')
   const [uploadError, setUploadError] = useState<string | null>(null)
   const xhrRef = useRef<XMLHttpRequest | null>(null)
+  const uploadSeqRef = useRef(0)
 
   const listQuery = useQuery({
     queryKey: ['safety', 'learn', 'medias', lessonType],
@@ -43,8 +44,10 @@ export function MediaPicker({ lessonType, open, onClose, onSelect }: Props) {
   })
 
   async function handleUpload(file: File): Promise<void> {
+    if (uploadPercent !== null) return // 上传进行中：忽略再次选择（不覆盖前一个请求）
     setUploadError(null)
     setUploadPercent(0)
+    const seq = uploadSeqRef.current
     const { promise, xhr } = uploadLearnMedia(file, (percent, speedText) => {
       setUploadPercent(percent)
       setUploadSpeed(speedText)
@@ -52,28 +55,35 @@ export function MediaPicker({ lessonType, open, onClose, onSelect }: Props) {
     xhrRef.current = xhr
     try {
       const media = await promise
-      // 轮询到终态（就绪/未转码/失败）再刷新列表，避免挂上处理中的媒体
+      // 轮询到终态（就绪/未转码/失败）再刷新列表，避免挂上处理中的媒体；
+      // 关闭弹窗或再次上传会使 seq 失效，轮询就此取消（不再空转）
       for (let attempt = 0; attempt < 600; attempt += 1) {
+        if (uploadSeqRef.current !== seq) return
         const latest = await fetchLearnMedia(media.id)
         if (MEDIA_TERMINAL_STATUSES.has(latest.status)) break
         await new Promise((resolve) => setTimeout(resolve, 1000))
       }
+      if (uploadSeqRef.current !== seq) return
       setUploadPercent(null)
       await queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'medias', lessonType] })
     } catch (error) {
+      if (uploadSeqRef.current !== seq) return
       setUploadError((error as Error).message)
       setUploadPercent(null)
     }
+  }
+
+  function closePicker() {
+    uploadSeqRef.current += 1 // 放弃进行中的上传轮询
+    xhrRef.current?.abort()
+    onClose()
   }
 
   return (
     <Modal
       title={lessonType === 'video' ? '选择视频' : '选择教材'}
       open={open}
-      onCancel={() => {
-        xhrRef.current?.abort()
-        onClose()
-      }}
+      onCancel={closePicker}
       footer={null}
       width={isMobile ? 'calc(100% - 16px)' : 640}
       styles={{ body: { maxHeight: '60vh', overflowY: 'auto' } }}
@@ -81,12 +91,13 @@ export function MediaPicker({ lessonType, open, onClose, onSelect }: Props) {
       <Upload
         accept={lessonType === 'video' ? '.mp4,.mov' : '.pdf,.jpg,.jpeg,.png'}
         showUploadList={false}
+        disabled={uploadPercent !== null}
         beforeUpload={(file) => {
           void handleUpload(file)
           return false // 不走 antd 默认上传：我们自己带进度的 XHR
         }}
       >
-        <Button icon={<UploadOutlined />} style={{ height: 40 }}>
+        <Button icon={<UploadOutlined />} style={{ height: 40 }} disabled={uploadPercent !== null}>
           上传新文件
         </Button>
       </Upload>
@@ -108,42 +119,44 @@ export function MediaPicker({ lessonType, open, onClose, onSelect }: Props) {
         {!listQuery.isLoading && (listQuery.data?.items ?? []).length === 0 && (
           <Empty description="还没有可用的媒体，先上传一个" />
         )}
-        <List
-          dataSource={(listQuery.data?.items ?? []) as LearnMedia[]}
-          renderItem={(media) => (
-            <List.Item
-              style={{ padding: '10px 4px' }}
-              actions={[
-                <Button
-                  key="select"
-                  type="link"
-                  size="small"
-                  disabled={!MEDIA_TERMINAL_STATUSES.has(media.status)}
-                  onClick={() => {
-                    onSelect(media)
-                    onClose()
-                  }}
-                >
-                  选择
-                </Button>,
-              ]}
+        {((listQuery.data?.items ?? []) as LearnMedia[]).map((media) => (
+          <div
+            key={media.id}
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 12,
+              padding: '10px 4px',
+              borderBottom: '1px solid #f0eeec',
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 500, wordBreak: 'break-all' }}>{media.original_filename}</div>
+              <div style={{ display: 'inline-flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 2 }}>
+                <LearnMediaStatusTag status={media.status as LearnMediaStatus} />
+                <span style={{ color: '#5d5b54', fontSize: 13 }}>{formatBytes(media.size_bytes)}</span>
+                {media.duration_seconds != null && (
+                  <span style={{ color: '#5d5b54', fontSize: 13 }}>{formatLearnDuration(media.duration_seconds)}</span>
+                )}
+                {media.status === 'failed' && media.last_error && (
+                  <span style={{ color: '#e03131', fontSize: 13 }}>{media.last_error}</span>
+                )}
+              </div>
+            </div>
+            <Button
+              type="link"
+              size="small"
+              disabled={!MEDIA_TERMINAL_STATUSES.has(media.status)}
+              onClick={() => {
+                onSelect(media)
+                onClose()
+              }}
             >
-              <List.Item.Meta
-                title={media.original_filename}
-                description={
-                  <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
-                    <LearnMediaStatusTag status={media.status as LearnMediaStatus} />
-                    <span>{formatBytes(media.size_bytes)}</span>
-                    {media.duration_seconds != null && <span>{formatLearnDuration(media.duration_seconds)}</span>}
-                    {media.status === 'failed' && media.last_error && (
-                      <span style={{ color: '#e03131' }}>{media.last_error}</span>
-                    )}
-                  </span>
-                }
-              />
-            </List.Item>
-          )}
-        />
+              选择
+            </Button>
+          </div>
+        ))}
       </div>
     </Modal>
   )

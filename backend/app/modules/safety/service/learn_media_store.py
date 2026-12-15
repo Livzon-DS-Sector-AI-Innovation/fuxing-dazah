@@ -13,12 +13,15 @@ import shutil
 import uuid
 from collections.abc import Iterable
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 
 from starlette.concurrency import run_in_threadpool
 
 from app.core import file_storage
 from app.core.storage import ObjectStatInfo
+
+if TYPE_CHECKING:
+    from urllib3.response import BaseHTTPResponse
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +91,7 @@ async def store_from_file(key: str, source: Path, content_type: str) -> str:
 
 async def read_range(
     key: str, offset: int, length: int
-) -> tuple[BinaryIO, str, int] | None:
+) -> tuple[BinaryIO | BaseHTTPResponse, str, int] | None:
     """按范围读对象，返回 (流, content_type, 总大小)；流由调用方关闭释放。"""
     return await run_in_threadpool(
         file_storage.read_object_range, _MODULE, key, offset, length
@@ -104,10 +107,16 @@ async def download_to_tmp(key: str, dest: Path) -> bool:
     return await run_in_threadpool(file_storage.download_object, _MODULE, key, str(dest))
 
 
-async def delete_keys(keys: Iterable[str]) -> None:
-    """尽力删除一组存储对象（换媒体/孤儿清理；失败只记日志，不阻塞操作）。"""
+async def delete_keys(keys: Iterable[str]) -> list[str]:
+    """尽力删除一组存储对象；**返回删除失败的键**（清理轮据此决定要不要再试）。
+
+    换媒体释放的旧对象也走这里；失败只记日志，不阻塞操作。
+    """
+    failed: list[str] = []
     for key in keys:
         try:
             await run_in_threadpool(file_storage.cleanup_object, _MODULE, key)
         except Exception:
             logger.exception("safety 媒体存储对象删除失败：%s", key)
+            failed.append(key)
+    return failed

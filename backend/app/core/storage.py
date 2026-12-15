@@ -26,6 +26,7 @@ from app.core.config import get_settings
 
 if TYPE_CHECKING:
     from minio import Minio
+    from urllib3.response import BaseHTTPResponse
 
 logger = logging.getLogger(__name__)
 
@@ -170,9 +171,10 @@ def stat_object_info(module: str, object_key: str) -> ObjectStatInfo | None:
 
 def get_object_range(
     module: str, object_key: str, offset: int, length: int
-) -> BinaryIO | None:
+) -> BaseHTTPResponse | None:
     """按范围读对象，返回流式响应；**调用方负责 close 与 release_conn**。
 
+    返回的是 urllib3 的响应对象（有 getheader/release_conn，但不是 BinaryIO）。
     不存在返回 None。响应头里的 Content-Type 与 Content-Range 由调用方按需取。
     """
     client = _get_client()

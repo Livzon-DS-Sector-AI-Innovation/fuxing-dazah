@@ -18,13 +18,16 @@ import shutil
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile
 
 from app.core import storage as object_storage
 from app.core.config import get_settings
 from app.core.exceptions import AppException
+
+if TYPE_CHECKING:
+    from urllib3.response import BaseHTTPResponse
 
 logger = logging.getLogger(__name__)
 
@@ -249,7 +252,7 @@ def store_object_from_file(
     if not is_safe_key(key):
         raise ValueError("对象存储键不安全")
     if object_storage.is_enabled():
-        return object_storage.upload_file_object(module, key, file_path, content_type)
+        return object_storage.upload_file_object(module, key, str(file_path), content_type)
     path = local_root(module) / key
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -265,9 +268,11 @@ def store_object_from_file(
 
 def read_object_range(
     module: str, key: str, offset: int, length: int
-) -> tuple[BinaryIO, str, int] | None:
+) -> tuple[BinaryIO | BaseHTTPResponse, str, int] | None:
     """按范围读对象，返回 (流, content_type, 对象总大小)；不存在或 key 不安全返回 None。
 
+    流有两种：本地分支是文件句柄（BinaryIO），MinIO 分支是 urllib3 响应对象
+    （多 ``getheader``/``release_conn``，不是 BinaryIO）。
     **流的 close/release 由调用方负责**（MinIO 分支的连接不还会被 iOS 的高频
     中断请求耗光）。总大小取自响应的 Content-Range 尾段，缺失时回落 stat。
     """
@@ -298,7 +303,7 @@ def read_object_range(
     return handle, _guess_local_type(path), path.stat().st_size
 
 
-def _release_quietly(resp: BinaryIO) -> None:
+def _release_quietly(resp: BinaryIO | BaseHTTPResponse) -> None:
     """出错时尽力释放连接（本地分支没有 release_conn，忽略）。"""
     release = getattr(resp, "release_conn", None)
     if release is not None:

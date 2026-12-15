@@ -62,7 +62,9 @@ def test_store_read_stat_roundtrip(storage_root: Path, tmp_path: Path) -> None:
     assert stored == key
     assert (storage_root / "safety" / key).is_file()  # 落在 local_root 内
     assert not source.exists()  # 本地分支「直接改名到位」
-    data, content_type = file_storage.read_object("safety", key)  # type: ignore[union-attr]
+    loaded = file_storage.read_object("safety", key)
+    assert loaded is not None
+    data, content_type = loaded
     assert data == bytes(range(100))
     assert content_type == "video/mp4"
 
@@ -177,20 +179,26 @@ class _FakeMinio:
         self.fget_calls: list[tuple[str, str, str]] = []
         self.content_range: str | None = "bytes 10-19/100"
 
-    def fput_object(self, bucket_name, object_name, file_path, content_type=None, **_kw):
+    def fput_object(
+        self, bucket_name: str, object_name: str, file_path: str, content_type: str | None = None, **_kw: object
+    ) -> str:
         self.fput_calls.append((bucket_name, object_name, content_type or ""))
         return object_name
 
-    def get_object(self, bucket_name, object_name, *, offset=0, length=0, **_kw):
+    def get_object(
+        self, bucket_name: str, object_name: str, *, offset: int = 0, length: int = 0, **_kw: object
+    ) -> _FakeResponse:
         self.get_calls.append((bucket_name, object_name, offset, length))
         end = offset + length if length else len(self.payload)
         return _FakeResponse(self.payload[offset:end], self.content_range)
 
-    def stat_object(self, bucket_name, object_name, **_kw):
+    def stat_object(self, bucket_name: str, object_name: str, **_kw: object) -> _FakeStat:
         self.stat_calls.append(object_name)
         return _FakeStat()
 
-    def fget_object(self, bucket_name, object_name, file_path, **_kw):
+    def fget_object(
+        self, bucket_name: str, object_name: str, file_path: str, **_kw: object
+    ) -> str:
         self.fget_calls.append((bucket_name, object_name, str(file_path)))
         Path(file_path).write_bytes(self.payload)
         return object_name
@@ -280,7 +288,9 @@ async def test_learn_media_store_wrappers_use_threadpool(
     stored = await learn_media_store.store_from_file(key, source, "video/mp4")
     assert stored == key
 
-    stream, content_type, total = await learn_media_store.read_range(key, 0, 16)
+    fetched = await learn_media_store.read_range(key, 0, 16)
+    assert fetched is not None
+    stream, content_type, total = fetched
     try:
         assert stream.read(16) == bytes(range(16))
         assert content_type == "video/mp4"
@@ -306,6 +316,7 @@ async def test_delete_keys_is_best_effort(
         raise RuntimeError("minio down")
 
     monkeypatch.setattr(file_storage, "cleanup_object", _boom)
-    # Q7B：删除失败只记日志不抛
-    await learn_media_store.delete_keys(["learn/x/original.mp4", "learn/x/cover.jpg"])
+    # Q7B：删除失败只记日志不抛；失败的键会返回给调用方（清理轮据此决定要不要再试）
+    failed = await learn_media_store.delete_keys(["learn/x/original.mp4", "learn/x/cover.jpg"])
     assert calls == ["learn/x/original.mp4", "learn/x/cover.jpg"]
+    assert failed == ["learn/x/original.mp4", "learn/x/cover.jpg"]

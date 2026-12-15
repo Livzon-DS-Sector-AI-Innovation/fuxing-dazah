@@ -80,6 +80,9 @@ def test_learn_bool_keys_parse() -> None:
     assert settings_from_kv({"learn.gate_required": "false"}).learn_gate_required is False
     assert settings_from_kv({"learn.face_liveness": "false"}).learn_face_liveness is False
     assert settings_from_kv({"learn.enroll_id_check": "true"}).learn_enroll_id_check is True
+    # 坏值回默认（不是 False）：乱写的文本按没配处理（L1 验收 P3）
+    assert settings_from_kv({"learn.auto_assign_by_level": "bogus"}).learn_auto_assign_by_level is True
+    assert settings_from_kv({"learn.gate_required": "maybe"}).learn_gate_required is True
 
 
 def test_face_mode_enum_parse() -> None:

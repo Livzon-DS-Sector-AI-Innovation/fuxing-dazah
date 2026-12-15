@@ -7,14 +7,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import shutil
 import uuid
-from datetime import timedelta
+from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,11 +43,13 @@ from app.modules.safety.service.learn_media_process import MediaProcessor
 from app.modules.safety.service.learn_transcode import (
     LANDSCAPE_MAX_LONG_EDGE,
     PORTRAIT_MAX_SHORT_EDGE,
+    FfmpegTranscoder,
     ProbeResult,
     needs_reencode,
     over_size_limit,
     scale_filter,
 )
+from tests.modules.safety.conftest import SessionFactory
 
 HD_PROBE = ProbeResult(codec_name="h264", audio_codec="aac", width=1920, height=1080, duration_seconds=600.0)
 OK_PROBE = ProbeResult(codec_name="h264", audio_codec="aac", width=1280, height=720, duration_seconds=600.0)
@@ -106,7 +111,11 @@ def fake_transcoder() -> FakeTranscoder:
 
 
 @pytest.fixture
-async def processor(fake_transcoder: FakeTranscoder, shared_session_factory, storage_root: Path):
+async def processor(
+    fake_transcoder: FakeTranscoder,
+    shared_session_factory: SessionFactory,
+    storage_root: Path,
+) -> AsyncIterator[MediaProcessor]:
     proc = MediaProcessor(transcoder=fake_transcoder, sessions=shared_session_factory)
     yield proc
     await proc.stop()  # 收尾：不留挂起的后台任务
@@ -158,7 +167,10 @@ async def test_claim_moves_pending_to_processing(db_session: AsyncSession, stora
 
 
 async def test_expired_lease_reclaimed(
-    db_session: AsyncSession, storage_root: Path, fake_transcoder: FakeTranscoder, shared_session_factory
+    db_session: AsyncSession,
+    storage_root: Path,
+    fake_transcoder: FakeTranscoder,
+    shared_session_factory: SessionFactory,
 ) -> None:
     """租约过期的「处理中」被重新认领（进程被杀的恢复路径）。"""
     proc = MediaProcessor(transcoder=fake_transcoder, sessions=shared_session_factory)
@@ -267,13 +279,14 @@ async def test_video_faststart_when_compliant(
 
     row = await _fetch(db_session, media.id)
     assert row.status == MEDIA_READY
+    assert row.processed_key is not None
     assert (storage_root / "safety" / row.processed_key).read_bytes() == FAKE_FASTSTART_BYTES
     assert any(call.startswith("faststart:") for call in fake_transcoder.calls)
     assert not any(call.startswith("reencode:") for call in fake_transcoder.calls)
 
 
 async def test_no_ffmpeg_marks_untranscoded(
-    db_session: AsyncSession, storage_root: Path, shared_session_factory
+    db_session: AsyncSession, storage_root: Path, shared_session_factory: SessionFactory
 ) -> None:
     proc = MediaProcessor(transcoder=FakeTranscoder(is_available=False), sessions=shared_session_factory)
     media = await _seed(db_session, storage_root)
@@ -289,7 +302,7 @@ async def test_no_ffmpeg_marks_untranscoded(
 
 
 async def test_corrupt_video_fails_with_summary(
-    db_session: AsyncSession, storage_root: Path, shared_session_factory
+    db_session: AsyncSession, storage_root: Path, shared_session_factory: SessionFactory
 ) -> None:
     """ffprobe 读不了（假件返回 None）→ 失败摘要，不落整段输出。"""
     proc = MediaProcessor(transcoder=FakeTranscoder(probe_result=None), sessions=shared_session_factory)
@@ -305,7 +318,7 @@ async def test_corrupt_video_fails_with_summary(
 
 
 async def test_three_failures_then_failed(
-    db_session: AsyncSession, storage_root: Path, shared_session_factory
+    db_session: AsyncSession, storage_root: Path, shared_session_factory: SessionFactory
 ) -> None:
     proc = MediaProcessor(
         transcoder=FakeTranscoder(probe_result=HD_PROBE, fail_times=3), sessions=shared_session_factory
@@ -348,8 +361,8 @@ async def test_pdf_processing_pages_and_cover(
     pdf_path = storage_root / "safety" / media.original_key
     doc = pymupdf.open()  # type: ignore[no-untyped-call]
     for text in ("第一页", "第二页"):
-        page = doc.new_page()  # type: ignore[no-untyped-call]
-        page.insert_text((72, 72), text)  # type: ignore[no-untyped-call]
+        page = doc.new_page()
+        page.insert_text((72, 72), text)
     doc.save(str(pdf_path))  # type: ignore[no-untyped-call]
     doc.close()  # type: ignore[no-untyped-call]
 
@@ -360,6 +373,7 @@ async def test_pdf_processing_pages_and_cover(
     assert row.status == MEDIA_READY
     assert row.page_count == 2
     assert row.processed_key is None  # 教材取流给原文件
+    assert row.cover_key is not None
     cover = storage_root / "safety" / row.cover_key
     assert cover.read_bytes()[:3] == b"\xff\xd8\xff"  # JPEG
 
@@ -381,6 +395,7 @@ async def test_image_processing_size_and_cover(
     row = await _fetch(db_session, media.id)
     assert row.status == MEDIA_READY
     assert (row.width, row.height) == (800, 600)
+    assert row.cover_key is not None
     cover = storage_root / "safety" / row.cover_key
     with Image.open(cover) as thumb:
         assert max(thumb.size) <= 640
@@ -452,7 +467,7 @@ async def test_round_returns_before_background_finishes(
 
 
 async def test_release_returns_to_pending(
-    db_session: AsyncSession, storage_root: Path, shared_session_factory
+    db_session: AsyncSession, storage_root: Path, shared_session_factory: SessionFactory
 ) -> None:
     """进程关闭的释放语义：租约清掉、回到待处理。"""
     proc = MediaProcessor(sessions=shared_session_factory)
@@ -468,7 +483,7 @@ async def test_release_returns_to_pending(
 
 
 async def test_renew_lease_extends_expiry(
-    db_session: AsyncSession, storage_root: Path, shared_session_factory
+    db_session: AsyncSession, storage_root: Path, shared_session_factory: SessionFactory
 ) -> None:
     proc = MediaProcessor(sessions=shared_session_factory)
     media = await _seed(db_session, storage_root)
@@ -496,6 +511,7 @@ async def test_reprocess_resets_and_deletes_old_objects(
     await processor.wait_idle()
     ready = await _fetch(db_session, media.id)
     assert ready.status == MEDIA_READY
+    assert ready.processed_key is not None and ready.cover_key is not None
     processed_path = storage_root / "safety" / ready.processed_key
     cover_path = storage_root / "safety" / ready.cover_key
     assert processed_path.exists() and cover_path.exists()
@@ -551,7 +567,7 @@ async def test_media_status_endpoint(db_client: AsyncClient, db_session: AsyncSe
 async def test_reprocess_endpoint_triggers_round(
     db_client: AsyncClient,
     db_session: AsyncSession,
-    shared_session_factory,
+    shared_session_factory: SessionFactory,
     storage_root: Path,
 ) -> None:
     """reprocess 接口马上认领：不用等 30 秒一轮。"""
@@ -560,10 +576,10 @@ async def test_reprocess_endpoint_triggers_round(
     proc = Proc(transcoder=FakeTranscoder(probe_result=HD_PROBE), sessions=shared_session_factory)
     media = await _seed(db_session, storage_root, status=MEDIA_FAILED, attempts=3, last_error="旧错误")
     # API 里的单例是模块级 media_processor，这里直接替换它来观察行为
-    import app.modules.safety.router_learn as router_learn
+    from app.modules.safety.service import learn_media_process as lmp
 
-    original = router_learn.learn_media_process.media_processor
-    router_learn.learn_media_process.media_processor = proc
+    original = lmp.media_processor
+    lmp.media_processor = proc
     try:
         res = await db_client.post(f"/api/v1/safety/learn/media/{media.id}/reprocess")
         assert res.status_code == 200, res.text
@@ -572,7 +588,7 @@ async def test_reprocess_endpoint_triggers_round(
         assert row.status == MEDIA_READY
         assert row.last_error is None
     finally:
-        router_learn.learn_media_process.media_processor = original
+        lmp.media_processor = original
         await proc.stop()
 
 
@@ -594,3 +610,314 @@ async def test_claim_takes_only_one_of_many_pending(
     assert other.status == MEDIA_PENDING
     assert other.claim_token is None and other.lease_expires_at is None
     assert other.attempts == 0
+
+
+async def test_claim_excludes_active_media_of_this_process(
+    db_session: AsyncSession, storage_root: Path
+) -> None:
+    """认领排除本进程正在处理的媒体（租约续期出问题时双跑的保险）。"""
+    proc = MediaProcessor(sessions=None)
+    first = await _seed(db_session, storage_root)
+    second = await _seed(db_session, storage_root)
+    proc._active_ids.add(first.id)
+
+    claimed = await proc._claim(db_session)
+
+    assert claimed is not None and claimed.id == second.id
+
+
+# ── L1 整改回归：串行（验收 P1-1）──
+
+
+async def test_rounds_are_serial(
+    processor: MediaProcessor,
+    fake_transcoder: FakeTranscoder,
+    db_session: AsyncSession,
+    storage_root: Path,
+) -> None:
+    """上一条还在转时，下一轮不认领；第一个结束后下一轮才认领第二条。"""
+    fake_transcoder.delay_seconds = 0.05
+    first = await _seed(db_session, storage_root)
+    second = await _seed(db_session, storage_root)
+
+    stats1 = await processor.run_round()
+    assert stats1.claimed is True
+    stats2 = await processor.run_round()
+    assert stats2.claimed is False  # 上一个还在后台跑，本轮只清理不认领
+    assert processor.busy_count == 1
+    rows = [await _fetch(db_session, first.id), await _fetch(db_session, second.id)]
+    assert sorted(row.status for row in rows) == sorted([MEDIA_PROCESSING, MEDIA_PENDING])
+
+    await processor.wait_idle()
+    stats3 = await processor.run_round()
+    assert stats3.claimed is True
+    await processor.wait_idle()
+    rows = [await _fetch(db_session, first.id), await _fetch(db_session, second.id)]
+    assert all(row.status == MEDIA_READY for row in rows)
+
+
+# ── L1 整改回归：清理标记（验收 P1-2）──
+
+
+async def test_cleanup_soft_deleted_media_marks_and_skips(
+    processor: MediaProcessor, db_session: AsyncSession, storage_root: Path
+) -> None:
+    """25 条软删记录跑两轮，25 个文件全部删掉、全部打标记；下一轮不再被扫到。
+
+    断言以「最终静止」为准（清到没有可清的为止）：Windows 下刚写出的文件可能
+    被瞬时锁住导致某轮删除失败，精确的每轮计数在重 IO 的全量跑里会偶发漂移。
+    饿死 bug（永远只扫最旧 20 条）在这里表现为 cleaned 永远 >0、清不完。
+    """
+    # 开发库可能已有别的软删未清行（实跑残留）：先记存量，断言只看本用例的 25 条
+    base_unmarked = int(
+        (
+            await db_session.execute(
+                select(func.count())
+                .select_from(LearnMedia)
+                .where(
+                    LearnMedia.is_deleted.is_(True),
+                    LearnMedia.objects_cleaned_at.is_(None),
+                )
+            )
+        ).scalar_one()
+    )
+    media_ids: list[uuid.UUID] = []
+    for _ in range(25):
+        media = await _seed(db_session, storage_root)
+        await db_session.execute(
+            sa_update(LearnMedia).where(LearnMedia.id == media.id).values(is_deleted=True)
+        )
+        media_ids.append(media.id)
+    await db_session.flush()
+
+    stats1 = await processor.run_round()
+    stats2 = await processor.run_round()
+    assert stats1.cleaned_soft_deleted_media + stats2.cleaned_soft_deleted_media >= base_unmarked + 20
+    cleaned = 1
+    for _ in range(6):  # 最多再补几轮重试瞬时失败的删除（全量跑下 IO 压力大，多几轮）
+        stats = await processor.run_round()
+        cleaned = stats.cleaned_soft_deleted_media
+        if cleaned <= base_unmarked:
+            break
+    assert cleaned <= base_unmarked  # 静止：本用例的 25 条全清完，没有记录被饿在队列里
+
+    for media_id in media_ids:
+        row = await _fetch(db_session, media_id)
+        assert row.objects_cleaned_at is not None
+        assert not (storage_root / "safety" / row.original_key).exists()
+
+
+async def test_cleanup_failed_keys_are_not_marked(
+    processor: MediaProcessor,
+    db_session: AsyncSession,
+    storage_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """删除失败的记录不打标记、下一轮重试；成功的正常标记。"""
+    from app.core import file_storage
+
+    good = await _seed(db_session, storage_root)
+    bad = await _seed(db_session, storage_root)
+    for media in (good, bad):
+        await db_session.execute(
+            sa_update(LearnMedia).where(LearnMedia.id == media.id).values(is_deleted=True)
+        )
+    await db_session.flush()
+    base_unmarked = int(
+        (
+            await db_session.execute(
+                select(func.count())
+                .select_from(LearnMedia)
+                .where(
+                    LearnMedia.is_deleted.is_(True),
+                    LearnMedia.objects_cleaned_at.is_(None),
+                )
+            )
+        ).scalar_one()
+    )
+
+    real_cleanup = file_storage.cleanup_object
+
+    def _cleanup(module: str, key: str) -> None:
+        if str(bad.id) in key:  # 存储键里的 uuid 带连字符
+            raise RuntimeError("minio down")
+        real_cleanup(module, key)
+
+    monkeypatch.setattr(file_storage, "cleanup_object", _cleanup)
+    await processor.run_round()
+    bad_row = await _fetch(db_session, bad.id)
+    assert bad_row.objects_cleaned_at is None  # 删除失败的不打标记（本用例的核心断言）
+    # 只恢复自己打的补丁——monkeypatch.undo() 会连夹具（storage_root）的补丁一起撤掉
+    monkeypatch.setattr(file_storage, "cleanup_object", real_cleanup)
+
+    cleaned = 10**9
+    for _ in range(6):  # 重试到静止：bad 下一轮删成功并打标记
+        stats = await processor.run_round()
+        cleaned = stats.cleaned_soft_deleted_media
+        if cleaned <= base_unmarked:
+            break
+    assert cleaned <= base_unmarked
+    assert (await _fetch(db_session, good.id)).objects_cleaned_at is not None
+    assert (await _fetch(db_session, bad.id)).objects_cleaned_at is not None
+    assert not (storage_root / "safety" / bad.original_key).exists()
+
+
+# ── L1 整改回归：续租容错（验收 P3 小项）──
+
+
+class _FailingSessions:
+    """前 N 次 __aenter__ 抛错的会话工厂。"""
+
+    def __init__(self, fail_left: int, *, inner: SessionFactory | None = None) -> None:
+        self._fail_left = fail_left
+        self._inner = inner
+
+    def __call__(self) -> _FailingSessions:
+        return self
+
+    async def __aenter__(self) -> AsyncSession:
+        if self._fail_left > 0:
+            self._fail_left -= 1
+            raise RuntimeError("db down")
+        if self._inner is None:
+            raise RuntimeError("db down")
+        return await self._inner().__aenter__()
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        return None
+
+
+async def test_renew_loop_survives_transient_failure(
+    db_session: AsyncSession,
+    storage_root: Path,
+    shared_session_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """续租偶尔失败：重试后恢复，不取消处理。"""
+    monkeypatch.setattr(
+        "app.modules.safety.service.learn_media_process.LEASE_RENEW_SECONDS", 0.01
+    )
+    steps = {"v": 0}
+
+    def clock() -> datetime:
+        steps["v"] += 10  # 每次只前进 10 秒，永远到不了租约时长 120 秒
+        return now() + timedelta(seconds=steps["v"])
+
+    proc = MediaProcessor(
+        sessions=_FailingSessions(fail_left=2, inner=shared_session_factory), clock=clock
+    )
+    await _seed(db_session, storage_root)
+    claimed = await proc._claim(db_session)
+    assert claimed is not None
+
+    async def _work() -> None:
+        await asyncio.sleep(0.5)
+
+    target = asyncio.create_task(_work())
+    renewal = asyncio.create_task(proc._renew_loop(claimed, target))
+    await asyncio.wait_for(target, timeout=5)  # 正常跑完，没被取消
+    renewal.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await renewal
+
+
+async def test_renew_loop_cancels_processing_when_lease_lost(
+    db_session: AsyncSession, storage_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """续租连续失败超过租约时长：取消处理任务，续租循环退出。"""
+    monkeypatch.setattr(
+        "app.modules.safety.service.learn_media_process.LEASE_RENEW_SECONDS", 0.01
+    )
+    steps = {"v": 0}
+
+    def clock() -> datetime:
+        steps["v"] += 60  # 每次失败前进 60 秒：两次失败就超过租约 120 秒
+        return now() + timedelta(seconds=steps["v"])
+
+    proc = MediaProcessor(sessions=_FailingSessions(fail_left=10**9), clock=clock)
+    await _seed(db_session, storage_root)
+    claimed = await proc._claim(db_session)
+    assert claimed is not None
+
+    async def _work() -> None:
+        await asyncio.sleep(30)
+
+    target = asyncio.create_task(_work())
+    renewal = asyncio.create_task(proc._renew_loop(claimed, target))
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(target, timeout=5)  # 被续租循环取消
+    await asyncio.wait_for(renewal, timeout=5)  # 循环自己退出了
+
+
+# ── L1 整改回归：竖屏按显示方向缩放（验收 P2-1）──
+
+
+def test_display_orientation_from_rotation() -> None:
+    """旋转标记决定显示方向：编码 1920×1080 + 90° → 显示 1080×1920（竖屏）。"""
+    rotated = ProbeResult("h264", "aac", 1920, 1080, 10.0, rotation=90)
+    assert (rotated.display_width, rotated.display_height) == (1080, 1920)
+    assert over_size_limit(rotated.display_width, rotated.display_height) is True
+    assert scale_filter(rotated.display_width, rotated.display_height) == (
+        f"scale='min({PORTRAIT_MAX_SHORT_EDGE},iw)':-2"
+    )
+    mirrored = ProbeResult("h264", "aac", 1920, 1080, 10.0, rotation=-90)
+    assert (mirrored.display_width, mirrored.display_height) == (1080, 1920)
+    half_turn = ProbeResult("h264", "aac", 1920, 1080, 10.0, rotation=180)
+    assert (half_turn.display_width, half_turn.display_height) == (1920, 1080)
+    no_rotation = ProbeResult("h264", "aac", 1920, 1080, 10.0)
+    assert (no_rotation.display_width, no_rotation.display_height) == (1920, 1080)
+    # 显示 720×1280 的竖屏恰好合规（短边＝720 不超）→ 只挪文件头
+    edge = ProbeResult("h264", "aac", 1280, 720, 10.0, rotation=90)
+    assert needs_reencode(edge) is False
+
+
+async def test_portrait_video_scaled_by_display_orientation(
+    db_session: AsyncSession, storage_root: Path, shared_session_factory: SessionFactory
+) -> None:
+    """真 ffmpeg：竖拍片（编码 1920×1080 + 旋转 90°）转出来是 720×1280。
+
+    没装 ffmpeg/ffprobe 时跳过（便携版目录加进 PATH 后可用）。
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        pytest.skip("需要真 ffmpeg/ffprobe（便携版目录加进 PATH）")
+
+    media = await _seed(db_session, storage_root)
+    source = storage_root / "safety" / media.original_key
+    # 造一条「编码 1920×1080 + 旋转 90°」的竖拍片（手机竖拍的存储形态）
+    gen = await asyncio.create_subprocess_exec(
+        ffmpeg, "-y", "-nostdin",
+        "-display_rotation:v", "90",
+        "-f", "lavfi", "-i", "testsrc2=size=1920x1080:duration=1:rate=10",
+        "-c:v", "libx264", "-preset", "ultrafast",
+        str(source),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    if await gen.wait() != 0:  # 老 ffmpeg 没有 -display_rotation，退回 rotate 标签
+        gen = await asyncio.create_subprocess_exec(
+            ffmpeg, "-y", "-nostdin",
+            "-f", "lavfi", "-i", "testsrc2=size=1920x1080:duration=1:rate=10",
+            "-c:v", "libx264", "-preset", "ultrafast",
+            "-metadata:s:v:0", "rotate=90",
+            str(source),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        assert await gen.wait() == 0, "测试竖拍片生成失败"
+
+    proc = MediaProcessor(
+        transcoder=FfmpegTranscoder(ffmpeg=ffmpeg, ffprobe=ffprobe),
+        sessions=shared_session_factory,
+    )
+    try:
+        await proc.run_round()
+        await proc.wait_idle()
+    finally:
+        await proc.stop()
+
+    row = await _fetch(db_session, media.id)
+    assert row.status == MEDIA_READY
+    # 成品按显示方向缩：短边 720 → 720×1280（成品无旋转标记，编码即显示）
+    assert (row.width, row.height) == (720, 1280)

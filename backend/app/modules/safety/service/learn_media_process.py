@@ -17,9 +17,11 @@ from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy import update as sa_update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -80,12 +82,14 @@ class RoundStats:
     claimed: bool = False
     cleaned_tmp_dirs: int = 0
     cleaned_stale_uploads: int = 0
+    cleaned_soft_deleted_media: int = 0
 
     def as_dict(self) -> dict[str, int | bool]:
         return {
             "claimed": self.claimed,
             "cleaned_tmp_dirs": self.cleaned_tmp_dirs,
             "cleaned_stale_uploads": self.cleaned_stale_uploads,
+            "cleaned_soft_deleted_media": self.cleaned_soft_deleted_media,
         }
 
 
@@ -107,6 +111,7 @@ class MediaProcessor:
         self._sessions = sessions or async_session_factory
         self._clock = clock or now
         self._tasks: set[asyncio.Task[None]] = set()
+        self._active_ids: set[uuid.UUID] = set()  # 本进程正在处理的媒体（认领时排除）
         self._stopped = False
         self._round_lock = asyncio.Lock()
 
@@ -136,29 +141,35 @@ class MediaProcessor:
                 await task
 
     async def run_round(self) -> RoundStats:
-        """定时一轮：清理残留 → 认领一个 → 交后台任务立刻返回。"""
+        """定时一轮：清理残留 → （串行）认领一个 → 交后台任务立刻返回。
+
+        串行（拍板 Q2A）：后台还有任务在跑时，本轮只做清理、不认领——
+        安环科一次传多个视频也只能一个一个转，转码期间接口不抢 CPU。
+        """
         if self._round_lock.locked():
             raise RoundAlreadyRunningError
         async with self._round_lock:
             stats = RoundStats()
             if self._stopped:
                 return stats
-            async with self._sessions() as db:  # type: ignore[attr-defined]
+            async with self._sessions() as db:
                 stats.cleaned_tmp_dirs = await run_in_threadpool(
                     learn_media_store.cleanup_tmp_dirs, UPLOADING_STALE_DAYS
                 )
                 stats.cleaned_stale_uploads = await _expire_stale_uploads(db, self._clock())
-                await cleanup_soft_deleted_media(db)
-                claimed = await self._claim(db)
+                stats.cleaned_soft_deleted_media = await cleanup_soft_deleted_media(db)
+                claimed = None if self.busy_count > 0 else await self._claim(db)
                 await db.commit()
             if claimed is None:
                 return stats
             stats.claimed = True
+            self._active_ids.add(claimed.id)
             task = asyncio.create_task(
                 self._process_claimed(claimed), name=f"safety.learn.media.{claimed.id.hex}"
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+            task.add_done_callback(lambda _task: self._active_ids.discard(claimed.id))
             return stats
 
     # ── 认领 ──
@@ -188,17 +199,21 @@ class MediaProcessor:
             )
         )
         token = uuid.uuid4().hex
+        conditions = [
+            LearnMedia.is_deleted.is_(False),
+            or_(
+                # 待处理：到点了（或从未设过退避时间）
+                _pending_condition(moment),
+                # 处理中但租约已过期（进程被杀）：重新认领
+                _expired_lease_condition(moment),
+            ),
+        ]
+        if self._active_ids:
+            # 本进程正在处理的媒体不重复认领（租约续期出问题时双跑的保险）
+            conditions.append(LearnMedia.id.not_in(list(self._active_ids)))
         claim_subquery = (
             select(LearnMedia.id)
-            .where(
-                LearnMedia.is_deleted.is_(False),
-                or_(
-                    # 待处理：到点了（或从未设过退避时间）
-                    _pending_condition(moment),
-                    # 处理中但租约已过期（进程被杀）：重新认领
-                    _expired_lease_condition(moment),
-                ),
-            )
+            .where(*conditions)
             .order_by(func.coalesce(LearnMedia.next_attempt_at, LearnMedia.created_at))
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -244,8 +259,12 @@ class MediaProcessor:
         """后台任务：真正干活的地方；结束时落终态。"""
         learn_media_store.remove_tmp_dir(claimed.id)
         tmp = learn_media_store.tmp_dir(claimed.id)
+        processing_task = asyncio.current_task()
+        if processing_task is None:  # pragma: no cover - 由 create_task 启动，必有
+            raise RuntimeError("处理任务必须由 asyncio.create_task 启动")
         renewal = asyncio.create_task(
-            self._renew_loop(claimed), name=f"safety.learn.media.lease.{claimed.id.hex}"
+            self._renew_loop(claimed, processing_task),
+            name=f"safety.learn.media.lease.{claimed.id.hex}",
         )
         try:
             if claimed.media_type == LESSON_VIDEO:
@@ -264,15 +283,37 @@ class MediaProcessor:
                 await renewal
             learn_media_store.remove_tmp_dir(claimed.id)
 
-    async def _renew_loop(self, claimed: ClaimedMedia) -> None:
-        """每 30 秒续一次租约，直到任务被取消。"""
+    async def _renew_loop(self, claimed: ClaimedMedia, processing_task: asyncio.Task[None]) -> None:
+        """每 30 秒续一次租约，直到任务被取消。
+
+        续租失败接住重试（短暂退避）；连续失败超过一个租约时长就取消处理
+        任务——租约已经保不住，别的进程可能接手，本进程继续跑会双写。
+        """
+        failure_since: datetime | None = None
         while True:
             await asyncio.sleep(LEASE_RENEW_SECONDS)
-            await self._renew_lease(claimed)
+            try:
+                await self._renew_lease(claimed)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("safety 媒体租约续期失败：%s", claimed.id)
+                moment = self._clock()
+                if failure_since is None:
+                    failure_since = moment
+                elif moment - failure_since >= timedelta(seconds=LEASE_SECONDS):
+                    logger.error(
+                        "safety 媒体 %s 租约续期持续失败超过租约时长，取消本次处理", claimed.id
+                    )
+                    processing_task.cancel()
+                    return
+                await asyncio.sleep(min(5.0, LEASE_RENEW_SECONDS))
+            else:
+                failure_since = None
 
     async def _renew_lease(self, claimed: ClaimedMedia) -> None:
         moment = self._clock()
-        async with self._sessions() as db:  # type: ignore[attr-defined]
+        async with self._sessions() as db:
             await db.execute(
                 sa_update(LearnMedia)
                 .where(
@@ -287,7 +328,7 @@ class MediaProcessor:
     async def _release(self, claimed: ClaimedMedia) -> None:
         """进程关闭/取消：释放租约，回到待处理（次数已计入，不回退）。"""
         with suppress(Exception):
-            async with self._sessions() as db:  # type: ignore[attr-defined]
+            async with self._sessions() as db:
                 await db.execute(
                     sa_update(LearnMedia)
                     .where(
@@ -303,7 +344,7 @@ class MediaProcessor:
         """失败：次数没用尽退避重试（回到待处理），用尽标失败。"""
         summary = _error_summary(exc)
         moment = self._clock()
-        async with self._sessions() as db:  # type: ignore[attr-defined]
+        async with self._sessions() as db:
             await db.execute(
                 sa_update(LearnMedia)
                 .where(
@@ -342,7 +383,7 @@ class MediaProcessor:
         page_count: int | None,
     ) -> None:
         """落终态（ready/untranscoded）；认领号对不上说明被别人接手，不覆盖。"""
-        async with self._sessions() as db:  # type: ignore[attr-defined]
+        async with self._sessions() as db:
             await db.execute(
                 sa_update(LearnMedia)
                 .where(
@@ -396,7 +437,14 @@ class MediaProcessor:
 
         target = tmp / "video.mp4"
         if needs_reencode(probe):
-            await self._transcoder.reencode(source, target, width=probe.width, height=probe.height)
+            # 传显示宽高：手机竖拍的片子编码是 1920×1080 加旋转标记，
+            # ffmpeg 自动旋转发生在滤镜之前，滤镜按显示方向封短边 720
+            await self._transcoder.reencode(
+                source,
+                target,
+                width=probe.display_width,
+                height=probe.display_height,
+            )
         else:
             await self._transcoder.faststart(source, target)
 
@@ -472,14 +520,14 @@ media_processor = MediaProcessor()
 # ── 辅助 ──
 
 
-def _pending_condition(moment: datetime):  # noqa: ANN201 - SQLAlchemy 布尔条件
+def _pending_condition(moment: datetime) -> ColumnElement[bool]:
     return and_(
         LearnMedia.status == MEDIA_PENDING,
         or_(LearnMedia.next_attempt_at.is_(None), LearnMedia.next_attempt_at <= moment),
     )
 
 
-def _expired_lease_condition(moment: datetime):  # noqa: ANN201
+def _expired_lease_condition(moment: datetime) -> ColumnElement[bool]:
     return and_(
         LearnMedia.status == MEDIA_PROCESSING,
         LearnMedia.lease_expires_at.is_not(None),
@@ -491,14 +539,17 @@ def _expired_lease_condition(moment: datetime):  # noqa: ANN201
 async def _expire_stale_uploads(db: AsyncSession, moment: datetime) -> int:
     """上传中超过一天：软删（进程被杀的残留；文件由 tmp 清理与软删对象清理兜底）。"""
     cutoff = moment - timedelta(days=UPLOADING_STALE_DAYS)
-    result = await db.execute(
-        sa_update(LearnMedia)
-        .where(
-            LearnMedia.is_deleted.is_(False),
-            LearnMedia.status == MEDIA_UPLOADING,
-            LearnMedia.updated_at < cutoff,
-        )
-        .values(is_deleted=True)
+    result = cast(
+        CursorResult[Any],
+        await db.execute(
+            sa_update(LearnMedia)
+            .where(
+                LearnMedia.is_deleted.is_(False),
+                LearnMedia.status == MEDIA_UPLOADING,
+                LearnMedia.updated_at < cutoff,
+            )
+            .values(is_deleted=True)
+        ),
     )
     return int(result.rowcount or 0)
 
@@ -531,9 +582,9 @@ def _pdf_page_count(source: Path) -> int:
 
     doc = pymupdf.open(source)  # type: ignore[no-untyped-call]
     try:
-        if doc.needs_pass:  # type: ignore[no-untyped-call]
+        if doc.needs_pass:
             raise ProcessingError("PDF 已加密，无法处理")
-        return int(doc.page_count)  # type: ignore[no-untyped-call]
+        return int(doc.page_count)
     finally:
         doc.close()  # type: ignore[no-untyped-call]
 
@@ -543,11 +594,11 @@ def _render_pdf_cover(source: Path, target: Path, width: int) -> None:
 
     doc = pymupdf.open(source)  # type: ignore[no-untyped-call]
     try:
-        if doc.needs_pass:  # type: ignore[no-untyped-call]
+        if doc.needs_pass:
             raise ProcessingError("PDF 已加密，无法处理")
-        page = doc[0]  # type: ignore[no-untyped-call]
-        rect = page.rect  # type: ignore[no-untyped-call]
-        scale = width / rect.width if rect.width else 1.0  # type: ignore[no-untyped-call]
+        page = doc[0]
+        rect = page.rect
+        scale = width / rect.width if rect.width else 1.0
         pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale))  # type: ignore[no-untyped-call]
         target.write_bytes(pixmap.tobytes("jpeg"))  # type: ignore[no-untyped-call]
     finally:
@@ -633,10 +684,15 @@ async def cleanup_soft_deleted_media(db: AsyncSession, *, limit: int = 20) -> in
 
     Q7B 的兜底路径：记录软删时不删文件（文件删除必须发生在 DB 提交之后），
     处理轮在这里补上——存储删除幂等，重复删不存在的对象是安全空操作。
+    只扫「还没清理过」的记录（``objects_cleaned_at`` 为空）：全部键删除成功
+    就打标记，本轮之后不再占用名额；删除失败的留在下一轮重试。
     """
     stmt = (
         select(LearnMedia)
-        .where(LearnMedia.is_deleted.is_(True))
+        .where(
+            LearnMedia.is_deleted.is_(True),
+            LearnMedia.objects_cleaned_at.is_(None),
+        )
         .order_by(LearnMedia.updated_at)
         .limit(limit)
     )
@@ -648,8 +704,19 @@ async def cleanup_soft_deleted_media(db: AsyncSession, *, limit: int = 20) -> in
         for key in (media.original_key, media.processed_key, media.cover_key):
             if key and key not in keys:
                 keys.append(key)
-    await learn_media_store.delete_keys(keys)
-    return len(rows)
+    failed = set(await learn_media_store.delete_keys(keys))
+    moment = now()
+    cleaned = 0
+    for media in rows:
+        media_keys = [
+            key for key in (media.original_key, media.processed_key, media.cover_key) if key
+        ]
+        if any(key in failed for key in media_keys):
+            continue  # 有键没删掉：不打标记，下一轮再试
+        media.objects_cleaned_at = moment
+        cleaned += 1
+    await db.flush()
+    return cleaned
 
 
 # ── 状态汇总（课程库页面与 L4 设置页用）──

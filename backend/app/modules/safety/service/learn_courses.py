@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass, field
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, NotFoundException
@@ -100,10 +101,12 @@ async def update_course(
 async def publish_course(
     db: AsyncSession, course_id: uuid.UUID, *, operator: Operator
 ) -> LearnCourse:
-    """发布：过不了发布校验就 422，消息逐个列出卡住的小节。"""
+    """发布：过不了发布校验就 422，消息逐个列出卡住的小节；已发布再发布回 409。"""
     course = await get_course(db, course_id)
     if course is None:
         raise NotFoundException("课程", str(course_id))
+    if course.status == COURSE_PUBLISHED:
+        raise AppException(status_code=409, message="课程已是发布状态，无需重复发布")
     blockers = await _publish_blockers(db, course_id)
     if blockers:
         raise AppException(
@@ -201,19 +204,15 @@ async def _publish_blockers(db: AsyncSession, course_id: uuid.UUID) -> list[str]
     lessons = (await db.execute(_lessons_stmt(course_id).order_by(LearnLesson.position))).scalars().all()
     if not lessons:
         return ["课程还没有小节"]
+    media_map = await fetch_media_map(
+        db, [lesson.media_id for lesson in lessons if lesson.media_id is not None]
+    )
     blockers: list[str] = []
     for lesson in lessons:
         if lesson.media_id is None:
             blockers.append(f"小节 {lesson.position}《{lesson.title}》还没有挂媒体")
             continue
-        media = (
-            await db.execute(
-                select(LearnMedia).where(
-                    LearnMedia.id == lesson.media_id,
-                    LearnMedia.is_deleted.is_(False),
-                )
-            )
-        ).scalar_one_or_none()
+        media = media_map.get(lesson.media_id)
         if media is None:
             blockers.append(f"小节 {lesson.position}《{lesson.title}》挂的媒体已不存在")
         elif media.status not in MEDIA_PUBLISHABLE_STATUSES:
@@ -254,7 +253,7 @@ async def list_courses(
 # ── 小节 ──
 
 
-def _lessons_stmt(course_id: uuid.UUID):
+def _lessons_stmt(course_id: uuid.UUID) -> Select[tuple[LearnLesson]]:
     return select(LearnLesson).where(
         LearnLesson.course_id == course_id,
         LearnLesson.is_deleted.is_(False),
@@ -421,6 +420,9 @@ async def reorder_lessons(
     db: AsyncSession, course_id: uuid.UUID, lesson_ids: list[uuid.UUID], *, operator: Operator
 ) -> list[LearnLesson]:
     """全量重排：传入的 id 序列必须是本课程全部未删小节（不多不少）。"""
+    course = await get_course(db, course_id)
+    if course is None:
+        raise NotFoundException("课程", str(course_id))
     lessons = (await db.execute(_lessons_stmt(course_id))).scalars().all()
     by_id = {lesson.id: lesson for lesson in lessons}
     if sorted(lesson_ids) != sorted(by_id):
@@ -477,7 +479,18 @@ async def _release_media(db: AsyncSession, media_id: uuid.UUID) -> None:
 # ── 聚合（列表页与详情页）──
 
 
-async def course_lesson_stats(db: AsyncSession, course_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, object]]:
+@dataclass(slots=True)
+class CourseLessonStats:
+    """一个课程的聚合：小节数、总时长（就绪/未转码）、各处理状态小节数。"""
+
+    lesson_count: int = 0
+    total_duration_seconds: float | None = None
+    lesson_status_counts: dict[str, int] = field(default_factory=dict)
+
+
+async def course_lesson_stats(
+    db: AsyncSession, course_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, CourseLessonStats]:
     """每个课程的小节数、总时长（就绪/未转码）、各状态小节数。"""
     if not course_ids:
         return {}
@@ -496,19 +509,16 @@ async def course_lesson_stats(db: AsyncSession, course_ids: list[uuid.UUID]) -> 
         )
         .group_by(LearnLesson.course_id, LearnMedia.status)
     )
-    stats: dict[uuid.UUID, dict[str, object]] = {}
+    stats: dict[uuid.UUID, CourseLessonStats] = {}
     for course_id, media_status, count, total_duration in (await db.execute(stmt)).all():
-        bucket = stats.setdefault(
-            course_id, {"lesson_count": 0, "total_duration_seconds": None, "lesson_status_counts": {}}
-        )
-        bucket["lesson_count"] = int(bucket["lesson_count"]) + int(count)
-        counts: dict[str, int] = bucket["lesson_status_counts"]  # type: ignore[assignment]
-        counts[media_status if media_status is not None else "unassigned"] = (
-            counts.get(media_status if media_status is not None else "unassigned", 0) + int(count)
-        )
+        bucket = stats.setdefault(course_id, CourseLessonStats())
+        bucket.lesson_count += int(count)
+        key = media_status if media_status is not None else "unassigned"
+        bucket.lesson_status_counts[key] = bucket.lesson_status_counts.get(key, 0) + int(count)
         if media_status in MEDIA_PUBLISHABLE_STATUSES and total_duration is not None:
-            current = bucket["total_duration_seconds"]
-            bucket["total_duration_seconds"] = float(current or 0) + float(total_duration)
+            bucket.total_duration_seconds = (bucket.total_duration_seconds or 0.0) + float(
+                total_duration
+            )
     return stats
 
 
@@ -544,25 +554,27 @@ async def course_detail_view(db: AsyncSession, course_id: uuid.UUID) -> dict[str
         )
         for lesson in lessons
     ]
-    stats = (await course_lesson_stats(db, [course.id])).get(
-        course.id, {"lesson_status_counts": {}, "total_duration_seconds": None}
-    )
+    stats = (await course_lesson_stats(db, [course.id])).get(course.id) or CourseLessonStats()
     data = CourseDetailOut.model_validate(course).model_dump(mode="json")
     data.update(
         lessons=[view.model_dump(mode="json") for view in lesson_views],
         lesson_count=len(lesson_views),
-        lesson_status_counts=stats.get("lesson_status_counts", {}),
-        total_duration_seconds=stats.get("total_duration_seconds"),
+        lesson_status_counts=stats.lesson_status_counts,
+        total_duration_seconds=stats.total_duration_seconds,
     )
     return data
 
 
 async def fetch_media_map(db: AsyncSession, media_ids: list[uuid.UUID]) -> dict[uuid.UUID, LearnMedia]:
+    """按 id 批量取媒体（已过滤软删）；发布校验与详情页装配共用。"""
     if not media_ids:
         return {}
     rows = (
         await db.execute(
-            select(LearnMedia).where(LearnMedia.id.in_(media_ids))
+            select(LearnMedia).where(
+                LearnMedia.id.in_(media_ids),
+                LearnMedia.is_deleted.is_(False),
+            )
         )
     ).scalars()
     return {media.id: media for media in rows}

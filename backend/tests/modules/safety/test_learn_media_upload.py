@@ -11,6 +11,7 @@ import hashlib
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from httpx import AsyncClient
@@ -20,6 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import file_storage
 from app.modules.safety.models import LearnMedia
 from app.modules.safety.service import learn_media_upload
+
+if TYPE_CHECKING:
+    from fastapi import Request
 
 MP4_HEAD = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2"
 FAKE_MP4 = MP4_HEAD + b"\x00" * 56  # 72 字节，魔数合法
@@ -54,6 +58,11 @@ class _FakeRequest:
             sent += 1
 
 
+def _as_request(fake: _FakeRequest) -> Request:
+    """对齐服务签名：upload_media 只要 headers + stream()，假件 duck-type 即可。"""
+    return cast("Request", fake)
+
+
 # ── 服务层（storage_root 夹具走本地分支）──
 
 
@@ -61,7 +70,7 @@ async def test_upload_happy_path(db_session: AsyncSession, storage_root: Path, t
     request = _FakeRequest(FAKE_MP4, declared=str(len(FAKE_MP4)))
 
     media = await learn_media_upload.upload_media(
-        db_session, request, filename="L1TEST-现场.mp4", max_bytes=10 * MB
+        db_session, _as_request(request), filename="L1TEST-现场.mp4", max_bytes=10 * MB
     )
 
     assert media.status == "pending"
@@ -96,7 +105,7 @@ async def test_upload_streams_from_file_not_bytes(
     request = _FakeRequest(FAKE_MP4, declared=str(len(FAKE_MP4)))
 
     media = await learn_media_upload.upload_media(
-        db_session, request, filename="x.mp4", max_bytes=10 * MB
+        db_session, _as_request(request), filename="x.mp4", max_bytes=10 * MB
     )
 
     assert len(seen) == 1
@@ -111,7 +120,7 @@ async def test_upload_missing_content_length_rejected(
     request = _FakeRequest(FAKE_MP4)  # 没有 content-length 头
     with pytest.raises(Exception, match="Content-Length"):
         await learn_media_upload.upload_media(
-            db_session, request, filename="x.mp4", max_bytes=10 * MB
+            db_session, _as_request(request), filename="x.mp4", max_bytes=10 * MB
         )
 
 
@@ -121,7 +130,7 @@ async def test_upload_over_limit_rejected_before_read(
     request = _FakeRequest(b"x" * (6 * MB), declared=str(6 * MB))
     with pytest.raises(Exception, match="上限"):
         await learn_media_upload.upload_media(
-            db_session, request, filename="x.mp4", max_bytes=5 * MB
+            db_session, _as_request(request), filename="x.mp4", max_bytes=5 * MB
         )
 
 
@@ -132,7 +141,7 @@ async def test_upload_stops_mid_read_when_over_limit(
     request = _FakeRequest(b"x" * (6 * MB), declared=str(4 * MB))
     with pytest.raises(Exception, match="上限"):
         await learn_media_upload.upload_media(
-            db_session, request, filename="x.mp4", max_bytes=5 * MB
+            db_session, _as_request(request), filename="x.mp4", max_bytes=5 * MB
         )
     # 不留半截：tmp 目录被清、记录不存在
     assert not (storage_root / "safety" / "tmp").exists() or not any(
@@ -147,7 +156,7 @@ async def test_upload_disconnect_cleans_up(
     request = _FakeRequest(FAKE_MP4, declared=str(len(FAKE_MP4)), yield_limit=10)
     with pytest.raises(Exception):
         await learn_media_upload.upload_media(
-            db_session, request, filename="x.mp4", max_bytes=10 * MB
+            db_session, _as_request(request), filename="x.mp4", max_bytes=10 * MB
         )
     # 清理契约：默认查询里没有它（软删），源文件也没入库
     alive = (
@@ -171,7 +180,7 @@ async def test_upload_magic_mismatch_rejected(db_session: AsyncSession, storage_
     request = _FakeRequest(b"%PDF-1.4 not really pdf", declared="22")
     with pytest.raises(Exception, match="匹配"):
         await learn_media_upload.upload_media(
-            db_session, request, filename="x.mp4", max_bytes=10 * MB
+            db_session, _as_request(request), filename="x.mp4", max_bytes=10 * MB
         )
 
 
@@ -179,7 +188,7 @@ async def test_upload_empty_body_rejected(db_session: AsyncSession, storage_root
     request = _FakeRequest(b"", declared="0")
     with pytest.raises(Exception):
         await learn_media_upload.upload_media(
-            db_session, request, filename="x.mp4", max_bytes=10 * MB
+            db_session, _as_request(request), filename="x.mp4", max_bytes=10 * MB
         )
 
 
@@ -189,7 +198,7 @@ async def test_upload_unsupported_extension_rejected(
     request = _FakeRequest(FAKE_MP4, declared=str(len(FAKE_MP4)))
     with pytest.raises(Exception, match="仅支持"):
         await learn_media_upload.upload_media(
-            db_session, request, filename="x.avi", max_bytes=10 * MB
+            db_session, _as_request(request), filename="x.avi", max_bytes=10 * MB
         )
 
 

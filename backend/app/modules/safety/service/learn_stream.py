@@ -4,15 +4,18 @@
 单范围回 206＋``Content-Range``（``bytes=N-``、``bytes=-N`` 都认）；越界回 416；
 带了多个范围不拆、直接回 200 全量；一律带 ``Accept-Ranges: bytes``。
 ETag 用所发文件的 SHA-256（库里存的）。连接必须在生成器的 ``finally`` 里
-释放——iOS 会频繁中断请求，不释放会把 MinIO 连接耗光。
+释放，HEAD 不进生成器、当场关流——iOS 会频繁中断请求，不释放会把 MinIO
+连接耗光。
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import format_datetime
+from typing import TYPE_CHECKING, BinaryIO
 
 from fastapi import Response
 from fastapi.responses import StreamingResponse
@@ -22,6 +25,12 @@ from app.core.file_storage import content_disposition
 from app.modules.safety.constants import LESSON_VIDEO
 from app.modules.safety.models import LearnMedia
 from app.modules.safety.service import learn_media_store
+
+if TYPE_CHECKING:
+    from urllib3.response import BaseHTTPResponse
+
+    #: 按范围读出的流：本地分支是文件句柄，MinIO 分支是 urllib3 响应对象
+    ObjectStream = BinaryIO | BaseHTTPResponse
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +176,18 @@ def _release_quietly(stream: object) -> None:
             logger.exception("safety 取流连接释放失败")
 
 
-def _body_iterator(stream, start: int, length: int):  # noqa: ANN201 - 同步生成器
+def _close_quietly(stream: object) -> None:
+    """HEAD 不进生成器：当场关流并释放连接（与生成器 finally 的语义一致）。"""
+    close = getattr(stream, "close", None)
+    if close is not None:
+        try:
+            close()
+        except Exception:
+            logger.exception("safety 取流关闭失败")
+    _release_quietly(stream)
+
+
+def _body_iterator(stream: ObjectStream, length: int) -> Iterator[bytes]:
     """边读边回的同步生成器（Starlette 放线程池迭代）；finally 里释放连接。"""
     remaining = length
     try:
@@ -228,7 +248,11 @@ async def serve_media_stream(
         stream, content_type, _total = fetched
         headers["Content-Range"] = f"bytes {spec.start}-{spec.end}/{size}"
         headers["Content-Length"] = str(spec.length)
-        body = () if head_only else _body_iterator(stream, spec.start, spec.length)
+        if head_only:
+            _close_quietly(stream)
+            body: tuple[()] | Iterator[bytes] = ()
+        else:
+            body = _body_iterator(stream, spec.length)
         return StreamingResponse(
             body,
             status_code=206,
@@ -244,7 +268,11 @@ async def serve_media_stream(
     if fetched is None:
         return Response(status_code=404)
     stream, content_type, _total = fetched
-    body = () if head_only else _body_iterator(stream, 0, size)
+    if head_only:
+        _close_quietly(stream)
+        body = ()
+    else:
+        body = _body_iterator(stream, size)
     return StreamingResponse(
         body,
         status_code=200,

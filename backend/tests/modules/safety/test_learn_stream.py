@@ -185,6 +185,23 @@ async def test_video_head_returns_headers_only(
     assert res.headers["etag"] == f'"{SHA}"'
 
 
+async def test_video_head_closes_stream(
+    db_client: AsyncClient,
+    db_session: AsyncSession,
+    storage_root: Path,
+    fake_minio_stream: _FakeMinioStream,
+) -> None:
+    """HEAD 不进生成器也要当场关流（MinIO 连接不还会被高频请求耗光）。"""
+    media = await _seed_ready_video(db_session, storage_root)
+
+    res = await db_client.head(f"/api/v1/safety/learn/media/{media.id}/video")
+
+    assert res.status_code == 200
+    assert fake_minio_stream.response is not None
+    assert fake_minio_stream.response.closed
+    assert fake_minio_stream.response.released
+
+
 async def test_video_if_none_match_304(
     db_client: AsyncClient, db_session: AsyncSession, storage_root: Path
 ) -> None:
@@ -358,10 +375,12 @@ class _FakeMinioStream:
         self.last_range: tuple[int, int] | None = None
         self.response: _FakeRangeResponse | None = None
 
-    def stat_object(self, bucket_name, object_name, **_kw):  # noqa: ANN001, ANN202
+    def stat_object(self, bucket_name: str, object_name: str, **_kw: object) -> _FakeStat:
         return _FakeStat()
 
-    def get_object(self, bucket_name, object_name, *, offset=0, length=0, **_kw):  # noqa: ANN001, ANN202
+    def get_object(
+        self, bucket_name: str, object_name: str, *, offset: int = 0, length: int = 0, **_kw: object
+    ) -> _FakeRangeResponse:
         self.last_range = (offset, length)
         self.response = _FakeRangeResponse(
             PAYLOAD[offset : offset + length], f"bytes {offset}-{offset + length - 1}/{len(PAYLOAD)}"
