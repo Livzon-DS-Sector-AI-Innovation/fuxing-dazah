@@ -3,7 +3,7 @@
 import io
 import json
 import zipfile
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -598,7 +598,8 @@ class TestSopEntrySessions:
     async def test_delete_entry_only_pending(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """删除场次：待生成的能删（软删）；已生成的 400 拒删（删了会让已完成培训失据）。"""
+        """删除场次：待生成且没写台账的能删（软删）；已生成的、已写台账还没生成材料的（「已写台账、
+        待生成」）都 400 拒删——台账行的 source_id 指着条目，删了那批记录就对不上场次。"""
         rec, _default = await self._record_with_default_entry(db_session)
         created = await _add_entry(client, str(rec.id), "甲部门", "第一批")
         entry_id = next(e for e in created.json()["data"]["entries"] if e["session_name"] == "第一批")["id"]
@@ -615,9 +616,17 @@ class TestSopEntrySessions:
             record_id=str(rec.id), department="甲部门", session_name="已生成场", status="已生成",
         )
         db_session.add(generated)
+        ledgers_written = SopTrainingEntry(
+            record_id=str(rec.id), department="甲部门", session_name="已写台账场",
+            status="待生成", ledgers_written_at=datetime.now(),
+        )
+        db_session.add(ledgers_written)
         await db_session.flush()
         refused = await client.delete(f"/api/v1/hr/sop-training-entries/{generated.id}")
         assert refused.status_code == 400, refused.text
+        refused_ledger = await client.delete(f"/api/v1/hr/sop-training-entries/{ledgers_written.id}")
+        assert refused_ledger.status_code == 400, refused_ledger.text
+        assert "已写台账" in refused_ledger.json()["message"]
 
     @pytest.mark.asyncio
     async def test_update_record_keeps_manual_sessions_of_involved_departments(
@@ -928,19 +937,26 @@ class TestSopEntrySessionSync:
     async def test_sync_rejects_duplicate_names_and_protects_generated(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """一次保存里场次名重复 400；列表里去掉已生成条目 400 并报出条目名。"""
+        """一次保存里场次名重复 400；列表里去掉已生成条目、或去掉「已写台账、待生成」的条目都 400
+        并报出条目名（写完台账再删场，台账里那批人将对不上场次）。"""
         dept = f"发酵部{uuid4().hex[:6]}"
         rec = await self._make_record(db_session, [dept])
-        db_session.add(SopTrainingEntry(
+        generated = SopTrainingEntry(
             record_id=str(rec.id), department=dept, session_name="第一批", status="已生成",
-        ))
+        )
+        db_session.add(generated)
+        ledgers_written = SopTrainingEntry(
+            record_id=str(rec.id), department=dept, session_name="第二批",
+            status="待生成", ledgers_written_at=datetime.now(),
+        )
+        db_session.add(ledgers_written)
         await db_session.flush()
 
         dup = await client.put(
             f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
             json={"department": dept, "sessions": [
-                {"session_name": "第二批"},
-                {"session_name": "第二批"},
+                {"session_name": "第三批"},
+                {"session_name": "第三批"},
             ]},
         )
         assert dup.status_code == 400, dup.text
@@ -951,6 +967,17 @@ class TestSopEntrySessionSync:
         )
         assert drop_generated.status_code == 400, drop_generated.text
         assert "第一批" in drop_generated.json()["message"]
+
+        # 「第一批」原样提交保住（名称/日期都没动，锁不拦），删除循环里就只剩「已写台账」的那条
+        drop_ledgers_written = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"entry_id": str(generated.id), "session_name": "第一批"},
+            ]},
+        )
+        assert drop_ledgers_written.status_code == 400, drop_ledgers_written.text
+        assert "第二批" in drop_ledgers_written.json()["message"]
+        assert "已写台账" in drop_ledgers_written.json()["message"]
 
     @pytest.mark.asyncio
     async def test_generated_materials_use_entry_training_date(

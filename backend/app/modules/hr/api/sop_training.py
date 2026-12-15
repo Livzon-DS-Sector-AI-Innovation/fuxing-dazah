@@ -177,13 +177,13 @@ async def sync_sop_entry_sessions(
     return success_response(data=data, message="分场次安排已保存")
 
 
-@router.delete("/sop-training-entries/{entry_id}", summary="删除场次（仅待生成）")
+@router.delete("/sop-training-entries/{entry_id}", summary="删除场次（仅待生成且未写台账）")
 async def delete_sop_entry(
     entry_id: UUID,
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """删掉手工加的场次条目（软删）：只有「待生成」的能删，已生成的删了会让已完成培训失据。"""
+    """删掉手工加的场次条目（软删）：只有「待生成且没写台账」的能删，删了会让已完成培训/台账记录失据。"""
     await svc.delete_sop_entry(session, hr_scope, entry_id)
     return success_response(message="已删除")
 

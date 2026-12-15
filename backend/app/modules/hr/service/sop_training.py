@@ -721,13 +721,14 @@ async def _ensure_entry_session_available(
 
 
 async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID) -> None:
-    """删除（软删）手工加的场次条目：只有「待生成」的能删，已生成的删了会让已完成培训失据。"""
+    """删除（软删）手工加的场次条目：只有「待生成且没写台账」的能删，删了会让已完成培训/台账记录失据。"""
     e = await session.get(SopTrainingEntry, entry_id)
     if not e or e.is_deleted:
         raise HTTPException(404, "记录不存在")
     _ensure_entry_in_scope(hr_scope, e)
-    if e.status != "待生成":
-        raise HTTPException(400, "已生成的场次不能删除")
+    # 写台账把台账行的 source_id 指到条目上：写完再删，台账里那批人将对不上场次
+    if e.status != "待生成" or e.ledgers_written_at is not None:
+        raise HTTPException(400, "已生成材料或已写台账，不能删除")
     e.is_deleted = True
     await session.commit()
 
@@ -859,14 +860,14 @@ async def sync_sop_entry_sessions(
             raise HTTPException(400, f"「{department}」的场次名称「{label}」在列表里重复了，换一个")
         seen_names[name] = label
 
-    # 删除：不在提交列表里的条目；已生成的删不动（材料要留痕）
+    # 删除：不在提交列表里的条目；已生成材料或已写台账的删不动（材料与台账都要留痕）
     deletable: list[SopTrainingEntry] = []
     for e in existing:
         if str(e.id) in submitted:
             continue
-        if e.status != "待生成":
+        if e.status != "待生成" or e.ledgers_written_at is not None:
             raise HTTPException(
-                400, f"「{department}」的场次「{e.session_name or '默认条目'}」已生成材料，不能在分场次安排里删除"
+                400, f"「{department}」的场次「{e.session_name or '默认条目'}」已生成材料或已写台账，不能在分场次安排里删除"
             )
         deletable.append(e)
 
@@ -892,11 +893,11 @@ async def sync_sop_entry_sessions(
             if locked:
                 if name != _clean_entry_session_name(entry.session_name):
                     raise HTTPException(
-                        400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料，不能修改场次名"
+                        400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料或已写台账，不能修改场次名"
                     )
                 if training_date != entry.training_date:
                     raise HTTPException(
-                        400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料，不能修改日期"
+                        400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料或已写台账，不能修改日期"
                     )
             entry.session_name = name
         entry.training_date = training_date
