@@ -23,10 +23,10 @@ class HrDepartment(BaseModel):
         String(256), nullable=True, comment="部门描述"
     )
     department_manager_name: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, comment="部门负责人（转正审批第二级）"
+        String(64), nullable=True, comment="部门负责人"
     )
     supervising_leader_name: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, comment="分管领导（转正审批第三级）"
+        String(64), nullable=True, comment="分管领导"
     )
 
     # 非表列（普通类属性，不映射）：部门列表逐行算出的在册人数，由 DepartmentService 填充

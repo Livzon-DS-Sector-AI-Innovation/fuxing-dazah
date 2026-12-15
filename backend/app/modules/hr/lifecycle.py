@@ -23,7 +23,7 @@ async def _warm_probation_config() -> None:
 
     register 阶段不做 I/O、start 是同步钩子，所以借宿主的后台任务在框架启动阶段执行；
     协程一次性返回即结束。读失败不阻断启动——缓存初值即默认时长，
-    转正发起与每日提醒任务运行时会再刷新。
+    每日提醒任务运行时会再刷新。
     """
     from app.core.database import async_session_factory
     from app.modules.hr.probation_config import reload_probation_config
@@ -52,9 +52,6 @@ class HrExtension(ModuleExtension):
         from app.modules.hr.service.interview_score import (
             register_feishu_callbacks as register_iv_score_callbacks,
         )
-        from app.modules.hr.service.probation import (
-            register_feishu_callbacks as register_probation_callbacks,
-        )
         from app.modules.hr.title_review.bitable_handler import (
             register_feishu_callbacks as register_hr_feishu_callbacks,
         )
@@ -63,7 +60,6 @@ class HrExtension(ModuleExtension):
         # ── 飞书事件回调（注册制分发；框架保证全部 register 完成后才启动 WS）──
         register_hr_feishu_callbacks()
         register_eic_callbacks()
-        register_probation_callbacks()
         register_iv_score_callbacks()
 
         if get_settings().HR_TITLE_REVIEW_SYNC_ENABLED:
@@ -73,10 +69,7 @@ class HrExtension(ModuleExtension):
         # 人事提醒任务聚合注册（转正 09:00 / 劳动合同到期 09:10；接收人未配置时仅日志，
         # 配置存 hr.system_settings）。转正提醒任务也由它登记，此处不要再单独注册——重名会抛错。
         register_reminder_tasks(host.scheduler)
-        # 飞书转正审批结果轮询兜底（15min，事件订阅主路径的补充）
-        from app.modules.hr.probation_scheduled import PROBATION_APPROVAL_SYNC_TASK
-
-        host.scheduler.register_task(PROBATION_APPROVAL_SYNC_TASK)
+        # 转正申请与审批都在飞书里办，平台不订阅转正审批事件、也没有审批同步任务
         # 劳动合同只是电子档案（续签流转在飞书审批里办），自身没有流转类定时任务；
         # 到期提醒属于人事提醒框架，已经由上面的聚合注册登记
         # 离职管理（飞书审批结果轮询 15min，办结自动推进状态机）

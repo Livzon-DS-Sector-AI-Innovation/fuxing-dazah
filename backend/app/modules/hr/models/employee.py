@@ -190,7 +190,7 @@ class Employee(BaseModel):
         comment="是否重点岗位（影响试用期时长/安全考试节点/应交证件清单）",
     )
     direct_manager_name: Mapped[str | None] = mapped_column(
-        String(64), nullable=True, comment="直属上级姓名（转正评估第一级）"
+        String(64), nullable=True, comment="直属上级姓名"
     )
 
     # ─── Feishu sync metadata ───

@@ -36,7 +36,7 @@ GRANT_SCOPES: tuple[GrantScope, ...] = (
     GrantScope("training_document", "培训通知与培训文档", "个人培训记录、上岗证、岗前计划等文档生成"),
     GrantScope("assessment", "问答实操考核与试卷", "考核场次、成绩、导出与笔试试卷"),
     GrantScope("trainers", "内训师台账", "内训师的增删改查"),
-    GrantScope("employee_profile", "员工档案", "员工档案、证件资料库、员工异动、试用期"),
+    GrantScope("employee_profile", "员工档案", "员工档案、证件资料库、员工异动、转正通知与转正资料"),
 )
 
 _GRANT_SCOPE_KEYS = frozenset(s.key for s in GRANT_SCOPES)
@@ -80,14 +80,12 @@ _PATH_SCOPES: tuple[tuple[str, str], ...] = (
     (r"/question-bank", "assessment"),
     # 内训师台账
     (r"/trainers", "trainers"),
-    # 员工档案（含证件资料库、员工异动、试用期、员工分类与标签、人事看板、通知记录）
+    # 员工档案（含证件资料库、员工异动、转正通知与转正资料、员工分类与标签、人事看板、通知记录）
     (r"/employees", "employee_profile"),
     (r"/employee-info-collections", "employee_profile"),
     (r"/employee-tags", "employee_profile"),
     (r"/employee-classifications", "employee_profile"),
     (r"/transfers", "employee_profile"),
-    (r"/probation-reviews", "employee_profile"),
-    (r"/probation-safety-exams", "employee_profile"),
     (r"/certificates", "employee_profile"),
     (r"/dashboard/stats", "employee_profile"),
     (r"/notification-logs", "employee_profile"),

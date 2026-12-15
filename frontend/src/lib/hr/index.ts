@@ -2,7 +2,7 @@ export { logApiError, logError } from './logger'
 export { extractErrorMessage } from './apiError'
 export { fieldFiltersToParams } from './employeeFilters'
 export { rosterFiltersToParams } from './rosterFilters'
-export { downloadBase64File, base64ToObjectUrl } from './download'
+export { downloadBase64File, base64ToObjectUrl, downloadBlob } from './download'
 export { copyText } from './clipboard'
 export {
   NEXT_STEP_HINT,

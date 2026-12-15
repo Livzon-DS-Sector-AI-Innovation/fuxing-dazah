@@ -73,8 +73,12 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("POST", "/api/v1/hr/certificates/batch-import/files", "hr:certificate:manage"),
         ("POST", "/api/v1/hr/certificates/batch-import/files/discard", "hr:certificate:manage"),
         ("POST", "/api/v1/hr/certificates/batch-import/recognize", "hr:certificate:manage"),
-        ("GET", "/api/v1/hr/probation-reviews", "hr:profile:read"),
-        ("POST", "/api/v1/hr/probation-safety-exams", "hr:probation:exam:manage"),
+        # 转正资料挂在员工档案路径下：查看是档案读权限，上传 / 删除是档案编辑权限，
+        # 不能被通用 /employees 规则当成「新增 / 删除员工」
+        ("GET", "/api/v1/hr/employees/x1/regularization-files", "hr:profile:read"),
+        ("GET", "/api/v1/hr/employees/x1/regularization-files/x2/content", "hr:profile:read"),
+        ("POST", "/api/v1/hr/employees/x1/regularization-files", "hr:profile:update"),
+        ("DELETE", "/api/v1/hr/employees/x1/regularization-files/x2", "hr:profile:update"),
         # 培训台账表头：读权限，不能被 /training-ledgers/{record_id} 当成记录详情
         ("GET", "/api/v1/hr/training-ledgers/person", "hr:training:read"),
         # 厂级培训：不能被 /roster$ 之外更宽的 /roster 子串规则遮住；

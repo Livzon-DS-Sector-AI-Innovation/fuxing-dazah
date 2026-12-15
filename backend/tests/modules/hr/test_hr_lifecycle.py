@@ -26,7 +26,6 @@ from app.platform.scheduler import SchedulerRegistry
 _CALLBACK_REGISTRARS: tuple[tuple[str, str], ...] = (
     ("app.modules.hr.title_review.bitable_handler", "register_feishu_callbacks"),
     ("app.modules.hr.service.employee_info_collection", "register_feishu_callbacks"),
-    ("app.modules.hr.service.probation", "register_feishu_callbacks"),
     ("app.modules.hr.service.interview_score", "register_feishu_callbacks"),
 )
 
@@ -37,7 +36,7 @@ def _settings(*, title_review_sync: bool) -> SimpleNamespace:
 
 @pytest.fixture
 def stubbed_callbacks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """把四个飞书回调注册函数换成计数桩，返回被调用的模块名。"""
+    """把三个飞书回调注册函数换成计数桩，返回被调用的模块名。"""
     called: list[str] = []
     for module, attr in _CALLBACK_REGISTRARS:
         monkeypatch.setattr(
@@ -53,7 +52,11 @@ def test_register_declares_every_hr_task_exactly_once(
     monkeypatch: pytest.MonkeyPatch,
     stubbed_callbacks: list[str],  # noqa: ARG001 — 夹具只为打桩
 ) -> None:
-    """转正提醒、劳动合同到期提醒只经聚合函数登记一次；员工同步、职称同步、离职管理的任务一个不漏。"""
+    """转正提醒、劳动合同到期提醒只经聚合函数登记一次；员工同步、职称同步、离职管理的任务一个不漏。
+
+    转正申请与审批都在飞书里办：平台不再登记审批事件回调，也没有审批同步任务
+    （下面清单里不该出现 hr.probation.approval_sync）。
+    """
     monkeypatch.setattr(
         lifecycle, "get_settings", lambda: _settings(title_review_sync=True)
     )
@@ -67,7 +70,6 @@ def test_register_declares_every_hr_task_exactly_once(
         "hr.offboarding.approval_sync",
         "hr.offboarding.clearance_due_reminder",
         "hr.offboarding.lead_reminder",
-        "hr.probation.approval_sync",
         "hr.probation.reminder",
         "hr.title_review.reconcile",
     ]
@@ -153,7 +155,7 @@ async def test_probation_config_warmup_runs_at_framework_start(
 async def test_probation_config_warmup_failure_does_not_break_startup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """读库失败只告警不外抛：缓存初值即默认时长，转正发起与每日提醒时会再刷新。"""
+    """读库失败只告警不外抛：缓存初值即默认时长，每日提醒任务运行时会再刷新。"""
     monkeypatch.setattr(
         "app.modules.hr.probation_config.reload_probation_config",
         AsyncMock(side_effect=RuntimeError("db down")),

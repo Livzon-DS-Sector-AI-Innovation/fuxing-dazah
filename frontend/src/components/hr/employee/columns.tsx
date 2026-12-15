@@ -60,7 +60,7 @@ export function buildEmployeeColumns(h: EmployeeColumnHandlers): TableColumnsTyp
       key: 'name',
       width: 112,
       fixed: 'left',
-      // 姓名直达完整档案（证件 / 安全考试 / 转正历史）；长名字被截断时在悬浮提示里能看到全名
+      // 姓名直达完整档案（证件 / 合同 / 转正资料）；长名字被截断时在悬浮提示里能看到全名
       render: (name: string, record: Employee) => (
         <Tooltip title={`${name}：查看完整档案`}>
           <Link

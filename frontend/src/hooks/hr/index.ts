@@ -10,7 +10,6 @@ export { useDebounce, useDebouncedCallback } from './useDebounce'
 export { useUnsavedConfirm } from './useUnsavedConfirm'
 export { useHasPermission } from './useHasPermission'
 export { useFillHeight } from './useFillHeight'
-export { useProbationReviews } from './useProbationReviews'
 export { useInfoCollections } from './useInfoCollections'
 export {
   defaultEvaluationStats,

@@ -1,7 +1,7 @@
 """HR 业务服务入口：re-export 各领域 service 类。
 
-函数式的服务模块（证件库、台账导入、转正、信息收集等）按模块路径取用，
-例如 ``from app.modules.hr.service import probation``——其中多个模块有同名函数
+函数式的服务模块（证件库、台账导入、转正资料、信息收集等）按模块路径取用，
+例如 ``from app.modules.hr.service import regularization``——其中多个模块有同名函数
 （``register_feishu_callbacks`` 等），不在此处平铺。
 """
 

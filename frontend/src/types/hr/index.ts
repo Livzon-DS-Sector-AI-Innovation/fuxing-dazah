@@ -47,9 +47,9 @@ export interface Employee {
   status: string
   feishu_record_id?: string
   feishu_synced_at?: string
-  /** 是否重点岗位（影响试用期时长/安全考试节点/应交证件清单） */
+  /** 是否重点岗位（影响试用期时长/应交证件清单） */
   is_key_position?: boolean | null
-  /** 直属上级姓名（转正评估第一级审批人） */
+  /** 直属上级姓名 */
   direct_manager_name?: string | null
   /** 来源候选人（招聘入职回链），可用于跳转候选人详情页 */
   candidate_id?: string
@@ -339,9 +339,9 @@ export interface Department {
   name: string
   code: string
   description?: string
-  /** 部门负责人（转正审批第二级） */
+  /** 部门负责人 */
   department_manager_name?: string | null
-  /** 分管领导（转正审批第三级） */
+  /** 分管领导 */
   supervising_leader_name?: string | null
   /** 账号就绪状态；没填姓名时为空串 */
   manager_account_status?: ManagerAccountStatus | ''
@@ -1652,56 +1652,25 @@ export interface EmployeeInfoCollectionItem {
   created_at: string | null
 }
 
-// ─── 试用期转正评估 ───
+// ─── 转正资料（员工档案页签）───
 
-/** 转正评估记录 */
-export interface ProbationReviewItem {
+/** 一份转正资料：转正申请表、评估表、审批单等文件的扫描件 */
+export interface RegularizationFile {
   id: string
-  employee_id: string
-  employee_name: string
-  employee_number: string | null
-  /** 飞书头像（按工号对齐通讯录账号带出） */
-  avatar_url?: string | null
-  department: string | null
-  position: string | null
-  hire_date: string | null
-  probation_end: string | null
-  days_left: number | null
-  current_step: number
-  status: 'pending_step1' | 'pending_step2' | 'pending_step3' | 'pending' | 'extend_pending' | 'effective' | 'rejected' | 'cancelled'
-  status_label: string
-  direct_manager_name: string | null
-  dept_manager_name: string | null
-  leader_name: string | null
-  conclusion: '通过' | '延长' | '不通过' | null
-  comment: string | null
-  proposed_probation_end: string | null
-  dept_manager_decision: '同意' | '退回' | null
-  dept_manager_comment: string | null
-  leader_decision: '同意' | '退回' | null
-  leader_comment: string | null
-  hr_note: string | null
-  direct_manager_decided_at: string | null
-  dept_manager_decided_at: string | null
-  leader_decided_at: string | null
-  reviewed_by: string | null
-  reviewed_at: string | null
-  created_at: string | null
-  /** 员工飞书原生发起流程 */
-  source: 'platform' | 'feishu'
-  feishu_instance_code: string | null
-  feishu_url: string | null
-  current_node: string | null
-  employee_summary: string | null
-  safety_exam_note: string | null
-  extend_requested: boolean
-  extend_to: string | null
-  extend_by: string | null
-  extend_at: string | null
-  /** 部门经理评估意见（飞书审批「部门经理审批」节点的补充卡片） */
-  manager_conclusion: 'agree' | 'extend' | null
-  manager_conclusion_label: string | null
-  manager_opinion: string | null
+  file_name: string
+  content_type: string
+  /** 字节 */
+  size: number
+  remark: string | null
+  uploaded_by_name: string | null
+  /** 带时区的 ISO 时间串 */
+  uploaded_at: string | null
+}
+
+/** 「转正资料」页签的数据：文件列表（新→旧）+ 当前用户能否上传 / 删除（仅 HR） */
+export interface RegularizationFilesView {
+  files: RegularizationFile[]
+  can_manage: boolean
 }
 
 // ─── 员工证件资料库 ───
@@ -1886,19 +1855,6 @@ export interface CertificateImportCommitResult {
     error: string | null
   }[]
   summary: { imported: number; failed: number }
-}
-
-export interface ProbationSafetyExamItem {
-  id: string
-  employee_id: string
-  employee_name: string
-  employee_number: string | null
-  department: string | null
-  exam_date: string
-  passed: boolean
-  score: number | null
-  entered_by: string | null
-  remark: string | null
 }
 
 export interface CertificateAccessLog {

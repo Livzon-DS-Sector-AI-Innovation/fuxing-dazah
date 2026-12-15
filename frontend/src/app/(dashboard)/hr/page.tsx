@@ -20,7 +20,7 @@ import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
  * 反而没有自己的「评审投票」入口。
  */
 const modules = [
-  { key: 'profile', title: '员工档案', desc: '全员档案名册、转正管理与新员工信息收集', icon: <TeamOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/profile', permission: 'hr:profile:read' },
+  { key: 'profile', title: '员工档案', desc: '全员档案名册与新员工信息收集', icon: <TeamOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/profile', permission: 'hr:profile:read' },
   { key: 'headcount', title: '编制管理', desc: '各部门定编与在编对账', icon: <ApartmentOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/headcount', permission: 'hr:profile:read' },
   { key: 'certificates', title: '证件资料库', desc: '员工证件扫描件归档与查看原件，查谁还没交证件', icon: <SafetyCertificateOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/certificates', permission: 'hr:certificate:read' },
   { key: 'departments', title: '部门管理', desc: '组织架构、部门信息维护', icon: <BankOutlined className="text-2xl text-[var(--color-primary)]" />, path: '/hr/departments', permission: 'hr:org:read' },
