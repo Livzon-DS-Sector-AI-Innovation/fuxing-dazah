@@ -605,10 +605,6 @@ export async function fetchSopTrainingEntries(params?: {
   return fetchHrApi(`/hr/sop-training-entries${qs}`, { errorMessage: '获取二级表失败' })
 }
 
-
-
-
-
 /** 安排场次：同登记一个部门的场次按「日期 + 标签/全量」整批保存（增/改/删），
  * 保存时按标签/全量把人快照进各场人员；返回该部门刷新后的条目列表 + traineesDropped */
 export async function syncSopEntrySessions(
@@ -897,7 +893,6 @@ export async function removeClassificationMembers(id: string, employee_numbers: 
     return { ok: false, error: err instanceof Error ? err.message : '移除人员失败' }
   }
 }
-
 
 /** 统筹总表一键生成全套培训材料（zip：通知+签到表+评估表，考核记录按考核方式——问答→问答实操记录表 / 笔试→试卷（题库有题才含））
  *  stats 非空时评估表预填统计（不合格恒为 0）；缺省保持统计区空白 */

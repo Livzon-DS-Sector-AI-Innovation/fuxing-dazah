@@ -138,6 +138,11 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("GET", "/api/v1/hr/sop-catalog/obsolete", "hr:training:read"),
         ("POST", "/api/v1/hr/sop-catalog/obsolete", "hr:training:manage"),
         ("POST", "/api/v1/hr/sop-catalog/obsolete/remove", "hr:training:manage"),
+        # SOP 二级表：写台账 / 评估表统计基数预览是培训管理——通用 /sop-training-entries
+        # 规则里的 POST 随整条新增接口删除后，这两个存活的写子路径各立一条规则，
+        # 不能落到「任意 hr: 权限」兜底上
+        ("POST", "/api/v1/hr/sop-training-entries/x1/write-ledger", "hr:training:manage"),
+        ("POST", "/api/v1/hr/sop-training-entries/materials-preview", "hr:training:manage"),
     ]
     wrong = [
         f"{method} {path} → {_first_match_permission(path, method)!r}（应为 {expected!r}）"

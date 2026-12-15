@@ -10,7 +10,6 @@ import type {
   FactoryDeptSessionsSyncInput,
   FactoryLevel1Exclusion,
   FactoryLevel1RosterResult,
-  FactoryLevel2Trainer,
 } from '@/types/hr/factoryTraining'
 import type { AssessmentQuestion } from '@/types/hr/assessmentQuestions'
 import type { SopEvaluationStats } from '@/types/hr'
@@ -350,7 +349,6 @@ export async function syncFactoryDeptSessions(
     }
   })
 }
-
 
 export async function writeFactoryRecordLedgers(
   batchId: string,

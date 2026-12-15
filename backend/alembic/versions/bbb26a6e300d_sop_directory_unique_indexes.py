@@ -1,6 +1,6 @@
 """sop_directory_unique_indexes
 
-review 11：SOP 目录「先查后写」的唯一性加库级兜底——三个带 is_deleted=false 的
+review 11：SOP 目录「先查后写」的唯一性加库级兜底——四个带 is_deleted=false 的
 部分唯一索引（软删行不占坑，同 hr.employees 的部分唯一索引口径）：
 
 - sop_positions(department, name)：部门内岗位名唯一

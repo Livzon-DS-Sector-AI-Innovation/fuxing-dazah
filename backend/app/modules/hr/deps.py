@@ -571,12 +571,16 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
                        "PUT": "hr:training:manage", "DELETE": "hr:training:manage"}),
     # SOP培训文件登记表（查看/编辑对所有人开放）
     # SOP培训二级表（查看开放；编辑需培训管理权限；生成材料需培训文档权限）
+    # 写台账 / 评估表统计基数预览两个 POST 子路径先于通用规则命中：
+    # 通用规则里的 POST 原是整条新增接口的，接口删除后不再保留，避免这两个写操作
+    # 落到「任意 hr: 权限」兜底上
     (r"/sop-training-entries/batch-materials", {"POST": "hr:training:document"}),
+    (r"/sop-training-entries/materials-preview", {"POST": "hr:training:manage"}),
+    (r"/sop-training-entries/.*/write-ledger", {"POST": "hr:training:manage"}),
     (r"/sop-training-records/.*/materials", {"POST": "hr:training:document"}),
     # GET 不设权限码，但数据范围必须按 training resource 计算：
     # 否则会合并用户其他资源角色的最宽范围，越权看全公司
-    (r"/sop-training-entries", {"PUT": "hr:training:manage", "POST": "hr:training:manage",
-                                 "DELETE": "hr:training:manage",
+    (r"/sop-training-entries", {"PUT": "hr:training:manage", "DELETE": "hr:training:manage",
                                  "resource": "training"}),
     (r"/employee-sync/training-roster", {"resource": "training"}),
     (r"/dept-training-personnel", {"GET": "hr:training:read", "POST": "hr:training:manage",
