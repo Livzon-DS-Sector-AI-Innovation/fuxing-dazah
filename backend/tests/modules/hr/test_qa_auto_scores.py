@@ -3,8 +3,8 @@
 业务背景：厂级培训一级/二级材料、SOP 全套材料、培训通知页直出导出这四条链路出的
 问答实操记录表，得分情况/考核日期/总分原来一律留空现场手写；用户要导出即带成绩。
 口径与考核矩阵的「随机生成成绩」一致：优秀线/合格线按满分比例取（90%/80%），缺省
-优秀 30%、其余全合格、不产生不合格，答题结果按错题写明。没有题目时不出分
-（考题区本来就是空白行手写），考核矩阵录成绩的导出路径不受影响。
+优秀 70%、合格 30%（优秀人数多于合格人数）、不产生不合格，答题结果按错题写明。
+没有题目时不出分（考题区本来就是空白行手写），考核矩阵录成绩的导出路径不受影响。
 """
 
 from datetime import date
@@ -48,17 +48,17 @@ def test_no_questions_or_names_returns_empty() -> None:
     assert build_auto_score_rows(QUESTIONS, ["", "  "], ASSESSED) == []
 
 
-def test_default_ratio_produces_excellent_full_scores_and_no_fail() -> None:
-    """缺省比例（优秀 30%、其余全合格）的人数分配和分数区间。
+def test_default_ratio_produces_excellent_majority_and_no_fail() -> None:
+    """缺省比例（优秀 70%、合格 30%，优秀人数多于合格人数）的人数分配和分数区间。
 
-    7 人场次按四舍五入应为 2 个优秀；满分 50 的优秀线是 45、合格线 40，
-    所以优秀=满分 50 全对，其余人总分不低于 40（合格），且没有不合格。
+    7 人场次按四舍五入应为 5 个优秀；满分 50 的优秀线是 45、合格线 40，
+    所以优秀=满分 50 全对，其余 2 人总分不低于 40（合格），且没有不合格。
     """
     names = ["甲", "乙", "丙", "丁", "戊", "己", "庚"]
     rows = build_auto_score_rows(QUESTIONS, names, ASSESSED, seed=1)
     assert [r["name"] for r in rows] == names  # 保序
     excellent = [r for r in rows if r["total_score"] == 50]
-    assert len(excellent) == 2  # round(7 * 0.3)
+    assert len(excellent) == 5  # int(7 * 0.7 + 0.5)
     assert all(r["result_text"] == "全对，所有题目回答正确" for r in excellent)
     assert all(40 <= r["total_score"] < 45 for r in rows if r["total_score"] < 50)
 
@@ -159,3 +159,69 @@ def test_random_module_default_path_still_works_without_seed() -> None:
     rows = build_auto_score_rows(QUESTIONS, names, ASSESSED)
     assert len(rows) == 12
     assert all(0 <= r["total_score"] <= 50 for r in rows)
+
+
+def test_excellent_strictly_above_pass_with_single_coarse_question() -> None:
+    """「优秀 > 合格」规则：优秀档每人的总分必须严格大于合格档每人。
+
+    1 题 100 分是最极端的粗分值——唯一可选分数只有 100/0，旧口径按「距区间更近」
+    兜底时合格档也拿满分，与优秀档同分；现在合格档压到合格线（80）下方：
+    10 人 × 缺省优秀 70% 恰好 7 人 100 分（全对），其余 3 人 0 分（第1题错误）。
+    """
+    coarse = [{"file_no": "X", "question": "唯一一道题", "answer": "答案", "score": 100}]
+    rows = build_auto_score_rows(coarse, [f"员工{i}" for i in range(10)], ASSESSED, seed=11)
+    scores = [r["total_score"] for r in rows]
+    assert scores.count(100) == 7, f"应恰好缺省优秀 70% 的人数得满分：{scores}"
+    assert all(s == 0 for s in scores if s != 100), f"其余人应压到合格线下方：{scores}"
+    for r in rows:
+        expected = "全对，所有题目回答正确" if r["total_score"] == 100 else "第1题错误，其他题目正确"
+        assert r["result_text"] == expected, f"答题结果要与总分对得上：{r}"
+
+
+def test_excellent_above_pass_across_seeds_and_coarse_question_sets() -> None:
+    """跨 100 个种子守住规则：优秀线以上的人数恒等于优秀率分配数，且优秀档最低分
+    严格高于其余人最高分。
+
+    用 10/8/2 的粗分值题组（满分 20，合格档常被兜底顶到 18 与优秀档同分），
+    防止将来改动把这条规则改回去。
+    """
+    coarse = [
+        {"file_no": "X", "question": f"第{i}题", "answer": "答案", "score": s}
+        for i, s in enumerate([10, 8, 2], start=1)
+    ]
+    names = [f"员工{i}" for i in range(7)]
+    for seed in range(100):
+        rows = build_auto_score_rows(coarse, names, ASSESSED, seed=seed)
+        scores = [r["total_score"] for r in rows]
+        excellent = [s for s in scores if s >= 18]  # 优秀线 round(20*0.9)=18
+        others = [s for s in scores if s < 18]
+        assert len(excellent) == 5, f"seed={seed} 优秀线以上应恰好 int(7*0.7+0.5)=5 人：{scores}"
+        assert excellent and others and min(excellent) > max(others), \
+            f"seed={seed} 优秀档必须严格高于其余档：{scores}"
+
+
+def test_rule_applies_when_fail_band_exists() -> None:
+    """有不合格档（显式传比例）时分数规则同样成立：优秀档恒高于其余档，不合格档照旧落合格线下。
+
+    显式传优秀率 30% + 合格率 50% 照传的算（缺省 70/30 只在不传时生效）：
+    1 题 100 分下 3 人满分优秀，其余 7 人（含不合格档）全部 0 分——
+    粗分值下合格档同样被压到线下，分数规则优先。
+    """
+    coarse = [{"file_no": "X", "question": "唯一一道题", "answer": "答案", "score": 100}]
+    rows = build_auto_score_rows(
+        coarse, [f"员工{i}" for i in range(10)], ASSESSED,
+        excellent_ratio=0.3, pass_ratio=0.5, seed=5,
+    )
+    scores = [r["total_score"] for r in rows]
+    assert scores.count(100) == 3, f"优秀应恰好 3 人：{scores}"
+    assert all(s == 0 for s in scores if s != 100), f"合格/不合格档都应低于优秀档：{scores}"
+
+
+def test_fine_grained_questions_keep_original_distribution() -> None:
+    """常规分值（5×10）下规则不改变既有分布：优秀恒满分全对，其余落 [40,44] 合格区间。"""
+    names = [f"员工{i}" for i in range(7)]
+    for seed in range(30):
+        rows = build_auto_score_rows(QUESTIONS, names, ASSESSED, seed=seed)
+        scores = [r["total_score"] for r in rows]
+        assert scores.count(50) == 5, f"seed={seed}：{scores}"
+        assert all(40 <= s < 45 for s in scores if s != 50), f"seed={seed}：{scores}"

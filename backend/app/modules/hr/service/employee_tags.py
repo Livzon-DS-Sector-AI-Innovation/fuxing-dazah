@@ -49,6 +49,7 @@ class EmployeeTagService:
         emp = await self.repo.get_employee_by_number(employee_number)
         if emp:
             hr_scope.ensure_can_access_employee(emp)
+            await hr_scope.ensure_person_visible(self.repo.session, emp.employee_number)
         else:
             await _ensure_ledger_employee_in_scope(self.repo.session, hr_scope, employee_number)
         return await self.repo.list_by_employee(employee_number)

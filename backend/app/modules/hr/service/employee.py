@@ -1,11 +1,12 @@
 """员工档案服务：增删改查、列表筛选、培训名单联动，以及培训基础数据的 Excel 导入（内训师 / SOP 目录 / 年度培训计划）。"""
 
 import asyncio
-from collections.abc import Set
+from collections.abc import Sequence, Set
 from datetime import date
 from typing import Any
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 
@@ -666,6 +667,7 @@ class EmployeeService:
         include_uncategorized: bool = False,
         uncategorized_only: bool = False,
         departments: set[str] | None = None,
+        visible_employee_numbers: frozenset[str] | None = None,
         # 字段级筛选项（枚举下拉/日期范围/年龄区间等），键名与 repository 对齐
         filters: dict[str, Any] | None = None,
     ) -> tuple[list[Employee], int]:
@@ -674,6 +676,7 @@ class EmployeeService:
             include_uncategorized=include_uncategorized,
             uncategorized_only=uncategorized_only,
             departments=departments,
+            visible_employee_numbers=visible_employee_numbers,
             status=status,
             keyword=keyword,
             page=page,
@@ -700,7 +703,8 @@ class EmployeeService:
 
         - 非全部权限时强制收敛，忽略前端传入的 department 参数；
         - 单授权部门收敛为 department 前缀筛选，多授权部门走 SQL IN 过滤；
-        - 无部门授权（self_only）时按工号前缀搜索，再精确收敛到本人。
+        - 无部门授权（self_only）时按工号前缀搜索，再精确收敛到本人；
+        - 授权带品种限定时再按可见工号集收窄（与名单同一规则，见 variety_scope）。
         """
         # 数据范围限制：非全部权限时强制收敛，忽略前端传入的 department 参数
         scoped_departments: set[str] | None = None
@@ -722,6 +726,7 @@ class EmployeeService:
             include_uncategorized=include_uncategorized,
             uncategorized_only=uncategorized_only,
             departments=scoped_departments,
+            visible_employee_numbers=hr_scope.visible_employee_numbers,
             filters=filters or None,
         )
         if not hr_scope.is_unrestricted and not hr_scope.scoped_departments:
@@ -749,10 +754,12 @@ class EmployeeService:
         *,
         departments: set[str] | None = None,
         employee_number: str | None = None,
+        visible_employee_numbers: frozenset[str] | None = None,
     ) -> dict[str, list[str]]:
-        """筛选下拉选项：聚合各可枚举字段的现有取值（按数据范围收敛）。"""
+        """筛选下拉选项：聚合各可枚举字段的现有取值（按数据范围收敛，品种限定同口径）。"""
         return await self.repo.get_filter_options(
-            departments=departments, employee_number=employee_number
+            departments=departments, employee_number=employee_number,
+            visible_employee_numbers=visible_employee_numbers,
         )
 
     # ── 年度培训计划上传 ──
@@ -806,6 +813,44 @@ class EmployeeService:
         audience = "".join(str(target_audience or "").split())
         return audience.startswith(cls._FACTORY_AUDIENCE_PREFIXES)
 
+    @classmethod
+    def _scan_plan_scope_violations(
+        cls,
+        rows: Sequence[Sequence[Any]],
+        data_start: int,
+        col_map: dict[int, str],
+        allowed_departments: Set[str],
+        fallback_dept: str | None,
+    ) -> list[str]:
+        """受限用户上传年度计划的整文件预检：返回越权数据行的「第 N 行： 原因」清单。
+
+        部门取值与逐行导入同一口径（部门列最后一个非空值，缺列时回落标题行「部门：xxx」）；
+        厂级行、授权外部门行、缺部门行都算越权——整份拒绝，不做行级静默跳过。
+        """
+        dept_cols = [ci for ci, fn in col_map.items() if fn == "department"]
+        audience_cols = [ci for ci, fn in col_map.items() if fn == "target_audience"]
+        violations: list[str] = []
+        for row_idx, row in enumerate(rows[data_start:], start=data_start + 1):
+            if all(c is None for c in row):
+                continue
+            dept_values = [
+                str(row[ci]).strip() for ci in dept_cols
+                if ci < len(row) and row[ci] is not None and str(row[ci]).strip()
+            ]
+            audience = ""
+            for ci in audience_cols:
+                if ci < len(row) and row[ci] is not None and str(row[ci]).strip():
+                    audience = str(row[ci]).strip()
+                    break
+            dept = dept_values[-1] if dept_values else (fallback_dept or "")
+            if not dept:
+                violations.append(f"第{row_idx}行: 缺少部门")
+            elif cls._is_factory_level_row([*dept_values, dept], audience):
+                violations.append(f"第{row_idx}行: 厂级行，仅可由全量范围管理员上传")
+            elif dept not in allowed_departments:
+                violations.append(f"第{row_idx}行: 部门「{dept}」不在可上传范围")
+        return violations
+
     @staticmethod
     def _parse_combined_quarter_hours(raw: str) -> dict[str, Any]:
         """解析导出格式的"培训季度及课时"列：'1月\n8课时' → {month, duration_hours}"""
@@ -852,7 +897,9 @@ class EmployeeService:
         return result
 
     async def upload_annual_plan(
-        self, file_bytes: bytes, *, allowed_departments: Set[str] | None = None,
+        self, file_bytes: bytes, *,
+        allowed_departments: Set[str] | None = None,
+        uploader_id: UUID | None = None,
     ) -> dict[str, Any]:
         """从 Excel（.xlsx 或旧版 .xls）批量导入年度培训计划，按年度+部门自动分类。
 
@@ -864,8 +911,10 @@ class EmployeeService:
         公司全员类写法（见 _is_factory_level_row）时，这一行不按「部门」列（主办部门）归，
         整行进同年度的「厂级」计划。
 
-        allowed_departments 非 None 时行级过滤：仅接受授权部门（及全员可见的
-        「厂级」）的数据行，越权行计入 errors 跳过。
+        allowed_departments 非 None 时为受限用户上传，整文件预检（_scan_plan_scope_violations）：
+        出现越权部门行 / 厂级行 / 缺部门行时整份 422 拒绝，不做行级静默跳过；
+        计划按「自己名下」（created_by=uploader_id）取/建，与全量用户传的同名计划互不混淆。
+        uploader_id 落到新建计划的 created_by 上（全量用户也写，用于上传人展示与可见性）。
         每行使用独立 SAVEPOINT，单行失败不影响其他行。
         """
         from app.modules.hr.models import AnnualTrainingPlan, AnnualTrainingPlanItem
@@ -921,28 +970,74 @@ class EmployeeService:
                     "请在 Excel 中添加「部门」列，或在标题行写明「部门：xxx」"
                 )
 
+        # ── 受限用户整文件预检：出现越权行时在落库前整份拒绝 ──
+        data_start = header_row_idx + 1
+        if allowed_departments is not None:
+            violations = self._scan_plan_scope_violations(
+                rows, data_start, col_map, allowed_departments, plan_dept
+            )
+            if violations:
+                shown = violations[:10]
+                more = f"…等共 {len(violations)} 行越权" if len(violations) > 10 else ""
+                raise HTTPException(
+                    422,
+                    "上传中止："
+                    + "；".join(shown)
+                    + more
+                    + "。仅可上传授权部门的计划内容，厂级行由全量范围管理员上传，请修改文件后重传",
+                )
+
         # ── 逐行解析数据（用 begin_nested 做行级 SAVEPOINT 隔离）──
         plan_cache: dict[tuple[int, str], AnnualTrainingPlan] = {}
         created, updated, errors = 0, 0, []
         factory_level, moved_to_factory = 0, 0
         skip_fields = {"year", "department", "_quarter_hours", "_confirmer_date", "variety"}
+        # 受限用户按「自己名下」取/建计划（独立计划形态：与全量用户传的同名计划互不混淆）
+        owner_filter = uploader_id if allowed_departments is not None else None
 
         async def _load_plan(
             y: int, name: str, *, create: bool = False
         ) -> AnnualTrainingPlan | None:
-            """按年度+部门取计划；create=True 时没有就新建（调用处已在行级 SAVEPOINT 内）。"""
+            """按年度+部门取计划；受限用户只取自己创建的；create=True 时没有就新建（调用处已在行级 SAVEPOINT 内）。
+
+            独立计划形态下同 (年度, 部门) 可能并存多份（全量用户一份 + 各部门用户各自一份）。
+            全量用户的合并优先级：存量（无上传人）计划 → 自己名下；都没有则新建自己名下的
+            一份，不把行并进别人报送的计划——各上传人的桶保持纯净，重传恒合并进同一份。
+            """
             cached = plan_cache.get((y, name))
             if cached is not None:
                 return cached
-            found = (await self.repo.session.execute(
-                select(AnnualTrainingPlan).where(
-                    AnnualTrainingPlan.year == y,
-                    AnnualTrainingPlan.department == name,
-                    AnnualTrainingPlan.is_deleted == False,  # noqa: E712
-                )
-            )).scalar_one_or_none()
+            conditions: list[Any] = [
+                AnnualTrainingPlan.year == y,
+                AnnualTrainingPlan.department == name,
+                AnnualTrainingPlan.is_deleted == False,  # noqa: E712
+            ]
+            if owner_filter is not None:
+                conditions.append(AnnualTrainingPlan.created_by == owner_filter)
+            candidates = (await self.repo.session.execute(
+                select(AnnualTrainingPlan)
+                .where(*conditions)
+                .order_by(AnnualTrainingPlan.created_at)
+            )).scalars().all()
+            found: AnnualTrainingPlan | None = None
+            if owner_filter is not None:
+                found = candidates[0] if candidates else None
+            elif name == "厂级":
+                # review 2nd-2：「厂级」是全厂唯一一份——存量（无上传人）优先，
+                # 否则只要有就用那一份，不按上传人分桶（防同年度冒出多张厂级计划）
+                found = next((c for c in candidates if c.created_by is None), None)
+                if found is None:
+                    found = candidates[0] if candidates else None
+            else:
+                found = next((c for c in candidates if c.created_by is None), None)
+                if found is None and uploader_id is not None:
+                    found = next(
+                        (c for c in candidates if c.created_by == uploader_id), None
+                    )
             if found is None and create:
-                found = AnnualTrainingPlan(year=y, department=name, status="草稿")
+                found = AnnualTrainingPlan(
+                    year=y, department=name, status="草稿", created_by=uploader_id,
+                )
                 self.repo.session.add(found)
                 await self.repo.session.flush()
             if found is not None:
@@ -953,7 +1048,6 @@ class EmployeeService:
             """缺失值入库是 NULL，不能拿空串去比较，否则重传会不断新增重复行。"""
             return column == value if value else column.is_(None)
 
-        data_start = header_row_idx + 1
         for row_idx, row in enumerate(rows[data_start:], start=data_start + 1):
             if all(c is None for c in row):
                 continue
@@ -1008,19 +1102,11 @@ class EmployeeService:
                 errors.append(f"第{row_idx}行: {parse_error}")
                 continue
 
-            # 预校验：必须有部门和有效数据
+            # 预校验：必须有部门和有效数据（受限用户的越权行已在落库前整文件拒绝，此处不再行级过滤）
             dept = data.get("department", "") or plan_dept or ""
             year = data.get("year") or plan_year or date.today().year
             if not dept:
                 errors.append(f"第{row_idx}行: 缺少部门")
-                continue
-            # 行级数据范围：受限用户仅可导入授权部门（「厂级」培训全员可见可操作）
-            if (
-                allowed_departments is not None
-                and dept != "厂级"
-                and dept not in allowed_departments
-            ):
-                errors.append(f"第{row_idx}行: 部门「{dept}」不在授权范围内，已跳过")
                 continue
 
             item_data = {k: v for k, v in data.items() if k not in skip_fields}

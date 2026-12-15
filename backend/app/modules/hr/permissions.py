@@ -43,6 +43,13 @@ PERMISSIONS: list[PermissionDef] = [
     PermissionDef("hr:training:plan", "管理年度培训计划", "hr", "training", "plan"),
     PermissionDef("hr:training:template", "维护培训导出模板", "hr", "training", "template"),
     PermissionDef("hr:training:factory", "管理厂级培训（批次/一级名单/二级转训）", "hr", "training", "factory"),
+    # 岗位管理目录（SOP目录）：培训管理员只放开自己部门的岗位增删改与 SOP 关联，
+    # SOP 目录主数据本身没有删除接口（只能引用），上传导入与过时文件库仍要 hr:training:manage
+    PermissionDef(
+        "hr:training:position:manage",
+        "管理岗位目录（增删改本部门岗位并关联SOP）",
+        "hr", "training", "position_manage",
+    ),
     # ── 花名册 ──
     PermissionDef("hr:roster:read", "查看员工花名册", "hr", "roster", "read"),
     # ── 组织架构 ──

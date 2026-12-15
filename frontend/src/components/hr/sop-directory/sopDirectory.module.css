@@ -1,0 +1,254 @@
+/* SOP 目录（重制）界面共用样式：岗位管理目录 / SOP 目录 / 过时文件库 / 上传导入。
+   颜色只用 globals.css 的设计 token；工具行、表格、单元格与证件资料库同一套观感。
+   antd 的类名必须包 :global()——否则会被当成本模块的类名一起哈希，选择器永远匹配不到。 */
+
+/* ===== 筛选工具行 ===== */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.toolbarActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 工具行里的一句说明 */
+.toolbarNote {
+  /* 裸 <p> 自带默认外边距，Tailwind 的 reset 压不到这里 */
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-slate);
+}
+
+/* ===== 表格 ===== */
+
+/* 表头吸顶：吸顶的表头要能离开表格自己的盒子，全局的 overflow: hidden 得放开，
+   圆角改由表头首尾两格自己画；吸顶的表头盖在滚动的行上，用 DESIGN.md 的第二级阴影分出层次 */
+.table :global(.ant-table-sticky-holder) {
+  box-shadow: 0 4px 12px rgba(15, 15, 15, 0.08);
+}
+
+.table :global(.ant-table) {
+  overflow: visible;
+}
+
+.table :global(.ant-table-thead > tr > th:first-child) {
+  border-start-start-radius: var(--rounded-lg);
+}
+
+.table :global(.ant-table-thead > tr > th:last-child) {
+  border-start-end-radius: var(--rounded-lg);
+}
+
+/* ===== 单元格 ===== */
+.cellStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px 0;
+}
+
+.cellLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.cellMain {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.cellSub {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.cellCode {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.cellNum {
+  font-variant-numeric: tabular-nums;
+}
+
+.cellMono {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cellMuted {
+  color: var(--color-stone);
+}
+
+/* 点得动的名字（打开岗位文件） */
+.nameButton {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+
+.nameButton:hover {
+  color: var(--color-primary);
+}
+
+.nameButton:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: var(--rounded-xs);
+}
+
+.rowAction {
+  height: auto;
+  padding: 0;
+  font-weight: 500;
+}
+
+/* ===== 标签 ===== */
+/* 颜色只表达「要不要关注」：类型、来源都是事实，用中性色；
+   自动识别出的过时、需要用户留意的用警示色 */
+.tag {
+  margin-inline-end: 0;
+}
+
+.tag.tagNeutral {
+  color: var(--color-slate);
+  background: var(--color-tint-gray);
+}
+
+.tag.tagProgress {
+  color: var(--color-primary-deep);
+  background: var(--color-tint-lavender);
+}
+
+.tag.tagWarning {
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+  background: var(--color-tint-peach);
+}
+
+.tag.tagRisk {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.tag.tagDone {
+  color: color-mix(in srgb, var(--color-success-deep) 85%, var(--color-ink));
+  background: var(--color-tint-mint);
+}
+
+/* ===== 岗位文件抽屉 ===== */
+.drawerHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.drawerTitle {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-ink);
+}
+
+.drawerMeta {
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+/* 一个适用对象一组：组头 + 文件表 */
+.group {
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+  background: var(--color-canvas);
+}
+
+.group + .group {
+  margin-top: 12px;
+}
+
+.groupHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--color-hairline-soft);
+  background: var(--color-surface-soft);
+}
+
+.groupTitle {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.groupMeta {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+/* 抽屉底部的口径说明 */
+.note {
+  margin: 16px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-steel);
+}
+
+/* ===== 上传导入 ===== */
+.hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-steel);
+}
+
+.hint code {
+  padding: 1px 5px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-xs);
+  background: var(--color-surface-soft);
+  font-size: 12px;
+  color: var(--color-ink);
+}
+
+/* 导入结果：一句话汇总 + 各类明细 */
+.summary {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--color-ink);
+}
+
+.sectionTitle {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink);
+}

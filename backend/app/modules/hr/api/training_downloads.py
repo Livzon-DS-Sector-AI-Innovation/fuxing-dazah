@@ -28,7 +28,7 @@ async def download_roster(
 
     数据源是培训人员名单（脱敏表）：人员与体现部门都取名单，部门口径与培训
     通知/签到表一致（只认体现部门）。名单里没有性别，按工号回查员工档案补上。
-    「备注」列写名单上的员工状态（在岗/产假/病假/事假）。
+    员工状态非在岗的人（病假/产假/事假）不出在花名册上，「备注」列写的员工状态恒为在岗。
     """
     buffer, filename = await svc.download_roster(session, hr_scope, department)
     return StreamingResponse(

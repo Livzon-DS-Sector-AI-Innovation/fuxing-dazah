@@ -116,6 +116,33 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("PUT", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
         ("DELETE", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
         ("POST", "/api/v1/hr/labor-contracts/batch-import/commit", "hr:contract:manage"),
+        # SOP 目录（重制）：都挂在 /sop-catalog 下，查看是培训读权限。
+        # 岗位管理目录的写操作 = 培训管理 或 独立岗位目录权限（培训管理员只管自己部门岗位）；
+        # 上传导入 / 过时文件库仍只认培训管理。岗位路径刻意不叫 positions，免得撞组织架构规则
+        ("GET", "/api/v1/hr/sop-catalog/directory/departments", "hr:training:read"),
+        ("GET", "/api/v1/hr/sop-catalog/directory", "hr:training:read"),
+        ("POST", "/api/v1/hr/sop-catalog/directory", ("hr:training:manage", "hr:training:position:manage")),
+        ("GET", "/api/v1/hr/sop-catalog/directory/x1", "hr:training:read"),
+        ("PUT", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:manage", "hr:training:position:manage")),
+        ("DELETE", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:manage", "hr:training:position:manage")),
+        # review 2nd-10：板块写接口的「双权限」首条命中断言（文件增删已迁到 /sections/{id}/items）
+        ("GET", "/api/v1/hr/sop-catalog/sections", "hr:training:read"),
+        ("POST", "/api/v1/hr/sop-catalog/sections", ("hr:training:manage", "hr:training:position:manage")),
+        ("GET", "/api/v1/hr/sop-catalog/sections/x1", "hr:training:read"),
+        ("PUT", "/api/v1/hr/sop-catalog/sections/x1", ("hr:training:manage", "hr:training:position:manage")),
+        ("DELETE", "/api/v1/hr/sop-catalog/sections/x1", ("hr:training:manage", "hr:training:position:manage")),
+        ("POST", "/api/v1/hr/sop-catalog/sections/x1/items", ("hr:training:manage", "hr:training:position:manage")),
+        ("DELETE", "/api/v1/hr/sop-catalog/sections/x1/items/x2", ("hr:training:manage", "hr:training:position:manage")),
+        ("GET", "/api/v1/hr/sop-catalog/documents", "hr:training:read"),
+        ("POST", "/api/v1/hr/sop-catalog/import", "hr:training:manage"),
+        ("GET", "/api/v1/hr/sop-catalog/obsolete", "hr:training:read"),
+        ("POST", "/api/v1/hr/sop-catalog/obsolete", "hr:training:manage"),
+        ("POST", "/api/v1/hr/sop-catalog/obsolete/remove", "hr:training:manage"),
+        # SOP 二级表：写台账 / 评估表统计基数预览是培训管理——通用 /sop-training-entries
+        # 规则里的 POST 随整条新增接口删除后，这两个存活的写子路径各立一条规则，
+        # 不能落到「任意 hr: 权限」兜底上
+        ("POST", "/api/v1/hr/sop-training-entries/x1/write-ledger", "hr:training:manage"),
+        ("POST", "/api/v1/hr/sop-training-entries/materials-preview", "hr:training:manage"),
     ]
     wrong = [
         f"{method} {path} → {_first_match_permission(path, method)!r}（应为 {expected!r}）"

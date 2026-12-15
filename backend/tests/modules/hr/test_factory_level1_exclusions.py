@@ -241,7 +241,8 @@ class TestExcludedRoleHolder:
         await _add_role_config(
             db_session, display_department=d_train, trainer=f"{trainer.name},{other.name}"
         )
-        batch_id = await _create_batch(client, d_init)
+        # 登记二级转训日期 2026-12-10：一级日期须更早（2026-12-14 起后端校验二级不得早于一级）
+        batch_id = await _create_batch(client, d_init, level1_date="2026-12-01")
         await _set_exclusions(client, batch_id, [
             {"employee_number": trainer.employee_number, "name": trainer.name},
         ])

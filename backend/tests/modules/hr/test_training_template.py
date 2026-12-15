@@ -4,10 +4,12 @@ from io import BytesIO
 
 import pytest
 from docx import Document
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.hr.docx_markers import find_missing_markers
+from app.modules.hr.models import training as _training_models
 from app.modules.hr.service import training_template_store as store
 from app.modules.hr.service.training_template_registry import TEMPLATES
 from app.modules.hr.template_utils import find_hr_template_bytes
@@ -221,22 +223,84 @@ class TestUploadValidation:
             await store.upload_training_template(db_session, "no_such_key", "x.docx", data)
 
 
+# ───────────────────────── 版本行快照/恢复（共享开发库保护） ─────────────────────────
+
+
+async def _snapshot_template_versions(
+    db: AsyncSession, key: str,
+) -> list[dict[str, object]]:
+    """快照某模板 key 的全部版本行（含软删行），供测试后原样重建。"""
+    rows = (await db.execute(
+        select(_training_models.TrainingExportTemplateVersion).where(
+            _training_models.TrainingExportTemplateVersion.template_key == key,
+        )
+    )).scalars().all()
+    return [
+        {
+            "id": r.id, "template_key": r.template_key, "version_no": r.version_no,
+            "is_current": r.is_current, "storage_key": r.storage_key,
+            "file_name": r.file_name, "content_type": r.content_type, "size": r.size,
+            "remark": r.remark, "created_by": r.created_by, "updated_by": r.updated_by,
+            "created_at": r.created_at, "updated_at": r.updated_at, "is_deleted": r.is_deleted,
+        }
+        for r in rows
+    ]
+
+
+async def _restore_template_versions(
+    db: AsyncSession, key: str, snapshot: list[dict[str, object]],
+) -> None:
+    """按快照原样重建版本行：硬删当前全部行，再按快照插回（含原 id 与时间戳）。"""
+    await db.execute(delete(_training_models.TrainingExportTemplateVersion).where(
+        _training_models.TrainingExportTemplateVersion.template_key == key,
+    ))
+    await db.flush()
+    if snapshot:
+        await db.execute(insert(_training_models.TrainingExportTemplateVersion).values(snapshot))
+    await db.commit()
+
+
 # ───────────────────────── 版本化加载 ─────────────────────────
 
 
 class TestLoaderAndVersions:
     async def test_fallback_to_default_without_custom(self, db_session: AsyncSession) -> None:
-        """没上传过自定义版本时，加载回退仓库默认模板（source=default）。"""
-        data, source = await store.load_training_template_bytes(db_session, "roster")
-        assert source == "default"
-        assert data == _default_bytes("roster")
+        """没上传过自定义版本时，加载回退仓库默认模板（source=default）。
+
+        共享开发库可能已有真实自定义模板（如「培训花名册-页眉修正」）：先把
+        全部版本转历史再断言，结束后按快照恢复，不动真实数据。
+        """
+        snapshot = await _snapshot_template_versions(db_session, "roster")
+        try:
+            await db_session.execute(
+                update(_training_models.TrainingExportTemplateVersion)
+                .where(_training_models.TrainingExportTemplateVersion.template_key == "roster")
+                .values(is_current=False)
+            )
+            await db_session.commit()
+            data, source = await store.load_training_template_bytes(db_session, "roster")
+            assert source == "default"
+            assert data == _default_bytes("roster")
+        finally:
+            await _restore_template_versions(db_session, "roster", snapshot)
 
     async def test_upload_creates_version_and_loader_prefers_custom(self, db_session: AsyncSession) -> None:
-        """上传自定义模板建版本 1 并优先于默认被加载：再传一版递增且旧版转历史，可回滚激活，恢复默认后加载回退仓库模板。"""
+        """上传自定义模板建版本 1 并优先于默认被加载：再传一版递增且旧版转历史，可回滚激活，恢复默认后加载回退仓库模板。
+
+        共享开发库已有真实版本行时，先快照硬删（场景要求空状态），结束后按快照
+        原样重建，不破坏真实数据。
+        """
         from app.core.file_storage import delete_object
 
+        snapshot = await _snapshot_template_versions(db_session, "roster")
         storage_keys: list[str] = []
         try:
+            await db_session.execute(
+                delete(_training_models.TrainingExportTemplateVersion).where(
+                    _training_models.TrainingExportTemplateVersion.template_key == "roster",
+                )
+            )
+            await db_session.commit()
             # 改造默认模板：插入自定义静态文案（保留全部标记）
             doc = Document(BytesIO(_default_bytes("roster")))
             first_para = doc.paragraphs[0] if doc.paragraphs else None
@@ -276,9 +340,10 @@ class TestLoaderAndVersions:
             data, source = await store.load_training_template_bytes(db_session, "roster")
             assert source == "default" and data == _default_bytes("roster")
         finally:
-            # DB 行随事务回滚；本地上传目录里的对象文件手动清理
+            # 本地上传目录里的对象文件手动清理；DB 行按快照重建
             for key in storage_keys:
                 delete_object(store.MODULE, key)
+            await _restore_template_versions(db_session, "roster", snapshot)
 
 
 # ───────────────────────── 标记化生成器端到端 ─────────────────────────

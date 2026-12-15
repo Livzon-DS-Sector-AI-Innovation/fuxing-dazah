@@ -63,6 +63,26 @@ def _unique_dept(prefix: str) -> str:
     return f"{prefix}{_rand()}"
 
 
+async def _add_session(client: AsyncClient, batch_id: str, dept: str, session_name: str | None):
+    """加一场（review 2nd-4：POST /records 单条接口已删，测试改走整批保存——弹窗同口径）：
+    当前该部门场次原样 + 新场一行。返回响应（data=批次详情带全量 records）。"""
+    detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+    sessions = [
+        {
+            "record_id": r["id"],
+            "session_name": r.get("session_name"),
+            "training_date": r.get("training_date"),
+            "classification_tags": r.get("classification_tags") or None,
+            "status": r.get("status") or "待转训",
+        }
+        for r in detail["records"] if r["department"] == dept
+    ]
+    sessions.append({"session_name": session_name, "training_date": None})
+    return await client.put(
+        f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+        json={"department": dept, "sessions": sessions},
+    )
+
 async def _add_profile(
     db_session: AsyncSession,
     *,
@@ -71,6 +91,7 @@ async def _add_profile(
     status: str = "在职",
     number: str | None = None,
     position: str = "操作工",
+    work_status: str = "在岗",
 ) -> TrainingRosterProfile:
     profile = TrainingRosterProfile(
         employee_number=number or f"T{_rand()}",
@@ -78,6 +99,7 @@ async def _add_profile(
         department=department,
         position=position,
         status=status,
+        work_status=work_status,
     )
     db_session.add(profile)
     await db_session.flush()
@@ -191,9 +213,14 @@ class TestComputeLevel1Roster:
         assert sorted(multi_row["roles"]) == ["安全员", "部门负责人"]
 
     async def test_non_attendee_statuses_excluded(self, db_session: AsyncSession) -> None:
-        """病假/产假/离职/待审批不出席（不进名单）、「未分类」不是体现部门不参与。"""
+        """员工状态非在岗（病假/产假/事假）和离职/待审批不出席（不进名单）、「未分类」不是体现部门不参与。
+
+        请假与否看名单的「员工状态」（2026-12-11 起），不再看人员状态。
+        """
         d = _unique_dept("测试部")
-        for status in ("病假", "产假", "离职", "待审批"):
+        for work_status in ("病假", "产假", "事假"):
+            await _add_profile(db_session, name=f"{work_status}人{_rand()}", department=d, work_status=work_status)
+        for status in ("离职", "待审批"):
             await _add_profile(db_session, name=f"{status}人{_rand()}", department=d, status=status)
         unclassified = await _add_profile(db_session, name=f"未分类{_rand()}", department="未分类")
 
@@ -274,14 +301,14 @@ class TestRosterDepartments:
     ) -> None:
         """发起部门/全员部门下拉的数据源 = 名单体现部门。
 
-        有可出席人员的部门在清单里；「未分类」不是体现部门、只剩病假产假人员的部门
-        带不出人，都不在清单里。
+        有可出席人员的部门在清单里；「未分类」不是体现部门、只剩请假人员（员工状态非在岗）
+        的部门带不出人，都不在清单里。
         """
         d_live, d_leave = _unique_dept("在册"), _unique_dept("休假")
         await _add_profile(db_session, name=f"在册人{_rand()}", department=d_live)
         await _add_profile(db_session, name=f"未分人{_rand()}", department="未分类")
-        for status in ("病假", "产假"):
-            await _add_profile(db_session, name=f"{status}{_rand()}", department=d_leave, status=status)
+        for work_status in ("病假", "产假"):
+            await _add_profile(db_session, name=f"{work_status}{_rand()}", department=d_leave, work_status=work_status)
 
         res = await client.get("/api/v1/hr/factory-training/suggest-level1-departments")
         assert res.status_code == 200, res.text
@@ -476,7 +503,7 @@ class TestBatchApi:
 
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": f"年度培训{_rand()}",
-            "initiator_department": d_init,
+            "initiator_department": d_init, "level1_date": "2026-12-01",
         })
         batch_id = res.json()["data"]["id"]
         detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
@@ -606,7 +633,7 @@ class TestWriteLedgers:
         )
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": subject, "initiator_department": d_init,
-            "plan_item_id": str(item.id),
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
         })
         batch_id = res.json()["data"]["id"]
         detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
@@ -658,6 +685,118 @@ class TestWriteLedgers:
         res2 = await client.post(
             f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}/write-ledger"
         )
+        assert res2.status_code == 422
+
+    async def test_write_level1_ledgers_writes_roster_and_dedups(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """一级写台账：按一级名单一人一条（方式取年度计划明细、来源=factory_l1、讲师=授课人），
+        重复调用查重跳过并回写最近写入时间。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        subject = f"2026年度厂级培训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="面授"
+        )
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+        })
+        assert res.status_code in (200, 201), res.text
+        batch_id = res.json()["data"]["id"]
+        # 名单人数不假设：本地库各部角色配置都会进一级名单，只要求训师在其中
+        detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+        roster_numbers = {r["employee_number"] for r in detail["level1_roster"]}
+        assert trainer.employee_number in roster_numbers
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res2.status_code == 200, res2.text
+        data = res2.json()["data"]
+        # 一人一条、写完回写时间
+        assert data["written"] == len(roster_numbers)
+        assert data["level1_ledgers_written_at"]
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == trainer.employee_number,
+            )
+        )).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].source_type == "factory_l1"
+        assert rows[0].training_method == "面授"
+        assert rows[0].training_date == date(2026, 12, 1)
+
+        res3 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res3.status_code == 200
+        assert res3.json()["data"]["written"] == 0
+        assert res3.json()["data"]["skipped"] == len(roster_numbers)
+
+    async def test_write_level1_ledgers_excludes_lecturer_flagged_rows(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """review 3：存量批次的一级快照里留着带「授课人」标记的行（早于「授课人不进名单」口径），
+        一级写台账时授课人不写成学员，只写真实学员。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=member.name)
+        subject = f"2026年度厂级培训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="面授"
+        )
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+        })
+        assert res.status_code in (200, 201), res.text
+        batch_id = res.json()["data"]["id"]
+        # 模拟存量快照：直接把授课人行补进 level1_roster（带「授课人」标记）
+        batch = await db_session.get(FactoryTrainingBatch, uuid.UUID(batch_id))
+        roster = list(batch.level1_roster or [])
+        roster.append({
+            "employee_number": lecturer.employee_number,
+            "name": lecturer.name,
+            "department": d_train,
+            "roles": ["授课人"],
+            "position": "讲师",
+        })
+        batch.level1_roster = roster
+        await db_session.commit()
+
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res2.status_code == 200, res2.text
+        written = res2.json()["data"]["written"]
+        # 名单里有授课人+学员，写入数 = 快照里非授课人行数
+        trainee_rows = [r for r in roster if "授课人" not in (r.get("roles") or [])]
+        assert written == len(trainee_rows)
+
+        lecturer_ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == lecturer.employee_number,
+            )
+        )).scalars().all()
+        assert lecturer_ledgers == []  # 授课人不写台账
+        member_ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == member.employee_number,
+            )
+        )).scalars().all()
+        assert len(member_ledgers) == 1 and member_ledgers[0].source_type == "factory_l1"
+
+    async def test_write_level1_ledgers_requires_level1_date(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """没填一级培训日期时一级写台账被 422 拦截。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"年度培训{_rand()}", "initiator_department": d_init,
+        })
+        batch_id = res.json()["data"]["id"]
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
         assert res2.status_code == 422
 
 
@@ -818,8 +957,8 @@ class TestLeaveCountsByEmployeeNumbers:
     ) -> None:
         """名单合成接口返回去重后的一级名单；通知接口传工号名单时（厂级一级口径）正常出文档。"""
         d_init, d_out = _unique_dept("采购"), _unique_dept("安环")
-        in_list = await _add_profile(db_session, name=f"单内{_rand()}", department=d_init, status="病假")
-        await _add_profile(db_session, name=f"单外{_rand()}", department=d_out, status="病假")
+        in_list = await _add_profile(db_session, name=f"单内{_rand()}", department=d_init, work_status="病假")
+        await _add_profile(db_session, name=f"单外{_rand()}", department=d_out, work_status="病假")
 
         res = await client.post("/api/v1/hr/factory-training/level1-roster", json={
             "initiator_department": d_init,
@@ -936,7 +1075,7 @@ class TestLevel2Materials:
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": subject,
             "initiator_department": d_init, "level1_all_departments": [],
-            "plan_item_id": str(item.id),
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
         })
         assert res.status_code == 201, res.text
         batch_id = res.json()["data"]["id"]
@@ -1055,6 +1194,7 @@ class TestLevel2EvaluationStats:
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": f"转训评估{_rand()}",
             "initiator_department": d_init, "level1_all_departments": [],
+            "level1_date": "2026-12-01",
         })
         batch_id = res.json()["data"]["id"]
         record = next(
@@ -1128,6 +1268,7 @@ class TestLevel2EvaluationStats:
             await client.post("/api/v1/hr/factory-training/batches", json={
                 "year": 2026, "subject": f"转训评估{_rand()}",
                 "initiator_department": d_init, "level1_all_departments": [],
+                "level1_date": "2026-12-01",
             })
         ).json()["data"]["id"]
         record = next(
@@ -1143,6 +1284,51 @@ class TestLevel2EvaluationStats:
         )
         assert bad.status_code == 422, bad.text
         assert "优秀人数 + 合格人数" in bad.json()["message"]
+
+    async def test_evaluation_counts_leave_by_work_status(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """二级评估表「缺席原因」栏按该部门培训名单的「员工状态」统计（2026-12-11）。
+
+        业务场景：部门登记了 1 人参训，另有病假、产假、事假各 1 人——他们不在参训名单里、
+        不占应到，病假/产假人数写进评估表；事假栏 = 名单上标事假的人（1）+ 应到而未到的人
+        （参训的人到了，0）。
+        """
+        materials = TestLevel2Materials()
+        batch_id, record, _trainer, member, _subject = await materials._create_batch_with_level2(
+            db_session, client
+        )
+        dept = record["department"]
+        leave_names = []
+        for work_status in ("病假", "产假", "事假"):
+            person = await _add_profile(
+                db_session, name=f"{work_status}人{_rand()}", department=dept, work_status=work_status,
+            )
+            leave_names.append(person.name)
+        await materials._register(client, batch_id, record["id"], member)
+
+        res = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/materials"
+        )
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(BytesIO(res.content)) as zf:
+            # 单个部门的材料包不带部门目录
+            rows = _docx_rows(zf.read("培训效果评估表.docx"))
+            sign_in = _docx_text(zf.read("培训签到表.docx"))
+
+        counts = self._result_counts(rows)
+        assert (counts["expected"], counts["actual"]) == (1, 1)  # 应到只有登记参训的那个人
+
+        def leave_count(label: str) -> int:
+            return _count_after(next(r for r in rows if any(c.startswith(label) for c in r)), label)
+
+        assert leave_count("病假") == 1
+        assert leave_count("产假") == 1
+        assert leave_count("事假") == 1
+        # 签到表列的是登记的参训名单，不带动请假的人
+        assert member.name in sign_in
+        for name in leave_names:
+            assert name not in sign_in
 
     async def test_blank_keeps_statistics_empty(
         self, db_session: AsyncSession, client: AsyncClient
@@ -1179,6 +1365,7 @@ class TestLevel2EvaluationStats:
             await client.post("/api/v1/hr/factory-training/batches", json={
                 "year": 2026, "subject": f"转训评估{_rand()}",
                 "initiator_department": d_init, "level1_all_departments": [],
+                "level1_date": "2026-12-01",
             })
         ).json()["data"]["id"]
         records = {
@@ -1493,6 +1680,42 @@ class TestLevel2Trainers:
             "employee_number": trainer.employee_number, "name": trainer.name, "role": "",
         }]
 
+    async def test_record_training_date_not_before_level1_date(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """二级转训日期不得早于一级培训日期：一级日期没填不让登记、早于一级的 422、当天可以。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"日期培训{_rand()}", "initiator_department": d_init,
+        })
+        batch_id = res.json()["data"]["id"]
+        record = await _batch_record(client, batch_id, d_train)
+        url = f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}"
+
+        # 一级培训日期还没填：登记转训日期直接 422，提示先填一级日期
+        res2 = await client.put(url, json={"training_date": "2026-12-10"})
+        assert res2.status_code == 422, res2.text
+        assert "一级培训日期" in res2.json()["message"]
+
+        # 补上一级日期后：早于它的 422；同一天（含名单）可以登记
+        res3 = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}",
+            json={"level1_date": "2026-12-05"},
+        )
+        assert res3.status_code == 200, res3.text
+        res4 = await client.put(url, json={"training_date": "2026-12-01"})
+        assert res4.status_code == 422, res4.text
+        assert "不能早于" in res4.json()["message"]
+        res5 = await client.put(url, json={
+            "training_date": "2026-12-05",
+            "trainees": [{"employee_number": member.employee_number, "name": member.name}],
+        })
+        assert res5.status_code == 200, res5.text
+        assert res5.json()["data"]["training_date"] == "2026-12-05"
+
     async def test_ledger_trainer_lists_every_level2_trainer(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
@@ -1508,6 +1731,7 @@ class TestLevel2Trainers:
         subject = f"台账培训{_rand()}"
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": subject, "initiator_department": d_init,
+            "level1_date": "2026-12-01",
         })
         batch_id = res.json()["data"]["id"]
         record = await _batch_record(client, batch_id, d_train)
@@ -1823,3 +2047,465 @@ class TestCascadeNotifyApi:
         assert sent_result.status_code == 200, sent_result.text
         assert sent_result.json()["data"]["notified"] == [admin_x]
         assert len(sent) == 1 and "接口测试培训" in sent[0]["elements"][0]["text"]["content"]
+
+
+class TestLevel2Sessions:
+    """同部门多场（分批次转训）：加一场、场次名唯一性、名单刷新不误删、材料 zip 场次目录、
+    台账按场次日期各写各的、覆盖核查取所有场次名单的并集。"""
+
+    async def _create_batch_with_level2(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> tuple[str, dict[str, Any], TrainingRosterProfile, TrainingRosterProfile, TrainingRosterProfile, str]:
+        """建一个带二级记录的批次（部门随机唯一值），返回 (批次ID, 默认二级记录, 训师, 学员甲, 学员乙, 主题)。
+
+        批次挂一条计划明细（培训方式=自学）；训师进该部门角色配置（成为二级培训师），
+        学员甲/乙只在培训名单里（不参加一级，可被勾成二级学员）。
+        """
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        member_a = await _add_profile(db_session, name=f"员甲{_rand()}", department=d_train)
+        member_b = await _add_profile(db_session, name=f"员乙{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        subject = f"分批次转训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="自学"
+        )
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject,
+            "initiator_department": d_init, "level1_all_departments": [],
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+        })
+        assert res.status_code == 201, res.text
+        batch_id = res.json()["data"]["id"]
+        detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+        record = next(r for r in detail["records"] if r["department"] == d_train)
+        return batch_id, record, trainer, member_a, member_b, d_train
+
+    async def _register(
+        self, client: AsyncClient, batch_id: str, record_id: str,
+        member: TrainingRosterProfile, training_date: str = "2026-12-10",
+    ) -> None:
+        """登记某一场：填转训日期并勾选参训名单。"""
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}",
+            json={
+                "training_date": training_date,
+                "trainees": [{"employee_number": member.employee_number, "name": member.name}],
+            },
+        )
+        assert res.status_code == 200, res.text
+
+    def _records_for(self, detail: dict[str, Any], department: str) -> list[dict[str, Any]]:
+        return [r for r in detail["records"] if r["department"] == department]
+
+    async def test_add_session_creates_second_record_for_same_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """同部门加一场：同一批次同一部门出现两条记录，各自带场次名、默认场次名保持空。
+
+        业务场景：部门 30 人分两周各训 15 人——每场一条记录、各自登记日期与名单。
+        """
+        batch_id, record, _trainer, _a, _b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        assert record["session_name"] is None  # 存量口径：自动建的记录没有场次名
+        res = await _add_session(client, batch_id, dept, "第一批")
+        assert res.status_code == 200, res.text
+        records = self._records_for(res.json()["data"], dept)
+        assert len(records) == 2
+        named = next(r for r in records if r["session_name"] == "第一批")
+        assert named["status"] == "待转训"
+
+    async def test_add_session_rejects_department_not_in_level2_plan(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """部门不走这一批的二级转训（不在 dept_plan 的 level2 集合）时不给加场。"""
+        batch_id, _record, _trainer, _a, _b, _dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        res = await _add_session(client, batch_id, _unique_dept("未参与"), "第一批")
+        assert res.status_code == 422, res.text
+
+    async def test_session_name_uniqueness_within_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """同部门场次名唯一：整批保存具名重名 422、再建默认场次自动命名；改名撞已有场次名 422、改回空撞默认 422。"""
+        batch_id, record, _trainer, _a, _b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        first = await _add_session(client, batch_id, dept, "第一批")
+        assert first.status_code == 200, first.text
+        named_id = next(
+            r for r in self._records_for(first.json()["data"], dept)
+            if r["session_name"] == "第一批"
+        )["id"]
+
+        dup = await _add_session(client, batch_id, dept, "第一批")
+        assert dup.status_code == 422, dup.text
+        # 再建默认场次不再 422：整批保存自动命名「第二批」（旧单条接口的拦截已随接口删除）
+        second_default = await _add_session(client, batch_id, dept, None)
+        assert second_default.status_code == 200, second_default.text
+        names = sorted(r["session_name"] or "" for r in self._records_for(second_default.json()["data"], dept))
+        assert names == ["", "第一批", "第二批"]
+
+        rename = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}",
+            json={"session_name": "第一批"},  # 原名原改（排除自己）应放行
+        )
+        assert rename.status_code == 200, rename.text
+        clash = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}",
+            json={"session_name": "第二批"},  # 撞已自动命名的第二批
+        )
+        assert clash.status_code == 422, clash.text
+        rename_free = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}",
+            json={"session_name": "第三批"},  # 空闲名放行
+        )
+        assert rename_free.status_code == 200, rename_free.text
+        back_to_default = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}",
+            json={"session_name": ""},  # 撞默认场次（record 那条就是空场次名）
+        )
+        assert back_to_default.status_code == 422, back_to_default.text
+
+    async def test_refresh_roster_keeps_manual_sessions(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """刷新一级名单后手动加的场次不被清掉（部门还在二级计划里，同步只管部门级存亡）。"""
+        batch_id, record, trainer, member, _b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        added = await _add_session(client, batch_id, dept, "第一批")
+        assert added.status_code == 200, added.text
+        await self._register(client, batch_id, record["id"], member)
+
+        refreshed = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/roster/refresh"
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        records = self._records_for(refreshed.json()["data"], dept)
+        assert len(records) == 2
+        assert any(r["session_name"] == "第一批" for r in records)
+        # 已登记过的默认场次名单也还在（刷新不碰认领过的记录）
+        default_record = next(r for r in records if r["session_name"] is None)
+        assert {t["employee_number"] for t in default_record["trainees"]} == {member.employee_number}
+
+    async def test_batch_zip_uses_session_subfolders_for_multi_session_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """同部门两场都登记后整批打包：zip 里按 部门/场次 分文件夹，两场材料互不覆盖。"""
+        batch_id, record, _trainer, member_a, member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        added = await _add_session(client, batch_id, dept, "第一批")
+        named_id = next(
+            r for r in self._records_for(added.json()["data"], dept)
+            if r["session_name"] == "第一批"
+        )["id"]
+        await self._register(client, batch_id, record["id"], member_a, "2026-12-10")
+        await self._register(client, batch_id, named_id, member_b, "2026-12-11")
+
+        res = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/materials")
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(BytesIO(res.content)) as zf:
+            names = zf.namelist()
+            assert f"{dept}/默认场次/培训通知.docx" in names
+            assert f"{dept}/第一批/培训通知.docx" in names
+            assert len([n for n in names if n.endswith("培训通知.docx")]) == 2
+
+    async def test_write_ledgers_per_session_dedupes_same_person_same_date(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """台账按场次各写各的：不同日期各写一条；同一人同一天两场只写一条（既有查重键）。"""
+        batch_id, record, _trainer, member_a, _b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        added = await _add_session(client, batch_id, dept, "第一批")
+        named_id = next(
+            r for r in self._records_for(added.json()["data"], dept)
+            if r["session_name"] == "第一批"
+        )["id"]
+        # 两场都勾同一个学员甲，日期不同
+        await self._register(client, batch_id, record["id"], member_a, "2026-12-10")
+        await self._register(client, batch_id, named_id, member_a, "2026-12-11")
+
+        first = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/write-ledger"
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["data"]["written"] == 1
+        second = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{named_id}/write-ledger"
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["data"]["written"] == 1  # 日期不同，不算重复
+        rewrite = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/write-ledger"
+        )
+        assert rewrite.json()["data"]["skipped"] == 1  # 同人同日期同主题：既有查重口径跳过
+
+    async def test_coverage_takes_union_of_all_sessions(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """覆盖核查口径：一人参加任一场次即算已覆盖；所有场次都缺席才进未覆盖名单。"""
+        batch_id, record, _trainer, member_a, member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        added = await _add_session(client, batch_id, dept, "第一批")
+        named_id = next(
+            r for r in self._records_for(added.json()["data"], dept)
+            if r["session_name"] == "第一批"
+        )["id"]
+        await self._register(client, batch_id, record["id"], member_a)
+        await self._register(client, batch_id, named_id, member_b, "2026-12-11")
+
+        res = await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}/coverage")
+        assert res.status_code == 200, res.text
+        numbers = {p["employee_number"] for p in res.json()["data"]["uncovered"]}
+        assert member_a.employee_number not in numbers
+        assert member_b.employee_number not in numbers
+
+
+class TestDeptSessionSync:
+    """分场次安排（日期 + 分类标签选人）：一个部门的场次整批保存——按标签快照名单、
+    无标签不动手动名单、日期不得早于一级、列表外场次按待转训口径删除、删不动报 422。"""
+
+    async def _create_batch_with_level2(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> tuple[str, dict[str, Any], TrainingRosterProfile, TrainingRosterProfile, TrainingRosterProfile, str]:
+        """复用 TestLevel2Sessions 的建批助手（该助手不依赖 self，借实例直接委托）。"""
+        return await TestLevel2Sessions._create_batch_with_level2(self, db_session, client)
+
+    def _records_for(self, detail: dict[str, Any], department: str) -> list[dict[str, Any]]:
+        """取某部门在本批里的全部场次记录（同 TestLevel2Sessions 口径）。"""
+        return [r for r in detail["records"] if r["department"] == department]
+
+    async def _register(
+        self, client: AsyncClient, batch_id: str, record_id: str,
+        member: TrainingRosterProfile, training_date: str = "2026-12-10",
+    ) -> None:
+        """登记某一场：填转训日期并勾选参训名单（同 TestLevel2Sessions 口径）。"""
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}",
+            json={
+                "training_date": training_date,
+                "trainees": [{"employee_number": member.employee_number, "name": member.name}],
+            },
+        )
+        assert res.status_code == 200, res.text
+
+    async def _tag(self, db_session: AsyncSession, member: TrainingRosterProfile, tag_name: str) -> None:
+        """给员工打分类标签（created_by=测试用户姓名，分类拉人按创建人隔离）。"""
+        from app.modules.hr.models import EmployeeTag
+
+        db_session.add(EmployeeTag(
+            employee_number=member.employee_number, tag_name=tag_name, created_by="HR测试员",
+        ))
+        await db_session.flush()
+
+    async def test_sync_snapshots_trainees_from_tags(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """行带标签：保存时按标签把人算好快照进该场名单——一级人员（训师）被剔除、
+        学员保留、标签本身存进 classification_tags 供回显、返回被剔除人数。"""
+        batch_id, _record, trainer, member_a, member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        tag = f"白班{_rand()}"
+        for m in (trainer, member_a, member_b):
+            await self._tag(db_session, m, tag)
+
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {"training_date": "2026-12-20", "classification_tags": [tag]},
+                {"session_name": "第一批", "training_date": "2026-12-25", "classification_tags": [tag]},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        records = [r for r in data["records"] if r["department"] == dept]
+        assert len(records) == 2
+        default = next(r for r in records if r["session_name"] is None)
+        named = next(r for r in records if r["session_name"] == "第一批")
+        for row in (default, named):
+            numbers = {t["employee_number"] for t in row["trainees"]}
+            assert numbers == {member_a.employee_number, member_b.employee_number}
+            assert row["classification_tags"] == [tag]
+            assert row["training_date"] in ("2026-12-20", "2026-12-25")
+            assert row["status"] == "待转训"
+        # 训师已参加一级，按二级学员口径被剔除并计数
+        assert data["trainees_dropped"] == 2
+
+    async def test_sync_row_without_tags_keeps_manual_trainees(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """行不带标签 = 全量人员：该部门在册在职在岗的人进名单（一级人员训师被剔除），
+        标签清空、日期照存。"""
+        batch_id, record, _trainer, member_a, member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {"record_id": record["id"], "training_date": "2026-12-21"},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        kept = next(
+            r for r in res.json()["data"]["records"] if r["id"] == record["id"]
+        )
+        numbers = {t["employee_number"] for t in kept["trainees"]}
+        assert numbers == {member_a.employee_number, member_b.employee_number}
+        assert kept["classification_tags"] is None  # 全量不挂标签
+        assert kept["training_date"] == "2026-12-21"
+
+    async def test_sync_auto_names_sessions_when_multiple_rows(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """多场时场次名自动命名：第一条空名保持默认场次，其余空名按「第一批/第二批」顺延；
+        单场留空仍是默认场次。"""
+        batch_id, record, _trainer, _a, _b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {"record_id": record["id"], "training_date": "2026-12-20"},
+                {"training_date": "2026-12-25"},
+                {"training_date": "2026-12-28"},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        records = self._records_for(res.json()["data"], dept)
+        names = sorted(r["session_name"] or "" for r in records)
+        assert names == ["", "第一批", "第二批"]
+        single = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {"record_id": record["id"], "training_date": "2026-12-20"},
+            ]},
+        )
+        assert single.status_code == 200, single.text
+        assert self._records_for(single.json()["data"], dept)[0]["session_name"] is None
+
+    async def test_sync_date_requires_level1_date_and_not_earlier(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """日期口径与登记一致：一级日期没填时安排场次日期 422；早于一级 422；当天及以后放行。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        _, item = await _add_plan_item(db_session, content_and_textbook=f"无一级日期{_rand()}", training_method="自学")
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"无一级日期{_rand()}",
+            "initiator_department": d_init, "level1_all_departments": [],
+            "plan_item_id": str(item.id),
+        })
+        assert res.status_code == 201, res.text
+        batch_id = res.json()["data"]["id"]
+        detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+        record = next(r for r in detail["records"] if r["department"] == d_train)
+
+        missing = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": d_train, "sessions": [{"training_date": "2026-12-20"}]},
+        )
+        assert missing.status_code == 422, missing.text
+
+        put = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}",
+            json={"level1_date": "2026-12-01"},
+        )
+        assert put.status_code == 200, put.text
+        early = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": d_train, "sessions": [{"training_date": "2026-11-30"}]},
+        )
+        assert early.status_code == 422, early.text
+        ok = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": d_train, "sessions": [
+                {"record_id": record["id"], "training_date": "2026-12-01"},
+            ]},
+        )
+        assert ok.status_code == 200, ok.text
+
+    async def test_sync_rejects_duplicate_session_names_in_payload(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """一次保存里两行用同一场次名（含两行都留空撞默认场次）422，不落任何一行。"""
+        batch_id, _record, _trainer, _a, _b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        dup = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {"session_name": "第一批", "training_date": "2026-12-20"},
+                {"session_name": "第一批", "training_date": "2026-12-25"},
+            ]},
+        )
+        assert dup.status_code == 422, dup.text
+        # 两条空场次名不再算重复：多场时自动命名（第一条留默认、第二条补「第一批」）
+        dup_default = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {"record_id": next(r for r in self._records_for(
+                    (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"],
+                    dept,
+                ) if r["session_name"] is None)["id"], "training_date": "2026-12-20"},
+                {"training_date": "2026-12-25"},
+            ]},
+        )
+        assert dup_default.status_code == 200, dup_default.text
+        names = sorted(r["session_name"] or "" for r in self._records_for(dup_default.json()["data"], dept))
+        assert names == ["", "第一批"]
+
+    async def test_sync_deletes_removed_untouched_session_and_protects_finished(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """列表里删掉的场次：没登记过的软删；已登记完成/已写台账的删不动并报出场次名。"""
+        batch_id, record, _trainer, member_a, _b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        await _add_session(client, batch_id, dept, "第一批")
+
+        # 保留默认场、去掉「第一批」：未登记过，可删
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {"record_id": record["id"], "training_date": "2026-12-20"},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        remaining = self._records_for(res.json()["data"], dept)
+        assert [r["id"] for r in remaining] == [record["id"]]
+
+        # 默认场已写台账后再从列表里去掉：删不动 422
+        await self._register(client, batch_id, record["id"], member_a)
+        write = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/write-ledger"
+        )
+        assert write.status_code == 200, write.text
+        blocked = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": []},
+        )
+        assert blocked.status_code == 422, blocked.text
+        assert "默认场次" in blocked.json()["message"] or "已写台账" in blocked.json()["message"]
+
+    async def test_sync_rejects_department_not_in_level2_plan(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """部门不走这一批的二级转训时不给安排场次（与加一场同一道门槛）。"""
+        batch_id, _record, _trainer, _a, _b, _dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": _unique_dept("未参与"), "sessions": [
+                {"training_date": "2026-12-20"},
+            ]},
+        )
+        assert res.status_code == 422, res.text

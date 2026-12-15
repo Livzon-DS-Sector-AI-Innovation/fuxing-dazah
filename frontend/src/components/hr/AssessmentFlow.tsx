@@ -85,8 +85,8 @@ export default function AssessmentFlow({
   const [saving, setSaving] = useState(false)
   // 随机赋分弹窗
   const [randomOpen, setRandomOpen] = useState(false)
-  const [randomRatio, setRandomRatio] = useState(0.3)
-  const [randomPassRatio, setRandomPassRatio] = useState(0.7)
+  const [randomRatio, setRandomRatio] = useState(0.7)
+  const [randomPassRatio, setRandomPassRatio] = useState(0.3)
   const [randomizing, setRandomizing] = useState(false)
 
   // 历史列表
@@ -388,7 +388,8 @@ export default function AssessmentFlow({
       >
         <div className="space-y-3 py-2">
           <p className="text-sm text-gray-600">
-            按比例随机分配「优秀 / 合格 / 不合格」三档成绩，错题位置随机分布。
+            按比例随机分配「优秀 / 合格 / 不合格」三档成绩（缺省优秀 70%、合格 30%，优秀人数多于合格人数），
+            错题位置随机分布，优秀成绩恒高于合格成绩。
             生成后可继续在矩阵中点击格子微调，最后「同步到台账」保存。
           </p>
           <div className="flex items-center gap-3">

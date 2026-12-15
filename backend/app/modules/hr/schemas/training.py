@@ -176,6 +176,9 @@ class AnnualTrainingPlanResponse(AnnualTrainingPlanBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    # 上传人（created_by 由上传/新建链路写入，存量老计划为空；uploader_name 由列表接口反查 identity.users 回填）
+    created_by: UUID | None = None
+    uploader_name: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

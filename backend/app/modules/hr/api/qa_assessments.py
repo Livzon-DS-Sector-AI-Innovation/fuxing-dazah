@@ -68,7 +68,7 @@ async def save_qa_scores(
 @router.post("/qa-assessments/{assessment_id}/random-scores", summary="随机生成考核成绩")
 async def random_qa_scores(
     assessment_id: UUID,
-    excellent_ratio: float = Query(0.3, ge=0, le=1, description="优秀比例，默认30%"),
+    excellent_ratio: float = Query(0.7, ge=0, le=1, description="优秀比例，默认70%"),
     pass_ratio: float | None = Query(None, ge=0, le=1, description="合格比例（缺省余量全为合格）"),
     excellent_line: int | None = Query(None, description="优秀线，缺省取场次配置"),
     pass_line: int | None = Query(None, description="合格线，缺省取场次配置"),

@@ -789,6 +789,7 @@ async def commit_import(
             if employee is None:
                 raise ValueError("员工不存在（或不在数据范围内）")
             ctx.ensure_can_access_employee(employee)
+            await ctx.ensure_person_visible(session, employee.employee_number)
             result["employee_name"] = employee.name
 
             pair = (r.employee_id, r.category)

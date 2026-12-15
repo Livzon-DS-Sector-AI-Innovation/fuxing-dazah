@@ -31,6 +31,7 @@ from app.modules.hr.deps import HrAccessContext, require_hr_access
 from app.modules.hr.schemas.factory_training import (
     BatchMaterialsBody,
     BatchQuestionsBody,
+    DeptSessionsSyncBody,
     FactoryBatchCreateBody,
     FactoryBatchUpdateBody,
     FactoryRecordUpdateBody,
@@ -40,6 +41,7 @@ from app.modules.hr.schemas.factory_training import (
     RecordMaterialsBody,
     RecordQuestionsBody,
 )
+from app.modules.hr.service import classification_people
 from app.modules.hr.service import factory_training as svc
 
 logger = logging.getLogger(__name__)
@@ -207,6 +209,33 @@ async def get_batch_coverage(
     return success_response(data=await svc.get_batch_coverage(session, batch_id))
 
 
+@router.get("/classification-options", summary="分类标签选项（按分类分批转训用）")
+async def classification_options(
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
+) -> JSONResponse:
+    """当前用户在员工档案里的分类（清单+打过的标签）与各分类人数。
+
+    与 SOP 二级表同一套口径（共享 classification_people）：只认本人创建的分类、
+    跨部门联动、受限用户只统计授权部门内的人员。二级转训登记里按分类拉人分批次用。"""
+    return success_response(
+        data=await classification_people.classification_options(session, hr_scope)
+    )
+
+
+@router.get("/classification-personnel", summary="按分类标签拉人")
+async def classification_personnel(
+    classification: list[str] = Query(..., description="分类名，可传多个取并集"),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
+) -> JSONResponse:
+    """所选分类（并集）的人员清单：跨部门联动、只认本人打的标签，排除离职/待审批与非在岗。
+    与 SOP 二级表同一套口径（共享 classification_people），数据范围同培训名单。"""
+    return success_response(
+        data=await classification_people.personnel_by_classifications(session, hr_scope, classification)
+    )
+
+
 # ─── 二级转训记录 ───
 
 
@@ -218,10 +247,24 @@ async def update_record(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
 ) -> JSONResponse:
-    """改二级培训师/转训日期/名单/状态。二级培训师须已参加一级培训，不在名单会校验拦截；
+    """改二级培训师/转训日期/名单/状态/场次名。二级培训师须已参加一级培训，不在名单会校验拦截；
     名单里已在一级或属于授课人的人被服务端剔除。"""
     data = await svc.update_record(session, hr_scope, batch_id, record_id, payload)
     return success_response(data=data, message="更新成功")
+
+
+@router.put("/batches/{batch_id}/dept-sessions", summary="分场次安排：一个部门的场次按「日期+标签」整批保存")
+async def sync_dept_sessions(
+    batch_id: str,
+    payload: DeptSessionsSyncBody,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+) -> JSONResponse:
+    """分场次安排弹窗一次保存：每行一个场次（日期 + 分类标签 → 保存时按标签快照该场名单）。
+    带 record_id=改已有场、不带=新建；列表里没有的已有场次按「待转训+没写台账+无附件」
+    口径软删，删不动的 422 报出场次名。返回批次详情（带全量 records）+ trainees_dropped。"""
+    data = await svc.sync_dept_sessions(session, hr_scope, batch_id, payload)
+    return success_response(data=data, message="分场次安排已保存")
 
 
 @router.put("/batches/{batch_id}/records/{record_id}/questions", summary="保存这个部门的考核题目")
@@ -255,6 +298,22 @@ async def write_record_ledgers(
     if result["skipped"]:
         message += f"，{result['skipped']} 条已存在跳过"
     return success_response(data=data, message=message)
+
+
+@router.post("/batches/{batch_id}/write-level1-ledger", summary="一级名单写入培训台账")
+async def write_batch_level1_ledgers(
+    batch_id: str,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+) -> JSONResponse:
+    """按一级名单（含手动补充人员、不含授课人）逐人写培训台账（方式取年度计划明细的
+    培训方式、讲师=授课人），同工号+同日期+同主题查重跳过；需先填一级培训日期。
+    批次级动作，数据范围口径同编辑批次。"""
+    result = await svc.write_batch_level1_ledgers(session, hr_scope, batch_id)
+    message = f"已写入 {result['written']} 条台账记录"
+    if result["skipped"]:
+        message += f"，{result['skipped']} 条已存在跳过"
+    return success_response(data=result, message=message)
 
 
 # ─── 二级转训材料 ───
@@ -307,13 +366,15 @@ async def export_record_materials(
     （题目这个部门自己选过用自己那套、没选过用批次那套）。
     评估表默认按全员实到预填统计，可传入改过的统计或留空。出材料不算改动、不卡数据范围：
     培训管理员要能下载各部门的二级材料（2026-12-10）；登记、写台账才按部门范围校验。"""
-    buf, department, training_date = await svc.export_record_materials(
+    buf, department, training_date, session_name = await svc.export_record_materials(
         session, batch_id, record_id, payload
     )
-    return _zip_response(
-        buf,
-        f"二级转训材料_{_safe_filename(department)}_{training_date}.zip",
-    )
+    # 同部门多场时 zip 名带场次段区分；默认场次（空场次名）保持原命名
+    parts = [_safe_filename(department)]
+    if session_name:
+        parts.append(_safe_filename(session_name, limit=20))
+    parts.append(str(training_date))
+    return _zip_response(buf, f"二级转训材料_{'_'.join(parts)}.zip")
 
 
 # ─── 一级培训材料 ───

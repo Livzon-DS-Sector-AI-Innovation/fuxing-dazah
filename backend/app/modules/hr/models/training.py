@@ -14,7 +14,6 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -360,6 +359,10 @@ class FactoryTrainingBatch(BaseModel):
         JSON, nullable=True,
         comment="考核题目快照 [{type,question,answer,score,source}]：一级材料与考核矩阵共用",
     )
+    level1_ledgers_written_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="最近一次按一级名单写入培训台账时间",
+    )
 
 
 class FactoryTrainingDeptRecord(BaseModel):
@@ -367,6 +370,8 @@ class FactoryTrainingDeptRecord(BaseModel):
 
     trainers 是该部门的二级培训师（默认=参加一级培训的 一级培训师/部门负责人/安全员）；
     trainer_employee_number / trainer_name 保留首位培训师，兼容旧数据与台账讲师列。
+    同部门可登记多场（分批次转训）：每场一条记录，session_name 区分（空=默认场次），
+    每场各自的名单/日期/培训师/考核题/材料互相独立。
     """
 
     __tablename__ = "factory_training_dept_records"
@@ -374,7 +379,14 @@ class FactoryTrainingDeptRecord(BaseModel):
         Index("ix_factory_rec_batch", "batch_id"),
         Index("ix_factory_rec_department", "department"),
         Index("ix_factory_rec_status", "status"),
-        UniqueConstraint("batch_id", "department", name="uq_factory_rec_batch_dept"),
+        # 同部门允许多场（每场一条记录、session_name 区分）：同批次同部门场次名唯一，
+        # 库级兜底用部分唯一索引（is_deleted=false，软删行不占位，不会重复添加→删除→再添加误伤），
+        # 与迁移 bbb26a6e300d 同名同谓词——声明在模型里，autogenerate 才不会带出 drop_index
+        Index(
+            "ix_factory_dept_records_session_unique",
+            "batch_id", "department", text("COALESCE(session_name, '')"),
+            unique=True, postgresql_where=text("is_deleted = false"),
+        ),
         {"schema": "hr"},
     )
 
@@ -382,6 +394,10 @@ class FactoryTrainingDeptRecord(BaseModel):
         String(36), nullable=False, comment="厂级培训批次 ID"
     )
     department: Mapped[str] = mapped_column(String(128), nullable=False, comment="转训部门")
+    session_name: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="场次名称（同部门多场时的标识，如「第一批」；空=默认/唯一场次）",
+    )
     trainer_employee_number: Mapped[str | None] = mapped_column(
         String(32), nullable=True, comment="转训人工号（默认该部门一级培训师）"
     )
@@ -410,6 +426,10 @@ class FactoryTrainingDeptRecord(BaseModel):
     assessment_questions: Mapped[list[Any] | None] = mapped_column(
         JSON, nullable=True,
         comment="这个部门自己选的考核题目快照 [{type,question,options,answer,score,source}]；null=用批次（一级）那套",
+    )
+    classification_tags: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该场按分类拉人时选的标签（保存时快照，回显用；空=未按标签/手动名单）",
     )
 
 
@@ -608,7 +628,12 @@ class SopTrainingRecord(BaseModel):
 
 
 class SopTrainingEntry(BaseModel):
-    """SOP 培训二级表：登记提交后按培训涉及部门自动生成的部门级培训记录。"""
+    """SOP 培训二级表：登记提交后按培训涉及部门自动生成的部门级培训记录。
+
+    同部门同登记可加多场（分批次培训）：手工加的场次条目 session_name 区分（空=默认条目），
+    每条各自的分类/人员/培训师/完成时间/材料互相独立；_sync_entries 只按涉及部门收敛，
+    不会动涉及部门下的附加场次。
+    """
 
     __tablename__ = "sop_training_entries"
     __table_args__ = (
@@ -624,11 +649,18 @@ class SopTrainingEntry(BaseModel):
     department: Mapped[str] = mapped_column(
         String(128), nullable=False, comment="培训部门"
     )
+    session_name: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="场次名称（同部门多场时的标识，如「第一批」；空=默认/唯一条目）",
+    )
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（生成材料时自动带出当前培训师）")
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="待生成", server_default="待生成", comment="待生成/已生成"
     )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="该部门培训完成时间/课时")
+    training_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True, comment="转训日期（分场次安排里按场填；空=材料按当天落）"
+    )
     classification: Mapped[str | None] = mapped_column(
         String(256), nullable=True, comment="自定义分类，多选按「；」连接（对应创建人员工标签）"
     )
@@ -638,6 +670,9 @@ class SopTrainingEntry(BaseModel):
     generated_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="生成材料操作人")
     generated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="生成材料时间"
+    )
+    ledgers_written_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="最近一次写入培训台账时间"
     )
 
 

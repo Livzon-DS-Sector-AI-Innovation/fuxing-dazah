@@ -97,6 +97,7 @@ async def list_page(
     expiring_within_days: int | None = None,
     employee_number: str | None = None,
     population: str = POPULATION_IN_SERVICE,
+    visible_employee_numbers: frozenset[str] | None = None,
     offset: int = 0,
     limit: int = 20,
 ) -> tuple[int, list[LaborContract]]:
@@ -104,6 +105,7 @@ async def list_page(
 
     employee_number：self_only 数据范围按工号收敛到本人；
     population：in_service（缺省，在职台账）/ departed（离职人员合同）/ all（全部）；
+    visible_employee_numbers：品种限定可见工号集（None=不限，同 apply_list_scope 口径）；
     expiring_within_days：每人最新一份合同的到期日落在 [今天, 今天 + N 天]——
     旧合同到期日再近也不再续签，不算到期。按到期日排序时才带这个条件。
     """
@@ -112,6 +114,12 @@ async def list_page(
         if not departments:
             return 0, []
         conds.append(LaborContract.department.in_(departments))
+    if visible_employee_numbers is not None:
+        from app.modules.hr.employee_sync.variety_scope import number_visible_condition
+
+        conds.append(number_visible_condition(
+            LaborContract.employee_number, visible_employee_numbers,
+        ))
     if keyword:
         kw = f"%{keyword.strip()}%"
         conds.append(or_(

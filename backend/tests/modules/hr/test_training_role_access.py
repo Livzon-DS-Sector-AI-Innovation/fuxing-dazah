@@ -192,6 +192,70 @@ async def test_factory_permission_alone_still_grants_everything(client: AsyncCli
         assert res.status_code == 404, res.text
 
 
+@pytest.mark.asyncio
+async def test_position_manage_role_manages_directory_but_not_catalog(client: AsyncClient) -> None:
+    """只勾「管理岗位目录」权限的培训管理员：岗位目录和文件板块的增删改放行（数据范围仍限授权部门，
+    范围校验见 test_sop_directory），SOP 目录的上传导入、过时文件库仍要培训管理权限 403；
+    SOP 目录主数据本来就没有删除接口。"""
+    missing = str(uuid.uuid4())
+    with _as_role({"hr:training:position:manage", "hr:training:read"}):
+        # 岗位目录：查看、新增、改名、删除、勾选板块都放行——新增用空白岗位名卡在
+        # 业务校验（400，不真建数据），其余打不存在的 id 卡在业务 404，说明门禁已过
+        res = await client.get("/api/v1/hr/sop-catalog/directory")
+        assert res.status_code == 200, res.text
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/directory", json={"department": "核对部", "name": "  "},
+        )
+        assert res.status_code == 400, res.text
+        res = await client.put(
+            f"/api/v1/hr/sop-catalog/directory/{missing}", json={"name": "x"},
+        )
+        assert res.status_code == 404, res.text
+        res = await client.delete(f"/api/v1/hr/sop-catalog/directory/{missing}")
+        assert res.status_code == 404, res.text
+        res = await client.put(
+            f"/api/v1/hr/sop-catalog/directory/{missing}/sections",
+            json={"section_ids": []},
+        )
+        assert res.status_code == 404, res.text
+        # 文件板块同一口径：查看、新增、改名、删除、给板块添加文件
+        res = await client.get("/api/v1/hr/sop-catalog/sections")
+        assert res.status_code == 200, res.text
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/sections", json={"department": "核对部", "name": "  "},
+        )
+        assert res.status_code == 400, res.text
+        res = await client.put(
+            f"/api/v1/hr/sop-catalog/sections/{missing}", json={"name": "x"},
+        )
+        assert res.status_code == 404, res.text
+        res = await client.delete(f"/api/v1/hr/sop-catalog/sections/{missing}")
+        assert res.status_code == 404, res.text
+        res = await client.post(
+            f"/api/v1/hr/sop-catalog/sections/{missing}/items", json={"sop_document_ids": []},
+        )
+        # 空文件列表卡在参数校验（422，说明已过权限门禁）
+        assert res.status_code == 422, res.text
+        # SOP 目录主数据只读；上传导入与过时文件库仍要培训管理权限
+        res = await client.get("/api/v1/hr/sop-catalog/documents")
+        assert res.status_code == 200, res.text
+        res = await client.post("/api/v1/hr/sop-catalog/obsolete", json={"numbers": []})
+        assert res.status_code == 403, res.text
+        res = await client.post("/api/v1/hr/sop-catalog/import")
+        assert res.status_code == 403, res.text
+
+    # 只有培训查看、没有岗位目录权限时，岗位 / 板块写操作 403
+    with _as_role({"hr:training:read"}):
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/directory", json={"department": "核对部", "name": "x"},
+        )
+        assert res.status_code == 403, res.text
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/sections", json={"department": "核对部", "name": "x"},
+        )
+        assert res.status_code == 403, res.text
+
+
 # ─── 厂级计划页：本部门范围的培训管理员看得全、改不了 ───
 
 
@@ -320,7 +384,8 @@ async def _register(client: AsyncClient, batch_id: str, record_id: str, member: 
     res = await client.put(
         f"{_FACTORY}/batches/{batch_id}/records/{record_id}",
         json={
-            "training_date": "2026-12-10",
+            # 二级转训日期不得早于一级培训日期（2026-12-14 起后端 422 同口径）
+            "training_date": "2026-12-25",
             "trainees": [{"employee_number": member.employee_number, "name": member.name}],
         },
     )

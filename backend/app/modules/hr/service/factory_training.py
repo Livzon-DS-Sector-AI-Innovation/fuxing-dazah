@@ -12,8 +12,8 @@ is_level1），按工号去重——一人身兼数职只保留一条，roles/re
   覆盖核查也不算漏训；
 - 二级培训师默认 = 该部门参加一级培训的角色人，二级名单同样不带出他们。
 
-名单口径与培训通知一致：只认体现部门、剔除离职/待审批/病假/产假，
-「未分类」不是体现部门、不参与。
+名单口径与培训通知一致：只认体现部门、剔除离职/待审批，且名单上的「员工状态」须为在岗
+（病假/产假/事假等非在岗的人不出席，见 training_attendees），「未分类」不是体现部门、不参与。
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, ForbiddenException, NotFoundException
@@ -44,6 +45,8 @@ from app.modules.hr.models import (
 from app.modules.hr.schemas.factory_training import (
     BatchMaterialsBody,
     BatchQuestionsBody,
+    DeptSessionRow,
+    DeptSessionsSyncBody,
     EvaluationStatsBody,
     FactoryBatchCreateBody,
     FactoryBatchUpdateBody,
@@ -59,6 +62,8 @@ from app.modules.hr.service.assessment_questions import (
     normalize_questions,
     question_text,
 )
+from app.modules.hr.service.classification_people import personnel_by_classifications
+from app.modules.hr.service.training_attendees import attendee_conditions
 from app.modules.hr.service.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
@@ -74,8 +79,6 @@ CASCADE_ROLE_ORDER = (ROLE_TRAINER, ROLE_HEAD, ROLE_SAFETY)
 # 授课人在一级名单快照里的标记：不是学员，出材料/展示名单时剔除
 ROLE_LECTURER = "授课人"
 
-# 与培训通知前端 pickTrainees 口径一致：这些状态不出席培训
-NOT_ATTENDEE_STATUSES = {"离职", "待审批", "病假", "产假"}
 # HrTrainer.is_level1 的历史存量取值兼容（与 sop_training 归一化口径一致）
 _LEVEL1_TRAINER_VALUES = ["一级培训师", "是", "1", "true", "True"]
 # 年度计划「培训师」列的分隔符：人名之间常用顿号/逗号/斜杠/空格
@@ -287,12 +290,13 @@ async def _fallback_trainers(session: AsyncSession) -> dict[str, list[str]]:
 
 
 async def load_active_profiles(session: AsyncSession) -> list[TrainingRosterProfile]:
-    """在职名单档案：只认体现部门（排除空/未分类），病假产假等不可出席状态不入名单。"""
+    """能出席培训的名单档案：只认体现部门（排除空/未分类），非离职/待审批且员工状态在岗
+    （口径见 training_attendees；病假/产假/事假等非在岗的人不入名单）。"""
     rows = (
         await session.execute(
             select(TrainingRosterProfile).where(
                 TrainingRosterProfile.is_deleted == False,  # noqa: E712
-                TrainingRosterProfile.status.notin_(NOT_ATTENDEE_STATUSES),
+                *attendee_conditions(),
                 TrainingRosterProfile.department.isnot(None),
                 TrainingRosterProfile.department != "",
                 TrainingRosterProfile.department != "未分类",
@@ -708,11 +712,13 @@ async def sync_dept_records(
 ) -> dict[str, list[str]]:
     """按最新 dept_plan 同步二级转训记录：新增走二级的部门，删除未被认领的已取消部门记录。
 
-    新记录的二级培训师 = 该部门参加一级培训的角色人；已有记录按最新一级名单重算
-    默认培训师，人工改过的不动（previous_roster 是重算前的名单快照，用来判断改没改过）。
+    同部门支持多场（分批次转训）：每场一条记录。同步只保证「走二级的部门至少有一条记录」，
+    手动加的场次是同部门的额外记录，只要部门还在二级计划里就不会被这里动到。
+    新记录（或复活的那条）的二级培训师 = 该部门参加一级培训的角色人；已有记录按最新一级名单
+    重算默认培训师，人工改过的不动（previous_roster 是重算前的名单快照，用来判断改没改过）。
     只删除「未认领」的记录（无附件、无名单、仍待转训），已登记过的记录保留。
-    撤掉过的部门后来又要开展二级时，把软删的那条记录复活：表上 (批次, 部门) 是唯一约束，
-    软删的行也占着位，再插一条会撞约束。
+    撤掉过的部门后来又要开展二级时，把软删的那条记录（最新一条）复活：软删行占着历史数据，
+    复活比新插干净。
     返回 {created: [部门], removed: [部门]}。
     """
     existing = (
@@ -723,7 +729,9 @@ async def sync_dept_records(
             )
         )
     ).scalars().all()
-    by_dept = {r.department: r for r in existing}
+    records_by_dept: dict[str, list[FactoryTrainingDeptRecord]] = {}
+    for r in existing:
+        records_by_dept.setdefault(r.department, []).append(r)
     # 这个批次下已撤掉（软删）的记录，用到才查
     archived: dict[str, FactoryTrainingDeptRecord] | None = None
 
@@ -737,8 +745,8 @@ async def sync_dept_records(
 
     for dept in sorted(level2_depts):
         default_trainers = cascade_trainers_for(roster_result["rows"], dept)
-        record = by_dept.get(dept)
-        if record is None:
+        dept_records = records_by_dept.get(dept) or []
+        if not dept_records:
             if archived is None:
                 archived_rows = (
                     await session.execute(
@@ -757,26 +765,25 @@ async def sync_dept_records(
                 record.trainers = default_trainers
                 sync_primary_trainer(record)
             else:
-                session.add(
-                    FactoryTrainingDeptRecord(
-                        batch_id=str(batch.id),
-                        department=dept,
-                        trainers=default_trainers,
-                        trainer_employee_number=(
-                            default_trainers[0]["employee_number"] if default_trainers else None
-                        ),
-                        trainer_name=default_trainers[0]["name"] if default_trainers else None,
-                        status="待转训",
-                    )
+                record = FactoryTrainingDeptRecord(
+                    batch_id=str(batch.id),
+                    department=dept,
+                    trainers=default_trainers,
+                    trainer_employee_number=(
+                        default_trainers[0]["employee_number"] if default_trainers else None
+                    ),
+                    trainer_name=default_trainers[0]["name"] if default_trainers else None,
+                    status="待转训",
                 )
+                session.add(record)
             created.append(dept)
             continue
-        _refresh_trainers(
-            record, default_trainers, cascade_trainers_for(previous_roster or [], dept)
-        )
+        old_default = cascade_trainers_for(previous_roster or [], dept)
+        for record in dept_records:
+            _refresh_trainers(record, default_trainers, old_default)
 
-    for dept, record in by_dept.items():
-        if dept in level2_depts:
+    for record in existing:
+        if record.department in level2_depts:
             continue
         untouched = (
             not record.attachment_key
@@ -785,7 +792,8 @@ async def sync_dept_records(
         )
         if untouched:
             record.is_deleted = True
-            removed.append(dept)
+            if record.department not in removed:
+                removed.append(record.department)
 
     await session.flush()
     return {"created": created, "removed": removed}
@@ -920,6 +928,65 @@ async def write_ledgers_for_record(
     return {"written": written, "skipped": skipped}
 
 
+async def write_level1_ledgers(
+    session: AsyncSession,
+    batch: FactoryTrainingBatch,
+    *,
+    operator_id: Any,
+) -> dict[str, int]:
+    """一级名单写入培训台账（一人一条，方式取年度计划明细的培训方式，讲师=授课人），
+    同工号+同日期+同主题查重跳过。名单=一级学员快照（授课人剔除）+手动补充人员
+    （按工号兜底去重，正常情况下 extras 已在刷新名单时并入快照）；授课人不进名单、不写台账。"""
+    if not batch.level1_date:
+        raise HTTPException(422, "请先填写一级培训日期，再写入培训台账")
+    trainees: dict[str, dict[str, Any]] = {}
+    # review 3：学员取 batch_trainees（剔除带「授课人」标记的行；旧批次无标记的按培训师文本现算剔除），
+    # 再并上手动补充人员——此前直接并 level1_roster 快照，授课人会被写成学员
+    for row in await batch_trainees(session, batch):
+        number = str(row.get("employee_number") or "").strip()
+        if number:
+            trainees.setdefault(number, row)
+    for row in batch.level1_extras or []:
+        number = str(row.get("employee_number") or "").strip()
+        if number:
+            trainees.setdefault(number, row)
+    if not trainees:
+        raise HTTPException(422, "该批次还没有一级名单，请先发起执行生成名单")
+    plan_item = await load_plan_item(session, batch.plan_item_id)
+    training_method = clean_trainer_text(plan_item.training_method if plan_item else None)
+    written = skipped = 0
+    # review 17：一次 IN 查回全部已存在工号（同日期+同主题），循环里只做内存判断——
+    # 名单几十人时省几十次往返，也缩短唯一性并发窗口
+    existing_numbers = set((await session.execute(
+        select(TrainingLedger.employee_number).where(
+            TrainingLedger.training_date == batch.level1_date,
+            TrainingLedger.training_subject == batch.subject,
+            TrainingLedger.employee_number.in_(list(trainees)),
+            TrainingLedger.is_deleted.is_(False),
+        )
+    )).scalars().all())
+    for number in trainees:
+        if number in existing_numbers:
+            skipped += 1
+            continue
+        session.add(
+            TrainingLedger(
+                employee_number=number,
+                training_date=batch.level1_date,
+                training_subject=batch.subject,
+                training_method=training_method,
+                trainer=clean_trainer_text(batch.trainer_text),
+                source_type="factory_l1",
+                source_id=str(batch.id),  # batch 全局唯一，且 source_id 列只有 64 宽
+                created_by=operator_id,
+            )
+        )
+        written += 1
+    batch.level1_ledgers_written_at = datetime.now(UTC)
+    await session.flush()
+    return {"written": written, "skipped": skipped}
+
+
 def apply_extras(
     roster_rows: list[dict[str, Any]],
     extras: list[dict[str, str]],
@@ -1033,6 +1100,9 @@ async def _batch_response(session: AsyncSession, batch: FactoryTrainingBatch) ->
         "assessment_questions": batch.assessment_questions or [],
         "status": batch.status,
         "remark": batch.remark,
+        "level1_ledgers_written_at": (
+            batch.level1_ledgers_written_at.isoformat() if batch.level1_ledgers_written_at else None
+        ),
         "created_at": batch.created_at.isoformat() if batch.created_at else None,
         "updated_at": batch.updated_at.isoformat() if batch.updated_at else None,
     }
@@ -1051,30 +1121,38 @@ def _record_response(record: FactoryTrainingDeptRecord) -> dict[str, Any]:
         "id": str(record.id),
         "batch_id": str(record.batch_id),
         "department": record.department,
+        "session_name": record.session_name,
         "trainer_employee_number": record.trainer_employee_number,
         "trainer_name": record.trainer_name,
         "trainers": trainers,
         "training_date": record.training_date.isoformat() if record.training_date else None,
         "trainees": record.trainees or [],
+        "classification_tags": record.classification_tags,
         "status": record.status,
         # 这个部门自己选的考核题目（null=用批次那套，空列表=明确清空）；二级材料生成时定
         "assessment_questions": record.assessment_questions,
         "ledgers_written_at": (
             record.ledgers_written_at.isoformat() if record.ledgers_written_at else None
         ),
+        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
     }
 
 
 async def _list_records(session: AsyncSession, batch_id: str) -> list[FactoryTrainingDeptRecord]:
-    records = (
-        await session.execute(
-            select(FactoryTrainingDeptRecord).where(
-                FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
-                FactoryTrainingDeptRecord.batch_id == str(batch_id),
+    records = list(
+        (
+            await session.execute(
+                select(FactoryTrainingDeptRecord).where(
+                    FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+                    FactoryTrainingDeptRecord.batch_id == str(batch_id),
+                )
             )
-        )
-    ).scalars().all()
-    # 各部门二级记录按培训系统的部门顺序排
+        ).scalars().all()
+    )
+    # 各部门二级记录按培训系统的部门顺序排；同部门多场再按日期（没日期的在前）、
+    # 默认场次（session_name 空）在具名场次前、创建顺序稳定排序
+    records.sort(key=lambda r: (r.training_date is not None, r.training_date or date.min,
+                                bool(r.session_name), r.session_name or "", r.id))
     return sort_by_training_department(records, key=lambda r: r.department)
 
 
@@ -1297,6 +1375,27 @@ async def update_batch(
         or "level1_include_roles" in updates
         or "trainer_text" in updates
     )
+    # review 14：一级日期改晚时，已有二级场次的日期不得早于新一级日期——登记/整批保存只挡
+    # 「当时那一刻」，改完一级日期后违反规则的场次会原样留库、甚至直接写台账
+    if "level1_date" in updates and updates["level1_date"] != batch.level1_date:
+        new_level1 = updates["level1_date"]
+        late_records = (await session.execute(
+            select(FactoryTrainingDeptRecord).where(
+                FactoryTrainingDeptRecord.is_deleted.is_(False),
+                FactoryTrainingDeptRecord.batch_id == str(batch.id),
+                FactoryTrainingDeptRecord.training_date.is_not(None),
+                FactoryTrainingDeptRecord.training_date < new_level1,
+            )
+        )).scalars().all()
+        if late_records:
+            names = "、".join(
+                f"「{r.department}·{r.session_name or '默认场次'}」" for r in late_records
+            )
+            raise HTTPException(
+                422,
+                f"以下场次的转训日期早于新的一级培训日期（{new_level1.isoformat()}）："
+                f"{names}；请先调整这些场次的日期或改回一级日期",
+            )
     for field, value in updates.items():
         setattr(batch, field, value)
     await session.flush()
@@ -1335,6 +1434,25 @@ async def refresh_batch_roster(
     return data
 
 
+def _ensure_new_numbers_visible(
+    hr_scope: HrAccessContext,
+    new_numbers: set[str], existing_numbers: set[str], action: str,
+) -> None:
+    """品种限定下按人操作的前置校验：这次操作「新带进来」的人必须都在可见工号集里。
+
+    按增量校验而不是全量：名单快照是部门级产物（HR 可能早已移出/补充过品种限定
+    用户不可见的人），全量校验会让别人此前的操作卡死本次保存。只拦新增。
+    """
+    visible = hr_scope.visible_employee_numbers
+    if visible is None:
+        return
+    blocked = sorted({n for n in new_numbers if n and n not in existing_numbers} - visible)
+    if blocked:
+        raise HTTPException(
+            403, f"数据范围限制：本次{action}的人员中有 {len(blocked)} 人不在授权品种关联范围内"
+        )
+
+
 async def set_batch_extras(
     session: AsyncSession,
     hr_scope: HrAccessContext,
@@ -1344,6 +1462,12 @@ async def set_batch_extras(
     """规则名单之外手动补人（如勾选遗漏部门的关键人员）；保存后并入快照。"""
     _ensure_batch_manage_scope(hr_scope)
     batch = await get_batch_or_404(session, batch_id)
+    _ensure_new_numbers_visible(
+        hr_scope,
+        {str(e.get("employee_number") or "").strip() for e in payload.extras},
+        {str(e.get("employee_number") or "").strip() for e in batch.level1_extras or []},
+        "补充进一级名单",
+    )
     batch.level1_extras = payload.extras
     # 补进来 = 这个人要参加：之前移出过的不再算移出（两个名单互斥，以最后一次操作为准）
     added = {str(e.get("employee_number") or "").strip() for e in payload.extras} - {""}
@@ -1371,6 +1495,12 @@ async def set_batch_exclusions(
     _ensure_batch_manage_scope(hr_scope)
     batch = await get_batch_or_404(session, batch_id)
     exclusions = normalize_exclusions(payload.exclusions)
+    _ensure_new_numbers_visible(
+        hr_scope,
+        {x["employee_number"] for x in exclusions},
+        {str(x.get("employee_number") or "").strip() for x in batch.level1_exclusions or []},
+        "移出一级名单",
+    )
     missing = [x for x in exclusions if not x["name"]]
     if missing:
         profiles = {p.employee_number: p for p in await load_active_profiles(session)}
@@ -1447,6 +1577,304 @@ async def get_batch_coverage(session: AsyncSession, batch_id: str) -> dict[str, 
 # ─── 二级转训记录 ───
 
 
+def _ensure_department_in_scope(hr_scope: HrAccessContext, department: str) -> None:
+    """按部门归属校验数据范围（建场次前还没有记录对象），越界抛 403。"""
+    if hr_scope.is_unrestricted:
+        return
+    if not hr_scope.scoped_departments:
+        raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
+    if department not in hr_scope.scoped_departments:
+        raise ForbiddenException(f"数据范围限制：仅可操作授权部门记录（{department}）")
+
+
+def _clean_session_name(value: str | None) -> str | None:
+    """场次名称规整：去首尾空格，空串归一成 None（=默认场次）。"""
+    cleaned = (value or "").strip()
+    return cleaned[:64] or None
+
+
+async def _ensure_session_name_available(
+    session: AsyncSession,
+    batch_id: str,
+    department: str,
+    session_name: str | None,
+    exclude_record_id: Any = None,
+) -> str | None:
+    """同部门场次名唯一性：至多一条空场次名（默认场次），具名场次不重名。返回规整后的名称。"""
+    name = _clean_session_name(session_name)
+    siblings = (
+        await session.execute(
+            select(FactoryTrainingDeptRecord).where(
+                FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+                FactoryTrainingDeptRecord.batch_id == str(batch_id),
+                FactoryTrainingDeptRecord.department == department,
+            )
+        )
+    ).scalars().all()
+    for other in siblings:
+        if exclude_record_id is not None and str(other.id) == str(exclude_record_id):
+            continue
+        if other.session_name == name:
+            label = name or "默认场次（空场次名）"
+            raise HTTPException(422, f"「{department}」已有{label}，换一个场次名称")
+    return name
+
+
+_BATCH_NUMERALS = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+                   "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"]
+
+
+def _auto_session_names(rows: Sequence[Any]) -> None:
+    """多场时自动补场次名：最多留第一条空场次名（默认场次），其余空名按「第一批/第二批…」
+    顺延补名（跳过已被占用的名字）。「不同日期自动对应不同场次」——弹窗不填场次名，
+    名字只用于材料 zip 的场次文件夹与表格展示。"""
+    if len(rows) <= 1:
+        return
+    used = {n for n in (_clean_session_name(getattr(r, "session_name", None)) for r in rows) if n}
+    first_empty_kept = False
+    auto_i = 0
+    for row in rows:
+        if _clean_session_name(row.session_name):
+            continue
+        if not first_empty_kept:
+            first_empty_kept = True  # 第一条空名保持默认场次（存量记录就是这个形态）
+            continue
+        while auto_i < len(_BATCH_NUMERALS) and f"第{_BATCH_NUMERALS[auto_i]}批" in used:
+            auto_i += 1
+        if auto_i >= len(_BATCH_NUMERALS):
+            raise HTTPException(422, "场次太多啦（超过 20 场），请手动给场次命名")
+        name = f"第{_BATCH_NUMERALS[auto_i]}批"
+        auto_i += 1
+        used.add(name)
+        row.session_name = name
+
+
+async def _department_all_trainees(
+    session: AsyncSession, hr_scope: HrAccessContext, department: str,
+) -> list[dict[str, str]]:
+    """部门「全量人员」：培训名单该部门在册在岗人员（品种限定下只取可见工号）。
+
+    review 4：不加 status == "在职"——模块统一出席口径 attendee_conditions
+    是「非离职、非待审批，且员工状态在岗」，试用期/产假复岗等非「在职」状态的
+    在岗人员也必须进全量名单，否则二级转训系统性漏人。
+    """
+    rows = (
+        await session.execute(
+            select(TrainingRosterProfile.employee_number, TrainingRosterProfile.name).where(
+                TrainingRosterProfile.is_deleted == False,  # noqa: E712
+                TrainingRosterProfile.department == department,
+                *attendee_conditions(),
+            )
+        )
+    ).all()
+    visible = hr_scope.visible_employee_numbers
+    out: list[dict[str, str]] = []
+    for number, name in rows:
+        number = str(number or "").strip()
+        if not number or (visible is not None and number not in visible):
+            continue
+        out.append({"employee_number": number, "name": str(name or "").strip()})
+    return out
+
+
+async def sync_dept_sessions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    batch_id: str,
+    payload: DeptSessionsSyncBody,
+) -> dict[str, Any]:
+    """登记弹窗的培训场次整批保存：一个部门的全部场次按「日期 + 标签/全量」行式一次落库（增/改/删）。
+
+    每行一个场次（日期不同即不同场次，场次名留空由服务端自动命名）：带 record_id=改已有场，
+    不带=新建（默认培训师同 create_record）；提交列表里没有的已有场次按「待转训 + 没写台账 +
+    无附件」口径软删，删不动的 422 报出场次名。参选人员二选一：行有标签 = personnel_by_
+    classifications 取人；行无标签 = 部门全量人员（在册在职在岗，品种限定取可见工号）——
+    都按二级学员口径清洗（剔一级∪授课人、去重）后快照进 trainees，同保存时快照口径，
+    名单后续变化不影响已保存的场次；标签存进 classification_tags 供回显。日期沿用登记口径：
+    一级日期没填不让填、不得早于一级。返回批次详情 + trainees_dropped（被剔除人数）。
+    """
+    batch = await get_batch_or_404(session, batch_id)
+    _ensure_department_in_scope(hr_scope, payload.department)
+    dept_plan = (batch.level1_meta or {}).get("dept_plan") or {}
+    plan = dept_plan.get(payload.department)
+    if not plan or plan.get("mode") != "level2":
+        raise HTTPException(422, f"「{payload.department}」不在这一批的二级转训部门里，不能安排场次")
+
+    existing = list(
+        (
+            await session.execute(
+                select(FactoryTrainingDeptRecord).where(
+                    FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+                    FactoryTrainingDeptRecord.batch_id == str(batch.id),
+                    FactoryTrainingDeptRecord.department == payload.department,
+                )
+            )
+        ).scalars().all()
+    )
+    by_id = {str(r.id): r for r in existing}
+    submitted: dict[str, DeptSessionRow] = {}
+    for row in payload.sessions:
+        if row.record_id:
+            rid = str(row.record_id)
+            if rid not in by_id:
+                raise HTTPException(404, f"场次记录不存在或不属于「{payload.department}」")
+            if rid in submitted:
+                raise HTTPException(422, "同一条场次记录在列表里出现了两次")
+            submitted[rid] = row
+        if row.status and row.status not in ("待转训", "已完成"):
+            raise HTTPException(422, "状态仅支持 待转训/已完成")
+        if row.training_date is not None:
+            if not batch.level1_date:
+                raise HTTPException(422, "一级培训日期还没填：先在批次上填一级培训日期，才能安排场次日期")
+            if row.training_date < batch.level1_date:
+                raise HTTPException(
+                    422, f"二级转训日期不能早于一级培训日期（{batch.level1_date.isoformat()}）"
+                )
+
+    # 自动命名（多场时给空名行补「第一批…」），再做提交列表内的场次名唯一性校验
+    _auto_session_names(payload.sessions)
+    seen_names: dict[str | None, str] = {}
+    for row in payload.sessions:
+        name = _clean_session_name(row.session_name)
+        label = name or "默认场次（空场次名）"
+        if name in seen_names:
+            raise HTTPException(422, f"「{payload.department}」的场次名称「{label}」在列表里重复了，换一个")
+        seen_names[name] = label
+
+    # 乐观锁（review 5）：弹窗打开后该部门场次被改过（含别人新加的一场）就拒绝，避免静默覆盖/误删
+    if payload.opened_at is not None:
+        for r in existing:
+            if r.updated_at is not None and r.updated_at > payload.opened_at:
+                raise HTTPException(
+                    422, "分场次安排已在他处变更（有场次被新增或修改），请关闭弹窗重新打开后再保存"
+                )
+
+    # 删除：不在提交列表里的场次；已完成/已写台账/带附件的删不动（材料与台账要留痕）
+    deletable: list[FactoryTrainingDeptRecord] = []
+    for r in existing:
+        if str(r.id) in submitted:
+            continue
+        if r.status == "待转训" and not r.ledgers_written_at and not r.attachment_key:
+            deletable.append(r)
+        else:
+            raise HTTPException(
+                422,
+                f"「{payload.department}」的场次「{r.session_name or '默认场次'}」已完成或已写台账，"
+                "不能在分场次安排里删除",
+            )
+
+    # 到这里能删的都已进 deletable：提交列表内的场次名唯一性上面 seen_names 已拦，
+    # 留下的兄弟记录只有本次要删的（要删的会被清掉、不构成冲突），无需再比对。
+
+    trainees_dropped = 0
+    excluded = await non_trainee_numbers(session, batch)
+    default_trainers = cascade_trainers_for(batch.level1_roster or [], payload.department)
+    # 二级培训师是部门级字段（弹窗里改一次套用到该部门全部场次）：校验口径同 update_record
+    dept_trainers = default_trainers
+    if payload.trainers is not None:
+        trainers = normalize_trainers(payload.trainers)
+        level1_numbers = effective_level1_numbers(batch)
+        roster_names = {
+            str(r.get("employee_number") or ""): str(r.get("name") or "")
+            for r in batch.level1_roster or []
+        }
+        if any(t["employee_number"] not in level1_numbers for t in trainers):
+            raise HTTPException(
+                422, "二级培训师须已参加一级培训（不在一级名单中，可先在批次详情手动补充）"
+            )
+        for trainer in trainers:
+            trainer["name"] = trainer["name"] or roster_names.get(trainer["employee_number"], "")
+        dept_trainers = trainers
+    for row in payload.sessions:
+        name = _clean_session_name(row.session_name)
+        tags = [str(t or "").strip() for t in row.classification_tags or []]
+        tags = [t for t in tags if t]
+        record = by_id[str(row.record_id)] if row.record_id else None
+        # review 5：已完成/已写台账/带附件的场次锁住名单与日期/场次名——材料、台账与名单
+        # 已留痕，整批覆盖会三者对不上；这类场次只允许改状态
+        locked = record is not None and (
+            record.status != "待转训" or record.ledgers_written_at or record.attachment_key
+        )
+        if record is None:
+            record = FactoryTrainingDeptRecord(
+                batch_id=str(batch.id),
+                department=payload.department,
+                session_name=name,
+                trainers=dept_trainers,
+                trainer_employee_number=(
+                    dept_trainers[0]["employee_number"] if dept_trainers else None
+                ),
+                trainer_name=dept_trainers[0]["name"] if dept_trainers else None,
+                status="待转训",
+            )
+            session.add(record)
+        else:
+            if locked:
+                if name != _clean_session_name(record.session_name):
+                    raise HTTPException(
+                        422,
+                        f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
+                        "已完成或已写台账，不能修改场次名",
+                    )
+                if row.training_date != record.training_date:
+                    raise HTTPException(
+                        422,
+                        f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
+                        "已完成或已写台账，不能修改日期",
+                    )
+            record.session_name = name
+            record.trainers = dept_trainers
+            record.trainer_employee_number = (
+                dept_trainers[0]["employee_number"] if dept_trainers else None
+            )
+            record.trainer_name = dept_trainers[0]["name"] if dept_trainers else None
+        record.training_date = row.training_date
+        if row.status:
+            record.status = row.status
+        if locked:
+            # 名单/分类标签保留原快照（材料与台账已留痕），不按当前名单重算
+            continue
+        if tags:
+            people = await personnel_by_classifications(session, hr_scope, tags)
+            # 品种限定兜底：标签带出来的人也必须在可见工号集里（接口本身已过滤，双保险）
+            _ensure_new_numbers_visible(
+                hr_scope,
+                {str(p.get("employee_number") or "").strip() for p in people},
+                {str(t.get("employee_number") or "").strip() for t in record.trainees or []},
+                "按分类带入二级学员",
+            )
+        else:
+            # 行没选标签 = 全量人员：该部门在册在职在岗（品种限定下只取可见工号）
+            people = await _department_all_trainees(session, hr_scope, payload.department)
+            record.classification_tags = None
+        seen: set[str] = set()
+        cleaned: list[dict[str, Any]] = []
+        for p in people:
+            number = str(p.get("employee_number") or "").strip()
+            if not number or number in excluded or number in seen:
+                trainees_dropped += 1
+                continue
+            seen.add(number)
+            cleaned.append({
+                "employee_number": number,
+                "name": str(p.get("name") or "").strip(),
+            })
+        record.trainees = cleaned
+        if tags:
+            record.classification_tags = tags
+    for r in deletable:
+        r.is_deleted = True
+    try:
+        await session.commit()
+    except IntegrityError:
+        # review 11 的部分唯一索引：并发保存撞「同部门场次名唯一」时转 422，不吐 500
+        await session.rollback()
+        raise HTTPException(422, "保存冲突：同部门出现了重名场次（可能与他人同时保存），请刷新后重试")
+    data = await _batch_detail_response(session, batch, hr_scope)
+    data["trainees_dropped"] = trainees_dropped
+    return data
+
+
 async def update_record(
     session: AsyncSession,
     hr_scope: HrAccessContext,
@@ -1454,13 +1882,28 @@ async def update_record(
     record_id: str,
     payload: FactoryRecordUpdateBody,
 ) -> dict[str, Any]:
-    """改二级培训师/转训日期/名单/状态。二级培训师须已参加一级培训；名单按工号去重并剔一级人员。"""
+    """改二级培训师/转训日期/名单/状态/场次名。二级培训师须已参加一级培训；名单按工号去重并剔一级人员；
+    转训日期不得早于一级培训日期（一级日期没填的不让登记）；场次名同部门内唯一、空串=默认场次。"""
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
     updates = payload.model_dump(exclude_unset=True)
     if payload.status and payload.status not in ("待转训", "已完成"):
         raise HTTPException(422, "状态仅支持 待转训/已完成")
+    # 二级转训日期不得早于一级培训日期；一级日期还没填的不让登记（先填一级日期）
+    if payload.training_date is not None:
+        if not batch.level1_date:
+            raise HTTPException(422, "一级培训日期还没填：先在批次上填一级培训日期，才能登记二级转训日期")
+        if payload.training_date < batch.level1_date:
+            raise HTTPException(
+                422, f"二级转训日期不能早于一级培训日期（{batch.level1_date.isoformat()}）"
+            )
+    # 场次改名：空串=改回默认场次；同部门内默认/具名各自唯一
+    if "session_name" in updates:
+        updates["session_name"] = await _ensure_session_name_available(
+            session, batch_id, record.department, updates.get("session_name"),
+            exclude_record_id=record.id,
+        )
     level1_numbers = effective_level1_numbers(batch)
     roster_names = {
         str(row.get("employee_number") or ""): str(row.get("name") or "")
@@ -1490,6 +1933,13 @@ async def update_record(
         updates["trainer_name"] = updates["trainers"][0]["name"] or updates.get("trainer_name")
     trainees_dropped = 0
     if updates.get("trainees") is not None:
+        # 品种限定：这次新勾进来的学员必须都在可见工号集里（已有的学员是别人/此前选的，按增量拦）
+        _ensure_new_numbers_visible(
+            hr_scope,
+            {str(t.get("employee_number") or "").strip() for t in updates["trainees"] or []},
+            {str(t.get("employee_number") or "").strip() for t in record.trainees or []},
+            "选择为二级学员",
+        )
         # 手动勾选的名单同样保证一人有且仅一次：剔一级成员与授课人、按工号去重（前端预过滤后的兜底）
         excluded = await non_trainee_numbers(session, batch)
         seen: set[str] = set()
@@ -1505,6 +1955,9 @@ async def update_record(
     for field, value in updates.items():
         setattr(record, field, value)
     await session.commit()
+    # UPDATE 后 re-fetch（异步铁律）：updated_at 是 onupdate 列，commit 后过期，
+    # 直接读会懒加载触发 MissingGreenlet（review 5 新增 updated_at 出参后暴露）
+    record = await get_record_or_404(session, batch_id, str(record.id))
     data = _record_response(record)
     data["trainees_dropped"] = trainees_dropped
     return data
@@ -1539,7 +1992,26 @@ async def write_record_ledgers(
     _ensure_record_in_scope(hr_scope, record)
     result = await write_ledgers_for_record(session, batch, record, operator_id=hr_scope.user.id)
     await session.commit()
+    # UPDATE 后 re-fetch（异步铁律，同上）
+    record = await get_record_or_404(session, batch_id, record_id)
     return {**_record_response(record), **result}, result
+
+
+async def write_batch_level1_ledgers(
+    session: AsyncSession, hr_scope: HrAccessContext, batch_id: str
+) -> dict[str, Any]:
+    """一级名单写入培训台账（批次级动作，权限口径同编辑批次），返回写入结果与最近写入时间。"""
+    _ensure_batch_manage_scope(hr_scope)
+    batch = await get_batch_or_404(session, batch_id)
+    result = await write_level1_ledgers(session, batch, operator_id=hr_scope.user.id)
+    await session.commit()
+    return {
+        "batch_id": str(batch.id),
+        "level1_ledgers_written_at": (
+            str(batch.level1_ledgers_written_at) if batch.level1_ledgers_written_at else None
+        ),
+        **result,
+    }
 
 
 # ─── 二级转训材料 ───
@@ -1576,6 +2048,10 @@ async def export_batch_materials(
     assessment_method, _ = await resolve_assessment_method(session, batch)
     training_method = await resolve_training_method(session, batch)
     stats_by_dept = (payload.evaluation_stats if payload else None) or {}
+    # 同部门多场（分批次转训）时 zip 里加场次子文件夹区分；单场部门保持原目录层级不变
+    registered_by_dept: dict[str, int] = {}
+    for record in records:
+        registered_by_dept[record.department] = registered_by_dept.get(record.department, 0) + 1
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for record in records:
@@ -1587,15 +2063,19 @@ async def export_batch_materials(
                 training_method,
                 _resolve_stats(bool(payload and payload.blank), stats_by_dept.get(record.department)),
             )
+            multi = registered_by_dept.get(record.department, 0) > 1
+            folder = record.department
+            if multi:
+                folder = f"{record.department}/{record.session_name or '默认场次'}"
             for filename, data in documents:
-                zf.writestr(f"{record.department}/{filename}", data)
+                zf.writestr(f"{folder}/{filename}", data)
     return buf, batch.subject
 
 
 async def export_record_materials(
     session: AsyncSession, batch_id: str, record_id: str, payload: RecordMaterialsBody | None
-) -> tuple[BytesIO, str, date | None]:
-    """单个部门的二级转训材料打包成 zip（根目录平铺），返回 (zip缓冲, 部门名, 转训日期)。"""
+) -> tuple[BytesIO, str, date | None, str | None]:
+    """单场二级转训材料打包成 zip（根目录平铺），返回 (zip缓冲, 部门名, 转训日期, 场次名)。"""
     # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
     from app.modules.hr.service.factory_training_materials import (
         build_level2_documents,
@@ -1628,7 +2108,7 @@ async def export_record_materials(
             ),
         ):
             zf.writestr(filename, data)
-    return buf, record.department, record.training_date
+    return buf, record.department, record.training_date, record.session_name
 
 
 # ─── 一级培训材料 ───

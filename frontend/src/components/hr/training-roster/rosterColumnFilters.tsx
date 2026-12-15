@@ -35,7 +35,7 @@ const ROSTER_COLUMN_FILTERS: RosterColumnFilterSpec[] = [
   { columnKey: 'actual_department', field: 'actual_department', label: '实际部门', kind: 'select' },
   { columnKey: 'team', field: 'team', label: '班组', kind: 'select' },
   { columnKey: 'position', field: 'position', label: '职位', kind: 'select' },
-  { columnKey: 'duty', field: 'duty', label: '职务', kind: 'select' },
+  // 「职务」列已隐藏，列头筛选一并下掉；接口仍支持 duty 筛选，恢复列时把这行加回来
   { columnKey: 'report_level', field: 'report_level', label: '报表用职级', kind: 'select' },
   { columnKey: 'job_category', field: 'job_category', label: '岗位类别', kind: 'select' },
   { columnKey: 'variety', field: 'variety', label: '品种', kind: 'select' },

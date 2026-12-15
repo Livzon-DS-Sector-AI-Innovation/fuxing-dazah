@@ -41,6 +41,7 @@ import type { ColumnsType } from 'antd/es/table'
 import {
   ArrowLeftOutlined,
   BellOutlined,
+  BookOutlined,
   DeleteOutlined,
   EditOutlined,
   FileZipOutlined,
@@ -67,14 +68,15 @@ import {
   sendFactoryCascadeNotify,
   setFactoryBatchExclusions,
   setFactoryBatchExtras,
-  updateFactoryDeptRecord,
+  writeFactoryLevel1Ledgers,
   writeFactoryRecordLedgers,
 } from '@/actions/hr'
+import FactoryDeptSessionsModal from '@/components/hr/FactoryDeptSessionsModal'
 import SopMaterialsModal from '@/components/hr/sop-training/SopMaterialsModal'
 import { randomStats } from '@/lib/hr'
 import FactoryLevel1AssessmentSection, { assessmentDocs } from '@/components/hr/FactoryLevel1AssessmentSection'
 import FactoryLevel2AssessmentSection from '@/components/hr/FactoryLevel2AssessmentSection'
-import { downloadBase64File } from '@/lib/hr'
+import { downloadBase64File, isOnDuty } from '@/lib/hr'
 import type { SopEvaluationStats, SopMaterialsPreview } from '@/types/hr'
 import type {
   FactoryBatchDetail,
@@ -112,28 +114,6 @@ interface CascadeNotifyState {
   result: FactoryCascadeSendResult | null
   sending: boolean
 }
-
-// 二级培训师下拉的选项：一级名单里的学员 + 授课人——都和一级培训打过交道，可以回部门转训
-const trainerSelectOptions = (batch: FactoryBatchDetail) => {
-  const options: { employee_number: string; name: string; department: string; role: string }[] = []
-  const push = (o: (typeof options)[number]) => {
-    if (o.employee_number && !options.some((x) => x.employee_number === o.employee_number)) options.push(o)
-  }
-  for (const r of batch.level1_roster || []) {
-    push({ employee_number: r.employee_number, name: r.name, department: r.department, role: r.roles?.[0] || '' })
-  }
-  for (const l of batch.lecturers || []) {
-    push({ employee_number: l.employee_number, name: l.name, department: '', role: '授课人' })
-  }
-  return options
-}
-
-// 不能当二级学员带出的人：一级名单 + 授课人（一人只当一次学员，讲课的人根本不当学员）
-const notTraineeNumbers = (batch: FactoryBatchDetail) =>
-  new Set([
-    ...(batch.level1_roster || []).map((r) => r.employee_number),
-    ...(batch.lecturers || []).map((l) => l.employee_number),
-  ])
 
 /**
  * @param year 嵌入年度计划厂级板块时传入：批次列表按该年过滤、新建默认该年
@@ -193,9 +173,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   const [extrasForm] = Form.useForm()
   const [rosterOptions, setRosterOptions] = useState<RosterPersonOption[]>([])
   const [recordEdit, setRecordEdit] = useState<FactoryDeptRecord | null>(null)
-  const [recordForm] = Form.useForm()
   // 生成材料中（一级整套 / 单个二级部门 / 整批打包共用，防止重复点击重复下载）
   const [materialsBusy, setMaterialsBusy] = useState(false)
+  const [level1LedgerWriting, setLevel1LedgerWriting] = useState(false)
   // 点「生成材料」先弹评估表统计：点按钮时定下基数与默认值，换 key 重挂载
   const [materialsOpen, setMaterialsOpen] = useState(false)
   const [materialsTarget, setMaterialsTarget] = useState<MaterialsTarget | null>(null)
@@ -206,8 +186,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   // 行内删除确认框正打开的那条明细：确认框打开时收起图标上的悬停提示
   // （两者都朝上弹，鼠标停在图标上时会叠在一起、盖住「取消」）
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
-  // 登记弹窗：该部门在培训名单里的在职人员（已排除一级名单成员），供直接勾选
-  const [recordRoster, setRecordRoster] = useState<RosterPersonOption[]>([])
   // 一级名单里勾选要移出的人；「已移出」列表展开着没有
   const [rosterChecked, setRosterChecked] = useState<Key[]>([])
   const [excluding, setExcluding] = useState(false)
@@ -252,13 +230,35 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       .catch(() => { /* 部门清单/建议加载失败不阻塞 */ })
   }, [loadBatches])
 
-  // 手动补人下拉用全厂在职名单
+  // 创建/发起执行弹窗预填：Form 元素在 destroyOnHidden 弹窗里，open 翻 true 的那次提交才挂载。
+  // 不能在点击回调里对还没挂载的实例 resetFields/setFieldsValue——antd 会在定时器里报
+  // 「useForm is not connected」告警（2026-12-14 厂级培训「新建批次」实测）。挪到 open 之后的
+  // effect：此时 Form 已随弹窗挂载；每次打开都是全新挂载，无需 reset。从计划明细「执行」进来
+  // 时 createItem 非空，带出培训内容/培训师/实施日期。
+  useEffect(() => {
+    if (!createOpen) return
+    createForm.setFieldsValue({
+      year: yearProp ?? dayjs().year(),
+      subject: createItem?.content_and_textbook || undefined,
+      trainer_text: createItem?.position_and_count || undefined,
+      level1_date: createItem?.confirm_date ? dayjs(createItem.confirm_date) : undefined,
+      level1_all_departments: suggested.filter((d) => !!d),
+      include_roles: [...ROLE_OPTIONS],
+    })
+    // yearProp/createItem/suggested 只在弹窗打开那一刻取值，刻意不进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createOpen])
+
+  // 手动补人：下拉用全厂在职名单；已补名单回显也在这里做（Form 随弹窗挂载后才能 setFieldsValue）
   useEffect(() => {
     if (!extrasOpen) return
+    extrasForm.setFieldsValue({
+      extras: (batch?.level1_extras || []).map((e) => e.employee_number),
+    })
     fetchAllTrainingRoster({})
       .then((res) => {
         const options = (res.data || [])
-          .filter((e: any) => e.status === '在职' && e.employee_number)
+          .filter((e: any) => e.status === '在职' && isOnDuty(e.work_status) && e.employee_number)
           .map((e: any) => ({
             employee_number: e.employee_number,
             name: e.name,
@@ -270,6 +270,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [extrasOpen])
 
+  // 登记弹窗（培训场次行式）由 FactoryDeptSessionsModal 自管状态，行点击里只定 recordEdit
+
   const openDetail = (batchId: string) => {
     setCoverage(null)
     setActiveTab('level1')
@@ -279,14 +281,6 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   // ─── 创建批次 ───
 
   const openCreate = () => {
-    createForm.resetFields()
-    createForm.setFieldsValue({
-      year: yearProp ?? dayjs().year(),
-      initiator_department: undefined,
-      trainer_text: undefined,
-      level1_all_departments: suggested,
-      include_roles: [...ROLE_OPTIONS],
-    })
     setCreateOpen(true)
   }
 
@@ -455,40 +449,12 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     }
   }
 
-  const handleSaveRecord = async () => {
-    if (!recordEdit || !batch) return
-    try {
-      const values = await recordForm.validateFields()
-      // 参训人员姓名映射：部门名单 + 已登记人员（附件解析带来的跨部门人）
-      const numberToName = new Map<string, string>()
-      for (const t of recordEdit.trainees || []) numberToName.set(t.employee_number, t.name)
-      for (const o of recordRoster) numberToName.set(o.employee_number, o.name)
-      const trainees = ((values.trainees as string[]) || []).map((n) => ({
-        employee_number: n,
-        name: numberToName.get(n) || n,
-      }))
-      // 二级培训师：默认是本部门参加一级培训的角色人，这里按勾选保存
-      const trainerOptions = trainerSelectOptions(batch)
-      const trainers = ((values.trainers as string[]) || []).map((number) => {
-        const option = trainerOptions.find((o) => o.employee_number === number)
-        return { employee_number: number, name: option?.name ?? number, role: option?.role ?? '' }
-      })
-      const res = await updateFactoryDeptRecord(batch.id, recordEdit.id, {
-        trainers,
-        training_date: values.training_date ? values.training_date.format('YYYY-MM-DD') : null,
-        status: values.status,
-        trainees,
-      })
-      message.success(
-        res.traineesDropped ? `已更新（${res.traineesDropped} 人因已参加一级/是授课人/重复被剔除）` : '二级转训登记已保存',
-      )
-      setRecordEdit(null)
-      await loadDetail(batch.id)
-      loadBatches()
-    } catch (err: any) {
-      if (err?.errorFields) return
-      message.error(err.message || '更新失败')
-    }
+  // 登记弹窗（FactoryDeptSessionsModal）保存成功：返回整份批次详情（带全量 records），直接更新并刷新列表
+  const handleSessionsSaved = async (detail: FactoryBatchDetail) => {
+    setBatch(detail)
+    setRecordEdit(null)
+    await loadDetail(detail.id)
+    loadBatches()
   }
 
   const handleWriteLedgers = async (record: FactoryDeptRecord) => {
@@ -502,16 +468,35 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     }
   }
 
+  // 一级名单写台账：批次级动作，按一级名单（含手动补充、不含授课人）一人一条，查重跳过
+  const handleWriteLevel1Ledgers = async () => {
+    if (!batch) return
+    setLevel1LedgerWriting(true)
+    try {
+      const res = await writeFactoryLevel1Ledgers(batch.id)
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      message.success(res.message)
+      await loadDetail(batch.id)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '一级写台账失败')
+    } finally {
+      setLevel1LedgerWriting(false)
+    }
+  }
+
   // ─── 培训材料（培训通知 + 签到表 + 效果评估表）：二级按部门，一级整套一份 ───
 
   // 点「生成材料」先弹评估表统计：名单人员默认全部实到（优秀/合格按比例预填），可改、可清空
   const openMaterials = (target: { level: 2; record: FactoryDeptRecord } | { level: 1 }) => {
     if (!batch) return
-    // 病假/产假的人不在名单里（评估表上另行列示），应到基数就是参训人数
+    // 请假的人（员工状态非在岗）不在名单里（评估表「缺席原因」栏由服务端按名单另行统计），应到基数就是参训人数
     const base: SopMaterialsPreview =
       target.level === 2
-        ? { expected_count: (target.record.trainees || []).length, sick_leave: 0, maternity_leave: 0 }
-        : { expected_count: (batch.level1_roster || []).length, sick_leave: 0, maternity_leave: 0 }
+        ? { expected_count: (target.record.trainees || []).length, sick_leave: 0, maternity_leave: 0, personal_leave: 0 }
+        : { expected_count: (batch.level1_roster || []).length, sick_leave: 0, maternity_leave: 0, personal_leave: 0 }
     setMaterialsTarget(
       target.level === 2
         ? { level: 2, record: target.record, base, initial: base.expected_count > 0 ? randomStats(base) : null }
@@ -533,7 +518,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         const record = batch.records?.find((x) => x.id === target.record.id) ?? target.record
         const questions = record.assessment_questions ?? batch.assessment_questions
         const docs = assessmentDocs(batch.assessment_method, questions.length)
-        message.success(`已生成「${target.record.department}」的二级转训材料（通知 + 签到表 + 评估表${docs.length > 0 ? ` + ${docs.join(' + ')}` : ''}）`)
+        const label = target.record.session_name ? `${target.record.department}（${target.record.session_name}）` : target.record.department
+        message.success(`已生成「${label}」的二级转训材料（通知 + 签到表 + 评估表${docs.length > 0 ? ` + ${docs.join(' + ')}` : ''}）`)
       } else {
         const r = await exportFactoryLevel1Materials(batch.id, stats)
         downloadBase64File(r.base64, r.filename)
@@ -565,20 +551,20 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       content: (
         <div className="space-y-2">
           <div>
-            将为 <b>{registered.length}</b> 个已登记的部门各生成一套材料（培训通知 + 培训签到表 +
+            将为 <b>{registered.length}</b> 场已登记的二级转训各生成一套材料（培训通知 + 培训签到表 +
             培训效果评估表
             {['问答', '笔试'].includes(batch.assessment_method || '')
-              ? `，另出${batch.assessment_method === '问答' ? '问答实操记录表' : '试卷和参考答案'}——没自己选题的部门用一级那套`
-              : ''}），按部门分文件夹打包成一个 zip。
+              ? `，另出${batch.assessment_method === '问答' ? '问答实操记录表' : '试卷和参考答案'}——没自己选题的场次用一级那套`
+              : ''}），按部门分文件夹打包成一个 zip（同部门多场再按场次分文件夹）。
           </div>
           <div>
             效果评估表按默认口径预填：名单人员全部实到、全部参加考核，优秀/合格按比例填写；
-            要按部门调整（有人请假等），用该部门行内的「生成材料」。
+            要调整（有人请假等），用该行内的「生成材料」。
           </div>
           {skipped.length > 0 && (
             <div style={{ color: 'var(--color-warning)' }}>
-              未登记（没填转训日期或没勾参训名单）的 {skipped.length} 个部门会跳过：
-              {skipped.map((r) => r.department).join('、')}
+              未登记（没填转训日期或没勾参训名单）的 {skipped.length} 场会跳过：
+              {[...new Set(skipped.map((r) => (r.session_name ? `${r.department}（${r.session_name}）` : r.department)))].join('、')}
             </div>
           )}
         </div>
@@ -590,7 +576,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         try {
           const r = await exportFactoryBatchMaterials(batch.id)
           downloadBase64File(r.base64, r.filename)
-          message.success(`已生成 ${registered.length} 个部门的二级转训材料`)
+          message.success(`已生成 ${registered.length} 场的二级转训材料`)
         } catch (err) {
           message.error(err instanceof Error ? err.message : '打包材料失败')
         } finally {
@@ -762,6 +748,13 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   const recordColumns = [
     { title: '部门', dataIndex: 'department', width: 170 },
     {
+      title: '场次',
+      dataIndex: 'session_name',
+      width: 100,
+      // 同部门多场（分批次转训）时的标识；默认场次显示 —
+      render: (v: string | null) => v || '—',
+    },
+    {
       title: '二级培训师',
       key: 'trainer',
       width: 160,
@@ -800,24 +793,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       width: 300,
       render: (_: unknown, row: FactoryDeptRecord) => (
         <Space size={4}>
-          <Button size="small" icon={<EditOutlined />} onClick={() => {
-            setRecordEdit(row)
-            recordForm.setFieldsValue({
-              trainers: (row.trainers || []).map((t) => t.employee_number),
-              training_date: row.training_date ? dayjs(row.training_date) : null,
-              status: row.status,
-              trainees: (row.trainees || []).map((t) => t.employee_number),
-            })
-            // 从培训人员名单取该部门在职人员，排除已参加一级培训的和授课人
-            const notTrainees = batch ? notTraineeNumbers(batch) : new Set<string>()
-            fetchAllTrainingRoster({ department: row.department })
-              .then((res) => {
-                setRecordRoster((res.data || [])
-                  .filter((e: any) => e.status === '在职' && e.employee_number && !notTrainees.has(e.employee_number))
-                  .map((e: any) => ({ employee_number: e.employee_number, name: e.name, department: e.department || '' })))
-              })
-              .catch(() => message.error('加载部门培训名单失败'))
-          }}>登记</Button>
+          {/* 登记弹窗按部门铺场次行，名单/选项由弹窗自己加载；这里只定下是哪个部门 */}
+          <Button size="small" icon={<EditOutlined />} onClick={() => setRecordEdit(row)}>登记</Button>
           <Tooltip title={isRegistered(row) ? undefined : '先登记转训日期和参训名单，才能生成材料'}>
             <Button
               size="small"
@@ -856,18 +833,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     return map
   }, [batches])
 
-  // 从某条计划明细发起执行：预填培训内容/日期/年份，培训师从计划的「培训师」列带出
+  // 从某条计划明细发起执行：预填（培训内容/培训师/日期）由 createOpen 的 effect 统一按 createItem 带出
   const executeItem = (item: PlanItemLite) => {
-    createForm.resetFields()
     setCreateItem(item)
-    createForm.setFieldsValue({
-      year: yearProp ?? dayjs().year(),
-      subject: item.content_and_textbook || undefined,
-      trainer_text: item.position_and_count || undefined,
-      level1_date: item.confirm_date ? dayjs(item.confirm_date) : undefined,
-      level1_all_departments: suggested.filter((d) => !!d),
-      include_roles: [...ROLE_OPTIONS],
-    })
     setCreateOpen(true)
   }
 
@@ -900,7 +868,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     {
       title: '操作',
       key: 'actions',
-      width: 200,
+      // 通知/编辑/执行·进入/删除四个按钮一行实际约 248px，列宽 200 时删除图标被裁出固定列
+      // 整个看不见（用户以为没有删除按钮，2026-12-14）。
+      width: 264,
       fixed: 'right',
       render: (_: unknown, item: PlanItemLite) => {
         const b = batchByItem[item.id]
@@ -953,12 +923,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             <Button icon={<ReloadOutlined />} onClick={handleRefreshRoster} loading={detailLoading}>
               刷新一级名单
             </Button>
-            <Button icon={<UserAddOutlined />} onClick={() => {
-              extrasForm.setFieldsValue({
-                extras: (batch.level1_extras || []).map((e) => e.employee_number),
-              })
-              setExtrasOpen(true)
-            }}>手动补人</Button>
+            <Button icon={<UserAddOutlined />} onClick={() => setExtrasOpen(true)}>手动补人</Button>
             <Button
               onClick={() => {
                 setActiveTab('coverage')
@@ -1079,6 +1044,25 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
                             生成一级材料
                           </Button>
                         </Tooltip>
+                        <Popconfirm
+                          title={`把一级名单的 ${(batch.level1_roster || []).length} 人写入培训台账？`}
+                          description={
+                            batch.level1_ledgers_written_at
+                              ? `最近一次写入：${batch.level1_ledgers_written_at.slice(0, 16).replace('T', ' ')}；重写按查重规则只补没写过的人`
+                              : '一级培训日期 + 讲师 + 培训方式按批次口径写入'
+                          }
+                          onConfirm={handleWriteLevel1Ledgers}
+                        >
+                          <Tooltip title={batch.level1_date ? undefined : '先填一级培训日期，才能写台账'}>
+                            <Button
+                              icon={<BookOutlined />}
+                              loading={level1LedgerWriting}
+                              disabled={!batch.level1_date || (batch.level1_roster || []).length === 0}
+                            >
+                              一级写台账{batch.level1_ledgers_written_at ? '（已写）' : ''}
+                            </Button>
+                          </Tooltip>
+                        </Popconfirm>
                       </Space>
                     </div>
                     {showExcluded && (
@@ -1138,9 +1122,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
                     <Alert
                       type="info"
                       showIcon
-                      title="二级培训：各部门参加一级培训的角色人（一级培训师/部门负责人/安全员）回部门转训，默认就是该部门的二级培训师。「登记」里填转训日期、勾选参训人员（已自动排除参加一级的人和授课人，确保一人只参加一次）后，可生成该部门的材料（培训通知 + 签到表 + 效果评估表）；培训完成后写台账。"
+                      title="二级培训：各部门参加一级培训的角色人（一级培训师/部门负责人/安全员）回部门转训，默认就是该部门的二级培训师。行内「登记」按场次填转训日期、选参训人员（分类标签或全量人员，已自动排除参加一级的人和授课人，确保一人只参加一次），日期不同即为不同场次，人太多一次训不完就点「+ 添加一场」分批次转训；保存后可生成该部门的材料（培训通知 + 签到表 + 效果评估表），培训完成后写台账。"
                     />
-                    <div className="flex justify-end">
+                    <div className="flex justify-end gap-2">
                       <Button
                         icon={<FileZipOutlined />}
                         loading={materialsBusy}
@@ -1255,8 +1239,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             columns={itemColumns}
             dataSource={planItems}
             pagination={false}
-            // 窄屏九列的宽度之和：再窄才出横向滚动，操作列始终固定在右侧
-            scroll={{ x: 1068 }}
+            // 窄屏九列的宽度之和（操作列 264）：再窄才出横向滚动，操作列始终固定在右侧
+            scroll={{ x: 1146 }}
             locale={{ emptyText: '厂级计划还没有明细，点右上角「新建计划」添加，或返回计划列表上传 Excel' }}
           />
         </Card>
@@ -1395,98 +1379,17 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         </Form>
       </Modal>
 
-      {/* 登记二级转训弹窗：二级培训师 + 从培训人员名单直接勾选参训人员 */}
-      <Modal
-        title={recordEdit ? `登记二级转训：${recordEdit.department}` : ''}
-        open={!!recordEdit}
-        onOk={handleSaveRecord}
-        onCancel={() => setRecordEdit(null)}
-        width={520}
-        okText="保存"
-      >
-        <Form form={recordForm} layout="vertical" className="mt-2">
-          <Form.Item
-            name="trainers"
-            label="二级培训师（须已参加一级培训）"
-            extra="默认是本部门参加一级培训的角色人，可增减；二级材料的授课人写这里的全部人"
-          >
-            <Select
-              mode="multiple"
-              showSearch
-              allowClear
-              optionFilterProp="label"
-              placeholder="选择二级培训师"
-              options={(batch ? trainerSelectOptions(batch) : []).map((o) => ({
-                label: `${o.name} - ${o.department || '授课人'}${o.role ? `（${o.role}）` : ''} (${o.employee_number})`,
-                value: o.employee_number,
-              }))}
-            />
-          </Form.Item>
-          <Form.Item name="training_date" label="二级转训日期">
-            <DatePicker className="w-full" />
-          </Form.Item>
-          <Form.Item name="status" label="状态">
-            <Select
-              options={[
-                { label: '待转训', value: '待转训' },
-                { label: '已完成', value: '已完成' },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item
-            name="trainees"
-            label="二级参训人员（来自培训人员名单）"
-            extra="仅列该部门在册在职人员，已自动排除参加一级培训的人和授课人，可再手动增删；保存后即可生成该部门的培训材料"
-          >
-            <Select
-              mode="multiple"
-              showSearch
-              optionFilterProp="label"
-              placeholder="勾选参加二级转训的人员"
-              popupRender={(menu) => (
-                <>
-                  <div
-                    className="px-2 py-1 flex gap-3 border-b border-gray-100"
-                    onMouseDown={(e) => e.preventDefault()}
-                  >
-                    <Button
-                      type="link"
-                      size="small"
-                      onClick={() => recordForm.setFieldsValue({ trainees: recordRoster.map((o) => o.employee_number) })}
-                    >
-                      全选本部门
-                    </Button>
-                    <Button
-                      type="link"
-                      size="small"
-                      onClick={() => recordForm.setFieldsValue({ trainees: [] })}
-                    >
-                      清空
-                    </Button>
-                    <span className="text-gray-400 text-xs leading-6">
-                      共 {recordRoster.length} 人（已排除一级名单和授课人）
-                    </span>
-                  </div>
-                  {menu}
-                </>
-              )}
-              options={(() => {
-                const opts = recordRoster.map((o) => ({
-                  label: `${o.name} (${o.employee_number})`,
-                  value: o.employee_number,
-                }))
-                // 附件解析带来的跨部门人员不在部门名单里，补进选项保证回显
-                for (const t of recordEdit?.trainees || []) {
-                  if (!opts.some((o) => o.value === t.employee_number)) {
-                    opts.push({ label: `${t.name} (${t.employee_number})`, value: t.employee_number })
-                  }
-                }
-                return opts
-              })()}
-            />
-          </Form.Item>
-        </Form>
-      </Modal>
+      {/* 登记二级转训弹窗（培训场次行式）：每行=日期+标签/全量选人，「+ 添加一场」分批次转训。
+          条件渲染=每次打开全新挂载，弹窗自己按当前 records 铺行（formNotConnected 告警同款规避） */}
+      {recordEdit && (
+        <FactoryDeptSessionsModal
+          open
+          batch={batch}
+          department={recordEdit.department}
+          onClose={() => setRecordEdit(null)}
+          onSaved={(detail) => { void handleSessionsSaved(detail) }}
+        />
+      )}
 
       {materialsTarget && (
         <SopMaterialsModal

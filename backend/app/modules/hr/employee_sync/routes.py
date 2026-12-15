@@ -212,7 +212,9 @@ async def get_training_roster(
     rows, total = await service.training_roster(
         department=department, keyword=keyword,
         page=max(page, 1), page_size=min(max(page_size, 1), _ROSTER_PAGE_SIZE_CAP),
-        scoped_departments=scoped, follow_cfg=follow_cfg,
+        scoped_departments=scoped,
+        visible_employee_numbers=hr_scope.visible_employee_numbers,
+        follow_cfg=follow_cfg,
         filters=field_filters.to_filters(),
     )
     return success_response(data=rows, meta={
@@ -253,6 +255,7 @@ async def export_training_roster(
         department=department, keyword=keyword,
         page=1, page_size=1_000_000,  # 导出全量，不受列表分页上限约束
         scoped_departments=scoped,
+        visible_employee_numbers=hr_scope.visible_employee_numbers,
         filters=field_filters.to_filters(),
     )
 
@@ -332,6 +335,7 @@ async def get_training_roster_filter_options(
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     options = await EmployeeSyncService(session).training_roster_filter_options(
         scoped_departments=scoped,
+        visible_employee_numbers=hr_scope.visible_employee_numbers,
     )
     return success_response(data=options)
 
@@ -469,11 +473,13 @@ async def update_training_roster(
     """
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
+    varieties = None if hr_scope.is_unrestricted else hr_scope.scoped_varieties
     data = payload.model_dump(exclude_unset=True)
     try:
         await service.update_roster_entry(
             employee_number, data,
-            scoped_departments=scoped, updated_by=hr_scope.user.id,
+            scoped_departments=scoped, scoped_varieties=varieties,
+            updated_by=hr_scope.user.id,
         )
     # 有值的姓名/体现部门/职位被清空（NOT NULL 列，直接写库会 500）；库里本来就是空的
     # 原样回传不算改动，service 已跳过。员工状态给了允许取值以外的值同理 400

@@ -811,52 +811,62 @@ class TestLedgerCreateScope:
 class TestLeaveCountScope:
     @pytest.mark.asyncio
     async def test_only_display_department_counted(self, db_session: AsyncSession) -> None:
-        """部门口径只认体现部门：实际部门在本部门、体现部门在别处的人不算进来。"""
+        """部门口径只认体现部门：实际部门在本部门、体现部门在别处的人不算进来。
+
+        请假与否看名单的「员工状态」（2026-12-11 起），不看人员状态。
+        """
         from app.modules.hr.models import TrainingRosterProfile
-        from app.modules.hr.service.training_documents import _query_leave_counts
+        from app.modules.hr.service.training_attendees import (
+            LeaveCounts,
+            query_leave_counts,
+        )
 
         dept, other = f"请假口径部{uuid4().hex[:6]}", f"请假他部{uuid4().hex[:6]}"
         db_session.add_all([
             TrainingRosterProfile(
                 employee_number="5001", name="病假甲", department=dept,
-                position="操作工", status="病假",
+                position="操作工", status="在职", work_status="病假",
             ),
             TrainingRosterProfile(
                 employee_number="5002", name="产假甲", department=other,
-                actual_department=dept, position="操作工", status="产假",
+                actual_department=dept, position="操作工", status="在职", work_status="产假",
             ),
         ])
         await db_session.flush()
         # 产假甲算在其体现部门名下，不算在实际部门
-        assert await _query_leave_counts(db_session, dept) == (1, 0)
-        assert await _query_leave_counts(db_session, other) == (0, 1)
+        assert await query_leave_counts(db_session, dept) == LeaveCounts(sick=1)
+        assert await query_leave_counts(db_session, other) == LeaveCounts(maternity=1)
 
     @pytest.mark.asyncio
     async def test_factory_level_counts_whole_factory(self, db_session: AsyncSession) -> None:
-        """「厂级」病假/产假人数按全厂真实体现部门统计；「未分类」不是体现部门、不算。
+        """「厂级」请假人数按全厂真实体现部门统计；「未分类」不是体现部门、不算。
 
         测试库连开发库（读有真实名单），先取基线再断言增量。
         """
         from app.modules.hr.models import TrainingRosterProfile
-        from app.modules.hr.service.training_documents import _query_leave_counts
+        from app.modules.hr.service.training_attendees import (
+            LeaveCounts,
+            query_leave_counts,
+        )
 
-        base_sick, base_maternity = await _query_leave_counts(db_session, "厂级")
+        base = await query_leave_counts(db_session, "厂级")
         db_session.add_all([
             TrainingRosterProfile(
                 employee_number=f"50{uuid4().hex[:4]}", name="厂病假甲", department=f"请假厂部{uuid4().hex[:6]}",
-                position="操作工", status="病假",
+                position="操作工", status="在职", work_status="病假",
             ),
             TrainingRosterProfile(
                 employee_number=f"50{uuid4().hex[:4]}", name="厂产假乙", department=f"请假他部{uuid4().hex[:6]}",
-                position="操作工", status="产假",
+                position="操作工", status="在职", work_status="产假",
             ),
             TrainingRosterProfile(
                 employee_number=f"50{uuid4().hex[:4]}", name="厂病假未分类", department="未分类",
-                position="操作工", status="病假",
+                position="操作工", status="在职", work_status="病假",
             ),
         ])
         await db_session.flush()
-        assert await _query_leave_counts(db_session, "厂级") == (base_sick + 1, base_maternity + 1)
+        after = await query_leave_counts(db_session, "厂级")
+        assert after == base + LeaveCounts(sick=1, maternity=1)
 
 
 class TestScoreParsing:
