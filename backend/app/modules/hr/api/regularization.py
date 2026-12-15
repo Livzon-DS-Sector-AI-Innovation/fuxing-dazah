@@ -31,11 +31,13 @@ RESOURCE_TYPE = svc.RESOURCE_TYPE
 async def _load_employee(
     db: AsyncSession, ctx: HrAccessContext, employee_id: UUID,
 ) -> Employee:
-    """取员工并校验数据范围（越界 403）。"""
+    """取员工并校验数据范围（越界 403；品种限定下非授权品种的人同样不可见）。"""
     employee = await EmployeeRepository(db).get_by_id(employee_id)
     if employee is None:
         raise NotFoundException("员工档案", str(employee_id))
     ctx.ensure_can_access_employee(employee)
+    # 列表 / 上传 / 原件 / 删除四个接口共用这一道闸（与劳动合同接口同一口径）
+    await ctx.ensure_person_visible(db, employee.employee_number)
     return employee
 
 
