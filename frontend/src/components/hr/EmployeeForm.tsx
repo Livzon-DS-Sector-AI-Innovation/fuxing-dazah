@@ -297,7 +297,7 @@ export default function EmployeeForm({ open, employee, onClose, onSuccess }: Emp
                   ], { tooltip: '重点岗位：试用期 6 个月（一般 3 个月）、入职满 60 天安全考试、应交证件追加' })}
                   {selectItem('direct_manager_name', '直属上级', managerOptions, {
                     remote: true,
-                    tooltip: '转正评估第一级审批人（从在职员工中搜索选择；通常由飞书源表同步）',
+                    tooltip: '从在职员工中搜索选择；通常由飞书源表同步',
                   })}
                   {selectItem('hr_analysis', '人力资源分析', HR_ANALYSIS)}
                 </FormSection>

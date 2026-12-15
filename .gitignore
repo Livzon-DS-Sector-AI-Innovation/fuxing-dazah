@@ -15,3 +15,5 @@ lark-auth-qrcode.png
 temp
 # 本地排查/迁移脚本与数据备份（含业务数据快照，勿入库）
 .scratch/
+# DSH 本地 profile 插件/bundle 源码（本机开发工具，勿入库）
+.dsh/

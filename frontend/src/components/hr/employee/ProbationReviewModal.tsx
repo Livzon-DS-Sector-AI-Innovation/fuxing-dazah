@@ -3,6 +3,7 @@
 // 转正发起通知弹窗：转正申请由员工本人在飞书审批里发起，
 // HR 从这里推送提醒卡片给待转正员工（含发起入口说明）。
 // 从名册拆出；syncMode 下仍开放——推送通知不改写本地档案。
+// 转正申请与审批都在飞书里办：平台不跟踪审批进度，也不在办结后改员工状态。
 
 import { useState } from 'react'
 import { App, Modal } from 'antd'
@@ -19,7 +20,6 @@ interface ProbationReviewModalProps {
 const STEPS = [
   '在飞书工作台进入「审批 → 发起申请」，搜索「试用期员工转正申请」，填写个人总结（表单自动带出姓名、部门、职务、安全考试情况）。',
   '依次经直接上级、分管领导、部门经理、HR、部门总监审批。',
-  '流转到「部门经理审批」时，部门经理会收到评估意见卡，评估意见归入员工档案。',
 ]
 
 export default function ProbationReviewModal({ open, employee, onClose }: ProbationReviewModalProps) {
@@ -68,7 +68,7 @@ export default function ProbationReviewModal({ open, employee, onClose }: Probat
         ))}
       </ol>
       <p className={`${styles.callout} mt-4 mb-0`}>
-        审批进度实时同步到「转正管理」页签；办结后自动转正生效，建议延长的转人事处理。
+        审批在飞书里办；办结后请到多维表格的员工信息表更新「员工性质」，系统每日同步后员工状态随之更新。
       </p>
     </Modal>
   )

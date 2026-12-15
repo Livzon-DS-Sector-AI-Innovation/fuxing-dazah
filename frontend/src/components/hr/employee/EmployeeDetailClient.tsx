@@ -1,22 +1,16 @@
 'use client'
 
 // 员工完整档案页：页头（姓名 · 工号 · 部门岗位 + 返回 / 通知发起转正 / 发起离职办理）
-// → 身份卡（入职、用工性质、证件脱敏、合同期、转正到期）→ 五个资料页签：
-// 证件档案 / 劳动合同 / 离职材料 / 安全考试 / 转正历史。
-// 列表页的「快速查看」只给概览，要看证件原件、合同、评估明细从这里进。
+// → 身份卡（入职、用工性质、证件脱敏、合同期、转正到期）→ 四个资料页签：
+// 证件档案 / 劳动合同 / 离职材料 / 转正资料。
+// 列表页的「快速查看」只给概览，要看证件原件、合同、转正资料从这里进。
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
-import { Alert, App, Button, DatePicker, Empty, Form, Input, InputNumber, Modal, Popconfirm, Radio, Skeleton, Table, Tabs, Tag } from 'antd'
+import { App, Button, Empty, Skeleton, Tabs, Tag } from 'antd'
 import { ArrowLeftOutlined, AuditOutlined, PlusOutlined } from '@ant-design/icons'
-import {
-  createProbationSafetyExam,
-  deleteProbationSafetyExam,
-  fetchEmployeeByIdAction,
-  fetchProbationReviews,
-  fetchProbationSafetyExams,
-} from '@/actions/hr'
-import type { Employee, ProbationReviewItem, ProbationSafetyExamItem } from '@/types/hr'
+import { fetchEmployeeByIdAction } from '@/actions/hr'
+import type { Employee } from '@/types/hr'
 import { EMPLOYEE_STATUS_TAG_COLORS } from '@/lib/hr/status-color'
 import { usePermission } from '@/hooks/usePermission'
 import { PageHeading } from '@/components/shared/PageHeading'
@@ -24,12 +18,10 @@ import { afterNavigationTransition, navigateWithTransition, settleNavigation } f
 import EmployeeAvatar from './EmployeeAvatar'
 import EmployeeCertificatesPanel from './EmployeeCertificatesPanel'
 import ProbationReviewModal from './ProbationReviewModal'
+import RegularizationFilesPanel from './RegularizationFilesPanel'
 import EmployeeContractsPanel from '@/components/hr/labor-contract/EmployeeContractsPanel'
 import EmployeeOffboardingPanel from './EmployeeOffboardingPanel'
-import tableStyles from '../lifecycleTable.module.css'
 import styles from './employee.module.css'
-
-const CONCLUSION_COLOR: Record<string, string> = { 通过: 'green', 延长: 'orange', 不通过: 'red' }
 
 /** 身份证 / 手机号默认脱敏，点「显示」看明文（纯前端交互；后端本身已按权限对无敏感权限的角色脱敏） */
 function MaskedText({ value, keepHead, keepTail }: { value: string; keepHead: number; keepTail: number }) {
@@ -61,7 +53,7 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
   const router = useRouter()
   const { message: msg } = App.useApp()
   const { hasPermission } = usePermission()
-  // 与列表页一致：有档案编辑权限才能发起转正评估
+  // 与列表页一致：有档案编辑权限才能通知发起转正
   const canEditProfile = hasPermission('hr:profile:update')
   // 劳动合同页签按合同读权限显隐
   const canViewContracts = hasPermission('hr:contract:read')
@@ -131,7 +123,7 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
 
   // 页签按权限显隐；默认选中的「证件档案」可能不存在，activeKey 回落到第一个可用页签
   const tabItems = [
-    // 一人一事一档：证件、合同、离职材料在同一个员工的档案下并排
+    // 一人一事一档：证件、合同、离职材料、转正资料在同一个员工的档案下并排
     // 证件档案同合同 / 离职材料一样按读权限显隐——页签一挂载就发请求，没权限的人一进档案页就吃两条「缺少权限」
     ...(canViewCertificates ? [{
       key: 'certs', label: '证件档案', children: <EmployeeCertificatesPanel employeeId={employeeId} />,
@@ -145,8 +137,8 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
       key: 'offboarding', label: '离职材料',
       children: <EmployeeOffboardingPanel employee={employee} />,
     }] : []),
-    { key: 'exams', label: '安全考试', children: <SafetyExamSection employeeId={employeeId} isKeyPosition={!!employee.is_key_position} /> },
-    { key: 'probation', label: '转正历史', children: <ProbationHistorySection employeeId={employeeId} /> },
+    // 转正资料随档案读权限（接口按数据范围把关）：存量员工默认为空，HR 可上传
+    { key: 'regularization', label: '转正资料', children: <RegularizationFilesPanel employeeId={employeeId} /> },
   ]
 
   const probationEnd = employee.computed_probation_end
@@ -227,239 +219,6 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
         onChange={setTab}
         items={tabItems}
       />
-    </div>
-  )
-}
-
-/** 安全考试记录（重点岗位 60 天节点，安全办录入） */
-function SafetyExamSection({ employeeId, isKeyPosition }: { employeeId: string; isKeyPosition: boolean }) {
-  const { message: msg } = App.useApp()
-  const { hasPermission } = usePermission()
-  const canManage = hasPermission('hr:probation:exam:manage')
-  const [items, setItems] = useState<ProbationSafetyExamItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [open, setOpen] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [form] = Form.useForm()
-
-  // 事件驱动的刷新（录入 / 删除考试记录后）
-  const load = useCallback(async () => {
-    try {
-      const r = await fetchProbationSafetyExams(employeeId)
-      setItems(r.data || [])
-    } catch { setItems([]) }
-  }, [employeeId])
-
-  // 首次加载：setState 全部在 await 之后，不在 effect 里同步触发级联渲染
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const r = await fetchProbationSafetyExams(employeeId)
-        if (!cancelled) setItems(r.data || [])
-      } catch {
-        if (!cancelled) setItems([])
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    })()
-    return () => { cancelled = true }
-  }, [employeeId])
-
-  const hasPassed = items.some(i => i.passed)
-
-  const handleSave = async () => {
-    let v: { exam_date: { format: (f: string) => string }; passed: boolean; score?: number; remark?: string }
-    try {
-      v = await form.validateFields()
-    } catch {
-      return // 校验失败只走表单行内提示
-    }
-    setSaving(true)
-    try {
-      await createProbationSafetyExam({
-        employee_id: employeeId,
-        exam_date: v.exam_date.format('YYYY-MM-DD'),
-        passed: v.passed,
-        score: v.score ?? undefined,
-        remark: v.remark,
-      })
-      msg.success('已录入')
-      setOpen(false); form.resetFields()
-      void load()
-    } catch (e) {
-      msg.error(e instanceof Error ? e.message : '录入失败')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div>
-      {isKeyPosition && (
-        <Alert
-          style={{ marginBottom: 16 }}
-          type={hasPassed ? 'success' : 'warning'}
-          showIcon
-          title={hasPassed
-            ? '已有合格记录，可发起转正审批。'
-            : '重点岗位：须通过安全办安全考试（入职满 60 天提醒）后方可发起转正审批，当前无合格记录。'}
-        />
-      )}
-      {canManage && (
-        <div className="mb-3">
-          <Button type="primary" icon={<PlusOutlined />}
-            onClick={() => { form.setFieldsValue({ passed: true }); setOpen(true) }}>
-            录入考试结果
-          </Button>
-        </div>
-      )}
-      <Table className={tableStyles.tableLg} size="small" rowKey="id" loading={loading} dataSource={items}
-        pagination={false} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无考试记录" className="py-6" /> }}
-        columns={[
-          { title: '考试日期', dataIndex: 'exam_date', width: 120 },
-          { title: '结果', dataIndex: 'passed', width: 90, render: (v: boolean) => <Tag color={v ? 'green' : 'red'}>{v ? '合格' : '不合格'}</Tag> },
-          { title: '分数', dataIndex: 'score', width: 80, render: (v: number | null) => v ?? '-' },
-          { title: '录入人', dataIndex: 'entered_by', width: 100, render: (v: string | null) => v || '-' },
-          { title: '备注', dataIndex: 'remark', ellipsis: true },
-          ...(canManage ? [{
-            title: '操作', width: 80, render: (_: unknown, r: ProbationSafetyExamItem) => (
-              <Popconfirm title="删除该记录？" okText="删除" okButtonProps={{ danger: true }} onConfirm={async () => {
-                const res = await deleteProbationSafetyExam(r.id)
-                if (!res.ok) {
-                  msg.error(res.error)
-                  return
-                }
-                msg.success('已删除')
-                void load()
-              }}>
-                <Button size="small" type="text" danger>删除</Button>
-              </Popconfirm>
-            ),
-          }] : []),
-        ]} />
-      <Modal title="录入安全考试结果" open={open} onCancel={() => setOpen(false)}
-        onOk={handleSave} okText="保存" confirmLoading={saving}>
-        <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
-          <Form.Item name="exam_date" label="考试日期" rules={[{ required: true, message: '请选择考试日期' }]}>
-            <DatePicker className="w-full" />
-          </Form.Item>
-          <Form.Item name="passed" label="结果" rules={[{ required: true }]}>
-            <Radio.Group options={[{ label: '合格', value: true }, { label: '不合格', value: false }]} />
-          </Form.Item>
-          <Form.Item name="score" label="分数（选填）">
-            <InputNumber className="w-full" min={0} max={200} precision={1} />
-          </Form.Item>
-          <Form.Item name="remark" label="备注">
-            <Input.TextArea rows={2} maxLength={256} />
-          </Form.Item>
-        </Form>
-      </Modal>
-    </div>
-  )
-}
-
-/** 转正评估历史：飞书原生流程（个人总结 + 部门经理评估意见）与平台三级卡片流程的全部记录 */
-function ProbationHistorySection({ employeeId }: { employeeId: string }) {
-  const [items, setItems] = useState<ProbationReviewItem[]>([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const r = await fetchProbationReviews()
-        if (!cancelled) setItems((r.data || []).filter(i => i.employee_id === employeeId))
-      } catch { if (!cancelled) setItems([]) }
-      finally { if (!cancelled) setLoading(false) }
-    })()
-    return () => { cancelled = true }
-  }, [employeeId])
-
-  if (loading) return <div className="py-8 text-center"><Skeleton active paragraph={{ rows: 4 }} title={false} /></div>
-
-  return (
-    <div className={styles.historyList}>
-      {items.map(r => (
-        <div key={r.id} className={styles.historyCard}>
-          <div className={styles.historyHead}>
-            <Tag color={r.status === 'effective' ? 'green' : r.status === 'rejected' ? 'red'
-              : r.status === 'cancelled' ? 'default' : 'processing'}>
-              {r.status_label}
-            </Tag>
-            {r.conclusion && <Tag color={CONCLUSION_COLOR[r.conclusion]}>{r.conclusion}</Tag>}
-            {r.proposed_probation_end && r.conclusion === '延长' && (
-              <span className={styles.statusNote}>新到期日 {r.proposed_probation_end}</span>
-            )}
-            {r.source === 'feishu' && r.feishu_url && (
-              <a href={r.feishu_url} target="_blank" rel="noreferrer" className={styles.historyLink}>
-                飞书审批单 ↗
-              </a>
-            )}
-            <span className={`${styles.statusNote} ${styles.historyDate}`}>{r.created_at?.slice(0, 10)} 发起</span>
-          </div>
-          {r.source === 'feishu' ? (
-            // 飞书流程的评估材料：个人总结 + 部门经理评估意见（审批人意见在飞书审批单里）
-            <dl className={styles.facts}>
-              <div className={`${styles.fact} ${styles.factWide}`}>
-                <dt className={styles.factLabel}>审批进度</dt>
-                <dd className={styles.factValue}>{r.current_node || '—'}</dd>
-              </div>
-              {r.employee_summary && (
-                <div className={`${styles.fact} ${styles.factWide}`}>
-                  <dt className={styles.factLabel}>个人总结</dt>
-                  <dd className={`${styles.factValue} ${styles.quote}`}>{r.employee_summary}</dd>
-                </div>
-              )}
-              <div className={`${styles.fact} ${styles.factWide}`}>
-                <dt className={styles.factLabel}>部门经理评估{r.extend_by ? `（${r.extend_by}）` : ''}</dt>
-                <dd className={styles.factValue}>
-                  {r.manager_opinion
-                    ? <>{r.manager_conclusion_label ? `${r.manager_conclusion_label}：` : ''}{r.manager_opinion}</>
-                    : r.extend_requested ? '建议延长试用期（未填评估意见）' : '未提交评估意见'}
-                </dd>
-              </div>
-              {r.safety_exam_note && (
-                <div className={`${styles.fact} ${styles.factWide}`}>
-                  <dt className={styles.factLabel}>安全考试情况</dt>
-                  <dd className={styles.factValue}>{r.safety_exam_note}</dd>
-                </div>
-              )}
-            </dl>
-          ) : (
-            <dl className={styles.facts}>
-              <div className={`${styles.fact} ${styles.factWide}`}>
-                <dt className={styles.factLabel}>① 直属上级</dt>
-                <dd className={styles.factValue}>
-                  {r.direct_manager_name && <span className={styles.factValueStrong}>{r.direct_manager_name}</span>}
-                  {r.conclusion ? <> {r.conclusion}：{r.comment || '未填写意见'}</> : '待评估'}
-                </dd>
-              </div>
-              <div className={`${styles.fact} ${styles.factWide}`}>
-                <dt className={styles.factLabel}>② 部门经理</dt>
-                <dd className={styles.factValue}>
-                  {r.dept_manager_name && <span className={styles.factValueStrong}>{r.dept_manager_name}</span>}
-                  {r.dept_manager_decision ? <> {r.dept_manager_decision}{r.dept_manager_comment ? `：${r.dept_manager_comment}` : ''}</> : '待审批'}
-                </dd>
-              </div>
-              <div className={`${styles.fact} ${styles.factWide}`}>
-                <dt className={styles.factLabel}>③ 分管领导</dt>
-                <dd className={styles.factValue}>
-                  {r.leader_name && <span className={styles.factValueStrong}>{r.leader_name}</span>}
-                  {r.leader_decision ? <> {r.leader_decision}{r.leader_comment ? `：${r.leader_comment}` : ''}</> : '待审批'}
-                </dd>
-              </div>
-              {r.hr_note && (
-                <div className={`${styles.fact} ${styles.factWide}`}>
-                  <dt className={styles.factLabel}>HR 附注</dt>
-                  <dd className={styles.factValue}>{r.hr_note}</dd>
-                </div>
-              )}
-            </dl>
-          )}
-        </div>
-      ))}
-      {items.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无转正评估记录" style={{ padding: '24px 0' }} />}
     </div>
   )
 }

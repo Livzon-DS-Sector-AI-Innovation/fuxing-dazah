@@ -1,8 +1,9 @@
 'use client'
 
-// 员工档案页外壳：三个页签（档案名册 / 转正管理 / 信息收集）+ 名册的查询编排。
-// 页面承载三件事——全员名册查询导出、转正事务、新员工信息收集——并列为页签并带上数量，
-// 一眼看清这个页面能办什么。转正与信息收集的列表数据也在外壳里取（页签角标与表格共用）。
+// 员工档案页外壳：两个页签（档案名册 / 信息收集）+ 名册的查询编排。
+// 页面承载两件事——全员名册查询导出、新员工信息收集——并列为页签并带上数量，
+// 一眼看清这个页面能办什么。信息收集的列表数据也在外壳里取（页签角标与表格共用）。
+// 转正申请与审批都在飞书里办：这里不再有转正事务页签，只留名册行内与档案页的「通知发起转正」。
 //
 // 名册的列表状态 = 网址的镜像：部门范围 / 状态 / 关键词 / 当前页签都写进网址，
 // 从完整档案页返回、编制页下钻、别人发来的带筛选链接都能回到原视图。
@@ -11,20 +12,19 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { App, Button, Space, Tabs } from 'antd'
-import { AuditOutlined, DownloadOutlined, FormOutlined, SyncOutlined, TeamOutlined } from '@ant-design/icons'
+import { DownloadOutlined, FormOutlined, SyncOutlined, TeamOutlined } from '@ant-design/icons'
 import type { Department, Employee, EmployeeFieldFilters, EmployeeFilterOptions, EmployeeSyncBanner } from '@/types/hr'
 import { exportEmployees, triggerEmployeeSync } from '@/actions/hr'
 import { downloadBase64File, fieldFiltersToParams } from '@/lib/hr'
 import {
   useDebouncedCallback, useEmployeeList, useHasPermission, useHrDepartments, useHrFilterOptions,
-  useInfoCollections, useProbationReviews,
+  useInfoCollections,
 } from '@/hooks/hr'
 import EmployeeTable from './EmployeeTable'
 import EmployeeForm from './EmployeeForm'
 import ProfileToolbar from './employee/ProfileToolbar'
 import ColumnSettings, { useProfileColumnSettings } from './employee/ColumnSettings'
 import { FilterChips, FilterPopover } from './employee/columnFilters'
-import ProbationWorkspace, { countProbationHrActions } from './employee/ProbationWorkspace'
 import InfoCollectionWorkspace, { countPendingReviews } from './employee/InfoCollectionWorkspace'
 import styles from './employee/employee.module.css'
 
@@ -44,15 +44,14 @@ interface EmployeeProfileClientProps {
 /** 合成范围「未归类」在网址里的写法（部门为空或不在部门表中的员工；不是真实部门——部门表里那个叫「未分类」） */
 const UNCATALOGED_PARAM = '未归类'
 
-const VIEW_KEYS = ['roster', 'probation', 'collection'] as const
+const VIEW_KEYS = ['roster', 'collection'] as const
 type View = (typeof VIEW_KEYS)[number]
 
 const readView = (raw: string | null): View => (VIEW_KEYS.includes(raw as View) ? (raw as View) : 'roster')
 
-// 三个能力区的识别色（DESIGN.md 过渡色 + 同色系深一档的字色），只用在页签的图标底上
+// 两个能力区的识别色（DESIGN.md 过渡色 + 同色系深一档的字色），只用在页签的图标底上
 const TINTS: Record<View, { bg: string; text: string }> = {
   roster: { bg: 'var(--color-tint-lavender)', text: '#391c57' },
-  probation: { bg: 'var(--color-tint-peach)', text: '#793400' },
   collection: { bg: 'var(--color-tint-sky)', text: '#005bab' },
 }
 
@@ -120,7 +119,6 @@ export default function EmployeeProfileClient({
 
   const { departments, refresh: refreshDepartments } = useHrDepartments({ initialData: initialDepartments })
   const { filterOptions, refresh: refreshFilterOptions } = useHrFilterOptions({ initialData: initialFilterOptions })
-  const probation = useProbationReviews()
   const collection = useInfoCollections()
 
   // 「未归类」：部门为空或不在部门表中的人员。它不是部门，activeDepartment 为空，
@@ -231,7 +229,6 @@ export default function EmployeeProfileClient({
     [departments],
   )
 
-  const probationBadge = countProbationHrActions(probation.items)
   const collectionBadge = countPendingReviews(collection.items)
 
   return (
@@ -296,21 +293,6 @@ export default function EmployeeProfileClient({
                 )}
                 chips={<FilterChips filters={filters} onChange={setFilters} />}
               />
-            ),
-          },
-          {
-            key: 'probation',
-            label: (
-              <TabLabel
-                view="probation"
-                icon={<AuditOutlined />}
-                text="转正管理"
-                count={probationBadge}
-                alert
-              />
-            ),
-            children: (
-              <ProbationWorkspace items={probation.items} loading={probation.loading} reload={probation.reload} />
             ),
           },
           {

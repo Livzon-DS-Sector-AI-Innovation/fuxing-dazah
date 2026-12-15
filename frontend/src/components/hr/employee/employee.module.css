@@ -381,7 +381,7 @@
   padding-inline: 6px;
 }
 
-/* ── 抽屉头部与信息网格（快速查看 / 转正详情 / 对比） ── */
+/* ── 抽屉头部与信息网格（快速查看 / 信息收集对比） ── */
 .drawerHead {
   display: flex;
   align-items: center;
@@ -464,17 +464,6 @@
 
 .factValueMuted {
   color: var(--color-muted);
-}
-
-.quote {
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: var(--rounded-md);
-  background: var(--color-surface);
-  color: var(--color-charcoal);
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre-wrap;
 }
 
 /* 对比表里有变化的行 */
@@ -630,12 +619,7 @@
   margin-inline-start: 8px;
 }
 
-.factValueStrong {
-  margin-inline-end: 6px;
-  font-weight: 600;
-}
-
-/* 资料页签（证件 / 合同 / 离职材料 / 安全考试 / 转正历史） */
+/* 资料页签（证件 / 合同 / 离职材料 / 转正资料） */
 .materialTabs :global(.ant-tabs-nav) {
   margin-bottom: 16px;
 }
@@ -648,33 +632,49 @@
   border-radius: var(--rounded-lg);
 }
 
-/* 转正历史：一次评估一张卡片 */
-.historyList {
-  display: grid;
-  gap: 12px;
-}
-
-.historyCard {
-  padding: 12px 16px 4px;
-  border: 1px solid var(--color-hairline);
-  border-radius: var(--rounded-md);
-}
-
-.historyHead {
+/* ── 转正资料：工具行（说明 + 上传按钮）与文件表 ── */
+.regToolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
-  margin-bottom: 4px;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
 }
 
-.historyLink {
-  color: var(--color-link-blue);
+.regHint {
+  margin: 0;
   font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-slate);
 }
 
-.historyDate {
-  margin-left: auto;
+/* 文件名可能很长：一行放下，名字可截断，大小不挤 */
+.fileCell {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.fileSize {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+/* 预览抽屉的内容区不是定高容器，h-full 会塌成 iframe 默认的 150px：按视口高度撑满 */
+.previewBody {
+  height: calc(100vh - 110px);
 }
 
 /* ── 证件档案：一类证件一张卡片 ── */

@@ -20,11 +20,7 @@ from app.modules.hr.models.performance import (
     PerformanceDeptWeight,
     PerformanceEvaluationItem,
 )
-from app.modules.hr.models.probation import (
-    ProbationRemindLog,
-    ProbationReview,
-    ProbationSafetyExam,
-)
+from app.modules.hr.models.probation import ProbationRemindLog
 from app.modules.hr.models.records import (
     DepartureRecord,
     OffboardingRecord,
@@ -43,6 +39,7 @@ from app.modules.hr.models.recruitment import (
     OnboardingTask,
     ResumeScreeningResult,
 )
+from app.modules.hr.models.regularization import RegularizationFile
 from app.modules.hr.models.settings import (
     EmailLog,
     HrUserDepartmentAccess,
@@ -113,11 +110,10 @@ __all__ = [
     "PerformanceEvaluationItem",
     "PositionTraining",
     "ProbationRemindLog",
-    "ProbationReview",
-    "ProbationSafetyExam",
     "QaAssessment",
     "QaAssessmentScore",
     "QuestionBank",
+    "RegularizationFile",
     "ResumeScreeningResult",
     "SopCatalog",
     "SopTrainingEntry",

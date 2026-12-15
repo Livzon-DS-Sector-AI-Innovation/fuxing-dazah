@@ -39,6 +39,7 @@ from app.modules.hr.api.records import router as records_router
 from app.modules.hr.api.recruitment_position_info import (
     router as recruitment_position_info_router,
 )
+from app.modules.hr.api.regularization import router as regularization_router
 from app.modules.hr.api.resume_screening import router as resume_screening_router
 from app.modules.hr.api.sop_training import router as sop_training_router
 from app.modules.hr.api.system_settings import router as system_settings_router
@@ -87,6 +88,7 @@ router.include_router(departure_contract_router)
 router.include_router(offboarding_router)
 router.include_router(departure_ledger_router)
 router.include_router(probation_router)
+router.include_router(regularization_router)
 router.include_router(analysis_router)
 router.include_router(sop_training_router)
 router.include_router(training_template_router)

@@ -76,8 +76,7 @@ _TABLE_LABELS = {
     "interview_feedbacks": "面试评价",
     "interview_status_logs": "面试状态日志",
     "probation_remind_logs": "转正提醒记录",
-    "probation_reviews": "转正评估",
-    "probation_safety_exams": "安全考试记录",
+    "regularization_files": "转正资料",
     "resume_screening_results": "AI 简历初筛",
     "training_roster_profiles": "培训人员名单",
 }

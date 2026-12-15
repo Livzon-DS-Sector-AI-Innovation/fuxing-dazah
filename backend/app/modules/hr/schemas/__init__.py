@@ -73,11 +73,6 @@ from app.modules.hr.schemas.positions import (
     PositionCreate,
     PositionHeadcountUpdate,
 )
-from app.modules.hr.schemas.probation import (
-    FinalizePayload,
-    ProbationCreatePayload,
-    SafetyExamPayload,
-)
 from app.modules.hr.schemas.qa_assessments import (
     QaAssessmentCreateBody,
     QaScoreSaveBody,

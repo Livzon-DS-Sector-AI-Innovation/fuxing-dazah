@@ -52,7 +52,7 @@ function ManagerCell({ name, status }: { name?: string | null; status?: ManagerA
   )
 }
 
-/** 部门负责人需要处理：没填，或账号未就绪（分管领导只影响转正审批，不进这个筛选） */
+/** 部门负责人需要处理：没填，或账号未就绪（分管领导不发提醒，不进这个筛选） */
 function needsManagerAttention(d: Department): boolean {
   return !d.department_manager_name || d.manager_account_status !== 'ok'
 }
@@ -322,7 +322,7 @@ export default function DepartmentClient({
     <div className="space-y-4">
       <PageHeader
         title="部门管理"
-        description="维护组织架构；部门负责人是转正评估第二级审批人，与分管领导（第三级）均需登录过系统，否则提醒与审批发送不到。收不到提醒的会在姓名旁标出原因"
+        description="维护组织架构；部门负责人会收到转正前提醒与离职相关提醒，需登录过系统，否则提醒发送不到。收不到提醒的会在姓名旁标出原因"
         actions={
           <>
             <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
