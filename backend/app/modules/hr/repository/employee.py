@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import Select, asc, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr.employee_sync.variety_scope import number_visible_condition
 from app.modules.hr.models.employee import Employee
 from app.modules.hr.models.organization import HrDepartment
 from app.modules.hr.models.training import TrainingRosterProfile
@@ -220,6 +221,7 @@ class EmployeeRepository:
         include_uncategorized: bool = False,
         uncategorized_only: bool = False,
         departments: set[str] | None = None,
+        visible_employee_numbers: frozenset[str] | None = None,
         page: int = 1,
         page_size: int = 20,
         sort_by: str = "department",
@@ -232,6 +234,12 @@ class EmployeeRepository:
             stmt = stmt.where(Employee.department.in_(departments))
         elif department:
             stmt = stmt.where(Employee.department.ilike(f"{department}%"))
+        if visible_employee_numbers is not None:
+            # 品种限定（部门数据权限）：不在可见工号集里的人隐藏；
+            # 不在名单上的人没有品种信息，恒可见（见 variety_scope）
+            stmt = stmt.where(number_visible_condition(
+                Employee.employee_number, visible_employee_numbers,
+            ))
         if uncategorized_only:
             # 「未归类」版面：部门为空，或部门名不在部门表中（含部门已删除）。
             # 仅当未指定具体部门时生效，避免与部门筛选互相打架。
@@ -349,11 +357,13 @@ class EmployeeRepository:
         *,
         departments: set[str] | None = None,
         employee_number: str | None = None,
+        visible_employee_numbers: frozenset[str] | None = None,
     ) -> dict[str, list[str]]:
         """聚合各可枚举字段的现有取值，作为筛选下拉选项。
 
         员工表体量小（数百行），一次查询拉所需列后内存去重即可；
         选项跟随数据变化，避免硬编码枚举过期。
+        visible_employee_numbers 非空时按品种限定收窄（与员工列表同口径）。
         """
         cols = [getattr(Employee, f) for f in self.ENUM_FILTER_FIELDS]
         stmt = select(*cols).where(Employee.is_deleted.is_(False))
@@ -362,6 +372,10 @@ class EmployeeRepository:
         if employee_number:
             # self_only：选项收敛到本人档案的字段值
             stmt = stmt.where(Employee.employee_number == employee_number)
+        if visible_employee_numbers is not None:
+            stmt = stmt.where(number_visible_condition(
+                Employee.employee_number, visible_employee_numbers,
+            ))
         rows = (await self.session.execute(stmt)).all()
         options: dict[str, list[str]] = {}
         for field in self.ENUM_FILTER_FIELDS:

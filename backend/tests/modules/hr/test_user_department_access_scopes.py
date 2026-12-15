@@ -145,7 +145,10 @@ async def test_resolve_scoped_departments_follows_scope_key(
     await db_session.flush()
 
     async def scoped(department: str | None, scope_key: str | None) -> set[str]:
-        return set(await _resolve_scoped_departments(db_session, test_user, department, scope_key))
+        departments, _varieties = await _resolve_scoped_departments(
+            db_session, test_user, department, scope_key,
+        )
+        return set(departments)
 
     # 培训人员名单：所有授权部门都在
     assert await scoped(own, ROSTER_SCOPE) == {own, full, ledger, plan}

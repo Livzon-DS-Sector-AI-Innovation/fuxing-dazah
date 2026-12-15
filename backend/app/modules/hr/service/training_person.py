@@ -17,11 +17,12 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import ColumnElement, Exists, ScalarSelect, func, or_, select
+from sqlalchemy import ColumnElement, Exists, ScalarSelect, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ForbiddenException
 from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.employee_sync.variety_scope import roster_visible_condition
 from app.modules.hr.models import (
     Employee,
     TrainingLedger,
@@ -206,7 +207,9 @@ async def load_export_people(
     """资料下载类文档（花名册 / 个人培训登记表）的取人：名单上该数据范围内的非离职人员。
 
     部门参数按数据范围收敛（受限用户只能导出授权部门），查询与培训人员名单页是同一个，
-    部门口径与数据范围自动跟随。返回 (人员, 实际使用的部门参数)。
+    部门口径与数据范围自动跟随；行的先后即名单页的顺序（部门顺序 + 职位由高到低，同小组排在一起）。
+    员工花名册在此基础上再剔除非在岗的人（见 training_downloads.download_roster）。
+    返回 (人员, 实际使用的部门参数)。
     """
     from app.modules.hr.employee_sync.service import EmployeeSyncService
 
@@ -218,6 +221,7 @@ async def load_export_people(
         scoped_departments=(
             None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
         ),
+        visible_employee_numbers=hr_scope.visible_employee_numbers,
     )
     rows = [row for row in rows if row["status"] != "离职"]
     supplements = await load_archive_supplements(
@@ -231,7 +235,8 @@ async def load_export_people(
 
 
 def ensure_training_person_in_scope(hr_scope: HrAccessContext, person: TrainingPerson) -> None:
-    """按人取数前的数据范围校验，口径同培训人员名单：体现部门或实际部门在授权范围内即可。"""
+    """按人取数前的数据范围校验，口径同培训人员名单：体现部门或实际部门在授权范围内即可；
+    授权带品种限定时再按可见工号集收窄（与名单列表同一规则）。"""
     if hr_scope.is_unrestricted:
         return
     if hr_scope.data_scope == "self_only":
@@ -241,9 +246,12 @@ def ensure_training_person_in_scope(hr_scope: HrAccessContext, person: TrainingP
     if hr_scope.scoped_departments:
         if not any(d in hr_scope.scoped_departments for d in (person.department, person.actual_department) if d):
             raise ForbiddenException(f"数据范围限制：仅可访问授权部门人员（{person.department}）")
-        return
-    if person.department != hr_scope.department:
+    elif person.department != hr_scope.department:
         raise ForbiddenException("数据范围限制：仅可访问本部门人员")
+    if hr_scope.visible_employee_numbers is not None and (
+        person.employee_number not in hr_scope.visible_employee_numbers
+    ):
+        raise ForbiddenException("数据范围限制：仅可访问授权品种关联的人员")
 
 
 async def require_training_person(
@@ -262,17 +270,25 @@ async def require_training_person(
 
 
 def roster_scope_condition(hr_scope: HrAccessContext) -> ColumnElement[bool] | None:
-    """名单查询的数据范围条件（与名单页同口径）；不受限时返回 None。"""
+    """名单查询的数据范围条件（与名单页同口径）；不受限时返回 None。
+
+    授权带品种限定时叠加可见工号集（与名单列表同一规则，见 variety_scope）。
+    """
     if hr_scope.is_unrestricted:
         return None
     if hr_scope.data_scope == "self_only":
         return TrainingRosterProfile.employee_number == hr_scope.employee_number
+    conditions: list[ColumnElement[bool]] = []
     if hr_scope.scoped_departments:
-        return or_(
+        conditions.append(or_(
             TrainingRosterProfile.department.in_(list(hr_scope.scoped_departments)),
             TrainingRosterProfile.actual_department.in_(list(hr_scope.scoped_departments)),
-        )
-    return TrainingRosterProfile.department == hr_scope.department
+        ))
+    else:
+        conditions.append(TrainingRosterProfile.department == hr_scope.department)
+    if hr_scope.visible_employee_numbers is not None:
+        conditions.append(roster_visible_condition(hr_scope.visible_employee_numbers))
+    return and_(*conditions) if len(conditions) > 1 else conditions[0]
 
 
 def _archive_id_sq() -> ScalarSelect[Any]:

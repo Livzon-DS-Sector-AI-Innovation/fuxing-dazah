@@ -1,19 +1,23 @@
 'use client'
 
-// SOP 培训二级表：总表「转培训」后，任务按涉及部门派发到这里，各部门培训管理员在这里定分类人员、生成培训材料。
-// 一个部门一张表：部门页签上直接显示待生成数；单条生成或勾选多条合并生成一套，生成即完成（带出培训师、状态置已生成）。
+// SOP 培训二级表：总表「转培训」后，任务按涉及部门派发到这里，各部门培训管理员在这里安排场次、生成培训材料。
+// 一个部门一张表：部门页签上直接显示待生成数；「安排场次」按场填日期+选人（标签/全量），
+// 单条生成或勾选多条合并生成一套，生成即完成（带出培训师、状态置已生成）。
 
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { App, Button, Empty, Input, Segmented, Select, Space, Table, Tabs, Tooltip } from 'antd'
+import { App, Button, DatePicker, Empty, Input, Modal, Popconfirm, Segmented, Select, Space, Table, Tabs, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { DeleteOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import dayjs, { type Dayjs } from 'dayjs'
 import {
+  deleteSopTrainingEntry,
   exportSopTrainingEntries,
   fetchSopTrainingEntries,
   generateSopTrainingMaterials,
   previewSopBatchMaterials,
+  writeSopEntryLedgers,
 } from '@/actions/hr'
 import { downloadBase64File, ORPHAN_TAG_CHIP_COLOR, classificationChipColors, sortTrainingDepartments } from '@/lib/hr'
 import { useHasPermission } from '@/hooks/hr'
@@ -21,7 +25,7 @@ import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingEntry } from '
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { ClassificationChip } from '@/components/hr/training-roster/classificationChip'
-import SopEntryPersonnelModal from './SopEntryPersonnelModal'
+import SopEntrySessionsModal from './SopEntrySessionsModal'
 import SopMaterialsModal from './SopMaterialsModal'
 import { randomStats } from '@/lib/hr'
 import { FileCell, MethodTimeCell, SoftTag, entryStatusTagMeta, splitSopEntryClassifications } from './cells'
@@ -88,10 +92,16 @@ export default function SopEntryClient() {
   const [materialsInit, setMaterialsInit] = useState<SopEvaluationStats | null>(null)
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
-  const [personnelEntry, setPersonnelEntry] = useState<SopTrainingEntry | null>(null)
-  const [personnelOpen, setPersonnelOpen] = useState(false)
-  // 每次打开换 key：弹窗整体重新挂载，初值不用靠 effect 重置
-  const [personnelSeq, setPersonnelSeq] = useState(0)
+  // 「安排场次」弹窗（按登记记录 + 部门铺场次行）：null=关着；条件渲染=每次打开全新挂载
+  const [sessionsTarget, setSessionsTarget] = useState<{
+    recordId: string; recordLabel: string; department: string
+  } | null>(null)
+  // 写台账弹窗：选培训日期后按分类人员（或部门名单兜底）写入统一培训台账
+  const [ledgerTarget, setLedgerTarget] = useState<SopTrainingEntry | null>(null)
+  const [ledgerOpen, setLedgerOpen] = useState(false)
+  const [ledgerDate, setLedgerDate] = useState<Dayjs | null>(null)
+  const [ledgerWriting, setLedgerWriting] = useState(false)
+  const [ledgerSeq, setLedgerSeq] = useState(0)
 
   // 一次取全（后端已按数据范围过滤），部门页签/状态/文件筛选都在前端做
   useEffect(() => {
@@ -217,10 +227,60 @@ export default function SopEntryClient() {
     syncUrl({ record: undefined })
   }
 
-  const openPersonnel = (e: SopTrainingEntry) => {
-    setPersonnelEntry(e)
-    setPersonnelSeq((s) => s + 1)
-    setPersonnelOpen(true)
+  // 「安排场次」：行按钮打开该登记该部门的场次行弹窗（每行=日期+标签/全量选人）
+  const openSessions = (e: SopTrainingEntry) => {
+    if (!e.record_id) {
+      message.error('该条目没有关联的登记记录，不能安排场次')
+      return
+    }
+    setSessionsTarget({
+      recordId: e.record_id,
+      recordLabel: e.file_name ?? '（登记记录已删除）',
+      department: e.department,
+    })
+  }
+
+  // 写台账弹窗：日期默认条目上安排的转训日期（没安排按今天）；没配分类人员的条目按该部门培训名单在册参训人员写入
+  const openLedger = (e: SopTrainingEntry) => {
+    setLedgerTarget(e)
+    setLedgerDate(e.training_date ? dayjs(e.training_date) : dayjs())
+    setLedgerSeq((s) => s + 1)
+    setLedgerOpen(true)
+  }
+
+  // ─── 同部门多场（分批次培训）───
+
+  const handleDeleteSession = async (e: SopTrainingEntry) => {
+    try {
+      const res = await deleteSopTrainingEntry(e.id)
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      message.success(`已删除场次「${e.session_name}」`)
+      refresh()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败')
+    }
+  }
+
+  const handleWriteLedger = async () => {
+    if (!ledgerTarget || !ledgerDate) return
+    setLedgerWriting(true)
+    try {
+      const res = await writeSopEntryLedgers(ledgerTarget.id, ledgerDate.format('YYYY-MM-DD'))
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      message.success(res.message)
+      setLedgerOpen(false)
+      refresh()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '写入培训台账失败')
+    } finally {
+      setLedgerWriting(false)
+    }
   }
 
   // 点「生成材料」（行上单条或头部勾选批量）先拉统计基数（按钮转圈），到手后带着随机初值开弹窗；
@@ -282,6 +342,14 @@ export default function SopEntryClient() {
       ? [{ title: '部门', dataIndex: 'department', width: 148, ellipsis: true }]
       : []),
     {
+      title: '场次',
+      dataIndex: 'session_name',
+      width: 92,
+      // 同部门多场（分批次培训）时的标识；默认条目显示 —
+      render: (v: string | null) =>
+        v || <span className={styles.placeholder}>默认</span>,
+    },
+    {
       title: '培训文件',
       key: 'file',
       render: (_, e) => (
@@ -326,12 +394,29 @@ export default function SopEntryClient() {
       ),
     },
     {
-      title: '分类人员',
+      title: '转训日期',
+      dataIndex: 'training_date',
+      width: 100,
+      render: (v: string | null) => v || <span className={styles.placeholder}>—</span>,
+    },
+    {
+      title: '参训人员',
       key: 'personnel',
       render: (_, e) => {
         const classifications = splitSopEntryClassifications(e.classification)
-        if (!classifications.length) return <span className={styles.placeholder}>未设置分类</span>
         const names = e.personnel.map((p) => p.name)
+        if (!classifications.length) {
+          // 安排场次没选标签 = 全量人员：直接展示人数，不再显示「未设置分类」
+          return names.length > 0 ? (
+            <div className="min-w-0">
+              <div className={`${styles.cellSecondary}`} title={names.join('、')}>
+                全量人员 {names.slice(0, 3).join('、')}{names.length > 3 ? ` 等 ${names.length} 人` : ''}
+              </div>
+            </div>
+          ) : (
+            <span className={styles.placeholder}>还没安排人员</span>
+          )
+        }
         return (
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1">
@@ -356,13 +441,13 @@ export default function SopEntryClient() {
     {
       title: '操作',
       key: 'actions',
-      width: 150,
+      width: 236,
       render: (_, e) =>
         canManage || canGenerateDoc ? (
           <Space size={4}>
             {canManage && (
-              <Button type="text" size="small" onClick={() => openPersonnel(e)}>
-                分类人员
+              <Button type="text" size="small" onClick={() => openSessions(e)}>
+                安排场次
               </Button>
             )}
             {canGenerateDoc && (
@@ -375,6 +460,22 @@ export default function SopEntryClient() {
               >
                 生成材料
               </Button>
+            )}
+            {canManage && (
+              <Tooltip title={e.ledgers_written_at ? `最近一次写入：${e.ledgers_written_at.slice(0, 16).replace('T', ' ')}` : undefined}>
+                <Button size="small" onClick={() => openLedger(e)}>
+                  {e.ledgers_written_at ? '重写台账' : '写台账'}
+                </Button>
+              </Tooltip>
+            )}
+            {canManage && e.session_name && isPending(e) && (
+              <Popconfirm
+                title={`删除场次「${e.session_name}」？`}
+                description="只影响这一场，登记记录与其他场次不受影响"
+                onConfirm={() => { void handleDeleteSession(e) }}
+              >
+                <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="删除场次" />
+              </Popconfirm>
             )}
           </Space>
         ) : (
@@ -394,7 +495,7 @@ export default function SopEntryClient() {
     <div className="space-y-4">
       <PageHeader
         title="SOP培训二级表"
-        description="总表「转培训」后，任务按涉及部门派发到这里；选择分类人员后生成材料即完成，自动带出本部门一级培训师；勾选多条 SOP 可合并生成一套培训材料"
+        description="总表「转培训」后，任务按涉及部门派发到这里；行内「安排场次」按场填转训日期、选参训人员（分类标签或全量人员），日期不同就是不同场次，人太多一次训不完点「+ 添加一场」；生成材料即完成，自动带出本部门一级培训师；勾选多条 SOP 可合并生成一套培训材料"
         actions={
           <Space>
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => { void handleExport() }}>
@@ -516,17 +617,20 @@ export default function SopEntryClient() {
         }}
       />
 
-      {/* 两个弹窗是同级元素，key 带前缀——计数器都从 0 起，光写数字首帧会撞 key */}
-      <SopEntryPersonnelModal
-        key={`personnel-${personnelSeq}`}
-        open={personnelOpen}
-        entry={personnelEntry}
-        onClose={() => setPersonnelOpen(false)}
-        onSaved={() => {
-          setPersonnelOpen(false)
-          refresh()
-        }}
-      />
+      {/* 安排场次弹窗（日期+标签/全量选人）：条件渲染=每次打开全新挂载，按当前条目铺行 */}
+      {sessionsTarget && (
+        <SopEntrySessionsModal
+          open
+          recordId={sessionsTarget.recordId}
+          recordLabel={sessionsTarget.recordLabel}
+          department={sessionsTarget.department}
+          entries={entries.filter(
+            (e) => e.record_id === sessionsTarget.recordId && e.department === sessionsTarget.department,
+          )}
+          onClose={() => setSessionsTarget(null)}
+          onSaved={refresh}
+        />
+      )}
 
       <SopMaterialsModal
         key={`materials-${materialsSeq}`}
@@ -537,6 +641,32 @@ export default function SopEntryClient() {
         onExport={(stats) => { void handleMaterialsExport(stats) }}
         loading={generating}
       />
+
+      <Modal
+        key={`ledger-${ledgerSeq}`}
+        open={ledgerOpen}
+        title={ledgerTarget ? `「${ledgerTarget.department}」写培训台账` : '写培训台账'}
+        okText="写入"
+        okButtonProps={{ disabled: !ledgerDate }}
+        confirmLoading={ledgerWriting}
+        onOk={() => { void handleWriteLedger() }}
+        onCancel={() => setLedgerOpen(false)}
+        destroyOnHidden
+      >
+        <div className="space-y-3 text-sm">
+          <div>
+            <div className="mb-1 text-gray-500">培训日期（写入培训台账的日期）</div>
+            <DatePicker value={ledgerDate} onChange={setLedgerDate} style={{ width: 200 }} />
+          </div>
+          <div className="text-gray-500">
+            {ledgerTarget && ledgerTarget.personnel_count > 0
+              ? `将按分类人员写入 ${ledgerTarget.personnel_count} 条台账记录（同工号+同日期+同主题已存在的自动跳过）。`
+              : ledgerTarget
+                ? `该条目未配置分类人员：将按「${ledgerTarget.department}」培训名单的在册参训人员写入台账记录。`
+                : null}
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

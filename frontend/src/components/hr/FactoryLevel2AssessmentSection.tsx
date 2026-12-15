@@ -119,7 +119,7 @@ export default function FactoryLevel2AssessmentSection({
         )}
       </div>
       <Text type="secondary" className="text-xs">
-        考核材料按部门走：没自己选就用一级那套；要不一样，从一级培训生成的题目里勾选（其他题库的题目不显示）。
+        考核材料按部门走：没自己选就用一级那套；要不一样，从一级培训生成的题目里勾选或随机抽题（其他题库的题目不显示）。
       </Text>
 
       <QuestionPickerModal

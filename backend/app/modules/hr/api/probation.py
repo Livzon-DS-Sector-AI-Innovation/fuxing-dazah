@@ -29,7 +29,10 @@ async def notify_probation_start(
     if employee is None:
         raise HTTPException(404, "员工不存在")
     hr_scope.ensure_can_access_employee(employee)
+    # 品种限定：同部门里非授权品种的人也不可见（合并 main 时冲掉过一次，与员工档案等接口同一道闸）
+    await hr_scope.ensure_person_visible(session, employee.employee_number)
     failure = await notify_start_regularization(employee)
     if failure:
         raise HTTPException(400, failure)
     return success_response(message=f"已推送转正发起通知给 {employee.name}")
+

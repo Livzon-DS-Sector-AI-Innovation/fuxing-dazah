@@ -28,6 +28,7 @@ from app.modules.hr.employee_sync.report_level import (
     compute_report_level,
     report_level_sql,
 )
+from app.modules.hr.employee_sync.variety_scope import roster_visible_condition
 from app.modules.hr.models import TrainingRosterProfile
 from app.modules.hr.service.training_department_order import sort_training_departments
 
@@ -108,10 +109,12 @@ def _qualification_items(value: Any) -> list[str]:
 
 async def roster_filter_options(
     session: AsyncSession, *, scoped_departments: set[str] | None = None,
+    visible_employee_numbers: frozenset[str] | None = None,
 ) -> dict[str, list[str]]:
     """各可筛选列的选项 = 这一列在名单上出现过的取值（去空）。
 
-    scoped_departments 非空时与名单列表同口径（体现部门或实际部门在授权范围内的行），
+    scoped_departments 非空时与名单列表同口径（体现部门或实际部门在授权范围内的行）；
+    visible_employee_numbers 非空时再按品种限定收窄（与名单列表同口径）。
     只按数据范围收敛、不随其它筛选条件变：下拉里看得到全貌，换着筛不用等选项重取。
     返回 {字段名: [取值]}，日期列没有选项（不在此列）。
     """
@@ -124,6 +127,8 @@ async def roster_filter_options(
             TrainingRosterProfile.department.in_(scoped_departments),
             TrainingRosterProfile.actual_department.in_(scoped_departments),
         ))
+    if visible_employee_numbers is not None:
+        stmt = stmt.where(roster_visible_condition(visible_employee_numbers))
     rows = (await session.execute(stmt)).all()
 
     counts: dict[str, Counter[str]] = {field: Counter() for field in _OPTION_COLUMNS}

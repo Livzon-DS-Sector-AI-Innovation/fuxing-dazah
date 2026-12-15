@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from sqlalchemy import select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ForbiddenException
@@ -34,28 +34,35 @@ async def _ensure_annual_plan_in_scope(
     plan_id: UUID, hr_scope: HrAccessContext, session: AsyncSession, *,
     factory_access: str = "deny",
 ) -> None:
-    """年度计划数据范围校验：受限用户仅可访问授权部门的计划，越界 403。
+    """年度计划数据范围校验：受限用户仅可访问 厂级 / 自己上传 / 存量授权部门 的计划，越界 403。
 
     厂级计划是全厂性质的培训，对培训管理员开放，按 factory_access（deny / read / write）放开：
     read = 看得到（详情 / 明细 / 导出，与列表接口「厂级培训所有部门可见」一致）；
     write = 还能增删改明细（培训管理员要能在厂级里加培训，2026-12-10），须解析得出部门。
     计划本身的修改、删除不放开。此前详情和明细没放开，列表里点得进、页面却 403 空白。
+
+    部门计划按上传人隔离（2026-12-14）：新上传/新建的计划 created_by 落上传人，
+    受限用户仅可操作自己名下的（仅自己可见）；created_by 为空的存量老计划仍按授权部门可见，
+    部署时已有数据不消失。
     """
     if hr_scope.is_unrestricted:
         return None
     row = (await session.execute(
-        text("SELECT department FROM hr.annual_training_plans WHERE id = :id AND is_deleted = false"),
+        text("SELECT department, created_by FROM hr.annual_training_plans WHERE id = :id AND is_deleted = false"),
         {"id": plan_id},
     )).fetchone()
     if row is None:
         raise HTTPException(404, "年度培训计划不存在")
-    if row[0] == "厂级" and factory_access != "deny" and (
+    department, created_by = row[0], row[1]
+    if department == "厂级" and factory_access != "deny" and (
         factory_access == "read" or hr_scope.scoped_departments
     ):
         return None
-    if row[0] not in hr_scope.scoped_departments:
-        raise HTTPException(403, f"数据范围限制：仅可操作授权部门的计划（{row[0]}）")
-    return None
+    if created_by is not None and str(created_by) == str(hr_scope.user.id):
+        return None
+    if created_by is None and department in hr_scope.scoped_departments:
+        return None
+    raise HTTPException(403, f"数据范围限制：仅可操作自己上传或授权部门的计划（{department}）")
 
 
 async def upload_annual_training_plan(
@@ -63,16 +70,37 @@ async def upload_annual_training_plan(
 ) -> tuple[dict[str, Any], str]:
     """按年度+部门把上传的 Excel 分类为计划项；厂级行归入「厂级」计划，返回导入结果与厂级提示。
 
-    受限用户仅可导入授权部门行。
+    受限用户整文件预检（仅授权部门的行、不含厂级行，越权整份 422 拒绝），
+    计划落到自己名下（created_by=上传人，仅自己可见）。
     """
     # frozenset → set：只做类型对齐，成员不变
-    allowed = None if hr_scope.is_unrestricted else hr_scope.scoped_departments
-    result = await service.upload_annual_plan(content, allowed_departments=allowed)
-    # 「其中 N 条归入厂级」让上传的人一眼看出厂级行有没有被识别出来
+    allowed: set[str] | None = None
+    if not hr_scope.is_unrestricted:
+        if not hr_scope.scoped_departments:
+            raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
+        allowed = set(hr_scope.scoped_departments)
+    result = await service.upload_annual_plan(
+        content,
+        allowed_departments=allowed,
+        uploader_id=hr_scope.user.id,
+    )
+    # 「其中 N 条归入厂级」让上传的人一眼看出厂级行有没有被识别出来（受限用户的文件不含厂级行）
     factory_note = f"，其中 {result['factory_level']} 条归入厂级" if result.get('factory_level') else ""
     if result.get('moved_to_factory'):
         factory_note += f"（{result['moved_to_factory']} 条由主办部门计划挪入）"
     return result, factory_note
+
+
+async def _uploader_name_map(session: AsyncSession, user_ids: list[Any]) -> dict[Any, str]:
+    """批量反查上传人姓名（identity.users），供卡片展示「上传人：X」。"""
+    ids = list({u for u in user_ids if u is not None})
+    if not ids:
+        return {}
+    rows = (await session.execute(
+        text("SELECT id, name FROM identity.users WHERE id = ANY(:ids)"),
+        {"ids": ids},
+    )).fetchall()
+    return {r[0]: r[1] for r in rows}
 
 
 async def list_annual_training_plans(
@@ -83,19 +111,23 @@ async def list_annual_training_plans(
     page_params: PageParams,
     service: AnnualTrainingPlanService,
 ) -> tuple[list[dict[str, Any]], int]:
-    """年度培训计划列表：受限用户按授权部门 + 「厂级」收敛，附带培训完成进度。"""
-    scoped_departments: set[str] | None = None
+    """年度培训计划列表：受限用户可见 厂级 + 自己上传 + 存量（无上传人）授权部门计划，附带培训完成进度。"""
+    visible_owner_id: UUID | None = None
+    legacy_departments: set[str] | None = None
     if not hr_scope.is_unrestricted:
         if not hr_scope.scoped_departments:
             # 年度计划按部门归属，self_only 无对应数据
             raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
-        # 授权部门 + 「厂级」培训（厂级培训所有部门可见可操作）
-        scoped_departments = set(hr_scope.scoped_departments) | {"厂级"}
+        # 仅自己可见：新计划（有上传人）只看自己名下的；存量老计划（无上传人）按授权部门；
+        # 「厂级」培训所有部门可见可操作
+        visible_owner_id = hr_scope.user.id
+        legacy_departments = set(hr_scope.scoped_departments)
         department = None
     plans, total = await service.list_plans(
         year=year,
         department=department,
-        departments=scoped_departments,
+        visible_owner_id=visible_owner_id,
+        legacy_departments=legacy_departments,
         page=page_params.page,
         page_size=page_params.page_size,
     )
@@ -109,10 +141,12 @@ async def list_annual_training_plans(
         )).fetchall()
         progress_map = {str(r[0]): f"{int(r[2] or 0)}/{int(r[1])} 已完成" for r in rows}
 
+    uploader_names = await _uploader_name_map(session, [p.created_by for p in plans])
     data = [
         {
             **AnnualTrainingPlanResponse.model_validate(p).model_dump(mode="json"),
             "training_progress": progress_map.get(str(p.id), ""),
+            "uploader_name": uploader_names.get(p.created_by) if p.created_by else None,
         }
         for p in plans
     ]
@@ -129,7 +163,7 @@ async def create_annual_training_plan(
     hr_scope.ensure_dept_writable(
         [payload.department if payload.department != "厂级" else None]
     )
-    plan = await service.create_plan(payload)
+    plan = await service.create_plan(payload, created_by=hr_scope.user.id)
     return AnnualTrainingPlanResponse.model_validate(plan).model_dump(mode="json")
 
 
@@ -154,6 +188,13 @@ async def update_annual_training_plan(
 ) -> dict[str, Any]:
     """更新年度培训计划：先做数据范围校验（厂级不放开写）。"""
     await _ensure_annual_plan_in_scope(plan_id, hr_scope, session)
+    # review 2：受限用户不能把计划部门改成「厂级」（绕过「厂级归全量管理员」），
+    # 新部门也必须在授权范围内（此前只查计划现在的部门，不查要改成的部门）
+    if not hr_scope.is_unrestricted and payload.department is not None:
+        if payload.department == "厂级":
+            raise ForbiddenException("数据范围限制：仅全量管理员可把计划设为厂级")
+        if payload.department and payload.department not in hr_scope.scoped_departments:
+            raise ForbiddenException(f"数据范围限制：您无权把计划改到部门 '{payload.department}'")
     plan = await service.update_plan(plan_id, payload)
     return AnnualTrainingPlanResponse.model_validate(plan).model_dump(mode="json")
 
@@ -176,18 +217,25 @@ async def list_all_annual_plan_items(
     department: str | None,
     keyword: str | None,
 ) -> list[dict[str, Any]]:
-    """返回所有年度计划明细的扁平列表，关联部门信息，用于表格展示。"""
+    """返回所有年度计划明细的扁平列表，关联部门信息，用于表格展示。
+
+    受限用户可见范围与计划列表同口径：厂级 / 自己上传 / 存量（无上传人）授权部门计划。
+    """
     conditions = ["i.is_deleted = false", "p.is_deleted = false"]
-    params: dict[str, str | int] = {}
+    params: dict[str, object] = {}
     if not hr_scope.is_unrestricted:
         if not hr_scope.scoped_departments:
             # 年度计划按部门归属，self_only 无对应数据
             raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
-        # 授权部门 + 「厂级」培训（所有部门可见）
-        depts = sorted(set(hr_scope.scoped_departments) | {"厂级"})
-        placeholders = ", ".join(f":dept_{i}" for i in range(len(depts)))
-        conditions.append(f"p.department IN ({placeholders})")
-        for i, d in enumerate(depts):
+        # 厂级 + 自己上传（created_by=本人）+ 存量老计划（无上传人）按授权部门
+        legacy = sorted(hr_scope.scoped_departments)
+        placeholders = ", ".join(f":dept_{i}" for i in range(len(legacy)))
+        conditions.append(
+            f"(p.department = '厂级' OR p.created_by = :owner_uid"
+            f" OR (p.created_by IS NULL AND p.department IN ({placeholders})))"
+        )
+        params["owner_uid"] = hr_scope.user.id
+        for i, d in enumerate(legacy):
             params[f"dept_{i}"] = d
         department = None
     if year is not None:
@@ -206,9 +254,10 @@ async def list_all_annual_plan_items(
                i.position_and_count, i.training_method, i.duration_hours,
                i.confirmer, i.confirm_date, i.remarks, i.tracking_status,
                i.location, i.assessment_method, i.notes,
-               p.department, p.year, p.id as plan_id
+               p.department, p.year, p.id as plan_id, u.name as uploader_name
         FROM hr.annual_training_plan_items i
         JOIN hr.annual_training_plans p ON i.plan_id = p.id
+        LEFT JOIN identity.users u ON u.id = p.created_by
         WHERE {where}
         ORDER BY p.department, i.month
     """)
@@ -223,6 +272,7 @@ async def list_all_annual_plan_items(
             "remarks": r[9], "tracking_status": r[10],
             "location": r[11], "assessment_method": r[12], "notes": r[13],
             "department": r[14], "year": r[15], "plan_id": str(r[16]),
+            "uploader_name": r[17],
         }
         for r in rows
     ]
@@ -464,7 +514,15 @@ async def complete_plan_by_content(
     if not hr_scope.is_unrestricted:
         if not hr_scope.scoped_departments:
             raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
-        stmt = stmt.where(AnnualTrainingPlan.department.in_(hr_scope.scoped_departments))
+        # 与列表同口径：厂级 + 自己上传 + 存量（无上传人）授权部门
+        stmt = stmt.where(or_(
+            AnnualTrainingPlan.department == "厂级",
+            AnnualTrainingPlan.created_by == hr_scope.user.id,
+            and_(
+                AnnualTrainingPlan.created_by.is_(None),
+                AnnualTrainingPlan.department.in_(hr_scope.scoped_departments),
+            ),
+        ))
     items = (await session.execute(stmt)).scalars().all()
     for item in items:
         item.tracking_status = "完成"

@@ -59,7 +59,14 @@ import {
   exportTrainingEvaluation,
 } from '@/actions/hr'
 import { generateAssessmentQuestions } from '@/lib/api/hr'
-import { downloadBase64File, sortTrainingDepartments } from '@/lib/hr'
+import {
+  countLeave,
+  downloadBase64File,
+  NO_LEAVE,
+  sortTrainingDepartments,
+  type LeaveCounts,
+  isAttendee,
+} from '@/lib/hr'
 import { evaluationStatsIssue, useEvaluationStats, useUnsavedConfirm } from '@/hooks/hr'
 import { moduleMenus, type SubMenuItem } from '@/lib/menu-config'
 import EvaluationPreview from './EvaluationPreview'
@@ -145,16 +152,12 @@ const ASSESSMENT_METHODS = [
   { value: '问答', label: '问答' },
 ]
 
-// 出席名单口径：按部门取人只认体现部门，由名单接口统一保证；这里再剔除
-// 离职/待审批/病假/产假（与 SOP 培训文档的状态口径一致）。
-const NOT_ATTENDEE_STATUSES = new Set(['离职', '待审批', '病假', '产假'])
-const pickTrainees = <T extends { status: string }>(rows: T[] | undefined | null) =>
-  (rows || []).filter((e) => !NOT_ATTENDEE_STATUSES.has(e.status))
-// 病假/产假的人不进应出席名单，人数记给效果评估表的「缺席原因」栏（与导出通知按部门统计的口径一致）
-const countLeave = (rows: { status?: string }[] | undefined | null) => ({
-  sick: (rows || []).filter((e) => e.status === '病假').length,
-  maternity: (rows || []).filter((e) => e.status === '产假').length,
-})
+// 出席名单口径：按部门取人只认体现部门，由名单接口统一保证；这里再剔除离职/待审批和员工状态
+// 非在岗的人（病假/产假/事假），与 SOP 培训文档、导出通知 / 签到表的服务端口径一致
+// （lib/hr/trainingAttendees）。请假的人数由 countLeave 记给效果评估表的「缺席原因」栏。
+const pickTrainees = <T extends { status?: string | null; work_status?: string | null }>(
+  rows: T[] | undefined | null,
+) => (rows || []).filter((e) => isAttendee(e.status, e.work_status))
 
 /** Check whether an employee already has a dedicated training-ledger menu page (static + DB). */
 async function getExistingLedgerNumbers(): Promise<Set<string>> {
@@ -231,9 +234,9 @@ export default function TrainingNotificationClient() {
   const [submittingWord, setSubmittingWord] = useState(false)
   const [submittingExcel, setSubmittingExcel] = useState(false)
   const [submittingEval, setSubmittingEval] = useState(false)
-  // 受训部门名单里的病假/产假人数（评估表「缺席原因」栏用；这些人不进应出席名单）。
-  // 厂级一级培训的名单是合成名单（不含病假/产假），恒为 0
-  const [leaveCounts, setLeaveCounts] = useState({ sick: 0, maternity: 0 })
+  // 受训部门名单里请假的人数（按名单的「员工状态」：病假/产假/事假，评估表「缺席原因」栏用；
+  // 这些人不进应出席名单）。厂级一级培训的名单是合成名单（不含请假的人），恒为 0
+  const [leaveCounts, setLeaveCounts] = useState<LeaveCounts>(NO_LEAVE)
   const [addingToLedger, setAddingToLedger] = useState(false)
   const [trainerDept, setTrainerDept] = useState<string | undefined>(undefined)
   const [trainerEmployees, setTrainerEmployees] = useState<{ value: string; label: string }[]>([])
@@ -402,7 +405,7 @@ export default function TrainingNotificationClient() {
         : {}),
     })
     // 快照已按工号去重并剔除不可出席状态；补 status 字段以复用下游逻辑
-    applyRoster((batch.level1_roster || []).map((e) => ({ ...e, status: '在职' })))
+    applyRoster((batch.level1_roster || []).map((e) => ({ ...e, status: '在职', work_status: '在岗' })))
     loadVarieties(['厂级'])
   }
 
@@ -417,7 +420,7 @@ export default function TrainingNotificationClient() {
       setVarieties([])
       setNameToNumberMap({})
       setNameToDeptMap({})
-      setLeaveCounts({ sick: 0, maternity: 0 })
+      setLeaveCounts(NO_LEAVE)
       form.setFieldsValue({ employee_names: [], variety_filter: [] })
       return
     }
@@ -427,8 +430,8 @@ export default function TrainingNotificationClient() {
       // 首次进入厂级模式先把建议部门预勾上，再按勾选合成
       prefillLevel1AllDepartments()
       const initiator = form.getFieldValue('department')
-      // 一级合成名单已剔除病假/产假（与导出通知按名单工号统计的口径一致）：评估表上这两项是 0
-      setLeaveCounts({ sick: 0, maternity: 0 })
+      // 一级合成名单已剔除请假的人（与导出通知按名单工号统计的口径一致）：评估表上这几项是 0
+      setLeaveCounts(NO_LEAVE)
       if (!initiator) {
         message.warning('厂级培训请先选择主办部门（发起部门），再加载一级名单')
         if (!isStale()) applyRoster([])
@@ -447,8 +450,8 @@ export default function TrainingNotificationClient() {
           trainer_text: form.getFieldValue('trainer') || undefined,
         })
         if (isStale()) return
-        // 后端已按工号去重并剔除离职/病假等不可出席状态；再补 status 字段以复用下游逻辑
-        applyRoster(res.rows.map((e) => ({ ...e, status: '在职' })))
+        // 后端已按工号去重并剔除离职/非在岗等不可出席状态；再补 status / work_status 字段以复用下游逻辑
+        applyRoster(res.rows.map((e) => ({ ...e, status: '在职', work_status: '在岗' })))
         if (res.warnings.length) {
           message.warning(`一级名单合成有 ${res.warnings.length} 条提示，请在年度培训计划的厂级培训执行页核对`)
         }
@@ -461,7 +464,7 @@ export default function TrainingNotificationClient() {
       }
     } else {
       const allFull: any[] = []
-      const leave = { sick: 0, maternity: 0 }
+      const leave: LeaveCounts = { ...NO_LEAVE }
       for (const dept of depts) {
         try {
           const res = await fetchAllTrainingRoster({ department: dept })
@@ -470,6 +473,7 @@ export default function TrainingNotificationClient() {
           const l = countLeave(res.data)
           leave.sick += l.sick
           leave.maternity += l.maternity
+          leave.personal += l.personal
         } catch { /* ignore */ }
       }
       if (isStale()) return
@@ -1072,7 +1076,8 @@ export default function TrainingNotificationClient() {
               excellent_count: evalStats.excellent_count,
               qualified_count: evalStats.qualified_count,
               unqualified_count: 0,
-              personal_leave: Math.max(count - evalStats.actual_count, 0),
+              // 事假 = 名单上标了事假的人（不占应到）+ 应到而未到的人
+              personal_leave: leaveCounts.personal + Math.max(count - evalStats.actual_count, 0),
               participation_rate: `${Math.round((evalStats.actual_count / count) * 100)}%`,
               pass_rate: evalStats.exam_count > 0 ? '100%' : undefined,
             }
@@ -1494,14 +1499,22 @@ export default function TrainingNotificationClient() {
               >
                 导出成绩单
               </Button>
-              <Button
-                type="default"
-                icon={<BookOutlined />}
-                onClick={handleAddToLedger}
-                loading={addingToLedger}
+              {/* 问答考核的台账走考核矩阵「同步到台账」（带考核成绩），通用按钮置灰防重复写 */}
+              <Tooltip
+                title={assessmentMethodWatch === '问答'
+                  ? '问答考核请使用下方考核矩阵的「同步到台账」，台账会带上考核成绩'
+                  : undefined}
               >
-                添加到培训台账
-              </Button>
+                <Button
+                  type="default"
+                  icon={<BookOutlined />}
+                  onClick={handleAddToLedger}
+                  loading={addingToLedger}
+                  disabled={assessmentMethodWatch === '问答'}
+                >
+                  添加到培训台账
+                </Button>
+              </Tooltip>
             </Space>
           </Form.Item>
         </Form>
@@ -1782,6 +1795,7 @@ export default function TrainingNotificationClient() {
               traineeText={traineeDepts.includes('厂级') ? previewTraineeText : undefined}
               evalDurationHours={evalDurationHours}
               sickLeave={leaveCounts.sick} maternityLeave={leaveCounts.maternity}
+              personalLeave={leaveCounts.personal}
               stats={evalStats} onChange={setEvalStats} issue={evalIssue}
             />
           </Card>

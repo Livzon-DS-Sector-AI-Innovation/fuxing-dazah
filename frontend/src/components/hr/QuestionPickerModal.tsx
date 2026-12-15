@@ -5,7 +5,7 @@
 // 题干、答案、分值都能改，确认时一次交给调用方。
 // 由父组件换 key 重新挂载（与 SopQaGenerateModal 同款约定），打开即初始状态，不用 effect 复位。
 
-import { useEffect, useRef, useState, type Key } from 'react'
+import { useEffect, useMemo, useRef, useState, type Key } from 'react'
 import {
   Alert,
   App,
@@ -126,6 +126,16 @@ export default function QuestionPickerModal({
   const [poolChecked, setPoolChecked] = useState<Key[]>(() =>
     poolRows.filter((row) => initialQuestions.some((q) => poolKeyOf(q) === poolKeyOf(row))).map((row) => row.key),
   )
+  // 题目池的关键词过滤（框内前端过滤，勾选与随机抽题仍用全池）
+  const [poolKeyword, setPoolKeyword] = useState('')
+  const visiblePoolRows = useMemo(() => {
+    const kw = poolKeyword.trim().toLowerCase()
+    if (!kw) return poolRows
+    return poolRows.filter((row) => row.question.toLowerCase().includes(kw))
+  }, [poolRows, poolKeyword])
+
+  // 受限定模式：随机抽题数量——从题目池随机抽 N 题替换当前勾选，抽完可手动增减再确认
+  const [randomCount, setRandomCount] = useState(5)
 
   // 已选题目
   const [rows, setRows] = useState<Row[]>(() => initialQuestions.map(newRow))
@@ -319,6 +329,23 @@ export default function QuestionPickerModal({
     const dead = new Set(keys.map(String))
     setRows((prev) => prev.filter((row) => !dead.has(row.key)))
     setCheckedKeys((prev) => prev.filter((key) => !dead.has(String(key))))
+  }
+
+  /** 受限定模式：从题目池随机抽 N 题替换当前勾选（Fisher-Yates 洗牌，不重复抽）；抽完还能手动增减再确认 */
+  const handleRandomPick = () => {
+    if (poolRows.length === 0) return
+    const n = Math.min(randomCount || 1, poolRows.length)
+    const shuffled = [...poolRows]
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+    }
+    setPoolChecked(shuffled.slice(0, n).map((row) => row.key))
+    message.success(
+      n < (randomCount || 1)
+        ? `题目池只有 ${poolRows.length} 题，已全部抽入，可再手动增减后确认`
+        : `已随机抽 ${n} 题（替换已勾选），可再手动增减后确认`,
+    )
   }
 
   const handleConfirm = async () => {
@@ -526,14 +553,40 @@ export default function QuestionPickerModal({
                 : '一级还没生成题目：先在「生成一级材料」弹窗里设置题目（生成的题会按这场培训的主题归档，二级才能在这里勾选）'
             }
           />
+          <Space size={8} wrap>
+            <Input
+              allowClear
+              value={poolKeyword}
+              onChange={(e) => setPoolKeyword(e.target.value)}
+              placeholder="搜索关键词过滤题目"
+              prefix={<SearchOutlined className="text-[var(--color-stone)]" />}
+              style={{ width: 200 }}
+              aria-label="题目池关键词过滤"
+            />
+            <InputNumber
+              min={1}
+              value={randomCount}
+              onChange={(v) => setRandomCount(v ?? 5)}
+              style={{ width: 72 }}
+              aria-label="随机抽题数量"
+            />
+            <span className="text-sm">题</span>
+            <Button size="small" disabled={poolRows.length === 0} onClick={handleRandomPick}>
+              随机抽题
+            </Button>
+            <Text type="secondary" className="text-xs">
+              从题目池随机抽，替换当前勾选；抽完可再手动勾选增减
+            </Text>
+          </Space>
           <Table
             rowKey="key"
             size="small"
-            dataSource={poolRows}
+            dataSource={visiblePoolRows}
             rowSelection={{ selectedRowKeys: poolChecked, onChange: (keys) => setPoolChecked(keys) }}
-            pagination={poolRows.length > 10 ? { pageSize: 10, showSizeChanger: false } : false}
+            pagination={visiblePoolRows.length > 10 ? { pageSize: 10, showSizeChanger: false } : false}
             columns={poolColumns}
             scroll={{ y: 380 }}
+            locale={{ emptyText: poolRows.length ? '没有匹配关键词的题目' : undefined }}
           />
           <div className="text-[13px] text-[var(--color-steel)]">
             已勾选 {poolChecked.length} 题 · 满分 {poolRows.filter((row) => poolChecked.includes(row.key)).reduce((sum, row) => sum + (row.score || 0), 0)} 分；确认后这个部门就考这些题。

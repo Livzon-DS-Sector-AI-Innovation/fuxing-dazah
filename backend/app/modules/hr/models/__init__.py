@@ -45,6 +45,14 @@ from app.modules.hr.models.settings import (
     HrUserDepartmentAccess,
     SystemSetting,
 )
+from app.modules.hr.models.sop_directory import (
+    SopDocument,
+    SopObsoleteDocument,
+    SopPosition,
+    SopPositionSection,
+    SopSection,
+    SopSectionItem,
+)
 from app.modules.hr.models.training import (
     AnnualTrainingPlan,
     AnnualTrainingPlanItem,
@@ -116,6 +124,12 @@ __all__ = [
     "RegularizationFile",
     "ResumeScreeningResult",
     "SopCatalog",
+    "SopDocument",
+    "SopObsoleteDocument",
+    "SopPosition",
+    "SopPositionSection",
+    "SopSection",
+    "SopSectionItem",
     "SopTrainingEntry",
     "SopTrainingMaster",
     "SopTrainingRecord",

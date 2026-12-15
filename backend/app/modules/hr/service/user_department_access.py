@@ -5,7 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.grant_scopes import normalize_scopes
+from app.modules.hr.grant_scopes import normalize_grant_varieties, normalize_scopes
 from app.modules.hr.models import HrUserDepartmentAccess
 from app.modules.hr.repository.user_department_access import (
     UserDepartmentAccessRepository,
@@ -49,6 +49,8 @@ class UserDepartmentAccessService:
                 "department": row[0].department,
                 # 空 = 全部内容；回空数组，前端不用判 null
                 "scopes": row[0].scopes or [],
+                # 空 = 不限定品种
+                "varieties": row[0].varieties or [],
                 "created_at": str(row[0].created_at) if row[0].created_at else None,
             }
             for row in rows
@@ -59,6 +61,7 @@ class UserDepartmentAccessService:
         """添加授权；同一用户同一部门重复授权报错，可管理内容不在目录里也报错。"""
         # 先于查重校验入参：可管理内容非法时不必等到查重
         scopes = normalize_scopes(payload.scopes)
+        varieties = normalize_grant_varieties(payload.varieties)
         existing = await self.repo.find_active(payload.user_id, payload.department)
         if existing:
             raise ValueError("该用户已拥有此部门的访问权限")
@@ -67,26 +70,33 @@ class UserDepartmentAccessService:
             user_id=payload.user_id,
             department=payload.department,
             scopes=scopes,
+            varieties=varieties,
         ))
         await self.session.commit()
 
-    async def update_scopes(
+    async def update_grant(
         self, mapping_id: UUID, payload: UserDepartmentAccessUpdate,
     ) -> dict[str, Any] | None:
-        """只改「可管理内容」：传空 = 恢复成全部内容。要换人或换部门，移除后重新授权。
+        """改「可管理内容」与「品种限定」：都传空 = 全部内容 + 不限定。要换人或换部门，移除后重新授权。
 
         授权记录不存在返回 None；可管理内容不在目录里抛 ValueError。
         """
         # 先于查记录校验入参：可管理内容非法时不必等到查记录
         scopes = normalize_scopes(payload.scopes)
+        varieties = normalize_grant_varieties(payload.varieties)
         record = await self.repo.find_active_by_id(mapping_id)
         if not record:
             return None
         record.scopes = scopes
+        record.varieties = varieties
         await self.session.commit()
         # UPDATE 后重新查询再返回：flush 不回填 updated_at，响应阶段读属性会触发懒加载
         refreshed = await self.repo.find_by_id(mapping_id)
-        return {"id": str(refreshed.id), "scopes": refreshed.scopes or []}
+        return {
+            "id": str(refreshed.id),
+            "scopes": refreshed.scopes or [],
+            "varieties": refreshed.varieties or [],
+        }
 
     async def delete(self, mapping_id: UUID) -> None:
         """移除授权（软删）；记录不存在报错。"""

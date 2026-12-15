@@ -233,6 +233,7 @@ async def get_employee_certificates(
     if employee is None:
         raise ValueError("员工不存在")
     ctx.ensure_can_access_employee(employee)
+    await ctx.ensure_person_visible(session, employee.employee_number)
 
     certs = (await session.execute(
         select(EmployeeCertificate).where(
@@ -411,6 +412,7 @@ async def upload_certificate(
     if employee is None:
         raise ValueError("员工不存在")
     ctx.ensure_can_access_employee(employee)
+    await ctx.ensure_person_visible(session, employee.employee_number)
 
     cert = await create_certificate_version(
         session, employee=employee, category=category,
@@ -449,6 +451,7 @@ async def get_certificate_file(
     if employee is None:
         raise ValueError("员工档案不存在")
     ctx.ensure_can_access_employee(employee)
+    await ctx.ensure_person_visible(session, employee.employee_number)
 
     obj = read_object(MODULE, cert.storage_key)
     if obj is None:
@@ -496,6 +499,7 @@ async def update_certificate(
     if employee is None:
         raise ValueError("员工档案不存在")
     ctx.ensure_can_access_employee(employee)
+    await ctx.ensure_person_visible(session, employee.employee_number)
 
     old_value: dict[str, Any] = {}
     for field in _UPDATABLE_FIELDS:
@@ -528,6 +532,7 @@ async def delete_certificate(session: AsyncSession, ctx: HrAccessContext, cert_i
     if employee is None:
         raise ValueError("员工档案不存在")
     ctx.ensure_can_access_employee(employee)
+    await ctx.ensure_person_visible(session, employee.employee_number)
 
     cert.is_deleted = True
     await session.flush()

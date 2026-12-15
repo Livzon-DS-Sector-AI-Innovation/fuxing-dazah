@@ -5,6 +5,7 @@
 类定义与拆包前保持逐字一致（前端契约不变）。
 """
 from datetime import date as date_type
+from datetime import datetime as dt_datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -96,6 +97,7 @@ class RecordQuestionsBody(BaseModel):
     )
 
 
+
 class FactoryRecordUpdateBody(BaseModel):
     trainers: list[dict[str, str]] | None = Field(
         None,
@@ -107,6 +109,44 @@ class FactoryRecordUpdateBody(BaseModel):
     training_date: date_type | None = None
     trainees: list[dict[str, str]] | None = None
     status: str | None = Field(None, max_length=16)
+    session_name: str | None = Field(
+        None, max_length=64, description="场次名称（改名用）；空串=改回默认场次"
+    )
+
+
+class DeptSessionRow(BaseModel):
+    """登记弹窗「培训场次」的一行：一个场次（带 record_id=改已有场，不带=新建）。
+
+    参训人员二选一：classification_tags 非空 = 按标签快照该场名单；为空/缺省 = 全量
+    （该部门培训名单在册在职在岗人员，剔一级∪授课人）。
+    """
+
+    record_id: str | None = Field(None, max_length=36, description="已有记录 ID；空=新建场次")
+    session_name: str | None = Field(
+        None, max_length=64, description="场次名称；空=默认场次（多场时由服务端自动命名「第一批」…）"
+    )
+    training_date: date_type | None = Field(None, description="该场转训日期；不得早于一级培训日期")
+    classification_tags: list[str] | None = Field(
+        None, description="按分类拉人的标签名列表；非空=按标签快照名单，空=全量人员"
+    )
+    status: str | None = Field(None, max_length=16, description="待转训/已完成；空=保持原值（新建=待转训）")
+
+
+class DeptSessionsSyncBody(BaseModel):
+    """一个部门的全部场次一次性保存（增/改/删都在这份列表里表达）。"""
+
+    department: str = Field(..., min_length=1, max_length=128, description="转训部门")
+    trainers: list[dict[str, str]] | None = Field(
+        None,
+        description="二级培训师 [{employee_number,name,role}]（部门级，套用到提交的全部场次）；须已参加一级培训",
+    )
+    sessions: list[DeptSessionRow] = Field(
+        default_factory=list, description="该部门提交后的全量场次列表；列表外已有的场次会被删除"
+    )
+    opened_at: dt_datetime | None = Field(
+        None,
+        description="弹窗打开时该部门场次的最新 updated_at（乐观锁）：保存时发现场次在此之后被改过则 422",
+    )
 
 
 class EvaluationStatsBody(BaseModel):

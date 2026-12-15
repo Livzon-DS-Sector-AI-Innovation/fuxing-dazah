@@ -16,8 +16,8 @@ interface Props {
   traineeDepts: string[]; previewNames: any[]; evalDurationHours: string | number | undefined
   /** 培训对象全文（厂级一级培训与导出同一句）；不传时沿用受训部门 */
   traineeText?: string
-  /** 名单外的病假/产假人数（「缺席原因」栏另行列示，不占应到人数） */
-  sickLeave: number; maternityLeave: number
+  /** 名单外的病假/产假/事假人数（名单的「员工状态」，「缺席原因」栏另行列示，不占应到人数） */
+  sickLeave: number; maternityLeave: number; personalLeave: number
   /** 统计：null = 留空（打印 ___） */
   stats: SopEvaluationStats | null
   onChange: (stats: SopEvaluationStats | null) => void
@@ -74,7 +74,7 @@ export default function EvaluationPreview(p: Props) {
             size="small"
             icon={<ReloadOutlined />}
             disabled={names === 0}
-            onClick={() => p.onChange(randomStats({ expected_count: names, sick_leave: 0, maternity_leave: 0 }))}
+            onClick={() => p.onChange(randomStats({ expected_count: names, sick_leave: 0, maternity_leave: 0, personal_leave: 0 }))}
           >
             重新随机优秀人数
           </Button>
@@ -130,7 +130,8 @@ export default function EvaluationPreview(p: Props) {
           </tr>
           <tr>
             <td style={H} colSpan={2}>缺席原因</td>
-            <td style={H} colSpan={2}>事假</td><td style={R} colSpan={2}>{stats ? Math.max(names - stats.actual_count, 0) : '___'}</td>
+            {/* 事假 = 名单上标了事假的人 + 应到而未到的人 */}
+            <td style={H} colSpan={2}>事假</td><td style={R} colSpan={2}>{stats ? p.personalLeave + Math.max(names - stats.actual_count, 0) : '___'}</td>
             <td style={H} colSpan={2}>病假</td><td style={R} colSpan={3}>{blank(p.sickLeave)}</td>
             <td style={H} colSpan={2}>产假</td><td style={R} colSpan={2}>{blank(p.maternityLeave)}</td>
           </tr>

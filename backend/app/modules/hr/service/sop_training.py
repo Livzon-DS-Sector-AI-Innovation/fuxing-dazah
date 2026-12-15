@@ -20,7 +20,13 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
-from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
+from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord, TrainingLedger
+from app.modules.hr.service import classification_people
+from app.modules.hr.service.training_attendees import (
+    LeaveCounts,
+    attendee_sql,
+    query_leave_counts,
+)
 from app.modules.hr.service.training_department_order import (
     training_department_order_sql,
 )
@@ -581,17 +587,20 @@ def _entry_dict(e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord]) -
         "id": str(e.id),
         "record_id": e.record_id,
         "department": e.department,
+        "session_name": e.session_name,
         "file_name": rec.file_name if rec else None,
         "file_no": rec.file_no if rec else None,
         "method": rec.method if rec else None,
         "trainer": e.trainer,
         "status": e.status,
         "complete_time": e.complete_time,
+        "training_date": e.training_date.isoformat() if e.training_date else None,
         "classification": e.classification,
         "personnel": personnel,
         "personnel_count": len(personnel),
         "generated_by": e.generated_by,
         "generated_at": str(e.generated_at) if e.generated_at else None,
+        "ledgers_written_at": str(e.ledgers_written_at) if e.ledgers_written_at else None,
         "created_at": str(e.created_at),
         "updated_at": str(e.updated_at),
     }
@@ -625,6 +634,35 @@ async def list_sop_entries(
     return [_entry_dict(e, record_map) for e in rows]
 
 
+def _clean_classification(raw: Any) -> str | None:
+    """分类名规整：单个 ≤64 字、合计 ≤256 字、去重，「；」连接；空 = None。
+
+    raw 兼容两种形态：update_sop_entry 的「；」连接串，sync_sop_entry_sessions 的列表。
+    """
+    if isinstance(raw, (list, tuple)):
+        parts = [str(p or "").strip() for p in raw]
+    else:
+        parts = [p.strip() for p in str(raw or "").split("；")]
+    parts = [p for p in parts if p]
+    if any(len(p) > 64 for p in parts):
+        raise HTTPException(400, "单个分类名称过长（最多 64 字）")
+    joined = "；".join(dict.fromkeys(parts))
+    if len(joined) > 256:
+        raise HTTPException(400, "分类名称过长（多选合计最多 256 字）")
+    return joined or None
+
+
+def _parse_entry_training_date(value: Any) -> date | None:
+    """条目转训日期解析：空 = None；非法格式 400。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        raise HTTPException(400, "转训日期格式不正确") from None
+
+
 async def update_sop_entry(
     session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, payload: dict[str, Any],
 ) -> None:
@@ -634,20 +672,343 @@ async def update_sop_entry(
     _ensure_entry_in_scope(hr_scope, e)
     # 分类可多选，前端以「；」连接存储；单个名称 ≤64 字，合计 ≤256 字
     if "classification" in payload:
-        raw = str(payload.get("classification") or "")
-        parts = [p.strip() for p in raw.split("；") if p.strip()]
-        if any(len(p) > 64 for p in parts):
-            raise HTTPException(400, "单个分类名称过长（最多 64 字）")
-        joined = "；".join(dict.fromkeys(parts))
-        if len(joined) > 256:
-            raise HTTPException(400, "分类名称过长（多选合计最多 256 字）")
-        payload["classification"] = joined or None
-    for key in ("classification", "trainer", "complete_time"):
+        payload["classification"] = _clean_classification(payload.get("classification"))
+    if "training_date" in payload:
+        payload["training_date"] = _parse_entry_training_date(payload.get("training_date"))
+    if "session_name" in payload:
+        payload["session_name"] = await _ensure_entry_session_available(
+            session, e.record_id, e.department, payload.get("session_name"), exclude_entry_id=e.id,
+        )
+    for key in ("classification", "trainer", "complete_time", "training_date", "session_name"):
         if key in payload:
             setattr(e, key, payload[key])
     if "personnel" in payload:
         e.personnel = json.dumps(payload["personnel"], ensure_ascii=False)
     await session.commit()
+
+
+def _clean_entry_session_name(value: Any) -> str | None:
+    """场次名称规整：去首尾空格，空串归一成 None（=默认条目），限长 64。"""
+    cleaned = str(value or "").strip()
+    return cleaned[:64] or None
+
+
+async def _ensure_entry_session_available(
+    session: AsyncSession,
+    record_id: str | None,
+    department: str,
+    session_name: Any,
+    exclude_entry_id: Any = None,
+) -> str | None:
+    """同登记同部门场次名唯一性：至多一条空场次名（默认条目），具名场次不重名。返回规整后的名称。"""
+    name = _clean_entry_session_name(session_name)
+    stmt = select(SopTrainingEntry).where(
+        SopTrainingEntry.is_deleted == False,  # noqa: E712
+        SopTrainingEntry.department == department,
+    )
+    if record_id:
+        stmt = stmt.where(SopTrainingEntry.record_id == record_id)
+    else:
+        stmt = stmt.where(SopTrainingEntry.record_id.is_(None))
+    siblings = (await session.execute(stmt)).scalars().all()
+    for other in siblings:
+        if exclude_entry_id is not None and str(other.id) == str(exclude_entry_id):
+            continue
+        if other.session_name == name:
+            label = name or "默认条目（空场次名）"
+            raise HTTPException(400, f"「{department}」已有{label}，换一个场次名称")
+    return name
+
+
+async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID) -> None:
+    """删除（软删）手工加的场次条目：只有「待生成且没写台账」的能删，删了会让已完成培训/台账记录失据。"""
+    e = await session.get(SopTrainingEntry, entry_id)
+    if not e or e.is_deleted:
+        raise HTTPException(404, "记录不存在")
+    _ensure_entry_in_scope(hr_scope, e)
+    # 写台账把台账行的 source_id 指到条目上：写完再删，台账里那批人将对不上场次
+    if e.status != "待生成" or e.ledgers_written_at is not None:
+        raise HTTPException(400, "已生成材料或已写台账，不能删除")
+    e.is_deleted = True
+    await session.commit()
+
+
+_ENTRY_BATCH_NUMERALS = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+                         "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"]
+
+
+def _auto_entry_session_names(rows: list[dict[str, Any]]) -> None:
+    """多场时自动补场次名（同厂级分场次口径）：最多留第一条空场次名（默认条目），
+    其余空名按「第一批/第二批…」顺延补名（跳过已被占用的名字）。
+    「不同日期自动对应不同场次」——弹窗不填场次名，名字只用于展示与导出。"""
+    if len(rows) <= 1:
+        return
+    used = {n for n in (_clean_entry_session_name(r.get("session_name")) for r in rows) if n}
+    first_empty_kept = False
+    auto_i = 0
+    for row in rows:
+        if _clean_entry_session_name(row.get("session_name")):
+            continue
+        if not first_empty_kept:
+            first_empty_kept = True  # 第一条空名保持默认条目（存量条目就是这个形态）
+            continue
+        while auto_i < len(_ENTRY_BATCH_NUMERALS) and f"第{_ENTRY_BATCH_NUMERALS[auto_i]}批" in used:
+            auto_i += 1
+        if auto_i >= len(_ENTRY_BATCH_NUMERALS):
+            raise HTTPException(400, "场次太多啦（超过 20 场），请手动给场次命名")
+        name = f"第{_ENTRY_BATCH_NUMERALS[auto_i]}批"
+        auto_i += 1
+        used.add(name)
+        row["session_name"] = name
+
+
+async def _department_all_personnel(
+    session: AsyncSession, hr_scope: HrAccessContext, department: str,
+) -> list[dict[str, str]]:
+    """部门「全量人员」：培训名单该部门在册在职在岗人员（与写台账兜底同口径，
+    品种限定下只取可见工号）。"""
+    rows = (
+        await session.execute(text(
+            "SELECT employee_number, name FROM hr.training_roster_profiles "
+            f"WHERE department = :dept AND is_deleted = false AND {attendee_sql()} "
+            "ORDER BY employee_number"
+        ), {"dept": department})
+    ).fetchall()
+    visible = hr_scope.visible_employee_numbers
+    out: list[dict[str, str]] = []
+    for number, name in rows:
+        number = str(number or "").strip()
+        if not number or (visible is not None and number not in visible):
+            continue
+        out.append({"employee_number": number, "name": str(name or "").strip()})
+    return out
+
+
+async def sync_sop_entry_sessions(
+    session: AsyncSession, hr_scope: HrAccessContext, record_id: str, payload: dict[str, Any],
+) -> dict[str, Any]:
+    """分场次安排：同一条登记一个部门的全部场次按「日期 + 标签/全量」行式一次性保存（增/改/删）。
+
+    每行一个场次（日期不同即不同场次，场次名留空由服务端自动命名）：带 entry_id=改已有
+    条目，不带=新建（状态待生成）；提交列表里没有的已有条目只有「待生成」的能软删，
+    已生成的 400 报出条目名。人员二选一：行有分类标签 = personnel_by_classifications 取人；
+    行无标签 = 部门全量人员（在册在职在岗）——都去重后快照写进 personnel（同保存时快照
+    口径，名单后续变化不影响已保存场次），标签存进 classification。日期存进 training_date，
+    生成材料/写台账默认取它（没填按当天，行为不变）。返回该部门刷新后的条目列表。
+    """
+    department = str(payload.get("department") or "").strip()
+    if not department:
+        raise HTTPException(400, "请指定培训部门")
+    rec = await session.get(SopTrainingRecord, UUID(str(record_id)))
+    if not rec or rec.is_deleted:
+        raise HTTPException(404, "登记记录不存在")
+    # 数据范围：受限用户只能在自己授权部门下安排（与加场/条目编辑同一口径）
+    if not hr_scope.is_unrestricted:
+        scoped = hr_scope.scoped_departments
+        if not scoped or department not in scoped:
+            raise HTTPException(403, f"数据范围限制：仅可操作授权部门（{department}）")
+    related = list(dict.fromkeys(
+        str(d).strip() for d in _json_loads(rec.involved_departments) if str(d).strip()
+    ))
+    if department not in related:
+        raise HTTPException(400, f"「{department}」不在这条登记的涉及部门里，不能安排场次")
+
+    rows_payload = payload.get("sessions") or []
+    existing = list(
+        (
+            await session.execute(
+                select(SopTrainingEntry).where(
+                    SopTrainingEntry.is_deleted == False,  # noqa: E712
+                    SopTrainingEntry.record_id == str(record_id),
+                    SopTrainingEntry.department == department,
+                )
+            )
+        ).scalars().all()
+    )
+    by_id = {str(e.id): e for e in existing}
+    submitted: dict[str, dict[str, Any]] = {}
+    for row in rows_payload:
+        if not isinstance(row, dict):
+            raise HTTPException(400, "场次行格式不正确")
+        entry_id = str(row.get("entry_id") or "").strip()
+        if entry_id:
+            if entry_id not in by_id:
+                raise HTTPException(404, f"场次条目不存在或不属于「{department}」")
+            if entry_id in submitted:
+                raise HTTPException(400, "同一条场次条目在列表里出现了两次")
+            submitted[entry_id] = row
+        _parse_entry_training_date(row.get("training_date"))
+        _clean_classification(row.get("classification"))
+
+    # 乐观锁（review 5）：弹窗打开后该部门条目被改过（含别人新加的一条）就拒绝
+    opened_at = payload.get("opened_at")
+    if opened_at:
+        opened_dt = datetime.fromisoformat(str(opened_at))
+        for e in existing:
+            if e.updated_at is not None and e.updated_at > opened_dt:
+                raise HTTPException(
+                    400, "分场次安排已在他处变更（有条目被新增或修改），请关闭弹窗重新打开后再保存"
+                )
+
+    # 自动命名（多场时给空名行补「第一批…」），再做提交列表内的场次名唯一性校验
+    _auto_entry_session_names(rows_payload)
+    seen_names: dict[str | None, str] = {}
+    for row in rows_payload:
+        name = _clean_entry_session_name(row.get("session_name"))
+        label = name or "默认条目（空场次名）"
+        if name in seen_names:
+            raise HTTPException(400, f"「{department}」的场次名称「{label}」在列表里重复了，换一个")
+        seen_names[name] = label
+
+    # 删除：不在提交列表里的条目；已生成材料或已写台账的删不动（材料与台账都要留痕）
+    deletable: list[SopTrainingEntry] = []
+    for e in existing:
+        if str(e.id) in submitted:
+            continue
+        if e.status != "待生成" or e.ledgers_written_at is not None:
+            raise HTTPException(
+                400, f"「{department}」的场次「{e.session_name or '默认条目'}」已生成材料或已写台账，不能在分场次安排里删除"
+            )
+        deletable.append(e)
+
+    trainees_dropped = 0
+    for row in rows_payload:
+        name = _clean_entry_session_name(row.get("session_name"))
+        classification = _clean_classification(row.get("classification"))
+        training_date = _parse_entry_training_date(row.get("training_date"))
+        entry = by_id[str(row.get("entry_id"))] if row.get("entry_id") else None
+        # review 2nd-1：已生成材料 **或已写台账** 的条目锁住人员名单与日期/场次名
+        # （写台账不要求先生成材料，「已写台账、待生成」是合法状态，同样不能覆盖）
+        locked = entry is not None and (
+            entry.status != "待生成" or entry.ledgers_written_at is not None
+        )
+        if entry is None:
+            entry = SopTrainingEntry(
+                record_id=str(record_id),
+                department=department,
+                session_name=name,
+            )
+            session.add(entry)
+        else:
+            if locked:
+                if name != _clean_entry_session_name(entry.session_name):
+                    raise HTTPException(
+                        400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料或已写台账，不能修改场次名"
+                    )
+                if training_date != entry.training_date:
+                    raise HTTPException(
+                        400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料或已写台账，不能修改日期"
+                    )
+            entry.session_name = name
+        entry.training_date = training_date
+        if locked:
+            # 人员名单保留原快照（材料已留痕），不按当前口径重算
+            continue
+        tags = [t for t in str(classification or "").split("；") if t]
+        if tags:
+            people = await classification_people.personnel_by_classifications(session, hr_scope, tags)
+            entry.classification = classification
+        else:
+            # 行没选标签 = 全量人员：该部门在册在职在岗（品种限定下只取可见工号）
+            people = await _department_all_personnel(session, hr_scope, department)
+            entry.classification = None
+        seen: set[str] = set()
+        cleaned: list[dict[str, str]] = []
+        for p in people:
+            number = str(p.get("employee_number") or "").strip()
+            if not number or number in seen:
+                trainees_dropped += 1
+                continue
+            seen.add(number)
+            cleaned.append({
+                "employee_number": number,
+                "name": str(p.get("name") or "").strip(),
+            })
+        entry.personnel = json.dumps(cleaned, ensure_ascii=False)
+    for e in deletable:
+        e.is_deleted = True
+    await session.commit()
+
+    refreshed = list(
+        (
+            await session.execute(
+                select(SopTrainingEntry).where(
+                    SopTrainingEntry.is_deleted == False,  # noqa: E712
+                    SopTrainingEntry.record_id == str(record_id),
+                    SopTrainingEntry.department == department,
+                )
+            )
+        ).scalars().all()
+    )
+    record_map = {str(rec.id): rec}
+    return {
+        "entries": [_entry_dict(e, record_map) for e in refreshed],
+        "trainees_dropped": trainees_dropped,
+    }
+
+
+async def _entry_dict_by_id(session: AsyncSession, entry_id: Any) -> dict[str, Any]:
+    e = await session.get(SopTrainingEntry, entry_id)
+    if not e:
+        raise HTTPException(404, "记录不存在")
+    record_ids = [e.record_id] if e.record_id else []
+    record_map = await _records_by_ids(session, record_ids)
+    return _entry_dict(e, record_map)
+
+
+async def write_ledgers_for_entry(
+    session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, training_date: date,
+) -> dict[str, int]:
+    """二级表条目写入培训台账（一人一条、来源=SOP培训），同工号+同日期+同主题查重跳过。
+
+    参训人员口径：条目配了分类人员（personnel）用之；没配则按培训名单该条目部门
+    （体现部门）的在册参训人员兜底——与生成材料的取人口径一致（training_attendees）。
+    """
+    e = await session.get(SopTrainingEntry, entry_id)
+    if not e or e.is_deleted:
+        raise HTTPException(404, "记录不存在")
+    _ensure_entry_in_scope(hr_scope, e)
+    rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
+    if rec is None:
+        raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
+    trainees = _json_loads(e.personnel)
+    if not trainees:
+        rows = (await session.execute(text(
+            "SELECT employee_number, name FROM hr.training_roster_profiles "
+            f"WHERE department = :dept AND is_deleted = false AND {attendee_sql()} "
+            "ORDER BY name"
+        ), {"dept": e.department})).fetchall()
+        trainees = [{"employee_number": r[0], "name": r[1]} for r in rows]
+    subject = (rec.file_name or "")[:256]
+    written = skipped = 0
+    for person in trainees:
+        number = str(person.get("employee_number") or "").strip()
+        if not number:
+            continue
+        dup = (await session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.employee_number == number,
+                TrainingLedger.training_date == training_date,
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.is_deleted == False,  # noqa: E712
+            )
+        )).scalar_one_or_none()
+        if dup:
+            skipped += 1
+            continue
+        session.add(TrainingLedger(
+            employee_number=number,
+            training_date=training_date,
+            training_subject=subject,
+            trainer=e.trainer,
+            source_type="sop_training",
+            source_id=str(e.id),  # entry 全局唯一，且 source_id 列只有 64 宽
+            created_by=hr_scope.user.id,
+        ))
+        written += 1
+    e.ledgers_written_at = datetime.now(UTC)
+    await session.commit()
+    return {"written": written, "skipped": skipped}
 
 
 async def _mark_generated(session: AsyncSession, e: SopTrainingEntry, operator: str) -> None:
@@ -705,35 +1066,16 @@ async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, 
     await session.flush()
 
 
-async def _query_leave_counts(session: AsyncSession, department: str) -> tuple[int, int]:
-    """统计部门病假/产假人数（无则 0）；与员工查询口径一致：只认体现部门。"""
-    sick = maternity = 0
-    try:
-        result = await session.execute(
-            text(
-                "SELECT status, count(*) FROM hr.training_roster_profiles "
-                "WHERE department = :dept "
-                "AND is_deleted = false AND status IN ('病假', '产假') GROUP BY status"
-            ),
-            {"dept": department},
-        )
-        for row in result.fetchall():
-            if row[0] == "病假":
-                sick = row[1]
-            elif row[0] == "产假":
-                maternity = row[1]
-    except Exception:
-        pass
-    return sick, maternity
-
-
 def _evaluation_stats_kwargs(
-    stats: dict[str, Any], expected: int, sick: int, maternity: int
+    stats: dict[str, Any], expected: int, leave: LeaveCounts,
 ) -> dict[str, Any]:
     """评估表统计预填：校验弹窗传来的统计并换算成 TrainingEvaluationInput kwargs。
 
-    口径（用户拍板）：不合格恒为 0（优秀+合格=参加考核）；事假=应到-实到-病产假（负则 0）；
-    参与率=实到/应到、合格率恒 100%。expected 为 0 时（名单为空）不预填，原样返回 {}。
+    口径（用户拍板）：不合格恒为 0（优秀+合格=参加考核）；参与率=实到/应到、合格率恒 100%。
+    expected 为 0 时（名单为空）不预填，原样返回 {}。
+    事假栏 = 名单上标了事假的人（leave.personal，不在本次名单里）+ 应到而未到的人：
+    病假 / 产假 / 事假的人本来就不在名单里、不占应到，事假只按 应到 − 实到 算，不再减病产假
+    （以前那一步会把没到的在岗人数算少）。
     """
     def _int(key: str) -> int:
         try:
@@ -755,7 +1097,7 @@ def _evaluation_stats_kwargs(
         raise HTTPException(400, f"实到人数（{actual}）不能超过应到人数（{expected}）")
     if exam > actual:
         raise HTTPException(400, f"参加考核人数（{exam}）不能超过实到人数（{actual}）")
-    personal_leave = max(expected - actual - sick - maternity, 0)
+    personal_leave = leave.personal + max(expected - actual, 0)
     participation = f"{round(actual / expected * 100)}%" if expected else None
     return {
         "actual_count": actual,
@@ -863,11 +1205,11 @@ async def generate_record_materials(
         raise HTTPException(400, "该记录未配置发起部门（主办部门）")
 
     # ── 人员口径：主办部门名单内人员（只认体现部门）+ 各涉及部门的一级培训师（去重）──
+    # 非在岗（病假/产假/事假）的人不进名单，人数记到评估表「缺席原因」栏（training_attendees）
     emp_rows = (await session.execute(
         text(
             "SELECT name, status FROM hr.training_roster_profiles "
-            "WHERE department = :dept "
-            "AND is_deleted = false AND status NOT IN ('离职', '待审批', '病假', '产假') "
+            f"WHERE department = :dept AND is_deleted = false AND {attendee_sql()} "
             "ORDER BY name"
         ),
         {"dept": initiator},
@@ -887,7 +1229,7 @@ async def generate_record_materials(
         if t not in name_depts:
             name_depts[t] = tdept or initiator
     names = list(name_depts.keys())
-    sick, maternity = await _query_leave_counts(session, initiator)
+    leave = await query_leave_counts(session, initiator)
 
     questions = await _lookup_exam_questions(session, _record_file_nos(record))
     assessment = _effective_assessment(record.assessment_method, record.method)
@@ -909,7 +1251,7 @@ async def generate_record_materials(
                 department=initiator, training_date=today, subject=subject,
                 trainer=lead_trainer, content=record.change_note or "",
                 trainee_names=names, issuer_department=initiator,
-                issue_date=today, sick_count=sick, maternity_count=maternity,
+                issue_date=today, sick_count=leave.sick, maternity_count=leave.maternity,
                 training_method=_method_label(record.method),
                 assessment_method=assessment,
                 trainee_group=trainee_group,
@@ -918,7 +1260,7 @@ async def generate_record_materials(
                 training_date=today, department=initiator, training_subject=subject,
                 topic=record.change_note or subject, instructor=lead_trainer,
                 employee_names=names, employee_departments=name_depts,
-                sick_count=sick, maternity_count=maternity,
+                sick_count=leave.sick, maternity_count=leave.maternity,
                 assessment_method=assessment,
                 trainee_group=trainee_group,
             ), template_bytes=tpl_signin)
@@ -960,12 +1302,12 @@ async def generate_record_materials(
                     assessment_method=assessment,
                     trainee_names=names,
                     expected_count=len(names),
-                    # 病产假与通知/签到表同口径（主办部门在职名单状态统计）
-                    sick_leave=sick, maternity_leave=maternity,
+                    # 病产假与通知/签到表同口径（主办部门培训名单的员工状态统计）
+                    sick_leave=leave.sick, maternity_leave=leave.maternity,
                     # 弹窗预填的评估表统计（可选）：校验与比率换算见 _evaluation_stats_kwargs
                     **_evaluation_stats_kwargs(
                         (payload or {}).get("evaluation_stats") or {},
-                        expected=len(names), sick=sick, maternity=maternity,
+                        expected=len(names), leave=leave,
                     ),
                     trainee_group=trainee_group,
                 ), template_bytes=tpl_evaluation).getvalue(),
@@ -982,7 +1324,8 @@ async def preview_record_materials(
 ) -> dict[str, Any]:
     """弹窗预填用：返回单条材料导出时的应到人数（主办部门名单∪涉及部门一级培训师）与病产假数。
 
-    口径与 materials 接口的人员查询一致（两处同步改）。
+    口径与 materials 接口的人员查询一致（两处同步改）：非在岗（病假/产假/事假）的人不进名单，
+    人数按培训名单的「员工状态」统计（training_attendees）。
     """
 
     record = (
@@ -1002,13 +1345,12 @@ async def preview_record_materials(
             if not hr_scope.scoped_departments or initiator not in hr_scope.scoped_departments:
                 raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
     name_set: set[str] = set()
-    sick = maternity = 0
+    leave = LeaveCounts()
     if initiator:
         emp_rows = (await session.execute(
             text(
                 "SELECT name FROM hr.training_roster_profiles "
-                "WHERE department = :dept "
-                "AND is_deleted = false AND status NOT IN ('离职', '待审批', '病假', '产假') "
+                f"WHERE department = :dept AND is_deleted = false AND {attendee_sql()} "
                 "ORDER BY name"
             ),
             {"dept": initiator},
@@ -1020,11 +1362,12 @@ async def preview_record_materials(
             if level1:
                 trainer_map.setdefault(level1, dept)
         name_set = {r[0] for r in emp_rows} | set(trainer_map)
-        sick, maternity = await _query_leave_counts(session, initiator)
+        leave = await query_leave_counts(session, initiator)
     return {
         "expected_count": len(name_set),
-        "sick_leave": sick,
-        "maternity_leave": maternity,
+        "sick_leave": leave.sick,
+        "maternity_leave": leave.maternity,
+        "personal_leave": leave.personal,
     }
 
 
@@ -1064,11 +1407,12 @@ async def preview_batch_materials(
                 seen.add(key)
                 names.append(nm)
     dept = str(rows[0].department or "").strip()
-    sick, maternity = await _query_leave_counts(session, dept) if dept else (0, 0)
+    leave = await query_leave_counts(session, dept) if dept else LeaveCounts()
     return {
         "expected_count": len(names),
-        "sick_leave": sick,
-        "maternity_leave": maternity,
+        "sick_leave": leave.sick,
+        "maternity_leave": leave.maternity,
+        "personal_leave": leave.personal,
     }
 
 
@@ -1156,6 +1500,9 @@ async def batch_generate_materials(
     )
 
     today = date.today()
+    # 培训日期：分场次安排里填过转训日期的条目按它落（多条合并取第一条有值的）；
+    # 没填的按当天（与旧行为一致）
+    training_date = next((e.training_date for e in rows if e.training_date), today)
     # 培训方式/考核方式在登记记录上（二级表无该列），取第一条有值的记录
     method_val = ""
     for e in rows:
@@ -1183,20 +1530,20 @@ async def batch_generate_materials(
     trainee_group = "、".join(groups) or None
     # 该部门培训师
     trainer = next((e.trainer for e in rows if e.trainer), None) or await _lookup_level1_trainer(session, dept)
-    # 分类人员并集（过滤病假/产假/离职/待审批）
+    # 分类人员并集（过滤非在岗 / 离职 / 待审批：病假/产假/事假的人不进名单）
     if emp_nos:
         leave_rows = (await session.execute(
             text(
-                "SELECT employee_number, status FROM hr.training_roster_profiles "
-                "WHERE employee_number = ANY(:nos) AND is_deleted = false "
-                "AND status IN ('病假', '产假', '离职', '待审批')"
+                "SELECT employee_number FROM hr.training_roster_profiles "
+                f"WHERE employee_number = ANY(:nos) AND is_deleted = false "
+                f"AND NOT ({attendee_sql()})"
             ),
             {"nos": emp_nos},
         )).fetchall()
         excluded = {r[0] for r in leave_rows}
         keep = [(no, nm) for no, nm in zip(emp_nos, names) if no not in excluded]
         names = [nm for _, nm in keep]
-    sick, maternity = await _query_leave_counts(session, dept)
+    leave = await query_leave_counts(session, dept)
 
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
     from app.modules.hr.service.training_template_store import (
@@ -1211,20 +1558,20 @@ async def batch_generate_materials(
     try:
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             notif_buf = generate_training_notification(TrainingNotificationInput(
-                department=dept, training_date=today, subject=subject,
+                department=dept, training_date=training_date, subject=subject,
                 trainer=trainer or "", content=content, trainee_names=names,
                 issuer_department=dept, issue_date=today,
-                sick_count=sick, maternity_count=maternity,
+                sick_count=leave.sick, maternity_count=leave.maternity,
                 training_method=_method_label(method_val),
                 assessment_method=assessment,
                 trainee_group=trainee_group,
                 omit_leave_note=bool(groups),
             ), template_bytes=tpl_notification)
             sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
-                training_date=today, department=dept, training_subject=subject,
+                training_date=training_date, department=dept, training_subject=subject,
                 topic=content, instructor=trainer or "",
                 employee_names=names, employee_departments={n: dept for n in names},
-                sick_count=sick, maternity_count=maternity,
+                sick_count=leave.sick, maternity_count=leave.maternity,
                 assessment_method=assessment,
                 trainee_group=trainee_group,
                 omit_leave_note=bool(groups),
@@ -1241,7 +1588,7 @@ async def batch_generate_materials(
                 zf.writestr(
                     "问答实操记录表.docx",
                     generate_qa_record(
-                        training_content=subject, training_date=today,
+                        training_content=subject, training_date=training_date,
                         training_method=_method_label(method_val),
                         training_department=dept,
                         questions=questions, trainee_names=names,
@@ -1262,18 +1609,18 @@ async def batch_generate_materials(
             zf.writestr(
                 "培训效果评估表.docx",
                 generate_training_evaluation(TrainingEvaluationInput(
-                    subject=subject, training_date=today, department=dept,
+                    subject=subject, training_date=training_date, department=dept,
                     trainer=trainer or None,
                     training_method=(_method_label(method_val) or None),
                     assessment_method=assessment,
                     trainee_names=names,
                     expected_count=len(names),
-                    # 病产假与通知/签到表同口径（部门在职名单状态统计）
-                    sick_leave=sick, maternity_leave=maternity,
+                    # 病产假与通知/签到表同口径（部门培训名单的员工状态统计）
+                    sick_leave=leave.sick, maternity_leave=leave.maternity,
                     # 弹窗预填的评估表统计（可选）：校验与比率换算见 _evaluation_stats_kwargs
                     **_evaluation_stats_kwargs(
                         payload.get("evaluation_stats") or {},
-                        expected=len(names), sick=sick, maternity=maternity,
+                        expected=len(names), leave=leave,
                     ),
                     trainee_group=trainee_group,
                 ), template_bytes=tpl_evaluation).getvalue(),
@@ -1293,101 +1640,15 @@ async def batch_generate_materials(
 async def sop_entry_classifications(
     session: AsyncSession, hr_scope: HrAccessContext,
 ) -> list[dict[str, Any]]:
-    """二级表分类选项 = 当前用户在员工档案里的分类（清单 + 打过的标签）。
-
-    员工档案「分类管理」建的清单即使尚未打标签（0 人）也展示；
-    直接在员工行上打的标签（如「分类1/分类2」）同样出现——都是本人创建的
-    分类，按创建人过滤，看不到别人的分类/测试数据。
-    人数按标签全量统计（分类人员跨部门联动，不按二级表记录的部门过滤）；
-    受限用户只统计授权部门内的人员。
-    """
-    creator = hr_scope.user.name or hr_scope.user.employee_no or ""
-    # 数据范围：受限用户只能看授权部门内的人员（员工标签/分类属于员工 PII）
-    dept_filter = ""
-    tag_params: dict[str, Any] = {"creator": creator}
-    if not hr_scope.is_unrestricted:
-        if not hr_scope.scoped_departments:
-            raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
-        dept_filter = "AND p.department = ANY(:scoped)"
-        tag_params["scoped"] = sorted(hr_scope.scoped_departments)
-    # ① 本人的分类清单（员工档案「分类管理」）
-    catalog = (await session.execute(
-        text(
-            "SELECT name FROM hr.employee_classifications "
-            "WHERE is_deleted = false AND created_by = :creator ORDER BY created_at"
-        ),
-        {"creator": creator},
-    )).fetchall()
-    # ② 本人打过的标签计数（直接打标签没建清单的分类也在这里）
-    # 人员口径 = 培训人员名单（脱敏独立数据集），不再读员工总表
-    tag_rows = (await session.execute(
-        text(f"""
-            SELECT t.tag_name, count(DISTINCT t.employee_number)
-            FROM hr.employee_tags t
-            JOIN hr.training_roster_profiles p ON p.employee_number = t.employee_number
-            WHERE t.is_deleted = false AND p.is_deleted = false
-              AND t.created_by = :creator
-              AND p.status NOT IN ('离职', '待审批', '病假', '产假')
-              {dept_filter}
-            GROUP BY t.tag_name
-        """),
-        tag_params,
-    )).fetchall()
-    counts = {r[0]: r[1] for r in tag_rows}
-    result: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for r in catalog:
-        name = r[0]
-        if name in seen:
-            continue
-        seen.add(name)
-        result.append({"tag_name": name, "count": counts.get(name, 0)})
-    for name, cnt in sorted(counts.items()):
-        if name in seen:
-            continue
-        seen.add(name)
-        result.append({"tag_name": name, "count": cnt})
-    return result
+    """二级表分类选项（口径见 classification_people.classification_options）。"""
+    return await classification_people.classification_options(session, hr_scope)
 
 
 async def sop_entry_personnel(
     session: AsyncSession, hr_scope: HrAccessContext, classification: list[str],
 ) -> list[dict[str, Any]]:
-    """按自定义分类拉取人员（可传多个分类取并集；标签可多打，人员可重复分类）。
-
-    分类人员跨部门联动：只认本人打的标签，不按二级表记录的部门过滤；
-    受限用户只返回授权部门内的人员。排除离职/待审批/病假/产假。
-    """
-    # 数据范围：受限用户只能查授权部门（员工姓名/工号/岗位/状态属于 PII）
-    creator = hr_scope.user.name or hr_scope.user.employee_no or ""
-    dept_filter = ""
-    params: dict[str, Any] = {"tags": [c for c in classification if c.strip()], "creator": creator}
-    if not params["tags"]:
-        raise HTTPException(400, "请至少选择一个分类")
-    if not hr_scope.is_unrestricted:
-        if not hr_scope.scoped_departments:
-            raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
-        dept_filter = "AND p.department = ANY(:scoped)"
-        params["scoped"] = sorted(hr_scope.scoped_departments)
-    # 人员口径 = 培训人员名单（脱敏独立数据集，状态由培训管理独立维护）；
-    # 与分类选项一致，只看本人打的标签，避免同名分类串到别人的测试数据
-    rows = (await session.execute(
-        text(f"""
-            SELECT DISTINCT p.employee_number, p.name, p.position, p.status
-            FROM hr.training_roster_profiles p
-            JOIN hr.employee_tags t ON t.employee_number = p.employee_number
-            WHERE t.is_deleted = false AND p.is_deleted = false
-              AND t.tag_name = ANY(:tags) AND t.created_by = :creator
-              AND p.status NOT IN ('离职', '待审批', '病假', '产假')
-              {dept_filter}
-            ORDER BY p.employee_number
-        """),
-        params,
-    )).fetchall()
-    return [
-        {"employee_number": r[0], "name": r[1], "position": r[2], "status": r[3]}
-        for r in rows
-    ]
+    """按自定义分类拉取人员（口径见 classification_people.personnel_by_classifications）。"""
+    return await classification_people.personnel_by_classifications(session, hr_scope, classification)
 
 
 async def export_sop_entries(
@@ -1427,7 +1688,7 @@ async def export_sop_entries(
     ws = wb.active
     assert ws is not None
     ws.title = "SOP培训清单"
-    headers = ["部门", "文件名称", "文件编号", "培训方式", "培训师", "状态", "完成时间/课时", "自定义分类", "分类人员", "生成人", "生成时间"]
+    headers = ["部门", "场次", "文件名称", "文件编号", "培训方式", "培训师", "状态", "转训日期", "完成时间/课时", "自定义分类", "分类人员", "生成人", "生成时间"]
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
@@ -1437,14 +1698,17 @@ async def export_sop_entries(
         names = "、".join(str(p.get("name", "")) for p in _json_loads(e.personnel) if p.get("name"))
         ws.append([
             e.department,
+            e.session_name or "",
             rec.file_name if rec else "",
             rec.file_no if rec else "",
             rec.method if rec else "",
-            e.trainer or "", e.status, e.complete_time or "",
+            e.trainer or "", e.status,
+            e.training_date.isoformat() if e.training_date else "",
+            e.complete_time or "",
             e.classification or "", names, e.generated_by or "",
             str(e.generated_at)[:19] if e.generated_at else "",
         ])
-    for col, width in zip("ABCDEFGHIJK", (18, 44, 20, 10, 14, 10, 20, 16, 40, 12, 20)):
+    for col, width in zip("ABCDEFGHIJKLM", (18, 14, 44, 20, 10, 14, 10, 12, 20, 16, 40, 12, 20)):
         ws.column_dimensions[col].width = width
     buf = BytesIO()
     wb.save(buf)

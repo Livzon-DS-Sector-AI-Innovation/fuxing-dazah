@@ -28,6 +28,15 @@ interface SopMaterialsModalProps {
   width?: number
 }
 
+/** 「名单外另有病假 x 人、产假 y 人…」的各项，只列有人数的（评估表「缺席原因」栏照此填写） */
+function leaveParts(base: SopMaterialsPreview): string[] {
+  const parts: string[] = []
+  if (base.sick_leave > 0) parts.push(`病假 ${base.sick_leave} 人`)
+  if (base.maternity_leave > 0) parts.push(`产假 ${base.maternity_leave} 人`)
+  if (base.personal_leave > 0) parts.push(`事假 ${base.personal_leave} 人`)
+  return parts
+}
+
 export default function SopMaterialsModal({
   open, base, initialStats, onClose, onExport, loading, title, header, width,
 }: SopMaterialsModalProps) {
@@ -100,8 +109,9 @@ export default function SopMaterialsModal({
       />
       <div className="text-[13px] text-[var(--color-steel)] mb-2">
         应到人数 <b className="text-[var(--color-text)]">{base ? base.expected_count : '…'}</b>
-        {base && (base.sick_leave > 0 || base.maternity_leave > 0) && (
-          <>（名单外另有病假 {base.sick_leave} 人、产假 {base.maternity_leave} 人）</>
+        {base && (base.sick_leave > 0 || base.maternity_leave > 0 || base.personal_leave > 0) && (
+          <>（名单外另有
+            {leaveParts(base).join('、')}，评估表「缺席原因」栏照此填写）</>
         )}
       </div>
       <div className="grid grid-cols-2 gap-x-4 gap-y-2">

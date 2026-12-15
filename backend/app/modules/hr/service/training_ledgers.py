@@ -124,6 +124,27 @@ async def batch_update_scores(
     return updated
 
 
+async def batch_delete_training_ledgers(
+    session: AsyncSession, hr_scope: HrAccessContext, ids: list[UUID],
+) -> int:
+    """批量删除培训台账记录（软删）：先整批校验数据范围再统一删除，任一越界整批 403；
+    不存在或已删的 id 静默跳过。"""
+    if not ids:
+        return 0
+    records = (await session.execute(
+        select(TrainingLedger).where(
+            TrainingLedger.id.in_(ids),
+            TrainingLedger.is_deleted == False,  # noqa: E712
+        )
+    )).scalars().all()
+    for record in records:
+        await _ensure_ledger_employee_in_scope(session, hr_scope, record.employee_number)
+    for record in records:
+        record.is_deleted = True
+    await session.commit()
+    return len(records)
+
+
 async def list_training_ledger_pages(
     hr_scope: HrAccessContext, service: TrainingLedgerPageService,
 ) -> list[dict[str, Any]]:

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ForbiddenException
 from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.employee_sync.variety_scope import row_visible
 from app.modules.hr.schemas.qa_assessments import (
     QaAssessmentCreateBody,
     QaScoreSaveBody,
@@ -186,7 +187,8 @@ async def save_qa_scores(
     score_emp_nos = [str(s.get("employee_number") or "").strip() for s in payload.scores]
     score_emp_nos = [no for no in score_emp_nos if no]
 
-    # 受限用户：一次查询校验所有工号的名单部门（防向其他部门人员插台账）
+    # 受限用户：一次查询校验所有工号的名单部门（防向其他部门人员插台账）；
+    # 授权带品种限定时再按行可见规则拦（与名单列表同一规则）
     if not hr_scope.is_unrestricted:
         if hr_scope.data_scope == "self_only":
             if any(no != hr_scope.employee_number for no in score_emp_nos):
@@ -196,18 +198,28 @@ async def save_qa_scores(
                 raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
             if score_emp_nos:
                 roster_rows = (await session.execute(
-                    text("SELECT employee_number, department, actual_department "
+                    text("SELECT employee_number, department, actual_department, "
+                         "variety, concurrent_variety "
                          "FROM hr.training_roster_profiles "
                          "WHERE employee_number = ANY(:nos) AND is_deleted = false"),
                     {"nos": score_emp_nos},
                 )).fetchall()
-                roster_map = {r[0]: (r[1], r[2]) for r in roster_rows}
+                roster_map = {r[0]: r for r in roster_rows}
                 for no in score_emp_nos:
-                    dept_row = roster_map.get(no)
-                    if dept_row is None:
+                    roster_row = roster_map.get(no)
+                    if roster_row is None:
                         raise HTTPException(400, f"工号 {no} 不在培训人员名单中，无法保存成绩")
-                    if not any(d and d in hr_scope.scoped_departments for d in dept_row):
-                        raise HTTPException(403, f"数据范围限制：工号 {no}（{dept_row[0]}）不在授权部门内")
+                    if not any(d and d in hr_scope.scoped_departments for d in roster_row[1:3]):
+                        raise HTTPException(403, f"数据范围限制：工号 {no}（{roster_row[1]}）不在授权部门内")
+                    if hr_scope.scoped_varieties and not row_visible(
+                        department=roster_row[1],
+                        actual_department=roster_row[2],
+                        variety=roster_row[3],
+                        concurrent_variety=roster_row[4],
+                        scoped_departments=hr_scope.scoped_departments,
+                        restrictions=hr_scope.scoped_varieties,
+                    ):
+                        raise HTTPException(403, f"数据范围限制：工号 {no} 不在授权品种关联的人员内")
 
     def _d(v: str | None) -> date | None:
         if not v:
@@ -395,6 +407,8 @@ async def random_qa_scores(
     """按优秀/合格比例随机赋分。
 
     优秀率+合格率由人员自行填写，余量自动为不合格（分数落在合格线以下）。
+    优秀档每人的总分恒严格大于合格档每人（12-14 用户要求，与导出材料
+    自动生成分共用一套口径，见 qa_auto_scores）。
     """
     import random as _random
     asmt = (await session.execute(
@@ -447,57 +461,47 @@ async def random_qa_scores(
 
     scores: list[dict[str, Any]] = []
     q_scores = [q.get("score", 10) if isinstance(q, dict) else 10 for q in questions]
-    total_q = len(q_scores)
     today = date.today()
 
+    # 随机选择错题直到分数落到目标区间（取分实现在 qa_auto_scores，导出自动生成分共用）；
+    # 题目分值较粗导致无组合落入区间时（如 4 题×25 分目标 [80,89]），
+    # 取距区间最近的兜底组合，避免目标合格的学员直接得满分（优秀）
+    from app.modules.hr.service.qa_auto_scores import pick_wrong_for_band
+
+    # 先逐人按档位随机取分，再统一施加「优秀 > 合格」约束
+    rng = _random.Random()
+    picks: list[dict[str, Any]] = []
     for i, name in enumerate(unique_names):
         is_excellent = i in excellent_set
         is_fail = pass_ratio is not None and i not in excellent_set and i not in pass_set
         # 目标区间：优秀 [el, 满分]，合格 [pl, el-1]，不合格 [0, pl-1]
         if is_fail:
-            min_target, max_target = 0, pl - 1
+            kind, min_target, max_target = "fail", 0, pl - 1
         elif is_excellent:
-            min_target, max_target = el, full_score_val
+            kind, min_target, max_target = "excellent", el, full_score_val
         else:
-            min_target, max_target = pl, el - 1
-        # 随机选择错题直到分数落到目标区间；
-        # 题目分值较粗导致无组合落入区间时（如 4 题×25 分目标 [80,89]），
-        # 取距区间最近的兜底组合，避免目标合格的学员直接得满分（优秀）
-        wrong: list[int] = []
-        deduction = 0
-        fallback_wrong: list[int] = []
-        fallback_deduction = 0
-        found_fallback = False
-        available = list(range(total_q))
-        _random.shuffle(available)
-        for qi in available:
-            potential = deduction + q_scores[qi]
-            score_after = full_score_val - potential
-            if score_after < min_target:
-                # 低于区间下限：第一次越界即「最接近区间」的兜底组合
-                if not found_fallback and score_after >= 0:
-                    fallback_wrong = wrong + [qi + 1]
-                    fallback_deduction = potential
-                    found_fallback = True
-                continue
-            deduction = potential
-            wrong.append(qi + 1)  # 1-indexed
-            if score_after <= max_target:
-                break
-        score = max(0, full_score_val - deduction)
-        if score > max_target and found_fallback:
-            # 无组合落入区间：比较「区间上方的最近分数」与「下方的最近分数」取更近者
-            dist_above = score - max_target
-            dist_below = min_target - (full_score_val - fallback_deduction)
-            if dist_below < dist_above:
-                wrong = fallback_wrong
-                deduction = fallback_deduction
-                score = max(0, full_score_val - deduction)
-        emp_no = name_to_no.get(name, "")
-        wrong.sort()
+            kind, min_target, max_target = "pass", pl, el - 1
+        wrong, deduction = pick_wrong_for_band(q_scores, min_target, max_target, rng, full=full_score_val)
+        picks.append({"name": name, "kind": kind, "wrong": wrong, "score": max(0, full_score_val - deduction)})
+
+    # 优秀档每人的总分必须严格大于合格档每人：合格档有人因分值粗兜底落到
+    # 优秀档最低分之上时，重新取分并强制压到合格线下方（不合格档维持原口径）
+    excellent_floor = min((p["score"] for p in picks if p["kind"] == "excellent"), default=None)
+    if excellent_floor is not None:
+        for p in picks:
+            if p["kind"] == "pass" and p["score"] >= excellent_floor:
+                wrong, deduction = pick_wrong_for_band(
+                    q_scores, pl, el - 1, rng, full=full_score_val, prefer_below=True,
+                )
+                p["wrong"], p["score"] = wrong, max(0, full_score_val - deduction)
+
+    for p in picks:
+        emp_no = name_to_no.get(p["name"], "")
+        wrong = sorted(p["wrong"])
+        score = p["score"]
         result_text = f"第{'、'.join(str(i) for i in wrong)}题错误" if wrong else "全对"
         scores.append({
-            "employee_name": name,
+            "employee_name": p["name"],
             "employee_number": emp_no,
             "wrong_questions": wrong,
             "total_score": score,

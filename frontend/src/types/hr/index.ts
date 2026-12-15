@@ -311,15 +311,6 @@ export interface TrainingCandidate {
 }
 
 /** 部门下的培训岗位及其培训大类（岗位培训关联表与 SOP 目录取并集） */
-export interface DepartmentTrainingPosition {
-  position_name: string
-  categories: {
-    training_category: string
-    trainer: string | null
-    training_method: string | null
-  }[]
-}
-
 export interface EmployeeResponse {
   code: number
   message: string
@@ -589,15 +580,6 @@ export interface TrainingLedgerListResponse {
 /** SOP 目录条目：某部门、某岗位需要培训的一份 SOP/文件，新员工入职培训的培训内容从这里取。
  *  position_name 为空 = GMP 文件目录 Word 文档解析出的条目，只挂在部门下。
  *  导入的岗位名多带部门前缀（如「提炼工程一部精制操作工」），组织架构岗位表里对不上 */
-export interface SopCatalogItem {
-  id: string
-  file_name: string
-  sop_number: string | null
-  category: string | null
-  department: string | null
-  position_name: string | null
-}
-
 // ─── SOP 培训文件登记表 / 二级表 ───
 
 export interface SopTrainingRecord {
@@ -634,18 +616,24 @@ export interface SopTrainingEntry {
   id: string
   record_id: string | null
   department: string
+  /** 场次名称（同部门多场/分批次培训时的标识；null=默认条目） */
+  session_name: string | null
   file_name: string | null
   file_no: string | null
   method: string | null
   trainer: string | null
   status: string
   complete_time: string | null
+  /** 转训日期（安排场次时按场填；生成材料/写台账默认取它，没填按当天） */
+  training_date: string | null
   /** 自定义分类，多选按「；」连接（对应创建人员工标签），展示用 splitSopEntryClassifications 拆 */
   classification: string | null
   personnel: SopTrainingPersonnel[]
   personnel_count: number
   generated_by: string | null
   generated_at: string | null
+  /** 最近一次写入培训台账的时间（null=还没写过） */
+  ledgers_written_at: string | null
   created_at: string
   updated_at: string
 }
@@ -663,11 +651,13 @@ export interface SopEvaluationStats {
   qualified_count: number
 }
 
-/** 生成材料弹窗的统计基数（materials-preview 接口返回） */
+/** 生成材料弹窗的统计基数（materials-preview 接口返回）：请假人数按培训名单的「员工状态」统计，
+ *  不占应到人数，写评估表「缺席原因」栏 */
 export interface SopMaterialsPreview {
   expected_count: number
   sick_leave: number
   maternity_leave: number
+  personal_leave: number
 }
 
 export interface SopPersonnelOption {
@@ -742,6 +732,10 @@ export interface AnnualTrainingPlan {
   year: number
   department: string
   status: string
+  /** 上传人用户 ID（上传/新建链路写入；存量老计划为空） */
+  created_by?: string | null
+  /** 上传人姓名（列表接口反查 identity.users 回填） */
+  uploader_name?: string | null
   created_at?: string
   updated_at?: string
 }

@@ -85,6 +85,7 @@ async def list_by_employee(
             if employee is None:
                 raise NotFoundException("员工档案", f"工号 {employee_number}")
             ctx.ensure_can_access_employee(employee)
+            await ctx.ensure_person_visible(db, employee.employee_number)
     if not contracts:
         employee = await repo.get_employee(db, employee_number)
     roster_row = (

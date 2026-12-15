@@ -3,11 +3,12 @@
 业务逻辑见 service/sop_training.py：登记表增删改查与导出、提交并飞书通知、
 二级表同步与材料生成、分类人员查询等均由 service 层实现。
 """
+from datetime import date
 from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -162,7 +163,32 @@ async def list_sop_entries(
     )
 
 
-@router.put("/sop-training-entries/{entry_id}", summary="编辑二级表（分类/人员/培训师/完成时间）")
+@router.put("/sop-training-records/{record_id}/entry-sessions", summary="分场次安排：一个部门的场次按「日期+标签」整批保存")
+async def sync_sop_entry_sessions(
+    record_id: UUID,
+    payload: dict[str, Any],
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """分场次安排弹窗一次保存：每行一个场次（日期 + 分类标签 → 保存时按标签快照该场人员）。
+    带 entry_id=改已有条目、不带=新建；列表里没有的已有条目仅「待生成」可删，已生成的
+    400 报出条目名。返回该部门刷新后的条目列表 + trainees_dropped。"""
+    data = await svc.sync_sop_entry_sessions(session, hr_scope, str(record_id), payload)
+    return success_response(data=data, message="分场次安排已保存")
+
+
+@router.delete("/sop-training-entries/{entry_id}", summary="删除场次（仅待生成且未写台账）")
+async def delete_sop_entry(
+    entry_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """删掉手工加的场次条目（软删）：只有「待生成且没写台账」的能删，删了会让已完成培训/台账记录失据。"""
+    await svc.delete_sop_entry(session, hr_scope, entry_id)
+    return success_response(message="已删除")
+
+
+@router.put("/sop-training-entries/{entry_id}", summary="编辑二级表（分类/人员/培训师/完成时间/场次名）")
 async def update_sop_entry(
     entry_id: UUID,
     payload: dict[str, Any],
@@ -171,6 +197,29 @@ async def update_sop_entry(
 ) -> JSONResponse:
     await svc.update_sop_entry(session, hr_scope, entry_id, payload)
     return success_response(message="已更新")
+
+
+@router.post("/sop-training-entries/{entry_id}/write-ledger", summary="二级表写入培训台账")
+async def write_sop_entry_ledgers(
+    entry_id: UUID,
+    payload: dict[str, Any] = Body(...),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """二级表条目逐人写培训台账：配了分类人员按人员写，没配按该部门培训名单在册参训
+    人员写（与生成材料同口径），同工号+同日期+同主题查重跳过。"""
+    raw = str((payload or {}).get("training_date") or "").strip()
+    if not raw:
+        raise HTTPException(422, "请先选择培训日期")
+    try:
+        training_date = date.fromisoformat(raw)
+    except ValueError:
+        raise HTTPException(422, "培训日期格式不正确") from None
+    result = await svc.write_ledgers_for_entry(session, hr_scope, entry_id, training_date)
+    message = f"已写入 {result['written']} 条台账记录"
+    if result["skipped"]:
+        message += f"，{result['skipped']} 条已存在跳过"
+    return success_response(data=result, message=message)
 
 
 @router.post("/sop-training-records/{record_id}/materials", summary="统筹总表一键生成全套培训材料")

@@ -62,4 +62,11 @@ export {
   sortTrainingDepartments,
   trainingDepartmentRank,
 } from './departmentOrder'
+export {
+  countLeave,
+  isAttendee,
+  isOnDuty,
+  NO_LEAVE,
+  type LeaveCounts,
+} from './trainingAttendees'
 export { randomStats } from './evaluationStats'

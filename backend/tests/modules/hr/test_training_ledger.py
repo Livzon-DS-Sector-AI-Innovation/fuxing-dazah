@@ -308,6 +308,76 @@ async def test_api_delete_training_ledger(client: AsyncClient) -> None:
     assert resp2.status_code == 404
 
 
+# ═══════════════════════════════════════════════════════════════
+# 批量删除
+# ═══════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_api_batch_delete_training_ledgers(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """批量删除：软删勾选记录（返回删除数、详情查不到），不存在/已删的 id 跳过。"""
+    first = await _make_training_ledger(db_session, training_subject="批量删甲")
+    second = await _make_training_ledger(db_session, training_subject="批量删乙")
+    ghost = uuid.uuid4()
+
+    resp = await client.post("/api/v1/hr/training-ledgers/batch-delete", json={
+        "ids": [str(first.id), str(second.id), str(ghost)],
+    })
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["deleted"] == 2
+
+    for record_id in (first.id, second.id):
+        detail = await client.get(f"/api/v1/hr/training-ledgers/{record_id}")
+        assert detail.status_code == 404
+
+    resp2 = await client.post("/api/v1/hr/training-ledgers/batch-delete", json={
+        "ids": [str(first.id)],
+    })
+    assert resp2.status_code == 200
+    assert resp2.json()["data"]["deleted"] == 0
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_restricted_out_of_scope_raises(db_session: AsyncSession) -> None:
+    """受限用户批量删除：任一越界整批 403，且范围内那条也不被删（全有全无）。"""
+    from app.core.exceptions import ForbiddenException
+    from app.modules.hr.deps import HrAccessContext
+    from app.modules.hr.models import TrainingRosterProfile
+    from app.modules.hr.service.training_ledgers import batch_delete_training_ledgers
+
+    class _U:
+        name = "测试员"
+        employee_no = "TEST001"
+
+    def _dept_scope() -> HrAccessContext:
+        return HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="department",
+            department="甲部门",
+            employee_number="TEST001",
+            scoped_departments=frozenset({"甲部门"}),
+        )
+
+    in_no, out_no = _rand("IN"), _rand("OUT")
+    db_session.add(TrainingRosterProfile(
+        employee_number=in_no, name="范围内", department="甲部门",
+        position="操作工", status="在职", work_status="在岗",
+    ))
+    db_session.add(TrainingRosterProfile(
+        employee_number=out_no, name="范围外", department="乙部门",
+        position="操作工", status="在职", work_status="在岗",
+    ))
+    await db_session.flush()
+    in_rec = await _make_training_ledger(db_session, employee_number=in_no)
+    out_rec = await _make_training_ledger(db_session, employee_number=out_no)
+
+    with pytest.raises(ForbiddenException):
+        await batch_delete_training_ledgers(db_session, _dept_scope(), [in_rec.id, out_rec.id])
+    # 全有全无：越界抛出前没有任何记录被软删
+    still_there = await TrainingLedgerService(db_session).get_record(in_rec.id)
+    assert still_there.id == in_rec.id
+
 @pytest.mark.asyncio
 async def test_list_scope_matches_actual_department(
     db_session: AsyncSession, test_user: object,

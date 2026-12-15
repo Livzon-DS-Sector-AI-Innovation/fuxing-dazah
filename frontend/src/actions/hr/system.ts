@@ -121,11 +121,12 @@ export async function fetchUserDeptAccess(params?: { page?: number; page_size?: 
   return fetchHrApi(`/hr/user-department-access?page=${page}&page_size=${pageSize}`, { errorMessage: '加载访问授权失败' })
 }
 
-// scopes = 可管理内容；不传或空数组 = 全部内容
+// scopes = 可管理内容（不传或空数组 = 全部内容）；varieties = 品种限定（不传或空数组 = 不限定）
 export async function createUserDeptAccess(data: {
   user_id: string
   department: string
   scopes?: string[]
+  varieties?: string[]
 }): Promise<DeptAccessResult<null>> {
   try {
     await fetchHrApi('/hr/user-department-access', {
@@ -140,19 +141,20 @@ export async function createUserDeptAccess(data: {
   }
 }
 
-export async function updateUserDeptAccessScopes(
+export async function updateUserDeptAccess(
   id: string,
   scopes: string[],
-): Promise<DeptAccessResult<{ id: string; scopes: string[] }>> {
+  varieties: string[],
+): Promise<DeptAccessResult<{ id: string; scopes: string[]; varieties: string[] }>> {
   try {
     const res = await fetchHrApi(`/hr/user-department-access/${id}`, {
       method: 'PUT',
-      body: JSON.stringify({ scopes }),
-      errorMessage: '保存可管理内容失败',
+      body: JSON.stringify({ scopes, varieties }),
+      errorMessage: '保存授权失败',
     })
     return { ok: true, data: res.data }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '保存可管理内容失败' }
+    return { ok: false, error: err instanceof Error ? err.message : '保存授权失败' }
   }
 }
 

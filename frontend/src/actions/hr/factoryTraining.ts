@@ -7,13 +7,13 @@ import type {
   FactoryCascadePreview,
   FactoryCascadeSendResult,
   FactoryCoverageResult,
+  FactoryDeptSessionsSyncInput,
   FactoryLevel1Exclusion,
   FactoryLevel1RosterResult,
-  FactoryLevel2Trainer,
 } from '@/types/hr/factoryTraining'
 import type { AssessmentQuestion } from '@/types/hr/assessmentQuestions'
 import type { SopEvaluationStats } from '@/types/hr'
-import { fetchHrApi, fetchHrDownload } from './_helpers'
+import { fetchHrApi, fetchHrDownload, type WriteResult, writeOp } from './_helpers'
 import { buildQueryString } from './_utils'
 
 // ─── 只读计算（培训通知页复用，hr:training:read） ───
@@ -327,24 +327,27 @@ export async function sendFactoryCascadeNotify(planId: string): Promise<FactoryC
 
 // ─── 二级转训记录 ───
 
-export async function updateFactoryDeptRecord(
+/** 登记弹窗的培训场次整批保存（日期 + 标签/全量选人）：返回整份批次详情 + trainees_dropped */
+export async function syncFactoryDeptSessions(
   batchId: string,
-  recordId: string,
-  data: {
-    /** 二级培训师（须已参加一级培训），传空数组=清除 */
-    trainers?: FactoryLevel2Trainer[]
-    trainer_employee_number?: string | null
-    trainer_name?: string | null
-    training_date?: string | null
-    trainees?: { employee_number: string; name: string }[]
-    status?: string
-  },
-): Promise<{ message: string; traineesDropped: number }> {
-  const res = await fetchHrApi<{ code: number; message: string; data: { trainees_dropped?: number } }>(
-    `/hr/factory-training/batches/${batchId}/records/${recordId}`,
-    { method: 'PUT', body: JSON.stringify(data), errorMessage: '更新二级转训记录失败' },
-  )
-  return { message: res.message, traineesDropped: res.data?.trainees_dropped ?? 0 }
+  data: FactoryDeptSessionsSyncInput,
+): Promise<WriteResult<{ detail: FactoryBatchDetail; traineesDropped: number }>> {
+  return writeOp('保存培训场次失败', async () => {
+    const res = await fetchHrApi<{
+      code: number
+      message: string
+      data: FactoryBatchDetail & { trainees_dropped?: number }
+    }>(
+      `/hr/factory-training/batches/${batchId}/dept-sessions`,
+      { method: 'PUT', body: JSON.stringify(data), errorMessage: '保存培训场次失败' },
+    )
+    const { trainees_dropped, ...detail } = res.data
+    return {
+      code: res.code,
+      message: res.message,
+      data: { detail, traineesDropped: trainees_dropped ?? 0 },
+    }
+  })
 }
 
 export async function writeFactoryRecordLedgers(
@@ -364,4 +367,28 @@ export async function writeFactoryRecordLedgers(
     written: res.data?.written ?? 0,
     skipped: res.data?.skipped ?? 0,
   }
+}
+
+export async function writeFactoryLevel1Ledgers(
+  batchId: string,
+): Promise<WriteResult<{ written: number; skipped: number; writtenAt: string | null }>> {
+  return writeOp('一级名单写入培训台账失败', async () => {
+    const res = await fetchHrApi<{
+      code: number
+      message: string
+      data: { written: number; skipped: number; level1_ledgers_written_at: string | null }
+    }>(`/hr/factory-training/batches/${batchId}/write-level1-ledger`, {
+      method: 'POST',
+      errorMessage: '一级名单写入培训台账失败',
+    })
+    return {
+      code: res.code,
+      message: res.message,
+      data: {
+        written: res.data?.written ?? 0,
+        skipped: res.data?.skipped ?? 0,
+        writtenAt: res.data?.level1_ledgers_written_at ?? null,
+      },
+    }
+  })
 }

@@ -194,8 +194,9 @@ class TestQaMaterials:
         trainee_rows = [row for row in rows if row and row[0] == member.name]
         assert len(trainee_rows) == 1
         result, assessed, total = trainee_rows[0][1:]
-        # 得分情况：写明错题或全对；这套题 2 题 × 10 分分值较粗，随机赋分收敛为全对满分 20
-        assert "题错误" in result or result == "全对，所有题目回答正确"
+        # 得分情况：写明错题或全对。只有 1 名受训人时按 12-14 口径必为优秀档
+        # （优秀占 70%，优秀档每人总分严格大于合格档），2 题全对 20 分
+        assert result == "全对，所有题目回答正确"
         assert assessed  # 考核日期跟着培训日期写出
         assert total.isdigit() and int(total) == 20
         assert "问答" in _docx_text(files["培训通知.docx"])

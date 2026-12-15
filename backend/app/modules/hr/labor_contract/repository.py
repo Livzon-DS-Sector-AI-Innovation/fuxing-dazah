@@ -107,6 +107,7 @@ async def list_ledger_page(
     keyword: str | None = None,
     expiring_within_days: int | None = None,
     employee_number: str | None = None,
+    visible_employee_numbers: frozenset[str] | None = None,
     offset: int = 0,
     limit: int = 20,
 ) -> tuple[int, list[LedgerRef]]:
@@ -115,6 +116,8 @@ async def list_ledger_page(
     员工档案只有第一次合同的起止日期，续签不会写回档案，所以只给没有任何未删除
     电子合同的员工补一条「员工档案合同期」虚拟行；有电子合同的员工不再出档案行。
     两个来源先各自套同样的筛选条件再 UNION ALL，总数、排序、分页都以合并后的行算。
+    visible_employee_numbers：品种限定可见工号集（None=不限，同 apply_list_scope 口径），
+    电子合同行和档案行都按它收窄。
     """
     if departments is not None and not departments:
         return 0, []
@@ -125,6 +128,13 @@ async def list_ledger_page(
     contract_conds = in_service_conds()
     if departments is not None:
         contract_conds.append(LaborContract.department.in_(departments))
+    if visible_employee_numbers is not None:
+        from app.modules.hr.employee_sync.variety_scope import number_visible_condition
+
+        # 品种限定：电子合同行、档案行两个来源都要按可见工号收窄
+        contract_conds.append(number_visible_condition(
+            LaborContract.employee_number, visible_employee_numbers,
+        ))
     if kw:
         contract_conds.append(or_(
             LaborContract.name.ilike(kw),
@@ -158,6 +168,10 @@ async def list_ledger_page(
     ]
     if departments is not None:
         roster_conds.append(Employee.department.in_(departments))
+    if visible_employee_numbers is not None:
+        roster_conds.append(number_visible_condition(
+            Employee.employee_number, visible_employee_numbers,
+        ))
     if kw:
         roster_conds.append(or_(
             Employee.name.ilike(kw),
