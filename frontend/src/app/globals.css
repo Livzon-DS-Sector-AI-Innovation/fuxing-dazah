@@ -214,7 +214,8 @@ body {
   padding: 6px 12px !important;
 }
 
-.ant-table-tbody > tr > td {
+/* 排除 antd 的列宽测量行：它靠内联 padding:0 保持零高，!important 会把它撑成空行 */
+.ant-table-tbody > tr:not(.ant-table-measure-row) > td {
   border-bottom: 1px solid #f0eeec;
   padding: 4px 12px !important;
   font-size: 13px;
@@ -232,7 +233,7 @@ body {
   font-size: 12px;
 }
 
-.ant-table-small .ant-table-tbody > tr > td {
+.ant-table-small .ant-table-tbody > tr:not(.ant-table-measure-row) > td {
   padding: 3px 8px !important;
   font-size: 12px;
 }

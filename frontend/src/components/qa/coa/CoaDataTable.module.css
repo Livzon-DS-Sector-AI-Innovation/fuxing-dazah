@@ -23,7 +23,7 @@
   line-height: 18px;
 }
 
-.table :global(.ant-table-small .ant-table-tbody > tr > td) {
+.table :global(.ant-table-small .ant-table-tbody > tr:not(.ant-table-measure-row) > td) {
   padding: 4px 10px !important;
   border-block-end: 1px solid var(--color-hairline-soft);
   font-size: 13px;

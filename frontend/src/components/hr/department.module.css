@@ -192,8 +192,8 @@
   white-space: nowrap;
 }
 
-.table :global(.ant-table-container) :global(.ant-table-tbody) > tr > td,
-.table :global(.ant-table-container) :global(.ant-table-tbody) > tr > th {
+.table :global(.ant-table-container) :global(.ant-table-tbody > tr:not(.ant-table-measure-row)) > td,
+.table :global(.ant-table-container) :global(.ant-table-tbody > tr:not(.ant-table-measure-row)) > th {
   padding: 11px 16px !important;
   background: transparent;
   border-bottom: 1px solid var(--color-hairline-soft);
@@ -498,7 +498,7 @@
   white-space: nowrap;
 }
 
-.memberTable :global(.ant-table-container) :global(.ant-table-tbody) > tr > td {
+.memberTable :global(.ant-table-container) :global(.ant-table-tbody > tr:not(.ant-table-measure-row)) > td {
   padding: 7px 12px !important;
   background: transparent;
   border-bottom: 1px solid var(--color-hairline-soft);
