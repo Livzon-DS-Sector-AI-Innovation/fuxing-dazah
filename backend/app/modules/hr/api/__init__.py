@@ -63,6 +63,9 @@ from app.modules.hr.labor_contract.archive_routes import (
 from app.modules.hr.labor_contract.departure_contract_routes import (
     router as departure_contract_router,
 )
+from app.modules.hr.labor_contract.renewal_routes import (
+    router as labor_contract_renewal_router,
+)
 from app.modules.hr.labor_contract.routes import router as labor_contract_router
 from app.modules.hr.offboarding.ledger.routes import router as departure_ledger_router
 from app.modules.hr.offboarding.routes import router as offboarding_router
@@ -83,6 +86,9 @@ router.include_router(job_requirement_router)
 router.include_router(recruitment_position_info_router)
 router.include_router(employee_info_collection_router)
 router.include_router(employee_certificate_router)
+# 续签的两段路径（/labor-contracts/renewals、/terminations）要排在主 router 前面，
+# 否则会被 /labor-contracts/{contract_id} 的 UUID 参数先接走
+router.include_router(labor_contract_renewal_router)
 router.include_router(labor_contract_router)
 router.include_router(labor_contract_archive_router)
 router.include_router(departure_contract_router)

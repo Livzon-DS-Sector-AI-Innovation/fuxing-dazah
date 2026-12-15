@@ -2,8 +2,9 @@
 
 合同是电子档案：落库的起止日期一律以合同实际日期为准，期限只是这些日期的归纳标签；
 公司期限规则（第 1 次 3 年、第 2 次 6 年、第 3 次起无固定期限）只用来给新签合同的
-表单带出缺省值。职责边界：路由只收参；repository 只读写；本层负责业务规则与跨表校验。
-SQLAlchemy async 铁律：INSERT flush 返回即可；UPDATE 后 flush 再按主键重查。
+表单带出缺省值。续签的过程（发起 → 负责人确认 → 通知签约）在 renewal.py，这里只在
+合同落库后顺手给它收尾。职责边界：路由只收参；repository 只读写；本层负责业务规则与
+跨表校验。SQLAlchemy async 铁律：INSERT flush 返回即可；UPDATE 后 flush 再按主键重查。
 """
 
 import logging
@@ -13,7 +14,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, DuplicateException, NotFoundException
-from app.modules.hr.labor_contract import archive_service, seq_inference
+from app.modules.hr.labor_contract import archive_service, renewal, seq_inference
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import LaborContract
 
@@ -198,6 +199,8 @@ async def create_contract(
     await db.flush()
     logger.info("录入劳动合同: %s 第%d次 %s~%s",
                 employee_number, seq_no, start_date, contract.end_date)
+    # 续签后录入的新合同：把这位员工还在走的续签记录收尾
+    await renewal.complete_if_extended(db, contract)
     return contract
 
 
@@ -234,6 +237,8 @@ async def update_contract(
     await db.flush()
     if renamed:
         await archive_service.rename_versions(db, contract)
+    # 有人把到期日直接改晚而没另录一份：续签同样算办完
+    await renewal.complete_if_extended(db, contract)
     return await get_or_404(db, contract.id)
 
 

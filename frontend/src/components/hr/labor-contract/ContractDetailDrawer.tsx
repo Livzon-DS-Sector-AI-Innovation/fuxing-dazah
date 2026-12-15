@@ -2,8 +2,8 @@
 
 // 合同详情抽屉：① 合同信息（签订次数、期限、起止日期）→ ② 扫描件（历次归档 / 上传替换 / 原件调阅留痕）
 // → ③ 这位员工的历次合同。
-// 合同没有流转状态（续签在飞书审批里办）：这里能做的是改正档案信息、删除录错的合同、上传扫描件。
-// 劳动合同档案页与离职合同台账共用。
+// 合同行本身不做流转：这里能做的是改正档案信息、删除录错的合同、上传扫描件；「合同状态」只读展示，
+// 发起续签、终止、撤销都在台账的「操作」列。劳动合同档案页与离职合同台账共用。
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { App, Button, Drawer, Spin, Table } from 'antd'
@@ -16,6 +16,7 @@ import ContractFormModal from './ContractFormModal'
 import ContractArchivePanel from './ContractArchivePanel'
 import { confirmAsync } from './confirm'
 import { ArchiveStatusTag, ToneTag } from './ContractCells'
+import { ContractStatusBadge } from './ContractStatusBadge'
 import styles from './laborContract.module.css'
 
 interface Props {
@@ -89,6 +90,10 @@ export default function ContractDetailDrawer({ contractId, canManage, onClose, o
       ),
     },
     { key: 'sign', label: '签订日', value: c.sign_date || '—' },
+    // 合同状态只在每人最新的一份上有、且只下发给 HR：没有就不显示这一行
+    ...(c.contract_status
+      ? [{ key: 'status', label: '合同状态', value: <ContractStatusBadge row={c} note /> }]
+      : []),
     ...(c.position ? [{ key: 'position', label: '岗位', value: c.position }] : []),
     { key: 'origin', label: '来源', value: c.origin_label || '离职台账建档' },
     ...(c.remark ? [{ key: 'remark', label: '备注', value: c.remark, wide: true }] : []),

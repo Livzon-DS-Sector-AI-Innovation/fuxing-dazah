@@ -13,8 +13,15 @@ export {
 } from './offboardingFlow'
 export {
   contractExpiryNote,
+  daysUntilEnd,
   EXPIRING_SOON_DAYS,
+  inRenewActionWindow,
+  RENEW_ACTION_DAYS,
+  renewalActions,
+  renewalProgress,
   type ExpiryNote,
+  type RenewalActions,
+  type RenewalProgress,
 } from './contractFlow'
 export {
   CERTIFICATE_EXPIRING_SOON_DAYS,

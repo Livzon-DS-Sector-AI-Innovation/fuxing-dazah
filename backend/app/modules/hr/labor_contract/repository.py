@@ -6,7 +6,9 @@ from uuid import UUID
 
 from sqlalchemy import (
     ColumnElement,
+    ScalarSelect,
     Uuid,
+    case,
     cast,
     exists,
     func,
@@ -17,8 +19,13 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
-from app.modules.hr.labor_contract.models import ContractArchiveVersion, LaborContract
+from app.modules.hr.labor_contract.models import (
+    ContractArchiveVersion,
+    ContractRenewal,
+    LaborContract,
+)
 from app.modules.hr.models import DepartureRecord, Employee
 
 
@@ -69,6 +76,44 @@ def latest_of_employee_expr() -> ColumnElement[bool]:
     )
 
 
+# ─── 合同状态（每人最新一份合同的现算结果，不落库）───
+
+
+def active_renewal_status_expr(
+    employee_number: InstrumentedAttribute[str] | ColumnElement[str],
+) -> ScalarSelect[str]:
+    """这位员工未结束的续签记录的状态（至多一条，唯一索引保证）；没有为 NULL。"""
+    return (
+        select(ContractRenewal.status)
+        .where(
+            ContractRenewal.employee_number == employee_number,
+            ContractRenewal.is_deleted.is_(False),
+            ContractRenewal.status.in_(ContractRenewal.OPEN_STATUSES),
+        )
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+def contract_status_expr(
+    employee_number: InstrumentedAttribute[str] | ColumnElement[str],
+    end_date: InstrumentedAttribute[date | None] | ColumnElement[date | None],
+    *,
+    today: date,
+) -> ColumnElement[str]:
+    """合同状态，从上到下命中即止：续签中 > 终止 > 未续签（已过到期日）> 正常（含无固定期限）。
+
+    台账的显示、状态筛选和详情都只用这一份表达式，「筛出来的」和「显示的」不会不一致。
+    """
+    renewal_status = active_renewal_status_expr(employee_number)
+    return case(
+        (renewal_status.in_(ContractRenewal.RENEWING_STATUSES), LaborContract.STATUS_RENEWING),
+        (renewal_status.in_(ContractRenewal.ENDING_STATUSES), LaborContract.STATUS_TERMINATED),
+        (end_date < today, LaborContract.STATUS_UNRENEWED),
+        else_=LaborContract.STATUS_NORMAL,
+    )
+
+
 async def get(db: AsyncSession, contract_id: UUID) -> LaborContract | None:
     return (await db.execute(
         select(LaborContract).where(
@@ -98,6 +143,8 @@ class LedgerRef:
     source: str
     id: UUID | None
     employee_number: str
+    #: 这位员工的合同状态（contract_status_expr 的结果）；历史合同行上的值没有意义，不外露
+    contract_status: str
 
 
 async def list_ledger_page(
@@ -106,6 +153,7 @@ async def list_ledger_page(
     departments: frozenset[str] | None = None,
     keyword: str | None = None,
     expiring_within_days: int | None = None,
+    contract_status: str | None = None,
     employee_number: str | None = None,
     visible_employee_numbers: frozenset[str] | None = None,
     offset: int = 0,
@@ -118,6 +166,8 @@ async def list_ledger_page(
     两个来源先各自套同样的筛选条件再 UNION ALL，总数、排序、分页都以合并后的行算。
     visible_employee_numbers：品种限定可见工号集（None=不限，同 apply_list_scope 口径），
     电子合同行和档案行都按它收窄。
+    contract_status：按合同状态筛选（正常 / 续签中 / 未续签 / 终止）。状态是每位员工的，
+    所以只出每人最新的一份（与到期筛选同理）。
     """
     if departments is not None and not departments:
         return 0, []
@@ -149,12 +199,21 @@ async def list_ledger_page(
             LaborContract.end_date <= deadline,
             latest_of_employee_expr(),
         ])
+    contract_status_col = contract_status_expr(
+        LaborContract.employee_number, LaborContract.end_date, today=today,
+    )
+    if contract_status is not None:
+        contract_conds.extend([
+            contract_status_col == contract_status,
+            latest_of_employee_expr(),
+        ])
     contract_branch = select(
         literal(LaborContract.SOURCE_CONTRACT).label("source"),
         LaborContract.id.label("id"),
         LaborContract.employee_number.label("employee_number"),
         LaborContract.end_date.label("end_date"),
         LaborContract.seq_no.label("seq_no"),
+        contract_status_col.label("contract_status"),
     ).where(*contract_conds)
 
     roster_conds: list[ColumnElement[bool]] = [
@@ -184,12 +243,18 @@ async def list_ledger_page(
             Employee.contract_end_date >= today,
             Employee.contract_end_date <= deadline,
         ])
+    roster_status_col = contract_status_expr(
+        Employee.employee_number, Employee.contract_end_date, today=today,
+    )
+    if contract_status is not None:
+        roster_conds.append(roster_status_col == contract_status)
     roster_branch = select(
         literal(LaborContract.SOURCE_EMPLOYEE_ARCHIVE).label("source"),
         cast(null(), Uuid).label("id"),
         Employee.employee_number.label("employee_number"),
         Employee.contract_end_date.label("end_date"),
         literal(0).label("seq_no"),
+        roster_status_col.label("contract_status"),
     ).where(*roster_conds)
 
     ledger = contract_branch.union_all(roster_branch).subquery()
@@ -205,9 +270,18 @@ async def list_ledger_page(
         select(ledger).order_by(*ordering).offset(offset).limit(limit)
     )).all()
     return int(total), [
-        LedgerRef(source=row.source, id=row.id, employee_number=row.employee_number)
+        LedgerRef(
+            source=row.source, id=row.id, employee_number=row.employee_number,
+            contract_status=row.contract_status,
+        )
         for row in rows
     ]
+
+
+async def ledger_status_of(db: AsyncSession, employee_number: str) -> str | None:
+    """这位员工在职台账首行（最新一份合同或员工档案合同期）的合同状态；不在在职台账里为 None。"""
+    _, refs = await list_ledger_page(db, employee_number=employee_number, limit=1)
+    return refs[0].contract_status if refs else None
 
 
 async def list_by_ids(db: AsyncSession, contract_ids: list[UUID]) -> list[LaborContract]:
@@ -400,6 +474,46 @@ async def map_contracts_for_numbers(
     for contract in rows:
         result.setdefault(contract.employee_number, []).append(contract)
     return result
+
+
+# ─── 续签记录 ───
+
+
+async def get_renewal(
+    db: AsyncSession, renewal_id: UUID, *, for_update: bool = False,
+) -> ContractRenewal | None:
+    stmt = select(ContractRenewal).where(
+        ContractRenewal.id == renewal_id,
+        ContractRenewal.is_deleted.is_(False),
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def map_open_renewals(
+    db: AsyncSession, employee_numbers: list[str], *, for_update: bool = False,
+) -> dict[str, ContractRenewal]:
+    """一批工号各自未结束的续签记录，返回 {工号: 记录}；没有的不在结果里（每人至多一条）。"""
+    if not employee_numbers:
+        return {}
+    stmt = select(ContractRenewal).where(
+        ContractRenewal.employee_number.in_(employee_numbers),
+        ContractRenewal.is_deleted.is_(False),
+        ContractRenewal.status.in_(ContractRenewal.OPEN_STATUSES),
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    rows = (await db.execute(stmt)).scalars().all()
+    return {r.employee_number: r for r in rows}
+
+
+async def open_renewal_for_employee(
+    db: AsyncSession, employee_number: str, *, for_update: bool = False,
+) -> ContractRenewal | None:
+    return (
+        await map_open_renewals(db, [employee_number], for_update=for_update)
+    ).get(employee_number)
 
 
 # ─── 扫描件版本 ───

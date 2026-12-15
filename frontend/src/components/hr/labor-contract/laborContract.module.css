@@ -39,6 +39,42 @@
   box-shadow: inset 0 0 0 1px var(--color-hairline);
 }
 
+/* ===== 合同状态徽标 =====
+   按 DESIGN.md 的 badge-tag：caption-bold（13px / 600）、rounded.sm、2px 8px 内边距，浅色底配压深一档的字色。
+   颜色口径同上：正常是常态用中性色，续签中是进行中，未续签要人处理，终止是已了结（只描边不填底）。 */
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--rounded-sm);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.statusNormal {
+  color: var(--color-slate);
+  background: var(--color-tint-gray);
+}
+
+.statusRenewing {
+  color: var(--color-primary-deep);
+  background: var(--color-tint-lavender);
+}
+
+.statusUnrenewed {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.statusTerminated {
+  color: var(--color-steel);
+  background: var(--color-canvas);
+  box-shadow: inset 0 0 0 1px var(--color-hairline-strong);
+}
+
 /* ===== 筛选工具行 ===== */
 
 .toolbar {
@@ -229,6 +265,14 @@
   height: auto;
   padding: 0;
   font-weight: 500;
+}
+
+/* 「操作」列：DESIGN.md 的 button-link（link-blue、body-sm-medium），相邻操作之间留 12px */
+.rowLinks {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
 }
 
 /* 表头吸顶：吸顶的表头要能离开表格自己的盒子，全局的 overflow: hidden 得放开，
