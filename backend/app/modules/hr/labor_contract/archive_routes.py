@@ -88,10 +88,11 @@ async def list_by_employee(
             await ctx.ensure_person_visible(db, employee.employee_number)
     if not contracts:
         employee = await repo.get_employee(db, employee_number)
+    # 兜底的档案行与台账同一口径：登记了合同期（含无固定期限）且未离职
     roster_row = (
         _employee_archive_dict(employee)
         if employee is not None
-        and employee.contract_end_date is not None
+        and repo.has_roster_contract_period(employee)
         and not await repo.is_departed(db, employee_number)
         else None
     )

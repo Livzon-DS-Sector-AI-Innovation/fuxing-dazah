@@ -13,6 +13,7 @@ import_module("app.platform.audit.models")
 import_module("app.platform.feedback.models")
 import_module("app.platform.identity.models")
 import_module("app.platform.permission.models")
+import_module("app.platform.signature.models")
 for module in BUSINESS_MODULES:
     if module.db_schema is None:
         continue  # 无数据库表的模块（如 toolbox）
