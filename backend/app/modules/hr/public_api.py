@@ -119,6 +119,28 @@ async def list_employees(
     return briefs
 
 
+async def get_active_employee(
+    db: AsyncSession, employee_number: str
+) -> HrEmployeeBrief | None:
+    """按工号取一名在职员工（safety 工人端登录校验用）；找不到或不在职返回 None。
+
+    精确匹配，不扫全表；工号先做去空白归一。
+    """
+    wanted = (employee_number or "").strip()
+    if not wanted:
+        return None
+    row = (
+        await db.execute(
+            select(Employee).where(
+                Employee.employee_number == wanted,
+                Employee.is_deleted.is_(False),
+                Employee.status.in_(ACTIVE_STATUSES),
+            )
+        )
+    ).scalar_one_or_none()
+    return _employee_brief(row) if row is not None else None
+
+
 async def get_employee_personal_info(
     db: AsyncSession,
     employee_numbers: Sequence[str],

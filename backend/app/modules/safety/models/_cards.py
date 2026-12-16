@@ -43,8 +43,10 @@ class CardDelivery(BaseModel):
         {"schema": "safety"},
     )
 
-    archive_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), nullable=False, comment="档案 id（training_archives.id，不建外键）"
+    archive_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+        comment="档案 id（training_archives.id，不建外键；与档案无关的卡为空）",
     )
     card_type: Mapped[str] = mapped_column(String(32), nullable=False, comment="卡片类型")
     level_code: Mapped[str | None] = mapped_column(

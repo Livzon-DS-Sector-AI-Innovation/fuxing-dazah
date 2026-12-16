@@ -1,11 +1,14 @@
 'use client'
 
-import { App } from 'antd'
+import { useEffect } from 'react'
+import { App, Grid } from 'antd'
 import { TopNav } from "./TopNav"
 import { Sidebar } from "./Sidebar"
 import { usePermission } from '@/hooks/usePermission'
 import { useSidebarStore } from '@/stores/sidebar'
 import styles from './LayoutChrome.module.css'
+
+const { useBreakpoint } = Grid
 
 interface AppShellProps {
   children: React.ReactNode
@@ -16,6 +19,11 @@ export function AppShell({ children }: AppShellProps) {
   // 后续页面中的 usePermission() 调用直接从 store 读取缓存结果。
   usePermission()
   const collapsed = useSidebarStore((s) => s.collapsed)
+  const setCollapsed = useSidebarStore((s) => s.setCollapsed)
+  const screens = useBreakpoint()
+  useEffect(() => {
+    if (screens.md === false) setCollapsed(true) // 窄屏自动收起侧栏（桌面行为不变）
+  }, [screens.md, setCollapsed])
 
   return (
     <div className="relative h-screen flex flex-col overflow-hidden">

@@ -69,12 +69,17 @@ def _retry_in_place(delivery: CardDelivery) -> None:
 
 async def _send_another_copy(db: AsyncSession, delivery: CardDelivery) -> None:
     """已经发出去的卡：原样再发一张；重发过几次就跟在去重键后面，各发各的。"""
-    siblings = [
-        card
-        for card in await repository.list_card_deliveries(db, delivery.archive_id)
-        if (card.card_type, card.level_code, card.audience)
-        == (delivery.card_type, delivery.level_code, delivery.audience)
-    ]
+    siblings: list[CardDelivery] = (
+        [
+            card
+            for card in await repository.list_card_deliveries(db, delivery.archive_id)
+            if (card.card_type, card.level_code, card.audience)
+            == (delivery.card_type, delivery.level_code, delivery.audience)
+        ]
+        # 与档案无关的卡（learn_task）没有「同档案兄弟卡」的概念，直接按原键重发
+        if delivery.archive_id is not None
+        else []
+    )
     await enqueue_card(
         db,
         archive_id=delivery.archive_id,

@@ -15,10 +15,16 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.exceptions import NotFoundException
+from app.core.exceptions import AppException, NotFoundException
 from app.core.response import paginated_response, success_response
-from app.modules.safety.models import LearnCourse
+from app.modules.safety.constants import COURSE_PUBLISHED
+from app.modules.safety.models import LearnAssignment, LearnCourse
 from app.modules.safety.schemas import (
+    AssignmentCreateIn,
+    AssignmentCreateOut,
+    AssignmentDeadlineIn,
+    AssignmentDetailOut,
+    AssignmentOut,
     CourseCreateIn,
     CourseOut,
     CourseUpdateIn,
@@ -29,13 +35,16 @@ from app.modules.safety.schemas import (
     LessonUpdateIn,
 )
 from app.modules.safety.service import (
+    learn_assignments,
     learn_courses,
     learn_media_process,
     learn_media_upload,
+    learn_sessions,
     learn_stream,
 )
 from app.modules.safety.service.change_log import Operator
 from app.modules.safety.service.config import load_settings
+from app.modules.safety.service.learn_courses import CourseLessonStats
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_permission
 
@@ -187,13 +196,14 @@ async def stream_cover(
 # ── 课程与小节 ──
 
 
-def _course_out(course: LearnCourse, stats: dict[str, object]) -> CourseOut:
+def _course_out(course: LearnCourse, stats: CourseLessonStats | None) -> CourseOut:
     """课程行＋聚合（小节数、总时长、各状态小节数）。"""
+    bucket = stats or CourseLessonStats()
     data = CourseOut.model_validate(course).model_dump(mode="json")
     data.update(
-        lesson_count=int(stats.get("lesson_count", 0)),
-        total_duration_seconds=stats.get("total_duration_seconds"),
-        lesson_status_counts=stats.get("lesson_status_counts", {}),
+        lesson_count=bucket.lesson_count,
+        total_duration_seconds=bucket.total_duration_seconds,
+        lesson_status_counts=bucket.lesson_status_counts,
     )
     return CourseOut.model_validate(data)
 
@@ -212,9 +222,14 @@ async def list_courses(
         db, level=level, status=status_, keyword=keyword, page=page, page_size=page_size
     )
     stats = await learn_courses.course_lesson_stats(db, [course.id for course in courses])
+    assignment_counts = await learn_sessions.worker_assignment_counts(db, [course.id for course in courses])
     return paginated_response(
         data=[
-            _course_out(course, stats.get(course.id, {})).model_dump(mode="json")
+            _course_out(course, stats.get(course.id)).model_dump(mode="json")
+            | {
+                "assigned_count": assignment_counts.get(course.id, {}).get("assigned", 0),
+                "assignment_completed_count": assignment_counts.get(course.id, {}).get("completed", 0),
+            }
             for course in courses
         ],
         page=page,
@@ -305,7 +320,13 @@ async def update_lesson(
     user: ManageLearn, db: DbSession, lesson_id: uuid.UUID, payload: LessonUpdateIn
 ) -> JSONResponse:
     lesson = await learn_courses.update_lesson(db, lesson_id, payload, operator=Operator.from_user(user))
-    return success_response(data=LessonOut.model_validate(lesson).model_dump(mode="json"))
+    data = LessonOut.model_validate(lesson).model_dump(mode="json")
+    if lesson.media_id is not None:
+        media_map = await learn_courses.fetch_media_map(db, [lesson.media_id])
+        if lesson.media_id in media_map:
+            data["media_status"] = media_map[lesson.media_id].status
+            data["media_filename"] = media_map[lesson.media_id].original_filename
+    return success_response(data=data)
 
 
 @router.delete("/lessons/{lesson_id}", summary="删除小节（直接生效；媒体释放）")
@@ -314,3 +335,135 @@ async def delete_lesson(
 ) -> JSONResponse:
     await learn_courses.delete_lesson(db, lesson_id, operator=Operator.from_user(user))
     return success_response(data=None, message="已删除")
+
+
+# ── 学习任务（L2 指派）──
+
+
+def _assignment_out(
+    assignment: LearnAssignment, *, studied_seconds: int = 0, card_status: str | None = None
+) -> AssignmentOut:
+    data = AssignmentOut.model_validate(assignment).model_dump(mode="json")
+    data["studied_seconds"] = studied_seconds
+    data["card_status"] = card_status
+    return AssignmentOut.model_validate(data)
+
+
+@router.post("/assignments", summary="批量指派学习任务（一门课＋若干工号／部门；重复指派跳过未完成的人）")
+async def create_assignments(
+    user: ManageLearn, db: DbSession, payload: AssignmentCreateIn
+) -> JSONResponse:
+    course = await learn_courses.get_course(db, payload.course_id)
+    if course is None:
+        raise NotFoundException("课程", str(payload.course_id))
+    if course.status != COURSE_PUBLISHED:
+        raise AppException(status_code=422, message="只有已发布的课程能指派学习")
+    outcome = await learn_assignments.assign_course(
+        db,
+        course=course,
+        employee_nos=payload.employee_nos,
+        departments=payload.departments,
+        deadline_at=payload.deadline_at,
+        operator=Operator.from_user(user),
+    )
+    await db.commit()
+    return success_response(
+        data=AssignmentCreateOut(
+            created=len(outcome.created),
+            skipped=outcome.skipped,
+            no_account=outcome.no_account,
+        ).model_dump(mode="json"),
+        message=outcome.as_summary(),
+    )
+
+
+@router.get("/assignments", summary="任务列表（课程/状态/关键字筛选；带有效时长与发卡状态）")
+async def list_assignments(
+    _user: ReadLearn,
+    db: DbSession,
+    course_id: uuid.UUID | None = Query(default=None),
+    status_: str | None = Query(default=None, alias="status"),
+    keyword: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=200),
+) -> JSONResponse:
+    assignments, total = await learn_assignments.list_assignments(
+        db, course_id=course_id, status=status_, keyword=keyword, page=page, page_size=page_size
+    )
+    studied = await learn_assignments.studied_seconds_by_assignment(
+        db, [assignment.id for assignment in assignments]
+    )
+    cards = await learn_assignments.card_status_by_assignment(
+        db, [assignment.id for assignment in assignments]
+    )
+    return paginated_response(
+        data=[
+            _assignment_out(
+                assignment,
+                studied_seconds=studied.get(assignment.id, 0),
+                card_status=cards.get(assignment.id),
+            ).model_dump(mode="json")
+            for assignment in assignments
+        ],
+        page=page,
+        page_size=page_size,
+        total=total,
+    )
+
+
+@router.get("/assignments/{assignment_id}", summary="任务详情（每个小节的进度＋发卡状态）")
+async def get_assignment(
+    _user: ReadLearn, db: DbSession, assignment_id: uuid.UUID
+) -> JSONResponse:
+    detail = await learn_assignments.assignment_detail(db, assignment_id)
+    if detail is None:
+        raise NotFoundException("学习任务", str(assignment_id))
+    return success_response(data=AssignmentDetailOut.model_validate(detail).model_dump(mode="json"))
+
+
+@router.put("/assignments/{assignment_id}/deadline", summary="改任务的截止时间（传 null 取消限制）")
+async def update_assignment_deadline(
+    user: ManageLearn, db: DbSession, assignment_id: uuid.UUID, payload: AssignmentDeadlineIn
+) -> JSONResponse:
+    assignment = await learn_assignments.set_deadline(
+        db, assignment_id, payload.deadline_at, operator=Operator.from_user(user)
+    )
+    await db.commit()
+    return success_response(
+        data=_assignment_out(assignment).model_dump(mode="json"), message="截止时间已更新"
+    )
+
+
+@router.post("/assignments/{assignment_id}/recall", summary="撤回任务（作废；进行中的会话结束；学习记录保留）")
+async def recall_assignment(
+    user: ManageLearn, db: DbSession, assignment_id: uuid.UUID
+) -> JSONResponse:
+    assignment = await learn_assignments.recall_assignment(
+        db, assignment_id, operator=Operator.from_user(user)
+    )
+    await db.commit()
+    return success_response(
+        data=_assignment_out(assignment).model_dump(mode="json"), message="已撤回"
+    )
+
+
+@router.post("/assignments/{assignment_id}/reset", summary="重置任务（进度清零回到未开始；学习记录保留）")
+async def reset_assignment(
+    user: ManageLearn, db: DbSession, assignment_id: uuid.UUID
+) -> JSONResponse:
+    await learn_assignments.reset_assignment(db, assignment_id, operator=Operator.from_user(user))
+    await db.commit()
+    return success_response(data=None, message="已重置")
+
+
+@router.post("/assignments/{assignment_id}/resend-card", summary="重发学习任务卡（去重键版次 +1）")
+async def resend_assignment_card(
+    user: ManageLearn, db: DbSession, assignment_id: uuid.UUID
+) -> JSONResponse:
+    assignment = await learn_assignments.resend_card(
+        db, assignment_id, operator=Operator.from_user(user)
+    )
+    await db.commit()
+    return success_response(
+        data=_assignment_out(assignment).model_dump(mode="json"), message="已重发任务卡"
+    )

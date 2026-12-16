@@ -559,14 +559,18 @@ def _queue_time(db: AsyncSession) -> datetime:
 async def add_card_delivery(
     db: AsyncSession,
     *,
-    archive_id: uuid.UUID,
+    archive_id: uuid.UUID | None,
     card_type: str,
     audience: str,
     dedupe_key: str,
     level_code: str | None = None,
     payload: dict[str, Any] | None = None,
+    recipient_feishu_user_id: str | None = None,
 ) -> CardDelivery:
-    """往出口表插一行「待发」的卡并 flush；同一个去重键已有行时由唯一索引拒绝（调用方处理）。"""
+    """往出口表插一行「待发」的卡并 flush；同一个去重键已有行时由唯一索引拒绝（调用方处理）。
+
+    与档案无关的卡（learn_task）在入队时就落收件人；其余卡型发送时再解析。
+    """
     row = CardDelivery(
         archive_id=archive_id,
         card_type=card_type,
@@ -574,6 +578,7 @@ async def add_card_delivery(
         audience=audience,
         dedupe_key=dedupe_key,
         payload=payload,
+        recipient_feishu_user_id=recipient_feishu_user_id,
         status=DELIVERY_PENDING,
         created_at=_queue_time(db),
     )

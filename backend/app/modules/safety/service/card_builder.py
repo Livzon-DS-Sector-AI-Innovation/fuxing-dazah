@@ -6,12 +6,14 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from app.core.config import get_settings
 from app.core.time import APP_TZ
 from app.modules.safety.constants import (
     AUDIENCE_ACCOUNT_FIELDS,
     CARD_CORRECTION,
     CARD_EXAM_INVITE,
     CARD_EXAM_RESULT,
+    CARD_LEARN_TASK,
     CARD_NAMES,
     CARD_NOTICE,
     CARD_RESULT,
@@ -30,6 +32,7 @@ from app.modules.safety.feishu.cards import (
     correction_card,
     exam_invite_card,
     exam_result_card,
+    learn_task_card,
     notice_card,
     record_deep_link,
     result_card,
@@ -303,11 +306,18 @@ def card_for_row(
 
 def build_card(
     delivery: CardDelivery,
-    archive: TrainingArchive,
+    archive: TrainingArchive | None,
     levels: list[TrainingLevelProgress],
     settings: SafetySettings,
 ) -> dict[str, Any]:
-    """按出口行与档案当下的状态生成卡片；生成不了抛 FeishuError（不外呼，记一次失败）。"""
+    """按出口行与档案当下的状态生成卡片；生成不了抛 FeishuError（不外呼，记一次失败）。
+
+    学习任务卡（L2）与档案无关，archive 为 None；其余卡型没有档案发不了。
+    """
+    if delivery.card_type == CARD_LEARN_TASK:
+        return learn_task_card_for(delivery, settings)
+    if archive is None:
+        raise FeishuError(SEND_ACTION, None, "这张卡需要档案，但出口行没有档案 id")
     if delivery.card_type == CARD_WELCOME:
         return welcome_card_for(archive, settings)
     if delivery.card_type in LEVEL_CARDS:
@@ -330,6 +340,30 @@ def build_card(
     if delivery.card_type == CARD_WORK_CERT:
         return work_cert_card_for(delivery, archive, settings, levels)
     raise FeishuError(SEND_ACTION, None, f"不认识的卡片类型：{delivery.card_type}")
+
+
+def learn_task_card_for(delivery: CardDelivery, settings: SafetySettings) -> dict[str, Any]:
+    """学习任务卡（L2）：参数在指派时快照进卡片参数；纯链接卡，无回调动作。"""
+    payload = delivery.payload or {}
+    course_title = str(payload.get("course_title") or "")
+    assignment_id = str(payload.get("assignment_id") or "")
+    if not course_title or not assignment_id:
+        raise FeishuError(SEND_ACTION, None, "学习任务卡缺少任务参数，发不出去")
+    lines: list[str] = []
+    level_label = str(payload.get("level_label") or "")
+    if level_label:
+        required = "必修" if payload.get("is_required") else "选修"
+        lines.append(f"**级次**：{level_label} · {required}")
+    deadline = str(payload.get("deadline") or "")
+    if deadline:
+        lines.append(f"**截止**：{deadline}")
+    return learn_task_card(
+        title=f"学习任务：{course_title}",
+        lines=lines,
+        button_text="开始学习",
+        # 平台前端地址在平台设置上（SafetySettings 没有这一项）
+        url=f"{get_settings().FRONTEND_URL}/learn/assignments/{assignment_id}",
+    )
 
 
 # ── 签字卡（M4）──

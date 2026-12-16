@@ -107,13 +107,6 @@ export async function fetchLearnMedia(id: string): Promise<LearnMedia> {
   return apiGet<LearnMedia>(`${LEARN_BASE}/media/${id}`)
 }
 
-/** 媒体处理状态汇总（转码工具可用性、六态计数） */
-export async function fetchLearnMediaStatus() {
-  return apiGet<{ ffmpeg_available: boolean; busy: number; counts: Record<string, number> }>(
-    `${LEARN_BASE}/media/status`,
-  )
-}
-
 /** 对媒体重新处理 */
 export async function reprocessLearnMedia(id: string): Promise<LearnMedia> {
   return apiPost<LearnMedia>(`${LEARN_BASE}/media/${id}/reprocess`)
@@ -162,4 +155,68 @@ export function uploadLearnMedia(
     xhr.send(file)
   })
   return { promise, xhr }
+}
+
+// ── 学习任务（L2 指派，管理端）──
+
+export interface AdminAssignment {
+  id: string
+  employee_no: string
+  employee_name: string
+  department: string | null
+  course_id: string
+  course_title: string
+  level_tag: string
+  is_required: boolean
+  status: string
+  deadline_at: string | null
+  started_at: string | null
+  completed_at: string | null
+  card_dedupe_version: number
+  studied_seconds: number
+  card_status: string | null
+}
+
+export interface AssignResult {
+  created: number
+  skipped: { employee_no: string; reason: string }[]
+  no_account: string[]
+}
+
+/** 批量指派（一门课＋若干工号／部门） */
+export async function assignLearnCourse(
+  courseId: string,
+  data: { employee_nos?: string[]; departments?: string[]; deadline_at?: string | null },
+): Promise<AssignResult> {
+  return apiPost<AssignResult>(`${LEARN_BASE}/assignments`, {
+    course_id: courseId,
+    ...data,
+  })
+}
+
+/** 任务列表（分页＋筛选） */
+export async function fetchLearnAssignments(params: {
+  course_id?: string
+  status?: string
+  keyword?: string
+  page?: number
+  page_size?: number
+}) {
+  return apiFetchPaginated<AdminAssignment>(`${LEARN_BASE}/assignments${qs({ ...params })}`)
+}
+
+export async function recallLearnAssignment(id: string): Promise<void> {
+  await apiPost(`${LEARN_BASE}/assignments/${id}/recall`)
+}
+
+export async function resetLearnAssignment(id: string): Promise<void> {
+  await apiPost(`${LEARN_BASE}/assignments/${id}/reset`)
+}
+
+export async function resendLearnAssignmentCard(id: string): Promise<void> {
+  await apiPost(`${LEARN_BASE}/assignments/${id}/resend-card`)
+}
+
+export async function setLearnAssignmentDeadline(id: string, deadlineAt: string | null): Promise<void> {
+  await apiPut(`${LEARN_BASE}/assignments/${id}/deadline`, { deadline_at: deadlineAt })
 }

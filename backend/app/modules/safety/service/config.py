@@ -560,11 +560,17 @@ def _parse_bool(raw: str) -> bool:
 
 
 def _parse_bool_or(raw: str, *, default: bool) -> bool:
-    """布尔设置；没配回默认值（配了按真假文本解析）。"""
+    """布尔设置；没配或不是真假文本都回默认值（不猜）。"""
     text = raw.strip()
     if not text:
         return default
-    return _parse_bool(text)
+    lowered = text.lower()
+    if lowered in {"true", "1", "yes", "on"}:
+        return True
+    if lowered in {"false", "0", "no", "off"}:
+        return False
+    logger.warning("safety 布尔设置 %r 不是真假文本，已回退默认值", raw)
+    return default
 
 
 def _parse_clock(raw: str, key: str, default: dtime) -> dtime:

@@ -38,9 +38,14 @@ from app.modules.safety.models import (
     DeptSafetyOfficer,
     ExamSession,
     FollowupLog,
+    LearnAssignment,
     LearnCourse,
+    LearnEvent,
     LearnLesson,
+    LearnLessonProgress,
     LearnMedia,
+    LearnSession,
+    LearnStudyRecord,
     SignatureReturn,
     SignRecord,
     TrainingArchive,
@@ -215,13 +220,20 @@ async def db_session() -> AsyncIterator[AsyncSession]:
             # 限额吃满（到期查询按 next_attempt_at 排序、空值排最后），测试自己入队的卡
             # 挤不进窗口，表现为 message_id 全是 None。考试场次表一并隔离；M4 的签字
             # 记录与退回记录同样整表软删（建行/取证批次按表扫描，遗留行会占满批次）。
+            # L2 的学习五表也整表软删（任务/进度/会话/事件/学习记录的查询都是按状态
+            # 或按人整表扫，遗留行会混进计数与列表）。
             for model in (
                 CardDelivery,
                 ExamSession,
                 FollowupLog,
+                LearnAssignment,
                 LearnCourse,
+                LearnEvent,
                 LearnLesson,
+                LearnLessonProgress,
                 LearnMedia,
+                LearnSession,
+                LearnStudyRecord,
                 SignRecord,
                 SignatureReturn,
             ):
@@ -307,6 +319,51 @@ async def db_client(db_session: AsyncSession) -> AsyncIterator[AsyncClient]:
 
     async def _override_get_current_user() -> User:
         return test_user
+
+    fastapi_app.dependency_overrides[get_db] = _override_get_db
+    fastapi_app.dependency_overrides[get_current_user] = _override_get_current_user
+    transport = ASGITransport(app=fastapi_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+    fastapi_app.dependency_overrides.clear()
+
+
+@pytest.fixture
+async def worker_user(db_session: AsyncSession) -> User:
+    """合法的工人端身份：HR 在职员工＋同一工号的 identity 账号（带飞书账号）。
+
+    与 make_test_user 的差别是它真的有工号且能在 HR 里对上人——工人端
+    接口（require_worker）按这个链路放行。
+    """
+    employee_no = await add_hr_employee(
+        db_session,
+        department="L2TEST-车间",
+        number=f"L2T-{unique_tag()}",
+        name=f"L2TEST-工人{unique_tag()}",
+    )
+    user = User(
+        id=uuid.uuid4(),
+        name=f"L2TEST-账号{unique_tag()}",
+        employee_no=employee_no,
+        department="L2TEST-车间",
+        feishu_user_id=f"l2u{unique_tag().lower()}",
+    )
+    db_session.add(user)
+    await db_session.flush()
+    return user
+
+
+@pytest.fixture
+async def worker_client(
+    db_session: AsyncSession, worker_user: User
+) -> AsyncIterator[AsyncClient]:
+    """工人端 HTTP 客户端：登录用户是 worker_user（有工号、HR 在职）。"""
+
+    async def _override_get_db() -> AsyncIterator[AsyncSession]:
+        yield db_session
+
+    async def _override_get_current_user() -> User:
+        return worker_user
 
     fastapi_app.dependency_overrides[get_db] = _override_get_db
     fastapi_app.dependency_overrides[get_current_user] = _override_get_current_user

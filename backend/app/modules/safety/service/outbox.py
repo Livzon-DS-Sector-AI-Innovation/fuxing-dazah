@@ -92,15 +92,18 @@ def result_key(event_pk: uuid.UUID) -> str:
 async def enqueue_card(
     db: AsyncSession,
     *,
-    archive_id: uuid.UUID,
+    archive_id: uuid.UUID | None,
     card_type: str,
     audience: str,
     dedupe_key: str,
     level_code: str | None = None,
     payload: dict[str, object] | None = None,
+    recipient_feishu_user_id: str | None = None,
 ) -> QueuedCard:
     """往出口表插一张「待发」的卡；同一个去重键已经有行就返回那一行（不提交事务）。
 
+    archive_id 可空：学习任务卡（learn_task，L2）没有档案也能发，收件人在入队时
+    就定好（recipient_feishu_user_id 落列）。既有卡型不传收件人，发送时按档案解析。
     并发下两个事务同时入队，后提交的会撞唯一索引：撞了就回滚到保存点、返回已有的行，
     调用方事务里的其它写入不受影响。
     """
@@ -117,6 +120,7 @@ async def enqueue_card(
                 dedupe_key=dedupe_key,
                 level_code=level_code,
                 payload=payload,
+                recipient_feishu_user_id=recipient_feishu_user_id,
             )
     except IntegrityError:
         existing = await repository.find_card_delivery_by_dedupe_key(db, dedupe_key)

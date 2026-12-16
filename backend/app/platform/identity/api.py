@@ -3,6 +3,7 @@ import datetime
 import logging
 import secrets
 from typing import Any
+from urllib.parse import quote
 
 import jwt
 from fastapi import APIRouter, Depends, Query, Request
@@ -31,6 +32,22 @@ from app.platform.integrations.feishu.client import FeishuClient
 from app.platform.permission.deps import RequireAdmin, RequireUser
 
 logger = logging.getLogger(__name__)
+
+#: 登录后回跳原页（L2-02）：next 只接受站内相对路径，防止被用来跳到站外
+MAX_NEXT_LENGTH = 256
+
+
+def _safe_next(raw: str | None) -> str | None:
+    """站内相对路径校验：以 ``/`` 开头、不含 ``//``（协议相对）、长度有上限。"""
+    if not raw:
+        return None
+    if not raw.startswith("/"):
+        return None
+    if "//" in raw:
+        return None
+    if len(raw) > MAX_NEXT_LENGTH:
+        return None
+    return raw
 
 router = APIRouter(prefix="/auth", tags=["身份认证"])
 user_router = APIRouter(tags=["用户信息"])
@@ -63,14 +80,21 @@ def get_identity_service(
 async def sso_login(
     service: IdentityService = Depends(get_identity_service),
     settings: Settings = Depends(get_settings),
+    next: str | None = Query(
+        None, description="登录后回跳的站内相对路径（不安全取值直接丢弃，落到默认页）"
+    ),
 ) -> RedirectResponse:
     """Redirect to Feishu OAuth authorize page."""
-    state_payload = {
+    state_payload: dict[str, Any] = {
         "nonce": secrets.token_urlsafe(32),
         "iat": datetime.datetime.now(tz=datetime.UTC),
         "exp": datetime.datetime.now(tz=datetime.UTC)
         + datetime.timedelta(minutes=5),
     }
+    safe_next = _safe_next(next)
+    if safe_next is not None:
+        # 服务端再校验一遍；不安全的取值不进 state（回调按「没有 next」处理）
+        state_payload["next"] = safe_next
     state = jwt.encode(state_payload, settings.SECRET_KEY, algorithm="HS256")
     url = service.build_login_url(state)
     return RedirectResponse(url, status_code=302)
@@ -86,7 +110,7 @@ async def sso_callback(
 ) -> RedirectResponse:
     """Handle Feishu OAuth callback: exchange code, upsert user, issue JWT."""
     try:
-        jwt.decode(state, settings.SECRET_KEY, algorithms=["HS256"])
+        state_payload = jwt.decode(state, settings.SECRET_KEY, algorithms=["HS256"])
     except jwt.InvalidTokenError:
         return RedirectResponse(
             f"{settings.FRONTEND_URL}/login?error=invalid_state",
@@ -105,10 +129,15 @@ async def sso_callback(
             status_code=302,
         )
 
-    return RedirectResponse(
-        f"{settings.FRONTEND_URL}/auth/callback?token={token}",
-        status_code=302,
+    # 登录后回跳原页（L2-02）：state 里带出的 next 已经在 /login 时校验过，
+    # 这里再校验一遍才带回去（前端回调路由还有第三道）
+    safe_next = _safe_next(
+        state_payload.get("next") if isinstance(state_payload, dict) else None
     )
+    target = f"{settings.FRONTEND_URL}/auth/callback?token={token}"
+    if safe_next is not None:
+        target = f"{target}&next={quote(safe_next, safe='')}"
+    return RedirectResponse(target, status_code=302)
 
 
 @user_router.get("/me", summary="获取当前用户信息")

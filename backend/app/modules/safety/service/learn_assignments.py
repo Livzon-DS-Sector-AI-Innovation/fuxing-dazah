@@ -1,0 +1,608 @@
+"""指派学习任务（L2）：批量建任务＋发学习任务卡；撤回／重置／改截止／重发卡。
+
+目标人在 HR 的在职员工里展开（按工号或按部门，部门名归一后匹配）；重复指派
+跳过未完成的人；没有平台账号的人建任务但发不出卡（标「触达失败」）。有在建
+档案就挂档案 id 与级次（课程「通用」挂档案当前级），L3 汇总按这两列取数。
+任务卡走现有出口表：去重键 ``learn_task:{任务id}:{版次}``，重发卡版次 +1。
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy import insert as sa_insert
+from sqlalchemy import update as sa_update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.dml import Insert
+
+from app.core.exceptions import AppException, NotFoundException
+from app.core.time import APP_TZ, now
+from app.modules.hr import public_api as hr
+from app.modules.safety.constants import (
+    ASSIGNMENT_COMPLETED,
+    ASSIGNMENT_IN_PROGRESS,
+    ASSIGNMENT_NOT_STARTED,
+    ASSIGNMENT_RECALLED,
+    CARD_LEARN_TASK,
+    EVENT_ASSIGNMENT_RECALLED,
+    EVENT_ASSIGNMENT_RESET,
+    LEVEL_COMPLETED,
+    LEVEL_ORDER,
+    SESSION_ACTIVE_STATUSES,
+    SESSION_END_NORMAL,
+    SESSION_END_RECALLED,
+    SESSION_ENDED,
+    STATUS_ARCHIVED,
+    STATUS_TERMINATED,
+)
+from app.modules.safety.models import (
+    LearnAssignment,
+    LearnCourse,
+    LearnEvent,
+    LearnLesson,
+    LearnLessonProgress,
+    LearnSession,
+    TrainingArchive,
+    TrainingLevelProgress,
+)
+from app.modules.safety.repository import load_identity_rows
+from app.modules.safety.service import outbox
+from app.modules.safety.service.change_log import Operator, record_change
+from app.modules.safety.service.config import load_settings
+from app.modules.safety.service.identity import IdentityResolver
+
+logger = logging.getLogger(__name__)
+
+#: 留痕的实体名（对照 learn_course 的口径）
+ENTITY_LEARN_ASSIGNMENT = "learn_assignment"
+ASSIGNMENT_MAINTENANCE_REASON = "在线学习指派"
+
+ACTIVE_ASSIGNMENT_STATUSES = (ASSIGNMENT_NOT_STARTED, ASSIGNMENT_IN_PROGRESS)
+
+
+def learn_task_key(assignment_id: uuid.UUID, version: int) -> str:
+    return f"learn_task:{assignment_id}:{version}"
+
+
+def _level_label(level_tag: str) -> str:
+    labels = {"company": "公司级", "department": "部门级", "team": "班组级", "common": "通用"}
+    return labels.get(level_tag, level_tag)
+
+
+@dataclass(slots=True)
+class AssignOutcome:
+    """一次批量指派的结果：建了几条、跳过谁、谁没有平台账号。"""
+
+    created: list[LearnAssignment] = field(default_factory=list)
+    skipped: list[dict[str, str]] = field(default_factory=list)
+    no_account: list[str] = field(default_factory=list)
+
+    def as_summary(self) -> str:
+        return (
+            f"新建 {len(self.created)}，跳过 {len(self.skipped)}，"
+            f"无平台账号 {len(self.no_account)}"
+        )
+
+
+async def get_assignment(db: AsyncSession, assignment_id: uuid.UUID) -> LearnAssignment | None:
+    stmt = select(LearnAssignment).where(
+        LearnAssignment.id == assignment_id,
+        LearnAssignment.is_deleted.is_(False),
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _require_assignment(db: AsyncSession, assignment_id: uuid.UUID) -> LearnAssignment:
+    assignment = await get_assignment(db, assignment_id)
+    if assignment is None:
+        raise NotFoundException("学习任务", str(assignment_id))
+    return assignment
+
+
+async def _find_alive_archive(
+    db: AsyncSession, employee_no: str
+) -> TrainingArchive | None:
+    """这个人「在建」的档案：未归档、未终止的活档案（唯一键保证至多一份）。"""
+    stmt = select(TrainingArchive).where(
+        TrainingArchive.employee_number == employee_no,
+        TrainingArchive.is_deleted.is_(False),
+        TrainingArchive.overall_status.not_in([STATUS_ARCHIVED, STATUS_TERMINATED]),
+    )
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def _archive_current_level(db: AsyncSession, archive: TrainingArchive) -> str | None:
+    """档案当前所在的级：按公司→部门→班组顺序，第一个还没完成的级。"""
+    rows = (
+        await db.execute(
+            select(TrainingLevelProgress).where(
+                TrainingLevelProgress.archive_id == archive.id,
+                TrainingLevelProgress.is_deleted.is_(False),
+            )
+        )
+    ).scalars().all()
+    by_code = {row.level_code: row for row in rows}
+    for level in LEVEL_ORDER:
+        row = by_code.get(level.value)
+        if row is not None and row.level_status != LEVEL_COMPLETED:
+            return level.value
+    return None
+
+
+async def _resolve_archive_link(
+    db: AsyncSession, employee_no: str, level_tag: str
+) -> tuple[uuid.UUID | None, str | None]:
+    """任务要挂的（档案 id, 级次）：课程级次对齐；通用课挂档案当前级（Q7 甲）。"""
+    archive = await _find_alive_archive(db, employee_no)
+    if archive is None:
+        return None, None
+    if level_tag == "common":
+        return archive.id, await _archive_current_level(db, archive)
+    return archive.id, level_tag
+
+
+async def _unfinished_assignment_exists(
+    db: AsyncSession, employee_no: str, course_id: uuid.UUID
+) -> bool:
+    stmt = (
+        select(func.count())
+        .select_from(LearnAssignment)
+        .where(
+            LearnAssignment.employee_no == employee_no,
+            LearnAssignment.course_id == course_id,
+            LearnAssignment.is_deleted.is_(False),
+            LearnAssignment.status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+        )
+    )
+    return int((await db.execute(stmt)).scalar_one()) > 0
+
+
+def _card_payload(assignment: LearnAssignment, deadline_at: datetime | None) -> dict[str, object]:
+    deadline = (
+        deadline_at.astimezone(APP_TZ).strftime("%Y-%m-%d") if deadline_at is not None else ""
+    )
+    return {
+        "assignment_id": str(assignment.id),
+        "course_title": assignment.course_title,
+        "level_label": _level_label(assignment.level_tag),
+        "is_required": assignment.is_required,
+        "deadline": deadline,
+    }
+
+
+async def _enqueue_learn_task(
+    db: AsyncSession, assignment: LearnAssignment, *, deadline_at: datetime | None
+) -> bool:
+    """给有飞书账号的任务入队学习任务卡；没有账号的返回 False（触达失败）。"""
+    if not assignment.recipient_feishu_user_id:
+        return False
+    await outbox.enqueue_card(
+        db,
+        archive_id=None,
+        card_type=CARD_LEARN_TASK,
+        audience="employee",
+        dedupe_key=learn_task_key(assignment.id, assignment.card_dedupe_version),
+        payload=_card_payload(assignment, deadline_at),
+        recipient_feishu_user_id=assignment.recipient_feishu_user_id,
+    )
+    return True
+
+
+async def assign_course(
+    db: AsyncSession,
+    *,
+    course: LearnCourse,
+    employee_nos: list[str],
+    departments: list[str] | None = None,
+    deadline_at: datetime | None = None,
+    operator: Operator,
+) -> AssignOutcome:
+    """批量指派：一门课＋若干工号／若干部门（取并集），返回建任务与跳过的结果。
+
+    截止时间缺省按设置 ``learn.assign_deadline_days`` 天后；档案两列按 Q7 甲挂载；
+    留痕每批一条（实体 learn_assignment）。
+    """
+    settings = await load_settings(db)
+    effective_deadline = deadline_at or now() + timedelta(
+        days=settings.learn_assign_deadline_days
+    )
+
+    # 目标人：在职员工（工号过滤＋部门名归一过滤，两组取并集）
+    briefs = await hr.list_employees(db, statuses=hr.ACTIVE_STATUSES)
+    wanted_nos = {no.strip() for no in employee_nos if no.strip()}
+    wanted_departments = {
+        hr.normalize_department(name) for name in (departments or []) if name.strip()
+    }
+    targets: dict[str, hr.HrEmployeeBrief] = {}
+    for brief in briefs:
+        if brief.employee_number in wanted_nos:
+            targets[brief.employee_number] = brief
+        elif wanted_departments and brief.department in wanted_departments:
+            targets[brief.employee_number] = brief
+
+    outcome = AssignOutcome()
+    if not targets:
+        return outcome
+
+    resolver = IdentityResolver(await load_identity_rows(db))
+    for employee_no in sorted(targets):
+        brief = targets[employee_no]
+        if await _unfinished_assignment_exists(db, employee_no, course.id):
+            outcome.skipped.append(
+                {"employee_no": employee_no, "reason": "已有未完成的任务"}
+            )
+            continue
+        identity = resolver.resolve(
+            name=brief.name,
+            department=brief.department,
+            employee_numbers=[employee_no],
+        )
+        archive_id, archive_level = await _resolve_archive_link(db, employee_no, course.level_tag)
+        assignment = LearnAssignment(
+            employee_no=employee_no,
+            employee_name=brief.name,
+            department=brief.department or None,
+            recipient_feishu_user_id=identity.feishu_user_id,
+            course_id=course.id,
+            course_title=course.title,
+            level_tag=course.level_tag,
+            is_required=course.is_required,
+            archive_id=archive_id,
+            archive_level=archive_level,
+            deadline_at=effective_deadline,
+        )
+        db.add(assignment)
+        await db.flush()
+        outcome.created.append(assignment)
+        if identity.feishu_user_id is None:
+            # 没有平台账号：任务建好、卡发不出（结果里标「触达失败」）
+            outcome.no_account.append(employee_no)
+        else:
+            await _enqueue_learn_task(db, assignment, deadline_at=effective_deadline)
+
+    if outcome.created:
+        await record_change(
+            db,
+            archive_id=None,
+            entity=ENTITY_LEARN_ASSIGNMENT,
+            entity_id=str(course.id),
+            field_name="assign",
+            old_value=None,
+            new_value=f"课程《{course.title}》指派：{outcome.as_summary()}",
+            operator=operator,
+            reason=ASSIGNMENT_MAINTENANCE_REASON,
+        )
+        await db.flush()
+    return outcome
+
+
+async def set_deadline(
+    db: AsyncSession, assignment_id: uuid.UUID, deadline_at: datetime | None, *, operator: Operator
+) -> LearnAssignment:
+    """改截止时间（可传 None 取消限制）；留痕。"""
+    assignment = await _require_assignment(db, assignment_id)
+    old = assignment.deadline_at
+    assignment.deadline_at = deadline_at
+    await db.flush()
+    refreshed = (
+        await db.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == assignment_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    await record_change(
+        db,
+        archive_id=None,
+        entity=ENTITY_LEARN_ASSIGNMENT,
+        entity_id=str(assignment_id),
+        field_name="deadline",
+        old_value=old.isoformat() if old else None,
+        new_value=deadline_at.isoformat() if deadline_at else None,
+        operator=operator,
+        reason=ASSIGNMENT_MAINTENANCE_REASON,
+    )
+    await db.flush()
+    return refreshed
+
+
+async def recall_assignment(
+    db: AsyncSession, assignment_id: uuid.UUID, *, operator: Operator
+) -> LearnAssignment:
+    """撤回：任务作废、进行中的会话按「任务撤回」结束、学习记录保留；留痕。"""
+    assignment = await _require_assignment(db, assignment_id)
+    if assignment.status == ASSIGNMENT_RECALLED:
+        raise AppException(status_code=409, message="任务已撤回，无需重复操作")
+    if assignment.status == ASSIGNMENT_COMPLETED:
+        raise AppException(status_code=409, message="任务已完成，不能撤回")
+    moment = now()
+    sessions = (
+        await db.execute(
+            select(LearnSession).where(
+                LearnSession.assignment_id == assignment_id,
+                LearnSession.is_deleted.is_(False),
+                LearnSession.status.in_(SESSION_ACTIVE_STATUSES),
+            )
+        )
+    ).scalars().all()
+    for session in sessions:
+        session.status = SESSION_ENDED
+        session.ended_at = moment
+        session.end_reason = SESSION_END_RECALLED
+        await db.execute(
+            _end_event_stmt(assignment, session.id, EVENT_ASSIGNMENT_RECALLED, moment)
+        )
+    old_status = assignment.status
+    assignment.status = ASSIGNMENT_RECALLED
+    await db.flush()
+    refreshed = (
+        await db.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == assignment_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    await record_change(
+        db,
+        archive_id=None,
+        entity=ENTITY_LEARN_ASSIGNMENT,
+        entity_id=str(assignment_id),
+        field_name="recall",
+        old_value=old_status,
+        new_value=ASSIGNMENT_RECALLED,
+        operator=operator,
+        reason=ASSIGNMENT_MAINTENANCE_REASON,
+    )
+    await db.flush()
+    logger.info("safety 学习任务已撤回：%s（结束 %d 个会话）", assignment_id, len(sessions))
+    return refreshed
+
+
+def _end_event_stmt(
+    assignment: LearnAssignment, session_id: uuid.UUID, event_type: str, moment: datetime
+) -> Insert:
+    """撤回时给每个被结束的会话补一条事件（Core insert，绕开 ORM 装载）。"""
+    return sa_insert(LearnEvent).values(
+        employee_no=assignment.employee_no,
+        assignment_id=assignment.id,
+        session_id=session_id,
+        event_type=event_type,
+        created_at=moment,
+    )
+
+
+async def reset_assignment(db: AsyncSession, assignment_id: uuid.UUID, *, operator: Operator) -> None:
+    """重置：进度清掉、状态回未开始；旧的学习记录保留（历史即事实）；留痕＋事件。"""
+    assignment = await _require_assignment(db, assignment_id)
+    if assignment.status == ASSIGNMENT_NOT_STARTED:
+        raise AppException(status_code=409, message="任务还没开始学，无需重置")
+    if assignment.status == ASSIGNMENT_RECALLED:
+        raise AppException(status_code=409, message="任务已撤回，不能重置")
+    moment = now()
+    # 进度行软删（新学从零开始）；重置前结束仍在进行的会话
+    sessions = (
+        await db.execute(
+            select(LearnSession).where(
+                LearnSession.assignment_id == assignment_id,
+                LearnSession.is_deleted.is_(False),
+                LearnSession.status.in_(SESSION_ACTIVE_STATUSES),
+            )
+        )
+    ).scalars().all()
+    for session in sessions:
+        session.status = SESSION_ENDED
+        session.ended_at = moment
+        session.end_reason = SESSION_END_NORMAL
+    await db.execute(
+        sa_update(LearnLessonProgress)
+        .where(LearnLessonProgress.assignment_id == assignment_id)
+        .values(is_deleted=True)
+    )
+    await db.execute(
+        sa_insert(LearnEvent).values(
+            employee_no=assignment.employee_no,
+            assignment_id=assignment.id,
+            event_type=EVENT_ASSIGNMENT_RESET,
+            detail=f"重置：结束 {len(sessions)} 个会话，进度清零（学习记录保留）",
+            created_at=moment,
+        )
+    )
+    old_status = assignment.status
+    assignment.status = ASSIGNMENT_NOT_STARTED
+    assignment.started_at = None
+    assignment.completed_at = None
+    await db.flush()
+    await record_change(
+        db,
+        archive_id=None,
+        entity=ENTITY_LEARN_ASSIGNMENT,
+        entity_id=str(assignment_id),
+        field_name="reset",
+        old_value=old_status,
+        new_value=ASSIGNMENT_NOT_STARTED,
+        operator=operator,
+        reason=ASSIGNMENT_MAINTENANCE_REASON,
+    )
+    await db.flush()
+
+
+async def resend_card(db: AsyncSession, assignment_id: uuid.UUID, *, operator: Operator) -> LearnAssignment:
+    """重发任务卡：去重键版次 +1 重新入队；没有平台账号的任务发不出（409 提示）。"""
+    assignment = await _require_assignment(db, assignment_id)
+    if assignment.status == ASSIGNMENT_RECALLED:
+        raise AppException(status_code=409, message="任务已撤回，先重新指派再发卡")
+    if not assignment.recipient_feishu_user_id:
+        raise AppException(status_code=409, message="这个人没有平台账号，发不出卡")
+    assignment.card_dedupe_version += 1
+    await db.flush()
+    await _enqueue_learn_task(db, assignment, deadline_at=assignment.deadline_at)
+    await db.flush()
+    return (
+        await db.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == assignment_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+
+
+async def list_assignments(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID | None = None,
+    status: str | None = None,
+    keyword: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[LearnAssignment], int]:
+    """任务列表（管理端抽屉与台账用）；带有效时长与发卡状态的聚合在外层算。"""
+    stmt = select(LearnAssignment).where(LearnAssignment.is_deleted.is_(False))
+    if course_id is not None:
+        stmt = stmt.where(LearnAssignment.course_id == course_id)
+    if status:
+        stmt = stmt.where(LearnAssignment.status == status)
+    if keyword:
+        like = f"%{keyword}%"
+        stmt = stmt.where(
+            LearnAssignment.employee_name.ilike(like)
+            | LearnAssignment.employee_no.ilike(like)
+            | LearnAssignment.course_title.ilike(like)
+        )
+    total = int(
+        (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    )
+    rows = (
+        await db.execute(
+            stmt.order_by(LearnAssignment.updated_at.desc(), LearnAssignment.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars()
+    return list(rows), total
+
+
+async def studied_seconds_by_assignment(
+    db: AsyncSession, assignment_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    """每个任务的有效时长：只算「小节当前版本」上的进度行（旧版本不算）。"""
+    if not assignment_ids:
+        return {}
+    stmt = (
+        select(LearnLessonProgress.assignment_id, func.sum(LearnLessonProgress.studied_seconds))
+        .join(
+            LearnLesson,
+            (LearnLesson.id == LearnLessonProgress.lesson_id)
+            & (LearnLesson.version == LearnLessonProgress.lesson_version)
+            & (LearnLesson.is_deleted.is_(False)),
+        )
+        .where(
+            LearnLessonProgress.is_deleted.is_(False),
+            LearnLessonProgress.assignment_id.in_(assignment_ids),
+        )
+        .group_by(LearnLessonProgress.assignment_id)
+    )
+    return {
+        row[0]: int(row[1] or 0) for row in (await db.execute(stmt)).all()
+    }
+
+
+async def card_status_by_assignment(
+    db: AsyncSession, assignment_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """每个任务最近一次发卡的状态（重发过多张取最新键版次）。"""
+    if not assignment_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(LearnAssignment.id, LearnAssignment.card_dedupe_version).where(
+                LearnAssignment.id.in_(assignment_ids)
+            )
+        )
+    ).all()
+    wanted_keys = [learn_task_key(row[0], row[1]) for row in rows]
+    from app.modules.safety.models import CardDelivery  # noqa: PLC0415
+
+    deliveries = (
+        await db.execute(
+            select(CardDelivery.dedupe_key, CardDelivery.status).where(
+                CardDelivery.dedupe_key.in_(wanted_keys)
+            )
+        )
+    ).all()
+    by_key = {dedupe_key: status for dedupe_key, status in deliveries}
+    result: dict[uuid.UUID, str] = {}
+    for assignment_id, version in rows:
+        key = learn_task_key(assignment_id, version)
+        if key in by_key:
+            result[assignment_id] = by_key[key]
+    return result
+
+
+async def assignment_detail(
+    db: AsyncSession, assignment_id: uuid.UUID
+) -> dict[str, Any] | None:
+    """单人任务详情：任务行＋每个小节的进度＋发卡状态（管理端抽屉与 L4 台账用）。"""
+    assignment = await get_assignment(db, assignment_id)
+    if assignment is None:
+        return None
+    lessons = (
+        await db.execute(
+            select(LearnLesson).where(
+                LearnLesson.course_id == assignment.course_id,
+                LearnLesson.is_deleted.is_(False),
+            ).order_by(LearnLesson.position)
+        )
+    ).scalars().all()
+    progress_rows = (
+        await db.execute(
+            select(LearnLessonProgress).where(
+                LearnLessonProgress.assignment_id == assignment_id,
+                LearnLessonProgress.is_deleted.is_(False),
+            )
+        )
+    ).scalars().all()
+    by_lesson_version = {
+        (row.lesson_id, row.lesson_version): row for row in progress_rows
+    }
+    lessons_view: list[dict[str, Any]] = []
+    for lesson in lessons:
+        progress = by_lesson_version.get((lesson.id, lesson.version))
+        lessons_view.append(
+            {
+                "lesson_id": str(lesson.id),
+                "title": lesson.title,
+                "lesson_type": lesson.lesson_type,
+                "position": lesson.position,
+                "version": lesson.version,
+                "studied_seconds": progress.studied_seconds if progress else 0,
+                "completed": progress.completed if progress else False,
+            }
+        )
+    studied = sum(item["studied_seconds"] for item in lessons_view)
+    card = await card_status_by_assignment(db, [assignment_id])
+    data = {
+        "id": str(assignment.id),
+        "employee_no": assignment.employee_no,
+        "employee_name": assignment.employee_name,
+        "department": assignment.department,
+        "course_id": str(assignment.course_id),
+        "course_title": assignment.course_title,
+        "level_tag": assignment.level_tag,
+        "is_required": assignment.is_required,
+        "archive_id": str(assignment.archive_id) if assignment.archive_id else None,
+        "archive_level": assignment.archive_level,
+        "status": assignment.status,
+        "deadline_at": assignment.deadline_at.isoformat() if assignment.deadline_at else None,
+        "started_at": assignment.started_at.isoformat() if assignment.started_at else None,
+        "completed_at": assignment.completed_at.isoformat() if assignment.completed_at else None,
+        "card_dedupe_version": assignment.card_dedupe_version,
+        "card_status": card.get(assignment_id),
+        "studied_seconds": studied,
+        "lessons": lessons_view,
+    }
+    return data

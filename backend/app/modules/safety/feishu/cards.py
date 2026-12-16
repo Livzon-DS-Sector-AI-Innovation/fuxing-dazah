@@ -207,6 +207,18 @@ def result_card(title: str, lines: Sequence[str]) -> dict[str, Any]:
     return envelope(title, [markdown(body)] if body else [], template="green")
 
 
+def learn_task_card(
+    *, title: str, lines: Sequence[str], button_text: str, url: str
+) -> dict[str, Any]:
+    """学习任务卡（L2）：纯链接卡——点按钮打开学习页；没有回调动作。
+
+    与档案无关：标题、级次/截止等说明行都在指派时快照进卡片参数。
+    """
+    elements: list[dict[str, Any]] = [markdown("\n".join(lines))] if lines else []
+    elements.append(url_button(button_text, url))
+    return envelope(title, elements, template="blue")
+
+
 def correction_card(
     title: str, lines: Sequence[str], archive_url: str | None
 ) -> dict[str, Any]:

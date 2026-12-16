@@ -59,6 +59,7 @@ CARD_EXAM_INVITE = "exam_invite"  # 考试邀请卡（员工；补考用同型�
 CARD_EXAM_RESULT = "exam_result"  # 成绩卡（员工；合格／不合格）
 CARD_SIGN = "sign"  # 签字卡（员工／培训师；退回卡用同型卡加原因行）
 CARD_WORK_CERT = "work_cert"  # 上岗证卡（部门经理）
+CARD_LEARN_TASK = "learn_task"  # 学习任务卡（员工；L2 在线学习，指向 /learn 页）
 
 #: 卡片类型的中文名（留痕原因、接口与页面共用）
 CARD_NAMES: dict[str, str] = {
@@ -119,7 +120,7 @@ ACTION_ASSIGN_TEAM = "assign_team"  # 班组级确认卡：指定他人（填姓
 
 #: 发给员工的卡：这些卡触达不了时，总状态显示「触达失败」
 EMPLOYEE_CARD_TYPES: frozenset[str] = frozenset(
-    {CARD_WELCOME, CARD_NOTICE, CARD_EXAM_INVITE, CARD_EXAM_RESULT, CARD_SIGN}
+    {CARD_WELCOME, CARD_NOTICE, CARD_EXAM_INVITE, CARD_EXAM_RESULT, CARD_SIGN, CARD_LEARN_TASK}
 )
 #: 算「触达不了」的发送状态
 UNREACHED_DELIVERY_STATUSES: frozenset[str] = frozenset(
@@ -354,3 +355,58 @@ MEDIA_PUBLISHABLE_STATUSES: frozenset[str] = frozenset({MEDIA_READY, MEDIA_UNTRA
 MEDIA_IN_FLIGHT_STATUSES: frozenset[str] = frozenset(
     {MEDIA_UPLOADING, MEDIA_PENDING, MEDIA_PROCESSING}
 )
+
+# ── 在线学习 · 学习任务（L2）──
+ASSIGNMENT_NOT_STARTED = "not_started"  # 还没开过会话
+ASSIGNMENT_IN_PROGRESS = "in_progress"  # 开过会话但没学完
+ASSIGNMENT_COMPLETED = "completed"  # 全部小节学完（「逾期完成」由时间对比得出，不存列）
+ASSIGNMENT_RECALLED = "recalled"  # 已撤回（可再指派新一轮）
+ASSIGNMENT_STATUS_NAMES: dict[str, str] = {
+    ASSIGNMENT_NOT_STARTED: "待开始",
+    ASSIGNMENT_IN_PROGRESS: "进行中",
+    ASSIGNMENT_COMPLETED: "已完成",
+    ASSIGNMENT_RECALLED: "已撤回",
+}
+#: 工人端页签口径：进行中/待开始/已完成（已撤回不出现在工人端）
+ASSIGNMENT_VISIBLE_STATUSES: frozenset[str] = frozenset(
+    {ASSIGNMENT_NOT_STARTED, ASSIGNMENT_IN_PROGRESS, ASSIGNMENT_COMPLETED}
+)
+
+ASSIGNMENT_SOURCE_MANUAL = "manual"  # 管理员手工指派（L2）
+ASSIGNMENT_SOURCE_BY_LEVEL = "by_level"  # 按级次自动指派（L3，留位）
+
+# ── 学习会话 ──
+SESSION_ACTIVE = "active"  # 进行中（计时）
+SESSION_AWAITING_CHALLENGE = "awaiting_challenge"  # 等验证（不计时）
+SESSION_PAUSED = "paused"  # 已暂停（验证超时等；恢复不补记）
+SESSION_ENDED = "ended"  # 已结束
+SESSION_ACTIVE_STATUSES: frozenset[str] = frozenset(
+    {SESSION_ACTIVE, SESSION_AWAITING_CHALLENGE, SESSION_PAUSED}
+)
+
+SESSION_END_NORMAL = "normal"  # 正常结束（含 2 分钟无心跳的惰性判定）
+SESSION_END_PREEMPTED = "preempted"  # 被新会话顶掉
+SESSION_END_CHALLENGE_TIMEOUT = "challenge_timeout"  # 验证超时收尾（保留语义，暂停态另存）
+SESSION_END_RECALLED = "recalled"  # 任务撤回
+SESSION_END_REASONS: frozenset[str | None] = frozenset(
+    {SESSION_END_NORMAL, SESSION_END_PREEMPTED, SESSION_END_CHALLENGE_TIMEOUT, SESSION_END_RECALLED, None}
+)
+
+# ── 随机验证类型（本期只有点按；人脸 L4 接）──
+CHALLENGE_TAP = "tap"
+CHALLENGE_FACE = "face"  # 留位：会话表两列计数本期恒 0
+
+# ── 事件类型（learn_events 只追加留痕）──
+EVENT_SESSION_STARTED = "session_started"
+EVENT_SESSION_ENDED = "session_ended"
+EVENT_PREEMPTED = "preempted"
+EVENT_CHALLENGE_ISSUED = "challenge_issued"
+EVENT_CHALLENGE_PASSED = "challenge_passed"
+EVENT_CHALLENGE_TIMEOUT = "challenge_timeout"
+EVENT_ABNORMAL_SEEK = "abnormal_seek"
+EVENT_DAILY_CAP_REACHED = "daily_cap_reached"
+EVENT_LESSON_COMPLETED = "lesson_completed"
+EVENT_COURSE_COMPLETED = "course_completed"
+EVENT_LATE_COMPLETION = "late_completion"
+EVENT_ASSIGNMENT_RECALLED = "assignment_recalled"
+EVENT_ASSIGNMENT_RESET = "assignment_reset"

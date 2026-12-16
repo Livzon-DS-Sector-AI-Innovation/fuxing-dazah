@@ -1,5 +1,6 @@
 'use client'
 
+import dayjs from 'dayjs'
 import { Tag } from 'antd'
 import type { LearnCourse, LearnCourseStatus, LearnLevelTag, LearnMediaStatus } from '@/types/safety'
 
@@ -68,6 +69,14 @@ export function LearnMediaStatusTag({ status }: { status: LearnMediaStatus | nul
 export function formatLearnDuration(seconds: number | null | undefined): string {
   if (seconds == null) return '—'
   return `${Math.max(1, Math.round(seconds / 60))} 分钟`
+}
+
+/**
+ * ISO 时间 → 本地时区「MM-DD HH:mm」。
+ * 接口回的是带 Z 的 UTC 时间，直接 slice 字符串会慢 8 小时（L1 验收 P2-2）。
+ */
+export function formatLearnDateTime(value: string | null | undefined): string {
+  return value ? dayjs(value).format('MM-DD HH:mm') : '—'
 }
 
 /** 字节数 → 展示文本 */

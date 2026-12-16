@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { buildLoginHref } from '@/lib/safe-next'
 
 const PUBLIC_PATHS = ['/login', '/auth/callback', '/api']
 
@@ -24,7 +25,11 @@ export function proxy(request: NextRequest) {
 
   if (!token?.value) {
     const origin = getOrigin(request)
-    const loginUrl = new URL('/login', origin)
+    // 登录后回跳原页（L2-02）：记住原地址，登录完跳回去
+    const loginUrl = new URL(
+      buildLoginHref(request.nextUrl.pathname + request.nextUrl.search),
+      origin,
+    )
     return NextResponse.redirect(loginUrl)
   }
 

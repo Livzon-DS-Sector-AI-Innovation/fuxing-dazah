@@ -2,7 +2,8 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Alert, Button, Card, Input, Popconfirm, Select, Table, Tag, Tooltip, Grid } from 'antd'
+import { Alert, Button, Card, Input, Pagination, Popconfirm, Select, Table, Tag, Tooltip, Grid, message } from 'antd'
+import { AssignModal, AssignmentDrawer } from './AssignDrawer'
 import type { ColumnsType } from 'antd/es/table'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -18,6 +19,7 @@ import {
   LEARN_LEVEL_LABELS,
   LearnCourseStatusTag,
   LearnLevelTagView,
+  formatLearnDateTime,
   formatLearnDuration,
   learnCourseInFlight,
   learnCoursePublishBlockReason,
@@ -53,9 +55,12 @@ export function LearnCourseListPage() {
   const canManage = hasPermission('safety:learn:manage')
   const screens = useBreakpoint()
   const isMobile = !screens.md
+  const [messageApi, messageContext] = message.useMessage()
 
   const [query, setQuery] = useState<ListQuery>({ page: 1, page_size: 20 })
   const [keywordDraft, setKeywordDraft] = useState('')
+  const [assignCourse, setAssignCourse] = useState<LearnCourse | null>(null)
+  const [drawerCourse, setDrawerCourse] = useState<LearnCourse | null>(null)
 
   const listQuery = useQuery({
     queryKey: ['safety', 'learn', 'courses', query],
@@ -71,14 +76,17 @@ export function LearnCourseListPage() {
   const publishMutation = useMutation({
     mutationFn: (course: LearnCourse) => publishLearnCourse(course.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'courses'] }),
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const unpublishMutation = useMutation({
     mutationFn: (course: LearnCourse) => unpublishLearnCourse(course.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'courses'] }),
+    onError: (error) => messageApi.error((error as Error).message),
   })
   const deleteMutation = useMutation({
     mutationFn: (course: LearnCourse) => deleteLearnCourse(course.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'courses'] }),
+    onError: (error) => messageApi.error((error as Error).message),
   })
 
   const actionButtons = (course: LearnCourse) => {
@@ -104,15 +112,18 @@ export function LearnCourseListPage() {
           </Popconfirm>
         ) : (
           <Tooltip title={reason ?? undefined}>
-            <Button
-              type="link"
-              size="small"
-              style={{ padding: 0 }}
-              disabled={reason !== null}
-              onClick={() => publishMutation.mutate(course)}
-            >
-              发布
-            </Button>
+            {/* 禁用按钮不触发鼠标事件：外包一层 span 让 Tooltip 能弹出（L1 验收 P2-5） */}
+            <span style={{ display: 'inline-flex' }}>
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0 }}
+                disabled={reason !== null}
+                onClick={() => publishMutation.mutate(course)}
+              >
+                发布
+              </Button>
+            </span>
           </Tooltip>
         )}
         {course.status !== 'published' && (
@@ -128,7 +139,25 @@ export function LearnCourseListPage() {
       </>
     )
     if (!canManage) return null
-    return <span style={{ display: 'inline-flex', gap: 12 }}>{actions}</span>
+    return (
+      <span style={{ display: 'inline-flex', gap: 12 }}>
+        {actions}
+        <a
+          onClick={() => setDrawerCourse(course)}
+          style={{ fontSize: 14, color: '#0075de' }}
+        >
+          已指派
+        </a>
+        {course.status === 'published' && (
+          <a
+            onClick={() => setAssignCourse(course)}
+            style={{ fontSize: 14, color: '#0075de' }}
+          >
+            指派
+          </a>
+        )}
+      </span>
+    )
   }
 
   const columns: ColumnsType<LearnCourse> = [
@@ -152,18 +181,21 @@ export function LearnCourseListPage() {
     {
       title: '学习 / 完成',
       width: 110,
-      render: () => '—' /* L2 接数据 */,
+      render: (_: unknown, course: LearnCourse & { assigned_count?: number; assignment_completed_count?: number }) =>
+        (course.assigned_count ?? 0) > 0
+          ? `${course.assigned_count ?? 0} / ${course.assignment_completed_count ?? 0} 人`
+          : '—',
     },
     { title: '状态', width: 120, render: (_: unknown, course: LearnCourse) => courseStatusView(course) },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
       width: 140,
-      render: (value: string) => value.slice(5, 16).replace('T', ' '),
+      render: (value: string) => formatLearnDateTime(value),
     },
     {
       title: '操作',
-      width: 180,
+      width: 240,
       render: (_: unknown, course: LearnCourse) => actionButtons(course),
     },
   ]
@@ -193,7 +225,7 @@ export function LearnCourseListPage() {
                 key={`level-${option.label}`}
                 checked={query.level === option.value}
                 onChange={() => setQuery((prev) => ({ ...prev, level: option.value, page: 1 }))}
-                style={{ fontSize: 14, padding: '4px 14px', whiteSpace: 'nowrap' }}
+                style={{ fontSize: 14, lineHeight: '20px', padding: '10px 16px', whiteSpace: 'nowrap' }}
               >
                 {option.label}
               </Tag.CheckableTag>
@@ -210,7 +242,7 @@ export function LearnCourseListPage() {
                 key={`status-${option.label}`}
                 checked={query.status === option.value}
                 onChange={() => setQuery((prev) => ({ ...prev, status: option.value, page: 1 }))}
-                style={{ fontSize: 14, padding: '4px 14px', whiteSpace: 'nowrap' }}
+                style={{ fontSize: 14, lineHeight: '20px', padding: '10px 16px', whiteSpace: 'nowrap' }}
               >
                 {option.label}
               </Tag.CheckableTag>
@@ -326,7 +358,7 @@ export function LearnCourseListPage() {
                 {course.lesson_count} 节 · {formatLearnDuration(course.total_duration_seconds)}
               </div>
               <div style={{ color: '#5d5b54', marginBottom: 12 }}>
-                更新于 {course.updated_at.slice(5, 16).replace('T', ' ')}
+                更新于 {formatLearnDateTime(course.updated_at)}
               </div>
               {canManage && (
                 <div style={{ display: 'flex', gap: 12 }}>
@@ -348,14 +380,16 @@ export function LearnCourseListPage() {
                     </Popconfirm>
                   ) : (
                     <Tooltip title={learnCoursePublishBlockReason(course) ?? undefined}>
-                      <Button
-                        block
-                        disabled={learnCoursePublishBlockReason(course) !== null}
-                        onClick={() => publishMutation.mutate(course)}
-                        style={{ height: 40 }}
-                      >
-                        发布
-                      </Button>
+                      <span style={{ display: 'block', flex: 1 }}>
+                        <Button
+                          block
+                          disabled={learnCoursePublishBlockReason(course) !== null}
+                          onClick={() => publishMutation.mutate(course)}
+                          style={{ height: 40 }}
+                        >
+                          发布
+                        </Button>
+                      </span>
                     </Tooltip>
                   )}
                 </div>
@@ -365,6 +399,16 @@ export function LearnCourseListPage() {
           {(listQuery.data?.items ?? []).length === 0 && !listQuery.isLoading && (
             <Card style={{ textAlign: 'center', color: '#787671' }}>还没有课程，点右上角「新建课程」开始。</Card>
           )}
+          {(listQuery.data?.total ?? 0) > query.page_size && (
+            <Pagination
+              simple
+              current={query.page}
+              pageSize={query.page_size}
+              total={listQuery.data?.total ?? 0}
+              onChange={(page) => setQuery((prev) => ({ ...prev, page }))}
+              style={{ marginTop: 16, textAlign: 'center' }}
+            />
+          )}
         </div>
       ) : (
         <Table<LearnCourse>
@@ -372,6 +416,7 @@ export function LearnCourseListPage() {
           columns={columns}
           dataSource={listQuery.data?.items ?? []}
           loading={listQuery.isLoading}
+          scroll={{ x: 960 }} // 768–900px 宽度下横向滚动，不撑破容器（L1 验收 P3）
           pagination={{
             current: query.page,
             pageSize: query.page_size,
@@ -379,6 +424,24 @@ export function LearnCourseListPage() {
             showSizeChanger: false,
             onChange: (page) => setQuery((prev) => ({ ...prev, page })),
           }}
+        />
+      )}
+      {messageContext}
+      {assignCourse !== null && (
+        <AssignModal
+          courseId={assignCourse.id}
+          open
+          onClose={() => setAssignCourse(null)}
+          onDone={() => {
+            void queryClient.invalidateQueries({ queryKey: ['safety', 'learn', 'courses'] })
+          }}
+        />
+      )}
+      {drawerCourse !== null && (
+        <AssignmentDrawer
+          courseId={drawerCourse.id}
+          open
+          onClose={() => setDrawerCourse(null)}
         />
       )}
     </div>

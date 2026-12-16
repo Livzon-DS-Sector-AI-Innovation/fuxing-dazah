@@ -1,19 +1,23 @@
-"""在线学习的内容三张表：课程、小节、媒体资产（L1）。
+"""在线学习的数据表：内容三张（L1）＋学习五张（L2）。
 
-L1 只解决「内容能进来」：课程带级次标签与必修选修（L3 按它自动指派），
-小节是学习单元、一节挂一个媒体，媒体走「上传 → 处理 → 可播放」的管线。
-小节版本号在换媒体时加一（L2 据此要求重学），改标题不加。
-无外键约束；不出现「学时」——线上学习不折算学时，培训时间由 L2 按实际记。
+L1：课程、小节、媒体资产——「内容能进来」。小节版本号在换媒体时加一
+（L2 据此要求重学），改标题不加。
+L2：学习任务、小节进度、学习会话、事件（只追加）、学习记录（按日汇总）。
+进度与会话只引用「小节 id＋版本」，版本对不上就当没学过；不得假设旧媒体
+文件存在（换下的媒体会被真删）。
+无外键约束；软删行不占部分唯一索引；线上内容不折算线下课时口径，
+培训时间由服务器按实际记。
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Float,
     Index,
@@ -21,10 +25,18 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.modules.safety.constants import COURSE_DRAFT, MEDIA_UPLOADING
+from app.modules.safety.constants import (
+    ASSIGNMENT_NOT_STARTED,
+    ASSIGNMENT_SOURCE_MANUAL,
+    COURSE_DRAFT,
+    LESSON_VIDEO,
+    MEDIA_UPLOADING,
+    SESSION_ACTIVE,
+)
 from app.shared.base_model import BaseModel
 
 
@@ -185,4 +197,306 @@ class LearnMedia(BaseModel):
     )
     processed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="处理完成时间"
+    )
+    objects_cleaned_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment="软删后存储对象已清理的时间（清理轮的进度标记；为空=待清理）",
+    )
+
+
+class LearnAssignment(BaseModel):
+    """一个学习任务：谁、哪门课、截止时间；带档案 id 与级次（L3 汇总用）。
+
+    工号/姓名/部门/课程名/级次/必修都是指派时的快照；「逾期」是按
+    deadline_at 算出来的显示状态，不单独存列。
+    """
+
+    __tablename__ = "learn_assignments"
+    __table_args__ = (
+        Index("ix_safety_learn_assignments_employee_no", "employee_no"),
+        Index("ix_safety_learn_assignments_course_id", "course_id"),
+        Index("ix_safety_learn_assignments_status", "status"),
+        {"schema": "safety"},
+    )
+
+    employee_no: Mapped[str] = mapped_column(String(32), nullable=False, comment="工号（HR 口径）")
+    employee_name: Mapped[str] = mapped_column(String(64), nullable=False, comment="姓名（指派时快照）")
+    department: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="部门（指派时快照）"
+    )
+    recipient_feishu_user_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="收件人飞书账号（发卡用；没有平台账号为空）"
+    )
+    course_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="课程（learn_courses.id，不建外键）"
+    )
+    course_title: Mapped[str] = mapped_column(String(128), nullable=False, comment="课程名快照")
+    level_tag: Mapped[str] = mapped_column(
+        String(16), nullable=False, comment="课程级次标签快照（company/department/team/common）"
+    )
+    is_required: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false", comment="必修（true）或选修快照"
+    )
+    archive_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="档案 id（training_archives.id，L3 汇总用；无档案为空）"
+    )
+    archive_level: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, comment="档案上的级次（课程通用时挂档案当前级）"
+    )
+    source: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=ASSIGNMENT_SOURCE_MANUAL,
+        server_default=ASSIGNMENT_SOURCE_MANUAL,
+        comment="来源（manual 手工指派 / by_level 按级次自动指派，L3 用）",
+    )
+    status: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=ASSIGNMENT_NOT_STARTED,
+        server_default=ASSIGNMENT_NOT_STARTED,
+        comment="任务状态（not_started/in_progress/completed/recalled）",
+    )
+    deadline_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="截止时间（空＝不设限）"
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="首次开会话时间"
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="完成时间（晚于 deadline 即逾期完成）"
+    )
+    card_dedupe_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+        comment="发卡去重键版次（重发任务卡时 +1）",
+    )
+
+
+class LearnLessonProgress(BaseModel):
+    """一个任务里一个小节（同一版本）的学习进度：学到哪、记了多少。
+
+    唯一键（任务、小节、小节版本）用部分唯一索引：换媒体版本 +1 后旧行作废、
+    新版本另起一行；改标题不加版本（进度不丢）。
+    """
+
+    __tablename__ = "learn_lesson_progress"
+    __table_args__ = (
+        Index(
+            "uq_safety_learn_lesson_progress_row",
+            "assignment_id",
+            "lesson_id",
+            "lesson_version",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+        ),
+        {"schema": "safety"},
+    )
+
+    assignment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="任务（learn_assignments.id，不建外键）"
+    )
+    lesson_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="小节（learn_lessons.id，不建外键）"
+    )
+    lesson_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, comment="小节版本（进度按版本判定，版本对不上＝没学过）"
+    )
+    studied_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="已记入秒数（随心跳累加）"
+    )
+    video_boundary_seconds: Mapped[float | None] = mapped_column(
+        Float, nullable=True, comment="视频已看分界线（秒；回看不重复计）"
+    )
+    doc_last_page: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="教材当前读到页"
+    )
+    doc_max_page: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="教材读到过的最远页（学完判定用）"
+    )
+    completed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false", comment="是否学完"
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="学完时间"
+    )
+
+
+class LearnSession(BaseModel):
+    """一次学习会话：服务器计时的载体；状态全在数据库（后端单进程部署）。
+
+    一次只有一台设备在学：新开会话把这个人其它进行中的会话按「被顶掉」结束。
+    验证计数：点按（发出/通过/超时）本期记实；人脸两列 L4 才用，本期恒 0。
+    """
+
+    __tablename__ = "learn_sessions"
+    __table_args__ = (
+        Index(
+            "uq_safety_learn_sessions_token",
+            "session_token",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+        ),
+        Index("ix_safety_learn_sessions_employee_status", "employee_no", "status"),
+        {"schema": "safety"},
+    )
+
+    assignment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="任务（learn_assignments.id，不建外键）"
+    )
+    lesson_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="小节（learn_lessons.id，不建外键）"
+    )
+    lesson_version: Mapped[int] = mapped_column(Integer, nullable=False, comment="小节版本")
+    employee_no: Mapped[str] = mapped_column(String(32), nullable=False, comment="工号")
+    session_token: Mapped[str] = mapped_column(
+        String(64), nullable=False, comment="对外会话标识（uuid hex；路由按 token＋工号定位）"
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, comment="开始时间"
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="结束时间"
+    )
+    end_reason: Mapped[str | None] = mapped_column(
+        String(24), nullable=True, comment="结束原因（normal/preempted/challenge_timeout/recalled；空＝未结束）"
+    )
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="最近一次心跳（2 分钟无心跳按已结束处理）"
+    )
+    recorded_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="本次会话累计记入秒数"
+    )
+    wall_seconds: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0, server_default="0", comment="活跃墙钟累计（会话累计≤墙钟×1.05）"
+    )
+    video_boundary_seconds: Mapped[float | None] = mapped_column(
+        Float, nullable=True, comment="本次会话推进到的已看分界线"
+    )
+    doc_page: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="教材当前页")
+    doc_page_seconds: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=0,
+        server_default="0",
+        comment="当前页已累计的记入秒数（翻页清零；每页 180 秒上限用）",
+    )
+    status: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=SESSION_ACTIVE,
+        server_default=SESSION_ACTIVE,
+        comment="会话状态（active/awaiting_challenge/paused/ended）",
+    )
+    challenge_type: Mapped[str | None] = mapped_column(
+        String(8), nullable=True, comment="待验证类型（tap；face L4 接）"
+    )
+    challenge_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="待验证 id（发出验证时生成）"
+    )
+    challenge_issued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="验证发出时间"
+    )
+    challenge_deadline_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="验证时限（超时转暂停）"
+    )
+    challenge_threshold_seconds: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+        comment="下次验证的有效时长阈值（间隔 ±25% 随机；开会话/验证通过时重掷）",
+    )
+    challenge_progress_seconds: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+        default=0,
+        server_default="0",
+        comment="自上次验证（或会话开始）以来累计的有效时长",
+    )
+    challenge_issued: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="点按验证发出次数"
+    )
+    challenge_passed: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="点按验证通过次数"
+    )
+    challenge_timeout: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="点按验证超时次数"
+    )
+    face_issued: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="人脸核验发出次数（L4，本期恒 0）"
+    )
+    face_passed: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="人脸核验通过次数（L4，本期恒 0）"
+    )
+
+
+class LearnEvent(BaseModel):
+    """学习留痕事件（只追加，不更新不删除）：会话起止、被顶掉、验证、异常、上限、完成。"""
+
+    __tablename__ = "learn_events"
+    __table_args__ = (
+        Index("ix_safety_learn_events_employee_no", "employee_no"),
+        Index("ix_safety_learn_events_assignment", "assignment_id"),
+        {"schema": "safety"},
+    )
+
+    employee_no: Mapped[str] = mapped_column(String(32), nullable=False, comment="工号")
+    assignment_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="任务（可空的系统级事件留空）"
+    )
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="小节"
+    )
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="会话"
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False, comment="事件类型")
+    detail: Mapped[str | None] = mapped_column(
+        Text, nullable=True, comment="摘要（JSON 文本，简短，不含敏感内容）"
+    )
+
+
+class LearnStudyRecord(BaseModel):
+    """学习记录（按日汇总行）：人＋任务＋小节（版本）＋日期＋类型一行，记入秒数随心跳累加。
+
+    按天一行、随心跳累加而不是会话结束时汇总——进程被杀也不丢已记时间。
+    日期按 APP_TZ 自然日。
+    """
+
+    __tablename__ = "learn_study_records"
+    __table_args__ = (
+        Index(
+            "uq_safety_learn_study_records_row",
+            "employee_no",
+            "assignment_id",
+            "lesson_id",
+            "lesson_version",
+            "study_date",
+            "record_type",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+        ),
+        Index("ix_safety_learn_study_records_employee_date", "employee_no", "study_date"),
+        {"schema": "safety"},
+    )
+
+    employee_no: Mapped[str] = mapped_column(String(32), nullable=False, comment="工号")
+    assignment_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="任务（learn_assignments.id，不建外键）"
+    )
+    lesson_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, comment="小节（learn_lessons.id，不建外键）"
+    )
+    lesson_version: Mapped[int] = mapped_column(Integer, nullable=False, comment="小节版本")
+    study_date: Mapped[date] = mapped_column(
+        Date, nullable=False, comment="自然日（APP_TZ 口径）"
+    )
+    record_type: Mapped[str] = mapped_column(
+        String(8), nullable=False, default=LESSON_VIDEO, server_default=LESSON_VIDEO,
+        comment="类型（video/doc）",
+    )
+    recorded_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="当日该小节累计记入秒数"
     )

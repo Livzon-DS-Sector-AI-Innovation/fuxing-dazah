@@ -1,6 +1,7 @@
 import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
+import { safeNextPath } from '@/lib/safe-next'
 
 /**
  * 从请求头中获取用户实际访问的地址（而非 Docker 容器内部 hostname）。
@@ -37,5 +38,8 @@ export async function GET(request: NextRequest) {
     maxAge: 60 * 60 * 24 * 7,
   })
 
-  return NextResponse.redirect(new URL('/welcome', origin))
+  // 登录后回跳原页（L2-02）：后端 state 带回来的 next 再校验一遍（第三道），
+  // 不带或不安全时回默认工作台
+  const next = safeNextPath(request.nextUrl.searchParams.get('next'))
+  return NextResponse.redirect(new URL(next ?? '/welcome', origin))
 }

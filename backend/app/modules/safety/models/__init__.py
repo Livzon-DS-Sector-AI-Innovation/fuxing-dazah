@@ -14,7 +14,16 @@ from app.modules.safety.models._config import (
 )
 from app.modules.safety.models._exam import ExamSession
 from app.modules.safety.models._followup import FollowupLog
-from app.modules.safety.models._learn import LearnCourse, LearnLesson, LearnMedia
+from app.modules.safety.models._learn import (
+    LearnAssignment,
+    LearnCourse,
+    LearnEvent,
+    LearnLesson,
+    LearnLessonProgress,
+    LearnMedia,
+    LearnSession,
+    LearnStudyRecord,
+)
 from app.modules.safety.models._sign import SignatureReturn, SignRecord
 
 __all__ = [
@@ -24,9 +33,14 @@ __all__ = [
     "DeptSafetyOfficer",
     "ExamSession",
     "FollowupLog",
+    "LearnAssignment",
     "LearnCourse",
+    "LearnEvent",
     "LearnLesson",
+    "LearnLessonProgress",
     "LearnMedia",
+    "LearnSession",
+    "LearnStudyRecord",
     "ModuleSetting",
     "SignatureReturn",
     "SignRecord",

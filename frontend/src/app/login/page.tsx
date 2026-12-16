@@ -6,6 +6,7 @@ import { Suspense } from 'react'
 import LightPillar from '@/components/LightPillar'
 import SpotlightCard from '@/components/SpotlightCard'
 import { AntdProvider } from '@/components/AntdProvider'
+import { safeNextPath } from '@/lib/safe-next'
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL
 
@@ -13,9 +14,14 @@ function LoginForm() {
   const searchParams = useSearchParams()
   const error = searchParams.get('error')
   const detail = searchParams.get('detail')
+  // 登录后回跳原页（L2-02）：proxy 带过来的原地址，校验后透传给后端签进 state
+  const next = safeNextPath(searchParams.get('next'))
 
   const handleLogin = () => {
-    window.location.href = `${API_BASE_URL}/api/v1/identity/auth/login`
+    const target = next
+      ? `${API_BASE_URL}/api/v1/identity/auth/login?next=${encodeURIComponent(next)}`
+      : `${API_BASE_URL}/api/v1/identity/auth/login`
+    window.location.href = target
   }
 
   return (

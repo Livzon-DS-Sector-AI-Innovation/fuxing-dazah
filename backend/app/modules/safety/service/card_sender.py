@@ -29,6 +29,7 @@ from app.modules.safety import repository
 from app.modules.safety.constants import (
     AUDIENCE_EMPLOYEE,
     CARD_EXAM_INVITE,
+    CARD_LEARN_TASK,
     CARD_NAMES,
     CARD_WELCOME,
     DELIVERY_FAILED,
@@ -162,27 +163,43 @@ class CardSender:
         card: dict[str, Any]
         async with self._sessions() as db:
             delivery = await repository.get_card_delivery(db, delivery_id)
-            archive = await repository.get_archive(db, delivery.archive_id) if delivery else None
-            if delivery is None or archive is None:
+            # archive_id 可空（L2 学习任务卡没有档案）；无档案的卡在 build_card 里按
+            # 卡型分支，这里只为「围着档案写的」既有卡型预取档案
+            archive = (
+                await repository.get_archive(db, delivery.archive_id)
+                if delivery is not None and delivery.archive_id is not None
+                else None
+            )
+            if delivery is None:
                 return
-            if archive.department not in settings.gray_departments:
-                stats.deferred += 1  # 部门已移出灰度名单：继续排队
-                return
-            if delivery.card_type == CARD_WELCOME:
-                if _waiting_for_transit_row(delivery, archive, settings, moment):
-                    stats.deferred += 1
-                    return
-                until = quiet_deadline(settings.quiet_start, settings.quiet_end, moment)
-                if until is not None:
-                    delivery.next_attempt_at = until
-                    await db.commit()
-                    stats.deferred += 1
-                    return
             try:
-                recipient = resolve_recipient(delivery, archive)
-                card = build_card(
-                    delivery, archive, await repository.list_level_progress(db, archive.id), settings
-                )
+                if delivery.card_type == CARD_LEARN_TASK:
+                    # 与档案无关的卡（L2）：收件人在指派时就定好，不查灰度名单、无静默时段
+                    card = build_card(delivery, None, [], settings)
+                    recipient = delivery.recipient_feishu_user_id or None
+                else:
+                    if archive is None:
+                        return
+                    if archive.department not in settings.gray_departments:
+                        stats.deferred += 1  # 部门已移出灰度名单：继续排队
+                        return
+                    if delivery.card_type == CARD_WELCOME:
+                        if _waiting_for_transit_row(delivery, archive, settings, moment):
+                            stats.deferred += 1
+                            return
+                        until = quiet_deadline(settings.quiet_start, settings.quiet_end, moment)
+                        if until is not None:
+                            delivery.next_attempt_at = until
+                            await db.commit()
+                            stats.deferred += 1
+                            return
+                    recipient = resolve_recipient(delivery, archive)
+                    card = build_card(
+                        delivery,
+                        archive,
+                        await repository.list_level_progress(db, archive.id),
+                        settings,
+                    )
             except FeishuError as exc:
                 # 生成不了这张卡（受众、类型、级次进度不对）：不外呼，按一次失败记账
                 await self._record_failure(delivery_id, exc, stats)
@@ -191,7 +208,8 @@ class CardSender:
                 delivery.status = DELIVERY_UNREACHABLE
                 delivery.error = NO_ACCOUNT_MESSAGE
                 delivery.next_attempt_at = moment + UNREACHABLE_RECHECK_INTERVAL
-                await self._reflect_reach(db, delivery, archive, moment, unreachable=True)
+                if archive is not None:  # 学习任务卡没有档案可反映，状态在出口行上
+                    await self._reflect_reach(db, delivery, archive, moment, unreachable=True)
                 await db.commit()
                 stats.unreachable += 1
                 return
@@ -229,7 +247,11 @@ class CardSender:
             delivery.sent_at = moment
             delivery.error = None
             delivery.next_attempt_at = None
-            archive = await repository.get_archive(db, delivery.archive_id)
+            archive = (
+                await repository.get_archive(db, delivery.archive_id)
+                if delivery.archive_id is not None
+                else None
+            )
             if archive is not None:
                 # M6：确定培训时间卡送达不改级次状态（建档即「待确认时间」，确认与否
                 # 只看 trainer_confirmed_at）；考试邀请卡送达照旧置「待成绩回流」
@@ -272,7 +294,11 @@ class CardSender:
                     delivery.status = DELIVERY_PENDING
                     delivery.next_attempt_at = moment + SEND_RETRY_BACKOFF[delivery.attempts - 1]
                     stats.retrying += 1
-            archive = await repository.get_archive(db, delivery.archive_id)
+            archive = (
+                await repository.get_archive(db, delivery.archive_id)
+                if delivery.archive_id is not None
+                else None
+            )
             unreachable = delivery.status in UNREACHED_DELIVERY_STATUSES
             if archive is not None and unreachable:
                 await self._reflect_reach(db, delivery, archive, moment, unreachable=True)

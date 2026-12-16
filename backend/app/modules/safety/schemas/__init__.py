@@ -37,6 +37,11 @@ from app.modules.safety.schemas._config import (
 )
 from app.modules.safety.schemas._followup import FollowupRoundStatsOut
 from app.modules.safety.schemas._learn import (
+    AssignmentCreateIn,
+    AssignmentCreateOut,
+    AssignmentDeadlineIn,
+    AssignmentDetailOut,
+    AssignmentOut,
     CourseCreateIn,
     CourseDetailOut,
     CourseOut,
@@ -44,6 +49,7 @@ from app.modules.safety.schemas._learn import (
     LearnMediaOut,
     LessonCreateIn,
     LessonOut,
+    LessonProgressItem,
     LessonReorderIn,
     LessonUpdateIn,
 )
@@ -75,9 +81,15 @@ __all__ = [
     "ExamSessionOut",
     "FollowupRoundStatsOut",
     "IssueOut",
+    "AssignmentCreateIn",
+    "AssignmentCreateOut",
+    "AssignmentDeadlineIn",
+    "AssignmentDetailOut",
+    "AssignmentOut",
     "LearnMediaOut",
     "LessonCreateIn",
     "LessonOut",
+    "LessonProgressItem",
     "LessonReorderIn",
     "LessonUpdateIn",
     "LevelCorrectionIn",
