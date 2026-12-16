@@ -121,15 +121,30 @@ export async function fetchQuestionBank(params?: {
   return fetchHrApi(`/hr/question-bank${qs}`, { errorMessage: '题库检索失败' })
 }
 
-/** 手工添加题目。plan_item_id 是主题选自计划时关联的年度计划明细 ID：传了主题以它的培训内容为准 */
+/**
+ * 手工添加题目。plan_item_id 是主题选自计划时关联的年度计划明细 ID：传了主题以它的培训内容为准。
+ *
+ * 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+ * （关联的计划已删 400、不在可见范围内 403 等），调用方按 ok 分支。
+ */
 export async function addQuestionBankItems(items: {
   file_no?: string; subject?: string; question: string; answer?: string; score?: number; department?: string
-}[], source = '手工录入', planItemId?: string | null) {
-  return fetchHrApi('/hr/question-bank', {
-    method: 'POST',
-    body: JSON.stringify({ items, source, plan_item_id: planItemId || null }),
-    errorMessage: '题目入库失败',
-  })
+}[], source = '手工录入', planItemId?: string | null): Promise<
+  { ok: true; data: { inserted: number; message: string } } | { ok: false; error: string }
+> {
+  try {
+    const res = await fetchHrApi<{ message?: string; data?: { inserted?: number } | null }>('/hr/question-bank', {
+      method: 'POST',
+      body: JSON.stringify({ items, source, plan_item_id: planItemId || null }),
+      errorMessage: '题目入库失败',
+    })
+    return {
+      ok: true,
+      data: { inserted: res.data?.inserted ?? items.length, message: res.message || '' },
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '题目入库失败' }
+  }
 }
 
 export async function deleteQuestionBankItem(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {

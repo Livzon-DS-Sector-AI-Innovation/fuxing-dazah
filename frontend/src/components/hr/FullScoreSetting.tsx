@@ -124,10 +124,15 @@ interface FullScoreSettingProps {
   value: string[]
   /** 保存（传全量名单，空数组=清除） */
   onSave: (names: string[]) => Promise<void>
+  /**
+   * 能不能改。保存满分名单要培训管理权限，而生成材料的弹窗只要有培训文档权限就能打开——
+   * 没权限的人只看名单（不出选人按钮），免得选完人点保存才吃 403。缺省可改
+   */
+  canEdit?: boolean
 }
 
 /** 「满分设置」条：已设的人 + 选人按钮。放在生成材料弹窗的考核材料区，考核方式是问答时才渲染 */
-export default function FullScoreSetting({ candidates, value, onSave }: FullScoreSettingProps) {
+export default function FullScoreSetting({ candidates, value, onSave, canEdit = true }: FullScoreSettingProps) {
   // 选人弹窗：每次打开换 key 重新挂载，带入当前已设的名单
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerSeq, setPickerSeq] = useState(0)
@@ -147,18 +152,22 @@ export default function FullScoreSetting({ candidates, value, onSave }: FullScor
         ) : (
           <Text type="secondary">未设置</Text>
         )}
-        <Button
-          size="small"
-          icon={<UserOutlined />}
-          onClick={() => { setPickerSeq((n) => n + 1); setPickerOpen(true) }}
-        >
-          {active.length > 0 ? '调整' : '选择人员'}
-        </Button>
+        {canEdit && (
+          <Button
+            size="small"
+            icon={<UserOutlined />}
+            onClick={() => { setPickerSeq((n) => n + 1); setPickerOpen(true) }}
+          >
+            {active.length > 0 ? '调整' : '选择人员'}
+          </Button>
+        )}
       </div>
       <Text type="secondary" className="text-xs">
-        选中的问答实操记录表上恒为满分、计入优秀人数，不参与随机；改了之后下一次生成材料按新名单重新定稿。
+        {canEdit
+          ? '选中的问答实操记录表上恒为满分、计入优秀人数，不参与随机；改了之后下一次生成材料按新名单重新定稿。'
+          : '选中的问答实操记录表上恒为满分、计入优秀人数，不参与随机；满分名单由培训管理员设置。'}
       </Text>
-      {pickerOpen && (
+      {canEdit && pickerOpen && (
         <FullScorePickerModal
           key={`full-score-picker-${pickerSeq}`}
           candidates={candidates}

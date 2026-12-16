@@ -22,7 +22,7 @@ import {
 } from '@/actions/hr'
 import FactoryTrainingClient from '@/components/hr/FactoryTrainingClient'
 import type { PlanItemLite } from '@/components/hr/FactoryTrainingClient'
-import type { PlanBatchSyncResult } from '@/types/hr/factoryTraining'
+import type { PlanBatchSyncResult, PlanUploadBatchSync } from '@/types/hr/factoryTraining'
 
 // ─── 列表视图：按部门卡片 ───
 function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange, onReload }: {
@@ -31,12 +31,34 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
   reloadKey: number
   onYearChange: (y: number) => void; onKeywordChange: (k: string) => void; onReload: () => void
 }) {
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
   const router = useRouter()
   const [data, setData] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   // 关键词防抖 300ms 后再查（每敲一个字发一次请求）
   const debouncedKeyword = useDebounce(keyword.trim(), 300)
+
+  // 重传 Excel 带到培训执行的结果：有项目没带过去（如新日期晚于已登记的二级场次、没有执行批次的
+  // 管理权限）就弹窗逐条说明——上传提示里只报几项。不说的话，上传的人不知道执行页还停在旧值
+  const notifyUploadSync = (sync: PlanUploadBatchSync | undefined) => {
+    if (!sync?.skipped?.length) return
+    modal.warning({
+      title: '有项目没同步到培训执行',
+      width: 560,
+      content: (
+        <div className="space-y-1">
+          <ul className="list-disc pl-5">
+            {sync.skipped.map((item) => (
+              <li key={`${item.row}-${item.field}`}>第 {item.row} 行 · {item.label}：{item.reason}</li>
+            ))}
+          </ul>
+          <div>
+            进入这场培训的执行页，顶部会列出与年度计划不一致的项，可以在那里点「同步年度计划」按年度计划覆盖。
+          </div>
+        </div>
+      ),
+    })
+  }
 
   const load = async () => {
     setLoading(true)
@@ -81,7 +103,9 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
                 try {
                   const r = await uploadAnnualTrainingPlans(fd)
                   if (r.ok) {
-                    message.success(r.message); onReload()
+                    message.success(r.message)
+                    notifyUploadSync(r.batchSync)
+                    onReload()
                   } else {
                     message.error(r.error)
                   }

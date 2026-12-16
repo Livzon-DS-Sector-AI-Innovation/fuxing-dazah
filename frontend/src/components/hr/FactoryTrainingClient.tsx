@@ -873,28 +873,29 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       okText: '同步',
       cancelText: '取消',
       onOk: async () => {
-        try {
-          const res = await syncFactoryBatchWithPlanItem(batchId)
-          setBatch(res.batch)
-          loadBatches()
-          if (res.planSync.synced.length > 0) {
-            message.success(`已按年度计划同步：${res.planSync.synced.join('、')}`)
-          }
-          const skipped = res.planSync.skipped
-          if (skipped.length > 0) {
-            modal.warning({
-              title: res.planSync.synced.length > 0 ? '有几项没同步' : '没有可同步的项',
-              content: (
-                <ul className="list-disc pl-5">
-                  {skipped.map((item) => (
-                    <li key={item.field}>{item.label}：{item.reason}</li>
-                  ))}
-                </ul>
-              ),
-            })
-          }
-        } catch (err) {
-          message.error(err instanceof Error && err.message ? err.message : '同步年度计划失败')
+        // 结构化返回：失败原因（没权限 403 / 计划明细已删等）在这里拿得到，生产构建下也不会被脱敏
+        const res = await syncFactoryBatchWithPlanItem(batchId)
+        if (!res.ok) {
+          message.error(res.error)
+          return
+        }
+        setBatch(res.batch)
+        loadBatches()
+        if (res.planSync.synced.length > 0) {
+          message.success(`已按年度计划同步：${res.planSync.synced.join('、')}`)
+        }
+        const skipped = res.planSync.skipped
+        if (skipped.length > 0) {
+          modal.warning({
+            title: res.planSync.synced.length > 0 ? '有几项没同步' : '没有可同步的项',
+            content: (
+              <ul className="list-disc pl-5">
+                {skipped.map((item) => (
+                  <li key={item.field}>{item.label}：{item.reason}</li>
+                ))}
+              </ul>
+            ),
+          })
         }
       },
     })

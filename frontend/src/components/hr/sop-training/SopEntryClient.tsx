@@ -645,6 +645,7 @@ export default function SopEntryClient() {
         // 考核方式是问答才出问答实操记录表：弹窗顶部放「满分设置」，从这套材料的受训人员（勾选条目的人员并集）里选人
         header={materialIds.length > 0 && materialsBase?.assessment_method === '问答' ? (
           <FullScoreSetting
+            canEdit={canManage}
             candidates={materialsBase.trainees ?? []}
             value={materialsBase.full_score_names ?? []}
             onSave={async (names) => {

@@ -42,7 +42,8 @@ import type {
 } from '@/types/hr'
 
 /** 已选题目的一行：统一形态的题目 + 表格用的本行 key */
-type Row = AssessmentQuestion & { key: string }
+/** 表格行：题目本身 + 行 key。subject 只在弹窗里标出「是哪份题库里的题」，不随题目存到批次上 */
+type Row = AssessmentQuestion & { key: string; subject?: string | null }
 
 type Source = 'linked' | 'bank' | 'upload' | 'ai'
 
@@ -65,9 +66,19 @@ const BANK_PAGE_SIZE = 50
 const OPTION_LINE = /^[A-H]\s*[.．、:：]\s*\S/
 
 let rowSeq = 0
-const newRow = (question: Omit<AssessmentQuestion, 'type'> & { type?: AssessmentQuestionType }): Row => {
+const newRow = (
+  question: Omit<AssessmentQuestion, 'type'> & { type?: AssessmentQuestionType; subject?: string | null },
+): Row => {
   rowSeq += 1
-  return { ...question, type: question.type ?? inferType(question.question, question.answer), key: `picked-${rowSeq}` }
+  const { subject, ...rest } = question
+  const topic = subject?.trim()
+  return {
+    ...rest,
+    type: question.type ?? inferType(question.question, question.answer),
+    key: `picked-${rowSeq}`,
+    // 题库题带着所属题库的主题：已选题目表里标得出是哪份关联题库里的题
+    ...(topic ? { subject: topic } : {}),
+  }
 }
 
 /** 按题干和答案的特征认题型（与后端 assessment_questions.infer_question_type 同口径） */
@@ -275,7 +286,7 @@ export default function QuestionPickerModal({
       .filter((item): item is QuestionBankItem => !!item)
       .map((item) => newRow({
         question: item.question, answer: item.answer || '', score: item.score || 10,
-        source: '题库', file_no: item.file_no, bank_id: item.id,
+        source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
     setBankPickedIds([])
@@ -293,7 +304,7 @@ export default function QuestionPickerModal({
       .filter((item) => wanted.includes(item.id))
       .map((item) => newRow({
         question: item.question, answer: item.answer || '', score: item.score || 10,
-        source: '题库', file_no: item.file_no, bank_id: item.id,
+        source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
     setLinkedPickedIds([])

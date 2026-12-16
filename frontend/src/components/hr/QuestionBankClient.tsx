@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import {
   App,
   Button,
@@ -52,6 +52,8 @@ export default function QuestionBankClient() {
   const [keywordQuery, setKeywordQuery] = useState('')
   // 主题精确筛选：点行里的主题（或导入 / 手工添加成功后）带上，列出同一主题下的整份题库
   const [subjectQuery, setSubjectQuery] = useState('')
+  // 手动重查的序号：筛选条件都没变、但要刷新列表时（入库 / 导入成功后主题本来就对得上）用它触发 effect
+  const [reloadSeq, bumpReload] = useReducer((n: number) => n + 1, 0)
 
   // 上传题库文档：选完文件先进「完善题库信息」弹窗（解析预览 → 填主题 / SOP号 → 确认入库）
   const [pendingFile, setPendingFile] = useState<{ file: File; seq: number } | null>(null)
@@ -78,17 +80,22 @@ export default function QuestionBankClient() {
     }
   }, [fileNoQuery, keywordQuery, subjectQuery, message])
 
-  useEffect(() => { loadBank(1) }, [loadBank])
+  useEffect(() => { loadBank(1) }, [loadBank, reloadSeq])
 
   const commitSearch = () => {
     setFileNoQuery(fileNo)
     setKeywordQuery(keyword)
   }
 
-  // 按主题筛选：主题没变时 effect 不会重查，手动刷一遍
+  // 只按主题看（点行里的主题，或入库 / 导入成功后切到这道题的主题）：把关键词 / 编号查询一并清掉——
+  // 只换主题的话旧关键词还在生效，刚入库的题可能一条都不显示
   const filterBySubject = (subject: string) => {
-    if (subject === subjectQuery) loadBank(1)
-    else setSubjectQuery(subject)
+    setKeyword('')
+    setFileNo('')
+    setKeywordQuery('')
+    setFileNoQuery('')
+    setSubjectQuery(subject)
+    bumpReload() // 主题本来就是这个时 effect 不会重查，手动刷一遍
   }
 
   const handleAdd = async () => {
@@ -101,6 +108,7 @@ export default function QuestionBankClient() {
     const topic = values.topic
     setAdding(true)
     try {
+      // 结构化返回：失败原因（关联的计划已删 / 不在可见范围内等）拿得到，生产构建下也不会被脱敏
       const res = await addQuestionBankItems([{
         question: values.question,
         answer: values.answer,
@@ -108,13 +116,16 @@ export default function QuestionBankClient() {
         file_no: (values.file_no || '').trim() || undefined,
         subject: topic.subject.trim(),
       }], '手工录入', topic.plan_item_id)
-      message.success(res.message || '已入库')
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      message.success(res.data.message || '已入库')
       setAddOpen(false)
       addForm.resetFields()
-      // 新加的题在刚选的主题下：列表跳到那个主题
+      // 新加的题在刚选的主题下：列表跳到那个主题（关键词 / 编号查询一并清掉，免得把刚入库的题筛掉）
       filterBySubject(topic.subject.trim())
-    } catch (err: unknown) { message.error(errorText(err, '入库失败')) }
-    finally { setAdding(false) }
+    } finally { setAdding(false) }
   }
 
   return (
@@ -201,7 +212,7 @@ export default function QuestionBankClient() {
           onClose={() => setPendingFile(null)}
           onImported={(result) => {
             setPendingFile(null)
-            // 入库后列表跳到这份题库的主题下
+            // 入库后列表只看这份题库的主题（关键词 / 编号查询一并清掉，免得把刚入库的题筛掉）
             filterBySubject(result.subject)
           }}
         />

@@ -11,6 +11,7 @@ import { App, Button, Tag, Typography } from 'antd'
 import { FormOutlined } from '@ant-design/icons'
 import { fetchFactoryQuestionPool, setFactoryRecordQuestions } from '@/actions/hr'
 import { setFactoryRecordFullScores } from '@/lib/api/hr'
+import { useHasPermission } from '@/hooks/hr'
 import type { AssessmentQuestion } from '@/types/hr'
 import type { FactoryBatchDetail, FactoryDeptRecord } from '@/types/hr/factoryTraining'
 import FullScoreSetting from './FullScoreSetting'
@@ -30,6 +31,8 @@ export default function FactoryLevel2AssessmentSection({
   batch, record, onBatchChange,
 }: FactoryLevel2AssessmentSectionProps) {
   const { message } = App.useApp()
+  // 保存满分名单要 培训管理 / 厂级培训 任一权限（接口口径）；只有文档权限的人看得到名单、改不了
+  const canSetFullScores = useHasPermission('hr:training:manage', 'hr:training:factory')
   const [saving, setSaving] = useState(false)
   const [poolLoading, setPoolLoading] = useState(false)
   // 选题弹窗：每次打开换 key 重新挂载，带入这个部门当前用的那套题；题目池打开时现取
@@ -126,6 +129,7 @@ export default function FactoryLevel2AssessmentSection({
       {/* 满分设置只对问答记录表有意义：从这场参训名单里选，按场次存 */}
       {batch.assessment_method === '问答' && (
         <FullScoreSetting
+          canEdit={canSetFullScores}
           candidates={record.trainees || []}
           value={record.full_score_names ?? []}
           onSave={async (names) => { onBatchChange(await setFactoryRecordFullScores(batch.id, record.id, names)) }}

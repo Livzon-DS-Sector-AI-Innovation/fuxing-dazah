@@ -67,6 +67,12 @@ export interface PlanBatchSyncResult {
   skipped: { field: string; label: string; reason: string }[]
 }
 
+/** 年度计划重传 Excel 后带到培训执行的汇总：有项目没带过去时页面弹窗逐条说明（row 是 Excel 行号） */
+export interface PlanUploadBatchSync {
+  synced_rows: number
+  skipped: { row: number; field: string; label: string; reason: string }[]
+}
+
 export interface FactoryTrainingBatch {
   id: string
   year: number

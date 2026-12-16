@@ -129,21 +129,30 @@ export async function updateFactoryBatch(
 
 /**
  * 执行页「同步年度计划」：培训主题 / 一级培训日期 / 授课人 按关联的年度计划明细现在的值覆盖。
- * plan_sync 里是同步结果：哪几项改了、哪几项没带过去（及原因）。
+ * 成功时 planSync 里是同步结果：哪几项改了、哪几项没带过去（及原因）。
+ *
+ * 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+ * （没有执行批次管理权限 403、关联的计划明细已删 422 等），调用方按 ok 分支。
  */
 export async function syncFactoryBatchWithPlanItem(
   batchId: string,
-): Promise<{ batch: FactoryBatchDetail; planSync: PlanBatchSyncResult }> {
-  const res = await fetchHrApi<{
-    code: number
-    message: string
-    data: FactoryBatchDetail & { plan_sync: PlanBatchSyncResult }
-  }>(`/hr/factory-training/batches/${batchId}/sync-plan-item`, {
-    method: 'POST',
-    errorMessage: '同步年度计划失败',
-  })
-  const { plan_sync, ...batch } = res.data
-  return { batch: batch as FactoryBatchDetail, planSync: plan_sync }
+): Promise<
+  { ok: true; batch: FactoryBatchDetail; planSync: PlanBatchSyncResult } | { ok: false; error: string }
+> {
+  try {
+    const res = await fetchHrApi<{
+      code: number
+      message: string
+      data: FactoryBatchDetail & { plan_sync: PlanBatchSyncResult }
+    }>(`/hr/factory-training/batches/${batchId}/sync-plan-item`, {
+      method: 'POST',
+      errorMessage: '同步年度计划失败',
+    })
+    const { plan_sync, ...batch } = res.data
+    return { ok: true, batch: batch as FactoryBatchDetail, planSync: plan_sync }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '同步年度计划失败' }
+  }
 }
 
 export async function deleteFactoryBatch(batchId: string): Promise<{ ok: true; data: { message: string } } | { ok: false; error: string }> {
