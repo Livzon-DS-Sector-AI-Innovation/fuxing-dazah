@@ -9,7 +9,7 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from datetime import datetime
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.employee_sync import bitable_client as bitable
 from app.modules.hr.employee_sync.config import (
+    DEFAULT_WORK_STATUS,
     KEY_APP_TOKEN,
     KEY_DEPARTURE_TABLE_ID,
     KEY_DEPARTURE_TABLE_NAME,
@@ -30,11 +31,19 @@ from app.modules.hr.employee_sync.config import (
     KEY_SOURCE_TABLE_ID,
     KEY_SOURCE_TABLE_NAME,
     ROSTER_FILL_IF_EMPTY_FIELDS,
+    ROSTER_FOLLOW_MODE_ALL,
+    ROSTER_FOLLOW_MODE_NONE,
     ROSTER_INITIAL_FIELDS,
+    ROSTER_MIRRORED_FIELDS,
     ROSTER_ORG_REFRESH_FIELDS,
+    ROSTER_WORK_STATUSES,
     TRAINING_ROSTER_FIELDS,
     EmployeeSyncConfig,
+    RosterFollowConfig,
     load_config,
+    load_roster_follow_config,
+    roster_follow_options,
+    roster_mirrored_value,
     save_config_values,
 )
 from app.modules.hr.employee_sync.mapping import (
@@ -48,17 +57,58 @@ from app.modules.hr.employee_sync.report_level import (
     REPORT_LEVEL_FIELD,
     compute_report_level,
 )
+from app.modules.hr.employee_sync.roster_filters import (
+    RosterFieldFilters,
+    roster_filter_conditions,
+    roster_filter_options,
+)
+from app.modules.hr.employee_sync.roster_varieties import roster_variety_options
+from app.modules.hr.employee_sync.variety_scope import (
+    roster_visible_condition,
+    row_visible,
+)
 from app.modules.hr.models import (
     DepartureRecord,
     Employee,
     EmployeeTag,
     HeadcountPlan,
+    HrDepartment,
+    HrPosition,
     TrainingRosterProfile,
 )
 from app.modules.hr.repository import EmployeeRepository
 from app.modules.hr.service import EmployeeService
+from app.modules.hr.service.training_department_order import (
+    sort_by_training_department,
+    sort_training_departments,
+)
+from app.modules.hr.service.training_roster_order import apply_training_roster_order
 
 logger = logging.getLogger(__name__)
+
+
+async def sync_roster_follow_fields_best_effort(
+    db: AsyncSession,
+    *,
+    employee_numbers: Iterable[str],
+) -> bool:
+    """档案直写路径的跟随同步兜底：savepoint 隔离 + 失败仅记日志。
+
+    档案编辑 / 离职办结两条业务路径直接写员工档案，跟随同步若
+    遇锁超时或连接故障，不应把业务操作整体回滚成 500（定时对账会兜底修复）。
+    """
+    try:
+        async with db.begin_nested():
+            await EmployeeSyncService(db).sync_roster_follow_fields(
+                employee_numbers=employee_numbers,
+            )
+        return True
+    except Exception:
+        logger.exception(
+            "名单跟随同步失败（业务操作不回滚，等定时对账兜底）：%s",
+            sorted(set(employee_numbers)),
+        )
+        return False
 
 _LOCK_KEY = "employee_sync:reconcile_lock"
 _LOCK_TTL = 900  # 与定时任务 timeout 一致；批量对账后单轮远小于该值
@@ -105,6 +155,22 @@ _DEPARTURE_DATE_FIELDS: dict[str, str] = {
 
 class SyncInProgressError(Exception):
     """已有一次同步正在执行（手动同步与定时对账共用一把锁）。"""
+
+
+# 名单的非空列（模型 NOT NULL）：有值的不允许清空；库里本来就是空的原样回传不算改动
+ROSTER_REQUIRED_FIELDS: tuple[tuple[str, str], ...] = (
+    ("name", "姓名"), ("department", "体现部门"), ("position", "职位"),
+)
+# 姓名、实际部门 2026-12-10 起恒跟随员工档案（ROSTER_MIRRORED_FIELDS），对所有人都
+# 不可改、编辑入参一律忽略（同跟随字段），不再设任何按数据范围区分的只读守卫
+
+
+class RosterRequiredFieldError(ValueError):
+    """把名单上有值的非空列（姓名/体现部门/职位）清空。"""
+
+
+class RosterInvalidFieldError(ValueError):
+    """名单字段收到允许取值以外的值（员工状态只认 在岗/产假/病假/事假）。"""
 
 
 def config_payload(cfg: EmployeeSyncConfig) -> dict[str, Any]:
@@ -161,6 +227,78 @@ def _record_number(record: dict[str, Any]) -> str:
     """源表记录的工号（单元格归一化并去空白；缺失为空串）。"""
     fields = record.get("fields") or {}
     return str(normalize_cell(fields.get("工号")) or "").strip()
+
+
+async def roster_department_counts(session: AsyncSession) -> dict[str, int]:
+    """员工档案里出现过的体现部门，及名单上属于该部门的人数。
+
+    部门例外按员工档案的部门匹配（名单上的体现部门可能还是旧架构），人数也按档案
+    部门统计；「未分类」是同步兜底占位，不算部门。
+    """
+    rows = (await session.execute(
+        select(Employee.department, func.count())
+        .select_from(TrainingRosterProfile)
+        .join(Employee, Employee.employee_number == TrainingRosterProfile.employee_number)
+        .where(
+            TrainingRosterProfile.is_deleted.is_(False),
+            Employee.is_deleted.is_(False),
+            Employee.department.notin_(("", "未分类")),
+        )
+        .group_by(Employee.department)
+    )).all()
+    return {name: count for name, count in rows}
+
+
+async def roster_follow_payload(
+    session: AsyncSession, cfg: RosterFollowConfig,
+) -> dict[str, Any]:
+    """跟随规则接口的载荷：全局字段 + 部门例外 + 按工号例外 + 候选项说明。
+
+    departments 为可选部门清单（员工档案里出现过的部门，已配置的不重复列）；
+    已配置的部门带名单上的人数——档案里部门改名或人员调走后规则会匹配不到人，人数为 0 时提示。
+    """
+    counts = await roster_department_counts(session)
+    department_exceptions = [
+        {"department": name, "mode": mode, "count": counts.get(name, 0)}
+        for name, mode in cfg.department_modes.items()
+    ]
+    departments = sorted(
+        (
+            {"name": name, "count": count}
+            for name, count in counts.items()
+            if name not in cfg.department_modes
+        ),
+        key=lambda item: str(item["name"]),
+    )
+    resolved: dict[str, tuple[str, str]] = {}
+    if cfg.member_modes:
+        rows = (await session.execute(
+            select(
+                TrainingRosterProfile.employee_number,
+                TrainingRosterProfile.name,
+                TrainingRosterProfile.department,
+            ).where(TrainingRosterProfile.employee_number.in_(list(cfg.member_modes)))
+            # 含软删行：离职者的例外保留，重新进入名单时仍生效
+        )).all()
+        resolved = {number: (name, dept) for number, name, dept in rows}
+    exceptions = [
+        {
+            "employee_number": number,
+            "mode": mode,
+            "name": resolved.get(number, ("", ""))[0] or None,
+            "department": resolved.get(number, ("", ""))[1] or None,
+        }
+        for number, mode in cfg.member_modes.items()
+    ]
+    return {
+        "fields": sorted(cfg.fields),
+        "department_modes": dict(cfg.department_modes),
+        "department_exceptions": department_exceptions,
+        "departments": departments,
+        "member_modes": dict(cfg.member_modes),
+        "exceptions": exceptions,
+        **roster_follow_options(),
+    }
 
 
 class EmployeeSyncService:
@@ -525,6 +663,15 @@ class EmployeeSyncService:
         roster_added, roster_removed, roster_status_synced = (
             await self.sync_roster_membership()
         )
+        # 已设为「跟随档案」的字段按规则覆盖（全局字段 + 按人例外）；未配置即空操作。
+        # 独立 SAVEPOINT：跟随同步失败（语句超时/连接故障等）只降级为 stats 错误，
+        # 不回滚也不阻断本轮员工档案与名单成员同步（与定编/离职表同一模式）。
+        try:
+            async with self.session.begin_nested():
+                roster_fields_stats = await self.sync_roster_follow_fields()
+        except Exception as exc:  # noqa: BLE001
+            logger.error("名单跟随字段同步失败（不影响员工档案同步）: %s", exc)
+            roster_fields_stats = {"changed": 0, "error": str(exc)}
 
         # 定编数表：与员工档案同一 Base，一次同步顺带拉取（未绑定则跳过）。
         # 独立 SAVEPOINT：定编表失败（如表级权限未授权）只降级为 stats 错误，
@@ -558,6 +705,7 @@ class EmployeeSyncService:
             "roster_added": roster_added,
             "roster_removed": roster_removed,
             "roster_status_synced": roster_status_synced,
+            "roster_fields_synced": roster_fields_stats["changed"],
         }
         if headcount_stats is not None:
             stats["headcount"] = headcount_stats
@@ -849,12 +997,14 @@ class EmployeeSyncService:
     # ── 培训专用脱敏名单（独立数据集：人员随总表增减，字段独立维护） ──
 
     async def sync_roster_membership(self) -> tuple[int, int, int]:
-        """名单成员随总表（本地有效员工）增减；人员状态随总表同步。
+        """名单成员随总表（本地有效员工）增减；动态事实字段随总表同步。
 
-        例外原则：status 是动态事实（病假/产假/离职等），每轮对账从总表
-        覆盖；其余字段独立维护、一律不更新。复活语义：软删过的 profile
+        例外原则：status（病假/产假/离职等动态事实）与姓名/实际部门（2026-12-10 起
+        恒跟随档案，见 ROSTER_MIRRORED_FIELDS）每轮对账从总表覆盖，人员/部门例外
+        挡不住；其余字段独立维护、一律不更新。复活语义：软删过的 profile
         行在员工重新出现时复活并刷新初值（视为一次全新进入名单）。
-        返回 (added, removed, status_synced)。
+        返回 (added, removed, status_synced)，status_synced = 状态或恒跟随
+        字段有变的行数。
         """
         employees = (await self.session.execute(
             select(Employee).where(Employee.is_deleted.is_(False))
@@ -877,10 +1027,21 @@ class EmployeeSyncService:
                 # 员工重新出现：复活并刷新初值（视为一次全新进入名单）
                 self._copy_roster_initial(profile, employee)
                 added += 1
-            elif profile.status != employee.status:
-                # 人员状态随总表同步（动态事实）；其余字段独立维护不覆盖
-                profile.status = employee.status
-                status_synced += 1
+            else:
+                # 动态事实随总表同步：人员状态 + 恒跟随字段（姓名、实际部门）；
+                # 其余字段独立维护不覆盖
+                mirrored = {
+                    attr: roster_mirrored_value(attr, getattr(employee, src, None))
+                    for attr, src in ROSTER_MIRRORED_FIELDS.items()
+                }
+                if profile.status != employee.status or any(
+                    getattr(profile, attr) != value
+                    for attr, value in mirrored.items()
+                ):
+                    profile.status = employee.status
+                    for attr, value in mirrored.items():
+                        setattr(profile, attr, value)
+                    status_synced += 1
         for profile in profiles:
             if not profile.is_deleted and profile.employee_number not in active_numbers:
                 profile.is_deleted = True
@@ -894,11 +1055,21 @@ class EmployeeSyncService:
     ) -> TrainingRosterProfile:
         """从员工行复制名单初值（新进名单 / 复活时刷新）。
 
-        复制字段 = 白名单 + level（level 不外显，但 report_level 分级依赖它）。
+        复制字段 = 白名单 + level（level 不外显，但 report_level 分级依赖它）；
+        员工状态不在复制之列（档案没有这一列）。姓名同名直取；实际部门档案已无
+        同名列（e7c5b1f93a2d 删列），在下面的恒跟随镜像里取档案部门。
         """
         profile.employee_number = employee.employee_number
         for attr in ROSTER_INITIAL_FIELDS:
             setattr(profile, attr, getattr(employee, attr, None))
+        # 恒跟随字段镜像（2026-12-10 用户口径：姓名、实际部门按员工档案走）；
+        # 实际部门空档案部门兜底「未分类」、姓名兜底空串（见 roster_mirrored_value）
+        for attr, src in ROSTER_MIRRORED_FIELDS.items():
+            setattr(profile, attr, roster_mirrored_value(
+                attr, getattr(employee, src, None),
+            ))
+        # 员工状态不复制：新进 / 复活（视为全新进入名单）一律回到默认「在岗」
+        profile.work_status = DEFAULT_WORK_STATUS
         # 名单侧 NOT NULL 兜底：员工行部门/职位/姓名缺失时不至于整轮同步崩掉
         if not profile.department:
             profile.department = "未分类"
@@ -916,7 +1087,9 @@ class EmployeeSyncService:
         - certificates 仅在名单为空时补齐（不覆盖本地编辑；qualifications
           员工表已随新数据源下线，名单侧保留本地值不补齐）；
         - 品种/培训编号/一级培训师/4 个培训字段等一律保留名单本地值；
-        - status 不动（由每轮对账自动同步）。
+        - status、姓名、actual_department 不动（恒跟随，由每轮对账自动同步）；
+        - 「跟随档案」规则里的手动例外（按工号/按部门）不碰：借调/兼任等
+          名单本地维护的行跳过，不被本次刷新覆盖。
 
         dry_run=True 只统计不落库。返回 {total, changed, field_changes, dry_run}。
         """
@@ -929,6 +1102,7 @@ class EmployeeSyncService:
             )
         )).scalars().all()
         employee_by_number = {e.employee_number: e for e in employees}
+        cfg = await load_roster_follow_config(self.session)
 
         field_changes: dict[str, int] = {}
         changed_rows = 0
@@ -937,26 +1111,104 @@ class EmployeeSyncService:
             if employee is None:
                 continue
             row_changed = False
-            for attr in ROSTER_ORG_REFRESH_FIELDS:
-                new_value = getattr(employee, attr, None)
-                if getattr(profile, attr, None) != new_value:
-                    if not dry_run:
-                        setattr(profile, attr, new_value)
-                    field_changes[attr] = field_changes.get(attr, 0) + 1
-                    row_changed = True
-            for attr in ROSTER_FILL_IF_EMPTY_FIELDS:
-                new_value = getattr(employee, attr, None)
-                if new_value and not getattr(profile, attr, None):
-                    if not dry_run:
-                        setattr(profile, attr, new_value)
-                    field_changes[attr] = field_changes.get(attr, 0) + 1
-                    row_changed = True
+            # 全部手动（人员例外或部门例外）：名单本地维护，刷新不覆盖
+            #（部门例外按员工档案的部门匹配，不是名单上的体现部门）
+            if cfg.mode_of(profile.employee_number, employee.department) != ROSTER_FOLLOW_MODE_NONE:
+                for attr in ROSTER_ORG_REFRESH_FIELDS:
+                    new_value = getattr(employee, attr, None)
+                    if getattr(profile, attr, None) != new_value:
+                        if not dry_run:
+                            setattr(profile, attr, new_value)
+                        field_changes[attr] = field_changes.get(attr, 0) + 1
+                        row_changed = True
+                for attr in ROSTER_FILL_IF_EMPTY_FIELDS:
+                    new_value = getattr(employee, attr, None)
+                    if new_value and not getattr(profile, attr, None):
+                        if not dry_run:
+                            setattr(profile, attr, new_value)
+                        field_changes[attr] = field_changes.get(attr, 0) + 1
+                        row_changed = True
             if row_changed:
                 changed_rows += 1
         if not dry_run and (changed_rows or field_changes):
             await self.session.flush()
         return {
             "total": len(profiles),
+            "changed": changed_rows,
+            "field_changes": dict(sorted(
+                field_changes.items(), key=lambda kv: -kv[1]
+            )),
+            "dry_run": dry_run,
+        }
+
+    async def sync_roster_follow_fields(
+        self,
+        cfg: RosterFollowConfig | None = None,
+        *,
+        dry_run: bool = False,
+        employee_numbers: Iterable[str] | None = None,
+    ) -> dict[str, Any]:
+        """名单字段按规则跟随员工档案（全局字段 + 按工号例外）。
+
+        人员状态不在此处理：它恒跟随，由 sync_roster_membership 与离职/复职处维护。
+        规则按「工号 + 员工档案里的体现部门」解析：人员例外 > 部门例外 > 全局字段。
+        - dry_run=True 只统计不落库（保存规则前预览影响）
+        - employee_numbers 非空时只处理这些人（档案编辑后的即时同步）
+        返回 {total, changed, field_changes, dry_run}。
+        """
+        if cfg is None:
+            cfg = await load_roster_follow_config(self.session)
+        numbers = set(employee_numbers) if employee_numbers is not None else None
+        # 没有任何字段跟随（未配置）时是空操作：不查库，每轮对账零开销
+        follows_any = (
+            cfg.fields
+            or ROSTER_FOLLOW_MODE_ALL in cfg.member_modes.values()
+            or ROSTER_FOLLOW_MODE_ALL in cfg.department_modes.values()
+        )
+        if not follows_any or (numbers is not None and not numbers):
+            return {"total": 0, "changed": 0, "field_changes": {}, "dry_run": dry_run}
+
+        emp_stmt = select(Employee).where(Employee.is_deleted.is_(False))
+        profile_stmt = select(TrainingRosterProfile).where(
+            TrainingRosterProfile.is_deleted.is_(False)
+        )
+        if numbers is not None:
+            emp_stmt = emp_stmt.where(Employee.employee_number.in_(sorted(numbers)))
+            profile_stmt = profile_stmt.where(
+                TrainingRosterProfile.employee_number.in_(sorted(numbers))
+            )
+        employee_by_number = {
+            e.employee_number: e
+            for e in (await self.session.execute(emp_stmt)).scalars().all()
+        }
+        profiles = (await self.session.execute(profile_stmt)).scalars().all()
+
+        field_changes: dict[str, int] = {}
+        changed_rows = considered = 0
+        for profile in profiles:
+            employee = employee_by_number.get(profile.employee_number)
+            if employee is None:
+                continue
+            considered += 1
+            row_changed = False
+            for attr in cfg.fields_for(profile.employee_number, employee.department):
+                new_value = getattr(employee, attr, None)
+                # NOT NULL 兜底同初值复制：档案缺体现部门/职位/姓名时不至于写库报错
+                if attr == "department" and not new_value:
+                    new_value = "未分类"
+                elif attr in ("position", "name") and not new_value:
+                    new_value = ""
+                if getattr(profile, attr, None) != new_value:
+                    field_changes[attr] = field_changes.get(attr, 0) + 1
+                    row_changed = True
+                    if not dry_run:
+                        setattr(profile, attr, new_value)
+            if row_changed:
+                changed_rows += 1
+        if not dry_run and changed_rows:
+            await self.session.flush()
+        return {
+            "total": considered,
             "changed": changed_rows,
             "field_changes": dict(sorted(
                 field_changes.items(), key=lambda kv: -kv[1]
@@ -972,6 +1224,9 @@ class EmployeeSyncService:
         page: int = 1,
         page_size: int = 20,
         scoped_departments: set[str] | None = None,
+        visible_employee_numbers: frozenset[str] | None = None,
+        follow_cfg: RosterFollowConfig | None = None,
+        filters: RosterFieldFilters | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """培训专用脱敏名单：读独立数据集，仅输出白名单字段。
 
@@ -980,8 +1235,13 @@ class EmployeeSyncService:
         （同步兜底占位），不带这类人。
         scoped_departments 非空时按用户数据范围过滤（体现部门或实际部门
         在授权范围内的行），与员工档案/SOP二级表共用「用户多部门访问授权」。
+        visible_employee_numbers 非空时按品种限定收窄（部门数据权限的品种限定
+        已算好的可见工号集，规则见 variety_scope）。
+        filters 是列头筛选（键见 roster_filters），与部门 / 关键词是「并且」关系。
         返回 (rows, total)。rows 每行 dict 的 key 为 ORM 字段名，
-        另带 tags（该人的分类标签名列表）。
+        另带 tags（该人的分类标签名列表）、follow_mode（生效的例外模式，空串 = 无例外）
+        与 follow_source（例外来自 member 人员 / department 部门，空串 = 无）。
+        follow_cfg 由调用方传入可省一次配置查询。
         """
         stmt = select(TrainingRosterProfile).where(
             TrainingRosterProfile.is_deleted.is_(False)
@@ -1009,6 +1269,10 @@ class EmployeeSyncService:
             )
             stmt = stmt.where(scope_cond)
             count_stmt = count_stmt.where(scope_cond)
+        if visible_employee_numbers is not None:
+            variety_cond = roster_visible_condition(visible_employee_numbers)
+            stmt = stmt.where(variety_cond)
+            count_stmt = count_stmt.where(variety_cond)
         if keyword:
             like = f"%{keyword}%"
             cond = or_(
@@ -1017,13 +1281,23 @@ class EmployeeSyncService:
             )
             stmt = stmt.where(cond)
             count_stmt = count_stmt.where(cond)
+        for cond in roster_filter_conditions(filters):
+            stmt = stmt.where(cond)
+            count_stmt = count_stmt.where(cond)
 
         total = (await self.session.execute(count_stmt)).scalar() or 0
-        stmt = stmt.order_by(
-            TrainingRosterProfile.department, TrainingRosterProfile.employee_number,
-        ).offset((page - 1) * page_size).limit(page_size)
+        # 部门按培训系统的部门顺序分组、部门内按职位由高到低（报表用职级 → 小组 → 组长在前 → 职级 → 工号）：
+        # 名单页、下载名单、花名册共用这个顺序，规则见 training_roster_order
+        stmt = apply_training_roster_order(stmt).offset((page - 1) * page_size).limit(page_size)
         profiles = (await self.session.execute(stmt)).scalars().all()
         tags_by_employee = await self._roster_tags([p.employee_number for p in profiles])
+        if follow_cfg is None:
+            follow_cfg = await load_roster_follow_config(self.session)
+        # 部门例外按员工档案的部门匹配；没有部门例外时不查（未配置零开销）
+        dept_by_number = (
+            await self._employee_departments([p.employee_number for p in profiles])
+            if follow_cfg.department_modes else {}
+        )
 
         rows = []
         for profile in profiles:
@@ -1036,8 +1310,109 @@ class EmployeeSyncService:
                 profile.level, profile.duty, profile.job_category,
             )
             row["tags"] = tags_by_employee.get(profile.employee_number, [])
+            employee_department = dept_by_number.get(profile.employee_number)
+            row["follow_mode"] = follow_cfg.mode_of(
+                profile.employee_number, employee_department,
+            )
+            row["follow_source"] = follow_cfg.source_of(
+                profile.employee_number, employee_department,
+            )
             rows.append(row)
         return rows, total
+
+    async def training_roster_filter_options(
+        self, *, scoped_departments: set[str] | None = None,
+        visible_employee_numbers: frozenset[str] | None = None,
+    ) -> dict[str, list[str]]:
+        """名单页列头筛选的下拉选项：各可筛选列在名单上出现过的取值（数据范围与名单列表同口径）。"""
+        return await roster_filter_options(
+            self.session, scoped_departments=scoped_departments,
+            visible_employee_numbers=visible_employee_numbers,
+        )
+
+    async def _employee_departments(self, employee_numbers: list[str]) -> dict[str, str]:
+        """工号 → 员工档案里的体现部门（部门例外按它匹配，不是名单上的部门）。"""
+        if not employee_numbers:
+            return {}
+        rows = (await self.session.execute(
+            select(Employee.employee_number, Employee.department)
+            .where(
+                Employee.employee_number.in_(employee_numbers),
+                Employee.is_deleted.is_(False),
+            )
+        )).all()
+        return {number: department for number, department in rows}
+
+    async def training_roster_departments(
+        self, *, scoped_departments: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """培训取人用的部门清单：名单上出现过的体现部门（有非离职人员的），按培训顺序排。
+
+        培训管理里「选部门带人」的下拉（培训通知、台账新建、资料下载、SOP 培训…）
+        都取它而不是部门表：受训名单按名单的体现部门取人，部门表里的部门名在名单上
+        可能根本没有（新旧组织架构并存），选了带不出人。
+        返回 [{department, member_count}]（member_count = 该体现部门的非离职人数）。
+        scoped_departments 非空时只列授权部门本身（体现部门在授权范围内）：这批下拉选了
+        部门之后，下载 / 写入都按部门名做范围校验（resolve_export_department /
+        ensure_dept_writable），把「实际部门在范围内、体现部门不在」的部门列出来会
+        能选不能下（2026-12-10 用户口径「收紧下拉」）；名单页仍按体现部门或实际部门
+        的口径展示人，两处口径就此分开。
+        """
+        conds = [
+            TrainingRosterProfile.is_deleted.is_(False),
+            TrainingRosterProfile.status != "离职",
+            TrainingRosterProfile.department.isnot(None),
+            TrainingRosterProfile.department != "",
+        ]
+        if scoped_departments is not None:
+            conds.append(TrainingRosterProfile.department.in_(scoped_departments))
+        rows = (await self.session.execute(
+            select(TrainingRosterProfile.department, func.count().label("member_count"))
+            .where(*conds)
+            .group_by(TrainingRosterProfile.department)
+            .order_by(TrainingRosterProfile.department)
+        )).all()
+        # 顺序用培训系统的部门顺序；不在顺序表里的部门保持名称序排在后面
+        ordered = sort_by_training_department(rows, key=lambda row: row[0])
+        return [{"department": department, "member_count": count} for department, count in ordered]
+
+    async def training_roster_edit_options(self) -> dict[str, Any]:
+        """名单编辑弹窗的选项：部门下拉 = 部门表的全部部门，职位下拉 = 职位表的全部职位，
+        品种 / 兼任品种下拉 = 名单上出现过的品种（见 roster_varieties）。
+
+        全量、不按数据范围过滤：数据范围只管培训管理员「能改谁」，不管「能改成什么」——
+        体现部门可以改成任何部门，下拉里选不到就改不了（2026-12-09 用户口径）。部门表 /
+        职位表自己的接口按范围收敛，并且要组织架构、职位读权限，纯培训角色调不通，
+        所以名单编辑单独给一份。只返回名称，不带负责人、编制等信息。
+        返回 {"departments": [部门名], "positions": [{"department", "name"}],
+        "varieties": [品种]}；部门按培训顺序排，品种按名称排。
+        """
+        # 同一顺序位的新旧部门名（并列）保持部门表自己的先后，与组织架构的部门接口一致，
+        # 名单页的部门页签顺序不因为换了数据源而变
+        department_names = (await self.session.execute(
+            select(HrDepartment.name)
+            .where(HrDepartment.is_deleted.is_(False))
+            .order_by(HrDepartment.created_at)
+        )).scalars().all()
+        # 同一部门内沿用职位表自己的排序；历史数据有重复的活跃行，按「部门 + 职位」去重
+        position_rows = (await self.session.execute(
+            select(HrPosition.department, HrPosition.name, HrPosition.sort_order)
+            .where(HrPosition.is_deleted.is_(False))
+            .order_by(HrPosition.department, HrPosition.sort_order, HrPosition.name)
+        )).all()
+        positions: list[dict[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for department, name, _sort_order in sort_by_training_department(
+            position_rows, key=lambda row: row[0],
+        ):
+            if (department, name) not in seen:
+                seen.add((department, name))
+                positions.append({"department": department, "name": name})
+        return {
+            "departments": sort_training_departments(department_names),
+            "positions": positions,
+            "varieties": await roster_variety_options(self.session),
+        }
 
     async def _roster_tags(self, employee_numbers: list[str]) -> dict[str, list[str]]:
         """名单在页人员的分类标签，一次 IN 查询带回（页面不再逐行补查）。
@@ -1062,11 +1437,19 @@ class EmployeeSyncService:
     async def update_roster_entry(
         self, employee_number: str, data: dict[str, Any],
         scoped_departments: set[str] | None = None,
+        scoped_varieties: dict[str, frozenset[str]] | None = None,
         updated_by: UUID | None = None,
     ) -> TrainingRosterProfile:
         """编辑名单条目（工号不可改；仅接受白名单字段）。
 
-        scoped_departments 非空时校验条目部门在授权范围内（越权 403）。
+        scoped_departments 非空（数据范围受限的培训管理员）时：
+        - 只能编辑授权部门的人员——数据范围只管「能改谁」；
+        - 改成的体现部门不按范围拦（2026-12-09 用户口径：培训管理员保留修改培训人员名单的
+          功能，可以把人改到任何部门，改出授权范围后这个人就不在其名单里了）。
+        scoped_varieties 非空（授权带品种限定）时再按行可见规则拦（与名单列表同一规则）。
+        姓名、实际部门恒跟随档案（2026-12-10 用户口径），对谁都不可改、入参一律忽略。
+        清空有值的非空列（姓名/体现部门/职位）抛 RosterRequiredFieldError；
+        员工状态取值不合法抛 RosterInvalidFieldError。
         """
         profile = (await self.session.execute(
             select(TrainingRosterProfile).where(
@@ -1081,22 +1464,54 @@ class EmployeeSyncService:
             for d in (profile.department, profile.actual_department) if d
         ):
             raise PermissionError(f"数据范围限制：仅可操作授权部门（{profile.department}）")
-        # 写入的新部门值也必须在授权范围内，防止把人员改到未授权部门
-        if scoped_departments is not None:
-            for key in ("department", "actual_department"):
-                new_val = data.get(key)
-                if new_val and new_val not in scoped_departments:
-                    raise PermissionError(
-                        f"数据范围限制：无权将人员调整到部门 '{new_val}'",
-                    )
+        if scoped_varieties and not row_visible(
+            department=profile.department,
+            actual_department=profile.actual_department,
+            variety=profile.variety,
+            concurrent_variety=profile.concurrent_variety,
+            scoped_departments=frozenset(scoped_departments or set()),
+            restrictions=scoped_varieties,
+        ):
+            raise PermissionError("数据范围限制：仅可操作授权品种关联的人员")
         # status 随总表自动同步，不开放手动编辑（改了也会被下轮对账覆盖）；
+        # 实际部门同理——恒跟随档案部门，对谁都忽略（2026-12-10 用户口径）；
+        # 已设为「跟随档案」的字段同理（人员例外 > 部门例外 > 全局规则）；
         # level 不在白名单（不外显）但允许编辑——report_level 分级输入
+        follow_cfg = await load_roster_follow_config(self.session)
+        # 部门例外按员工档案的部门匹配（不是名单上的体现部门）；没有部门例外时不查
+        employee_department = None
+        if follow_cfg.department_modes:
+            employee_department = (
+                await self._employee_departments([employee_number])
+            ).get(employee_number)
         allowed = (
-            set(TRAINING_ROSTER_FIELDS.values()) | {"level"}
-        ) - {"employee_number", "status"}
-        for key, value in data.items():
-            if key in allowed:
-                setattr(profile, key, value)
+            (set(TRAINING_ROSTER_FIELDS.values()) | {"level"})
+            - {"employee_number", "status"}
+            - set(ROSTER_MIRRORED_FIELDS)
+            - set(follow_cfg.fields_for(employee_number, employee_department))
+        )
+        applied = {key: value for key, value in data.items() if key in allowed}
+        # 非空列收到空值（前端把空串转成 null，直接写库会 NotNullViolation）：
+        # 库里有值 → 拒绝清空；库里本来就是空（进名单时档案缺职位，_copy_roster_initial
+        # 兜底写了空串，如未分类人员）→ 编辑弹窗整行回传时不算改动，跳过即可——
+        # 否则这些人改任何字段都会被「职位不能为空」拦下
+        for key, label in ROSTER_REQUIRED_FIELDS:
+            if key not in applied or str(applied[key] or "").strip():
+                continue
+            if str(getattr(profile, key) or "").strip():
+                raise RosterRequiredFieldError(f"{label}不能为空")
+            del applied[key]
+        # 员工状态只认 在岗/产假/病假/事假，也不能为空（NOT NULL 列）
+        if "work_status" in applied and applied["work_status"] not in ROSTER_WORK_STATUSES:
+            value = applied["work_status"]
+            raise RosterInvalidFieldError(
+                "员工状态不能为空" if not str(value or "").strip()
+                else f"未知的员工状态：{value}（只支持：{'、'.join(ROSTER_WORK_STATUSES)}）"
+            )
+        # 写入的体现部门值不按数据范围拦：上面已按条目现在的部门校验过「能改谁」，整行回传的
+        # 部门值也不能按范围拦——实际部门本来就在授权范围外的人，否则连别的字段都存不了
+        for key, value in applied.items():
+            setattr(profile, key, value)
         if updated_by:
             profile.updated_by = updated_by
         await self.session.flush()

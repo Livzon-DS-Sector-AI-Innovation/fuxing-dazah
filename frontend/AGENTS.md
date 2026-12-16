@@ -134,7 +134,21 @@ const handleOpen = () => {
 两种并存模式：
 
 1. **客户端直连（主力模式）**：`lib/api/<模块>.ts` 用 `lib/http-client.ts` 的 `apiGet/apiPost/apiPut/apiDelete` 统一携带 token 调用后端，读和写（POST/PUT/DELETE）都走这条路，配合 React Query（模块级 QueryProvider + useQuery）使用。equipment、qa、meter、inspection 等模块采用此模式，新页面优先走这条路。
+
+   **文件类请求（FormData 上传 / 二进制下载）不能走 `apiPost`**：它会把 body `JSON.stringify` 并强制 `Content-Type: application/json`，文件会静默变空且请求照样发出。按 `lib/api/qa/coa.ts` 的写法在模块内用原生 `fetch` + `credentials: 'include'`，不手设 Content-Type（multipart 边界由 fetch 自动生成）。
+
 2. **Server Actions（存量模式）**：`actions/<模块>.ts` 服务端代理调用后端后 `revalidatePath`。注意 `'use server'` 里 throw 的错误消息在生产构建会被脱敏成 digest 文案（本地测不出），必须结构化返回 `{ success, data } | { success, error }`。
+
+**新增 Server Action 的判据（存量模块新增代码同样适用）**，只满足以下之一才写进 `actions/`：
+
+- 会话/cookie 相关：需要读写 httpOnly cookie、调用 redirect（如 auth.ts 登录登出）
+- 需要服务端保密的凭据（不能下发浏览器的 secret）
+- 写操作完成后确实需要 revalidatePath 刷新 Server Component 初始数据
+
+其余一律走 lib/api 直连。两条硬禁令：
+
+- **文件上传/大 body 禁止新增 action**：Server Action 请求体默认上限 1MB，目前全靠 next.config.ts `experimental.serverActions.bodySizeLimit` / `proxyClientMaxBodySize` 兜底，不要再扩大依赖面
+- **读操作禁止新增 action**：享受不到 React Query 的缓存/去重/轮询，且 Server Action 在客户端逐个串行派发（Promise.all 也不并行）
 
 ```ts
 // lib/api/<模块>.ts —— 客户端直连示例
@@ -169,7 +183,7 @@ export async function createWorkOrder(data: CreateWorkOrderInput): Promise<WorkO
 1. 在 app/(dashboard)/<模块>/ 下新建目录和 page.tsx
 2. page.tsx 里 fetch 数据，传给 components/<模块>/ 里的组件
 3. 组件写在 components/<模块>/ 里，需要交互的加 'use client'
-4. 数据请求（含写操作）优先写在 lib/api/<模块>.ts；沿用 Server Actions 模式的模块写在 actions/<模块>.ts
+4. 数据请求（含写操作）一律写在 lib/api/<模块>.ts；只有满足上方「新增 Server Action 判据」才写 actions/<模块>.ts（存量模块也不再沿用 action 模式堆新代码）
 5. 类型定义更新到 types/<模块>.ts
 6. 新增的对外组件记得在 components/<模块>/index.ts 里导出
 

@@ -16,9 +16,9 @@ import {
   FileSearchOutlined, AuditOutlined, UserAddOutlined, BarChartOutlined, ClockCircleOutlined,
 } from '@ant-design/icons'
 import type { Candidate, Interview, InterviewFeedback, OnboardingTask } from '@/types/hr'
+import { parseResumeAction } from '@/lib/api/hr'
 import {
   updateCandidateAction, updateCandidateRecommendationLevelAction,
-  parseResumeAction,
   transitionCandidateStatus,
   updateInterview, deleteInterview, pushInterviewScore,
   saveInterviewFeedback, fetchInterviewFeedback,

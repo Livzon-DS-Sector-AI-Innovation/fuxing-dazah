@@ -3,11 +3,15 @@
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.platform.identity.models import User
 
 
 class TestEmployeeClassifications:
     @pytest.mark.asyncio
-    async def test_create_and_list_classification(self, db_session, client):
+    async def test_create_and_list_classification(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """新增分类后，清单列表应包含该分类"""
         name = f"新员工{uuid4().hex[:4]}"
         res = await client.post("/api/v1/hr/employee-classifications", json={"name": name})
@@ -20,7 +24,7 @@ class TestEmployeeClassifications:
         assert name in names
 
     @pytest.mark.asyncio
-    async def test_delete_classification_removes_employee_tags(self, db_session, client):
+    async def test_delete_classification_removes_employee_tags(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """删除分类时，该分类下所有员工的标签一并解除"""
         from sqlalchemy import text
 
@@ -46,14 +50,15 @@ class TestEmployeeClassifications:
         assert tag_name not in names
 
     @pytest.mark.asyncio
-    async def test_duplicate_classification_rejected(self, db_session, client):
+    async def test_duplicate_classification_rejected(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """同名的分类清单项只能存在一条：重复创建返回 400，不产生重复选项。"""
         name = f"重复分类{uuid4().hex[:4]}"
         await client.post("/api/v1/hr/employee-classifications", json={"name": name})
         res = await client.post("/api/v1/hr/employee-classifications", json={"name": name})
         assert res.status_code == 400, res.text
 
     @pytest.mark.asyncio
-    async def test_classification_members(self, db_session, client):
+    async def test_classification_members(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """点击分类可查看分类下收纳的具体人员"""
         from datetime import date as _date
 
@@ -91,7 +96,7 @@ class TestEmployeeClassifications:
         assert res4.json()["data"] == []
 
     @pytest.mark.asyncio
-    async def test_rename_classification_moves_employee_tags(self, db_session, client):
+    async def test_rename_classification_moves_employee_tags(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """分类改名：同名标签一并改名，成员不失联。"""
         from sqlalchemy import text
 
@@ -116,7 +121,7 @@ class TestEmployeeClassifications:
         assert new in names and old not in names
 
     @pytest.mark.asyncio
-    async def test_rename_onto_existing_tag_keeps_one_active_row(self, db_session, client):
+    async def test_rename_onto_existing_tag_keeps_one_active_row(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """改成部分人已有的残留标签名（该名不在分类清单里）：不撞活跃行唯一索引，
         这些人在新名下只留一条有效标签。"""
         from sqlalchemy import text
@@ -141,10 +146,12 @@ class TestEmployeeClassifications:
                  "WHERE tag_name = :tn AND is_deleted = false GROUP BY employee_number"),
             {"tn": dst},
         )).all()
-        assert dict(rows) == {both: 1, only_src: 1}
+        assert {row[0]: row[1] for row in rows} == {both: 1, only_src: 1}
 
     @pytest.mark.asyncio
-    async def test_rename_rejects_duplicate_and_blank(self, db_session, client):
+    async def test_rename_rejects_duplicate_and_blank(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """分类改名不允许撞已有分类名（400）也不允许改成空白名（400），
+        被拒后原分类名保持不变。"""
         suffix = uuid4().hex[:4]
         name, other = f"改名分类{suffix}", f"已存在分类{suffix}"
         cid = (await client.post("/api/v1/hr/employee-classifications", json={"name": name})).json()["data"]["id"]
@@ -158,7 +165,7 @@ class TestEmployeeClassifications:
         assert name in names
 
     @pytest.mark.asyncio
-    async def test_creator_falls_back_to_employee_no_when_name_blank(self, db_session, client, test_user):
+    async def test_creator_falls_back_to_employee_no_when_name_blank(self, db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
         """登录用户没有名字时，创建人回退到工号。
 
         身份用户模型上只有 employee_no、没有 employee_number：兜底的字段名写错时，

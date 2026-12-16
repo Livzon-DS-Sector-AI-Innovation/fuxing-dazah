@@ -206,15 +206,20 @@ class _TaskReports(_TaskCore):
         if date_from:
             stmt = stmt.where(QualityTestTask.created_at >= _dt.fromisoformat(date_from))
         if date_to:
-            stmt = stmt.where(QualityTestTask.created_at <= _dt.fromisoformat(date_to))
+            # 排他上界：date_to 当天整天的批次都算在内（此前 <= 00:00 把当天全丢了）
+            from app.modules.quality.service.helpers import date_end_exclusive
+
+            stmt = stmt.where(QualityTestTask.created_at < date_end_exclusive(date_to))
         stmt = stmt.order_by(QualityTestTask.production_date.asc().nulls_last(), QualityTestTask.batch_number)
         tasks = list((await db.execute(stmt)).scalars())
 
         columns: list[dict[str, str | None]] = []
         seen_cols: set[str] = set()
         rows: list[dict[str, Any]] = []
+        # 全量任务结果一次批量取（此前逐任务一查，任务集无上限）
+        results_by_task = await list_test_results_for_tasks(db, [t.id for t in tasks])
         for t in tasks:
-            results = await list_test_results(db, t.id)
+            results = results_by_task.get(t.id, [])
             cells: dict[str, dict[str, Any]] = {}
             all_pass = all(r.is_pass for r in results if r.is_pass is not None)
             for r in results:
@@ -316,9 +321,11 @@ class _TaskReports(_TaskCore):
             db, product_name, status, report_date=report_date, file_no=file_no,
             page=page, page_size=page_size,
         )
+        # 结果行一次批量取（此前每任务一查，200 任务/页 ≈ 200 次往返）
+        results_by_task = await list_test_results_for_tasks(db, [t.id for t in items])
         out = []
         for t in items:
-            rows = await list_test_results(db, t.id)
+            rows = results_by_task.get(t.id, [])
             out.append(TestTaskListItem(
                 id=t.id,
                 product_name=t.product_name,
@@ -343,9 +350,10 @@ class _TaskReports(_TaskCore):
     ) -> dict[str, Any]:
         """按 (sop_no, item_name) 分组聚合各批次的一手判定结果。"""
         items, _ = await list_test_tasks(db, product_name=product_name, page=1, page_size=1000)
+        results_by_task = await list_test_results_for_tasks(db, [t.id for t in items])
         groups: dict[tuple[str, str], dict[str, Any]] = {}
         for t in items:
-            rows = await list_test_results(db, t.id)
+            rows = results_by_task.get(t.id, [])
             for r in rows:
                 if r.is_pass is None:
                     continue

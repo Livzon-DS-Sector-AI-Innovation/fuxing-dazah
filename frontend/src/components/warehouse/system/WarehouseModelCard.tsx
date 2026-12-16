@@ -406,14 +406,14 @@ export default function WarehouseModelCard({
             type="success"
             showIcon
             style={{ marginTop: 12 }}
-            message={<span style={{ fontSize: 13 }}>{testResult.text}</span>}
+            title={<span style={{ fontSize: 13 }}>{testResult.text}</span>}
           />
         ) : (
           <Alert
             type="error"
             showIcon
             style={{ marginTop: 12 }}
-            message={<span style={{ fontSize: 13 }}>{`连通性验证失败：${testResult.text}`}</span>}
+            title={<span style={{ fontSize: 13 }}>{`连通性验证失败：${testResult.text}`}</span>}
             description={
               <span style={{ fontSize: 12, color: UI.muted }}>
                 1. 确认 base_url 与模型名拼写与供应商文档一致；2. 确认 API Key 有效且未过期；3. 修改后请先保存再测试。

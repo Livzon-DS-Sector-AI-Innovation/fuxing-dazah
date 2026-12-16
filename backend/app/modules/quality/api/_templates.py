@@ -141,9 +141,9 @@ async def delete_template_file(
     path: str = Body(..., embed=True),
     _user: User = Depends(require_permission("quality:template:manage")),
 ) -> dict[str, Any]:
-    base = REPORT_TEMPLATE_DIR.resolve()
-    p = (REPORT_TEMPLATE_DIR / path).resolve()
-    if not str(p).startswith(str(base)) or not p.is_file():
+    # safe_join 拦 .. 穿越：手写 startswith 前缀判断会被「同前缀兄弟目录」绕过
+    p = quality_storage.safe_join(REPORT_TEMPLATE_DIR, path)
+    if p is None or not p.is_file():
         raise HTTPException(status_code=404, detail=f"模板不存在：{path}")
     p.unlink()
     quality_storage.delete_template_object(path)

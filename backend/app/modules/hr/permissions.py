@@ -19,8 +19,6 @@ PERMISSIONS: list[PermissionDef] = [
     PermissionDef("hr:certificate:read", "查看员工证件资料库", "hr", "certificate", "read"),
     PermissionDef("hr:certificate:manage", "管理员工证件（上传/换证/应交配置）", "hr", "certificate", "manage"),
     PermissionDef("hr:certificate:audit", "查看证件调阅记录", "hr", "certificate", "audit"),
-    # ── 试用期安全考试 ──
-    PermissionDef("hr:probation:exam:manage", "录入试用期安全考试成绩", "hr", "probation", "exam:manage"),
     # ── 招聘管理 ──
     PermissionDef("hr:recruitment:read", "查看招聘", "hr", "recruitment", "read"),
     PermissionDef("hr:recruitment:manage", "管理招聘", "hr", "recruitment", "manage"),
@@ -32,9 +30,8 @@ PERMISSIONS: list[PermissionDef] = [
     PermissionDef("hr:departure:read", "查看离职台账", "hr", "departure", "read"),
     PermissionDef("hr:departure:manage", "管理离职记录", "hr", "departure", "manage"),
     # ── 劳动合同 ──
-    PermissionDef("hr:contract:read", "查看劳动合同台账", "hr", "contract", "read"),
-    PermissionDef("hr:contract:manage", "管理劳动合同（录入/续签/审批/盖章领取/终止）", "hr", "contract", "manage"),
-    PermissionDef("hr:contract:approve", "部门续签审批（登记同意/不同意续签意见）", "hr", "contract", "approve"),
+    PermissionDef("hr:contract:read", "查看劳动合同档案", "hr", "contract", "read"),
+    PermissionDef("hr:contract:manage", "管理劳动合同（录入/编辑/删除/扫描件归档/批量导入）", "hr", "contract", "manage"),
     # ── 培训管理 ──
     PermissionDef("hr:training:read", "查看培训", "hr", "training", "read"),
     PermissionDef("hr:training:manage", "管理培训（新增/编辑/删除）", "hr", "training", "manage"),
@@ -45,6 +42,14 @@ PERMISSIONS: list[PermissionDef] = [
     PermissionDef("hr:training:exam", "管理笔试试卷", "hr", "training", "exam"),
     PermissionDef("hr:training:plan", "管理年度培训计划", "hr", "training", "plan"),
     PermissionDef("hr:training:template", "维护培训导出模板", "hr", "training", "template"),
+    PermissionDef("hr:training:factory", "管理厂级培训（批次/一级名单/二级转训）", "hr", "training", "factory"),
+    # 岗位管理目录（SOP目录）：培训管理员只放开自己部门的岗位增删改与 SOP 关联，
+    # SOP 目录主数据本身没有删除接口（只能引用），上传导入与过时文件库仍要 hr:training:manage
+    PermissionDef(
+        "hr:training:position:manage",
+        "管理岗位目录（增删改本部门岗位并关联SOP）",
+        "hr", "training", "position_manage",
+    ),
     # ── 花名册 ──
     PermissionDef("hr:roster:read", "查看员工花名册", "hr", "roster", "read"),
     # ── 组织架构 ──

@@ -21,7 +21,7 @@ from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.platform.identity.deps import get_current_user
 from app.platform.identity.models import User
 from tests.conftest import (
-    _test_session_factory,  # noqa: F401 — 复用根 conftest 的 session factory
+    _test_session_factory as _test_session_factory,  # 显式再导出：各测试文件从本 conftest 取 session factory
 )
 
 # ── 全部 HR 权限码（测试用超管视角） ──
@@ -43,6 +43,7 @@ _ALL_HR_PERMS: set[str] = {
     "hr:departure:manage",
     "hr:training:plan", "hr:training:assessment", "hr:training:questionbank",
     "hr:training:exam", "hr:training:document", "hr:training:manage",
+    "hr:training:factory",
     "hr:training:export", "hr:profile:export", "hr:profile:transfer",
     "hr:recruitment:manage",
     "hr:performance:read", "hr:performance:manage",
@@ -51,7 +52,6 @@ _ALL_HR_PERMS: set[str] = {
     # 2026-11 新增模块的权限码（此前缺失，证件库接口的用例会被 403）。
     # hr:profile:sensitive 故意不加：导出类用例依赖「无敏感权限 → 身份证脱敏」的口径。
     "hr:certificate:read", "hr:certificate:manage", "hr:certificate:audit",
-    "hr:probation:exam:manage",
     "hr:contract:read", "hr:contract:manage",
 }
 

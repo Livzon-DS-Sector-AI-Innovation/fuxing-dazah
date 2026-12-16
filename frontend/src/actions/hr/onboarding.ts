@@ -4,7 +4,6 @@ import { revalidatePath } from 'next/cache'
 import {
   OnboardingRecordListResponse,
   OnboardingFilterOptions,
-  DepartureRecordListResponse,
   DepartureFilterOptions,
 } from '@/types/hr'
 import { fetchHrApi, fetchHrDownload, fetchHrText } from './_helpers'
@@ -41,21 +40,6 @@ export async function fetchOnboardingFilterOptionsAction(): Promise<OnboardingFi
 
 // ─── 离职记录 ───
 
-export async function fetchDepartureRecords(
-  params?: {
-    department?: string
-    offboarding_type?: string
-    keyword?: string
-    sort_by?: string
-    sort_order?: string
-    page?: number
-    page_size?: number
-  }
-): Promise<DepartureRecordListResponse> {
-  const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 20 })
-  return fetchHrApi<DepartureRecordListResponse>(`/hr/departure-records${qs}`, { errorMessage: '获取离职台账记录失败' })
-}
-
 /** 离职台账筛选下拉选项：部门/离职类型现有取值聚合（跟随飞书源表变化） */
 export async function fetchDepartureFilterOptionsAction(): Promise<DepartureFilterOptions> {
   const res = await fetchHrApi<{ code: number; message: string; data: DepartureFilterOptions }>(
@@ -80,13 +64,19 @@ export async function createDepartureRecord(data: {
   })
 }
 
-export async function deleteDepartureRecordAction(id: string) {
-  const res = await fetchHrApi(`/hr/departure-records/${id}`, {
+export async function deleteDepartureRecordAction(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi
+    (`/hr/departure-records/${id}`, {
     method: 'DELETE',
     errorMessage: '删除离职记录失败',
   })
   revalidatePath('/hr/departure')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除离职记录失败' }
+  }
 }
 
 /** 预览离职证明（返回 HTML 文本） */
@@ -107,17 +97,6 @@ export async function sendDepartureCertificate(id: string, formData: FormData) {
 }
 
 // ─── 入职台账导出（下载类，返回 base64 由客户端落地） ───
-
-/** 7.3 新员工入职培训记录（docx） */
-export async function fetchOnboardingTrainingRecord(
-  employeeId: string,
-  employeeName: string
-): Promise<{ base64: string; filename: string }> {
-  const { base64, filename } = await fetchHrDownload(`/hr/employees/${employeeId}/onboarding-training-record`, {
-    errorMessage: '生成培训记录失败',
-  })
-  return { base64, filename: filename || `7.3新员工入职培训记录_${employeeName}.docx` }
-}
 
 /** 7.4 岗前培训计划（xlsx） */
 export async function fetchPrejobTrainingPlan(
@@ -199,6 +178,17 @@ export async function downloadTrainingRegistration(department?: string): Promise
   return { base64, filename: filename || `个人培训登记表_${department || '全部'}.docx` }
 }
 
+/** 只下载一个人的个人培训登记表（文件里只有他这一页）：按工号取培训人员名单上的这个人，
+ * 能不能下载由后端按数据范围校验（越权 403、不在名单或已离职 404）。 */
+export async function downloadTrainingRegistrationOfPerson(
+  employeeNumber: string,
+  employeeName?: string,
+): Promise<{ base64: string; filename: string }> {
+  const qs = buildQueryString({ employee_number: employeeNumber })
+  const { base64, filename } = await fetchHrDownload(`/hr/training-registration${qs}`)
+  return { base64, filename: filename || `个人培训登记表_${employeeName || employeeNumber}.docx` }
+}
+
 // ─── 台账导出（Excel，与列表筛选同口径） ───
 
 export async function exportOnboardingRecords(params?: {
@@ -214,14 +204,3 @@ export async function exportOnboardingRecords(params?: {
   return { base64, filename: filename || `入职台账_${new Date().toISOString().slice(0, 10)}.xlsx` }
 }
 
-export async function exportDepartureRecords(params?: {
-  department?: string
-  offboarding_type?: string
-  keyword?: string
-}): Promise<{ base64: string; filename: string }> {
-  const qs = buildQueryString(params || {})
-  const { base64, filename } = await fetchHrDownload(`/hr/departure-records/export${qs}`, {
-    errorMessage: '导出离职台账失败',
-  })
-  return { base64, filename: filename || `离职台账_${new Date().toISOString().slice(0, 10)}.xlsx` }
-}

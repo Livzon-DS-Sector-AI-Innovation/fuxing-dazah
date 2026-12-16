@@ -365,7 +365,7 @@ export default function SchedulerTasksTab({ canUpdate }: { canUpdate: boolean })
           <Alert
             type="error"
             showIcon
-            message={<span style={{ fontSize: 13 }}>定时任务加载失败</span>}
+            title={<span style={{ fontSize: 13 }}>定时任务加载失败</span>}
             description={<span style={{ fontSize: 12, color: UI.muted }}>{loadError}</span>}
             action={
               <Button size="small" onClick={() => void load()}>

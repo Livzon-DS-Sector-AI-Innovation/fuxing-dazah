@@ -18,7 +18,7 @@ const LINKAGES = [
   '培训花名册：同步为离职，不再出现在培训选人里',
   '入职台账：用工状态置为不在职',
   '离职台账：回写办结结果（离职日期 / 类型 / 原因、证明开具与签收）',
-  '劳动合同：名下未完结的合同置为已终止，不再进入到期预警与续签提醒',
+  '劳动合同：名下的合同原样保留为档案，归到「离职合同台账」里查看，不再提示到期',
 ]
 
 export default function ClosePanel({
@@ -40,11 +40,13 @@ export default function ClosePanel({
   const close = async () => {
     setBusy(true)
     try {
-      await closeOffboardingCase(detail.id, { account_deactivated: deactivated })
+      const r = await closeOffboardingCase(detail.id, { account_deactivated: deactivated })
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
       message.success('已办结，档案与各台账已同步')
       await onChanged()
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '办结失败')
     } finally {
       setBusy(false)
     }

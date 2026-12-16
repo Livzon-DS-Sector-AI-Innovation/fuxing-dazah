@@ -31,7 +31,6 @@ from app.modules.hr.offboarding.service.certify import (
     read_certificate_pdf,
     register_paper_sign,
     register_signature,
-    register_sms_sent,
     resend_delivery,
     validate_signature,
 )
@@ -61,7 +60,6 @@ __all__ = [
     "register_health_check",
     "register_paper_sign",
     "register_signature",
-    "register_sms_sent",
     "replace_clearance_items",
     "resend_delivery",
     "submit_approval",

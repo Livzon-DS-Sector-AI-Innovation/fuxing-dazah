@@ -7,7 +7,6 @@ import type {
   QaAssessmentCreateInput,
   QaScoreSaveInput,
   QuestionBankItem,
-  ExamGenerateResponse,
   ExamExportData,
 } from '@/types/hr'
 import { fetchHrApi, fetchHrDownload } from './_helpers'
@@ -45,13 +44,19 @@ export async function saveQaAssessmentScores(id: string, data: QaScoreSaveInput)
   })
 }
 
-export async function deleteQaAssessment(id: string) {
-  const res = await fetchHrApi(`/hr/qa-assessments/${id}`, {
+export async function deleteQaAssessment(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi
+    (`/hr/qa-assessments/${id}`, {
     method: 'DELETE',
     errorMessage: '删除考核场次失败',
   })
   revalidatePath('/hr/training/notification')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除考核场次失败' }
+  }
 }
 
 /** 同步考核成绩到培训台账 */
@@ -122,11 +127,17 @@ export async function addQuestionBankItems(items: {
   })
 }
 
-export async function deleteQuestionBankItem(id: string) {
-  return fetchHrApi(`/hr/question-bank/${id}`, {
+export async function deleteQuestionBankItem(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/question-bank/${id}`, {
     method: 'DELETE',
     errorMessage: '删除题目失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除题目失败' }
+  }
 }
 
 /** 按文件编号批量统计题库题数（精确匹配，同材料打包口径；无题编号返回 0） */
@@ -135,15 +146,6 @@ export async function fetchQuestionBankCounts(fileNos: string[]): Promise<{
 }> {
   return fetchHrApi(`/hr/question-bank/counts?file_nos=${encodeURIComponent(fileNos.join(','))}`, {
     errorMessage: '题库计数失败',
-  })
-}
-
-/** 从历史记录表（docx）导入题目 */
-export async function importQuestionBankDocx(formData: FormData) {
-  return fetchHrApi<{ code: number; message: string; data?: unknown }>('/hr/question-bank/import-docx', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '导入失败',
   })
 }
 
@@ -170,44 +172,16 @@ export async function downloadExamPaper(id: string): Promise<{ base64: string; f
   return { base64, filename: filename || '考卷.docx' }
 }
 
-// ─── AI 出题 ───
+// ─── AI 出题（上传材料出题 / 解析题目文件见 lib/api/hr/assessments.ts） ───
 
-export async function generateExamQuestions(formData: FormData): Promise<ExamGenerateResponse> {
-  const headers = await getAuthHeaders()
-  delete headers['Content-Type']
-  const res = await fetch(`${API_BASE}/hr/exam/generate`, {
-    method: 'POST',
-    headers,
-    body: formData,
-  })
-  if (!res.ok) {
-    const text = await res.text()
-    throw new Error(`出题失败: ${res.status} ${text}`)
-  }
-  return res.json()
-}
-
-/** AI 问答考核出题（简短问答，不落题库） */
-export async function generateQaQuestions(formData: FormData): Promise<{
-  data: { title: string; total_score: number; questions: { type: string; question: string; answer: string; score: number }[] }
-}> {
-  const headers = await getAuthHeaders()
-  delete headers['Content-Type']
-  const res = await fetch(`${API_BASE}/hr/exam/generate-qa`, {
-    method: 'POST',
-    headers,
-    body: formData,
-  })
-  if (!res.ok) {
-    const text = await res.text()
-    throw new Error(`问答出题失败: ${res.status} ${text}`)
-  }
-  return res.json()
-}
-
-/** 问答题目同步到题库 */
+/**
+ * 题目同步到题库（同编号 + 同题干不重复入库）。
+ * file_no 传 undefined = 老写法，拿主题当编号（AI 出题页）；传 '' = 不设编号，靠主题检索。
+ * source 是题库里的「来源」（上传 / 手工录入），不传按 AI 生成记。
+ */
 export async function syncQaToBank(payload: {
-  file_no?: string; subject?: string; questions: { question: string; answer: string; score?: number }[]
+  file_no?: string; subject?: string; source?: string
+  questions: { question: string; answer: string; score?: number; options?: { label: string; text: string }[] }[]
 }): Promise<{ data: { inserted: number }; message?: string }> {
   return fetchHrApi('/hr/exam/sync-qa-to-bank', {
     method: 'POST',

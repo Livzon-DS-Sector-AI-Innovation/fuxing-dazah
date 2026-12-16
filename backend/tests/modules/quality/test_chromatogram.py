@@ -105,3 +105,25 @@ async def test_parse_without_task_id_no_archive(
     assert body["data"]["archived"] is False
     assert uploads == []
     assert await list_task_attachments(db_session, task.id) == []
+
+
+def test_extract_peak_table_handles_thousands_separators() -> None:
+    """VLM 图谱表格里的千分位逗号面积必须被完整识别。
+
+    业务目标：Empower 报告面积常带千分位（7,269,604）；此前正则会把
+    "7,269,604" 咬成 7，峰面积差六个数量级，归一化百分比全部失真。
+    """
+    from app.modules.quality.service.chromatogram import extract_peak_table
+
+    md = """# 图谱报告
+
+| 峰名 | 面积 | 保留时间 |
+| --- | --- | --- |
+| 万古霉素B | 7,269,604 | 12.5 |
+| 杂质F | 20,351 | 6.25 |
+"""
+    peaks = extract_peak_table(md)
+    by_name = {p["name"]: p for p in peaks}
+    assert by_name["万古霉素B"]["area"] == 7269604.0
+    assert by_name["杂质F"]["area"] == 20351.0
+    assert by_name["万古霉素B"]["rt"] == 12.5

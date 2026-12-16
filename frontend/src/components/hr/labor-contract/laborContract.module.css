@@ -1,0 +1,856 @@
+/* 劳动合同界面共用样式：劳动合同档案列表 / 详情抽屉 / 归档面板 / 存量导入弹窗 / 离职合同台账。
+   颜色只用 globals.css 的设计 token；压在浅色底上的强调文字（警示 / 风险 / 完成）直接用语义色
+   对比度不够（3.2~4.3:1），用 color-mix 往墨色里压一档，都在 6:1 以上。 */
+
+/* ===== 语义标签 =====
+   全页统一「只有要关注的状态才上色」：已归档、常态信息用中性色。 */
+.tag {
+  margin-inline-end: 0;
+}
+
+.tag.tagNeutral {
+  color: var(--color-slate);
+  background: var(--color-tint-gray);
+}
+
+.tag.tagProgress {
+  color: var(--color-primary-deep);
+  background: var(--color-tint-lavender);
+}
+
+.tag.tagWarning {
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+  background: var(--color-tint-peach);
+}
+
+.tag.tagRisk {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.tag.tagDone {
+  color: color-mix(in srgb, var(--color-success-deep) 85%, var(--color-ink));
+  background: var(--color-tint-mint);
+}
+
+.tag.tagHistory {
+  color: var(--color-steel);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-hairline);
+}
+
+/* ===== 合同状态徽标 =====
+   按 DESIGN.md 的 badge-tag：caption-bold（13px / 600）、rounded.sm、2px 8px 内边距，浅色底配压深一档的字色。
+   颜色口径同上：正常是常态用中性色，续签中是进行中，未续签要人处理，终止是已了结（只描边不填底）。 */
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--rounded-sm);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.statusNormal {
+  color: var(--color-slate);
+  background: var(--color-tint-gray);
+}
+
+.statusRenewing {
+  color: var(--color-primary-deep);
+  background: var(--color-tint-lavender);
+}
+
+.statusUnrenewed {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.statusTerminated {
+  color: var(--color-steel);
+  background: var(--color-canvas);
+  box-shadow: inset 0 0 0 1px var(--color-hairline-strong);
+}
+
+/* ===== 筛选工具行 ===== */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.toolbarActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* ===== 表格单元格 ===== */
+
+/* 员工格：头像与两行文字并排 */
+.person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cellStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px 0;
+}
+
+.cellLine {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.cellMain {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.cellCode,
+.cellSub {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.cellCode {
+  font-variant-numeric: tabular-nums;
+}
+
+.cellSub {
+  display: block;
+  align-self: stretch;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 文件名：自动生成的「工号_姓名_第N次_起止」很长，放不下时省略 */
+.fileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cellNote {
+  font-size: 12px;
+  color: var(--color-steel);
+  font-variant-numeric: tabular-nums;
+}
+
+.cellNum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 表格第二行的长文字（如文件名）：放不下先折行，最多两行，再长的截掉（完整内容在 title 里） */
+.cellWrap {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-steel);
+  overflow-wrap: anywhere;
+}
+
+/* 合同起止：放得下时一行；窄的时候允许折行，不撑破单元格 */
+.cellPeriod {
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cellMuted {
+  color: var(--color-steel);
+}
+
+/* ===== 员工档案合同期（只读来源行） =====
+   来源签做成档案袋骑缝签的样子：左侧一枚小方章写「档」，文字用压深一档的青绿，
+   只在员工档案补录行和台账图例里出现，不抢状态标签的语义色。 */
+.archiveTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px 0 3px;
+  border: 1px solid color-mix(in srgb, var(--color-brand-teal) 28%, var(--color-hairline));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--color-brand-teal) 6%, var(--color-canvas));
+  color: color-mix(in srgb, var(--color-brand-teal) 52%, var(--color-ink));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.archiveSeal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid color-mix(in srgb, var(--color-brand-teal) 34%, var(--color-canvas));
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-brand-teal) 12%, var(--color-canvas));
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 台账顶部的一行来源说明：贴在表格上沿，像档案夹上的索引纸条 */
+.sourceLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-hairline);
+  border-left: 2px solid color-mix(in srgb, var(--color-brand-teal) 62%, var(--color-ink));
+  border-radius: var(--rounded-sm);
+  background: var(--color-surface-soft);
+}
+
+.sourceLegendText {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-slate);
+}
+
+/* 来源行在表格最左侧留一道窄的档案色边，扫一眼就能和电子合同行分开 */
+.archiveRow > td:first-child {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--color-brand-teal) 55%, transparent);
+}
+
+/* 员工姓名：点开合同详情 */
+.nameButton {
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  font: inherit;
+  font-weight: 500;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+
+.nameButton:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.rowAction {
+  height: auto;
+  padding: 0;
+  font-weight: 500;
+}
+
+/* 「操作」列：DESIGN.md 的 button-link（link-blue、body-sm-medium），相邻操作之间留 12px */
+.rowLinks {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+/* 表头吸顶：吸顶的表头要能离开表格自己的盒子，全局的 overflow: hidden 得放开，
+   圆角改由表头首尾两格自己画 */
+/* 吸顶的表头盖在滚动的行上：用 DESIGN.md 的第二级阴影（卡片）分出层次 */
+.table :global(.ant-table-sticky-holder) {
+  box-shadow: 0 4px 12px rgba(15, 15, 15, 0.08);
+}
+
+.table :global(.ant-table) {
+  overflow: visible;
+}
+
+/* 展开行的内容层：rc-table 按整表宽度给它写死宽度，没扣单元格内边距，行一展开就多出几像素的横向滚动。
+   改回自适应：这一格本来就跨满所有列，宽度跟着表格走 */
+.table :global(.ant-table-expanded-row-fixed) {
+  width: auto !important;
+}
+
+.table :global(.ant-table-thead > tr > th:first-child) {
+  border-start-start-radius: var(--rounded-lg);
+}
+
+.table :global(.ant-table-thead > tr > th:last-child) {
+  border-start-end-radius: var(--rounded-lg);
+}
+
+/* 当前正在看的那份合同（历次合同表） */
+.historyTable :global(.ant-table-row-current) > td {
+  background: var(--color-primary-bg);
+}
+
+/* ===== 合同详情抽屉 ===== */
+
+.drawerTitle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.drawerTitleText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.drawerName {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-ink);
+}
+
+.drawerMeta {
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.drawerBody {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 8px;
+}
+
+/* 合同信息 */
+.facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 20px;
+  margin: 0;
+  padding: 16px;
+  border-radius: var(--rounded-lg);
+  background: var(--color-surface);
+}
+
+.fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.factWide {
+  grid-column: span 2;
+}
+
+.factFull {
+  grid-column: 1 / -1;
+}
+
+.factLabel {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.factValue {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.sectionTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.sectionMeta {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.sectionActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* ===== 扫描件归档 ===== */
+
+.archiveHint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-slate);
+}
+
+.disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--color-steel);
+  cursor: pointer;
+}
+
+.disclosure:hover {
+  color: var(--color-ink);
+}
+
+.previewBody {
+  height: calc(100vh - 110px);
+}
+
+/* ===== 弹窗内的说明块 ===== */
+
+.modalNote {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-slate);
+}
+
+.factStrip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+}
+
+/* ===== 存量导入弹窗 ===== */
+
+.importSteps {
+  padding: 0 4px 16px;
+}
+
+.importGuide {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-charcoal);
+}
+
+/* 上传 / 识别进度：进度条 + 一句完成情况 */
+.importProgress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--color-slate);
+  font-variant-numeric: tabular-nums;
+}
+
+.importProgress :global(.ant-progress) {
+  flex: 0 1 320px;
+  margin: 0;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 核对面：头（文件名）+ 左扫描件右字段 + 底部操作，整块定高，左右两栏各自滚动，
+   「确认，下一份」始终留在手边 */
+.reviewLayout {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: calc(100vh - 236px);
+  min-height: 440px;
+  max-height: 820px;
+}
+
+/* 这一块用脚本接焦点（键盘从核对面里接着走）：鼠标操作时不画焦点框 */
+.reviewLayout:focus {
+  outline: none;
+}
+
+.reviewLayout:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 4px;
+  border-radius: var(--rounded-md);
+}
+
+.reviewHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.reviewFile {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+/* 两栏都是会滚的 grid 项：min-height: 0 才滚得起来；宽内容轨道用 minmax(0, …) 不被撑开 */
+.reviewBody {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1.2fr) minmax(360px, 0.8fr);
+  gap: 20px;
+  min-height: 0;
+}
+
+.reviewPreview {
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+  background: var(--color-canvas);
+}
+
+.reviewFields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 0;
+  padding-right: 4px;
+  overflow-y: auto;
+}
+
+/* 纵向滚动的 flex 容器：子项默认会被压扁（min-height: auto 之外的 flex-shrink），钉住不被压缩 */
+.reviewFields > * {
+  flex: none;
+}
+
+.reviewAlert {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--rounded-md);
+  font-size: 13px;
+  line-height: 1.55;
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.reviewAlert > :global(.anticon) {
+  margin-top: 3px;
+}
+
+.reviewRemaining {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.reviewFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+/* 字段与提示（核对面不用 antd Form：值存在导入弹窗的行里） */
+.fieldLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+/* 核对面右栏：上一组字段的提示和下一组字段的标签之间隔开一点 */
+.reviewFields > .fieldLabel {
+  margin-top: 8px;
+}
+
+.reviewFields > .fieldLabel:first-child {
+  margin-top: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.inlineFields {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.fieldGrow {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.fieldHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.fieldWarn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+}
+
+.fieldNotes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.fieldNoteList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+/* 结论提示：必须处理的（红）排前面，请人确认的（橙）在后 */
+.flagList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flagError,
+.flagHint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: var(--rounded-md);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.flagError > :global(.anticon),
+.flagHint > :global(.anticon) {
+  margin-top: 3px;
+}
+
+.flagError {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.flagHint {
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+  background: var(--color-tint-peach);
+}
+
+.flagErrorText {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+}
+
+/* 表格里的提示（核对签订次数）：不加底色，图标 + 文字，长句在单元格里自然换行 */
+.flagText {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.flagText > :global(.anticon) {
+  flex: none;
+  margin-top: 3px;
+}
+
+.flagText > span {
+  min-width: 0;
+}
+
+.flagHintText {
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+}
+
+/* 扫描件预览：关键信息两块放大图，或整页逐页 */
+.scanPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+}
+
+.scanPreviewBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.scanList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding-right: 4px;
+  overflow-y: auto;
+}
+
+.scanFigure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+
+.scanCaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.scanFrame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+  overflow: auto;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+}
+
+.scanFrameZoomed {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+/* 平铺时等比缩到栏宽以内；放大后按原始像素出图（放大图约 1650px 宽，可滚动） */
+.scanImg {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 72vh;
+  cursor: zoom-in;
+}
+
+.scanImgZoomed {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.scanHint {
+  padding: 16px;
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.scanLoading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 120px;
+}
+
+/* ===== 离职合同台账 ===== */
+
+/* 「材料与手续」格：三样材料各占一列，标签在上、状态在下 */
+.materials {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 3px 0;
+}
+
+.material {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.materialLabel {
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--color-steel);
+}
+
+/* 表格展开行里的内容：从展开箭头右侧起排，与上一行的文字对齐；
+   展开行自带浅底，事实清单不再套一层底色 */
+.expandBody {
+  padding: 6px 8px 2px 48px;
+}
+
+.expandBody .facts {
+  padding: 8px 0;
+  background: transparent;
+}

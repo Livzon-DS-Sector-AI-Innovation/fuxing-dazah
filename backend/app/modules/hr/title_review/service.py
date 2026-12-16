@@ -12,6 +12,7 @@ import base64
 import json
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -273,7 +274,7 @@ def _parse_attachments(raw: Any) -> list[dict[str, Any]] | None:
 
 
 
-def compute_comprehensive_grade(dimension_grades: list[str | None]) -> str | None:
+def compute_comprehensive_grade(dimension_grades: Sequence[str | None]) -> str | None:
     """按《员工职级评定管理办法》附表5 自动计算综合等级（两档）。
 
     规则：合格=全维度中≥5项合格；不合格=超过2项不合格；
@@ -2660,6 +2661,7 @@ class TitleReviewService:
         from docx.enum.text import WD_ALIGN_PARAGRAPH
         from docx.oxml.ns import qn
         from docx.shared import Pt
+        from docx.styles.style import ParagraphStyle
 
         activity = await self.get_activity(activity_id)
         applications = await self.application_repo.list_all_by_activity(activity_id)
@@ -2676,9 +2678,14 @@ class TitleReviewService:
         doc = Document()
         # 文档默认样式统一宋体（五号）
         normal = doc.styles["Normal"]
-        normal.font.name = "宋体"
+        assert isinstance(normal, ParagraphStyle)  # Normal 必然是段落样式
+        normal.font.name = "宋体"  # font.name 赋值会自动创建 rPr/rFonts 元素
         normal.font.size = Pt(10.5)
-        normal._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+        style_elm = normal._element
+        if style_elm is not None:
+            rpr = style_elm.rPr
+            if rpr is not None and rpr.rFonts is not None:
+                rpr.rFonts.set(qn("w:eastAsia"), "宋体")
 
         title = doc.add_paragraph()
         title.alignment = WD_ALIGN_PARAGRAPH.CENTER  # 居中

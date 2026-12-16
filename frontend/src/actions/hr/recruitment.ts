@@ -2,12 +2,16 @@
 
 import { revalidatePath } from 'next/cache'
 import {
+  AiActionResult,
   Candidate,
   CandidateCreateInput,
-  CandidateUpdateInput,
   CandidateStatusTransition,
   JobRequirementCreateInput,
   JobRequirementUpdateInput,
+  RecruitmentPositionInfo,
+  RecruitmentPositionInfoInput,
+  RecruitmentPositionInfoSummary,
+  ResumeScreeningResultItem,
   InterviewCreateInput,
   InterviewFeedbackInput,
   InterviewUpdateInput,
@@ -15,110 +19,7 @@ import {
 import { fetchHrApi, fetchHrText, fetchHrDownload } from './_helpers'
 import { buildQueryString } from './_utils'
 
-// ─── 简历解析 ───
-
-export async function parseResumeAction(formData: FormData) {
-  return fetchHrApi('/hr/candidates/parse-resume', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '简历解析失败',
-  })
-}
-
-// ─── AI 简历筛选 ───
-
-/**
- * AI 类 action 结果信封：错误以返回值透出而非抛出。
- * 生产模式 Next.js 会把 action 抛错吞成 digest 通用文案，用户看不到
- * 真实原因（如「AI 输出超限被截断」）；返回 ok/error 让页面直接展示。
- */
-export type AiActionResult<T> =
-  | { ok: true; data: T }
-  | { ok: false; error: string }
-
-/** 分析报告小节（优势/硬伤），结构对齐《岗位适配度分析+复试推荐意见》范例 */
-export interface ScreeningSection {
-  title: string
-  detail: string
-}
-
-/** 胜任度打分表行：group 为四组固定框架，组内维度按岗位定制 */
-export interface ScreeningScoreRow {
-  group: '专业能力' | '基础匹配' | '发展潜力' | '软实力' | null
-  dimension: string
-  score: number
-  comment: string
-}
-
-/** 候选人信息卡片（AI 结构化解析，对齐飞书 AI 直聘筛选表） */
-export interface CandidateProfile {
-  education?: string
-  school?: string
-  major?: string
-  current_position?: string
-  current_company?: string
-  expected_position?: string
-  intended_city?: string
-  work_years?: number
-  age?: string
-  gender?: string
-  employment_status?: string
-  skills?: string[]
-  phone?: string
-  email?: string
-}
-
-/** 能力维度评估子项（四组固定：专业能力/基础匹配/发展潜力/软实力） */
-export interface DimensionAssessmentItem {
-  label: string
-  text: string
-}
-
-export interface ResumeScreeningResultItem {
-  id: string
-  job_requirement_id: string
-  /** 所属岗位（岗位已删时为空，前端回落 jd_snapshot） */
-  job_name: string | null
-  job_department: string | null
-  /** 岗位侧候选人存量简历直接初筛时回链的候选人（上传初筛→转候选人为空） */
-  candidate_id: string | null
-  jd_snapshot: string
-  file_name: string
-  candidate_name: string | null
-  core_evaluation: string | null
-  talent_category: 'A' | 'B' | 'C' | null
-  candidate_profile: CandidateProfile
-  dimension_assessment: Partial<Record<'专业能力' | '基础匹配' | '发展潜力' | '软实力', DimensionAssessmentItem[]>>
-  match_report: string | null
-  total_score: number
-  recommendation: '强烈推荐' | '推荐' | '待定' | '不推荐'
-  advantages: ScreeningSection[]
-  flaws: ScreeningSection[]
-  score_table: ScreeningScoreRow[]
-  final_verdict: string | null
-  final_reasons: string[]
-  model_version: string | null
-  created_by_name: string | null
-  created_at: string | null
-}
-
-/** AI 筛选一份简历（前端逐份调用展示进度）。 */
-export async function screenResumeAction(
-  jdId: string,
-  file: File,
-): Promise<AiActionResult<ResumeScreeningResultItem>> {
-  const formData = new FormData()
-  formData.append('file', file)
-  try {
-    const res = await fetchHrApi<{ data: ResumeScreeningResultItem }>(
-      `/hr/resume-screening/${jdId}`,
-      { method: 'POST', body: formData, errorMessage: `「${file.name}」筛选失败` },
-    )
-    return { ok: true, data: res.data }
-  } catch (err: any) {
-    return { ok: false, error: err?.message || `「${file.name}」筛选失败` }
-  }
-}
+// ─── AI 简历筛选（上传简历筛选、简历解析见 lib/api/hr/recruitment.ts；结果类型见 types/hr/resumeScreening.ts） ───
 
 export async function fetchScreeningResults(
   jdId?: string,
@@ -178,13 +79,6 @@ export async function updateCandidateAction(id: string, data: Record<string, unk
   })
 }
 
-export async function deleteCandidateAction(id: string): Promise<void> {
-  await fetchHrApi(`/hr/candidates/${id}`, {
-    method: 'DELETE',
-    errorMessage: '删除失败',
-  })
-}
-
 export async function updateCandidateRecommendationLevelAction(id: string, level: string): Promise<void> {
   await fetchHrApi(`/hr/candidates/${id}`, {
     method: 'PUT',
@@ -229,6 +123,39 @@ export async function deleteJobRequirement(id: string) {
   return res
 }
 
+// ─── 招聘岗位信息（岗位库上每个岗位一份，新建岗位需求时带出） ───
+
+export async function fetchRecruitmentPositionInfos(params?: {
+  department?: string
+  keyword?: string
+  only_missing?: boolean
+}): Promise<{ data: RecruitmentPositionInfoSummary[] }> {
+  return fetchHrApi(`/hr/recruitment/position-infos${buildQueryString(params || {})}`, {
+    errorMessage: '获取招聘岗位信息失败',
+  })
+}
+
+export async function fetchRecruitmentPositionInfo(
+  positionId: string,
+): Promise<{ data: RecruitmentPositionInfo }> {
+  return fetchHrApi(`/hr/recruitment/position-infos/${positionId}`, {
+    errorMessage: '获取招聘岗位信息失败',
+  })
+}
+
+export async function saveRecruitmentPositionInfo(
+  positionId: string,
+  data: RecruitmentPositionInfoInput,
+): Promise<{ data: RecruitmentPositionInfo }> {
+  const res = await fetchHrApi(`/hr/recruitment/position-infos/${positionId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+    errorMessage: '保存招聘岗位信息失败',
+  })
+  revalidatePath('/hr/recruitment/positions')
+  return res
+}
+
 // ─── 候选人 ───
 
 export async function fetchCandidates(params: Record<string, unknown> = {}): Promise<{ data: any[]; meta?: { total: number } }> {
@@ -257,16 +184,6 @@ export async function createCandidate(data: CandidateCreateInput) {
     method: 'POST',
     body: JSON.stringify(data),
     errorMessage: '创建候选人失败',
-  })
-  revalidatePath('/hr/recruitment')
-  return res
-}
-
-export async function updateCandidate(id: string, data: CandidateUpdateInput) {
-  const res = await fetchHrApi(`/hr/candidates/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(data),
-    errorMessage: '更新候选人失败',
   })
   revalidatePath('/hr/recruitment')
   return res

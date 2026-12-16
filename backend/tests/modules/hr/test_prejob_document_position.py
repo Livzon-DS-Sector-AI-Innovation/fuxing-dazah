@@ -156,3 +156,47 @@ async def test_prejob_plan_follows_transfer_target(
     assert "万古纯化" not in text
     # 类别写异动类型「转岗」（模板标题本身含「新员工」字样，无法断言其不在）
     assert "转岗" in text
+
+
+@pytest.mark.asyncio
+async def test_training_record_export_marks_prejob_completed(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """导出（带培训项的）培训记录必须落 prejob_export 台账行，且重复导出幂等。
+
+    业务目标：未完成入职培训名单按台账 prejob_export 行判定完成；此前完成标记
+    只有手工台账录入一条路，页面导出记录表从不落库，名单一直清不掉。
+    """
+    from sqlalchemy import select
+
+    from app.modules.hr.models import TrainingLedger
+
+    number, _ = await _make_employee(db_session)
+    resp = await client.post(
+        f"/api/v1/hr/employees/{number}/onboarding-training-record",
+        json={"training_items": ITEMS},
+    )
+    assert resp.status_code == 200, resp.text
+
+    rows = (await db_session.execute(
+        select(TrainingLedger).where(
+            TrainingLedger.employee_number == number,
+            TrainingLedger.source_type == "prejob_export",
+            TrainingLedger.is_deleted.is_(False),
+        )
+    )).scalars().all()
+    assert [r.training_subject for r in rows] == ["工艺操作"]
+
+    # 重复导出不重复建行
+    again = await client.post(
+        f"/api/v1/hr/employees/{number}/onboarding-training-record",
+        json={"training_items": ITEMS},
+    )
+    assert again.status_code == 200, again.text
+    rows2 = (await db_session.execute(
+        select(TrainingLedger).where(
+            TrainingLedger.employee_number == number,
+            TrainingLedger.source_type == "prejob_export",
+        )
+    )).scalars().all()
+    assert len(rows2) == 1

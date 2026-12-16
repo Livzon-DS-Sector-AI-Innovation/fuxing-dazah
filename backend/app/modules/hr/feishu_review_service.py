@@ -5,8 +5,10 @@
 """
 
 import logging
+from typing import Any
 
 from app.core.config import get_settings
+from app.modules.hr.models.recruitment import Candidate, CandidateReview, JobRequirement
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +34,9 @@ async def _lookup_open_id(name: str) -> str | None:
                 {"name": name},
             )
             rows = r.fetchall()
-            if len(rows) == 1 and rows[0][0]:
-                return rows[0][0]
+            first_open_id: str | None = rows[0][0] if rows else None
+            if len(rows) == 1 and first_open_id:
+                return first_open_id
             if len(rows) > 1:
                 logger.warning(f"同名系统用户 {name} 有 {len(rows)} 个，无法唯一定位，跳过推送")
                 return None
@@ -47,9 +50,10 @@ async def _lookup_open_id(name: str) -> str | None:
                 {"name": name},
             )
             rows = r.fetchall()
-            if len(rows) == 1 and rows[0][0]:
+            fallback_open_id: str | None = rows[0][0] if rows else None
+            if len(rows) == 1 and fallback_open_id:
                 logger.warning(f"{name} 仅命中员工档案 open_id（可能非全局应用域）")
-                return rows[0][0]
+                return fallback_open_id
             if len(rows) > 1:
                 logger.warning(f"同名员工 {name} 有 {len(rows)} 个，无法唯一定位，跳过推送")
                 return None
@@ -60,7 +64,7 @@ async def _lookup_open_id(name: str) -> str | None:
         return None
 
 
-async def _send_card(open_id: str, card: dict) -> bool:
+async def _send_card(open_id: str, card: dict[str, Any]) -> bool:
     """发送飞书卡片消息给指定用户（走平台集成层，含业务码校验）。"""
     from app.platform.integrations.feishu.notification import send_user_card
 
@@ -71,7 +75,12 @@ async def _send_card(open_id: str, card: dict) -> bool:
         return False
 
 
-async def send_review_card(review, candidate, jd, push_note: str | None) -> bool:
+async def send_review_card(
+    review: CandidateReview,
+    candidate: Candidate,
+    jd: JobRequirement | None,
+    push_note: str | None,
+) -> bool:
     """发送审核卡片给用人部门负责人"""
     reviewer_name = review.reviewer
     if not reviewer_name:
@@ -102,7 +111,7 @@ async def send_review_card(review, candidate, jd, push_note: str | None) -> bool
 
     jd_name = jd.position_name if jd else candidate.position or "未知岗位"
 
-    elements: list = [
+    elements: list[dict[str, Any]] = [
         {"tag": "markdown", "content": md_content},
         {"tag": "hr"},
     ]
@@ -131,7 +140,12 @@ async def send_review_card(review, candidate, jd, push_note: str | None) -> bool
     return await _send_card(open_id, card)
 
 
-async def send_decision_notification(review, candidate, decision: str, comment: str | None) -> bool:
+async def send_decision_notification(
+    review: CandidateReview,
+    candidate: Candidate | None,
+    decision: str,
+    comment: str | None,
+) -> bool:
     """通知HR审核结果"""
     hr_name = review.pushed_by
     if not hr_name:

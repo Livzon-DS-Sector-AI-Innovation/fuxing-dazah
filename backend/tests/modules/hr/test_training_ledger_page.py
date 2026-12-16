@@ -5,9 +5,11 @@
 """
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import DuplicateException
+from app.modules.hr.models import TrainingLedgerPage
 from app.modules.hr.schemas import TrainingLedgerPageCreate
 from app.modules.hr.service import TrainingLedgerPageService
 from tests.modules.hr.conftest import _rand
@@ -19,7 +21,7 @@ async def _make_page(
     *,
     employee_number: str | None = None,
     employee_name: str = "测试学员",
-) -> object:
+) -> TrainingLedgerPage:
     """经 service 创建一个培训台账页面并返回。"""
     svc = TrainingLedgerPageService(db)
     data = TrainingLedgerPageCreate(
@@ -34,7 +36,7 @@ async def _make_page(
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_create_training_ledger_page(db_session: AsyncSession):
+async def test_create_training_ledger_page(db_session: AsyncSession) -> None:
     """正常创建培训台账页面。"""
     page = await _make_page(db_session, employee_name="张三")
     assert page.id is not None
@@ -42,7 +44,7 @@ async def test_create_training_ledger_page(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_create_page_duplicate_employee_number_raises(db_session: AsyncSession):
+async def test_create_page_duplicate_employee_number_raises(db_session: AsyncSession) -> None:
     """同工号重复创建台账页面应抛 DuplicateException。"""
     emp_no = _rand("DUPAGE")
     await _make_page(db_session, employee_number=emp_no)
@@ -55,7 +57,7 @@ async def test_create_page_duplicate_employee_number_raises(db_session: AsyncSes
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_list_pages(db_session: AsyncSession):
+async def test_list_pages(db_session: AsyncSession) -> None:
     """列表查询可找到刚创建的台账页面。"""
     svc = TrainingLedgerPageService(db_session)
     page = await _make_page(db_session, employee_name="列表测试员")
@@ -67,7 +69,7 @@ async def test_list_pages(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_list_pages_with_department(db_session: AsyncSession):
+async def test_list_pages_with_department(db_session: AsyncSession) -> None:
     """带部门信息的页面列表查询不抛异常。"""
     svc = TrainingLedgerPageService(db_session)
     await _make_page(db_session, employee_name="部门测试员")
@@ -80,7 +82,7 @@ async def test_list_pages_with_department(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_get_training_ledger_pages(client):
+async def test_api_get_training_ledger_pages(client: AsyncClient) -> None:
     """GET /api/v1/hr/training-ledgers/pages 返回 200。"""
     resp = await client.get("/api/v1/hr/training-ledgers/pages")
     assert resp.status_code == 200
@@ -89,7 +91,7 @@ async def test_api_get_training_ledger_pages(client):
 
 
 @pytest.mark.asyncio
-async def test_api_create_training_ledger_page(client):
+async def test_api_create_training_ledger_page(client: AsyncClient) -> None:
     """POST 创建台账页面，返回 201。"""
     emp_no = _rand("APIPAGE")
     resp = await client.post("/api/v1/hr/training-ledgers/pages", json={

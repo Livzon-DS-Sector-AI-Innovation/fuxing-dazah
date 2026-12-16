@@ -44,22 +44,8 @@ export function logApiError(method: string, url: string, status: number, body?: 
   })
 }
 
-/** API 请求成功日志 */
-export function logApiSuccess(method: string, url: string, status: number) {
-  log('info', `API ${method} ${url} → ${status}`, { method, url, status })
-}
-
-/** 业务操作日志 */
-export function logAction(action: string, detail?: Record<string, unknown>) {
-  log('info', action, detail)
-}
-
 /** 通用错误日志 */
 export function logError(message: string, detail?: Record<string, unknown>) {
   log('error', message, detail)
 }
 
-/** 警告日志 */
-export function logWarn(message: string, detail?: Record<string, unknown>) {
-  log('warn', message, detail)
-}

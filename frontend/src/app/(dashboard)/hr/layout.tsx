@@ -1,6 +1,17 @@
 'use client'
 
 import { useEffect } from 'react'
+import { ConfigProvider, type ThemeConfig } from 'antd'
+
+// 人事模块的页签边线比 antd 默认深一档。工作面是带紫调的浅灰渐变，默认的 colorBorderSecondary（#ede9e4）
+// 压上去约 1.06:1，页签下面那条线几乎看不见。只覆盖 Tabs 一个组件（别的模块、别的组件不受影响）；
+// 颜色取 DESIGN.md 的 stone：比 hairline-strong 容易看清，又比选中页签的墨色下划线轻，不会抢状态。
+// 写成模块级常量：ConfigProvider 按 theme 对象引用合并主题，写成内联对象会每次渲染重算。
+const HR_THEME: ThemeConfig = {
+  components: {
+    Tabs: { colorBorderSecondary: '#a4a097' },
+  },
+}
 
 export default function HrLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
@@ -41,5 +52,5 @@ export default function HrLayout({ children }: { children: React.ReactNode }) {
       window.clearTimeout(timer)
     }
   }, [])
-  return <>{children}</>
+  return <ConfigProvider theme={HR_THEME}>{children}</ConfigProvider>
 }

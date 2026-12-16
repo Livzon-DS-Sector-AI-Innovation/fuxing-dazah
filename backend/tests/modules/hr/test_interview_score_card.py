@@ -5,14 +5,23 @@
 """
 
 import uuid
+from typing import Any
 from unittest.mock import patch
+from uuid import UUID
 
+from httpx import AsyncClient
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.interview_score_service import handle_score_submit
-from app.modules.hr.models import Candidate, Interview, InterviewFeedback, JobRequirement
-from tests.modules.hr.conftest import _rand, _test_session_factory
+from app.modules.hr.models import (
+    Candidate,
+    Interview,
+    InterviewFeedback,
+    JobRequirement,
+)
+from app.modules.hr.service.interview_score import handle_score_submit
+from tests.conftest import _test_session_factory
+from tests.modules.hr.conftest import _rand
 
 
 def _seed(db: AsyncSession) -> tuple[Interview, Candidate]:
@@ -31,26 +40,27 @@ def _seed(db: AsyncSession) -> tuple[Interview, Candidate]:
 # ─── 推送端点：发卡 + 推送记录落面试行 ───
 
 
-async def test_push_score_sends_card_and_records(client, db_session):
+async def test_push_score_sends_card_and_records(client: AsyncClient, db_session: AsyncSession) -> None:
+    """推送评分卡：按面试官姓名解析 open_id 发卡，卡片按钮携带回跳参数，推送记录落到面试行。"""
     jd = JobRequirement(id=uuid.uuid4(), position_name=_rand("岗位"), department=_rand("部门"), headcount=1)
     c = Candidate(id=uuid.uuid4(), name=_rand("候选"), status="已面试", job_requirement_id=jd.id)
     iv = Interview(id=uuid.uuid4(), candidate_id=c.id, interview_type="初试", interviewer="钱八", status="已完成")
     db_session.add_all([jd, c, iv])
     await db_session.flush()
 
-    sent: dict = {}
+    sent: dict[str, Any] = {}
 
-    async def fake_send(open_id, card):
+    async def fake_send(open_id: str, card: dict[str, Any]) -> bool:
         sent["open_id"] = open_id
         sent["card"] = card
         return True
 
-    async def fake_lookup(name):
+    async def fake_lookup(name: str) -> str | None:
         return "ou_interviewer"
 
     with (
-        patch("app.modules.hr.interview_score_service._send_card", side_effect=fake_send),
-        patch("app.modules.hr.interview_score_service._resolve_open_id_by_name", side_effect=fake_lookup),
+        patch("app.modules.hr.service.interview_score._send_card", side_effect=fake_send),
+        patch("app.modules.hr.service.interview_score._resolve_open_id_by_name", side_effect=fake_lookup),
     ):
         resp = await client.post(f"/api/v1/hr/interviews/{iv.id}/push-score")
 
@@ -66,7 +76,8 @@ async def test_push_score_sends_card_and_records(client, db_session):
     assert iv.score_pushed_at is not None
 
 
-async def test_push_score_requires_interviewer(client, db_session):
+async def test_push_score_requires_interviewer(client: AsyncClient, db_session: AsyncSession) -> None:
+    """面试没指定面试官就推评分卡 → 400 引导先补面试官，不发空卡片。"""
     jd = JobRequirement(id=uuid.uuid4(), position_name=_rand("岗位"), department=_rand("部门"), headcount=1)
     c = Candidate(id=uuid.uuid4(), name=_rand("候选"), status="已面试", job_requirement_id=jd.id)
     iv = Interview(id=uuid.uuid4(), candidate_id=c.id, interview_type="初试", interviewer=None, status="已完成")
@@ -81,14 +92,14 @@ async def test_push_score_requires_interviewer(client, db_session):
 # ─── 提交回调：upsert 人工评价 + 通知 HR / 防代填 ───
 
 
-async def _run_callback(iv: Interview, form_value: dict, *, open_id: str = "ou_interviewer", hr_name: str = "HR测试员") -> tuple[dict, list]:
-    notices: list = []
+async def _run_callback(iv: Interview, form_value: dict[str, Any], *, open_id: str = "ou_interviewer", hr_name: str = "HR测试员") -> tuple[dict[str, Any], list[Any]]:
+    notices: list[Any] = []
 
-    async def fake_send(open_id_, card):
+    async def fake_send(open_id_: str, card: dict[str, Any]) -> bool:
         notices.append((open_id_, card))
         return True
 
-    async def fake_lookup(name):
+    async def fake_lookup(name: str) -> str | None:
         return {"钱八": "ou_interviewer", "HR测试员": "ou_hr"}.get(name)
 
     payload = {
@@ -99,14 +110,17 @@ async def _run_callback(iv: Interview, form_value: dict, *, open_id: str = "ou_i
     }
     with (
         patch("app.core.database.async_session_factory", _test_session_factory),
-        patch("app.modules.hr.interview_score_service._send_card", side_effect=fake_send),
-        patch("app.modules.hr.interview_score_service._resolve_open_id_by_name", side_effect=fake_lookup),
+        patch("app.modules.hr.service.interview_score._send_card", side_effect=fake_send),
+        patch("app.modules.hr.service.interview_score._resolve_open_id_by_name", side_effect=fake_lookup),
     ):
         result = await handle_score_submit(payload, "wx_user")
+    # 回调所有分支都返回 toast dict，None 只是平台协议的宽化类型
+    assert result is not None
     return result, notices
 
 
-async def test_submit_callback_upserts_feedback_and_notifies_hr():
+async def test_submit_callback_upserts_feedback_and_notifies_hr() -> None:
+    """面试官提交评分：评价按维度落库、记录评价人，HR 收到带结论与分数的飞书通知。"""
     # 回调走独立会话真 commit：数据必须真实落库，teardown 物理清理
     async with _test_session_factory() as session:
         iv, c = _seed(session)
@@ -134,7 +148,8 @@ async def test_submit_callback_upserts_feedback_and_notifies_hr():
             await _cleanup(session, iv.id, c.id)
 
 
-async def test_submit_callback_rejects_wrong_account():
+async def test_submit_callback_rejects_wrong_account() -> None:
+    """防代填：非收卡 open_id 提交评分 → 错误 toast 提示与收卡账号不符，评价不落库。"""
     async with _test_session_factory() as session:
         iv, c = _seed(session)
         await session.commit()
@@ -146,7 +161,8 @@ async def test_submit_callback_rejects_wrong_account():
             await _cleanup(session, iv.id, c.id)
 
 
-async def test_submit_callback_rejects_bad_score():
+async def test_submit_callback_rejects_bad_score() -> None:
+    """评分超出 1-5 合法区间 → 错误 toast 拒绝，防止手工改包提交脏分。"""
     async with _test_session_factory() as session:
         iv, c = _seed(session)
         await session.commit()
@@ -158,7 +174,7 @@ async def test_submit_callback_rejects_bad_score():
             await _cleanup(session, iv.id, c.id)
 
 
-async def _cleanup(session: AsyncSession, interview_id, candidate_id) -> None:
+async def _cleanup(session: AsyncSession, interview_id: UUID, candidate_id: UUID) -> None:
     """物理清理回调真 commit 的数据（含级联的 feedback / 岗位 / 候选人）。"""
     await session.execute(delete(InterviewFeedback).where(InterviewFeedback.interview_id == interview_id))
     iv = (await session.execute(

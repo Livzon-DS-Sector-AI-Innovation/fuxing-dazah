@@ -23,6 +23,7 @@ dependencies = [
     "openai>=2.41.0",
     "openpyxl>=3.1.5",
     "python-docx>=1.2.0",
+    "olefile>=0.47",
     "docxtpl>=0.20.0",
     "matplotlib>=3.10.0",
     "segno>=1.6.0",
@@ -103,6 +104,8 @@ disable_error_code = ["no-untyped-call"]
 module = [
     "tests.modules.toolbox.chromatogram_translate",
     "tests.modules.toolbox.chromatogram_translate.*",
+    "tests.modules.toolbox.document_translate",
+    "tests.modules.toolbox.document_translate.*",
 ]
 ignore_errors = true
 

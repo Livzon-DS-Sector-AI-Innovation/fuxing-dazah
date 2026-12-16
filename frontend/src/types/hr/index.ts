@@ -2,6 +2,8 @@ export interface Employee {
   id: string
   employee_number: string
   name: string
+  /** 飞书头像（后端按工号对齐通讯录账号带出；列表 / 详情接口有，没对齐到账号的为空） */
+  avatar_url?: string | null
   domain_account?: string
   department: string
   position: string
@@ -45,9 +47,9 @@ export interface Employee {
   status: string
   feishu_record_id?: string
   feishu_synced_at?: string
-  /** 是否重点岗位（影响试用期时长/安全考试节点/应交证件清单） */
+  /** 是否重点岗位（影响试用期时长/应交证件清单） */
   is_key_position?: boolean | null
-  /** 直属上级姓名（转正评估第一级审批人） */
+  /** 直属上级姓名 */
   direct_manager_name?: string | null
   /** 来源候选人（招聘入职回链），可用于跳转候选人详情页 */
   candidate_id?: string
@@ -309,15 +311,6 @@ export interface TrainingCandidate {
 }
 
 /** 部门下的培训岗位及其培训大类（岗位培训关联表与 SOP 目录取并集） */
-export interface DepartmentTrainingPosition {
-  position_name: string
-  categories: {
-    training_category: string
-    trainer: string | null
-    training_method: string | null
-  }[]
-}
-
 export interface EmployeeResponse {
   code: number
   message: string
@@ -346,9 +339,9 @@ export interface Department {
   name: string
   code: string
   description?: string
-  /** 部门负责人（劳动合同续签审批提醒接收人；转正审批第二级） */
+  /** 部门负责人 */
   department_manager_name?: string | null
-  /** 分管领导（转正审批第三级） */
+  /** 分管领导 */
   supervising_leader_name?: string | null
   /** 账号就绪状态；没填姓名时为空串 */
   manager_account_status?: ManagerAccountStatus | ''
@@ -582,6 +575,11 @@ export interface TrainingLedgerListResponse {
   }
 }
 
+// ─── SOP 目录 ───
+
+/** SOP 目录条目：某部门、某岗位需要培训的一份 SOP/文件，新员工入职培训的培训内容从这里取。
+ *  position_name 为空 = GMP 文件目录 Word 文档解析出的条目，只挂在部门下。
+ *  导入的岗位名多带部门前缀（如「提炼工程一部精制操作工」），组织架构岗位表里对不上 */
 // ─── SOP 培训文件登记表 / 二级表 ───
 
 export interface SopTrainingRecord {
@@ -618,18 +616,24 @@ export interface SopTrainingEntry {
   id: string
   record_id: string | null
   department: string
+  /** 场次名称（同部门多场/分批次培训时的标识；null=默认条目） */
+  session_name: string | null
   file_name: string | null
   file_no: string | null
   method: string | null
   trainer: string | null
   status: string
   complete_time: string | null
+  /** 转训日期（安排场次时按场填；生成材料/写台账默认取它，没填按当天） */
+  training_date: string | null
   /** 自定义分类，多选按「；」连接（对应创建人员工标签），展示用 splitSopEntryClassifications 拆 */
   classification: string | null
   personnel: SopTrainingPersonnel[]
   personnel_count: number
   generated_by: string | null
   generated_at: string | null
+  /** 最近一次写入培训台账的时间（null=还没写过） */
+  ledgers_written_at: string | null
   created_at: string
   updated_at: string
 }
@@ -647,11 +651,13 @@ export interface SopEvaluationStats {
   qualified_count: number
 }
 
-/** 生成材料弹窗的统计基数（materials-preview 接口返回） */
+/** 生成材料弹窗的统计基数（materials-preview 接口返回）：请假人数按培训名单的「员工状态」统计，
+ *  不占应到人数，写评估表「缺席原因」栏 */
 export interface SopMaterialsPreview {
   expected_count: number
   sick_leave: number
   maternity_leave: number
+  personal_leave: number
 }
 
 export interface SopPersonnelOption {
@@ -726,6 +732,10 @@ export interface AnnualTrainingPlan {
   year: number
   department: string
   status: string
+  /** 上传人用户 ID（上传/新建链路写入；存量老计划为空） */
+  created_by?: string | null
+  /** 上传人姓名（列表接口反查 identity.users 回填） */
+  uploader_name?: string | null
   created_at?: string
   updated_at?: string
 }
@@ -779,6 +789,27 @@ export interface AnnualTrainingPlanItemBatchUpdateInput {
 
 // ─── 招聘相关类型 ───
 
+/**
+ * 简历解析结果（POST /hr/candidates/parse-resume 的 data）：后端规则抽取 + LLM 补全，
+ * 字段口径以 hr/service/resume_parser.py 为准。抽取不到时字符串字段为空串或 null，
+ * 工作年限由最早一段工作经历的起始年份推算、推不出为 null。
+ */
+export interface ResumeParseResult {
+  name: string | null
+  phone: string | null
+  email: string | null
+  gender: string | null
+  school: string | null
+  education: string | null
+  major: string | null
+  current_company: string | null
+  work_years: number | null
+  expected_salary: string | null
+  source: string | null
+  /** 解析后落盘的对象键 / 路径，建档时写进候选人的 resume_url */
+  resume_file_path: string
+}
+
 export interface JobRequirement {
   id: string
   position_name: string
@@ -786,6 +817,8 @@ export interface JobRequirement {
   headcount: number
   hired_count: number
   requirements?: string
+  /** 岗位职责（胜任度分析报告、AI 简历初筛用） */
+  duties?: string
   status: string
   urgency?: string
   owner?: string
@@ -798,20 +831,50 @@ export interface JobRequirementCreateInput {
   department: string
   headcount?: number
   requirements?: string
+  duties?: string
   urgency?: string
   owner?: string
   deadline?: string
 }
 
+/** 更新时没传的字段不会改；岗位描述两个传空串表示清空 */
 export interface JobRequirementUpdateInput {
   position_name?: string
   department?: string
   headcount?: number
   requirements?: string
+  duties?: string
   status?: string
   urgency?: string
   owner?: string
   deadline?: string
+}
+
+// ─── 招聘岗位信息（岗位库上每个岗位保存一份，新建岗位需求时带出） ───
+
+/** 列表概要：不带描述正文 */
+export interface RecruitmentPositionInfoSummary {
+  position_id: string
+  department: string
+  position_name: string
+  /** 岗位职责或任职要求任一有内容 */
+  configured: boolean
+  duties_length: number
+  requirements_length: number
+  /** 描述开头的一小段 */
+  excerpt: string | null
+  updated_at: string | null
+  updated_by_name: string | null
+}
+
+export interface RecruitmentPositionInfo extends RecruitmentPositionInfoSummary {
+  duties: string | null
+  requirements: string | null
+}
+
+export interface RecruitmentPositionInfoInput {
+  duties?: string | null
+  requirements?: string | null
 }
 
 export interface Candidate {
@@ -1043,7 +1106,7 @@ export interface RecruitmentStats {
 // ─── 问答/实操考核 ───
 
 export interface QaQuestion {
-  file_no: string
+  file_no: string | null
   question: string
   answer: string
   score: number
@@ -1088,6 +1151,8 @@ export interface QaAssessmentCreateInput {
   excellent_line?: number
   pass_line?: number
   trainee_names: string[]
+  /** 培训对象全文（厂级一级培训：发起部门、勾选部门全体员工，及其余部门勾选的角色）；存下场次，导出记录表/评估表照这句写 */
+  trainee_target?: string
 }
 
 export interface QaScoreSaveInput {
@@ -1097,7 +1162,7 @@ export interface QaScoreSaveInput {
 
 export interface QuestionBankItem {
   id: string
-  file_no: string
+  file_no: string | null
   subject?: string | null
   question: string
   answer: string
@@ -1122,6 +1187,8 @@ export interface TrainingSignInSheetData {
   training_method?: string
   assessment_method?: string
   employee_names: string[]
+  /** 培训对象全文（提供时后端原样写入；厂级一级培训：发起部门、勾选部门全体员工，及其余部门勾选的角色） */
+  trainee_target?: string
   remarks?: string
 }
 
@@ -1143,6 +1210,8 @@ export interface TrainingNotificationData {
   assessment_method?: string
   content?: string
   trainee_names: string[]
+  /** 培训对象全文（提供时后端原样写入；厂级一级培训：发起部门、勾选部门全体员工，及其余部门勾选的角色） */
+  trainee_target?: string
   issuer_department?: string
   issue_date?: string
 }
@@ -1569,6 +1638,8 @@ export interface EmployeeInfoCollectionItem {
   employee_id: string
   employee_name: string
   employee_number: string | null
+  /** 飞书头像（按工号对齐通讯录账号带出） */
+  avatar_url?: string | null
   department: string | null
   position: string | null
   status: 'sent' | 'submitted' | 'approved' | 'rejected'
@@ -1581,39 +1652,25 @@ export interface EmployeeInfoCollectionItem {
   created_at: string | null
 }
 
-// ─── 试用期转正评估 ───
+// ─── 转正资料（员工档案页签）───
 
-/** 转正评估记录 */
-export interface ProbationReviewItem {
+/** 一份转正资料：转正申请表、评估表、审批单等文件的扫描件 */
+export interface RegularizationFile {
   id: string
-  employee_id: string
-  employee_name: string
-  employee_number: string | null
-  department: string | null
-  position: string | null
-  hire_date: string | null
-  probation_end: string | null
-  days_left: number | null
-  current_step: number
-  status: 'pending_step1' | 'pending_step2' | 'pending_step3' | 'effective' | 'rejected' | 'cancelled'
-  status_label: string
-  direct_manager_name: string
-  dept_manager_name: string | null
-  leader_name: string | null
-  conclusion: '通过' | '延长' | '不通过' | null
-  comment: string | null
-  proposed_probation_end: string | null
-  dept_manager_decision: '同意' | '退回' | null
-  dept_manager_comment: string | null
-  leader_decision: '同意' | '退回' | null
-  leader_comment: string | null
-  hr_note: string | null
-  direct_manager_decided_at: string | null
-  dept_manager_decided_at: string | null
-  leader_decided_at: string | null
-  reviewed_by: string | null
-  reviewed_at: string | null
-  created_at: string | null
+  file_name: string
+  content_type: string
+  /** 字节 */
+  size: number
+  remark: string | null
+  uploaded_by_name: string | null
+  /** 带时区的 ISO 时间串 */
+  uploaded_at: string | null
+}
+
+/** 「转正资料」页签的数据：文件列表（新→旧）+ 当前用户能否上传 / 删除（仅 HR） */
+export interface RegularizationFilesView {
+  files: RegularizationFile[]
+  can_manage: boolean
 }
 
 // ─── 员工证件资料库 ───
@@ -1700,40 +1757,76 @@ export interface CertificateImportEmployeeOption {
   department: string | null
 }
 
-/** 批量导入预检行（一行 = ZIP 内一个文件） */
+/** 证件批量导入的状态：ok=自动归属 / unmatched=没对上员工 / ambiguous=重名待选 /
+ *  conflict=有互相矛盾的地方要人工确认 / unreliable=没识别出证件内容 */
+export type CertificateImportStatus = 'ok' | 'unmatched' | 'ambiguous' | 'conflict' | 'unreliable'
+
+/** 自动归属是按什么对上人的：身份证号 / 证件上的姓名 / 文件名里的姓名或工号 */
+export type CertificateImportMatchKind = 'id_card' | 'name' | 'filename'
+
+/** 识别行：一行 = 一个文件的一个类别；一份文件含几类证件就拆成几行（key、filename 相同） */
 export interface CertificateImportRow {
+  /** 行唯一标识；同一文件拆出的多行文件名相同，行键/勾选/编辑一律用它 */
+  row_id: string
+  /** 所属文件的标识 */
+  key: string
   filename: string
-  /** ok=自动匹配 / unmatched=未匹配 / ambiguous=重名待选 / invalid=不可导入 */
-  status: 'ok' | 'unmatched' | 'ambiguous' | 'invalid'
+  status: CertificateImportStatus
+  /** 没能自动归属的原因 */
   error: string | null
+  /** 对上了人、但值得看一眼的提示 */
+  notes: string[]
+  match_kind: CertificateImportMatchKind | null
+  /** 证件上读到的姓名，只作参考（生僻字可能读错） */
   name_hint: string | null
-  employee_number_hint: string | null
   employee: CertificateImportEmployeeOption | null
-  /** 重名候选（ambiguous 时） */
+  /** 重名、或档案里重复登记同一个身份证号时的候选 */
   candidates: CertificateImportEmployeeOption[]
   category: CertificateCategory
-  /** false = 文件名里没识别出类别，默认「其他」待确认 */
+  /** false = 证件类型没认出来，默认「其他」待确认 */
   category_matched: boolean
   /** 暂存键（确认提交时原样带回） */
-  storage_key: string | null
-  content_type: string | null
+  storage_key: string
+  content_type: string
   size: number
+  /** 识别出的登记要素；没读准的留空 */
+  certificate_name: string | null
+  certificate_no: string | null
+  issue_date: string | null
+  expiry_date: string | null
+  is_permanent: boolean
+  remark: string | null
+  /** 识别时没读准、留空待补的字段名 */
+  pending: string[]
   /** 该员工该类别已有当前版本 → 本次导入将升版本换证 */
   replaces: { version_no: number; expiry_date: string | null; is_permanent: boolean } | null
-  /** 同批同「员工×类别」多个文件 → 提交会被拒，需合并或改类别 */
-  dup_in_batch: boolean
+  /** 这一行存原件的第几页（从 1 起）：一份文件里有多类证件时各存各的页，不重复存；
+   *  空或等于全部页 = 存整个文件。确认提交时原样带回 */
+  pages: number[]
 }
 
-export interface CertificateImportPrecheck {
+/** 批量导入里入暂存的一个文件 */
+export interface CertificateImportFile {
+  key: string
+  storage_key: string
+  filename: string
+  size: number
+  page_count: number
+  content_type: string
+}
+
+/** 上传一个扫描件的结果：入暂存的文件 + 不合法的文件及原因 */
+export interface CertificateImportStageResult {
+  staged: CertificateImportFile[]
+  invalid: { filename: string; error: string }[]
+}
+
+/** 一份暂存文件的识别结果；识别没做成时 status=failed、rows 为空，可以重试 */
+export interface CertificateImportRecognizeResult {
+  key: string
+  status: 'recognized' | 'failed'
+  error: string | null
   rows: CertificateImportRow[]
-  summary: {
-    total: number
-    ok: number
-    unmatched: number
-    ambiguous: number
-    invalid: number
-    replaces: number
-  }
 }
 
 /** 批量导入确认提交行 */
@@ -1748,6 +1841,8 @@ export interface CertificateImportCommitRow {
   expiry_date?: string | null
   is_permanent?: boolean
   remark?: string | null
+  /** 只存原件的这几页（识别行给的）；不带 = 存整个文件 */
+  pages?: number[]
 }
 
 export interface CertificateImportCommitResult {
@@ -1762,19 +1857,6 @@ export interface CertificateImportCommitResult {
   summary: { imported: number; failed: number }
 }
 
-export interface ProbationSafetyExamItem {
-  id: string
-  employee_id: string
-  employee_name: string
-  employee_number: string | null
-  department: string | null
-  exam_date: string
-  passed: boolean
-  score: number | null
-  entered_by: string | null
-  remark: string | null
-}
-
 export interface CertificateAccessLog {
   id: string
   action: string
@@ -1783,6 +1865,7 @@ export interface CertificateAccessLog {
   category: string | null
   version_no: number | null
   user_id: string | null
+  user_name: string | null
   created_at: string | null
 }
 
@@ -1799,7 +1882,7 @@ export interface CertificateUploadInput {
 // ─── 台账 Excel 导入（两步预检式）───
 
 /** 可导入的台账类型（与后端 ledger_import.LEDGER_IMPORT_SPECS 对齐） */
-export type LedgerImportLedger = 'onboarding' | 'departure' | 'training' | 'incident' | 'contract'
+export type LedgerImportLedger = 'onboarding' | 'departure' | 'training' | 'incident'
 
 /** 预检结果：新增/重复/错误统计及明细（明细截断 50 条） */
 export interface LedgerImportPrecheck {
@@ -1822,148 +1905,92 @@ export interface LedgerImportResult {
   errors: string[]
 }
 
-// ─── 劳动合同管理 ───
-
-/** 劳动合同状态（与后端 LaborContract.STATUS_* 对齐） */
-export type LaborContractStatus =
-  | 'active'
-  | 'pending_renewal'
-  | 'renewing'
-  | 'superseded'
-  | 'terminated'
-  | 'expired_unrenewed'
+// ─── 劳动合同档案 ───
 
 export type LaborContractTermType = 'fixed_3y' | 'fixed_6y' | 'fixed' | 'open'
 
-/** 劳动合同（一份合同一行；期限/状态标签由后端按签订次数计算下发） */
-export interface LaborContract {
+/** 台账行的来源：电子合同档案，或员工档案里登记的合同期（只读兜底） */
+export type ContractSource = 'contract' | 'employee_archive'
+
+/** 合同状态：每位员工最新一份合同的现算结果（后端按到期日和续签记录算，只下发给 HR） */
+export type ContractStatus = 'normal' | 'renewing' | 'unrenewed' | 'terminated'
+
+/** 续签记录的状态；只有未结束的那条会随台账行下发 */
+export type ContractRenewalStatus = 'pending' | 'agreed' | 'declined' | 'terminated'
+
+/** 一条未结束的续签记录：合同状态是「续签中 / 终止」时的来龙去脉 */
+export interface ContractRenewal {
   id: string
+  status: ContractRenewalStatus
+  status_label: string
+  /** 部门负责人姓名（部门管理里选的那位）；人事手动标记终止时为空 */
+  leader_name: string | null
+  leader_decision: 'agree' | 'decline' | null
+  leader_decided_at: string | null
+  /** 发起时有没有解析到员工本人的飞书账号 */
+  employee_reachable: boolean
+  /** 员工本人有没有收到签约通知 */
+  employee_notified: boolean
+  /** 被续签那份合同的到期日 */
+  current_end_date: string
+  created_at: string | null
+}
+
+/** 一份劳动合同档案：起止日期与签订次数 + 扫描件。合同行本身不做状态流转；
+ *  「合同状态」按到期日和续签记录现算，随行下发 */
+export interface LaborContract {
+  /** 员工档案合同期虚拟行没有合同 id（只读，不能编辑/调阅扫描件） */
+  id: string | null
   employee_number: string
   name: string
+  /** 飞书头像（按工号对齐通讯录账号带出；台账列表与详情有） */
+  avatar_url?: string | null
   department: string
   position?: string | null
-  seq_no: number
+  /** 第几次签订 */
+  seq_no: number | null
   seq_label: string
+  /** 期限只是合同实际起止日期的归纳 */
   term_type: LaborContractTermType
   term_label: string
   term_years?: number | null
   start_date?: string | null
+  /** 空 = 无固定期限 */
   end_date?: string | null
   sign_date?: string | null
-  status: LaborContractStatus
-  status_label: string
   remark?: string | null
-  dept_decision?: 'agree' | 'disagree' | null
-  dept_decision_label?: string | null
-  dept_decision_by?: string | null
-  dept_decision_at?: string | null
-  approval_mode?: 'feishu' | 'manual' | null
-  approval_mode_label?: string | null
-  approval_instance_code?: string | null
-  stamped_at?: string | null
-  /** 员工领取时间（到人事办公室领取合同原件即签收） */
-  delivered_at?: string | null
-  terminated_reason?: string | null
-  terminated_at?: string | null
-  departure_record_id?: string | null
-  /** 这份合同怎么来的：续签生成 / 手工录入 / Excel 导入 / 存量迁移（null 视同存量迁移） */
+  /** 这份合同怎么来的：手工录入 / 批量导入 / 离职台账建档 */
   origin?: ContractOrigin | null
   origin_label?: string | null
-  /** 员工档案学历（按工号带出；「先本科及以上」补扫用） */
-  education?: string | null
-  /** 电子归档（与合同状态正交）：合同行上的当前版扫描件快照 */
-  archive_status?: ContractArchiveStatus
-  archive_status_label?: string
+  source: ContractSource
+  source_label?: string | null
+  /** 是不是这位员工最新的一份合同：到期提示只看最新的一份 */
+  is_latest?: boolean
+  /** 电子档案：合同行上的当前版扫描件快照 */
+  archive_status?: ContractArchiveStatus | null
+  archive_status_label?: string | null
   archive_file_name?: string | null
   archive_uploaded_at?: string | null
+  /** 合同状态：只在每人最新的一份上有；历史合同行、非 HR 为空 */
+  contract_status?: ContractStatus | null
+  contract_status_label?: string | null
+  /** 未结束的续签记录（仅 HR 可见） */
+  renewal?: ContractRenewal | null
+  /** 能否发起续签 / 标记终止 / 撤销：全量数据范围且有「管理劳动合同」权限 */
+  can_renew?: boolean
   created_at?: string | null
   updated_at?: string | null
 }
 
-export type ContractOrigin = 'renewal' | 'manual' | 'import' | 'migration'
-
-/** 进度步骤（后端按合同状态推导，前端只渲染） */
-export interface ContractProgressStep {
-  /** expiry_alert / dept_approval / renew_notice / stamp / deliver / archive */
-  key: string
-  title: string
-  state: 'done' | 'current' | 'pending' | 'skipped'
-  at?: string | null
-  note?: string | null
-}
-
-/** 通知留痕（部门审批提醒 / 续签 / 领取；存量数据里可能还有早期下线的 sign，按历史通知展示） */
-export interface ContractNotice {
-  kind: 'dept_approval' | 'renew' | 'collect' | 'sign' | string
-  recipient_name?: string | null
-  status: 'sent' | 'failed' | 'skipped'
-  error_message?: string | null
-  created_at?: string | null
-}
-
-/** 发送一次通知的结果 */
-export interface ContractNoticeResult {
-  status: 'sent' | 'failed' | 'skipped'
-  error?: string | null
-  recipient_name?: string | null
-}
-
-/** 合同详情（含同一员工历次合同） */
-export interface LaborContractDetail extends LaborContract {
-  history: LaborContract[]
-  /** 飞书原生审批为可选增强：配置了审批定义编码才为 true（默认站内审批） */
-  renewal_approval_configured?: boolean
-  /** 归档能力随数据范围变化，由后端下发：can_archive 上传/删除扫描件（仅 HR）；
-   *  can_access_file 原件预览/下载（HR 与员工本人） */
-  can_archive?: boolean
-  can_access_file?: boolean
-  /** 六步进度与通知留痕（后端推导） */
-  progress?: ContractProgressStep[]
-  notices?: ContractNotice[]
-}
-
-/** 「待我处理」口径键（与后端 stats 一致）；attention = 五项待办的并集 */
-export type ContractTodoKey =
-  | 'pending_dept_approval'
-  | 'to_renew'
-  | 'to_stamp'
-  | 'to_deliver'
-  | 'to_archive'
-  | 'pending_renewal'
-  | 'expired_unrenewed'
-  | 'attention'
-
-export interface LaborContractStats {
-  pending_dept_approval: number
-  to_renew: number
-  to_stamp: number
-  to_deliver: number
-  to_archive: number
-  pending_renewal: number
-  expired_unrenewed: number
-  attention_total: number
-}
-
-/** 转入离职办理后新建的离职办理单（精简视图，用于跳转） */
-export interface ContractOffboardingHandoff {
-  id: string
-  case_no: string
-  status: string
-  status_label: string
-  offboarding_date: string
-  offboarding_type: string
-}
+export type ContractOrigin = 'manual' | 'import' | 'migration' | 'employee_archive'
 
 export interface LaborContractListParams {
-  status?: string
   keyword?: string
+  /** 只看每人最新一份合同里 N 天内到期的 */
   expiring_days?: number
   department?: string
-  /** 「待我处理」口径（键名同 stats） */
-  todo?: ContractTodoKey
-  /** true 时返回已续签取代 / 已终止的历史行 */
-  include_history?: boolean
-  education?: string
+  /** 按合同状态筛选（只出每人最新的一份；仅 HR） */
+  status?: ContractStatus
   page?: number
   page_size?: number
 }
@@ -1971,12 +1998,15 @@ export interface LaborContractListParams {
 export interface LaborContractCreateInput {
   employee_number: string
   start_date: string
+  /** 空 = 无固定期限 */
+  end_date?: string | null
   sign_date?: string | null
+  /** 空 = 放进这位员工的合同时间线自动推算 */
   seq_no?: number | null
   remark?: string | null
 }
 
-/** 录入预推：签订次序与期限（缺省按入职日期+期限规则推算） */
+/** 录入预推：缺省签订次数（这位员工已有的合同 + 新合同排成时间线推算） */
 export interface ContractEntryPreview {
   employee_number: string
   seq_no: number
@@ -1988,19 +2018,26 @@ export interface ContractEntryPreview {
   existing_contracts: number
 }
 
+/** 编辑是整体替换：表单里的值都要带上，没传的会被清空 */
 export interface LaborContractUpdateInput {
-  start_date?: string
-  sign_date?: string
-  position?: string
-  remark?: string
-}
-
-export interface LaborContractRenewInput {
+  seq_no: number
   start_date: string
+  end_date?: string | null
   sign_date?: string | null
+  position?: string | null
+  remark?: string | null
 }
 
-// ─── 劳动合同 · 电子档案库（P2）───
+/** 合同详情（含同一员工历次合同） */
+export interface LaborContractDetail extends LaborContract {
+  history: LaborContract[]
+  /** 归档能力随数据范围变化，由后端下发：can_archive 上传/删除扫描件（仅 HR）；
+   *  can_access_file 原件预览/下载（HR 与员工本人） */
+  can_archive?: boolean
+  can_access_file?: boolean
+}
+
+// ─── 合同扫描件（电子档案）───
 
 export type ContractArchiveStatus = 'unarchived' | 'archived'
 
@@ -2022,6 +2059,12 @@ export interface ContractArchiveVersion {
   uploaded_at?: string | null
 }
 
+/** 扫描件归档类写操作（上传 / 删除一次归档）的返回：归档后的合同与全部版本 */
+export interface ArchiveMutation {
+  data: { contract: LaborContract; versions: ContractArchiveVersion[] }
+  message: string
+}
+
 /** 合同扫描件调阅/下载记录 */
 export interface ContractAccessLog {
   id: string
@@ -2032,41 +2075,7 @@ export interface ContractAccessLog {
   created_at?: string | null
 }
 
-/** 电子档案库台账行：合同 + 是否离职人员 + 归档能力（后端按数据范围下发） */
-export interface ContractArchiveRow extends LaborContract {
-  is_departed: boolean
-  can_archive?: boolean
-  can_access_file?: boolean
-}
-
-export interface ContractArchiveStats {
-  in_service_unarchived: number
-  in_service_archived: number
-  departed_unarchived: number
-  departed_archived: number
-  /** 上传/批量挂接等归档写操作：仅 HR（后端按数据范围下发） */
-  can_archive?: boolean
-}
-
-/** 未归档份数按部门（档案库部门下拉） */
-export interface ContractArchiveDepartment {
-  department: string
-  unarchived: number
-}
-
-export interface ContractArchiveListParams {
-  archive_status?: ContractArchiveStatus
-  /** 在职 / 离职 / 全部（后两者仅 HR 可用，其他范围自动收敛为在职） */
-  population?: 'in_service' | 'departed' | 'all'
-  keyword?: string
-  department?: string
-  /** 学历（逗号分隔多值，IN 匹配员工档案学历） */
-  education?: string
-  page?: number
-  page_size?: number
-}
-
-/** 员工历次合同视图（员工档案「合同」页签：一人一事一档） */
+/** 员工历次合同视图（员工档案「劳动合同」页签：一人一事一档） */
 export interface EmployeeContractsView {
   contracts: LaborContract[]
   /** 原件调阅权限：HR 与员工本人为 true，部门范围只有基本信息 */
@@ -2075,75 +2084,109 @@ export interface EmployeeContractsView {
   can_archive?: boolean
 }
 
-/** 批量挂接：可选的合同（多份待选 / 补选时挑签订次数） */
-export interface ContractImportContractOption {
-  id: string
-  seq_no: number
-  seq_label: string
-  period: string
-  status_label: string
-  archive_status: ContractArchiveStatus
-}
+// ─── 存量合同批量导入（逐份上传 PDF → 识别对人 → 核对 → 推算次数 → 导入）───
 
+/** 员工简况（识别对上的人 / 同名等待选的候选人） */
 export interface ContractImportPerson {
   employee_number: string
   name: string
   department: string
-  source: 'employee' | 'departure'
+  position?: string | null
+  hire_date?: string | null
 }
 
-/** 批量挂接预检行 */
-export interface ContractImportRow {
-  filename: string
-  status: 'ok' | 'ambiguous' | 'unmatched' | 'invalid'
-  error?: string | null
-  number_hint?: string | null
-  seq_hint?: number | null
-  remark?: string | null
-  employee?: ContractImportPerson | null
-  contract?: ContractImportContractOption | null
-  /** 多份合同待选时的候选 */
-  candidates?: ContractImportContractOption[]
-  /** 离职人员无合同行：提交时按离职记录合同信息建档 */
-  build_from_departure: boolean
-  storage_key?: string | null
-  content_type?: string | null
-  size: number
-  /** 已有扫描件：导入后升为新版本，旧版转历史 */
-  replaces?: { version_no: number; file_name: string } | null
-  dup_in_batch: boolean
+/** 核对提示：error 必须处理才能导入，hint 请人确认 */
+export interface ContractImportFlag {
+  level: 'error' | 'hint'
+  code: string
+  text: string
 }
 
-export interface ContractImportPrecheck {
-  rows: ContractImportRow[]
-  summary: {
-    total: number
-    ok: number
-    ambiguous: number
-    unmatched: number
-    invalid: number
-    replaces: number
-    builds: number
-  }
+/** 识别时实际读的那块页面（核对页放大同一块给人比对） */
+export interface ContractScanRegion {
+  page: number
+  /** x0, y0, x1, y1，相对页面宽高的 0~1 比例 */
+  rect: [number, number, number, number]
 }
 
-/** 批量挂接补选：员工/离职人员 + 其合同清单 */
-export interface ContractImportOption extends ContractImportPerson {
-  contracts: ContractImportContractOption[]
-  build_from_departure: boolean
+/** 一份扫描件上识别出的合同信息（未落库，全部等人确认） */
+export interface ContractScanRecognition {
+  /** 手写姓名的辨认结果，只给人看、不参与对人 */
+  name?: string | null
+  /** 完整值：录入人员要对着扫描件逐位确认 */
+  id_card?: string | null
+  /** 校验位是否正确 */
+  id_card_valid?: boolean
+  term_kind?: 'fixed' | 'open' | 'task' | null
+  start_date?: string | null
+  /** 空 = 无固定期限 */
+  end_date?: string | null
+  /** 「有固定期限：__年」横线上写的年数原文 */
+  years_text?: string | null
+  /** 模型说哪里字迹拿不准 */
+  notes?: string[]
+  /** 封面 / 期限各是在哪一步读出来的：region 按模板版式 / located 版式偏移、按锚点重新定位 / page 整页 */
+  sources?: { person?: string; term?: string }
+  regions?: { person?: ContractScanRegion; term?: ContractScanRegion }
 }
 
-/** 批量挂接提交行：contract_id 与 employee_number 二选一（后者用于离职人员建档后挂接） */
-export interface ContractImportCommitRow {
+/** 上传一份扫描件后得到的核对行 */
+export interface ContractImportFile {
+  key: string
   storage_key: string
   filename: string
-  contract_id?: string | null
-  employee_number?: string | null
-  remark?: string | null
+  size: number
+  page_count: number
+  /** failed = 识别没做成（文件读不了、AI 不可用），这一行转手工填写 */
+  status: 'recognized' | 'failed'
+  error?: string | null
+  recognized?: ContractScanRecognition | null
+  employee?: ContractImportPerson | null
+  /** 对不上唯一的人时供选择的候选人 */
+  candidates?: ContractImportPerson[]
+  flags: ContractImportFlag[]
+}
+
+/** 核对页补选员工（按姓名 / 工号搜在职员工） */
+export type ContractImportOption = ContractImportPerson
+
+/** 送推算的一行：核对页确认的员工与起止日期 */
+export interface ContractImportSequenceInput {
+  key: string
+  employee_number: string
+  start_date: string
+  end_date?: string | null
+  /** 人工明确填写的次数；空 = 推算 */
+  seq_no?: number | null
+}
+
+export interface ContractImportSequenceResult {
+  key: string
+  /** 空 = 这一行不能导入（看 flags） */
+  seq_no: number | null
+  /** 系统里已有同一份合同（同工号、同起始日）：导入时只挂扫描件 */
+  existing_contract: {
+    id: string
+    seq_no: number
+    archive_status: ContractArchiveStatus
+  } | null
+  flags: ContractImportFlag[]
+}
+
+export interface ContractImportCommitRow {
+  key: string
+  storage_key: string
+  filename: string
+  employee_number: string
+  start_date: string
+  end_date?: string | null
+  seq_no: number
+  existing_contract_id?: string | null
 }
 
 export interface ContractImportCommitResult {
   results: {
+    key: string
     filename: string
     employee_name?: string | null
     seq_label?: string | null
@@ -2173,6 +2216,8 @@ export interface DepartureContractView {
   // 人员信息
   name: string
   employee_number?: string | null
+  /** 飞书头像（按工号对齐通讯录账号带出） */
+  avatar_url?: string | null
   department: string
   position: string
   employee_category?: string | null
@@ -2189,9 +2234,6 @@ export interface DepartureContractView {
     term_label: string
     start_date?: string | null
     end_date?: string | null
-    status: string
-    status_label: string
-    terminated_reason?: string | null
     archive_status: ContractArchiveStatus
     archive_status_label: string
   }[]
@@ -2325,10 +2367,6 @@ export interface OffboardingCase {
   mail_recipient?: string | null
   mail_sent_at?: string | null
   mail_status?: string | null
-  sms_phone?: string | null
-  /** manual = HR 用手机 / 飞书发出后登记（短信通道未接服务商） */
-  sms_status?: string | null
-  sms_sent_at?: string | null
   /** 签收方式：handwriting 当面手写签名 / paper 纸质签收登记（存量 mail 为早期线上签字） */
   delivery_channel?: string | null
   paper_signed_at?: string | null
@@ -2348,8 +2386,6 @@ export interface OffboardingCaseDetail extends OffboardingCase {
   /** 档案手机号 / 入职台账登记的邮箱：送达缺省值，HR 不必手填 */
   employee_phone?: string | null
   employee_email?: string | null
-  /** 短信文案模板（占位符 {联系人}；只做通知，不带链接）与联系人 */
-  sms_template?: string
   contact?: string
   /** 关联的台账行来自飞书同步：离职日期 / 类型以飞书表为准，平台只读 */
   ledger_synced?: boolean
@@ -2504,3 +2540,196 @@ export interface DepartureLedgerQueryParams extends DepartureLedgerFilters, Depa
   page?: number
   page_size?: number
 }
+
+/** 培训人员名单「跟随员工档案」：生效的例外模式（空串 = 跟随全局字段规则） */
+export type RosterFollowMode = '' | 'follow' | 'manual'
+
+/** 例外来自哪里：member 按工号 / department 按名单体现部门；空串 = 无例外 */
+export type RosterFollowSource = '' | 'member' | 'department'
+
+export interface RosterFollowOption {
+  /** 后端 ORM 字段名 */
+  attr: string
+  label: string
+}
+
+/** 按工号的例外；已移出名单的人姓名/部门为 null（例外保留，重新进名单仍生效） */
+export interface RosterFollowException {
+  employee_number: string
+  mode: 'follow' | 'manual'
+  name: string | null
+  department: string | null
+}
+
+/** 按部门的例外：对员工档案里属于该部门的所有名单人员生效（低于人员例外）。
+ *  部门以员工档案为准（组织架构的源头），不是名单上显示的部门名。
+ *  count 是名单上属于该部门的人数；为 0 说明已匹配不到人（档案里部门改名 / 人员调走），规则暂不生效 */
+export interface RosterFollowDepartmentException {
+  department: string
+  mode: 'follow' | 'manual'
+  count: number
+}
+
+/** 员工档案里出现过的部门及名单上属于该部门的人数（不含兜底占位「未分类」） */
+export interface RosterFollowDepartmentOption {
+  name: string
+  count: number
+}
+
+export interface RosterFollowConfig {
+  /** 全局跟随档案的字段（ORM 字段名） */
+  fields: string[]
+  department_modes: Record<string, 'follow' | 'manual'>
+  department_exceptions: RosterFollowDepartmentException[]
+  /** 可选部门清单（已配置的不在其中） */
+  departments: RosterFollowDepartmentOption[]
+  member_modes: Record<string, 'follow' | 'manual'>
+  exceptions: RosterFollowException[]
+  /** 可配置为跟随的字段 */
+  followable: RosterFollowOption[]
+  /** 恒跟随、不开放配置的字段（人员状态） */
+  locked: RosterFollowOption[]
+  /** 员工档案没有来源、只能在名单维护的字段 */
+  unsupported: RosterFollowOption[]
+}
+
+export interface RosterFollowConfigInput {
+  fields: string[]
+  member_modes: Record<string, 'follow' | 'manual'>
+  department_modes: Record<string, 'follow' | 'manual'>
+  /** true=保存并立即应用；false=只预览影响，不落库 */
+  apply: boolean
+}
+
+/** 保存前的影响预览：将用档案覆盖多少人、各字段多少个值 */
+export interface RosterFollowPreview {
+  total: number
+  changed: number
+  field_changes: Record<string, number>
+  dry_run: boolean
+}
+
+// ─── 培训人员名单的列头筛选 ───
+
+/** 名单列头筛选的下拉选项：各可筛选列在名单上出现过的取值（后端聚合，跟随数据变化） */
+export interface TrainingRosterFilterOptions {
+  actual_department?: string[]
+  team?: string[]
+  position?: string[]
+  duty?: string[]
+  report_level?: string[]
+  job_category?: string[]
+  variety?: string[]
+  concurrent_variety?: string[]
+  education?: string[]
+  status_category?: string[]
+  work_status?: string[]
+  certificates?: string[]
+  /** 「资格」是多项，选项是出现过的单项 */
+  qualification?: string[]
+  training_id?: string[]
+  dept_head_trainer?: string[]
+  safety_training_score?: string[]
+}
+
+/**
+ * 培训人员名单的列头筛选（页面状态）：下拉为单值；日期列为 [起, 止]（YYYY-MM-DD）。
+ * 键 = 名单行字段名；「资格」列的键是 qualification（包含其中一项）。
+ * 列表与「下载名单」共用，保证所见即所得。
+ */
+export interface TrainingRosterFilters {
+  actual_department?: string
+  team?: string
+  position?: string
+  duty?: string
+  report_level?: string
+  job_category?: string
+  variety?: string
+  concurrent_variety?: string
+  education?: string
+  status_category?: string
+  work_status?: string
+  certificates?: string
+  qualification?: string
+  training_id?: string
+  dept_head_trainer?: string
+  safety_training_score?: string
+  graduation_date?: [string, string]
+  hire_date?: [string, string]
+  departure_date?: [string, string]
+  safety_training_date?: [string, string]
+  culture_training_date?: [string, string]
+  gmp_training_date?: [string, string]
+}
+
+/** 名单列表 / 导出接口的筛选参数：下拉列原样传，日期区间拆成 <字段>_after / <字段>_before */
+export interface TrainingRosterFilterParams {
+  actual_department?: string
+  team?: string
+  position?: string
+  duty?: string
+  report_level?: string
+  job_category?: string
+  variety?: string
+  concurrent_variety?: string
+  education?: string
+  status_category?: string
+  work_status?: string
+  certificates?: string
+  qualification?: string
+  training_id?: string
+  dept_head_trainer?: string
+  safety_training_score?: string
+  graduation_date_after?: string
+  graduation_date_before?: string
+  hire_date_after?: string
+  hire_date_before?: string
+  departure_date_after?: string
+  departure_date_before?: string
+  safety_training_date_after?: string
+  safety_training_date_before?: string
+  culture_training_date_after?: string
+  culture_training_date_before?: string
+  gmp_training_date_after?: string
+  gmp_training_date_before?: string
+}
+
+// ─── 考核题目（考核矩阵选题 / 题库 / 厂级一级材料共用的统一形态） ───
+
+export type {
+  AssessmentQuestion,
+  AssessmentQuestionOption,
+  AssessmentQuestionSource,
+  AssessmentQuestionType,
+} from './assessmentQuestions'
+export { ASSESSMENT_QUESTION_TYPE_LABELS } from './assessmentQuestions'
+
+/** 邮件通知记录：系统发出的录用通知 / 离职证明邮件的发送日志 */
+export interface NotificationLog {
+  id: string
+  created_at: string | null
+  employee_name: string | null
+  recipient: string
+  /** offer=录用通知 departure_cert=离职证明 */
+  email_type: string
+  subject: string
+  /** sent=已发送 failed=未发送 */
+  status: string
+  error_message: string | null
+}
+
+/** 删除通知记录的结果：失败不抛错、带中文原因（Server Action 抛出的错误在线上构建会被脱敏成英文） */
+export type NotificationLogDeleteResult =
+  | { ok: true; message: string }
+  | { ok: false; error: string }
+
+// ─── AI 简历筛选 ───
+
+export type {
+  AiActionResult,
+  CandidateProfile,
+  DimensionAssessmentItem,
+  ResumeScreeningResultItem,
+  ScreeningScoreRow,
+  ScreeningSection,
+} from './resumeScreening'

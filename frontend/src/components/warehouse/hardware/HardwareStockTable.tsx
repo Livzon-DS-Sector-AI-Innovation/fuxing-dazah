@@ -262,7 +262,7 @@ export function HardwareStockTable() {
         <Alert
           type="warning"
           showIcon
-          message={`${summary?.low_count} 种物资可用量低于安全库存`}
+          title={`${summary?.low_count} 种物资可用量低于安全库存`}
           description={summary?.low_materials
             .slice(0, 6)
             .map((m) => `${m.name}${m.spec ? ` ${m.spec}` : ''}（可用 ${formatQty(m.available)} / 安全 ${formatQty(m.safety_stock)}）`)

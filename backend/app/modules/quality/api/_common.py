@@ -74,8 +74,21 @@ def _extract_number_tokens(*texts: str) -> list[str]:
     return tokens
 
 
+# 模板号码 token 缓存：解析一个 docx 要读全部段落+表格（几十毫秒级），
+# /templates 列表页每次请求对每个未绑定模板都解析一遍太重；按 (mtime,size) 失效
+_TOKEN_CACHE: dict[str, tuple[tuple[float, int], list[str]]] = {}
+
+
 def _template_number_tokens(path: Path) -> list[str]:
     """模板号码 token：文件名 + 文档内容（COA 号通常写在表头）。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return []
+    sig = (st.st_mtime, st.st_size)
+    cached = _TOKEN_CACHE.get(str(path))
+    if cached and cached[0] == sig:
+        return cached[1]
     tokens = _extract_number_tokens(path.stem)
     try:
         doc = Document(str(path))
@@ -87,6 +100,7 @@ def _template_number_tokens(path: Path) -> list[str]:
         tokens += _extract_number_tokens(*texts)
     except Exception:
         pass
+    _TOKEN_CACHE[str(path)] = (sig, tokens)
     return tokens
 
 
@@ -176,12 +190,14 @@ def _render_cao_file(
 
     output_dir = REPORT_TEMPLATE_DIR / "_generated"
     output_dir.mkdir(parents=True, exist_ok=True)
+    # 批号/流水号/后缀之外，产品名同样来自用户输入，一起消毒防写到 _generated 之外
+    safe_product = str(product_name).replace("/", "_").replace("\\", "_")
     safe_batch = batch_number.replace("/", "_").replace("\\", "_")
     safe_suffix = suffix.replace("/", "_").replace("\\", "_")
     # 文件名含流水号：同批号重复出报不再同名覆盖（否则两条记录下载同一文件，静默错单）
     safe_serial = str(fill_data.get("流水号") or "").replace("/", "_").replace("\\", "_")
     output_filename = (
-        f"COA-{product_name}-{safe_batch}"
+        f"COA-{safe_product}-{safe_batch}"
         + (f"-{safe_serial}" if safe_serial else "")
         + (f"-{safe_suffix}" if safe_suffix else "")
         + ".docx"

@@ -1,25 +1,13 @@
 'use server'
 
 import { getAuthHeaders } from '@/lib/auth'
+import { extractErrorMessage } from '@/lib/hr/apiError'
 import { logApiError } from '@/lib/hr/logger'
 import { API_BASE } from './_utils'
 
 interface HrRequestInit extends RequestInit {
   /** HTTP 失败且后端未返回 message/detail 时使用的中文报错 */
   errorMessage?: string
-}
-
-/** 从错误响应体中提取后端 message / detail（仅接受字符串） */
-async function extractErrorMessage(response: Response): Promise<string> {
-  try {
-    const err = await response.json()
-    if (typeof err?.message === 'string' && err.message) return err.message
-    if (typeof err?.detail === 'string' && err.detail) return err.detail
-    if (Array.isArray(err?.detail) && err.detail.length > 0) {
-      return err.detail.map((e: any) => `${e.loc?.join('.') || ''}: ${e.msg}`).join('; ')
-    }
-  } catch { /* 非 JSON 响应体 */ }
-  return ''
 }
 
 /**
@@ -35,7 +23,7 @@ export async function fetchHrApi<T = any>(
   let response: Response
   try {
     const authHeaders = await getAuthHeaders()
-    const { headers: optHeaders, errorMessage: _errorMessage, ...restOptions } = options || {}
+    const { headers: optHeaders, ...restOptions } = options || {}
     const headers: Record<string, string> = { ...authHeaders, ...(optHeaders as Record<string, string> | undefined) }
     if (restOptions.body instanceof FormData) {
       delete headers['Content-Type']
@@ -69,7 +57,7 @@ export async function fetchHrText(
   let response: Response
   try {
     const authHeaders = await getAuthHeaders()
-    const { headers: optHeaders, errorMessage: _errorMessage, ...restOptions } = options || {}
+    const { headers: optHeaders, ...restOptions } = options || {}
     const headers: Record<string, string> = { ...authHeaders, ...(optHeaders as Record<string, string> | undefined) }
     if (restOptions.body instanceof FormData) {
       delete headers['Content-Type']
@@ -105,7 +93,7 @@ export async function fetchHrDownload(
   let response: Response
   try {
     const authHeaders = await getAuthHeaders()
-    const { headers: optHeaders, errorMessage: _errorMessage, ...restOptions } = options || {}
+    const { headers: optHeaders, ...restOptions } = options || {}
     const headers: Record<string, string> = { ...authHeaders, ...(optHeaders as Record<string, string> | undefined) }
     if (restOptions.body instanceof FormData) {
       delete headers['Content-Type']
@@ -142,4 +130,23 @@ export async function fetchHrDownload(
   const filenameMatch = disposition?.match(/filename\*=utf-8''(.+)/)
   const filename = filenameMatch ? decodeURIComponent(filenameMatch[1]) : null
   return { base64: buffer.toString('base64'), filename }
+}
+
+// ─── 写操作结构化返回（review 6 / 2nd-4 合并到一处）───
+// 'use server' 生产构建会把 throw 的错误脱敏成英文摘要，{ok:false, error} 把中文原因带回页面
+
+export type WriteResult<T> =
+  | { ok: true; data: T; message: string }
+  | { ok: false; error: string }
+
+export async function writeOp<T>(
+  fallback: string,
+  run: () => Promise<{ code: number; message: string; data: T }>,
+): Promise<WriteResult<T>> {
+  try {
+    const res = await run()
+    return { ok: true, data: res.data, message: res.message }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : fallback }
+  }
 }

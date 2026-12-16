@@ -51,15 +51,9 @@ export default function PerformanceListClient() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, month, status, page])
 
-  // 筛选变化先重置页码再加载（单次请求，避免旧页请求与新页请求竞态覆盖）
-  useEffect(() => {
-    if (page !== 1) {
-      setPage(1)
-      return
-    }
-    loadData()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, month, status, page, loadData])
+  // loadData 依赖 [mode, month, status, page]：筛选的 onChange 里同步 setPage(1)，
+  // React 会把「改筛选 + 重置页码」批成一次渲染，这里只发一次请求
+  useEffect(() => { (async () => { await loadData() })() }, [loadData])
 
   const handleAutoCreate = async () => {
     // 未选月份时按「当月」生成（按钮文案即「当月」）：空月份会为全部部门建出月份为空的脏记录
@@ -113,8 +107,8 @@ export default function PerformanceListClient() {
         options={[{ value: 'my', label: '我的考核' }, { value: 'all', label: '全部考核' }]} />
     }>
       <Space className="mb-4" wrap>
-        <DatePicker picker="month" value={month ? dayjs(month) : null} onChange={(d) => setMonth(d ? d.format('YYYY-MM') : '')} allowClear placeholder="按月份筛选" />
-        <Select value={status || undefined} onChange={(v) => setStatus(v || '')} allowClear placeholder="按状态筛选" style={{ width: 140 }}
+        <DatePicker picker="month" value={month ? dayjs(month) : null} onChange={(d) => { setMonth(d ? d.format('YYYY-MM') : ''); setPage(1) }} allowClear placeholder="按月份筛选" />
+        <Select value={status || undefined} onChange={(v) => { setStatus(v || ''); setPage(1) }} allowClear placeholder="按状态筛选" style={{ width: 140 }}
           options={Object.entries(PERFORMANCE_STATUS_META).map(([value, meta]) => ({ value, label: meta.label }))} />
         <Button icon={<ReloadOutlined />} onClick={loadData}>刷新</Button>
         {mode === 'all' && <Button icon={<PlusOutlined />} onClick={handleAutoCreate}>批量生成当月考核</Button>}

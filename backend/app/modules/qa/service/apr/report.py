@@ -5,8 +5,10 @@
 - 文字项/恒值数值项走 t1 常数结论，变值数值项走 t2（均值+极值+趋势图+
   CPK 结论）；模板结论文案保持原样（列内出现 OOS/OOT 也照写，与既有
   手工流程一致，最终由 QA 人工签核把关）；
-- 趋势图版式（15×8.5cm/300dpi/线色线宽/右侧图例按限值排序/无边框/
+- 趋势图版式（15×8.5cm/300dpi/线宽/右侧图例按限值排序/无边框/
   批号自适应字号/%列精度+1）源自其「趋势图格式要求」（边框已按需求去除）；
+  参考线画哪些由 analysis.resolve_trend_limits 决定（关键工艺参数画标准/
+  警戒/行动限、不画 OOT，其余画标准/OOT 限），线色对齐用户提供的样例图；
   中文回退到仓库
   自带 Noto Serif SC（服务器无宋体，assets/fonts 随代码打包）。
 """
@@ -30,6 +32,7 @@ from app.modules.qa.service.apr.analysis import (
     _group_items,
     build_series_payload,
     compute_column_stats,
+    resolve_trend_limits,
 )
 from app.modules.qa.service.apr.common import (
     _get_section_or_404,
@@ -60,8 +63,16 @@ def _template_path() -> Path:
 _FIG_SIZE = (15 / 2.54, 8.5 / 2.54)
 _DATA_COLOR = "#1F4E79"
 _SPEC_COLOR = "red"
-_OOT_COLOR = "brown"
+# 棕/橙取自用户提供的样例图（两张样例量出的均值），不用 matplotlib 的
+# brown(#A52A2A，偏红)/orange(#FFA500，偏亮)。警戒限与标准图上的 OOT 线同为棕。
+_WARN_COLOR = "#8B4A1C"
+_ACTION_COLOR = "#EE8B47"
+_OOT_COLOR = _WARN_COLOR
 _AVG_COLOR = "black"
+# 线宽沿用既有标准 2 磅、OOT 1.5 磅；行动限按样例线宽比（红:橙:棕≈4.5:3:2.5）取 1.75 磅
+_SPEC_LINEWIDTH = 2.0
+_WARN_LINEWIDTH = 1.5
+_ACTION_LINEWIDTH = 1.75
 _LEGEND_FONTSIZE = 9
 
 _MATPLOTLIB_READY = False
@@ -152,6 +163,49 @@ def _iter_series_points(series: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _series_points(item: dict[str, Any]) -> list[dict[str, Any]]:
     """把 payload 的 series（多值）或 points（文字/旧单值）摊平成点列表。"""
     return _iter_series_points(item.get("series") or [])
+
+
+def chart_limit_specs(
+    item: dict[str, Any], stats: dict[str, Any]
+) -> list[tuple[str, float, str, float]]:
+    """趋势图该画的限值线：(图例文案, y 值, 颜色, 线宽)；纯函数，不碰 matplotlib。
+
+    画哪些线由 analysis.resolve_trend_limits 决定（关键工艺参数画标准/警戒/
+    行动限、不画 OOT，其余画标准/OOT 限），这里只负责配色与文案；均值线由
+    _render_trend_chart 另画。
+    """
+    limits = resolve_trend_limits(item, stats)
+    prec = _item_precision(item)
+    unit = str(item.get("unit") or "")
+    specs: list[tuple[str, float, str, float]] = []
+    for key, label, color, linewidth in (
+        ("spec_max", "标准上限", _SPEC_COLOR, _SPEC_LINEWIDTH),
+        ("spec_min", "标准下限", _SPEC_COLOR, _SPEC_LINEWIDTH),
+        ("oot_max", "OOT上限", _OOT_COLOR, _WARN_LINEWIDTH),
+        ("oot_min", "OOT下限", _OOT_COLOR, _WARN_LINEWIDTH),
+        ("action_max", "行动上限", _ACTION_COLOR, _ACTION_LINEWIDTH),
+        ("action_min", "行动下限", _ACTION_COLOR, _ACTION_LINEWIDTH),
+        ("warn_max", "警戒上限", _WARN_COLOR, _WARN_LINEWIDTH),
+        ("warn_min", "警戒下限", _WARN_COLOR, _WARN_LINEWIDTH),
+    ):
+        value = limits[key]
+        if value is None:
+            continue
+        specs.append((f"{label}={value:.{prec}f}{unit}", value, color, linewidth))
+    return specs
+
+
+def _zero_floor_needed(
+    spec_min: float | None, limits: dict[str, float | None]
+) -> bool:
+    """y 轴是否强行从 0 起：只有上限时按杂质类列惯例从 0 起。
+
+    关键工艺参数图不画 OOT 线，但口径仍看标准限；画了下侧警戒/行动线时由它
+    兜住轴底，不再从 0 起（否则 pH 这类参数会被压成贴顶的一条线）。
+    """
+    if spec_min is not None:
+        return False
+    return limits.get("warn_min") is None and limits.get("action_min") is None
 
 
 def build_report_rows(
@@ -261,7 +315,7 @@ def build_report_rows(
 
 
 def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
-    """字段趋势图：多值字段画 N 条曲线，标准/OOT/均值线各一套。"""
+    """字段趋势图：多值字段画 N 条曲线，参考线按类别（见 chart_limit_specs）。"""
     import matplotlib.pyplot as plt
     from matplotlib.ticker import FuncFormatter
 
@@ -291,8 +345,8 @@ def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
         for point in _iter_series_points(series)
         if point.get("nd") and point.get("text")
     ]
-    spec_min, spec_max = item.get("spec_min"), item.get("spec_max")
-    oot_min, oot_max = item.get("oot_min"), item.get("oot_max")
+    limits = resolve_trend_limits(item, stats)
+    limit_specs = chart_limit_specs(item, stats)
 
     fig, ax = plt.subplots(figsize=_FIG_SIZE, constrained_layout=True)
     for entry in series:
@@ -316,30 +370,13 @@ def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
     avg_s = _fmt(avg, prec, unit) if avg != 0 or not nd_texts else nd_texts[0]
     avg_line = ax.axhline(y=avg, color=_AVG_COLOR, linewidth=0.25)
     limit_entries.append((avg, avg_line, f"平均值={avg_s}"))
-    # 标准上/下限：红 2 磅；只有上限时 y 轴从 0 起（杂质类列惯例）
-    if spec_max is not None:
-        line = ax.axhline(y=float(spec_max), color=_SPEC_COLOR, linewidth=2)
-        limit_entries.append(
-            (float(spec_max), line, f"标准上限={spec_max:.{prec}f}{unit}")
-        )
-    if spec_min is not None:
-        line = ax.axhline(y=float(spec_min), color=_SPEC_COLOR, linewidth=2)
-        limit_entries.append(
-            (float(spec_min), line, f"标准下限={spec_min:.{prec}f}{unit}")
-        )
-    else:
+    # 限值线：标准限红、OOT/警戒棕、行动橙（关键工艺参数不画 OOT 线）
+    for label, y, color, linewidth in limit_specs:
+        line = ax.axhline(y=y, color=color, linewidth=linewidth)
+        limit_entries.append((y, line, label))
+    # 只有上限时 y 轴从 0 起（杂质类列惯例）
+    if _zero_floor_needed(item.get("spec_min"), limits):
         ax.set_ylim(bottom=0)
-    # OOT/警戒线：棕 1.5 磅
-    if oot_max is not None:
-        line = ax.axhline(y=float(oot_max), color=_OOT_COLOR, linewidth=1.5)
-        limit_entries.append(
-            (float(oot_max), line, f"OOT上限={oot_max:.{prec}f}{unit}")
-        )
-    if oot_min is not None:
-        line = ax.axhline(y=float(oot_min), color=_OOT_COLOR, linewidth=1.5)
-        limit_entries.append(
-            (float(oot_min), line, f"OOT下限={oot_min:.{prec}f}{unit}")
-        )
 
     ax.set_title(f"{name}趋势图", fontsize=18, fontweight="bold")
     ax.set_xlabel("批号", fontsize=11, fontweight="bold")
@@ -484,6 +521,8 @@ async def build_section_report(
             "id": anchor["id"],
             "code": anchor["code"],
             "series_group_id": anchor.get("series_group_id"),
+            # 类别决定趋势图画哪套参考线（关键工艺参数画警戒/行动限）
+            "category": anchor["category"],
             "name_cn": (
                 f"{anchor['name_cn']}（停用）"
                 if not anchor["is_active"]
@@ -496,6 +535,11 @@ async def build_section_report(
             "spec_max": anchor["spec_max"],
             "oot_min": anchor["oot_min"],
             "oot_max": anchor["oot_max"],
+            # 老锁定快照没有这四个键：.get() 取 None 即回退统计值
+            "warn_min": anchor.get("warn_min"),
+            "warn_max": anchor.get("warn_max"),
+            "action_min": anchor.get("action_min"),
+            "action_max": anchor.get("action_max"),
             "stat_precision": anchor["stat_precision"],
         }
         if anchor["value_type"] == AprValueType.NUMBER.value:

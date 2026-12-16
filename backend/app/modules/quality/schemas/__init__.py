@@ -1,9 +1,6 @@
 """Quality API 契约包（schemas.py 426 行拆分）。对外 import 路径不变。"""
 
 from app.modules.quality.schemas._env import (  # noqa: F401
-    BatchReleaseCreate,
-    BatchReleaseOut,
-    BatchReleaseRelease,
     EnvPointCreate,
     EnvPointOut,
     EnvPointUpdate,
@@ -28,6 +25,12 @@ from app.modules.quality.schemas._lc import (  # noqa: F401
     LcTemplateConfigCreate,
     LcTemplateConfigOut,
     LcTemplateConfigUpdate,
+    PeakResultFailureOut,
+    PeakResultNoteOut,
+    PeakResultPeakOut,
+    PeakResultSampleOut,
+    PeakResultsOut,
+    PeakSummaryRowOut,
     QualityStandardOut,
     UploadLcResponse,
 )
@@ -116,4 +119,4 @@ from app.modules.quality.schemas._tasks import (  # noqa: F401
     TestTaskStatusUpdate,
 )
 
-__all__ = ['EnvPointCreate', 'EnvPointUpdate', 'EnvPointOut', 'EnvRecordCreate', 'EnvRecordOut', 'EnvRecordHandle', 'BatchReleaseCreate', 'BatchReleaseOut', 'BatchReleaseRelease', 'ShiftTeamIn', 'ShiftTeamOut', 'ShiftConfigIn', 'ReportAuditRequest', 'LcTemplateConfigUpdate', 'LcTemplateConfigOut', 'LcTemplateConfigCreate', 'QualityStandardOut', 'ImpurityPeakAreaOut', 'ImpurityResultOut', 'CalculatedResultOut', 'LcReportOut', 'UploadLcResponse', 'InspectionQueryParams', 'InspectionRecordListItem', 'InspectionRecordDetail', 'ImpurityDetailOut', 'GenerateReportRequest', 'ReportRecordOut', 'BatchSummaryOut', 'ProductSummaryOut', 'HistorySummaryOut', 'StandardDocumentCreate', 'StandardDocumentUpdate', 'StandardItemCreate', 'StandardItemUpdate', 'StandardImportDocument', 'StandardImportItem', 'StandardImportConfirm', 'CalcFormItem', 'CalcFormSubmit', 'TaskAssignmentItem', 'TaskAssignmentsSave', 'ConfirmResultIn', 'TestTaskCreate', 'TestTaskStatusUpdate', 'TestTaskReviewRequest', 'TestTaskReportDateUpdate', 'TestResultFill', 'TestResultsUpdate', 'TestResultCreate', 'TestResultOut', 'TestTaskListItem', 'TestTaskDetail', 'TaskReportGenerateRequest', 'MaterialContainerGenerateRequest', 'MaterialContainerListItem', 'MaterialContainerOut', 'ContainerMoveRequest', 'ContainerBatchMoveRequest', 'ContainerStatusUpdate', 'ContainerLocationUpdate', 'ContainerMovementOut', 'ContainerLabelRequest', 'MaterialCreate', 'MaterialUpdate', 'MaterialOut', 'MaterialRequestCreate', 'MaterialRequestSample', 'MaterialRequestRelease', 'MaterialRequestOut', 'MaterialStandardCreate', 'MaterialStandardItemCreate', 'MaterialStandardItemOut', 'MaterialStandardOut', 'LabItemCreate', 'LabItemUpdate', 'LabItemOut', 'InspectionPlanCreate', 'InspectionPlanUpdate', 'InspectionPlanOut', 'PlanAssignmentItem', 'PlanAssignmentsSave', 'MicroRecordCreate', 'MicroRecordUpdate', 'MicroRecordOut', 'RetainedSampleCreate', 'RetainedSampleUpdate', 'RetainedSampleDestroy', 'RetainedSampleOut', 'MaterialSummaryItem', 'MaterialMovementOut', 'SupplierCreate', 'SupplierUpdate', 'SupplierOut', 'StocktakeCreate', 'StocktakeScanRequest', 'StocktakeSheetOut', 'StocktakeItemOut', 'MonthlyReportItem']
+__all__ = ['EnvPointCreate', 'EnvPointUpdate', 'EnvPointOut', 'EnvRecordCreate', 'EnvRecordOut', 'EnvRecordHandle', 'ShiftTeamIn', 'ShiftTeamOut', 'ShiftConfigIn', 'ReportAuditRequest', 'LcTemplateConfigUpdate', 'LcTemplateConfigOut', 'LcTemplateConfigCreate', 'QualityStandardOut', 'ImpurityPeakAreaOut', 'ImpurityResultOut', 'CalculatedResultOut', 'LcReportOut', 'UploadLcResponse', 'PeakResultFailureOut', 'PeakResultNoteOut', 'PeakResultPeakOut', 'PeakResultSampleOut', 'PeakResultsOut', 'PeakSummaryRowOut', 'InspectionQueryParams', 'InspectionRecordListItem', 'InspectionRecordDetail', 'ImpurityDetailOut', 'GenerateReportRequest', 'ReportRecordOut', 'BatchSummaryOut', 'ProductSummaryOut', 'HistorySummaryOut', 'StandardDocumentCreate', 'StandardDocumentUpdate', 'StandardItemCreate', 'StandardItemUpdate', 'StandardImportDocument', 'StandardImportItem', 'StandardImportConfirm', 'CalcFormItem', 'CalcFormSubmit', 'TaskAssignmentItem', 'TaskAssignmentsSave', 'ConfirmResultIn', 'TestTaskCreate', 'TestTaskStatusUpdate', 'TestTaskReviewRequest', 'TestTaskReportDateUpdate', 'TestResultFill', 'TestResultsUpdate', 'TestResultCreate', 'TestResultOut', 'TestTaskListItem', 'TestTaskDetail', 'TaskReportGenerateRequest', 'MaterialContainerGenerateRequest', 'MaterialContainerListItem', 'MaterialContainerOut', 'ContainerMoveRequest', 'ContainerBatchMoveRequest', 'ContainerStatusUpdate', 'ContainerLocationUpdate', 'ContainerMovementOut', 'ContainerLabelRequest', 'MaterialCreate', 'MaterialUpdate', 'MaterialOut', 'MaterialRequestCreate', 'MaterialRequestSample', 'MaterialRequestRelease', 'MaterialRequestOut', 'MaterialStandardCreate', 'MaterialStandardItemCreate', 'MaterialStandardItemOut', 'MaterialStandardOut', 'LabItemCreate', 'LabItemUpdate', 'LabItemOut', 'InspectionPlanCreate', 'InspectionPlanUpdate', 'InspectionPlanOut', 'PlanAssignmentItem', 'PlanAssignmentsSave', 'MicroRecordCreate', 'MicroRecordUpdate', 'MicroRecordOut', 'RetainedSampleCreate', 'RetainedSampleUpdate', 'RetainedSampleDestroy', 'RetainedSampleOut', 'MaterialSummaryItem', 'MaterialMovementOut', 'SupplierCreate', 'SupplierUpdate', 'SupplierOut', 'StocktakeCreate', 'StocktakeScanRequest', 'StocktakeSheetOut', 'StocktakeItemOut', 'MonthlyReportItem']

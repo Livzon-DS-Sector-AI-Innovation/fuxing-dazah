@@ -13,6 +13,7 @@ import {
 import dayjs, { type Dayjs } from 'dayjs'
 import { fetchDashboardStats } from '@/actions/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 import type { DashboardPersonItem, DashboardStats, DistributionItem, HeadcountDeptItem, MonthlyByDeptItem, MonthlyByCategoryItem, MonthlyItem, MonthlyComparisonItem } from '@/types/hr'
 
 type ChartType = 'pie' | 'bar'
@@ -954,9 +955,12 @@ export default function DashboardClient() {
         title="人事数据看板"
         description="员工结构 · 入职离职 · 多维分析"
         actions={
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)} disabled={availableTypes.length === 0} style={{ borderRadius: 10 }}>
-            添加卡片
-          </Button>
+          <>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddModalOpen(true)} disabled={availableTypes.length === 0} style={{ borderRadius: 10 }}>
+              添加卡片
+            </Button>
+            <PageGuideButton />
+          </>
         }
       />
 

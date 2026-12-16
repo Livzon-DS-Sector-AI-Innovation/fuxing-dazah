@@ -65,6 +65,12 @@ const CHIP_BASE =
 const CHIP_OFF = 'border border-[var(--color-hairline)] text-[var(--color-steel)] hover:bg-[var(--color-surface)]'
 const CHIP_ON = 'border border-[var(--color-ink)] bg-[var(--color-ink)] text-white'
 
+/** 「标签 范围」一行文本，如「警戒 27.5 ~ 29.5」；没有范围返回 null。 */
+function limitLine(label: string, min?: number | null, max?: number | null): string | null {
+  const range = formatRange(min, max)
+  return range ? `${label} ${range}` : null
+}
+
 /**
  * 右侧列定义编辑区：一个模板段的全部列都在这一屏，支持搜索/筛选、
  * 行级复制与排序，新增列走轻量弹窗，批量录入走 Excel 粘贴。
@@ -174,6 +180,10 @@ export function AprColumnWorkspace({
         spec_max: item.value_type === 'number' ? item.spec_max : null,
         oot_min: item.value_type === 'number' ? item.oot_min : null,
         oot_max: item.value_type === 'number' ? item.oot_max : null,
+        warn_min: item.value_type === 'number' ? item.warn_min : null,
+        warn_max: item.value_type === 'number' ? item.warn_max : null,
+        action_min: item.value_type === 'number' ? item.action_min : null,
+        action_max: item.value_type === 'number' ? item.action_max : null,
         nd_policy: item.value_type === 'number' ? item.nd_policy : undefined,
         quick_values: item.value_type === 'number' ? item.quick_values : undefined,
         trend_enabled: item.trend_enabled,
@@ -418,6 +428,13 @@ export function AprColumnWorkspace({
         const range = formatRange(item.spec_min, item.spec_max)
         const showRangeLine = item.value_type === 'number' && item.spec_text && range
         const oot = formatRange(item.oot_min, item.oot_max)
+        // 警戒/行动限只有关键工艺参数的数值列才有，配置了才显示
+        const cppLimits = [
+          limitLine('警戒', item.warn_min, item.warn_max),
+          limitLine('行动', item.action_min, item.action_max),
+        ]
+          .filter(Boolean)
+          .join(' · ')
         return (
           <div className="min-w-0 text-[12px] leading-[18px]">
             <div className="truncate" title={itemSpecText(item) ?? ''}>
@@ -425,6 +442,11 @@ export function AprColumnWorkspace({
             </div>
             {showRangeLine && <div className="text-[11px] text-[var(--color-steel)]">限度 {range}</div>}
             {oot && <div className="text-[11px] text-[var(--color-warning)]">OOT {oot}</div>}
+            {cppLimits && (
+              <div className="truncate text-[11px] text-[var(--color-steel)]" title={cppLimits}>
+                {cppLimits}
+              </div>
+            )}
           </div>
         )
       },

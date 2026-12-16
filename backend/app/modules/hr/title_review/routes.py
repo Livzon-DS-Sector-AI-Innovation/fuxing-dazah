@@ -339,7 +339,10 @@ async def finalize_votes(
 
 @router.get("/title/my-judge-tasks", summary="我的投票任务（评委视角）")
 async def my_judge_tasks(
-    ctx: HrAccessContext = Depends(require_hr_access("hr:title:judge")),
+    # 门禁对齐 deps 映射注释：评委履职的授权实质是「被指定为评委」（service 内按
+    # 工号校验归属）；hr:title:judge 未在任何角色/迁移中授予，作 handler 门禁会把
+    # 非管理员评委全部 403
+    ctx: HrAccessContext = Depends(require_hr_access("hr:title:read")),
     service: TitleReviewService = Depends(get_service),
 ) -> JSONResponse:
     tasks = await service.list_my_judge_tasks(ctx.employee_number)
@@ -350,7 +353,7 @@ async def my_judge_tasks(
 async def submit_vote(
     judge_id: UUID,
     data: TitleReviewJudgeVoteIn,
-    ctx: HrAccessContext = Depends(require_hr_access("hr:title:judge")),
+    ctx: HrAccessContext = Depends(require_hr_access("hr:title:read")),
     service: TitleReviewService = Depends(get_service),
 ) -> JSONResponse:
     judge = await service.submit_vote(judge_id, ctx.employee_number, data)

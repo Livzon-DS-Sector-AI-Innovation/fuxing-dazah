@@ -53,10 +53,6 @@ export async function createEmployee(data: EmployeeCreateInput) {
   return res
 }
 
-export async function fetchEmployeeByNumberAction(employeeNumber: string) {
-  return fetchHrApi(`/hr/employees/by-number/${encodeURIComponent(employeeNumber)}`, { errorMessage: '获取员工详情失败' })
-}
-
 /** 按 ID 获取员工档案（员工详情页） */
 export async function fetchEmployeeByIdAction(id: string): Promise<Employee> {
   const res = await fetchHrApi<{ code: number; message: string; data: Employee }>(
@@ -66,20 +62,19 @@ export async function fetchEmployeeByIdAction(id: string): Promise<Employee> {
   return res.data
 }
 
+/** 推送「请发起转正申请」通知卡片给员工本人（转正申请与审批都在飞书里办，平台只发提醒） */
+export async function notifyProbationStart(employeeId: string): Promise<{ code: number; message: string }> {
+  return fetchHrApi(`/hr/employees/${employeeId}/notify-probation-start`, {
+    method: 'POST',
+    errorMessage: '推送转正发起通知失败',
+  })
+}
+
 export async function updateEmployee(id: string, data: EmployeeUpdateInput) {
   const res = await fetchHrApi(`/hr/employees/${id}`, {
     method: 'PUT',
     body: JSON.stringify(data),
     errorMessage: '更新员工失败',
-  })
-  revalidatePath('/hr/profile')
-  return res
-}
-
-export async function deleteEmployee(id: string) {
-  const res = await fetchHrApi(`/hr/employees/${id}`, {
-    method: 'DELETE',
-    errorMessage: '删除员工失败',
   })
   revalidatePath('/hr/profile')
   return res
@@ -94,13 +89,13 @@ export async function exportEmployees(params?: EmployeeFilterParams): Promise<{ 
   return { base64, filename: filename || `员工档案_${new Date().toISOString().slice(0, 10)}.xlsx` }
 }
 
-/** 试用期延期记录 */
-/** 入职培训下拉候选：与入职台账列表同源（员工档案 + 在职）；已完成入职培训的默认不返回 */
+/** 入职培训下拉候选：与入职台账列表同源（员工档案 + 在职）；已完成入职培训的默认不返回。
+ *  meta.years 是年份筛选的选项（入职年份 ∪ 最近异动年份），与候选人同一批人、同一个数据范围 */
 export async function fetchTrainingCandidates(params?: {
   keyword?: string
   year?: number
   includeCompleted?: boolean
-}): Promise<{ data: TrainingCandidate[] }> {
+}): Promise<{ data: TrainingCandidate[]; meta?: { years?: number[] } }> {
   const qs = buildQueryString({ ...params, include_completed: params?.includeCompleted })
   return fetchHrApi(`/hr/employees/training-candidates${qs}`, { errorMessage: '加载失败' })
 }
@@ -162,13 +157,19 @@ export async function updateDepartment(id: string, data: DepartmentUpdateInput) 
   return res
 }
 
-export async function deleteDepartment(id: string) {
-  const res = await fetchHrApi(`/hr/departments/${id}`, {
+export async function deleteDepartment(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi
+    (`/hr/departments/${id}`, {
     method: 'DELETE',
     errorMessage: '删除部门失败',
   })
   revalidatePath('/hr/departments')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除部门失败' }
+  }
 }
 
 // ─── 职位 ───
@@ -187,18 +188,22 @@ export async function createPosition(data: { department: string; name: string; h
   })
 }
 
-export async function deletePositionByName(name: string, department?: string) {
-  return fetchHrApi(`/hr/positions/by-name/${encodeURIComponent(name)}?department=${encodeURIComponent(department ?? '')}`, {
+export async function deletePositionByName(name: string, department?: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/positions/by-name/${encodeURIComponent(name)}?department=${encodeURIComponent(department ?? '')}`, {
     method: 'DELETE',
     errorMessage: '删除失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }
 
-
-export async function updatePositionHeadcount(department: string, name: string, headcount: number | null): Promise<{ message: string }> {
-  return fetchHrApi(`/hr/positions/by-name/${encodeURIComponent(name)}?department=${encodeURIComponent(department ?? '')}`, {
+export async function updatePositionHeadcount(department: string, name: string, headcount: number | null) {
+  return fetchHrApi(`/hr/positions/by-name/${encodeURIComponent(name)}?department=${encodeURIComponent(department)}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ headcount }),
     errorMessage: '编制人数更新失败',
   })

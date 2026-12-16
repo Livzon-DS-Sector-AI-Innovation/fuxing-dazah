@@ -6,6 +6,7 @@ import { ReloadOutlined } from '@ant-design/icons'
 import { fetchMyJudgeTasks, submitJudgeVote } from '@/actions/hr'
 import { useUnsavedConfirm } from '@/hooks/hr'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import TitleReviewAttachments from './TitleReviewAttachments'
 import TitleReviewProfile from './TitleReviewProfile'
 import TitleReviewWorkValue from './TitleReviewWorkValue'
@@ -161,6 +162,7 @@ export default function TitleJudgeClient() {
       <PageHeader
         title="评审投票"
         description={`评委投票${tasks[0]?.judge_code ? `（匿名编号 ${tasks[0].judge_code}）` : ''}：请审阅申报材料后完成 7 项维度评价，综合等级与投票结果自动计算`}
+        actions={<PageGuideButton />}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">

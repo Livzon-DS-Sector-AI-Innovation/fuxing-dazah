@@ -46,7 +46,7 @@ export default function EmployeeOffboardingPanel({ employee }: { employee: Emplo
   }, [load])
 
   if (failed) return <Alert type="error" showIcon title="离职材料加载失败，请稍后再试" />
-  if (!data) return <Spin className="block py-6" />
+  if (!data) return <div className="py-6"><Spin /></div>
 
   const offboarding = data.case
   const mayStart = canManage && data.startable && employee.status !== '离职'

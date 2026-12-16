@@ -5,7 +5,9 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
 
@@ -25,12 +27,13 @@ def _ctx(data_scope: str, scoped: set[str] | None = None) -> HrAccessContext:
 
 
 class TestDocumentGenerators:
-    def test_notification_uses_issue_date(self):
+    def test_notification_uses_issue_date(self) -> None:
+        """落款的签发日期用显式 issue_date；落款是表单自带的「年 月 日」结构，不跟数据格的点分写法。"""
         from io import BytesIO
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -42,13 +45,13 @@ class TestDocumentGenerators:
         doc = Document(BytesIO(buf.getvalue()))
         assert "2026年11月05日" in doc.paragraphs[1].text
 
-    def test_notification_self_study_without_time_keeps_date_and_dashes_hours(self):
-        """自学没有固定培训时间：日期照写（不带时间）、课时写横杠。"""
+    def test_notification_self_study_without_time_keeps_date_and_dashes_hours(self) -> None:
+        """自学没有固定培训时间：日期照写（不带时间）、课时写横杠；时段里的 ISO 日期写成 2026.12.15。"""
         from io import BytesIO
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -59,17 +62,17 @@ class TestDocumentGenerators:
             time_slots=[{"date": "2026-12-15", "start": "", "end": ""}],
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[1].cells[1].text == "2026-12-15"
+        assert table.rows[1].cells[1].text == "2026.12.15"
         assert table.rows[1].cells[3].text == "—"
         assert table.rows[2].cells[1].text == "自学"
 
-    def test_notification_dual_mode_self_study_records_date_only(self):
-        """面授+自学：面授写日期时间，自学只写日期，课时按面授算。"""
+    def test_notification_dual_mode_self_study_records_date_only(self) -> None:
+        """面授+自学：面授写日期时间，自学只写日期，课时按面授算；两种方式的日期都是点分写法。"""
         from io import BytesIO
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -83,16 +86,16 @@ class TestDocumentGenerators:
             self_study_time_start="", self_study_time_end="",
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[1].cells[1].text == "面授：2026年12月15日 08:00—12:00；自学：2026年12月16日"
+        assert table.rows[1].cells[1].text == "面授：2026.12.15 08:00—12:00；自学：2026.12.16"
         assert table.rows[1].cells[3].text == "4小时"
 
-    def test_notification_blank_fields_are_dashed(self):
+    def test_notification_blank_fields_are_dashed(self) -> None:
         """没填的项（授课人/培训地点等）导出时写横杠，不留空白格。"""
         from io import BytesIO
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -103,20 +106,20 @@ class TestDocumentGenerators:
             time_slots=[{"date": "2026-12-15", "start": "08:00", "end": "12:00"}],
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[1].cells[1].text == "2026-12-15 08:00—12:00"
+        assert table.rows[1].cells[1].text == "2026.12.15 08:00—12:00"
         assert table.rows[1].cells[3].text == "4小时"
         assert table.rows[2].cells[1].text == "—"
         assert table.rows[2].cells[3].text == "—"
         assert table.rows[4].cells[1].text == "—"
         assert table.rows[5].cells[1].text == "—"
 
-    def test_notification_without_any_time_falls_back_to_training_date(self):
+    def test_notification_without_any_time_falls_back_to_training_date(self) -> None:
         """不带时段的调用方（SOP 培训文档打包）仍回落到培训日期，空项同样写横杠。"""
         from io import BytesIO
 
         from docx import Document
 
-        from app.modules.hr.notification_document_generator import (
+        from app.modules.hr.service.notification_document_generator import (
             TrainingNotificationInput,
             generate_training_notification,
         )
@@ -125,18 +128,18 @@ class TestDocumentGenerators:
             department="甲级", training_date=date(2026, 11, 11), subject="测试培训",
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[1].cells[1].text == "2026-11-11"
+        assert table.rows[1].cells[1].text == "2026.11.11"
         assert table.rows[1].cells[3].text == "—"
         assert table.rows[2].cells[1].text == "—"
 
-    def test_signin_slot_without_time_keeps_date(self):
+    def test_signin_slot_without_time_keeps_date(self) -> None:
         """签到表与通知同口径：没时间的时段只写日期，课时/空项写横杠。"""
         from io import BytesIO
 
         from docx import Document
 
         from app.modules.hr.schemas import TrainingSignInSheetInput
-        from app.modules.hr.signin_document_generator import (
+        from app.modules.hr.service.signin_document_generator import (
             generate_training_sign_in_sheet,
         )
 
@@ -145,16 +148,117 @@ class TestDocumentGenerators:
             training_method="自学", time_slots=[{"date": "2026-12-15", "start": "", "end": ""}],
         ))
         table = Document(BytesIO(buf.getvalue())).tables[0]
-        assert table.rows[3].cells[1].text == "2026-12-15"
+        assert table.rows[3].cells[1].text == "2026.12.15"
         assert table.rows[2].cells[1].text == "—"
         assert table.rows[2].cells[3].text == "—"
 
-    def test_registration_empty_records_removes_loop_markers(self):
+    def test_evaluation_blank_fields_are_dashed(self) -> None:
+        """评估表与通知/签到表同口径：没填的项（课时/培训师/考核方式）导出时写横杠，不留空白格。
+
+        业务场景：厂级一级培训是自学、年度计划没写培训师——课时和培训师没有内容可写，
+        导出的评估表这两格要划线（以前留白，同一包材料里的通知和签到表却是横杠）。
+        """
         from io import BytesIO
 
         from docx import Document
 
-        from app.modules.hr.training_registration_generator import (
+        from app.modules.hr.service.evaluation_document_generator import (
+            TrainingEvaluationInput,
+            generate_training_evaluation,
+        )
+
+        buf = generate_training_evaluation(TrainingEvaluationInput(
+            subject="负责任营销", training_date=date(2026, 12, 21),
+            training_method="自学", department="厂级",
+        ))
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        # 填了的项照常写
+        assert table.rows[0].cells[1].text == "负责任营销"
+        assert table.rows[1].cells[1].text == "2026.12.21"
+        assert table.rows[2].cells[1].text == "自学"
+        # 没填的项写横杠
+        assert table.rows[1].cells[11].text == "—"       # 课时
+        assert table.rows[2].cells[11].text == "—"       # 培训师
+        assert table.rows[8].cells[1].text == "—"        # 考核方式
+
+    def test_evaluation_all_header_fields_dashed_when_only_subject_given(self) -> None:
+        """只传培训主题：培训信息栏其余六格全部写横杠，一格都不留白（纯空格也算没填）。
+
+        业务场景：台账管理端导出评估表时年度计划里日期/课时/方式/培训师/考核方式都没填，
+        导出的表上这些格子统一划线。
+        """
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.evaluation_document_generator import (
+            TrainingEvaluationInput,
+            generate_training_evaluation,
+        )
+
+        buf = generate_training_evaluation(TrainingEvaluationInput(subject="测试培训", trainer="  "))
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        assert table.rows[1].cells[1].text == "—"        # 培训日期
+        assert table.rows[1].cells[11].text == "—"       # 课时
+        assert table.rows[2].cells[1].text == "—"        # 培训方式
+        assert table.rows[2].cells[11].text == "—"       # 培训师
+        assert table.rows[4].cells[1].text.endswith("—")  # 培训对象（格内前面带「部门/班组/人员」栏名）
+        assert table.rows[8].cells[1].text == "—"        # 考核方式
+
+    def test_evaluation_statistics_area_stays_blank_for_hand_filling(self) -> None:
+        """统计区不受横杠规则影响：没提供统计时应到/实到/考核结果仍然留空，留给培训后手填。"""
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.evaluation_document_generator import (
+            TrainingEvaluationInput,
+            generate_training_evaluation,
+        )
+
+        buf = generate_training_evaluation(TrainingEvaluationInput(subject="测试培训"))
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        assert table.rows[1].cells[11].text == "—"       # 培训信息栏：课时划线
+        assert table.rows[5].cells[2].text == ""         # 应到人数
+        assert table.rows[5].cells[6].text == ""         # 实到人数
+        assert table.rows[5].cells[14].text == ""        # 事假
+        assert table.rows[8].cells[10].text == ""        # 参加考核人数
+        assert table.rows[11].cells[3].text == ""        # 考核结果·优
+
+    def test_qa_record_blank_header_fields_are_dashed_but_handwriting_stays_blank(self) -> None:
+        """问答实操记录表与同套材料同口径：表头里系统该填的项（内容/日期/方式/对象）没内容时写横杠。
+
+        业务场景：考核历史里导出记录表，场次没填培训日期、也没填部门——这两格写横杠而不是留白；
+        培训目的一栏系统没有数据来源、历来手写，受训人的得分/考核日期/总分是考核现场手写，都保持留空。
+        """
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.qa_record_generator import generate_qa_record
+
+        buf = generate_qa_record(
+            training_content="合规培训", training_method="问答", trainee_names=["学员甲"],
+        )
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        assert table.rows[0].cells[3].text == "合规培训"
+        assert table.rows[2].cells[3].text == "—"        # 培训日期（场次没填）
+        assert table.rows[2].cells[7].text == "问答"
+        assert table.rows[3].cells[3].text == "—"        # 培训部门/对象（没填部门）
+        # 手填项保持留空
+        assert table.rows[1].cells[3].text == ""         # 培训目的
+        trainee = next(r for r in table.rows if r.cells[0].text.strip() == "学员甲")
+        assert trainee.cells[2].text == ""               # 得分情况
+        assert trainee.cells[6].text == ""               # 考核日期
+        assert trainee.cells[8].text == ""               # 总分
+
+    def test_registration_empty_records_removes_loop_markers(self) -> None:
+        """台账为空时生成培训登记表：模板循环标记（{#台账}/{/台账}）不残留在正文里。"""
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.training_registration_generator import (
             generate_training_registration_sync,
         )
 
@@ -163,13 +267,14 @@ class TestDocumentGenerators:
         body = "\n".join(p.text for p in doc.paragraphs)
         assert "{#台账}" not in body and "{/台账}" not in body
 
-    def test_signin_multi_page_header_uses_word_page_fields(self):
+    def test_signin_multi_page_header_keeps_blank_page_number_fields(self) -> None:
+        """签到表页眉的「第/共」页码栏不再自动生成 Word 页码域：清成空白、栏目保留，员工打印后手写。"""
         from io import BytesIO
 
         from docx import Document
 
         from app.modules.hr.schemas import TrainingSignInSheetInput
-        from app.modules.hr.signin_document_generator import (
+        from app.modules.hr.service.signin_document_generator import (
             generate_training_sign_in_sheet,
         )
 
@@ -180,20 +285,87 @@ class TestDocumentGenerators:
             employee_departments={n: "生产部" for n in names},
         ))
         doc = Document(BytesIO(buf.getvalue()))
-        xml = doc.sections[0].header._element.xml
-        assert 'w:instr=" PAGE "' in xml and 'w:instr=" NUMPAGES "' in xml
+        header = doc.sections[0].header
+        xml = header._element.xml
+        assert 'w:instr=" PAGE "' not in xml and 'w:instr=" NUMPAGES "' not in xml
+        text = "\n".join(p.text for p in header.paragraphs)
+        assert "第   页" in text and "共   页" in text
+        assert "{页码}" not in text and "{总页数}" not in text
 
 
 class TestTrainingEvaluationEndpoint:
     @pytest.mark.asyncio
-    async def test_basic_payload_does_not_500(self, client):
+    async def test_basic_payload_does_not_500(self, client: AsyncClient) -> None:
+        """评估表接口只传主题的最简请求也返回 200，不因缺统计字段而 500。"""
         res = await client.post("/api/v1/hr/training-evaluation", json={"subject": "测试培训"})
         assert res.status_code == 200, res.text
+
+    @staticmethod
+    def _docx_rows(data: bytes) -> list[list[str]]:
+        """评估表逐行的格子文字；合并单元格在 python-docx 里会按网格列重复，相邻重复只留一个。"""
+        from io import BytesIO
+
+        from docx import Document
+
+        rows = []
+        for row in Document(BytesIO(data)).tables[0].rows:
+            cells: list[str] = []
+            for cell in row.cells:
+                value = cell.text.strip()
+                if not cells or value != cells[-1]:
+                    cells.append(value)
+            rows.append(cells)
+        return rows
+
+    @pytest.mark.asyncio
+    async def test_post_training_stats_are_written(self, client: AsyncClient) -> None:
+        """通知页「导出效果评估表」：页面上填的统计写进表格（应到/实到/优秀/合格 + 参与率合格率那句）。
+
+        业务场景：一级培训导出评估表时，名单 3 人到了 2 人、1 人优秀 1 人合格——
+        导出的表里这些数字要和页面预览一致，优秀/合格人数不能再是空白。
+        """
+        res = await client.post("/api/v1/hr/training-evaluation", json={
+            "subject": "数据完整性培训", "trainee_names": ["甲", "乙", "丙"],
+            "department": "厂级",
+            # 厂级一级培训：页面传培训对象全文（与通知/签到/问答记录表同一句），不再传群体词
+            "trainee_target": "安环部、质量部全体员工，及其余部门负责人/培训师/安全员",
+            "expected_count": 3, "actual_count": 2, "exam_count": 2,
+            "excellent_count": 1, "qualified_count": 1, "unqualified_count": 0,
+            "personal_leave": 1, "sick_leave": 0, "maternity_leave": 0,
+            "participation_rate": "67%", "pass_rate": "100%",
+        })
+        assert res.status_code == 200, res.text
+        rows = self._docx_rows(res.content)
+        joined = "\n".join("|".join(r) for r in rows)
+        assert "安环部、质量部全体员工，及其余部门负责人/培训师/安全员" in joined
+        assert "参与率67%" in joined and "合格率100%" in joined
+
+        def row_starting(label: str) -> list[str]:
+            return next(r for r in rows if any(c.startswith(label) for c in r))
+
+        attend = row_starting("应到人数")
+        assert attend[attend.index(next(c for c in attend if c.startswith("应到人数"))) + 1] == "3"
+        assert attend[attend.index(next(c for c in attend if c.startswith("实到人数"))) + 1] == "2"
+        result = row_starting("考核结果")
+        assert result[result.index(next(c for c in result if c.startswith("优"))) + 1] == "1"
+        assert result[result.index(next(c for c in result if c.startswith("合格"))) + 1] == "1"
+
+    @pytest.mark.asyncio
+    async def test_without_stats_the_statistics_area_stays_blank(self, client: AsyncClient) -> None:
+        """不传统计（旧调用方只传培训信息）：应到/实到/优秀这些格子保持空白，不写 0 也不写评价句。"""
+        res = await client.post("/api/v1/hr/training-evaluation", json={"subject": "测试培训"})
+        assert res.status_code == 200, res.text
+        joined = "\n".join("|".join(r) for r in self._docx_rows(res.content))
+        assert "参与率" not in joined
+        attend = next(r for r in self._docx_rows(res.content) if any(c.startswith("应到人数") for c in r))
+        idx = next(i for i, c in enumerate(attend) if c.startswith("应到人数"))
+        assert attend[idx + 1] == ""          # 应到人数留空
 
 
 class TestSopBatchMaterials:
     @pytest.mark.asyncio
-    async def test_batch_materials_uses_record_method(self, db_session, client):
+    async def test_batch_materials_uses_record_method(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """二级表批量生成材料按登记记录的培训方式出包：接口返回 zip 而不是报错。"""
         from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
 
         rec = SopTrainingRecord(
@@ -219,7 +391,8 @@ class TestSopBatchMaterials:
 
 class TestQaCorrectness:
     @pytest.mark.asyncio
-    async def test_low_total_paper_derives_grade_lines(self, client):
+    async def test_low_total_paper_derives_grade_lines(self, client: AsyncClient) -> None:
+        """低总分试卷（4 题×10 分）的分数线按百分比折算：满分 40 时优秀线 36、合格线 32。"""
         res = await client.post("/api/v1/hr/qa-assessments", json={
             "subject": "低分试卷", "department": "甲部门",
             "questions": [{"question": f"题{i}", "answer": "答", "score": 10} for i in range(4)],
@@ -234,7 +407,8 @@ class TestQaCorrectness:
         assert a["pass_line"] == 32
 
     @pytest.mark.asyncio
-    async def test_same_name_scores_kept_separately(self, db_session, client):
+    async def test_same_name_scores_kept_separately(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """同名不同工号的两条成绩分开落行（100/75），按工号区分不互相覆盖。"""
         from app.modules.hr.models import QaAssessment, TrainingRosterProfile
 
         for no in ("1001", "1002"):
@@ -268,7 +442,8 @@ class TestQaCorrectness:
         assert [r[1] for r in rows] == [100, 75]
 
     @pytest.mark.asyncio
-    async def test_random_scores_low_total_paper_writes_rows(self, db_session, client):
+    async def test_random_scores_low_total_paper_writes_rows(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """低总分（40 分）试卷随机生成成绩：两个受训人各落一行 score 记录。"""
         from app.modules.hr.models import QaAssessment, TrainingRosterProfile
 
         for no, name in (("3001", "甲"), ("3002", "乙")):
@@ -299,7 +474,8 @@ class TestQaCorrectness:
         assert [r[0] for r in rows] == ["3001", "3002"]
 
     @pytest.mark.asyncio
-    async def test_scores_without_employee_number_resolve_in_department(self, db_session, client):
+    async def test_scores_without_employee_number_resolve_in_department(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """成绩不带工号时在场次部门内按姓名解析台账工号，不会串到别的部门的同名员工。"""
         from app.modules.hr.models import QaAssessment, TrainingRosterProfile
 
         for no, dept in (("4001", "甲部门"), ("4002", "乙部门")):
@@ -327,7 +503,8 @@ class TestQaCorrectness:
         assert ledger_no == "4001"  # 只匹配本场次部门，不串到乙部门同名
 
     @pytest.mark.asyncio
-    async def test_sync_ledger_updates_existing_result(self, db_session, client):
+    async def test_sync_ledger_updates_existing_result(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """同步台账命中同工号+同主题的已有记录时更新考核结果（80→95），不重复建行。"""
         from app.modules.hr.models import QaAssessment, QaAssessmentScore
 
         aid = uuid4()
@@ -360,13 +537,14 @@ class TestQaCorrectness:
 
 class TestTrainingLedgerScope:
     @pytest.mark.asyncio
-    async def test_batch_scores_restricted_uses_roster_department(self, db_session):
-        from app.modules.hr.api import (
+    async def test_batch_scores_restricted_uses_roster_department(self, db_session: AsyncSession) -> None:
+        """受限用户批量改成绩按档案体现部门做数据范围校验：本部门台账可改并落库。"""
+        from app.modules.hr.api.training_ledgers import batch_update_scores
+        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
+        from app.modules.hr.schemas.training_ledgers import (
             BatchScoreRequest,
             BatchScoreUpdate,
-            batch_update_scores,
         )
-        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
 
         no = f"E{uuid4().hex[:8]}"
         db_session.add(TrainingRosterProfile(
@@ -384,11 +562,12 @@ class TestTrainingLedgerScope:
             BatchScoreRequest(records=[BatchScoreUpdate(id=str(ledger.id), assessment_result="88")]),
             session=db_session, hr_scope=_ctx("department", {"甲部门"}),
         )
-        assert json.loads(res.body)["data"]["updated"] == 1
+        assert json.loads(bytes(res.body))["data"]["updated"] == 1
         await db_session.refresh(ledger)
         assert ledger.assessment_result == "88"
 
-    def test_ledger_update_schema_rejects_extra(self):
+    def test_ledger_update_schema_rejects_extra(self) -> None:
+        """台账更新模型不允许前端改 is_deleted 这类内部字段：传了就抛 ValidationError。"""
         from pydantic import ValidationError
 
         from app.modules.hr.schemas import TrainingLedgerUpdate
@@ -398,19 +577,22 @@ class TestTrainingLedgerScope:
 
 
 class TestPermissionResourceMapping:
-    def test_sop_entry_get_maps_to_training_resource(self):
-        from app.modules.hr.deps import _resource_for_path
-        assert _resource_for_path("/api/v1/hr/sop-training-entries/personnel", "GET") == "training"
-        assert _resource_for_path("/api/v1/hr/sop-training-entries", "GET") == "training"
+    def test_sop_entry_get_maps_to_training_resource(self) -> None:
+        """权限资源映射：二级表（sop-training-entries，含人员接口）的 GET 都归到 training 资源。"""
+        from app.modules.hr.deps import _resources_for_path
+        assert _resources_for_path("/api/v1/hr/sop-training-entries/personnel", "GET") == ("training",)
+        assert _resources_for_path("/api/v1/hr/sop-training-entries", "GET") == ("training",)
 
-    def test_training_roster_get_maps_to_training_resource(self):
-        from app.modules.hr.deps import _resource_for_path
-        assert _resource_for_path("/api/v1/hr/employee-sync/training-roster", "GET") == "training"
+    def test_training_roster_get_maps_to_training_resource(self) -> None:
+        """权限资源映射：花名册培训视图（training-roster）的 GET 归到 training 资源。"""
+        from app.modules.hr.deps import _resources_for_path
+        assert _resources_for_path("/api/v1/hr/employee-sync/training-roster", "GET") == ("training",)
 
 
 class TestRosterGuards:
     @pytest.mark.asyncio
-    async def test_soft_delete_missing_aborts_on_empty_remote(self, db_session):
+    async def test_soft_delete_missing_aborts_on_empty_remote(self, db_session: AsyncSession) -> None:
+        """远端名单为空时软删守卫中止（删 0 人）：防止整表误删，在职员工档案保持不动。"""
         from app.modules.hr.employee_sync.service import EmployeeSyncService
         from app.modules.hr.models import Employee
 
@@ -430,25 +612,42 @@ class TestRosterGuards:
         assert emp.is_deleted is False
 
     @pytest.mark.asyncio
-    async def test_roster_edit_rejects_new_out_of_scope_department(self, db_session):
+    async def test_roster_edit_allows_new_out_of_scope_department(self, db_session: AsyncSession) -> None:
+        """测试目标：范围受限的培训管理员可以把授权范围内的人改到范围外的体现部门
+        （2026-12-09 用户口径：培训管理员保留修改培训人员名单的功能，体现部门不用过滤）。
+        数据范围只管「能改谁」——范围外的人仍然改不了。"""
         from app.modules.hr.employee_sync.service import EmployeeSyncService
         from app.modules.hr.models import TrainingRosterProfile
 
         number = f"E{uuid4().hex[:8]}"
+        other = f"E{uuid4().hex[:8]}"
         db_session.add(TrainingRosterProfile(
             employee_number=number, name="王五", department="甲部门",
+            position="操作工", status="在职",
+        ))
+        db_session.add(TrainingRosterProfile(
+            employee_number=other, name="赵六", department="丙部门",
             position="操作工", status="在职",
         ))
         await db_session.flush()
 
         service = EmployeeSyncService(db_session)
+        await service.update_roster_entry(
+            number, {"department": "乙部门"}, scoped_departments={"甲部门"},
+        )
+        db_session.expire_all()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["department"] == "乙部门"
+
+        # 范围外的人：改不了
         with pytest.raises(PermissionError):
             await service.update_roster_entry(
-                number, {"department": "乙部门"}, scoped_departments={"甲部门"},
+                other, {"department": "甲部门"}, scoped_departments={"甲部门"},
             )
 
     @pytest.mark.asyncio
-    async def test_list_plans_empty_departments_is_fail_closed(self, db_session):
+    async def test_list_plans_empty_departments_is_fail_closed(self, db_session: AsyncSession) -> None:
+        """数据范围部门集为空时年度计划列表 fail-closed：返回 0 条而不是放开全部。"""
         from app.modules.hr.models import AnnualTrainingPlan
         from app.modules.hr.repository import AnnualTrainingPlanRepository
 
@@ -463,7 +662,8 @@ class TestRosterGuards:
 
 
 class TestIdCardExpiry:
-    def test_stays_string_for_varchar_column(self):
+    def test_stays_string_for_varchar_column(self) -> None:
+        """身份证有效期是 varchar 列：保持字符串原样（"2035-01-01"），不转成日期对象。"""
         from app.modules.hr.employee_sync.mapping import convert_source_fields
         data = convert_source_fields({"身份证有效期": "2035-01-01"}, reset_missing=False)
         assert data["id_card_expiry"] == "2035-01-01"
@@ -471,13 +671,14 @@ class TestIdCardExpiry:
 
 class TestImportFixes:
     @staticmethod
-    def _xlsx(headers, rows):
+    def _xlsx(headers: list[str], rows: list[list[str]]) -> bytes:
         from io import BytesIO
 
         from openpyxl import Workbook
 
         wb = Workbook()
         ws = wb.active
+        assert ws is not None
         ws.append(headers)
         for r in rows:
             ws.append(r)
@@ -486,7 +687,8 @@ class TestImportFixes:
         return buf.getvalue()
 
     @pytest.mark.asyncio
-    async def test_upload_trainers_keeps_existing_date_on_bad_cell(self, db_session):
+    async def test_upload_trainers_keeps_existing_date_on_bad_cell(self, db_session: AsyncSession) -> None:
+        """上传内训师表格的日期格是横杠（无效值）时不覆盖库里已有的认证日期。"""
         from app.modules.hr.models import HrTrainer
         from app.modules.hr.service import EmployeeService
 
@@ -507,7 +709,8 @@ class TestImportFixes:
         assert trainer.certification_date == date(2024, 1, 15)
 
     @pytest.mark.asyncio
-    async def test_upload_sop_catalog_does_not_overwrite_other_department(self, db_session):
+    async def test_upload_sop_catalog_does_not_overwrite_other_department(self, db_session: AsyncSession) -> None:
+        """SOP 目录上传的数据范围：越权部门（甲部门）的既有行不被覆盖，只导入授权部门行。"""
         from app.modules.hr.models import SopCatalog
         from app.modules.hr.service import EmployeeService
 
@@ -531,7 +734,8 @@ class TestImportFixes:
         assert {r[0] for r in rows} == {"甲部门", "乙部门"}
 
     @pytest.mark.asyncio
-    async def test_upload_annual_plan_reupload_without_month_not_duplicated(self, db_session):
+    async def test_upload_annual_plan_reupload_without_month_not_duplicated(self, db_session: AsyncSession) -> None:
+        """年度计划重复上传（不带月份列）不重复建明细：第二次只更新原行，明细仍是 1 条。"""
         from app.modules.hr.service import EmployeeService
 
         dept = f"部门{uuid4().hex[:6]}"
@@ -555,9 +759,10 @@ class TestImportFixes:
 
 class TestLedgerCreateScope:
     @pytest.mark.asyncio
-    async def test_restricted_user_cannot_create_other_department_ledger(self, db_session):
+    async def test_restricted_user_cannot_create_other_department_ledger(self, db_session: AsyncSession) -> None:
+        """受限用户给授权外部门（乙部门）的员工建培训台账时抛 ForbiddenException。"""
         from app.core.exceptions import ForbiddenException
-        from app.modules.hr.api import create_training_ledger
+        from app.modules.hr.api.training_ledgers import create_training_ledger
         from app.modules.hr.models import TrainingRosterProfile
         from app.modules.hr.schemas import TrainingLedgerCreate
         from app.modules.hr.service import TrainingLedgerService
@@ -579,8 +784,9 @@ class TestLedgerCreateScope:
             )
 
     @pytest.mark.asyncio
-    async def test_self_only_can_create_own_ledger(self, db_session):
-        from app.modules.hr.api import create_training_ledger
+    async def test_self_only_can_create_own_ledger(self, db_session: AsyncSession) -> None:
+        """仅本人范围（self_only）的用户给自己（TEST001）建培训台账成功（201）。"""
+        from app.modules.hr.api.training_ledgers import create_training_ledger
         from app.modules.hr.models import TrainingRosterProfile
         from app.modules.hr.schemas import TrainingLedgerCreate
         from app.modules.hr.service import TrainingLedgerService
@@ -604,58 +810,69 @@ class TestLedgerCreateScope:
 
 class TestLeaveCountScope:
     @pytest.mark.asyncio
-    async def test_only_display_department_counted(self, db_session):
-        """部门口径只认体现部门：实际部门在本部门、体现部门在别处的人不算进来。"""
-        from app.modules.hr.api import _query_leave_counts
+    async def test_only_display_department_counted(self, db_session: AsyncSession) -> None:
+        """部门口径只认体现部门：实际部门在本部门、体现部门在别处的人不算进来。
+
+        请假与否看名单的「员工状态」（2026-12-11 起），不看人员状态。
+        """
         from app.modules.hr.models import TrainingRosterProfile
+        from app.modules.hr.service.training_attendees import (
+            LeaveCounts,
+            query_leave_counts,
+        )
 
         dept, other = f"请假口径部{uuid4().hex[:6]}", f"请假他部{uuid4().hex[:6]}"
         db_session.add_all([
             TrainingRosterProfile(
                 employee_number="5001", name="病假甲", department=dept,
-                position="操作工", status="病假",
+                position="操作工", status="在职", work_status="病假",
             ),
             TrainingRosterProfile(
                 employee_number="5002", name="产假甲", department=other,
-                actual_department=dept, position="操作工", status="产假",
+                actual_department=dept, position="操作工", status="在职", work_status="产假",
             ),
         ])
         await db_session.flush()
         # 产假甲算在其体现部门名下，不算在实际部门
-        assert await _query_leave_counts(db_session, dept) == (1, 0)
-        assert await _query_leave_counts(db_session, other) == (0, 1)
+        assert await query_leave_counts(db_session, dept) == LeaveCounts(sick=1)
+        assert await query_leave_counts(db_session, other) == LeaveCounts(maternity=1)
 
     @pytest.mark.asyncio
-    async def test_factory_level_counts_whole_factory(self, db_session):
-        """「厂级」病假/产假人数按全厂真实体现部门统计；「未分类」不是体现部门、不算。
+    async def test_factory_level_counts_whole_factory(self, db_session: AsyncSession) -> None:
+        """「厂级」请假人数按全厂真实体现部门统计；「未分类」不是体现部门、不算。
 
         测试库连开发库（读有真实名单），先取基线再断言增量。
         """
-        from app.modules.hr.api import _query_leave_counts
         from app.modules.hr.models import TrainingRosterProfile
+        from app.modules.hr.service.training_attendees import (
+            LeaveCounts,
+            query_leave_counts,
+        )
 
-        base_sick, base_maternity = await _query_leave_counts(db_session, "厂级")
+        base = await query_leave_counts(db_session, "厂级")
         db_session.add_all([
             TrainingRosterProfile(
                 employee_number=f"50{uuid4().hex[:4]}", name="厂病假甲", department=f"请假厂部{uuid4().hex[:6]}",
-                position="操作工", status="病假",
+                position="操作工", status="在职", work_status="病假",
             ),
             TrainingRosterProfile(
                 employee_number=f"50{uuid4().hex[:4]}", name="厂产假乙", department=f"请假他部{uuid4().hex[:6]}",
-                position="操作工", status="产假",
+                position="操作工", status="在职", work_status="产假",
             ),
             TrainingRosterProfile(
                 employee_number=f"50{uuid4().hex[:4]}", name="厂病假未分类", department="未分类",
-                position="操作工", status="病假",
+                position="操作工", status="在职", work_status="病假",
             ),
         ])
         await db_session.flush()
-        assert await _query_leave_counts(db_session, "厂级") == (base_sick + 1, base_maternity + 1)
+        after = await query_leave_counts(db_session, "厂级")
+        assert after == base + LeaveCounts(sick=1, maternity=1)
 
 
 class TestScoreParsing:
-    def test_text_grades_are_counted(self):
-        from app.modules.hr.api import _parse_score
+    def test_text_grades_are_counted(self) -> None:
+        """成绩解析认文字等级：优秀 90 / 合格 80 / 不合格 0，数字串转成数值。"""
+        from app.modules.hr.service.training_ledgers import _parse_score
         assert _parse_score("优秀") == 90
         assert _parse_score("合格") == 80
         assert _parse_score("不合格") == 0
@@ -664,7 +881,8 @@ class TestScoreParsing:
 
 class TestOffboardingRosterStatus:
     @pytest.mark.asyncio
-    async def test_offboarding_and_restore_sync_roster_status(self, db_session):
+    async def test_offboarding_and_restore_sync_roster_status(self, db_session: AsyncSession) -> None:
+        """办理离职把培训花名册状态同步成离职；删除离职记录后恢复在职（状态双向同步）。"""
         from app.modules.hr.models import Employee, TrainingRosterProfile
         from app.modules.hr.schemas import OffboardingRecordCreate
         from app.modules.hr.service import OffboardingRecordService

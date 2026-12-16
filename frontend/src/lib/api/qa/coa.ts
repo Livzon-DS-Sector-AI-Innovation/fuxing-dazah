@@ -8,6 +8,7 @@ import type {
   CoaRenderRecord,
   CoaReport,
   CoaReportImportPreview,
+  CoaScanVerifyResult,
   CoaReportSearchResult,
   CoaRenderCheck,
   CoaStandard,
@@ -23,6 +24,9 @@ import type {
 const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL || (typeof window === 'undefined' ? 'http://localhost:8000' : '')
 const COA_BASE = `${API_BASE}/api/v1/qa/coa`
+
+/** 校验报告单次请求的上限：一批最多 3 份排队识别（每份约 20~40 秒），再留网络余量。 */
+export const SCAN_REQUEST_TIMEOUT_MS = 240_000
 
 function qs(
   params: Record<string, string | number | boolean | string[] | undefined | null>
@@ -201,6 +205,29 @@ export async function verifyCoaRender(file: File, reportId?: string | null): Pro
   const json = await res.json()
   return json.data ?? json
 }
+/** 校验报告：上传盖章签字后的 COA 扫描件 PDF，对照客户标准校验（不落库）。
+ *  指定 standardId 时只允许传一份文件。每份要跑 OCR、提取和多模态看图，约 20~40 秒，
+ *  调用方按批提交；关掉弹窗时外部 abort，单次请求另有超时上限。 */
+export async function verifyCoaScans(
+  files: File[],
+  standardId?: string | null,
+  signal?: AbortSignal | null
+): Promise<CoaScanVerifyResult[]> {
+  const formData = new FormData()
+  for (const file of files) formData.append('files', file)
+  if (standardId) formData.append('standard_id', standardId)
+  const deadline = AbortSignal.timeout(SCAN_REQUEST_TIMEOUT_MS)
+  const res = await fetch(`${COA_BASE}/scans/verify`, {
+    method: 'POST',
+    body: formData,
+    credentials: 'include',
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  })
+  if (!res.ok) await throwResponseError(res, '校验失败')
+  const json = await res.json()
+  return json.data ?? json
+}
+
 export async function importCoaReportPreview(
   file: File,
   standardId?: string | null

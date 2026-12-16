@@ -13,12 +13,12 @@ from fastmcp.tools.base import ToolResult
 from sqlalchemy import select
 
 from app.core.file_storage import read_object
-from app.modules.hr.employee_certificate_service import (
+from app.modules.hr.models import Employee, EmployeeCertificate
+from app.modules.hr.service.employee_certificate import (
     RESOURCE_TYPE,
     _serialize,
     mask_certificate_no,
 )
-from app.modules.hr.models import Employee, EmployeeCertificate
 from app.platform.mcp.deps import get_db
 from app.platform.mcp.server import get_module_mcp
 
@@ -63,7 +63,7 @@ async def list_my_certificates(open_id: str) -> ToolResult:
             ).order_by(EmployeeCertificate.category)
         )).scalars().all()
 
-        from app.modules.hr.employee_certificate_service import _required_categories
+        from app.modules.hr.service.employee_certificate import _required_categories
 
         required = await _required_categories(db, employee.is_key_position)
         has = {c.category for c in certs}

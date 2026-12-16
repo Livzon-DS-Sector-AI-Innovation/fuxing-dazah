@@ -25,8 +25,9 @@ const nextConfig: NextConfig = {
     // 否则 10-100MB 的文档上传会被 Next.js 在到达后端前以 413 拒绝。
     // 默认仅 1MB，不足以传输手机拍照图片（通常 3-8MB）
     serverActions: {
-      bodySizeLimit: '100mb',
+      bodySizeLimit: '200mb',
     },
+    proxyClientMaxBodySize: '200mb',
   },
 
   // 开发环境代理 API 请求到后端，避免跨端口 cookie 问题

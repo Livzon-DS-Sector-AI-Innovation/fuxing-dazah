@@ -16,7 +16,12 @@ from app.modules.hr.offboarding import approval, reminders
 from app.modules.hr.offboarding import repository as repo
 from app.modules.hr.offboarding import settings as offboarding_settings
 from app.modules.hr.offboarding.models import OffboardingCase
-from app.modules.hr.reminder.config import load_reminder_config, resolve_receivers
+from app.modules.hr.reminder.config import (
+    last_run_on,
+    load_reminder_config,
+    mark_ran,
+    resolve_receivers,
+)
 from app.modules.hr.title_review.notify import _lookup_open_id
 from app.platform.scheduler import (
     ScheduleConfig,
@@ -27,7 +32,7 @@ from app.platform.scheduler import (
 
 logger = logging.getLogger(__name__)
 
-# 错开既有人事提醒（转正 09:00 / 合同公告期 09:05 / 合同到期 09:10）
+# 错开既有人事提醒（转正 09:00 / 劳动合同到期 09:10）
 LEAD_REMIND_TIME_OF_DAY = "09:20"
 CLEARANCE_DUE_REMIND_TIME_OF_DAY = "09:30"
 
@@ -90,13 +95,18 @@ async def run_lead_reminder() -> None:
         if not config.enabled:
             logger.info("离职发起时限提醒已停用（hr_reminder.%s.enabled=false）", reminders.REMINDER_LEAD)
             return
+        # 重启补跑去重：调度器 last_run 是进程内存，重启后 FIXED_TIME 会立即补跑重发
+        today = date.today()
+        if await last_run_on(db, reminders.REMINDER_LEAD) == today:
+            logger.info("离职发起时限提醒今天已经跑过，跳过（服务重启后的补跑不重发）")
+            return
         kv = await offboarding_settings.load_offboarding_settings(db)
         lead_probation = offboarding_settings.lead_days(kv, probation=True)
         lead_resigned = offboarding_settings.lead_days(kv, probation=False)
         due = reminders.pick_lead_overdue(
             await repo.list_employees_with_departure_date(db),
             await repo.active_case_employee_numbers(db),
-            today=date.today(),
+            today=today,
             lead_probation=lead_probation,
             lead_resigned=lead_resigned,
             buffer_days=config.days_ahead or reminders.DEFAULT_LEAD_BUFFER_DAYS,
@@ -119,6 +129,7 @@ async def run_lead_reminder() -> None:
         )
         logger.info("离职发起时限提醒已发送 %d 人（HR %d + 部门负责人 %d）",
                     sent, len(receivers), len(managers))
+        await mark_ran(db, reminders.REMINDER_LEAD, today)
 
 
 async def run_clearance_due_reminder() -> None:
@@ -128,11 +139,16 @@ async def run_clearance_due_reminder() -> None:
         if not config.enabled:
             logger.info("离职手续催办已停用（hr_reminder.%s.enabled=false）", reminders.REMINDER_CLEARANCE_DUE)
             return
+        # 重启补跑去重（同上）
+        today = date.today()
+        if await last_run_on(db, reminders.REMINDER_CLEARANCE_DUE) == today:
+            logger.info("离职手续催办今天已经跑过，跳过（服务重启后的补跑不重发）")
+            return
         due = reminders.pick_clearance_overdue(
             await repo.list_cases_in_statuses(
                 db, (OffboardingCase.STATUS_APPROVING, OffboardingCase.STATUS_CLEARING),
             ),
-            today=date.today(),
+            today=today,
         )
         if not due:
             return
@@ -149,6 +165,7 @@ async def run_clearance_due_reminder() -> None:
             set(receivers) | managers, reminders.clearance_card(due), "离职手续催办",
         )
         logger.info("离职手续催办已发送 %d 人（HR %d + 部门负责人 %d）", sent, len(receivers), len(managers))
+        await mark_ran(db, reminders.REMINDER_CLEARANCE_DUE, today)
 
 
 # ─── 任务定义 ───

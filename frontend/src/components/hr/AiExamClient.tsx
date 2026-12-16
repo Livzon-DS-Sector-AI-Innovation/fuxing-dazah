@@ -23,7 +23,6 @@ import {
   FileTextOutlined,
 } from '@ant-design/icons'
 import type { UploadFile } from 'antd/es/upload/interface'
-import dayjs from 'dayjs'
 
 import {
   ChoiceQuestion,
@@ -32,14 +31,14 @@ import {
   ExamExportData,
   TrueFalseQuestion,
 } from '@/types/hr'
-import { generateExamQuestions, exportExam, saveExamPaper, generateQaQuestions, syncQaToBank } from '@/actions/hr'
+import { exportExam, saveExamPaper, syncQaToBank } from '@/actions/hr'
+import { generateExamQuestions, generateQaQuestions } from '@/lib/api/hr'
 import { downloadBase64File } from '@/lib/hr'
 
 const { Title, Text } = Typography
 
 // 参考新员工入职培训预览边框样式
 const BORDER_STYLE = { border: '1px solid #1f2937', padding: '8px' } as React.CSSProperties
-const BORDER_STYLE_CENTER = { border: '1px solid #1f2937', padding: '8px', textAlign: 'center' } as React.CSSProperties
 
 // 每题固定分值
 const SCORE_PER_QUESTION = 10
@@ -65,7 +64,7 @@ export default function AiExamClient() {
 
   // 手动输入字段
   const [title, setTitle] = useState('')
-  const [assessmentDate, setAssessmentDate] = useState('')
+  const [assessmentDate] = useState('')
 
   // 上传和出题状态
   const [fileList, setFileList] = useState<UploadFile[]>([])

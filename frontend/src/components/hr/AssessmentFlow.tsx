@@ -1,11 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+// 问答考核矩阵：选题 → 建考核场次 → 录错题 → 导出记录表/评估表/成绩单 → 同步台账。
+// 选题走统一的 QuestionPickerModal（从题库选择 / 上传题目 / AI 生成 / 手工录入），
+// 厂级培训从培训执行批次带出那边已设置的题目，一级材料上印的和这里录成绩的是同一套题。
+
+import { useMemo, useState } from 'react'
 import {
   App,
   Button,
   DatePicker,
-  Input,
   InputNumber,
   Modal,
   Space,
@@ -14,13 +17,11 @@ import {
 } from 'antd'
 import {
   DownloadOutlined,
-  SearchOutlined,
   DatabaseOutlined,
   PlusOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import {
-  fetchQuestionBank,
   fetchQaAssessmentDetail,
   createQaAssessment,
   saveQaAssessmentScores,
@@ -31,7 +32,9 @@ import {
   randomizeQaScores,
 } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr'
-import { QaAssessment, QuestionBankItem } from '@/types/hr'
+import { QaAssessment } from '@/types/hr'
+import type { AssessmentQuestion } from '@/types/hr'
+import QuestionPickerModal from './QuestionPickerModal'
 
 interface AssessmentFlowProps {
   subject: string
@@ -39,34 +42,36 @@ interface AssessmentFlowProps {
   trainingDate: string
   trainingMethod: string
   trainer?: string
-  employeeNames: string[]
-  employeeNumberMap: Record<string, string>
+  /** 应出席学员：key 是父层下拉的复合键（姓名::工号，同名不同工号各自成行），name/number 直接给足 */
+  trainees: { key: string; name: string; number?: string }[]
+  /** 培训对象全文（厂级一级培训与通知/签到/评估表同一句）：建场次时存下，之后导出记录表/评估表照这句写 */
+  traineeTarget?: string
+  /** 培训执行批次上已设置的考核题目（厂级培训）：选题弹窗里一键带出，和一级材料印的题一致 */
+  presetQuestions?: AssessmentQuestion[]
 }
 
 interface ScoreRow {
+  /** 与父层下拉复合键一致：同名学员各自行，错题标记互不串 */
+  key: string
   employee_name: string
   employee_number?: string
   wrong: Set<number>
 }
 
+/** 建场次时存的题干：选择题的选项逐行接在题干后面（题库的题、一级材料的问答实操记录表都是这个写法） */
+const questionLine = (q: AssessmentQuestion): string =>
+  [q.question.trim(), ...(q.options || []).map((o) => `${o.label}. ${o.text}`)].join('\n')
+
 export default function AssessmentFlow({
   subject, department, trainingDate, trainingMethod, trainer,
-  employeeNames, employeeNumberMap,
+  trainees, traineeTarget, presetQuestions,
 }: AssessmentFlowProps) {
   const { message, modal } = App.useApp()
 
-  // 题库
-  const [bankItems, setBankItems] = useState<QuestionBankItem[]>([])
-  const [bankTotal, setBankTotal] = useState(0)
-  const [bankPage, setBankPage] = useState(1)
-  const [bankLoading, setBankLoading] = useState(false)
-  const [bankFileNo, setBankFileNo] = useState('')
-  const [bankKeyword, setBankKeyword] = useState(subject)
-
-  // 选题
+  // 选题：弹窗每次打开换 key 重新挂载，打开即带入当前已选的题目
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [pickedQuestions, setPickedQuestions] = useState<QuestionBankItem[]>([])
-  const [pickedIds, setPickedIds] = useState<string[]>([])
+  const [pickerSeq, setPickerSeq] = useState(0)
+  const [pickedQuestions, setPickedQuestions] = useState<AssessmentQuestion[]>([])
 
   // 场次
   const [assessmentId, setAssessmentId] = useState<string | null>(null)
@@ -80,30 +85,14 @@ export default function AssessmentFlow({
   const [saving, setSaving] = useState(false)
   // 随机赋分弹窗
   const [randomOpen, setRandomOpen] = useState(false)
-  const [randomRatio, setRandomRatio] = useState(0.3)
-  const [randomPassRatio, setRandomPassRatio] = useState(0.7)
+  const [randomRatio, setRandomRatio] = useState(0.7)
+  const [randomPassRatio, setRandomPassRatio] = useState(0.3)
   const [randomizing, setRandomizing] = useState(false)
 
   // 历史列表
 
-  const loadBank = useCallback(async (p = 1, fileNo?: string, keyword?: string) => {
-    setBankLoading(true)
-    try {
-      const res = await fetchQuestionBank({
-        file_no: fileNo ?? bankFileNo, keyword: keyword ?? bankKeyword, page: p, page_size: 50,
-      })
-      setBankItems(res.data || [])
-      setBankTotal(res.meta?.total || 0)
-      setBankPage(p)
-    } catch (err: any) {
-      message.error(err.message || '题库检索失败')
-    } finally { setBankLoading(false) }
-  }, [bankFileNo, bankKeyword, message])
-
-  useEffect(() => { loadBank(1, '', subject) }, [])
-
   const handleCreate = async () => {
-    if (pickedQuestions.length === 0) { message.warning('请先从题库选题'); return }
+    if (pickedQuestions.length === 0) { message.warning('请先选题（从题库选、上传题目、AI 生成或手工录入）'); return }
     setCreating(true)
     try {
       const data = await createQaAssessment({
@@ -112,9 +101,10 @@ export default function AssessmentFlow({
         training_method: trainingMethod, trainer,
         question_count: pickedQuestions.length,
         questions: pickedQuestions.map((q) => ({
-          file_no: q.file_no, question: q.question, answer: q.answer, score: q.score,
+          file_no: q.file_no ?? null, question: questionLine(q), answer: q.answer, score: q.score,
         })),
-        trainee_names: employeeNames,
+        trainee_names: trainees.map((t) => t.name),
+        trainee_target: traineeTarget,
       })
       const id = data.data?.id
       if (!id) throw new Error('创建失败：未返回ID')
@@ -123,10 +113,11 @@ export default function AssessmentFlow({
       fetchQaAssessmentDetail(id)
         .then((d) => setAssessment((d.data as any)?.assessment || null))
         .catch(() => {})
-      // 初始化成绩行
-      setScoreRows(employeeNames.map((name) => ({
-        employee_name: name,
-        employee_number: employeeNumberMap[name],
+      // 初始化成绩行（按复合键区分同名学员）
+      setScoreRows(trainees.map((t) => ({
+        key: t.key,
+        employee_name: t.name,
+        employee_number: t.number,
         wrong: new Set<number>(),
       })))
       setAssessedDate(trainingDate ? dayjs(trainingDate) : null)
@@ -160,11 +151,12 @@ export default function AssessmentFlow({
     return { total, grade }
   }
 
-  const toggleWrong = (name: string, q: number) => {
+  const toggleWrong = (key: string, q: number) => {
     setScoreRows((rows) => rows.map((r) => {
-      if (r.employee_name !== name) return r
+      if (r.key !== key) return r
       const wrong = new Set(r.wrong)
-      wrong.has(q) ? wrong.delete(q) : wrong.add(q)
+      if (wrong.has(q)) wrong.delete(q)
+      else wrong.add(q)
       return { ...r, wrong }
     }))
   }
@@ -274,7 +266,7 @@ export default function AssessmentFlow({
           render: (_: any, row: ScoreRow) => (
             <Tag color={row.wrong.has(q) ? 'red' : 'green'}
               style={{ cursor: 'pointer', marginInlineEnd: 0, userSelect: 'none' }}
-              onClick={() => toggleWrong(row.employee_name, q)}>
+              onClick={() => toggleWrong(row.key, q)}>
               {row.wrong.has(q) ? '✗' : '✓'}
             </Tag>
           ),
@@ -292,16 +284,6 @@ export default function AssessmentFlow({
     return cols
   }, [questionCount, questionScores, assessment])
 
-  const bankColumns = [
-    { title: '文件编号', dataIndex: 'file_no', width: 140 },
-    { title: '考题', dataIndex: 'question', ellipsis: true },
-    { title: '答案', dataIndex: 'answer', ellipsis: true, width: 180 },
-    { title: '分', dataIndex: 'score', width: 50, align: 'center' as const },
-    { title: '来源', dataIndex: 'source', width: 72,
-      render: (v: string) => <Tag color={v === 'AI生成' ? 'purple' : 'blue'}>{v}</Tag> },
-    { title: '使用次数', dataIndex: 'usage_count', width: 70, align: 'center' as const },
-  ]
-
   return (
     <div className="space-y-4">
       {/* 考核材料区 */}
@@ -311,17 +293,17 @@ export default function AssessmentFlow({
           <Space orientation="vertical" className="w-full">
             <div className="text-sm text-gray-600">
               培训内容：<b>{subject}</b> · 部门：{department} · 方式：{trainingMethod}
-              {trainer ? ` · 培训师：${trainer}` : ''} · 受训 {employeeNames.length} 人
+              {trainer ? ` · 培训师：${trainer}` : ''} · 受训 {trainees.length} 人
             </div>
             <div className="flex items-center gap-3">
               <Button icon={<DatabaseOutlined />} type="primary" onClick={() => {
-                setPickedIds(pickedQuestions.map(q => q.id))
+                // 换 key 重新挂载：每次打开都带入当前已选的题目
+                setPickerSeq((n) => n + 1)
                 setPickerOpen(true)
-                loadBank(1, '', '')
               }}>
-                从题库选题（已选 {pickedQuestions.length} 题）
+                选题（已选 {pickedQuestions.length} 题）
               </Button>
-              {employeeNames.length === 0 ? (
+              {trainees.length === 0 ? (
                 <span className="text-orange-600 text-sm">请先在表单中选择受训部门及应出席人员</span>
               ) : (
                 <Button
@@ -334,10 +316,16 @@ export default function AssessmentFlow({
                 </Button>
               )}
             </div>
+            <div className="text-xs text-gray-500">
+              从题库选择、上传题目、AI 生成或手工录入都可以
+              {presetQuestions && presetQuestions.length > 0
+                ? `；培训执行已为这场培训设置 ${presetQuestions.length} 道题，点「选题」可一键带出`
+                : ''}
+            </div>
             {pickedQuestions.length > 0 && (
               <div className="max-h-24 overflow-auto text-xs text-gray-500 border rounded p-2 bg-white">
                 {pickedQuestions.map((q, i) => (
-                  <span key={q.id}>{i + 1}. [{q.file_no}] {q.question}（{q.score}分）{' | '}</span>
+                  <span key={q.bank_id ?? `picked-${i}`}>{i + 1}. {q.file_no ? `[${q.file_no}] ` : ''}{questionLine(q)}（{q.score}分）{' | '}</span>
                 ))}
               </div>
             )}
@@ -369,34 +357,24 @@ export default function AssessmentFlow({
             </div>
             <p className="text-xs text-gray-500">默认全对（绿✓），点击格子标记错题（红✗），点击「同步到台账」保存并写入台账</p>
             <Table
-              rowKey="employee_name" size="small" dataSource={scoreRows} columns={scoreColumns}
+              rowKey="key" size="small" dataSource={scoreRows} columns={scoreColumns}
               pagination={false} scroll={{ x: 'max-content' }}
             />
           </div>
         )}
       </div>
 
-      {/* 有勾选的题目时点遮罩不应直接关闭（会丢掉本次勾选） */}
-      <Modal title="从题库选题" open={pickerOpen} onCancel={() => setPickerOpen(false)} width={900}
-        mask={{ closable: false }}
-        onOk={() => {
-          const map = new Map(bankItems.map(i => [i.id, i]))
-          const already = new Map(pickedQuestions.map(q => [q.id, q]))
-          const selected = pickedIds.map(id => map.get(id) || already.get(id)).filter(Boolean) as QuestionBankItem[]
-          setPickedQuestions(selected)
-          setPickerOpen(false)
-        }}
-        okText={`确定（已选 ${pickedIds.length} 题）`}>
-        <Space wrap className="mb-3">
-          <Input placeholder="SOP编号" value={bankFileNo} onChange={e => setBankFileNo(e.target.value)} style={{ width: 160 }} allowClear />
-          <Input placeholder="关键词" value={bankKeyword} onChange={e => setBankKeyword(e.target.value)} style={{ width: 200 }} allowClear />
-          <Button icon={<SearchOutlined />} onClick={() => loadBank(1)}>搜索</Button>
-        </Space>
-        <Table rowKey="id" size="small" loading={bankLoading} dataSource={bankItems}
-          rowSelection={{ selectedRowKeys: pickedIds, onChange: (keys) => setPickedIds(keys as string[]), preserveSelectedRowKeys: true }}
-          pagination={{ current: bankPage, pageSize: 50, total: bankTotal, onChange: (p) => loadBank(p) }}
-          columns={bankColumns} scroll={{ y: 380 }} />
-      </Modal>
+      {/* 选题弹窗：换 key 重新挂载，每次打开带入当前已选的题目 */}
+      <QuestionPickerModal
+        key={`question-picker-${pickerSeq}`}
+        open={pickerOpen}
+        subject={subject}
+        assessmentMethod="问答"
+        initialQuestions={pickedQuestions}
+        presetQuestions={presetQuestions}
+        onConfirm={(questions) => { setPickedQuestions(questions) }}
+        onClose={() => setPickerOpen(false)}
+      />
 
       {/* 随机赋分弹窗 */}
       <Modal
@@ -410,7 +388,8 @@ export default function AssessmentFlow({
       >
         <div className="space-y-3 py-2">
           <p className="text-sm text-gray-600">
-            按比例随机分配「优秀 / 合格 / 不合格」三档成绩，错题位置随机分布。
+            按比例随机分配「优秀 / 合格 / 不合格」三档成绩（缺省优秀 70%、合格 30%，优秀人数多于合格人数），
+            错题位置随机分布，优秀成绩恒高于合格成绩。
             生成后可继续在矩阵中点击格子微调，最后「同步到台账」保存。
           </p>
           <div className="flex items-center gap-3">

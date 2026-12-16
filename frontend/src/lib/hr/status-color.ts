@@ -21,7 +21,8 @@ export function candidateStatusColor(status?: string | null): string {
   return (status && CANDIDATE_STATUS_COLORS[status]) || '#8c8c8c'
 }
 
-/** 员工在职状态 → antd Tag 预设色名 */
+/** 员工在职状态 → antd Tag 预设色名。
+ *  在岗 / 事假 是培训人员名单「员工状态」的取值（另两个 病假 / 产假 与人员状态同名同色）。 */
 export const EMPLOYEE_STATUS_TAG_COLORS: Record<string, string> = {
   在职: 'success',
   试用期: 'warning',
@@ -30,6 +31,8 @@ export const EMPLOYEE_STATUS_TAG_COLORS: Record<string, string> = {
   病假: 'error',
   产假: 'magenta',
   产假复岗: 'purple',
+  在岗: 'success',
+  事假: 'warning',
 }
 
 /** 离职类型统一口径（此前表单 4 项/颜色 7 项/DDL 注释 5 项三套并存）：

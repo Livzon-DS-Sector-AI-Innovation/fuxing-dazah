@@ -1,58 +1,15 @@
-'use client'
+import { PageHeading } from '@/components/shared/PageHeading'
+import { LcRecordDetail } from '@/components/quality/lc/LcRecordDetail'
 
-import { useEffect, useState, use } from 'react'
-import { Spin, App, Button, Space, Card, Descriptions, Table, Typography, Tag } from 'antd'
-import { ArrowLeftOutlined } from '@ant-design/icons'
-import { useRouter } from 'next/navigation'
-import { LcReportView } from '@/components/quality'
-import type { InspectionRecordDetail } from '@/types/quality'
-import { fetchInspectionRecord } from '@/actions/quality'
+// 保持按请求渲染：页面里有按当前日期渲染的内容，构建期静态化会与浏览器水合结果不一致
+export const dynamic = 'force-dynamic'
 
-export default function RecordDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = use(params)
-  const router = useRouter()
-  const { message } = App.useApp()
-  const [loading, setLoading] = useState(true)
-  const [detail, setDetail] = useState<InspectionRecordDetail | null>(null)
-
-  useEffect(() => {
-    fetchInspectionRecord(id)
-      .then(setDetail)
-      .catch(() => message.error('加载失败'))
-      .finally(() => setLoading(false))
-  }, [id, message])
-
-  if (loading) return <Spin size="large" style={{ marginTop: 100 }} />
-
+export default async function RecordDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
   return (
-    <div>
-      <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => router.back()}>返回</Button>
-      </Space>
-      <Typography.Paragraph type="secondary">
-        报告单在检验任务填报完成并复核通过后生成（含全部检验项目），本页仅展示解析留痕。
-      </Typography.Paragraph>
-      {detail && detail.source === 'calc_form' && detail.raw_data && (
-        <Card size="small" title={<span>在线计算表提交快照 <Tag color="blue">calc_form</Tag></span>} style={{ marginBottom: 16 }}>
-          <Descriptions size="small" column={3} style={{ marginBottom: 8 }}>
-            <Descriptions.Item label="表号">{String((detail.raw_data as Record<string, unknown>).table_no ?? '-')}</Descriptions.Item>
-            <Descriptions.Item label="检验日期">{String((detail.raw_data as Record<string, unknown>).record_date ?? '-')}</Descriptions.Item>
-            <Descriptions.Item label="批号">{detail.batch_number}</Descriptions.Item>
-          </Descriptions>
-          {Boolean(detail.raw_data.computed) && typeof detail.raw_data.computed === 'object' && (
-            <Table
-              rowKey="std_name" size="small" pagination={false}
-              dataSource={(detail.raw_data.computed as { items?: { label: string; value: number | null; nd?: boolean; detail?: string }[] }).items ?? []}
-              columns={[
-                { title: '项目', dataIndex: 'label', width: 180 },
-                { title: '计算结果', dataIndex: 'value', width: 120, render: (v: number | null, r: { nd?: boolean }) => v != null ? <Typography.Text strong>{v.toFixed(4)}{r.nd ? '（未检出）' : ''}</Typography.Text> : '-' },
-                { title: '明细', dataIndex: 'detail', ellipsis: true },
-              ]}
-            />
-          )}
-        </Card>
-      )}
-      {detail && <LcReportView report={detail.report} />}
-    </div>
+    <>
+      <PageHeading title="液相解析记录" subtitle="报告单在检验任务填报完成并复核通过后生成（含全部检验项目），本页仅展示解析留痕。" />
+      <LcRecordDetail id={id} />
+    </>
   )
 }

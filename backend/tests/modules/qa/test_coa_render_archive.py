@@ -38,7 +38,9 @@ from tests.modules.qa.test_coa_template_api import (
 memory_storage = _memory_storage
 stub_annotation = _stub_annotation
 
-RENDER = MANAGE | ISSUE
+# 这些用例里的出具人自己验证自己出的文件：验证是单独的权限，要一并授予
+RENDER = MANAGE | ISSUE | {"qa:coa:verify"}
+VERIFY = {"qa:coa:verify"}
 AUDIT = READ | {"qa:audit:read"}
 Edit = Callable[[Any], None]
 
@@ -224,9 +226,11 @@ class TestArchive:
             records = await _records(ac, report_id=report["id"])
             assert len(records) == 1 and records[0]["report_voided"] is True
 
-    async def test_reading_records_needs_coa_read_permission(
+    async def test_verify_needs_its_own_permission(
         self, memory_storage: dict[str, bytes], stub_annotation: list[str]
     ) -> None:
+        """验证是单独授权的操作：能读留档清单不等于能验证；只有验证权限的人
+        既能看清单也能提交验证（验证权限隐含读）。"""
         async with _client(None) as (ac, _):
             assert (await ac.get(RENDERS)).status_code == 401
         async with _client({"qa:apr:read"}) as (ac, _):
@@ -237,6 +241,17 @@ class TestArchive:
             assert verify.status_code == 403
         async with _client({"qa:all:read"}) as (ac, _):
             assert (await ac.get(RENDERS)).status_code == 200
+            verify = await ac.post(
+                f"{RENDERS}/verify", files={"file": ("x.docx", b"x", DOCX_MIME)}
+            )
+            assert verify.status_code == 403
+        async with _client(VERIFY) as (ac, _):
+            assert (await ac.get(RENDERS)).status_code == 200
+            verify = await ac.post(
+                f"{RENDERS}/verify", files={"file": ("x.docx", b"x", DOCX_MIME)}
+            )
+            # 过了权限门，卡在文件校验上
+            assert verify.status_code == 400
 
     async def test_archiving_failure_means_no_file(
         self,
@@ -477,7 +492,7 @@ class TestVerify:
     async def test_only_docx_can_be_verified(
         self, memory_storage: dict[str, bytes], stub_annotation: list[str]
     ) -> None:
-        async with _client(READ) as (ac, _):
+        async with _client(VERIFY) as (ac, _):
             pdf = await ac.post(
                 f"{RENDERS}/verify",
                 files={"file": ("coa.pdf", b"%PDF-1.4", "application/pdf")},

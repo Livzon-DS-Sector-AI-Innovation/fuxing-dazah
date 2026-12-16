@@ -30,6 +30,8 @@ export interface TrainingTemplateDef {
   /** 用于哪些导出入口 */
   usages: string[]
   markers: TrainingTemplateMarker[]
+  /** 官方默认模板里实际出现的标记（含注册表没登记的历史循环定界符），上传向导不把它们报成「不被识别」；旧后端不下发 */
+  default_markers?: string[]
   notes: string[]
   /** 当前生效的自定义版本；null = 使用内置默认模板（页面上不展示默认概念） */
   custom: TrainingTemplateVersion | null

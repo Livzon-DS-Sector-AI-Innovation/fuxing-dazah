@@ -57,13 +57,6 @@ export default function PerformanceCategoryScoreClient({ initialMonth }: { initi
       return { ...prev, [evalId]: { ...(prev[evalId] || {}), [catId]: { ...cur, score: val } } }
     })
   }
-  const handleWeight = (evalId: string, catId: string, val: number) => {
-    setScores(prev => {
-      const cur = prev[evalId]?.[catId] || { score: null, weight: 0 }
-      return { ...prev, [evalId]: { ...(prev[evalId] || {}), [catId]: { ...cur, weight: val } } }
-    })
-  }
-
   const handleSave = async (evalId: string) => {
     setSavingIds(prev => [...prev, evalId])
     try {

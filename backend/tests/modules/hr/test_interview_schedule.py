@@ -4,10 +4,11 @@
 日历创建成功置「已安排」、全部轮次完成后候选人自动推进「已面试」。
 """
 
+from typing import Any
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,10 +33,10 @@ def _mk_candidate(db: AsyncSession, jd: JobRequirement, *, status: str = "面试
 
 
 async def _create_iv(
-    client: AsyncClient, candidate_id, *,
+    client: AsyncClient, candidate_id: UUID, *,
     interviewer: str = "赵六", day: str = "2026-12-01",
-    start: str = "10:00", end: str = "11:00", **extra,
-):
+    start: str = "10:00", end: str = "11:00", **extra: Any,
+) -> Response:
     payload = {
         "candidate_id": str(candidate_id),
         "interview_type": "初试",
@@ -51,7 +52,8 @@ async def _create_iv(
 # ─── 时间粒度：字段存取与起止校验 ───
 
 
-async def test_create_with_time_roundtrip(client: AsyncClient, db_session: AsyncSession):
+async def test_create_with_time_roundtrip(client: AsyncClient, db_session: AsyncSession) -> None:
+    """面试起止钟点（时:分）建单后原样读回：起止时间与日期字段不丢精度。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
     await db_session.flush()
@@ -64,7 +66,8 @@ async def test_create_with_time_roundtrip(client: AsyncClient, db_session: Async
     assert data["interview_date"] == "2026-12-01"
 
 
-async def test_end_not_after_start_rejected(client: AsyncClient, db_session: AsyncSession):
+async def test_end_not_after_start_rejected(client: AsyncClient, db_session: AsyncSession) -> None:
+    """结束时间不晚于开始时间的排期直接拒绝（400）。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
     await db_session.flush()
@@ -77,7 +80,8 @@ async def test_end_not_after_start_rejected(client: AsyncClient, db_session: Asy
 # ─── 冲突检测：同面试官同日时段重叠 ───
 
 
-async def test_conflict_rejected_then_force_ok(client: AsyncClient, db_session: AsyncSession):
+async def test_conflict_rejected_then_force_ok(client: AsyncClient, db_session: AsyncSession) -> None:
+    """同面试官时段重叠：首次保存 409 并给出冲突详情；前端二次确认 force_conflict 后放行。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
     await db_session.flush()
@@ -94,7 +98,8 @@ async def test_conflict_rejected_then_force_ok(client: AsyncClient, db_session: 
     assert resp.status_code == 201
 
 
-async def test_conflict_scoped_to_interviewer_and_time(client: AsyncClient, db_session: AsyncSession):
+async def test_conflict_scoped_to_interviewer_and_time(client: AsyncClient, db_session: AsyncSession) -> None:
+    """冲突只看「同面试官+同日+时段重叠」：换面试官、端点相接、换日期都不算冲突。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
     await db_session.flush()
@@ -108,7 +113,8 @@ async def test_conflict_scoped_to_interviewer_and_time(client: AsyncClient, db_s
     assert (await _create_iv(client, c.id, interviewer="钱七", day="2026-12-02")).status_code == 201
 
 
-async def test_conflict_ignores_cancelled(client: AsyncClient, db_session: AsyncSession):
+async def test_conflict_ignores_cancelled(client: AsyncClient, db_session: AsyncSession) -> None:
+    """已取消的面试不占面试官的时段：同面试官同时段可再排。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
     await db_session.flush()
@@ -125,7 +131,8 @@ async def test_conflict_ignores_cancelled(client: AsyncClient, db_session: Async
 # ─── 日历联动：成功置已安排、失败可提示 ───
 
 
-async def test_calendar_success_sets_scheduled(client: AsyncClient, db_session: AsyncSession):
+async def test_calendar_success_sets_scheduled(client: AsyncClient, db_session: AsyncSession) -> None:
+    """日历创建成功：面试置「已安排」，记录日程事件 ID，无同步错误。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
     await db_session.flush()
@@ -142,7 +149,8 @@ async def test_calendar_success_sets_scheduled(client: AsyncClient, db_session: 
     assert data["calendar_sync_error"] is None
 
 
-async def test_calendar_failure_keeps_pending_with_hint(client: AsyncClient, db_session: AsyncSession):
+async def test_calendar_failure_keeps_pending_with_hint(client: AsyncClient, db_session: AsyncSession) -> None:
+    """飞书日历故障不阻塞排期：面试保留「待安排」，错误原因带回给前端提示重试。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
     await db_session.flush()
@@ -162,7 +170,8 @@ async def test_calendar_failure_keeps_pending_with_hint(client: AsyncClient, db_
 # ─── 状态联动：全部轮次完成 → 候选人自动「已面试」 ───
 
 
-async def test_last_completion_auto_transitions_candidate(client: AsyncClient, db_session: AsyncSession):
+async def test_last_completion_auto_transitions_candidate(client: AsyncClient, db_session: AsyncSession) -> None:
+    """最后一轮面试完成：候选人自动推进「已面试」并留自动流转的状态日志；未全部完成前不动。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd, status="面试中")
     await db_session.flush()
@@ -193,7 +202,7 @@ async def test_last_completion_auto_transitions_candidate(client: AsyncClient, d
 
 async def test_completion_skipped_when_candidate_not_interviewing(
     client: AsyncClient, db_session: AsyncSession,
-):
+) -> None:
     """候选人不在「面试中」时，完成面试不强制改候选人状态。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd, status="待筛选")
@@ -210,7 +219,7 @@ async def test_completion_skipped_when_candidate_not_interviewing(
 # ─── AI 评估统一：evaluation 端点读胜任度报告 ───
 
 
-async def test_evaluation_endpoint_reads_analysis_report(client: AsyncClient, db_session: AsyncSession):
+async def test_evaluation_endpoint_reads_analysis_report(client: AsyncClient, db_session: AsyncSession) -> None:
     """GET /evaluation 统一返回胜任度报告；未生成时 data=None（不再永远 null 的读错位）。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
@@ -230,7 +239,8 @@ async def test_evaluation_endpoint_reads_analysis_report(client: AsyncClient, db
 # ─── 状态机：流转白名单 + 状态日志 ───
 
 
-async def test_status_transition_whitelist(client: AsyncClient, db_session: AsyncSession):
+async def test_status_transition_whitelist(client: AsyncClient, db_session: AsyncSession) -> None:
+    """面试状态按白名单流转：待安排→已安排→已完成合法，终态不可回退、不可取消；每步留状态日志。"""
     from app.modules.hr.models import InterviewStatusLog
 
     jd = _mk_jd(db_session)
@@ -265,7 +275,8 @@ async def test_status_transition_whitelist(client: AsyncClient, db_session: Asyn
 # ─── 面试总览：跨候选人筛选 ───
 
 
-async def test_overview_filters_and_pagination(client: AsyncClient, db_session: AsyncSession):
+async def test_overview_filters_and_pagination(client: AsyncClient, db_session: AsyncSession) -> None:
+    """面试总览按候选人模糊名、日期范围（含边界）筛选，分页总数准确；join 带出候选人岗位字段。"""
     jd = _mk_jd(db_session)
     # 候选人名用随机唯一前缀——测试库即开发库，全局 count 会混入真实数据
     c1 = Candidate(id=uuid4(), name=_rand("总览候选"), status="面试中", job_requirement_id=jd.id)
@@ -307,7 +318,8 @@ async def test_overview_filters_and_pagination(client: AsyncClient, db_session: 
 # ─── 人工面试评价 ───
 
 
-async def test_feedback_upsert_and_get(client: AsyncClient, db_session: AsyncSession):
+async def test_feedback_upsert_and_get(client: AsyncClient, db_session: AsyncSession) -> None:
+    """面试评价按面试记录一单一评：重复提交覆盖更新；结论必须取枚举值。"""
     from app.modules.hr.models import InterviewFeedback
 
     jd = _mk_jd(db_session)
@@ -353,7 +365,8 @@ async def test_feedback_upsert_and_get(client: AsyncClient, db_session: AsyncSes
 # ─── 取消语义：状态置「已取消」且记录保留 ───
 
 
-async def test_cancel_keeps_record_with_status(client: AsyncClient, db_session: AsyncSession):
+async def test_cancel_keeps_record_with_status(client: AsyncClient, db_session: AsyncSession) -> None:
+    """取消面试是状态流转不是删除：记录保留、状态置「已取消」、日程事件清空。"""
     from app.modules.hr.models import Interview
 
     jd = _mk_jd(db_session)

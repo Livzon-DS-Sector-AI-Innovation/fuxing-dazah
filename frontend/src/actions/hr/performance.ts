@@ -22,14 +22,6 @@ export async function fetchPerformanceEvaluation(id: string): Promise<{ code: nu
   return fetchHrApi(`/hr/performance-evaluations/${id}`)
 }
 
-export async function createPerformanceEvaluation(payload: any): Promise<{ code: number; data: any; message: string }> {
-  const result = await fetchHrApi('/hr/performance-evaluations', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  })
-  revalidatePath('/hr/performance')
-  return result
-}
-
 export async function updatePerformanceEvaluation(id: string, payload: any): Promise<{ code: number; data: any; message: string }> {
   const result = await fetchHrApi(`/hr/performance-evaluations/${id}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
@@ -80,10 +72,16 @@ export async function updatePerformanceCategory(id: string, payload: { name?: st
   return result
 }
 
-export async function deletePerformanceCategory(id: string): Promise<{ code: number; message: string }> {
-  const result = await fetchHrApi(`/hr/performance-categories/${id}`, { method: 'DELETE' })
+export async function deletePerformanceCategory(id: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const result = await fetchHrApi
+    (`/hr/performance-categories/${id}`, { method: 'DELETE' })
   revalidatePath('/hr/performance')
-  return result
+    return { ok: true, data: result }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '操作失败' }
+  }
 }
 
 // ─── 考核项目评分 ───

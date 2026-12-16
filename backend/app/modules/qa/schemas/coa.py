@@ -396,7 +396,8 @@ class CoaReportCreate(BaseModel):
     product_id: str
     standard_id: str
     batch_no: str = Field(min_length=1, max_length=64)
-    # 流水号是内置批次字段但选填：登记时往往还没分配，空白按没填（品名由产品带出）
+    # 流水号是内置批次字段：手工登记选填（登记时往往还没分配，空白按没填）；
+    # 导入登记（raw_extract 有值）必填——已完成的 COA 上必然有流水号（品名由产品带出）
     serial_no: str | None = Field(default=None, max_length=32)
     mfg_date: date | None = None
     exp_date: date | None = None

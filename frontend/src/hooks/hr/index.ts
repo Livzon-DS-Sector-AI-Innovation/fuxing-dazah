@@ -9,3 +9,10 @@ export { useHrFilterOptions } from './useHrFilterOptions'
 export { useDebounce, useDebouncedCallback } from './useDebounce'
 export { useUnsavedConfirm } from './useUnsavedConfirm'
 export { useHasPermission } from './useHasPermission'
+export { useFillHeight } from './useFillHeight'
+export { useInfoCollections } from './useInfoCollections'
+export {
+  defaultEvaluationStats,
+  evaluationStatsIssue,
+  useEvaluationStats,
+} from './useEvaluationStats'

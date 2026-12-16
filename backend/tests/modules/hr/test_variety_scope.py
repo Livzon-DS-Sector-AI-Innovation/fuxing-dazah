@@ -1,0 +1,463 @@
+"""部门数据权限的「品种限定」（hr.user_department_access.varieties）。
+
+一条授权可以在「可管理内容」之外再限定品种：这个部门里只能看到/选择/操作这些品种
+关联的人员。口径（2026-12-11 用户拍板）：
+- 匹配 = 名单「品种」∪「兼任品种」（顿号拆单项后取并集）；
+- 没填品种的人（两列都空或「——」）恒可见；不在名单上的人没有品种信息，同理恒可见；
+- 品种只收窄「人」，部门级对象（年度计划、SOP 目录等）不收窄。
+
+共享开发库有真实名单，人员全部用随机工号/随机部门名隔离，断言只围绕自己造的数据。
+"""
+
+from datetime import date
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.hr.deps import (
+    HrAccessContext,
+    _ensure_ledger_employee_in_scope,
+    _resolve_scoped_departments,
+)
+from app.modules.hr.employee_sync.variety_scope import (
+    person_varieties,
+    person_visible,
+    row_visible,
+    visible_employee_numbers,
+)
+from app.modules.hr.grant_scopes import normalize_grant_varieties
+from app.modules.hr.models import (
+    Employee,
+    HrUserDepartmentAccess,
+    TrainingRosterProfile,
+)
+from app.platform.identity.models import User
+from tests.modules.hr.conftest import _rand
+from tests.modules.hr.test_user_department_access_scopes import (
+    _as_department_scoped_user,
+)
+
+_HR = "/api/v1/hr"
+_ROSTER = f"{_HR}/employee-sync/training-roster"
+
+
+# ─── 品种匹配规则（纯函数） ───
+
+
+def test_person_varieties_splits_and_drops_placeholder() -> None:
+    """品种集合：顿号拆单项、去空白去重；「——」是「没填品种」的写法，不算品种。"""
+    assert person_varieties("达托一期", "万古、雷帕") == {"达托一期", "万古", "雷帕"}
+    assert person_varieties("达托一期", "达托一期、 雷帕 ") == {"达托一期", "雷帕"}
+    assert person_varieties("——", None) == set()
+    assert person_varieties("", "  ") == set()
+
+
+def test_row_visible_no_variety_always_visible() -> None:
+    """没填品种的人（含「——」）在任何品种限定下都可见；部门都不在范围里才不可见。"""
+    restrictions = {"提炼工程一部": frozenset({"达托一期"})}
+    assert row_visible(
+        department="提炼工程一部", actual_department=None,
+        variety=None, concurrent_variety=None,
+        scoped_departments=frozenset({"提炼工程一部"}), restrictions=restrictions,
+    )
+    assert row_visible(
+        department="提炼工程一部", actual_department=None,
+        variety="——", concurrent_variety="——",
+        scoped_departments=frozenset({"提炼工程一部"}), restrictions=restrictions,
+    )
+    assert not row_visible(
+        department="别的部门", actual_department=None,
+        variety=None, concurrent_variety=None,
+        scoped_departments=frozenset({"提炼工程一部"}), restrictions=restrictions,
+    )
+
+
+def test_row_visible_matches_union_of_variety_and_concurrent() -> None:
+    """有品种的人：品种或兼任品种任一命中限定即可见，都不命中不可见。"""
+    restrictions = {"一部": frozenset({"达托一期"})}
+    assert row_visible(
+        department="一部", actual_department=None,
+        variety="达托一期", concurrent_variety=None,
+        scoped_departments=frozenset({"一部"}), restrictions=restrictions,
+    )
+    assert row_visible(
+        department="一部", actual_department=None,
+        variety="万古", concurrent_variety="米贝一期、达托一期",
+        scoped_departments=frozenset({"一部"}), restrictions=restrictions,
+    )
+    assert not row_visible(
+        department="一部", actual_department=None,
+        variety="万古", concurrent_variety="雷帕",
+        scoped_departments=frozenset({"一部"}), restrictions=restrictions,
+    )
+
+
+def test_row_visible_per_department_restrictions() -> None:
+    """限定按部门区分：限定部门里不匹配的不可见，同时兼任不限部门的品种时经那个部门可见。"""
+    restrictions = {"一部": frozenset({"达托一期"})}
+    # 体现部门一部（限定、不匹配），实际部门二部（不限）→ 经实际部门可见
+    assert row_visible(
+        department="一部", actual_department="二部",
+        variety="万古", concurrent_variety=None,
+        scoped_departments=frozenset({"一部", "二部"}), restrictions=restrictions,
+    )
+    # 两个部门都限定于达托（此处只授了一部），只有一部且品种不符 → 不可见
+    assert not row_visible(
+        department="一部", actual_department=None,
+        variety="万古", concurrent_variety=None,
+        scoped_departments=frozenset({"一部", "二部"}), restrictions=restrictions,
+    )
+
+
+def test_row_visible_own_department_style_unrestricted_map() -> None:
+    """restrictions 里没有的部门不受品种限定（映射缺失 = 不限定）。"""
+    assert row_visible(
+        department="一部", actual_department=None,
+        variety="万古", concurrent_variety=None,
+        scoped_departments=frozenset({"一部"}), restrictions={},
+    )
+
+
+def test_normalize_grant_varieties() -> None:
+    """品种限定入参收敛：去空白、去重保序、空归 None；「——」作为限定值没有意义，丢弃。"""
+    assert normalize_grant_varieties(["达托一期", " 达托一期 ", "万古"]) == ["达托一期", "万古"]
+    assert normalize_grant_varieties(["——"]) is None
+    assert normalize_grant_varieties(["", "  "]) is None
+    assert normalize_grant_varieties(None) is None
+    assert normalize_grant_varieties([]) is None
+
+
+# ─── 解析：授权上的品种映射 ───
+
+
+@pytest.mark.asyncio
+async def test_resolve_returns_variety_map_own_department_exempt(
+    db_session: AsyncSession, test_user: User,
+) -> None:
+    """授权的品种限定进映射；本人部门即使有授权也不限定；没填品种的授权不进映射。"""
+    own, restricted, free = (_rand(n) for n in ("本部门", "限定部", "不限部"))
+    db_session.add_all([
+        HrUserDepartmentAccess(
+            user_id=test_user.id, department=restricted, varieties=["达托一期", "莫昔"],
+        ),
+        HrUserDepartmentAccess(user_id=test_user.id, department=free),
+        HrUserDepartmentAccess(user_id=test_user.id, department=own, varieties=["万古"]),
+    ])
+    await db_session.flush()
+
+    departments, variety_map = await _resolve_scoped_departments(db_session, test_user, own, None)
+    assert departments == {own, restricted, free}
+    assert variety_map == {restricted: frozenset({"达托一期", "莫昔"})}
+
+
+@pytest.mark.asyncio
+async def test_resolve_variety_only_when_scope_key_covered(
+    db_session: AsyncSession, test_user: User,
+) -> None:
+    """品种限定跟着「可管理内容」走：授权只勾年度计划时，台账请求下这个部门连范围都不进。"""
+    dept = _rand("限定部")
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=dept,
+        scopes=["annual_plan"], varieties=["达托一期"],
+    ))
+    await db_session.flush()
+
+    _depts, plan_map = await _resolve_scoped_departments(db_session, test_user, None, "annual_plan")
+    assert plan_map == {dept: frozenset({"达托一期"})}
+    ledger_depts, ledger_map = await _resolve_scoped_departments(
+        db_session, test_user, None, "training_ledger",
+    )
+    assert dept not in ledger_depts and ledger_map == {}
+
+
+@pytest.mark.asyncio
+async def test_visible_employee_numbers_follows_rule(
+    db_session: AsyncSession, test_user: User,
+) -> None:
+    """可见工号集：限定部门里只留品种匹配与没填品种的人；无限定时返回 None（零开销快路径）。"""
+    dept = _rand("限定部")
+    numbers = {tag: f"RX{_rand()}" for tag in ("matched", "other", "none", "concurrent")}
+    db_session.add_all([
+        TrainingRosterProfile(
+            employee_number=numbers["matched"], name="匹配", department=dept,
+            variety="达托一期", position="操作工", status="在职",
+        ),
+        TrainingRosterProfile(
+            employee_number=numbers["other"], name="不符", department=dept,
+            variety="万古", position="操作工", status="在职",
+        ),
+        TrainingRosterProfile(
+            employee_number=numbers["none"], name="没填", department=dept,
+            variety="——", position="操作工", status="在职",
+        ),
+        TrainingRosterProfile(
+            employee_number=numbers["concurrent"], name="兼任", department=dept,
+            concurrent_variety="达托一期、万古", position="操作工", status="在职",
+        ),
+    ])
+    await db_session.flush()
+
+    restrictions = {dept: frozenset({"达托一期"})}
+    visible = await visible_employee_numbers(
+        db_session, frozenset({dept}), restrictions,
+    )
+    assert visible is not None
+    assert visible == {numbers["matched"], numbers["none"], numbers["concurrent"]}
+
+    assert await visible_employee_numbers(db_session, frozenset({dept}), {}) is None
+
+
+# ─── 授权接口：品种限定的增改 ───
+
+
+@pytest.mark.asyncio
+async def test_create_grant_with_varieties_round_trips(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """添加授权带品种限定：收敛后入库、列表原样带回，品种选项随 meta 下发且不含「——」。"""
+    dept = _rand("授权部")
+    db_session.add(TrainingRosterProfile(
+        employee_number=f"RX{_rand()}", name="选项来源", department=dept,
+        variety="达托一期", concurrent_variety="万古、雷帕",
+        position="操作工", status="在职",
+    ))
+    await db_session.flush()
+
+    res = await client.post("/api/v1/hr/user-department-access", json={
+        "user_id": str(test_user.id), "department": dept,
+        "varieties": ["达托一期", " 万古 ", "——", ""],
+    })
+    assert res.status_code == 201, res.text
+
+    body = (await client.get("/api/v1/hr/user-department-access?page_size=200")).json()
+    mine = [r for r in body["data"] if r["department"] == dept]
+    assert len(mine) == 1
+    # 去空白去重保序；「——」与空项丢弃
+    assert mine[0]["varieties"] == ["达托一期", "万古"]
+    options = body["meta"]["grant_varieties"]
+    assert {"达托一期", "万古", "雷帕"} <= set(options)
+    assert "——" not in options
+
+
+@pytest.mark.asyncio
+async def test_create_grant_without_varieties_means_unrestricted(
+    client: AsyncClient, test_user: User,
+) -> None:
+    """不传或传空的品种限定都等于「不限定」，列表回空数组（存量授权行为不变）。"""
+    payload_varieties: list[str] | None
+    for payload_varieties in (None, []):
+        dept = _rand("授权部")
+        payload: dict[str, object] = {"user_id": str(test_user.id), "department": dept}
+        if payload_varieties is not None:
+            payload["varieties"] = payload_varieties
+        res = await client.post("/api/v1/hr/user-department-access", json=payload)
+        assert res.status_code == 201, res.text
+
+        rows = (await client.get("/api/v1/hr/user-department-access?page_size=200")).json()["data"]
+        mine = [r for r in rows if r["department"] == dept]
+        assert mine[0]["varieties"] == []
+
+
+@pytest.mark.asyncio
+async def test_update_grant_scopes_and_varieties(client: AsyncClient, test_user: User) -> None:
+    """已有授权可以同时改内容与品种：改成勾选、改回不限定都生效，列表同步。"""
+    dept = _rand("授权部")
+    await client.post("/api/v1/hr/user-department-access", json={
+        "user_id": str(test_user.id), "department": dept, "varieties": ["达托一期"],
+    })
+    rows = (await client.get("/api/v1/hr/user-department-access?page_size=200")).json()["data"]
+    grant_id = next(r["id"] for r in rows if r["department"] == dept)
+
+    res = await client.put(f"/api/v1/hr/user-department-access/{grant_id}", json={
+        "scopes": ["training_ledger"], "varieties": ["万古"],
+    })
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == {"id": grant_id, "scopes": ["training_ledger"], "varieties": ["万古"]}
+
+    res = await client.put(f"/api/v1/hr/user-department-access/{grant_id}", json={"scopes": [], "varieties": []})
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["varieties"] == []
+
+
+# ─── 受限账号端到端：名单 / 档案 / 单人校验 / 名单编辑 ───
+
+
+async def _add_roster_person(
+    db_session: AsyncSession,
+    *,
+    name: str,
+    department: str,
+    actual_department: str | None = None,
+    variety: str | None = None,
+    concurrent_variety: str | None = None,
+    with_archive: bool = False,
+) -> str:
+    """造一个名单行（可选带档案行），返回工号。随机工号隔离共享库的真实数据。"""
+    number = f"RX{_rand()}"
+    if with_archive:
+        db_session.add(Employee(
+            name=name, employee_number=number,
+            department=actual_department or department,
+            position="操作工", status="在职", hire_date=date(2020, 1, 1),
+        ))
+    db_session.add(TrainingRosterProfile(
+        employee_number=number, name=name, department=department,
+        actual_department=actual_department, variety=variety,
+        concurrent_variety=concurrent_variety,
+        position="操作工", status="在职", hire_date=date(2020, 1, 1),
+    ))
+    await db_session.flush()
+    return number
+
+
+@pytest.mark.asyncio
+async def test_variety_restricted_user_sees_only_matching_people(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """品种限定的授权：名单与档案只见匹配品种与没填品种的人，不符品种的人隐藏。"""
+    own, granted = (_rand(n) for n in ("本部门", "限定部"))
+    matched = await _add_roster_person(
+        db_session, name="达托甲", department=granted, variety="达托一期", with_archive=True,
+    )
+    other = await _add_roster_person(
+        db_session, name="万古乙", department=granted, variety="万古", with_archive=True,
+    )
+    none_variety = await _add_roster_person(
+        db_session, name="没填丙", department=granted, variety="——", with_archive=True,
+    )
+    concurrent = await _add_roster_person(
+        db_session, name="兼任丁", department=granted, concurrent_variety="达托一期、万古",
+        with_archive=True,
+    )
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=granted, varieties=["达托一期"],
+    ))
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        roster = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
+        numbers = {r["employee_number"] for r in roster}
+        assert {matched, none_variety, concurrent} <= numbers
+        assert other not in numbers
+
+        employees = (await client.get(f"{_HR}/employees?page_size=200")).json()["data"]
+        emp_numbers = {e["employee_number"] for e in employees}
+        assert {matched, none_variety, concurrent} <= emp_numbers
+        assert other not in emp_numbers
+
+
+@pytest.mark.asyncio
+async def test_variety_restricted_single_person_and_edit_guards(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """品种限定下的单人校验：不符品种的人详情 403、编辑名单 403；匹配的人照常。"""
+    own, granted = (_rand(n) for n in ("本部门", "限定部"))
+    matched = await _add_roster_person(
+        db_session, name="达托甲", department=granted, variety="达托一期", with_archive=True,
+    )
+    other = await _add_roster_person(
+        db_session, name="万古乙", department=granted, variety="万古", with_archive=True,
+    )
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=granted, varieties=["达托一期"],
+    ))
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        assert (await client.get(f"{_HR}/employees/by-number/{other}")).status_code == 403
+        assert (await client.get(f"{_HR}/employees/by-number/{matched}")).status_code == 200
+
+        res = await client.put(f"{_ROSTER}/{other}", json={"duty": "测试职务"})
+        assert res.status_code == 403, res.text
+        res = await client.put(f"{_ROSTER}/{matched}", json={"duty": "测试职务"})
+        assert res.status_code == 200, res.text
+
+
+@pytest.mark.asyncio
+async def test_variety_restricted_archive_hides_roster_absent_people_not(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """档案里有、名单上没有的人没有品种信息，品种限定下恒可见（口径 2）。"""
+    own, granted = (_rand(n) for n in ("本部门", "限定部"))
+    db_session.add(Employee(
+        name="名单外", employee_number=f"RX{_rand()}", department=granted,
+        position="操作工", status="在职", hire_date=date(2020, 1, 1),
+    ))
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=granted, varieties=["达托一期"],
+    ))
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        employees = (await client.get(f"{_HR}/employees?page_size=200")).json()["data"]
+        assert any(e["name"] == "名单外" for e in employees)
+
+
+@pytest.mark.asyncio
+async def test_grant_without_varieties_keeps_old_behaviour(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """回归：没选品种限定的授权（存量形态）下，部门里所有人都照常可见。"""
+    own, granted = (_rand(n) for n in ("本部门", "授权部"))
+    other = await _add_roster_person(
+        db_session, name="万古乙", department=granted, variety="万古", with_archive=True,
+    )
+    db_session.add(HrUserDepartmentAccess(user_id=test_user.id, department=granted))
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        roster = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
+        assert other in {r["employee_number"] for r in roster}
+        employees = (await client.get(f"{_HR}/employees?page_size=200")).json()["data"]
+        assert other in {e["employee_number"] for e in employees}
+
+
+@pytest.mark.asyncio
+async def test_ledger_guard_rejects_hidden_variety_person(
+    db_session: AsyncSession, test_user: User,
+) -> None:
+    """台账写入守卫：品种限定下，不符品种的人 403；匹配的人放行；不在名单上的人
+    按守卫既有口径拒绝（无法确认记录归属，与品种无关）。"""
+    dept = _rand("限定部")
+    matched = await _add_roster_person(
+        db_session, name="达托甲", department=dept, variety="达托一期",
+    )
+    other = await _add_roster_person(
+        db_session, name="万古乙", department=dept, variety="万古",
+    )
+    scope = HrAccessContext(
+        user=test_user, data_scope="department", department=None,
+        employee_number=test_user.employee_no,
+        scoped_departments=frozenset({dept}),
+        scoped_varieties={dept: frozenset({"达托一期"})},
+    )
+    await _ensure_ledger_employee_in_scope(db_session, scope, matched)
+    from app.core.exceptions import ForbiddenException
+
+    with pytest.raises(ForbiddenException):
+        await _ensure_ledger_employee_in_scope(db_session, scope, other)
+    with pytest.raises(ForbiddenException):
+        await _ensure_ledger_employee_in_scope(db_session, scope, f"RX{_rand()}")
+
+
+@pytest.mark.asyncio
+async def test_person_visible_on_detached_scope(
+    db_session: AsyncSession, test_user: User,
+) -> None:
+    """行级单人判定：手工构造的上下文（无预计算可见集）也能按规则放行/拦下。"""
+    dept = _rand("限定部")
+    matched = await _add_roster_person(
+        db_session, name="达托甲", department=dept, variety="达托一期",
+    )
+    other = await _add_roster_person(
+        db_session, name="万古乙", department=dept, variety="万古",
+    )
+    restrictions = {dept: frozenset({"达托一期"})}
+    assert await person_visible(db_session, matched, frozenset({dept}), restrictions)
+    assert await person_visible(db_session, f"RX{_rand()}", frozenset({dept}), restrictions)
+    assert not await person_visible(db_session, other, frozenset({dept}), restrictions)

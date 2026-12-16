@@ -83,6 +83,8 @@ def run_pdf_pipeline(s: Settings, progress_cb=None) -> int:
     print(f"结构抽取：共 {estats.total_pages} 页（本次处理 {rng}）｜标题 {estats.headings}｜"
           f"正文段落 {estats.paragraphs}｜表格 {estats.tables}（单元格 {estats.cells}）｜"
           f"目录页跳过 {estats.toc_pages}｜行号剥离 {estats.line_numbers_stripped}｜图片 {estats.images}（原位嵌入）"
+          + (f"｜跨页表格拼接 {estats.cross_page_tables} 处｜补回单列表 {estats.boxes_recovered} 个"
+             if estats.cross_page_tables or estats.boxes_recovered else "")
           + (f"｜字体缺陷清洗 {estats.control_chars_replaced} 处（→ � 占位）" if estats.control_chars_replaced else ""))
     print(f"翻译单元：待翻译 {len(todo)} 个，方向不符跳过 {skipped_by_direction} 个")
     if progress_cb:
@@ -104,6 +106,10 @@ def run_pdf_pipeline(s: Settings, progress_cb=None) -> int:
             "表格单元格（非空）": estats.cells,
             "图片（不翻译，按原位置嵌入输出）": estats.images,
             "跨页断句合并": estats.cross_page_merges,
+            "跨页表格拼接": estats.cross_page_tables,
+            "接回的被页边切断的表格行": estats.split_rows_joined,
+            "补回的单列有框表": estats.boxes_recovered,
+            "跨列合并的单元格": estats.merged_cells,
             "待翻译单元": len(todo),
             f"方向不符跳过（{s.direction}）": skipped_by_direction,
         },

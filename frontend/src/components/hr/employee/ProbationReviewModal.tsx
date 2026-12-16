@@ -1,18 +1,26 @@
 'use client'
 
-// 转正评估发起弹窗（三级审批链）：直属上级 → 部门经理 → 分管领导，审批人由系统自动解析。
-// 从 EmployeeTable 拆出；syncMode 下仍开放——发送评估卡片不改写本地档案。
+// 转正发起通知弹窗：转正申请由员工本人在飞书审批里发起，
+// HR 从这里推送提醒卡片给待转正员工（含发起入口说明）。
+// 从名册拆出；syncMode 下仍开放——推送通知不改写本地档案。
+// 转正申请与审批都在飞书里办：平台不跟踪审批进度，也不在办结后改员工状态。
 
 import { useState } from 'react'
 import { App, Modal } from 'antd'
-import { createProbationReview } from '@/actions/hr'
-import { Employee } from '@/types/hr'
+import { notifyProbationStart } from '@/actions/hr'
+import type { Employee } from '@/types/hr'
+import styles from './employee.module.css'
 
 interface ProbationReviewModalProps {
   open: boolean
   employee: Employee | null
   onClose: () => void
 }
+
+const STEPS = [
+  '在飞书工作台进入「审批 → 发起申请」，搜索「试用期员工转正申请」，填写个人总结（表单自动带出姓名、部门、职务、安全考试情况）。',
+  '依次经直接上级、分管领导、部门经理、HR、部门总监审批。',
+]
 
 export default function ProbationReviewModal({ open, employee, onClose }: ProbationReviewModalProps) {
   const { message } = App.useApp()
@@ -22,29 +30,46 @@ export default function ProbationReviewModal({ open, employee, onClose }: Probat
     if (!employee) return
     setSending(true)
     try {
-      const r = await createProbationReview(employee.id)
-      message.success(r.message || '评估卡片已发送给直属上级')
+      const r = await notifyProbationStart(employee.id)
+      message.success(r.message || '已推送转正发起通知')
       onClose()
-    } catch (e) { message.error(e instanceof Error ? e.message : '发起失败') }
-    finally { setSending(false) }
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '推送失败')
+    } finally {
+      setSending(false)
+    }
   }
 
   return (
-    <Modal title={`发起转正评估 — ${employee?.name || ''}`} open={open}
+    <Modal
+      title="通知发起转正"
+      open={open}
       onCancel={onClose}
-      onOk={handleSend} okText="发送评估卡片" confirmLoading={sending}>
+      onOk={handleSend}
+      okText="推送通知"
+      cancelText="取消"
+      confirmLoading={sending}
+      width={520}
+    >
       {employee && (
-        <div className="text-xs text-gray-500 mb-3">
-          {employee.department} · {employee.position} ｜ 入职 {employee.hire_date?.slice(0, 10)}
-          {employee.computed_probation_end && ` ｜ 转正到期 ${employee.computed_probation_end.slice(0, 10)}`}
-          {employee.is_key_position ? ' ｜ 重点岗位（须有安全考试合格记录）' : ''}
-        </div>
+        <p className="mt-0 text-[14px] text-[var(--color-slate)]">
+          将给 <b className="text-[var(--color-ink)]">{employee.name}</b>（{employee.department}
+          {employee.position ? ` / ${employee.position}` : ''}）飞书私发一张「请发起转正申请」的提醒卡片。
+          {employee.computed_probation_end && <>转正到期日 {employee.computed_probation_end.slice(0, 10)}。</>}
+          {employee.is_key_position && '这是重点岗位，须先有安全考试合格记录。'}
+        </p>
       )}
-      <div className="rounded-md border border-[var(--color-hairline)] p-3 text-xs text-gray-600 space-y-1">
-        <div>① 直属上级评估：{employee?.direct_manager_name || <span className="text-red-500">档案未登记直属上级，请先补录</span>}</div>
-        <div>② 部门经理审批、③ 分管领导审批：按部门管理中配置的负责人/分管领导自动解析</div>
-        <div className="text-gray-400">三级全部同意后自动转正生效（写源表「员工性质=正式」）。</div>
-      </div>
+      <ol className={styles.steps}>
+        {STEPS.map((text, i) => (
+          <li key={text} className={styles.step}>
+            <span className={styles.stepNo} aria-hidden="true">{i + 1}</span>
+            <span>{text}</span>
+          </li>
+        ))}
+      </ol>
+      <p className={`${styles.callout} mt-4 mb-0`}>
+        审批在飞书里办；办结后请到多维表格的员工信息表更新「员工性质」，系统每日同步后员工状态随之更新。
+      </p>
     </Modal>
   )
 }

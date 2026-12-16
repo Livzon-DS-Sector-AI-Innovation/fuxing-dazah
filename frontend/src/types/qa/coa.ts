@@ -592,3 +592,98 @@ export interface CoaVerifyResult {
   /** 系统写入的位置里，文件中找不到的处数 */
   unresolved: number
 }
+
+// ─────────────────────── 校验报告（扫描件对照客户标准） ───────────────────────
+
+/**
+ * 校验总览：
+ * passed=没有问题；issues=有确定的问题；review=没有确定问题但有要人工核对的；
+ * unmatched=没对上客户标准（等人选）；failed=没校验成（文件读不了、识别失败等）。
+ */
+export type CoaScanVerifyStatus = 'passed' | 'issues' | 'review' | 'unmatched' | 'failed'
+
+/** 一格的判定：pass / fail / review；检测项目另有 missing=标准有 COA 没有、
+ *  unaligned=名称对不上未能自动对应、extra=COA 有标准没有（仅告知）。 */
+export type CoaScanCheckStatus = 'pass' | 'fail' | 'review' | 'missing' | 'unaligned' | 'extra'
+
+export type CoaScanSeverity = 'fail' | 'review' | 'info'
+
+export type CoaScanSection = 'report' | 'batch' | 'result' | 'conclusion' | 'signature'
+
+export interface CoaScanFinding {
+  severity: CoaScanSeverity
+  section: CoaScanSection
+  message: string
+}
+
+export interface CoaScanFieldCheck {
+  key: string
+  label: string
+  /** COA 上识别到的值 */
+  value: string
+  status: CoaScanCheckStatus
+  message: string | null
+}
+
+export interface CoaScanItemCheck {
+  /** 标准项目 id；标准外项目为 null */
+  item_id: string | null
+  name: string
+  spec_text: string | null
+  unit: string | null
+  /** COA 上识别到的结果（补回单位后的显示文字） */
+  recognized: string | null
+  status: CoaScanCheckStatus
+  message: string | null
+  /** 对齐置信度：exact=中英一致；name=中文名一致；english=英文名一致；loose=去序号前缀后中文名一致 */
+  confidence: 'exact' | 'name' | 'english' | 'loose' | null
+}
+
+/** 签字栏里的一格（多模态看图结果）：status=有没有笔迹；content_type=写的内容像什么 */
+export interface CoaScanSignCell {
+  status: 'filled' | 'blank' | 'unclear'
+  content_type: 'name' | 'date' | 'other' | 'none'
+  text: string
+}
+
+export interface CoaScanSignRow {
+  role: string
+  signature: CoaScanSignCell
+  date: CoaScanSignCell
+  status: CoaScanCheckStatus
+  message: string | null
+}
+
+/** 客户标准 + 所属产品（未匹配时的候选清单用） */
+export type CoaScanStandardOption = CoaStandard & {
+  product_code?: string | null
+  product_name?: string | null
+}
+
+export interface CoaScanVerifyResult {
+  filename: string
+  status: CoaScanVerifyStatus
+  /** status=failed 时的原因 */
+  error: string | null
+  page_count: number
+  /** OCR 没识别完整、改由多模态整页转写的页（1 起）：这些页的数字要逐项核对 */
+  fallback_pages: number[]
+  report: {
+    report_no: string | null
+    serial_no: string | null
+    batch_no: string | null
+    product: string | null
+  } | null
+  /** 自动匹配到或指定的客户标准 */
+  standard: CoaScanStandardOption | null
+  /** status=unmatched 时的候选 */
+  standard_candidates: CoaScanStandardOption[]
+  fields: CoaScanFieldCheck[]
+  items: CoaScanItemCheck[]
+  conclusion: { text: string | null; status: CoaScanCheckStatus; message: string | null } | null
+  /** found=false：没能识别出签字栏（看图失败或确实没有），rows 为空 */
+  signature: { page: number | null; found: boolean; rows: CoaScanSignRow[] } | null
+  findings: CoaScanFinding[]
+  counts: { fail: number; review: number; info: number }
+  elapsed_ms: number
+}

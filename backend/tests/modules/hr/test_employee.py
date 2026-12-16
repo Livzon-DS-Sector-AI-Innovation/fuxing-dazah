@@ -14,42 +14,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import DuplicateException, NotFoundException
 from app.main import app
-from app.modules.hr.deps import HrAccessContext, get_hr_scope
-from app.modules.hr.models import Employee, TransferRecord
+from app.modules.hr.deps import get_hr_scope
+from app.modules.hr.models import Employee, TrainingRosterProfile, TransferRecord
 from app.modules.hr.schemas import EmployeeCreate, EmployeeUpdate
 from app.modules.hr.service import EmployeeService
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
-
-# ── 辅助函数 ──
-
-async def _make_employee(
-    db: AsyncSession,
-    *,
-    employee_number: str | None = None,
-    name: str = "测试员工",
-    department: str = "测试部",
-    position: str = "工程师",
-    hire_date: date | None = None,
-) -> object:
-    """经 service 创建一个员工并返回。"""
-    svc = EmployeeService(db)
-    data = EmployeeCreate(
-        employee_number=employee_number or _rand("EMP"),
-        name=name,
-        department=department,
-        position=position,
-        hire_date=hire_date or date.today(),
-    )
-    return await svc.create_employee(data)
-
+from tests.modules.hr.support import make_employee as _make_employee
+from tests.modules.hr.support import scoped_override
 
 # ═══════════════════════════════════════════════════════════════
 # 创建
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_create_employee(db_session: AsyncSession):
+async def test_create_employee(db_session: AsyncSession) -> None:
     """正常创建员工，自动分配在职状态。"""
     emp = await _make_employee(db_session, name="张三")
     assert emp.id is not None
@@ -58,7 +37,7 @@ async def test_create_employee(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_create_employee_duplicate_number_raises(db_session: AsyncSession):
+async def test_create_employee_duplicate_number_raises(db_session: AsyncSession) -> None:
     """相同工号重复创建应抛 DuplicateException。"""
     number = _rand("DUP")
     await _make_employee(db_session, employee_number=number)
@@ -67,7 +46,23 @@ async def test_create_employee_duplicate_number_raises(db_session: AsyncSession)
 
 
 @pytest.mark.asyncio
-async def test_create_employee_auto_department(db_session: AsyncSession):
+async def test_create_employee_rejects_soft_deleted_number(db_session: AsyncSession) -> None:
+    """工号查重含软删行：员工被删除（软删）后，同工号不允许重建。
+
+    历史工号承载着台账/培训记录的关联口径，复用会造成数据串档；
+    服务端必须连软删行一起查重，阻断「先删再用」绕过。"""
+    number = _rand("SOFTDEL")
+    emp = await _make_employee(db_session, employee_number=number)
+
+    svc = EmployeeService(db_session)
+    await svc.delete_employee(emp.id)
+
+    with pytest.raises(DuplicateException):
+        await _make_employee(db_session, employee_number=number)
+
+
+@pytest.mark.asyncio
+async def test_create_employee_auto_department(db_session: AsyncSession) -> None:
     """未指定部门时自动设为'未分类'。"""
     svc = EmployeeService(db_session)
     data = EmployeeCreate(
@@ -86,7 +81,7 @@ async def test_create_employee_auto_department(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_get_employee(db_session: AsyncSession):
+async def test_get_employee(db_session: AsyncSession) -> None:
     """按 ID 查询员工。"""
     emp = await _make_employee(db_session)
     svc = EmployeeService(db_session)
@@ -96,16 +91,17 @@ async def test_get_employee(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_get_employee_by_number(db_session: AsyncSession):
+async def test_get_employee_by_number(db_session: AsyncSession) -> None:
     """按工号查询员工。"""
-    emp = await _make_employee(db_session, employee_number="EMP001")
+    number = _rand("EMP")
+    emp = await _make_employee(db_session, employee_number=number)
     svc = EmployeeService(db_session)
-    found = await svc.get_employee_by_number("EMP001")
+    found = await svc.get_employee_by_number(number)
     assert found.name == emp.name
 
 
 @pytest.mark.asyncio
-async def test_get_employee_not_found_raises(db_session: AsyncSession):
+async def test_get_employee_not_found_raises(db_session: AsyncSession) -> None:
     """查询不存在的员工应抛 NotFoundException。"""
     import uuid
     svc = EmployeeService(db_session)
@@ -118,7 +114,7 @@ async def test_get_employee_not_found_raises(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_update_employee(db_session: AsyncSession):
+async def test_update_employee(db_session: AsyncSession) -> None:
     """更新员工信息：身份标识字段（工号/姓名/性别/身份证号）不可改，其余照常。"""
     emp = await _make_employee(db_session, name="原名")
     svc = EmployeeService(db_session)
@@ -131,7 +127,7 @@ async def test_update_employee(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_update_nonexistent_employee_raises(db_session: AsyncSession):
+async def test_update_nonexistent_employee_raises(db_session: AsyncSession) -> None:
     """更新不存在的员工应抛 NotFoundException。"""
     import uuid
     svc = EmployeeService(db_session)
@@ -144,7 +140,7 @@ async def test_update_nonexistent_employee_raises(db_session: AsyncSession):
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_create_employee_auto_creates_onboarding_record(db_session: AsyncSession):
+async def test_create_employee_auto_creates_onboarding_record(db_session: AsyncSession) -> None:
     """创建员工时自动生成入职台账记录，且 is_employed='是'。"""
     from app.modules.hr.models import OnboardingRecord
     emp = await _make_employee(db_session, name="副作用测试员")
@@ -164,7 +160,7 @@ async def test_create_employee_auto_creates_onboarding_record(db_session: AsyncS
 
 
 @pytest.mark.asyncio
-async def test_create_employee_auto_creates_training_ledger_page(db_session: AsyncSession):
+async def test_create_employee_auto_creates_training_ledger_page(db_session: AsyncSession) -> None:
     """创建员工时自动创建培训台账专属页面（TrainingLedgerPage）。"""
     from app.modules.hr.models import TrainingLedgerPage
     emp = await _make_employee(db_session, name="台账页面测试员")
@@ -181,7 +177,7 @@ async def test_create_employee_auto_creates_training_ledger_page(db_session: Asy
 
 
 @pytest.mark.asyncio
-async def test_create_employee_syncs_position_training(db_session: AsyncSession):
+async def test_create_employee_syncs_position_training(db_session: AsyncSession) -> None:
     """创建员工时，根据岗位培训内容自动创建培训台账记录。"""
     from app.modules.hr.models import PositionTraining, TrainingLedger
 
@@ -219,12 +215,12 @@ async def test_create_employee_syncs_position_training(db_session: AsyncSession)
 
 
 @pytest.mark.asyncio
-async def test_create_employee_no_duplicate_training_sync(db_session: AsyncSession):
+async def test_create_employee_no_duplicate_training_sync(db_session: AsyncSession) -> None:
     """已存在培训台账页面时，不重复创建。"""
     from app.modules.hr.models import TrainingLedgerPage
 
     emp_no = _rand("NODUP")
-    emp = await _make_employee(db_session, employee_number=emp_no, name="不重复测试")
+    await _make_employee(db_session, employee_number=emp_no, name="不重复测试")
 
     # 查询确认只创建了一条页面记录
     result = await db_session.execute(
@@ -242,17 +238,30 @@ async def test_create_employee_no_duplicate_training_sync(db_session: AsyncSessi
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_get_employees(client):
-    """GET /api/v1/hr/employees 返回 200 和分页结构。"""
-    resp = await client.get("/api/v1/hr/employees")
+async def test_api_get_employees(client: AsyncClient) -> None:
+    """GET /api/v1/hr/employees 返回 200 和分页结构：按唯一工号过滤能命中刚创建的员工，
+    meta.total 与实际条数一致。"""
+    number = _rand("LIST")
+    resp = await client.post("/api/v1/hr/employees", json={
+        "employee_number": number,
+        "name": "列表测试员",
+        "department": "列表部",
+        "position": "测试",
+        "hire_date": str(date.today()),
+    })
+    assert resp.status_code == 201, resp.text
+
+    resp = await client.get("/api/v1/hr/employees", params={"keyword": number})
     assert resp.status_code == 200
     body = resp.json()
-    assert "data" in body
-    assert body.get("meta", {}).get("total", 0) >= 0
+    assert body["meta"]["total"] == 1
+    assert len(body["data"]) == 1
+    assert body["data"][0]["employee_number"] == number
+    assert body["data"][0]["name"] == "列表测试员"
 
 
 @pytest.mark.asyncio
-async def test_api_create_and_get_employee(client):
+async def test_api_create_and_get_employee(client: AsyncClient) -> None:
     """POST 创建 → GET 详情 完整链路。"""
     number = _rand("API")
     resp = await client.post("/api/v1/hr/employees", json={
@@ -271,7 +280,7 @@ async def test_api_create_and_get_employee(client):
 
 
 @pytest.mark.asyncio
-async def test_api_duplicate_employee_number_returns_409(client):
+async def test_api_duplicate_employee_number_returns_409(client: AsyncClient) -> None:
     """同工号创建两次，第二次返回 409。"""
     number = _rand("CONFLICT")
     payload = {
@@ -287,7 +296,7 @@ async def test_api_duplicate_employee_number_returns_409(client):
 
 
 @pytest.mark.asyncio
-async def test_api_delete_employee(client):
+async def test_api_delete_employee(client: AsyncClient) -> None:
     """删除员工后 GET 返回 404。"""
     number = _rand("DEL")
     resp = await client.post("/api/v1/hr/employees", json={
@@ -305,7 +314,7 @@ async def test_api_delete_employee(client):
 
 
 @pytest.mark.asyncio
-async def test_api_get_employee_by_number(client):
+async def test_api_get_employee_by_number(client: AsyncClient) -> None:
     """GET /api/v1/hr/employees/by-number/{employee_number} 返回员工信息。"""
     number = _rand("BYNUM")
     resp = await client.post("/api/v1/hr/employees", json={
@@ -323,7 +332,7 @@ async def test_api_get_employee_by_number(client):
 
 
 @pytest.mark.asyncio
-async def test_api_get_training_candidates(client):
+async def test_api_get_training_candidates(client: AsyncClient) -> None:
     """GET /api/v1/hr/employees/training-candidates 返回在职入职员工列表。"""
     number = _rand("CAND")
     # 先创建在职员工（会自动生成入职台账且 is_employed='是'）
@@ -351,8 +360,13 @@ async def _add_synced_employee(
     department: str = "入职培训测试部",
     hire_date: date | None = None,
     status: str = "在职",
+    roster_department: str | None = None,
 ) -> Employee:
-    """模拟飞书同步的员工：只有员工档案行，没有入职台账行。"""
+    """模拟飞书同步的员工：员工档案行 + 培训人员名单行，没有入职台账行。
+
+    同步是两边一起落的；roster_department 可让名单上的体现部门与档案不同
+    （真实数据里新旧组织架构并存，几百人两边不一致）。
+    """
     emp = Employee(
         employee_number=_rand("SYNC"),
         name=name,
@@ -362,6 +376,14 @@ async def _add_synced_employee(
         status=status,
     )
     db.add(emp)
+    db.add(TrainingRosterProfile(
+        employee_number=emp.employee_number,
+        name=name,
+        department=roster_department or department,
+        position="操作工",
+        hire_date=hire_date or date.today(),
+        status=status,
+    ))
     await db.flush()
     return emp
 
@@ -571,16 +593,9 @@ async def test_training_candidates_restricted_to_scoped_departments(
         db_session, name=_rand("外部员工"), department=dept_b,
     )
 
-    async def _scoped() -> HrAccessContext:
-        return HrAccessContext(
-            user=test_user,
-            data_scope="department",
-            department=dept_a,
-            employee_number=test_user.employee_no,
-            scoped_departments=frozenset({dept_a}),
-        )
-
-    app.dependency_overrides[get_hr_scope] = _scoped
+    app.dependency_overrides[get_hr_scope] = scoped_override(
+        test_user, frozenset({dept_a}),
+    )
     try:
         resp = await client.get("/api/v1/hr/employees/training-candidates")
     finally:
@@ -591,20 +606,59 @@ async def test_training_candidates_restricted_to_scoped_departments(
     assert emp_b.employee_number not in numbers
 
 
+@pytest.mark.asyncio
+async def test_training_candidates_take_department_from_roster(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """入职培训候选的数据源是培训人员名单：部门写名单上的体现部门，不是员工档案的部门；
+    只在员工档案里、不在名单里的人不出现。"""
+    archive_dept, roster_dept = _rand("档案部"), _rand("名单部")
+    name = _rand("两部门不同")
+    emp = await _add_synced_employee(
+        db_session, name=name, department=archive_dept, roster_department=roster_dept,
+    )
+    archive_only_name = _rand("只在档案")
+    db_session.add(Employee(
+        employee_number=_rand("ARCH"), name=archive_only_name, department=archive_dept,
+        position="操作工", hire_date=date.today(), status="在职",
+    ))
+    await db_session.flush()
+
+    found = await _get_candidates(client, keyword=name)
+    assert found[name]["department"] == roster_dept
+    # 员工档案主键仍带出：旧入口按它导出岗前培训计划
+    assert found[name]["employee_id"] == str(emp.id)
+    assert archive_only_name not in await _get_candidates(client, keyword=archive_only_name)
+
+
 # ═══════════════════════════════════════════════════════════════
 # 职位 & 岗位培训 API
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_get_positions(client):
-    """GET /api/v1/hr/positions 返回 200 和职位列表。"""
-    resp = await client.get("/api/v1/hr/positions")
+async def test_api_get_positions(client: AsyncClient) -> None:
+    """GET /api/v1/hr/positions 返回 200 和职位列表：按部门过滤能看到刚创建的职位，
+    且条目带编制人数与培训大类字段。"""
+    dept = _rand("POSLIST")
+    resp = await client.post("/api/v1/hr/positions", json={
+        "department": dept,
+        "name": "列表职位",
+        "headcount": 3,
+    })
+    assert resp.status_code == 201, resp.text
+
+    resp = await client.get("/api/v1/hr/positions", params={"department": dept})
     assert resp.status_code == 200
-    assert "data" in resp.json()
+    rows = resp.json()["data"]
+    assert len(rows) == 1
+    assert rows[0]["name"] == "列表职位"
+    assert rows[0]["department"] == dept
+    assert rows[0]["headcount"] == 3
+    assert "categories" in rows[0]
 
 
 @pytest.mark.asyncio
-async def test_api_create_position(client):
+async def test_api_create_position(client: AsyncClient) -> None:
     """POST /api/v1/hr/positions 创建职位并返回 201。"""
     dept = _rand("POSDEPT")
     resp = await client.post("/api/v1/hr/positions", json={
@@ -616,7 +670,22 @@ async def test_api_create_position(client):
 
 
 @pytest.mark.asyncio
-async def test_api_get_positions_by_department(client):
+async def test_api_create_position_rejects_duplicate(client: AsyncClient) -> None:
+    """服务端唯一性：同部门同名活跃职位重复创建 → 409（客户端校验基于过期列表，服务端兜底）。"""
+    dept = _rand("POSDUP")
+    payload = {"department": dept, "name": "重复岗位"}
+    assert (await client.post("/api/v1/hr/positions", json=payload)).status_code == 201
+    dup = await client.post("/api/v1/hr/positions", json=payload)
+    assert dup.status_code == 409
+
+    # 删除后重新创建不受影响（软删除行不占用活跃唯一性）
+    del_resp = await client.delete(f"/api/v1/hr/positions/by-name/{payload['name']}", params={"department": dept})
+    assert del_resp.status_code == 200
+    assert (await client.post("/api/v1/hr/positions", json=payload)).status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_api_get_positions_by_department(client: AsyncClient) -> None:
     """GET /api/v1/hr/positions?department=xxx 按部门过滤。"""
     dept = _rand("FILTERPOS")
     await client.post("/api/v1/hr/positions", json={
@@ -632,7 +701,7 @@ async def test_api_get_positions_by_department(client):
 
 
 @pytest.mark.asyncio
-async def test_api_get_position_departments(client):
+async def test_api_get_position_departments(client: AsyncClient) -> None:
     """GET /api/v1/hr/positions/departments 返回部门列表。"""
     dept = _rand("POSDEPTLIST")
     await client.post("/api/v1/hr/positions", json={
@@ -647,11 +716,25 @@ async def test_api_get_position_departments(client):
 
 
 @pytest.mark.asyncio
-async def test_api_get_position_trainings(client):
-    """GET /api/v1/hr/position-trainings 返回 200。"""
-    resp = await client.get("/api/v1/hr/position-trainings")
+async def test_api_get_position_trainings(db_session: AsyncSession, client: AsyncClient) -> None:
+    """GET /api/v1/hr/position-trainings 返回 200：按部门筛选能看到落库的岗位培训配置，
+    携带岗位名/部门/培训大类。"""
+    from app.modules.hr.models import PositionTraining
+
+    dept = _rand("PTLIST")
+    db_session.add(PositionTraining(
+        department=dept, position_name="配置岗", training_category="安全管理",
+        file_name="受限空间作业安全操作规程",
+    ))
+    await db_session.flush()
+
+    resp = await client.get("/api/v1/hr/position-trainings", params={"department": dept})
     assert resp.status_code == 200
-    assert "data" in resp.json()
+    rows = resp.json()["data"]
+    assert len(rows) == 1
+    assert rows[0]["position_name"] == "配置岗"
+    assert rows[0]["department"] == dept
+    assert rows[0]["training_category"] == "安全管理"
 
 
 @pytest.mark.asyncio
@@ -723,7 +806,7 @@ async def test_training_positions_by_department_empty_and_required(
 # ═══════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_api_list_employees_field_filters(client):
+async def test_api_list_employees_field_filters(client: AsyncClient) -> None:
     """字段级筛选：下拉精确匹配 + 入职日期范围 + 年龄区间。"""
     number = _rand("FLT")
     resp = await client.post("/api/v1/hr/employees", json={
@@ -780,7 +863,7 @@ async def test_api_list_employees_field_filters(client):
 
 
 @pytest.mark.asyncio
-async def test_api_employee_filter_options(client):
+async def test_api_employee_filter_options(client: AsyncClient) -> None:
     """filter-options 聚合现有取值：新员工的字段值出现在对应选项中。"""
     resp = await client.post("/api/v1/hr/employees", json={
         "employee_number": _rand("OPT"),

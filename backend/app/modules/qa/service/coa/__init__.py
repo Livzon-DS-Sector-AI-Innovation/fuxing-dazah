@@ -7,7 +7,9 @@ copy（复制到其它模板：同批号登记到另一模板，记每格来源�
 report_log（出具登记操作日志：逐格前后快照）/ template_address（模板编址与
 写入）/ template_bind（AI 标注+确定性校验+人工确认）/ template_render（按
 标注回填登记数据）/ template_pdf（回填结果转 PDF 供快速打印，带缓存）/
-render_archive（生成留档与验证）。
+render_archive（生成留档与验证）/ spec_limit（结果越界判定，口径同前端）/
+scan_parse（扫描件识别：OCR + 多模态看签字栏）/ scan_rules（扫描件校验规则）/
+scan_verify（校验报告：扫描件对照客户标准，不落库）。
 对外整包 re-export——api 层以 ``service.coa.X`` 调用。
 """
 
@@ -45,6 +47,7 @@ from app.modules.qa.service.coa.render_archive import (
     read_render_file,
     verify_docx,
 )
+from app.modules.qa.service.coa.scan_verify import verify_scans
 from app.modules.qa.service.coa.search import search_reports
 from app.modules.qa.service.coa.standards import (
     create_product,
@@ -106,6 +109,7 @@ __all__ = [
     "search_reports",
     "update_report",
     "verify_docx",
+    "verify_scans",
     "create_product",
     "create_standard",
     "delete_standard",

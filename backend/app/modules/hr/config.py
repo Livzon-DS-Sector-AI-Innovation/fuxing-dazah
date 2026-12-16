@@ -16,6 +16,10 @@ _settings = get_settings()
 HR_AI_API_KEY: str = _settings.HR_AI_API_KEY
 HR_AI_MODEL: str = _settings.HR_AI_MODEL or "deepseek-chat"
 
+# 劳动合同扫描件识别走的 DeepSeek 接口地址（OCR 工具与对话补全都在 /v1 下）。
+# DeepSeek 为国内服务，调用时不读 HTTP(S)_PROXY：开发机本地代理没开时识别会整体失败。
+HR_AI_BASE_URL: str = "https://api.deepseek.com/v1"
+
 # 人事问答系统提示词（固定行为，非环境差异；调整提示词直接改这里）
 HR_AI_SYSTEM_PROMPT: str = (
     "你是「小H」，原料药工厂人事管理助手。"

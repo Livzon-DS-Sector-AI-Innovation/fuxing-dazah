@@ -1,20 +1,19 @@
-'use client'
+import { PageHeading } from '@/components/shared/PageHeading'
+import { PageGuideButton } from '@/components/quality/shared/PageGuideButton'
+import TemplatesManager from '@/components/quality/templates/TemplatesManager'
 
-import { Typography } from 'antd'
-import { TemplatesManager } from '@/components/quality'
-
-const { Title, Paragraph } = Typography
+// 保持按请求渲染：页面里有按当前日期渲染的内容，构建期静态化会与浏览器水合结果不一致
+export const dynamic = 'force-dynamic'
 
 export default function TemplatesPage() {
   return (
-    <div className="space-y-4">
-      <div>
-        <Title level={3}>报告模板</Title>
-        <Paragraph type="secondary">
-          上传并管理 COA 报告模板（.docx）。建议按产品建文件夹、模板文件名与 SOP 号码保持一致（如 3205.docx），生成 COA 时按绑定模板自动填充。
-        </Paragraph>
-      </div>
+    <>
+      <PageHeading
+        title="报告模板"
+        subtitle="上传并管理 COA 报告模板（.docx），生成 COA 时按绑定的模板自动填充。"
+        actions={<PageGuideButton />}
+      />
       <TemplatesManager />
-    </div>
+    </>
   )
 }

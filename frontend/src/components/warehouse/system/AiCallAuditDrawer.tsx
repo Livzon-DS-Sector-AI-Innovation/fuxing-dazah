@@ -180,7 +180,7 @@ export default function AiCallAuditDrawer({ open, detail, loading, onClose }: Ai
               type="error"
               showIcon
               style={{ marginTop: 16 }}
-              message="调用失败"
+              title="调用失败"
               description={<span style={{ whiteSpace: 'pre-wrap' }}>{detail.error}</span>}
             />
           ) : null}

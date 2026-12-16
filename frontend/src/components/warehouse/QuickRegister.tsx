@@ -238,11 +238,11 @@ export function QuickRegister() {
         ]}
       />
 
-      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
+      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 12 }} />}
 
       {done ? (
         <Card>
-          <Alert type="success" showIcon message={done} style={{ marginBottom: 12 }} />
+          <Alert type="success" showIcon title={done} style={{ marginBottom: 12 }} />
           <Button type="primary" onClick={() => setDone(null)}>
             再登记一张
           </Button>
@@ -307,7 +307,7 @@ export function QuickRegister() {
               type={warningMessages.length > 0 ? 'warning' : 'success'}
               showIcon
               style={{ marginBottom: 16 }}
-              message={warningMessages.length > 0 ? '识别结果存在以下疑点，请在右侧表单中核对修正' : '识别结果已对齐产品名录'}
+              title={warningMessages.length > 0 ? '识别结果存在以下疑点，请在右侧表单中核对修正' : '识别结果已对齐产品名录'}
               description={
                 <>
                   {matchCn && (

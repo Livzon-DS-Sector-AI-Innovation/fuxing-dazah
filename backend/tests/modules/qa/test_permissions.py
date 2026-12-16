@@ -18,7 +18,7 @@ def test_qa_permission_codes_follow_three_segment_convention() -> None:
 
 
 def test_qa_permission_count_is_stable() -> None:
-    assert len(PERMISSIONS) == 27
+    assert len(PERMISSIONS) == 28
 
 
 def test_deps_permission_codes_are_declared() -> None:

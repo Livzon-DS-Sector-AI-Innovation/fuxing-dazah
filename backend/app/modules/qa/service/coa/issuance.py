@@ -443,6 +443,11 @@ async def create_report(
     standard = await get_standard_or_404(db, uuid.UUID(payload.standard_id))
     if standard.product_id != product.id:
         raise AppException(status_code=400, message="标准不属于该产品")
+    # 流水号只有手工登记可以不填：导入的是已完成的 COA，纸面上必然印着流水号
+    if payload.raw_extract and not (payload.serial_no or "").strip():
+        raise AppException(
+            status_code=400, message="导入登记必须填写流水号（已完成的 COA 上必然有流水号）"
+        )
     await _validate_report_unique(
         db,
         product_id=product.id,

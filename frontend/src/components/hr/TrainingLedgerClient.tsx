@@ -27,20 +27,20 @@ import {
   SaveOutlined,
   EditOutlined,
   ExportOutlined,
-  SearchOutlined,
   ReloadOutlined,
   ImportOutlined,
 } from '@ant-design/icons'
-import { downloadBase64File } from '@/lib/hr'
+import { downloadBase64File, sortTrainingDepartments } from '@/lib/hr'
 import Link from 'next/link'
 import dayjs from 'dayjs'
-import { Employee, TrainingLedgerRecord } from '@/types/hr'
+import { TrainingLedgerRecord } from '@/types/hr'
 import {
-  fetchEmployeeByNumberAction,
+  fetchTrainingLedgerPerson,
   fetchTrainingRoster,
   fetchTrainingLedgers,
   fetchTrainingLedgersAdmin,
   batchUpdateScores,
+  batchDeleteTrainingLedgers,
   fetchTrainingLedgerStats,
   fetchLedgerDepartments,
   fetchLedgerSubjects,
@@ -82,6 +82,9 @@ interface StatsData {
   avg_score: number | null
 }
 
+// 台账表头的人员信息：与导出的 Excel 同一份后端数据，取自培训人员名单
+type LedgerPerson = Awaited<ReturnType<typeof fetchTrainingLedgerPerson>>['data']
+
 const METHOD_OPTIONS = ['面授', '函授', '远程教育', '自学', '其他']
 
 // 台账来源类型 → 展示文案（表里没有的类型一律显示「手动」）
@@ -90,6 +93,9 @@ const SOURCE_TYPE_LABELS: Record<string, string> = {
   qa_assessment: '问答考核',
   prejob: '入职培训',
   prejob_export: '入职培训',
+  factory_l1: '厂级培训',
+  factory_l2: '厂级培训',
+  sop_training: 'SOP培训',
 }
 
 export default function TrainingLedgerClient({
@@ -108,7 +114,7 @@ export default function TrainingLedgerClient({
   }
 
   // ─── Employee mode state ───
-  const [employee, setEmployee] = useState<Employee | null>(null)
+  const [person, setPerson] = useState<LedgerPerson | null>(null)
   const [records, setRecords] = useState<TrainingLedgerRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [dateFrom, setDateFrom] = useState<string | null>(null)
@@ -116,7 +122,6 @@ export default function TrainingLedgerClient({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editForm, setEditForm] = useState<Partial<TrainingLedgerRecord>>({})
   const [saving, setSaving] = useState(false)
-  const [searchEmpNo, setSearchEmpNo] = useState(employeeNumber || '')
   const [searching, setSearching] = useState(false)
   const [searchOptions, setSearchOptions] = useState<{ value: string; label: string }[]>([])
 
@@ -135,6 +140,8 @@ export default function TrainingLedgerClient({
   const [adminEditMap, setAdminEditMap] = useState<Record<string, string>>({})
   const [adminDirtyIds, setAdminDirtyIds] = useState<Set<string>>(new Set())
   const [adminSaving, setAdminSaving] = useState(false)
+  const [adminSelectedIds, setAdminSelectedIds] = useState<string[]>([])
+  const [adminDeleting, setAdminDeleting] = useState(false)
   const [evalExporting, setEvalExporting] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
 
@@ -166,9 +173,10 @@ export default function TrainingLedgerClient({
     setLoading(true)
     try {
       if (employeeNumber) {
-        const empRes = await fetchEmployeeByNumberAction(employeeNumber)
+        // 表头读培训人员名单（与导出同一份）；不在名单时走下面的报错，台账记录不展示
+        const personRes = await fetchTrainingLedgerPerson(employeeNumber)
         if (seq !== ledgerReqSeq.current) return
-        setEmployee(empRes.data)
+        setPerson(personRes.data)
       }
       if (!employeeNumber) {
         setRecords([])
@@ -227,7 +235,8 @@ export default function TrainingLedgerClient({
     } catch {
       try {
         const res = await fetchDepartmentsAction({ page_size: 200 })
-        setDepartments((res.data || []).map((d: any) => d.name))
+        // 接口没取到时退回部门表，顺序仍按培训系统的部门顺序
+        setDepartments(sortTrainingDepartments((res.data || []).map((d: any) => d.name)))
       } catch { /* ignore */ }
     }
   }
@@ -239,7 +248,10 @@ export default function TrainingLedgerClient({
     } catch { /* ignore */ }
   }
 
+  // 管理端请求序号：连点筛选/翻页时慢响应晚归要丢弃，防止旧筛选的数据盖到新筛选下
+  const adminSeqRef = useRef(0)
   const loadAdminData = async () => {
+    const seq = ++adminSeqRef.current
     setAdminLoading(true)
     try {
       const res = await fetchTrainingLedgersAdmin({
@@ -250,18 +262,20 @@ export default function TrainingLedgerClient({
         page: adminPage,
         page_size: adminPageSize,
       })
+      if (seq !== adminSeqRef.current) return
       setAdminRecords(res.data || [])
       setAdminTotal(res.meta?.total || 0)
       setAdminEditMap({})
       setAdminDirtyIds(new Set())
     } catch (err: any) {
-      message.error(err.message || '加载失败')
+      if (seq === adminSeqRef.current) message.error(err.message || '加载失败')
     } finally {
-      setAdminLoading(false)
+      if (seq === adminSeqRef.current) setAdminLoading(false)
     }
   }
 
   const loadAdminStats = async () => {
+    const seq = adminSeqRef.current
     try {
       const res = await fetchTrainingLedgerStats({
         department: filterDept,
@@ -269,6 +283,7 @@ export default function TrainingLedgerClient({
         date_from: adminDateRange ? adminDateRange[0] : undefined,
         date_to: adminDateRange ? adminDateRange[1] : undefined,
       })
+      if (seq !== adminSeqRef.current) return
       setStats(res.data)
     } catch { /* ignore */ }
   }
@@ -319,6 +334,26 @@ export default function TrainingLedgerClient({
     }
   }
 
+  const handleAdminBatchDelete = async () => {
+    if (adminSelectedIds.length === 0) return
+    setAdminDeleting(true)
+    try {
+      const res = await batchDeleteTrainingLedgers(adminSelectedIds)
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      message.success(res.message || `已删除 ${res.data.deleted} 条台账记录`)
+      setAdminSelectedIds([])
+      loadAdminData()
+      loadAdminStats()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除失败')
+    } finally {
+      setAdminDeleting(false)
+    }
+  }
+
   const handleExportEvaluation = async () => {
     if (!filterDept) {
       message.warning('请先选择部门')
@@ -353,9 +388,16 @@ export default function TrainingLedgerClient({
       }
       const uniqueEmployees = [...new Set(records.map(r => r.employee_number))]
       const scores = records.filter(r => r.assessment_result).map(r => ({ name: r.employee_name || r.employee_number, result: r.assessment_result }))
-      const excellentCount = scores.filter(s => Number(s.result) >= 90).length
-      const qualifiedCount = scores.filter(s => Number(s.result) >= 60 && Number(s.result) < 90).length
-      const unqualifiedCount = scores.filter(s => Number(s.result) < 60).length
+      // 成绩是自由文本（可填「合格/免考」等），非数字的归入「未分级」并提示：
+      // NaN 比较全为 false，此前这类记录哪个档都不进，三档人数与考试人数对不上且无告警
+      const numeric = scores.filter(s => !Number.isNaN(Number(s.result)))
+      const unclassified = scores.length - numeric.length
+      if (unclassified > 0) {
+        message.warning(`有 ${unclassified} 条成绩不是数字（如「合格/免考」），未计入优秀/合格/不合格三档统计`)
+      }
+      const excellentCount = numeric.filter(s => Number(s.result) >= 90).length
+      const qualifiedCount = numeric.filter(s => Number(s.result) >= 60 && Number(s.result) < 90).length
+      const unqualifiedCount = numeric.filter(s => Number(s.result) < 60).length
 
       const r = await exportTrainingEvaluationReport({
         department: filterDept,
@@ -412,6 +454,8 @@ export default function TrainingLedgerClient({
   }
 
   const handleEdit = (record: TrainingLedgerRecord) => {
+    // 切到别的行编辑时，未保存的 new- 草稿行一并移除，别留在列表里当幽灵空行
+    setRecords((prev) => prev.filter((r) => !r.id.startsWith('new-') || r.id === record.id))
     setEditingId(record.id)
     setEditForm({ ...record })
   }
@@ -466,7 +510,11 @@ export default function TrainingLedgerClient({
       return
     }
     try {
-      await deleteTrainingLedger(record.id)
+      const r = await deleteTrainingLedger(record.id)
+      if (!r.ok) {
+        message.error(r.error)
+        return
+      }
       setRecords((prev) => prev.filter((r) => r.id !== record.id))
       message.success('删除成功')
     } catch (err: any) {
@@ -574,6 +622,19 @@ export default function TrainingLedgerClient({
               批量保存成绩
             </Button>
             {canImport && (
+              <Popconfirm
+                title={`确定删除选中的 ${adminSelectedIds.length} 条台账记录？`}
+                description="删除后列表与统计中将不再显示"
+                okButtonProps={{ danger: true }}
+                onConfirm={handleAdminBatchDelete}
+              >
+                <Button danger icon={<DeleteOutlined />}
+                  loading={adminDeleting} disabled={adminSelectedIds.length === 0}>
+                  删除选中{adminSelectedIds.length > 0 ? ` (${adminSelectedIds.length})` : ''}
+                </Button>
+              </Popconfirm>
+            )}
+            {canImport && (
               <Button icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>导入</Button>
             )}
             <Button icon={<ExportOutlined />} onClick={handleExportEvaluation} disabled={!filterDept} loading={evalExporting}>
@@ -589,6 +650,11 @@ export default function TrainingLedgerClient({
           loading={adminLoading}
           size="small"
           scroll={{ x: 1000 }}
+          rowSelection={canImport ? {
+            selectedRowKeys: adminSelectedIds,
+            onChange: (keys) => setAdminSelectedIds(keys as string[]),
+            preserveSelectedRowKeys: true,
+          } : undefined}
           pagination={{
             current: adminPage,
             pageSize: adminPageSize,
@@ -637,11 +703,11 @@ export default function TrainingLedgerClient({
     )
   }
 
-  if (!employee && employeeNumber) {
+  if (!person && employeeNumber) {
     return (
       <div className="space-y-4">
         <div className="flex flex-col items-center justify-center py-10 text-gray-400">
-          <p>未找到工号为 {employeeNumber} 的员工，请重新搜索</p>
+          <p>培训人员名单里找不到工号为 {employeeNumber} 的员工，请重新搜索</p>
         </div>
         <div className="max-w-md mx-auto">
           <Select showSearch placeholder="输入工号或姓名搜索员工" style={{ width: '100%' }}
@@ -703,23 +769,24 @@ export default function TrainingLedgerClient({
               <tr><td colSpan={7} className="text-center text-base font-semibold border border-gray-300 py-2">员工培训台账</td></tr>
               <tr>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">姓　名</td>
-                <td className="border border-gray-300 px-2 py-2 text-center">{employee?.name || ''}</td>
+                <td className="border border-gray-300 px-2 py-2 text-center">{person?.name || ''}</td>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">性　别</td>
-                <td className="border border-gray-300 px-2 py-2 text-center">{employee?.gender || ''}</td>
+                <td className="border border-gray-300 px-2 py-2 text-center">{person?.gender || ''}</td>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">工 作 卡 号</td>
-                <td colSpan={2} className="border border-gray-300 px-2 py-2 text-center">{employee?.employee_number || ''}</td>
+                <td colSpan={2} className="border border-gray-300 px-2 py-2 text-center">{person?.employee_number || ''}</td>
               </tr>
               <tr>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">部　门</td>
-                <td className="border border-gray-300 px-2 py-2 text-center">{employee?.department || ''}</td>
+                <td className="border border-gray-300 px-2 py-2 text-center">{person?.department || ''}</td>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">岗 位/职 务</td>
-                <td className="border border-gray-300 px-2 py-2 text-center">{employee?.position || ''}</td>
+                <td className="border border-gray-300 px-2 py-2 text-center">{person?.position || ''}</td>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">入 厂 时 间</td>
-                <td colSpan={2} className="border border-gray-300 px-2 py-2 text-center">{employee?.hire_date || ''}</td>
+                {/* 入厂时间与导出同一口径：入厂日期优先，名单里没有入厂日期时用入职日期 */}
+                <td colSpan={2} className="border border-gray-300 px-2 py-2 text-center">{person?.factory_entry_date || person?.hire_date || ''}</td>
               </tr>
               <tr>
                 <td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">岗 位 变 动</td>
-                <td colSpan={6} rowSpan={2} className="border border-gray-300 px-2 py-2 align-top">{employee?.transfer_history || '无'}</td>
+                <td colSpan={6} rowSpan={2} className="border border-gray-300 px-2 py-2 align-top">{person?.transfer_history || '无'}</td>
               </tr>
               <tr><td className="bg-gray-50 font-medium border border-gray-300 px-2 py-2 text-center">记　录</td></tr>
               <tr>

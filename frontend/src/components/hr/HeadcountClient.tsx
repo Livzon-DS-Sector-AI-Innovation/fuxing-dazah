@@ -11,11 +11,13 @@ import {
   TeamOutlined, AimOutlined, MinusCircleOutlined, DashboardOutlined,
 } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
+import dayjs from 'dayjs'
 import { fetchHeadcountPlans, triggerEmployeeSync, exportHeadcountPlans } from '@/actions/hr'
 import { downloadBase64File } from '@/lib/hr'
 import { usePermission } from '@/hooks/usePermission'
 import type { HeadcountData, HeadcountPlanRow } from '@/types/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 const { Text } = Typography
 
@@ -33,7 +35,8 @@ interface HeadcountClientProps {
 }
 
 function formatSyncTime(iso: string | null): string {
-  return iso ? iso.replace('T', ' ') : '从未同步'
+  // last_sync_at 是 UTC ISO 串，必须转本地时间（同仓 TrainingTemplatesClient 同口径），直接 replace 会把 UTC 当北京时间显示
+  return iso ? dayjs(iso).format('YYYY-MM-DD HH:mm') : '从未同步'
 }
 
 /** 缺编 badge：缺=红 / 满编=绿 / 超编=橙 */
@@ -187,6 +190,7 @@ export default function HeadcountClient({ initialData, syncInfo }: HeadcountClie
       <PageHeader
         title="编制管理"
         description="各部门定编与在编对账；定编数随员工档案同步拉取，在编按员工档案实时统计"
+        actions={<PageGuideButton />}
       />
 
       {/* 同步状态条 */}
@@ -220,11 +224,15 @@ export default function HeadcountClient({ initialData, syncInfo }: HeadcountClie
           title="尚未绑定定编数表"
           description={(
             <>
-              在 员工档案 页顶部的「多维表格同步」面板中填写「定编数数据表 table_id」，
+              在「系统配置 → 多维表格同步」里填写「定编数数据表」，
               绑定后每次同步将顺带拉取编制数据。
-              <Link href="/hr/profile" className="ml-1">
-                去设置 <SettingOutlined />
-              </Link>
+              {canManage ? (
+                <Link href="/hr/settings?section=sync" className="ml-1">
+                  去设置 <SettingOutlined />
+                </Link>
+              ) : (
+                <span className="ml-1">（需要有系统配置权限的人员操作）</span>
+              )}
             </>
           )}
         />

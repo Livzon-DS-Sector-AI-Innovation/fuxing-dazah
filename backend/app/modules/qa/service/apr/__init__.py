@@ -21,6 +21,7 @@ from app.modules.qa.service.apr.analysis import (
     classify_point,
     compute_column_stats,
     get_cpk_level,
+    resolve_trend_limits,
     summary,
     trend,
 )
@@ -53,6 +54,7 @@ from app.modules.qa.service.apr.lock import (
 from app.modules.qa.service.apr.report import (
     build_report_rows,
     build_section_report,
+    chart_limit_specs,
 )
 from app.modules.qa.service.apr.snapshot import (
     build_config_snapshot,
@@ -94,6 +96,7 @@ __all__ = [
     "build_section_report",
     "build_series_payload",
     "build_trend_points",
+    "chart_limit_specs",
     "classify_point",
     "compute_column_stats",
     "copy_template",
@@ -116,6 +119,7 @@ __all__ = [
     "load_config",
     "load_section_config",
     "reorder_items",
+    "resolve_trend_limits",
     "save_batch_values",
     "set_annual_review_lock",
     "snapshot_of",

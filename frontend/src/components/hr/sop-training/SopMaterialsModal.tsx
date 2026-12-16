@@ -3,10 +3,12 @@
 // 生成全套培训材料的评估表统计预填弹窗：培训发起时导出的材料还没有成绩，
 // 统计区默认空白；这里可手动填或一键随机生成「全员合格」的统计（不合格恒为 0）。
 // 由父组件换 key 重新挂载（与 SopQaGenerateModal 同款约定），打开即初始状态，不用 effect 复位。
+// 厂级二级转训的单部门「生成材料」也复用本弹窗：父组件传入 initialStats，打开即预填全员实到。
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Alert, App, Button, InputNumber, Modal, Space, Typography } from 'antd'
 import type { SopEvaluationStats, SopMaterialsPreview } from '@/types/hr'
+import { randomStats } from '@/lib/hr'
 
 interface SopMaterialsModalProps {
   open: boolean
@@ -18,19 +20,26 @@ interface SopMaterialsModalProps {
   /** 确认导出：stats=null 表示不预填（评估表统计区保持空白） */
   onExport: (stats: SopEvaluationStats | null) => void
   loading: boolean
+  /** 弹窗标题，缺省「生成培训材料」 */
+  title?: string
+  /** 统计区上方附加的一块内容（厂级一级材料在这里放考核方式与题目） */
+  header?: ReactNode
+  /** 弹窗宽度，缺省 480 */
+  width?: number
 }
 
-/** 随机口径（用户拍板）：全员实到（应到-病产假），优秀占参加考核人数 20%~60% 随机，其余全合格 */
-export function randomStats(base: SopMaterialsPreview): SopEvaluationStats {
-  const actual = Math.max(base.expected_count - base.sick_leave - base.maternity_leave, 0)
-  const exam = actual
-  const excellent = exam > 0
-    ? Math.min(Math.max(1, Math.round(exam * (0.2 + Math.random() * 0.4))), exam)
-    : 0
-  return { actual_count: actual, exam_count: exam, excellent_count: excellent, qualified_count: exam - excellent }
+/** 「名单外另有病假 x 人、产假 y 人…」的各项，只列有人数的（评估表「缺席原因」栏照此填写） */
+function leaveParts(base: SopMaterialsPreview): string[] {
+  const parts: string[] = []
+  if (base.sick_leave > 0) parts.push(`病假 ${base.sick_leave} 人`)
+  if (base.maternity_leave > 0) parts.push(`产假 ${base.maternity_leave} 人`)
+  if (base.personal_leave > 0) parts.push(`事假 ${base.personal_leave} 人`)
+  return parts
 }
 
-export default function SopMaterialsModal({ open, base, initialStats, onClose, onExport, loading }: SopMaterialsModalProps) {
+export default function SopMaterialsModal({
+  open, base, initialStats, onClose, onExport, loading, title, header, width,
+}: SopMaterialsModalProps) {
   const { message } = App.useApp()
   // 初值来自父组件（拉到基数后随机好传入）；本组件内「随机/清空」走事件回调
   const [actual, setActual] = useState<number | null>(initialStats?.actual_count ?? null)
@@ -76,10 +85,10 @@ export default function SopMaterialsModal({ open, base, initialStats, onClose, o
 
   return (
     <Modal
-      title="生成培训材料"
+      title={title ?? '生成培训材料'}
       open={open}
       onCancel={onClose}
-      width={480}
+      width={width ?? 480}
       mask={{ closable: false }}
       destroyOnHidden
       footer={
@@ -91,6 +100,7 @@ export default function SopMaterialsModal({ open, base, initialStats, onClose, o
         </Space>
       }
     >
+      {header}
       <Alert
         type="info"
         showIcon
@@ -99,8 +109,9 @@ export default function SopMaterialsModal({ open, base, initialStats, onClose, o
       />
       <div className="text-[13px] text-[var(--color-steel)] mb-2">
         应到人数 <b className="text-[var(--color-text)]">{base ? base.expected_count : '…'}</b>
-        {base && (base.sick_leave > 0 || base.maternity_leave > 0) && (
-          <>（名单外另有病假 {base.sick_leave} 人、产假 {base.maternity_leave} 人）</>
+        {base && (base.sick_leave > 0 || base.maternity_leave > 0 || base.personal_leave > 0) && (
+          <>（名单外另有
+            {leaveParts(base).join('、')}，评估表「缺席原因」栏照此填写）</>
         )}
       </div>
       <div className="grid grid-cols-2 gap-x-4 gap-y-2">

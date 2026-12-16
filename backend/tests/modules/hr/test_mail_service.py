@@ -1,23 +1,34 @@
-"""邮件服务测试：send_email + SMTP 配置编码"""
-
-from email.header import Header
+"""邮件服务测试：SMTP 配置读取 + 未配置时的失败路径（传输分支见 test_mail_send.py）"""
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.mail_service import _read_smtp_config, send_email
+from tests.modules.hr.conftest import _rand
 
 
 class TestSmtpConfig:
     @pytest.mark.asyncio
-    async def test_read_empty_config_returns_dict(self, db_session):
-        """无 SMTP 配置时返回空 dict"""
-        from unittest.mock import AsyncMock
+    async def test_read_empty_config_returns_dict(self, db_session: AsyncSession) -> None:
+        """配置读取只收 smtp_ 前缀的键：种下两条 smtp_* 设置后原样读回键值，无关键不混入。"""
+        from app.modules.hr.models import SystemSetting
+
+        host_key = f"smtp_host_{_rand()}"
+        port_key = f"smtp_port_{_rand()}"
+        db_session.add_all([
+            SystemSetting(key=host_key, value="smtp.example.com"),
+            SystemSetting(key=port_key, value="465"),
+            SystemSetting(key=f"ldap_{_rand()}", value="不该被当成邮件配置"),
+        ])
+        await db_session.flush()
 
         cfg = await _read_smtp_config(db_session)
-        assert isinstance(cfg, dict)
+        assert cfg[host_key] == "smtp.example.com"
+        assert cfg[port_key] == "465"
+        assert all(key.startswith("smtp_") for key in cfg)  # 非 smtp_ 前缀的设置一律不读
 
     @pytest.mark.asyncio
-    async def test_send_email_empty_config_dict(self):
+    async def test_send_email_empty_config_dict(self) -> None:
         """空配置 dict 时 send_email 抛 RuntimeError（host 为空）"""
         from unittest.mock import AsyncMock, patch
 
@@ -30,33 +41,3 @@ class TestSmtpConfig:
                     html_body="<p>测试</p>",
                     session=AsyncMock(),
                 )
-
-
-class TestEmailEncoding:
-    def test_header_accepts_chinese_subject(self):
-        """中文主题可正常传入 Header"""
-        h = Header("入职 Offer — 工程师", "utf-8")
-        # Header 接受中文，在 MIME 消息序列化时自动编码
-        assert h is not None
-
-    def test_header_accepts_chinese_name(self):
-        """中文发件人名可正常传入 Header"""
-        name = "丽珠集团福州福兴医药有限公司"
-        h = Header(name, "utf-8")
-        assert len(str(h)) > 0
-
-    def test_mime_as_string_encodes_chinese(self):
-        """MIME 邮件序列化时中文被正确编码"""
-        from email.mime.multipart import MIMEMultipart
-        from email.mime.text import MIMEText
-        from email.utils import formataddr
-
-        msg = MIMEMultipart()
-        msg["From"] = formataddr((str(Header("丽珠集团福州福兴医药有限公司", "utf-8")), "hr@livzon.cn"))
-        msg["To"] = "test@example.com"
-        msg["Subject"] = Header("入职 Offer — 操作工", "utf-8")
-        msg.attach(MIMEText("<p>您好，请查收附件。</p>", "html", "utf-8"))
-
-        raw = msg.as_string()
-        # 中文 body 被 base64 编码，Subject 被 MIME 编码
-        assert "=?utf-8?" in raw.lower() or "Content-Transfer-Encoding: base64" in raw

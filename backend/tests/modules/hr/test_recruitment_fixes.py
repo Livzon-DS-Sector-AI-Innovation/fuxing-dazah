@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.feishu_calendar import FeishuCalendarService
 from app.modules.hr.models import Candidate, Interview, JobRequirement
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 
 
@@ -37,7 +38,8 @@ def _mk_candidate(db: AsyncSession, jd: JobRequirement, *, status: str = "待筛
 # ─── 简历解析：大小限制 + 报文不泄露内部异常 ───
 
 
-async def test_parse_resume_size_limit(client: AsyncClient):
+async def test_parse_resume_size_limit(client: AsyncClient) -> None:
+    """超过 10MB 的简历在入口就被拒（400 带大小提示），不进解析器耗资源。"""
     res = await client.post(
         "/api/v1/hr/candidates/parse-resume",
         files={"resume": ("big.pdf", b"x" * (10 * 1024 * 1024 + 1), "application/pdf")},
@@ -46,7 +48,7 @@ async def test_parse_resume_size_limit(client: AsyncClient):
     assert "10MB" in res.json()["message"]
 
 
-async def test_parse_resume_bad_pdf_no_internal_leak(client: AsyncClient):
+async def test_parse_resume_bad_pdf_no_internal_leak(client: AsyncClient) -> None:
     """畸形 PDF → 400 固定文案，不携带解析器内部异常细节。"""
     res = await client.post(
         "/api/v1/hr/candidates/parse-resume",
@@ -62,7 +64,7 @@ async def test_parse_resume_bad_pdf_no_internal_leak(client: AsyncClient):
 # ─── push-review：状态机校验 ───
 
 
-async def test_push_review_rejects_late_stage_status(db_session: AsyncSession, client: AsyncClient):
+async def test_push_review_rejects_late_stage_status(db_session: AsyncSession, client: AsyncClient) -> None:
     """「已面试」不可直接回推部门审核（旧逻辑只挡已录用/已入职/已拒绝）。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd, status="已面试")
@@ -88,7 +90,7 @@ async def test_push_review_rejects_late_stage_status(db_session: AsyncSession, c
 
 async def test_push_onboarding_respects_explicit_reviewer(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """payload.reviewer 优先于 JD.owner（旧逻辑静默忽略该参数）。"""
     jd = _mk_jd(db_session, owner="王老板")
     c = _mk_candidate(db_session, jd, status="已录用")
@@ -115,7 +117,7 @@ async def test_push_onboarding_respects_explicit_reviewer(
 # ─── 状态日志：operator 审计 ───
 
 
-async def test_status_log_operator_recorded(db_session: AsyncSession, client: AsyncClient, test_user):
+async def test_status_log_operator_recorded(db_session: AsyncSession, client: AsyncClient, test_user: User) -> None:
     """创建与流转的状态日志记录操作人（此前恒为 NULL）。"""
     jd = _mk_jd(db_session)
     await db_session.flush()
@@ -134,7 +136,7 @@ async def test_status_log_operator_recorded(db_session: AsyncSession, client: As
     assert logs[1]["to_status"] == "已筛选"
 
 
-async def test_onboard_writes_hired_status_log(db_session: AsyncSession, test_user):
+async def test_onboard_writes_hired_status_log(db_session: AsyncSession, test_user: User) -> None:
     """onboard 显式补记「已入职」状态日志（供入职统计/周期计算取事件时间）。"""
     from app.modules.hr.service import CandidateService
 
@@ -156,7 +158,8 @@ async def test_onboard_writes_hired_status_log(db_session: AsyncSession, test_us
 # ─── 删除防护 ───
 
 
-async def test_delete_onboarded_candidate_rejected(db_session: AsyncSession, client: AsyncClient):
+async def test_delete_onboarded_candidate_rejected(db_session: AsyncSession, client: AsyncClient) -> None:
+    """已入职候选人不可删除：员工档案与入职记录已生成，处理须走离职流程。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd, status="已入职")
     await db_session.flush()
@@ -169,7 +172,7 @@ async def test_delete_onboarded_candidate_rejected(db_session: AsyncSession, cli
 # ─── 岗位删除：招聘中防护 + 已关闭级联清理 ───
 
 
-async def test_delete_recruiting_job_rejected(db_session: AsyncSession, client: AsyncClient):
+async def test_delete_recruiting_job_rejected(db_session: AsyncSession, client: AsyncClient) -> None:
     """招聘中岗位（默认状态）不可删除，需先关闭，防止误删进行中的需求及其候选人。"""
     jd = _mk_jd(db_session)  # 默认 status=招聘中
     _mk_candidate(db_session, jd)
@@ -184,7 +187,7 @@ async def test_delete_recruiting_job_rejected(db_session: AsyncSession, client: 
     assert any(j["id"] == str(jd.id) for j in jobs)
 
 
-async def test_delete_closed_job_cascades_candidates(db_session: AsyncSession, client: AsyncClient):
+async def test_delete_closed_job_cascades_candidates(db_session: AsyncSession, client: AsyncClient) -> None:
     """已关闭岗位删除：未入职候选人级联清理，已入职保留（员工档案溯源）。"""
     jd = _mk_jd(db_session)
     jd.status = "已关闭"
@@ -209,7 +212,8 @@ async def test_delete_closed_job_cascades_candidates(db_session: AsyncSession, c
 # ─── Offer：前置状态与邮箱校验 ───
 
 
-async def test_send_offer_requires_late_stage(db_session: AsyncSession, client: AsyncClient):
+async def test_send_offer_requires_late_stage(db_session: AsyncSession, client: AsyncClient) -> None:
+    """Offer 前置校验：候选人还没走到面试后阶段就发 Offer → 400 报当前状态。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd, status="待筛选")
     await db_session.flush()
@@ -222,7 +226,8 @@ async def test_send_offer_requires_late_stage(db_session: AsyncSession, client: 
     assert "待筛选" in res.json()["message"]
 
 
-async def test_send_offer_rejects_bad_email(db_session: AsyncSession, client: AsyncClient):
+async def test_send_offer_rejects_bad_email(db_session: AsyncSession, client: AsyncClient) -> None:
+    """Offer 前置校验：收件邮箱格式不合法 → 400，不产生发送记录。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd, status="已录用")
     await db_session.flush()
@@ -238,14 +243,14 @@ async def test_send_offer_rejects_bad_email(db_session: AsyncSession, client: As
 # ─── 统计口径：事件流转化率 ≤100%，周期基于入职事件 ───
 
 
-async def test_stats_conversion_rates_bounded(db_session: AsyncSession, client: AsyncClient):
+async def test_stats_conversion_rates_bounded(db_session: AsyncSession, client: AsyncClient) -> None:
     """走完完整链路的候选人：转化率为「曾到达」口径，任何相邻阶段不超 100%。"""
-    from app.modules.hr.models import CandidateStatusLog
-    from app.modules.hr.service import CandidateService
-
     # stats 是全局统计：先把本地库残留的候选人/日志软删（事务内执行，
     # 测试结束 rollback 恢复），断言才不受开发数据影响
     from sqlalchemy import update as sa_update
+
+    from app.modules.hr.models import CandidateStatusLog
+    from app.modules.hr.service import CandidateService
     await db_session.execute(sa_update(Candidate).values(is_deleted=True))
     await db_session.execute(sa_update(CandidateStatusLog).values(is_deleted=True))
 
@@ -283,7 +288,7 @@ async def test_stats_conversion_rates_bounded(db_session: AsyncSession, client: 
 
 async def test_update_interview_skips_ai_when_content_unchanged(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """只改状态不触发 AI 重生成；逐字稿变化才触发（含 session 属性修复）。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
@@ -318,7 +323,7 @@ async def test_update_interview_skips_ai_when_content_unchanged(
 
 async def test_update_interview_rebuilds_missing_calendar(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """此前创建日历失败的面试（event_id 为空）：显式勾选 create_calendar_event 补建。"""
     jd = _mk_jd(db_session)
     c = _mk_candidate(db_session, jd)
@@ -349,7 +354,8 @@ async def test_update_interview_rebuilds_missing_calendar(
 # ─── model_version 与配置脱钩 ───
 
 
-async def test_analysis_report_uses_configured_model(db_session: AsyncSession):
+async def test_analysis_report_uses_configured_model(db_session: AsyncSession) -> None:
+    """AI 报告记录生成时的模型版本（取自配置），与代码常量脱钩、可追溯。"""
     from app.modules.hr.config import HR_AI_MODEL
     from app.modules.hr.service import CandidateAnalysisService
 
@@ -379,7 +385,8 @@ async def test_analysis_report_uses_configured_model(db_session: AsyncSession):
 # ─── JD duties 回传（前端编辑回填依赖） ───
 
 
-async def test_job_requirement_response_includes_duties(db_session: AsyncSession, client: AsyncClient):
+async def test_job_requirement_response_includes_duties(db_session: AsyncSession, client: AsyncClient) -> None:
+    """岗位需求列表响应回传岗位职责（duties），前端编辑回填依赖它。"""
     jd = _mk_jd(db_session)
     await db_session.flush()
 

@@ -11,8 +11,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr import department_manager_status as ms
 from app.modules.hr.models import DepartureRecord, Employee, HrDepartment
+from app.modules.hr.service import department_manager_status as ms
 from app.platform.identity.models import User
 
 API = "/api/v1/hr"
@@ -38,7 +38,7 @@ def _user(name: str, open_id: str | None = None) -> User:
 
 
 @pytest.mark.asyncio
-async def test_account_statuses_match_lookup_rules(db_session: AsyncSession):
+async def test_account_statuses_match_lookup_rules(db_session: AsyncSession) -> None:
     """就绪 / 未登录 / 同名多账号 / 已离职（不在员工档案、在离职台账）四种状态。"""
     ok, no_account, ambiguous, left = _names(("就绪", "未登", "同名", "离职"))
     db_session.add_all([
@@ -71,7 +71,7 @@ async def test_account_statuses_match_lookup_rules(db_session: AsyncSession):
 
 
 @pytest.mark.asyncio
-async def test_account_statuses_fallback_and_left_on_record(db_session: AsyncSession):
+async def test_account_statuses_fallback_and_left_on_record(db_session: AsyncSession) -> None:
     """员工档案自带的飞书 ID 可兜底解析；档案里是离职状态也算已离职；空入参返回空。"""
     fallback, left_on_record = _names(("兜底", "档离"))
     emp = await _employee(db_session, fallback)
@@ -91,7 +91,7 @@ async def test_account_statuses_fallback_and_left_on_record(db_session: AsyncSes
 @pytest.mark.asyncio
 async def test_department_list_carries_account_status(
     db_session: AsyncSession, client: AsyncClient,
-):
+) -> None:
     """列表接口随行下发负责人 / 分管领导的账号状态，没填的为空串。"""
     ready, missing = _names(("就绪", "未登"))
     dept_name = f"账号就绪测试{uuid4().hex[:6]}"

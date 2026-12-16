@@ -24,6 +24,7 @@ import {
   EditOutlined,
   ExclamationCircleFilled,
   FileAddOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
   FileWordOutlined,
   InboxOutlined,
@@ -93,6 +94,7 @@ import { CoaCopyModal } from './CoaCopyModal'
 import { CoaEnterDatePicker } from './CoaEnterDatePicker'
 import { CoaRenderModal } from './CoaRenderModal'
 import { CoaVerifyModal } from './CoaVerifyModal'
+import { CoaScanVerifyModal } from './CoaScanVerifyModal'
 import { reportColumnKeyOf, stripBuiltinFields } from './CoaBatchFieldsEditor'
 import type { CoaReportColumn } from './CoaBatchFieldsEditor'
 import limitStyles from './CoaLimitFlag.module.css'
@@ -573,9 +575,10 @@ function importBatchValue(entry: CoaImportEntry, key: string): string {
   return column ? (draft[column] ?? '') : ''
 }
 
-/** 这份文件登记前还缺的必填项（批号；流水号选填，识别不到就留空）。 */
-function importMissingHead(entry: CoaImportEntry): Array<'batch_no'> {
-  return (['batch_no'] as const).filter((key) => !importBatchValue(entry, key).trim())
+/** 这份文件登记前还缺的必填项。导入的是已完成的 COA，批号和流水号纸面上必然都有：
+ *  识别不到（空白模板、表头不规范）就地补填。 */
+function importMissingHead(entry: CoaImportEntry): Array<'batch_no' | 'serial_no'> {
+  return (['batch_no', 'serial_no'] as const).filter((key) => !importBatchValue(entry, key).trim())
 }
 
 /** 这份文件的越界结果：按模板项目的当前草稿现判。模板项目还没就绪时返回 null（不判）；
@@ -896,14 +899,20 @@ function CoaImportFileReview({
               onPressEnter={focusNextHeadInput}
             />
           </Form.Item>
-          {/* 流水号选填：登记时往往还没分配 */}
-          <Form.Item label="流水号" htmlFor={fieldId('serial_no')}>
+          {/* 流水号在导入里必填（手工登记才选填）：导入的是已完成的 COA，纸面上必然印着 */}
+          <Form.Item
+            label="流水号"
+            htmlFor={fieldId('serial_no')}
+            required
+            validateStatus={entry.submitted && !serialNo.trim() ? 'error' : undefined}
+            help={entry.submitted && !serialNo.trim() ? '请填写流水号' : undefined}
+          >
             <Input
               id={fieldId('serial_no')}
               data-import-field="serial_no"
               data-coa-head-input
               value={serialNo}
-              placeholder="未识别，可不填"
+              placeholder="未识别，请填写"
               onChange={(e) => setBatch('serial_no', e.target.value)}
               onPressEnter={focusNextHeadInput}
             />
@@ -1220,7 +1229,7 @@ function CoaImportReportModal({
     if (!entry || !standard || registeringId) return
     const missing = importMissingHead(entry)
     if (missing.length) {
-      // 识别不到批号是常态（空白模板、表头不规范）：就地补填，不必改走手工登记
+      // 识别不到批号/流水号时就地补填，不必改走手工登记
       patchEntry(entry.id, { submitted: true })
       const field = missing[0]
       requestAnimationFrame(() => {
@@ -1308,11 +1317,14 @@ function CoaImportReportModal({
       }`
     }
     if (!e.preview?.standard) return '未匹配客户标准'
-    if (importMissingHead(e).length) return '待填批号'
+    const missing = importMissingHead(e)
+    if (missing.length) {
+      return `待填${missing.map((key) => (key === 'batch_no' ? '批号' : '流水号')).join('/')}`
+    }
     return limitCountsText(tally) || e.preview.standard.code
   }
   /** 第二行的越界着色：有确定超标的用红色，只有可能超限的用橙色。
-   *  还卡在批号时文字报的是待填，不着越界色（越界由图标带出）。 */
+   *  还卡在必填项时文字报的是待填，不着越界色（越界由图标带出）。 */
   const railTone = (e: CoaImportEntry): string => {
     if (e.status === 'ready' && importMissingHead(e).length) return ''
     const { overs, possible } = railTallyOf(e)
@@ -1326,7 +1338,7 @@ function CoaImportReportModal({
     }
     if (e.status === 'registered') return <CheckCircleFilled className={styles.railIconOk} />
     const { overs, possible } = railTallyOf(e)
-    // 待填批号 与 越界 同用警示图标：越界用红/橙区分，待填是琥珀
+    // 待填必填项 与 越界 同用警示图标：越界用红/橙区分，待填是琥珀
     if (overs + possible > 0) {
       return (
         <ExclamationCircleFilled
@@ -1584,6 +1596,8 @@ export function CoaIssuancePage() {
   const canIssue = hasPermission('qa:coa:issue')
   // 客户标准配置的反向入口：只给能维护模板的人，纯登记权限的人过去只能看
   const canManage = hasPermission('qa:coa:manage')
+  // 验证（docx 对留档）与校验报告（扫描件对客户标准）共用一个权限
+  const canVerify = hasPermission('qa:coa:verify')
   const router = useRouter()
   // 选择状态同步进 URL（?product=产品代码&standard=模板码），刷新/分享链接恢复现场。
   // APR 录入页同款两层结构：picked* 只存显式切换的 ID，URL 字符在渲染期解析成
@@ -1603,6 +1617,8 @@ export function CoaIssuancePage() {
   const [rendering, setRendering] = useState<CoaReport | null>(null)
   // 验证弹窗：一份 docx 是不是系统出的、生成后有没有被改
   const [verifyOpen, setVerifyOpen] = useState(false)
+  // 校验报告弹窗：盖章签字后的 COA 扫描件对照客户标准核一遍（不落库）
+  const [scanVerifyOpen, setScanVerifyOpen] = useState(false)
   // 正在复制到其它模板的报告（复制弹窗按它挂载）
   const [copying, setCopying] = useState<CoaReport | null>(null)
 
@@ -1874,13 +1890,20 @@ export function CoaIssuancePage() {
         subtitle="选择产品与客户标准，登记或批量导入每批产品的检验报告，按模板逐项记录检测结果。"
         actions={
           <div style={{ display: 'flex', gap: 8 }}>
-            <Button
-              icon={<SafetyCertificateOutlined />}
-              onClick={() => setVerifyOpen(true)}
-              disabled={!activeStandard}
-            >
-              验证
-            </Button>
+            {canVerify && (
+              <>
+                <Button
+                  icon={<SafetyCertificateOutlined />}
+                  onClick={() => setVerifyOpen(true)}
+                  disabled={!activeStandard}
+                >
+                  验证
+                </Button>
+                <Button icon={<FileSearchOutlined />} onClick={() => setScanVerifyOpen(true)}>
+                  校验报告
+                </Button>
+              </>
+            )}
             {canIssue && activeStandard ? (
               <Button type="primary" icon={<FileAddOutlined />} onClick={() => setImportOpen(true)}>
                 批量导入
@@ -2249,6 +2272,9 @@ export function CoaIssuancePage() {
           )}
           {verifyOpen && (
             <CoaVerifyModal productId={activeProduct.id} onClose={() => setVerifyOpen(false)} />
+          )}
+          {scanVerifyOpen && (
+            <CoaScanVerifyModal onClose={() => setScanVerifyOpen(false)} />
           )}
           {copying && (
             <CoaCopyModal

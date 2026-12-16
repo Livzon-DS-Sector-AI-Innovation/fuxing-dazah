@@ -40,6 +40,11 @@ export interface AprItem {
   spec_max: number | null
   oot_min: number | null
   oot_max: number | null
+  /** 警戒/行动上下限：仅关键工艺参数的数值列生效；老锁定快照没有这些键。 */
+  warn_min?: number | null
+  warn_max?: number | null
+  action_min?: number | null
+  action_max?: number | null
   nd_policy: AprNdPolicy
   /** 数值列允许录入的文字结果（录入页快捷按钮，同时是保存白名单）。 */
   quick_values: string[]
@@ -135,6 +140,22 @@ export interface AprTrendSeries {
   points: AprTrendPointOrGap[]
 }
 
+/**
+ * 趋势图参考线的实际画线值（后端按口径解析）：关键工艺参数 = 标准限 + 警戒/行动限
+ * （警戒/行动「成对」回退：上下限都留空才用统计值，只配一侧时另一侧不画；不含 OOT），
+ * 其余类别 = 标准/OOT 限；不画的键为 null。
+ */
+export interface AprTrendLimits {
+  spec_min: number | null
+  spec_max: number | null
+  oot_min: number | null
+  oot_max: number | null
+  warn_min: number | null
+  warn_max: number | null
+  action_min: number | null
+  action_max: number | null
+}
+
 export interface AprTrend {
   item: AprItem
   section: AprSection
@@ -143,6 +164,8 @@ export interface AprTrend {
   categories: AprTrendCategory[]
   series: AprTrendSeries[]
   stats: AprTrendStats
+  /** 参考线画线值；老后端/旧缓存没有该字段。 */
+  limits?: AprTrendLimits
 }
 
 export interface AprSummaryCell {
@@ -259,6 +282,11 @@ export interface AprItemInput {
   spec_max?: number | null
   oot_min?: number | null
   oot_max?: number | null
+  /** 警戒/行动上下限：仅关键工艺参数的数值列生效，其余类别后端落库置空。 */
+  warn_min?: number | null
+  warn_max?: number | null
+  action_min?: number | null
+  action_max?: number | null
   nd_policy?: AprNdPolicy
   quick_values?: string[]
   stat_precision?: number | null

@@ -48,8 +48,13 @@ class DepartureExportRequest(DepartureLedgerFilters):
     columns: list[str] = Field(..., min_length=1, max_length=80, description="导出字段 key（见导出字段注册表）")
 
 
+def _default_filters() -> DepartureLedgerFilters:
+    """空筛选默认值：模型字段都带 Field 约束，直接拿模型类当 default_factory 会误报必填。"""
+    return DepartureLedgerFilters.model_validate({})
+
+
 class DepartureSavedViewIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=64, description="视图名称")
-    filters: DepartureLedgerFilters = Field(default_factory=DepartureLedgerFilters)
+    filters: DepartureLedgerFilters = Field(default_factory=_default_filters)
     columns: list[str] = Field(default_factory=list, max_length=80, description="导出字段 key 列表")
     is_default: bool = Field(False, description="设为我的默认视图（同一人只保留一个）")

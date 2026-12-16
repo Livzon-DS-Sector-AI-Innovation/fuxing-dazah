@@ -26,6 +26,7 @@ import {
 } from '@/lib/hr'
 import type { OffboardingCase, OffboardingCaseStats, OffboardingCaseStatus } from '@/types/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 import OffboardingCaseDrawer from './OffboardingCaseDrawer'
 import OffboardingNewCaseModal from './OffboardingNewCaseModal'
 import { daysUntil } from './offboarding/CasePanel'
@@ -274,6 +275,7 @@ export default function OffboardingBoardClient({
       <PageHeader
         title="离职办理"
         description="一个人一张办理单，从发起到办结：提交部门审批 → 部门审批 → 清退会签 → 开具证明 → 送达签收 → 员工签字 → 办结。"
+        actions={<PageGuideButton />}
       />
 
       <div className="flex flex-wrap gap-2">

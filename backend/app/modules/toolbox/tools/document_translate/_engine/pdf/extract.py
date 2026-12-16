@@ -5,19 +5,24 @@
 因此抽取目标是"结构重建"：标题（带层级）/ 段落 / 表格，供后续重排输出。
 
 抽取管线（两遍扫描）：
-  第一遍（全局）：正文左边界、跨页重复的页眉/页脚词、每页表格 bbox、
-                  各字号行距众数（段落切分阈值的数据来源）
+  第一遍（全局）：正文左边界、跨页重复的页眉/页脚词、每页表格片段（PyMuPDF 多列表 +
+                  线条几何补回的单列表）、各字号行距众数（段落切分阈值的数据来源）
   第二遍（逐页）：行装配（同基线 span 合并，剔页眉页脚/左边距行号/表格内文本/目录页）
                   → 行距/字号/缩进规则重组段落 → 跨页句子保守合并
                   → 标题分类（整段粗体 + 字号/编号深度）→ 生成翻译单元
+表格片段在生成单元之前跨页拼接、按实测坐标重建列网格（见 tables.py）。
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import cast
 
 from ..extract import detect_lang
 from . import XML_BAD_RE
+from .tables import (
+    STITCH_TOL, Table, axis_segments, grid_tables, rebuild_grid, single_column_boxes, stitch,
+)
 
 # 图片块区域渲染分辨率（输出 DOCX 中的嵌入图清晰度）
 _IMAGE_DPI = 200
@@ -37,6 +42,8 @@ _ANNEX_SECTION = re.compile(r"^([A-Z]\d+-\d+(?:\.\d+)*)")
 _ITEM_START = re.compile(r"^\d{1,2}\s+\S")
 # 行尾数字范围断词："2-" + "8℃"
 _HYPHEN_NUM = re.compile(r"\d-$")
+# 页码：页眉/页脚行里除重复词之外允许出现的数字
+_PAGE_NO = re.compile(r"^\d{1,4}$")
 
 # PDF 字体映射缺陷产生的 XML 非法字符（见包 __init__ 的 XML_BAD_RE）
 # 统一替换为 U+FFFD 保留"此处丢字"信号，译文阶段由模型按上下文还原。
@@ -71,11 +78,14 @@ class Block:
     page: int
     text: str = ""               # heading / para
     level: int = 0               # heading 级别（1 最高）
-    rows: list = field(default_factory=list)          # table: list[list[str|None]]
+    rows: list = field(default_factory=list)          # table: list[list[str|None]]，被跨列覆盖的位置为 None
     cell_units: list = field(default_factory=list)    # table: [(r, c, PDFUnit)]
+    spans: list = field(default_factory=list)         # table: 每行各列的跨列数（0 = 被左侧单元格覆盖）
+    col_x: list = field(default_factory=list)         # table: 列边界 x 坐标（pt），决定输出列宽
     unit: PDFUnit | None = None  # heading / para 的翻译单元
     image_bytes: bytes = b""     # image: 渲染后的 PNG
     image_w_pt: float = 0.0      # image: 原始显示宽度（pt，用于按比例定宽）
+    _table: Table | None = None  # table: 定稿前的表格片段（跨页拼接用）
     _y: float = 0.0
     _size: float = 11.0
     _bold: bool = False
@@ -96,6 +106,10 @@ class PDFExtractStats:
     cross_page_merges: int = 0
     body_font_size: float = 0.0
     control_chars_replaced: int = 0
+    boxes_recovered: int = 0          # 补回的单列有框表（PyMuPDF 不返回单列表）
+    cross_page_tables: int = 0        # 跨页拼接的次数（跨三页的表计 2 次）
+    split_rows_joined: int = 0        # 接回的被页边切断的表格行
+    merged_cells: int = 0             # 输出里跨列合并的单元格数
 
 
 @dataclass
@@ -116,11 +130,23 @@ def _norm(s: str) -> str:
 
 
 def _in_table_area(x: float, y: float, table_bboxes: list) -> bool:
-    """点是否落在表格区域内（bbox 四周内缩 3pt，避免贴边的表标题/脚注误伤）。"""
+    """点是否落在表格区域内。左右内缩 3pt、底边内缩 3pt，避免贴边的表标题/脚注误伤；
+    顶边不内缩——表头文字的包围盒顶比表格边框线还高出约 1 磅，按行中心采样时它压在顶边附近。"""
     for x0, y0, x1, y1 in table_bboxes:
-        if x0 + 3 <= x <= x1 - 3 and y0 + 3 <= y <= y1 - 3:
+        if x0 + 3 <= x <= x1 - 3 and y0 <= y <= y1 - 3:
             return True
     return False
+
+
+def _is_page_furniture(t: str, words: set, lines: set) -> bool:
+    """页眉/页脚带里的这一行是不是页眉页脚：纯页码，或整行在重复行里，或由重复出现的
+    页眉/页脚词加页码数字组成（"Page 12 of 37"——投票时数字不参与，这里放行）。"""
+    toks = t.split()
+    if not toks:
+        return False
+    if _PURE_DIGIT.match(t) or t in lines:
+        return True
+    return any(wd in words for wd in toks) and all(wd in words or _PAGE_NO.match(wd) for wd in toks)
 
 
 def _join_para_text(lines: list[_Line]) -> str:
@@ -167,7 +193,9 @@ def extract_pdf(path: str, page_range: tuple[int, int] | None = None):
     all_words = {}
     x0_counter: dict[int, int] = {}
     for pno in page_nos:
-        words = doc[pno].get_text("words")
+        # get_text 的返回类型是 str | list，按 "words" 调用时一定是词列表
+        words = cast(list[tuple[float, float, float, float, str, int, int, int]],
+                     doc[pno].get_text("words"))
         all_words[pno] = words
         for w in words:
             if _PURE_DIGIT.match(w[4].strip()):
@@ -198,22 +226,19 @@ def extract_pdf(path: str, page_range: tuple[int, int] | None = None):
     header_words = {t for t, pgs in header_word_pages.items() if len(pgs) >= min_pages}
     footer_words = {t for t, pgs in footer_word_pages.items() if len(pgs) >= min_pages}
 
-    # 每页表格（bbox + 单元格）
-    page_tables: dict[int, list] = {}
+    # 每页表格片段：PyMuPDF 认出的多列表 + 线条几何补回的单列有框表（≥2 行）。
+    # 单行框先搁置：可能是被页边挤下来的表格末行，也可能只是带边框的标题条，下方再判定。
+    page_tables: dict[int, list[Table]] = {}
+    lone_boxes: dict[int, list[Table]] = {}
+    v_lines: dict[int, list] = {}     # 各页可见竖线，重建列网格时用来分辨真假列边界
     for pno in page_nos:
-        try:
-            tabs = doc[pno].find_tables()
-        except Exception:  # noqa: BLE001 —— 单页表格识别失败不阻断整体
-            continue
-        tables = []
-        for t in tabs.tables:
-            rows = t.extract()
-            if not rows or len(rows[0]) < 2:
-                continue  # 单列"表格"多为误检
-            tables.append((t.bbox, rows))
-        if tables:
-            page_tables[pno] = tables
-            stats.tables += len(tables)
+        segments = axis_segments(doc[pno])
+        v_lines[pno] = segments[1]
+        grid = grid_tables(doc[pno], pno, segments[0], all_words[pno])
+        taken = [(t.x0, t.y0, t.x1, t.y1) for t in grid]
+        boxes = single_column_boxes(segments, all_words[pno], pno, taken)
+        page_tables[pno] = grid + [t for t in boxes if len(t.rows) >= 2]
+        lone_boxes[pno] = [t for t in boxes if len(t.rows) == 1]
 
     # 行距众数（同页相邻、同字号同粗细的可视行）——段落切分阈值的数据来源
     _raw_lines = {pno: _collect_lines(doc[pno], pno, margin_cut, stats) for pno in page_nos}
@@ -243,6 +268,44 @@ def extract_pdf(path: str, page_range: tuple[int, int] | None = None):
     header_lines = {t for t, pgs in header_line_pages.items() if len(pgs) >= line_min_pages}
     footer_lines = {t for t, pgs in footer_line_pages.items() if len(pgs) >= line_min_pages}
 
+    def _kept_lines(pno: int) -> list[_Line]:
+        """该页去掉页眉/页脚后的行（表格区域里的行还没剔除）。"""
+        kept = []
+        for ln in _raw_lines[pno]:
+            t = _norm(ln.text)
+            if ln.y < header_cut and _is_page_furniture(t, header_words, header_lines):
+                continue
+            if ln.y > footer_cut and _is_page_furniture(t, footer_words, footer_lines):
+                continue
+            # 附录页码标签（"A1-12"）位于标准页脚区上方，按模式 + 底部区域剥离
+            if ln.y > page_h * 0.85 and _ANNEX_LABEL.match(t):
+                continue
+            kept.append(ln)
+        return kept
+
+    stats.pages_with_header_stripped = sum(
+        1 for pno in page_nos
+        if any(ln.y < header_cut and _is_page_furniture(_norm(ln.text), header_words, header_lines)
+               for ln in _raw_lines[pno])
+    )
+
+    # 单行框：只有"它是本页第一个正文元素，且上一页最后一张表一直排到页脚带、左右边界一致"
+    # 时，才是被页边挤下来的表格末行；其余单行框（带边框的标题条、提示框）留给正文装配。
+    # 全粗体的单行是标题条，不算。
+    for pno in page_nos:
+        for box in lone_boxes[pno]:
+            prev = max(page_tables.get(pno - 1, []), key=lambda t: t.y1, default=None)
+            if (
+                prev is not None
+                and prev.y1 >= footer_cut
+                and not any(ln.y > prev.y1 + 1 for ln in _kept_lines(pno - 1))
+                and not any(ln.y < box.y0 - 3 for ln in _kept_lines(pno))
+                and all(abs(p - q) <= STITCH_TOL for p, q in ((prev.x0, box.x0), (prev.x1, box.x1)))
+                and not _row_bold(_raw_lines[pno], box.rows[0])
+            ):
+                page_tables[pno].append(box)
+    stats.boxes_recovered = sum(1 for pno in page_nos for t in page_tables[pno] if t.source == "box")
+
     def _gap_break(size: float, gap: float) -> bool:
         """行距超过该字号的段落间距阈值 → 切段。"""
         c = gap_counter.get(round(size))
@@ -263,33 +326,15 @@ def extract_pdf(path: str, page_range: tuple[int, int] | None = None):
             stats.toc_pages += 1
             continue
 
-        # 页眉/页脚/页码剔除 + 表格内文本剔除
-        kept: list[_Line] = []
-        header_stripped = False
-        table_bboxes = [t[0] for t in page_tables.get(pno, [])]
-        for ln in lines:
-            t = _norm(ln.text)
-            if ln.y < header_cut:
-                if _PURE_DIGIT.match(t) or t in header_lines or (t and all(wd in header_words for wd in t.split())):
-                    header_stripped = True
-                    continue
-            if ln.y > footer_cut:
-                if _PURE_DIGIT.match(t) or t in footer_lines or (t and all(wd in footer_words for wd in t.split())):
-                    continue
-            # 附录页码标签（"A1-12"）位于标准页脚区上方，按模式 + 底部区域剥离
-            if ln.y > page_h * 0.85 and _ANNEX_LABEL.match(t):
-                continue
-            if _in_table_area(ln.x + 20, ln.y + 4, table_bboxes):
-                continue
-            kept.append(ln)
-        if header_stripped:
-            stats.pages_with_header_stripped += 1
+        # 表格内文本剔除（页眉/页脚已由 _kept_lines 剥离）；采样点取行的竖直中心
+        table_bboxes = [(t.x0, t.y0, t.x1, t.y1) for t in page_tables[pno]]
+        kept = [ln for ln in _kept_lines(pno)
+                if not _in_table_area(ln.x + 20, ln.y + ln.size * 0.5, table_bboxes)]
 
         blocks.extend(_assemble_paras(kept, pno + 1, _gap_break))
-        for bbox, rows in page_tables.get(pno, []):
-            # 单元格内换行是排版产物，统一为空格（单元格作为整体翻译）
-            norm_rows = [[(_norm(str(c)) if c else None) for c in row] for row in rows]
-            blocks.append(Block(kind="table", page=pno + 1, rows=norm_rows, _y=bbox[1]))
+        for t in page_tables[pno]:
+            # 列网格等跨页拼接完再重建（见 _finalize_table）
+            blocks.append(Block(kind="table", page=pno + 1, _y=t.y0, _table=t))
 
         # 图片块：不翻译，按原位置嵌入输出文档。
         # 区域渲染为 PNG（而非抽取原始图片流）——正确处理透明蒙版，
@@ -308,6 +353,28 @@ def extract_pdf(path: str, page_range: tuple[int, int] | None = None):
 
     # 页内阅读顺序（表格按 bbox 纵坐标与正文穿插）
     blocks.sort(key=lambda b: (b.page, b._y))
+
+    # 跨页表格拼接：上一页页底的表 + 下一页页首的表（块序上紧挨着，中间没有别的正文）
+    # + 左右边界一致 → 同一张表。跨三页以上的表接着往下接。
+    i = 0
+    while i + 1 < len(blocks):
+        a, b = blocks[i]._table, blocks[i + 1]._table
+        # 页号用片段自己的（a 拼接后指向它最后一个片段所在页），不是表格块的起始页
+        if (a is not None and b is not None and b.page == a.page + 1
+                and a.y1 >= footer_cut and b.y0 <= header_cut):
+            done, joined = stitch(a, b, first_row_bold=_row_bold(_raw_lines[blocks[i + 1].page - 1], b.rows[0]))
+            if done:
+                blocks.pop(i + 1)
+                stats.cross_page_tables += 1
+                stats.split_rows_joined += joined
+                continue
+        i += 1
+
+    # 表格定稿：按实测坐标重建列网格，整行合并的格子带上跨列数
+    stats.tables = sum(1 for b in blocks if b.kind == "table")
+    for b in blocks:
+        if b.kind == "table":
+            stats.merged_cells += _finalize_table(b, v_lines, all_words)
 
     # 跨页断句合并（保守：仅正文段，前段无终结标点且后段小写开头）
     stats.cross_page_merges = _merge_cross_page(blocks)
@@ -361,6 +428,21 @@ def extract_pdf(path: str, page_range: tuple[int, int] | None = None):
               for b in blocks if b.kind == "table" for row in b.rows for c in row)
     )
     return blocks, units, stats
+
+
+def _finalize_table(b: Block, v_lines: dict[int, list], words_by_page: dict[int, list]) -> int:
+    """表格片段 → 网格（rows / spans / col_x），返回跨列合并的单元格数。
+
+    单元格内换行是排版产物，统一为空格（单元格作为整体翻译）。"""
+    b.col_x, grid, b.spans = rebuild_grid(b._table.rows, v_lines, words_by_page)
+    b.rows = [[(_norm(t) if t.strip() else None) for t in row] for row in grid]
+    return sum(1 for row in b.spans for n in row if n > 1)
+
+
+def _row_bold(lines: list[_Line], row) -> bool:
+    """这一行 y 范围内的文字是否全部粗体（行内没有文字时为 False）。"""
+    hit = [ln for ln in lines if row.y0 <= ln.y + ln.size * 0.5 <= row.y1 and ln.text.strip()]
+    return bool(hit) and all(ln.bold for ln in hit)
 
 
 def _collect_lines(page, pno: int, margin_cut: float, stats: PDFExtractStats) -> list[_Line]:

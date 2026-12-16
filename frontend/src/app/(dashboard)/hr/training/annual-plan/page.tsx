@@ -3,20 +3,25 @@
 import { Suspense, useEffect, useState, useMemo } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { App, Card, Row, Col, Select, Input, Upload, Button, Space, Spin, Table, Popconfirm, Modal, Form, DatePicker, InputNumber, Tooltip } from 'antd'
-import { UploadOutlined, SearchOutlined, ReloadOutlined, DeleteOutlined, ArrowLeftOutlined, BellOutlined, PlusOutlined } from '@ant-design/icons'
-import { logError } from '@/lib/hr'
+import { UploadOutlined, SearchOutlined, ReloadOutlined, DeleteOutlined, EditOutlined, ArrowLeftOutlined, BellOutlined, PlusOutlined } from '@ant-design/icons'
+import dayjs from 'dayjs'
+import { logError, sortByTrainingDepartment } from '@/lib/hr'
 import { useDebounce } from '@/hooks/hr'
 import PageHeader from '@/components/hr/PageHeader'
+import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
+import { uploadAnnualTrainingPlans } from '@/lib/api/hr'
 import {
   fetchAnnualPlanItems,
-  uploadAnnualTrainingPlans,
   fetchPlanItems,
   fetchAnnualTrainingPlans,
   deleteAnnualPlanItem,
   createAnnualPlanItem,
+  updateAnnualPlanItem,
   fetchSopDepartments,
   fetchTrainers,
 } from '@/actions/hr'
+import FactoryTrainingClient from '@/components/hr/FactoryTrainingClient'
+import type { PlanItemLite } from '@/components/hr/FactoryTrainingClient'
 
 // ─── 列表视图：按部门卡片 ───
 function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange, onReload }: {
@@ -54,7 +59,8 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
       if (!map[key]) map[key] = { dept: item.department, planId: item.plan_id, count: 0, year: item.year }
       map[key].count++
     }
-    return Object.values(map).sort((a, b) => a.dept.localeCompare(b.dept, 'zh'))
+    // 部门计划卡片按培训系统的部门顺序排
+    return sortByTrainingDepartment(Object.values(map), (plan) => plan.dept)
   }, [data])
 
   // 厂级计划单独归类：固定卡片常显，与部门计划分开展示
@@ -84,6 +90,7 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
               </Upload>
             </span>
             <Button icon={<ReloadOutlined />} onClick={onReload}>刷新</Button>
+            <PageGuideButton />
           </Space>
         }
       />
@@ -100,8 +107,10 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
         <div className="flex justify-center py-20"><Spin size="large" /></div>
       ) : (
         <>
-          {/* 厂级培训：固定卡片常显（无计划时点击进入创建） */}
-          <div className="mb-2 text-sm font-medium text-[var(--color-charcoal)]">厂级培训（全体员工，所有部门可见）</div>
+          {/* 厂级培训：固定卡片常显（无计划时点击进入创建）；两级口径见 /hr/training/factory */}
+          <div className="mb-2 text-sm font-medium text-[var(--color-charcoal)]">
+            厂级培训（一级集中培训 + 部门二级转训，所有部门可见）
+          </div>
           <Row gutter={[16, 16]} className="mb-6">
             <Col xs={24} sm={12} lg={8}>
               <Card hoverable className="h-full border-blue-300"
@@ -109,7 +118,8 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
                   if (factoryPlans.length > 0) {
                     router.push(`/hr/training/annual-plan?id=${factoryPlans[0].planId}`)
                   } else {
-                    router.push('/hr/training/annual-plan/new')
+                    // 带上列表上选的年份：新建页的年度默认值是当前年份，不带的话容易建到别的年度去
+                    router.push(`/hr/training/annual-plan/new?year=${year}&department=${encodeURIComponent('厂级')}`)
                   }
                 }}>
                 <div className="flex items-start gap-4">
@@ -192,6 +202,8 @@ function PlanDetailView({ planId }: { planId: string }) {
   }
 
   const [createOpen, setCreateOpen] = useState(false)
+  // 非空 = 编辑模式（复用新建弹窗回填原值）
+  const [editingItem, setEditingItem] = useState<any>(null)
   const [createForm] = Form.useForm()
   const [creating, setCreating] = useState(false)
   const [deptOptions, setDeptOptions] = useState<{value:string,label:string}[]>([])
@@ -207,30 +219,87 @@ function PlanDetailView({ planId }: { planId: string }) {
       .catch(() => {})
   }, [])
 
-  const handleCreate = async () => {
+  const openCreate = () => {
+    setEditingItem(null)
+    setCreateOpen(true)
+  }
+
+  const openEdit = (record: any) => {
+    setEditingItem(record)
+    setCreateOpen(true)
+  }
+
+  // 弹窗预填：Form 元素在弹窗里、首次 open 那次提交才挂载，点击回调里对未挂载实例
+  // resetFields/setFieldsValue 会触发 antd「useForm is not connected」告警（2026-12-14），
+  // 挪到 open 之后的 effect 回填。弹窗没配 destroyOnHidden，重开还留着旧值，所以每次
+  // 打开先 reset；编辑（editingItem 非空）再整行带出。
+  useEffect(() => {
+    if (!createOpen) return
+    createForm.resetFields()
+    const record = editingItem
+    if (!record) return
+    // 月份/实施日期存量有「2026-03」这类可解析的，也有 Excel 导入的「3月」这类——解析不了就留空让人重选
+    const month = record.month && dayjs(record.month).isValid() ? dayjs(record.month) : undefined
+    // 培训对象存的是「，」连接的串（Excel 导入可能是逗号/顿号），拆回数组供多选下拉回显
+    const audience = String(record.target_audience || '').split(/[，,、]/).map((s: string) => s.trim()).filter(Boolean)
+    createForm.setFieldsValue({
+      month,
+      duration_hours: record.duration_hours ?? undefined,
+      training_method: record.training_method || undefined,
+      assessment_method: record.assessment_method || undefined,
+      content_and_textbook: record.content_and_textbook || undefined,
+      target_audience: audience,
+      position_and_count: record.position_and_count || undefined,
+      location: record.location || undefined,
+      confirm_date: record.confirm_date && dayjs(record.confirm_date).isValid() ? dayjs(record.confirm_date) : undefined,
+      notes: record.notes || undefined,
+      remarks: record.remarks || undefined,
+    })
+    // editingItem 取打开那一刻的行，刻意不进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createOpen])
+
+  const handleOk = async () => {
     const vals = await createForm.validateFields()
     setCreating(true)
     try {
-      const payload: Record<string, any> = {}
-      for (const [k, v] of Object.entries(vals)) {
-        if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)) continue
-        if (k === 'confirm_date') payload[k] = (v as any).format('YYYY-MM-DD')
-        else if (k === 'month') payload[k] = (v as any).format('YYYY-MM')
-        else if (k === 'target_audience') payload[k] = (v as string[]).join('，')
-        else payload[k] = v
+      // 整行回传：清空的字段显式传 null（undefined 会被 JSON.stringify 丢掉，「清空」就存不上了）
+      const payload: Record<string, unknown> = {
+        // 月份：存量 Excel 导入的「3月」这类解析不了的值，编辑弹窗回显为空；用户没动它就保存时
+        // 原值带回，不然动个别的字段月份就被清掉。解析得了的值回显在控件里，清空 = 真清空传 null
+        month: vals.month
+          ? vals.month.format('YYYY-MM')
+          : (editingItem && editingItem.month && !dayjs(editingItem.month).isValid() ? editingItem.month : null),
+        duration_hours: vals.duration_hours ?? null,
+        training_method: vals.training_method ?? null,
+        assessment_method: vals.assessment_method ?? null,
+        content_and_textbook: vals.content_and_textbook ?? null,
+        target_audience: Array.isArray(vals.target_audience) && vals.target_audience.length > 0 ? vals.target_audience.join('，') : null,
+        position_and_count: vals.position_and_count ?? null,
+        location: vals.location ?? null,
+        confirm_date: vals.confirm_date ? vals.confirm_date.format('YYYY-MM-DD') : null,
+        notes: vals.notes ?? null,
+        remarks: vals.remarks ?? null,
       }
-      await createAnnualPlanItem(planId, payload)
-      message.success('创建成功')
+      if (editingItem) {
+        await updateAnnualPlanItem(planId, editingItem.id, payload)
+        message.success('已保存')
+      } else {
+        await createAnnualPlanItem(planId, payload)
+        message.success('创建成功')
+      }
       setCreateOpen(false)
+      setEditingItem(null)
       createForm.resetFields()
       load()
-    } catch (err) { message.error((err as Error)?.message || '创建失败') }
+    } catch (err) { message.error((err as Error)?.message || '保存失败') }
     finally { setCreating(false) }
   }
 
   const dept = planInfo?.dept || ''
+  const isFactoryPlan = dept === '厂级'
 
-  const goToNotification = (record: any) => {
+  const goToNotification = (record: PlanItemLite) => {
     const params = new URLSearchParams()
     const set = (k: string, v: any) => { if (v) params.set(k, encodeURIComponent(String(v))) }
     set('dept', dept)
@@ -240,6 +309,12 @@ function PlanDetailView({ planId }: { planId: string }) {
     set('location', record.location)
     set('trainer', record.position_and_count)
     set('confirm_date', record.confirm_date)
+    // 厂级计划：带上计划与明细 ID——通知页据此取这条计划在「培训执行」发起的批次（一条明细=一场培训），
+    // 一级名单与二级转训登记用同一份；没发起执行时再按规则现算
+    if (isFactoryPlan) {
+      set('plan_id', planId)
+      set('plan_item_id', record.id)
+    }
     router.push(`/hr/training/notification?${params.toString()}`)
   }
 
@@ -256,9 +331,11 @@ function PlanDetailView({ planId }: { planId: string }) {
     { title: '注意事项', dataIndex: 'notes', width: 100, ellipsis: true },
     { title: '备注', dataIndex: 'remarks', width: 80, ellipsis: true },
     {
-      title: '操作', width: 130, fixed: 'right' as const,
+      title: '操作', width: 180, fixed: 'right' as const,
       render: (_: any, record: any) => (
         <Space size="small">
+          <Button type="link" size="small" icon={<EditOutlined />}
+            onClick={() => openEdit(record)}>编辑</Button>
           <Button type="link" size="small" icon={<BellOutlined />}
             onClick={() => goToNotification(record)}>通知</Button>
           <Popconfirm title="确认删除？" onConfirm={() => handleDelete(record.id)}>
@@ -271,38 +348,16 @@ function PlanDetailView({ planId }: { planId: string }) {
     },
   ]
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title={planInfo ? `${planInfo.dept} · ${planInfo.year}年度培训计划` : '年度培训计划'}
-        description={`共 ${items.length} 条明细`}
-        actions={
-          <Space>
-            <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => router.push('/hr/training/annual-plan')}>返回计划列表</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建计划</Button>
-          </Space>
-        }
-      />
-
-      <Table
-        dataSource={items}
-        rowKey="id"
-        loading={loading}
-        size="small"
-        scroll={{ x: 1050 }}
-        pagination={false}
-        columns={columns}
-      />
-
-      <Modal
-        title="新建培训计划"
-        open={createOpen}
-        onCancel={() => { setCreateOpen(false); createForm.resetFields() }}
-        onOk={handleCreate}
-        confirmLoading={creating}
-        okText="创建"
-        width={600}
-      >
+  const createModal = (
+    <Modal
+      title={editingItem ? '编辑培训计划' : '新建培训计划'}
+      open={createOpen}
+      onCancel={() => { setCreateOpen(false); setEditingItem(null); createForm.resetFields() }}
+      onOk={handleOk}
+      confirmLoading={creating}
+      okText={editingItem ? '保存' : '创建'}
+      width={600}
+    >
         <Form form={createForm} layout="vertical" className="mt-4">
           <div className="grid grid-cols-2 gap-x-4">
             <Form.Item name="month" label="月份"><DatePicker picker="month" className="w-full" /></Form.Item>
@@ -330,7 +385,73 @@ function PlanDetailView({ planId }: { planId: string }) {
           <Form.Item name="notes" label="注意事项"><Input.TextArea rows={2} /></Form.Item>
           <Form.Item name="remarks" label="备注"><Input /></Form.Item>
         </Form>
-      </Modal>
+    </Modal>
+  )
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={planInfo ? `${planInfo.dept} · ${planInfo.year}年度培训计划` : '年度培训计划'}
+        description={`共 ${items.length} 条明细`}
+        actions={
+          <Space>
+            <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => router.push('/hr/training/annual-plan')}>返回计划列表</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建计划</Button>
+            <PageGuideButton />
+          </Space>
+        }
+      />
+
+      {/* 厂级计划只有培训执行一页：直接列计划明细条目，行内「通知」「执行/进入」「删除」；
+          部门计划保持只有明细。批次按计划年份过滤。 */}
+      {/* 是不是厂级计划要等计划信息取到才知道：加载期间只出转圈，
+          免得先按部门计划闪一下明细表、再切成执行页 */}
+      {loading && !planInfo ? (
+        <div className="flex justify-center py-20"><Spin size="large" /></div>
+      ) : isFactoryPlan ? (
+        <>
+          {planInfo ? (
+            <FactoryTrainingClient
+              year={planInfo.year}
+              embedded
+              // 「通知培训管理员转训」按计划 ID 汇总这份计划的待转训内容
+              planId={planId}
+              planItems={items.map((it: any): PlanItemLite => ({
+                id: it.id,
+                month: it.month,
+                content_and_textbook: it.content_and_textbook,
+                target_audience: it.target_audience,
+                position_and_count: it.position_and_count,
+                training_method: it.training_method,
+                assessment_method: it.assessment_method,
+                location: it.location,
+                duration_hours: it.duration_hours,
+                confirm_date: it.confirm_date,
+                notes: it.notes,
+                remarks: it.remarks,
+              }))}
+              onNotify={goToNotification}
+              onEdit={(item) => openEdit(item)}
+              onDelete={(item) => handleDelete(item.id)}
+            />
+          ) : null}
+          {createModal}
+        </>
+      ) : (
+        <>
+          <Table
+            dataSource={items}
+            rowKey="id"
+            loading={loading}
+            size="small"
+            scroll={{ x: 1050 }}
+            pagination={false}
+            columns={columns}
+          />
+          {createModal}
+        </>
+      )}
+
     </div>
   )
 }

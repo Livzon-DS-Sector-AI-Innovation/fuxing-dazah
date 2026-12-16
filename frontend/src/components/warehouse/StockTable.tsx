@@ -363,7 +363,7 @@ export function StockTable(props: {
         <Alert
           type="error"
           showIcon
-          message="获取库存列表失败"
+          title="获取库存列表失败"
           description="网络异常或服务不可用，请重试。"
           style={{ marginBottom: 12 }}
           action={

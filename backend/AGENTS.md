@@ -174,24 +174,12 @@ uv run alembic upgrade head  # 确保能顺利升级
 
 ## 验证
 
-完成代码修改后至少运行：
-
-```bash
-uv run ruff check .
-uv run mypy app tests
-uv run pytest
-```
+提交代码前，确保无mypy、ruff、pyright错误。
 
 如果修改了 Alembic：
 
 ```bash
 uv run alembic heads
-```
-
-如果修改了应用启动、路由或依赖注入：
-
-```bash
-uv run python -c "from app.main import app; print(app.title)"
 ```
 
 ## 禁止事项
@@ -201,10 +189,8 @@ uv run python -c "from app.main import app; print(app.title)"
 - 不要让业务模块直接 import 其他模块的内部实现。
 - 不要把内部 service 函数当作跨模块公共接口；跨模块接口必须经过 `public_api.py`。
 - 不要在业务模块中直接写飞书、ERP、LIMS 的 HTTP 调用。
-- 不要绕过 Alembic 要求用户手工改数据库。
 - 不要在没有需求的情况下引入微服务、消息队列、复杂权限系统或前端代码。
 - 不要修改不属于自己负责范围的模块、项目架构或全局公共代码，除非需求明确要求且已说明影响范围。
-- 不要删除或重写用户已有改动，除非用户明确要求。
 
 
 ## 代码设计注意

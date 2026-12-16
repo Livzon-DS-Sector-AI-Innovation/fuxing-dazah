@@ -17,7 +17,7 @@
   display: none;
 }
 
-.table:global(.ant-table-wrapper) :global(.ant-table-tbody > tr > td) {
+.table:global(.ant-table-wrapper) :global(.ant-table-tbody > tr:not(.ant-table-measure-row) > td) {
   padding: 12px 16px !important;
   border-bottom: 1px solid #f0eeec;
   transition: background-color 120ms ease;

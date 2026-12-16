@@ -1,14 +1,17 @@
 'use client'
 
-// 员工档案「劳动合同」页签（一人一事一档）：历次合同 + 各份扫描件 + 归档状态，
-// 与「证件档案」页签并列，数据与合同台账同源。展开一行即该份合同的电子档案区
-// （版本 / 上传换版 / 原件预览下载 / 调阅记录）。
+// 员工档案「劳动合同」页签（一人一事一档）：这位员工的历次合同（最新一份在最上面并默认展开）
+// + 归档状态，与「证件档案」页签并列，数据与劳动合同档案同源。
+// 展开一行即该份合同的扫描件档案区（历次归档 / 上传替换 / 原件预览下载 / 调阅记录）。
 
 import { useCallback, useEffect, useState } from 'react'
-import { App, Empty, Table, Tag } from 'antd'
+import { App, Empty, Table } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 import { fetchEmployeeContracts } from '@/actions/hr'
 import type { EmployeeContractsView, LaborContract } from '@/types/hr'
 import ContractArchivePanel from './ContractArchivePanel'
+import { ContractArchiveCell, ContractCell } from './ContractCells'
+import styles from './laborContract.module.css'
 
 export default function EmployeeContractsPanel({ employeeNumber }: { employeeNumber: string }) {
   const { message } = App.useApp()
@@ -43,47 +46,45 @@ export default function EmployeeContractsPanel({ employeeNumber }: { employeeNum
     }
   }, [employeeNumber, message])
 
-  const contracts = view?.contracts || []
+  // 最新一份排最上面（与合同详情里的「历次合同」同一顺序）
+  const contracts = [...(view?.contracts || [])].reverse()
+  const latest = contracts[0]
+
+  const columns: ColumnsType<LaborContract> = [
+    { title: '合同', key: 'contract', render: (_, c) => <ContractCell contract={c} /> },
+    { title: '签订日', dataIndex: 'sign_date', width: 120, render: (v: string | null) => v || '—' },
+    {
+      title: '归档', key: 'archive', width: 100,
+      render: (_, c) => <ContractArchiveCell source={c.source} status={c.archive_status} />,
+    },
+  ]
 
   return (
+    // 数据到了再挂表格：默认展开的是最新一份合同，首次渲染时就得有数据
     <Table<LaborContract>
-      rowKey="id"
-      size="small"
+      key={view ? 'ready' : 'loading'}
+      rowKey={(c) => c.id ?? `archive:${c.employee_number}`}
+      size="middle"
       loading={loading}
       pagination={false}
       dataSource={contracts}
-      locale={{ emptyText: <Empty description="暂无劳动合同记录" className="py-6" /> }}
+      columns={columns}
       expandable={{
-        expandedRowRender: (c) => (
-          <ContractArchivePanel
-            contractId={c.id}
-            archiveStatus={c.archive_status}
-            canManage={!!view?.can_archive}
-            canAccessFile={!!view?.can_access_file}
-            onChanged={() => void load()}
-          />
-        ),
+        defaultExpandedRowKeys: latest?.id ? [latest.id] : [],
+        rowExpandable: (c) => !!c.id,
+        expandedRowRender: (c) => (c.id ? (
+          <div className={styles.expandBody}>
+            <ContractArchivePanel
+              contractId={c.id}
+              archiveStatus={c.archive_status}
+              canManage={!!view?.can_archive}
+              canAccessFile={!!view?.can_access_file}
+              onChanged={() => void load()}
+            />
+          </div>
+        ) : null),
       }}
-      columns={[
-        { title: '签订次序', dataIndex: 'seq_label', width: 130 },
-        { title: '合同期限', dataIndex: 'term_label', width: 100 },
-        {
-          title: '起始 ~ 到期', width: 240,
-          render: (_, c) => (
-            <span className="text-[13px]">{c.start_date || '-'} ~ {c.end_date || '无固定期限'}</span>
-          ),
-        },
-        { title: '签订日', dataIndex: 'sign_date', width: 110, render: (v) => v || '-' },
-        { title: '状态', dataIndex: 'status_label', width: 110 },
-        {
-          title: '归档', width: 90,
-          render: (_, c) => (
-            <Tag color={c.archive_status === 'archived' ? 'green' : 'orange'}>
-              {c.archive_status === 'archived' ? '已归档' : '未归档'}
-            </Tag>
-          ),
-        },
-      ]}
+      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这位员工还没有劳动合同记录" /> }}
     />
   )
 }

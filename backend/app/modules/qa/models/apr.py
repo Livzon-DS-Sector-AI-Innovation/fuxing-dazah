@@ -186,6 +186,10 @@ class AprItem(BaseModel):
     趋势开关/必填等共享配置由服务层保证整组一致（``sort_order`` 最小的
     成员是锚点，读路径以锚点配置为准）。单值列两个字段均为空。
 
+    警戒/行动限（warn_*/action_*）选填，只对「关键工艺参数 × 数值列」有意义：
+    趋势图画线时配置值优先，没配回退统计警告限/行动限；其余类别由服务层
+    保证落库为空。
+
     不可硬删只能停用（is_active），保证历史值可解释。
     """
 
@@ -210,6 +214,14 @@ class AprItem(BaseModel):
         CheckConstraint(
             "oot_min IS NULL OR oot_max IS NULL OR oot_min <= oot_max",
             name="ck_qa_apr_items_oot_range",
+        ),
+        CheckConstraint(
+            "warn_min IS NULL OR warn_max IS NULL OR warn_min <= warn_max",
+            name="ck_qa_apr_items_warn_range",
+        ),
+        CheckConstraint(
+            "action_min IS NULL OR action_max IS NULL OR action_min <= action_max",
+            name="ck_qa_apr_items_action_range",
         ),
         CheckConstraint(
             "stat_precision IS NULL OR stat_precision BETWEEN 0 AND 6",
@@ -298,6 +310,26 @@ class AprItem(BaseModel):
     )
     oot_max: Mapped[float | None] = mapped_column(
         Float, nullable=True, comment="OOT 预警上限"
+    )
+    warn_min: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+        comment="警戒下限（仅 cpp 数值列）；空=趋势图回退统计警告限",
+    )
+    warn_max: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+        comment="警戒上限（仅 cpp 数值列）；空=趋势图回退统计警告限",
+    )
+    action_min: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+        comment="行动下限（仅 cpp 数值列）；空=趋势图回退统计行动限",
+    )
+    action_max: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+        comment="行动上限（仅 cpp 数值列）；空=趋势图回退统计行动限",
     )
     nd_policy: Mapped[str] = mapped_column(
         String(8),

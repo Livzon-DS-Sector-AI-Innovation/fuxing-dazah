@@ -479,10 +479,45 @@ async def list_board_tasks(
     items, _ = await list_test_tasks(db, product_name=None, status=None, page=1, page_size=500)
     if statuses:
         items = [t for t in items if t.status in statuses]
+    if not items:
+        return []
+    # 结果行 / 分工 / 负责人各一次批量查（此前逐任务 4 查，500 任务看板 ≈ 2000 次往返）
+    from sqlalchemy import select as _select
+
+    from app.modules.quality.models import QualityTaskAssignment
+    from app.platform.identity.models import User as IdentityUser
+
+    results_by_task = await list_test_results_for_tasks(db, [t.id for t in items])
+    assn_rows = list((await db.execute(
+        _select(QualityTaskAssignment).where(
+            QualityTaskAssignment.task_id.in_([t.id for t in items]),
+            QualityTaskAssignment.is_deleted == False,  # noqa: E712
+        ).order_by(QualityTaskAssignment.created_at)
+    )).scalars().all())
+    user_ids = {a.assignee_id for a in assn_rows}
+    users: dict[uuid.UUID, str] = {}
+    if user_ids:
+        for u in (await db.execute(
+            _select(IdentityUser).where(IdentityUser.id.in_(user_ids))
+        )).scalars():
+            users[u.id] = u.name
+    assn_by_task: dict[uuid.UUID, list[dict[str, Any]]] = {}
+    for a in assn_rows:
+        rows = results_by_task.get(a.task_id, [])
+        items_ = [r for r in rows if (r.sop_no or "").strip().upper() == (a.sop_no or "").strip().upper()]
+        assn_by_task.setdefault(a.task_id, []).append({
+            "sop_no": a.sop_no,
+            "assignee_id": a.assignee_id,
+            "assignee_name": users.get(a.assignee_id),
+            "items": [r.item_name for r in items_],
+            "filled": sum(1 for r in items_ if r.is_pass is not None),
+            "total": len(items_),
+            "remark": a.remark,
+        })
     out: list[dict[str, Any]] = []
     for t in items:
-        assignments = await list_task_assignments_with_names(db, t.id)
-        results = await list_test_results(db, t.id)
+        assignments = assn_by_task.get(t.id, [])
+        results = results_by_task.get(t.id, [])
         out.append({
             "task_id": t.id,
             "product_name": t.product_name,

@@ -1,0 +1,681 @@
+/* 部门管理页：一张白色数据表承接搜索、筛选、负责人就绪摘要与分页。
+   antd 的内部类名必须包 :global()；选择器多带一层容器，才压得过 globals.css 里的表格覆盖。 */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.sheet {
+  overflow: hidden;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+}
+
+/* ── 工具行：搜索 / 筛选 / 本页负责人摘要 ── */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--color-hairline-soft);
+}
+
+.toolbarMain {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  min-width: 0;
+}
+
+.searchBox {
+  flex: 0 1 320px;
+  min-width: 220px;
+}
+
+.searchBox :global(.ant-input-affix-wrapper) {
+  background: var(--color-surface-soft);
+  border-color: var(--color-hairline);
+  box-shadow: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.searchBox :global(.ant-input-affix-wrapper:hover) {
+  background: var(--color-canvas);
+  border-color: var(--color-hairline-strong);
+}
+
+.searchBox :global(.ant-input-affix-wrapper-focused) {
+  background: var(--color-canvas);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-bg);
+}
+
+.searchBox :global(.ant-input-prefix) {
+  color: var(--color-stone);
+}
+
+/* 筛选芯片：DESIGN.md 的 pill-tab / pill-tab-active */
+.filterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 15px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-full);
+  background: transparent;
+  color: var(--color-steel);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.filterChip:hover {
+  border-color: var(--color-hairline-strong);
+  color: var(--color-ink);
+}
+
+.filterChip:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.filterChipOn {
+  background: var(--color-ink-deep);
+  border-color: var(--color-ink-deep);
+  color: var(--color-on-dark);
+}
+
+.filterChipOn:hover {
+  background: var(--color-charcoal);
+  border-color: var(--color-charcoal);
+  color: var(--color-on-dark);
+}
+
+.filterChip :global(.anticon) {
+  font-size: 13px;
+}
+
+.filterCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--rounded-full);
+  background: var(--color-tint-gray);
+  color: var(--color-slate);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.filterChipOn .filterCount {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--color-on-dark);
+}
+
+.readiness {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.readinessLabel {
+  color: var(--color-stone);
+}
+
+.readinessItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.readinessItem strong {
+  color: var(--color-slate);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.dotReady {
+  background: var(--color-success);
+}
+
+.dotUnset {
+  background: var(--color-stone);
+}
+
+.dotUnready {
+  background: var(--color-warning);
+}
+
+/* ── 主表格 ── */
+
+.table :global(.ant-table) {
+  border-radius: 0;
+  background: var(--color-canvas);
+}
+
+.table :global(.ant-table-container) :global(.ant-table-thead) > tr > th {
+  padding: 11px 16px !important;
+  background: var(--color-surface-soft);
+  border-bottom: 1px solid var(--color-hairline);
+  color: var(--color-steel);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.table :global(.ant-table-container) :global(.ant-table-tbody > tr:not(.ant-table-measure-row)) > td,
+.table :global(.ant-table-container) :global(.ant-table-tbody > tr:not(.ant-table-measure-row)) > th {
+  padding: 11px 16px !important;
+  background: transparent;
+  border-bottom: 1px solid var(--color-hairline-soft);
+  color: var(--color-charcoal);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  vertical-align: middle;
+}
+
+.table :global(.ant-table-container) :global(.ant-table-tbody) > tr:hover > td,
+.table :global(.ant-table-container) :global(.ant-table-tbody) > tr:hover > th {
+  background: var(--color-surface-soft);
+}
+
+.table :global(.ant-table-container) :global(.ant-table-tbody) > tr:global(.ant-table-expanded-row) > td {
+  padding: 0 !important;
+  background: var(--color-surface-soft);
+}
+
+.table :global(.ant-table-container) :global(.ant-table-tbody) > tr:global(.ant-table-expanded-row):hover > td {
+  background: var(--color-surface-soft);
+}
+
+.table :global(.ant-table-container) :global(.ant-table-placeholder):hover > td {
+  background: var(--color-canvas);
+}
+
+/* 空状态单元格不继承数据行的左右内边距：antd 的空态固定层宽按单元格内容区计算，
+   带内边距会把它撑出横向滚动条。内边距交给 .emptyState 自己处理 */
+.table :global(.ant-table-container) :global(.ant-table-tbody) > tr:global(.ant-table-placeholder) > td {
+  padding: 0 !important;
+}
+
+.tableLoadingSpace {
+  display: block;
+  min-height: 180px;
+}
+
+.table :global(.ant-table-pagination.ant-pagination) {
+  margin: 0 !important;
+  padding: 12px 20px;
+}
+
+/* 展开列：只放一个进入成员列表的箭头 */
+.table :global(.ant-table-container) :global(.ant-table-thead) > tr > th:global(.ant-table-row-expand-icon-cell),
+.table :global(.ant-table-container) :global(.ant-table-tbody) > tr > td:global(.ant-table-row-expand-icon-cell) {
+  padding: 8px 0 8px 12px !important;
+}
+
+.expandButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--color-stone);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.expandButton:hover {
+  border-color: var(--color-hairline);
+  background: var(--color-tint-gray);
+  color: var(--color-ink);
+}
+
+.expandButton:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.expandButton :global(.anticon) {
+  transition: transform 0.15s ease;
+}
+
+.expandButtonOpen {
+  color: var(--color-ink);
+}
+
+.expandButtonOpen :global(.anticon) {
+  transform: rotate(90deg);
+}
+
+/* 部门标识：首两字徽记 + 名称 + 编码 */
+.identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.monogram {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--rounded-md);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.identityText {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.departmentName {
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.departmentCode {
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.headcount {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  margin: -2px -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--color-link-blue);
+  font-family: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.headcount:hover {
+  background: var(--color-tint-sky);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.headcount:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.headcountNumber {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.headcountUnit {
+  color: var(--color-steel);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.manager {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.managerName {
+  color: var(--color-charcoal);
+}
+
+.unset {
+  color: var(--color-stone);
+}
+
+.issueTag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--rounded-xs);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.issueWarning {
+  background: var(--color-tint-peach);
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+}
+
+.issueRisk {
+  background: var(--color-tint-rose);
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+}
+
+.issueTag:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.description {
+  color: var(--color-slate);
+}
+
+.dash {
+  color: var(--color-stone);
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rowAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0;
+  border-radius: var(--rounded-sm);
+  color: var(--color-steel);
+}
+
+.rowAction:hover {
+  background: var(--color-tint-gray) !important;
+  color: var(--color-ink) !important;
+}
+
+.rowAction:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.rowActionDanger:hover {
+  background: var(--color-tint-rose) !important;
+  color: var(--color-error) !important;
+}
+
+/* ── 展开后的成员列表 ── */
+
+.members {
+  padding: 14px 20px 18px 64px;
+}
+
+.membersHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.membersTitle {
+  color: var(--color-charcoal);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.membersCount {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--rounded-xs);
+  background: var(--color-tint-gray);
+  color: var(--color-slate);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.memberTable :global(.ant-table) {
+  border-radius: var(--rounded-md);
+  background: transparent;
+}
+
+.memberTable :global(.ant-table-container) :global(.ant-table-thead) > tr > th {
+  padding: 7px 12px !important;
+  background: var(--color-tint-gray);
+  border-bottom: 1px solid var(--color-hairline);
+  color: var(--color-slate);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.memberTable :global(.ant-table-container) :global(.ant-table-tbody > tr:not(.ant-table-measure-row)) > td {
+  padding: 7px 12px !important;
+  background: transparent;
+  border-bottom: 1px solid var(--color-hairline-soft);
+  color: var(--color-charcoal);
+  font-size: 12px;
+}
+
+.memberTable :global(.ant-table-container) :global(.ant-table-tbody) > tr:last-child > td {
+  border-bottom: 0;
+}
+
+.memberTable :global(.ant-table-container) :global(.ant-table-tbody) > tr:hover > td {
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.memberTable :global(.ant-table-container) :global(.ant-table-placeholder):hover > td {
+  background: transparent;
+}
+
+.memberTable :global(.ant-table-container) :global(.ant-table-tbody) > tr:global(.ant-table-placeholder) > td {
+  padding: 0 !important;
+}
+
+.memberEmpty {
+  display: block;
+  min-height: 46px;
+  padding: 14px 12px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.memberName {
+  padding: 0;
+  border: 0;
+  border-radius: var(--rounded-xs);
+  background: transparent;
+  color: var(--color-link-blue);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.memberName:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.memberName:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.statusTag {
+  margin-inline-end: 0 !important;
+}
+
+/* ── 空状态 ── */
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 42px 20px 48px;
+  text-align: center;
+}
+
+.emptyIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 6px;
+  border-radius: var(--rounded-lg);
+  background: var(--color-primary-bg);
+  color: var(--color-primary);
+  font-size: 20px;
+}
+
+.emptyTitle {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.emptyDescription {
+  max-width: 42ch;
+  margin: 0;
+  color: var(--color-steel);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.emptyAction {
+  margin-top: 8px;
+}
+
+/* ── 员工资料弹窗 ── */
+
+.profileHead {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding: 2px 0 18px;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.profileText {
+  min-width: 0;
+}
+
+.profileName {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.profileMeta {
+  margin: 4px 0 0;
+  color: var(--color-steel);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 24px;
+  margin: 0;
+}
+
+.fact {
+  min-width: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-hairline-soft);
+}
+
+.fact dt {
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.fact dd {
+  margin: 3px 0 0;
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 768px) {
+  .members {
+    padding-left: 20px;
+  }
+}
+
+@media (max-width: 560px) {
+  .facts {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .searchBox :global(.ant-input-affix-wrapper),
+  .filterChip,
+  .expandButton,
+  .expandButton :global(.anticon),
+  .headcount {
+    transition: none;
+  }
+}

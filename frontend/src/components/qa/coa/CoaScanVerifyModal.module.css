@@ -1,0 +1,759 @@
+/* COA 校验报告弹窗：拖入扫描件 → 左文件列表 / 中校验结论 / 右扫描页预览。
+   窄屏（容器查询）收掉预览，原件走结果区标题行的「新窗口打开」。 */
+
+.lead {
+  margin: 0 0 12px;
+  color: var(--color-slate);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.upload {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.upload :global(.ant-upload.ant-upload-drag) {
+  border-color: var(--color-hairline);
+  border-radius: 10px;
+  background: var(--color-surface-soft);
+  transition: border-color 0.15s ease;
+}
+
+.upload :global(.ant-upload.ant-upload-drag:hover) {
+  border-color: var(--color-primary);
+}
+
+/* antd 给拖拽区按钮的内边距是给整页上传用的；行内边距由内部两套内容各自负责 */
+.upload :global(.ant-upload.ant-upload-btn) {
+  padding: 0 !important;
+}
+
+.upload[data-empty='true'] :global(.ant-upload.ant-upload-btn) {
+  padding: 28px 16px !important;
+}
+
+.dropInner {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.dropIcon {
+  margin: 0;
+  color: var(--color-primary);
+  font-size: 30px;
+  line-height: 1;
+}
+
+.dropTitle {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.dropHint {
+  margin: 0;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.fileRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  text-align: left;
+}
+
+.fileIcon {
+  flex: none;
+  color: var(--color-primary);
+  font-size: 16px;
+}
+
+.filePrompt {
+  flex: none;
+  color: var(--color-steel);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+/* 进度：原生 progress + 一句 polite 状态文字，不抢焦点 */
+.progress {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  color: var(--color-steel);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.progressBar {
+  width: 96px;
+  height: 4px;
+  appearance: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-hairline-strong);
+}
+
+.progressBar::-webkit-progress-bar {
+  background: transparent;
+}
+
+.progressBar::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--color-primary);
+  transition: width 0.3s ease;
+}
+
+.progressBar::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--color-primary);
+}
+
+/* 三栏：文件列表 / 结论 / 预览。高度定死，切换文件时两栏在同一框里不跳 */
+.board {
+  container: scan-board / inline-size;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr) clamp(300px, 34%, 470px);
+  gap: 16px;
+  height: clamp(360px, calc(100dvh - 350px), 640px);
+}
+
+/* 文件列表（同导入弹窗的文件栏） */
+.rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: 10px;
+  background: var(--color-surface-soft);
+}
+
+.railHead {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.railTitle {
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.railTally {
+  color: var(--color-stone);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.railList {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.railItem {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.railItem:hover {
+  background: var(--color-tint-gray);
+}
+
+.railItem:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.railItemActive,
+.railItemActive:hover {
+  background: var(--color-canvas);
+  box-shadow: inset 0 0 0 1px var(--color-hairline-strong);
+}
+
+.railIndex {
+  flex: none;
+  width: 18px;
+  color: var(--color-stone);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.railItemActive .railIndex {
+  color: var(--color-primary);
+  font-weight: 650;
+}
+
+.railText {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.railName {
+  overflow: hidden;
+  color: var(--color-charcoal);
+  font-size: 12.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.railItemActive .railName {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.railSub {
+  overflow: hidden;
+  color: var(--color-stone);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 第二行报问题计数时的着色（同导入弹窗）：红=有确定问题，棕=需核对/未匹配 */
+.railIssues {
+  color: #c62828;
+}
+
+.railWarn {
+  color: #793400;
+}
+
+.railIcon {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 14px;
+  color: var(--color-stone);
+  font-size: 13px;
+}
+
+.railIconSpin {
+  color: var(--color-steel);
+}
+
+.railIconWarn {
+  color: var(--color-warning);
+}
+
+.railIconOk {
+  color: var(--color-success-deep);
+}
+
+.railIconError {
+  color: var(--color-error);
+}
+
+/* 结论区：标题行（文件名 + 新窗口打开）定高，正文自己滚。
+   grid 项默认按内容撑最小高度，不压到 0 的话长明细表会把整栏顶出定高的三栏 */
+.stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.stageHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0 8px;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.stageFile {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.linkButton {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-link-blue);
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.linkButton:hover {
+  text-decoration: underline;
+}
+
+.linkButton:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.stageBody {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 4px 4px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 校验中 / 失败：在结论区垂直居中的一块占位 */
+.stateBlock {
+  display: grid;
+  flex: 1 1 auto;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  min-height: 240px;
+  color: var(--color-slate);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.stateBlock b {
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.stateHint {
+  color: var(--color-steel);
+  font-size: 12px;
+}
+
+.stateError {
+  max-width: 420px;
+  color: var(--color-error);
+  overflow-wrap: anywhere;
+}
+
+.stateIcon {
+  color: var(--color-stone);
+  font-size: 28px;
+  line-height: 1;
+}
+
+/* 扫描页预览 */
+.previewPane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: 10px;
+  background: var(--color-surface-soft);
+}
+
+.previewHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.previewTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.preview {
+  flex: 1 1 auto;
+  width: 100%;
+  border: 0;
+  background: var(--color-canvas);
+}
+
+.previewEmpty {
+  display: grid;
+  flex: 1 1 auto;
+  place-content: center;
+  padding: 16px;
+  color: var(--color-stone);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* 窄屏收掉预览、并成两栏。必须写在 .previewPane 之后：同优先级靠后者生效 */
+@container scan-board (max-width: 1079px) {
+  .layout {
+    grid-template-columns: 208px minmax(0, 1fr);
+  }
+
+  .previewPane {
+    display: none;
+  }
+}
+
+/* 没对上标准：橙底提示 + 选标准重跑。
+   轨道要能压到比内容窄：标准名字很长，按内容撑开会把按钮挤出提示框 */
+.notice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--color-tint-peach);
+  border: 1px solid var(--color-warning);
+  border-radius: 12px;
+}
+
+.noticeTitle {
+  color: var(--color-ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.noticeText {
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.pickRow {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pick {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 结论块：底色和描边用语义色，一眼分清几种结果（同验证弹窗） */
+.verdict {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-hairline);
+  border-radius: 12px;
+}
+
+.verdict[data-tone='success'] {
+  background: var(--color-tint-mint);
+  border-color: var(--color-success);
+}
+
+.verdict[data-tone='warning'] {
+  background: var(--color-tint-peach);
+  border-color: var(--color-warning);
+}
+
+.verdict[data-tone='error'] {
+  background: var(--color-tint-rose);
+  border-color: var(--color-error);
+}
+
+.verdictHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.verdictIcon {
+  flex: none;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.verdict[data-tone='success'] .verdictIcon {
+  color: var(--color-success);
+}
+
+.verdict[data-tone='warning'] .verdictIcon {
+  color: var(--color-warning);
+}
+
+.verdict[data-tone='error'] .verdictIcon {
+  color: var(--color-error);
+}
+
+.verdict[data-tone='neutral'] .verdictIcon {
+  color: var(--color-stone);
+}
+
+.verdictTitle {
+  color: var(--color-ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.verdictText {
+  margin: 0;
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.verdictMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 0;
+  padding: 0;
+  color: var(--color-slate);
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.verdictMeta > div {
+  display: flex;
+  min-width: 0;
+}
+
+.verdictMeta dt,
+.verdictMeta dd {
+  margin: 0;
+}
+
+.verdictMeta dt::after {
+  content: '：';
+}
+
+.verdictMeta dd {
+  color: var(--color-ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.section {
+  margin: 14px 0 0;
+}
+
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 0 6px;
+}
+
+.sectionTitle {
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sectionMeta {
+  color: var(--color-slate);
+  font-size: 12px;
+}
+
+.sectionAction {
+  margin-left: auto;
+}
+
+/* 问题清单：板块名在左一窄列，条目在右 */
+.findingGroup {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 6px 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.findingGroup:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.findingGroupLabel {
+  padding-top: 2px;
+  color: var(--color-slate);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.findings {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.findings li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* 圆点落在首行文字的视觉中线附近 */
+.findingDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--color-warning);
+}
+
+.findings li[data-severity='fail'] .findingDot {
+  background: var(--color-error);
+}
+
+.findingSeverity {
+  flex: none;
+  margin-top: 1px;
+  color: var(--color-stone);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.findings li[data-severity='fail'] .findingSeverity {
+  color: var(--color-error);
+}
+
+/* 明细 / 签字栏表格里的格子 */
+.table :global(.ant-table) {
+  background: transparent;
+  font-size: 12.5px;
+}
+
+.cellGroup {
+  color: var(--color-stone);
+  font-size: 12px;
+}
+
+.cellName {
+  color: var(--color-ink);
+}
+
+.cellSpec {
+  display: block;
+  margin-top: 1px;
+  color: var(--color-slate);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.cellValue {
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.cellMessage {
+  color: var(--color-charcoal);
+}
+
+.empty {
+  color: var(--color-stone);
+}
+
+.fine {
+  color: var(--color-stone);
+}
+
+.problem {
+  color: var(--color-error);
+}
+
+.caution {
+  color: #793400;
+}
+
+.statusTag {
+  margin-inline-end: 6px;
+}
+
+.statusTag[data-tone='error'] {
+  color: var(--color-error);
+  background: var(--color-tint-rose);
+  border-color: var(--color-error);
+}
+
+.statusTag[data-tone='warning'] {
+  color: #793400;
+  background: var(--color-tint-peach);
+  border-color: var(--color-warning);
+}
+
+.note {
+  margin: 0;
+  color: var(--color-slate);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.footerNote {
+  color: var(--color-steel);
+  font-size: 12px;
+}

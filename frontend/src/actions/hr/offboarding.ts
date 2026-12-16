@@ -97,21 +97,32 @@ export async function updateOffboardingCase(id: string, payload: {
 }
 
 /** 取消离职办理 */
-export async function cancelOffboardingCase(id: string) {
-  const res = await fetchHrApi(`/hr/offboarding-cases/${id}/cancel`, {
-    method: 'POST',
+export async function cancelOffboardingCase(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/offboarding-cases/${id}/cancel`, {
+        method: 'POST',
     errorMessage: '取消失败',
   })
   revalidatePath('/hr/departure')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '取消失败' }
+  }
 }
 
 /** 发起离职审批（体检门禁 + 飞书编排，未配置降级站内）；message 里带提前天数提示 */
-export async function submitOffboardingApproval(id: string): Promise<{ code: number; message: string; data: OffboardingCase }> {
-  return fetchHrApi(`/hr/offboarding-cases/${id}/submit-approval`, {
+export async function submitOffboardingApproval(id: string): Promise<{ ok: true; data: { code: number; message: string; data: OffboardingCase } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/offboarding-cases/${id}/submit-approval`, {
     method: 'POST',
     errorMessage: '发起离职审批失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '发起离职审批失败' }
+  }
 }
 
 /** 站内登记办结（approving / clearing 降级推进） */
@@ -131,15 +142,6 @@ export async function saveClearanceItems(id: string, items: Record<string, unkno
     headers: JSON_HEADERS,
     body: JSON.stringify({ items }),
     errorMessage: '保存清退明细失败',
-  })
-}
-
-/** 离岗体检登记（multipart，可带报告附件） */
-export async function registerOffboardingHealthCheck(id: string, formData: FormData) {
-  return fetchHrApi(`/hr/offboarding-cases/${id}/health-check`, {
-    method: 'POST',
-    body: formData,
-    errorMessage: '体检登记失败',
   })
 }
 
@@ -173,7 +175,7 @@ export async function issueOffboardingCertificate(
   return res
 }
 
-/** 送达阶段补发邮件（附证明 PDF）；只登记短信不走这里（见 registerOffboardingSms） */
+/** 送达阶段补发邮件（附证明 PDF） */
 export async function resendOffboardingDelivery(
   id: string,
   payload: { mail_recipient?: string } = {},
@@ -186,22 +188,19 @@ export async function resendOffboardingDelivery(
   })
 }
 
-/** 登记短信已发送：短信通道未接服务商，HR 复制文案用手机 / 飞书发出后登记号码与时间 */
-export async function registerOffboardingSms(id: string, phone: string) {
-  return fetchHrApi(`/hr/offboarding-cases/${id}/resend-delivery`, {
-    method: 'POST',
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ sms_phone: phone }),
-    errorMessage: '登记短信失败',
-  })
-}
 
 /** HR 手动发起清退交接飞书审批（没到建议发起日但需要提前办时） */
-export async function submitOffboardingClearance(id: string): Promise<{ code: number; message: string; data: OffboardingCase }> {
-  return fetchHrApi(`/hr/offboarding-cases/${id}/submit-clearance`, {
+export async function submitOffboardingClearance(id: string): Promise<{ ok: true; data: { code: number; message: string; data: OffboardingCase } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/offboarding-cases/${id}/submit-clearance`, {
     method: 'POST',
     errorMessage: '发起清退交接审批失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '发起清退交接审批失败' }
+  }
 }
 
 /** 登记交接人与部门办事员（传空字符串清空） */
@@ -258,15 +257,20 @@ export async function signOffboardingSignature(id: string, payload: OffboardingS
 }
 
 /** 办结（档案 / 证件 / 花名册 / 入职台账 / 离职台账联动） */
-export async function closeOffboardingCase(id: string, payload: { account_deactivated: boolean }) {
-  const res = await fetchHrApi(`/hr/offboarding-cases/${id}/close`, {
-    method: 'POST',
+export async function closeOffboardingCase(id: string, payload: { account_deactivated: boolean }): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/offboarding-cases/${id}/close`, {
+        method: 'POST',
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),
     errorMessage: '办结失败',
   })
   revalidatePath('/hr/departure')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '办结失败' }
+  }
 }
 
 /** 下载证明 PDF */
@@ -372,9 +376,15 @@ export async function updateDepartureView(
   })
 }
 
-export async function deleteDepartureView(id: string) {
-  return fetchHrApi(`/hr/departure-ledger/saved-views/${id}`, {
+export async function deleteDepartureView(id: string): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/departure-ledger/saved-views/${id}`, {
     method: 'DELETE',
     errorMessage: '删除视图失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除视图失败' }
+  }
 }

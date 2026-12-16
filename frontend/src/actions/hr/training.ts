@@ -11,22 +11,20 @@ import {
   AnnualTrainingPlan,
   AnnualTrainingPlanItem,
   AnnualTrainingPlanCreateInput,
-  AnnualTrainingPlanItemBatchUpdateInput,
   TrainingSignInSheetData,
   TrainingNotificationData,
   SopTrainingRecord,
   SopTrainingEntry,
-  SopTrainingPersonnel,
   SopClassificationOption,
   SopPersonnelOption,
   SopEvaluationStats,
   SopMaterialsPreview,
   ClassificationMember,
-  DepartmentTrainingPosition,
   EmployeeClassification,
 } from '@/types/hr'
 import type { TrainingTemplateDef, TrainingTemplateVersion } from '@/types/hr/trainingTemplates'
-import { fetchHrApi, fetchHrDownload } from './_helpers'
+import { sortTrainingDepartments } from '@/lib/hr'
+import { fetchHrApi, fetchHrDownload, type WriteResult, writeOp } from './_helpers'
 import { buildQueryString } from './_utils'
 
 // ─── 培训台账 ───
@@ -81,11 +79,31 @@ export async function updateTrainingLedger(
 
 export async function deleteTrainingLedger(
   id: string
-): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/training-ledgers/${id}`, {
+): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/training-ledgers/${id}`, {
     method: 'DELETE',
     errorMessage: '删除培训台账记录失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除培训台账记录失败' }
+  }
+}
+
+export async function batchDeleteTrainingLedgers(
+  ids: string[],
+): Promise<WriteResult<{ deleted: number }>> {
+  return writeOp('批量删除培训台账记录失败', () =>
+    fetchHrApi<{ code: number; message: string; data: { deleted: number } }>(
+      '/hr/training-ledgers/batch-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+        errorMessage: '批量删除培训台账记录失败',
+      },
+    ))
 }
 
 // ─── 培训台账页面 ───
@@ -115,6 +133,26 @@ export async function exportTrainingLedger(employeeNumber: string): Promise<{ ba
     { errorMessage: '导出培训台账失败' }
   )
   return { base64, filename: filename || '培训台账.xlsx' }
+}
+
+/** 个人培训台账页的表头（姓名 / 性别 / 体现部门 / 岗位 / 入厂时间 / 岗位变动）：
+ *  与导出的 Excel 同一份后端数据，人员信息取自培训人员名单 */
+export async function fetchTrainingLedgerPerson(employeeNumber: string): Promise<{
+  data: {
+    employee_number: string | null
+    name: string | null
+    gender: string | null
+    department: string | null
+    position: string | null
+    hire_date: string | null
+    factory_entry_date: string | null
+    transfer_history: string | null
+  }
+}> {
+  return fetchHrApi(
+    `/hr/training-ledgers/person?employee_number=${encodeURIComponent(employeeNumber)}`,
+    { errorMessage: '加载培训台账表头失败' }
+  )
 }
 
 // ─── 管理员台账 ───
@@ -189,6 +227,42 @@ export async function generateTrainingNotification(
   return { base64, filename: filename || `培训通知_${data.training_date}.docx` }
 }
 
+/**
+ * 生成培训效果评估表（docx）。统计区按通知页预览的数字原样写入（页面预览 = 导出内容）；
+ * 统计字段都不传 = 统计区留空。参数类型写在内联：'use server' 文件不能导出类型。
+ */
+export async function exportTrainingEvaluation(data: {
+  subject: string
+  training_date?: string
+  duration_hours?: number
+  training_method?: string
+  trainer?: string
+  assessment_method?: string
+  trainee_names: string[]
+  department?: string
+  trainee_group?: string
+  // 厂级一级培训：培训对象全文（四份材料同一句），提供时后端原样写入
+  trainee_target?: string
+  expected_count?: number
+  actual_count?: number
+  exam_count?: number
+  excellent_count?: number
+  qualified_count?: number
+  unqualified_count?: number
+  personal_leave?: number
+  sick_leave?: number
+  maternity_leave?: number
+  participation_rate?: string
+  pass_rate?: string
+}): Promise<{ base64: string; filename: string }> {
+  const { base64, filename } = await fetchHrDownload('/hr/training-evaluation', {
+    method: 'POST',
+    body: JSON.stringify(data),
+    errorMessage: '生成培训效果评估表失败',
+  })
+  return { base64, filename: filename || `培训效果评估表_${data.training_date || ''}.docx` }
+}
+
 /** 导出问答实操记录表（docx，FormData 转发） */
 export async function exportQaRecord(params: {
   training_content: string
@@ -198,6 +272,8 @@ export async function exportQaRecord(params: {
   training_department: string
   questions: { file_no: string; question: string; answer: string; score: number }[]
   trainee_names: string[]
+  /** 培训对象全文（厂级一级培训：与通知/签到/评估表同一句） */
+  trainee_target?: string
 }): Promise<{ base64: string; filename: string }> {
   const fd = new FormData()
   fd.append('training_content', params.training_content)
@@ -205,6 +281,7 @@ export async function exportQaRecord(params: {
   fd.append('training_date', params.training_date)
   fd.append('training_method', params.training_method)
   fd.append('training_department', params.training_department)
+  fd.append('trainee_target', params.trainee_target || '')
   fd.append('questions_json', JSON.stringify(params.questions))
   fd.append('trainee_names_json', JSON.stringify(params.trainee_names))
   const { base64, filename } = await fetchHrDownload('/hr/training-notification/export-qa-record', {
@@ -274,15 +351,6 @@ export async function upsertTrainingEvaluation(data: {
   })
 }
 
-/** AI 生成考核内容（上传培训材料，FormData 转发） */
-export async function generateAssessmentQuestions(formData: FormData): Promise<{ data: unknown }> {
-  return fetchHrApi('/hr/training-notification/generate-assessment', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '生成失败',
-  })
-}
-
 /** 导出成绩单（docx，含错题得分） */
 export async function exportScoreReport(data: {
   training_content: string
@@ -307,6 +375,8 @@ export async function exportQaRecordWithScores(data: {
   questions_json: string
   trainee_names_json: string
   scores_json: string
+  /** 培训对象全文（厂级一级培训：与通知/签到/评估表同一句） */
+  trainee_target?: string
 }): Promise<{ base64: string; filename: string }> {
   const { base64, filename } = await fetchHrDownload('/hr/training-notification/export-qa-record-with-scores', {
     method: 'POST',
@@ -345,67 +415,35 @@ export async function fetchAnnualTrainingPlans(
   return fetchHrApi<AnnualTrainingPlanListResponse>(`/hr/annual-training-plans${qs}`, { errorMessage: '获取年度培训计划列表失败' })
 }
 
-export async function fetchAnnualTrainingPlanById(id: string): Promise<{ code: number; message: string; data: AnnualTrainingPlan }> {
-  return fetchHrApi(`/hr/annual-training-plans/${id}`, { errorMessage: '获取年度培训计划详情失败' })
-}
-
 export async function fetchPlanItems(id: string): Promise<{ code: number; message: string; data: AnnualTrainingPlanItem[] }> {
   return fetchHrApi(`/hr/annual-training-plans/${id}/items`, { errorMessage: '获取年度计划明细失败' })
 }
 
-export async function createAnnualTrainingPlan(data: AnnualTrainingPlanCreateInput) {
-  const res = await fetchHrApi('/hr/annual-training-plans', {
-    method: 'POST',
-    body: JSON.stringify(data),
-    errorMessage: '创建年度培训计划失败',
-  })
-  revalidatePath('/hr/training/annual-plan')
-  return res
-}
-
-export async function deleteAnnualTrainingPlan(id: string) {
-  const res = await fetchHrApi(`/hr/annual-training-plans/${id}`, {
-    method: 'DELETE',
-    errorMessage: '删除年度培训计划失败',
-  })
-  revalidatePath('/hr/training/annual-plan')
-  return res
-}
-
-export async function batchUpdatePlanItems(id: string, data: AnnualTrainingPlanItemBatchUpdateInput) {
-  const res = await fetchHrApi(`/hr/annual-training-plans/${id}/items/batch`, {
-    method: 'PUT',
-    body: JSON.stringify(data),
-    errorMessage: '更新年度计划明细失败',
-  })
-  revalidatePath('/hr/training/annual-plan')
-  return res
+/** 新建年度培训计划（按年度 + 部门建一份计划的空壳）
+ *
+ * 失败不抛错而是结构化返回：Server Action 抛出的错误在生产构建里会被 Next 脱敏成
+ * 英文摘要，后端「…已存在」这类提示到不了用户眼前，本地还会在服务端日志里记成 500。
+ */
+export async function createAnnualTrainingPlan(
+  data: AnnualTrainingPlanCreateInput,
+): Promise<{ ok: true; data: AnnualTrainingPlan } | { ok: false; error: string }> {
+  try {
+    const res = await fetchHrApi<{ data: AnnualTrainingPlan }>('/hr/annual-training-plans', {
+      method: 'POST',
+      body: JSON.stringify(data),
+      errorMessage: '创建年度培训计划失败',
+    })
+    revalidatePath('/hr/training/annual-plan')
+    return { ok: true, data: res.data }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '创建年度培训计划失败' }
+  }
 }
 
 /** 年度计划明细汇总列表（按年/关键词） */
 export async function fetchAnnualPlanItems(params?: { year?: number; keyword?: string }): Promise<{ data: unknown[] }> {
   const qs = buildQueryString(params || {})
   return fetchHrApi(`/hr/annual-plan-items${qs}`, { errorMessage: '加载失败' })
-}
-
-/** 上传年度计划明细（Excel）
- *
- * 失败不抛错而是结构化返回：Server Action 抛出的错误在生产构建里会被 Next 脱敏成
- * 「An error occurred in the Server Components render…」，后端的中文提示到不了用户眼前。
- */
-export async function uploadAnnualTrainingPlans(
-  formData: FormData,
-): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
-  try {
-    const res = await fetchHrApi<{ message?: string }>('/hr/annual-training-plans/upload', {
-      method: 'POST',
-      body: formData,
-      errorMessage: '上传失败',
-    })
-    return { ok: true, message: res.message || '上传成功' }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '上传失败' }
-  }
 }
 
 /** 新建单条计划明细 */
@@ -425,50 +463,40 @@ export async function deleteAnnualPlanItem(planId: string, itemId: string) {
   })
 }
 
+/** 修改单条计划明细（编辑弹窗整行回传；清空的字段显式传 null，后端按传了 null 清空处理） */
+export async function updateAnnualPlanItem(planId: string, itemId: string, data: Record<string, unknown>) {
+  return fetchHrApi(`/hr/annual-training-plans/${planId}/items/${itemId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+    errorMessage: '保存失败',
+  })
+}
+
 // ─── SOP 目录 / 岗位培训内容 ───
 
 export async function fetchSopDepartments(): Promise<{ data: string[] }> {
   return fetchHrApi('/hr/sop-catalog/departments', { errorMessage: '获取部门列表失败' })
 }
 
-/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重排序 */
+/** 培训人员配置页部门选项：组织架构部门 ∪ SOP目录部门（兜底已撤销部门的历史文件），去重后按培训系统的部门顺序排。
+ *  纯培训角色没有组织架构查看权限，组织架构部门那一路会 403——这时不能整段失败，
+ *  否则内训师页 / SOP 目录页的部门下拉是空的；拿得到就并上，SOP 目录部门拿不到才报错。 */
 export async function fetchTrainingDepartmentOptions(): Promise<{ data: string[] }> {
-  const [deptsRes, sopRes] = await Promise.all([
+  const [deptsRes, sopRes] = await Promise.allSettled([
     fetchHrApi('/hr/departments?page=1&page_size=200', { errorMessage: '获取部门列表失败' }),
     fetchHrApi('/hr/sop-catalog/departments', { errorMessage: '获取部门列表失败' }),
   ])
+  if (sopRes.status === 'rejected') throw sopRes.reason
   const names = new Set<string>()
-  for (const d of deptsRes?.data || []) {
-    if (d?.name) names.add(d.name as string)
+  if (deptsRes.status === 'fulfilled') {
+    for (const d of deptsRes.value?.data || []) {
+      if (d?.name) names.add(d.name as string)
+    }
   }
-  for (const d of sopRes?.data || []) {
+  for (const d of sopRes.value?.data || []) {
     if (d) names.add(d as string)
   }
-  return { data: [...names].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')) }
-}
-
-export async function fetchSopCatalog(params?: {
-  department?: string
-  page?: number
-  page_size?: number
-}): Promise<{ data: any[]; meta?: { total: number } }> {
-  const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 200 })
-  return fetchHrApi(`/hr/sop-catalog${qs}`, { errorMessage: '加载SOP目录失败' })
-}
-
-export async function uploadSopCatalog(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number; errors?: string[] } }> {
-  return fetchHrApi('/hr/sop-catalog/upload', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传失败',
-  })
-}
-
-export async function deleteSopItem(id: string) {
-  return fetchHrApi(`/hr/sop-catalog/${id}`, {
-    method: 'DELETE',
-    errorMessage: '删除失败',
-  })
+  return { data: sortTrainingDepartments(names) }
 }
 
 // ─── SOP 培训文件登记表 ───
@@ -526,24 +554,35 @@ export async function fetchSopTrainingAdmins(id: string): Promise<{ data: { admi
 }
 
 /** 转培训：自动收录二级表并飞书通知各部门培训管理员（返回通知名单） */
-export async function submitSopTrainingRecord(id: string): Promise<{ code: number; message: string; data?: { notified_admins?: string[] } }> {
-  const res = await fetchHrApi(`/hr/sop-training-records/${id}/submit`, {
-    method: 'POST',
+export async function submitSopTrainingRecord(id: string): Promise<{ ok: true; data: { code: number; message: string; data?: { notified_admins?: string[] } } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/sop-training-records/${id}/submit`, {
+        method: 'POST',
     errorMessage: '提交失败',
   })
   revalidatePath('/hr/training/sop-master')
   revalidatePath('/hr/training/sop-secondary')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '提交失败' }
+  }
 }
 
-export async function deleteSopTrainingRecord(id: string) {
-  const res = await fetchHrApi(`/hr/sop-training-records/${id}`, {
+export async function deleteSopTrainingRecord(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi
+    (`/hr/sop-training-records/${id}`, {
     method: 'DELETE',
     errorMessage: '删除失败',
   })
   revalidatePath('/hr/training/sop-master')
   revalidatePath('/hr/training/sop-secondary')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }
 
 /** 导出培训文件登记表（对齐模板版式 xlsx） */
@@ -566,19 +605,76 @@ export async function fetchSopTrainingEntries(params?: {
   return fetchHrApi(`/hr/sop-training-entries${qs}`, { errorMessage: '获取二级表失败' })
 }
 
-export async function updateSopTrainingEntry(id: string, data: {
-  classification?: string
-  trainer?: string
-  personnel?: SopTrainingPersonnel[]
-  complete_time?: string
-}) {
-  const res = await fetchHrApi(`/hr/sop-training-entries/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(data),
-    errorMessage: '保存失败',
-  })
-  revalidatePath('/hr/training/sop-secondary')
-  return res
+/** 安排场次：同登记一个部门的场次按「日期 + 标签/全量」整批保存（增/改/删），
+ * 保存时按标签/全量把人快照进各场人员；返回该部门刷新后的条目列表 + traineesDropped */
+export async function syncSopEntrySessions(
+  recordId: string,
+  data: {
+    department: string
+    sessions: {
+      entry_id?: string | null
+      session_name?: string | null
+      training_date?: string | null
+      /** 分类标签名列表；非空=按标签快照人员，空=全量人员 */
+      classification?: string[] | null
+    }[]
+    /** 弹窗打开时该部门条目最新的 updated_at（乐观锁） */
+    opened_at?: string | null
+  },
+): Promise<WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number }>> {
+  const result = await writeOp('保存培训场次失败', () =>
+    fetchHrApi<{
+      code: number
+      message: string
+      data: { entries: SopTrainingEntry[]; trainees_dropped?: number }
+    }>(
+      `/hr/sop-training-records/${recordId}/entry-sessions`,
+      { method: 'PUT', body: JSON.stringify(data), errorMessage: '保存培训场次失败' },
+    ))
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return {
+    ok: result.ok,
+    data: result.ok
+      ? { entries: result.data.entries || [], traineesDropped: result.data.trainees_dropped ?? 0 }
+      : undefined,
+    error: result.ok ? undefined : result.error,
+  } as WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number }>
+}
+
+/** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */
+export async function deleteSopTrainingEntry(id: string): Promise<WriteResult<{ message: string }>> {
+  const result = await writeOp('删除失败', () =>
+    fetchHrApi<{ code: number; message: string; data: null }>(
+      `/hr/sop-training-entries/${id}`,
+      { method: 'DELETE', errorMessage: '删除失败' },
+    ).then((res) => ({ code: res.code, message: res.message, data: { message: res.message } })),
+  )
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return result
+}
+
+/** 二级表条目写入培训台账：配了分类人员按人员写，没配按该部门培训名单在册参训人员写 */
+export async function writeSopEntryLedgers(
+  id: string,
+  trainingDate: string,
+): Promise<WriteResult<{ written: number; skipped: number }>> {
+  const result = await writeOp('写入培训台账失败', () =>
+    fetchHrApi<{
+      code: number
+      message: string
+      data: { written: number; skipped: number }
+    }>(`/hr/sop-training-entries/${id}/write-ledger`, {
+      method: 'POST',
+      body: JSON.stringify({ training_date: trainingDate }),
+      errorMessage: '写入培训台账失败',
+    }).then((res) => ({
+      code: res.code,
+      message: res.message,
+      data: { written: res.data?.written ?? 0, skipped: res.data?.skipped ?? 0 },
+    })),
+  )
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return result
 }
 
 /** 多条SOP生成一套培训材料（zip：通知+签到表+评估表，考核记录按考核方式——问答→问答实操记录表 / 笔试→试卷（题库有题才含））
@@ -630,29 +726,7 @@ export async function exportSopTrainingEntries(params?: {
   return { base64, filename: filename || 'SOP培训清单.xlsx' }
 }
 
-export async function fetchPositionTrainings(params: {
-  position_name: string
-  department?: string
-}): Promise<{ data: unknown[] }> {
-  const qs = buildQueryString(params)
-  return fetchHrApi(`/hr/position-trainings${qs}`, { errorMessage: '加载培训内容失败' })
-}
-
 /** 按部门列培训岗位及各自的培训大类（入职培训页选择培训岗位用） */
-export async function fetchTrainingPositionsByDepartment(
-  department: string,
-): Promise<{ data: DepartmentTrainingPosition[] }> {
-  const qs = buildQueryString({ department })
-  return fetchHrApi(`/hr/position-trainings/by-department${qs}`, { errorMessage: '加载培训岗位失败' })
-}
-
-export async function createPositionTraining(data: Record<string, unknown>) {
-  return fetchHrApi('/hr/position-trainings', {
-    method: 'POST',
-    body: JSON.stringify(data),
-    errorMessage: '创建失败',
-  })
-}
 
 // ─── 内训师台账 ───
 
@@ -683,19 +757,17 @@ export async function updateTrainer(id: string, data: Record<string, unknown>) {
   })
 }
 
-export async function deleteTrainer(id: string) {
-  return fetchHrApi(`/hr/trainers/${id}`, {
+export async function deleteTrainer(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/trainers/${id}`, {
     method: 'DELETE',
     errorMessage: '删除失败',
   })
-}
-
-export async function uploadTrainers(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number } }> {
-  return fetchHrApi('/hr/trainers/upload', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传失败',
-  })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }
 
 export async function clearTrainers() {
@@ -733,26 +805,28 @@ export async function updateDeptTrainingPersonnel(id: string, data: Record<strin
   })
 }
 
-export async function deleteDeptTrainingPersonnel(id: string) {
-  return fetchHrApi(`/hr/dept-training-personnel/${id}`, {
+export async function deleteDeptTrainingPersonnel(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/dept-training-personnel/${id}`, {
     method: 'DELETE',
     errorMessage: '删除失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }
 
-export async function uploadDeptTrainingPersonnel(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number } }> {
-  return fetchHrApi('/hr/dept-training-personnel/upload', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传失败',
+// 部门培训人员弹窗四个人员字段（培训管理员/部门负责人/安全员/一级培训师）的
+// 下拉选项：该「体现部门」的在职名单人员。名单外的人前端保留手输。
+export async function fetchDeptPersonnelNameOptions(displayDepartment: string): Promise<{ data: { names: string[] } }> {
+  return fetchHrApi(`/hr/dept-training-personnel/name-options?display_department=${encodeURIComponent(displayDepartment)}`, {
+    errorMessage: '获取人员选项失败',
   })
 }
 
 // ─── Employee Tags ───
-
-export async function fetchEmployeeTags(): Promise<{ code: number; message: string; data: { tag_name: string; count: number }[] }> {
-  return fetchHrApi('/hr/employee-tags', { errorMessage: '获取标签列表失败' })
-}
 
 export async function saveEmployeeTag(data: { employee_number: string; tag_name: string; action: 'add' | 'remove' }): Promise<{ code: number; message: string }> {
   return fetchHrApi('/hr/employee-tags', {
@@ -760,10 +834,6 @@ export async function saveEmployeeTag(data: { employee_number: string; tag_name:
     body: JSON.stringify(data),
     errorMessage: '操作失败',
   })
-}
-
-export async function fetchEmployeeTagsByEmployee(employeeNumber: string): Promise<{ code: number; message: string; data: { tag_name: string; created_by: string }[] }> {
-  return fetchHrApi(`/hr/employee-tags/by-employee?employee_number=${encodeURIComponent(employeeNumber)}`, { errorMessage: '获取标签失败' })
 }
 
 // ─── 员工分类清单（下拉选项模式） ───
@@ -789,11 +859,17 @@ export async function renameEmployeeClassification(id: string, name: string): Pr
   })
 }
 
-export async function deleteEmployeeClassification(id: string): Promise<{ code: number; message: string }> {
-  return fetchHrApi(`/hr/employee-classifications/${id}`, {
+export async function deleteEmployeeClassification(id: string): Promise<{ ok: true; data: { code: number; message: string } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/employee-classifications/${id}`, {
     method: 'DELETE',
     errorMessage: '删除分类失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除分类失败' }
+  }
 }
 
 export async function fetchClassificationMembers(id: string): Promise<{
@@ -802,16 +878,21 @@ export async function fetchClassificationMembers(id: string): Promise<{
   return fetchHrApi(`/hr/employee-classifications/${id}/members`, { errorMessage: '获取分类人员失败' })
 }
 
-export async function removeClassificationMembers(id: string, employee_numbers: string[]): Promise<{
+export async function removeClassificationMembers(id: string, employee_numbers: string[]): Promise<{ ok: true; data: {
   code: number; message: string; data: { removed: number }
-}> {
-  return fetchHrApi(`/hr/employee-classifications/${id}/remove-members`, {
+} } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/employee-classifications/${id}/remove-members`, {
     method: 'POST',
     body: JSON.stringify({ employee_numbers }),
     errorMessage: '移除人员失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '移除人员失败' }
+  }
 }
-
 
 /** 统筹总表一键生成全套培训材料（zip：通知+签到表+评估表，考核记录按考核方式——问答→问答实操记录表 / 笔试→试卷（题库有题才含））
  *  stats 非空时评估表预填统计（不合格恒为 0）；缺省保持统计区空白 */
@@ -835,39 +916,12 @@ export async function previewSopMasterMaterials(recordId: string): Promise<SopMa
   return res.data
 }
 
-// ─── 培训导出模板管理（hr:training:template） ───
+// ─── 培训导出模板管理（hr:training:template）；上传向导的三个上传接口见 lib/api/hr/training.ts ───
 
 export async function listTrainingExportTemplates(): Promise<{
   code: number; message: string; data: TrainingTemplateDef[]
 }> {
   return fetchHrApi('/hr/training-export-templates', { errorMessage: '获取模板清单失败' })
-}
-
-/** 上传向导预检：自动识别 docx 里实际出现的 {占位符}（只识别，不校验） */
-export async function inspectTrainingExportTemplate(formData: FormData): Promise<{
-  code: number; message: string; data: { markers: string[] }
-}> {
-  return fetchHrApi('/hr/training-export-templates/inspect', {
-    method: 'POST',
-    body: formData,
-    errorMessage: '识别占位符失败',
-  })
-}
-
-/** 上传向导：按标签对照自动生成缺失的 {占位符}（返回改好的文件，未入库） */
-export async function autofillTrainingExportTemplate(key: string, formData: FormData): Promise<{
-  code: number; message: string; data: {
-    file_base64: string | null
-    placements: { marker: string; where: string }[]
-    missing: string[]
-    message?: string
-  }
-}> {
-  return fetchHrApi(`/hr/training-export-templates/autofill`, {
-    method: 'POST',
-    body: formData,
-    errorMessage: '自动生成占位符失败',
-  })
 }
 
 export async function listTrainingExportTemplateVersions(key: string): Promise<{
@@ -878,23 +932,19 @@ export async function listTrainingExportTemplateVersions(key: string): Promise<{
   })
 }
 
-export async function uploadTrainingExportTemplate(key: string, formData: FormData): Promise<{
+export async function activateTrainingExportTemplateVersion(key: string, versionId: string): Promise<{ ok: true; data: {
   code: number; message: string; data: TrainingTemplateVersion
-}> {
-  return fetchHrApi(`/hr/training-export-templates/${encodeURIComponent(key)}/upload`, {
-    method: 'POST',
-    body: formData,
-    errorMessage: '上传失败',
-  })
-}
-
-export async function activateTrainingExportTemplateVersion(key: string, versionId: string): Promise<{
-  code: number; message: string; data: TrainingTemplateVersion
-}> {
-  return fetchHrApi(
+} } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(
     `/hr/training-export-templates/${encodeURIComponent(key)}/versions/${versionId}/activate`,
     { method: 'POST', errorMessage: '激活版本失败' },
   )
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '激活版本失败' }
+  }
 }
 
 export async function restoreTrainingExportTemplateDefault(key: string): Promise<{

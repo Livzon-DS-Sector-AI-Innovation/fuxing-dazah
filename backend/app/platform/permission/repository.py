@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,27 @@ from app.platform.permission.models import (
     RolePermission,
     UserRole,
 )
+
+# 数据范围宽松度：all > department_and_children > department > self_only
+_SCOPE_PRIORITY = {
+    "all": 4,
+    "department_and_children": 3,
+    "department": 2,
+    "self_only": 1,
+}
+
+
+def widest_data_scope(scopes: Iterable[str]) -> str:
+    """一组数据范围里取最宽松的（空集归 self_only）。
+
+    「任一满足」的权限元组可能横跨多个资源（如员工标签的写 = 档案 或 培训），
+    数据范围按各资源分别解析后在这里合并。
+    """
+    best = "self_only"
+    for scope in scopes:
+        if _SCOPE_PRIORITY.get(scope, 0) > _SCOPE_PRIORITY.get(best, 0):
+            best = scope
+    return best
 
 
 class PermissionRepository:
@@ -404,13 +426,6 @@ class PermissionRepository:
         当 resource 指定时，仅计算拥有该 module+resource 权限的角色，
         避免无关角色的数据范围污染目标资源。
         """
-        scope_priority = {
-            "all": 4,
-            "department_and_children": 3,
-            "department": 2,
-            "self_only": 1,
-        }
-
         role_ids = await self._get_all_role_ids(db, user_id)
         if not role_ids:
             return "self_only"
@@ -446,7 +461,7 @@ class PermissionRepository:
         for role in roles:
             overrides = all_overrides.get(role.id, {})
             scope = overrides.get(module) or role.data_scope or "self_only"
-            priority = scope_priority.get(scope, 0)
+            priority = _SCOPE_PRIORITY.get(scope, 0)
             if priority > best_priority:
                 best_priority = priority
                 best_scope = scope
@@ -461,13 +476,6 @@ class PermissionRepository:
         一次查询所有角色的 overrides，在内存中计算每个模块的最宽范围。
         替代逐模块调用 get_effective_data_scope 的 O(modules × roles) 查询。
         """
-        scope_priority = {
-            "all": 4,
-            "department_and_children": 3,
-            "department": 2,
-            "self_only": 1,
-        }
-
         role_ids = await self._get_all_role_ids(db, user_id)
         if not role_ids:
             return {m: "self_only" for m in modules}
@@ -500,7 +508,7 @@ class PermissionRepository:
             for role in roles:
                 role_overrides = overrides_map.get(role.id, {})
                 scope = role_overrides.get(mod) or role.data_scope or "self_only"
-                priority = scope_priority.get(scope, 0)
+                priority = _SCOPE_PRIORITY.get(scope, 0)
                 if priority > best_priority:
                     best_priority = priority
                     best_scope = scope

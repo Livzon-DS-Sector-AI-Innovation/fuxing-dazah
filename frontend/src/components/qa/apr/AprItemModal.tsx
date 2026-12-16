@@ -15,6 +15,8 @@ import {
   Segmented,
   Select,
 } from 'antd'
+// antd 根入口只导出 FormRule（RuleObject | 渲染函数的联合），取 validator 得用表单子入口的 RuleObject
+import type { RuleObject } from 'antd/es/form'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { actionError } from '@/components/qa/deviation/shared'
 import { createAprItem, updateAprItem } from '@/actions/qa'
@@ -46,6 +48,10 @@ interface ItemFormValues {
   spec_max?: number | null
   oot_min?: number | null
   oot_max?: number | null
+  warn_min?: number | null
+  warn_max?: number | null
+  action_min?: number | null
+  action_max?: number | null
   nd_policy: AprNdPolicy
   quick_values: string[]
   stat_precision?: number | null
@@ -89,6 +95,12 @@ export function AprItemModal({
   const [form] = Form.useForm<ItemFormValues>()
   const valueType = Form.useWatch('value_type', form) ?? item?.value_type ?? 'number'
   const isNumber = valueType === 'number'
+  // 警戒/行动限只属于「关键工艺参数 × 数值列」，其它类别不展示、保存时置空
+  const category =
+    Form.useWatch('category', form) ??
+    item?.category ??
+    (section.data_kind === 'production' ? 'cpp' : 'test')
+  const cppLimitsEnabled = isNumber && category === 'cpp'
   const [saving, setSaving] = useState(false)
   const [parsedHint, setParsedHint] = useState<string | null>(null)
   const [isMulti, setIsMulti] = useState(Boolean(item?.series_group_id))
@@ -116,6 +128,10 @@ export function AprItemModal({
         spec_max: item.spec_max,
         oot_min: item.oot_min,
         oot_max: item.oot_max,
+        warn_min: item.warn_min ?? null,
+        warn_max: item.warn_max ?? null,
+        action_min: item.action_min ?? null,
+        action_max: item.action_max ?? null,
         nd_policy: item.nd_policy,
         quick_values: item.quick_values,
         stat_precision: item.stat_precision,
@@ -138,6 +154,10 @@ export function AprItemModal({
         spec_max: null,
         oot_min: null,
         oot_max: null,
+        warn_min: null,
+        warn_max: null,
+        action_min: null,
+        action_max: null,
         nd_policy: 'zero',
         quick_values: ['未检出', '<1'],
         stat_precision: null,
@@ -202,6 +222,14 @@ export function AprItemModal({
     }
   }
 
+  /** 上限不得小于下限。字段设了失焦才校验：输入过程中不抢报，提交与下限变更时仍会校验。 */
+  const notBelow =
+    (lowerField: 'warn_min' | 'action_min'): RuleObject['validator'] =>
+    async (_, value: number | null) => {
+      const lower = form.getFieldValue(lowerField) as number | null | undefined
+      if (value != null && lower != null && value < lower) throw new Error('上限不能小于下限')
+    }
+
   const validateSeriesRows = (): string | null => {
     const labels = seriesRows.map((row) => row.label.trim())
     if (labels.length < 2) return '多值字段至少需要 2 个取值'
@@ -243,6 +271,10 @@ export function AprItemModal({
       spec_max: isNumberValue ? values.spec_max ?? null : null,
       oot_min: isNumberValue ? values.oot_min ?? null : null,
       oot_max: isNumberValue ? values.oot_max ?? null : null,
+      warn_min: cppLimitsEnabled ? values.warn_min ?? null : null,
+      warn_max: cppLimitsEnabled ? values.warn_max ?? null : null,
+      action_min: cppLimitsEnabled ? values.action_min ?? null : null,
+      action_max: cppLimitsEnabled ? values.action_max ?? null : null,
       nd_policy: isNumberValue ? values.nd_policy : undefined,
       quick_values: isNumberValue ? values.quick_values : undefined,
       stat_precision: isNumberValue ? (values.stat_precision ?? null) : null,
@@ -531,6 +563,50 @@ export function AprItemModal({
                 <InputNumber style={{ width: '100%' }} placeholder="可不填" />
               </Form.Item>
             </div>
+            {cppLimitsEnabled && (
+              <div className="mb-3 rounded-md bg-[var(--color-surface)] px-3 py-2.5">
+                <div className="mb-2 text-[12px] font-semibold text-[var(--color-ink)]">
+                  警戒限 / 行动限
+                  <span className="ml-1.5 font-normal text-[var(--color-steel)]">选填，用于趋势图</span>
+                </div>
+                <div className="grid grid-cols-4 gap-x-4">
+                  <Form.Item name="warn_min" label="警戒下限" style={ITEM_STYLE}>
+                    <InputNumber style={{ width: '100%' }} placeholder="可不填" />
+                  </Form.Item>
+                  <Form.Item
+                    name="warn_max"
+                    label="警戒上限"
+                    style={ITEM_STYLE}
+                    validateTrigger="onBlur"
+                    dependencies={['warn_min']}
+                    rules={[{ validator: notBelow('warn_min') }]}
+                  >
+                    <InputNumber style={{ width: '100%' }} placeholder="可不填" />
+                  </Form.Item>
+                  <Form.Item name="action_min" label="行动下限" style={ITEM_STYLE}>
+                    <InputNumber style={{ width: '100%' }} placeholder="可不填" />
+                  </Form.Item>
+                  <Form.Item
+                    name="action_max"
+                    label="行动上限"
+                    style={ITEM_STYLE}
+                    validateTrigger="onBlur"
+                    dependencies={['action_min']}
+                    rules={[{ validator: notBelow('action_min') }]}
+                  >
+                    <InputNumber style={{ width: '100%' }} placeholder="可不填" />
+                  </Form.Item>
+                </div>
+                <div className="space-y-0.5 text-[11px] leading-[1.5] text-[var(--color-steel)]">
+                  <div>关键工艺参数的趋势图画标准限、警戒限、行动限和均值，不画 OOT 线。</div>
+                  <div>
+                    上下限都留空时用统计警告限/行动限（由标准限推算：中心 ±50% / 80%
+                    半允差，需双侧标准限），推不出就不画；只填一侧时另一侧不画。
+                    点的 OOS/OOT 判定仍按标准限与 OOT 限。
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-x-4">
               <Form.Item
                 name="nd_policy"

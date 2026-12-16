@@ -128,9 +128,31 @@ class _TaskParse(_TaskCore):
                         logger.warning("超限提醒发送失败 chat=%s", chat_id)
 
             spawn_background(_notify_fails())
+        # 判定结论回写检验记录（此前仅通用解析路径回写，calc-fill/旧解析恒 True）
+        await _TaskParse._sync_record_all_pass(db, task, record_id)
         # 全部判定完成后自动进入待复核
         await _TaskLifecycle.auto_advance_pending_review(db, task.id)
         return filled_names, unmatched
+
+    @staticmethod
+    async def _sync_record_all_pass(
+        db: AsyncSession, task: QualityTestTask, record_id: uuid.UUID,
+    ) -> None:
+        """按任务行当前判定回写检验记录 all_pass（无任何判定时不改写，保留默认 True）。
+
+        calc-fill 与旧解析创建记录时先落 True 占位；填报/追加行完成后必须按
+        任务行 is_pass 重算，否则超限批次在汇总合格率与批次详情里被计成合格。
+        """
+        rec = await get_inspection_record(db, record_id)
+        if rec is None:
+            return
+        verdicts = [
+            r.is_pass for r in await list_test_results(db, task.id)
+            if r.is_pass is not None
+        ]
+        if verdicts:
+            rec.all_pass = all(verdicts)
+            await db.flush()
 
     @staticmethod
     async def parse_lc_into_task(
@@ -441,6 +463,8 @@ class _TaskParse(_TaskCore):
             for r in rows_after
             if r.inspection_record_id == record_id and r.pending_confirm
         ]
+        # 追加行带独立判定：填入+追加全量行重算 all_pass（_fill_candidates 只覆盖了匹配行）
+        await _TaskParse._sync_record_all_pass(db, task, record_id)
         return filled, appended, remaining, items
 
     @staticmethod

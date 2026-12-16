@@ -53,10 +53,16 @@ export async function updateTitleActivity(id: string, data: TitleReviewActivityU
   return res
 }
 
-export async function deleteTitleActivity(id: string) {
-  const res = await fetchHrApi(`/hr/title/activities/${id}`, { method: 'DELETE', errorMessage: '删除活动失败' })
+export async function deleteTitleActivity(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi
+    (`/hr/title/activities/${id}`, { method: 'DELETE', errorMessage: '删除活动失败' })
   revalidatePath('/hr/title-review')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除活动失败' }
+  }
 }
 
 export async function bindTitleTables(id: string) {
@@ -80,10 +86,16 @@ export async function startTitleReview(id: string) {
   return res
 }
 
-export async function closeTitleActivity(id: string) {
-  const res = await fetchHrApi(`/hr/title/activities/${id}/close`, { method: 'POST', errorMessage: '结束活动失败' })
+export async function closeTitleActivity(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi
+    (`/hr/title/activities/${id}/close`, { method: 'POST', errorMessage: '结束活动失败' })
   revalidatePath('/hr/title-review')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '结束活动失败' }
+  }
 }
 
 export async function reconcileTitleActivity(id: string) {
@@ -115,10 +127,16 @@ export async function saveTitleCommittee(data: TitleReviewDeptCommitteeInput) {
   return res
 }
 
-export async function deleteTitleCommittee(id: string) {
-  const res = await fetchHrApi(`/hr/title/committees/${id}`, { method: 'DELETE', errorMessage: '删除失败' })
+export async function deleteTitleCommittee(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi
+    (`/hr/title/committees/${id}`, { method: 'DELETE', errorMessage: '删除失败' })
   revalidatePath('/hr/title-review')
-  return res
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除失败' }
+  }
 }
 
 // ─── 申报 ───

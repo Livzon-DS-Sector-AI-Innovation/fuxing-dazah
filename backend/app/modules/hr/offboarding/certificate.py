@@ -9,8 +9,8 @@
 from datetime import date
 from io import BytesIO
 
-from app.modules.hr import termination_certificate_generator as base
-from app.modules.hr.termination_certificate_generator import CertificateFields
+from app.modules.hr.service import termination_certificate as base
+from app.modules.hr.service.termination_certificate import CertificateFields
 
 __all__ = [
     "generate_electronic_html",

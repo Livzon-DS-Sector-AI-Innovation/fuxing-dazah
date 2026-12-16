@@ -89,6 +89,7 @@ hr_mcp_asgi = get_mcp_app(get_module_mcp("hr"), path="/", middleware=mcp_middlew
 warehouse_mcp_asgi = get_mcp_app(
     get_module_mcp("warehouse"), path="/", middleware=mcp_middleware
 )
+qa_mcp_asgi = get_mcp_app(get_module_mcp("qa"), path="/", middleware=mcp_middleware)
 
 
 @asynccontextmanager
@@ -118,6 +119,7 @@ app = FastAPI(
         equipment_mcp_asgi.lifespan,
         platform_mcp_asgi.lifespan,
         warehouse_mcp_asgi.lifespan,
+        qa_mcp_asgi.lifespan,
     ),
     docs_url="/docs" if not settings.is_production else None,
     redoc_url="/redoc" if not settings.is_production else None,
@@ -177,8 +179,10 @@ app.mount("/mcp/equipment", equipment_mcp_asgi, name="mcp-equipment")
 app.mount("/mcp/platform", platform_mcp_asgi, name="mcp-platform")
 app.mount("/mcp/hr", hr_mcp_asgi, name="mcp-hr")
 app.mount("/mcp/warehouse", warehouse_mcp_asgi, name="mcp-warehouse")
+app.mount("/mcp/qa", qa_mcp_asgi, name="mcp-qa")
 logger.info(
-    "MCP servers mounted at /mcp/production, /mcp/equipment, /mcp/platform, /mcp/hr, /mcp/warehouse"
+    "MCP servers mounted at /mcp/production, /mcp/equipment, /mcp/platform, /mcp/hr, "
+    "/mcp/warehouse, /mcp/qa"
 )
 
 

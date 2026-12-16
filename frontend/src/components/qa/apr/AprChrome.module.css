@@ -825,6 +825,11 @@
 }
 
 .exceptionsList {
+  /* 清单本身是栅格，各行用 subgrid 继承这套列：批号列按内容取宽（再长也不折行），
+     各行仍然列对齐；段名/项目名吃剩余宽度。 */
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, max-content) minmax(0, 1.4fr) 88px 76px;
+  column-gap: 12px;
   max-height: 336px;
   overflow-y: auto;
   border-top: 1px solid var(--color-hairline);
@@ -832,8 +837,11 @@
 }
 
 .exceptionRow {
+  grid-column: 1 / -1;
   display: grid;
+  /* 不支持 subgrid 的浏览器退回逐行定宽列 */
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 1.4fr) 88px 76px;
+  grid-template-columns: subgrid;
   gap: 12px;
   align-items: center;
   padding: 5px 14px;
@@ -857,6 +865,13 @@
 .exceptionRow:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: -2px;
+}
+
+/* 批号不折行；只有整行实在放不下（极窄）才省略号 */
+.exceptionRow .batchNo {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .exceptionSection {
@@ -1004,8 +1019,13 @@
     width: 100%;
   }
 
+  .exceptionsList {
+    grid-template-columns: minmax(0, 1fr) 76px 78px;
+  }
+
   .exceptionRow {
     grid-template-columns: minmax(0, 1fr) 76px 78px;
+    grid-template-columns: subgrid;
     row-gap: 2px;
   }
 
@@ -1058,6 +1078,7 @@
 
 /* 越界清单超出可显示条数时的提示行 */
 .exceptionsMore {
+  grid-column: 1 / -1;
   padding: 6px 14px 7px;
   border-top: 1px solid var(--color-hairline-soft);
   font-size: 12px;

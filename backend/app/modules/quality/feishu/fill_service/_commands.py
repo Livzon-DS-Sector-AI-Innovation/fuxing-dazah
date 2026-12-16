@@ -47,6 +47,42 @@ from app.modules.quality.service import TestTaskService, spawn_background
 
 logger = logging.getLogger(__name__)
 
+
+async def _sender_identity(open_id: str | None) -> tuple["object | None", set[str]]:
+    """消息发送人 open_id → (平台用户, 权限码集合)；未绑定返回 (None, 空集)。
+
+    机器人指令与网页端同权限体系：先认人（identity.users.feishu_open_id），
+    再按指令分支校验与网页路由相同的权限码，填报结果要落 filled_by 留痕。
+    """
+    from sqlalchemy import select
+
+    from app.core.database import async_session_factory
+    from app.platform.identity.models import User
+    from app.platform.permission.deps import get_user_permissions
+
+    if not open_id:
+        return None, set[str]()
+    async with async_session_factory() as db:
+        user = (await db.execute(
+            select(User).where(
+                User.feishu_open_id == open_id,
+                User.is_deleted.is_(False),
+            )
+        )).scalar_one_or_none()
+        if user is None:
+            return None, set[str]()
+        perms = set(await get_user_permissions(str(user.id), db))
+    return user, perms
+
+
+async def _deny_without_perm(chat_id: str, perms: set[str], code: str, action: str) -> bool:
+    """指令分支权限门：缺权限时回执提示并返回 True（调用方直接 return）。"""
+    if code in perms:
+        return False
+    await send_chat_text(chat_id, f"当前账号缺少{action}权限（{code}），请联系管理员分配")
+    return True
+
+
 async def _reply_existing_task(chat_id: str, batch: str, task: QualityTestTask) -> None:
     """批号已有任务时的回执：不允许重复创建，带状态进度；填报中的任务另发填报卡片。"""
     from app.core.database import async_session_factory
@@ -208,6 +244,21 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
     chat_id, sender, text, chat_type = _extract_command(event)
     logger.info("质量飞书消息: chat=%s chat_type=%s sender=%s text=%r", chat_id, chat_type, sender, text)
 
+    # 身份门：指令写入必须可归因到平台用户（未绑定/无质量权限一律拒收），
+    # 写入类分支再按 _deny_without_perm 校验与网页路由相同的权限码
+    user, perms = await _sender_identity(sender)
+    if user is None:
+        if chat_id:
+            await send_chat_text(
+                chat_id,
+                "当前飞书账号未绑定系统用户，无法使用质量机器人指令（请联系管理员绑定）",
+            )
+        return
+    if not any(p.startswith("quality:") for p in perms):
+        if chat_id:
+            await send_chat_text(chat_id, "当前账号没有质量管理权限，无法使用质量机器人指令")
+        return
+
     # 图片消息：归档模式连拍自动归档；否则暂存并提示「附件 批号 XXX」
     msg_raw = event.get("event", {}).get("message", {})
     if msg_raw.get("message_type") == "image":
@@ -234,6 +285,7 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
                 await create_task_attachment(db, {
                     "task_id": uuid.UUID(task_id), "filename": filename, "content_type": "image/jpeg",
                     "object_key": object_key, "size": len(image_data),
+                    "uploaded_by": user.id,
                     "source": "manual", "remark": "归档模式连拍自动归档",
                 })
                 await db.commit()
@@ -324,6 +376,8 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
         # 按点位警戒限/行动限双限三态判定，超行动限自动群预警
         env_m = re.match(r"^环境\s*(.*)", kw)
         if env_m:
+            if await _deny_without_perm(chat_id, perms, "quality:env:manage", "环境监测填报"):
+                return
             from app.modules.quality.api._env import (
                 MONITOR_TYPE_LABELS,
                 _env_judge,
@@ -539,6 +593,8 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
         # 「留样 批号 X [量 N] [柜 A] [名称 XX] [到期 YYYY-MM-DD]」：留样登记（手机拍照式登记）；
         # 只带批号则查询该批留样台账
         if "留样" in text and not pairs:
+            if await _deny_without_perm(chat_id, perms, "quality:material:manage", "留样登记"):
+                return
             from app.modules.quality.repository import (
                 create_retained_sample,
                 list_retained_samples,
@@ -595,6 +651,8 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
             return
 
         if "菌落" in text:
+            if await _deny_without_perm(chat_id, perms, "quality:material:manage", "微生物登记"):
+                return
             import uuid as _uuid
 
             from app.modules.quality.api._materials import _micro_judge
@@ -607,7 +665,11 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
             cnt_m = re.search(r"计数\s*(\d+)", text)
             limit_m = re.search(r"限(?:度)?\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)", text)
             # 找/建当日该批号的登记（同一批号复用一条，多次补录）
-            micro_existing = [r for r in await list_micro_records(db) if r.batch_number == batch]
+            # 按批号缩小查询范围（此前全表拉回再在内存里过滤，登记量只增不减）
+            micro_existing = [
+                r for r in await list_micro_records(db, batch_no=batch)
+                if r.batch_number == batch
+            ]
             rec = micro_existing[0] if micro_existing else await create_micro_record(db, {
                 "sample_name": batch,
                 "batch_number": batch,
@@ -655,6 +717,8 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
             )
             return
         if not pairs and "归档模式" in text:
+            if await _deny_without_perm(chat_id, perms, "quality:task:fill", "附件归档"):
+                return
             async with async_session_factory() as db:
                 task = await _resolve_task_by_batch(db, batch)
                 if not task:
@@ -671,6 +735,8 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
 
         # 「附件 批号 XXX」：把最近一张图片归档为任务原始证据附件
         if not pairs and "附件" in text:
+            if await _deny_without_perm(chat_id, perms, "quality:task:fill", "附件归档"):
+                return
             _prune_stale_state()
             info = _LAST_IMAGE.get(chat_id)
             if not info:
@@ -693,6 +759,7 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
                 await create_task_attachment(db, {
                     "task_id": task.id, "filename": filename, "content_type": "image/jpeg",
                     "object_key": object_key, "size": len(image_data),
+                    "uploaded_by": user.id,
                     "source": "manual", "remark": "机器人图片消息自动归档",
                 })
                 await db.commit()
@@ -703,6 +770,8 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
 
         # 「建任务 批号 XXX」：批号自动识别代号 标准文件（可多选）建任务卡片
         if not pairs and "建任务" in text:
+            if await _deny_without_perm(chat_id, perms, "quality:task:create", "建任务"):
+                return
             from app.modules.quality.feishu.message import (
                 send_create_task_card,
                 send_pick_doc_card,
@@ -731,6 +800,8 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
 
         # 「修正 批号 X 项目 值」：覆盖已填结果重新判定（复核人/检验员改错）
         if pairs and "修正" in text:
+            if await _deny_without_perm(chat_id, perms, "quality:task:fill", "修正"):
+                return
             async with async_session_factory() as db:
                 task = await _resolve_task_by_batch(db, batch)
                 if not task:
@@ -768,11 +839,19 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
                     fix_updates.append({
                         "result_id": row.id, "result_text": str(value), "result_value": value,
                         "is_pass": True, "source": "manual", "inspection_record_id": None,
-                        "filled_by": None, "filled_at": datetime.now(UTC),
+                        "filled_by": user.id, "filled_at": datetime.now(UTC),
                     })
                     done.append(f"{row.item_name}={value}{unit}（合格，已修正）")
                 if fix_updates:
                     await update_test_results_fill(db, fix_updates)
+                    if task.status == "pending_review":
+                        # 待复核期间修正：已通过的复核对新值不再成立——清空重新计数
+                        # （与网页填报同口径，此前漏清会出现「复核通过的是旧值」）
+                        from app.modules.quality.repository import (
+                            soft_delete_task_reviews,
+                        )
+
+                        await soft_delete_task_reviews(db, task.id)
                 await db.commit()
             _LAST_BATCH[chat_id] = batch
             await send_chat_text(chat_id, f"批号 {batch} 修正：\n" + ("\n".join(done) if done else "未识别到可修正的项目"))
@@ -823,6 +902,8 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
             )
             return
 
+        if await _deny_without_perm(chat_id, perms, "quality:task:fill", "结果填报"):
+            return
         rows = await list_test_results(db, task.id)
         norm_rows = {TestTaskService._norm_name(r.item_name): r for r in rows}
         updates: list[dict[str, Any]] = []
@@ -875,7 +956,7 @@ async def handle_fill_command(event: dict[str, Any]) -> None:
                     "is_pass": verdict,
                     "source": "manual",
                     "inspection_record_id": None,
-                    "filled_by": None,
+                    "filled_by": user.id,
                     "filled_at": datetime.now(UTC),
                 })
                 filled.append(f"{target.item_name}={value}{unit}（合格）")

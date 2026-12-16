@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, NotFoundException
-from app.modules.qa.models import AprNdPolicy, AprValueType
+from app.modules.qa.models import AprItemCategory, AprNdPolicy, AprValueType
 from app.modules.qa.repository import apr as repo
 from app.modules.qa.service.apr.common import (
     _get_product_or_404,
@@ -124,6 +124,50 @@ def classify_point(
     ):
         return "oot"
     return "normal"
+
+
+# 警戒/行动限的配置值与统计值同名，方便成对回退。
+_CPP_LIMIT_PAIRS = (("warn_min", "warn_max"), ("action_min", "action_max"))
+
+
+def resolve_trend_limits(
+    item: dict[str, Any], stats: dict[str, Any]
+) -> dict[str, float | None]:
+    """趋势图该画哪些参考线（页面趋势与 Word 报告图共用的单一口径）。
+
+    - 关键工艺参数的数值列：标准限 + 警戒限 + 行动限，不画 OOT 线
+      （OOT 仍只用于逐点预警判定）。警戒、行动按「成对」回退：一对上下限
+      都留空 → 用统计值（中心 ±50%/80% 半允差，仅双侧标准限可推算）；
+      否则只用配置值，空着的一侧不画。成对而不是逐侧，是因为逐侧会把
+      配置值和统计值混成一条反过来的区间（如警戒下限 27.5 画在警戒上限
+      27.0 上面）。
+    - 其余类别：标准限 + OOT 限，配置了就画，与既有口径一致。
+
+    返回 8 个键齐全的字典（不画的键为 None），调用方不必再按类别分支。
+    """
+    limits: dict[str, float | None] = {
+        "spec_min": None,
+        "spec_max": None,
+        "oot_min": None,
+        "oot_max": None,
+        "warn_min": None,
+        "warn_max": None,
+        "action_min": None,
+        "action_max": None,
+    }
+    for key in ("spec_min", "spec_max"):
+        limits[key] = item.get(key)
+    if item.get("category") != AprItemCategory.CPP.value:
+        for key in ("oot_min", "oot_max"):
+            limits[key] = item.get(key)
+        return limits
+    for low_key, high_key in _CPP_LIMIT_PAIRS:
+        low, high = item.get(low_key), item.get(high_key)
+        if low is None and high is None:
+            low, high = stats.get(low_key), stats.get(high_key)
+        limits[low_key] = None if low is None else float(low)
+        limits[high_key] = None if high is None else float(high)
+    return limits
 
 
 def build_trend_points(
@@ -297,7 +341,9 @@ async def _live_group_members(
 async def trend(
     db: AsyncSession, item_id: uuid.UUID, *, year: int | None = None
 ) -> dict[str, Any]:
-    """字段趋势：一张图 N 条曲线，共用标准/OOT/均值，统计合并计算。
+    """字段趋势：一张图 N 条曲线，共用一套参考线，统计合并计算。
+
+    参考线口径见 resolve_trend_limits，随响应 ``limits`` 返回给页面画线。
 
     指定锁定年度时按定稿快照取整组成员，否则按实时配置；跨年（year=None）
     与单值列一样走实时配置。
@@ -343,6 +389,7 @@ async def trend(
         "categories": categories,
         "series": series_payload,
         "stats": stats,
+        "limits": resolve_trend_limits(anchor, stats),
     }
 
 

@@ -48,19 +48,27 @@ export default function TitleReviewApplicationTab({ activityId, activityStatus }
   const [saving, setSaving] = useState(false)
   // 远程搜索竞态防护：慢的旧响应不得覆盖新关键词结果
   const searchSeq = useRef(0)
+  // 列表请求序号：切活动/翻页时旧请求晚归要丢弃（切活动还会同时触发重置页码的二次加载）
+  const loadSeq = useRef(0)
 
   const canManage = hasPermission('hr:title:manage')
   const reviewOpen = activityStatus === 'open' || activityStatus === 'reviewing'
 
   const load = useCallback(() => {
+    const seq = ++loadSeq.current
     setLoading(true)
     fetchTitleApplications(activityId, { page, page_size: 20 })
       .then((d) => {
+        if (seq !== loadSeq.current) return
         setRows(d?.data || [])
         setTotal(d?.meta?.total || 0)
       })
-      .catch((err: any) => message.error(err.message || '加载申报列表失败'))
-      .finally(() => setLoading(false))
+      .catch((err: any) => {
+        if (seq === loadSeq.current) message.error(err.message || '加载申报列表失败')
+      })
+      .finally(() => {
+        if (seq === loadSeq.current) setLoading(false)
+      })
   }, [activityId, page, message])
 
   useEffect(() => {

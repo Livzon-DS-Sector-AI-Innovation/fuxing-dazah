@@ -9,7 +9,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.modules.qa.models import AprItem, AprProduct, AprSection, AprValueType
+from app.modules.qa.models import (
+    AprItem,
+    AprItemCategory,
+    AprProduct,
+    AprSection,
+    AprValueType,
+)
 from app.modules.qa.repository import apr as repo
 from app.modules.qa.schemas.apr import (
     AprItemBase,
@@ -40,8 +46,12 @@ def _validate_limit_pairs(
     spec_max: float | None,
     oot_min: float | None,
     oot_max: float | None,
+    warn_min: float | None = None,
+    warn_max: float | None = None,
+    action_min: float | None = None,
+    action_max: float | None = None,
 ) -> None:
-    """标准/预警区间下限不得大于上限（与 DB CheckConstraint 同口径）。"""
+    """标准/预警/警戒/行动区间下限不得大于上限（与 DB CheckConstraint 同口径）。"""
     if spec_min is not None and spec_max is not None and spec_min > spec_max:
         raise AppException(
             status_code=422, message="标准下限 spec_min 不能大于标准上限 spec_max。"
@@ -50,6 +60,41 @@ def _validate_limit_pairs(
         raise AppException(
             status_code=422, message="预警下限 oot_min 不能大于预警上限 oot_max。"
         )
+    if warn_min is not None and warn_max is not None and warn_min > warn_max:
+        raise AppException(
+            status_code=422, message="警戒下限 warn_min 不能大于警戒上限 warn_max。"
+        )
+    if action_min is not None and action_max is not None and action_min > action_max:
+        raise AppException(
+            status_code=422,
+            message="行动下限 action_min 不能大于行动上限 action_max。",
+        )
+
+
+# 警戒/行动限：只属于「关键工艺参数 × 数值列」，其余类别不展示也不保留。
+_CPP_LIMIT_FIELDS = ("warn_min", "warn_max", "action_min", "action_max")
+
+
+def _cpp_limits_allowed(category: Any, value_type: Any) -> bool:
+    """警戒/行动限是否生效；枚举或已归一的字符串都认。"""
+    return bool(
+        getattr(category, "value", category) == AprItemCategory.CPP.value
+        and getattr(value_type, "value", value_type) == AprValueType.NUMBER.value
+    )
+
+
+def _clear_cpp_limits(data: dict[str, Any], current: Any = None) -> None:
+    """非「关键工艺参数 × 数值列」时把警戒/行动限归一为空。
+
+    入参带了值、或现值（current，AprItem 行）不为空都显式写成 None：前者拦住
+    绕过前端直接调接口留下的悬空配置，后者在改类别/值类型时把旧配置一并
+    清掉，避免之后切回关键工艺参数时趋势图冒出过时的限值。
+    """
+    for field in _CPP_LIMIT_FIELDS:
+        if data.get(field) is not None or (
+            current is not None and getattr(current, field) is not None
+        ):
+            data[field] = None
 
 
 def _constraint_name(exc: IntegrityError) -> str:
@@ -362,6 +407,10 @@ def _clone_item_row(
         spec_max=source.spec_max,
         oot_min=source.oot_min,
         oot_max=source.oot_max,
+        warn_min=source.warn_min,
+        warn_max=source.warn_max,
+        action_min=source.action_min,
+        action_max=source.action_max,
         nd_policy=source.nd_policy,
         quick_values=list(source.quick_values or []),
         stat_precision=source.stat_precision,
@@ -394,6 +443,10 @@ _SHARED_ITEM_FIELDS = (
     "spec_max",
     "oot_min",
     "oot_max",
+    "warn_min",
+    "warn_max",
+    "action_min",
+    "action_max",
     "nd_policy",
     "quick_values",
     "stat_precision",
@@ -414,6 +467,10 @@ _NULLABLE_ITEM_FIELDS = {
     "spec_max",
     "oot_min",
     "oot_max",
+    "warn_min",
+    "warn_max",
+    "action_min",
+    "action_max",
     "stat_precision",
     "remark",
 }
@@ -428,7 +485,7 @@ def _item_columns(
     series_label: str | None = None,
 ) -> dict[str, Any]:
     """把列定义入参摊平成 AprItem 字段（不含段与审计字段）。"""
-    return {
+    columns: dict[str, Any] = {
         "code": code,
         "series_group_id": series_group_id,
         "series_label": series_label,
@@ -443,6 +500,10 @@ def _item_columns(
         "spec_max": payload.spec_max,
         "oot_min": payload.oot_min,
         "oot_max": payload.oot_max,
+        "warn_min": payload.warn_min,
+        "warn_max": payload.warn_max,
+        "action_min": payload.action_min,
+        "action_max": payload.action_max,
         "nd_policy": payload.nd_policy.value,
         "quick_values": list(payload.quick_values or []),
         "stat_precision": payload.stat_precision,
@@ -451,6 +512,9 @@ def _item_columns(
         "sort_order": sort_order,
         "remark": payload.remark,
     }
+    if not _cpp_limits_allowed(payload.category, payload.value_type):
+        _clear_cpp_limits(columns)
+    return columns
 
 
 def _normalize_item_data(data: dict[str, Any]) -> dict[str, Any]:
@@ -659,6 +723,12 @@ async def update_item(
         if new_type != AprValueType.NUMBER.value:
             raise AppException(status_code=422, message="只有数值列支持多值。")
 
+    # 警戒/行动限只属于「关键工艺参数 × 数值列」：不符合时把本次带入的值和
+    # 库里的旧值一起清掉，再做配对校验——否则悬空旧值会把一次合法的改类别
+    # 请求拦成 422。
+    if not _cpp_limits_allowed(data.get("category", row.category), new_type):
+        _clear_cpp_limits(data, current=row)
+
     # PATCH 只带单边限度时 schema 层校验不到，合并现值后兜底一次，
     # 避免落库时撞 CheckConstraint 变 500。
     _validate_limit_pairs(
@@ -666,6 +736,10 @@ async def update_item(
         spec_max=data.get("spec_max", row.spec_max),
         oot_min=data.get("oot_min", row.oot_min),
         oot_max=data.get("oot_max", row.oot_max),
+        warn_min=data.get("warn_min", row.warn_min),
+        warn_max=data.get("warn_max", row.warn_max),
+        action_min=data.get("action_min", row.action_min),
+        action_max=data.get("action_max", row.action_max),
     )
 
     if desired is None:

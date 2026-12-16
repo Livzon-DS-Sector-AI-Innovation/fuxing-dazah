@@ -38,6 +38,7 @@ import { downloadBase64File } from '@/lib/hr'
 import { LedgerImportModal, OffboardingCaseDrawer } from '@/components/hr'
 import { useHasPermission } from '@/hooks/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 import OffboardingNewCaseModal, { type OffboardingCasePrefill } from './OffboardingNewCaseModal'
 import styles from './lifecycleTable.module.css'
 import { DEPARTURE_TYPE_OPTIONS, DEPARTURE_TYPE_TAG_COLORS, OFFBOARDING_STATUS_TAG_COLORS } from '@/lib/hr'
@@ -304,14 +305,14 @@ export default function DepartureClient({
   }
 
   const deleteView = async (view: DepartureSavedView) => {
-    try {
-      await deleteDepartureView(view.id)
-      if (activeViewId === view.id) setActiveViewId(null)
-      await refreshViews()
-      message.success('视图已删除')
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '删除视图失败')
+    const r = await deleteDepartureView(view.id)
+    if (!r.ok) {
+      message.error(r.error)
+      return
     }
+    if (activeViewId === view.id) setActiveViewId(null)
+    await refreshViews()
+    message.success('视图已删除')
   }
 
   const setDefaultView = async (view: DepartureSavedView) => {
@@ -576,13 +577,13 @@ export default function DepartureClient({
               <Popconfirm
                 title="确认删除？"
                 onConfirm={async () => {
-                  try {
-                    await deleteDepartureRecordAction(row.id)
-                    message.success('已删除')
-                    void load()
-                  } catch (err) {
-                    message.error(err instanceof Error ? err.message : '删除失败')
+                  const r = await deleteDepartureRecordAction(row.id)
+                  if (!r.ok) {
+                    message.error(r.error)
+                    return
                   }
+                  message.success('已删除')
+                  void load()
                 }}
               >
                 <Button type="text" size="small" danger icon={<DeleteOutlined />}>
@@ -607,6 +608,7 @@ export default function DepartureClient({
         description={syncMode
           ? `数据来源：飞书「${syncInfo!.departure_table_name}」单向同步 · 每小时自动对账 · 上次同步：${formatSyncTime(syncInfo!.last_sync_at)}。离职日期、离职类型以飞书表为准；要在系统里走离职流程的，点该行「发起办理」。`
           : undefined}
+        actions={<PageGuideButton />}
       />
 
       <div className="flex flex-wrap items-center gap-3">
@@ -671,10 +673,17 @@ export default function DepartureClient({
         loading={loading}
         // 排序循环须为「降序→升序→取消」：antd 默认是升→降→取消，从默认的降序点一下会落到「取消」
         sortDirections={['descend', 'ascend']}
-        onChange={(_pagination, _filters, sorter) => {
-          const order = (Array.isArray(sorter) ? sorter[0] : sorter)?.order
-          setSortOrder(order === 'ascend' ? 'ascend' : 'descend')
-          setPage(1)
+        onChange={(_pagination, _filters, sorter, extra) => {
+          // 翻页不能重置页码（antd v6 分页点击先调 pagination.onChange 再调这里，
+          // 此前的无条件 setPage(1) 会把 setPage(2) 覆盖掉，翻页彻底失效）
+          if (extra.action === 'sort') {
+            const order = (Array.isArray(sorter) ? sorter[0] : sorter)?.order
+            // 第三击取消排序时 order 为 undefined，映射回默认降序
+            setSortOrder(order === 'ascend' ? 'ascend' : 'descend')
+            setPage(1)
+          } else if (extra.action === 'filter') {
+            setPage(1)
+          }
         }}
         pagination={{
           current: page,

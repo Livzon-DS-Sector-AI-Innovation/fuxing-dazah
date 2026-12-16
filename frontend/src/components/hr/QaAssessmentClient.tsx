@@ -9,6 +9,7 @@ import { downloadBase64File } from '@/lib/hr'
 import { usePermission } from '@/hooks/usePermission'
 import { QaAssessment, QaAssessmentScore } from '@/types/hr'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 export default function QaAssessmentClient() {
   const { message } = App.useApp()
@@ -54,9 +55,12 @@ export default function QaAssessmentClient() {
         title="考核历史"
         description="历史考核场次及成绩查询"
         actions={
-          <Link href="/hr/training/notification">
-            <Button type="primary" icon={<BellOutlined />}>去培训通知发起考核</Button>
-          </Link>
+          <>
+            <Link href="/hr/training/notification">
+              <Button type="primary" icon={<BellOutlined />}>去培训通知发起考核</Button>
+            </Link>
+            <PageGuideButton />
+          </>
         }
       />
       <Card>
@@ -86,8 +90,15 @@ export default function QaAssessmentClient() {
                   )}
                   {canManage && (
                     <Popconfirm title="确认删除？" onConfirm={async () => {
-                      try { await deleteQaAssessment(a.id); message.success('已删除'); loadList(page) }
-                      catch (err: any) { message.error(err.message || '删除失败') }
+                      const r = await deleteQaAssessment(a.id)
+                      if (!r.ok) {
+                        message.error(r.error)
+                        return
+                      }
+                      message.success('已删除')
+                      // 删的是本页最后一条且不是第一页时回退一页，否则停在越界空页
+                      if (list.length === 1 && page > 1) loadList(page - 1)
+                      else loadList(page)
                     }}>
                       <Tooltip title="删除">
                         <Button size="small" danger icon={<DeleteOutlined />} aria-label="删除" />

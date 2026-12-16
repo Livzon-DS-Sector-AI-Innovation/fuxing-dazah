@@ -6,10 +6,15 @@ router，直接互相 import 会循环，故抽独立小模块）。
 
 import logging
 from io import BytesIO
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from fastapi.responses import StreamingResponse
+
+if TYPE_CHECKING:
+    # 仅类型标注用（openpyxl 有官方 stubs 包，运行时无需提前导入）
+    from openpyxl import Workbook
+    from openpyxl.worksheet.worksheet import Worksheet
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +46,7 @@ def read_first_sheet_rows(file_bytes: bytes) -> list[tuple[Any, ...]]:
     return list(ws.iter_rows(values_only=True))
 
 
-def xlsx_response(wb, filename: str) -> StreamingResponse:
+def xlsx_response(wb: "Workbook", filename: str) -> StreamingResponse:
     """openpyxl 工作簿 → xlsx 下载响应（统一保存/媒体类型/文件名头）。
 
     文件名支持中文：HTTP 头只能 latin-1，按 RFC 5987 双写——
@@ -61,7 +66,7 @@ def xlsx_response(wb, filename: str) -> StreamingResponse:
     )
 
 
-def write_sheet(ws, headers: list[str], rows: list[list[Any]]) -> None:
+def write_sheet(ws: "Worksheet", headers: list[str], rows: list[list[Any]]) -> None:
     """写表头（加粗居中）与数据行；None → ""，其余 str() 落格。"""
     from openpyxl.styles import Alignment, Font
 

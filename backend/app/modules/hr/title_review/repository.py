@@ -373,6 +373,7 @@ class TitleReviewScoreRepository:
     async def soft_delete_by_judge(self, judge_id: UUID) -> int:
         """软删除某评委的全部维度评分（改票为弃权/作废时清空旧评分）。"""
         from sqlalchemy import update as sa_update
+        from sqlalchemy.engine import CursorResult
 
         result = await self.session.execute(
             sa_update(TitleReviewScore)
@@ -383,7 +384,10 @@ class TitleReviewScoreRepository:
             .values(is_deleted=True)
         )
         await self.session.flush()
-        return result.rowcount or 0
+        # DML 语句的执行结果运行时是 CursorResult（带 rowcount），用 isinstance 收窄
+        if isinstance(result, CursorResult):
+            return result.rowcount or 0
+        return 0
 
     async def list_by_application(self, application_id: UUID) -> list[TitleReviewScore]:
         result = await self.session.execute(

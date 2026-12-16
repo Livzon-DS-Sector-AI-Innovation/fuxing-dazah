@@ -75,6 +75,26 @@ def test_external_std_math_and_rsd() -> None:
     assert abs((item["std_rsd"] or 0) - 0.79) < 0.01
 
 
+def test_external_std_missing_std_vol_is_missing_data() -> None:
+    """对照稀释体积漏填必须按缺数据处理（value=None、明细标「缺数据」）。
+
+    业务目标：std_vol 落在分母上，漏填时若静默按 1 计算，真实体积 10ml 的
+    残留溶剂 ppm 会直接大 10 倍且无任何标记，可能翻转合格判定。
+    """
+    inputs = {
+        "乙醛_std_mass": 50,  # 故意不填 乙醛_std_vol
+        "乙醛_std_purity": 0.99,
+        "乙醛_std_area_1": 1000, "乙醛_std_area_2": 1010, "乙醛_std_area_3": 990,
+        "乙醛_std_area_4": 1005, "乙醛_std_area_5": 995,
+        "乙醛_sample_mass_1": 500, "乙醛_sample_area_1": 800,
+        "乙醛_sample_mass_2": 500, "乙醛_sample_area_2": 800,
+    }
+    result = calc_engine.compute_external_std(EXT_CFG, inputs)
+    item = result["items"][0]
+    assert item["value"] is None
+    assert "缺数据" in item["detail"]
+
+
 def test_external_std_content_math() -> None:
     cfg = {"mode": "external_std_content", "samples": 3, "main_std_name": "含量"}
     # 达托霉素公式：含量% = 标准1质量×标准品含量×样面积/样质量/标准1平均面积/(1-水分%)×100

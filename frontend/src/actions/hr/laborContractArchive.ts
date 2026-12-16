@@ -2,78 +2,25 @@
 
 import { fetchHrApi, fetchHrDownload } from './_helpers'
 import type {
+  ArchiveMutation,
   ContractAccessLog,
-  ContractArchiveDepartment,
-  ContractArchiveListParams,
-  ContractArchiveRow,
-  ContractArchiveStats,
   ContractArchiveVersion,
   ContractImportCommitResult,
   ContractImportCommitRow,
+  ContractImportFile,
   ContractImportOption,
-  ContractImportPrecheck,
+  ContractImportSequenceInput,
+  ContractImportSequenceResult,
   DepartureContractFilterOptions,
   DepartureContractListParams,
   DepartureContractProcedureInput,
   DepartureContractView,
   EmployeeContractsView,
-  LaborContract,
 } from '@/types/hr'
 
 interface PagedEnvelope<T> {
   data: T[]
   meta: { total: number; page: number; page_size: number }
-}
-
-interface ArchiveMutation {
-  data: { contract: LaborContract; versions: ContractArchiveVersion[] }
-  message: string
-}
-
-// ─── 电子档案库 ───
-
-/** 档案库台账（归档状态 / 在职离职 / 部门筛选；按部门-工号-签订次数排序） */
-export async function fetchContractArchive(
-  params: ContractArchiveListParams
-): Promise<PagedEnvelope<ContractArchiveRow>> {
-  const qs = new URLSearchParams()
-  if (params.archive_status) qs.set('archive_status', params.archive_status)
-  if (params.population) qs.set('population', params.population)
-  if (params.keyword) qs.set('keyword', params.keyword)
-  if (params.department) qs.set('department', params.department)
-  if (params.education) qs.set('education', params.education)
-  qs.set('page', String(params.page ?? 1))
-  qs.set('page_size', String(params.page_size ?? 20))
-  return fetchHrApi(`/hr/labor-contracts-archive?${qs.toString()}`, { errorMessage: '获取电子档案库失败' })
-}
-
-/** 档案库概览（在职/离职 × 未归档/已归档；含是否可归档） */
-export async function fetchContractArchiveStats(): Promise<{ data: ContractArchiveStats }> {
-  return fetchHrApi('/hr/labor-contracts-archive/stats', { errorMessage: '获取档案库概览失败' })
-}
-
-/** 未归档份数按部门（档案库部门下拉） */
-export async function fetchContractArchiveDepartments(): Promise<{ data: ContractArchiveDepartment[] }> {
-  return fetchHrApi('/hr/labor-contracts-archive/departments', { errorMessage: '获取部门列表失败' })
-}
-
-/** 档案库筛选项：有合同的部门 + 员工学历取值（按数据范围） */
-export async function fetchContractArchiveFilterOptions(): Promise<{ data: { departments: string[]; education: string[] } }> {
-  return fetchHrApi('/hr/labor-contracts-archive/filter-options', { errorMessage: '获取筛选项失败' })
-}
-
-/** 导出补扫清单（未归档合同，按部门分组；可按学历，如先补本科及以上） */
-export async function exportUnarchivedContracts(
-  department?: string,
-  education?: string
-): Promise<{ base64: string; filename: string | null }> {
-  const qs = new URLSearchParams()
-  if (department) qs.set('department', department)
-  if (education) qs.set('education', education)
-  const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  return fetchHrDownload(`/hr/labor-contracts-archive/export-unarchived${suffix}`, {
-    errorMessage: '导出补扫清单失败',
-  })
 }
 
 /** 员工历次合同（员工档案「合同」页签） */
@@ -83,41 +30,29 @@ export async function fetchEmployeeContracts(employeeNumber: string): Promise<{ 
   })
 }
 
-// ─── 扫描件版本 / 上传 / 原件调阅 ───
+// ─── 扫描件归档记录 / 原件调阅（上传见 lib/api/hr/laborContractArchive.ts） ───
 
 export async function fetchContractArchiveVersions(contractId: string): Promise<{ data: ContractArchiveVersion[] }> {
   return fetchHrApi(`/hr/labor-contracts/${contractId}/archive/versions`, {
-    errorMessage: '获取扫描件版本失败',
+    errorMessage: '获取扫描件归档记录失败',
   })
 }
 
-/** 上传合同扫描件（已有扫描件则升为新版本，旧版保留）。换传时 reason 必填（后端 422 拦截） */
-export async function uploadContractArchive(
-  contractId: string,
-  file: File,
-  remark?: string,
-  reason?: string
-): Promise<ArchiveMutation> {
-  const fd = new FormData()
-  fd.append('file', file)
-  if (remark?.trim()) fd.append('remark', remark.trim())
-  if (reason?.trim()) fd.append('reason', reason.trim())
-  return fetchHrApi(`/hr/labor-contracts/${contractId}/archive`, {
-    method: 'POST',
-    body: fd,
-    errorMessage: '上传扫描件失败',
-  })
-}
-
-/** 删除扫描件版本（软删；删当前版时最新历史版本顶替） */
+/** 删除一次归档（软删；删的是当前这次时，最近一次历史归档顶替） */
 export async function deleteContractArchiveVersion(
   contractId: string,
   versionId: string
-): Promise<ArchiveMutation> {
-  return fetchHrApi(`/hr/labor-contracts/${contractId}/archive/${versionId}`, {
+): Promise<{ ok: true; data: ArchiveMutation } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi(`/hr/labor-contracts/${contractId}/archive/${versionId}`, {
     method: 'DELETE',
-    errorMessage: '删除扫描件版本失败',
+    errorMessage: '删除扫描件归档记录失败',
   })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '删除归档版本失败' }
+  }
 }
 
 /** 合同扫描件原件下载（base64，调阅留痕） */
@@ -154,42 +89,86 @@ export async function fetchContractAccessLogs(
   })
 }
 
-// ─── 批量挂接（存量电子档）───
+// ─── 存量合同批量导入（逐份上传 PDF → 识别对人 → 核对 → 推算签订次数 → 导入）───
 
-export async function downloadContractImportTemplate(): Promise<{ base64: string; filename: string | null }> {
-  return fetchHrDownload('/hr/labor-contracts-archive/batch-import/template', {
-    errorMessage: '下载导入模板失败',
-  })
-}
-
-/** 批量挂接补选（姓名/工号搜员工与离职人员，返回其合同清单） */
+/** 核对页补选员工（按姓名 / 工号搜在职员工） */
 export async function fetchContractImportOptions(keyword: string): Promise<{ data: ContractImportOption[] }> {
   return fetchHrApi(
-    `/hr/labor-contracts-archive/batch-import/options?keyword=${encodeURIComponent(keyword)}`,
+    `/hr/labor-contracts/batch-import/options?keyword=${encodeURIComponent(keyword)}`,
     { errorMessage: '搜索员工失败' }
   )
 }
 
-/** 批量挂接预检（ZIP：扫描件 + 可选 Excel 清单；附件入服务端暂存） */
-export async function precheckContractImport(file: File): Promise<{ data: ContractImportPrecheck }> {
-  const fd = new FormData()
-  fd.append('file', file)
-  return fetchHrApi('/hr/labor-contracts-archive/batch-import/precheck', {
-    method: 'POST',
-    body: fd,
-    errorMessage: '批量挂接预检失败',
+/** 暂存扫描件某一页的整页图（base64 JPEG，核对页预览用） */
+export async function fetchContractScanPage(
+  storageKey: string,
+  page: number,
+  dpi = 110
+): Promise<{ base64: string }> {
+  const qs = new URLSearchParams({ storage_key: storageKey, page: String(page), dpi: String(dpi) })
+  return fetchHrDownload(`/hr/labor-contracts/batch-import/page?${qs.toString()}`, {
+    errorMessage: '获取扫描件预览失败',
   })
 }
 
-/** 批量挂接提交（按确认行归档，版本化同单个上传） */
-export async function commitContractImport(
-  rows: ContractImportCommitRow[]
-): Promise<{ data: ContractImportCommitResult }> {
-  return fetchHrApi('/hr/labor-contracts-archive/batch-import/commit', {
+/** 暂存扫描件某一块区域的放大图（识别时读的是哪一块就放大哪一块；base64 JPEG） */
+export async function fetchContractScanCrop(
+  storageKey: string,
+  page: number,
+  rect: [number, number, number, number]
+): Promise<{ base64: string }> {
+  const qs = new URLSearchParams({ storage_key: storageKey, page: String(page), rect: rect.join(',') })
+  return fetchHrDownload(`/hr/labor-contracts/batch-import/crop?${qs.toString()}`, {
+    errorMessage: '获取扫描件放大图失败',
+  })
+}
+
+/** 识别没做成的文件重新识别 */
+export async function recognizeContractScans(
+  rows: { key: string; storage_key: string; filename: string }[]
+): Promise<{ data: ContractImportFile[] }> {
+  return fetchHrApi('/hr/labor-contracts/batch-import/recognize', {
     method: 'POST',
     body: JSON.stringify({ rows }),
-    errorMessage: '批量挂接失败',
+    errorMessage: '重新识别失败',
   })
+}
+
+/** 核对页里移除的文件：从暂存区删掉 */
+export async function discardContractScans(storageKeys: string[]): Promise<{ data: { removed: number } }> {
+  return fetchHrApi('/hr/labor-contracts/batch-import/files/discard', {
+    method: 'POST',
+    body: JSON.stringify({ storage_keys: storageKeys }),
+    errorMessage: '移除暂存文件失败',
+  })
+}
+
+/** 推算签订次数（这位员工已有的合同 + 这一批排成时间线） */
+export async function sequenceContractImport(
+  rows: ContractImportSequenceInput[]
+): Promise<{ data: ContractImportSequenceResult[] }> {
+  return fetchHrApi('/hr/labor-contracts/batch-import/sequence', {
+    method: 'POST',
+    body: JSON.stringify({ rows }),
+    errorMessage: '推算签订次数失败',
+  })
+}
+
+/** 批量导入提交（按核对页确认的行建合同并挂扫描件） */
+export async function commitContractImport(
+  rows: ContractImportCommitRow[]
+): Promise<{ ok: true; data: { data: ContractImportCommitResult } } | { ok: false; error: string }> {
+  // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+  try {
+    const res = await fetchHrApi('/hr/labor-contracts/batch-import/commit', {
+    method: 'POST',
+    body: JSON.stringify({ rows }),
+    errorMessage: '导入失败',
+  })
+    return { ok: true, data: res }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '导入提交失败' }
+  }
 }
 
 // ─── 离职合同台账 ───
@@ -235,21 +214,5 @@ export async function updateDepartureContractProcedure(
     method: 'PUT',
     body: JSON.stringify(input),
     errorMessage: '保存失败',
-  })
-}
-
-/** 离职人员合同扫描件归档（无合同行时按离职记录合同信息建档） */
-export async function archiveDepartureContract(
-  recordId: string,
-  file: File,
-  remark?: string
-): Promise<ArchiveMutation> {
-  const fd = new FormData()
-  fd.append('file', file)
-  if (remark?.trim()) fd.append('remark', remark.trim())
-  return fetchHrApi(`/hr/departure-records/${recordId}/contract-archive`, {
-    method: 'POST',
-    body: fd,
-    errorMessage: '归档失败',
   })
 }

@@ -2,7 +2,7 @@
 
 import styles from "./lifecycleTable.module.css"
 import { useState, useCallback, useEffect, useRef } from 'react'
-import { App, Button, Card, Table, Space, Input, Tag, Select, Tooltip } from 'antd'
+import { App, Button, Table, Input, Tag, Select, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { SearchOutlined, PlusOutlined, ImportOutlined } from '@ant-design/icons'
 import { OnboardingRecord } from '@/types/hr'
@@ -18,6 +18,7 @@ import { useDebouncedCallback } from '@/hooks/hr'
 import { usePermission } from '@/hooks/usePermission'
 import EmployeeForm from './EmployeeForm'
 import PageHeader from './PageHeader'
+import { PageGuideButton } from './shared/PageGuideButton'
 
 interface OnboardingClientProps {
   initialRecords: OnboardingRecord[]
@@ -125,7 +126,7 @@ export default function OnboardingClient({ initialRecords, initialTotal }: Onboa
 
   return (
     <div className="space-y-4">
-      <PageHeader title="入职台账" description="按入职日期归档的员工入职记录，可按年份与部门筛选" />
+      <PageHeader title="入职台账" description="按入职日期归档的员工入职记录，可按年份与部门筛选" actions={<PageGuideButton />} />
 
       <div className="flex flex-wrap gap-3 items-center">
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>新建入职</Button>

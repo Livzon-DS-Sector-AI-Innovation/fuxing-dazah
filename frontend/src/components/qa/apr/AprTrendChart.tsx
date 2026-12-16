@@ -6,6 +6,7 @@ import type { EChartsOption } from 'echarts'
 import ReactECharts from 'echarts-for-react'
 import { antdTheme } from '@/lib/antd-theme'
 import { AprChromeStyles, AprMeta } from './AprChrome'
+import { buildTrendRefLines, type AprRefLineKind } from './AprTrendShared'
 import type { AprTrend, AprTrendPointStatus } from '@/types/qa'
 
 // ECharts 画在 canvas 上，读不到 CSS 变量，统一从 antd 主题 token 取色（与 DESIGN.md 同源）。
@@ -19,6 +20,17 @@ const LINE_COLOR = TOKEN.colorPrimary!
 const SPEC_COLOR = TOKEN.colorError!
 const OOT_COLOR = TOKEN.colorWarning!
 const MEAN_COLOR = TOKEN.colorSuccess!
+// 警戒限的棕与导出报告/样例图同色；主题里没有棕色 token，只能在这里写死一次。
+const WARN_COLOR = '#8B4A1C'
+
+/** 各类参考线的颜色与线型。实线=行动/标准级、虚线=警戒/OOT 级：
+ *  除了颜色再用线型区分一层，黑白打印或色觉差异下也分得开。 */
+const REF_LINE_STYLE: Record<AprRefLineKind, { color: string; type: 'solid' | 'dashed' | 'dotted' }> = {
+  spec: { color: SPEC_COLOR, type: 'solid' },
+  oot: { color: OOT_COLOR, type: 'dashed' },
+  action: { color: OOT_COLOR, type: 'solid' },
+  warn: { color: WARN_COLOR, type: 'dashed' },
+}
 
 /** 主题色十六进制 → 带透明度 rgba（canvas 读不了 CSS 变量，也不能写死色值
  *  跟丢主题换肤）。 */
@@ -49,6 +61,8 @@ type MarkLine = {
 type ChartRefs = {
   spec: boolean
   oot: boolean
+  warn: boolean
+  action: boolean
   mean: boolean
 }
 
@@ -66,7 +80,7 @@ function categoryLabel(category: AprTrend['categories'][number]): string {
     : category.batch_no
 }
 
-/** 单字段趋势图：多值字段画 N 条曲线，共用标准/OOT/均值参考线（与 Word 同口径）。 */
+/** 单字段趋势图：多值字段画 N 条曲线，共用一套参考线（与 Word 同口径）。 */
 export function AprTrendChart({
   trend,
   loading = false,
@@ -90,42 +104,9 @@ export function AprTrendChart({
     const dataMax = Math.max(...values)
     const multi = series.length > 1
 
-    // 标准/OOT/均值参考线与导出报告同口径：配置了就恒画（不做贴近过滤），
-    // y 轴范围随之扩展到限度线——两边看到的图一致。
-    const specLines: MarkLine[] = []
-    const ootLines: MarkLine[] = []
-    if (item.spec_max != null) {
-      specLines.push({
-        yAxis: item.spec_max,
-        name: `标准上限 ${item.spec_max}`,
-        color: SPEC_COLOR,
-        type: 'solid',
-      })
-    }
-    if (item.spec_min != null) {
-      specLines.push({
-        yAxis: item.spec_min,
-        name: `标准下限 ${item.spec_min}`,
-        color: SPEC_COLOR,
-        type: 'solid',
-      })
-    }
-    if (item.oot_max != null) {
-      ootLines.push({
-        yAxis: item.oot_max,
-        name: `OOT 上限 ${item.oot_max}`,
-        color: OOT_COLOR,
-        type: 'dashed',
-      })
-    }
-    if (item.oot_min != null) {
-      ootLines.push({
-        yAxis: item.oot_min,
-        name: `OOT 下限 ${item.oot_min}`,
-        color: OOT_COLOR,
-        type: 'dashed',
-      })
-    }
+    // 限值参考线由后端 limits 决定（见 buildTrendRefLines），配置了就恒画（不做
+    // 贴近过滤），y 轴范围随之扩展到限度线——与导出报告同口径。
+    const refLines = buildTrendRefLines(trend.limits)
     const meanLine: MarkLine | null =
       stats.mean != null
         ? {
@@ -136,14 +117,19 @@ export function AprTrendChart({
             labelled: false,
           }
         : null
-    const markLines = [
-      ...specLines,
-      ...ootLines,
+    const markLines: MarkLine[] = [
+      ...refLines.map((line) => ({
+        yAxis: line.value,
+        name: line.name,
+        ...REF_LINE_STYLE[line.kind],
+      })),
       ...(meanLine ? [meanLine] : []),
     ]
     const refs: ChartRefs = {
-      spec: specLines.length > 0,
-      oot: ootLines.length > 0,
+      spec: refLines.some((line) => line.kind === 'spec'),
+      oot: refLines.some((line) => line.kind === 'oot'),
+      warn: refLines.some((line) => line.kind === 'warn'),
+      action: refLines.some((line) => line.kind === 'action'),
       mean: meanLine != null,
     }
 
@@ -346,6 +332,12 @@ export function AprTrendChart({
   }
   if (chart.refs.oot) {
     legendItems.push({ key: 'ootLine', label: 'OOT 限', kind: 'rule', color: OOT_COLOR, border: 'dashed' })
+  }
+  if (chart.refs.action) {
+    legendItems.push({ key: 'action', label: '行动限', kind: 'rule', color: OOT_COLOR, border: 'solid' })
+  }
+  if (chart.refs.warn) {
+    legendItems.push({ key: 'warn', label: '警戒限', kind: 'rule', color: WARN_COLOR, border: 'dashed' })
   }
   if (chart.refs.mean) {
     legendItems.push({ key: 'mean', label: '均值', kind: 'rule', color: MEAN_COLOR, border: 'dotted' })
