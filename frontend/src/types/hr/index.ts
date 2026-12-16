@@ -605,6 +605,8 @@ export interface SopTrainingRecord {
   created_by: string | null
   created_at: string
   updated_at: string
+  /** 「满分设置」：总表全套材料的问答实操记录表上恒满分、算进优秀人数、不参与随机的人 */
+  full_score_names?: string[]
 }
 
 export interface SopTrainingPersonnel {
@@ -634,6 +636,8 @@ export interface SopTrainingEntry {
   generated_at: string | null
   /** 最近一次写入培训台账的时间（null=还没写过） */
   ledgers_written_at: string | null
+  /** 「满分设置」：这条的问答实操记录表上恒满分、算进优秀人数、不参与随机的人 */
+  full_score_names?: string[]
   created_at: string
   updated_at: string
 }
@@ -658,6 +662,17 @@ export interface SopMaterialsPreview {
   sick_leave: number
   maternity_leave: number
   personal_leave: number
+  /** 这套材料实际出的考核方式（阅读并理解 / 问答 / 笔试）：只有问答才出问答实操记录表、才有满分设置 */
+  assessment_method?: string
+  /** 这套材料问答实操记录表上的受训人员：满分设置只能从这里选（培训师的工号没有来源、留空） */
+  trainees?: SopMaterialsTrainee[]
+  /** 已设的满分名单：问答记录表上恒满分、算进优秀人数、不参与随机（二级表勾选多条时是各条目的并集） */
+  full_score_names?: string[]
+}
+
+export interface SopMaterialsTrainee {
+  name: string
+  employee_number: string
 }
 
 export interface SopPersonnelOption {
@@ -1162,8 +1177,12 @@ export interface QaScoreSaveInput {
 
 export interface QuestionBankItem {
   id: string
+  /** SOP号 / 文件编号（题库基础信息，选填） */
   file_no: string | null
+  /** 主题（题库基础信息，必填）：从厂级 / 年度培训计划的培训内容里选的，或手输 */
   subject?: string | null
+  /** 主题选自计划时关联的年度计划明细 ID（「厂级」那份计划 = 厂级培训计划）；手输的为空 */
+  plan_item_id?: string | null
   question: string
   answer: string
   score: number
@@ -1171,6 +1190,40 @@ export interface QuestionBankItem {
   department?: string | null
   usage_count: number
   last_used_date?: string | null
+}
+
+/** 题库主题的可选项：年度培训计划的培训内容（「厂级」那份 = 厂级培训计划，其余 = 年度培训计划） */
+export interface QuestionBankPlanTopic {
+  id: string
+  subject: string
+  year: number | null
+  month?: string | null
+  department: string
+  plan_kind: 'factory' | 'annual'
+}
+
+/** 题库主题选择器的值：选了计划主题带计划明细 ID；手输的只有主题文字 */
+export interface QuestionBankTopicValue {
+  plan_item_id: string | null
+  subject: string
+}
+
+/** 上传题库文档后的解析预览（不入库），给上传者完善基础信息前看 */
+export interface QuestionBankParsePreview {
+  /** 文档里认出的主题（培训记录表的「培训内容」/ 段落式题库的首段），用来预填主题 */
+  subject: string
+  /** 全部题共用的文件编号；没有、或各题编号不一致时为 null（SOP号由上传者填） */
+  file_no: string | null
+  questions: { file_no?: string | null; question: string; answer?: string | null; score: number }[]
+  total: number
+}
+
+/** 和一场培训关联的题库（培训时自动带出）：关联到同一条计划明细，或主题与这场培训一致 */
+export interface LinkedQuestionBank {
+  questions: QuestionBankItem[]
+  /** 按题库（主题 + SOP号）分组计数 */
+  banks: { subject: string | null; file_no: string | null; question_count: number }[]
+  total: number
 }
 
 // ─── 培训文档生成 / 台账页面 / 职位选项（原 lib/hr/api.ts 中的类型） ───
@@ -2694,3 +2747,7 @@ export type {
   ScreeningScoreRow,
   ScreeningSection,
 } from './resumeScreening'
+
+// ─── 部门数据权限（系统配置）：授权「指定人员」 ───
+
+export type { GrantPerson } from './deptAccess'

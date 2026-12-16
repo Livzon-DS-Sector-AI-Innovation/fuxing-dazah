@@ -10,6 +10,7 @@ import type {
   FactoryDeptSessionsSyncInput,
   FactoryLevel1Exclusion,
   FactoryLevel1RosterResult,
+  PlanBatchSyncResult,
 } from '@/types/hr/factoryTraining'
 import type { AssessmentQuestion } from '@/types/hr/assessmentQuestions'
 import type { SopEvaluationStats } from '@/types/hr'
@@ -124,6 +125,25 @@ export async function updateFactoryBatch(
   })
   const { warnings, level2_created, level2_removed, ...batch } = res.data
   return { batch: batch as FactoryBatchDetail, warnings, level2_created, level2_removed }
+}
+
+/**
+ * 执行页「同步年度计划」：培训主题 / 一级培训日期 / 授课人 按关联的年度计划明细现在的值覆盖。
+ * plan_sync 里是同步结果：哪几项改了、哪几项没带过去（及原因）。
+ */
+export async function syncFactoryBatchWithPlanItem(
+  batchId: string,
+): Promise<{ batch: FactoryBatchDetail; planSync: PlanBatchSyncResult }> {
+  const res = await fetchHrApi<{
+    code: number
+    message: string
+    data: FactoryBatchDetail & { plan_sync: PlanBatchSyncResult }
+  }>(`/hr/factory-training/batches/${batchId}/sync-plan-item`, {
+    method: 'POST',
+    errorMessage: '同步年度计划失败',
+  })
+  const { plan_sync, ...batch } = res.data
+  return { batch: batch as FactoryBatchDetail, planSync: plan_sync }
 }
 
 export async function deleteFactoryBatch(batchId: string): Promise<{ ok: true; data: { message: string } } | { ok: false; error: string }> {

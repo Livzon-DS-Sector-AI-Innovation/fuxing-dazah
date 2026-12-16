@@ -148,12 +148,16 @@ async def batch_delete_training_ledgers(
 async def list_training_ledger_pages(
     hr_scope: HrAccessContext, service: TrainingLedgerPageService,
 ) -> list[dict[str, Any]]:
-    """已创建的培训台账页面列表：受限用户只保留授权部门/本人的页面。"""
+    """已创建的培训台账页面列表：受限用户只保留授权部门/本人的页面（授权「指定人员」的页面也算）。"""
     pages_with_dept = await service.list_pages_with_department()
-    # 数据范围受限时只保留授权部门/本人的台账页面
+    # 数据范围受限时只保留授权部门/本人的台账页面；授权里「指定人员」的人不受部门限制
     if not hr_scope.is_unrestricted:
         if hr_scope.scoped_departments:
-            pages_with_dept = [(p, d) for p, d in pages_with_dept if d in hr_scope.scoped_departments]
+            pages_with_dept = [
+                (p, d) for p, d in pages_with_dept
+                if d in hr_scope.scoped_departments
+                or (p.employee_number or "") in hr_scope.named_employee_numbers
+            ]
         else:
             pages_with_dept = [(p, d) for p, d in pages_with_dept if p.employee_number == hr_scope.employee_number]
     return [

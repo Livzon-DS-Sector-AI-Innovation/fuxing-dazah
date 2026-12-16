@@ -25,6 +25,18 @@ const GROUP_COLORS: Record<string, string> = {
 /** 弹窗内与组别页签平级的「全局配置」页签 key（不与组名冲突） */
 const CONFIG_TAB_KEY = '__global-config'
 
+// 班组成员只收质量控制部的人，按通讯录同步来的部门名判定。
+// 与后端 quality/repository/_env.py 的 SHIFT_MEMBER_DEPARTMENT_PREFIX 是同一条规则（那边保存时会拦），改要同步。
+const SHIFT_MEMBER_DEPARTMENT_PREFIX = '质量控制部'
+
+const isShiftMemberDepartment = (department: string | null) =>
+  !!department && department.startsWith(SHIFT_MEMBER_DEPARTMENT_PREFIX)
+
+const toPersonOption = (p: PersonnelItem) => ({
+  value: p.id,
+  label: `${p.name}${p.employee_no ? `（${p.employee_no}）` : ''}${p.department ? ` ${p.department}` : ''}`,
+})
+
 function itemGroupOf(name: string, mapping: Record<string, string[]>): string {
   for (const [group, keywords] of Object.entries(mapping)) {
     for (const kw of keywords) {
@@ -90,10 +102,23 @@ export default function TaskBoard() {
 
   useEffect(() => { (async () => { await load() })() }, [load])
 
-  const personOptions = personnel.map((p) => ({
-    value: p.id,
-    label: `${p.name}${p.employee_no ? `（${p.employee_no}）` : ''}${p.department ? ` ${p.department}` : ''}`,
-  }))
+  const personOptions = personnel.map(toPersonOption)
+
+  // 班组配置里能新加的成员：只列质量控制部的人
+  const shiftMemberOptions = useMemo(
+    () => personnel.filter((p) => isShiftMemberDepartment(p.department)).map(toPersonOption),
+    [personnel],
+  )
+
+  // 某个班组的成员下拉：质量控制部的人 + 这个班组现有的成员。
+  // 班组里可能留着别的部门的历史成员，照旧列出来便于核对或移除；移除后就不在下拉里了
+  const memberOptionsFor = (team: { member_ids: string[] }) => {
+    const memberIds = new Set(team.member_ids)
+    const kept = personnel
+      .filter((p) => memberIds.has(p.id) && !isShiftMemberDepartment(p.department))
+      .map(toPersonOption)
+    return [...shiftMemberOptions, ...kept]
+  }
 
   // 组别 → 全部成员（选人范围）；今日当班成员（置顶标注）
   const groupAllMembers = useMemo(() => {
@@ -394,6 +419,7 @@ export default function TaskBoard() {
             label: g,
             children: (
               <Space orientation="vertical" style={{ width: '100%' }} size={10}>
+                <Text type="secondary" style={{ fontSize: 12.5 }}>班组成员只能选质量控制部的人员。</Text>
                 {shiftTeams.filter((t) => t.group_key === g).map((team) => (
                   <div key={team.id} style={{ border: '1px solid #eee', borderRadius: 8, padding: 8 }}>
                     <Space wrap size={6} align="center">
@@ -411,7 +437,7 @@ export default function TaskBoard() {
                             message.success(`${team.name} 成员已更新`)
                           }).catch((e: unknown) => message.error(getErrMsg(e) || '更新失败'))
                         }}
-                        options={personOptions}
+                        options={memberOptionsFor(team)}
                         maxTagCount={5}
                       />
                       <Popconfirm title={`确认删除班组「${team.name}」？`} onConfirm={() => { void onDeleteTeam(team) }}>

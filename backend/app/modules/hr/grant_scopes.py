@@ -147,6 +147,23 @@ def normalize_grant_varieties(values: list[str] | None) -> list[str] | None:
     return normalized or None
 
 
+def normalize_grant_employee_numbers(values: list[str] | None) -> list[str] | None:
+    """把接口传入的指定人员收敛成入库形态：去空白、去重保序，空归一成 None（没有指定人员）。
+
+    这里不查名单——本模块零模型依赖（deps 在模块加载期引入本文件）；工号是否在培训人员
+    名单上由 service 校验（不在名单上的工号作为指定人员没有意义，静默收下会让人以为生效了）。
+    """
+    if not values:
+        return None
+    normalized: list[str] = []
+    for value in values:
+        item = value.strip()
+        if not item or item in normalized:
+            continue
+        normalized.append(item)
+    return normalized or None
+
+
 def grant_scope_catalog() -> list[dict[str, str]]:
     """给设置页的目录（授权列表接口的 meta.grant_scopes）。"""
     return [

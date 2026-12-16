@@ -59,7 +59,7 @@ from app.modules.hr.service.signin_document_generator import (
 )
 from app.modules.hr.service.training_attendees import (
     LeaveCounts,
-    on_duty_sql,
+    attendee_sql,
     query_leave_counts,
 )
 from app.modules.hr.service.training_person import (
@@ -552,6 +552,8 @@ async def export_training_evaluation_admin(
     """导出培训效果评估表，自动关联年度计划和台账成绩。"""
     # 导出会带出员工姓名/成绩，按数据范围收敛部门参数
     department = hr_scope.resolve_export_department(department or None) or ""
+    # 这条授权（这个部门）里指定的人员算这个部门的成员：成绩、培训对象、应到 / 请假人数都带上他们
+    dept_sql, dept_params = hr_scope.department_member_sql(department) if department else ("", {})
     training_date_val = date.fromisoformat(training_date) if training_date else None
     plan_expected = expected_count
     plan_method = training_method or None
@@ -581,8 +583,8 @@ async def export_training_evaluation_admin(
     if department and training_subject:
         if department and training_subject:
             scores_result = await session.execute(
-                text("SELECT tl.assessment_result FROM hr.training_ledgers tl JOIN hr.training_roster_profiles p ON tl.employee_number = p.employee_number AND p.is_deleted = false WHERE tl.is_deleted = false AND p.department = :dept AND tl.training_subject ILIKE :subj AND tl.assessment_result IS NOT NULL AND tl.assessment_result != ''"),
-                {"dept": department, "subj": f"%{training_subject}%"},
+                text(f"SELECT tl.assessment_result FROM hr.training_ledgers tl JOIN hr.training_roster_profiles p ON tl.employee_number = p.employee_number AND p.is_deleted = false WHERE tl.is_deleted = false AND {dept_sql} AND tl.training_subject ILIKE :subj AND tl.assessment_result IS NOT NULL AND tl.assessment_result != ''"),
+                {**dept_params, "subj": f"%{training_subject}%"},
             )
             scores = [row[0] for row in scores_result.fetchall() if row[0]]
             if scores:
@@ -612,26 +614,28 @@ async def export_training_evaluation_admin(
     trainee_names: list[str] = []
     if department and training_subject:
         names_result = await session.execute(
-            text("SELECT p.name FROM hr.training_ledgers tl JOIN hr.training_roster_profiles p ON tl.employee_number = p.employee_number AND p.is_deleted = false WHERE tl.is_deleted = false AND p.department = :dept AND tl.training_subject ILIKE :subj"),
-            {"dept": department, "subj": f"%{training_subject}%"},
+            text(f"SELECT p.name FROM hr.training_ledgers tl JOIN hr.training_roster_profiles p ON tl.employee_number = p.employee_number AND p.is_deleted = false WHERE tl.is_deleted = false AND {dept_sql} AND tl.training_subject ILIKE :subj"),
+            {**dept_params, "subj": f"%{training_subject}%"},
         )
         trainee_names = list(dict.fromkeys(row[0] for row in names_result.fetchall() if row[0]))
     if not trainee_names and plan_target:
         trainee_names = [plan_target]
 
-    # 应到人数：部门在职员工数里的在岗人员——请假的（员工状态非在岗）不占应到，
-    # 人数按名单的「员工状态」统计、写进评估表「缺席原因」栏
+    # 应到人数 = 部门里能出席的人：非离职 / 待审批且员工状态在岗——试用期的人也在岗、同样算
+    # （2026-12-16 用户口径：算不算应到只看员工状态，与人员状态是在职还是试用期无关），口径同
+    # 培训通知 / 签到表的名单。请假的（员工状态非在岗）不占应到，人数按名单的「员工状态」
+    # 统计、写进评估表「缺席原因」栏
     leave = LeaveCounts()
     if department:
         emp_count = (await session.execute(
             text(
                 "SELECT count(*) FROM hr.training_roster_profiles "
-                "WHERE department = :dept "
-                f"AND is_deleted = false AND status = '在职' AND {on_duty_sql()}"
+                f"WHERE {dept_sql} "
+                f"AND is_deleted = false AND {attendee_sql()}"
             ),
-            {"dept": department},
+            dept_params,
         )).scalar()
-        leave = await query_leave_counts(session, department)
+        leave = await query_leave_counts(session, department, hr_scope=hr_scope)
         if not emp_count:
             emp_count = (await session.execute(
                 text("SELECT count(*) FROM hr.onboarding_records WHERE department = :dept AND is_deleted = false AND is_employed = '是'"),

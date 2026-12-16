@@ -6,7 +6,8 @@ import type { ActionResult, PersonnelItem, PlanBoardItem, ShiftGroupData, ShiftT
 export async function fetchPersonnel(keyword?: string): Promise<ActionResult<{ data: { items: PersonnelItem[]; total: number } }>> {
   const q = new URLSearchParams()
   if (keyword) q.set('keyword', keyword)
-  q.set('limit', '200')
+  // 拉全量：看板里的选人是本地过滤，截断后排在名单外的人永远搜不到
+  q.set('limit', '9999')
   return qualityFetch<{ data: { items: PersonnelItem[]; total: number } }>(`/api/v1/identity/personnel?${q.toString()}`, { fallback: '获取人员名单失败' })
 }
 

@@ -8,7 +8,7 @@ import {
 import {
   ArrowLeftOutlined, SaveOutlined, CheckCircleOutlined, StopOutlined,
   PlusOutlined, DeleteOutlined, RedoOutlined, UploadOutlined, FileTextOutlined,
-  HistoryOutlined, DownloadOutlined, EyeOutlined, InboxOutlined, CalculatorOutlined, FileImageOutlined,
+  HistoryOutlined, DownloadOutlined, EyeOutlined, CalculatorOutlined, FileImageOutlined,
 } from '@ant-design/icons'
 import { useRouter } from 'next/navigation'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -25,7 +25,6 @@ import {
   fetchTaskReports,
   fetchTaskHandover,
   confirmTaskResult,
-  createRetainedSample,
   fetchLcTemplateConfigs,
   submitCalcFill,
 } from '@/lib/api/quality'
@@ -83,9 +82,6 @@ export default function TaskDetail({ id }: { id: string }) {
     unfilled: string[]; items: { name: string; value: string | number; verdict: string }[];
     reports: { serial_no: string | null; filename: string | null }[];
   } | null>(null)
-  const [retainOpen, setRetainOpen] = useState(false)
-  const [retainSaving, setRetainSaving] = useState(false)
-  const [retainForm] = Form.useForm()
   // 在线计算表：免 Excel 直接填计算后数值（表号合并规则由后端计算）
   const [calcOpen, setCalcOpen] = useState(false)
   const [chromaOpen, setChromaOpen] = useState(false)
@@ -147,41 +143,7 @@ export default function TaskDetail({ id }: { id: string }) {
   const canFill = useHasPermission('quality:task:fill')
   const canViewReport = useHasPermission('quality:report:read')
   const canReview = useHasPermission('quality:task:review')
-  const canManageMaterial = useHasPermission('quality:material:manage')
   const canGenerateReport = useHasPermission('quality:report:generate')
-
-  const openRetain = () => {
-    if (!detail) return
-    retainForm.setFieldsValue({
-      source_type: 'product',
-      batch_no: detail.batch_number,
-      sample_name: detail.product_name,
-      qty: undefined,
-      location: undefined,
-      retained_at: dayjs(),
-      destroy_due_date: undefined,
-      remark: undefined,
-    })
-    setRetainOpen(true)
-  }
-
-  const onRetainSave = async () => {
-    const values = await retainForm.validateFields()
-    setRetainSaving(true)
-    try {
-      await unwrap(createRetainedSample({
-        ...values,
-        retained_at: values.retained_at ? (values.retained_at as Dayjs).format('YYYY-MM-DD') : undefined,
-        destroy_due_date: values.destroy_due_date ? (values.destroy_due_date as Dayjs).format('YYYY-MM-DD') : undefined,
-      }))
-      message.success('留样登记已保存，销毁到期前飞书群会每日提醒')
-      setRetainOpen(false)
-    } catch (err: unknown) {
-      message.error(getErrMsg(err) || '留样登记失败')
-    } finally {
-      setRetainSaving(false)
-    }
-  }
 
   // 在线计算表：未填的数值型项目行（manual 行不在此表单）
   const calcRows = (detail?.results ?? []).filter((r) => r.judge_mode === 'auto' && r.is_pass === null)
@@ -591,9 +553,6 @@ export default function TaskDetail({ id }: { id: string }) {
             setHandoverOpen(true)
           } catch (err: unknown) { message.error(getErrMsg(err) || '获取交接汇总失败') }
         }}>交接汇总</Button>
-        {canManageMaterial && (
-          <Button icon={<InboxOutlined />} onClick={openRetain}>留样登记</Button>
-        )}
         {canFill && detail.status === 'in_progress' && (
           <Button icon={<CalculatorOutlined />} onClick={openCalc}>在线计算表</Button>
         )}
@@ -965,51 +924,6 @@ export default function TaskDetail({ id }: { id: string }) {
         )}
       </Modal>
 
-      <Modal
-        title={`留样登记 ${detail ? `（${detail.product_name} 批号 ${detail.batch_number}）` : ''}`}
-        open={retainOpen}
-        onCancel={() => setRetainOpen(false)}
-        onOk={onRetainSave}
-        confirmLoading={retainSaving}
-        okText="保存"
-        width={520}
-      >
-        <Form form={retainForm} layout="vertical">
-          <Space size={12} style={{ display: 'flex' }}>
-            <Form.Item name="source_type" label="类型" rules={[{ required: true }]} style={{ flex: 1 }}>
-              <Select options={[
-                { value: 'product', label: '成品' },
-                { value: 'material', label: '物料' },
-              ]} />
-            </Form.Item>
-            <Form.Item name="batch_no" label="批号" rules={[{ required: true, message: '必填' }]} style={{ flex: 1 }}>
-              <Input maxLength={100} />
-            </Form.Item>
-          </Space>
-          <Form.Item name="sample_name" label="品名/名称" rules={[{ required: true, message: '必填' }]}>
-            <Input maxLength={200} />
-          </Form.Item>
-          <Space size={12} style={{ display: 'flex' }}>
-            <Form.Item name="qty" label="留样量（如 2 瓶）" style={{ flex: 1 }}>
-              <Input maxLength={50} />
-            </Form.Item>
-            <Form.Item name="location" label="贮存位置（柜号）" style={{ flex: 1 }}>
-              <Input maxLength={50} />
-            </Form.Item>
-          </Space>
-          <Space size={12} style={{ display: 'flex' }}>
-            <Form.Item name="retained_at" label="留样日期" style={{ flex: 1 }}>
-              <DatePicker style={{ width: '100%' }} />
-            </Form.Item>
-            <Form.Item name="destroy_due_date" label="销毁到期日" style={{ flex: 1 }}>
-              <DatePicker style={{ width: '100%' }} />
-            </Form.Item>
-          </Space>
-          <Form.Item name="remark" label="备注">
-            <Input maxLength={200} />
-          </Form.Item>
-        </Form>
-      </Modal>
       <Modal
         title="交接汇总"
         open={handoverOpen}

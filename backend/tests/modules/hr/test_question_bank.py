@@ -1,12 +1,19 @@
-"""共享题库（/question-bank）：手工录入、检索、软删、培训记录 docx 导入。"""
+"""共享题库（/question-bank）：手工录入、检索、软删、题库 docx 导入（解析预览 → 完善基础信息 → 入库）、
+主题选项（厂级 / 年度培训计划的培训内容）、培训时带出关联题库。"""
 
 from io import BytesIO
 from uuid import uuid4
 
 from docx import Document
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr.models import AnnualTrainingPlan, AnnualTrainingPlanItem
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.test_factory_training import _add_plan_item
+
+_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_BASE = "/api/v1/hr/question-bank"
 
 
 async def test_add_search_and_soft_delete(client: AsyncClient) -> None:
@@ -14,7 +21,7 @@ async def test_add_search_and_soft_delete(client: AsyncClient) -> None:
     keyword = _rand("题")
     file_no = _rand("SOP")
     question = f"{keyword}型设备的清洁规程是什么？"
-    res = await client.post("/api/v1/hr/question-bank", json={
+    res = await client.post(_BASE, json={
         "items": [
             {"file_no": file_no, "question": question, "answer": "按SOP执行清洁", "score": 10},
             # 无题目的行被跳过
@@ -25,7 +32,7 @@ async def test_add_search_and_soft_delete(client: AsyncClient) -> None:
     assert res.status_code == 200, res.text
     assert res.json()["data"]["inserted"] == 1
 
-    by_kw = await client.get("/api/v1/hr/question-bank", params={"keyword": keyword})
+    by_kw = await client.get(_BASE, params={"keyword": keyword})
     assert by_kw.status_code == 200
     rows = by_kw.json()["data"]
     assert len(rows) == 1
@@ -35,15 +42,82 @@ async def test_add_search_and_soft_delete(client: AsyncClient) -> None:
     assert item["answer"] == "按SOP执行清洁"
     assert by_kw.json()["meta"]["total"] == 1
 
-    by_file = await client.get("/api/v1/hr/question-bank", params={"file_no": file_no})
+    by_file = await client.get(_BASE, params={"file_no": file_no})
     assert len(by_file.json()["data"]) == 1
 
-    dele = await client.delete(f"/api/v1/hr/question-bank/{item['id']}")
+    dele = await client.delete(f"{_BASE}/{item['id']}")
     assert dele.status_code == 200
-    after = await client.get("/api/v1/hr/question-bank", params={"keyword": keyword})
+    after = await client.get(_BASE, params={"keyword": keyword})
     assert after.json()["data"] == []
 
-    assert (await client.delete(f"/api/v1/hr/question-bank/{uuid4()}")).status_code == 404
+    assert (await client.delete(f"{_BASE}/{uuid4()}")).status_code == 404
+
+
+async def test_manual_add_stores_topic_and_plan_link(
+    db_session: AsyncSession, client: AsyncClient
+) -> None:
+    """手工添加也是题库的基础信息：没关联计划时主题照填的存；关联了计划明细，主题以计划的培训内容为准。"""
+    _, item = await _add_plan_item(db_session, content_and_textbook=f"厂级计划主题{_rand()}")
+    question_linked = f"关联计划的手工题{_rand()}"
+    question_free = f"没关联计划的手工题{_rand()}"
+
+    res = await client.post(_BASE, json={
+        "items": [{"question": question_linked, "answer": "答", "score": 10, "subject": "随手填的主题"}],
+        "plan_item_id": str(item.id),
+    })
+    assert res.status_code == 200, res.text
+    res = await client.post(_BASE, json={
+        "items": [{"question": question_free, "answer": "答", "score": 10, "subject": "手输的主题"}],
+    })
+    assert res.status_code == 200, res.text
+
+    rows = {
+        r["question"]: r
+        for r in (await client.get(_BASE, params={"keyword": "手工题"})).json()["data"]
+    }
+    assert rows[question_linked]["subject"] == item.content_and_textbook
+    assert rows[question_linked]["plan_item_id"] == str(item.id)
+    assert rows[question_free]["subject"] == "手输的主题"
+    assert rows[question_free]["plan_item_id"] is None
+
+    # 关联的计划明细不存在：400，不静默存成没关联
+    bad = await client.post(_BASE, json={
+        "items": [{"question": f"不该入库{_rand()}"}], "plan_item_id": str(uuid4()),
+    })
+    assert bad.status_code == 400
+    assert "关联的培训计划不存在" in bad.json()["message"]
+
+
+async def test_missing_answer_and_long_number_follow_real_table_constraints(client: AsyncClient) -> None:
+    """不填答案的手工题、没写答案要点的导入题都能入库；超长编号截到 64 位。
+
+    库里 hr.question_bank 的 answer / score 是 NOT NULL、file_no 是 varchar(64)（与 ORM 模型有出入）：
+    直接存 NULL / 超长值会 500（12-16 走查时手工添加不填答案就报了）。
+    """
+    question = f"不填答案的手工题{_rand()}"
+    long_no = _rand("SOP") * 6  # 远超 64 位
+    res = await client.post(_BASE, json={
+        "items": [{"question": question, "file_no": long_no, "score": None}],
+    })
+    assert res.status_code == 200, res.text
+    rows = (await client.get(_BASE, params={"keyword": "不填答案的手工题"})).json()["data"]
+    assert len(rows) == 1
+    assert rows[0]["answer"] == ""
+    assert rows[0]["score"] == 10
+    assert rows[0]["file_no"] == long_no[:64]
+
+    # 段落式题库里没写答案要点的题：解析出的 answer 是 None，入库存空串
+    doc = Document()
+    doc.add_paragraph("没有答案要点的题库")
+    doc.add_paragraph(f"1．问：{f'没写答案的导入题{_rand()}'}？")
+    doc.add_paragraph("附：现场问答记录表")
+    buf = BytesIO()
+    doc.save(buf)
+    res = await _import(client, buf.getvalue(), "no-answer.docx", subject="没有答案要点的主题")
+    assert res.status_code == 201, res.text
+    assert res.json()["data"]["imported"] == 1
+    rows = (await client.get(_BASE, params={"keyword": "没写答案的导入题"})).json()["data"]
+    assert [(r["answer"], r["score"]) for r in rows] == [("", 10)]
 
 
 def _build_training_docx(subject: str, file_no: str, question: str) -> bytes:
@@ -75,35 +149,41 @@ def _build_training_docx(subject: str, file_no: str, question: str) -> bytes:
     return buf.getvalue()
 
 
+async def _import(client: AsyncClient, content: bytes, filename: str, **fields: str) -> Response:
+    """带基础信息上传题库文档（multipart：file + subject / file_no / plan_item_id）。"""
+    return await client.post(
+        f"{_BASE}/import-docx",
+        files={"file": (filename, content, _DOCX_MIME)},
+        data=fields,
+    )
+
+
 async def test_import_docx_extracts_questions(client: AsyncClient) -> None:
-    """上传培训记录 docx：提取主题与问答题目入库；重复导入去重跳过。"""
+    """上传培训记录 docx：基础信息完善后入库，重复导入去重跳过。"""
     subject = _rand("主题")
     file_no = _rand("SOPQ")
     question = f"{subject}对应的首问检查要点有哪些？"
     content = _build_training_docx(subject, file_no, question)
 
-    res = await client.post(
-        "/api/v1/hr/question-bank/import-docx",
-        files={"file": (f"{subject}.docx", content, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
-    )
+    res = await _import(client, content, f"{subject}.docx", subject=subject, file_no=file_no)
     assert res.status_code == 201, res.text
     data = res.json()["data"]
     assert data["subject"] == subject
     assert data["total"] == 2
     assert data["imported"] == 2
     assert data["skipped"] == 0
+    assert data["plan_item_id"] is None
 
-    by_kw = await client.get("/api/v1/hr/question-bank", params={"keyword": question})
+    by_kw = await client.get(_BASE, params={"keyword": question})
     rows = by_kw.json()["data"]
     assert len(rows) >= 1
     assert rows[0]["source"] == "docx_import"
     assert rows[0]["file_no"] == file_no
+    # 这份题库的主题写在每一道题上
+    assert all(r["subject"] == subject for r in rows)
 
     # 重复导入：同 file_no + question 全部跳过
-    res2 = await client.post(
-        "/api/v1/hr/question-bank/import-docx",
-        files={"file": (f"{subject}.docx", content, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
-    )
+    res2 = await _import(client, content, f"{subject}.docx", subject=subject, file_no=file_no)
     assert res2.status_code == 201
     assert res2.json()["data"]["imported"] == 0
     assert res2.json()["data"]["skipped"] == 2
@@ -137,89 +217,268 @@ def _build_paragraph_bank_docx(subject: str) -> bytes:
 
 
 async def test_import_docx_paragraph_bank(client: AsyncClient) -> None:
-    """上传段落式问答题库 docx：按「第X部分」设主题、考点并入答案、无编号可去重。"""
+    """上传段落式问答题库 docx：考点并入答案、无编号可去重；整份题库的主题是上传者完善的那个。"""
     subject = _rand("主题")
     content = _build_paragraph_bank_docx(subject)
+    topic = f"上传者选的主题{_rand()}"
 
-    res = await client.post(
-        "/api/v1/hr/question-bank/import-docx",
-        files={"file": (f"{subject}.docx", content, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
-    )
+    res = await _import(client, content, f"{subject}.docx", subject=topic)
     assert res.status_code == 201, res.text
     data = res.json()["data"]
     assert data["total"] == 2
     assert data["imported"] == 2
     assert data["skipped"] == 0
 
-    # 主题可检索；file_no 为空；答案含考点与要点
-    by_kw = await client.get("/api/v1/hr/question-bank", params={"keyword": subject})
+    # file_no 为空；答案含考点与要点；主题统一是上传者完善的（不再是文档里「第X部分」的标题）
+    by_kw = await client.get(_BASE, params={"keyword": topic})
     assert by_kw.status_code == 200
     rows = by_kw.json()["data"]
     assert len(rows) == 2
     assert all(r["file_no"] is None for r in rows)
     assert all(r["source"] == "docx_import" for r in rows)
+    assert all(r["subject"] == topic for r in rows)
     assert any("【考点】" in r["answer"] for r in rows)
     first = next(r for r in rows if "商业道德" in r["question"])
     assert "《反不正当竞争法》第二条" in first["answer"]
     assert first["score"] == 10
 
     # 重复导入：file_no 为空也能按题干去重
-    res2 = await client.post(
-        "/api/v1/hr/question-bank/import-docx",
-        files={"file": (f"{subject}.docx", content, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
-    )
+    res2 = await _import(client, content, f"{subject}.docx", subject=topic)
     assert res2.status_code == 201
     assert res2.json()["data"]["imported"] == 0
     assert res2.json()["data"]["skipped"] == 2
 
 
 async def test_import_docx_rejects_bad_inputs(client: AsyncClient) -> None:
-    """非 .docx 文件 → 400；无问答表的 docx → 400。"""
-    res = await client.post(
-        "/api/v1/hr/question-bank/import-docx",
-        files={"file": ("notes.txt", b"hello", "text/plain")},
-    )
+    """非 .docx 文件 → 400；无问答表的 docx → 400；没完善主题 → 400 且不入库。"""
+    res = await _import(client, b"hello", "notes.txt", subject="有主题也没用")
     assert res.status_code == 400
     assert ".docx" in res.json()["message"]
 
     doc = Document()  # 空文档：没有问答记录表
     buf = BytesIO()
     doc.save(buf)
-    empty = await client.post(
-        "/api/v1/hr/question-bank/import-docx",
-        files={"file": ("empty.docx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
-    )
+    empty = await _import(client, buf.getvalue(), "empty.docx", subject="有主题")
     assert empty.status_code == 400
     assert "未从文档中提取到问答题目" in empty.json()["message"]
+
+    file_no = _rand("SOP")
+    question = f"没填主题不该入库的题{_rand()}"
+    content = _build_training_docx(_rand("主题"), file_no, question)
+    no_subject = await _import(client, content, "no-subject.docx", file_no=file_no)
+    assert no_subject.status_code == 400
+    assert "请完善题库主题" in no_subject.json()["message"]
+    assert (await client.get(_BASE, params={"keyword": question})).json()["data"] == []
+
+
+async def test_parse_preview_does_not_write(client: AsyncClient) -> None:
+    """解析预览只返回题目和文档里认到的主题 / 编号，不入库；各题编号不一致时不预填 SOP号。"""
+    subject = _rand("主题")
+    file_no_a, file_no_b = _rand("SOPA"), _rand("SOPB")
+    question = f"{subject}的首问{_rand()}"
+    content = _build_training_docx(subject, file_no_a, question)
+
+    res = await client.post(f"{_BASE}/parse", files={"file": ("预览.docx", content, _DOCX_MIME)})
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["subject"] == subject
+    assert data["file_no"] == file_no_a  # 两题同一个编号：拿它预填 SOP号
+    assert data["total"] == 2
+    assert data["questions"][0]["question"] == question
+    # 只解析不入库
+    assert (await client.get(_BASE, params={"keyword": question})).json()["data"] == []
+
+    # 一张培训记录表里两个编号：没有「共用的编号」，不预填
+    doc = Document()
+    info = doc.add_table(rows=1, cols=2)
+    info.rows[0].cells[0].text = "培训内容"
+    info.rows[0].cells[1].text = subject
+    qa = doc.add_table(rows=4, cols=5)
+    qa.rows[0].cells[0].text = "文件编号"
+    qa.rows[0].cells[1].text = "考题"
+    qa.rows[0].cells[2].text = "答案"
+    for row, number, text in zip(qa.rows[1:3], (file_no_a, file_no_b), ("甲问题", "乙问题"), strict=True):
+        row.cells[0].text = "1"
+        row.cells[1].text = number
+        row.cells[2].text = text
+        row.cells[3].text = "答案"
+        row.cells[4].text = "10"
+    qa.rows[3].cells[0].text = "姓名"
+    buf = BytesIO()
+    doc.save(buf)
+    mixed = await client.post(f"{_BASE}/parse", files={"file": ("两个编号.docx", buf.getvalue(), _DOCX_MIME)})
+    assert mixed.status_code == 200, mixed.text
+    assert mixed.json()["data"]["file_no"] is None
+    assert mixed.json()["data"]["total"] == 2
+
+    bad = await client.post(f"{_BASE}/parse", files={"file": ("notes.txt", b"hi", "text/plain")})
+    assert bad.status_code == 400
+
+
+async def test_import_sop_number_filled_or_kept(client: AsyncClient) -> None:
+    """SOP号填了写进这份题库的每一道题；没填保留文档里各题自带的文件编号。"""
+    subject = _rand("主题")
+    row_file_no = _rand("SOP")
+    question_kept = f"保留文档编号的题{_rand()}"
+    content_kept = _build_training_docx(subject, row_file_no, question_kept)
+    res = await _import(client, content_kept, "kept.docx", subject=subject)
+    assert res.status_code == 201, res.text
+    assert res.json()["data"]["file_no"] is None
+    rows = (await client.get(_BASE, params={"keyword": question_kept})).json()["data"]
+    assert {r["file_no"] for r in rows} == {row_file_no}
+
+    typed_no = _rand("SOPT")
+    question_typed = f"用填的SOP号的题{_rand()}"
+    content_typed = _build_training_docx(subject, _rand("SOP"), question_typed)
+    res = await _import(client, content_typed, "typed.docx", subject=subject, file_no=typed_no)
+    assert res.status_code == 201, res.text
+    assert res.json()["data"]["file_no"] == typed_no
+    rows = (await client.get(_BASE, params={"file_no": typed_no})).json()["data"]
+    assert {r["file_no"] for r in rows} == {typed_no}
+    assert {r["subject"] for r in rows} == {subject}
+
+
+async def _add_department_plan_item(
+    db_session: AsyncSession, content: str,
+) -> tuple[AnnualTrainingPlanItem, str]:
+    """建一份部门年度计划和一条明细（不是厂级那份），返回 (明细, 部门名)。"""
+    department = f"质检部{_rand()}"
+    plan = AnnualTrainingPlan(year=2026, department=department, status="已确认")
+    db_session.add(plan)
+    await db_session.flush()
+    item = AnnualTrainingPlanItem(plan_id=str(plan.id), month="2026-11", content_and_textbook=content)
+    db_session.add(item)
+    await db_session.flush()
+    return item, department
+
+
+async def test_plan_topics_list_factory_and_annual(
+    db_session: AsyncSession, client: AsyncClient
+) -> None:
+    """主题的可选项 = 年度培训计划的培训内容：「厂级」那份标成厂级培训计划，其余标成年度培训计划。"""
+    marker = _rand("计划主题")
+    _, factory_item = await _add_plan_item(db_session, content_and_textbook=f"{marker}厂级")
+    annual_item, department = await _add_department_plan_item(db_session, f"{marker}部门")
+
+    res = await client.get(f"{_BASE}/plan-topics", params={"keyword": marker})
+    assert res.status_code == 200, res.text
+    topics = {t["id"]: t for t in res.json()["data"]}
+    factory_topic = topics[str(factory_item.id)]
+    assert factory_topic["plan_kind"] == "factory"
+    assert factory_topic["subject"] == factory_item.content_and_textbook
+    assert factory_topic["department"] == "厂级"
+    assert factory_topic["year"] == 2026
+    annual_topic = topics[str(annual_item.id)]
+    assert annual_topic["plan_kind"] == "annual"
+    assert annual_topic["department"] == department
+    assert annual_topic["subject"] == f"{marker}部门"
+    # 关键词不匹配的计划明细不返回
+    assert len(topics) == 2
+
+
+async def test_import_links_plan_and_training_brings_out_bank(
+    db_session: AsyncSession, client: AsyncClient
+) -> None:
+    """主题从厂级培训计划里选 → 题库记上那条计划明细；培训时按计划带出，主题后来改过也带得出。
+
+    没关联计划、但主题和这场培训一致的题库也带出（存量题库、其它年份 / 部门计划的同主题）；
+    主题和计划都对不上的不带出。
+    """
+    _, item = await _add_plan_item(db_session, content_and_textbook=f"厂级计划主题{_rand()}")
+    plan_subject = item.content_and_textbook
+    linked_question = f"关联计划的题库题{_rand()}"
+    content = _build_training_docx("文档里的主题", "SOP-LINK-1", linked_question)
+    res = await _import(
+        client, content, "linked.docx", subject="随手填的主题", file_no="SOP-LINK-1",
+        plan_item_id=str(item.id),
+    )
+    assert res.status_code == 201, res.text
+    data = res.json()["data"]
+    # 关联了计划：主题以计划的培训内容为准，不采用手填的
+    assert data["subject"] == plan_subject
+    assert data["plan_item_id"] == str(item.id)
+    rows = (await client.get(_BASE, params={"keyword": linked_question})).json()["data"]
+    assert {r["subject"] for r in rows} == {plan_subject}
+    assert {r["plan_item_id"] for r in rows} == {str(item.id)}
+
+    # 同主题、没关联计划；以及不相干的题
+    same_topic_question = f"同主题没关联的题{_rand()}"
+    other_question = f"不相干的题{_rand()}"
+    await client.post(_BASE, json={"items": [
+        {"question": same_topic_question, "answer": "答", "subject": plan_subject},
+        {"question": other_question, "answer": "答", "subject": "别的培训主题"},
+    ]})
+
+    # 培训时带出：这场培训的主题已经改过，靠计划明细关联照样带出（同主题的对不上改过的主题，不在内）
+    res = await client.get(f"{_BASE}/linked", params={
+        "plan_item_id": str(item.id), "subject": "发起执行时改过的主题",
+    })
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    texts = [q["question"] for q in data["questions"]]
+    assert set(texts) == {linked_question, f"{linked_question}（追问）"}
+    assert data["total"] == 2
+    assert data["banks"] == [{"subject": plan_subject, "file_no": "SOP-LINK-1", "question_count": 2}]
+
+    # 主题没改过（还是计划里的培训内容）：计划关联的 + 同主题没关联的都带出，不相干的不在
+    data = (await client.get(f"{_BASE}/linked", params={
+        "plan_item_id": str(item.id), "subject": plan_subject,
+    })).json()["data"]
+    texts = [q["question"] for q in data["questions"]]
+    assert linked_question in texts
+    assert same_topic_question in texts
+    assert not any(t.startswith("不相干的题") for t in texts)
+    assert data["total"] == len(texts) == 3
+    # 按题库（主题 + SOP号）分组计数
+    banks = {(b["subject"], b["file_no"]): b["question_count"] for b in data["banks"]}
+    assert banks == {(plan_subject, "SOP-LINK-1"): 2, (plan_subject, None): 1}
+
+    # 只按主题带出（通知页只有主题）；两个条件都没有返回空
+    only_subject = (await client.get(f"{_BASE}/linked", params={"subject": plan_subject})).json()["data"]
+    assert len(only_subject["questions"]) == 3
+    assert (await client.get(f"{_BASE}/linked")).json()["data"] == {
+        "questions": [], "banks": [], "total": 0,
+    }
+
+    # 检索支持按主题 / 关联计划精确筛
+    by_plan = (await client.get(_BASE, params={"plan_item_id": str(item.id)})).json()
+    assert by_plan["meta"]["total"] == 2
+    by_subject = (await client.get(_BASE, params={"subject": plan_subject})).json()
+    assert by_subject["meta"]["total"] == 3
+
+    # 关联的计划明细不存在 / 已删：400，不静默存成没关联
+    bad = await _import(client, content, "bad.docx", subject="主题", plan_item_id=str(uuid4()))
+    assert bad.status_code == 400
+    assert "关联的培训计划不存在" in bad.json()["message"]
 
 
 async def test_counts_by_file_nos(client: AsyncClient) -> None:
     """批量计数：无题编号返回 0 不跳过；软删的不计；重复编号去重。"""
     file_no = _rand("SOP")
     other = _rand("SOP")
-    await client.post("/api/v1/hr/question-bank", json={
+    await client.post(_BASE, json={
         "items": [
             {"file_no": file_no, "question": f"{file_no} 清洁浓度?", "answer": "0.5%", "score": 10},
             {"file_no": file_no, "question": f"{file_no} 清洁温度?", "answer": "室温", "score": 10},
         ],
     })
-    assert (await client.get("/api/v1/hr/question-bank", params={"file_no": file_no})).json()["meta"]["total"] == 2
+    assert (await client.get(_BASE, params={"file_no": file_no})).json()["meta"]["total"] == 2
 
-    res = await client.get("/api/v1/hr/question-bank/counts", params={"file_nos": f"{file_no},{other},{file_no}"})
+    res = await client.get(f"{_BASE}/counts", params={"file_nos": f"{file_no},{other},{file_no}"})
     assert res.status_code == 200, res.text
     counts = res.json()["data"]["counts"]
     assert counts[file_no] == 2
     assert counts[other] == 0  # 无题编号也在结果里，便于前端展示「尚无题」
 
     # 软删后不计入
-    rows = (await client.get("/api/v1/hr/question-bank", params={"file_no": file_no})).json()["data"]
-    await client.delete(f"/api/v1/hr/question-bank/{rows[0]['id']}")
+    rows = (await client.get(_BASE, params={"file_no": file_no})).json()["data"]
+    await client.delete(f"{_BASE}/{rows[0]['id']}")
     counts_after = (await client.get(
-        "/api/v1/hr/question-bank/counts", params={"file_nos": file_no},
+        f"{_BASE}/counts", params={"file_nos": file_no},
     )).json()["data"]["counts"]
     assert counts_after[file_no] == 1
 
     # 空参数 → 空结果
-    empty = await client.get("/api/v1/hr/question-bank/counts")
+    empty = await client.get(f"{_BASE}/counts")
     assert empty.status_code == 200
     assert empty.json()["data"]["counts"] == {}

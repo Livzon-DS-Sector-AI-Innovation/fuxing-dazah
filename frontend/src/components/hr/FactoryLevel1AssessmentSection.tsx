@@ -8,8 +8,10 @@ import { useState } from 'react'
 import { App, Button, Select, Tag, Typography } from 'antd'
 import { FormOutlined } from '@ant-design/icons'
 import { setFactoryBatchQuestions, updateFactoryBatch } from '@/actions/hr'
+import { setFactoryLevel1FullScores } from '@/lib/api/hr'
 import type { AssessmentQuestion } from '@/types/hr'
 import type { FactoryBatchDetail } from '@/types/hr/factoryTraining'
+import FullScoreSetting from './FullScoreSetting'
 import QuestionPickerModal from './QuestionPickerModal'
 
 const { Text } = Typography
@@ -122,15 +124,25 @@ export default function FactoryLevel1AssessmentSection({ batch, onBatchChange }:
         </Button>
         <Text type="secondary" className="text-xs">
           {batch.assessment_method === '问答'
-            ? '问答实操记录表的考题区印这套题，得分情况导出时自动生成；没有题目时考题区和得分留空白行手写'
-            : '从题库选、上传题目、AI 生成都可以'}
+            ? '问答实操记录表的考题区印这套题，得分情况导出时随机生成并定稿存住（重导、写台账同一份）；没有题目时考题区和得分留空白行手写'
+            : '上传题库时主题选了这条计划的，打开选题弹窗会自动带出；也可以从题库选、上传题目、AI 生成'}
         </Text>
       </div>
+      {/* 满分设置只对问答记录表有意义：从一级名单（学员）里选，存批次上 */}
+      {batch.assessment_method === '问答' && (
+        <FullScoreSetting
+          candidates={batch.level1_roster}
+          value={batch.level1_full_score_names ?? []}
+          onSave={async (names) => { onBatchChange(await setFactoryLevel1FullScores(batch.id, names)) }}
+        />
+      )}
 
       <QuestionPickerModal
         key={`factory-questions-${pickerSeq}`}
         open={pickerOpen}
         subject={batch.subject}
+        // 这场培训关联的年度计划明细：上传题库时主题选了这条计划的，选题弹窗打开即自动带出
+        planItemId={batch.plan_item_id}
         assessmentMethod={batch.assessment_method === '问答' ? '问答' : '笔试'}
         initialQuestions={batch.assessment_questions}
         onConfirm={async (questions: AssessmentQuestion[]) => {

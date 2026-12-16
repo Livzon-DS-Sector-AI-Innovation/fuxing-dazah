@@ -363,6 +363,16 @@ class FactoryTrainingBatch(BaseModel):
         DateTime(timezone=True), nullable=True,
         comment="最近一次按一级名单写入培训台账时间",
     )
+    level1_score_rows: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="一级问答记录表的定稿成绩 {sig:{questions,names}, rows:[{name,total_score,…}]}："
+                "首次生成后存住，重导/写台账同一份（见 qa_auto_scores.ensure_stored_score_rows）",
+    )
+    level1_full_score_names: Mapped[list[str] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="一级问答记录表的满分名单 [姓名]（12-16 用户「满分设置」）：恒满分、算进优秀人数、"
+                "不参与随机；改了之后下一次出记录表/写台账重新定稿",
+    )
 
 
 class FactoryTrainingDeptRecord(BaseModel):
@@ -430,6 +440,16 @@ class FactoryTrainingDeptRecord(BaseModel):
     classification_tags: Mapped[list[Any] | None] = mapped_column(
         JSON, nullable=True,
         comment="该场按分类拉人时选的标签（保存时快照，回显用；空=未按标签/手动名单）",
+    )
+    score_rows: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该场问答记录表的定稿成绩 {sig:{questions,names}, rows:[{name,total_score,…}]}："
+                "首次生成后存住，重导/写台账同一份（见 qa_auto_scores.ensure_stored_score_rows）",
+    )
+    full_score_names: Mapped[list[str] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该场问答记录表的满分名单 [姓名]（12-16 用户「满分设置」）：恒满分、算进优秀人数、"
+                "不参与随机；改了之后下一次出记录表/写台账重新定稿",
     )
 
 
@@ -515,6 +535,7 @@ class QuestionBank(BaseModel):
     __tablename__ = "question_bank"
     __table_args__ = (
         Index("ix_question_bank_file_no", "file_no"),
+        Index("ix_question_bank_plan_item", "plan_item_id"),
         {"schema": "hr"},
     )
 
@@ -524,6 +545,11 @@ class QuestionBank(BaseModel):
     score: Mapped[int | None] = mapped_column(Integer, nullable=True, default=10, comment="分值")
     source: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="来源：手工录入 / docx_import")
     subject: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="关联主题（检索用）")
+    plan_item_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True,
+        comment="关联的年度计划明细 ID：厂级培训计划（年度计划的厂级那份）或部门年度培训计划的培训内容；"
+                "培训时按它带出关联题库，没关联计划的为空",
+    )
     usage_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0", comment="被引用次数")
 
 
@@ -625,6 +651,16 @@ class SopTrainingRecord(BaseModel):
     initiator_department: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="发起部门（主办部门）")
     # 有意覆盖基类的 created_by（UUID 外键列）：本表存登记人姓名字符串，列定义不变
     created_by: Mapped[Any] = mapped_column(String(64), nullable=True, comment="登记人")
+    score_rows: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="总表全套材料里问答记录表的定稿成绩 {sig:{questions,names}, rows:[{name,total_score,…}]}："
+                "首次生成后存住，重导同一份（见 qa_auto_scores.ensure_stored_score_rows）",
+    )
+    full_score_names: Mapped[list[str] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="总表全套材料里问答记录表的满分名单 [姓名]（12-16 用户「满分设置」）：恒满分、"
+                "算进优秀人数、不参与随机；改了之后下一次出记录表重新定稿",
+    )
 
 
 class SopTrainingEntry(BaseModel):
@@ -673,6 +709,49 @@ class SopTrainingEntry(BaseModel):
     )
     ledgers_written_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="最近一次写入培训台账时间"
+    )
+    score_rows: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该条目问答记录表的定稿成绩 {sig:{questions,names}, rows:[{name,total_score,…}]}："
+                "首次生成后存住，重导/写台账同一份（见 qa_auto_scores.ensure_stored_score_rows）",
+    )
+    full_score_names: Mapped[list[str] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该条目问答记录表的满分名单 [姓名]（12-16 用户「满分设置」）：恒满分、算进优秀人数、"
+                "不参与随机；改了之后下一次出记录表/写台账重新定稿",
+    )
+
+
+class QaScoreBlock(BaseModel):
+    """问答记录表定稿成绩块：培训通知页直接导出时按内容指纹存取。
+
+    通知页直接导出没有可挂的记录（厂级存批次/场次、SOP 存登记记录/条目），同一场培训
+    （同题、同名单、同培训日期）重导按 block_key 找回同一份分数。
+    """
+
+    __tablename__ = "qa_score_blocks"
+    __table_args__ = (
+        # 部分唯一索引（is_deleted=false）：软删行不占位，不会重复添加→删除→再添加误伤
+        Index(
+            "uq_qa_score_blocks_key", "block_key",
+            unique=True, postgresql_where=text("is_deleted = false"),
+        ),
+        {"schema": "hr"},
+    )
+
+    block_key: Mapped[str] = mapped_column(
+        String(64), nullable=False,
+        comment="内容指纹：题目内容+分值、去重名单、培训日期的 SHA-256（qa_auto_scores.score_block_key）",
+    )
+    score_rows: Mapped[dict[str, Any]] = mapped_column(
+        JSON, nullable=False,
+        comment="定稿成绩 {sig:{questions,names}, rows:[{name,total_score,result_text,assessed_date}]}",
+    )
+    training_content: Mapped[str | None] = mapped_column(
+        String(256), nullable=True, comment="培训内容（留档用，不参与指纹）"
+    )
+    training_department: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="受训部门（留档用，不参与指纹）"
     )
 
 

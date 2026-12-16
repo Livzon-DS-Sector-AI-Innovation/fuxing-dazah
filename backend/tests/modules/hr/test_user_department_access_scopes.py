@@ -145,7 +145,7 @@ async def test_resolve_scoped_departments_follows_scope_key(
     await db_session.flush()
 
     async def scoped(department: str | None, scope_key: str | None) -> set[str]:
-        departments, _varieties = await _resolve_scoped_departments(
+        departments, _varieties, _named = await _resolve_scoped_departments(
             db_session, test_user, department, scope_key,
         )
         return set(departments)

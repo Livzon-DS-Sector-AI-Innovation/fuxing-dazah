@@ -52,12 +52,25 @@ async def list_user_dept_access(
     })
 
 
+@router.get("/user-department-access/person-options", summary="「指定人员」的候选（培训人员名单，按姓名 / 工号搜索）")
+async def list_grant_person_options(
+    keyword: str | None = Query(None, max_length=64, description="姓名 / 工号关键词，空 = 不筛"),
+    limit: int = Query(50, ge=1, le=200),
+    session: AsyncSession = Depends(get_db),
+    _ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
+) -> JSONResponse:
+    """授权「指定人员」的下拉候选：全名单搜索、不按部门限制（兼任的人要从授权部门以外选）。"""
+    data = await UserDepartmentAccessService(session).search_people(keyword, limit)
+    return success_response(data=data, meta={"keyword": keyword, "limit": limit})
+
+
 @router.post("/user-department-access", summary="添加多部门访问授权")
 async def create_user_dept_access(
     payload: UserDepartmentAccessCreate,
     session: AsyncSession = Depends(get_db),
     _ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
 ) -> JSONResponse:
+    """可管理内容不在目录里、指定人员的工号不在培训人员名单上都报 400。"""
     try:
         await UserDepartmentAccessService(session).create(payload)
     except ValueError as e:
@@ -65,14 +78,17 @@ async def create_user_dept_access(
     return success_response(message="授权已添加", status_code=201)
 
 
-@router.put("/user-department-access/{mapping_id}", summary="修改授权的可管理内容与品种限定")
+@router.put("/user-department-access/{mapping_id}", summary="修改授权的可管理内容、品种限定与指定人员")
 async def update_user_dept_access(
     mapping_id: UUID,
     payload: UserDepartmentAccessUpdate,
     session: AsyncSession = Depends(get_db),
     _ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
 ) -> JSONResponse:
-    """改「可管理内容」与「品种限定」：都传空 = 全部内容 + 不限定。要换人或换部门，移除后重新授权。"""
+    """改「可管理内容」「品种限定」「指定人员」：都传空 = 全部内容 + 不限定 + 没有指定人员。
+
+    要换人或换部门，移除后重新授权。
+    """
     try:
         data = await UserDepartmentAccessService(session).update_grant(mapping_id, payload)
     except ValueError as e:

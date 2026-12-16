@@ -35,6 +35,7 @@ from app.modules.hr.schemas.factory_training import (
     FactoryBatchCreateBody,
     FactoryBatchUpdateBody,
     FactoryRecordUpdateBody,
+    FullScoreNamesBody,
     Level1ExclusionsBody,
     Level1ExtrasBody,
     Level1RosterPreviewBody,
@@ -124,6 +125,17 @@ async def update_batch(
     return success_response(data=data, message="更新成功")
 
 
+@router.post("/batches/{batch_id}/sync-plan-item", summary="按年度计划明细同步培训主题 / 一级培训日期 / 授课人")
+async def sync_batch_plan_item(
+    batch_id: str,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+) -> JSONResponse:
+    """执行页「同步年度计划」：批次上三项全部按关联明细现在的值覆盖；带不过去的在 plan_sync.skipped 里说明。"""
+    data = await svc.sync_batch_with_plan_item(session, hr_scope, batch_id)
+    return success_response(data=data, message="已按年度计划同步")
+
+
 @router.delete("/batches/{batch_id}", summary="删除厂级培训批次")
 async def delete_batch(
     batch_id: str,
@@ -183,6 +195,21 @@ async def set_batch_questions(
     """保存考核题目（一级材料的考核材料与考核矩阵共用这套题）；传全量题目，空列表=清除。"""
     data = await svc.set_batch_questions(session, hr_scope, batch_id, payload)
     return success_response(data=data, message="考核题目已保存")
+
+
+@router.put("/batches/{batch_id}/level1-full-scores", summary="保存一级问答记录表的满分名单")
+async def set_batch_full_scores(
+    batch_id: str,
+    payload: FullScoreNamesBody,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+) -> JSONResponse:
+    """「满分设置」（12-16 用户）：一级问答实操记录表上恒满分的人——算进优秀人数、不参与随机。
+
+    names 传全量名单（空列表=清除），不在一级名单里的人丢弃。保存时不改已定稿的成绩，
+    下一次生成一级材料或写台账时按新名单重新定稿。"""
+    data = await svc.set_batch_full_scores(session, hr_scope, batch_id, payload)
+    return success_response(data=data, message="满分名单已保存")
 
 
 @router.get("/batches/{batch_id}/question-pool", summary="二级转训可选的题目池")
@@ -282,6 +309,22 @@ async def set_record_questions(
     权限与二级登记同一口径：按部门范围校验，越界 403。"""
     data = await svc.set_record_questions(session, hr_scope, batch_id, record_id, payload)
     return success_response(data=data, message="考核题目已保存")
+
+
+@router.put("/batches/{batch_id}/records/{record_id}/full-scores", summary="保存这场二级转训问答记录表的满分名单")
+async def set_record_full_scores(
+    batch_id: str,
+    record_id: str,
+    payload: FullScoreNamesBody,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:manage", "hr:training:factory")),
+) -> JSONResponse:
+    """「满分设置」（12-16 用户）：这场二级转训的问答实操记录表上恒满分的人——算进优秀人数、不参与随机。
+
+    names 传全量名单（空列表=清除），不在参训名单里的人丢弃。下一次生成这个部门的材料或
+    写台账时按新名单重新定稿。权限与二级登记同一口径：按部门范围校验，越界 403。"""
+    data = await svc.set_record_full_scores(session, hr_scope, batch_id, record_id, payload)
+    return success_response(data=data, message="满分名单已保存")
 
 
 @router.post("/batches/{batch_id}/records/{record_id}/write-ledger", summary="二级名单写入培训台账")

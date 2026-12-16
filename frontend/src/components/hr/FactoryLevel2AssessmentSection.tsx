@@ -10,8 +10,10 @@ import { useState } from 'react'
 import { App, Button, Tag, Typography } from 'antd'
 import { FormOutlined } from '@ant-design/icons'
 import { fetchFactoryQuestionPool, setFactoryRecordQuestions } from '@/actions/hr'
+import { setFactoryRecordFullScores } from '@/lib/api/hr'
 import type { AssessmentQuestion } from '@/types/hr'
 import type { FactoryBatchDetail, FactoryDeptRecord } from '@/types/hr/factoryTraining'
+import FullScoreSetting from './FullScoreSetting'
 import QuestionPickerModal from './QuestionPickerModal'
 
 const { Text } = Typography
@@ -78,7 +80,7 @@ export default function FactoryLevel2AssessmentSection({
       </div>
       <div className="text-sm">
         {batch.assessment_method === '问答'
-          ? '另出一份问答实操记录表：考题印在上面，得分情况按考核矩阵随机赋分的口径自动生成（重新导出会重新随机）。'
+          ? '另出一份问答实操记录表：考题印在上面，得分情况按考核矩阵随机赋分的口径随机生成并定稿存住——重新导出、写台账都是同一份成绩（题目或名单变了会重新定稿）。'
           : '另出培训试卷和参考答案：试卷人手一份不带答案，参考答案单独给阅卷的人。'}
       </div>
       <div className="flex items-center gap-3 flex-wrap">
@@ -119,8 +121,16 @@ export default function FactoryLevel2AssessmentSection({
         )}
       </div>
       <Text type="secondary" className="text-xs">
-        考核材料按部门走：没自己选就用一级那套；要不一样，从一级培训生成的题目里勾选或随机抽题（其他题库的题目不显示）。
+        考核材料按部门走：没自己选就用一级那套；要不一样，从一级培训生成的题目和这份培训关联的题库里勾选或随机抽题（其他题库的题目不显示）。
       </Text>
+      {/* 满分设置只对问答记录表有意义：从这场参训名单里选，按场次存 */}
+      {batch.assessment_method === '问答' && (
+        <FullScoreSetting
+          candidates={record.trainees || []}
+          value={record.full_score_names ?? []}
+          onSave={async (names) => { onBatchChange(await setFactoryRecordFullScores(batch.id, record.id, names)) }}
+        />
+      )}
 
       <QuestionPickerModal
         key={`factory-record-questions-${pickerSeq}`}

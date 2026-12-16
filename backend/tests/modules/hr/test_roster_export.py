@@ -93,10 +93,10 @@ class TestRosterExportSource:
         assert any(roster_dept in cell for cell in row)
         assert not any(archive_dept in cell for cell in row)
 
-        # 选档案里的部门：名单上这个部门没有在岗的人，直接点名 404，不给一份空模板
+        # 选档案里的部门：名单上这个部门没有非离职的人，直接点名 404，不给一份空模板
         by_archive = await client.get("/api/v1/hr/roster", params={"department": archive_dept})
         assert by_archive.status_code == 404, by_archive.text
-        assert "没有在岗人员" in by_archive.json()["message"]
+        assert "没有在职人员" in by_archive.json()["message"]
 
     async def test_gender_filled_from_archive_and_departed_excluded(
         self, db_session: AsyncSession, client: AsyncClient,

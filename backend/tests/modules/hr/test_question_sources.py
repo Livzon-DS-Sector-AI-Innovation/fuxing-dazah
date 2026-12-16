@@ -9,16 +9,19 @@ import json
 from collections.abc import AsyncGenerator
 from io import BytesIO
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from docx import Document
 from httpx import AsyncClient, Response
 from openpyxl import Workbook
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr import config as hr_config
 from app.modules.hr.ai_service import AiChatService
 from app.modules.hr.service import ai_exam as ai_exam_service
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.test_factory_training import _add_plan_item
 
 _EXAM = "/api/v1/hr/exam"
 
@@ -307,3 +310,26 @@ class TestSyncToBank:
             assert res.status_code == 200, res.text
         bank = await client.get("/api/v1/hr/question-bank", params={"file_no": subject})
         assert [row["source"] for row in bank.json()["data"]] == ["AI生成", "AI生成"]
+
+    async def test_plan_item_id_is_stored_and_missing_one_is_ignored(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """选题弹窗存题库时带上这场培训的计划明细：题库里记上关联，培训时按计划带得出；
+        明细已经删了就当没关联，同步照样成功（存题库是顺带的事，不连累主流程）。"""
+        _, item = await _add_plan_item(db_session, content_and_textbook=f"厂级计划主题{_rand()}")
+        subject = _rand("带计划存题库")
+        res = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+            "file_no": "", "subject": subject, "source": "上传", "plan_item_id": str(item.id),
+            "questions": [{"question": f"{subject} 上传的题？", "answer": "答", "score": 10}],
+        })
+        assert res.status_code == 200, res.text
+        rows = (await client.get("/api/v1/hr/question-bank", params={"keyword": subject})).json()["data"]
+        assert [(row["subject"], row["plan_item_id"]) for row in rows] == [(subject, str(item.id))]
+
+        res = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+            "file_no": "", "subject": subject, "source": "上传", "plan_item_id": str(uuid4()),
+            "questions": [{"question": f"{subject} 明细已删时的题？", "answer": "答", "score": 10}],
+        })
+        assert res.status_code == 200, res.text
+        rows = (await client.get("/api/v1/hr/question-bank", params={"keyword": subject})).json()["data"]
+        assert {row["plan_item_id"] for row in rows} == {str(item.id), None}

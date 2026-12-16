@@ -239,6 +239,23 @@ async def get_user_names(
     return {row.id: row.name for row in result}
 
 
+async def get_user_departments(
+    db: AsyncSession, user_ids: Iterable[uuid.UUID | str | None]
+) -> dict[uuid.UUID, str | None]:
+    """按 ID 批量取用户所属部门名（通讯录同步写入的显示值）。
+
+    业务模块按部门收窄人员范围时用（如质量模块的排班班组只收质量控制部）。
+    已删除或查不到的 ID 不出现在结果里，调用方按「部门不明」处理。
+    """
+    wanted = {uid for uid in (_try_uuid(value) for value in user_ids) if uid is not None}
+    if not wanted:
+        return {}
+    result = await db.execute(
+        select(User.id, User.department).where(User.id.in_(wanted), User.is_deleted.is_(False))
+    )
+    return {row.id: row.department for row in result}
+
+
 @dataclass(frozen=True, slots=True)
 class FeishuProfile:
     """账号表里一个人的飞书身份摘要。
@@ -285,6 +302,7 @@ __all__ = [
     "get_department_briefs",
     "get_department_brief",
     "get_feishu_profiles_by_employee_numbers",
+    "get_user_departments",
     "get_user_names",
     "list_departments",
     "list_department_briefs",

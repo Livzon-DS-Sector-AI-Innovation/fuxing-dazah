@@ -47,10 +47,35 @@ export interface FactoryLevel1RosterResult {
   lecturers?: FactoryLecturer[]
 }
 
+/** 批次关联的年度计划明细现在的值（随批次接口下发） */
+export interface FactoryBatchPlanItem {
+  /** 明细是否已从年度计划里删除（删了就没有可同步的内容） */
+  is_deleted: boolean
+  content_and_textbook: string | null
+  /** 实施日期（对应批次的一级培训日期） */
+  confirm_date: string | null
+  /** 培训师（对应批次的授课人） */
+  position_and_count: string | null
+}
+
+/**
+ * 计划明细保存带到执行批次的结果：synced 是按计划改了的项（培训主题 / 一级培训日期 / 授课人），
+ * skipped 是没带的项和原因（年度计划这项是空的、二级场次早于新日期等）
+ */
+export interface PlanBatchSyncResult {
+  synced: string[]
+  skipped: { field: string; label: string; reason: string }[]
+}
+
 export interface FactoryTrainingBatch {
   id: string
   year: number
   plan_item_id: string | null
+  /**
+   * 关联的年度计划明细现在的值（没关联明细为 null）：批次的培训主题 / 一级培训日期 / 授课人
+   * 是发起执行那一刻从明细带过来的，页面拿它对比出「与年度计划不一致」的项
+   */
+  plan_item?: FactoryBatchPlanItem | null
   subject: string
   /** 培训师（授课人）文本：年度计划明细带出，发起执行时可改 */
   trainer_text: string | null
@@ -84,6 +109,8 @@ export interface FactoryTrainingBatch {
   remark: string | null
   /** 最近一次按一级名单写入培训台账的时间（null=还没写过） */
   level1_ledgers_written_at: string | null
+  /** 「满分设置」：一级问答实操记录表上恒满分、算进优秀人数、不参与随机的人（只能是一级名单里的学员） */
+  level1_full_score_names?: string[]
   created_at: string | null
   updated_at: string | null
   level1_count?: number
@@ -110,6 +137,8 @@ export interface FactoryDeptRecord {
    * 这个部门自己选的考核题目：null=用批次（一级）那套；[] 这个部门明确清空（考题区空白手写/不出试卷）
    */
   assessment_questions: AssessmentQuestion[] | null
+  /** 「满分设置」：这场二级转训的问答实操记录表上恒满分的人（只能这场参训名单里选） */
+  full_score_names?: string[]
   ledgers_written_at: string | null
   /** 最近修改时间（分场次弹窗乐观锁 opened_at 用它） */
   updated_at: string | null

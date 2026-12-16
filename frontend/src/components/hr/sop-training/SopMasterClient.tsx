@@ -33,10 +33,12 @@ import {
   submitSopTrainingRecord,
 } from '@/actions/hr'
 import { downloadBase64File, SOP_CHANGE_TYPE_META } from '@/lib/hr'
+import { setSopRecordFullScores } from '@/lib/api/hr'
 import { useHasPermission } from '@/hooks/hr'
 import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingRecord } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
+import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopRecordFormModal from './SopRecordFormModal'
 import SopQaGenerateModal from './SopQaGenerateModal'
 import SopMaterialsModal from './SopMaterialsModal'
@@ -712,6 +714,18 @@ export default function SopMasterClient() {
         onClose={() => setMaterialsTarget(null)}
         onExport={(stats) => { void handleMaterialsExport(stats) }}
         loading={generatingId !== null}
+        // 考核方式是问答才出问答实操记录表：弹窗顶部放「满分设置」，从这套材料的受训人员里选人
+        header={materialsTarget && materialsBase?.assessment_method === '问答' ? (
+          <FullScoreSetting
+            candidates={materialsBase.trainees ?? []}
+            value={materialsBase.full_score_names ?? []}
+            onSave={async (names) => {
+              const applied = await setSopRecordFullScores(materialsTarget.id, names)
+              setMaterialsBase({ ...materialsBase, full_score_names: applied })
+            }}
+          />
+        ) : undefined}
+        width={materialsBase?.assessment_method === '问答' ? 600 : undefined}
       />
     </div>
   )

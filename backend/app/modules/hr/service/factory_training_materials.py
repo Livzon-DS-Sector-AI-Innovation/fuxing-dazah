@@ -64,6 +64,7 @@ from app.modules.hr.service.notification_document_generator import (
     TrainingNotificationInput,
     generate_training_notification,
 )
+from app.modules.hr.service.qa_auto_scores import ensure_stored_score_rows
 from app.modules.hr.service.qa_record_generator import generate_qa_record
 from app.modules.hr.service.signin_document_generator import (
     generate_training_sign_in_sheet,
@@ -320,6 +321,15 @@ async def build_level2_documents(
         ("培训签到表.docx", sign_in.getvalue()),
         ("培训效果评估表.docx", evaluation.getvalue()),
     ]
+    # 问答的得分情况用这场次上的定稿成绩（没有就现定稿并存回场次），与写台账同一份；
+    # 题目/名单/满分设置变了重新定稿，没题目返回 None（纸面留空手写）
+    score_rows = None
+    if assessment_method == "问答":
+        score_rows = ensure_stored_score_rows(
+            record.score_rows, record_questions(record, batch), names, training_date,
+            full_score_names=record.full_score_names,
+        )
+        record.score_rows = score_rows
     documents += await build_assessment_documents(
         session,
         assessment_method=assessment_method,
@@ -332,6 +342,7 @@ async def build_level2_documents(
         trainer=trainer,
         # 培训对象写「部门全体员工」，与同套的通知/签到表/评估表同一句
         trainee_target=level2_trainee_target(record.department),
+        score_rows=score_rows,
     )
     return documents
 
@@ -522,7 +533,20 @@ async def build_level1_assessment_documents(
     trainee_target: str,
     trainee_names: list[str],
 ) -> list[tuple[str, bytes]]:
-    """一级培训的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。"""
+    """一级培训的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
+
+    问答的得分情况用批次上的定稿成绩（没有就现定稿并存回批次），与写台账同一份；
+    「满分设置」选中的人恒满分（12-16 用户），名单存批次上。
+    """
+    score_rows = None
+    if assessment_method == "问答":
+        # 定稿成绩存批次上：题目/名单/满分设置没变就一直沿用（重导不变），变了重新定稿；
+        # 没题目时 ensure_stored_score_rows 返回 None，纸面留空手写
+        score_rows = ensure_stored_score_rows(
+            batch.level1_score_rows, batch_questions(batch), trainee_names, batch.level1_date,
+            full_score_names=batch.level1_full_score_names,
+        )
+        batch.level1_score_rows = score_rows
     return await build_assessment_documents(
         session,
         assessment_method=assessment_method,
@@ -534,6 +558,7 @@ async def build_level1_assessment_documents(
         trainee_names=trainee_names,
         trainer=trainer,
         trainee_target=trainee_target,
+        score_rows=score_rows,
     )
 
 
@@ -549,12 +574,14 @@ async def build_assessment_documents(
     trainee_names: list[str],
     trainer: str | None,
     trainee_target: str | None = None,
+    score_rows: dict[str, Any] | None = None,
 ) -> list[tuple[str, bytes]]:
     """一级/二级通用的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
 
     问答和笔试在纸面上的用法不一样，所以出的东西也不同：
-    - 问答：一份现场问答/实操记录表——考题印在上面，得分情况导出时按考核矩阵随机赋分
-      的口径自动生成（12-10 用户拍板；不落库，重新导出会重新随机），
+    - 问答：一份现场问答/实操记录表——考题印在上面，得分情况按考核矩阵随机赋分的口径
+      生成（12-10 用户拍板），传定稿 score_rows 渲染同一份（12-15 用户：重导、写台账都要
+      同一批分数；厂级一级/二级两个调用方都传）；
       受训人一人一行；没有题目时考题区留空白行手写、得分跟着留空；
     - 笔试：试卷是学员卷，人手一份，不能带答案；参考答案单独一份给阅卷的人。
       没有题目时不出试卷（没法印空白卷），页面上会提示先设置题目；
@@ -564,6 +591,7 @@ async def build_assessment_documents(
     if assessment_method not in ("问答", "笔试"):
         return []
     if assessment_method == "问答":
+        stored = (score_rows or {}).get("rows") or []
         record = await render_training_document(
             session,
             "qa_record",
@@ -574,7 +602,8 @@ async def build_assessment_documents(
                 training_department=training_department,
                 questions=to_record_rows(questions),
                 trainee_names=trainee_names,
-                auto_fill_scores=True,
+                scores=stored or None,
+                auto_fill_scores=not stored,
                 trainer_name=(trainer or "")[:64],
                 trainee_target=trainee_target,
                 template_bytes=tb,

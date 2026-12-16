@@ -158,7 +158,10 @@ async def api_sync_qa_to_bank(
     payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
-    """把出题结果同步进共享题库（去重：同 file_no + 同题干不重复入库）。"""
+    """把出题结果同步进共享题库（去重：同 file_no + 同题干不重复入库）。
+
+    选题弹窗带 plan_item_id（这场培训关联的年度计划明细）时一并记上，之后培训时按计划带出。
+    """
     questions = payload.get("questions") or []
     if not questions:
         raise HTTPException(400, "没有可同步的题目")
@@ -176,6 +179,7 @@ async def api_sync_qa_to_bank(
             session, questions, str(file_no),
             source=source,
             subject=str(payload.get("subject") or ""),
+            plan_item_id=str(payload.get("plan_item_id") or "") or None,
         )
     except Exception:
         logger.warning("问答题目同步题库失败", exc_info=True)

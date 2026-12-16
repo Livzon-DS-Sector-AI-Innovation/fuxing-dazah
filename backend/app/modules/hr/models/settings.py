@@ -65,3 +65,9 @@ class HrUserDepartmentAccess(BaseModel):
         JSON, nullable=True,
         comment="品种限定（空=不限定）；匹配=名单品种∪兼任品种，没填品种的人恒可见",
     )
+    # 指定人员：空 = 没有；非空 = 这些工号的人在本授权下恒可见，不受品种限定、也不受部门限制
+    # （兼任在别处体现的人：名单的体现部门/实际部门都不在授权部门里，部门规则带不进来）
+    employee_numbers: Mapped[list[str] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="指定人员（工号，空=无）；这些人恒可见，不受品种限定与部门限制",
+    )

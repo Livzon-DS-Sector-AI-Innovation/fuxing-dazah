@@ -23,6 +23,7 @@ from app.modules.hr.schemas.training import (
     AnnualTrainingPlanUpdate,
 )
 from app.modules.hr.service.employee import EmployeeService
+from app.modules.hr.service.factory_training import sync_linked_batch_from_plan_item
 from app.modules.hr.service.training import (
     AnnualTrainingPlanItemService,
     AnnualTrainingPlanService,
@@ -383,7 +384,13 @@ async def update_annual_training_plan_item(
     # flush 会把 onupdate 的 updated_at 标过期，不 refresh 的话下面序列化
     # 取 updated_at 触发同步懒加载，直接 MissingGreenlet 炸 500
     await session.refresh(item)
-    return AnnualTrainingPlanItemResponse.model_validate(item).model_dump(mode="json")
+    data = AnnualTrainingPlanItemResponse.model_validate(item).model_dump(mode="json")
+    # 厂级明细已发起培训执行的：培训主题 / 一级培训日期 / 授课人 一律按这次保存后的明细，
+    # 改了哪些、哪些没带过去（及原因）回给页面提示；没发起过执行就没有这一项
+    batch_sync = await sync_linked_batch_from_plan_item(session, item)
+    if batch_sync is not None:
+        data["batch_sync"] = batch_sync
+    return data
 
 
 def _generate_annual_plan_excel(plan: dict[str, Any], items: list[dict[str, Any]]) -> BytesIO:

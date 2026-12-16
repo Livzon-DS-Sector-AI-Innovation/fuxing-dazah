@@ -97,6 +97,14 @@ class RecordQuestionsBody(BaseModel):
     )
 
 
+class FullScoreNamesBody(BaseModel):
+    """问答实操记录表的满分名单（12-16 用户「满分设置」：选中的人恒满分、算进优秀人数、不参与随机）。"""
+
+    names: list[str] = Field(
+        default_factory=list,
+        description="恒满分的人员姓名，传全量名单；不在本场参训名单里的人丢弃，传空列表=清除",
+    )
+
 
 class FactoryRecordUpdateBody(BaseModel):
     trainers: list[dict[str, str]] | None = Field(

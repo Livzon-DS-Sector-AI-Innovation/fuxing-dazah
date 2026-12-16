@@ -1,8 +1,10 @@
 'use client'
 
 // 考核选题弹窗：通知页考核矩阵、厂级「生成一级材料」共用的选题入口。
-// 四个来源——从题库选择 / 上传题目 / AI 生成 / 手工录入——选完都进下方的「已选题目」，
+// 五个来源——关联题库 / 从题库选择 / 上传题目 / AI 生成 / 手工录入——选完都进下方的「已选题目」，
 // 题干、答案、分值都能改，确认时一次交给调用方。
+// 「关联题库」是上传题库时主题选了这场培训的计划（或主题与这场培训一致）的题库，打开即自动带出；
+// 二级转训的受限定模式下题目池（后端算好）里已经含这些题，不单独列。
 // 由父组件换 key 重新挂载（与 SopQaGenerateModal 同款约定），打开即初始状态，不用 effect 复位。
 
 import { useEffect, useMemo, useRef, useState, type Key } from 'react'
@@ -24,15 +26,25 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import type { UploadFile } from 'antd/es/upload/interface'
 import { DeleteOutlined, PlusOutlined, RobotOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons'
-import { generateExamQuestions, generateQaQuestions, parseQuestionFile } from '@/lib/api/hr'
+import {
+  fetchLinkedQuestionBank,
+  generateExamQuestions,
+  generateQaQuestions,
+  parseQuestionFile,
+} from '@/lib/api/hr'
 import { fetchQuestionBank, syncQaToBank } from '@/actions/hr'
 import { ASSESSMENT_QUESTION_TYPE_LABELS } from '@/types/hr'
-import type { AssessmentQuestion, AssessmentQuestionType, QuestionBankItem } from '@/types/hr'
+import type {
+  AssessmentQuestion,
+  AssessmentQuestionType,
+  LinkedQuestionBank,
+  QuestionBankItem,
+} from '@/types/hr'
 
 /** 已选题目的一行：统一形态的题目 + 表格用的本行 key */
 type Row = AssessmentQuestion & { key: string }
 
-type Source = 'bank' | 'upload' | 'ai'
+type Source = 'linked' | 'bank' | 'upload' | 'ai'
 
 const SOURCE_OPTIONS: { label: string; value: Source }[] = [
   { label: '从题库选择', value: 'bank' },
@@ -91,6 +103,8 @@ interface QuestionPickerModalProps {
   open: boolean
   /** 培训主题：题库默认按它检索、AI 按它出题、存入题库时按它归类 */
   subject: string
+  /** 这场培训关联的年度计划明细 ID（厂级培训有）：上传题库时主题选了这条计划的，打开即自动带出 */
+  planItemId?: string | null
   /** 考核方式：决定 AI 出什么题（问答出简短问答，笔试出单选/判断等客观题） */
   assessmentMethod: '问答' | '笔试'
   /** 打开时已选的题目（调用方当前那套） */
@@ -109,7 +123,7 @@ interface QuestionPickerModalProps {
 }
 
 export default function QuestionPickerModal({
-  open, subject, assessmentMethod, initialQuestions, presetQuestions, scopedPool, onConfirm, onClose,
+  open, subject, planItemId, assessmentMethod, initialQuestions, presetQuestions, scopedPool, onConfirm, onClose,
 }: QuestionPickerModalProps) {
   const { message } = App.useApp()
 
@@ -123,6 +137,8 @@ export default function QuestionPickerModal({
     type: q.type ?? inferType(q.question, q.answer),
     key: `pool-${i}`,
   }))
+  // 题目池里来自关联题库的题（后端给题库题带上了所属题库的主题；一级那套题没有）
+  const linkedBankCount = poolRows.filter((row) => row.subject).length
   const [poolChecked, setPoolChecked] = useState<Key[]>(() =>
     poolRows.filter((row) => initialQuestions.some((q) => poolKeyOf(q) === poolKeyOf(row))).map((row) => row.key),
   )
@@ -145,6 +161,19 @@ export default function QuestionPickerModal({
 
   // 来源切换
   const [source, setSource] = useState<Source>('bank')
+
+  // 关联题库：上传题库时主题选了这条计划（或主题与这场培训一致）的题，打开即取；有就默认停在这个来源
+  const [linked, setLinked] = useState<LinkedQuestionBank | null>(null)
+  const [linkedPickedIds, setLinkedPickedIds] = useState<Key[]>([])
+  const hasLinked = (linked?.total ?? 0) > 0
+  // 用户自己切过来源后，关联题库晚到不再抢着切回来
+  const sourceTouchedRef = useRef(false)
+  const sourceOptions = useMemo(
+    () => (hasLinked ? [{ label: '关联题库', value: 'linked' as const }, ...SOURCE_OPTIONS] : SOURCE_OPTIONS),
+    [hasLinked],
+  )
+  // 当前展示的来源：「关联题库」没取到时退回「从题库选择」
+  const activeSource: Source = source === 'linked' && !hasLinked ? 'bank' : source
 
   // 题库
   const [bankItems, setBankItems] = useState<QuestionBankItem[]>([])
@@ -202,6 +231,27 @@ export default function QuestionPickerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // 打开即取和这场培训关联的题库（关联到这条计划明细，或主题与这场培训一致）。
+  // 受限定模式（二级转训）不取：题目池里后端已经并进这些题。
+  useEffect(() => {
+    if (scoped || (!planItemId && !subject.trim())) return
+    let cancelled = false
+    fetchLinkedQuestionBank({ planItemId, subject })
+      .then((data) => {
+        if (cancelled) return
+        setLinked(data)
+        if (data.total > 0 && !sourceTouchedRef.current) setSource('linked')
+      })
+      .catch((err: unknown) => { if (!cancelled) message.error(errorText(err, '加载关联题库失败')) })
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const switchSource = (next: Source) => {
+    sourceTouchedRef.current = true
+    setSource(next)
+  }
+
   /** 把新题接在已选题目后面；同一道题（同一条题库题、或题干相同）不重复加，返回实际加入的条数 */
   const appendRows = (incoming: Row[]): number => {
     const next = [...rows]
@@ -229,6 +279,24 @@ export default function QuestionPickerModal({
       }))
     const added = appendRows(picked)
     setBankPickedIds([])
+    message.success(
+      added < picked.length
+        ? `已加入 ${added} 题（${picked.length - added} 题已在已选题目里，没有重复加）`
+        : `已加入 ${added} 题`,
+    )
+  }
+
+  /** 关联题库里勾选的题（不传 = 全部）加入已选题目；同一道题不重复加 */
+  const addLinkedPicks = (ids?: Key[]) => {
+    const wanted = ids ?? linkedPickedIds
+    const picked = (linked?.questions ?? [])
+      .filter((item) => wanted.includes(item.id))
+      .map((item) => newRow({
+        question: item.question, answer: item.answer || '', score: item.score || 10,
+        source: '题库', file_no: item.file_no, bank_id: item.id,
+      }))
+    const added = appendRows(picked)
+    setLinkedPickedIds([])
     message.success(
       added < picked.length
         ? `已加入 ${added} 题（${picked.length - added} 题已在已选题目里，没有重复加）`
@@ -390,6 +458,8 @@ export default function QuestionPickerModal({
               file_no: fileNo,
               subject,
               source,
+              // 这场培训关联着计划明细的，存进去的题也关联上：下次按计划带得出
+              plan_item_id: planItemId || null,
               questions: list.map((row) => ({
                 question: row.question.trim(), answer: row.answer, score: row.score, options: row.options,
               })),
@@ -435,23 +505,46 @@ export default function QuestionPickerModal({
     { title: '参考答案', dataIndex: 'answer', width: 200, ellipsis: true },
     { title: '分值', dataIndex: 'score', width: 64, align: 'center' },
     {
-      title: '来源 / 编号', key: 'src', width: 170,
+      // 题库题带着所属题库的主题（一级那套题没有）：标出是哪份关联题库里的题
+      title: '来源 / 编号', key: 'src', width: 220,
       render: (_v, row) => (
         <Space size={4} wrap>
           <Tag color={SOURCE_TAG_COLORS[row.source] ?? 'default'}>{row.source || '—'}</Tag>
           {row.file_no ? <Text type="secondary" className="text-xs">{row.file_no}</Text> : null}
+          {row.subject ? <Text type="secondary" className="text-xs">主题：{row.subject}</Text> : null}
         </Space>
       ),
     },
   ]
 
   const bankColumns: ColumnsType<QuestionBankItem> = [
-    { title: '文件编号', dataIndex: 'file_no', width: 150, ellipsis: true, render: (v: string | null) => v || '—' },
+    { title: 'SOP号 / 文件编号', dataIndex: 'file_no', width: 150, ellipsis: true, render: (v: string | null) => v || '—' },
     { title: '考题', dataIndex: 'question', ellipsis: true },
     { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
     { title: '分', dataIndex: 'score', width: 50, align: 'center' },
     {
       title: '来源', dataIndex: 'source', width: 80,
+      render: (v: string) => <Tag color={v === 'AI生成' ? 'purple' : 'blue'}>{v || '—'}</Tag>,
+    },
+  ]
+
+  // 关联题库的题目表：主题 / SOP号标出每道题属于哪份题库
+  const linkedColumns: ColumnsType<QuestionBankItem> = [
+    {
+      title: '主题 / SOP号', key: 'bank', width: 220, ellipsis: true,
+      render: (_v, row) => (
+        <span>
+          {row.subject || '—'}
+          {row.file_no ? <Text type="secondary" className="text-xs"> · {row.file_no}</Text> : null}
+        </span>
+      ),
+    },
+    { title: '考题', dataIndex: 'question', ellipsis: true },
+    { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
+    { title: '分', dataIndex: 'score', width: 50, align: 'center' },
+    {
+      // 宽一点：放得下「docx_import」
+      title: '来源', dataIndex: 'source', width: 104,
       render: (v: string) => <Tag color={v === 'AI生成' ? 'purple' : 'blue'}>{v || '—'}</Tag>,
     },
   ]
@@ -549,8 +642,8 @@ export default function QuestionPickerModal({
             showIcon
             title={
               poolRows.length > 0
-                ? `二级转训只能从一级培训生成的题目里勾选：这里是批次上那套题，加上题库里按培训主题「${subject}」归档的题；其他题库的题目不显示`
-                : '一级还没生成题目：先在「生成一级材料」弹窗里设置题目（生成的题会按这场培训的主题归档，二级才能在这里勾选）'
+                ? `二级转训只能从一级培训生成的题目里勾选：这里是批次上那套题，加上和这份培训关联的题库里的题（上传题库时主题选了这场培训的计划「${subject}」，或主题与它一致）${linkedBankCount > 0 ? `，其中关联题库 ${linkedBankCount} 题` : ''}；其他题库的题目不显示`
+                : '一级还没生成题目、这份培训也没有关联题库：先在「生成一级材料」弹窗里设置题目（生成的题会按这场培训的主题归档），或去「题库」页上传题库时把主题选成这条计划的培训内容，二级才能在这里勾选'
             }
           />
           <Space size={8} wrap>
@@ -610,9 +703,45 @@ export default function QuestionPickerModal({
           />
         )}
 
-        <Segmented options={SOURCE_OPTIONS} value={source} onChange={(v) => setSource(v as Source)} />
+        <Segmented options={sourceOptions} value={activeSource} onChange={(v) => switchSource(v as Source)} />
+        {/* 这份培训没有关联题库时提一句怎么关联；有就不用提示——已经默认停在「关联题库」 */}
+        {linked && !hasLinked && (
+          <Text type="secondary" className="text-xs">
+            这份培训还没有关联题库：在「题库」页上传题库时把主题选成这条计划的培训内容（或与培训主题一致），这里会自动带出。
+          </Text>
+        )}
 
-        {source === 'bank' && (
+        {activeSource === 'linked' && (
+          <div>
+            <Space wrap className="mb-2">
+              {linked?.banks.map((bank, index) => (
+                <Tag key={`linked-bank-${index}`}>
+                  {bank.subject || '未填主题'}{bank.file_no ? ` · ${bank.file_no}` : ''}：{bank.question_count} 题
+                </Tag>
+              ))}
+              <Button type="primary" disabled={linkedPickedIds.length === 0} onClick={() => addLinkedPicks()}>
+                加入已选（{linkedPickedIds.length} 题）
+              </Button>
+              <Button disabled={!hasLinked} onClick={() => addLinkedPicks(linked?.questions.map((item) => item.id) ?? [])}>
+                全部加入已选
+              </Button>
+            </Space>
+            <Table
+              rowKey="id"
+              size="small"
+              dataSource={linked?.questions ?? []}
+              rowSelection={{
+                selectedRowKeys: linkedPickedIds,
+                onChange: (keys) => setLinkedPickedIds(keys),
+              }}
+              pagination={{ pageSize: 50, showSizeChanger: false }}
+              columns={linkedColumns}
+              scroll={{ y: 220 }}
+            />
+          </div>
+        )}
+
+        {activeSource === 'bank' && (
           <div>
             <Space wrap className="mb-2">
               <Input
@@ -653,7 +782,7 @@ export default function QuestionPickerModal({
           </div>
         )}
 
-        {source === 'upload' && (
+        {activeSource === 'upload' && (
           <div className="border rounded-lg p-4 space-y-3">
             <Space wrap>
               <Upload
@@ -676,7 +805,7 @@ export default function QuestionPickerModal({
           </div>
         )}
 
-        {source === 'ai' && (
+        {activeSource === 'ai' && (
           <div className="border rounded-lg p-4 space-y-3">
             <Space wrap>
               <Upload
