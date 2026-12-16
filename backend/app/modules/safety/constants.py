@@ -361,6 +361,8 @@ ASSIGNMENT_NOT_STARTED = "not_started"  # 还没开过会话
 ASSIGNMENT_IN_PROGRESS = "in_progress"  # 开过会话但没学完
 ASSIGNMENT_COMPLETED = "completed"  # 全部小节学完（「逾期完成」由时间对比得出，不存列）
 ASSIGNMENT_RECALLED = "recalled"  # 已撤回（可再指派新一轮）
+#: 未完成的任务状态（门槛/催办/「未完成唯一」索引的统一口径）
+ASSIGNMENT_OPEN_STATUSES: tuple[str, str] = (ASSIGNMENT_NOT_STARTED, ASSIGNMENT_IN_PROGRESS)
 ASSIGNMENT_STATUS_NAMES: dict[str, str] = {
     ASSIGNMENT_NOT_STARTED: "待开始",
     ASSIGNMENT_IN_PROGRESS: "进行中",

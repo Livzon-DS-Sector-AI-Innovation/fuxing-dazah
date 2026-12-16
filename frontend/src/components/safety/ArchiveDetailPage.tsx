@@ -17,6 +17,7 @@ import { LEVEL_NAMES, type ChangeLog, type LevelProgress, type SafetyArchiveDeta
 import { CardDeliveryTable } from './CardDeliveryTable'
 import { ExamSessionTable } from './ExamSessionTable'
 import { SignatureTable } from './SignatureTable'
+import { TrainingRecordsCard } from './TrainingRecords'
 import {
   AccessPill,
   ArchiveStatusPill,
@@ -258,6 +259,8 @@ export function ArchiveDetailPage({ id }: { id: string }) {
           }}
         />
       </Card>
+
+      <TrainingRecordsCard archiveId={detail.id} />
 
       <Card
         size="small"

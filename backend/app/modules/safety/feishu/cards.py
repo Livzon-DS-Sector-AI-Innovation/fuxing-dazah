@@ -354,6 +354,7 @@ def task_card(
     actual_hours: Decimal | None = None,
     scheduled_dates: Sequence[date] | None = None,
     notice: str | None = None,
+    learn_progress: str | None = None,
 ) -> dict[str, Any]:
     """确定培训时间卡（M6 取代任务卡）：培训师在这张卡上确定时间、点「培训已完成」。
 
@@ -363,6 +364,7 @@ def task_card(
     - 已完成／考试在途／等签字：只显示结果。
     token 是这张卡的投递标识，写在按钮里；处理回调时以消息 id 找到的投递为准，它只做一致性校验。
     notice 是给培训师的提示（比如填错了），显示在表单上方。
+    learn_progress 是「线上必修课」进度行（L3-07，开关开着且该级有必修课才有值）。
     """
     level_name = LEVEL_NAMES[level]
     head = [
@@ -421,6 +423,9 @@ def task_card(
 
     if level_status == LEVEL_TRAINING:
         head += ["", f"**培训日期**：{date_range_text(start_date, end_date)}"]
+        if learn_progress:
+            # 线上必修课进度行（L3-07，开关开着才有数据传入）
+            head.append(f"**线上必修课**：{learn_progress}")
         tail = "。" if level is Level.TEAM else "，并放行下一级。"
         form = _form(
             "complete_form",

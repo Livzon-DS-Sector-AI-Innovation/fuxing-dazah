@@ -4,6 +4,9 @@ import dayjs from 'dayjs'
 import { Tag } from 'antd'
 import type { LearnCourse, LearnCourseStatus, LearnLevelTag, LearnMediaStatus } from '@/types/safety'
 
+/** 工人端主色（frontend/DESIGN.md 的 Notion 紫；LearnTabBar/LessonView/MyLearnings 共用） */
+export const LEARN_PRIMARY = '#5645d4'
+
 /** 级次标签的中文名与配色（对照模拟图：公司级紫、部门级蓝、班组级橙、通用灰） */
 export const LEARN_LEVEL_LABELS: Record<LearnLevelTag, { label: string; color: string }> = {
   company: { label: '公司级', color: 'purple' },

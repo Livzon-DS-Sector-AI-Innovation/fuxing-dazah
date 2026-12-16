@@ -448,7 +448,7 @@ export function LearnCourseEditor({ courseId }: Props) {
                 setPickedMedia(null) // 「已选」标签不跨弹窗残留（L1 验收 P2-4）
                 setAddModalOpen(true)
               }}
-              style={{ height: 36 }}
+              style={{ height: 44 }}
             >
               添加小节
             </Button>

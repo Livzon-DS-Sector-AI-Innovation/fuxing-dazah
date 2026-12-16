@@ -78,34 +78,32 @@ class DocTickOutcome:
     """教材一次心跳的记入结果。"""
 
     recorded_seconds: float
-    new_page_recorded: float  # 当前页已累计（到 180 封顶；翻页时调用方清零）
-    page_changed: bool
+    new_page_recorded: float  # 当前页已累计（到 180 封顶；调用方写回进度行）
 
 
 def doc_tick(
     *,
-    page: int,
-    last_page: int,
     page_recorded: float,
     elapsed_seconds: float,
     wall_total: float,
     recorded_total: float,
     daily_remaining: float,
 ) -> DocTickOutcome:
-    """教材一次心跳：按页记入，每页停留最多 180 秒，翻页重新计。"""
-    page_changed = page != last_page
-    current_page_recorded = 0.0 if page_changed else page_recorded
+    """教材一次心跳：按页记入，每页上限 180 秒。
+
+    页计时基数由调用方放在进度行上（按小节版本＋页码累计，``doc_tick`` 本身
+    无状态）——来回翻页、关掉重开都回到同一页的累计值，不能多记。
+    """
     allowed = min(
         tick_cap(elapsed_seconds),
         wall_remaining(wall_total, recorded_total),
         max(daily_remaining, 0.0),
-        max(DOC_PAGE_CAP_SECONDS - current_page_recorded, 0.0),
+        max(DOC_PAGE_CAP_SECONDS - max(page_recorded, 0.0), 0.0),
     )
     recorded = min(max(elapsed_seconds, 0.0), allowed)
     return DocTickOutcome(
         recorded_seconds=recorded,
-        new_page_recorded=current_page_recorded + recorded,
-        page_changed=page_changed,
+        new_page_recorded=max(page_recorded, 0.0) + recorded,
     )
 
 

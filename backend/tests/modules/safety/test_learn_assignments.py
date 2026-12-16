@@ -11,6 +11,7 @@ import uuid
 from datetime import UTC, date, datetime
 
 import httpx
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -524,3 +525,40 @@ async def test_assign_api_rejects_draft_course(
         json={"course_id": str(course.id), "employee_nos": []},
     )
     assert res.status_code == 422
+
+
+async def test_concurrent_assign_skips_by_unique_index(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同人同课并发指派只建一条：撞「未完成唯一」部分唯一索引按「跳过」记账（P2-4）。
+
+    先查后插挡不住并发窗口——把存在性检查蒙上，直接撞索引验证兜底。
+    """
+    course = await _make_course(db_session)
+    employee_no, _feishu = await _make_worker(db_session)
+    first = await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+    )
+    assert len(first.created) == 1
+
+    async def _pretend_not_exists(db: AsyncSession, employee_no: str, course_id: uuid.UUID) -> bool:
+        return False
+
+    monkeypatch.setattr(learn_assignments, "_unfinished_assignment_exists", _pretend_not_exists)
+    second = await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+    )
+    assert second.created == []
+    assert second.skipped == [{"employee_no": employee_no, "reason": "已有未完成的任务"}]
+    rows = (
+        (await db_session.execute(
+            select(LearnAssignment).where(
+                LearnAssignment.employee_no == employee_no,
+                LearnAssignment.course_id == course.id,
+                LearnAssignment.is_deleted.is_(False),
+            )
+        )).scalars().all()
+    )
+    assert len(rows) == 1

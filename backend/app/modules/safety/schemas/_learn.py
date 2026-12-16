@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class LearnMediaOut(BaseModel):
@@ -163,6 +163,12 @@ class AssignmentCreateIn(BaseModel):
     employee_nos: list[str] = Field(default_factory=list, max_length=200)
     departments: list[str] = Field(default_factory=list, max_length=50)
     deadline_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _require_targets(self) -> AssignmentCreateIn:
+        if not self.employee_nos and not self.departments:
+            raise ValueError("指派对象不能为空：工号与部门至少给一个")
+        return self
 
 
 class AssignmentOut(BaseModel):

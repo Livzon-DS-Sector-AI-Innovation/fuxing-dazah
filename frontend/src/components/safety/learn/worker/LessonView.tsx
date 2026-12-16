@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, use } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
-import { Alert, Modal, Spin, message } from 'antd'
+import { Alert, Spin, message } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import {
-  beaconPost,
+  beaconHeartbeat,
   endSession,
   fetchWorkerAssignment,
   finishReading,
@@ -18,12 +19,23 @@ import {
   type SessionView,
   type WorkerAssignmentDetail,
 } from '@/lib/api/safety-learn-worker'
-import { PdfReader } from './PdfReader'
+import { LEARN_PRIMARY } from '../shared'
+
+// pdfjs 在服务端求值会炸（DOMMatrix is not defined，L2 验收 P1-2）：只进客户端 bundle
+const PdfReader = dynamic(() => import('./PdfReader').then((m) => ({ default: m.PdfReader })), {
+  ssr: false,
+})
 
 const HEARTBEAT_SECONDS = 15
 
 interface Props {
   params: Promise<{ assignmentId: string; lessonId: string }>
+}
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const total = Math.floor(seconds)
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
 
 /** 验证遮罩（模拟图④）：倒计时＋确认按钮，不可跳过。 */
@@ -90,19 +102,31 @@ export function LessonView({ params }: Props) {
   const [boundary, setBoundary] = useState(0)
   const [completed, setCompleted] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [playPosition, setPlayPosition] = useState(0)
+  const [videoDuration, setVideoDuration] = useState(0)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const sessionRef = useRef<string | null>(null)
+  // 最新分界线放 ref：监听器与心跳回调现读，不进 effect 依赖（L2 验收 P1-1/P1-5）
+  const boundaryRef = useRef(0)
   const pageRef = useRef(1)
   const lastPageRef = useRef(0)
   const [pageNoState, setPageNoState] = useState(1)
   const [totalPagesState, setTotalPagesState] = useState(0)
   const playingRef = useRef(false)
+  // 409 / 上限到顶后停掉心跳循环：恢复（pass/resume）时再打开
+  const heartbeatStoppedRef = useRef(false)
+  const lessonTypeRef = useRef<'video' | 'doc' | null>(null)
 
   const detailQuery = useQuery({
     queryKey: ['worker', 'assignment', assignmentId],
     queryFn: (): Promise<WorkerAssignmentDetail> => fetchWorkerAssignment(assignmentId),
   })
   const lesson = detailQuery.data?.lessons.find((item) => item.lesson_id === lessonId)
+
+  // 小节类型同步进 ref（监听器/循环回调现读，不进依赖）
+  useEffect(() => {
+    lessonTypeRef.current = lesson?.lesson_type ?? null
+  })
 
   // 开会话（一次）
   useEffect(() => {
@@ -112,7 +136,9 @@ export function LessonView({ params }: Props) {
         if (cancelled) return
         setSession(view)
         sessionRef.current = view.session_token
+        boundaryRef.current = view.boundary ?? 0
         setBoundary(view.boundary ?? 0)
+        heartbeatStoppedRef.current = false
       })
       .catch((error: Error) => {
         if (!cancelled) messageApi.error(error.message)
@@ -131,7 +157,8 @@ export function LessonView({ params }: Props) {
           ...(position !== null ? { position } : {}),
           ...(page !== null ? { page } : {}),
         })
-        setBoundary(view.boundary ?? boundary)
+        boundaryRef.current = view.boundary ?? boundaryRef.current
+        setBoundary(boundaryRef.current)
         setCompleted(view.lesson_completed)
         if (view.challenge !== null) {
           setChallenge({ id: view.challenge.challenge_id, remaining: view.challenge.remaining_seconds })
@@ -139,85 +166,103 @@ export function LessonView({ params }: Props) {
         }
         if (view.abnormal) {
           setStatusMessage('不能快进：已退回已看位置')
-          if (videoRef.current !== null) videoRef.current.currentTime = view.boundary ?? 0
+          if (videoRef.current !== null) videoRef.current.currentTime = boundaryRef.current
+        } else if (view.not_recorded_reason !== null) {
+          // 单日上限／会话余额到顶：暂停并明说原因，不按跳看弹回（L2 验收 P2-2）
+          heartbeatStoppedRef.current = true
+          videoRef.current?.pause()
+          setStatusMessage(
+            view.not_recorded_reason === 'daily_cap'
+              ? '今日学习时长已到上限，明天再继续'
+              : '这一段的学习时长已到上限，休息一下再继续',
+          )
         }
         return view
       } catch (error) {
-        const text = (error as Error).message
-        // 409：被顶掉 / 暂停——前端暂停并提示，服务器不认的时间一分都不会多
-        setStatusMessage(text)
+        // 409：等验证 / 暂停 / 被顶掉 / 已结束——暂停、停循环并给出明确状态
+        heartbeatStoppedRef.current = true
+        setStatusMessage((error as Error).message)
         videoRef.current?.pause()
         return null
       }
     },
-    [boundary],
+    [],
   )
 
-  // 心跳循环：每 15 秒一次（播放/阅读中）
+  // 心跳循环：每 15 秒一次——只在播放中（视频）/前台打；409 与上限之后停
   useEffect(() => {
     if (session === null || completed) return
     const timer = setInterval(() => {
+      if (heartbeatStoppedRef.current) return
+      if (document.visibilityState === 'hidden') return
+      if (lessonTypeRef.current === 'video' && !playingRef.current) return
       const video = videoRef.current
-      const position = lesson?.lesson_type === 'video' ? (video?.currentTime ?? null) : null
-      const page = lesson?.lesson_type === 'doc' ? pageRef.current : null
+      const position = lessonTypeRef.current === 'video' ? (video?.currentTime ?? null) : null
+      const page = lessonTypeRef.current === 'doc' ? pageRef.current : null
       void handleHeartbeat(position, page)
     }, HEARTBEAT_SECONDS * 1000)
     return () => clearInterval(timer)
-  }, [session, completed, lesson?.lesson_type, handleHeartbeat])
+  }, [session, completed, handleHeartbeat])
 
-  // 切后台立刻暂停（visibilitychange / pagehide），回来对齐分界线；离开时补发结束
+  // 切后台立刻暂停＋补发一拍（visibilitychange / pagehide）；回来对齐分界线（P1-5）
   useEffect(() => {
-    const video = videoRef.current
     const onHide = () => {
-      video?.pause()
+      videoRef.current?.pause()
       const token = sessionRef.current
-      if (token !== null) {
-        const position = lesson?.lesson_type === 'video' ? (video?.currentTime ?? null) : null
-        const page = lesson?.lesson_type === 'doc' ? pageRef.current : null
-        beaconPost(`/api/v1/safety/learn/me/sessions/${token}/heartbeat`, {
-          ...(position !== null ? { position } : {}),
-          ...(page !== null ? { page } : {}),
-        })
+      if (token === null) return
+      const type = lessonTypeRef.current
+      const video = videoRef.current
+      const position = type === 'video' ? (video?.currentTime ?? null) : null
+      const page = type === 'doc' ? pageRef.current : null
+      beaconHeartbeat(token, {
+        ...(position !== null ? { position } : {}),
+        ...(page !== null ? { page } : {}),
+      })
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        onHide()
+        return
       }
+      const video = videoRef.current
+      if (video !== null) video.currentTime = boundaryRef.current // 回来先对齐服务器记的位置
     }
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && video !== null) {
-        video.currentTime = boundary // 回来先对齐服务器记的位置
-      }
-    }
-    const onUnload = () => {
-      const token = sessionRef.current
-      if (token !== null) beaconPost(`/api/v1/safety/learn/me/sessions/${token}/end`, {})
-    }
-    document.addEventListener('visibilitychange', onVisible)
+    document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', onHide)
-    window.addEventListener('beforeunload', onUnload)
     return () => {
-      document.removeEventListener('visibilitychange', onVisible)
+      document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', onHide)
-      window.removeEventListener('beforeunload', onUnload)
-      // SPA 内路由离开（组件卸载）：补发 /end（后端对已结束的会话幂等）
+    }
+  }, [])
+
+  // SPA 内路由离开（组件卸载）：补发 /end（独立 effect，依赖为空；后端幂等）
+  useEffect(() => {
+    return () => {
       const token = sessionRef.current
       if (token !== null) {
         void endSession(token).catch(() => undefined)
       }
     }
-  }, [boundary, lesson?.lesson_type])
+  }, [])
 
   if (detailQuery.isLoading) {
     return <Spin style={{ display: 'block', margin: '80px auto' }} />
   }
-  if (detailQuery.isError || lesson === undefined) {
+  if (detailQuery.isError || lesson === undefined || detailQuery.data === undefined) {
     return (
       <Alert type="error" showIcon title="这一节不在你的学习任务里" style={{ margin: 24 }} />
     )
   }
 
   const isVideo = lesson.lesson_type === 'video'
+  const lessons = detailQuery.data.lessons
+  const nextLesson = lessons.find((item) => item.position === lesson.position + 1)
+  const duration = videoDuration
+  const watchedPercent = duration > 0 ? Math.min(100, (boundary / duration) * 100) : 0
 
   return (
     <div style={{ padding: 16 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
         <button
           type="button"
           onClick={() => {
@@ -236,8 +281,13 @@ export function LessonView({ params }: Props) {
         >
           ‹
         </button>
-        <div style={{ fontWeight: 600, fontSize: 16, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {lesson.position}. {lesson.title}
+        <div style={{ minWidth: 0, overflow: 'hidden' }}>
+          <div style={{ fontWeight: 600, fontSize: 16, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {lesson.position}. {lesson.title}
+          </div>
+          <div style={{ color: '#787671', fontSize: 12 }}>
+            第 {lesson.position} 节 / 共 {lessons.length} 节
+          </div>
         </div>
       </div>
 
@@ -258,6 +308,12 @@ export function LessonView({ params }: Props) {
             onPause={() => {
               playingRef.current = false
             }}
+            onLoadedMetadata={(event) => {
+              setVideoDuration(event.currentTarget.duration)
+            }}
+            onTimeUpdate={(event) => {
+              setPlayPosition(event.currentTarget.currentTime)
+            }}
             onRateChange={(event) => {
               // 禁倍速：一律回 1
               event.currentTarget.playbackRate = 1
@@ -265,8 +321,8 @@ export function LessonView({ params }: Props) {
             onSeeking={(event) => {
               const target = event.currentTarget
               // 未学完的小节：禁止拖过已看分界线（复习模式随便拖）
-              if (!completed && target.currentTime > boundary + 0.5) {
-                target.currentTime = boundary
+              if (!completed && target.currentTime > boundaryRef.current + 0.5) {
+                target.currentTime = boundaryRef.current
               }
             }}
             onEnded={(event) => {
@@ -274,31 +330,88 @@ export function LessonView({ params }: Props) {
               void handleHeartbeat(event.currentTarget.duration, null) // 播完发最后一次心跳
             }}
           />
-          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-            <button
-              type="button"
-              style={{ flex: 1, height: 44, borderRadius: 8, border: 'none', background: '#1a1a1a', color: '#fff', fontSize: 15 }}
-              onClick={() => {
-                const video = videoRef.current
-                if (video === null) return
-                if (video.paused) {
-                  video.currentTime = boundary // 播放前对齐已看位置
-                  void video.play()
-                } else {
-                  video.pause()
-                  void handleHeartbeat(video.currentTime, null)
-                }
+          {/* 自绘控制条：播放/暂停、时间、只读进度条（白点＝已看分界线）、全屏 */}
+          <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div
+              style={{
+                position: 'relative',
+                height: 4,
+                borderRadius: 9999,
+                background: '#e5e3df',
+                overflow: 'visible',
               }}
             >
-              播放 / 暂停
-            </button>
-            <button
-              type="button"
-              style={{ width: 64, height: 44, borderRadius: 8, border: '1px solid #e5e3df', background: '#fff', fontSize: 14 }}
-              onClick={() => videoRef.current?.requestFullscreen?.()}
-            >
-              全屏
-            </button>
+              <div
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  top: 0,
+                  height: 4,
+                  width: `${watchedPercent}%`,
+                  borderRadius: 9999,
+                  background: LEARN_PRIMARY,
+                }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  left: `${watchedPercent}%`,
+                  top: -3,
+                  width: 10,
+                  height: 10,
+                  borderRadius: 9999,
+                  background: '#fff',
+                  border: '1px solid #c8c4be',
+                  transform: 'translateX(-5px)',
+                }}
+              />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <button
+                type="button"
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 9999,
+                  border: 'none',
+                  background: LEARN_PRIMARY,
+                  color: '#fff',
+                  fontSize: 16,
+                  flexShrink: 0,
+                }}
+                onClick={() => {
+                  const video = videoRef.current
+                  if (video === null) return
+                  if (video.paused) {
+                    // 暂停后继续：不回退到上一拍的位置（最多回退 15 秒的旧体验已去掉）
+                    void video.play()
+                  } else {
+                    video.pause()
+                    void handleHeartbeat(video.currentTime, null)
+                  }
+                }}
+              >
+                ▶
+              </button>
+              <div style={{ color: '#5d5b54', fontSize: 13, whiteSpace: 'nowrap' }}>
+                {formatClock(playPosition)} / {formatClock(duration)}
+              </div>
+              <button
+                type="button"
+                style={{
+                  marginLeft: 'auto',
+                  height: 44,
+                  padding: '0 16px',
+                  borderRadius: 8,
+                  border: '1px solid #e5e3df',
+                  background: '#fff',
+                  fontSize: 14,
+                }}
+                onClick={() => videoRef.current?.requestFullscreen?.()}
+              >
+                全屏
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -317,7 +430,7 @@ export function LessonView({ params }: Props) {
             <button
               type="button"
               disabled={pageNoState < totalPagesState}
-              style={{ width: '100%', height: 44, borderRadius: 8, border: 'none', background: pageNoState < totalPagesState ? '#f0eeec' : '#1a1a1a', color: pageNoState < totalPagesState ? '#bbb8b1' : '#fff', fontSize: 15 }}
+              style={{ width: '100%', height: 44, borderRadius: 8, border: 'none', background: pageNoState < totalPagesState ? '#f0eeec' : LEARN_PRIMARY, color: pageNoState < totalPagesState ? '#bbb8b1' : '#fff', fontSize: 15 }}
               onClick={() => {
                 void finishReading(assignmentId, lessonId)
                   .then(() => {
@@ -335,7 +448,7 @@ export function LessonView({ params }: Props) {
 
       {statusMessage !== null && (
         <Alert
-          type={statusMessage.includes('不能快进') ? 'warning' : 'info'}
+          type={statusMessage.includes('不能快进') || statusMessage.includes('上限') ? 'warning' : 'info'}
           showIcon
           title={statusMessage}
           style={{ marginTop: 12 }}
@@ -345,13 +458,42 @@ export function LessonView({ params }: Props) {
       )}
       {completed && (
         <div style={{ marginTop: 16, display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            style={{ flex: 1, height: 44, borderRadius: 8, border: '1px solid #e5e3df', background: '#fff', fontSize: 15 }}
-            onClick={() => router.push(`/learn/assignments/${assignmentId}`)}
-          >
-            返回任务
-          </button>
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', height: 44, borderRadius: 8, background: '#d9f3e1', color: '#1aae39', fontSize: 15, fontWeight: 500 }}>
+            本节已完成
+          </div>
+          {nextLesson !== undefined ? (
+            <button
+              type="button"
+              style={{
+                flex: 1,
+                height: 44,
+                borderRadius: 8,
+                border: 'none',
+                background: LEARN_PRIMARY,
+                color: '#fff',
+                fontSize: 15,
+                fontWeight: 500,
+              }}
+              onClick={() => router.push(`/learn/assignments/${assignmentId}/lessons/${nextLesson.lesson_id}`)}
+            >
+              下一节：{nextLesson.title.length > 6 ? `${nextLesson.title.slice(0, 6)}…` : nextLesson.title}
+            </button>
+          ) : (
+            <button
+              type="button"
+              style={{
+                flex: 1,
+                height: 44,
+                borderRadius: 8,
+                border: '1px solid #e5e3df',
+                background: '#fff',
+                fontSize: 15,
+              }}
+              onClick={() => router.push(`/learn/assignments/${assignmentId}`)}
+            >
+              返回任务
+            </button>
+          )}
         </div>
       )}
 
@@ -363,19 +505,24 @@ export function LessonView({ params }: Props) {
               .then((view) => {
                 setChallenge(null)
                 sessionRef.current = view.session_token
+                heartbeatStoppedRef.current = false
               })
               .catch((error: Error) => {
-                // 超时被拒：给「继续学习」
+                // 超时被拒：给「继续学习」；恢复失败也不让异常裸奔
                 const token = sessionRef.current
                 if (token !== null) {
-                  void resumeSession(token).then(() => setChallenge(null))
+                  void resumeSession(token)
+                    .then(() => {
+                      setChallenge(null)
+                      heartbeatStoppedRef.current = false
+                    })
+                    .catch(() => undefined)
                 }
                 messageApi.error(error.message)
               })
           }}
         />
       )}
-      <Modal open={false} />
     </div>
   )
 }

@@ -159,29 +159,13 @@ export function uploadLearnMedia(
 
 // ── 学习任务（L2 指派，管理端）──
 
-export interface AdminAssignment {
-  id: string
-  employee_no: string
-  employee_name: string
-  department: string | null
-  course_id: string
-  course_title: string
-  level_tag: string
-  is_required: boolean
-  status: string
-  deadline_at: string | null
-  started_at: string | null
-  completed_at: string | null
-  card_dedupe_version: number
-  studied_seconds: number
-  card_status: string | null
-}
+// 类型统一定义在 types/safety.ts（L2 验收 P3-14）；这里沿用旧名 re-export 保持引用稳定
+import type {
+  LearnAdminAssignment as AdminAssignment,
+  LearnAssignResult as AssignResult,
+} from '@/types/safety'
 
-export interface AssignResult {
-  created: number
-  skipped: { employee_no: string; reason: string }[]
-  no_account: string[]
-}
+export type { AdminAssignment, AssignResult }
 
 /** 批量指派（一门课＋若干工号／部门） */
 export async function assignLearnCourse(

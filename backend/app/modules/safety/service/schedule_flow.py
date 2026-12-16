@@ -34,6 +34,7 @@ from app.modules.safety.constants import (
 )
 from app.modules.safety.feishu.cards import date_set_text
 from app.modules.safety.models import TrainingArchive, TrainingLevelProgress
+from app.modules.safety.service import learn_auto_assign
 from app.modules.safety.service.change_log import (
     ENTITY_LEVEL_PROGRESS,
     Operator,
@@ -129,6 +130,7 @@ async def apply_confirmed_dates(
     """
     ordered = sorted(set(dates))
     hours = len(ordered) * 8
+    old_status = row.level_status
     new_status = LEVEL_TRAINING if ordered[0] <= at.date() else row.level_status
     fields: list[tuple[str, object]] = [
         ("scheduled_dates", [day.isoformat() for day in ordered]),
@@ -140,7 +142,7 @@ async def apply_confirmed_dates(
         ("trainer_confirmed_feishu_user_id", operator.feishu_user_id or None),
         ("trainer_confirmed_at", at),
     ]
-    if new_status != row.level_status:
+    if new_status != old_status:
         fields.append(("level_status", new_status))
     for field, new in fields:
         old = getattr(row, field)
@@ -157,6 +159,11 @@ async def apply_confirmed_dates(
                 operator=operator,
                 reason=reason,
             )
+    if new_status == LEVEL_TRAINING and old_status != LEVEL_TRAINING:
+        # L3-01：级次进入「培训中」即指派该级线上必修课（同一事务；已指派过的幂等跳过）
+        await learn_auto_assign.auto_assign_for_level(
+            db, archive=archive, level_code=row.level_code, at=at
+        )
     touch_transit(archive, at)
     what_next = await _cascade_following_levels(db, archive, row, levels, ordered, operator=operator, at=at)
     await enqueue_card(
@@ -326,6 +333,10 @@ async def promote_arrived_training(session_factory: SessionFactory, *, at: datet
             touch_transit(archive, at)
             await refresh_overall_status(
                 db, archive, levels_by_archive[row.archive_id], at=at, reason=PROMOTE_REASON
+            )
+            # L3-01：到点进入「培训中」同样指派该级线上必修课（幂等）
+            await learn_auto_assign.auto_assign_for_level(
+                db, archive=archive, level_code=row.level_code, at=at
             )
             promoted += 1
         await db.commit()

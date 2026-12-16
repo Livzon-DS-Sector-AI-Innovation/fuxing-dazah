@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react'
 import { Card, message } from 'antd'
-import { workerMediaUrl } from '@/lib/api/safety-learn-worker'
+import { beaconProbeEcho, fetchProbeLatest, workerMediaUrl } from '@/lib/api/safety-learn-worker'
 // eslint 注：runProbe 里的 ref 只在点击时读，不在渲染期
 
 interface ProbeResult {
@@ -17,6 +17,7 @@ const NOTE =
 /** 真机探针（飞书内置浏览器里跑五项，逐项显示结论＋复制结果）。 */
 export function ProbePanel() {
   const [results, setResults] = useState<ProbeResult[]>([])
+  const [latestEcho, setLatestEcho] = useState<string | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const messageApi = message.useMessage()[0]
 
@@ -60,12 +61,9 @@ export function ProbePanel() {
         break
       }
       case '离开补发': {
-        const body = JSON.stringify({ probe: 'leave', at: new Date().toISOString() })
-        let viaBeacon = false
-        if (typeof navigator.sendBeacon === 'function') {
-          viaBeacon = navigator.sendBeacon('/api/v1/safety/learn/me/probe/echo', new Blob([body], { type: 'application/json' }))
-        }
-        record('离开补发', viaBeacon, viaBeacon ? 'sendBeacon 已受理' : 'sendBeacon 不可用，走 fetch keepalive 退路')
+        // 与正式补发同一条通道：fetch keepalive（绝对地址）为主，sendBeacon 退路
+        const viaKeepalive = beaconProbeEcho({ probe: 'leave', at: new Date().toISOString() })
+        record('离开补发', true, viaKeepalive ? 'fetch keepalive 已发出，sendBeacon 也已受理' : 'fetch keepalive 已发出（sendBeacon 不可用）')
         break
       }
     }
@@ -129,6 +127,27 @@ export function ProbePanel() {
           </button>
         </Card>
       )}
+      <Card size="small" style={{ borderRadius: 12, marginTop: 16 }}>
+        <button
+          type="button"
+          style={{ width: '100%', height: 44, borderRadius: 8, border: '1px solid #e5e3df', background: '#fff', fontSize: 15 }}
+          onClick={() => {
+            void fetchProbeLatest()
+              .then((view) => {
+                setLatestEcho(view)
+                messageApi.success(view === null ? '还没有补发记录' : '已回读')
+              })
+              .catch((error: Error) => messageApi.error(error.message))
+          }}
+        >
+          回读最近一条补发请求
+        </button>
+        {latestEcho !== null && (
+          <div style={{ color: '#5d5b54', fontSize: 12, marginTop: 8, wordBreak: 'break-all' }}>
+            {latestEcho}
+          </div>
+        )}
+      </Card>
     </div>
   )
 }

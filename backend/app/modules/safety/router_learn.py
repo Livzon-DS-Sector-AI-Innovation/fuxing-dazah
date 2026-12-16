@@ -349,6 +349,17 @@ def _assignment_out(
     return AssignmentOut.model_validate(data)
 
 
+async def _assignment_out_full(db: DbSession, assignment: LearnAssignment) -> AssignmentOut:
+    """单个任务行带聚合（改截止／撤回／重发的响应与列表同一口径）。"""
+    studied = await learn_assignments.studied_seconds_by_assignment(db, [assignment.id])
+    cards = await learn_assignments.card_status_by_assignment(db, [assignment.id])
+    return _assignment_out(
+        assignment,
+        studied_seconds=studied.get(assignment.id, 0),
+        card_status=cards.get(assignment.id),
+    )
+
+
 @router.post("/assignments", summary="批量指派学习任务（一门课＋若干工号／部门；重复指派跳过未完成的人）")
 async def create_assignments(
     user: ManageLearn, db: DbSession, payload: AssignmentCreateIn
@@ -428,10 +439,9 @@ async def update_assignment_deadline(
     assignment = await learn_assignments.set_deadline(
         db, assignment_id, payload.deadline_at, operator=Operator.from_user(user)
     )
+    out = await _assignment_out_full(db, assignment)
     await db.commit()
-    return success_response(
-        data=_assignment_out(assignment).model_dump(mode="json"), message="截止时间已更新"
-    )
+    return success_response(data=out.model_dump(mode="json"), message="截止时间已更新")
 
 
 @router.post("/assignments/{assignment_id}/recall", summary="撤回任务（作废；进行中的会话结束；学习记录保留）")
@@ -441,10 +451,9 @@ async def recall_assignment(
     assignment = await learn_assignments.recall_assignment(
         db, assignment_id, operator=Operator.from_user(user)
     )
+    out = await _assignment_out_full(db, assignment)
     await db.commit()
-    return success_response(
-        data=_assignment_out(assignment).model_dump(mode="json"), message="已撤回"
-    )
+    return success_response(data=out.model_dump(mode="json"), message="已撤回")
 
 
 @router.post("/assignments/{assignment_id}/reset", summary="重置任务（进度清零回到未开始；学习记录保留）")
@@ -463,7 +472,6 @@ async def resend_assignment_card(
     assignment = await learn_assignments.resend_card(
         db, assignment_id, operator=Operator.from_user(user)
     )
+    out = await _assignment_out_full(db, assignment)
     await db.commit()
-    return success_response(
-        data=_assignment_out(assignment).model_dump(mode="json"), message="已重发任务卡"
-    )
+    return success_response(data=out.model_dump(mode="json"), message="已重发任务卡")

@@ -251,6 +251,8 @@ export interface SafetyArchiveListParams {
   level?: string
   /** 档案编号、工号或姓名 */
   keyword?: string
+  /** 只看有未完成必修线上任务的档案（L3） */
+  required_pending?: boolean
   page?: number
   page_size?: number
 }
@@ -316,10 +318,95 @@ export interface LearnCourseDetail extends LearnCourse {
   lessons: LearnLesson[]
 }
 
+export interface LearnAdminAssignment {
+  id: string
+  employee_no: string
+  employee_name: string
+  department: string | null
+  course_id: string
+  course_title: string
+  level_tag: string
+  is_required: boolean
+  archive_id: string | null
+  archive_level: string | null
+  status: string
+  deadline_at: string | null
+  started_at: string | null
+  completed_at: string | null
+  card_dedupe_version: number
+  studied_seconds: number
+  card_status: string | null
+}
+
+export interface LearnAssignResult {
+  created: number
+  skipped: { employee_no: string; reason: string }[]
+  no_account: string[]
+}
+
 export interface LearnCourseListParams {
   level?: string
   status?: string
   keyword?: string
   page?: number
   page_size?: number
+}
+
+// ── 培训记录（L3：每一级 = 线下培训日＋线上学习条目，按时间排在一起）──
+
+export interface OfflineDay {
+  date: string
+  is_scheduled: boolean
+  actual_hours: number | null
+  trainer: string | null
+  level_status: string
+}
+
+export interface OnlineEntry {
+  date: string
+  course_title: string
+  lesson_title: string
+  record_type: string
+  studied_seconds: number
+  is_required: boolean
+  /** 该（任务, 小节）是否学完——条目是小节级的，与导出样张口径一致 */
+  course_completed: boolean
+  challenge_issued: number
+  challenge_passed: number
+  challenge_timeout: number
+}
+
+export interface LevelTrainingRecords {
+  level_code: string
+  offline_days: OfflineDay[]
+  online_entries: OnlineEntry[]
+  online_total_seconds: number
+}
+
+export interface TrainingTimelineItem {
+  kind: 'offline' | 'online'
+  date: string
+  level_code: string
+  // 线下日
+  is_scheduled?: boolean | null
+  actual_hours?: number | null
+  trainer?: string | null
+  level_status?: string | null
+  // 线上条目
+  course_title?: string | null
+  lesson_title?: string | null
+  record_type?: string | null
+  studied_seconds?: number | null
+  is_required?: boolean | null
+  course_completed?: boolean | null
+  challenge_issued?: number | null
+  challenge_passed?: number | null
+  challenge_timeout?: number | null
+}
+
+export interface SafetyTrainingRecords {
+  levels: LevelTrainingRecords[]
+  timeline: TrainingTimelineItem[]
+  online_total_seconds: number
+  required_pending_levels: string[]
 }

@@ -1,6 +1,7 @@
 'use client'
 
-import { Alert, Card, Spin } from 'antd'
+import { useState } from 'react'
+import { Alert, Card, Pagination, Spin } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { fetchWorkerRecords, formatStudySeconds, type WorkerRecordItem } from '@/lib/api/safety-learn-worker'
 
@@ -30,9 +31,14 @@ function RecordRow({ item }: { item: WorkerRecordItem }) {
   )
 }
 
-/** 学习记录（模拟图⑥）：累计/分类汇总＋按日倒序明细。 */
+/** 学习记录（模拟图⑥）：累计/分类汇总＋按日倒序分页明细。 */
 export function StudyRecords() {
-  const recordsQuery = useQuery({ queryKey: ['worker', 'records'], queryFn: fetchWorkerRecords })
+  const [page, setPage] = useState(1)
+  const pageSize = 20
+  const recordsQuery = useQuery({
+    queryKey: ['worker', 'records', page],
+    queryFn: () => fetchWorkerRecords(page, pageSize),
+  })
 
   if (recordsQuery.isLoading) {
     return <Spin style={{ display: 'block', margin: '80px auto' }} />
@@ -49,7 +55,13 @@ export function StudyRecords() {
   }
   const { summary, items } = recordsQuery.data
   const total = (summary.total?.video ?? 0) + (summary.total?.doc ?? 0)
-  const stats = recordsQuery.data.challenge_stats
+  // 接口形态异常时兜底默认值，不整页崩（L2 验收 P2-5）
+  const stats = recordsQuery.data.challenge_stats ?? {
+    issued: 0,
+    passed: 0,
+    timeout: 0,
+    all_responded: true,
+  }
   const challengeNote =
     stats.issued > 0
       ? `随机验证 ${stats.issued} 次 · ${stats.all_responded ? '全部响应' : `有 ${stats.timeout} 次超时`}`
@@ -100,6 +112,16 @@ export function StudyRecords() {
           <RecordRow key={`${item.date}-${index}`} item={item} />
         ))}
       </Card>
+      {(recordsQuery.data.total ?? 0) > pageSize && (
+        <Pagination
+          simple
+          current={page}
+          pageSize={pageSize}
+          total={recordsQuery.data.total ?? 0}
+          onChange={(next) => setPage(next)}
+          style={{ marginTop: 16, textAlign: 'center' }}
+        />
+      )}
     </div>
   )
 }

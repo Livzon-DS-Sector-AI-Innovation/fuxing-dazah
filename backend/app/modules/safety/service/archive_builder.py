@@ -32,6 +32,7 @@ from app.modules.safety.models import (
     TrainingContentItem,
     TrainingLevelProgress,
 )
+from app.modules.safety.service import learn_auto_assign
 from app.modules.safety.service.identity import IdentityResolver
 from app.modules.safety.service.outbox import queue_initial_cards
 from app.modules.safety.service.schedule_flow import initial_scheduled_dates
@@ -282,4 +283,8 @@ async def create_archive(db: AsyncSession, plan: ArchivePlan) -> TrainingArchive
         )
     await db.flush()
     await queue_initial_cards(db, archive)
+    # L3-01：建档完成即指派公司级（含通用）的线上必修课（同一事务；开关关着不动）
+    await learn_auto_assign.auto_assign_for_level(
+        db, archive=archive, level_code=Level.COMPANY.value
+    )
     return archive

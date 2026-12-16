@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Alert, Button, Input, Select, Space, Table, Tooltip } from 'antd'
+import { Alert, Button, Checkbox, Input, Select, Space, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { ReloadOutlined } from '@ant-design/icons'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
@@ -58,13 +58,22 @@ export function ArchiveListPage() {
   const [department, setDepartment] = useState<string | undefined>()
   const [status, setStatus] = useState<string | undefined>()
   const [level, setLevel] = useState<string | undefined>()
+  const [requiredPending, setRequiredPending] = useState(false)
   const [page, setPage] = useState(1)
 
   // 列表走 React Query；翻页保留上一页数据避免表格闪烁。
   const listQuery = useQuery({
-    queryKey: ['safety', 'archives', { keyword: queryKeyword, department, status, level, page }],
+    queryKey: ['safety', 'archives', { keyword: queryKeyword, department, status, level, requiredPending, page }],
     queryFn: () =>
-      fetchSafetyArchives({ keyword: queryKeyword, department, status, level, page, page_size: PAGE_SIZE }),
+      fetchSafetyArchives({
+        keyword: queryKeyword,
+        department,
+        status,
+        level,
+        required_pending: requiredPending,
+        page,
+        page_size: PAGE_SIZE,
+      }),
     placeholderData: keepPreviousData,
   })
   const total = listQuery.data?.total ?? 0
@@ -121,6 +130,12 @@ export function ArchiveListPage() {
             options={LEVEL_OPTIONS}
             onChange={(value) => { setLevel(value); setPage(1) }}
           />
+          <Checkbox
+            checked={requiredPending}
+            onChange={(event) => { setRequiredPending(event.target.checked); setPage(1) }}
+          >
+            线上必修课未完成
+          </Checkbox>
         </div>
 
         {listQuery.error ? (

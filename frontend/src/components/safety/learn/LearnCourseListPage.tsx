@@ -225,7 +225,7 @@ export function LearnCourseListPage() {
                 key={`level-${option.label}`}
                 checked={query.level === option.value}
                 onChange={() => setQuery((prev) => ({ ...prev, level: option.value, page: 1 }))}
-                style={{ fontSize: 14, lineHeight: '20px', padding: '10px 16px', whiteSpace: 'nowrap' }}
+                style={{ fontSize: 14, lineHeight: '20px', padding: '12px 16px', whiteSpace: 'nowrap' }}
               >
                 {option.label}
               </Tag.CheckableTag>
@@ -242,7 +242,7 @@ export function LearnCourseListPage() {
                 key={`status-${option.label}`}
                 checked={query.status === option.value}
                 onChange={() => setQuery((prev) => ({ ...prev, status: option.value, page: 1 }))}
-                style={{ fontSize: 14, lineHeight: '20px', padding: '10px 16px', whiteSpace: 'nowrap' }}
+                style={{ fontSize: 14, lineHeight: '20px', padding: '12px 16px', whiteSpace: 'nowrap' }}
               >
                 {option.label}
               </Tag.CheckableTag>
@@ -365,7 +365,7 @@ export function LearnCourseListPage() {
                   <Button
                     block
                     onClick={() => router.push(`/safety/learn/courses/${course.id}`)}
-                    style={{ height: 40 }}
+                    style={{ height: 44 }}
                   >
                     编辑
                   </Button>
@@ -374,7 +374,7 @@ export function LearnCourseListPage() {
                       title="下架后学员不能再打开这门课，确定下架？"
                       onConfirm={() => unpublishMutation.mutate(course)}
                     >
-                      <Button block danger style={{ height: 40 }}>
+                      <Button block danger style={{ height: 44 }}>
                         下架
                       </Button>
                     </Popconfirm>
@@ -385,13 +385,26 @@ export function LearnCourseListPage() {
                           block
                           disabled={learnCoursePublishBlockReason(course) !== null}
                           onClick={() => publishMutation.mutate(course)}
-                          style={{ height: 40 }}
+                          style={{ height: 44 }}
                         >
                           发布
                         </Button>
                       </span>
                     </Tooltip>
                   )}
+                </div>
+              )}
+              {/* 手机上也能指派（L2 验收 P2-6：入口原来只在桌面表格行里） */}
+              {canManage && (
+                <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
+                  {course.status === 'published' && (
+                    <Button block style={{ height: 44 }} onClick={() => setAssignCourse(course)}>
+                      指派
+                    </Button>
+                  )}
+                  <Button block style={{ height: 44 }} onClick={() => setDrawerCourse(course)}>
+                    已指派
+                  </Button>
                 </div>
               )}
             </Card>

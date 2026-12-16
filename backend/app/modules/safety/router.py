@@ -21,6 +21,7 @@ from app.modules.safety.router_learn import router as learn_router
 from app.modules.safety.router_learn_worker import router as learn_worker_router
 from app.modules.safety.schemas import (
     ArchiveCorrectionIn,
+    ArchiveTrainingRecordsOut,
     BootstrapIn,
     DeptOfficerIn,
     DispatchStatsOut,
@@ -38,6 +39,7 @@ from app.modules.safety.service import (
     corrections,
     dept_officers,
     followup,
+    learn_archive_records,
     settings_admin,
     training_contents,
 )
@@ -261,6 +263,7 @@ async def list_archives(
     department: str | None = Query(default=None, description="部门（归一后匹配）"),
     level: str | None = Query(default=None, description="当前级次：company/department/team"),
     keyword: str | None = Query(default=None, description="档案编号、工号或姓名"),
+    required_pending: bool = Query(default=False, description="只看有未完成必修线上任务的档案"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=200),
 ) -> JSONResponse:
@@ -270,6 +273,7 @@ async def list_archives(
         department=department,
         level=level,
         keyword=keyword,
+        required_pending=required_pending,
         page=page,
         page_size=page_size,
     )
@@ -289,6 +293,24 @@ async def get_archive(
     if detail is None:
         raise NotFoundException("档案", str(archive_id))
     return success_response(data=detail.model_dump(mode="json"))
+
+
+@router.get(
+    "/archives/{archive_id}/training-records",
+    summary="培训记录（每一级 = 线下培训日＋线上学习条目，按时间排序）",
+)
+async def get_training_records(
+    _user: ReadArchive, db: DbSession, archive_id: uuid.UUID
+) -> JSONResponse:
+    from app.modules.safety import repository  # noqa: PLC0415
+
+    archive = await repository.get_archive(db, archive_id)
+    if archive is None:
+        raise NotFoundException("档案", str(archive_id))
+    records = await learn_archive_records.collect_training_records(db, archive)
+    return success_response(
+        data=ArchiveTrainingRecordsOut.model_validate(records).model_dump(mode="json")
+    )
 
 
 # ── 档案更正 ──

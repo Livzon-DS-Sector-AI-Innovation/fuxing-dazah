@@ -10,7 +10,7 @@ import {
   formatStudySeconds,
   type WorkerAssignment,
 } from '@/lib/api/safety-learn-worker'
-import { LEARN_LEVEL_LABELS } from '../shared'
+import { LEARN_LEVEL_LABELS, LEARN_PRIMARY } from '../shared'
 
 type TabKey = '进行中' | '待开始' | '已完成'
 
@@ -19,6 +19,8 @@ const TAB_STATUS: Record<TabKey, string> = {
   待开始: 'not_started',
   已完成: 'completed',
 }
+
+
 
 function deadlineText(assignment: WorkerAssignment): string {
   if (!assignment.deadline_at) return '不限期'
@@ -55,6 +57,7 @@ function AssignmentCard({ assignment }: { assignment: WorkerAssignment }) {
       <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 8 }}>{assignment.course_title}</div>
       <div style={{ color: '#5d5b54', fontSize: 13, marginBottom: 12 }}>
         已学 {formatStudySeconds(assignment.studied_seconds)}
+        {assignment.last_lesson_position > 0 ? ` · 学到第 ${assignment.last_lesson_position} 节` : ''}
       </div>
       <button
         type="button"
@@ -63,7 +66,7 @@ function AssignmentCard({ assignment }: { assignment: WorkerAssignment }) {
           height: 44,
           borderRadius: 8,
           border: 'none',
-          background: '#1a1a1a',
+          background: LEARN_PRIMARY,
           color: '#fff',
           fontSize: 15,
           fontWeight: 500,
@@ -136,11 +139,11 @@ export function MyLearnings() {
               onClick={() => setTab(key)}
               style={{
                 minWidth: 64,
-                height: 40,
+                height: 44,
                 padding: '0 16px',
                 borderRadius: 9999,
-                border: active ? '1px solid #1a1a1a' : '1px solid #e5e3df',
-                background: active ? '#1a1a1a' : 'transparent',
+                border: active ? `1px solid ${LEARN_PRIMARY}` : '1px solid #e5e3df',
+                background: active ? LEARN_PRIMARY : 'transparent',
                 color: active ? '#fff' : '#5d5b54',
                 fontSize: 14,
                 whiteSpace: 'nowrap',

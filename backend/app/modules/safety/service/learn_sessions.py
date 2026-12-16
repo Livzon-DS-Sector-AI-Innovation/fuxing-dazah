@@ -22,8 +22,10 @@ from app.core.exceptions import AppException, NotFoundException
 from app.core.time import APP_TZ, now
 from app.modules.hr import public_api as hr
 from app.modules.safety.constants import (
+    ASSIGNMENT_COMPLETED,
     ASSIGNMENT_IN_PROGRESS,
     ASSIGNMENT_NOT_STARTED,
+    ASSIGNMENT_RECALLED,
     CHALLENGE_TAP,
     EVENT_ABNORMAL_SEEK,
     EVENT_CHALLENGE_ISSUED,
@@ -31,6 +33,7 @@ from app.modules.safety.constants import (
     EVENT_CHALLENGE_TIMEOUT,
     EVENT_COURSE_COMPLETED,
     EVENT_DAILY_CAP_REACHED,
+    EVENT_LATE_COMPLETION,
     EVENT_LESSON_COMPLETED,
     EVENT_PREEMPTED,
     EVENT_SESSION_ENDED,
@@ -53,6 +56,7 @@ from app.modules.safety.models import (
     LearnMedia,
     LearnSession,
     LearnStudyRecord,
+    TrainingArchive,
 )
 from app.modules.safety.service import learn_timing
 
@@ -77,6 +81,8 @@ class WorkerIdentity:
 
 async def resolve_worker(db: AsyncSession, *, employee_no: str | None) -> WorkerIdentity:
     """登录账号必须是 HR 里的在职员工；对不上回 403（「你不是培训对象」）。"""
+    if not employee_no:
+        raise AppException(status_code=403, message="你不是培训对象，请联系安环科")
     brief = await hr.get_active_employee(db, employee_no)
     if brief is None:
         raise AppException(status_code=403, message="你不是培训对象，请联系安环科")
@@ -245,7 +251,7 @@ async def start_session(
     ).scalar_one_or_none()
     if assignment is None or assignment.employee_no != employee_no:
         raise AppException(status_code=403, message="这不是你的学习任务")
-    if assignment.status == "recalled":
+    if assignment.status == ASSIGNMENT_RECALLED:
         raise AppException(status_code=409, message="任务已撤回，不能开始学习")
     # 已完成的任务可以进「复习模式」回看（不计时），不拦
 
@@ -254,7 +260,7 @@ async def start_session(
     if entry is None:
         raise NotFoundException("小节", str(lesson_id))
     if not entry["unlocked"]:
-        raise AppException(status_code=409, message="先学完前面的的小节，再学这一节")
+        raise AppException(status_code=409, message="先学完前面的小节，再学这一节")
 
     lesson = (
         await db.execute(
@@ -364,6 +370,9 @@ class HeartbeatOutcome:
     challenge: dict[str, Any] | None
     lesson_completed: bool
     abnormal: bool
+    #: 本拍为什么没记入（daily_cap 单日上限 / wall_cap 会话墙钟余额用完）；
+    #: 有值时前端应暂停并明说原因，不按跳看处理
+    not_recorded_reason: str | None = None
 
 
 async def _today_recorded_seconds(db: AsyncSession, employee_no: str, moment: datetime) -> float:
@@ -411,10 +420,34 @@ async def _accumulate_study_record(
             lesson_version=lesson.version,
             study_date=today,
             record_type=lesson_type,
-            recorded_seconds=0,
+            recorded_seconds=0.0,
         )
         db.add(row)
-    row.recorded_seconds += int(seconds)
+    # 计秒列存浮点：每拍不取整（看了 600.6 秒就记 600.6 秒），展示层再取整
+    row.recorded_seconds += seconds
+
+
+async def _touch_transit_for_learn(
+    db: AsyncSession, archive_id: uuid.UUID, moment: datetime
+) -> None:
+    """学习导致的中转表置脏：当天已因任何原因置过就不再置（每天最多同步一次）。"""
+    from app.modules.safety.service.progress import touch_transit  # noqa: PLC0415
+
+    archive = (
+        await db.execute(
+            select(TrainingArchive).where(TrainingArchive.id == archive_id)
+        )
+    ).scalar_one_or_none()
+    if archive is None:
+        return
+    today = moment.astimezone(APP_TZ).date()
+    dirty_day = (
+        archive.transit_dirty_at.astimezone(APP_TZ).date()
+        if archive.transit_dirty_at is not None
+        else None
+    )
+    if dirty_day != today:
+        touch_transit(archive, moment)
 
 
 async def _load_heartbeat_context(
@@ -492,9 +525,18 @@ async def heartbeat(
             )
 
     if session.status != SESSION_ACTIVE:
+        # 四种 409 文案分开：等验证 / 验证超时暂停 / 被顶掉 / 已结束（离开后重发心跳等）
+        if session.status == SESSION_AWAITING_CHALLENGE:
+            message_409 = "请先完成屏幕上的验证"
+        elif session.status == SESSION_PAUSED:
+            message_409 = "验证超时已暂停，点「继续学习」恢复"
+        elif session.end_reason == SESSION_END_PREEMPTED:
+            message_409 = "你在其它设备上开始了学习，这一台已暂停"
+        else:
+            message_409 = "会话已结束，请重新进入"
         return HeartbeatOutcome(
             status_code=409,
-            message="验证超时已暂停，点「继续学习」恢复" if session.status == SESSION_PAUSED else "请先完成屏幕上的验证",
+            message=message_409,
             session_status=session.status,
             recorded_seconds=0.0,
             boundary=progress.video_boundary_seconds,
@@ -565,7 +607,11 @@ async def heartbeat(
         - await _today_recorded_seconds(db, employee_no, moment)
     )
     daily_capped = daily_remaining <= 0
+    wall_exhausted = learn_timing.wall_remaining(
+        wall_total, float(session.recorded_seconds)
+    ) <= 0
     abnormal = False
+    rewatch = False
 
     if lesson_type == LESSON_VIDEO:
         position_now = position if position is not None else (progress.video_boundary_seconds or 0.0)
@@ -580,6 +626,7 @@ async def heartbeat(
         )
         recorded = tick.recorded_seconds
         abnormal = tick.abnormal
+        rewatch = tick.rewatch
         if tick.abnormal:
             await _record_event(
                 db,
@@ -597,10 +644,11 @@ async def heartbeat(
         new_page: int | None = None
     else:
         page_now = page if page is not None else (progress.doc_last_page or 1)
+        # 每页 180 秒的基数放在进度行（按小节版本＋页码累计）：
+        # 来回翻页、关掉重开都回到同一页的累计值，不能多记
+        page_map: dict[str, float] = dict(progress.doc_page_seconds_map or {})
         doc = learn_timing.doc_tick(
-            page=page_now,
-            last_page=progress.doc_last_page or page_now,
-            page_recorded=float(session.doc_page_seconds),
+            page_recorded=float(page_map.get(str(page_now), 0.0)),
             elapsed_seconds=max(elapsed, 0.0),
             wall_total=wall_total,
             recorded_total=float(session.recorded_seconds),
@@ -608,19 +656,25 @@ async def heartbeat(
         )
         recorded = doc.recorded_seconds
         session.doc_page = page_now
-        session.doc_page_seconds = doc.new_page_recorded
         progress.doc_last_page = page_now
         progress.doc_max_page = max(progress.doc_max_page or 0, page_now)
+        progress.doc_page_seconds_map = {**page_map, str(page_now): doc.new_page_recorded}
         new_boundary = None
         new_page = page_now
 
-    daily_capped = daily_remaining <= 0
+    # 本拍为什么没记（前端据此暂停并明说原因，不按跳看弹回）；回看不算
+    not_recorded_reason: str | None = None
+    if recorded <= 0 and not abnormal and not rewatch:
+        if daily_capped:
+            not_recorded_reason = "daily_cap"
+        elif wall_exhausted:
+            not_recorded_reason = "wall_cap"
 
-    recorded_int = int(recorded)
-    session.recorded_seconds += recorded_int
+    first_credit = float(session.recorded_seconds) == 0.0
+    session.recorded_seconds += recorded
     session.wall_seconds = wall_total
     session.last_heartbeat_at = moment
-    progress.studied_seconds += recorded_int
+    progress.studied_seconds += recorded
     session.challenge_progress_seconds += recorded
     await _accumulate_study_record(
         db,
@@ -630,6 +684,10 @@ async def heartbeat(
         seconds=recorded,
         moment=moment,
     )
+    if recorded > 0 and first_credit and assignment.archive_id is not None:
+        # L3-04 置脏节流：当天第一次产生学习记录才标记中转表待更新（每拍心跳不置脏，
+        # 每个档案每天最多因学习同步一次；线上培训内容因此不是实时的）
+        await _touch_transit_for_learn(db, assignment.archive_id, moment)
     if daily_capped:
         day_start = moment.astimezone(APP_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
         already = int(
@@ -700,6 +758,7 @@ async def heartbeat(
         challenge=challenge,
         lesson_completed=lesson_completed,
         abnormal=abnormal,
+        not_recorded_reason=not_recorded_reason,
     )
 
 
@@ -719,7 +778,12 @@ async def _check_lesson_completed(
     duration = None
     if lesson.media_id is not None:
         media = (
-            await db.execute(select(LearnMedia).where(LearnMedia.id == lesson.media_id))
+            await db.execute(
+                select(LearnMedia).where(
+                    LearnMedia.id == lesson.media_id,
+                    LearnMedia.is_deleted.is_(False),
+                )
+            )
         ).scalar_one_or_none()
         duration = media.duration_seconds if media else None
     boundary = progress.video_boundary_seconds or 0.0
@@ -764,7 +828,7 @@ async def _check_assignment_completed(
     done_keys = {(row.lesson_id, row.lesson_version) for row in progress_rows}
     if not all((lesson_id, version) in done_keys for lesson_id, version in rows):
         return
-    assignment.status = "completed"
+    assignment.status = ASSIGNMENT_COMPLETED
     assignment.completed_at = moment
     await _record_event(
         db,
@@ -773,12 +837,15 @@ async def _check_assignment_completed(
         event_type=EVENT_COURSE_COMPLETED,
         moment=moment,
     )
+    if assignment.archive_id is not None:
+        # L3-04：任务完成置脏（中转表的「线上培训」列要更新）
+        await _touch_transit_for_learn(db, assignment.archive_id, moment)
     if assignment.deadline_at is not None and moment > assignment.deadline_at:
         await _record_event(
             db,
             employee_no=assignment.employee_no,
             assignment_id=assignment.id,
-            event_type="late_completion",
+            event_type=EVENT_LATE_COMPLETION,
             moment=moment,
         )
 
@@ -908,8 +975,14 @@ async def finish_reading(
     ).scalar_one_or_none()
     if assignment is None or assignment.employee_no != employee_no:
         raise AppException(status_code=403, message="这不是你的学习任务")
+    if assignment.status == ASSIGNMENT_RECALLED:
+        raise AppException(status_code=409, message="任务已撤回，不能继续学习")
     lesson = (
-        await db.execute(select(LearnLesson).where(LearnLesson.id == lesson_id))
+        await db.execute(
+            select(LearnLesson).where(
+                LearnLesson.id == lesson_id, LearnLesson.is_deleted.is_(False)
+            )
+        )
     ).scalar_one_or_none()
     if lesson is None or lesson.course_id != assignment.course_id:
         raise NotFoundException("小节", str(lesson_id))
@@ -929,7 +1002,11 @@ async def finish_reading(
     )
     page_count = media.page_count if media is not None else None
     max_page = progress.doc_max_page or 0
-    if page_count is not None and max_page < page_count:
+    if page_count is None:
+        # 页数未知＝媒体缺失或还没取到页数：要求当前媒体可学才允许「读完」
+        if media is None or media.status not in MEDIA_PUBLISHABLE_STATUSES:
+            raise AppException(status_code=409, message="这一节的内容还没准备好，稍后再来")
+    elif max_page < page_count:
         raise AppException(status_code=422, message="还没有读到最后一页")
     if not progress.completed:
         progress.completed = True
@@ -974,7 +1051,7 @@ async def worker_media_for_lesson(
             select(LearnAssignment).where(
                 LearnAssignment.employee_no == employee_no,
                 LearnAssignment.is_deleted.is_(False),
-                LearnAssignment.status != "recalled",
+                LearnAssignment.status != ASSIGNMENT_RECALLED,
             )
         )
     ).scalars().all()
@@ -1013,12 +1090,12 @@ async def worker_assignment_counts(db: AsyncSession, course_ids: list[uuid.UUID]
             select(
                 LearnAssignment.course_id,
                 func.count(),
-                func.sum(func.cast(LearnAssignment.status == "completed", Integer)),
+                func.sum(func.cast(LearnAssignment.status == ASSIGNMENT_COMPLETED, Integer)),
             )
             .where(
                 LearnAssignment.course_id.in_(course_ids),
                 LearnAssignment.is_deleted.is_(False),
-                LearnAssignment.status != "recalled",
+                LearnAssignment.status != ASSIGNMENT_RECALLED,
             )
             .group_by(LearnAssignment.course_id)
         )

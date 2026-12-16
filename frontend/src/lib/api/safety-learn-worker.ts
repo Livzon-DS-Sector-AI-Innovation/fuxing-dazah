@@ -24,6 +24,8 @@ export interface WorkerAssignment {
   deadline_at: string | null
   completed_at: string | null
   studied_seconds: number
+  /** 学到第几节（当前版本里已开始/已学的最大序号；没开始为 0） */
+  last_lesson_position: number
 }
 
 export interface WorkerLessonState {
@@ -62,6 +64,8 @@ export interface HeartbeatView {
   challenge: { challenge_id: string; remaining_seconds: number } | null
   lesson_completed: boolean
   abnormal: boolean
+  /** 本拍为什么没记：daily_cap（单日上限）/ wall_cap（会话余额用完）；有值应暂停并明说原因 */
+  not_recorded_reason: 'daily_cap' | 'wall_cap' | null
 }
 
 export interface WorkerRecordItem {
@@ -77,6 +81,8 @@ export interface WorkerRecords {
   summary: Record<string, { video: number; doc: number }>
   challenge_stats: { issued: number; passed: number; timeout: number; all_responded: boolean }
   items: WorkerRecordItem[]
+  page: number
+  page_size: number
   total: number
 }
 
@@ -141,8 +147,8 @@ export async function finishReading(assignmentId: string, lessonId: string): Pro
   )
 }
 
-export async function fetchWorkerRecords(): Promise<WorkerRecords> {
-  return apiGet<WorkerRecords>(`${ME_BASE}/records`)
+export async function fetchWorkerRecords(page = 1, pageSize = 20): Promise<WorkerRecords> {
+  return apiGet<WorkerRecords>(`${ME_BASE}/records?page=${page}&page_size=${pageSize}`)
 }
 
 /** 工人端取流地址（<video>/阅读器用；只认 cookie） */
@@ -150,13 +156,11 @@ export function workerMediaUrl(lessonId: string, variant: 'video' | 'file' | 'co
   return `${ME_BASE}/lessons/${lessonId}/media/${variant}`
 }
 
-/** 离开页面的最后一次心跳/结束：sendBeacon + fetch keepalive 双保险（探针退路） */
+/**
+ * 离开页面的最后一次心跳/结束：fetch keepalive 为主（与其它接口同源的绝对地址，
+ * 不依赖部署时 rewrite 指向哪里），sendBeacon 只作退路。
+ */
 export function beaconPost(url: string, body: Record<string, unknown>): boolean {
-  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-    const blob = new Blob([JSON.stringify(body)], { type: 'application/json' })
-    const ok = navigator.sendBeacon(url, blob)
-    if (ok) return true
-  }
   if (typeof fetch === 'function') {
     void fetch(url, {
       method: 'POST',
@@ -166,5 +170,29 @@ export function beaconPost(url: string, body: Record<string, unknown>): boolean 
       body: JSON.stringify(body),
     })
   }
+  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    const blob = new Blob([JSON.stringify(body)], { type: 'application/json' })
+    return navigator.sendBeacon(url, blob)
+  }
   return false
+}
+
+/** 离开补发的心跳／结束（离开页面时调；绝对地址不依赖部署 rewrite） */
+export function beaconHeartbeat(token: string, body: { position?: number; page?: number }): boolean {
+  return beaconPost(`${ME_BASE}/sessions/${token}/heartbeat`, body)
+}
+
+export function beaconEndSession(token: string): boolean {
+  return beaconPost(`${ME_BASE}/sessions/${token}/end`, {})
+}
+
+/** 探针「离开补发」：与正式补发同一条通道（fetch keepalive 为主，sendBeacon 退路） */
+export function beaconProbeEcho(body: Record<string, unknown>): boolean {
+  return beaconPost(`${ME_BASE}/probe/echo`, body)
+}
+
+/** 探针回读最近一条补发请求（后端进程内存，重启即清） */
+export async function fetchProbeLatest(): Promise<string | null> {
+  const view = await apiGet<{ latest: string | null }>(`${ME_BASE}/probe/latest`)
+  return view.latest ?? null
 }

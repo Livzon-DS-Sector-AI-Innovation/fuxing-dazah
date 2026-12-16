@@ -4,11 +4,12 @@
 
 export const MAX_NEXT_LENGTH = 256
 
-/** 站内相对路径校验：以 `/` 开头、不含 `//`（协议相对跳外站）、长度有上限。 */
+/** 站内相对路径校验：以 `/` 开头、不含 `//`（协议相对跳外站）、不含 `\`（浏览器会把 `/\evil.com` 当协议相对）、长度有上限。 */
 export function safeNextPath(raw: string | null | undefined): string | null {
   if (!raw) return null
   if (!raw.startsWith('/')) return null
   if (raw.includes('//')) return null
+  if (raw.includes('\\')) return null
   if (raw.length > MAX_NEXT_LENGTH) return null
   return raw
 }

@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy import insert as sa_insert
 from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import Insert
 
@@ -25,9 +26,10 @@ from app.core.time import APP_TZ, now
 from app.modules.hr import public_api as hr
 from app.modules.safety.constants import (
     ASSIGNMENT_COMPLETED,
-    ASSIGNMENT_IN_PROGRESS,
     ASSIGNMENT_NOT_STARTED,
+    ASSIGNMENT_OPEN_STATUSES,
     ASSIGNMENT_RECALLED,
+    ASSIGNMENT_SOURCE_MANUAL,
     CARD_LEARN_TASK,
     EVENT_ASSIGNMENT_RECALLED,
     EVENT_ASSIGNMENT_RESET,
@@ -62,7 +64,7 @@ logger = logging.getLogger(__name__)
 ENTITY_LEARN_ASSIGNMENT = "learn_assignment"
 ASSIGNMENT_MAINTENANCE_REASON = "在线学习指派"
 
-ACTIVE_ASSIGNMENT_STATUSES = (ASSIGNMENT_NOT_STARTED, ASSIGNMENT_IN_PROGRESS)
+ACTIVE_ASSIGNMENT_STATUSES = ASSIGNMENT_OPEN_STATUSES  # 未完成（与门槛/催办/唯一索引同口径）
 
 
 def learn_task_key(assignment_id: uuid.UUID, version: int) -> str:
@@ -201,11 +203,13 @@ async def assign_course(
     departments: list[str] | None = None,
     deadline_at: datetime | None = None,
     operator: Operator,
+    source: str = ASSIGNMENT_SOURCE_MANUAL,
 ) -> AssignOutcome:
     """批量指派：一门课＋若干工号／若干部门（取并集），返回建任务与跳过的结果。
 
     截止时间缺省按设置 ``learn.assign_deadline_days`` 天后；档案两列按 Q7 甲挂载；
-    留痕每批一条（实体 learn_assignment）。
+    留痕每批一条（实体 learn_assignment）。来源：手工指派 manual、按级次自动指派
+    by_level（L3-01，任务行上落来源）。
     """
     settings = await load_settings(db)
     effective_deadline = deadline_at or now() + timedelta(
@@ -252,12 +256,19 @@ async def assign_course(
             course_title=course.title,
             level_tag=course.level_tag,
             is_required=course.is_required,
+            source=source,
             archive_id=archive_id,
             archive_level=archive_level,
             deadline_at=effective_deadline,
         )
-        db.add(assignment)
-        await db.flush()
+        try:
+            # 未完成任务有部分唯一索引兜底（并发双击）：撞索引按「跳过」记账
+            async with db.begin_nested():
+                db.add(assignment)
+                await db.flush()
+        except IntegrityError:
+            outcome.skipped.append({"employee_no": employee_no, "reason": "已有未完成的任务"})
+            continue
         outcome.created.append(assignment)
         if identity.feishu_user_id is None:
             # 没有平台账号：任务建好、卡发不出（结果里标「触达失败」）
@@ -340,6 +351,9 @@ async def recall_assignment(
     old_status = assignment.status
     assignment.status = ASSIGNMENT_RECALLED
     await db.flush()
+    if assignment.archive_id is not None:
+        # L3-04：撤回置脏（中转表的「线上培训」列不再统计该任务）
+        await _touch_archive(db, assignment.archive_id, moment)
     refreshed = (
         await db.execute(
             select(LearnAssignment)
@@ -374,6 +388,19 @@ def _end_event_stmt(
         event_type=event_type,
         created_at=moment,
     )
+
+
+async def _touch_archive(db: AsyncSession, archive_id: uuid.UUID, moment: datetime) -> None:
+    """撤回/重置导致的中转表置脏（无条件——这两类是显式管理动作）。"""
+    from app.modules.safety.service.progress import touch_transit  # noqa: PLC0415
+
+    archive = (
+        await db.execute(
+            select(TrainingArchive).where(TrainingArchive.id == archive_id)
+        )
+    ).scalar_one_or_none()
+    if archive is not None:
+        touch_transit(archive, moment)
 
 
 async def reset_assignment(db: AsyncSession, assignment_id: uuid.UUID, *, operator: Operator) -> None:
@@ -417,6 +444,9 @@ async def reset_assignment(db: AsyncSession, assignment_id: uuid.UUID, *, operat
     assignment.started_at = None
     assignment.completed_at = None
     await db.flush()
+    if assignment.archive_id is not None:
+        # L3-04：重置置脏（进度清零后「线上培训」列要更新）
+        await _touch_archive(db, assignment.archive_id, moment)
     await record_change(
         db,
         archive_id=None,

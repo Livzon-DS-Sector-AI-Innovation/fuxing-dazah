@@ -115,6 +115,7 @@ def task_card_for(
     row: TrainingLevelProgress,
     *,
     notice: str | None = None,
+    learn_progress: str | None = None,
 ) -> dict[str, Any]:
     return task_card(
         level_status=row.level_status,
@@ -130,6 +131,7 @@ def task_card_for(
         actual_hours=row.actual_hours,
         scheduled_dates=_scheduled_dates_of(row),
         notice=notice,
+        learn_progress=learn_progress,
     )
 
 
@@ -293,10 +295,11 @@ def card_for_row(
     *,
     notice: str | None = None,
     acknowledged_at: datetime | None = None,
+    learn_progress: str | None = None,
 ) -> dict[str, Any]:
     """任务卡、上课通知卡、班组级确认卡：按这一级当下的状态生成（发卡与按钮点过之后共用）。"""
     if delivery.card_type == CARD_TASK:
-        return task_card_for(delivery, archive, row, notice=notice)
+        return task_card_for(delivery, archive, row, notice=notice, learn_progress=learn_progress)
     if delivery.card_type == CARD_TEAM_CONFIRM:
         return team_confirm_card_for(delivery, archive, row, notice=notice)
     return notice_card_for(
@@ -309,10 +312,14 @@ def build_card(
     archive: TrainingArchive | None,
     levels: list[TrainingLevelProgress],
     settings: SafetySettings,
+    *,
+    learn_progress: str | None = None,
 ) -> dict[str, Any]:
     """按出口行与档案当下的状态生成卡片；生成不了抛 FeishuError（不外呼，记一次失败）。
 
     学习任务卡（L2）与档案无关，archive 为 None；其余卡型没有档案发不了。
+    learn_progress 是任务卡上的「线上必修课」进度行：由调用方（异步）取好传入——
+    本函数保持纯映射，不连库；开关关着或该级没有必修课时调用方传 None。
     """
     if delivery.card_type == CARD_LEARN_TASK:
         return learn_task_card_for(delivery, settings)
@@ -326,7 +333,7 @@ def build_card(
             raise FeishuError(SEND_ACTION, None, f"档案没有「{delivery.level_code}」级的进度行")
         payload = delivery.payload or {}
         notice = str(payload.get("notice") or "") or None  # 催办重发的「已等待」行
-        return card_for_row(delivery, archive, row, notice=notice)
+        return card_for_row(delivery, archive, row, notice=notice, learn_progress=learn_progress)
     if delivery.card_type == CARD_EXAM_INVITE:
         return exam_invite_card_for(delivery, archive)
     if delivery.card_type == CARD_EXAM_RESULT:

@@ -1,7 +1,7 @@
 'use client'
 
 
-import { DatePicker, Drawer, Input, Modal, Select, Spin, Table, Tag, message } from 'antd'
+import { DatePicker, Drawer, Grid, Input, Modal, Select, Spin, Table, Tag, message } from 'antd'
 import { useEffect, useState } from 'react'
 import { apiGet } from '@/lib/http-client'
 import dayjs, { Dayjs } from 'dayjs'
@@ -101,6 +101,7 @@ export function AssignModal({
       okText="指派"
       okButtonProps={{ loading: submitting }}
       width={520}
+      style={{ maxWidth: 'calc(100vw - 24px)' }} // 手机上不横向溢出（L2 验收 P2-6）
       destroyOnHidden
     >
       {result === null ? (
@@ -183,6 +184,8 @@ export function AssignmentDrawer({
   onClose: () => void
 }) {
   const queryClient = useQueryClientSafe()
+  const screens = Grid.useBreakpoint()
+  const isMobile = !screens.md
   const [deadlineEdit, setDeadlineEdit] = useState<{ id: string; value: Dayjs | null } | null>(null)
   const listQuery = useAssignmentList(courseId, open, queryClient)
 
@@ -298,7 +301,8 @@ export function AssignmentDrawer({
   ]
 
   return (
-    <Drawer title="已指派" open={open} onClose={onClose} width={720}>
+    // 手机全屏（375px 不横向溢出，L2 验收 P2-6）；桌面保持 720
+    <Drawer title="已指派" open={open} onClose={onClose} width={isMobile ? '100%' : 720}>
       {listQuery.isLoading && <Spin style={{ display: 'block', margin: '40px auto' }} />}
       <Table
         size="small"

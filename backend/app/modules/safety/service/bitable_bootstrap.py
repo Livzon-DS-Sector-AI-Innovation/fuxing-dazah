@@ -89,6 +89,11 @@ TABLES: tuple[TableSpec, ...] = (
             _date("公司级完成日"),
             _date("部门级完成日"),
             _date("班组级完成日"),
+            # 线上培训（L3-04）：每级一个文本列，位置跟在「完成日」那组列后面；
+            # bootstrap 对已有的表只补缺字段（幂等，重复执行不重复建）
+            _text("公司级线上培训"),
+            _text("部门级线上培训"),
+            _text("班组级线上培训"),
             FieldSpec("公司级受教育人签字", 17, ui_type="Signature"),
             FieldSpec("公司级教育人签字", 17, ui_type="Signature"),
             FieldSpec("部门级受教育人签字", 17, ui_type="Signature"),

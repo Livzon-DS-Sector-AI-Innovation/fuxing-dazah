@@ -26,6 +26,7 @@ from app.core.time import APP_TZ
 from app.modules.hr import public_api as hr
 from app.modules.safety import repository
 from app.modules.safety.constants import (
+    LESSON_DOC,
     LEVEL_NAMES,
     SIGN_CAPTURED,
     SIGN_LEVEL_WORK_CERT,
@@ -40,6 +41,7 @@ from app.modules.safety.models import (
     TrainingArchive,
     TrainingLevelProgress,
 )
+from app.modules.safety.service import learn_archive_records
 from app.modules.safety.service.progress import content_items
 
 logger = logging.getLogger(__name__)
@@ -73,8 +75,23 @@ class SignatureExhibit:
 
 
 @dataclass(slots=True)
+class OnlineExhibitEntry:
+    """一个线上学习条目的导出素材（L3-05；日期已是 APP_TZ 自然日文本）。"""
+
+    date: str
+    course_title: str
+    lesson_title: str
+    type_label: str  # 视频 / 教材
+    minutes: int
+    completed: bool
+
+
+@dataclass(slots=True)
 class LevelExhibit:
-    """一级的导出素材：培训与签字字段全部取自平台库。"""
+    """一级的导出素材：培训与签字字段全部取自平台库。
+
+    online_entries 非空时出勤页加「线上培训明细」块；为空时导出与 L3 之前逐字节一致。
+    """
 
     level: Level
     status: str = ""
@@ -84,6 +101,8 @@ class LevelExhibit:
     trainer: str = ""
     completed_date: str = ""
     exam_result: str = ""
+    online_entries: list[OnlineExhibitEntry] = field(default_factory=list)
+    online_total_seconds: float = 0.0
     educatee: SignatureExhibit = field(default_factory=SignatureExhibit)
     educator: SignatureExhibit = field(default_factory=SignatureExhibit)
 
@@ -127,10 +146,12 @@ async def collect_export_input(
     summaries = await repository.latest_exam_summaries(db, archive.id)
     personal = await hr.get_employee_personal_info(db, [archive.employee_number])
     by_point = {(r.level_code, r.sign_role): r for r in sign_records}
+    online_by_level = await learn_archive_records.online_entries_by_level(db, archive)
     exhibits: list[LevelExhibit] = []
     for level in Level:
         row = next((item for item in levels if item.level_code == level.value), None)
         summary = summaries.get(level.value, "")
+        online_entries = online_by_level.get(level.value, [])
         exhibit = LevelExhibit(
             level=level,
             status=row.level_status if row is not None else "",
@@ -140,6 +161,18 @@ async def collect_export_input(
             trainer=_trainer_of(archive, row),
             completed_date=_date_text(row.level_completed_date if row is not None else None),
             exam_result=summary,
+            online_entries=[
+                OnlineExhibitEntry(
+                    date=entry.date.isoformat(),
+                    course_title=entry.course_title,
+                    lesson_title=entry.lesson_title,
+                    type_label="教材" if entry.record_type == LESSON_DOC else "视频",
+                    minutes=int(entry.studied_seconds / 60 + 0.5) if entry.studied_seconds > 0 else 0,
+                    completed=entry.course_completed,
+                )
+                for entry in online_entries
+            ],
+            online_total_seconds=sum(entry.studied_seconds for entry in online_entries),
             educatee=_signature_exhibit(by_point.get((level.value, SIGN_ROLE_EDUCATEE))),
             educator=_signature_exhibit(by_point.get((level.value, SIGN_ROLE_EDUCATOR))),
         )
@@ -423,6 +456,48 @@ def _attendance_page(pdf: _ArchivePDF, data: ExportInput, exhibit: LevelExhibit)
         pdf.ln(4)  # 签字格与考核情况行之间留出和其它行一样的间距（验收 P3-10）
         pdf.set_font("NotoSans", "", 10)
         pdf.cell(0, 7, f"考核情况：{exhibit.exam_result}", border=1, new_x="LMARGIN", new_y="NEXT")
+    _online_detail_block(pdf, exhibit)
+
+
+def _online_detail_block(pdf: _ArchivePDF, exhibit: LevelExhibit) -> None:
+    """出勤页的「线上培训明细」块（L3-05）：只在有线上条目时出现。
+
+    放不下另起一页紧接着出勤页；不挤签字格（签字格画完才画这块）。行多到
+    跨页时逐行检查页脚区（A4 高 297，页脚占 279 起），换页后重复表头。
+    """
+    if not exhibit.online_entries:
+        return
+
+    def _header() -> None:
+        pdf.set_font("NotoSans", "", 9)
+        pdf.cell(22, 6, "日期", border=1)
+        pdf.cell(58, 6, "课程", border=1)
+        pdf.cell(58, 6, "小节", border=1)
+        pdf.cell(14, 6, "类型", border=1)
+        pdf.cell(24, 6, "时长(分钟)", border=1)
+        pdf.cell(26, 6, "完成", border=1, new_x="LMARGIN", new_y="NEXT")
+
+    if pdf.get_y() + 7 + 6 + 4 > 270:  # 至少放下小节标题＋表头一行才在本页开始
+        pdf.add_page()
+    pdf.ln(4)
+    _section(pdf, "线上培训明细")
+    _header()
+    for entry in exhibit.online_entries:
+        if pdf.get_y() > 270:  # 页脚区前换页（换页后重复表头）
+            pdf.add_page()
+            _header()
+        pdf.cell(22, 6, entry.date, border=1)
+        pdf.cell(58, 6, entry.course_title[:18], border=1)
+        pdf.cell(58, 6, entry.lesson_title[:18], border=1)
+        pdf.cell(14, 6, entry.type_label, border=1)
+        pdf.cell(24, 6, str(entry.minutes), border=1)
+        pdf.cell(26, 6, "已完成" if entry.completed else "未完成", border=1, new_x="LMARGIN", new_y="NEXT")
+    if pdf.get_y() > 270:
+        pdf.add_page()
+        _header()
+    total_minutes = int(exhibit.online_total_seconds / 60 + 0.5) if exhibit.online_total_seconds > 0 else 0
+    pdf.set_font("NotoSans", "", 9)
+    pdf.cell(0, 6, f"累计：{total_minutes} 分钟", border=1, new_x="LMARGIN", new_y="NEXT")
 
 
 def _work_cert_page(pdf: _ArchivePDF, data: ExportInput) -> None:

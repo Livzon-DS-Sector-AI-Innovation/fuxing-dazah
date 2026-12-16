@@ -34,6 +34,7 @@ from app.modules.safety.models import (
     TrainingArchive,
     TrainingLevelProgress,
 )
+from app.modules.safety.service import learn_archive_records, learn_gate
 from app.modules.safety.service.config import SafetySettings, load_settings
 from app.modules.safety.service.progress import todo_hint, trainer_name
 
@@ -121,13 +122,19 @@ def person_fields(
     for_update: bool = False,
     sign_records: list[SignRecord] | None = None,
     exam_summaries: dict[str, str] | None = None,
+    online_texts: dict[str, str] | None = None,
+    learn_pending_titles: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """人员档案表一行的字段值（一人一行），与档案、三级进度一致。
 
     考核结果来自最新一场考试（exam_summaries），没考过为空；学时/完成日/培训师
     按级各一列；「培训日」列存选中的天集合（JSON 文本）。
+    online_texts 是各级「线上培训」列的文案（L3-04，调用方批量取好传入；
+    没有线上课的级写空串）。
+    learn_pending_titles 是各级未完成必修课名（推卷门槛开着时传，影响「待办提示」）。
     """
     summaries = exam_summaries or {}
+    online = online_texts or {}
     by_code = {row.level_code: row for row in levels}
     status = {row.level_code: row.level_status for row in levels}
     fields: dict[str, Any] = {
@@ -138,7 +145,9 @@ def person_fields(
         "入职日期": _timestamp(archive.hire_date),
         "当前级次": _level_name(archive.current_level),
         "总状态": archive.overall_status,
-        "待办提示": todo_hint(archive, levels, sign_records=sign_records),
+        "待办提示": todo_hint(
+            archive, levels, sign_records=sign_records, learn_pending_titles=learn_pending_titles
+        ),
     }
     for code, label in _LEVEL_LABELS.items():
         row = by_code.get(code)
@@ -154,6 +163,7 @@ def person_fields(
             fields[f"{label}学时"] = None
             fields[f"{label}完成日"] = None
         fields[f"{label}考核"] = summary
+        fields[f"{label}线上培训"] = online.get(code) or ""
     return write_fields(fields, for_update=for_update)
 
 
@@ -226,6 +236,14 @@ async def _sync_batch(
         sign_records = await repository.load_sign_records_map(db, [row.id for row in archives])
         # 同步开始时读到的「待更新时间」：收尾时它还是这个值才算同步完
         marks = {row.id: row.transit_dirty_at for row in archives}
+        # L3-04「线上培训」列与 L3-07 待办提示：批内一次取齐（线上内容每天最多同步一次，
+        # 不追求实时——学习侧按天置脏；settings 由调用方传入，批内不重读）
+        online_texts = await learn_archive_records.online_texts_by_archives(db, archives)
+        learn_titles = (
+            await learn_gate.pending_titles_by_archive_level(db, batch_ids)
+            if settings.learn_gate_required
+            else {}
+        )
     app_token = settings.bitable_app_token
     person_table = settings.bitable_table_ids["person"]
 
@@ -241,6 +259,8 @@ async def _sync_batch(
                     levels.get(row.id, []),
                     sign_records=sign_records.get(row.id),
                     exam_summaries=exam_summaries.get(row.id),
+                    online_texts=online_texts.get(row.id),
+                    learn_pending_titles=learn_titles.get(row.id),
                 )
                 for row in missing
             ],
@@ -261,6 +281,8 @@ async def _sync_batch(
                 for_update=True,
                 sign_records=sign_records.get(row.id),
                 exam_summaries=exam_summaries.get(row.id),
+                online_texts=online_texts.get(row.id),
+                learn_pending_titles=learn_titles.get(row.id),
             ),
         }
         for row in changed

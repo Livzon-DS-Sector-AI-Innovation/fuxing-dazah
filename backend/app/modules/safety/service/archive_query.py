@@ -30,16 +30,22 @@ async def list_archives(
     department: str | None = None,
     level: str | None = None,
     keyword: str | None = None,
+    required_pending: bool = False,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[ArchiveOut], int]:
-    """按总状态／部门／当前级次／关键字分页查档案，返回 (本页, 总数)。"""
+    """按总状态／部门／当前级次／关键字分页查档案，返回 (本页, 总数)。
+
+    required_pending=True 只留「有未完成必修线上任务」的档案（L3-03 列表筛选，
+    与推卷门槛/催办同一口径）。
+    """
     rows, total = await repository.list_archives(
         db,
         status=status,
         department=department,
         level=level,
         keyword=keyword,
+        required_pending=required_pending,
         offset=(page - 1) * page_size,
         limit=page_size,
     )

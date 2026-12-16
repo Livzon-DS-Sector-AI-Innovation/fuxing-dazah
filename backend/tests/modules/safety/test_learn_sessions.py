@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.safety.constants import (
@@ -164,20 +164,21 @@ def test_video_tick_table() -> None:
 
 
 def test_doc_tick_table() -> None:
-    # 停在同一页：每页 180 秒封顶
-    first = learn_timing.doc_tick(page=1, last_page=1, page_recorded=0, elapsed_seconds=60,
+    # 停在同一页：每页 180 秒封顶（基数由调用方按小节版本＋页码累计，翻页/重开不清零）
+    first = learn_timing.doc_tick(page_recorded=0, elapsed_seconds=60,
                                   wall_total=60, recorded_total=0, daily_remaining=36000)
-    assert (first.recorded_seconds, first.page_changed) == (60.0, False)
-    third = learn_timing.doc_tick(page=1, last_page=1, page_recorded=170, elapsed_seconds=60,
+    assert (first.recorded_seconds, first.new_page_recorded) == (60.0, 60.0)
+    third = learn_timing.doc_tick(page_recorded=170, elapsed_seconds=60,
                                   wall_total=230, recorded_total=170, daily_remaining=36000)
     assert third.recorded_seconds == 10.0  # 180 - 170
-    fourth = learn_timing.doc_tick(page=1, last_page=1, page_recorded=180, elapsed_seconds=60,
+    assert third.new_page_recorded == 180.0
+    fourth = learn_timing.doc_tick(page_recorded=180, elapsed_seconds=60,
                                    wall_total=290, recorded_total=180, daily_remaining=36000)
     assert fourth.recorded_seconds == 0.0  # 这页记满了
-    # 翻页：计数清零
-    turned = learn_timing.doc_tick(page=2, last_page=1, page_recorded=180, elapsed_seconds=30,
-                                   wall_total=290, recorded_total=180, daily_remaining=36000)
-    assert (turned.recorded_seconds, turned.page_changed) == (30.0, True)
+    # 回到上一页：基数还在（map 里带回该页的累计值），接着封顶，不重新计
+    revisit = learn_timing.doc_tick(page_recorded=175.0, elapsed_seconds=30,
+                                    wall_total=350, recorded_total=250, daily_remaining=36000)
+    assert (revisit.recorded_seconds, revisit.new_page_recorded) == (5.0, 180.0)
 
 
 def test_challenge_threshold_random_window() -> None:
@@ -761,3 +762,160 @@ async def test_worker_flow_over_api(
     )
     assert res.status_code == 403
 
+
+
+# ── 第零节整改回归（L2 验收 P1-4 / P2-1 / P2-2 / P2-3）──
+
+
+async def test_finish_reading_recalled_assignment_409(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """已撤回的任务不能被工人翻成「已完成」（P1-4）。"""
+    course, lessons = await _course_with_lessons(db_session, video_count=0, doc_count=1)
+    assignment = await _assign(db_session, course)
+    doc_lesson = lessons[0]
+    view = await _start(db_session, assignment, doc_lesson)
+    settings = await load_settings(db_session)
+    moment = START
+    for page_no in (1, 2, 3):
+        moment = _tick(moment, 15)
+        await learn_sessions.heartbeat(
+            db_session, employee_no=assignment.employee_no, token=view["session_token"],
+            position=None, page=page_no, settings=settings, moment=moment,
+        )
+        await db_session.flush()
+
+    await learn_assignments.recall_assignment(
+        db_session, assignment.id, operator=Operator.system()
+    )
+    with pytest.raises(Exception) as exc_info:
+        await learn_sessions.finish_reading(
+            db_session, employee_no=assignment.employee_no,
+            assignment_id=assignment.id, lesson_id=doc_lesson.id,
+        )
+    assert "撤回" in str(exc_info.value)
+    refreshed = await learn_assignments.get_assignment(db_session, assignment.id)
+    assert refreshed is not None and refreshed.status == "recalled"
+
+
+async def test_decimal_positions_do_not_lose_seconds(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """位置每拍推进 15.4 秒：39 拍记 600.6 秒——每拍各取整只会记 585（P2-1）。"""
+    await upsert_raw_settings(db_session, {"learn.challenge_interval_minutes": "60"})
+    course, lessons = await _course_with_lessons(db_session, video_count=1, duration=1200.0)
+    assignment = await _assign(db_session, course)
+    view = await _start(db_session, assignment, lessons[0])
+    settings = await load_settings(db_session)
+
+    moment = START
+    position = 0.0
+    for _ in range(39):
+        moment = _tick(moment, 15.4)
+        position += 15.4
+        outcome = await learn_sessions.heartbeat(
+            db_session, employee_no=assignment.employee_no, token=view["session_token"],
+            position=position, page=None, settings=settings, moment=moment,
+        )
+        assert outcome.status_code == 200
+        await db_session.flush()
+
+    row = (
+        await db_session.execute(
+            select(LearnSession).where(LearnSession.session_token == view["session_token"])
+        )
+    ).scalar_one()
+    assert abs(row.recorded_seconds - 600.6) < 0.01
+    progress = (
+        await db_session.execute(select(LearnLessonProgress).where(
+            LearnLessonProgress.assignment_id == assignment.id,
+            LearnLessonProgress.lesson_id == lessons[0].id,
+        ))
+    ).scalar_one()
+    assert abs(progress.studied_seconds - 600.6) < 0.01
+    study_total = (
+        await db_session.execute(
+            select(func.sum(LearnStudyRecord.recorded_seconds)).where(
+                LearnStudyRecord.assignment_id == assignment.id
+            )
+        )
+    ).scalar_one()
+    assert abs(float(study_total) - 600.6) < 0.01  # 三处口径一致
+
+
+async def test_daily_cap_reports_reason_and_no_abnormal(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """单日上限打满：本拍没记入要带原因（daily_cap），不判跳看（P2-2）。"""
+    await upsert_raw_settings(db_session, {"learn.daily_hour_cap": "1"})  # 3600 秒
+    course, lessons = await _course_with_lessons(db_session, video_count=1, duration=72000.0)
+    assignment = await _assign(db_session, course)
+    view = await _start(db_session, assignment, lessons[0])
+    settings = await load_settings(db_session)
+    session_row = (
+        await db_session.execute(
+            select(LearnSession).where(LearnSession.session_token == view["session_token"])
+        )
+    ).scalar_one()
+    session_row.challenge_threshold_seconds = None
+    await db_session.flush()
+
+    moment = START
+    position = 0.0
+    capped_outcome = None
+    for _ in range(260):  # 65 分钟，超过 1 小时上限：第 241 拍起没得记
+        moment = _tick(moment, 15)
+        position += 15
+        outcome = await learn_sessions.heartbeat(
+            db_session, employee_no=assignment.employee_no, token=view["session_token"],
+            position=position, page=None, settings=settings, moment=moment,
+        )
+        await db_session.flush()
+        if outcome.not_recorded_reason is not None:
+            capped_outcome = outcome
+            break
+    assert capped_outcome is not None
+    assert capped_outcome.not_recorded_reason == "daily_cap"
+    assert capped_outcome.recorded_seconds == 0.0
+    assert capped_outcome.abnormal is False  # 打满上限的第一拍不被当成跳看（前端据此暂停并明说原因）
+    row = (
+        await db_session.execute(
+            select(LearnSession).where(LearnSession.session_token == view["session_token"])
+        )
+    ).scalar_one()
+    assert row.recorded_seconds <= 3600.0  # 上限 1 小时，只多记到打满那一拍为止
+
+
+async def test_doc_page_flip_persists_page_budget(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """第 1、2 页来回翻：每页基数放在进度行持续累计，总记入 ≤ 2×180（P2-3）。"""
+    await upsert_raw_settings(db_session, {"learn.challenge_interval_minutes": "60"})
+    course, lessons = await _course_with_lessons(db_session, video_count=0, doc_count=1)
+    assignment = await _assign(db_session, course)
+    doc_lesson = lessons[0]
+    view = await _start(db_session, assignment, doc_lesson)
+    settings = await load_settings(db_session)
+
+    moment = START
+    for index in range(60):  # 60 拍 × 15 秒；页 1/2 各停 30 拍（各 450 秒需求）
+        moment = _tick(moment, 15)
+        await learn_sessions.heartbeat(
+            db_session, employee_no=assignment.employee_no, token=view["session_token"],
+            position=None, page=1 if index % 2 == 0 else 2, settings=settings, moment=moment,
+        )
+        await db_session.flush()
+
+    row = (
+        await db_session.execute(
+            select(LearnSession).where(LearnSession.session_token == view["session_token"])
+        )
+    ).scalar_one()
+    assert row.recorded_seconds <= 360.0  # 每页 180 封顶；旧实现翻页清零会记满 900
+    progress = (
+        await db_session.execute(select(LearnLessonProgress).where(
+            LearnLessonProgress.assignment_id == assignment.id,
+            LearnLessonProgress.lesson_id == doc_lesson.id,
+        ))
+    ).scalar_one()
+    assert (progress.doc_page_seconds_map or {}).get("1", 0.0) <= 180.0

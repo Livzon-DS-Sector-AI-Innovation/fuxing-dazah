@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import now
 from app.modules.hr.public_api import normalize_department
+from app.modules.safety import constants as safety_constants
 from app.modules.safety.constants import (
     DELIVERY_PENDING,
     DELIVERY_SENDING,
@@ -56,6 +57,7 @@ from app.modules.safety.models import (
     DeptSafetyOfficer,
     ExamSession,
     FollowupLog,
+    LearnAssignment,
     ModuleSetting,
     SignatureReturn,
     SignRecord,
@@ -287,11 +289,26 @@ async def list_archives(
     department: str | None = None,
     level: str | None = None,
     keyword: str | None = None,
+    required_pending: bool = False,
     offset: int = 0,
     limit: int = 20,
 ) -> tuple[list[TrainingArchive], int]:
-    """分页查档案：按总状态、部门、当前级次、关键字（编号/工号/姓名）筛选。"""
+    """分页查档案：按总状态、部门、当前级次、关键字（编号/工号/姓名）筛选。
+
+    required_pending=True 只留「有未完成必修线上任务」的档案（L3-03 列表筛选；
+    与推卷门槛/催办同一口径：未删除、未撤回、not_started/in_progress）。
+    """
     conditions: list[ColumnElement[bool]] = [TrainingArchive.is_deleted.is_(False)]
+    if required_pending:
+        pending = (
+            select(LearnAssignment.id).where(
+                LearnAssignment.archive_id == TrainingArchive.id,
+                LearnAssignment.is_required.is_(True),
+                LearnAssignment.is_deleted.is_(False),
+                LearnAssignment.status.in_(safety_constants.ASSIGNMENT_OPEN_STATUSES),
+            )
+        ).exists()
+        conditions.append(pending)
     if status:
         conditions.append(TrainingArchive.overall_status == status)
     if department:

@@ -13,15 +13,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.modules.safety import repository
 from app.modules.safety.constants import (
     AUDIENCE_DEPT_TRAINER,
+    AUDIENCE_EMPLOYEE,
     AUDIENCE_SAFETY_OFFICE,
     CARD_CORRECTION,
     CARD_EXAM_INVITE,
@@ -38,6 +40,7 @@ from app.modules.safety.constants import (
     TIME_FLOOR as _TIME_FLOOR,
 )
 from app.modules.safety.models import FollowupLog, TrainingArchive
+from app.modules.safety.service import learn_gate
 from app.modules.safety.service.change_log import (
     ENTITY_ARCHIVE,
     Operator,
@@ -48,6 +51,7 @@ from app.modules.safety.service.correction_cards import office_recipient
 from app.modules.safety.service.followup_detect import (
     SITUATION_COMPLETE_NOT_CONFIRMED,
     SITUATION_EXAM_NOT_TAKEN,
+    SITUATION_LEARN_REQUIRED_PENDING,
     SITUATION_NO_EXAM,
     SITUATION_SIGN_PENDING,
     SITUATION_TASK_NOT_SCHEDULED,
@@ -55,6 +59,7 @@ from app.modules.safety.service.followup_detect import (
     SITUATION_UNREACHED,
     SITUATION_WORK_CERT_PENDING,
     FollowupCase,
+    PendingLearnTask,
     first_stuck_case,
     score_fetch_error_case,
     wait_text,
@@ -132,6 +137,10 @@ async def _run_round(
         archives = await repository.list_archives_for_followup(
             db, departments=settings.gray_departments, statuses=statuses, limit=MAX_FOLLOWUP_ARCHIVES
         )
+        # 线上必修课的未完成情况：整轮批量取一次（L3-06，别逐档案查）
+        learn_pending_by_archive = await learn_gate.batch_pending_tasks(
+            db, [row.id for row in archives]
+        )
         push_enabled = settings.push_enabled
         global_case = score_fetch_error_case(settings, moment)
     # 取分异常的全局提醒也是卡：同样受推送开关约束（关着不催）
@@ -152,7 +161,20 @@ async def _run_round(
                 signs = await repository.list_sign_records(db, archive.id)
                 round_settings = await load_settings(db)
             case = first_stuck_case(
-                stored, levels, deliveries, sessions, signs, round_settings, clock()
+                stored,
+                levels,
+                deliveries,
+                sessions,
+                signs,
+                round_settings,
+                clock(),
+                learn_pending={
+                    level: [
+                        PendingLearnTask(course_title=task.course_title, created_at=task.created_at)
+                        for task in tasks
+                    ]
+                    for level, tasks in learn_pending_by_archive.get(stored.id, {}).items()
+                },
             )
             if case is None:
                 continue
@@ -209,9 +231,12 @@ async def _mark_stalled(
 def situation_key(
     case: FollowupCase, *, level_code: str | None = None, sign_role: str | None = None
 ) -> str:
-    """留痕与去重的情形键：签字类按点细分（每个点各自的间隔与留痕）。"""
+    """留痕与去重的情形键：签字类按点细分（每个点各自的间隔与留痕）；
+    线上必修课按级细分（同一档案两级先后卡住时，各自的间隔互不压住）。"""
     if case.situation == SITUATION_SIGN_PENDING and level_code and sign_role:
         return f"{case.situation}:{level_code}:{sign_role}"
+    if case.situation == SITUATION_LEARN_REQUIRED_PENDING and case.level_code:
+        return f"{case.situation}:{case.level_code}"
     return case.situation
 
 
@@ -263,6 +288,21 @@ async def remind_case(
             audience=AUDIENCE_DEPT_TRAINER,
             recipient_user_id=archive.department_trainer_feishu_user_id,
             recipient_name=archive.department_trainer_name,
+        )
+    if case.situation == SITUATION_LEARN_REQUIRED_PENDING:
+        # L3-06：线上必修课催办发给员工本人（Q5 甲），带「我的学习」入口说明；
+        # 走通知卡分支而不是重发——不能把学习任务卡误当被重发的卡
+        return await _send_notice(
+            session_factory,
+            archive,
+            case,
+            moment,
+            audience=AUDIENCE_EMPLOYEE,
+            recipient_user_id=archive.feishu_user_id,
+            recipient_name=archive.name,
+            extra_lines=[
+                f"在手机飞书打开「我的学习」继续：{get_settings().FRONTEND_URL}/learn",
+            ],
         )
     if case.situation == SITUATION_NO_EXAM:
         async with session_factory() as db:
@@ -513,8 +553,10 @@ async def _send_notice(
     audience: str,
     recipient_user_id: str | None,
     recipient_name: str | None,
+    extra_lines: Sequence[str] = (),
 ) -> int:
-    """挂档案的通知卡：触达失败→部门级培训师；一直不考→安环科（收件人已先解析）。"""
+    """挂档案的通知卡：触达失败→部门级培训师；一直不考→安环科（收件人已先解析）；
+    线上必修课→员工本人（L3-06，extra_lines 带学习入口说明）。"""
     wait = wait_text(case.since, moment, case.situation)
     async with session_factory() as db:
         occurrence = (
@@ -527,6 +569,7 @@ async def _send_notice(
                 f"{archive.name}（{archive.archive_no} · {archive.department}）",
                 f"{wait}：{case.who}。",
                 case.action + "。",
+                *extra_lines,
             ],
             "recipient": recipient_user_id or "",
         }

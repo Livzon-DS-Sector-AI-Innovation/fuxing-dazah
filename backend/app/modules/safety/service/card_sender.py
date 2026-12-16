@@ -49,6 +49,7 @@ from app.modules.safety.constants import (
 from app.modules.safety.feishu.card_client import CardClient, open_card_client
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.models import CardDelivery, TrainingArchive
+from app.modules.safety.service import learn_gate
 from app.modules.safety.service.card_builder import build_card, resolve_recipient
 from app.modules.safety.service.config import SafetySettings, load_settings
 from app.modules.safety.service.outbox import enqueue_card, welcome_key
@@ -146,9 +147,16 @@ class CardSender:
             due = await repository.list_card_deliveries_due(
                 db, due_before=self._clock(), limit=MAX_SENDS_PER_ROUND
             )
+            # 任务卡上的「线上必修课」进度行：一轮按档案批量取（L3-07）
+            progress_lines: dict[UUID, dict[str, str]] = {}
+            if settings.learn_gate_required:
+                progress_lines = await learn_gate.card_progress_lines_for_archives(
+                    db,
+                    [delivery.archive_id for delivery in due if delivery.archive_id is not None],
+                )
         for delivery in due:
             try:
-                await self._send_one(cards, delivery.id, settings, stats)
+                await self._send_one(cards, delivery.id, settings, stats, progress_lines)
             except Exception:  # noqa: BLE001 — 一张卡记账出错不能拖垮本轮
                 logger.exception("safety 发卡记账出错：delivery_id=%s", delivery.id)
         return stats
@@ -156,7 +164,12 @@ class CardSender:
     # ── 发一张 ──
 
     async def _send_one(
-        self, cards: CardClient, delivery_id: UUID, settings: SafetySettings, stats: SendStats
+        self,
+        cards: CardClient,
+        delivery_id: UUID,
+        settings: SafetySettings,
+        stats: SendStats,
+        progress_lines: dict[UUID, dict[str, str]] | None = None,
     ) -> None:
         moment = self._clock()
         recipient: str | None
@@ -174,7 +187,17 @@ class CardSender:
                 return
             try:
                 if delivery.card_type == CARD_LEARN_TASK:
-                    # 与档案无关的卡（L2）：收件人在指派时就定好，不查灰度名单、无静默时段
+                    # 学习任务卡（L2）：收件人在指派时就定好。Q6 甲：与其它卡一致——
+                    # 守静默时段；挂了档案的还要守灰度名单（建档即发卡，深夜不扰人）
+                    if archive is not None and archive.department not in settings.gray_departments:
+                        stats.deferred += 1  # 部门已移出灰度名单：继续排队
+                        return
+                    until = quiet_deadline(settings.quiet_start, settings.quiet_end, moment)
+                    if until is not None:
+                        delivery.next_attempt_at = until
+                        await db.commit()
+                        stats.deferred += 1
+                        return
                     card = build_card(delivery, None, [], settings)
                     recipient = delivery.recipient_feishu_user_id or None
                 else:
@@ -199,6 +222,10 @@ class CardSender:
                         archive,
                         await repository.list_level_progress(db, archive.id),
                         settings,
+                        learn_progress=(
+                            (progress_lines or {}).get(archive.id, {}).get(delivery.level_code or "")
+                            or None
+                        ),
                     )
             except FeishuError as exc:
                 # 生成不了这张卡（受众、类型、级次进度不对）：不外呼，按一次失败记账

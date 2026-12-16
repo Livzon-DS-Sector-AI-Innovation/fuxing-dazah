@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -113,10 +113,14 @@ def todo_hint(
     levels: Sequence[TrainingLevelProgress],
     *,
     sign_records: Sequence[SignRecord] | None = None,
+    learn_pending_titles: Mapping[str, Sequence[str]] | None = None,
 ) -> str | None:
     """中转表的「待办提示」：第一件没做完的事等谁做什么。只写文案，不主动提醒。
 
     签字段的文案按本级两个签字点的取证状态区分：等两个人／等员工／等培训师。
+    learn_pending_titles 是各级的未完成必修线上课名（推卷门槛开着时由调用方传入，
+    L3-07）——该级培训中且没学完时，第一件事是员工学完线上必修课（它挡着「培训
+    完成」）。
     """
     by_code = {row.level_code: row for row in levels}
     for level in LEVEL_ORDER:
@@ -135,6 +139,12 @@ def todo_hint(
         if row.level_status == LEVEL_PENDING_SCHEDULE:
             return f"等{who}约课"
         if row.level_status == LEVEL_TRAINING:
+            pending_titles = list((learn_pending_titles or {}).get(level.value) or [])
+            if pending_titles:
+                shown = pending_titles[:3]
+                rest = len(pending_titles) - len(shown)
+                text = "、".join(shown) + (f" 等 {rest} 门" if rest > 0 else "")
+                return f"等{archive.name}学完线上必修课（{text}）"
             return f"等{who}确认培训完成"
         if row.level_status == LEVEL_PENDING_EXAM:
             return f"等{name}考试邀请送达"

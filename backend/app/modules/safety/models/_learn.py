@@ -15,6 +15,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Date,
@@ -217,6 +218,17 @@ class LearnAssignment(BaseModel):
         Index("ix_safety_learn_assignments_employee_no", "employee_no"),
         Index("ix_safety_learn_assignments_course_id", "course_id"),
         Index("ix_safety_learn_assignments_status", "status"),
+        # L3 的档案汇总/门槛/催办/进度全部按 archive_id 取数
+        Index("ix_safety_learn_assignments_archive_id", "archive_id"),
+        # 同人同课同时至多一个「未完成」任务（并发双击也建不出第二条；
+        # 已完成/已撤回的不占——新一轮指派、撤回后再指派都允许）
+        Index(
+            "uq_safety_learn_assignments_open",
+            "employee_no",
+            "course_id",
+            unique=True,
+            postgresql_where=text("is_deleted = false AND status IN ('not_started', 'in_progress')"),
+        ),
         {"schema": "safety"},
     )
 
@@ -305,8 +317,9 @@ class LearnLessonProgress(BaseModel):
     lesson_version: Mapped[int] = mapped_column(
         Integer, nullable=False, comment="小节版本（进度按版本判定，版本对不上＝没学过）"
     )
-    studied_seconds: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default="0", comment="已记入秒数（随心跳累加）"
+    studied_seconds: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0, server_default="0",
+        comment="已记入秒数（随心跳累加，浮点——每拍不取整，展示层再取整）",
     )
     video_boundary_seconds: Mapped[float | None] = mapped_column(
         Float, nullable=True, comment="视频已看分界线（秒；回看不重复计）"
@@ -316,6 +329,11 @@ class LearnLessonProgress(BaseModel):
     )
     doc_max_page: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="教材读到过的最远页（学完判定用）"
+    )
+    doc_page_seconds_map: Mapped[dict[str, float] | None] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="每页已累计秒数 {页码: 秒}（每页 180 秒上限的基数；按小节版本累计，翻页/重开不清零）",
     )
     completed: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false", comment="是否学完"
@@ -367,8 +385,9 @@ class LearnSession(BaseModel):
     last_heartbeat_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="最近一次心跳（2 分钟无心跳按已结束处理）"
     )
-    recorded_seconds: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default="0", comment="本次会话累计记入秒数"
+    recorded_seconds: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0, server_default="0",
+        comment="本次会话累计记入秒数（浮点——每拍不取整，展示层再取整）",
     )
     wall_seconds: Mapped[float] = mapped_column(
         Float, nullable=False, default=0, server_default="0", comment="活跃墙钟累计（会话累计≤墙钟×1.05）"
@@ -382,7 +401,7 @@ class LearnSession(BaseModel):
         nullable=False,
         default=0,
         server_default="0",
-        comment="当前页已累计的记入秒数（翻页清零；每页 180 秒上限用）",
+        comment="（已不用）每页 180 秒上限改为「小节总上限＝页数×180」后不再维护",
     )
     status: Mapped[str] = mapped_column(
         String(24),
@@ -497,6 +516,7 @@ class LearnStudyRecord(BaseModel):
         String(8), nullable=False, default=LESSON_VIDEO, server_default=LESSON_VIDEO,
         comment="类型（video/doc）",
     )
-    recorded_seconds: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default="0", comment="当日该小节累计记入秒数"
+    recorded_seconds: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0, server_default="0",
+        comment="当日该小节累计记入秒数（浮点——每拍不取整，展示层再取整）",
     )

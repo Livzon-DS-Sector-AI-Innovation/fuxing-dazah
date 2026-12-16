@@ -31,7 +31,7 @@ from app.modules.safety.models import (
     LearnLessonProgress,
     LearnStudyRecord,
 )
-from app.modules.safety.service import learn_sessions, learn_stream
+from app.modules.safety.service import learn_assignments, learn_sessions, learn_stream
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_user
 
@@ -61,7 +61,9 @@ class HeartbeatIn(BaseModel):
     page: int | None = Field(default=None, ge=1)
 
 
-def _worker_assignment_out(assignment: LearnAssignment, studied: int) -> dict[str, Any]:
+def _worker_assignment_out(
+    assignment: LearnAssignment, studied: int, last_lesson_position: int = 0
+) -> dict[str, Any]:
     return {
         "id": str(assignment.id),
         "course_id": str(assignment.course_id),
@@ -72,7 +74,36 @@ def _worker_assignment_out(assignment: LearnAssignment, studied: int) -> dict[st
         "deadline_at": assignment.deadline_at.isoformat() if assignment.deadline_at else None,
         "completed_at": assignment.completed_at.isoformat() if assignment.completed_at else None,
         "studied_seconds": studied,
+        "last_lesson_position": last_lesson_position,
     }
+
+
+async def _last_lesson_positions(
+    db: AsyncSession, assignment_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    """每个任务「学到第几节」：当前版本进度行里的最大小节序号（没开始为 0）。"""
+    if not assignment_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                LearnLessonProgress.assignment_id,
+                func.max(LearnLesson.position),
+            )
+            .join(
+                LearnLesson,
+                (LearnLesson.id == LearnLessonProgress.lesson_id)
+                & (LearnLesson.version == LearnLessonProgress.lesson_version)
+                & (LearnLesson.is_deleted.is_(False)),
+            )
+            .where(
+                LearnLessonProgress.is_deleted.is_(False),
+                LearnLessonProgress.assignment_id.in_(assignment_ids),
+            )
+            .group_by(LearnLessonProgress.assignment_id)
+        )
+    ).all()
+    return {row[0]: int(row[1] or 0) for row in rows}
 
 
 # ── 我是谁 / 任务 ──
@@ -151,35 +182,18 @@ async def my_assignments(
         )
     ).scalars()
     assignments = list(rows)
-    studied = await learn_assignments_studied(db, [a.id for a in assignments])
+    # 有效时长与任务详情同一口径：只算「小节当前版本」上的进度行
+    studied = await learn_assignments.studied_seconds_by_assignment(db, [a.id for a in assignments])
+    positions = await _last_lesson_positions(db, [a.id for a in assignments])
     return paginated_response(
-        data=[_worker_assignment_out(a, studied.get(a.id, 0)) for a in assignments],
+        data=[
+            _worker_assignment_out(a, studied.get(a.id, 0), positions.get(a.id, 0))
+            for a in assignments
+        ],
         page=page,
         page_size=page_size,
         total=total,
     )
-
-
-async def learn_assignments_studied(
-    db: AsyncSession, assignment_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, int]:
-    """工人端的有效时长：按任务全部进度行求和（已完成小节的也算——总时长口径）。"""
-    if not assignment_ids:
-        return {}
-    rows = (
-        await db.execute(
-            select(
-                LearnLessonProgress.assignment_id,
-                func.sum(LearnLessonProgress.studied_seconds),
-            )
-            .where(
-                LearnLessonProgress.is_deleted.is_(False),
-                LearnLessonProgress.assignment_id.in_(assignment_ids),
-            )
-            .group_by(LearnLessonProgress.assignment_id)
-        )
-    ).all()
-    return {row[0]: int(row[1] or 0) for row in rows}
 
 
 @router.get("/assignments/{assignment_id}", summary="任务详情（小节进度与解锁态）")
@@ -195,10 +209,13 @@ async def assignment_detail(worker: Worker, db: DbSession, assignment_id: uuid.U
     if assignment is None or assignment.employee_no != worker.employee_no:
         raise AppException(status_code=403, message="这不是你的学习任务")
     sequence = await learn_sessions.lesson_sequence_state(db, assignment)
-    studied = await learn_assignments_studied(db, [assignment.id])
+    studied = await learn_assignments.studied_seconds_by_assignment(db, [assignment.id])
+    positions = await _last_lesson_positions(db, [assignment.id])
     return success_response(
         data={
-            **_worker_assignment_out(assignment, studied.get(assignment.id, 0)),
+            **_worker_assignment_out(
+                assignment, studied.get(assignment.id, 0), positions.get(assignment.id, 0)
+            ),
             "lessons": sequence,
         }
     )
@@ -253,6 +270,7 @@ async def heartbeat(worker: Worker, db: DbSession, token: str, payload: Heartbea
         "challenge": outcome.challenge,
         "lesson_completed": outcome.lesson_completed,
         "abnormal": outcome.abnormal,
+        "not_recorded_reason": outcome.not_recorded_reason,
     }
     if outcome.status_code == 409:
         return JSONResponse(
@@ -362,22 +380,13 @@ async def my_records(
         ).scalars()
     }
 
-    def _bucket(record: LearnStudyRecord) -> str:
-        if record.study_date == today:
-            return "today"
-        if record.study_date >= week_start:
-            return "week"
-        if record.study_date >= month_start:
-            return "month"
-        return "total"
-
     summary: dict[str, dict[str, int]] = {
         key: {"video": 0, "doc": 0} for key in ("today", "week", "month", "total")
     }
     items: list[dict[str, Any]] = []
     for record, course_title, _assignment_status, lesson_title in rows:
         for key in _bucket_names(record, today, week_start, month_start):
-            summary[key]["video" if record.record_type != LESSON_DOC else "doc"] += (
+            summary[key]["video" if record.record_type != LESSON_DOC else "doc"] += int(
                 record.recorded_seconds
             )
         items.append(
@@ -386,7 +395,7 @@ async def my_records(
                 "course_title": course_title,
                 "lesson_title": lesson_title,
                 "record_type": record.record_type,
-                "recorded_seconds": record.recorded_seconds,
+                "recorded_seconds": int(record.recorded_seconds),
                 "completed": (record.lesson_id, record.lesson_version) in progress_keys,
             }
         )
@@ -424,13 +433,13 @@ _PROBE_LATEST: dict[str, str] = {}
 
 
 @router.post("/probe/echo", summary="探针：接收一条补发请求（进程内存）")
-async def probe_echo(worker: Worker, db: DbSession, payload: dict[str, Any]) -> JSONResponse:
+async def probe_echo(worker: Worker, payload: dict[str, Any]) -> JSONResponse:
     _PROBE_LATEST[worker.employee_no] = str(payload)
     return success_response(data={"received": True})
 
 
 @router.get("/probe/latest", summary="探针：读回最近一条补发请求")
-async def probe_latest(worker: Worker, db: DbSession) -> JSONResponse:
+async def probe_latest(worker: Worker) -> JSONResponse:
     return success_response(data={"latest": _PROBE_LATEST.get(worker.employee_no)})
 
 

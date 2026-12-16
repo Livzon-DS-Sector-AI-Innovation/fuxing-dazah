@@ -31,7 +31,7 @@ from app.modules.safety.constants import (
 from app.modules.safety.feishu.cards import date_range_text, date_set_text
 from app.modules.safety.feishu.ws_client import CardCallbackEvent
 from app.modules.safety.models import TrainingArchive, TrainingLevelProgress
-from app.modules.safety.service import schedule_flow
+from app.modules.safety.service import learn_gate, schedule_flow
 from app.modules.safety.service.action_registry import action
 from app.modules.safety.service.action_support import (
     Click,
@@ -99,6 +99,12 @@ async def _handle_task_click[T](
         if row is None:
             return EventOutcome.rejected(NO_LEVEL_MESSAGE)
         level_name = LEVEL_NAMES[Level(row.level_code)]
+        settings = await load_settings(db)
+        learn_progress = (
+            await learn_gate.card_progress_line(db, archive=found.archive, level_code=row.level_code)
+            if settings.learn_gate_required
+            else None
+        )
         if row.level_status != expected_status:
             # 状态已经往前走（连点、或更正后重发的旧卡）：不改进度，把卡片更新成当前样子
             outcome = EventOutcome.rejected(STALE_MESSAGE)
@@ -125,7 +131,7 @@ async def _handle_task_click[T](
         found,
         event,
         task_card_for(
-            found.delivery, found.archive, row, notice=applied.notice
+            found.delivery, found.archive, row, notice=applied.notice, learn_progress=learn_progress
         ),
         fallback=applied.fallback,
     )
@@ -232,6 +238,15 @@ async def _complete(
     archive = found.archive
     operator = Operator.from_feishu(found.operator_name, found.operator_feishu_user_id)
     settings = await load_settings(db)
+    # L3-07 推卷门槛：必修线上课没学完 → 拒绝（卡顶原因），级次状态不变。
+    # 撤回的任务不算（管理员主动作废的不挡流程）；没有必修课的级次直接放行。
+    if settings.learn_gate_required:
+        pending = await learn_gate.pending_required_tasks(
+            db, archive=archive, level_code=row.level_code
+        )
+        if pending:
+            reason = learn_gate.rejection_text(pending)
+            return Applied(EventOutcome.rejected(reason), notice=reason)
     exam_on = settings.exam_ready_for(row.level_code)
     hours = row.actual_hours if row.actual_hours is not None else Decimal(row.required_hours)
     changes: list[tuple[str, object]] = [

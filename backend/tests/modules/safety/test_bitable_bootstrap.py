@@ -87,8 +87,8 @@ async def run_first_time(db: AsyncSession, fake: FakeBitable) -> BootstrapResult
     )
 
 
-#: 人员档案表首次共建的字段数（不含随表创建的主字段「档案编号」）
-FIRST_RUN_FIELDS = 36
+#: 人员档案表首次共建的字段数（不含随表创建的主字段「档案编号」；L3 起含三个「线上培训」列）
+FIRST_RUN_FIELDS = 39
 
 
 def identity(result: BootstrapResultOut) -> list[tuple[str, str, str, dict[str, str]]]:
@@ -104,6 +104,7 @@ PERSON_FIELDS_AFTER_PRIMARY = (
     "公司级考核", "部门级考核", "班组级考核",
     "公司级培训师", "部门级培训师", "班组级培训师",
     "公司级完成日", "部门级完成日", "班组级完成日",
+    "公司级线上培训", "部门级线上培训", "班组级线上培训",
     "公司级受教育人签字", "公司级教育人签字",
     "部门级受教育人签字", "部门级教育人签字",
     "班组级受教育人签字", "班组级教育人签字",
@@ -142,6 +143,9 @@ async def test_creates_base_and_person_table_then_writes_ids_back(db_session: As
         ("公司级完成日", 5, None, {"date_formatter": "yyyy-MM-dd"}),
         ("部门级完成日", 5, None, {"date_formatter": "yyyy-MM-dd"}),
         ("班组级完成日", 5, None, {"date_formatter": "yyyy-MM-dd"}),
+        ("公司级线上培训", 1, None, None),
+        ("部门级线上培训", 1, None, None),
+        ("班组级线上培训", 1, None, None),
         ("公司级受教育人签字", 17, "Signature", None),
         ("公司级教育人签字", 17, "Signature", None),
         ("部门级受教育人签字", 17, "Signature", None),
