@@ -101,10 +101,10 @@ async def test_ledger_dedupes_roster_row_when_electronic_contract_exists(
 
 
 @pytest.mark.asyncio
-async def test_ledger_skips_departed_and_employees_without_contract_end(
+async def test_ledger_skips_departed_and_employees_without_contract_period(
     client: AsyncClient, db_session: AsyncSession,
 ) -> None:
-    """离职人员（档案状态或有离职记录）与没有合同结束日期的员工不出档案行。"""
+    """离职人员（档案状态或有离职记录）与合同起止都没填的员工不出档案行。"""
     department = _unique_department()
     active = await _roster_employee(
         db_session, department=department, contract_end_date=date.today() + timedelta(days=30),
@@ -128,6 +128,52 @@ async def test_ledger_skips_departed_and_employees_without_contract_end(
     rows = res.json()["data"]
     assert [r["employee_number"] for r in rows] == [active.employee_number]
     assert rows[0]["source"] == "employee_archive"
+
+
+@pytest.mark.asyncio
+async def test_ledger_lists_open_ended_roster_row_as_normal(
+    client: AsyncClient, db_session: AsyncSession,
+) -> None:
+    """员工档案里无固定期限（有起始日、没填结束日期）的员工出档案行：期限标「无固定期限」、
+    状态「正常」；没有到期日，不进到期筛选，也不算「未续签」。"""
+    department = _unique_department()
+    open_ended = await _roster_employee(
+        db_session, department=department, contract_end_date=None,
+        contract_start_date=date(2008, 1, 1),
+    )
+
+    res = await client.get(f"{API}/labor-contracts", params={"keyword": open_ended.employee_number})
+    assert res.status_code == 200, res.text
+    payload = res.json()
+    assert payload["meta"]["total"] == 1
+    row = payload["data"][0]
+    assert row["source"] == "employee_archive"
+    assert row["start_date"] == "2008-01-01"
+    assert row["end_date"] is None
+    assert row["term_type"] == "open"
+    assert row["term_label"] == "无固定期限"
+    assert row["term_years"] is None
+    assert row["contract_status"] == "normal"
+    assert row["contract_status_label"] == "正常"
+
+    res = await client.get(
+        f"{API}/labor-contracts",
+        params={"keyword": open_ended.employee_number, "expiring_days": 365},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == []
+
+    res = await client.get(
+        f"{API}/labor-contracts", params={"keyword": open_ended.employee_number, "status": "normal"},
+    )
+    assert res.status_code == 200, res.text
+    assert [r["employee_number"] for r in res.json()["data"]] == [open_ended.employee_number]
+
+    res = await client.get(
+        f"{API}/labor-contracts", params={"keyword": open_ended.employee_number, "status": "unrenewed"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == []
 
 
 @pytest.mark.asyncio
@@ -246,6 +292,32 @@ async def test_employee_contracts_tab_falls_back_to_roster_row(
     assert [(c["source"], c["id"]) for c in data["contracts"]] == [
         ("contract", str(contract.id)),
     ]
+
+
+@pytest.mark.asyncio
+async def test_employee_contracts_tab_lists_open_ended_roster_row(
+    client: AsyncClient, db_session: AsyncSession,
+) -> None:
+    """员工档案「劳动合同」页签与台账同口径：无固定期限（没填结束日期）的员工给出只读档案行，
+    合同起止都没填的不给。"""
+    open_ended = await _roster_employee(
+        db_session, department=_unique_department(), contract_end_date=None,
+        contract_start_date=date(2008, 1, 1),
+    )
+    blank = await _roster_employee(
+        db_session, department=_unique_department(), contract_end_date=None,
+    )
+
+    res = await client.get(f"{API}/labor-contracts/by-employee/{open_ended.employee_number}")
+    assert res.status_code == 200, res.text
+    rows = res.json()["data"]["contracts"]
+    assert [(c["source"], c["term_label"], c["end_date"]) for c in rows] == [
+        ("employee_archive", "无固定期限", None),
+    ]
+
+    res = await client.get(f"{API}/labor-contracts/by-employee/{blank.employee_number}")
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["contracts"] == []
 
 
 @pytest.mark.asyncio
