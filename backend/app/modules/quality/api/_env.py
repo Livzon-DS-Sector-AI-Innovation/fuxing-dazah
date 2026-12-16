@@ -36,11 +36,16 @@ from app.modules.quality.schemas import (
     EnvRecordHandle,
     EnvRecordOut,
     ShiftConfigIn,
+    ShiftMemberCandidateOut,
     ShiftTeamIn,
     ShiftTeamOut,
 )
 from app.platform.identity.models import User
-from app.platform.identity.public_api import get_user_departments, get_user_names
+from app.platform.identity.public_api import (
+    get_user_departments,
+    get_user_names,
+    list_user_departments,
+)
 from app.platform.permission.deps import require_permission
 
 MONITOR_TYPE_LABELS = {
@@ -525,6 +530,27 @@ async def _reject_members_outside_shift_department(
         f"{names.get(uid) or str(uid)}（{departments.get(uid) or '未知部门'}）" for uid in offenders
     )
     raise HTTPException(status_code=400, detail=f"班组成员只能是质量控制部的人员：{labels}")
+
+
+@router.get("/shift/member-candidates", summary="班组成员的可选人员（质量控制部）")
+async def list_shift_member_candidates_endpoint(
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(require_permission("quality:task:read")),
+) -> JSONResponse:
+    """班组成员下拉的数据源：主部门在质量控制部的在册用户。
+
+    规则只在后端这一处（repository.is_shift_member_department），前端不再拿人员名单上的部门名
+    自己判——那上面的部门是建号时的旧值、调岗后不刷新；这里按通讯录同步的最新部门算，
+    调进质量控制部的人立刻能选、调出去的不再列（与保存班组时的校验同一数据源）。
+    """
+    from app.modules.quality.repository import is_shift_member_department
+
+    users = await list_user_departments(db)
+    items = [
+        ShiftMemberCandidateOut(id=u.id, name=u.name, department=u.department).model_dump(mode="json")
+        for u in users if is_shift_member_department(u.department)
+    ]
+    return success_response(data=items)
 
 
 @router.get("/shift/teams", summary="排班班组列表（含成员姓名）")

@@ -6,10 +6,10 @@ import { ReloadOutlined, SettingOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useRouter } from 'next/navigation'
 import { useHasPermission } from '@/hooks/quality'
-import type { PersonnelItem, PlanBoardItem } from '@/types/quality'
+import type { PersonnelItem, PlanBoardItem, ShiftMemberCandidate } from '@/types/quality'
 import {
   fetchPlanBoard, fetchPersonnel, savePlanAssignments, notifyPlanAssignments,
-  fetchShiftTeams, createShiftTeam, updateShiftTeam, deleteShiftTeam,
+  fetchShiftTeams, createShiftTeam, updateShiftTeam, deleteShiftTeam, fetchShiftMemberCandidates,
   fetchShiftConfig, saveShiftConfig, fetchShiftGroups, saveShiftItemGroups,
 } from '@/lib/api/quality'
 import { unwrap, getErrMsg } from '@/lib/quality'
@@ -25,16 +25,14 @@ const GROUP_COLORS: Record<string, string> = {
 /** 弹窗内与组别页签平级的「全局配置」页签 key（不与组名冲突） */
 const CONFIG_TAB_KEY = '__global-config'
 
-// 班组成员只收质量控制部的人，按通讯录同步来的部门名判定。
-// 与后端 quality/repository/_env.py 的 SHIFT_MEMBER_DEPARTMENT_PREFIX 是同一条规则（那边保存时会拦），改要同步。
-const SHIFT_MEMBER_DEPARTMENT_PREFIX = '质量控制部'
-
-const isShiftMemberDepartment = (department: string | null) =>
-  !!department && department.startsWith(SHIFT_MEMBER_DEPARTMENT_PREFIX)
-
 const toPersonOption = (p: PersonnelItem) => ({
   value: p.id,
   label: `${p.name}${p.employee_no ? `（${p.employee_no}）` : ''}${p.department ? ` ${p.department}` : ''}`,
+})
+
+const toCandidateOption = (p: ShiftMemberCandidate) => ({
+  value: p.id,
+  label: `${p.name}${p.department ? ` ${p.department}` : ''}`,
 })
 
 function itemGroupOf(name: string, mapping: Record<string, string[]>): string {
@@ -56,6 +54,8 @@ export default function TaskBoard() {
   // 读渲染闭包里的 plan.assignments 会把前一次选人静默冲掉（丢失更新）
   const savedAssignmentsRef = useRef(new Map<string, PlanBoardItem['assignments']>())
   const [personnel, setPersonnel] = useState<PersonnelItem[]>([])
+  // 班组成员的可选人员（质量控制部）：后端按最新部门算好给过来，这里不拿人员名单上的旧部门名自己筛
+  const [shiftCandidates, setShiftCandidates] = useState<ShiftMemberCandidate[]>([])
   const [shiftTeams, setShiftTeams] = useState<{ id: string; name: string; group_key: string; member_ids: string[]; member_names: string[]; seq: number }[]>([])
   const [groups, setGroups] = useState<{ group: string; configured: boolean; teams: { id: string; name: string }[]; members: { id: string; name: string }[]; all_members: { id: string; name: string }[] }[]>([])
   const [mapping, setMapping] = useState<Record<string, string[]>>({})
@@ -79,11 +79,12 @@ export default function TaskBoard() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [boardRes, personRes, teamsRes, groupsRes] = await Promise.all([
+      const [boardRes, personRes, teamsRes, groupsRes, candidatesRes] = await Promise.all([
         unwrap(fetchPlanBoard()),
         unwrap(fetchPersonnel()),
         unwrap(fetchShiftTeams()).catch(() => null),
         unwrap(fetchShiftGroups()).catch(() => null),
+        unwrap(fetchShiftMemberCandidates()).catch(() => null),
       ])
       setPlans(boardRes.data)
       // 服务端是唯一真源：整板重载后刷新「最新已保存排班」缓存
@@ -93,6 +94,7 @@ export default function TaskBoard() {
       setShiftTeams(teamsRes?.data ?? [])
       setGroups(groupsRes?.data.groups ?? [])
       setMapping(groupsRes?.data.mapping ?? {})
+      setShiftCandidates(candidatesRes?.data ?? [])
     } catch (err: unknown) {
       message.error(getErrMsg(err) || '获取排班看板失败')
     } finally {
@@ -104,18 +106,16 @@ export default function TaskBoard() {
 
   const personOptions = personnel.map(toPersonOption)
 
-  // 班组配置里能新加的成员：只列质量控制部的人
-  const shiftMemberOptions = useMemo(
-    () => personnel.filter((p) => isShiftMemberDepartment(p.department)).map(toPersonOption),
-    [personnel],
-  )
+  // 班组配置里能新加的成员：后端给的「质量控制部的人」（按通讯录同步的最新部门算，调岗后跟着变）
+  const shiftMemberOptions = useMemo(() => shiftCandidates.map(toCandidateOption), [shiftCandidates])
+  const candidateIds = useMemo(() => new Set(shiftCandidates.map((p) => p.id)), [shiftCandidates])
 
-  // 某个班组的成员下拉：质量控制部的人 + 这个班组现有的成员。
-  // 班组里可能留着别的部门的历史成员，照旧列出来便于核对或移除；移除后就不在下拉里了
+  // 某个班组的成员下拉：可选的人 + 这个班组现有的成员。
+  // 班组里可能留着别的部门的历史成员（已经不在可选范围内），照旧列出来便于核对或移除；移除后就不在下拉里了
   const memberOptionsFor = (team: { member_ids: string[] }) => {
     const memberIds = new Set(team.member_ids)
     const kept = personnel
-      .filter((p) => memberIds.has(p.id) && !isShiftMemberDepartment(p.department))
+      .filter((p) => memberIds.has(p.id) && !candidateIds.has(p.id))
       .map(toPersonOption)
     return [...shiftMemberOptions, ...kept]
   }
