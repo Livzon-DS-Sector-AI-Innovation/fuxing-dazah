@@ -39,7 +39,7 @@ function fmtTime(iso?: string | null): string {
 interface Props {
   contractId: string
   /** 合同行上的归档快照（决定「上传扫描件」还是「替换扫描件」与状态标签） */
-  archiveStatus?: ContractArchiveStatus
+  archiveStatus?: ContractArchiveStatus | null
   /** 上传 / 删除归档：仅 HR（后端最终把关） */
   canManage: boolean
   /** 原件预览 / 下载：HR 与员工本人 */

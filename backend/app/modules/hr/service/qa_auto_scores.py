@@ -182,7 +182,7 @@ def build_auto_score_rows(
                 wrong, deduction = pick_wrong_for_band(q_scores, pl, el - 1, rng, prefer_below=True)
                 p["wrong"], p["score"] = wrong, max(0, full - deduction)
 
-    rows: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
     for i, name in enumerate(names):
         p = picks[i]
         wrong = sorted(p["wrong"])

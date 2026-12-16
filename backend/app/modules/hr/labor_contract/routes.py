@@ -1,12 +1,13 @@
 """劳动合同 HTTP 路由：档案列表 / 详情 / 录入 / 编辑 / 删除。
 
 本 router 挂在 hr 模块路由下（require_hr_basic 门禁 + _HR_PATH_PERMISSIONS 映射）。
-合同是电子档案：没有状态流转，续签完成后由 HR 录入下一份合同并上传扫描件。
+合同是电子档案：合同行不做状态流转，续签完成后由 HR 录入下一份合同并上传扫描件；
+「合同状态」按到期日和续签记录现算，随台账行下发给 HR（续签的写操作见 renewal_routes）。
 """
 
 import logging
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -19,9 +20,10 @@ from app.core.exceptions import ForbiddenException
 from app.core.response import paginated_response, success_response
 from app.modules.hr import feishu_identity
 from app.modules.hr.deps import HrAccessContext, require_hr_access
-from app.modules.hr.labor_contract import archive_service, service
+from app.modules.hr.labor_contract import archive_service, renewal, service
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.models import LaborContract
+from app.modules.hr.models import Employee
 from app.platform.audit.service import record_audit_log
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["HR-劳动合同"])
 
 RESOURCE_TYPE = "hr_labor_contract"
+
+#: 合同状态的取值（每人最新一份合同的现算结果，口径见 repository.contract_status_expr）
+ContractStatus = Literal["normal", "renewing", "unrenewed", "terminated"]
 
 
 # ─── 请求体 ───
@@ -83,6 +88,8 @@ def _contract_dict(c: LaborContract, *, is_latest: bool = False) -> dict[str, An
         "sign_date": c.sign_date.isoformat() if c.sign_date else None,
         "origin": c.origin,
         "origin_label": c.origin_label,
+        "source": LaborContract.SOURCE_CONTRACT,
+        "source_label": LaborContract.SOURCE_LABELS[LaborContract.SOURCE_CONTRACT],
         "remark": c.remark,
         "archive_status": c.archive_status,
         "archive_status_label": LaborContract.ARCHIVE_LABELS.get(c.archive_status, c.archive_status),
@@ -92,6 +99,42 @@ def _contract_dict(c: LaborContract, *, is_latest: bool = False) -> dict[str, An
         "is_latest": is_latest,
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+    }
+
+
+def _employee_archive_dict(e: Employee) -> dict[str, Any]:
+    """员工档案合同期虚拟行：只读，没有合同 id / 扫描件，期限按档案起止日期归纳。"""
+    start, end = e.contract_start_date, e.contract_end_date
+    if start is not None and end is not None:
+        term_type, term_years = service.term_from_dates(start, end)
+    else:
+        term_type, term_years = LaborContract.TERM_FIXED, None
+    return {
+        "id": None,
+        "employee_number": e.employee_number,
+        "name": e.name,
+        "department": e.department,
+        "position": e.position,
+        "seq_no": None,
+        "seq_label": LaborContract.SOURCE_LABELS[LaborContract.SOURCE_EMPLOYEE_ARCHIVE],
+        "term_type": term_type,
+        "term_label": LaborContract.TERM_LABELS.get(term_type, term_type),
+        "term_years": term_years,
+        "start_date": start.isoformat() if start else None,
+        "end_date": end.isoformat() if end else None,
+        "sign_date": None,
+        "origin": LaborContract.SOURCE_EMPLOYEE_ARCHIVE,
+        "origin_label": "员工档案",
+        "source": LaborContract.SOURCE_EMPLOYEE_ARCHIVE,
+        "source_label": LaborContract.SOURCE_LABELS[LaborContract.SOURCE_EMPLOYEE_ARCHIVE],
+        "remark": None,
+        "archive_status": None,
+        "archive_status_label": None,
+        "archive_file_name": None,
+        "archive_uploaded_at": None,
+        "is_latest": True,
+        "created_at": None,
+        "updated_at": None,
     }
 
 
@@ -136,6 +179,15 @@ def _archive_caps(ctx: HrAccessContext, contract: LaborContract) -> dict[str, bo
     }
 
 
+async def _can_manage_renewals(db: AsyncSession, ctx: HrAccessContext) -> bool:
+    """续签写接口的完整口径：全量数据范围 + 「管理劳动合同」权限；只读 HR 不能办。"""
+    if not ctx.is_unrestricted:
+        return False
+    from app.platform.permission.deps import get_user_permissions
+
+    return "hr:contract:manage" in await get_user_permissions(str(ctx.user.id), db)
+
+
 def _list_scope(
     ctx: HrAccessContext, department: str | None,
 ) -> tuple[str | None, frozenset[str] | None]:
@@ -155,12 +207,16 @@ def _list_scope(
 # ─── 台账 ───
 
 
-@router.get("/labor-contracts", summary="劳动合同档案（分页；支持姓名/工号、部门、到期窗口筛选）")
+@router.get("/labor-contracts", summary="劳动合同档案（分页；支持姓名/工号、部门、到期窗口、合同状态筛选）")
 async def list_contracts(
     keyword: str | None = Query(None, max_length=64, description="姓名/工号模糊"),
     expiring_days: int | None = Query(
         None, ge=1, le=365,
         description="只看每人最新一份合同里 N 天内到期的；不传看全部合同",
+    ),
+    status: ContractStatus | None = Query(
+        None,
+        description="按合同状态筛选（正常 / 续签中 / 未续签 / 终止），只出每人最新的一份；仅 HR",
     ),
     department: str | None = Query(None, max_length=64),
     page: int = Query(1, ge=1),
@@ -168,29 +224,73 @@ async def list_contracts(
     db: AsyncSession = Depends(get_db),
     ctx: HrAccessContext = Depends(require_hr_access("hr:contract:read")),
 ) -> JSONResponse:
+    # 合同状态带着续签的决定（比如终止），只给 HR 看：部门范围、员工本人不下发，也不能按它筛
+    status_visible = ctx.is_unrestricted
+    if status is not None and not status_visible:
+        raise ForbiddenException("数据范围限制：按合同状态筛选仅限 HR（全量数据范围）")
     # 在职台账只放在职人员合同（两本台账不交叉），离职人员合同见离职台账「合同台账」页签
     employee_number, departments = _list_scope(ctx, department)
-    total, rows = await repo.list_page(
+    total, refs = await repo.list_ledger_page(
         db,
         departments=departments,
         keyword=keyword,
         expiring_within_days=expiring_days,
+        contract_status=status,
         employee_number=employee_number,
         visible_employee_numbers=ctx.visible_employee_numbers,
         offset=(page - 1) * page_size,
         limit=page_size,
     )
-    latest = await repo.max_seq_by_employee(db, [c.employee_number for c in rows])
+    contract_ids = [
+        r.id for r in refs
+        if r.source == LaborContract.SOURCE_CONTRACT and r.id is not None
+    ]
+    contracts = {
+        c.id: c for c in await repo.list_by_ids(db, contract_ids)
+    }
+    employees = await repo.map_employees_by_numbers(db, [
+        r.employee_number for r in refs
+        if r.source == LaborContract.SOURCE_EMPLOYEE_ARCHIVE
+    ])
+    latest = await repo.max_seq_by_employee(db, [c.employee_number for c in contracts.values()])
+    # 未结束的续签记录：状态标签的悬停说明和撤销按钮要用
+    renewals = (
+        await repo.map_open_renewals(db, [r.employee_number for r in refs])
+        if status_visible else {}
+    )
     # 员工飞书头像：按工号对齐通讯录同步的账号表，没对齐到的为空（前端回落姓名首字）
-    avatars = await feishu_identity.load_feishu_profiles(db, [c.employee_number for c in rows])
+    avatars = await feishu_identity.load_feishu_profiles(db, [r.employee_number for r in refs])
+    can_renew = await _can_manage_renewals(db, ctx)
+    data: list[dict[str, Any]] = []
+    for ref in refs:
+        if ref.source == LaborContract.SOURCE_CONTRACT:
+            contract = contracts.get(ref.id) if ref.id is not None else None
+            if contract is None:
+                continue
+            row = _contract_dict(
+                contract, is_latest=latest.get(contract.employee_number) == contract.seq_no,
+            )
+        else:
+            employee = employees.get(ref.employee_number)
+            if employee is None:
+                continue
+            row = _employee_archive_dict(employee)
+        row["avatar_url"] = feishu_identity.avatar_url_of(avatars, ref.employee_number)
+        # 合同状态是每位员工的，只挂在最新的一份上；历史合同行不给
+        is_latest = bool(row["is_latest"])
+        row["contract_status"] = ref.contract_status if status_visible and is_latest else None
+        row["contract_status_label"] = (
+            LaborContract.STATUS_LABELS[ref.contract_status]
+            if status_visible and is_latest else None
+        )
+        open_renewal = renewals.get(ref.employee_number)
+        row["renewal"] = (
+            renewal.renewal_dict(open_renewal) if open_renewal is not None else None
+        )
+        row["can_renew"] = can_renew
+        data.append(row)
     return paginated_response(
-        data=[
-            {
-                **_contract_dict(c, is_latest=latest.get(c.employee_number) == c.seq_no),
-                "avatar_url": feishu_identity.avatar_url_of(avatars, c.employee_number),
-            }
-            for c in rows
-        ],
+        data=data,
         total=total, page=page, page_size=page_size,
     )
 
@@ -264,9 +364,8 @@ async def get_contract(
     await _ensure_in_scope(db, ctx, contract)
     history = await service.contract_history(db, contract)
     latest = await repo.max_seq_by_employee(db, [contract.employee_number])
-    data = _contract_dict(
-        contract, is_latest=latest.get(contract.employee_number) == contract.seq_no,
-    )
+    is_latest = latest.get(contract.employee_number) == contract.seq_no
+    data = _contract_dict(contract, is_latest=is_latest)
     data["avatar_url"] = feishu_identity.avatar_url_of(
         await feishu_identity.load_feishu_profiles(db, [contract.employee_number]),
         contract.employee_number,
@@ -276,6 +375,23 @@ async def get_contract(
         for c in history
     ]
     data.update(_archive_caps(ctx, contract))
+    # 合同状态与续签记录只给 HR（全量数据范围）看，且只挂在最新的一份上
+    status_visible = ctx.is_unrestricted and is_latest
+    contract_status = (
+        await repo.ledger_status_of(db, contract.employee_number) if status_visible else None
+    )
+    data["contract_status"] = contract_status
+    data["contract_status_label"] = (
+        LaborContract.STATUS_LABELS[contract_status] if contract_status else None
+    )
+    open_renewal = (
+        await repo.open_renewal_for_employee(db, contract.employee_number)
+        if status_visible else None
+    )
+    data["renewal"] = (
+        renewal.renewal_dict(open_renewal) if open_renewal is not None else None
+    )
+    data["can_renew"] = await _can_manage_renewals(db, ctx)
     return success_response(data=data)
 
 

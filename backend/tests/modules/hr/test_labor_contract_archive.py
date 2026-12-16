@@ -221,26 +221,24 @@ async def test_ledger_isolates_departed_and_supports_self_only(db_session: Async
         db_session, await fx.employee(db_session, department="乙部门", employee_number=test_user.employee_no),
     )
 
-    async def visible(population: str, employee_number: str) -> bool:
+    async def visible(employee_number: str) -> bool:
         # 按工号过滤再判断：共享库里有一千多份合同，不能假设测试数据落在第一页
-        _, rows = await repo.list_page(
-            db_session, population=population, keyword=employee_number,
+        _, refs = await repo.list_ledger_page(
+            db_session, keyword=employee_number, limit=100,
         )
-        return any(c.employee_number == employee_number for c in rows)
+        return any(ref.employee_number == employee_number for ref in refs)
 
-    assert await visible("in_service", in_service.employee_number)
-    assert await visible("in_service", own.employee_number)
-    assert not await visible("in_service", departed.employee_number)
-    assert await visible("departed", departed.employee_number)
-    assert not await visible("departed", in_service.employee_number)
+    assert await visible(in_service.employee_number)
+    assert await visible(own.employee_number)
+    assert not await visible(departed.employee_number)
 
     # self_only：列表按工号收敛到本人
     number, departments = _list_scope(_ctx(test_user, "self_only"), None)
     assert (number, departments) == (test_user.employee_no, None)
-    _, rows = await repo.list_page(
+    _, refs = await repo.list_ledger_page(
         db_session, employee_number=number, departments=departments, limit=100,
     )
-    assert rows and all(c.employee_number == test_user.employee_no for c in rows)
+    assert refs and all(ref.employee_number == test_user.employee_no for ref in refs)
 
     # 单条校验：本人合同放行、他人合同 403
     await _ensure_in_scope(db_session, _ctx(test_user, "self_only"), own)

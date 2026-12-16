@@ -42,6 +42,9 @@ class HrExtension(ModuleExtension):
 
     def register(self, host: ModuleHost) -> None:
         from app.modules.hr.employee_sync.scheduled import EMPLOYEE_SYNC_TASK
+        from app.modules.hr.labor_contract.renewal import (
+            register_feishu_callbacks as register_renewal_callbacks,
+        )
         from app.modules.hr.offboarding.scheduled import (
             register_offboarding_tasks,
         )
@@ -61,6 +64,8 @@ class HrExtension(ModuleExtension):
         register_hr_feishu_callbacks()
         register_eic_callbacks()
         register_iv_score_callbacks()
+        # 劳动合同续签：部门负责人在确认卡片上点「同意续签 / 不续签」
+        register_renewal_callbacks()
 
         if get_settings().HR_TITLE_REVIEW_SYNC_ENABLED:
             host.scheduler.register_task(TITLE_REVIEW_SYNC_TASK)
@@ -70,8 +75,8 @@ class HrExtension(ModuleExtension):
         # 配置存 hr.system_settings）。转正提醒任务也由它登记，此处不要再单独注册——重名会抛错。
         register_reminder_tasks(host.scheduler)
         # 转正申请与审批都在飞书里办，平台不订阅转正审批事件、也没有审批同步任务
-        # 劳动合同只是电子档案（续签流转在飞书审批里办），自身没有流转类定时任务；
-        # 到期提醒属于人事提醒框架，已经由上面的聚合注册登记
+        # 劳动合同只有到期提醒这一个定时任务，已由上面的聚合注册登记；续签流程靠卡片回调推进，
+        # 自己没有流转类定时任务
         # 离职管理（飞书审批结果轮询 15min，办结自动推进状态机）
         register_offboarding_tasks(host.scheduler)
 

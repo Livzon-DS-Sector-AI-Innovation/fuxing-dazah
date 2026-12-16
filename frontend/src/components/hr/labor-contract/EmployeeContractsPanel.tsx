@@ -10,7 +10,7 @@ import type { ColumnsType } from 'antd/es/table'
 import { fetchEmployeeContracts } from '@/actions/hr'
 import type { EmployeeContractsView, LaborContract } from '@/types/hr'
 import ContractArchivePanel from './ContractArchivePanel'
-import { ArchiveStatusTag, ContractCell } from './ContractCells'
+import { ContractArchiveCell, ContractCell } from './ContractCells'
 import styles from './laborContract.module.css'
 
 export default function EmployeeContractsPanel({ employeeNumber }: { employeeNumber: string }) {
@@ -53,22 +53,26 @@ export default function EmployeeContractsPanel({ employeeNumber }: { employeeNum
   const columns: ColumnsType<LaborContract> = [
     { title: '合同', key: 'contract', render: (_, c) => <ContractCell contract={c} /> },
     { title: '签订日', dataIndex: 'sign_date', width: 120, render: (v: string | null) => v || '—' },
-    { title: '归档', key: 'archive', width: 100, render: (_, c) => <ArchiveStatusTag status={c.archive_status} /> },
+    {
+      title: '归档', key: 'archive', width: 100,
+      render: (_, c) => <ContractArchiveCell source={c.source} status={c.archive_status} />,
+    },
   ]
 
   return (
     // 数据到了再挂表格：默认展开的是最新一份合同，首次渲染时就得有数据
     <Table<LaborContract>
       key={view ? 'ready' : 'loading'}
-      rowKey="id"
+      rowKey={(c) => c.id ?? `archive:${c.employee_number}`}
       size="middle"
       loading={loading}
       pagination={false}
       dataSource={contracts}
       columns={columns}
       expandable={{
-        defaultExpandedRowKeys: latest ? [latest.id] : [],
-        expandedRowRender: (c) => (
+        defaultExpandedRowKeys: latest?.id ? [latest.id] : [],
+        rowExpandable: (c) => !!c.id,
+        expandedRowRender: (c) => (c.id ? (
           <div className={styles.expandBody}>
             <ContractArchivePanel
               contractId={c.id}
@@ -78,7 +82,7 @@ export default function EmployeeContractsPanel({ employeeNumber }: { employeeNum
               onChanged={() => void load()}
             />
           </div>
-        ),
+        ) : null),
       }}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这位员工还没有劳动合同记录" /> }}
     />

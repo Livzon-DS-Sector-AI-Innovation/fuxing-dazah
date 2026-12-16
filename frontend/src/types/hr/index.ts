@@ -1962,10 +1962,38 @@ export interface LedgerImportResult {
 
 export type LaborContractTermType = 'fixed_3y' | 'fixed_6y' | 'fixed' | 'open'
 
-/** 一份劳动合同档案。合同没有流转状态（续签在飞书审批里办，系统只管档案）：
- *  起止日期与签订次数 + 扫描件 */
-export interface LaborContract {
+/** 台账行的来源：电子合同档案，或员工档案里登记的合同期（只读兜底） */
+export type ContractSource = 'contract' | 'employee_archive'
+
+/** 合同状态：每位员工最新一份合同的现算结果（后端按到期日和续签记录算，只下发给 HR） */
+export type ContractStatus = 'normal' | 'renewing' | 'unrenewed' | 'terminated'
+
+/** 续签记录的状态；只有未结束的那条会随台账行下发 */
+export type ContractRenewalStatus = 'pending' | 'agreed' | 'declined' | 'terminated'
+
+/** 一条未结束的续签记录：合同状态是「续签中 / 终止」时的来龙去脉 */
+export interface ContractRenewal {
   id: string
+  status: ContractRenewalStatus
+  status_label: string
+  /** 部门负责人姓名（部门管理里选的那位）；人事手动标记终止时为空 */
+  leader_name: string | null
+  leader_decision: 'agree' | 'decline' | null
+  leader_decided_at: string | null
+  /** 发起时有没有解析到员工本人的飞书账号 */
+  employee_reachable: boolean
+  /** 员工本人有没有收到签约通知 */
+  employee_notified: boolean
+  /** 被续签那份合同的到期日 */
+  current_end_date: string
+  created_at: string | null
+}
+
+/** 一份劳动合同档案：起止日期与签订次数 + 扫描件。合同行本身不做状态流转；
+ *  「合同状态」按到期日和续签记录现算，随行下发 */
+export interface LaborContract {
+  /** 员工档案合同期虚拟行没有合同 id（只读，不能编辑/调阅扫描件） */
+  id: string | null
   employee_number: string
   name: string
   /** 飞书头像（按工号对齐通讯录账号带出；台账列表与详情有） */
@@ -1973,7 +2001,7 @@ export interface LaborContract {
   department: string
   position?: string | null
   /** 第几次签订 */
-  seq_no: number
+  seq_no: number | null
   seq_label: string
   /** 期限只是合同实际起止日期的归纳 */
   term_type: LaborContractTermType
@@ -1987,24 +2015,35 @@ export interface LaborContract {
   /** 这份合同怎么来的：手工录入 / 批量导入 / 离职台账建档 */
   origin?: ContractOrigin | null
   origin_label?: string | null
+  source: ContractSource
+  source_label?: string | null
   /** 是不是这位员工最新的一份合同：到期提示只看最新的一份 */
   is_latest?: boolean
   /** 电子档案：合同行上的当前版扫描件快照 */
-  archive_status?: ContractArchiveStatus
-  archive_status_label?: string
+  archive_status?: ContractArchiveStatus | null
+  archive_status_label?: string | null
   archive_file_name?: string | null
   archive_uploaded_at?: string | null
+  /** 合同状态：只在每人最新的一份上有；历史合同行、非 HR 为空 */
+  contract_status?: ContractStatus | null
+  contract_status_label?: string | null
+  /** 未结束的续签记录（仅 HR 可见） */
+  renewal?: ContractRenewal | null
+  /** 能否发起续签 / 标记终止 / 撤销：全量数据范围且有「管理劳动合同」权限 */
+  can_renew?: boolean
   created_at?: string | null
   updated_at?: string | null
 }
 
-export type ContractOrigin = 'manual' | 'import' | 'migration'
+export type ContractOrigin = 'manual' | 'import' | 'migration' | 'employee_archive'
 
 export interface LaborContractListParams {
   keyword?: string
   /** 只看每人最新一份合同里 N 天内到期的 */
   expiring_days?: number
   department?: string
+  /** 按合同状态筛选（只出每人最新的一份；仅 HR） */
+  status?: ContractStatus
   page?: number
   page_size?: number
 }

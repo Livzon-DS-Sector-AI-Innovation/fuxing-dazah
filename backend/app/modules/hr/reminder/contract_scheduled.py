@@ -7,7 +7,8 @@
 按工号合并、每人只报一个到期日（pick_expiring）：最新一份电子合同是无固定期限的不再提示；
 否则取两个来源里「今天以后最早」的到期日——宁可早提醒，不能等更晚的那个日期才报。已过期
 的不在内（档案页列表里另有「已到期」提示），离职人员（档案状态为离职，或已有离职记录）
-两边都不提醒。续签本身在飞书审批里办：这里只提醒、不改任何状态；续签后在「劳动合同」
+两边都不提醒。续签在「劳动合同」页发起（飞书卡片请部门负责人确认，见 labor_contract/renewal.py）：
+这里只提醒、不改任何状态；续签后在「劳动合同」
 录入新合同，旧合同不再是「最新的一份」，自然不再提醒。
 
 配置走人事提醒框架 KV（hr.system_settings，设置页「转正与合同到期提醒」）：
@@ -53,7 +54,7 @@ CARD_MAX_LINES = 60
 # 「今天这一轮已经跑过」的日期，挡住服务重启后的补跑
 KEY_LAST_RUN_ON = f"{KEY_PREFIX}.{REMINDER_TYPE}.last_run_on"
 # 卡片行里标在签订次数位置上的出处说明：到期日取自员工档案的「合同期」
-ROSTER_LABEL = "员工档案合同期"
+ROSTER_LABEL = LaborContract.SOURCE_LABELS[LaborContract.SOURCE_EMPLOYEE_ARCHIVE]
 
 
 @dataclass(slots=True)

@@ -15,7 +15,7 @@ interface PagedEnvelope<T> {
   meta: { total: number; page: number; page_size: number }
 }
 
-/** 劳动合同档案（分页；expiring_days 只看每人最新一份合同里 N 天内到期的） */
+/** 劳动合同档案（分页；expiring_days 只看每人最新一份合同里 N 天内到期的，status 按合同状态筛） */
 export async function fetchLaborContracts(
   params: LaborContractListParams
 ): Promise<PagedEnvelope<LaborContract>> {
@@ -23,6 +23,7 @@ export async function fetchLaborContracts(
   if (params.keyword) qs.set('keyword', params.keyword)
   if (params.expiring_days) qs.set('expiring_days', String(params.expiring_days))
   if (params.department) qs.set('department', params.department)
+  if (params.status) qs.set('status', params.status)
   qs.set('page', String(params.page ?? 1))
   qs.set('page_size', String(params.page_size ?? 20))
   return fetchHrApi(`/hr/labor-contracts?${qs.toString()}`, {
