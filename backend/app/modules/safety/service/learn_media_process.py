@@ -83,6 +83,7 @@ class RoundStats:
     cleaned_tmp_dirs: int = 0
     cleaned_stale_uploads: int = 0
     cleaned_soft_deleted_media: int = 0
+    cleaned_expired_snapshots: int = 0  # 到期抓拍图（L4；结果记录保留，只删对象）
 
     def as_dict(self) -> dict[str, int | bool]:
         return {
@@ -90,6 +91,7 @@ class RoundStats:
             "cleaned_tmp_dirs": self.cleaned_tmp_dirs,
             "cleaned_stale_uploads": self.cleaned_stale_uploads,
             "cleaned_soft_deleted_media": self.cleaned_soft_deleted_media,
+            "cleaned_expired_snapshots": self.cleaned_expired_snapshots,
         }
 
 
@@ -158,6 +160,19 @@ class MediaProcessor:
                 )
                 stats.cleaned_stale_uploads = await _expire_stale_uploads(db, self._clock())
                 stats.cleaned_soft_deleted_media = await cleanup_soft_deleted_media(db)
+                from app.modules.safety.service import (  # noqa: PLC0415
+                    learn_snapshots,
+                )
+                from app.modules.safety.service.config import (
+                    load_settings,  # noqa: PLC0415
+                )
+
+                settings = await load_settings(db)
+                stats.cleaned_expired_snapshots = await learn_snapshots.cleanup_expired(
+                    db,
+                    retention_days=settings.learn_snapshot_retention_days,
+                    moment=self._clock(),
+                )
                 claimed = None if self.busy_count > 0 else await self._claim(db)
                 await db.commit()
             if claimed is None:

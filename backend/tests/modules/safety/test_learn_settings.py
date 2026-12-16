@@ -215,3 +215,13 @@ async def test_settings_put_rejects_read_only_and_out_of_range(
         "/api/v1/safety/settings", json={"learn_max_upload_mb": 10}
     )
     assert res.status_code == 422
+
+async def test_settings_runtime_status(db_client: AsyncClient) -> None:
+    """GET /safety/settings 带只读 runtime 状态块（L4-06）：凭证/转码/学员数/警告。"""
+    res = await db_client.get("/api/v1/safety/settings")
+    assert res.status_code == 200, res.text
+    runtime = res.json()["data"]["runtime"]
+    assert isinstance(runtime["face_credentials_configured"], bool)
+    assert isinstance(runtime["transcoder_ready"], bool)
+    assert isinstance(runtime["active_learners"], int)
+    assert "face_warning" in runtime

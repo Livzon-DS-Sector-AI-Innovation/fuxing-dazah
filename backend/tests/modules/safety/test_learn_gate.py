@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.safety.constants import (
     ACTION_COMPLETE,
+    COURSE_PUBLISHED,
+    COURSE_UNPUBLISHED,
     LEVEL_PENDING_EXAM,
     LEVEL_PENDING_SIGN,
     LEVEL_TRAINING,
@@ -18,11 +20,14 @@ from app.modules.safety.constants import (
 from app.modules.safety.feishu.card_client import CardClient
 from app.modules.safety.models import (
     LearnAssignment,
+    LearnCourse,
+    LearnLesson,
+    LearnLessonProgress,
     TrainingArchive,
     TrainingLevelProgress,
 )
 from app.modules.safety.repository import upsert_raw_settings
-from app.modules.safety.service import learn_assignments
+from app.modules.safety.service import learn_assignments, learn_gate
 from app.modules.safety.service.change_log import Operator
 from app.modules.safety.service.config import load_settings
 from app.modules.safety.service.progress import todo_hint
@@ -239,3 +244,78 @@ async def test_todo_hint_with_learn_pending(
     assert todo_hint(archive, levels) == "等公司级培训师确认培训完成"
     settings = await load_settings(db_session)
     assert settings.learn_gate_required is True
+
+
+# ── L3 验收整改回归（第零节）──
+
+
+async def test_lesson_counts_only_current_version(
+    db_session: AsyncSession, archive_factory: ArchiveFactory
+) -> None:
+    """小节升版后：旧版本的已完成进度行不进「还差 X 节」（L3 验收 P3-2）。"""
+    archive = await archive_factory(tag="L3T", suffix=uuid.uuid4().hex[:6])
+    assignment = await _assign_required(db_session, archive)
+    lessons = list(
+        (
+            await db_session.execute(
+                select(LearnLesson)
+                .where(LearnLesson.course_id == assignment.course_id)
+                .order_by(LearnLesson.position)
+            )
+        ).scalars()
+    )
+    first = lessons[0]
+    db_session.add(
+        LearnLessonProgress(
+            assignment_id=assignment.id,
+            lesson_id=first.id,
+            lesson_version=first.version,
+            completed=True,
+            studied_seconds=600.0,
+        )
+    )
+    await db_session.flush()
+    counts = await learn_gate._lesson_counts(db_session, [assignment.id])
+    assert counts[assignment.id] == (1, 2)  # 2 节里还差 1 节
+
+    # 第一节升版：v1 的「已完成」不再计数，两节都要重学
+    first.version += 1
+    await db_session.flush()
+    counts = await learn_gate._lesson_counts(db_session, [assignment.id])
+    assert counts[assignment.id] == (2, 2)
+
+
+async def test_gate_ignores_unpublished_course(
+    db_session: AsyncSession, archive_factory: ArchiveFactory
+) -> None:
+    """课程下架后任务暂不拦门槛、不进催办/卡片口径；重新发布后恢复（第零节小项）。"""
+    archive = await archive_factory(tag="L3T", suffix=uuid.uuid4().hex[:6])
+    assignment = await _assign_required(db_session, archive)
+    course = (
+        await db_session.execute(
+            select(LearnCourse).where(LearnCourse.id == assignment.course_id)
+        )
+    ).scalar_one()
+
+    pending = await learn_gate.required_pending_for_level(
+        db_session, archive=archive, level_code="company"
+    )
+    assert len(pending) == 1
+
+    course.status = COURSE_UNPUBLISHED
+    await db_session.flush()
+    pending = await learn_gate.required_pending_for_level(
+        db_session, archive=archive, level_code="company"
+    )
+    assert pending == []  # 下架：不拦
+    line = await learn_gate.card_progress_line(db_session, archive=archive, level_code="company")
+    assert line is None  # 卡片进度分母也不数它
+    titles = await learn_gate.pending_titles_by_archive_level(db_session, [archive.id])
+    assert titles.get(archive.id) in (None, {})
+
+    course.status = COURSE_PUBLISHED
+    await db_session.flush()
+    pending = await learn_gate.required_pending_for_level(
+        db_session, archive=archive, level_code="company"
+    )
+    assert len(pending) == 1  # 重新发布：回到门槛口径

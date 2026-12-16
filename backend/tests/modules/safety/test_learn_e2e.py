@@ -113,11 +113,13 @@ async def test_e2e_archive_learning_records_gate_export(
     assert assignment.archive_id == archive.id
     assert assignment.archive_level == "company"
     assert assignment.source == "by_level"
+    # 按任务 id 过滤（开发库里可能有别的学习任务卡，L3 验收 P2-5）
     cards = (
         (
             await db_session.execute(
                 select(CardDelivery).where(
                     CardDelivery.card_type == "learn_task",
+                    CardDelivery.dedupe_key.like(f"learn_task:{assignment.id}:%"),
                     CardDelivery.recipient_feishu_user_id.isnot(None),
                 )
             )
@@ -245,6 +247,10 @@ async def test_export_online_block_moves_to_new_page_when_tight(
     assert pdf is not None
     with pdfplumber.open(io.BytesIO(pdf)) as document:
         texts = [page.extract_text() or "" for page in document.pages]
+        # 所有表格线/矩形的右边界不超过正文右边界（L3 验收 P2-1：正文宽 182mm＝555.6pt）
+        for index, page in enumerate(document.pages, start=1):
+            xs = [item["x1"] for kind in ("rects", "lines", "curves") for item in getattr(page, kind)]
+            assert not xs or max(xs) <= 555.6 + 0.5, f"page {index} widest {max(xs)}"
     assert len(texts) > 6  # 比无明细的 6 页多
     # 全部条目都在；累计行不与页脚混行（混行时提取不到完整的「累计：40 分钟」）
     all_text = "".join(texts)

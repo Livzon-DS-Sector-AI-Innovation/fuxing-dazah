@@ -31,7 +31,13 @@ from app.modules.safety.models import (
     LearnLessonProgress,
     LearnStudyRecord,
 )
-from app.modules.safety.service import learn_assignments, learn_sessions, learn_stream
+from app.modules.safety.service import (
+    learn_assignments,
+    learn_enroll,
+    learn_face,
+    learn_sessions,
+    learn_stream,
+)
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_user
 
@@ -49,6 +55,18 @@ async def require_worker(db: DbSession, user: WorkerUser) -> learn_sessions.Work
 Worker = Annotated[learn_sessions.WorkerIdentity, Depends(require_worker)]
 
 
+def get_face_verifier() -> learn_face.FaceVerifier | None:
+    """人脸核验器的注入点（L4）：默认 None＝生产路径（按凭证与降级窗口选实现）。
+
+    HTTP 用例经 ``app.dependency_overrides[get_face_verifier]`` 注入假实现，
+    服务层用例直接传 ``face_verifier`` 参数——两条路都不碰真实腾讯云。
+    """
+    return None
+
+
+FaceVerifierDep = Annotated[learn_face.FaceVerifier | None, Depends(get_face_verifier)]
+
+
 # ── 请求/响应 ──
 
 
@@ -59,6 +77,42 @@ class HeartbeatIn(BaseModel):
 
     position: float | None = Field(default=None, ge=0)
     page: int | None = Field(default=None, ge=1)
+
+
+class FacePassIn(BaseModel):
+    """人脸核验提交：核验照（JPEG/PNG 字节的 Base64；前端已压缩到 ≤2MB）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image_base64: str = Field(max_length=8 * 1024 * 1024)  # 5MB 图 ≈ 6.83MB Base64
+
+
+def _decode_image(raw: str) -> bytes:
+    """请求里的照片 Base64 → 字节；坏码 422（两个照片入口共用）。"""
+    import base64  # noqa: PLC0415
+    import binascii  # noqa: PLC0415
+
+    try:
+        return base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise AppException(status_code=422, message="照片数据不是合法的 Base64") from error
+
+
+class FaceConsentIn(BaseModel):
+    """同意授权（版本与哈希由服务端按当前文本定，防止前端伪造口径）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class FaceEnrollIn(BaseModel):
+    """注册底照：照片（Base64）＋二要素（可选，开着时必填；号码不落库不写日志）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image_base64: str = Field(max_length=8 * 1024 * 1024)
+    content_type: str = Field(default="image/jpeg")
+    id_name: str | None = Field(default=None, max_length=64)
+    id_number: str | None = Field(default=None, max_length=32)
 
 
 def _worker_assignment_out(
@@ -226,13 +280,14 @@ async def assignment_detail(worker: Worker, db: DbSession, assignment_id: uuid.U
 
 @router.post(
     "/assignments/{assignment_id}/lessons/{lesson_id}/sessions",
-    summary="开会话（顶掉其它设备；顺序未解锁 409；媒体没准备好 409）",
+    summary="开会话（顶掉其它设备；顺序未解锁 409；媒体没准备好 409；必做未注册 409 face_not_enrolled）",
 )
 async def start_session(
     worker: Worker,
     db: DbSession,
     assignment_id: uuid.UUID,
     lesson_id: uuid.UUID,
+    face_verifier: FaceVerifierDep,
 ) -> JSONResponse:
     from app.modules.safety.service.config import load_settings  # noqa: PLC0415
 
@@ -243,13 +298,16 @@ async def start_session(
         assignment_id=assignment_id,
         lesson_id=lesson_id,
         settings=settings,
+        face_verifier=face_verifier,
     )
     await db.commit()
     return success_response(data=view)
 
 
 @router.post("/sessions/{token}/heartbeat", summary="心跳（15 秒一次；返回记入、分界线/页、验证）")
-async def heartbeat(worker: Worker, db: DbSession, token: str, payload: HeartbeatIn) -> JSONResponse:
+async def heartbeat(
+    worker: Worker, db: DbSession, token: str, payload: HeartbeatIn, face_verifier: FaceVerifierDep
+) -> JSONResponse:
     from app.modules.safety.service.config import load_settings  # noqa: PLC0415
 
     settings = await load_settings(db)
@@ -260,6 +318,7 @@ async def heartbeat(worker: Worker, db: DbSession, token: str, payload: Heartbea
         position=payload.position,
         page=payload.page,
         settings=settings,
+        face_verifier=face_verifier,
     )
     await db.commit()
     data = {
@@ -280,13 +339,16 @@ async def heartbeat(worker: Worker, db: DbSession, token: str, payload: Heartbea
     return success_response(data=data)
 
 
-@router.post("/sessions/{token}/resume", summary="继续学习（验证超时暂停后恢复；不补记）")
-async def resume_session(worker: Worker, db: DbSession, token: str) -> JSONResponse:
+@router.post("/sessions/{token}/resume", summary="继续学习（验证超时/人脸暂停后恢复；不补记）")
+async def resume_session(
+    worker: Worker, db: DbSession, token: str, face_verifier: FaceVerifierDep
+) -> JSONResponse:
     from app.modules.safety.service.config import load_settings  # noqa: PLC0415
 
     settings = await load_settings(db)
     view = await learn_sessions.resume_session(
-        db, employee_no=worker.employee_no, token=token, settings=settings
+        db, employee_no=worker.employee_no, token=token, settings=settings,
+        face_verifier=face_verifier,
     )
     await db.commit()
     return success_response(data=view)
@@ -309,6 +371,87 @@ async def pass_challenge(worker: Worker, db: DbSession, challenge_id: uuid.UUID)
     )
     await db.commit()
     return success_response(data=view)
+
+
+@router.post(
+    "/challenges/{challenge_id}/face",
+    summary="提交人脸核验照（活体＋底照比对；失败可重试 2 次）",
+)
+async def pass_face_challenge(
+    worker: Worker,
+    db: DbSession,
+    challenge_id: uuid.UUID,
+    payload: FacePassIn,
+    face_verifier: FaceVerifierDep,
+) -> JSONResponse:
+    from app.modules.safety.service.config import load_settings  # noqa: PLC0415
+
+    image = _decode_image(payload.image_base64)
+    settings = await load_settings(db)
+    view = await learn_sessions.pass_face_challenge(
+        db,
+        employee_no=worker.employee_no,
+        challenge_id=challenge_id,
+        image=image,
+        settings=settings,
+        face_verifier=face_verifier,
+    )
+    await db.commit()
+    return success_response(data=view)
+
+
+# ── 底照注册（L4-02）──
+
+
+@router.get("/face/consent", summary="注册页首屏：授权文本＋是否已注册＋模式＋降级提示")
+async def face_consent(worker: Worker, db: DbSession) -> JSONResponse:
+    from app.modules.safety.service.config import load_settings  # noqa: PLC0415
+
+    settings = await load_settings(db)
+    state = await learn_enroll.enroll_state(db, employee_no=worker.employee_no, settings=settings)
+    return success_response(data=state)
+
+
+@router.post("/face/consent", summary="同意授权（版本＋文本哈希留痕）")
+async def face_accept_consent(
+    worker: Worker, db: DbSession, _payload: FaceConsentIn
+) -> JSONResponse:
+    version = await learn_enroll.accept_consent(
+        db, employee_no=worker.employee_no, moment=now()
+    )
+    await db.commit()
+    return success_response(data={"version": version})
+
+
+@router.post("/face/enroll", summary="注册底照（静态活体；二要素开着时必填且不落库）")
+async def face_enroll(
+    worker: Worker, db: DbSession, payload: FaceEnrollIn, face_verifier: FaceVerifierDep
+) -> JSONResponse:
+    from app.modules.safety.service.config import load_settings  # noqa: PLC0415
+
+    image = _decode_image(payload.image_base64)
+    settings = await load_settings(db)
+    profile = await learn_enroll.enroll(
+        db,
+        employee_no=worker.employee_no,
+        employee_name=worker.name,
+        image=image,
+        content_type=payload.content_type,
+        id_name=payload.id_name,
+        id_number=payload.id_number,
+        settings=settings,
+        moment=now(),
+        verifier=face_verifier,
+    )
+    await db.commit()
+    return success_response(
+        data={
+            "enrolled": True,
+            "enrolled_at": profile.enrolled_at.isoformat(),
+            "id_check_done": profile.id_check_done,
+            "consent_version": profile.consent_version,
+        }
+    )
 
 
 @router.post(

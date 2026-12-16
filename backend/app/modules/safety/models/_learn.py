@@ -286,6 +286,15 @@ class LearnAssignment(BaseModel):
         server_default="1",
         comment="发卡去重键版次（重发任务卡时 +1）",
     )
+    abnormal_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="标记异常的时间（人脸最终失败/超时暂停时；台账「异常待处理」）"
+    )
+    abnormal_reason: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="异常原因（face_failed/face_timeout）；管理员「处理」后落 resolved_at"
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="异常处理时间（管理员点「处理」）；非空＝异常已处理"
+    )
 
 
 class LearnLessonProgress(BaseModel):
@@ -444,10 +453,21 @@ class LearnSession(BaseModel):
         Integer, nullable=False, default=0, server_default="0", comment="点按验证超时次数"
     )
     face_issued: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default="0", comment="人脸核验发出次数（L4，本期恒 0）"
+        Integer, nullable=False, default=0, server_default="0", comment="人脸核验发出次数（L4）"
     )
     face_passed: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default="0", comment="人脸核验通过次数（L4，本期恒 0）"
+        Integer, nullable=False, default=0, server_default="0", comment="人脸核验通过次数（L4）"
+    )
+    face_threshold_seconds: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True,
+        comment="下次人脸核验的有效时长阈值（face_interval_minutes ±25% 随机；开会话/通过后重掷）",
+    )
+    face_progress_seconds: Mapped[float] = mapped_column(
+        Float, nullable=False, default=0, server_default="0", comment="自上次人脸核验（或会话开始）累计的有效时长"
+    )
+    face_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="本次人脸核验已提交次数（最多 3，用尽转暂停）"
     )
 
 
@@ -519,4 +539,76 @@ class LearnStudyRecord(BaseModel):
     recorded_seconds: Mapped[float] = mapped_column(
         Float, nullable=False, default=0, server_default="0",
         comment="当日该小节累计记入秒数（浮点——每拍不取整，展示层再取整）",
+    )
+
+class LearnFaceProfile(BaseModel):
+    """一个人的注册底照（L4-02）：一人一条有效底照（软删后可重新注册）。
+
+    人脸照片是敏感个人信息：对象存在私有前缀 ``safety/learn/face/`` 下、
+    只走带权限接口；授权按版本留痕（版本＋文本哈希在行上，同意另有事件）。
+    底照不受抓拍留存期影响，只在管理员「重置底照」时删除对象。
+    """
+
+    __tablename__ = "learn_face_profiles"
+    __table_args__ = (
+        Index(
+            "uq_safety_learn_face_profiles_employee",
+            "employee_no",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+        ),
+        {"schema": "safety"},
+    )
+
+    employee_no: Mapped[str] = mapped_column(String(32), nullable=False, comment="工号（HR 口径）")
+    employee_name: Mapped[str] = mapped_column(String(64), nullable=False, comment="姓名（注册时快照）")
+    consent_version: Mapped[str] = mapped_column(String(32), nullable=False, comment="同意的授权文本版本（face-consent/v1）")
+    consent_sha256: Mapped[str] = mapped_column(String(64), nullable=False, comment="同意文本的 SHA-256（版本＋哈希留痕）")
+    photo_object_key: Mapped[str] = mapped_column(String(128), nullable=False, comment="底照对象键（safety/learn/face/{id}.jpg）")
+    photo_sha256: Mapped[str] = mapped_column(String(64), nullable=False, comment="底照文件 SHA-256")
+    id_check_done: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+        comment="注册时是否做了身份证二要素核验（结果不留，号码不落库）",
+    )
+    enrolled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, comment="注册（生效）时间")
+
+
+class LearnSnapshot(BaseModel):
+    """一张人脸抓拍的审计行（L4-04）：注册与核验提交各建一行，图片到期删、结果永远保留。
+
+    对象键可空——活体不过与超时没有可留的照片（或按隐私不保留图片）。
+    """
+
+    __tablename__ = "learn_snapshots"
+    __table_args__ = (
+        Index("ix_safety_learn_snapshots_employee", "employee_no"),
+        Index("ix_safety_learn_snapshots_created", "created_at"),
+        {"schema": "safety"},
+    )
+
+    employee_no: Mapped[str] = mapped_column(String(32), nullable=False, comment="工号")
+    assignment_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="任务（注册抓拍无任务为空）"
+    )
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="小节（注册抓拍无小节为空）"
+    )
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="会话（注册抓拍无会话为空）"
+    )
+    challenge_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, comment="本次核验挑战 id（注册为空）"
+    )
+    kind: Mapped[str] = mapped_column(String(8), nullable=False, comment="类型（enroll 注册 / verify 核验）")
+    result: Mapped[str] = mapped_column(
+        String(16), nullable=False, comment="结果（passed/failed/liveness_failed）"
+    )
+    score: Mapped[float | None] = mapped_column(
+        Float, nullable=True, comment="比对相似度分（0–100；活体不过/注册无分为空）"
+    )
+    object_key: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, comment="抓拍图对象键（safety/learn/face/…；空＝没有留图）"
+    )
+    object_deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="对象删除时间（到期清理；空＝对象还在）"
     )

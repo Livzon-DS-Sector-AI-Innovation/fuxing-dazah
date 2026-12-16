@@ -333,7 +333,9 @@ class ArchiveCorrectionIn(BaseModel):
 class OfflineDayOut(BaseModel):
     """一个线下培训日（没确认的是「预选」）。"""
 
-    date: str
+    model_config = ConfigDict(from_attributes=True)
+
+    date: date
     is_scheduled: bool
     actual_hours: float | None = None
     trainer: str | None = None
@@ -343,7 +345,9 @@ class OfflineDayOut(BaseModel):
 class OnlineEntryOut(BaseModel):
     """一条线上学习条目（某天、某课程、某小节的有效时长；线上时长只用分钟展示）。"""
 
-    date: str
+    model_config = ConfigDict(from_attributes=True)
+
+    date: date
     course_title: str
     lesson_title: str
     record_type: str  # video / doc
@@ -353,10 +357,13 @@ class OnlineEntryOut(BaseModel):
     challenge_issued: int = 0
     challenge_passed: int = 0
     challenge_timeout: int = 0
+    verification_method: str = "tap"  # face / tap（该任务有过人脸通过 →「人脸核验」）
 
 
 class LevelTrainingRecordsOut(BaseModel):
     """一级的培训记录。"""
+
+    model_config = ConfigDict(from_attributes=True)
 
     level_code: str
     offline_days: list[OfflineDayOut] = []
@@ -385,6 +392,7 @@ class TimelineItemOut(BaseModel):
     challenge_issued: int | None = None
     challenge_passed: int | None = None
     challenge_timeout: int | None = None
+    verification_method: str | None = None
 
 
 class ArchiveTrainingRecordsOut(BaseModel):
@@ -396,3 +404,4 @@ class ArchiveTrainingRecordsOut(BaseModel):
     timeline: list[TimelineItemOut]
     online_total_seconds: float
     required_pending_levels: list[str]
+    required_pending_count: int = 0  # 未完成必修线上课的门数（总览「必修未完成 N 门」）

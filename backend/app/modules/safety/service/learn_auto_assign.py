@@ -25,12 +25,18 @@ from app.modules.safety.constants import (
     COURSE_PUBLISHED,
     Level,
 )
-from app.modules.safety.models import LearnAssignment, LearnCourse, TrainingArchive
+from app.modules.safety.models import (
+    LearnAssignment,
+    LearnCourse,
+    TrainingArchive,
+    TrainingLevelProgress,
+)
 from app.modules.safety.service.change_log import Operator, record_change
 from app.modules.safety.service.config import load_settings
 from app.modules.safety.service.learn_assignments import (
     ENTITY_LEARN_ASSIGNMENT,
     assign_course,
+    level_deadline_from_dates,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,6 +61,32 @@ def level_tags_for(level_code: str) -> list[str]:
     if level_code == Level.COMPANY.value:
         return [Level.COMPANY.value, "common"]
     return [level_code]
+
+
+async def _level_deadline(
+    db: AsyncSession, *, archive: TrainingArchive, level_code: str
+) -> datetime | None:
+    """自动指派的截止时间＝该级最后一个选中培训日 23:59:59（P2-8 甲）。
+
+    这一级还没选中培训日时返回 None，``assign_course`` 退回
+    ``learn.assign_deadline_days`` 默认天数。
+    """
+    row = (
+        (
+            await db.execute(
+                select(TrainingLevelProgress).where(
+                    TrainingLevelProgress.archive_id == archive.id,
+                    TrainingLevelProgress.level_code == level_code,
+                    TrainingLevelProgress.is_deleted.is_(False),
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if row is None:
+        return None
+    return level_deadline_from_dates(row.scheduled_dates)
 
 
 async def auto_assign_for_level(
@@ -86,6 +118,7 @@ async def auto_assign_for_level(
         .all()
     )
     summary = AutoAssignSummary()
+    deadline_at = await _level_deadline(db, archive=archive, level_code=level_code)
     for course in courses:
         existing = (
             (
@@ -108,6 +141,7 @@ async def auto_assign_for_level(
             db,
             course=course,
             employee_nos=[archive.employee_number],
+            deadline_at=deadline_at,
             operator=Operator.system(),
             source=ASSIGNMENT_SOURCE_BY_LEVEL,
         )

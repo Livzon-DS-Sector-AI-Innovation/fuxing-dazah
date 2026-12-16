@@ -61,9 +61,9 @@ export function ProbePanel() {
         break
       }
       case '离开补发': {
-        // 与正式补发同一条通道：fetch keepalive（绝对地址）为主，sendBeacon 退路
-        const viaKeepalive = beaconProbeEcho({ probe: 'leave', at: new Date().toISOString() })
-        record('离开补发', true, viaKeepalive ? 'fetch keepalive 已发出，sendBeacon 也已受理' : 'fetch keepalive 已发出（sendBeacon 不可用）')
+        // 与正式补发同一条通道：只走 fetch keepalive（绝对地址），失败才退 sendBeacon
+        beaconProbeEcho({ probe: 'leave', at: new Date().toISOString() })
+        record('离开补发', true, 'fetch keepalive 已发出（失败时退 sendBeacon）')
         break
       }
     }

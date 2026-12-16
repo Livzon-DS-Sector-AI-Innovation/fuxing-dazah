@@ -444,6 +444,44 @@ def build_settings_meta() -> dict[str, dict[str, Any]]:
     return meta
 
 
+async def runtime_status(db: AsyncSession, values: SafetySettingsOut) -> dict[str, Any]:
+    """设置页顶部状态带的只读运行状态（L4-06）：不在可改字段里，接口附带给。
+
+    - ``face_credentials_configured``：腾讯云人脸核验凭证是否已配置；
+    - ``transcoder_ready``：ffmpeg/ffprobe 是否就绪（视频转码能不能跑）；
+    - ``active_learners``：有未完成学习任务的去重人数（费用估算默认值）；
+    - ``face_warning``：与 values 同源的降级提示（前端直接拿它变警告条）。
+    """
+    from sqlalchemy import func, select  # noqa: PLC0415
+
+    from app.core.config import get_settings  # noqa: PLC0415
+    from app.modules.safety.constants import ASSIGNMENT_OPEN_STATUSES  # noqa: PLC0415
+    from app.modules.safety.models import LearnAssignment  # noqa: PLC0415
+    from app.modules.safety.service.learn_transcode import (
+        FfmpegTranscoder,  # noqa: PLC0415
+    )
+
+    app_settings = get_settings()
+    learners = int(
+        (
+            await db.execute(
+                select(func.count(func.distinct(LearnAssignment.employee_no))).where(
+                    LearnAssignment.is_deleted.is_(False),
+                    LearnAssignment.status.in_(ASSIGNMENT_OPEN_STATUSES),
+                )
+            )
+        ).scalar_one()
+    )
+    return {
+        "face_credentials_configured": bool(
+            app_settings.SAFETY_FACE_SECRET_ID and app_settings.SAFETY_FACE_SECRET_KEY
+        ),
+        "transcoder_ready": await FfmpegTranscoder().available(),
+        "active_learners": learners,
+        "face_warning": values.learn_face_warning or "",
+    }
+
+
 def _encode(value: Any) -> str:
     """类型化的值 → 存储文本；None 与空容器按「未配置」存空串。"""
     if value is None:

@@ -164,6 +164,7 @@ import type {
   LearnAdminAssignment as AdminAssignment,
   LearnAssignResult as AssignResult,
 } from '@/types/safety'
+import type { LedgerDetail, LedgerRow, SnapshotRow } from '@/types/safety'
 
 export type { AdminAssignment, AssignResult }
 
@@ -203,4 +204,72 @@ export async function resendLearnAssignmentCard(id: string): Promise<void> {
 
 export async function setLearnAssignmentDeadline(id: string, deadlineAt: string | null): Promise<void> {
   await apiPut(`${LEARN_BASE}/assignments/${id}/deadline`, { deadline_at: deadlineAt })
+}
+
+// ── 学习台账（L4-05）──
+
+export interface LedgerListParams {
+  department?: string
+  course_id?: string
+  status?: string
+  keyword?: string
+  study_from?: string
+  study_to?: string
+  page?: number
+  page_size?: number
+}
+
+export async function fetchLearnLedger(params: LedgerListParams = {}) {
+  return apiFetchPaginated<LedgerRow>(`${LEARN_BASE}/ledger${qs({ ...params })}`)
+}
+
+export async function fetchLearnLedgerDetail(id: string): Promise<LedgerDetail> {
+  return apiGet<LedgerDetail>(`${LEARN_BASE}/ledger/${id}`)
+}
+
+/** 导出台账 Excel（与列表同一套筛选） */
+export async function exportLearnLedger(params: LedgerListParams = {}): Promise<Blob> {
+  const response = await fetch(`${LEARN_BASE}/ledger/export${qs({ ...params })}`, {
+    credentials: 'include',
+  })
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    throw new Error(text.slice(0, 200) || `导出失败: ${response.status}`)
+  }
+  return response.blob()
+}
+
+/** 催办（立刻给员工发学习提醒） */
+export async function remindLearnAssignment(id: string): Promise<{ queued: boolean }> {
+  return apiPost<{ queued: boolean }>(`${LEARN_BASE}/assignments/${id}/remind`)
+}
+
+/** 处理异常（清掉异常待处理标记，留痕） */
+export async function resolveLearnAssignmentAbnormal(
+  id: string,
+): Promise<{ resolved_at: string | null }> {
+  return apiPost(`${LEARN_BASE}/assignments/${id}/resolve`)
+}
+
+/** 重置底照（必填原因，留痕；之后工人可重注册） */
+export async function resetLearnFaceProfile(employeeNo: string, reason: string): Promise<void> {
+  await apiPost(`${LEARN_BASE}/face-profiles/${employeeNo}/reset`, { reason })
+}
+
+// ── 抓拍审计（L4-04）──
+
+export async function fetchLearnSnapshots(params: {
+  keyword?: string
+  result?: string
+  date_from?: string
+  date_to?: string
+  page?: number
+  page_size?: number
+}) {
+  return apiFetchPaginated<SnapshotRow>(`${LEARN_BASE}/snapshots${qs({ ...params })}`)
+}
+
+/** 抓拍图片地址（<img>/新窗口打开；manage 权限，每次查看后端留痕） */
+export function learnSnapshotImageUrl(id: string): string {
+  return `${LEARN_BASE}/snapshots/${id}/image`
 }

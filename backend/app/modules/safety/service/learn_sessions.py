@@ -1,9 +1,13 @@
-"""学习会话与计时（L2）：开会话、心跳、验证、暂停恢复、惰性结束。
+"""学习会话与计时（L2/L4）：开会话、心跳、验证（点按＋人脸）、暂停恢复、惰性结束。
 
 时间只由服务器记（见 learn_timing）。会话状态全在数据库；心跳在行上
 ``FOR UPDATE`` 串行；一次只有一台设备在学（新会话顶掉旧会话）。已学完的
 小节以「复习模式」开会话：不计时、可拖动。超过 2 分钟没有心跳的会话在被
 读到时按「已结束」处理——不为此加定时任务。
+L4 人脸核验（规则表见 spec-L4.md）：开课必核、之后按间隔随机；失败可重试
+2 次，用尽转暂停并标任务异常；点按优先级低于人脸；人脸可用性/降级见
+``learn_face``。服务层用例可注入假核验器（``face_verifier`` 参数，默认
+None＝生产路径按凭证与降级窗口判定）。
 """
 
 from __future__ import annotations
@@ -26,6 +30,9 @@ from app.modules.safety.constants import (
     ASSIGNMENT_IN_PROGRESS,
     ASSIGNMENT_NOT_STARTED,
     ASSIGNMENT_RECALLED,
+    AUDIENCE_SAFETY_OFFICE,
+    CARD_CORRECTION,
+    CHALLENGE_FACE,
     CHALLENGE_TAP,
     EVENT_ABNORMAL_SEEK,
     EVENT_CHALLENGE_ISSUED,
@@ -33,13 +40,21 @@ from app.modules.safety.constants import (
     EVENT_CHALLENGE_TIMEOUT,
     EVENT_COURSE_COMPLETED,
     EVENT_DAILY_CAP_REACHED,
+    EVENT_FACE_FAILED,
+    EVENT_FACE_ISSUED,
+    EVENT_FACE_PASSED,
+    EVENT_FACE_TIMEOUT,
     EVENT_LATE_COMPLETION,
     EVENT_LESSON_COMPLETED,
     EVENT_PREEMPTED,
     EVENT_SESSION_ENDED,
     EVENT_SESSION_STARTED,
+    FACE_MAX_ATTEMPTS,
+    FACE_PAUSE_FAILED,
+    FACE_PAUSE_TIMEOUT,
     LESSON_DOC,
     LESSON_VIDEO,
+    LEVEL_NAMES,
     MEDIA_PUBLISHABLE_STATUSES,
     SESSION_ACTIVE,
     SESSION_AWAITING_CHALLENGE,
@@ -47,6 +62,9 @@ from app.modules.safety.constants import (
     SESSION_END_PREEMPTED,
     SESSION_ENDED,
     SESSION_PAUSED,
+    SNAPSHOT_FAILED,
+    SNAPSHOT_LIVENESS_FAILED,
+    SNAPSHOT_PASSED,
 )
 from app.modules.safety.models import (
     LearnAssignment,
@@ -59,6 +77,11 @@ from app.modules.safety.models import (
     TrainingArchive,
 )
 from app.modules.safety.service import learn_timing
+from app.modules.safety.service.learn_face import (
+    FaceServiceError,
+    FaceVerifier,
+    face_availability,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +256,7 @@ async def start_session(
     lesson_id: uuid.UUID,
     settings: Any,
     moment: datetime | None = None,
+    face_verifier: FaceVerifier | None = None,
 ) -> dict[str, Any]:
     """开会话：校验归属/顺序/媒体可学 → 顶掉旧会话 → 建会话与进度行。
 
@@ -317,6 +341,21 @@ async def start_session(
         if not review_mode
         else None
     )
+    # L4-02/03：人脸核验可用性——必做模式下未注册不能开始学习（降级时不拦）；
+    # 可用且已注册且非复习模式 → 开课必核一次
+    face = await _face_context(db, settings, employee_no=employee_no, verifier=face_verifier)
+    if (
+        settings.learn_face_mode == "required"
+        and not review_mode
+        and face.profile is None
+        and face.reason is None
+    ):
+        raise AppException(
+            status_code=409,
+            message="请先完成人脸注册，再开始学习",
+            detail="face_not_enrolled",
+        )
+    face_ready = not review_mode and face.usable
     session = LearnSession(
         assignment_id=assignment.id,
         lesson_id=lesson.id,
@@ -327,6 +366,7 @@ async def start_session(
         last_heartbeat_at=moment,
         status=SESSION_ACTIVE,
         challenge_threshold_seconds=threshold,
+        face_threshold_seconds=_roll_face_threshold(settings) if face_ready else None,
     )
     db.add(session)
     await db.flush()
@@ -344,11 +384,16 @@ async def start_session(
         detail="复习模式" if review_mode else None,
         moment=moment,
     )
+    if face_ready:
+        await _issue_face_challenge(
+            db, session=session, assignment=assignment, lesson=lesson,
+            settings=settings, moment=moment,
+        )
     return {
         "session_token": session.session_token,
         "status": session.status,
         "review_mode": review_mode,
-        "challenge": None,
+        "challenge": _challenge_view(session, settings),
         "boundary": progress.video_boundary_seconds,
         "page": progress.doc_last_page,
     }
@@ -483,6 +528,201 @@ async def _load_heartbeat_context(
     return session, assignment, lesson, progress
 
 
+async def _doc_page_count(db: AsyncSession, lesson: LearnLesson) -> int | None:
+    """教材的页数（媒体还没就绪或页数没取到时 None——心跳不夹上界）。"""
+    if lesson.media_id is None:
+        return None
+    row = (
+        await db.execute(
+            select(LearnMedia.page_count).where(
+                LearnMedia.id == lesson.media_id,
+                LearnMedia.is_deleted.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    return int(row) if row is not None else None
+
+
+# ── 人脸核验（L4-03；规则表见 spec-L4.md）──
+
+
+def _roll_face_threshold(settings: Any) -> float:
+    """下次人脸核验的有效时长阈值：face_interval_minutes ±25% 随机。"""
+    return learn_timing.challenge_threshold(
+        settings.learn_face_interval_minutes, roll=random.uniform(-0.25, 0.25)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class FaceContext:
+    """一次人脸可用性判定的结果；``usable``＝可以发起人脸核验。"""
+
+    verifier: FaceVerifier | None
+    reason: str | None
+    profile: Any  # LearnFaceProfile | None
+
+    @property
+    def usable(self) -> bool:
+        return self.verifier is not None and self.reason is None and self.profile is not None
+
+
+async def _face_context(
+    db: AsyncSession, settings: Any, *, employee_no: str, verifier: FaceVerifier | None = None
+) -> FaceContext:
+    """人脸可用性判定（核验器 None／reason 非空／无底照都算不可用）。
+
+    ``verifier`` 显式传入（测试/注入假实现）时跳过凭证检查、只看失败窗口。
+    """
+    from app.modules.safety.service import learn_enroll, learn_face  # noqa: PLC0415
+
+    if settings.learn_face_mode == "off":
+        return FaceContext(verifier=None, reason=None, profile=None)
+    resolved, reason = await learn_face.face_state(db, settings, verifier=verifier)
+    profile = await learn_enroll.get_profile(db, employee_no)
+    return FaceContext(verifier=resolved, reason=reason, profile=profile)
+
+
+def _challenge_view(session: LearnSession, settings: Any) -> dict[str, Any] | None:
+    """等验证状态对外的一条视图（前端据此渲染点按/人脸遮罩）。"""
+    if session.status != SESSION_AWAITING_CHALLENGE or session.challenge_id is None:
+        return None
+    return {
+        "challenge_id": str(session.challenge_id),
+        "remaining_seconds": settings.learn_challenge_timeout_seconds,
+        "challenge_type": session.challenge_type or CHALLENGE_TAP,
+    }
+
+
+async def _issue_face_challenge(
+    db: AsyncSession,
+    *,
+    session: LearnSession,
+    assignment: LearnAssignment,
+    lesson: LearnLesson,
+    settings: Any,
+    moment: datetime,
+) -> None:
+    """发一次人脸核验：会话进等验证，人脸阈值重掷、本次提交计数清零。"""
+    session.status = SESSION_AWAITING_CHALLENGE
+    session.challenge_type = CHALLENGE_FACE
+    session.challenge_id = uuid.uuid4()
+    session.challenge_issued_at = moment
+    session.challenge_deadline_at = moment + timedelta(
+        seconds=settings.learn_challenge_timeout_seconds
+    )
+    session.face_threshold_seconds = _roll_face_threshold(settings)
+    session.face_attempts = 0
+    session.face_issued += 1
+    await _record_event(
+        db,
+        employee_no=assignment.employee_no,
+        assignment_id=assignment.id,
+        lesson_id=lesson.id,
+        session_id=session.id,
+        event_type=EVENT_FACE_ISSUED,
+        moment=moment,
+    )
+
+
+async def _pause_for_face(
+    db: AsyncSession,
+    *,
+    session: LearnSession,
+    assignment: LearnAssignment,
+    lesson: LearnLesson,
+    reason: str,
+    settings: Any,
+    moment: datetime,
+    with_card: bool,
+) -> None:
+    """人脸核验失败/超时的暂停：留事件、标任务异常；（仅最终失败）给安环科发提醒卡。"""
+    session.status = SESSION_PAUSED
+    session.challenge_id = None
+    session.challenge_deadline_at = None
+    session.challenge_issued_at = None
+    # challenge_type 保留 face：resume 据此重新发起人脸核验（等价重新开课）
+    if assignment.abnormal_at is None or assignment.resolved_at is not None:
+        # 已处理过的旧异常不覆盖时间；未处理过（或处理过又出）按这次记
+        assignment.abnormal_at = moment
+    assignment.abnormal_reason = reason
+    assignment.resolved_at = None
+    # 失败暂停不再重复记 face_failed 事件——第 3 次尝试已记过一条（台账的
+    # 「N 次未通过」按事件计数，暂停不另计）；超时没有尝试事件，这里记一条
+    if reason != FACE_PAUSE_FAILED:
+        await _record_event(
+            db,
+            employee_no=assignment.employee_no,
+            assignment_id=assignment.id,
+            lesson_id=lesson.id,
+            session_id=session.id,
+            event_type=EVENT_FACE_TIMEOUT,
+            detail=reason,
+            moment=moment,
+        )
+    if not with_card:
+        return
+    from app.modules.safety.service.correction_cards import (
+        office_recipient,  # noqa: PLC0415
+    )
+    from app.modules.safety.service.outbox import enqueue_card  # noqa: PLC0415
+
+    recipient = await office_recipient(db, settings, session_factory=None)
+    if recipient is None:
+        logger.warning(
+            "safety 人脸核验提醒卡未发（安环科收件人解析不到）：assignment=%s", assignment.id
+        )
+        return
+    level_label = {level.value: name for level, name in LEVEL_NAMES.items()}.get(
+        assignment.archive_level or "", assignment.level_tag
+    )
+    await enqueue_card(
+        db,
+        archive_id=assignment.archive_id,
+        card_type=CARD_CORRECTION,
+        audience=AUDIENCE_SAFETY_OFFICE,
+        dedupe_key=f"face_alert:{session.id}",  # 出口表去重：每个会话最多一张
+        payload={
+            "title": "人脸核验异常提醒",
+            "lines": [
+                f"{assignment.employee_name}（{assignment.employee_no} · {assignment.department or '—'}）"
+                "在在线学习中人脸核验未通过，已暂停计时。",
+                f"课程《{assignment.course_title}》（{level_label}），"
+                f"原因：{'连续 3 次未通过' if reason == FACE_PAUSE_FAILED else '核验超时'}。",
+                "请到「学习台账」查看记录并处理。",
+            ],
+            "recipient": recipient,
+        },
+    )
+
+
+async def _save_face_snapshot(
+    db: AsyncSession,
+    *,
+    session: LearnSession,
+    assignment: LearnAssignment,
+    image: bytes | None,
+    result: str,
+    score: float | None,
+    moment: datetime,
+) -> None:
+    """核验提交的抓拍留档（失败与通过都留；超时没图不建行）。"""
+    from app.modules.safety.service import learn_snapshots  # noqa: PLC0415
+
+    await learn_snapshots.record_snapshot(
+        db,
+        employee_no=assignment.employee_no,
+        kind=learn_snapshots.SNAPSHOT_VERIFY,
+        result=result,
+        assignment_id=assignment.id,
+        lesson_id=session.lesson_id,
+        session_id=session.id,
+        challenge_id=session.challenge_id,
+        score=score,
+        image=image,
+        moment=moment,
+    )
+
+
 async def heartbeat(
     db: AsyncSession,
     *,
@@ -492,6 +732,7 @@ async def heartbeat(
     page: int | None,
     settings: Any,
     moment: datetime | None = None,
+    face_verifier: FaceVerifier | None = None,
 ) -> HeartbeatOutcome:
     """处理一次心跳：行锁 → 状态检查 → 计时 → 进度/记录/验证调度。
 
@@ -507,29 +748,50 @@ async def heartbeat(
         else 0.0
     )
 
-    # 验证超时：转暂停（本卡 05 的语义在这里一并处理，路由层无感）
+    # 验证超时：转暂停（本卡 05 的语义在这里一并处理，路由层无感）；
+    # 人脸超时按 L4 规则走（计超时、标任务异常、不发提醒卡、没有照片不建抓拍行）
     if session.status == SESSION_AWAITING_CHALLENGE and session.challenge_deadline_at is not None:
         if moment > session.challenge_deadline_at:
-            session.status = SESSION_PAUSED
-            session.challenge_timeout += 1
-            session.challenge_id = None
-            session.challenge_deadline_at = None
-            await _record_event(
-                db,
-                employee_no=employee_no,
-                assignment_id=assignment.id,
-                lesson_id=lesson.id,
-                session_id=session.id,
-                event_type=EVENT_CHALLENGE_TIMEOUT,
-                moment=moment,
-            )
+            if session.challenge_type == CHALLENGE_FACE:
+                await _pause_for_face(
+                    db,
+                    session=session,
+                    assignment=assignment,
+                    lesson=lesson,
+                    reason=FACE_PAUSE_TIMEOUT,
+                    settings=settings,
+                    moment=moment,
+                    with_card=False,
+                )
+            else:
+                session.status = SESSION_PAUSED
+                session.challenge_timeout += 1
+                session.challenge_id = None
+                session.challenge_deadline_at = None
+                await _record_event(
+                    db,
+                    employee_no=employee_no,
+                    assignment_id=assignment.id,
+                    lesson_id=lesson.id,
+                    session_id=session.id,
+                    event_type=EVENT_CHALLENGE_TIMEOUT,
+                    moment=moment,
+                )
 
     if session.status != SESSION_ACTIVE:
         # 四种 409 文案分开：等验证 / 验证超时暂停 / 被顶掉 / 已结束（离开后重发心跳等）
         if session.status == SESSION_AWAITING_CHALLENGE:
-            message_409 = "请先完成屏幕上的验证"
+            message_409 = (
+                "请拍照完成人脸核验"
+                if session.challenge_type == CHALLENGE_FACE
+                else "请先完成屏幕上的验证"
+            )
         elif session.status == SESSION_PAUSED:
-            message_409 = "验证超时已暂停，点「继续学习」恢复"
+            message_409 = (
+                "人脸核验没有完成已暂停，点「继续学习」重新核验"
+                if session.challenge_type == CHALLENGE_FACE
+                else "验证超时已暂停，点「继续学习」恢复"
+            )
         elif session.end_reason == SESSION_END_PREEMPTED:
             message_409 = "你在其它设备上开始了学习，这一台已暂停"
         else:
@@ -644,6 +906,13 @@ async def heartbeat(
         new_page: int | None = None
     else:
         page_now = page if page is not None else (progress.doc_last_page or 1)
+        # 客户端上报的页码不信任：夹在 [1, 页数] 里（页数未知就不夹上界）
+        if page_now < 1:
+            page_now = 1
+        if page is not None:
+            page_count = await _doc_page_count(db, lesson)
+            if page_count is not None:
+                page_now = min(page_now, page_count)
         # 每页 180 秒的基数放在进度行（按小节版本＋页码累计）：
         # 来回翻页、关掉重开都回到同一页的累计值，不能多记
         page_map: dict[str, float] = dict(progress.doc_page_seconds_map or {})
@@ -658,7 +927,10 @@ async def heartbeat(
         session.doc_page = page_now
         progress.doc_last_page = page_now
         progress.doc_max_page = max(progress.doc_max_page or 0, page_now)
-        progress.doc_page_seconds_map = {**page_map, str(page_now): doc.new_page_recorded}
+        if doc.new_page_recorded > 0 or str(page_now) in page_map:
+            # 本拍没记入的页不往 map 里塞零键（map 只随真实累计增长）
+            page_map[str(page_now)] = doc.new_page_recorded
+            progress.doc_page_seconds_map = page_map
         new_boundary = None
         new_page = page_now
 
@@ -670,12 +942,12 @@ async def heartbeat(
         elif wall_exhausted:
             not_recorded_reason = "wall_cap"
 
-    first_credit = float(session.recorded_seconds) == 0.0
     session.recorded_seconds += recorded
     session.wall_seconds = wall_total
     session.last_heartbeat_at = moment
     progress.studied_seconds += recorded
     session.challenge_progress_seconds += recorded
+    session.face_progress_seconds += recorded  # 人脸间隔的进度（L4）
     await _accumulate_study_record(
         db,
         assignment=assignment,
@@ -684,9 +956,11 @@ async def heartbeat(
         seconds=recorded,
         moment=moment,
     )
-    if recorded > 0 and first_credit and assignment.archive_id is not None:
-        # L3-04 置脏节流：当天第一次产生学习记录才标记中转表待更新（每拍心跳不置脏，
-        # 每个档案每天最多因学习同步一次；线上培训内容因此不是实时的）
+    if recorded > 0 and assignment.archive_id is not None:
+        # L3-04 置脏节流：当天第一次产生学习记录才标记中转表待更新（每个档案每天
+        # 最多因学习同步一次；线上培训内容因此不是实时的）。按「档案当天首次有
+        # 学习记录」判定而不是按会话首次记入——跨零点继续学的会话第二天也要置脏
+        # （L3 验收 P3-1），是否真的置脏由 _touch_transit_for_learn 按天节流
         await _touch_transit_for_learn(db, assignment.archive_id, moment)
     if daily_capped:
         day_start = moment.astimezone(APP_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -715,9 +989,19 @@ async def heartbeat(
                 moment=moment,
             )
 
-    # ── 验证调度 ──
+    # ── 验证调度（人脸优先：两者都到点只发人脸；点按进度在人脸通过后清零）──
     challenge: dict[str, Any] | None = None
     if learn_timing.should_challenge(
+        session.face_progress_seconds, session.face_threshold_seconds
+    ):
+        face = await _face_context(db, settings, employee_no=employee_no, verifier=face_verifier)
+        if face.usable:
+            await _issue_face_challenge(
+                db, session=session, assignment=assignment, lesson=lesson,
+                settings=settings, moment=moment,
+            )
+            challenge = _challenge_view(session, settings)
+    if challenge is None and learn_timing.should_challenge(
         session.challenge_progress_seconds, session.challenge_threshold_seconds
     ):
         session.status = SESSION_AWAITING_CHALLENGE
@@ -910,24 +1194,243 @@ async def pass_challenge(
     return {"session_token": session.session_token, "status": session.status}
 
 
+async def pass_face_challenge(
+    db: AsyncSession,
+    *,
+    employee_no: str,
+    challenge_id: uuid.UUID,
+    image: bytes,
+    settings: Any,
+    moment: datetime | None = None,
+    face_verifier: FaceVerifier | None = None,
+) -> dict[str, Any]:
+    """提交人脸核验照（L4-03）：活体（可选）→ 与底照比对 → 过线通过。
+
+    - 通过：回进行中；人脸进度清零＋阈值重掷；点按进度清零（人脸优先规则）；
+      记 passed 抓拍；服务失败计数清零。
+    - 活体不过/相似度不够：记抓拍、``face_attempts += 1``，还有机会就留在
+      等验证（同一挑战可重试 2 次）；第 3 次失败转暂停＋标任务异常＋提醒卡。
+    - 服务故障：不计入 attempts（不罚工人），记入降级窗口；提示稍后再试。
+    """
+    moment = moment or now()
+    session = (
+        await db.execute(
+            select(LearnSession)
+            .where(
+                LearnSession.challenge_id == challenge_id,
+                LearnSession.employee_no == employee_no,
+                LearnSession.is_deleted.is_(False),
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if session is None:
+        raise NotFoundException("验证", str(challenge_id))
+    if session.status != SESSION_AWAITING_CHALLENGE or session.challenge_type != CHALLENGE_FACE:
+        raise AppException(status_code=409, message="这个验证已经处理过了")
+    assignment = await _assignment_of(db, session)
+    lesson = await _lesson_of(db, session)
+    if session.challenge_deadline_at is not None and moment > session.challenge_deadline_at:
+        await _pause_for_face(
+            db,
+            session=session,
+            assignment=assignment,
+            lesson=lesson,
+            reason=FACE_PAUSE_TIMEOUT,
+            settings=settings,
+            moment=moment,
+            with_card=False,
+        )
+        raise AppException(status_code=409, message="人脸核验已超时，点「继续学习」重新核验")
+
+    face = await _face_context(db, settings, employee_no=employee_no, verifier=face_verifier)
+    verifier = face.verifier
+    profile = face.profile
+    if not face.usable or verifier is None or profile is None:
+        # 等待期间降级/底照被重置：不放行也不罚，回退点按节奏
+        session.status = SESSION_ACTIVE
+        session.challenge_id = None
+        session.challenge_deadline_at = None
+        session.challenge_issued_at = None
+        session.challenge_type = None
+        session.last_heartbeat_at = moment
+        logger.info("safety 人脸核验等待期间不可用（%s），会话回点按：%s", face.reason, session.id)
+        return {"session_token": session.session_token, "status": session.status}
+
+    from app.modules.safety.service import learn_enroll  # noqa: PLC0415
+
+    base_image = await learn_enroll.read_base_photo(profile)
+    if base_image is None:
+        # 底照对象丢了：按服务故障处理（不罚工人）
+        face_availability.availability.record_failure()
+        raise AppException(status_code=502, message="底照读取失败，请稍后再试或联系管理员")
+
+    threshold = float(settings.learn_face_threshold)
+    try:
+        if settings.learn_face_liveness:
+            liveness = await verifier.check_liveness(image)
+            if not liveness.passed:
+                await _fail_face_attempt(
+                    db, session=session, assignment=assignment, lesson=lesson,
+                    settings=settings, moment=moment,
+                    result=SNAPSHOT_LIVENESS_FAILED, score=None, image=None,
+                    message="活体检测没有通过，请在光线好的地方重拍",
+                )
+        compare = await verifier.compare(base_image, image, threshold=threshold)
+        if compare.score < threshold:
+            await _fail_face_attempt(
+                db, session=session, assignment=assignment, lesson=lesson,
+                settings=settings, moment=moment,
+                result=SNAPSHOT_FAILED, score=compare.score, image=image,
+                message="人脸比对没有通过，请正对镜头重试",
+            )
+    except FaceServiceError as error:
+        face_availability.availability.record_failure()
+        await learn_face_settings_sync(db, settings)
+        raise AppException(status_code=502, message="人脸核验服务暂时不可用，请稍后再试") from error
+
+    # ── 通过 ──
+    face_availability.availability.record_success()
+    await learn_face_settings_sync(db, settings)
+    session.status = SESSION_ACTIVE
+    session.face_passed += 1
+    session.face_attempts = 0
+    session.face_progress_seconds = 0.0
+    session.face_threshold_seconds = _roll_face_threshold(settings)
+    session.challenge_id = None
+    session.challenge_deadline_at = None
+    session.challenge_issued_at = None
+    session.challenge_type = None
+    session.challenge_progress_seconds = 0.0  # 人脸优先：通过后点按进度清零
+    session.challenge_threshold_seconds = learn_timing.challenge_threshold(
+        settings.learn_challenge_interval_minutes, roll=random.uniform(-0.25, 0.25)
+    )
+    session.last_heartbeat_at = moment
+    await _save_face_snapshot(
+        db, session=session, assignment=assignment,
+        image=image, result=SNAPSHOT_PASSED, score=compare.score, moment=moment,
+    )
+    await _record_event(
+        db,
+        employee_no=employee_no,
+        assignment_id=assignment.id,
+        lesson_id=lesson.id,
+        session_id=session.id,
+        event_type=EVENT_FACE_PASSED,
+        detail=f"score={compare.score:.1f}",
+        moment=moment,
+    )
+    return {"session_token": session.session_token, "status": session.status}
+
+
+async def _fail_face_attempt(
+    db: AsyncSession,
+    *,
+    session: LearnSession,
+    assignment: LearnAssignment,
+    lesson: LearnLesson,
+    settings: Any,
+    moment: datetime,
+    result: str,
+    score: float | None,
+    image: bytes | None,
+    message: str,
+) -> None:
+    """一次失败尝试：留抓拍＋事件；用尽 3 次转暂停（标异常＋提醒卡）。"""
+    session.face_attempts += 1
+    await _save_face_snapshot(
+        db, session=session, assignment=assignment,
+        image=image, result=result, score=score, moment=moment,
+    )
+    await _record_event(
+        db,
+        employee_no=assignment.employee_no,
+        assignment_id=assignment.id,
+        lesson_id=lesson.id,
+        session_id=session.id,
+        event_type=EVENT_FACE_FAILED,
+        detail=f"attempt={session.face_attempts}/{FACE_MAX_ATTEMPTS} result={result}"
+        + (f" score={score:.1f}" if score is not None else ""),
+        moment=moment,
+    )
+    if session.face_attempts >= FACE_MAX_ATTEMPTS:
+        await _pause_for_face(
+            db,
+            session=session,
+            assignment=assignment,
+            lesson=lesson,
+            reason=FACE_PAUSE_FAILED,
+            settings=settings,
+            moment=moment,
+            with_card=True,
+        )
+        raise AppException(
+            status_code=409,
+            message="人脸核验多次未通过，已暂停学习；管理员处理前可点「继续学习」重新核验",
+        )
+    raise AppException(status_code=422, message=message)
+
+
+async def _assignment_of(db: AsyncSession, session: LearnSession) -> LearnAssignment:
+    return (
+        await db.execute(
+            select(LearnAssignment).where(LearnAssignment.id == session.assignment_id)
+        )
+    ).scalar_one()
+
+
+async def _lesson_of(db: AsyncSession, session: LearnSession) -> LearnLesson:
+    return (
+        await db.execute(
+            select(LearnLesson).where(LearnLesson.id == session.lesson_id)
+        )
+    ).scalar_one()
+
+
+async def learn_face_settings_sync(db: AsyncSession, settings: Any) -> None:
+    """把降级窗口状态同步进 learn.face_warning（核验调用后统一走这里）。"""
+    from app.modules.safety.service import learn_face  # noqa: PLC0415
+
+    reason = face_availability.availability.failure_reason()
+    await learn_face.face_availability.sync_face_warning(db, settings, reason)
+
+
 async def resume_session(
     db: AsyncSession, *, employee_no: str, token: str, settings: Any,
     moment: datetime | None = None,
+    face_verifier: FaceVerifier | None = None,
 ) -> dict[str, Any]:
-    """暂停（验证超时）后继续：回到进行中，恢复不补记。"""
+    """暂停（验证超时/人脸未通过）后继续：恢复不补记。
+
+    人脸暂停（challenge_type 仍是 face）：等价重新开课——人脸可用就立刻
+    重发一次核验；期间已降级则退回点按节奏。
+    """
     moment = moment or now()
-    session, _assignment, _lesson, _progress = await _load_heartbeat_context(
+    session, assignment, lesson, _progress = await _load_heartbeat_context(
         db, employee_no=employee_no, token=token
     )
     if session.status != SESSION_PAUSED:
         raise AppException(status_code=409, message="会话不在暂停状态")
+    face_pause = session.challenge_type == CHALLENGE_FACE
     session.status = SESSION_ACTIVE
     session.challenge_progress_seconds = 0.0
     session.challenge_threshold_seconds = learn_timing.challenge_threshold(
         settings.learn_challenge_interval_minutes, roll=random.uniform(-0.25, 0.25)
     )
     session.last_heartbeat_at = moment
-    return {"session_token": session.session_token, "status": session.status}
+    if face_pause:
+        session.challenge_type = None
+        face = await _face_context(db, settings, employee_no=employee_no, verifier=face_verifier)
+        if face.usable:
+            await _issue_face_challenge(
+                db, session=session, assignment=assignment, lesson=lesson,
+                settings=settings, moment=moment,
+            )
+    return {
+        "session_token": session.session_token,
+        "status": session.status,
+        "challenge": _challenge_view(session, settings),
+    }
 
 
 async def end_session(

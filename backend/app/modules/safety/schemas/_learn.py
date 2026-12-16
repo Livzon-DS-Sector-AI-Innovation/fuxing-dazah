@@ -244,3 +244,9 @@ class AssignmentDetailOut(BaseModel):
     card_status: str | None
     studied_seconds: int
     lessons: list[LessonProgressItem]
+
+
+class FaceProfileResetIn(BaseModel):
+    """重置底照（L4-05）：必须写原因（留痕）。"""
+
+    reason: str = Field(min_length=1, max_length=200)

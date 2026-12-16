@@ -344,7 +344,9 @@ export const moduleMenus: ModuleMenu[] = [
     permissions: ["safety:archive:read", "safety:learn:read"],
     children: [
       { key: "learn-courses", label: "课程库", path: "/safety/learn/courses", permissions: ["safety:learn:read"] },
+      { key: "learn-ledger", label: "学习台账", path: "/safety/learn/ledger", permissions: ["safety:learn:read"] },
       { key: "archives", label: "三级培训档案", path: "/safety", permissions: ["safety:archive:read"] },
+      { key: "safety-settings", label: "模块设置", path: "/safety/settings", permissions: ["safety:config:read"] },
     ],
   },
   {

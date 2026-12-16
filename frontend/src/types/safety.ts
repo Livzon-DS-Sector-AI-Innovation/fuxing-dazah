@@ -374,6 +374,8 @@ export interface OnlineEntry {
   challenge_issued: number
   challenge_passed: number
   challenge_timeout: number
+  /** 该任务核验方式：face（有底照且人脸通过过）/ tap */
+  verification_method: 'face' | 'tap'
 }
 
 export interface LevelTrainingRecords {
@@ -402,6 +404,8 @@ export interface TrainingTimelineItem {
   challenge_issued?: number | null
   challenge_passed?: number | null
   challenge_timeout?: number | null
+  /** 该任务核验方式：face（有底照且人脸通过过）/ tap */
+  verification_method?: 'face' | 'tap' | null
 }
 
 export interface SafetyTrainingRecords {
@@ -409,4 +413,228 @@ export interface SafetyTrainingRecords {
   timeline: TrainingTimelineItem[]
   online_total_seconds: number
   required_pending_levels: string[]
+  required_pending_count: number
+}
+
+// ── 工人端（/learn，L2 起；类型与后端契约一一对应，api 层 re-export）──
+
+export interface WorkerMe {
+  name: string
+  department: string | null
+  employee_no: string
+  today_seconds: number
+  total_seconds: number
+  pending_count: number
+}
+
+export interface WorkerAssignment {
+  id: string
+  course_id: string
+  course_title: string
+  level_tag: string
+  is_required: boolean
+  status: string
+  deadline_at: string | null
+  completed_at: string | null
+  studied_seconds: number
+  /** 学到第几节（当前版本里已开始/已学的最大序号；没开始为 0） */
+  last_lesson_position: number
+}
+
+export interface WorkerLessonState {
+  lesson_id: string
+  title: string
+  lesson_type: 'video' | 'doc'
+  position: number
+  version: number
+  studied_seconds: number
+  completed: boolean
+  unlocked: boolean
+  review_mode: boolean
+}
+
+export interface WorkerAssignmentDetail extends WorkerAssignment {
+  archive_id: string | null
+  archive_level: string | null
+  card_status: string | null
+  lessons: WorkerLessonState[]
+}
+
+export interface WorkerChallenge {
+  challenge_id: string
+  remaining_seconds: number
+  /** tap 点按 / face 人脸（L4）——前端据此渲染不同遮罩 */
+  challenge_type: 'tap' | 'face'
+}
+
+export interface WorkerSessionView {
+  session_token: string
+  status: string
+  review_mode?: boolean
+  boundary?: number | null
+  page?: number | null
+  challenge: WorkerChallenge | null
+}
+
+export interface WorkerHeartbeatView {
+  session_status: string
+  recorded_seconds: number
+  boundary: number | null
+  page: number | null
+  challenge: WorkerChallenge | null
+  lesson_completed: boolean
+  abnormal: boolean
+  /** 本拍为什么没记：daily_cap（单日上限）/ wall_cap（会话余额用完）；有值应暂停并明说原因 */
+  not_recorded_reason: 'daily_cap' | 'wall_cap' | null
+}
+
+export interface FaceConsentView {
+  consent: { version: string; notice: string; consent: string; sha256: string }
+  enrolled: boolean
+  face_mode: 'required' | 'optional' | 'off'
+  liveness_enabled: boolean
+  id_check_enabled: boolean
+  warning: string | null
+}
+
+export interface WorkerRecordItem {
+  date: string
+  course_title: string
+  lesson_title: string
+  record_type: 'video' | 'doc'
+  recorded_seconds: number
+  completed: boolean
+}
+
+export interface WorkerRecords {
+  summary: Record<string, { video: number; doc: number }>
+  challenge_stats: { issued: number; passed: number; timeout: number; all_responded: boolean }
+  items: WorkerRecordItem[]
+  page: number
+  page_size: number
+  total: number
+}
+
+// ── 学习台账（L4-05）──
+
+export interface LedgerRow {
+  id: string
+  employee_no: string
+  employee_name: string
+  department: string | null
+  course_id: string
+  course_title: string
+  level_tag: string
+  level_label: string
+  is_required: boolean
+  lesson_total: number
+  lesson_done: number
+  progress_percent: number
+  video_seconds: number
+  doc_seconds: number
+  total_seconds: number
+  status: 'not_started' | 'in_progress' | 'completed' | 'paused' | 'abnormal' | string
+  base_status: string
+  overdue: boolean
+  paused_reason: string | null
+  deadline_at: string | null
+  started_at: string | null
+  completed_at: string | null
+  face_issued: number
+  face_passed: number
+  face_failed: number
+  /** 该人是否注册了有效底照（「未注册底照」列态用） */
+  face_enrolled: boolean
+  tap_issued: number
+  tap_passed: number
+  tap_timeout: number
+  card_status: string | null
+  last_study_at: string | null
+  abnormal_at: string | null
+  abnormal_reason: string | null
+  resolved_at: string | null
+}
+
+export interface LedgerDetailEvent {
+  event_type: string
+  detail: string | null
+  created_at: string
+}
+
+export interface LedgerDetailSnapshot {
+  id: string
+  kind: string
+  result: string
+  score: number | null
+  created_at: string
+  has_image: boolean
+}
+
+export interface LedgerDetail {
+  id: string
+  employee_no: string
+  employee_name: string
+  department: string | null
+  course_title: string
+  level_tag: string
+  is_required: boolean
+  status: string
+  deadline_at: string | null
+  started_at: string | null
+  completed_at: string | null
+  studied_seconds: number
+  card_status: string | null
+  archive_id: string | null
+  lessons: {
+    lesson_id: string
+    title: string
+    lesson_type: string
+    position: number
+    version: number
+    studied_seconds: number
+    completed: boolean
+  }[]
+  events: LedgerDetailEvent[]
+  snapshots: LedgerDetailSnapshot[]
+  verification: { face_issued?: number; face_passed?: number; face_failed?: number; tap_issued?: number; tap_passed?: number; tap_timeout?: number }
+}
+
+export interface SnapshotRow {
+  id: string
+  employee_no: string
+  employee_name: string
+  kind: string
+  result: string
+  score: number | null
+  created_at: string
+  has_image: boolean
+}
+
+// ── 模块设置（L4-06）──
+
+export interface SafetySettingsMetaField {
+  field: string
+  key: string
+  label: string
+  description: string
+  type: string
+  group: string
+  default: unknown
+  read_only: boolean
+  min?: number
+  max?: number
+  unit?: string
+  options?: string[]
+}
+
+export interface SafetySettingsView {
+  values: Record<string, unknown>
+  descriptions: Record<string, string>
+  meta: Record<string, SafetySettingsMetaField>
+  runtime: {
+    face_credentials_configured: boolean
+    transcoder_ready: boolean
+    active_learners: number
+    face_warning: string
+  }
 }

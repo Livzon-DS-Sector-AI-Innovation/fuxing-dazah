@@ -396,7 +396,7 @@ SESSION_END_REASONS: frozenset[str | None] = frozenset(
 
 # ── 随机验证类型（本期只有点按；人脸 L4 接）──
 CHALLENGE_TAP = "tap"
-CHALLENGE_FACE = "face"  # 留位：会话表两列计数本期恒 0
+CHALLENGE_FACE = "face"  # L4：开课必核＋间隔随机的人脸核验
 
 # ── 事件类型（learn_events 只追加留痕）──
 EVENT_SESSION_STARTED = "session_started"
@@ -412,3 +412,27 @@ EVENT_COURSE_COMPLETED = "course_completed"
 EVENT_LATE_COMPLETION = "late_completion"
 EVENT_ASSIGNMENT_RECALLED = "assignment_recalled"
 EVENT_ASSIGNMENT_RESET = "assignment_reset"
+
+# ── L4 人脸核验 ──
+EVENT_FACE_ISSUED = "face_issued"
+EVENT_FACE_PASSED = "face_passed"
+EVENT_FACE_FAILED = "face_failed"
+EVENT_FACE_TIMEOUT = "face_timeout"
+EVENT_FACE_CONSENT_ACCEPTED = "face_consent_accepted"
+EVENT_FACE_SNAPSHOT_VIEWED = "face_snapshot_viewed"
+EVENT_FACE_PROFILE_RESET = "face_profile_reset"
+
+#: 抓拍类型
+SNAPSHOT_ENROLL = "enroll"
+SNAPSHOT_VERIFY = "verify"
+#: 抓拍结果
+SNAPSHOT_PASSED = "passed"
+SNAPSHOT_FAILED = "failed"
+SNAPSHOT_LIVENESS_FAILED = "liveness_failed"
+
+#: 人脸暂停原因（台账「已暂停」显示、任务异常标记的 reason 取值）
+FACE_PAUSE_FAILED = "face_failed"
+FACE_PAUSE_TIMEOUT = "face_timeout"
+
+#: 会话中一次核验最多提交几次（首拍＋重试 2 次）
+FACE_MAX_ATTEMPTS = 3

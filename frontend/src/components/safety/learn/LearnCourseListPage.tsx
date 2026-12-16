@@ -249,7 +249,7 @@ export function LearnCourseListPage() {
             ))}
           </div>
           <Input
-            style={{ marginTop: 8, height: 40 }}
+            style={{ marginTop: 8, height: 44 }}
             placeholder="课程名称"
             prefix={<SearchOutlined />}
             value={keywordDraft}

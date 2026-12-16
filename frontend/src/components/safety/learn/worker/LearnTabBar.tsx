@@ -13,6 +13,7 @@ const TABS = [
 export function LearnTabBar() {
   const pathname = usePathname()
   if (pathname.includes('/lessons/') || pathname.startsWith('/learn/probe')) return null
+  if (pathname.startsWith('/learn/enroll')) return null
   return (
     <nav
       style={{

@@ -6,9 +6,11 @@ import uuid
 from datetime import datetime
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time import APP_TZ
 from app.modules.safety import repository
 from app.modules.safety.models import (
     LearnAssignment,
@@ -321,3 +323,46 @@ async def test_online_text_completed_line(
     texts = await learn_archive_records.online_texts_for_archive(db_session, archive)
     assert "已完成 1 门" in texts["company"]
     assert f"·{assignment.course_title}（必修）已完成" in texts["company"]
+
+
+async def test_training_records_endpoint_http(
+    db_client: AsyncClient,
+    db_session: AsyncSession,
+    archive_factory: ArchiveFactory,
+) -> None:
+    """走 HTTP 的契约用例（L3 验收 P1-1）：嵌套响应模型缺 from_attributes / 日期类型
+    不对时这个接口每次调用都炸，服务层用例测不出来。"""
+    archive, assignment = await _archive_with_learn(
+        db_session, archive_factory, tag_suffix=uuid.uuid4().hex[:6]
+    )
+    row = next(
+        r
+        for r in (
+            await db_session.execute(
+                select(TrainingLevelProgress).where(
+                    TrainingLevelProgress.archive_id == archive.id,
+                    TrainingLevelProgress.level_code == "company",
+                )
+            )
+        ).scalars()
+    )
+    row.scheduled_dates = ["2026-12-16"]  # 未确认＝预选
+    await db_session.flush()
+    lesson_id = await _first_lesson_id(db_session, assignment)
+    await _beat(db_session, assignment, lesson_id, position=15.0, at=_tick(NOW, 15))
+    await db_session.flush()
+
+    res = await db_client.get(f"/api/v1/safety/archives/{archive.id}/training-records")
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    company = next(item for item in data["levels"] if item["level_code"] == "company")
+    assert company["online_total_seconds"] > 0
+    assert len(company["online_entries"]) == 1
+    entry = company["online_entries"][0]
+    assert entry["course_title"] == assignment.course_title
+    assert entry["date"] == NOW.astimezone(APP_TZ).date().isoformat()  # date 序列化成 ISO 串
+    assert company["offline_days"][0]["is_scheduled"] is False  # 预选（is_scheduled＝已确认排期）
+    assert data["required_pending_levels"] == ["company"]
+    assert data["required_pending_count"] == 1
+    assert data["online_total_seconds"] == pytest.approx(company["online_total_seconds"])
+    assert {item["kind"] for item in data["timeline"]} == {"offline", "online"}

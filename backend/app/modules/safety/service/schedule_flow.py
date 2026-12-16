@@ -34,12 +34,13 @@ from app.modules.safety.constants import (
 )
 from app.modules.safety.feishu.cards import date_set_text
 from app.modules.safety.models import TrainingArchive, TrainingLevelProgress
-from app.modules.safety.service import learn_auto_assign
+from app.modules.safety.service import learn_assignments, learn_auto_assign
 from app.modules.safety.service.change_log import (
     ENTITY_LEVEL_PROGRESS,
     Operator,
     record_change,
 )
+from app.modules.safety.service.learn_assignments import level_deadline_from_dates
 from app.modules.safety.service.outbox import enqueue_card, notice_key, task_key
 from app.modules.safety.service.progress import refresh_overall_status, touch_transit
 from app.modules.safety.service.schedule_prefill import prefill
@@ -163,6 +164,17 @@ async def apply_confirmed_dates(
         # L3-01：级次进入「培训中」即指派该级线上必修课（同一事务；已指派过的幂等跳过）
         await learn_auto_assign.auto_assign_for_level(
             db, archive=archive, level_code=row.level_code, at=at
+        )
+    # L3 验收 P2-8 甲：确认/改期后同步该级未完成任务的截止时间——按级次自动
+    # 指派的跟着该级最后一个选中培训日走（手工指派的期限不自动改）
+    deadline_at = level_deadline_from_dates([day.isoformat() for day in ordered])
+    if deadline_at is not None:
+        await learn_assignments.sync_deadlines_for_level(
+            db,
+            archive=archive,
+            level_code=row.level_code,
+            deadline_at=deadline_at,
+            operator=operator,
         )
     touch_transit(archive, at)
     what_next = await _cascade_following_levels(db, archive, row, levels, ordered, operator=operator, at=at)

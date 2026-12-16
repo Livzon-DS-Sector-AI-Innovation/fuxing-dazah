@@ -374,7 +374,7 @@ async def upsert_dept_officer(
 # ── 模块设置 ──
 
 
-@router.get("/settings", summary="模块设置（当前值、字段说明与字段 meta）")
+@router.get("/settings", summary="模块设置（当前值、字段说明、字段 meta 与运行状态）")
 async def get_settings(_user: ReadConfig, db: DbSession) -> JSONResponse:
     values, descriptions = await settings_admin.get_settings_view(db)
     return success_response(
@@ -382,6 +382,7 @@ async def get_settings(_user: ReadConfig, db: DbSession) -> JSONResponse:
             "values": values.model_dump(mode="json"),
             "descriptions": descriptions,
             "meta": settings_admin.build_settings_meta(),
+            "runtime": await settings_admin.runtime_status(db, values),
         }
     )
 

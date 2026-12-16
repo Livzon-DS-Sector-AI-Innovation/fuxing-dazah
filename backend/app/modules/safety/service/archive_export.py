@@ -469,13 +469,14 @@ def _online_detail_block(pdf: _ArchivePDF, exhibit: LevelExhibit) -> None:
         return
 
     def _header() -> None:
+        # 列宽合计＝正文宽 182mm（L3 验收 P2-1：原 202mm 画出页边，打印被裁）
         pdf.set_font("NotoSans", "", 9)
-        pdf.cell(22, 6, "日期", border=1)
-        pdf.cell(58, 6, "课程", border=1)
-        pdf.cell(58, 6, "小节", border=1)
-        pdf.cell(14, 6, "类型", border=1)
-        pdf.cell(24, 6, "时长(分钟)", border=1)
-        pdf.cell(26, 6, "完成", border=1, new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(20, 6, "日期", border=1)
+        pdf.cell(56, 6, "课程", border=1)
+        pdf.cell(56, 6, "小节", border=1)
+        pdf.cell(12, 6, "类型", border=1)
+        pdf.cell(20, 6, "时长(分钟)", border=1)
+        pdf.cell(18, 6, "完成", border=1, new_x="LMARGIN", new_y="NEXT")
 
     if pdf.get_y() + 7 + 6 + 4 > 270:  # 至少放下小节标题＋表头一行才在本页开始
         pdf.add_page()
@@ -486,12 +487,12 @@ def _online_detail_block(pdf: _ArchivePDF, exhibit: LevelExhibit) -> None:
         if pdf.get_y() > 270:  # 页脚区前换页（换页后重复表头）
             pdf.add_page()
             _header()
-        pdf.cell(22, 6, entry.date, border=1)
-        pdf.cell(58, 6, entry.course_title[:18], border=1)
-        pdf.cell(58, 6, entry.lesson_title[:18], border=1)
-        pdf.cell(14, 6, entry.type_label, border=1)
-        pdf.cell(24, 6, str(entry.minutes), border=1)
-        pdf.cell(26, 6, "已完成" if entry.completed else "未完成", border=1, new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(20, 6, entry.date, border=1)
+        pdf.cell(56, 6, entry.course_title[:18], border=1)
+        pdf.cell(56, 6, entry.lesson_title[:18], border=1)
+        pdf.cell(12, 6, entry.type_label, border=1)
+        pdf.cell(20, 6, str(entry.minutes), border=1)
+        pdf.cell(18, 6, "已完成" if entry.completed else "未完成", border=1, new_x="LMARGIN", new_y="NEXT")
     if pdf.get_y() > 270:
         pdf.add_page()
         _header()

@@ -23,9 +23,11 @@ from app.modules.safety.constants import (
     ASSIGNMENT_NOT_STARTED,
     ASSIGNMENT_OPEN_STATUSES,
     ASSIGNMENT_RECALLED,
+    COURSE_PUBLISHED,
 )
 from app.modules.safety.models import (
     LearnAssignment,
+    LearnCourse,
     LearnLesson,
     LearnLessonProgress,
     TrainingArchive,
@@ -53,11 +55,21 @@ class PendingRequiredTask:
 
 
 def _open_required_stmt() -> Select[tuple[LearnAssignment]]:
-    """「未完成必修线上任务」过滤条件的唯一定义处（门槛/催办/提示/进度共用）。"""
-    return select(LearnAssignment).where(
-        LearnAssignment.is_required.is_(True),
-        LearnAssignment.is_deleted.is_(False),
-        LearnAssignment.status.in_(ASSIGNMENT_OPEN_STATUSES),
+    """「未完成必修线上任务」过滤条件的唯一定义处（门槛/催办/提示/进度共用）。
+
+    课程已下架的不算（工人学不了的课程不该拦「培训完成」也不该催——下架即
+    暂时放开这门课的门槛；课程重新发布后任务自动回到门槛口径）。
+    """
+    return (
+        select(LearnAssignment)
+        .join(LearnCourse, LearnCourse.id == LearnAssignment.course_id)
+        .where(
+            LearnAssignment.is_required.is_(True),
+            LearnAssignment.is_deleted.is_(False),
+            LearnAssignment.status.in_(ASSIGNMENT_OPEN_STATUSES),
+            LearnCourse.status == COURSE_PUBLISHED,
+            LearnCourse.is_deleted.is_(False),
+        )
     )
 
 
@@ -150,6 +162,12 @@ async def _lesson_counts(
     done_rows = (
         await db.execute(
             select(LearnLessonProgress.assignment_id, func.count())
+            .join(
+                LearnLesson,
+                (LearnLesson.id == LearnLessonProgress.lesson_id)
+                & (LearnLesson.version == LearnLessonProgress.lesson_version)
+                & (LearnLesson.is_deleted.is_(False)),
+            )
             .where(
                 LearnLessonProgress.assignment_id.in_(assignment_ids),
                 LearnLessonProgress.completed.is_(True),
@@ -225,17 +243,21 @@ async def card_progress_line(
     """任务卡上的「线上必修课：已完成 M 门／共 N 门」；这一级没有必修课时不加行。
 
     分母＝挂该档案该级、未删除、**未撤回**的必修任务（撤回的不算缺口，
-    与门槛口径一致）。
+    与门槛口径一致）；已下架课程的也不算（与门槛同口径，第零节小项）。
     """
     rows = (
         (
             await db.execute(
-                select(LearnAssignment.status).where(
+                select(LearnAssignment.status)
+                .join(LearnCourse, LearnCourse.id == LearnAssignment.course_id)
+                .where(
                     LearnAssignment.archive_id == archive.id,
                     LearnAssignment.archive_level == level_code,
                     LearnAssignment.is_required.is_(True),
                     LearnAssignment.is_deleted.is_(False),
                     LearnAssignment.status != ASSIGNMENT_RECALLED,
+                    LearnCourse.status == COURSE_PUBLISHED,
+                    LearnCourse.is_deleted.is_(False),
                 )
             )
         )
@@ -260,11 +282,15 @@ async def card_progress_lines_for_archives(
                 LearnAssignment.archive_id,
                 LearnAssignment.archive_level,
                 LearnAssignment.status,
-            ).where(
+            )
+            .join(LearnCourse, LearnCourse.id == LearnAssignment.course_id)
+            .where(
                 LearnAssignment.archive_id.in_(archive_ids),
                 LearnAssignment.is_required.is_(True),
                 LearnAssignment.is_deleted.is_(False),
                 LearnAssignment.status != ASSIGNMENT_RECALLED,
+                LearnCourse.status == COURSE_PUBLISHED,
+                LearnCourse.is_deleted.is_(False),
             )
         )
     ).all()

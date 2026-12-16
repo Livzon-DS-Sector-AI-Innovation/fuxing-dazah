@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, use } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
-import { Alert, Spin, message } from 'antd'
+import { Alert, Button, Spin, message } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import {
   beaconHeartbeat,
@@ -13,13 +13,14 @@ import {
   passChallenge,
   resumeSession,
   sendHeartbeat,
-  startSession,
+  startSessionChecked,
   workerMediaUrl,
   type HeartbeatView,
   type SessionView,
   type WorkerAssignmentDetail,
 } from '@/lib/api/safety-learn-worker'
 import { LEARN_PRIMARY } from '../shared'
+import { FaceChallengeOverlay } from './FaceChallengeOverlay'
 
 // pdfjs 在服务端求值会炸（DOMMatrix is not defined，L2 验收 P1-2）：只进客户端 bundle
 const PdfReader = dynamic(() => import('./PdfReader').then((m) => ({ default: m.PdfReader })), {
@@ -38,19 +39,31 @@ function formatClock(seconds: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
 
-/** 验证遮罩（模拟图④）：倒计时＋确认按钮，不可跳过。 */
-function ChallengeOverlay({
-  remaining,
-  onPass,
-}: {
+interface ChallengeOverlayProps {
   remaining: number
-  onPass: () => void
-}) {
+  onPass: () => Promise<void>
+}
+
+/** 验证遮罩（模拟图④）：倒计时＋确认按钮，不可跳过。 */
+function ChallengeOverlay({ remaining, onPass }: ChallengeOverlayProps) {
   const [countdown, setCountdown] = useState(remaining)
+  // 双击防护＋失败出口（L3 验收 P3-11：第二次 pass 409 会把遮罩卡死）
+  const [passing, setPassing] = useState(false)
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
     const timer = setInterval(() => setCountdown((value) => Math.max(value - 1, 0)), 1000)
     return () => clearInterval(timer)
   }, [])
+  const handlePass = () => {
+    if (passing) return
+    setPassing(true)
+    onPass()
+      .then(() => undefined)
+      .catch(() => {
+        setPassing(false)
+        setFailed(true)
+      })
+  }
   return (
     <div
       style={{
@@ -69,22 +82,63 @@ function ChallengeOverlay({
     >
       <div style={{ fontSize: 44, fontWeight: 600 }}>{countdown}s</div>
       <div style={{ fontSize: 17 }}>请确认是你在学习</div>
-      <button
-        type="button"
-        onClick={onPass}
-        style={{
-          height: 48,
-          padding: '0 32px',
-          borderRadius: 8,
-          border: 'none',
-          background: '#fff',
-          color: '#1a1a1a',
-          fontSize: 16,
-          fontWeight: 500,
-        }}
-      >
-        我在，继续学习
-      </button>
+      {failed ? (
+        <>
+          <div style={{ color: 'rgba(255,255,255,0.85)', fontSize: 14, textAlign: 'center' }}>
+            验证没有完成，可以重试或刷新页面重新进入本节
+          </div>
+          <button
+            type="button"
+            onClick={handlePass}
+            disabled={passing}
+            style={{
+              height: 48,
+              padding: '0 32px',
+              borderRadius: 8,
+              border: 'none',
+              background: '#fff',
+              color: '#1a1a1a',
+              fontSize: 16,
+              fontWeight: 500,
+            }}
+          >
+            {passing ? '提交中…' : '再试一次'}
+          </button>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{
+              height: 44,
+              padding: '0 24px',
+              borderRadius: 8,
+              border: '1px solid rgba(255,255,255,0.5)',
+              background: 'transparent',
+              color: '#fff',
+              fontSize: 14,
+            }}
+          >
+            刷新页面
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={handlePass}
+          disabled={passing}
+          style={{
+            height: 48,
+            padding: '0 32px',
+            borderRadius: 8,
+            border: 'none',
+            background: '#fff',
+            color: '#1a1a1a',
+            fontSize: 16,
+            fontWeight: 500,
+          }}
+        >
+          {passing ? '提交中…' : '我在，继续学习'}
+        </button>
+      )}
       <div style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, textAlign: 'center' }}>
         不点确认不计入学习时间；超时会暂停
       </div>
@@ -98,22 +152,25 @@ export function LessonView({ params }: Props) {
   const router = useRouter()
   const messageApi = message.useMessage()[0]
   const [session, setSession] = useState<SessionView | null>(null)
-  const [challenge, setChallenge] = useState<{ id: string; remaining: number } | null>(null)
+  const [challenge, setChallenge] = useState<{ id: string; remaining: number; kind: 'tap' | 'face' } | null>(null)
   const [boundary, setBoundary] = useState(0)
   const [completed, setCompleted] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [playPosition, setPlayPosition] = useState(0)
   const [videoDuration, setVideoDuration] = useState(0)
+  // 开会话失败是终态提示（不再一直转圈，L3 验收 P3-12）；带重试
+  const [startError, setStartError] = useState<{ message: string; code?: string } | null>(null)
+  const [startNonce, setStartNonce] = useState(0)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const sessionRef = useRef<string | null>(null)
   // 最新分界线放 ref：监听器与心跳回调现读，不进 effect 依赖（L2 验收 P1-1/P1-5）
   const boundaryRef = useRef(0)
   const pageRef = useRef(1)
-  const lastPageRef = useRef(0)
   const [pageNoState, setPageNoState] = useState(1)
   const [totalPagesState, setTotalPagesState] = useState(0)
   const playingRef = useRef(false)
-  // 409 / 上限到顶后停掉心跳循环：恢复（pass/resume）时再打开
+  // 终态 409（等验证/暂停/被顶掉/已结束）后停掉心跳循环：恢复（pass/resume）时再打开；
+  // 网络类失败与上限到顶都不停——下一拍重试/由服务端每拍重新判定（L3 验收 P2-4）
   const heartbeatStoppedRef = useRef(false)
   const lessonTypeRef = useRef<'video' | 'doc' | null>(null)
 
@@ -128,25 +185,29 @@ export function LessonView({ params }: Props) {
     lessonTypeRef.current = lesson?.lesson_type ?? null
   })
 
-  // 开会话（一次）
-  useEffect(() => {
-    let cancelled = false
-    startSession(assignmentId, lessonId)
-      .then((view) => {
-        if (cancelled) return
-        setSession(view)
-        sessionRef.current = view.session_token
-        boundaryRef.current = view.boundary ?? 0
-        setBoundary(view.boundary ?? 0)
-        heartbeatStoppedRef.current = false
-      })
-      .catch((error: Error) => {
-        if (!cancelled) messageApi.error(error.message)
-      })
-    return () => {
-      cancelled = true
+  // 心跳响应的统一落点（正常拍/离开补发拍共用；补发拍回来也要更新分界线 P3-13）
+  const applyHeartbeatView = useCallback((view: HeartbeatView) => {
+    boundaryRef.current = view.boundary ?? boundaryRef.current
+    setBoundary(boundaryRef.current)
+    setCompleted(view.lesson_completed)
+    if (view.challenge !== null) {
+      setChallenge({ id: view.challenge.challenge_id, remaining: view.challenge.remaining_seconds, kind: view.challenge.challenge_type })
+      videoRef.current?.pause()
     }
-  }, [assignmentId, lessonId, messageApi])
+    if (view.abnormal) {
+      setStatusMessage('不能快进：已退回已看位置')
+      if (videoRef.current !== null) videoRef.current.currentTime = boundaryRef.current
+    } else if (view.not_recorded_reason !== null) {
+      // 单日上限／会话余额到顶：暂停并明说原因，不按跳看弹回（L2 验收 P2-2）。
+      // 循环保持运行：上限由服务端每拍重新判定，恢复后点「播放」会接着记（P2-4）
+      videoRef.current?.pause()
+      setStatusMessage(
+        view.not_recorded_reason === 'daily_cap'
+          ? '今日学习时长已到上限，明天再继续；到时点「播放」会接着记录'
+          : '这一段的学习时长已到上限，休息一下再点「播放」继续',
+      )
+    }
+  }, [])
 
   const handleHeartbeat = useCallback(
     async (position: number | null, page: number | null): Promise<HeartbeatView | null> => {
@@ -157,39 +218,54 @@ export function LessonView({ params }: Props) {
           ...(position !== null ? { position } : {}),
           ...(page !== null ? { page } : {}),
         })
-        boundaryRef.current = view.boundary ?? boundaryRef.current
-        setBoundary(boundaryRef.current)
-        setCompleted(view.lesson_completed)
-        if (view.challenge !== null) {
-          setChallenge({ id: view.challenge.challenge_id, remaining: view.challenge.remaining_seconds })
-          videoRef.current?.pause()
-        }
-        if (view.abnormal) {
-          setStatusMessage('不能快进：已退回已看位置')
-          if (videoRef.current !== null) videoRef.current.currentTime = boundaryRef.current
-        } else if (view.not_recorded_reason !== null) {
-          // 单日上限／会话余额到顶：暂停并明说原因，不按跳看弹回（L2 验收 P2-2）
-          heartbeatStoppedRef.current = true
-          videoRef.current?.pause()
-          setStatusMessage(
-            view.not_recorded_reason === 'daily_cap'
-              ? '今日学习时长已到上限，明天再继续'
-              : '这一段的学习时长已到上限，休息一下再继续',
-          )
-        }
+        applyHeartbeatView(view)
         return view
       } catch (error) {
-        // 409：等验证 / 暂停 / 被顶掉 / 已结束——暂停、停循环并给出明确状态
-        heartbeatStoppedRef.current = true
-        setStatusMessage((error as Error).message)
-        videoRef.current?.pause()
+        const err = error as Error & { status?: number }
+        if (err.status === 409) {
+          // 终态 409：会话状态变了（等验证/暂停/被顶掉/已结束）——停循环并给出明确状态
+          heartbeatStoppedRef.current = true
+          setStatusMessage(err.message)
+          videoRef.current?.pause()
+        } else {
+          // 临时失败（网络切换等）：循环不停，下一拍重试（L3 验收 P2-4）
+          setStatusMessage('网络不稳，这一拍没有记上，稍后自动重试')
+        }
         return null
       }
     },
-    [],
+    [applyHeartbeatView],
   )
 
-  // 心跳循环：每 15 秒一次——只在播放中（视频）/前台打；409 与上限之后停
+  // 开会话（一次；失败给终态提示＋重试，不再一直转圈）。
+  // startError 的清空在「重试」事件里做（effect 里同步 setState 会被 react-hooks 规则拦下）
+  useEffect(() => {
+    let cancelled = false
+    startSessionChecked(assignmentId, lessonId)
+      .then((view) => {
+        if (cancelled) return
+        setSession(view)
+        sessionRef.current = view.session_token
+        boundaryRef.current = view.boundary ?? 0
+        setBoundary(view.boundary ?? 0)
+        heartbeatStoppedRef.current = false
+      })
+      .catch((error: Error & { code?: string }) => {
+        if (cancelled) return
+        setStartError({
+          message:
+            error.code === 'face_not_enrolled'
+              ? '这门课需要人脸核验，请先完成注册'
+              : error.message,
+          code: error.code,
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [assignmentId, lessonId, startNonce])
+
+  // 心跳循环：每 15 秒一次——只在播放中（视频）/前台打；终态 409 之后停
   useEffect(() => {
     if (session === null || completed) return
     const timer = setInterval(() => {
@@ -204,7 +280,8 @@ export function LessonView({ params }: Props) {
     return () => clearInterval(timer)
   }, [session, completed, handleHeartbeat])
 
-  // 切后台立刻暂停＋补发一拍（visibilitychange / pagehide）；回来对齐分界线（P1-5）
+  // 切后台立刻暂停＋补发一拍（visibilitychange / pagehide）；回来对齐分界线（P1-5）。
+  // 补发那一拍的响应也更新分界线（P3-13），回来时对齐到的就是最新位置
   useEffect(() => {
     const onHide = () => {
       videoRef.current?.pause()
@@ -214,10 +291,14 @@ export function LessonView({ params }: Props) {
       const video = videoRef.current
       const position = type === 'video' ? (video?.currentTime ?? null) : null
       const page = type === 'doc' ? pageRef.current : null
-      beaconHeartbeat(token, {
-        ...(position !== null ? { position } : {}),
-        ...(page !== null ? { page } : {}),
-      })
+      beaconHeartbeat(
+        token,
+        {
+          ...(position !== null ? { position } : {}),
+          ...(page !== null ? { page } : {}),
+        },
+        (view) => applyHeartbeatView(view),
+      )
     }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -233,7 +314,7 @@ export function LessonView({ params }: Props) {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', onHide)
     }
-  }, [])
+  }, [applyHeartbeatView])
 
   // SPA 内路由离开（组件卸载）：补发 /end（独立 effect，依赖为空；后端幂等）
   useEffect(() => {
@@ -267,7 +348,7 @@ export function LessonView({ params }: Props) {
           type="button"
           onClick={() => {
             const token = sessionRef.current
-            if (token !== null) void endSession(token)
+            if (token !== null) void endSession(token).catch(() => undefined)
             router.push(`/learn/assignments/${assignmentId}`)
           }}
           style={{
@@ -291,7 +372,33 @@ export function LessonView({ params }: Props) {
         </div>
       </div>
 
-      {session === null && <Spin style={{ display: 'block', margin: '40px auto' }} />}
+      {session === null && startError !== null && (
+        <Alert
+          type="warning"
+          showIcon
+          title={startError.message}
+          style={{ marginTop: 12 }}
+          action={
+            startError.code === 'face_not_enrolled' ? (
+              <Button size="small" type="primary" onClick={() => router.push('/learn/enroll')}>
+                去注册
+              </Button>
+            ) : (
+              <Button
+                size="small"
+                onClick={() => {
+                  setStartError(null)
+                  setStartNonce((value) => value + 1)
+                }}
+              >
+                重试
+              </Button>
+            )
+          }
+        />
+      )}
+
+      {session === null && startError === null && <Spin style={{ display: 'block', margin: '40px auto' }} />}
 
       {isVideo && session !== null && (
         <div style={{ position: 'relative' }}>
@@ -383,7 +490,7 @@ export function LessonView({ params }: Props) {
                   const video = videoRef.current
                   if (video === null) return
                   if (video.paused) {
-                    // 暂停后继续：不回退到上一拍的位置（最多回退 15 秒的旧体验已去掉）
+                    // 暂停后继续（含上限恢复）：不回退上一拍；上限是否解除由服务端每拍判定
                     void video.play()
                   } else {
                     video.pause()
@@ -422,7 +529,6 @@ export function LessonView({ params }: Props) {
           footerReadyWhenLastPage
           onPageChange={(pageNo, totalPages) => {
             pageRef.current = pageNo
-            lastPageRef.current = totalPages
             setPageNoState(pageNo)
             setTotalPagesState(totalPages)
           }}
@@ -497,29 +603,48 @@ export function LessonView({ params }: Props) {
         </div>
       )}
 
-      {challenge !== null && (
+      {challenge !== null && challenge.kind === 'face' && (
+        <FaceChallengeOverlay
+          challengeId={challenge.id}
+          remaining={challenge.remaining}
+          onPassed={(view) => {
+            setChallenge(null)
+            sessionRef.current = view.session_token
+            heartbeatStoppedRef.current = false
+          }}
+          onSettled={() => {
+            // 最终失败/超时：会话已被服务端暂停；清遮罩，状态提示由下一拍/提示条给出
+            setChallenge(null)
+          }}
+        />
+      )}
+
+      {challenge !== null && challenge.kind === 'tap' && (
         <ChallengeOverlay
           remaining={challenge.remaining}
-          onPass={() => {
-            void passChallenge(challenge.id)
-              .then((view) => {
-                setChallenge(null)
-                sessionRef.current = view.session_token
-                heartbeatStoppedRef.current = false
-              })
-              .catch((error: Error) => {
-                // 超时被拒：给「继续学习」；恢复失败也不让异常裸奔
-                const token = sessionRef.current
-                if (token !== null) {
-                  void resumeSession(token)
-                    .then(() => {
-                      setChallenge(null)
-                      heartbeatStoppedRef.current = false
-                    })
-                    .catch(() => undefined)
+          onPass={async () => {
+            try {
+              const view = await passChallenge(challenge.id)
+              setChallenge(null)
+              sessionRef.current = view.session_token
+              heartbeatStoppedRef.current = false
+            } catch (error) {
+              // 挑战可能已超时失效（会话已被服务端转暂停）：先试恢复会话；
+              // 恢复也失败才把错误交给遮罩（显示「再试一次／刷新页面」出口）
+              const token = sessionRef.current
+              if (token !== null) {
+                try {
+                  await resumeSession(token)
+                  setChallenge(null)
+                  heartbeatStoppedRef.current = false
+                  messageApi.info('验证已超时，会话已恢复；请重新开始本节学习')
+                  return
+                } catch {
+                  // 恢复失败：落到遮罩失败出口
                 }
-                messageApi.error(error.message)
-              })
+              }
+              throw error
+            }
           }}
         />
       )}

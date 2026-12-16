@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -28,6 +29,7 @@ from app.modules.safety.schemas import (
     CourseCreateIn,
     CourseOut,
     CourseUpdateIn,
+    FaceProfileResetIn,
     LearnMediaOut,
     LessonCreateIn,
     LessonOut,
@@ -37,10 +39,14 @@ from app.modules.safety.schemas import (
 from app.modules.safety.service import (
     learn_assignments,
     learn_courses,
+    learn_enroll,
+    learn_ledger,
     learn_media_process,
     learn_media_upload,
     learn_sessions,
+    learn_snapshots,
     learn_stream,
+    learn_xlsx,
 )
 from app.modules.safety.service.change_log import Operator
 from app.modules.safety.service.config import load_settings
@@ -475,3 +481,173 @@ async def resend_assignment_card(
     out = await _assignment_out_full(db, assignment)
     await db.commit()
     return success_response(data=out.model_dump(mode="json"), message="已重发任务卡")
+
+
+# ── 学习台账（L4-05）──
+
+
+def _parse_iso(value: str | None, message: str) -> datetime | None:
+    """ISO 8601 查询参数 → datetime；空值 None，坏值 422。"""
+    from datetime import datetime  # noqa: PLC0415
+
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as error:
+        raise AppException(status_code=422, message=message) from error
+
+
+@router.get("/ledger", summary="学习台账（按人看进度/有效时长/核验结果；异常在这里处理）")
+async def ledger_list(
+    _user: ReadLearn,
+    db: DbSession,
+    department: str | None = Query(default=None),
+    course_id: uuid.UUID | None = Query(default=None),
+    status_: str | None = Query(default=None, alias="status"),
+    keyword: str | None = Query(default=None),
+    study_from: str | None = Query(default=None, description="最后学习时间起（ISO，含）"),
+    study_to: str | None = Query(default=None, description="最后学习时间止（ISO，不含）"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> JSONResponse:
+    filters = learn_ledger.LedgerFilters(
+        department=department,
+        course_id=course_id,
+        status=status_,
+        keyword=keyword,
+        study_from=_parse_iso(study_from, "日期格式不对（ISO 8601）"),
+        study_to=_parse_iso(study_to, "日期格式不对（ISO 8601）"),
+    )
+    rows, total = await learn_ledger.ledger_rows(db, filters, page=page, page_size=page_size)
+    return paginated_response(
+        data=rows,
+        page=page,
+        page_size=page_size,
+        total=total,
+    )
+
+
+@router.get("/ledger/export", summary="导出台账 Excel（与列表同一套筛选）")
+async def ledger_export(
+    _user: ReadLearn,
+    db: DbSession,
+    department: str | None = Query(default=None),
+    course_id: uuid.UUID | None = Query(default=None),
+    status_: str | None = Query(default=None, alias="status"),
+    keyword: str | None = Query(default=None),
+    study_from: str | None = Query(default=None, description="最后学习时间起（ISO，含）"),
+    study_to: str | None = Query(default=None, description="最后学习时间止（ISO，不含）"),
+) -> Response:
+    filters = learn_ledger.LedgerFilters(
+        department=department,
+        course_id=course_id,
+        status=status_,
+        keyword=keyword,
+        study_from=_parse_iso(study_from, "日期格式不对（ISO 8601）"),
+        study_to=_parse_iso(study_to, "日期格式不对（ISO 8601）"),
+    )
+    rows, _total = await learn_ledger.ledger_rows(db, filters, page=1, page_size=10_000)
+    wb = learn_ledger.export_workbook(rows)
+    return learn_xlsx.xlsx_response(wb, "学习台账.xlsx")
+
+
+@router.get("/ledger/{assignment_id}", summary="台账记录详情（每节进度＋事件时间线＋抓拍引用）")
+async def ledger_detail(_user: ReadLearn, db: DbSession, assignment_id: uuid.UUID) -> JSONResponse:
+    detail = await learn_ledger.ledger_detail(db, assignment_id)
+    if detail is None:
+        raise NotFoundException("学习任务", str(assignment_id))
+    return success_response(data=detail)
+
+
+@router.post("/assignments/{assignment_id}/remind", summary="催办（立刻给员工发学习提醒）")
+async def remind_assignment(
+    user: ManageLearn, db: DbSession, assignment_id: uuid.UUID
+) -> JSONResponse:
+    from app.core.time import now  # noqa: PLC0415
+
+    created = await learn_ledger.remind_assignment(
+        db, assignment_id, operator=Operator.from_user(user), moment=now()
+    )
+    await db.commit()
+    return success_response(data={"queued": created}, message="已发送学习提醒")
+
+
+@router.post("/assignments/{assignment_id}/resolve", summary="处理异常（清掉异常待处理标记，留痕）")
+async def resolve_assignment_abnormal(
+    user: ManageLearn, db: DbSession, assignment_id: uuid.UUID
+) -> JSONResponse:
+    from app.core.time import now  # noqa: PLC0415
+
+    result = await learn_ledger.resolve_abnormal(
+        db, assignment_id, operator=Operator.from_user(user), moment=now()
+    )
+    await db.commit()
+    return success_response(data=result, message="已处理")
+
+
+# ── 底照管理（L4-02/04）──
+
+
+@router.post("/face-profiles/{employee_no}/reset", summary="重置底照（软删＋删对象；之后工人可重注册）")
+async def reset_face_profile(
+    user: ManageLearn, db: DbSession, employee_no: str, payload: FaceProfileResetIn
+) -> JSONResponse:
+    from app.core.time import now  # noqa: PLC0415
+
+    await learn_enroll.reset_face_profile(
+        db,
+        employee_no=employee_no,
+        reason=payload.reason,
+        operator=Operator.from_user(user),
+        moment=now(),
+    )
+    await db.commit()
+    return success_response(data=None, message="已重置底照")
+
+
+@router.get("/snapshots", summary="抓拍审计列表（姓名/工号、结果、日期范围筛选；分页）")
+async def snapshot_list(
+    _user: ReadLearn,
+    db: DbSession,
+    keyword: str | None = Query(default=None, description="姓名或工号"),
+    result: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> JSONResponse:
+    data, total = await learn_snapshots.list_snapshots_for_admin(
+        db,
+        keyword=keyword,
+        result=result,
+        date_from=_parse_iso(date_from, "日期格式不对（ISO 8601）"),
+        date_to=_parse_iso(date_to, "日期格式不对（ISO 8601）"),
+        page=page,
+        page_size=page_size,
+    )
+    return paginated_response(data=data, page=page, page_size=page_size, total=total)
+
+
+@router.get("/snapshots/{snapshot_id}/image", summary="抓拍图片（manage 权限；每次查看留痕）")
+async def snapshot_image(
+    user: ManageLearn, db: DbSession, snapshot_id: uuid.UUID
+) -> Response:
+    from fastapi.responses import Response as FastResponse  # noqa: PLC0415
+
+    snapshot = await learn_snapshots.get_snapshot(db, snapshot_id)
+    if snapshot is None:
+        raise NotFoundException("抓拍记录", str(snapshot_id))
+    stored = await learn_snapshots.read_snapshot_image(db, snapshot)
+    if stored is None:
+        raise AppException(status_code=404, message="图片已被清理或没有留图")
+    image, content_type = stored
+    await learn_snapshots.record_view_event(
+        db, snapshot, viewer=user.employee_no or user.name or ""
+    )
+    await db.commit()
+    return FastResponse(
+        content=image,
+        media_type=content_type,
+        headers={"Cache-Control": "no-store"},
+    )

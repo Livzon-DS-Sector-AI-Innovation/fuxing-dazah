@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -29,6 +30,7 @@ from app.modules.safety.constants import (
     ASSIGNMENT_NOT_STARTED,
     ASSIGNMENT_OPEN_STATUSES,
     ASSIGNMENT_RECALLED,
+    ASSIGNMENT_SOURCE_BY_LEVEL,
     ASSIGNMENT_SOURCE_MANUAL,
     CARD_LEARN_TASK,
     EVENT_ASSIGNMENT_RECALLED,
@@ -164,6 +166,41 @@ async def _unfinished_assignment_exists(
     return int((await db.execute(stmt)).scalar_one()) > 0
 
 
+async def _find_open_assignment(
+    db: AsyncSession, employee_no: str, course_id: uuid.UUID
+) -> LearnAssignment | None:
+    """同人同课的未完成任务（未删除；重置与跨档案遗留判断用）。"""
+    stmt = (
+        select(LearnAssignment)
+        .where(
+            LearnAssignment.employee_no == employee_no,
+            LearnAssignment.course_id == course_id,
+            LearnAssignment.is_deleted.is_(False),
+            LearnAssignment.status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+        )
+        .order_by(LearnAssignment.created_at, LearnAssignment.id)
+    )
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def _unfinished_assignment_exists_except(
+    db: AsyncSession, assignment: LearnAssignment
+) -> bool:
+    """同人同课有没有**别的**未完成任务（重置前的检查；重置会把本任务置回未完成）。"""
+    stmt = (
+        select(func.count())
+        .select_from(LearnAssignment)
+        .where(
+            LearnAssignment.employee_no == assignment.employee_no,
+            LearnAssignment.course_id == assignment.course_id,
+            LearnAssignment.id != assignment.id,
+            LearnAssignment.is_deleted.is_(False),
+            LearnAssignment.status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+        )
+    )
+    return int((await db.execute(stmt)).scalar_one()) > 0
+
+
 def _card_payload(assignment: LearnAssignment, deadline_at: datetime | None) -> dict[str, object]:
     deadline = (
         deadline_at.astimezone(APP_TZ).strftime("%Y-%m-%d") if deadline_at is not None else ""
@@ -180,12 +217,16 @@ def _card_payload(assignment: LearnAssignment, deadline_at: datetime | None) -> 
 async def _enqueue_learn_task(
     db: AsyncSession, assignment: LearnAssignment, *, deadline_at: datetime | None
 ) -> bool:
-    """给有飞书账号的任务入队学习任务卡；没有账号的返回 False（触达失败）。"""
+    """给有飞书账号的任务入队学习任务卡；没有账号的返回 False（触达失败）。
+
+    任务挂了档案就把档案 id 一起入队（L3 验收 P2-3）：发卡轮的灰度名单判断
+    按「卡上的档案部门」判，不带档案的学习任务卡会绕过灰度。
+    """
     if not assignment.recipient_feishu_user_id:
         return False
     await outbox.enqueue_card(
         db,
-        archive_id=None,
+        archive_id=assignment.archive_id,
         card_type=CARD_LEARN_TASK,
         audience="employee",
         dedupe_key=learn_task_key(assignment.id, assignment.card_dedupe_version),
@@ -236,17 +277,28 @@ async def assign_course(
     resolver = IdentityResolver(await load_identity_rows(db))
     for employee_no in sorted(targets):
         brief = targets[employee_no]
-        if await _unfinished_assignment_exists(db, employee_no, course.id):
-            outcome.skipped.append(
-                {"employee_no": employee_no, "reason": "已有未完成的任务"}
-            )
-            continue
         identity = resolver.resolve(
             name=brief.name,
             department=brief.department,
             employee_numbers=[employee_no],
         )
         archive_id, archive_level = await _resolve_archive_link(db, employee_no, course.level_tag)
+        open_task = await _find_open_assignment(db, employee_no, course.id)
+        if open_task is not None:
+            if (
+                source == ASSIGNMENT_SOURCE_BY_LEVEL
+                and archive_id is not None
+                and open_task.archive_id != archive_id
+            ):
+                # 旧档案（已归档/终止）上还挂着未完成任务：自动撤回它，不挡新档案
+                # 的自动指派（幂等键＝同一档案同一课；同人同课的未完成唯一索引
+                # 也只允许存在一个未完成任务）
+                await recall_assignment(db, open_task.id, operator=Operator.system())
+            else:
+                outcome.skipped.append(
+                    {"employee_no": employee_no, "reason": "已有未完成的任务"}
+                )
+                continue
         assignment = LearnAssignment(
             employee_no=employee_no,
             employee_name=brief.name,
@@ -320,6 +372,75 @@ async def set_deadline(
     )
     await db.flush()
     return refreshed
+
+
+def level_deadline_from_dates(dates: Sequence[str] | None) -> datetime | None:
+    """该级最后一个选中培训日的 23:59:59（自动指派与确认后的截止时间口径，P2-8 甲）。
+
+    没有选中培训日返回 None（调用方退回 ``learn.assign_deadline_days`` 默认天数）。
+    """
+    if not dates:
+        return None
+    days: list[date] = []
+    for raw in dates:
+        try:
+            days.append(date.fromisoformat(str(raw)))
+        except ValueError:
+            continue
+    if not days:
+        return None
+    return datetime.combine(max(days), time(23, 59, 59), tzinfo=APP_TZ)
+
+
+async def sync_deadlines_for_level(
+    db: AsyncSession,
+    *,
+    archive: TrainingArchive,
+    level_code: str,
+    deadline_at: datetime,
+    operator: Operator,
+) -> int:
+    """培训师确认/改期后同步该级未完成任务的截止时间（L3 验收 P2-8 甲）。
+
+    只同步按级次自动指派（source=by_level）的任务——它们的截止时间本就跟着
+    该级选中培训日走；手工指派的期限由管理员自己管。返回改了几条。
+    """
+    rows = (
+        (
+            await db.execute(
+                select(LearnAssignment).where(
+                    LearnAssignment.archive_id == archive.id,
+                    LearnAssignment.archive_level == level_code,
+                    LearnAssignment.source == ASSIGNMENT_SOURCE_BY_LEVEL,
+                    LearnAssignment.is_deleted.is_(False),
+                    LearnAssignment.status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+                    LearnAssignment.deadline_at != deadline_at,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        row.deadline_at = deadline_at
+    if rows:
+        await db.flush()
+        await record_change(
+            db,
+            archive_id=archive.id,
+            entity=ENTITY_LEARN_ASSIGNMENT,
+            entity_id=str(rows[0].id),
+            field_name="deadline",
+            old_value=None,
+            new_value=(
+                f"该级选中培训日调整为 {deadline_at.astimezone(APP_TZ).strftime('%Y-%m-%d')}，"
+                f"同步 {len(rows)} 个未完成任务的截止时间"
+            ),
+            operator=operator,
+            reason=ASSIGNMENT_MAINTENANCE_REASON,
+        )
+        await db.flush()
+    return len(rows)
 
 
 async def recall_assignment(
@@ -410,6 +531,9 @@ async def reset_assignment(db: AsyncSession, assignment_id: uuid.UUID, *, operat
         raise AppException(status_code=409, message="任务还没开始学，无需重置")
     if assignment.status == ASSIGNMENT_RECALLED:
         raise AppException(status_code=409, message="任务已撤回，不能重置")
+    if await _unfinished_assignment_exists_except(db, assignment):
+        # 重置会把本任务置回「未开始」（未完成），撞同人同课的未完成唯一索引
+        raise AppException(status_code=409, message="这个人还有另一轮未完成的任务，先处理那一轮再重置")
     moment = now()
     # 进度行软删（新学从零开始）；重置前结束仍在进行的会话
     sessions = (

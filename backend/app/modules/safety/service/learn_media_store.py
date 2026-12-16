@@ -89,6 +89,16 @@ async def store_from_file(key: str, source: Path, content_type: str) -> str:
     )
 
 
+async def store_bytes(key: str, data: bytes, content_type: str) -> str:
+    """按字节写入对象（人脸底照/抓拍这类小文件用），返回 key。"""
+    return await run_in_threadpool(file_storage.store_object, _MODULE, key, data, content_type)
+
+
+async def read_bytes(key: str) -> tuple[bytes, str] | None:
+    """整读一个小对象（底照发给比对前要用原字节）；返回 (字节, content_type)。"""
+    return await run_in_threadpool(file_storage.read_object, _MODULE, key)
+
+
 async def read_range(
     key: str, offset: int, length: int
 ) -> tuple[BinaryIO | BaseHTTPResponse, str, int] | None:

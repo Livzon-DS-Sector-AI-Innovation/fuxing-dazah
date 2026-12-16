@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
@@ -16,7 +16,10 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import AppException
+from app.core.time import APP_TZ
 from app.modules.safety.constants import (
+    ASSIGNMENT_COMPLETED,
     ASSIGNMENT_NOT_STARTED,
     ASSIGNMENT_RECALLED,
     CARD_LEARN_TASK,
@@ -38,12 +41,13 @@ from app.modules.safety.models import (
     TrainingArchive,
     TrainingLevelProgress,
 )
-from app.modules.safety.repository import upsert_raw_settings
-from app.modules.safety.service import learn_assignments
+from app.modules.safety.repository import load_raw_settings, upsert_raw_settings
+from app.modules.safety.service import learn_assignments, learn_auto_assign
 from app.modules.safety.service.card_builder import build_card
 from app.modules.safety.service.card_sender import CardSender
 from app.modules.safety.service.change_log import Operator
 from app.modules.safety.service.config import load_settings
+from app.modules.safety.service.schedule_flow import apply_confirmed_dates
 from tests.modules.safety.conftest import (
     SessionFactory,
     add_hr_employee,
@@ -51,6 +55,7 @@ from tests.modules.safety.conftest import (
     unique_tag,
 )
 from tests.modules.safety.fake_feishu import FakeFeishu
+from tests.modules.safety.test_card_sender import enable_push
 
 NOW = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
 
@@ -543,10 +548,12 @@ async def test_concurrent_assign_skips_by_unique_index(
     )
     assert len(first.created) == 1
 
-    async def _pretend_not_exists(db: AsyncSession, employee_no: str, course_id: uuid.UUID) -> bool:
-        return False
+    async def _pretend_not_exists(
+        db: AsyncSession, employee_no: str, course_id: uuid.UUID
+    ) -> LearnAssignment | None:
+        return None
 
-    monkeypatch.setattr(learn_assignments, "_unfinished_assignment_exists", _pretend_not_exists)
+    monkeypatch.setattr(learn_assignments, "_find_open_assignment", _pretend_not_exists)
     second = await learn_assignments.assign_course(
         db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
     )
@@ -562,3 +569,290 @@ async def test_concurrent_assign_skips_by_unique_index(
         )).scalars().all()
     )
     assert len(rows) == 1
+
+
+# ── L3 验收整改回归（第零节）──
+
+
+async def test_reset_blocked_when_another_open_round_exists(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """重置撞「未完成唯一」索引前先 409（L3 验收 P2-2）：同人同课还有另一轮未完成时不能重置。"""
+    course = await _make_course(db_session)
+    employee_no, _feishu = await _make_worker(db_session)
+    first = (
+        await learn_assignments.assign_course(
+            db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+        )
+    ).created[0]
+    first.status = ASSIGNMENT_COMPLETED  # 第一轮学完
+    first.completed_at = NOW
+    await db_session.flush()
+    second = (
+        await learn_assignments.assign_course(
+            db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+        )
+    ).created[0]
+    assert second.status == ASSIGNMENT_NOT_STARTED
+
+    with pytest.raises(AppException) as exc_info:
+        await learn_assignments.reset_assignment(db_session, first.id, operator=Operator.system())
+    assert "另一轮未完成" in str(exc_info.value)
+
+    # 另一轮撤回后：重置放行，状态回未开始
+    await learn_assignments.recall_assignment(db_session, second.id, operator=Operator.system())
+    await learn_assignments.reset_assignment(db_session, first.id, operator=Operator.system())
+    await db_session.flush()
+    refreshed = (
+        await db_session.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == first.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert refreshed.status == ASSIGNMENT_NOT_STARTED
+
+
+async def test_learn_task_card_enqueues_with_archive_id(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """挂档案的任务把档案 id 带进出口表（L3 验收 P2-3）：发卡轮的灰度判断靠它。"""
+    course = await _make_course(db_session)
+    employee_no, feishu = await _make_worker(db_session)
+    archive = await _make_archive(db_session, employee_no)
+    outcome = await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+    )
+    assert len(outcome.created) == 1
+    deliveries = await _deliveries(db_session, [row.id for row in outcome.created])
+    assert len(deliveries) == 1
+    assert deliveries[0].archive_id == archive.id
+    assert deliveries[0].recipient_feishu_user_id == feishu
+
+    # 没挂档案的任务（人没有在建档案）照旧 archive_id=None
+    no_archive_no, no_archive_feishu = await _make_worker(db_session)
+    outcome2 = await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=[no_archive_no], operator=Operator.system()
+    )
+    deliveries2 = await _deliveries(db_session, [row.id for row in outcome2.created])
+    assert len(deliveries2) == 1
+    assert deliveries2[0].archive_id is None
+    assert deliveries2[0].recipient_feishu_user_id == no_archive_feishu
+
+
+async def test_learn_task_card_deferred_when_department_not_in_graylist(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+) -> None:
+    """部门不在灰度名单：学习任务卡被推迟（L3 验收 P2-3 死代码的回归用例）。
+
+    发卡轮用自己的会话读库——灰度名单必须**真提交**才可见；提交会落进真实
+    库，测试结束后恢复原值，不能污染 `test_manual_trigger_endpoint` 这类
+    「按库里配置断言」的用例（P2-5 隔离的设置键版本）。
+    """
+    original_gray = (await load_raw_settings(db_session)).get(
+        "archive.gray_departments", ""
+    )
+    course = await _make_course(db_session)
+    employee_no, feishu = await _make_worker(db_session)
+    await _make_archive(db_session, employee_no)
+    await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+    )
+    await db_session.commit()
+
+    # 推送开着，但灰度名单只有别的部门：任务卡留在队列里
+    await enable_push(db_session, "L2TEST-别的车间")
+    fake = FakeFeishu()
+    stats = await _make_sender(shared_session_factory, fake).run()
+    assert stats.deferred == 1 and stats.sent == 0
+    assert all(message["receive_id"] != feishu for message in fake.messages.values())
+
+    # 部门进了灰度名单：卡发出
+    await enable_push(db_session, "L2TEST-车间")
+    fake2 = FakeFeishu()
+    stats2 = await _make_sender(shared_session_factory, fake2).run()
+    assert stats2.sent == 1
+    assert any(message["receive_id"] == feishu for message in fake2.messages.values())
+
+    # 恢复库里的灰度名单（commit 型写入的清理）
+    await upsert_raw_settings(
+        db_session, {"archive.gray_departments": original_gray}
+    )
+    await db_session.commit()
+
+
+async def test_by_level_deadline_follows_last_training_day(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """自动指派的截止时间＝该级最后一个选中培训日 23:59:59（L3 验收 P2-8 甲）。"""
+    await _make_course(db_session)
+    employee_no, _feishu = await _make_worker(db_session)
+    archive = await _make_archive(
+        db_session, employee_no, levels=[("company", "待确认时间")]
+    )
+    row = (
+        await db_session.execute(
+            select(TrainingLevelProgress).where(
+                TrainingLevelProgress.archive_id == archive.id,
+                TrainingLevelProgress.level_code == "company",
+            )
+        )
+    ).scalar_one()
+    row.scheduled_dates = ["2026-12-18", "2026-12-20"]
+    await db_session.flush()
+
+    summary = await learn_auto_assign.auto_assign_for_level(
+        db_session, archive=archive, level_code="company", at=NOW
+    )
+    assert summary is not None and len(summary.created) == 1
+    await db_session.flush()
+    task = (
+        await db_session.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == summary.created[0].id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert task.deadline_at == datetime(2026, 12, 20, 23, 59, 59, tzinfo=APP_TZ)
+
+    # 这一级没有选中培训日时退回默认天数
+    employee_no2, _feishu2 = await _make_worker(db_session)
+    archive2 = await _make_archive(
+        db_session, employee_no2, levels=[("company", "待启动")]
+    )
+    summary2 = await learn_auto_assign.auto_assign_for_level(
+        db_session, archive=archive2, level_code="company", at=NOW
+    )
+    assert summary2 is not None and len(summary2.created) == 1
+    task2 = (
+        await db_session.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == summary2.created[0].id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    settings = await load_settings(db_session)
+    assert settings.learn_assign_deadline_days == 14
+    # 缺省期限按真实时钟 now()+14 天算（不是测试常量 NOW），容差给足
+    assert task2.deadline_at is not None
+    expected = datetime.now(UTC) + timedelta(days=settings.learn_assign_deadline_days)
+    assert abs((task2.deadline_at - expected).total_seconds()) < 120
+
+
+async def test_confirmed_dates_sync_deadlines_of_by_level_tasks(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """培训师确认/改期后：该级 by_level 任务的截止时间同步更新；手工指派的不动（P2-8 甲）。"""
+    await _make_course(db_session)  # 自动指派的公司级必修课
+    elective = await _make_course(db_session)
+    elective.is_required = False  # 手工指派用的选修课
+    await db_session.flush()
+    employee_no, _feishu = await _make_worker(db_session)
+    archive = await _make_archive(
+        db_session, employee_no, levels=[("company", "待确认时间")]
+    )
+    row = (
+        await db_session.execute(
+            select(TrainingLevelProgress).where(
+                TrainingLevelProgress.archive_id == archive.id,
+                TrainingLevelProgress.level_code == "company",
+            )
+        )
+    ).scalar_one()
+    row.scheduled_dates = ["2026-12-18", "2026-12-20"]
+    await db_session.flush()
+
+    auto = await learn_auto_assign.auto_assign_for_level(
+        db_session, archive=archive, level_code="company", at=NOW
+    )
+    assert auto is not None and len(auto.created) == 1
+    manual = (
+        await learn_assignments.assign_course(
+            db_session, course=elective, employee_nos=[employee_no], operator=Operator.system()
+        )
+    ).created[0]
+    manual_deadline = manual.deadline_at
+    await db_session.flush()
+
+    # 培训师改期确认：公司级选中日改成 12-22
+    levels = list(
+        (
+            await db_session.execute(
+                select(TrainingLevelProgress).where(
+                    TrainingLevelProgress.archive_id == archive.id,
+                    TrainingLevelProgress.is_deleted.is_(False),
+                )
+            )
+        ).scalars()
+    )
+    await apply_confirmed_dates(
+        db_session,
+        archive,
+        row,
+        levels,
+        [date(2026, 12, 22)],
+        operator=Operator.system(),
+        at=NOW,
+    )
+    await db_session.flush()
+    refreshed_auto = (
+        await db_session.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == auto.created[0].id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    refreshed_manual = (
+        await db_session.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == manual.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert refreshed_auto.deadline_at == datetime(2026, 12, 22, 23, 59, 59, tzinfo=APP_TZ)
+    assert refreshed_manual.deadline_at == manual_deadline  # 手工指派的不被自动改
+
+
+async def test_by_level_recalls_stale_task_on_dead_archive(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """旧档案（已终止）上还挂着未完成任务时，不挡新档案的自动指派：旧任务自动撤回（第零节小项）。"""
+    course = await _make_course(db_session)
+    employee_no, _feishu = await _make_worker(db_session)
+    old_archive = await _make_archive(db_session, employee_no)
+    stale = (
+        await learn_assignments.assign_course(
+            db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+        )
+    ).created[0]
+    assert stale.archive_id == old_archive.id
+    # 旧档案软删后同一工号重建档案（唯一索引只对未删除行生效）——
+    # 旧档案上还挂着的未完成任务成了遗留
+    old_archive.is_deleted = True
+    await db_session.flush()
+
+    new_archive = await _make_archive(db_session, employee_no)
+    summary = await learn_auto_assign.auto_assign_for_level(
+        db_session, archive=new_archive, level_code="company", at=NOW
+    )
+    assert summary is not None and len(summary.created) == 1
+    await db_session.flush()
+    refreshed_stale = (
+        await db_session.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == stale.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert refreshed_stale.status == ASSIGNMENT_RECALLED
+    new_task = (
+        await db_session.execute(
+            select(LearnAssignment)
+            .where(LearnAssignment.id == summary.created[0].id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert new_task.status == ASSIGNMENT_NOT_STARTED
+    assert new_task.archive_id == new_archive.id
+

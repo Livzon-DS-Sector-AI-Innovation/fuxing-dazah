@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     # 安全模块问卷星开放平台 ApiKey（M3 考试取分）；缺省为空，取分步骤按「未配置」跳过。
     SAFETY_WJX_API_KEY: str = ""
 
+    # 安全模块腾讯云人脸核验凭证（L4）；缺省为空，人脸核验自动降级为点按验证。
+    SAFETY_FACE_SECRET_ID: str = ""
+    SAFETY_FACE_SECRET_KEY: str = ""
+
     # Upload
     UPLOAD_DIR: str = "./uploads"
     MAX_UPLOAD_SIZE_MB: int = 10

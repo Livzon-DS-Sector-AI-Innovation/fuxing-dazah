@@ -81,7 +81,10 @@ function OnlineRow({ entry }: { entry: OnlineEntry }) {
         {entry.lesson_title} · {entry.record_type === 'doc' ? '教材' : '视频'}
       </span>
       <Tag color={entry.course_completed ? 'green' : 'orange'}>
-        {entry.course_completed ? '已完成' : '未完成'}
+        {entry.course_completed ? '本节已学完' : '未学完'}
+      </Tag>
+      <Tag color={entry.verification_method === 'face' ? 'purple' : 'default'}>
+        {entry.verification_method === 'face' ? '人脸核验' : '点按验证'}
       </Tag>
       <span style={{ color: '#5d5b54', fontSize: 13 }}>
         {[
@@ -124,7 +127,7 @@ export function TrainingRecordsCard({ archiveId }: { archiveId: string }) {
   }
   const records = recordsQuery.data
   const totalMinutes = minutesOf(records.online_total_seconds)
-  const pending = records.required_pending_levels ?? []
+  const pendingCount = records.required_pending_count ?? 0
 
   return (
     <Card
@@ -135,7 +138,7 @@ export function TrainingRecordsCard({ archiveId }: { archiveId: string }) {
       extra={
         <span style={{ fontSize: 12, color: 'var(--color-steel)' }}>
           线上累计 {totalMinutes} 分钟
-          {pending.length > 0 ? ` · 线上必修课未完成 ${pending.length} 级` : ''}
+          {pendingCount > 0 ? ` · 必修未完成 ${pendingCount} 门` : ''}
         </span>
       }
     >

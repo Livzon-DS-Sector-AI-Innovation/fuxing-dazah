@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.safety.constants import (
@@ -78,13 +79,20 @@ async def _tasks_of(db: AsyncSession, employee_no: str) -> list[LearnAssignment]
     return list(rows)
 
 
-async def _learn_cards(db: AsyncSession) -> list[CardDelivery]:
+async def _learn_cards(db: AsyncSession, assignment_ids: list[uuid.UUID]) -> list[CardDelivery]:
+    """这些任务的学习任务卡（按任务 id 过滤——开发库里可能有别的学习任务卡，
+    整表计数会和既有数据打架，L3 验收 P2-5）。"""
+    if not assignment_ids:
+        return []
     rows = (
         await db.execute(
-            select(CardDelivery).where(CardDelivery.card_type == "learn_task")
+            select(CardDelivery).where(
+                CardDelivery.card_type == "learn_task",
+                or_(*[CardDelivery.dedupe_key.like(f"learn_task:{aid}:%") for aid in assignment_ids]),
+            )
         )
     ).scalars().all()
-    return [row for row in rows if row.dedupe_key.startswith("learn_task:")]
+    return list(rows)
 
 
 # ── auto_assign_for_level（规则与幂等）──
@@ -123,7 +131,7 @@ async def test_assigns_company_and_common_required_only(
     assert all(row.archive_level == Level.COMPANY.value for row in tasks)
     assert all(row.is_required for row in tasks)
     # 通用必修课挂当前级（公司级）；卡已入队
-    assert len(await _learn_cards(db_session)) == 2
+    assert len(await _learn_cards(db_session, [row.id for row in tasks])) == 2
     assert elective.id not in {row.course_id for row in tasks}
     assert draft.id not in {row.course_id for row in tasks}
     assert department_course.id not in {row.course_id for row in tasks}
@@ -197,7 +205,7 @@ async def test_no_account_creates_task_without_card(
         db_session, archive=archive, level_code=Level.COMPANY.value, at=START
     )
     assert summary is not None and len(summary.created) == 1
-    assert await _learn_cards(db_session) == []
+    assert await _learn_cards(db_session, [row.id for row in summary.created]) == []
 
 
 # ── 三个触发点 ──
@@ -251,7 +259,7 @@ async def test_create_archive_triggers_company_assignment(
     assert tasks[0].archive_id == archive.id
     assert tasks[0].archive_level == Level.COMPANY.value
     assert tasks[0].source == ASSIGNMENT_SOURCE_BY_LEVEL
-    assert len(await _learn_cards(db_session)) == 1
+    assert len(await _learn_cards(db_session, [row.id for row in tasks])) == 1
 
 
 async def test_apply_confirmed_dates_triggers_department_assignment(

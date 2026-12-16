@@ -237,6 +237,7 @@ export function ArchiveDetailPage({ id }: { id: string }) {
           pagination={false}
           columns={levelColumns}
           dataSource={levels}
+          scroll={{ x: 1030 }}
           expandable={{
             expandedRowRender: (row) => (
               <div style={{ display: 'grid', gridTemplateColumns: '3fr 2fr', gap: 20 }}>
@@ -329,6 +330,7 @@ export function ArchiveDetailPage({ id }: { id: string }) {
           pagination={false}
           columns={logColumns}
           dataSource={detail.change_logs}
+          scroll={{ x: 900 }}
           locale={{ emptyText: '入档后没有修改过' }}
         />
       </Card>

@@ -51,6 +51,8 @@ def upgrade() -> None:
         type_=sa.Float(),
         existing_nullable=False,
         existing_server_default='0',
+        existing_comment='已记入秒数（随心跳累加）',
+        comment='已记入秒数（随心跳累加，浮点——每拍不取整，展示层再取整）',
         schema='safety',
     )
     op.alter_column(
@@ -60,6 +62,20 @@ def upgrade() -> None:
         type_=sa.Float(),
         existing_nullable=False,
         existing_server_default='0',
+        existing_comment='本次会话累计记入秒数',
+        comment='本次会话累计记入秒数（浮点——每拍不取整，展示层再取整）',
+        schema='safety',
+    )
+    # 同窗口的模型注释修正：每页 180 秒上限改为「小节总上限＝页数×180」后，
+    # 旧列只留「已不用」标记（列保留，历史数据不动）
+    op.alter_column(
+        'learn_sessions',
+        'doc_page_seconds',
+        existing_type=sa.Float(),
+        existing_nullable=False,
+        existing_server_default='0',
+        existing_comment='当前页已累计的记入秒数（翻页清零；每页 180 秒上限用）',
+        comment='（已不用）每页 180 秒上限改为「小节总上限＝页数×180」后不再维护',
         schema='safety',
     )
     op.alter_column(
@@ -69,6 +85,8 @@ def upgrade() -> None:
         type_=sa.Float(),
         existing_nullable=False,
         existing_server_default='0',
+        existing_comment='当日该小节累计记入秒数',
+        comment='当日该小节累计记入秒数（浮点——每拍不取整，展示层再取整）',
         schema='safety',
     )
 
@@ -81,6 +99,8 @@ def downgrade() -> None:
         type_=sa.Integer(),
         existing_nullable=False,
         existing_server_default='0',
+        existing_comment='当日该小节累计记入秒数（浮点——每拍不取整，展示层再取整）',
+        comment='当日该小节累计记入秒数',
         postgresql_using='recorded_seconds::integer',
         schema='safety',
     )
@@ -91,7 +111,19 @@ def downgrade() -> None:
         type_=sa.Integer(),
         existing_nullable=False,
         existing_server_default='0',
+        existing_comment='本次会话累计记入秒数（浮点——每拍不取整，展示层再取整）',
+        comment='本次会话累计记入秒数',
         postgresql_using='recorded_seconds::integer',
+        schema='safety',
+    )
+    op.alter_column(
+        'learn_sessions',
+        'doc_page_seconds',
+        existing_type=sa.Float(),
+        existing_nullable=False,
+        existing_server_default='0',
+        existing_comment='（已不用）每页 180 秒上限改为「小节总上限＝页数×180」后不再维护',
+        comment='当前页已累计的记入秒数（翻页清零；每页 180 秒上限用）',
         schema='safety',
     )
     op.alter_column(
@@ -101,6 +133,8 @@ def downgrade() -> None:
         type_=sa.Integer(),
         existing_nullable=False,
         existing_server_default='0',
+        existing_comment='已记入秒数（随心跳累加，浮点——每拍不取整，展示层再取整）',
+        comment='已记入秒数（随心跳累加）',
         postgresql_using='studied_seconds::integer',
         schema='safety',
     )

@@ -15,6 +15,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time import APP_TZ
 from app.modules.safety.constants import (
     ASSIGNMENT_COMPLETED,
     EVENT_COURSE_COMPLETED,
@@ -919,3 +920,203 @@ async def test_doc_page_flip_persists_page_budget(
         ))
     ).scalar_one()
     assert (progress.doc_page_seconds_map or {}).get("1", 0.0) <= 180.0
+
+
+# ── L3 验收整改回归（第零节）──
+
+
+async def test_heartbeat_409_messages_are_distinct(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """四种 409 文案分开后的回归（L3 验收 P3-8）：前端按文案区分终态。"""
+    course, lessons = await _course_with_lessons(db_session, video_count=2, duration=7200.0)
+    assignment = await _assign(db_session, course)
+    settings = await load_settings(db_session)
+
+    # 已结束
+    view1 = await _start(db_session, assignment, lessons[0])
+    await learn_sessions.end_session(
+        db_session, employee_no=assignment.employee_no, token=view1["session_token"],
+        moment=_tick(START, 5),
+    )
+    outcome = await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view1["session_token"],
+        position=15, page=None, settings=settings, moment=_tick(START, 20),
+    )
+    assert outcome.status_code == 409
+    assert outcome.message == "会话已结束，请重新进入"
+
+    # 等验证
+    view2 = await _start(db_session, assignment, lessons[0], moment=_tick(START, 30))
+    session_row = (
+        await db_session.execute(
+            select(LearnSession).where(LearnSession.session_token == view2["session_token"])
+        )
+    ).scalar_one()
+    session_row.challenge_threshold_seconds = 1.0
+    await db_session.flush()
+    outcome = await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view2["session_token"],
+        position=15, page=None, settings=settings, moment=_tick(START, 45),
+    )
+    assert outcome.challenge is not None
+    outcome = await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view2["session_token"],
+        position=30, page=None, settings=settings, moment=_tick(START, 60),
+    )
+    assert outcome.status_code == 409
+    assert outcome.message == "请先完成屏幕上的验证"
+
+    # 验证超时暂停（等过时限后的下一拍）
+    outcome = await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view2["session_token"],
+        position=45, page=None, settings=settings, moment=_tick(START, 60 + 120),
+    )
+    assert outcome.status_code == 409
+    assert outcome.message == "验证超时已暂停，点「继续学习」恢复"
+
+    # 被顶掉：同一人再开一个会话（同节；时刻靠近，别让旧会话先被「过期结清」），旧会话的心跳 409
+    _view3 = await _start(db_session, assignment, lessons[0], moment=_tick(START, 90))
+    outcome = await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view2["session_token"],
+        position=60, page=None, settings=settings, moment=_tick(START, 95),
+    )
+    assert outcome.status_code == 409
+    assert outcome.message == "你在其它设备上开始了学习，这一台已暂停"
+
+
+async def test_doc_heartbeat_clamps_page_and_skips_zero_keys(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """教材心跳：页码夹进 [1, 页数]；没记入的拍不往页计时 map 塞零键（L3 验收 P3-4）。"""
+    course, lessons = await _course_with_lessons(db_session, video_count=0, doc_count=1)  # 3 页
+    assignment = await _assign(db_session, course)
+    view = await _start(db_session, assignment, lessons[0])
+    settings = await load_settings(db_session)
+
+    # 越界页码（99 > 页数 3）夹回末页
+    moment = _tick(START, 15)
+    outcome = await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view["session_token"],
+        position=None, page=99, settings=settings, moment=moment,
+    )
+    await db_session.flush()
+    assert outcome.status_code == 200 and outcome.page == 3
+    progress = (
+        await db_session.execute(
+            select(LearnLessonProgress).where(
+                LearnLessonProgress.assignment_id == assignment.id,
+                LearnLessonProgress.lesson_id == lessons[0].id,
+            )
+        )
+    ).scalar_one()
+    assert progress.doc_last_page == 3
+    assert progress.doc_page_seconds_map == {"3": 15.0}
+
+    # 单日上限打满：本拍没记入 → 不写零键（把第一拍已生成的当日记录顶到上限）
+    await upsert_raw_settings(db_session, {"learn.daily_hour_cap": "1"})
+    study_row = (
+        await db_session.execute(
+            select(LearnStudyRecord).where(
+                LearnStudyRecord.employee_no == assignment.employee_no,
+                LearnStudyRecord.assignment_id == assignment.id,
+                LearnStudyRecord.lesson_id == lessons[0].id,
+                LearnStudyRecord.study_date == moment.astimezone(APP_TZ).date(),
+            )
+        )
+    ).scalar_one()
+    study_row.recorded_seconds = 3600.0
+    await db_session.flush()
+    settings = await load_settings(db_session)  # 重载：上限改成了 1 小时
+    outcome = await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view["session_token"],
+        position=None, page=2, settings=settings, moment=_tick(moment, 15),
+    )
+    await db_session.flush()
+    assert outcome.status_code == 200 and outcome.recorded_seconds == 0.0
+    refreshed = (
+        await db_session.execute(
+            select(LearnLessonProgress)
+            .where(
+                LearnLessonProgress.assignment_id == assignment.id,
+                LearnLessonProgress.lesson_id == lessons[0].id,
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert refreshed.doc_page_seconds_map == {"3": 15.0}  # 没有 "2": 0.0
+    assert refreshed.doc_last_page == 2  # 页码记录保留（夹取后）
+
+
+async def test_transit_touch_first_credit_per_day(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    archive_factory: Any,
+) -> None:
+    """跨零点继续学的会话第二天也置脏（L3 验收 P3-1）：按「档案当天首次有学习记录」判。"""
+    from tests.modules.safety.conftest import add_identity_user
+
+    archive = await archive_factory(tag="L3T", suffix=uuid.uuid4().hex[:6])
+    await add_hr_employee(
+        db_session, department=archive.department, number=archive.employee_number,
+        name=archive.name,
+    )
+    await add_identity_user(
+        db_session, name=f"L3TEST-{archive.employee_number}",
+        employee_no=archive.employee_number, department=archive.department,
+    )
+    course, lessons = await _course_with_lessons(db_session, video_count=1, duration=7200.0)
+    created = (
+        await learn_assignments.assign_course(
+            db_session, course=course, employee_nos=[archive.employee_number],
+            operator=Operator.system(),
+        )
+    ).created
+    assert len(created) == 1 and created[0].archive_id == archive.id
+    assignment = created[0]
+    view = await _start(db_session, assignment, lessons[0])
+    settings = await load_settings(db_session)
+    session_row = (
+        await db_session.execute(
+            select(LearnSession).where(LearnSession.session_token == view["session_token"])
+        )
+    ).scalar_one()
+    session_row.challenge_threshold_seconds = None  # 不发验证，专注置脏
+    await db_session.flush()
+
+    # 第一天（START 当天）第一拍：置脏；同一天后续拍不再置
+    moment = _tick(START, 15)
+    await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view["session_token"],
+        position=15, page=None, settings=settings, moment=moment,
+    )
+    await db_session.flush()
+    first_dirty = archive.transit_dirty_at
+    assert first_dirty is not None
+    assert first_dirty.astimezone(APP_TZ).date() == moment.astimezone(APP_TZ).date()
+
+    await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view["session_token"],
+        position=30, page=None, settings=settings, moment=_tick(moment, 15),
+    )
+    await db_session.flush()
+    assert archive.transit_dirty_at == first_dirty
+
+    # 跨零点（第二天）第一拍：再置脏；同天后续拍不置
+    next_day = moment + timedelta(hours=24)  # START 为 UTC，+24h 恰好跨 APP_TZ 的零点
+    await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view["session_token"],
+        position=45, page=None, settings=settings, moment=next_day,
+    )
+    await db_session.flush()
+    assert archive.transit_dirty_at is not None
+    assert archive.transit_dirty_at > first_dirty
+    assert archive.transit_dirty_at.astimezone(APP_TZ).date() == next_day.astimezone(APP_TZ).date()
+
+    await learn_sessions.heartbeat(
+        db_session, employee_no=assignment.employee_no, token=view["session_token"],
+        position=60, page=None, settings=settings, moment=_tick(next_day, 15),
+    )
+    await db_session.flush()
+    assert archive.transit_dirty_at.astimezone(APP_TZ).date() == next_day.astimezone(APP_TZ).date()
+    assert archive.transit_dirty_at < _tick(next_day, 15)  # 还是跨零点那一拍的时刻

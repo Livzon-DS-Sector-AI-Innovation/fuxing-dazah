@@ -1,8 +1,10 @@
 'use client'
 
 import dayjs from 'dayjs'
-import { Tag } from 'antd'
+import { Input, Tag } from 'antd'
+import type React from 'react'
 import type { LearnCourse, LearnCourseStatus, LearnLevelTag, LearnMediaStatus } from '@/types/safety'
+import { resetLearnFaceProfile } from '@/lib/api/safety-learn'
 
 /** 工人端主色（frontend/DESIGN.md 的 Notion 紫；LearnTabBar/LessonView/MyLearnings 共用） */
 export const LEARN_PRIMARY = '#5645d4'
@@ -87,4 +89,35 @@ export function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+/** 「重置底照」确认弹窗（台账列表行与记录详情抽屉共用；必填原因，留痕）。 */
+export function confirmResetFaceProfile(
+  modal: { confirm: (config: {
+    title: string
+    content: React.ReactNode
+    onOk: () => Promise<void>
+  }) => unknown },
+  personName: string,
+  employeeNo: string,
+  onDone: () => void,
+  onError: (message: string) => void,
+): void {
+  let reason = ''
+  modal.confirm({
+    title: `重置 ${personName} 的底照`,
+    content: (
+      <div>
+        <div style={{ marginBottom: 8 }}>重置后这个人可以重新注册底照。必须填写原因（留痕）：</div>
+        <Input.TextArea rows={2} onChange={(event) => { reason = event.target.value }} />
+      </div>
+    ),
+    onOk: () =>
+      resetLearnFaceProfile(employeeNo, reason)
+        .then(onDone)
+        .catch((error: Error) => {
+          onError(error.message)
+          throw error
+        }),
+  })
 }
