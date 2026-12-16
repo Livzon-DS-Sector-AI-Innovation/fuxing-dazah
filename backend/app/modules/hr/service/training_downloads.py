@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.service.records import OnboardingRecordService
 from app.modules.hr.service.roster_generator import generate_roster_sync
-from app.modules.hr.service.training_attendees import is_on_duty
 from app.modules.hr.service.training_person import (
     load_export_people,
     require_training_person,
