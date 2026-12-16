@@ -222,13 +222,6 @@ class HrAccessContext:
             params[f"{param}_named"] = sorted(named)
         return sql, params
 
-    def is_department_member(
-        self, department: str | None, person_department: str | None, employee_number: str | None,
-    ) -> bool:
-        """名单上的这个人算不算这个部门的成员（人已经取回来、在 Python 里按部门分时用；
-        口径同 department_member_condition）。"""
-        return person_department == department or employee_number in self.named_people_of(department)
-
     @property
     def scoped_department(self) -> str | None:
         """需要按部门过滤时返回部门名，否则 None。
@@ -390,6 +383,18 @@ async def check_sensitive_permission(
         return False
     perms = await get_user_permissions(str(user.id), db)
     return "hr:profile:sensitive" in perms
+
+
+async def has_any_permission(db: AsyncSession, user: User, *codes: str) -> bool:
+    """不抛 403 的权限判断：服务层里「有这个权限才顺带做某件事」的分支用。
+
+    口径同 require_permission——持有任一权限码即为真；执行页的接口靠它做门禁时，
+    服务层的自动联动（如保存年度计划后同步执行批次）用这个判断决定做不做，两边不会走偏。
+    """
+    from app.platform.permission.deps import get_user_permissions
+
+    perms = await get_user_permissions(str(user.id), db)
+    return bool(set(codes) & perms)
 
 
 def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccessContext]]:

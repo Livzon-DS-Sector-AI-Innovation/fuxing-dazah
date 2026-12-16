@@ -389,7 +389,7 @@ async def export_batch_materials(
     笔试→试卷+参考答案，题目这个部门自己选过用自己那套、没选过用批次那套）。评估表默认按
     全员实到预填统计（优秀 20%~60% 随机、其余合格），可按部门传入改过的统计或整体留空。
     出材料不算改动、不卡数据范围：看得到这场培训就能下（含各部门的二级材料）。"""
-    buf, subject = await svc.export_batch_materials(session, batch_id, payload)
+    buf, subject = await svc.export_batch_materials(session, batch_id, payload, hr_scope)
     return _zip_response(
         buf,
         f"二级转训材料_{_safe_filename(subject)}_{date_type.today().strftime('%Y%m%d')}.zip",
@@ -410,7 +410,7 @@ async def export_record_materials(
     评估表默认按全员实到预填统计，可传入改过的统计或留空。出材料不算改动、不卡数据范围：
     培训管理员要能下载各部门的二级材料（2026-12-10）；登记、写台账才按部门范围校验。"""
     buf, department, training_date, session_name = await svc.export_record_materials(
-        session, batch_id, record_id, payload
+        session, batch_id, record_id, payload, hr_scope
     )
     # 同部门多场时 zip 名带场次段区分；默认场次（空场次名）保持原命名
     parts = [_safe_filename(department)]

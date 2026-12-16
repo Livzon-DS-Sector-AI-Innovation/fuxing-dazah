@@ -32,9 +32,10 @@ async def _read_docx(file: UploadFile) -> bytes:
 async def add_question_bank_items(
     payload: AddQuestionItems,
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """手动添加题目到题库。"""
-    inserted = await svc.add_question_bank_items(session, payload)
+    """手动添加题目到题库。关联的计划明细须在当前用户的可见范围内（越权 403）。"""
+    inserted = await svc.add_question_bank_items(session, payload, hr_scope)
     return success_response(data={"inserted": inserted}, message=f"已添加 {inserted} 题")
 
 
@@ -112,12 +113,16 @@ async def qbank_import_docx(
     file_no: str = Form("", description="SOP号（选填）：填了写进这份题库的每一道题"),
     plan_item_id: str | None = Form(None, description="主题选自计划时，那条年度计划明细的 ID"),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """基础信息完善后入库：整份题库共用主题 / SOP号 / 关联计划。"""
+    """基础信息完善后入库：整份题库共用主题 / SOP号 / 关联计划。
+
+    SOP号超长按库里的列宽截断；关联的计划明细须在当前用户的可见范围内（越权 403）。
+    """
     content = await _read_docx(file)
     result = await svc.qbank_import_docx(
         session, content, file.filename or "",
-        subject=subject, file_no=file_no, plan_item_id=plan_item_id,
+        subject=subject, file_no=file_no, plan_item_id=plan_item_id, hr_scope=hr_scope,
     )
     return success_response(
         data=result,

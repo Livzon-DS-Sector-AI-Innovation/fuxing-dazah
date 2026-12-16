@@ -9,7 +9,9 @@
 
 from datetime import date
 from io import BytesIO
+from uuid import uuid4
 
+import pytest
 from docx import Document
 
 from app.modules.hr.service.qa_auto_scores import (
@@ -520,3 +522,199 @@ def test_merge_stored_score_rows_applies_current_full_score_setting() -> None:
     assert merge_stored_score_rows(
         [a, b], _FINE, ["甲", "乙", "丙", "丁"], ["甲", "丙"],
     ) is None  # 新加的丙在已定的稿里不是满分
+
+
+# ─── PR #77 评审修复的回归 ───
+
+
+def test_no_excellent_band_still_builds_rows() -> None:
+    """没有优秀档时（excellent_ratio=0）照常出成绩，不报「rows 未定义」。
+
+    业务场景：按比例配置把优秀名额调成 0（全员合格），记录表上每人仍要有分数。
+    此前 rows 的初始化被缩进进「有优秀档」的分支里，这个入参直接崩。
+    """
+    rows = build_auto_score_rows(QUESTIONS, ["甲", "乙"], ASSESSED, excellent_ratio=0)
+    assert [r["name"] for r in rows] == ["甲", "乙"]
+    # 满分 50：合格线 40、优秀线 45，全员合格 → 每人落在 [40, 44]
+    assert all(40 <= r["total_score"] <= 44 for r in rows)
+
+
+def test_reused_block_refreshes_assessed_date_without_rerolling() -> None:
+    """沿用定稿块时考核日期按这一次的刷新，分数不动。
+
+    业务场景：厂级一级培训改了日期再重导——表头是新日期，受训人「考核日期」不能还停在
+    第一次出纸那天；分数仍是同一份（定稿的口径），传进来的原块也不被就地改写。
+    """
+    first = ensure_stored_score_rows(None, QUESTIONS, ["甲", "乙", "丙"], date(2026, 12, 1), seed=7)
+    assert first is not None
+    later = ensure_stored_score_rows(first, QUESTIONS, ["甲", "乙", "丙"], date(2026, 12, 20), seed=7)
+    assert later is not None
+    assert [r["total_score"] for r in later["rows"]] == [r["total_score"] for r in first["rows"]]
+    assert {r["assessed_date"] for r in later["rows"]} == {"2026-12-20"}
+    assert {r["assessed_date"] for r in first["rows"]} == {"2026-12-01"}
+
+
+def test_merged_block_refreshes_assessed_date() -> None:
+    """多条目各自的定稿块拼成一份时，考核日期按这一次合并出纸的日期，分数沿用。"""
+    a = ensure_stored_score_rows(None, QUESTIONS, ["甲"], date(2026, 12, 1), seed=1)
+    b = ensure_stored_score_rows(None, QUESTIONS, ["乙"], date(2026, 12, 1), seed=2)
+    assert a is not None and b is not None
+
+    merged = merge_stored_score_rows([a, b], QUESTIONS, ["甲", "乙"], None, date(2026, 12, 22))
+
+    assert merged is not None
+    assert {r["assessed_date"] for r in merged["rows"]} == {"2026-12-22"}
+    assert [r["total_score"] for r in merged["rows"]] == [
+        a["rows"][0]["total_score"], b["rows"][0]["total_score"],
+    ]
+
+
+def test_stored_scores_follow_merged_paper_questions() -> None:
+    """合并出纸的条目单独写台账：纸面题目是各登记记录题目的并集，这条登记的题目没变就照纸带出。
+
+    业务场景：两条不同 SOP 的二级表条目合并生成过一套材料，之后给其中一条单独写台账——
+    这条登记只查得到自己那几道题，按逐题相等来比永远对不上，会被整份重新随机，
+    台账成绩就和纸面不是一份了。合并块顶层记着每条条目出纸时各自登记的 SOP 编号（sources）：
+    编号没变且这条登记现在的题目都在纸上才沿用；编号变了、题库里改了题、不是这次合并的条目
+    都重新定稿。
+    """
+    own = QUESTIONS[:3]
+    paper_questions = QUESTIONS + [
+        {"file_no": "SOP-QA-006", "question": "别的 SOP 的题", "answer": "答案", "score": 10},
+    ]
+    merged = ensure_stored_score_rows(None, paper_questions, ["甲", "乙", "丙"], ASSESSED, seed=5)
+    assert merged is not None
+    merged = {**merged, "sources": {"条目A": ["SOP-QA-005"], "条目B": ["SOP-QA-006"]}}
+    on_paper = {r["name"]: r["total_score"] for r in merged["rows"]}
+
+    follows = stored_scores_for(
+        merged, own, ["甲", "乙"], source_key="条目A", source_file_nos=["SOP-QA-005"],
+    )
+    assert follows == {n: on_paper[n] for n in ("甲", "乙")}
+    # 这条登记的 SOP 编号变了（增删 SOP）
+    assert stored_scores_for(
+        merged, own, ["甲"], source_key="条目A", source_file_nos=["SOP-QA-005", "SOP-QA-007"],
+    ) is None
+    # 题库里这条登记多了一道纸上没有的题
+    extra = own + [{"file_no": "SOP-QA-005", "question": "新加的题", "answer": "答案", "score": 10}]
+    assert stored_scores_for(
+        merged, extra, ["甲"], source_key="条目A", source_file_nos=["SOP-QA-005"],
+    ) is None
+    # 不是这次合并出纸的条目（块里没有它的来源记录）
+    assert stored_scores_for(
+        merged, own, ["甲"], source_key="条目Z", source_file_nos=["SOP-QA-005"],
+    ) is None
+    # 不带来源信息按老口径比：题目对不上 → 重新定稿
+    assert stored_scores_for(merged, own, ["甲"]) is None
+
+
+class _CapturedResult:
+    """假 session 的执行结果：只回预设的行，并记下发出去的语句。"""
+
+    def __init__(self, rows: list[object], scalar: object = None) -> None:
+        self._rows = rows
+        self._scalar = scalar
+
+    def scalar_one_or_none(self) -> object:
+        return self._scalar
+
+    def all(self) -> list[object]:
+        return self._rows
+
+
+class _CapturingSession:
+    def __init__(self, result: _CapturedResult) -> None:
+        self.result = result
+        self.statements: list[object] = []
+
+    async def execute(self, statement: object) -> _CapturedResult:
+        self.statements.append(statement)
+        return self.result
+
+
+def _sql(statement: object) -> str:
+    """把 Select 编译成 PostgreSQL 方言的 SQL 文本（参数占位不影响看 FOR UPDATE / ORDER BY）。"""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.sql.elements import ClauseElement
+
+    assert isinstance(statement, ClauseElement)
+    return " ".join(str(statement.compile(dialect=postgresql.dialect())).split())
+
+
+@pytest.mark.asyncio
+async def test_lock_helpers_lock_rows_for_update() -> None:
+    """定稿前加的行锁确实落在 SQL 上：单行版 FOR UPDATE 并带回库里的现值；多行版按主键排序再加锁。
+
+    业务场景：两人同时首次导出同一场，靠这把行锁让后到的等先来的提交；多行（二级表条目
+    合并出纸）不按固定顺序加锁，两个人勾选顺序不同会互相等死锁。
+    """
+    from app.modules.hr.models import QaScoreBlock
+    from app.modules.hr.service.qa_auto_scores import lock_score_row, lock_score_rows
+
+    stored = {"sig": {"questions": [], "names": ["甲"]}, "rows": [{"name": "甲", "total_score": 50}]}
+    single = _CapturingSession(_CapturedResult([], scalar=stored))
+    assert await lock_score_row(
+        single, QaScoreBlock.id == uuid4(), QaScoreBlock.score_rows,  # type: ignore[arg-type]
+    ) == stored
+    sql = _sql(single.statements[0])
+    assert sql.startswith("SELECT hr.qa_score_blocks.score_rows") and sql.endswith("FOR UPDATE")
+
+    multi = _CapturingSession(_CapturedResult([(uuid4(), stored), (uuid4(), None)]))
+    locked = await lock_score_rows(  # type: ignore[arg-type]
+        multi, QaScoreBlock.id.in_([uuid4(), uuid4()]), QaScoreBlock.id, QaScoreBlock.score_rows,
+    )
+    assert len(locked) == 2 and None in locked.values() and stored in locked.values()
+    sql = _sql(multi.statements[0])
+    assert "ORDER BY hr.qa_score_blocks.id FOR UPDATE" in sql
+    # 空值一律规整成 None（调用方按「还没定稿」处理）
+    assert await lock_score_row(  # type: ignore[arg-type]
+        _CapturingSession(_CapturedResult([], scalar=None)), QaScoreBlock.id == uuid4(),
+        QaScoreBlock.score_rows,
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_lock_score_row_serializes_concurrent_first_finalize() -> None:
+    """两个人同时首次导出同一场：后到的在行锁上等先来的提交，读到的已是定稿的那一份。
+
+    业务场景：定稿是「读空 → 随机 → 写回、请求结束提交」。不加锁两个人各随机一份、
+    后提交的覆盖，两个人手里的纸面分数不一样。
+    做法：独立会话造一行已提交的成绩块（测完物理删除，不在共享库留数据）；会话 A 锁住它、
+    写入定稿块但不提交，会话 B 这时的加锁读取必须等着；A 提交后 B 读到的就是 A 写的那份。
+    """
+    import asyncio
+
+    from sqlalchemy import delete, update
+
+    from app.modules.hr.models import QaScoreBlock
+    from app.modules.hr.service.qa_auto_scores import lock_score_row
+    from tests.conftest import _test_session_factory
+
+    block = {"sig": {"questions": [], "names": ["甲"]}, "rows": [{"name": "甲", "total_score": 50}]}
+    async with _test_session_factory() as setup:
+        row = QaScoreBlock(block_key=uuid4().hex, score_rows={}, training_content="行锁回归")
+        setup.add(row)
+        await setup.flush()
+        row_id = row.id
+        await setup.commit()
+    try:
+        async with _test_session_factory() as first, _test_session_factory() as second:
+            # A：首次定稿——锁行、读到空、写回定稿块（事务未提交）
+            assert await lock_score_row(first, QaScoreBlock.id == row_id, QaScoreBlock.score_rows) == {}
+            await first.execute(
+                update(QaScoreBlock).where(QaScoreBlock.id == row_id).values(score_rows=block)
+            )
+            await first.flush()
+            # B：同时首次定稿，加锁读取必须等 A
+            rival = asyncio.create_task(
+                lock_score_row(second, QaScoreBlock.id == row_id, QaScoreBlock.score_rows)
+            )
+            await asyncio.sleep(0.3)
+            assert not rival.done(), "A 提交之前 B 不该拿到行锁"
+            await first.commit()
+            assert await asyncio.wait_for(rival, timeout=5) == block
+            await second.rollback()
+    finally:
+        async with _test_session_factory() as cleanup:
+            await cleanup.execute(delete(QaScoreBlock).where(QaScoreBlock.id == row_id))
+            await cleanup.commit()

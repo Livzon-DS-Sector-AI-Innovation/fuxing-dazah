@@ -25,6 +25,8 @@ from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord, TrainingL
 from app.modules.hr.service import classification_people
 from app.modules.hr.service.qa_auto_scores import (
     ensure_stored_score_rows,
+    lock_score_row,
+    lock_score_rows,
     merge_stored_score_rows,
     stored_scores_for,
 )
@@ -36,6 +38,7 @@ from app.modules.hr.service.training_attendees import (
 from app.modules.hr.service.training_department_order import (
     training_department_order_sql,
 )
+from app.modules.hr.service.training_ledgers import existing_ledger_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -990,15 +993,42 @@ async def _entry_dict_by_id(session: AsyncSession, entry_id: Any) -> dict[str, A
     return _entry_dict(e, record_map)
 
 
+async def _on_duty_trainees(
+    session: AsyncSession, trainees: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """剔除非在岗（病假/产假/事假）的人：生成材料与写台账共用这一份名单，两边永远是同一批人。
+
+    按工号对培训名单的「员工状态」判（名单上查不到的照留，没工号的人无从判断）。
+    没工号的人写不了台账，调用方自行跳过。
+    """
+    numbers = [str(p.get("employee_number") or "").strip() for p in trainees if isinstance(p, dict)]
+    numbers = [n for n in numbers if n]
+    if not numbers:
+        return trainees
+    excluded = {
+        r[0] for r in (await session.execute(text(
+            "SELECT employee_number FROM hr.training_roster_profiles "
+            "WHERE employee_number = ANY(:nos) AND is_deleted = false "
+            f"AND NOT ({attendee_sql()})"
+        ), {"nos": numbers})).fetchall()
+    }
+    return [
+        p for p in trainees
+        if str(p.get("employee_number") or "").strip() not in excluded
+    ]
+
+
 async def write_ledgers_for_entry(
     session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, training_date: date,
 ) -> dict[str, int]:
     """二级表条目写入培训台账（一人一条、来源=SOP培训），同工号+同日期+同主题查重跳过。
 
-    参训人员口径：条目配了分类人员（personnel）用之；没配则按培训名单该条目部门
+    参训人员口径与生成纸面一致：条目配了分类人员（personnel）用之；没配则按培训名单该条目部门
     （体现部门）的在册参训人员兜底——与生成材料的取人口径一致（training_attendees）。
-    问答考核带出与问答实操记录表纸面一致的定稿成绩（12-15 用户：与厂级同口径）；
-    还没出过记录表的现定稿并存回条目；查重跳过的行不回改成绩。
+    非在岗（病假/产假/事假）的人不在材料上，同样不写台账（_on_duty_trainees，两边共用）。
+    问答考核带出与问答实操记录表纸面一致的定稿成绩（12-15 用户：与厂级同口径）；查重跳过的行
+    不回改成绩——所以先查重再定稿：全部已存在时定稿块原样保留，不出「纸面换了成绩、台账还是旧的」。
+    题目认纸面的：并进多条合并出过纸的条目，块里是各登记记录题目的并集，盖住本条目的题目就照纸带出。
     """
     e = await session.get(SopTrainingEntry, entry_id)
     if not e or e.is_deleted:
@@ -1007,7 +1037,7 @@ async def write_ledgers_for_entry(
     rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
     if rec is None:
         raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
-    trainees = _json_loads(e.personnel)
+    trainees = [p for p in _json_loads(e.personnel) if isinstance(p, dict)]
     if not trainees:
         # 这条授权（这个部门）里指定的人员算这个部门的成员，兜底名单一并带上
         dept_sql, dept_params = hr_scope.department_member_sql(e.department)
@@ -1017,42 +1047,39 @@ async def write_ledgers_for_entry(
             "ORDER BY name"
         ), dept_params)).fetchall()
         trainees = [{"employee_number": r[0], "name": r[1]} for r in rows]
+    trainees = await _on_duty_trainees(session, trainees)
     subject = (rec.file_name or "")[:256]
+    numbers = [str(p.get("employee_number") or "").strip() for p in trainees]
+    existing_numbers = await existing_ledger_numbers(session, training_date, subject, numbers)
+    new_trainees = [p for p, n in zip(trainees, numbers) if n and n not in existing_numbers]
     score_by_name: dict[str, int] = {}
-    if _effective_assessment(rec.assessment_method, rec.method) == "问答":
+    if new_trainees and _effective_assessment(rec.assessment_method, rec.method) == "问答":
         names = [str(p.get("name") or "").strip() for p in trainees]
         questions = await _lookup_exam_questions(session, _record_file_nos(rec))
         # 出过记录表（单独或并进合并的一套材料）就沿用纸面上的分；没出过现定稿。
-        # 定稿之后改过满分名单的（纸面满分的人与现在的设置对不上）也重新定稿，台账跟新设置走
+        # 定稿之后改过满分名单的（纸面满分的人与现在的设置对不上）也重新定稿，台账跟新设置走。
+        # 先锁住条目行、按库里的现值判：并发口径见 qa_auto_scores.lock_score_row
+        stored = await lock_score_row(session, SopTrainingEntry.id == e.id, SopTrainingEntry.score_rows)
+        file_nos = _record_file_nos(rec)
         score_by_name = stored_scores_for(
-            e.score_rows, questions, names, full_score_names=e.full_score_names,
+            stored, questions, names, full_score_names=e.full_score_names,
+            source_key=str(e.id), source_file_nos=file_nos,
         ) or {}
         if not score_by_name:
             block = ensure_stored_score_rows(
-                None, questions, names, training_date, full_score_names=e.full_score_names,
+                stored, questions, names, training_date, full_score_names=e.full_score_names,
             )
             if block is not None:
+                if "sources" in block:
+                    # 合并出纸的块没被沿用（这条登记的 SOP 编号变了等）：题没变才走到这里，
+                    # 去掉合并来源、存成条目自己的块，下次不再按合并块的口径比
+                    block = {k: v for k, v in block.items() if k != "sources"}
                 e.score_rows = block
                 score_by_name = {str(r["name"]): r["total_score"] for r in block["rows"]}
-    written = skipped = 0
-    for person in trainees:
-        number = str(person.get("employee_number") or "").strip()
-        if not number:
-            continue
-        dup = (await session.execute(
-            select(TrainingLedger).where(
-                TrainingLedger.employee_number == number,
-                TrainingLedger.training_date == training_date,
-                TrainingLedger.training_subject == subject,
-                TrainingLedger.is_deleted == False,  # noqa: E712
-            )
-        )).scalar_one_or_none()
-        if dup:
-            skipped += 1
-            continue
+    for person in new_trainees:
         name = str(person.get("name") or "").strip()
         session.add(TrainingLedger(
-            employee_number=number,
+            employee_number=str(person.get("employee_number") or "").strip(),
             training_date=training_date,
             training_subject=subject,
             trainer=e.trainer,
@@ -1061,10 +1088,9 @@ async def write_ledgers_for_entry(
             source_id=str(e.id),  # entry 全局唯一，且 source_id 列只有 64 宽
             created_by=hr_scope.user.id,
         ))
-        written += 1
     e.ledgers_written_at = datetime.now(UTC)
     await session.commit()
-    return {"written": written, "skipped": skipped}
+    return {"written": len(new_trainees), "skipped": sum(1 for n in numbers if n) - len(new_trainees)}
 
 
 async def _mark_generated(session: AsyncSession, e: SopTrainingEntry, operator: str) -> None:
@@ -1168,17 +1194,23 @@ def _evaluation_stats_kwargs(
 
 
 async def _lookup_exam_questions(session: AsyncSession, file_nos: list[str]) -> list[dict[str, Any]]:
-    """按 SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer, score}]。"""
+    """按 SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer, score}]。
+
+    按编号、再按入库顺序稳定排序：IN 查询不保证返回顺序，而定稿成绩的指纹和纸面题号都认
+    这个顺序——两次查询顺序不同会被当成「题目变了」重新定稿，同一场培训的分数就换了。
+    """
     if not file_nos:
         return []
     from app.modules.hr.models import QuestionBank
 
     rows = (
         await session.execute(
-            select(QuestionBank).where(
+            select(QuestionBank)
+            .where(
                 QuestionBank.is_deleted == False,  # noqa: E712
                 QuestionBank.file_no.in_(file_nos),
             )
+            .order_by(QuestionBank.file_no, QuestionBank.id)
         )
     ).scalars().all()
     return [
@@ -1385,8 +1417,12 @@ async def generate_record_materials(
                     generate_qa_record,
                 )
 
+                # 先锁住登记记录行、按库里的现值判（两人同时首次导出，后到的沿用先到的定稿）
+                stored = await lock_score_row(
+                    session, SopTrainingRecord.id == record.id, SopTrainingRecord.score_rows,
+                )
                 score_rows = ensure_stored_score_rows(
-                    record.score_rows, questions, names, today,
+                    stored, questions, names, today,
                     full_score_names=record.full_score_names,
                 )
                 record.score_rows = score_rows
@@ -1663,19 +1699,12 @@ async def batch_generate_materials(
     trainee_group = "、".join(groups) or None
     # 该部门培训师
     trainer = next((e.trainer for e in rows if e.trainer), None) or await _lookup_level1_trainer(session, dept)
-    # 分类人员并集（过滤非在岗 / 离职 / 待审批：病假/产假/事假的人不进名单）
-    if emp_nos:
-        leave_rows = (await session.execute(
-            text(
-                "SELECT employee_number FROM hr.training_roster_profiles "
-                f"WHERE employee_number = ANY(:nos) AND is_deleted = false "
-                f"AND NOT ({attendee_sql()})"
-            ),
-            {"nos": emp_nos},
-        )).fetchall()
-        excluded = {r[0] for r in leave_rows}
-        keep = [(no, nm) for no, nm in zip(emp_nos, names) if no not in excluded]
-        names = [nm for _, nm in keep]
+    # 分类人员并集（过滤非在岗 / 离职 / 待审批：病假/产假/事假的人不进名单）——
+    # 与写台账共用 _on_duty_trainees：两边永远是同一批人，台账带出的成绩才对得上纸面
+    on_duty = await _on_duty_trainees(
+        session, [{"employee_number": no, "name": nm} for no, nm in zip(emp_nos, names)],
+    )
+    names = [str(p.get("name") or "") for p in on_duty]
     leave = await query_leave_counts(session, dept, hr_scope=hr_scope)
 
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
@@ -1721,13 +1750,32 @@ async def batch_generate_materials(
 
                 # 满分设置：各条目上满分名单的并集（合并生成的弹窗里选的人已按人落到各自所在的条目）
                 full_score_names = [n for e in rows for n in (e.full_score_names or [])]
+                # 先锁住这几条条目行（按 ID 排序加锁）、按库里的现值判：两人同时首次导出，
+                # 后到的沿用先到的定稿
+                locked = await lock_score_rows(
+                    session, SopTrainingEntry.id.in_([e.id for e in rows]),
+                    SopTrainingEntry.id, SopTrainingEntry.score_rows,
+                )
                 # 各条目之前各出过记录表的，能拼齐这份名单就沿用各自已定稿的分数；
                 # 拼不齐（有人没出过纸 / 题目变了 / 满分设置变了）按整份名单重新定稿
                 score_rows = merge_stored_score_rows(
-                    [e.score_rows for e in rows], questions, names, full_score_names,
+                    [locked.get(e.id) for e in rows], questions, names, full_score_names, training_date,
                 ) or ensure_stored_score_rows(
                     None, questions, names, training_date, full_score_names=full_score_names,
                 )
+                if score_rows is not None:
+                    # 记下每条条目出纸时各自登记的 SOP 编号：纸面题目是各登记的并集，之后单独给
+                    # 某条写台账时对照它判断「这条登记的题目没变」→ 照纸带出（stored_scores_for）
+                    score_rows = {
+                        **score_rows,
+                        "sources": {
+                            str(e.id): (
+                                _record_file_nos(record_map[e.record_id])
+                                if e.record_id and e.record_id in record_map else None
+                            )
+                            for e in rows
+                        },
+                    }
                 for e in rows:
                     e.score_rows = score_rows
                 zf.writestr(

@@ -33,6 +33,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
+from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import (
     AnnualTrainingPlanItem,
     FactoryTrainingBatch,
@@ -53,6 +54,7 @@ from app.modules.hr.service.exam_paper_generator import (
     generate_exam_paper_docx,
 )
 from app.modules.hr.service.factory_training import (
+    PlanItemCache,
     batch_trainees,
     clean_trainer_text,
     level1_trainee_target,
@@ -64,7 +66,10 @@ from app.modules.hr.service.notification_document_generator import (
     TrainingNotificationInput,
     generate_training_notification,
 )
-from app.modules.hr.service.qa_auto_scores import ensure_stored_score_rows
+from app.modules.hr.service.qa_auto_scores import (
+    ensure_stored_score_rows,
+    lock_score_row,
+)
 from app.modules.hr.service.qa_record_generator import generate_qa_record
 from app.modules.hr.service.signin_document_generator import (
     generate_training_sign_in_sheet,
@@ -157,22 +162,25 @@ def clean_assessment_method(raw: str | None) -> str | None:
 
 
 async def load_plan_assessment_method(
-    session: AsyncSession, plan_item_id: str | None
+    session: AsyncSession, plan_item_id: str | None, plan_items: PlanItemCache | None = None,
 ) -> str | None:
     """批次关联的计划明细的考核方式；批次没关联计划明细或计划没填时为 None。"""
-    plan_item = await load_plan_item(session, plan_item_id)
+    plan_item = await load_plan_item(session, plan_item_id, plan_items)
     return clean_assessment_method(plan_item.assessment_method if plan_item else None)
 
 
 async def resolve_assessment_method(
-    session: AsyncSession, batch: FactoryTrainingBatch
+    session: AsyncSession, batch: FactoryTrainingBatch, plan_items: PlanItemCache | None = None,
 ) -> tuple[str | None, str]:
     """材料上写的考核方式及其来源：批次上改过用改的（空串=留空、不出考核材料），
     没改过跟随年度计划明细。年度计划明细的考核方式在页面上改不了，而这场培训实际
     怎么考以执行时为准，所以记在批次上。返回 (考核方式, 'batch' | 'plan')。"""
     if batch.assessment_method is not None:
         return batch.assessment_method or None, "batch"
-    return await load_plan_assessment_method(session, batch.plan_item_id), "plan"
+    return (
+        await load_plan_assessment_method(session, batch.plan_item_id, plan_items),
+        "plan",
+    )
 
 
 async def resolve_training_method(
@@ -213,6 +221,7 @@ async def build_level2_documents(
     assessment_method: str | None,
     training_method: str | None,
     evaluation_stats: dict[str, Any] | None = None,
+    hr_scope: HrAccessContext | None = None,
 ) -> list[tuple[str, bytes]]:
     """一个部门的二级转训材料：返回 [(zip 内文件名, docx 字节)]，顺序为 通知/签到表/评估表/考核材料。
 
@@ -220,6 +229,7 @@ async def build_level2_documents(
     training_method：培训方式，取年度计划明细（resolve_training_method），与一级材料同一写法；
     evaluation_stats：评估表统计 {actual_count, exam_count, excellent_count, qualified_count}；
     缺省（None）按默认口径预填（全员实到），传 {} 表示统计区留空。
+    hr_scope：请假人数统计带上这条授权（这个部门）里指定的人员，口径同名单取人。
     培训对象写「部门全体员工」，与同套材料同一句（level2_trainee_target）。
     考核材料按这场培训的考核方式出（12-10 用户：二级跟一级一样，问答要可选题目，
     题目只能从一级培训生成的题库里选——批次那套 + 题库里按培训主题关联的题）：
@@ -242,7 +252,7 @@ async def build_level2_documents(
         default_evaluation_stats(len(names)) if evaluation_stats is None else evaluation_stats
     )
     # 病假/产假/事假的人不在参训名单里，人数按该部门培训名单的「员工状态」统计、写进评估表
-    leave = await query_leave_counts(session, record.department)
+    leave = await query_leave_counts(session, record.department, hr_scope=hr_scope)
     stats_fields = evaluation_stats_kwargs(stats, len(names), on_personal_leave=leave.personal)
     date_text = training_date.isoformat()
     # 只写日期：二级转训不登记起止时间，课时空
@@ -322,11 +332,15 @@ async def build_level2_documents(
         ("培训效果评估表.docx", evaluation.getvalue()),
     ]
     # 问答的得分情况用这场次上的定稿成绩（没有就现定稿并存回场次），与写台账同一份；
-    # 题目/名单/满分设置变了重新定稿，没题目返回 None（纸面留空手写）
+    # 题目/名单/满分设置变了重新定稿，没题目返回 None（纸面留空手写）。
+    # 先锁住场次行、按库里的现值判：两人同时首次导出，后到的等先到的提交后沿用同一份
     score_rows = None
     if assessment_method == "问答":
+        stored = await lock_score_row(
+            session, FactoryTrainingDeptRecord.id == record.id, FactoryTrainingDeptRecord.score_rows,
+        )
         score_rows = ensure_stored_score_rows(
-            record.score_rows, record_questions(record, batch), names, training_date,
+            stored, record_questions(record, batch), names, training_date,
             full_score_names=record.full_score_names,
         )
         record.score_rows = score_rows
@@ -541,9 +555,13 @@ async def build_level1_assessment_documents(
     score_rows = None
     if assessment_method == "问答":
         # 定稿成绩存批次上：题目/名单/满分设置没变就一直沿用（重导不变），变了重新定稿；
-        # 没题目时 ensure_stored_score_rows 返回 None，纸面留空手写
+        # 没题目时 ensure_stored_score_rows 返回 None，纸面留空手写。
+        # 先锁住批次行、按库里的现值判：两人同时首次导出，后到的等先到的提交后沿用同一份
+        stored = await lock_score_row(
+            session, FactoryTrainingBatch.id == batch.id, FactoryTrainingBatch.level1_score_rows,
+        )
         score_rows = ensure_stored_score_rows(
-            batch.level1_score_rows, batch_questions(batch), trainee_names, batch.level1_date,
+            stored, batch_questions(batch), trainee_names, batch.level1_date,
             full_score_names=batch.level1_full_score_names,
         )
         batch.level1_score_rows = score_rows

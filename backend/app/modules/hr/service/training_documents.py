@@ -399,13 +399,16 @@ async def export_prejob_training_plan(
 
 async def export_training_sign_in_sheet(
     session: AsyncSession, payload: TrainingSignInSheetInput,
+    hr_scope: HrAccessContext | None = None,
 ) -> tuple[BytesIO, str]:
     """根据填写的培训信息自动生成培训签到表 Word 文档。
 
     超过一页时表格自动续页（表头行每页重复），全部人在同一个 docx 里。
+    hr_scope 提供时，这条授权（这个部门）里指定的人员算这个部门的成员，请假人数一并统计。
     """
     leave = await query_leave_counts(
-        session, payload.department, employee_numbers=payload.employee_numbers or None
+        session, payload.department, employee_numbers=payload.employee_numbers or None,
+        hr_scope=hr_scope,
     )
     payload.sick_count = leave.sick
     payload.maternity_count = leave.maternity
@@ -434,10 +437,15 @@ async def export_assessment_scores(payload: AssessmentScoreInput) -> tuple[Bytes
 
 async def export_training_notification(
     session: AsyncSession, payload: TrainingNotificationInput,
+    hr_scope: HrAccessContext | None = None,
 ) -> tuple[BytesIO, str]:
-    """根据填写的培训信息生成培训通知 Word 文档。培训台账需通过「添加到培训台账」按钮手动录入。"""
+    """根据填写的培训信息生成培训通知 Word 文档。培训台账需通过「添加到培训台账」按钮手动录入。
+
+    hr_scope 提供时，这条授权（这个部门）里指定的人员算这个部门的成员，请假人数一并统计。
+    """
     leave = await query_leave_counts(
-        session, payload.department, employee_numbers=payload.employee_numbers or None
+        session, payload.department, employee_numbers=payload.employee_numbers or None,
+        hr_scope=hr_scope,
     )
     payload.sick_count = leave.sick
     payload.maternity_count = leave.maternity
@@ -552,8 +560,15 @@ async def export_training_evaluation_admin(
     """导出培训效果评估表，自动关联年度计划和台账成绩。"""
     # 导出会带出员工姓名/成绩，按数据范围收敛部门参数
     department = hr_scope.resolve_export_department(department or None) or ""
-    # 这条授权（这个部门）里指定的人员算这个部门的成员：成绩、培训对象、应到 / 请假人数都带上他们
-    dept_sql, dept_params = hr_scope.department_member_sql(department) if department else ("", {})
+    # 这条授权（这个部门）里指定的人员算这个部门的成员：成绩、培训对象、应到 / 请假人数都带上他们。
+    # 台账 JOIN 名单的两条查询带表别名 p——两张表都有 employee_number，不带别名 PostgreSQL 报
+    # column reference "employee_number" is ambiguous；单表的应到人数查询不能带别名
+    dept_sql, dept_params = (
+        hr_scope.department_member_sql(department, alias="p") if department else ("", {})
+    )
+    member_sql, _ = (
+        hr_scope.department_member_sql(department) if department else ("", {})
+    )
     training_date_val = date.fromisoformat(training_date) if training_date else None
     plan_expected = expected_count
     plan_method = training_method or None
@@ -630,7 +645,7 @@ async def export_training_evaluation_admin(
         emp_count = (await session.execute(
             text(
                 "SELECT count(*) FROM hr.training_roster_profiles "
-                f"WHERE {dept_sql} "
+                f"WHERE {member_sql} "
                 f"AND is_deleted = false AND {attendee_sql()}"
             ),
             dept_params,

@@ -28,6 +28,10 @@ from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
+from sqlalchemy import ColumnElement, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
+
 # 每题没写分值时的缺省分（与通知页前端 q.score || 10 同口径）
 DEFAULT_SCORE = 10
 
@@ -182,7 +186,8 @@ def build_auto_score_rows(
                 wrong, deduction = pick_wrong_for_band(q_scores, pl, el - 1, rng, prefer_below=True)
                 p["wrong"], p["score"] = wrong, max(0, full - deduction)
 
-        rows: list[dict[str, Any]] = []
+    # 没有优秀档时（如 excellent_ratio=0）上面整段不执行，rows 必须在分支外初始化
+    rows: list[dict[str, Any]] = []
     for i, name in enumerate(names):
         p = picks[i]
         wrong = sorted(p["wrong"])
@@ -243,7 +248,8 @@ def ensure_stored_score_rows(
     """
     sig = _score_sig(questions, trainee_names, full_score_names)
     if stored and stored.get("sig") == sig and stored.get("rows"):
-        return stored
+        # 题目、名单、满分设置都没变：分数沿用，考核日期按这一次的刷新（改期不重新随机）
+        return _refresh_assessed_date(stored, assessed_date)
     rows = build_auto_score_rows(
         questions, trainee_names, assessed_date, seed=seed, full_score_names=full_score_names,
     )
@@ -264,16 +270,46 @@ def ensure_stored_score_rows(
     ]}
 
 
+def _refresh_assessed_date(
+    block: dict[str, Any], assessed_date: date | None,
+) -> dict[str, Any]:
+    """沿用定稿块时把每行的考核日期换成这一次的（分数不动）。
+
+    指纹里不含日期：改了一级培训日期 / 转训日期再重导，表头是新的日期，受训人「考核日期」
+    不能还停在第一次出纸那天。日期没变就原样返回（同一个对象），变了返回新字典，
+    不改调用方传进来的块。
+    """
+    if assessed_date is None or not block.get("rows"):
+        return block
+    iso = assessed_date.isoformat()
+    if all(r.get("assessed_date") == iso for r in block["rows"]):
+        return block
+    return {**block, "rows": [{**r, "assessed_date": iso} for r in block["rows"]]}
+
+
+def _questions_covered(current: list[Any], paper: list[Any]) -> bool:
+    """纸面上的题目是否盖住这批题目（按 题干+分值 比，不问顺序）；这批题目是空的算没盖住。"""
+    return bool(current) and {tuple(q) for q in current} <= {tuple(q) for q in paper}
+
+
 def stored_scores_for(
     stored: dict[str, Any] | None,
     questions: list[dict[str, Any]] | None,
     trainee_names: list[str] | None,
     full_score_names: list[str] | None = None,
+    *,
+    source_key: str | None = None,
+    source_file_nos: list[str] | None = None,
 ) -> dict[str, int] | None:
     """从一份定稿块里按姓名取这批人的总分；题目变了、或缺任何一个人，返回 None（调用方重新定稿）。
 
     写台账用（SOP 二级表条目）：条目单独出过记录表（块里名单就是条目名单），或者并进
     多条合并的一套材料出过（块里名单是并集、盖住条目名单），都沿用纸面上已印的分数。
+    题目：块是条目自己那张纸时要求逐题相等。块是合并出纸的（顶层 sources 记着每条条目出纸时
+    各自登记的 SOP 编号）要传 source_key（条目 ID）和 source_file_nos（这条登记现在的编号）：
+    编号没变、且这条登记现在的题目都在纸上，就照纸带出——纸面题目是各登记的并集，拿本条目
+    单独查出来的题目逐题相等来比永远对不上，合并出过纸的条目会被整份重新随机，台账就和
+    纸面不是一份了；编号变了（增删 SOP）或题库改了题（纸上有、现在没有的题不算）仍返回 None。
     满分设置以当前的为准：设了满分的人块里也必须是满分；块里名单就是这批人时（条目自己
     出的纸）还要求两边完全一致——定稿后改过满分名单的，返回 None 重新定稿，台账跟新设置走。
     合并出纸的块（名单是并集）只做前一条：别的条目设的满分已经在纸上印成满分，照纸带出。
@@ -281,7 +317,18 @@ def stored_scores_for(
     if not stored or not stored.get("rows"):
         return None
     sig = stored.get("sig") or {}
-    if sig.get("questions") != _score_sig(questions, [])["questions"]:
+    q_sig = _score_sig(questions, [])["questions"]
+    paper_q = sig.get("questions") or []
+    # 合并出纸的块在顶层记着 sources（{条目 ID: 出纸时那条登记的 SOP 编号}），不进指纹
+    sources = stored.get("sources")
+    if isinstance(sources, dict) and source_key is not None:
+        merged_source_ok = (
+            (sources.get(source_key) or None) == (source_file_nos or None)
+            and _questions_covered(q_sig, paper_q)
+        )
+        if not merged_source_ok:
+            return None
+    elif paper_q != q_sig:
         return None
     by_name = {str(r.get("name")): r.get("total_score") for r in stored["rows"]}
     names = _unique_names(trainee_names)
@@ -308,6 +355,7 @@ def merge_stored_score_rows(
     questions: list[dict[str, Any]] | None,
     trainee_names: list[str] | None,
     full_score_names: list[str] | None = None,
+    assessed_date: date | None = None,
 ) -> dict[str, Any] | None:
     """多条二级表条目各存了一份定稿、现在要合并出一套材料时，从这些块拼出这份名单的成绩。
 
@@ -317,6 +365,7 @@ def merge_stored_score_rows(
     由调用方按整份名单重新定稿。
     满分设置以当前的为准（full_score_names = 各条目满分名单的并集）：名单上每个人
     「定稿时是不是满分」必须与「现在有没有设满分」一致，否则拼出来的分数不作数。
+    拼出来的块考核日期按这一次的（assessed_date），分数不动。
     """
     q_sig = _score_sig(questions, [])["questions"]
     names = _unique_names(trainee_names)
@@ -338,10 +387,49 @@ def merge_stored_score_rows(
         return None
     if any((n in was_full) != (n in fixed) for n in names):
         return None
-    return {
-        "sig": _score_sig(questions, names, full_score_names),
-        "rows": [by_name[n] for n in names],
-    }
+    return _refresh_assessed_date(
+        {"sig": _score_sig(questions, names, full_score_names), "rows": [by_name[n] for n in names]},
+        assessed_date,
+    )
+
+
+# ─── 定稿的并发保护 ───
+#
+# 首次定稿是「读空 → 随机 → 写回、请求结束提交」：两个人同时首次导出同一场，各出一份、
+# 后提交的覆盖，两个人手里的纸面分数不一样。通知页按内容指纹存 qa_score_blocks，靠
+# 唯一索引 + 保存点处理（training_assessment_exports._save_score_block）；厂级 / SOP 的定稿
+# 挂在已有的批次 / 场次 / 登记记录行上，定稿前先 SELECT … FOR UPDATE 锁住这些行——后到的
+# 等先来的提交，再读到的就是已定稿的那份，沿用即可。锁保持到调用方提交。
+
+
+async def lock_score_row(
+    session: AsyncSession, where: ColumnElement[bool], column: InstrumentedAttribute[Any],
+) -> dict[str, Any] | None:
+    """锁住这一行并取回定稿成绩在库里的现值（单行：批次 / 场次 / 登记记录）。
+
+    只 select 这一列、不走身份映射：ORM 对象上可能还是本事务早先读到的空值，
+    这里拿到的一定是别人提交之后的现值；调用方随后把定稿块整体赋回 ORM 对象。
+    """
+    value = (
+        await session.execute(select(column).where(where).with_for_update())
+    ).scalar_one_or_none()
+    return value if isinstance(value, dict) else None
+
+
+async def lock_score_rows(
+    session: AsyncSession, where: ColumnElement[bool],
+    key: InstrumentedAttribute[Any], column: InstrumentedAttribute[Any],
+) -> dict[Any, dict[str, Any] | None]:
+    """同 lock_score_row，一次锁多行并返回 {主键: 定稿块}（二级表条目合并出纸）。
+
+    按主键排序加锁：两个人勾选的条目顺序不同时也不会互相等死锁。
+    """
+    rows = (
+        await session.execute(
+            select(key, column).where(where).order_by(key).with_for_update()
+        )
+    ).all()
+    return {r[0]: (r[1] if isinstance(r[1], dict) else None) for r in rows}
 
 
 def score_block_key(

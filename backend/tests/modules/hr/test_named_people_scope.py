@@ -399,7 +399,11 @@ async def test_person_options_search_whole_roster_and_need_settings_permission(
     by_number = (await client.get(f"{_GRANTS}/person-options?keyword={named}")).json()["data"]
     assert [p["employee_number"] for p in by_number] == [named]
 
-    # 不传关键词也要有内容（下拉一打开不至于空白），条数受 limit 约束
+    # 不传关键词也要有内容（下拉一打开不至于空白），条数受 limit 约束。
+    # 候选人由这条用例自己造够 5 个：断言成不成立不该取决于共享库里本来有多少名单人员（全新库也要过）
+    for i in range(4):
+        await _add_person(db_session, name=f"{marker}候选{i}", department=outside)
+    await db_session.flush()
     assert len((await client.get(f"{_GRANTS}/person-options?limit=5")).json()["data"]) == 5
 
     async def _training_only(user_id: str, db: object) -> set[str]:
@@ -532,6 +536,25 @@ def _docx_table_text(content: bytes) -> str:
 
     doc = Document(BytesIO(content))
     return "".join(cell.text for table in doc.tables for row in table.rows for cell in row.cells)
+
+
+def _evaluation_stat(content: bytes, label: str) -> str:
+    """培训效果评估表统计区：某个栏目（如「参加考核人数」）后面那一格的值。
+
+    一行里合并的格子会重复出现，先压掉连续重复再找栏目名；找不到栏目或它后面没有格子就报错。
+    """
+    from io import BytesIO
+
+    from docx import Document
+
+    doc = Document(BytesIO(content))
+    for row in doc.tables[0].rows:
+        cells = [cell.text.strip() for cell in row.cells]
+        parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+        for i, part in enumerate(parts[:-1]):
+            if part.startswith(label):
+                return parts[i + 1]
+    raise AssertionError(f"评估表里没有「{label}」这一栏")
 
 
 @pytest.mark.asyncio
@@ -732,6 +755,68 @@ async def test_leave_counts_include_named_person(
     assert leave.sick == 1
     leave = await query_leave_counts(db_session, ids["granted"])
     assert leave.sick == 0
+
+
+@pytest.mark.asyncio
+async def test_notification_and_signin_leave_notes_count_named_person(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """培训通知 / 签到表上的病产假附注：这条授权里指定的人员休病假，也算这个部门的病假人数。
+
+    业务场景：兼任过来的同事在名单上的员工状态是病假。应到人数把他算作本部门的人，
+    通知上的「（病假 x 人、产假 y 人除外）」却不带他——附注和名单对不上。
+    """
+    ids = await _seed_named_person_scenario(db_session, test_user)
+    named_row = (await db_session.execute(
+        select(TrainingRosterProfile).where(TrainingRosterProfile.employee_number == ids["named"])
+    )).scalar_one()
+    named_row.work_status = SICK_WORK_STATUS
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        notification = await client.post(f"{_HR}/training-notification", json={
+            "department": ids["granted"], "training_date": "2026-12-15",
+            "subject": "岗位操作培训", "trainee_names": ["达托甲"],
+        })
+        assert notification.status_code == 200, notification.text
+        sign_in = await client.post(f"{_HR}/training-sign-in-sheet", json={
+            "training_date": "2026-12-15", "department": ids["granted"], "topic": "岗位操作培训",
+            "employee_names": ["达托甲"], "employee_departments": {"达托甲": ids["granted"]},
+        })
+        assert sign_in.status_code == 200, sign_in.text
+
+    assert "病假1人" in _docx_table_text(notification.content)
+    assert "病假1人" in _docx_table_text(sign_in.content)
+
+
+@pytest.mark.asyncio
+async def test_evaluation_export_treats_named_person_as_department_member(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """台账管理端导出培训效果评估表：指定的人员算这个部门的成员，成绩和学员名单带上他，接口不 500。
+
+    业务场景：B 部门的培训管理员给兼任过来的同事做本部门的评估表——同事的体现部门在别的部门。
+    评估表「从台账统计成绩 / 取学员名单」要 JOIN 台账和培训名单两张表，按部门取人的条件里多了
+    「或指定人员」这一支；两张表都有工号列，条件不带表名时 PostgreSQL 报列名歧义，整个接口 500。
+    """
+    ids = await _seed_named_person_scenario(db_session, test_user)
+    db_session.add(TrainingLedger(
+        employee_number=ids["named"], training_date=date(2026, 1, 5),
+        training_subject="指定人员评估表课程", source_type="manual", assessment_result="95",
+    ))
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        res = await client.post(f"{_HR}/training-evaluations/export-admin", data={
+            "department": ids["granted"], "training_subject": "指定人员评估表课程",
+            "training_date": "2026-01-05",
+        })
+
+    assert res.status_code == 200, res.text
+    # 指定人员的台账成绩被统计进来：参加考核 1 人、优秀 1 人（他的 95 分）。
+    # 没被当成这个部门的成员时这两格是空的（统计区「无成绩时留空」）
+    assert _evaluation_stat(res.content, "参加考核人数") == "1"
+    assert _evaluation_stat(res.content, "优\n/Excellent") == "1"
 
 
 @pytest.mark.asyncio

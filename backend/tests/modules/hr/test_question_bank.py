@@ -4,13 +4,18 @@
 from io import BytesIO
 from uuid import uuid4
 
+import pytest
 from docx import Document
 from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.models import AnnualTrainingPlan, AnnualTrainingPlanItem
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_training import _add_plan_item
+from tests.modules.hr.test_user_department_access_scopes import (
+    _as_department_scoped_user,
+)
 
 _DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _BASE = "/api/v1/hr/question-bank"
@@ -482,3 +487,69 @@ async def test_counts_by_file_nos(client: AsyncClient) -> None:
     empty = await client.get(f"{_BASE}/counts")
     assert empty.status_code == 200
     assert empty.json()["data"]["counts"] == {}
+
+
+# ─── PR #77 评审修复的回归 ───
+
+
+async def test_import_truncates_overlong_sop_number_to_column_width(client: AsyncClient) -> None:
+    """导入时手填 / 预检带出的超长 SOP号按库里 file_no 的列宽截断，不再 500。
+
+    业务场景：解析预览会把文档里认出的编号回填到 SOP号 输入框，上传者也可以手填。手工添加一直按
+    file_no 的列宽（64，部分环境手工建表时的宽度）截断，导入这条路却按 128 截——65~128 位的编号
+    在这些环境插入时撞列宽报 500。
+    """
+    subject = _rand("主题")
+    question = f"超长编号的导入题{_rand()}"
+    long_no = _rand("SOP") * 8  # 远超 64 位
+    content = _build_training_docx(subject, _rand("SOP"), question)
+
+    res = await _import(client, content, "long.docx", subject=subject, file_no=long_no)
+
+    assert res.status_code == 201, res.text
+    assert res.json()["data"]["file_no"] == long_no[:64]
+    rows = (await client.get(_BASE, params={"keyword": question})).json()["data"]
+    assert {r["file_no"] for r in rows} == {long_no[:64]}
+
+
+@pytest.mark.asyncio
+async def test_linking_plan_item_outside_visible_scope_is_rejected(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """受限用户关联不到自己看不见的计划明细：手工添加、导入都 403，题不入库；厂级计划照常能关联。
+
+    业务场景：主题下拉只列得出这个人看得见的计划（厂级 / 自己上传 / 授权部门的存量计划），
+    但接口此前只按 ID 查存在——换成别的部门的计划明细 ID 照样收下，导入接口还把那条明细的
+    培训内容当主题回出来，等于能探到别的部门的计划。
+    """
+
+    other_item, _other_dept = await _add_department_plan_item(db_session, f"别部门的计划{_rand()}")
+    _, factory_item = await _add_plan_item(db_session, content_and_textbook=f"厂级可见计划{_rand()}")
+    test_user.department = _rand("本部门")
+    await db_session.flush()
+    question = f"越权关联的题{_rand()}"
+    docx = _build_training_docx("越权主题", _rand("SOP"), question)
+
+    with _as_department_scoped_user(test_user):
+        res = await client.post(_BASE, json={
+            "items": [{"question": question, "answer": "答", "score": 10}],
+            "plan_item_id": str(other_item.id),
+        })
+        assert res.status_code == 403, res.text
+        assert "不在你的可见范围内" in res.json()["message"]
+
+        res = await _import(
+            client, docx, "other.docx", subject="越权主题", plan_item_id=str(other_item.id),
+        )
+        assert res.status_code == 403, res.text
+
+        # 厂级计划对解析得出部门的培训管理员可见：照常关联，主题以计划的培训内容为准
+        res = await client.post(_BASE, json={
+            "items": [{"question": f"{question}厂级", "answer": "答", "score": 10}],
+            "plan_item_id": str(factory_item.id),
+        })
+        assert res.status_code == 200, res.text
+
+    assert (await client.get(_BASE, params={"keyword": question})).json()["data"][0][
+        "plan_item_id"
+    ] == str(factory_item.id)

@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import ForbiddenException
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import (
     AnnualTrainingPlan,
@@ -22,7 +23,10 @@ from app.modules.hr.models import (
     QuestionBank,
 )
 from app.modules.hr.schemas.question_bank import AddQuestionItems
-from app.modules.hr.service.annual_training_plans import list_all_annual_plan_items
+from app.modules.hr.service.annual_training_plans import (
+    list_all_annual_plan_items,
+    plan_item_in_scope,
+)
 from app.modules.hr.service.qa_docx_importer import parse_qbank_docx
 
 # 库里 hr.question_bank 的真实约束和 ORM 模型有出入（12-16 实测）：answer / score / source 是 NOT NULL，
@@ -59,25 +63,34 @@ async def find_plan_item(session: AsyncSession, plan_item_id: str | None) -> Ann
     )).scalar_one_or_none()
 
 
-async def _linked_plan_item(session: AsyncSession, plan_item_id: str | None) -> AnnualTrainingPlanItem | None:
+async def _linked_plan_item(
+    session: AsyncSession, plan_item_id: str | None, hr_scope: HrAccessContext,
+) -> AnnualTrainingPlanItem | None:
     """取题库要关联的年度计划明细（厂级培训计划 / 部门年度培训计划的培训内容）。
 
-    没传返回 None；传了但找不到是 400（别静默存成没关联）。
+    没传返回 None；传了但找不到是 400（别静默存成没关联）。还得在当前用户的可见范围内——
+    口径同年度计划明细列表（主题下拉只列得出看得见的，接口不能传别人的明细 ID 也收，
+    否则导入接口会把那条明细的培训内容当主题回出来）。
     """
     if not (plan_item_id or "").strip():
         return None
     item = await find_plan_item(session, plan_item_id)
     if not item:
         raise HTTPException(400, "关联的培训计划不存在，请重新选择主题")
+    if not await plan_item_in_scope(session, hr_scope, item.id):
+        raise ForbiddenException("数据范围限制：这条培训计划不在你的可见范围内，请重新选择主题")
     return item
 
 
-async def add_question_bank_items(session: AsyncSession, payload: AddQuestionItems) -> int:
+async def add_question_bank_items(
+    session: AsyncSession, payload: AddQuestionItems, hr_scope: HrAccessContext,
+) -> int:
     """手动添加题目到题库。返回插入的题数。
 
-    关联了计划明细的，主题以它的培训内容为准（这一批题共用）；没关联的用各题自带的主题。
+    关联了计划明细的，主题以它的培训内容为准（这一批题共用）；没关联的用各题自带的主题；
+    关联的明细须在当前用户的可见范围内（_linked_plan_item）。
     """
-    plan_item = await _linked_plan_item(session, payload.plan_item_id)
+    plan_item = await _linked_plan_item(session, payload.plan_item_id, hr_scope)
     linked_subject = (plan_item.content_and_textbook or "").strip()[:256] if plan_item else ""
     inserted = 0
     for q in payload.items:
@@ -276,18 +289,22 @@ async def qbank_import_docx(
     subject: str = "",
     file_no: str | None = None,
     plan_item_id: str | None = None,
+    hr_scope: HrAccessContext,
 ) -> dict[str, Any]:
     """上传 .docx 题库文档入库：基础信息由上传者完善后才调这里，整份题库共用。
 
-    主题必填；关联了计划明细的主题以它的培训内容为准。SOP号（选填）填了写进每一道题，
+    主题必填；关联了计划明细的主题以它的培训内容为准，明细须在当前用户的可见范围内
+    （hr_scope 必传，口径见 _linked_plan_item）。SOP号（选填）填了写进每一道题，
     没填保留文档里各题自带的文件编号。同一编号 + 同题干（没编号按空值比）已存在的不重复入库。
     """
     preview = parse_bank_docx(content, filename)
-    plan_item = await _linked_plan_item(session, plan_item_id)
+    plan_item = await _linked_plan_item(session, plan_item_id, hr_scope)
     bank_subject = ((plan_item.content_and_textbook if plan_item else None) or subject or "").strip()[:256]
     if not bank_subject:
         raise HTTPException(400, "请完善题库主题")
-    bank_file_no = (file_no or "").strip()[:128] or None
+    # SOP号按库里 file_no 的列宽截断（_clean_file_no，手工添加同一口径）：预检带的 / 接口传的
+    # 超长编号不截会撞 varchar 长度、500
+    bank_file_no = _clean_file_no(file_no)
     linked_id = str(plan_item.id) if plan_item else None
 
     imported = 0
