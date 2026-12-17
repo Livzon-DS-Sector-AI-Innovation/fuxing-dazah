@@ -22,6 +22,7 @@ from app.modules.warehouse import reports as reports_service
 from app.modules.warehouse import service
 from app.modules.warehouse.hardware.api import router as hardware_router
 from app.modules.warehouse.models import WarehouseMovement
+from app.modules.warehouse.precursor.api import router as precursor_router
 from app.modules.warehouse.schemas import (
     AlertRecordResponse,
     IntelligenceRuleResponse,
@@ -66,6 +67,7 @@ router.include_router(web_quick_register_router)
 router.include_router(web_reconciliation_router)
 router.include_router(web_stock_status_router)
 router.include_router(hardware_router)
+router.include_router(precursor_router)
 
 
 def _clean(value: str | None) -> str | None:

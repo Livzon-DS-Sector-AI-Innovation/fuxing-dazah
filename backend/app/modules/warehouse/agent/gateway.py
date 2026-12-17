@@ -448,6 +448,16 @@ def _scene_hint(text: str) -> str | None:
     系统提示词约束不足——按关键词把场景提示作为近因消息注入，遵循度高。
     """
     t = text.lower().replace(" ", "").replace("　", "")
+    if "易制毒" in t and (
+        "平衡表" in t or "报表" in t or "月报" in t or "三表" in t
+    ):
+        return (
+            "【场景提示】本次消息涉及易制毒平衡表/报表：用户要某个月的表（生成/"
+            "导出/发我）时调用 export_precursor_balance_sheet，month 传 YYYY-MM"
+            "（「本月/上月」换算成具体月份，没说月份先问清），Excel 会自动发到"
+            "本会话，不要用文字拼表格数据代替；只是询问流程或签字方法时直接作答、"
+            "不发文件。禁止调用登记类工具。"
+        )
     if "登记" in t and ("gmp" in t or "gmp" in text.lower()):
         return (
             "【场景提示】本次任务为 GMP 物料出库登记：必须调用 create_gmp_draft "
