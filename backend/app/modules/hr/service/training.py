@@ -80,6 +80,7 @@ class TrainingLedgerService:
         page_size: int = 20,
         sort_by: str = "training_date",
         sort_order: str = "asc",
+        source_types: frozenset[str] | None = None,
     ) -> tuple[list[TrainingLedger], int]:
         # 排除已离职员工的培训记录
         from app.modules.hr.models import OnboardingRecord
@@ -96,6 +97,7 @@ class TrainingLedgerService:
             sort_by=sort_by,
             sort_order=sort_order,
             exclude_employee_numbers=departed_subq,
+            source_types=source_types,
         )
 
     async def create_from_notification(

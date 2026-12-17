@@ -37,9 +37,16 @@ export async function fetchTrainingLedgers(
     date_to?: string
     page?: number
     page_size?: number
+    /** 来源类型筛选（SOP 专属台账页传 ['sop_training']） */
+    source_types?: string[]
   }
 ): Promise<TrainingLedgerListResponse> {
-  const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 100 })
+  const qs = buildQueryString({
+    ...params,
+    source_types: params?.source_types?.join(','),
+    page: params?.page || 1,
+    page_size: params?.page_size || 100,
+  })
   return fetchHrApi<TrainingLedgerListResponse>(`/hr/training-ledgers${qs}`, { errorMessage: '获取培训台账列表失败' })
 }
 
@@ -165,8 +172,15 @@ export async function fetchTrainingLedgersAdmin(params?: {
   date_to?: string
   page?: number
   page_size?: number
+  /** 来源类型筛选（SOP 专属台账页传 ['sop_training']） */
+  source_types?: string[]
 }): Promise<{ code: number; message: string; data: any[]; meta: { page: number; page_size: number; total: number } }> {
-  const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 20 })
+  const qs = buildQueryString({
+    ...params,
+    source_types: params?.source_types?.join(','),
+    page: params?.page || 1,
+    page_size: params?.page_size || 20,
+  })
   return fetchHrApi(`/hr/training-ledgers/admin${qs}`, { errorMessage: '获取管理员台账列表失败' })
 }
 
@@ -183,17 +197,20 @@ export async function fetchTrainingLedgerStats(params?: {
   training_subject?: string
   date_from?: string
   date_to?: string
+  /** 来源类型筛选（SOP 专属台账页传 ['sop_training']） */
+  source_types?: string[]
 }): Promise<{ code: number; message: string; data: { total_count: number; assessed_count: number; qualified_count: number; unqualified_count: number; pass_rate: string; avg_score: number | null } }> {
-  const qs = buildQueryString(params || {})
+  const qs = buildQueryString({ ...(params || {}), source_types: params?.source_types?.join(',') })
   return fetchHrApi(`/hr/training-ledgers/admin/stats${qs}`, { errorMessage: '获取培训统计失败' })
 }
 
-export async function fetchLedgerDepartments(): Promise<{ code: number; message: string; data: string[] }> {
-  return fetchHrApi('/hr/training-ledgers/admin/departments', { errorMessage: '获取台账部门列表失败' })
+export async function fetchLedgerDepartments(sourceTypes?: string[]): Promise<{ code: number; message: string; data: string[] }> {
+  const qs = buildQueryString({ source_types: sourceTypes?.join(',') })
+  return fetchHrApi(`/hr/training-ledgers/admin/departments${qs}`, { errorMessage: '获取台账部门列表失败' })
 }
 
-export async function fetchLedgerSubjects(department?: string): Promise<{ code: number; message: string; data: string[] }> {
-  const qs = buildQueryString({ department })
+export async function fetchLedgerSubjects(department?: string, sourceTypes?: string[]): Promise<{ code: number; message: string; data: string[] }> {
+  const qs = buildQueryString({ department, source_types: sourceTypes?.join(',') })
   return fetchHrApi(`/hr/training-ledgers/admin/subjects${qs}`, { errorMessage: '获取培训内容列表失败' })
 }
 

@@ -292,6 +292,7 @@ export const moduleMenus: ModuleMenu[] = [
             key: "training-records", label: "培训记录", path: "/hr/training", group: true,
             children: [
               { key: "training-ledger", label: "培训台账", path: "/hr/training/ledger", permissions: ["hr:training:read"] },
+              { key: "sop-training-ledger", label: "SOP培训台账", path: "/hr/training/sop-ledger", permissions: ["hr:training:read"] },
               { key: "training-qa-assessments", label: "考核历史", path: "/hr/training/qa-assessments", permissions: ["hr:training:assessment"] },
             ],
           },

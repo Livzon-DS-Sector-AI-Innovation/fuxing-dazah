@@ -31,6 +31,14 @@ from app.shared.schemas import PageParams
 router = APIRouter()
 
 
+def _parse_source_types(value: str | None) -> frozenset[str] | None:
+    """逗号分隔的来源类型 → frozenset；没传返回 None（不过滤）。"""
+    if not value:
+        return None
+    types = frozenset(t.strip() for t in value.split(",") if t.strip())
+    return types or None
+
+
 def get_training_ledger_page_service(
     session: AsyncSession = Depends(get_db),
 ) -> TrainingLedgerPageService:
@@ -42,6 +50,7 @@ async def list_training_ledgers(
     employee_number: str | None = Query(None, description="工号筛选"),
     date_from: date | None = Query(None, description="培训日期起"),
     date_to: date | None = Query(None, description="培训日期止"),
+    source_types: str | None = Query(None, description="来源类型筛选（逗号分隔；SOP 专属台账传 sop_training）"),
     page_params: PageParams = Depends(),
     service: TrainingLedgerService = Depends(get_training_ledger_service),
     session: AsyncSession = Depends(get_db),
@@ -49,6 +58,7 @@ async def list_training_ledgers(
 ) -> JSONResponse:
     data, total = await svc.list_training_ledgers(
         session, hr_scope, employee_number, date_from, date_to, page_params, service,
+        source_types=_parse_source_types(source_types),
     )
     return paginated_response(
         data=data,
@@ -156,29 +166,31 @@ async def export_training_ledger(
 
 
 @router.get("/training-ledgers/admin", summary="管理员培训台账总览")
-async def ledger_admin(department: str | None = Query(None), training_subject: str | None = Query(None), date_from: date | None = Query(None), date_to: date | None = Query(None), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=200), session: AsyncSession = Depends(get_db), hr_scope: HrAccessContext = Depends(get_hr_scope)) -> JSONResponse:
+async def ledger_admin(department: str | None = Query(None), training_subject: str | None = Query(None), date_from: date | None = Query(None), date_to: date | None = Query(None), source_types: str | None = Query(None, description="来源类型筛选（逗号分隔；SOP 专属台账传 sop_training）"), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=200), session: AsyncSession = Depends(get_db), hr_scope: HrAccessContext = Depends(get_hr_scope)) -> JSONResponse:
     data, total = await svc.ledger_admin(
         session, hr_scope, department, training_subject, date_from, date_to, page, page_size,
+        source_types=_parse_source_types(source_types),
     )
     return paginated_response(data=data, page=page, page_size=page_size, total=total)
 
 
 @router.get("/training-ledgers/admin/departments", summary="台账中的部门列表")
-async def ledger_admin_departments(session: AsyncSession = Depends(get_db), hr_scope: HrAccessContext = Depends(get_hr_scope)) -> JSONResponse:
-    data = await svc.ledger_admin_departments(session, hr_scope)
+async def ledger_admin_departments(source_types: str | None = Query(None, description="来源类型筛选"), session: AsyncSession = Depends(get_db), hr_scope: HrAccessContext = Depends(get_hr_scope)) -> JSONResponse:
+    data = await svc.ledger_admin_departments(session, hr_scope, source_types=_parse_source_types(source_types))
     return success_response(data=data)
 
 
 @router.get("/training-ledgers/admin/subjects", summary="台账中的培训内容列表")
-async def ledger_admin_subjects(department: str | None = Query(None), session: AsyncSession = Depends(get_db), hr_scope: HrAccessContext = Depends(get_hr_scope)) -> JSONResponse:
-    data = await svc.ledger_admin_subjects(session, hr_scope, department)
+async def ledger_admin_subjects(department: str | None = Query(None), source_types: str | None = Query(None, description="来源类型筛选"), session: AsyncSession = Depends(get_db), hr_scope: HrAccessContext = Depends(get_hr_scope)) -> JSONResponse:
+    data = await svc.ledger_admin_subjects(session, hr_scope, department, source_types=_parse_source_types(source_types))
     return success_response(data=data)
 
 
 @router.get("/training-ledgers/admin/stats", summary="培训台账统计")
-async def ledger_admin_stats(department: str | None = Query(None), training_subject: str | None = Query(None), date_from: date | None = Query(None), date_to: date | None = Query(None), session: AsyncSession = Depends(get_db), hr_scope: HrAccessContext = Depends(get_hr_scope)) -> JSONResponse:
+async def ledger_admin_stats(department: str | None = Query(None), training_subject: str | None = Query(None), date_from: date | None = Query(None), date_to: date | None = Query(None), source_types: str | None = Query(None, description="来源类型筛选"), session: AsyncSession = Depends(get_db), hr_scope: HrAccessContext = Depends(get_hr_scope)) -> JSONResponse:
     data = await svc.ledger_admin_stats(
         session, hr_scope, department, training_subject, date_from, date_to,
+        source_types=_parse_source_types(source_types),
     )
     return success_response(data=data)
 

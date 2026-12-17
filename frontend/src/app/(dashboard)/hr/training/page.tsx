@@ -70,6 +70,13 @@ const zones = [
         path: '/hr/training/ledger',
       },
       {
+        key: 'sop-ledger',
+        title: 'SOP培训台账',
+        desc: 'SOP 培训登记表与二级表写入的培训记录：按部门与培训内容筛选、录入考核成绩、自动统计合格率',
+        icon: <HistoryOutlined className="text-2xl text-[var(--color-primary)]" />,
+        path: '/hr/training/sop-ledger',
+      },
+      {
         key: 'qa-assessments',
         title: '考核历史',
         desc: '问答考核场次与成绩的历史查询',

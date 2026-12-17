@@ -55,6 +55,10 @@ import { LedgerImportModal } from '@/components/hr'
 
 interface TrainingLedgerClientProps {
   employeeNumber: string
+  /** 来源类型收窄（SOP 专属台账页传 ['sop_training']；通用台账不传） */
+  sourceTypes?: string[]
+  /** 员工个人台账的跳转路径（SOP 专属台账页传 '/hr/training/sop-ledger'） */
+  ledgerBasePath?: string
 }
 
 interface AdminRecord {
@@ -100,6 +104,8 @@ const SOURCE_TYPE_LABELS: Record<string, string> = {
 
 export default function TrainingLedgerClient({
   employeeNumber,
+  sourceTypes,
+  ledgerBasePath = '/hr/training/ledger',
 }: TrainingLedgerClientProps) {
   const isAdminMode = !employeeNumber
   const router = useRouter()
@@ -110,7 +116,7 @@ export default function TrainingLedgerClient({
   // 员工切换跳转（替代 window.location.href 整页刷新，保持 SPA 体验）
   const goEmployeeLedger = (val: string | undefined) => {
     if (!val) return
-    router.push(`/hr/training/ledger?employee_number=${val}`)
+    router.push(`${ledgerBasePath}?employee_number=${val}`)
   }
 
   // ─── Employee mode state ───
@@ -189,6 +195,7 @@ export default function TrainingLedgerClient({
       for (let page = 1; ; page += 1) {
         const ledgerRes = await fetchTrainingLedgers({
           employee_number: employeeNumber,
+          source_types: sourceTypes,
           date_from: dateFrom || undefined,
           date_to: dateTo || undefined,
           page,
@@ -230,7 +237,7 @@ export default function TrainingLedgerClient({
 
   const loadAdminDepartments = async () => {
     try {
-      const res = await fetchLedgerDepartments()
+      const res = await fetchLedgerDepartments(sourceTypes)
       setDepartments(res.data || [])
     } catch {
       try {
@@ -243,7 +250,7 @@ export default function TrainingLedgerClient({
 
   const loadAdminSubjects = async (dept?: string) => {
     try {
-      const res = await fetchLedgerSubjects(dept)
+      const res = await fetchLedgerSubjects(dept, sourceTypes)
       setSubjects(res.data || [])
     } catch { /* ignore */ }
   }
@@ -259,6 +266,7 @@ export default function TrainingLedgerClient({
         training_subject: filterSubject,
         date_from: adminDateRange ? adminDateRange[0] : undefined,
         date_to: adminDateRange ? adminDateRange[1] : undefined,
+        source_types: sourceTypes,
         page: adminPage,
         page_size: adminPageSize,
       })
@@ -282,6 +290,7 @@ export default function TrainingLedgerClient({
         training_subject: filterSubject,
         date_from: adminDateRange ? adminDateRange[0] : undefined,
         date_to: adminDateRange ? adminDateRange[1] : undefined,
+        source_types: sourceTypes,
       })
       if (seq !== adminSeqRef.current) return
       setStats(res.data)
@@ -379,6 +388,7 @@ export default function TrainingLedgerClient({
           training_subject: filterSubject,
           date_from: adminDateRange ? adminDateRange[0] : undefined,
           date_to: adminDateRange ? adminDateRange[1] : undefined,
+          source_types: sourceTypes,
           page,
           page_size: EXPORT_PAGE_SIZE,
         })
