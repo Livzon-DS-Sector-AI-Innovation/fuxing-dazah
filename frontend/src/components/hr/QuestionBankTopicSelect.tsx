@@ -52,7 +52,10 @@ export default function QuestionBankTopicSelect({ value, onChange, id, placehold
   const [sopDocs, setSopDocs] = useState<{ value: string; label: string; file_name: string }[]>([])
   const [sopLoading, setSopLoading] = useState(false)
 
-  const scope = scopeOf(value, topics)
+  // 板块是受控的独立状态：手选过的按手选走（值清空时不会跳回反推值）；
+  // 没手选过时按当前值反推（打开弹窗带出已存的主题时，板块跟着显示对的那个）
+  const [manualScope, setManualScope] = useState<ScopeKey | null>(null)
+  const scope = manualScope ?? scopeOf(value, topics)
 
   // 计划的培训内容每打开弹窗取一次（挂载即取）；取不到也不拦着手输主题
   useEffect(() => {
@@ -100,8 +103,9 @@ export default function QuestionBankTopicSelect({ value, onChange, id, placehold
   }, [topics, scope])
 
   const handleScopeChange = (next: ScopeKey) => {
-    // 换板块：清掉旧选择，从新板块重新选
-    onChange?.(EMPTY_TOPIC)
+    setManualScope(next)
+    // 换到别的板块才清掉旧选择；新板块下重新选主题
+    if (next !== scopeOf(value, topics)) onChange?.(EMPTY_TOPIC)
   }
 
   const handlePlanChange = (next: string | undefined) => {
