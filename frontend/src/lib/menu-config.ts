@@ -396,6 +396,15 @@ export const moduleMenus: ModuleMenu[] = [
         ],
       },
       {
+        // 易制毒三表：按需求不设权限码，仓储内登录即可见
+        key: "wh-precursor", label: "易制毒", path: "/warehouse/precursor/inbound", group: true,
+        children: [
+          { key: "precursor-inbound", label: "易制毒入库表", path: "/warehouse/precursor/inbound" },
+          { key: "precursor-outbound", label: "易制毒出库表", path: "/warehouse/precursor/outbound" },
+          { key: "precursor-balance", label: "易制毒平衡表", path: "/warehouse/precursor/balance" },
+        ],
+      },
+      {
         key: "wh-system", label: "系统", path: "/warehouse/system", group: true,
         children: [
           { key: "system", label: "系统配置", path: "/warehouse/system" },

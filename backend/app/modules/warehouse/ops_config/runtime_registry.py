@@ -549,6 +549,84 @@ _RUNTIME_KEYS: tuple[RuntimeKeyInfo, ...] = (
             "否则跨应用发送报 99991672。空 = 回落同名 env"
         ),
     ),
+    # ── 易制毒三表（入库表 / 出库表 / 月度平衡表）：生成时实时读飞书，不落库不同步 ──
+    RuntimeKeyInfo(
+        key="precursor_bitable_base_token",
+        label="易制毒入库/出库表 Base token",
+        group="易制毒",
+        value_type="str",
+        default="",
+        env_var="",
+        min_value=None,
+        max_value=None,
+        max_length=64,
+        description=(
+            "易制毒「入库表」「出库表」「月度平衡表」所在 Base 的 app_token"
+            "（链接 /base/ 后面那一段）。三张表在同一 Base 时填这一个即可；"
+            "分属不同 Base 时下面各项直接各填整条链接"
+        ),
+    ),
+    RuntimeKeyInfo(
+        key="precursor_inbound_table_id",
+        label="易制毒入库表 table_id",
+        group="易制毒",
+        value_type="str",
+        default="",
+        env_var="",
+        min_value=None,
+        max_value=None,
+        max_length=512,
+        description=(
+            "飞书「入库表」数据表的 table_id（tbl 开头），"
+            "也可以直接粘贴该表的整条链接（自动解析出 Base 与 table）"
+        ),
+    ),
+    RuntimeKeyInfo(
+        key="precursor_outbound_table_id",
+        label="易制毒出库表 table_id",
+        group="易制毒",
+        value_type="str",
+        default="",
+        env_var="",
+        min_value=None,
+        max_value=None,
+        max_length=512,
+        description=(
+            "飞书「出库表」数据表的 table_id（tbl 开头），"
+            "也可以直接粘贴该表的整条链接（自动解析出 Base 与 table）"
+        ),
+    ),
+    RuntimeKeyInfo(
+        key="precursor_balance_table_id",
+        label="易制毒平衡表 table_id",
+        group="易制毒",
+        value_type="str",
+        default="",
+        env_var="",
+        min_value=None,
+        max_value=None,
+        max_length=512,
+        description=(
+            "飞书「月度平衡表」数据表的 table_id（tbl 开头），也可以直接粘贴该表的整条链接"
+            "（自动解析出 Base 与 table）。平台不自己算平衡表：按「月份」列读取该表的数据"
+        ),
+    ),
+    RuntimeKeyInfo(
+        key="precursor_material_names",
+        label="易制毒物料清单",
+        group="易制毒",
+        value_type="str",
+        default="盐酸,硫酸,丙酮,三氯甲烷,甲苯,甲基乙基酮（丁酮）,乙醚,乙酸酐,高锰酸钾",
+        env_var="",
+        min_value=None,
+        max_value=None,
+        max_length=1000,
+        description=(
+            "参与易制毒三表统计的物料名称（以飞书「物料名称」列为准），"
+            "逗号/顿号/换行分隔。清单外的物料（如易制爆的硝酸、双氧水）不计入；"
+            "留空 = 使用默认清单"
+        ),
+    ),
 )
 
 RUNTIME_REGISTRY: dict[str, RuntimeKeyInfo] = {k.key: k for k in _RUNTIME_KEYS}

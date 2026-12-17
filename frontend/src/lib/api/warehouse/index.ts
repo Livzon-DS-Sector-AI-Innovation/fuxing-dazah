@@ -3,5 +3,6 @@
 export * from './warehouse'
 export * from './hardware'
 export * from './intelligence'
+export * from './precursor'
 export * from './quick-register'
 export * from './quick-register-actions'

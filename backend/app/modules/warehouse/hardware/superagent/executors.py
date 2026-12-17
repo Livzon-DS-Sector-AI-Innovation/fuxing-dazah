@@ -287,7 +287,7 @@ async def _digest_ai_summary(numbers: dict[str, Any]) -> str | None:
     try:
         from app.modules.warehouse.agent.llm_client import get_llm_client
 
-        async with warehouse_audit_scope(
+        with warehouse_audit_scope(
             "hardware_digest_summary", resource="digest_summary", channel="system",
         ):
             client = get_llm_client()
