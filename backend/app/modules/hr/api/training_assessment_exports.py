@@ -59,11 +59,13 @@ async def export_training_qa_record(
     trainee_names_json: str = Form("[]", description="学员姓名JSON"),
     trainee_target: str = Form("", description="培训对象全文（厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）"),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> StreamingResponse:
-    """从培训通知页直接导出问答实操记录表（有题目时得分情况自动随机生成，见 qa_auto_scores）。"""
+    """从培训通知页直接导出问答实操记录表（有题目时得分情况随机生成并定稿，重导同一份，见 qa_auto_scores）。"""
     buffer = await svc.export_training_qa_record(
         session, training_content, training_purpose, training_date, training_method,
         training_department, questions_json, trainee_names_json, trainee_target,
+        operator_id=hr_scope.user.id,
     )
     filename = f"问答实操记录表_{training_date}.docx"
     return StreamingResponse(

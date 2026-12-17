@@ -1,13 +1,23 @@
 'use client'
 
 import { qualityFetch } from './_http'
-import type { ActionResult, PersonnelItem, PlanBoardItem, ShiftGroupData, ShiftTeamItem } from '@/types/quality'
+import type { ActionResult, PersonnelItem, PlanBoardItem, ShiftGroupData, ShiftMemberCandidate, ShiftTeamItem } from '@/types/quality'
 
 export async function fetchPersonnel(keyword?: string): Promise<ActionResult<{ data: { items: PersonnelItem[]; total: number } }>> {
   const q = new URLSearchParams()
   if (keyword) q.set('keyword', keyword)
-  q.set('limit', '200')
+  // 拉全量：看板里的选人是本地过滤，截断后排在名单外的人永远搜不到
+  q.set('limit', '9999')
   return qualityFetch<{ data: { items: PersonnelItem[]; total: number } }>(`/api/v1/identity/personnel?${q.toString()}`, { fallback: '获取人员名单失败' })
+}
+
+/**
+ * 班组成员的可选人员（质量控制部）。
+ * 规则只在后端（按通讯录同步的最新部门算，调岗后跟着变）；人员名单上的 department 是建号时的旧值，
+ * 不能拿它在前端自己筛。
+ */
+export async function fetchShiftMemberCandidates(): Promise<ActionResult<{ data: ShiftMemberCandidate[] }>> {
+  return qualityFetch<{ data: ShiftMemberCandidate[] }>(`/api/v1/quality/shift/member-candidates`, { fallback: '获取班组成员候选失败' })
 }
 
 export async function fetchShiftTeams(): Promise<ActionResult<{ data: ShiftTeamItem[] }>> {

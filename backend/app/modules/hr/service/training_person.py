@@ -208,7 +208,7 @@ async def load_export_people(
 
     部门参数按数据范围收敛（受限用户只能导出授权部门），查询与培训人员名单页是同一个，
     部门口径与数据范围自动跟随；行的先后即名单页的顺序（部门顺序 + 职位由高到低，同小组排在一起）。
-    员工花名册在此基础上再剔除非在岗的人（见 training_downloads.download_roster）。
+    花名册与个人培训登记表同用这批人：只剔除离职，员工状态非在岗的照常在册（花名册备注列写员工状态）。
     返回 (人员, 实际使用的部门参数)。
     """
     from app.modules.hr.employee_sync.service import EmployeeSyncService
@@ -222,6 +222,9 @@ async def load_export_people(
             None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
         ),
         visible_employee_numbers=hr_scope.visible_employee_numbers,
+        named_employee_numbers=hr_scope.named_employee_numbers,
+        # 这条授权部门里指定的人算这个部门的成员：按部门导出的花名册 / 登记表也带上
+        named_by_department=hr_scope.named_by_department,
     )
     rows = [row for row in rows if row["status"] != "离职"]
     supplements = await load_archive_supplements(
@@ -236,8 +239,9 @@ async def load_export_people(
 
 def ensure_training_person_in_scope(hr_scope: HrAccessContext, person: TrainingPerson) -> None:
     """按人取数前的数据范围校验，口径同培训人员名单：体现部门或实际部门在授权范围内即可；
-    授权带品种限定时再按可见工号集收窄（与名单列表同一规则）。"""
-    if hr_scope.is_unrestricted:
+    授权带品种限定时再按可见工号集收窄（与名单列表同一规则）；
+    授权里「指定人员」的人恒放行。"""
+    if hr_scope.is_unrestricted or hr_scope.is_named_person(person.employee_number):
         return
     if hr_scope.data_scope == "self_only":
         if person.employee_number != hr_scope.employee_number:
@@ -272,7 +276,8 @@ async def require_training_person(
 def roster_scope_condition(hr_scope: HrAccessContext) -> ColumnElement[bool] | None:
     """名单查询的数据范围条件（与名单页同口径）；不受限时返回 None。
 
-    授权带品种限定时叠加可见工号集（与名单列表同一规则，见 variety_scope）。
+    授权带品种限定时叠加可见工号集（与名单列表同一规则，见 variety_scope）；
+    授权带「指定人员」时这些人不受部门范围限制（OR 在部门条件上）。
     """
     if hr_scope.is_unrestricted:
         return None
@@ -280,10 +285,12 @@ def roster_scope_condition(hr_scope: HrAccessContext) -> ColumnElement[bool] | N
         return TrainingRosterProfile.employee_number == hr_scope.employee_number
     conditions: list[ColumnElement[bool]] = []
     if hr_scope.scoped_departments:
-        conditions.append(or_(
+        dept_cond: ColumnElement[bool] = or_(
             TrainingRosterProfile.department.in_(list(hr_scope.scoped_departments)),
             TrainingRosterProfile.actual_department.in_(list(hr_scope.scoped_departments)),
-        ))
+        )
+        named_cond = hr_scope.named_person_condition(TrainingRosterProfile.employee_number)
+        conditions.append(dept_cond if named_cond is None else or_(dept_cond, named_cond))
     else:
         conditions.append(TrainingRosterProfile.department == hr_scope.department)
     if hr_scope.visible_employee_numbers is not None:

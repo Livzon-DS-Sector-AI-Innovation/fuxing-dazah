@@ -1,5 +1,6 @@
 """培训台账业务逻辑：台账记录、个人台账页、导出、管理员总览与统计。"""
 
+from collections.abc import Iterable
 from datetime import date
 from io import BytesIO
 from typing import Any
@@ -148,12 +149,16 @@ async def batch_delete_training_ledgers(
 async def list_training_ledger_pages(
     hr_scope: HrAccessContext, service: TrainingLedgerPageService,
 ) -> list[dict[str, Any]]:
-    """已创建的培训台账页面列表：受限用户只保留授权部门/本人的页面。"""
+    """已创建的培训台账页面列表：受限用户只保留授权部门/本人的页面（授权「指定人员」的页面也算）。"""
     pages_with_dept = await service.list_pages_with_department()
-    # 数据范围受限时只保留授权部门/本人的台账页面
+    # 数据范围受限时只保留授权部门/本人的台账页面；授权里「指定人员」的人不受部门限制
     if not hr_scope.is_unrestricted:
         if hr_scope.scoped_departments:
-            pages_with_dept = [(p, d) for p, d in pages_with_dept if d in hr_scope.scoped_departments]
+            pages_with_dept = [
+                (p, d) for p, d in pages_with_dept
+                if d in hr_scope.scoped_departments
+                or (p.employee_number or "") in hr_scope.named_employee_numbers
+            ]
         else:
             pages_with_dept = [(p, d) for p, d in pages_with_dept if p.employee_number == hr_scope.employee_number]
     return [
@@ -481,6 +486,26 @@ def _parse_score(v: str | None) -> int:
         return int(float(text))
     except (ValueError, TypeError):
         return 0
+
+
+async def existing_ledger_numbers(
+    session: AsyncSession, training_date: date | None, subject: str | None, numbers: Iterable[str],
+) -> set[str]:
+    """同日期 + 同主题下台账里已经有的工号（厂级 / SOP 二级表写台账查重），一次 IN 查询查完。
+
+    空工号不参与（名单上没工号的人写不了台账，调用方另行跳过）。
+    """
+    wanted = [n for n in numbers if n]
+    if not wanted:
+        return set()
+    return set((await session.execute(
+        select(TrainingLedger.employee_number).where(
+            TrainingLedger.training_date == training_date,
+            TrainingLedger.training_subject == subject,
+            TrainingLedger.employee_number.in_(wanted),
+            TrainingLedger.is_deleted.is_(False),
+        )
+    )).scalars().all())
 
 
 async def check_existing_training_ledgers(

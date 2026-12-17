@@ -4,7 +4,8 @@
 关联的人员。口径（2026-12-11 用户拍板）：
 - 匹配 = 名单「品种」∪「兼任品种」（顿号拆单项后取并集）；
 - 没填品种的人（两列都空或「——」）恒可见；不在名单上的人没有品种信息，同理恒可见；
-- 品种只收窄「人」，部门级对象（年度计划、SOP 目录等）不收窄。
+- 品种只收窄「人」，部门级对象（年度计划、SOP 目录等）不收窄；
+- 授权落在本人部门上同样生效（2026-12-16 用户口径）：「本部门只管某几个品种」靠这条授权配。
 
 共享开发库有真实名单，人员全部用随机工号/随机部门名隔离，断言只围绕自己造的数据。
 """
@@ -34,6 +35,7 @@ from app.modules.hr.models import (
 )
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
+from tests.modules.hr.test_roster_export import _table_rows
 from tests.modules.hr.test_user_department_access_scopes import (
     _as_department_scoped_user,
 )
@@ -132,10 +134,10 @@ def test_normalize_grant_varieties() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_returns_variety_map_own_department_exempt(
+async def test_resolve_returns_variety_map_including_own_department(
     db_session: AsyncSession, test_user: User,
 ) -> None:
-    """授权的品种限定进映射；本人部门即使有授权也不限定；没填品种的授权不进映射。"""
+    """授权的品种限定进映射，落在本人部门上同样生效；没填品种的授权不进映射。"""
     own, restricted, free = (_rand(n) for n in ("本部门", "限定部", "不限部"))
     db_session.add_all([
         HrUserDepartmentAccess(
@@ -146,9 +148,46 @@ async def test_resolve_returns_variety_map_own_department_exempt(
     ])
     await db_session.flush()
 
-    departments, variety_map = await _resolve_scoped_departments(db_session, test_user, own, None)
+    departments, variety_map, _named = await _resolve_scoped_departments(db_session, test_user, own, None)
     assert departments == {own, restricted, free}
-    assert variety_map == {restricted: frozenset({"达托一期", "莫昔"})}
+    assert variety_map == {
+        restricted: frozenset({"达托一期", "莫昔"}), own: frozenset({"万古"}),
+    }
+
+
+@pytest.mark.asyncio
+async def test_own_department_grant_applies_regardless_of_scopes(
+    db_session: AsyncSession, test_user: User,
+) -> None:
+    """本人部门不受「可管理内容」约束：本人部门上的授权勾了内容，品种限定与指定人员在任何
+    功能上都生效；别的部门上的同一条授权仍只管勾选的功能。"""
+    own, granted = (_rand(n) for n in ("本部门", "限定部"))
+    db_session.add_all([
+        HrUserDepartmentAccess(
+            user_id=test_user.id, department=own, scopes=["annual_plan"],
+            varieties=["万古"], employee_numbers=["1001"],
+        ),
+        HrUserDepartmentAccess(
+            user_id=test_user.id, department=granted, scopes=["annual_plan"],
+            varieties=["达托一期"], employee_numbers=["2001"],
+        ),
+    ])
+    await db_session.flush()
+
+    ledger_depts, ledger_map, ledger_named = await _resolve_scoped_departments(
+        db_session, test_user, own, "training_ledger",
+    )
+    assert granted not in ledger_depts
+    assert ledger_map == {own: frozenset({"万古"})}
+    # 第三个返回值是指定人员按授权部门的归档（这里只看它跟着可管理内容走）
+    assert ledger_named == {own: frozenset({"1001"})}
+
+    plan_depts, plan_map, plan_named = await _resolve_scoped_departments(
+        db_session, test_user, own, "annual_plan",
+    )
+    assert plan_depts == {own, granted}
+    assert plan_map == {own: frozenset({"万古"}), granted: frozenset({"达托一期"})}
+    assert plan_named == {own: frozenset({"1001"}), granted: frozenset({"2001"})}
 
 
 @pytest.mark.asyncio
@@ -163,9 +202,11 @@ async def test_resolve_variety_only_when_scope_key_covered(
     ))
     await db_session.flush()
 
-    _depts, plan_map = await _resolve_scoped_departments(db_session, test_user, None, "annual_plan")
+    _depts, plan_map, _plan_named = await _resolve_scoped_departments(
+        db_session, test_user, None, "annual_plan",
+    )
     assert plan_map == {dept: frozenset({"达托一期"})}
-    ledger_depts, ledger_map = await _resolve_scoped_departments(
+    ledger_depts, ledger_map, _ledger_named = await _resolve_scoped_departments(
         db_session, test_user, None, "training_ledger",
     )
     assert dept not in ledger_depts and ledger_map == {}
@@ -273,7 +314,11 @@ async def test_update_grant_scopes_and_varieties(client: AsyncClient, test_user:
         "scopes": ["training_ledger"], "varieties": ["万古"],
     })
     assert res.status_code == 200, res.text
-    assert res.json()["data"] == {"id": grant_id, "scopes": ["training_ledger"], "varieties": ["万古"]}
+    assert res.json()["data"] == {
+        "id": grant_id, "scopes": ["training_ledger"], "varieties": ["万古"],
+        # 没指定人员的授权：工号与姓名都是空数组
+        "employee_numbers": [], "people": [],
+    }
 
     res = await client.put(f"/api/v1/hr/user-department-access/{grant_id}", json={"scopes": [], "varieties": []})
     assert res.status_code == 200, res.text
@@ -415,6 +460,47 @@ async def test_grant_without_varieties_keeps_old_behaviour(
         assert other in {r["employee_number"] for r in roster}
         employees = (await client.get(f"{_HR}/employees?page_size=200")).json()["data"]
         assert other in {e["employee_number"] for e in employees}
+
+
+@pytest.mark.asyncio
+async def test_variety_limit_on_own_department_narrows_roster_and_export(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """授权落在本人部门上（2026-12-16 用户口径「同样生效」）：培训管理员在自己部门里只见
+    所选品种关联的人——名单、花名册导出都收窄，不符品种的人改名单 403。以前本人部门恒不
+    限定，设置页填了品种限定却导出整个部门。"""
+    own = _rand("本部门")
+    matched = await _add_roster_person(
+        db_session, name="万古甲", department=own, variety="万古", with_archive=True,
+    )
+    other = await _add_roster_person(
+        db_session, name="达托乙", department=own, variety="达托一期", with_archive=True,
+    )
+    none_variety = await _add_roster_person(
+        db_session, name="没填丙", department=own, variety="——", with_archive=True,
+    )
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=own, varieties=["万古"],
+    ))
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        roster = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
+        numbers = {r["employee_number"] for r in roster}
+        assert {matched, none_variety} <= numbers
+        assert other not in numbers
+
+        # 花名册：选部门与不选部门（数据范围只有一个部门时自动落到它）都按品种收窄
+        for params in ({}, {"department": own}):
+            res = await client.get(f"{_HR}/roster", params=params)
+            assert res.status_code == 200, res.text
+            text = "\n".join(cell for row in _table_rows(res.content) for cell in row)
+            assert "万古甲" in text and "没填丙" in text
+            assert "达托乙" not in text
+
+        res = await client.put(f"{_ROSTER}/{other}", json={"duty": "测试职务"})
+        assert res.status_code == 403, res.text
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,8 @@ export interface AssessmentQuestion {
   file_no?: string | null
   /** 题库里这道题的 ID（来源为题库时有） */
   bank_id?: string
+  /** 所属题库的主题：二级题目池里的题库题带它（一级那套题没有），用来标出是哪份关联题库的题 */
+  subject?: string | null
 }
 
 export const ASSESSMENT_QUESTION_TYPE_LABELS: Record<AssessmentQuestionType, string> = {

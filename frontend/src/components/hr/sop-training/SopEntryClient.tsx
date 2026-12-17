@@ -20,11 +20,13 @@ import {
   writeSopEntryLedgers,
 } from '@/actions/hr'
 import { downloadBase64File, ORPHAN_TAG_CHIP_COLOR, classificationChipColors, sortTrainingDepartments } from '@/lib/hr'
+import { setSopEntriesFullScores } from '@/lib/api/hr'
 import { useHasPermission } from '@/hooks/hr'
 import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingEntry } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { ClassificationChip } from '@/components/hr/training-roster/classificationChip'
+import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopEntrySessionsModal from './SopEntrySessionsModal'
 import SopMaterialsModal from './SopMaterialsModal'
 import { randomStats } from '@/lib/hr'
@@ -640,6 +642,23 @@ export default function SopEntryClient() {
         onClose={() => setMaterialsOpen(false)}
         onExport={(stats) => { void handleMaterialsExport(stats) }}
         loading={generating}
+        // 考核方式是问答才出问答实操记录表：弹窗顶部放「满分设置」，从这套材料的受训人员（勾选条目的人员并集）里选人
+        header={materialIds.length > 0 && materialsBase?.assessment_method === '问答' ? (
+          <FullScoreSetting
+            canEdit={canManage}
+            candidates={materialsBase.trainees ?? []}
+            value={materialsBase.full_score_names ?? []}
+            onSave={async (names) => {
+              // 勾选的每一条都存：选的人按姓名落到各自所在的条目上，弹窗里回显各条目名单的并集
+              const applied = await setSopEntriesFullScores(materialIds, names)
+              setMaterialsBase({
+                ...materialsBase,
+                full_score_names: [...new Set(Object.values(applied).flat())],
+              })
+            }}
+          />
+        ) : undefined}
+        width={materialsBase?.assessment_method === '问答' ? 600 : undefined}
       />
 
       <Modal

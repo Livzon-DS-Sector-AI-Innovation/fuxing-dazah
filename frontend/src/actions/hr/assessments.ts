@@ -112,19 +112,39 @@ export async function downloadQaAssessmentScores(id: string): Promise<{ base64: 
 
 export async function fetchQuestionBank(params?: {
   file_no?: string; keyword?: string; department?: string; page?: number; page_size?: number
+  /** 主题（精确匹配） */
+  subject?: string
+  /** 关联的年度计划明细 ID（精确匹配） */
+  plan_item_id?: string
 }): Promise<{ data: QuestionBankItem[]; meta?: { total: number } }> {
   const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 50 })
   return fetchHrApi(`/hr/question-bank${qs}`, { errorMessage: '题库检索失败' })
 }
 
+/**
+ * 手工添加题目。plan_item_id 是主题选自计划时关联的年度计划明细 ID：传了主题以它的培训内容为准。
+ *
+ * 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
+ * （关联的计划已删 400、不在可见范围内 403 等），调用方按 ok 分支。
+ */
 export async function addQuestionBankItems(items: {
   file_no?: string; subject?: string; question: string; answer?: string; score?: number; department?: string
-}[], source = '手工录入') {
-  return fetchHrApi('/hr/question-bank', {
-    method: 'POST',
-    body: JSON.stringify({ items, source }),
-    errorMessage: '题目入库失败',
-  })
+}[], source = '手工录入', planItemId?: string | null): Promise<
+  { ok: true; data: { inserted: number; message: string } } | { ok: false; error: string }
+> {
+  try {
+    const res = await fetchHrApi<{ message?: string; data?: { inserted?: number } | null }>('/hr/question-bank', {
+      method: 'POST',
+      body: JSON.stringify({ items, source, plan_item_id: planItemId || null }),
+      errorMessage: '题目入库失败',
+    })
+    return {
+      ok: true,
+      data: { inserted: res.data?.inserted ?? items.length, message: res.message || '' },
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '题目入库失败' }
+  }
 }
 
 export async function deleteQuestionBankItem(id: string): Promise<{ ok: true; data: void } | { ok: false; error: string }> {
@@ -178,9 +198,10 @@ export async function downloadExamPaper(id: string): Promise<{ base64: string; f
  * 题目同步到题库（同编号 + 同题干不重复入库）。
  * file_no 传 undefined = 老写法，拿主题当编号（AI 出题页）；传 '' = 不设编号，靠主题检索。
  * source 是题库里的「来源」（上传 / 手工录入），不传按 AI 生成记。
+ * plan_item_id 是这场培训关联的年度计划明细 ID：传了题库里记上关联，之后培训时按计划带出。
  */
 export async function syncQaToBank(payload: {
-  file_no?: string; subject?: string; source?: string
+  file_no?: string; subject?: string; source?: string; plan_item_id?: string | null
   questions: { question: string; answer: string; score?: number; options?: { label: string; text: string }[] }[]
 }): Promise<{ data: { inserted: number }; message?: string }> {
   return fetchHrApi('/hr/exam/sync-qa-to-bank', {

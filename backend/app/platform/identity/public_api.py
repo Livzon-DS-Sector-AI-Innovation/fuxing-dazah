@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -239,6 +240,98 @@ async def get_user_names(
     return {row.id: row.name for row in result}
 
 
+def _primary_department_id(raw: object) -> str | None:
+    """账号上 feishu_department_ids（JSON 数组文本）的第一个 = 主部门的飞书部门 ID；没有或解析不了返回 None。"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return None
+    if isinstance(raw, (list, tuple)) and raw:
+        first = str(raw[0] or "").strip()
+        return first or None
+    return None
+
+
+async def _current_department_names(
+    db: AsyncSession, rows: Iterable[tuple[uuid.UUID, str | None, str | None]],
+) -> dict[uuid.UUID, str | None]:
+    """(用户 ID, 账号上的 department, feishu_department_ids) → 每个人的主部门当前名称。
+
+    账号上的 department 只在通讯录同步第一次建号时写入，之后调岗不刷新（sync_members 只在为空时写，
+    SSO 登录也不写）；feishu_department_ids 每次同步都刷新。所以拿它的第一个（主部门）去部门表
+    换当前名称，调岗的人按现在的部门算；换不到（部门表里没有这个 ID、老数据没存 ID、部门已删除）
+    回落到账号上的 department。只认当前有效的部门：已删除的部门不能再代表「现在的部门」，
+    否则主部门撤编的账号照样换出旧部门名，按部门圈人的模块会继续把他算进去。
+    """
+    result: dict[uuid.UUID, str | None] = {}
+    primary: dict[uuid.UUID, str] = {}
+    for user_id, department, dept_ids in rows:
+        result[user_id] = department
+        first = _primary_department_id(dept_ids)
+        if first:
+            primary[user_id] = first
+    if primary:
+        department_rows = (await db.execute(
+            select(Department.feishu_department_id, Department.name).where(
+                Department.feishu_department_id.in_(set(primary.values())),
+                *active_department_filters(),
+            )
+        )).all()
+        names: dict[str, str] = {row[0]: row[1] for row in department_rows}
+        for user_id, dept_id in primary.items():
+            name = names.get(dept_id)
+            if name:
+                result[user_id] = name
+    return result
+
+
+async def get_user_departments(
+    db: AsyncSession, user_ids: Iterable[uuid.UUID | str | None]
+) -> dict[uuid.UUID, str | None]:
+    """按 ID 批量取用户所属部门名（主部门当前的名称，调岗后按新部门算，见 _current_department_names）。
+
+    业务模块按部门收窄人员范围时用（如质量模块的排班班组只收质量控制部）。
+    已删除或查不到的 ID 不出现在结果里，调用方按「部门不明」处理。
+    """
+    wanted = {uid for uid in (_try_uuid(value) for value in user_ids) if uid is not None}
+    if not wanted:
+        return {}
+    rows = await db.execute(
+        select(User.id, User.department, User.feishu_department_ids)
+        .where(User.id.in_(wanted), User.is_deleted.is_(False))
+    )
+    return await _current_department_names(db, ((r[0], r[1], r[2]) for r in rows))
+
+
+@dataclass(frozen=True, slots=True)
+class UserDepartmentBrief:
+    """一个人的 (ID, 姓名, 主部门当前名称)。"""
+
+    id: uuid.UUID
+    name: str
+    department: str | None
+
+
+async def list_user_departments(db: AsyncSession) -> list[UserDepartmentBrief]:
+    """全部在册用户及其主部门当前名称。
+
+    业务模块要按「现在的部门」圈人、又不想整份拉人员名单（/personnel 带着邮箱手机号等一堆字段，
+    且 department 是建号时的旧值）时用；页面圈人的规则放在后端，前端只消费结果。
+    """
+    rows = await db.execute(
+        select(User.id, User.name, User.department, User.feishu_department_ids)
+        .where(User.is_deleted.is_(False))
+        .order_by(User.name)
+    )
+    fetched = rows.all()
+    departments = await _current_department_names(db, ((r[0], r[2], r[3]) for r in fetched))
+    return [
+        UserDepartmentBrief(id=r[0], name=r[1], department=departments.get(r[0]))
+        for r in fetched
+    ]
+
+
 @dataclass(frozen=True, slots=True)
 class FeishuProfile:
     """账号表里一个人的飞书身份摘要。
@@ -285,7 +378,10 @@ __all__ = [
     "get_department_briefs",
     "get_department_brief",
     "get_feishu_profiles_by_employee_numbers",
+    "get_user_departments",
     "get_user_names",
     "list_departments",
     "list_department_briefs",
+    "list_user_departments",
+    "UserDepartmentBrief",
 ]

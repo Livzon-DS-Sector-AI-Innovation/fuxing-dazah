@@ -107,6 +107,14 @@ class ShiftTeamOut(BaseModel):
     remark: str | None
 
 
+class ShiftMemberCandidateOut(BaseModel):
+    """班组成员可选的人（质量控制部）；department 是通讯录同步的最新部门，不是建号时的旧值。"""
+
+    id: uuid.UUID
+    name: str
+    department: str | None
+
+
 class ShiftConfigIn(BaseModel):
     """轮换配置：基准日期 + 周期天数 + 同时当班班组数（group 为空=全局）。
 

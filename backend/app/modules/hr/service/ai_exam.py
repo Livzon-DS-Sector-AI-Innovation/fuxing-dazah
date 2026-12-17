@@ -472,15 +472,22 @@ async def save_questions_to_bank(
     file_no: str,
     source: str = "AI生成",
     subject: str = "",
+    plan_item_id: str | None = None,
 ) -> int:
     """把出题结果写入共享题库（question_bank），后续考核矩阵/题库选题可复用。
 
     选择题把选项并入题干多行文本，保证题库详情信息完整。
     按 (file_no, question) 去重：同一材料重复出题不重复入库。file_no 为空（年度计划这类
     没有 SOP 编号的培训）按空值比对，不能写成 `file_no = :fn`——空值永远比不相等，会重复入库。
+    plan_item_id 是这场培训关联的年度计划明细：传了就记上，之后培训时按计划带出关联题库。
     """
     from sqlalchemy import text
 
+    from app.modules.hr.service.question_bank import find_plan_item
+
+    # 存题库是顺带的事：关联的计划明细已经删了就当没关联，不让主流程失败
+    plan_item = await find_plan_item(session, plan_item_id)
+    linked_id = str(plan_item.id) if plan_item else None
     inserted = 0
     # 没有编号的存 NULL（不存空串）：题库列表里显示为空，去重按空值比对
     number: str | None = (file_no or "").strip() or None
@@ -510,8 +517,9 @@ async def save_questions_to_bank(
         score = int(raw_score) if isinstance(raw_score, (int, float)) and raw_score > 0 else 10
         await session.execute(
             text(
-                "INSERT INTO hr.question_bank (id, file_no, question, answer, score, source, subject) "
-                "VALUES (gen_random_uuid(), :fn, :q, :a, :s, :src, :sub)"
+                "INSERT INTO hr.question_bank "
+                "(id, file_no, question, answer, score, source, subject, plan_item_id) "
+                "VALUES (gen_random_uuid(), :fn, :q, :a, :s, :src, :sub, :pid)"
             ),
             {
                 "fn": number,
@@ -520,6 +528,7 @@ async def save_questions_to_bank(
                 "s": score,
                 "src": source,
                 "sub": subject or None,
+                "pid": linked_id,
             },
         )
         inserted += 1

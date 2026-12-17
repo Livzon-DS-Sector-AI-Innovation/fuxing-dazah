@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, asc, desc, func, or_, select, text
+from sqlalchemy import ColumnElement, Select, asc, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.employee_sync.variety_scope import number_visible_condition
@@ -222,6 +222,7 @@ class EmployeeRepository:
         uncategorized_only: bool = False,
         departments: set[str] | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        named_employee_numbers: frozenset[str] = frozenset(),
         page: int = 1,
         page_size: int = 20,
         sort_by: str = "department",
@@ -229,11 +230,18 @@ class EmployeeRepository:
     ) -> tuple[list[Employee], int]:
         stmt = select(Employee).where(Employee.is_deleted.is_(False))
 
+        scope_cond: ColumnElement[bool] | None = None
         if departments:
             # 多部门数据范围：SQL 层过滤（先过滤后分页，避免页内容稀疏/为空）
-            stmt = stmt.where(Employee.department.in_(departments))
+            scope_cond = Employee.department.in_(departments)
         elif department:
-            stmt = stmt.where(Employee.department.ilike(f"{department}%"))
+            scope_cond = Employee.department.ilike(f"{department}%")
+        if named_employee_numbers:
+            # 授权「指定人员」（部门数据权限）：不受部门范围限制，OR 在部门条件上
+            named_cond = Employee.employee_number.in_(named_employee_numbers)
+            scope_cond = named_cond if scope_cond is None else or_(scope_cond, named_cond)
+        if scope_cond is not None:
+            stmt = stmt.where(scope_cond)
         if visible_employee_numbers is not None:
             # 品种限定（部门数据权限）：不在可见工号集里的人隐藏；
             # 不在名单上的人没有品种信息，恒可见（见 variety_scope）
@@ -358,20 +366,28 @@ class EmployeeRepository:
         departments: set[str] | None = None,
         employee_number: str | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        named_employee_numbers: frozenset[str] = frozenset(),
     ) -> dict[str, list[str]]:
         """聚合各可枚举字段的现有取值，作为筛选下拉选项。
 
         员工表体量小（数百行），一次查询拉所需列后内存去重即可；
         选项跟随数据变化，避免硬编码枚举过期。
-        visible_employee_numbers 非空时按品种限定收窄（与员工列表同口径）。
+        visible_employee_numbers 非空时按品种限定收窄（与员工列表同口径）；
+        named_employee_numbers 是授权「指定人员」，不受部门范围限制（与员工列表同口径）。
         """
         cols = [getattr(Employee, f) for f in self.ENUM_FILTER_FIELDS]
         stmt = select(*cols).where(Employee.is_deleted.is_(False))
+        scope_cond: ColumnElement[bool] | None = None
         if departments:
-            stmt = stmt.where(Employee.department.in_(departments))
+            scope_cond = Employee.department.in_(departments)
         if employee_number:
             # self_only：选项收敛到本人档案的字段值
-            stmt = stmt.where(Employee.employee_number == employee_number)
+            scope_cond = Employee.employee_number == employee_number
+        if named_employee_numbers:
+            named_cond = Employee.employee_number.in_(named_employee_numbers)
+            scope_cond = named_cond if scope_cond is None else or_(scope_cond, named_cond)
+        if scope_cond is not None:
+            stmt = stmt.where(scope_cond)
         if visible_employee_numbers is not None:
             stmt = stmt.where(number_visible_condition(
                 Employee.employee_number, visible_employee_numbers,

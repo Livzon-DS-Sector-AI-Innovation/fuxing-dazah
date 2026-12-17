@@ -668,6 +668,7 @@ class EmployeeService:
         uncategorized_only: bool = False,
         departments: set[str] | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        named_employee_numbers: frozenset[str] = frozenset(),
         # 字段级筛选项（枚举下拉/日期范围/年龄区间等），键名与 repository 对齐
         filters: dict[str, Any] | None = None,
     ) -> tuple[list[Employee], int]:
@@ -677,6 +678,7 @@ class EmployeeService:
             uncategorized_only=uncategorized_only,
             departments=departments,
             visible_employee_numbers=visible_employee_numbers,
+            named_employee_numbers=named_employee_numbers,
             status=status,
             keyword=keyword,
             page=page,
@@ -704,7 +706,8 @@ class EmployeeService:
         - 非全部权限时强制收敛，忽略前端传入的 department 参数；
         - 单授权部门收敛为 department 前缀筛选，多授权部门走 SQL IN 过滤；
         - 无部门授权（self_only）时按工号前缀搜索，再精确收敛到本人；
-        - 授权带品种限定时再按可见工号集收窄（与名单同一规则，见 variety_scope）。
+        - 授权带品种限定时再按可见工号集收窄（与名单同一规则，见 variety_scope）；
+        - 授权带「指定人员」时这些人不受部门范围限制。
         """
         # 数据范围限制：非全部权限时强制收敛，忽略前端传入的 department 参数
         scoped_departments: set[str] | None = None
@@ -727,6 +730,7 @@ class EmployeeService:
             uncategorized_only=uncategorized_only,
             departments=scoped_departments,
             visible_employee_numbers=hr_scope.visible_employee_numbers,
+            named_employee_numbers=hr_scope.named_employee_numbers,
             filters=filters or None,
         )
         if not hr_scope.is_unrestricted and not hr_scope.scoped_departments:
@@ -755,11 +759,13 @@ class EmployeeService:
         departments: set[str] | None = None,
         employee_number: str | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        named_employee_numbers: frozenset[str] = frozenset(),
     ) -> dict[str, list[str]]:
-        """筛选下拉选项：聚合各可枚举字段的现有取值（按数据范围收敛，品种限定同口径）。"""
+        """筛选下拉选项：聚合各可枚举字段的现有取值（按数据范围收敛，品种限定、指定人员同口径）。"""
         return await self.repo.get_filter_options(
             departments=departments, employee_number=employee_number,
             visible_employee_numbers=visible_employee_numbers,
+            named_employee_numbers=named_employee_numbers,
         )
 
     # ── 年度培训计划上传 ──
@@ -900,6 +906,7 @@ class EmployeeService:
         self, file_bytes: bytes, *,
         allowed_departments: Set[str] | None = None,
         uploader_id: UUID | None = None,
+        hr_scope: HrAccessContext | None = None,
     ) -> dict[str, Any]:
         """从 Excel（.xlsx 或旧版 .xls）批量导入年度培训计划，按年度+部门自动分类。
 
@@ -916,10 +923,17 @@ class EmployeeService:
         计划按「自己名下」（created_by=uploader_id）取/建，与全量用户传的同名计划互不混淆。
         uploader_id 落到新建计划的 created_by 上（全量用户也写，用于上传人展示与可见性）。
         每行使用独立 SAVEPOINT，单行失败不影响其他行。
+        命中已有明细的行会把 培训主题 / 一级培训日期 / 授课人 按明细带到已发起的执行批次
+        （口径同页面编辑，要批次管理权限；hr_scope 不传=服务层直接调用，视为没有权限、不动批次）。
+        各行的同步结果汇总进返回值的 batch_sync：哪些项没带过去（及原因）要让上传的人看得到。
         """
         from app.modules.hr.models import AnnualTrainingPlan, AnnualTrainingPlanItem
+        from app.modules.hr.service.factory_training import (
+            sync_linked_batch_from_plan_item,
+        )
         from app.modules.hr.xlsx_utils import read_first_sheet_rows
 
+        # factory_training 是函数内导入：避免与厂级培训服务互相顶层导入（命中已有明细时要同步执行批次）
         rows = await asyncio.to_thread(read_first_sheet_rows, file_bytes)
         if not rows:
             raise ValueError("文件为空")
@@ -991,6 +1005,8 @@ class EmployeeService:
         plan_cache: dict[tuple[int, str], AnnualTrainingPlan] = {}
         created, updated, errors = 0, 0, []
         factory_level, moved_to_factory = 0, 0
+        # 各命中已有明细的行带到执行批次的结果：(Excel 行号, 同步结果)；行级 SAVEPOINT 提交成功才算
+        batch_syncs: list[tuple[int, dict[str, Any]]] = []
         skip_fields = {"year", "department", "_quarter_hours", "_confirmer_date", "variety"}
         # 受限用户按「自己名下」取/建计划（独立计划形态：与全量用户传的同名计划互不混淆）
         owner_filter = uploader_id if allowed_departments is not None else None
@@ -1146,6 +1162,7 @@ class EmployeeService:
                 )).scalar_one_or_none()
 
                 moved = False
+                row_sync: dict[str, Any] | None = None
                 if existing_item is None and is_factory and dept != self._FACTORY_DEPARTMENT:
                     # 厂级归类上线前，厂级行按主办部门归错过：同年度、同内容、同月份、同培训对象的
                     # 那一条挪进厂级计划（明细 ID 不变，已关联的培训执行批次不断），不另起新行
@@ -1174,6 +1191,12 @@ class EmployeeService:
                         AnnualTrainingPlanItem(plan_id=plan.id, **item_data)
                     )
                 await self.repo.session.flush()
+                if existing_item and hr_scope is not None:
+                    # 培训主题 / 一级培训日期 / 授课人 按这次重传后的明细带到已发起的执行批次；
+                    # 没发起过执行返回 None、什么都不做
+                    row_sync = await sync_linked_batch_from_plan_item(
+                        self.repo.session, existing_item, hr_scope,
+                    )
                 await nested.commit()
 
                 # 行级 SAVEPOINT 提交成功后再计数：中途失败的行只计入 errors
@@ -1181,6 +1204,8 @@ class EmployeeService:
                     updated += 1
                 else:
                     created += 1
+                if row_sync is not None:
+                    batch_syncs.append((row_idx, row_sync))
                 factory_level += int(is_factory)
                 moved_to_factory += int(moved)
             except Exception as e:
@@ -1197,4 +1222,13 @@ class EmployeeService:
             # 归入厂级计划的行数，其中由主办部门计划挪进来的行数（重传归类规则上线前传过的文件时才有）
             "factory_level": factory_level,
             "moved_to_factory": moved_to_factory,
+            # 带到培训执行的汇总：synced_rows = 有项目同步过去的明细数（一场培训一条明细）；
+            # skipped = 没带过去的项（Excel 行号 + 字段 + 原因），如日期晚于已登记的二级场次、
+            # 没有执行批次管理权限
+            "batch_sync": {
+                "synced_rows": sum(1 for _, s in batch_syncs if s["synced"]),
+                "skipped": [
+                    {"row": row, **item} for row, s in batch_syncs for item in s["skipped"]
+                ],
+            },
         }

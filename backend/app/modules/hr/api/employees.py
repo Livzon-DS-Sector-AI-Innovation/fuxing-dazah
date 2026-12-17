@@ -169,7 +169,7 @@ async def get_employee_filter_options(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     # 数据范围与员工列表一致：unrestricted 全量；多部门 IN 收敛；self_only 收敛到本人档案；
-    # 授权带品种限定时与列表同口径再按可见工号集收窄
+    # 授权带品种限定时与列表同口径再按可见工号集收窄；授权带「指定人员」时同样放行
     departments: set[str] | None = None
     employee_number: str | None = None
     if not hr_scope.is_unrestricted:
@@ -180,6 +180,7 @@ async def get_employee_filter_options(
     options = await service.list_filter_options(
         departments=departments, employee_number=employee_number,
         visible_employee_numbers=hr_scope.visible_employee_numbers,
+        named_employee_numbers=hr_scope.named_employee_numbers,
     )
     return success_response(data=options)
 

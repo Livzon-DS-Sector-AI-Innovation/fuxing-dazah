@@ -800,6 +800,294 @@ class TestWriteLedgers:
         assert res2.status_code == 422
 
 
+class TestLedgerQaScores:
+    """问答考核写台账带出定稿成绩（12-15 用户：台账考核成绩与问答记录表纸面同一份）。
+
+    成绩在首次导出/写台账时随机生成并「定稿」存住（批次/场次上），题目和名单
+    没变就一直沿用；笔试或没题目不出分，考核成绩留空。
+    """
+
+    async def _qa_batch(
+        self,
+        db_session: AsyncSession,
+        client: AsyncClient,
+        *,
+        method: str = "问答",
+        with_questions: bool = True,
+    ) -> tuple[str, TrainingRosterProfile, str, str]:
+        """搭一场考核批次：训师（进一级名单）、3 题×10 分（可选），返回 (batch_id, 训师, 主题, 训师部门)。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        subject = f"2026年度厂级培训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="面授"
+        )
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+        })
+        assert res.status_code in (200, 201), res.text
+        batch_id = res.json()["data"]["id"]
+        res2 = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}",
+            json={"assessment_method": method},
+        )
+        assert res2.status_code == 200, res2.text
+        if with_questions:
+            res3 = await client.put(
+                f"/api/v1/hr/factory-training/batches/{batch_id}/questions",
+                json={"questions": [
+                    {"type": "问答", "question": f"第{i}题考点", "answer": "答案", "score": 10}
+                    for i in range(1, 4)
+                ]},
+            )
+            assert res3.status_code == 200, res3.text
+        return batch_id, trainer, subject, d_train
+
+    async def _level1_ledger(
+        self, db_session: AsyncSession, subject: str, number: str
+    ) -> TrainingLedger:
+        """按主题+工号取写台账生成的唯一一行。"""
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == number,
+            )
+        )).scalars().all()
+        assert len(rows) == 1
+        return rows[0]
+
+    async def test_write_level1_ledgers_carries_qa_scores(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """问答考核的一级写台账：考核成绩带出定稿分数，批次上存下定稿块。
+
+        没先导材料直接写台账也现定稿一份并存回批次——之后重导纸面就是这批分数。
+        """
+        batch_id, trainer, subject, _ = await self._qa_batch(db_session, client)
+        res = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger"
+        )
+        assert res.status_code == 200, res.text
+        ledger = await self._level1_ledger(db_session, subject, trainer.employee_number)
+        stored = (await db_session.get(FactoryTrainingBatch, uuid.UUID(batch_id))).level1_score_rows
+        assert stored and stored["rows"], "写台账应把定稿成绩存回批次"
+        by_name = {r["name"]: r["total_score"] for r in stored["rows"]}
+        assert ledger.assessment_result is not None
+        assert ledger.assessment_result.isdigit()
+        assert int(ledger.assessment_result) == by_name[trainer.name]
+
+    async def test_level1_qa_scores_frozen_across_export_and_ledger(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """导出一级材料把成绩定稿存住：重导同一份，写台账带出与纸面一致的分数。
+
+        定稿前导出即随机、重导重随机；定稿后题目/名单没变就沿用（12-15 用户口径）。
+        """
+        batch_id, trainer, subject, _ = await self._qa_batch(db_session, client)
+        res = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/level1-materials"
+        )
+        assert res.status_code == 200, res.text
+        stored = (await db_session.get(FactoryTrainingBatch, uuid.UUID(batch_id))).level1_score_rows
+        assert stored and stored["rows"], "导出应把定稿成绩存到批次上"
+        # 重导沿用同一份：分数逐人相同（不重新随机）
+        res_again = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/level1-materials"
+        )
+        assert res_again.status_code == 200, res_again.text
+        stored_again = (
+            await db_session.get(FactoryTrainingBatch, uuid.UUID(batch_id))
+        ).level1_score_rows
+        assert stored_again["rows"] == stored["rows"]
+        # 写台账带出的成绩与定稿（纸面）一致
+        res2 = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger"
+        )
+        assert res2.status_code == 200, res2.text
+        ledger = await self._level1_ledger(db_session, subject, trainer.employee_number)
+        by_name = {r["name"]: r["total_score"] for r in stored["rows"]}
+        assert int(ledger.assessment_result) == by_name[trainer.name]
+
+    async def test_write_ledgers_for_record_carries_qa_scores(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """问答考核的二级写台账：考核成绩带出该场定稿分数并存回场次。
+
+        场次自己没导过材料也现定稿一份存回 record.score_rows，台账与纸面同一份。
+        """
+        batch_id, trainer, subject, d_train = await self._qa_batch(db_session, client)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        record_id = (await _batch_record(client, batch_id, d_train))["id"]
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}",
+            json={
+                "training_date": "2026-12-10",
+                "trainees": [{"employee_number": member.employee_number, "name": member.name}],
+            },
+        )
+        assert res.status_code == 200, res.text
+        res2 = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record_id}/write-ledger"
+        )
+        assert res2.status_code == 200, res2.text
+        assert res2.json()["data"]["written"] == 1
+        ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == member.employee_number,
+            )
+        )).scalars().all()
+        assert len(ledgers) == 1
+        stored = (
+            await db_session.get(FactoryTrainingDeptRecord, uuid.UUID(record_id))
+        ).score_rows
+        assert stored and stored["rows"], "二级写台账应把定稿成绩存回场次"
+        by_name = {r["name"]: r["total_score"] for r in stored["rows"]}
+        assert ledgers[0].assessment_result is not None
+        assert int(ledgers[0].assessment_result) == by_name[member.name]
+
+    async def test_ledger_scores_blank_without_questions_or_for_written(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """问答没题目、或考核方式是笔试：写台账不带成绩（考核成绩留空人工登记）。
+
+        没题目纸面本来就留空手写、笔试成绩来自卷面——都没有可带的定稿分数。
+        """
+        batch_id, trainer, subject, _ = await self._qa_batch(
+            db_session, client, with_questions=False
+        )
+        res = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger"
+        )
+        assert res.status_code == 200, res.text
+        ledger = await self._level1_ledger(db_session, subject, trainer.employee_number)
+        assert ledger.assessment_result is None
+
+        batch_id2, trainer2, subject2, _ = await self._qa_batch(
+            db_session, client, method="笔试"
+        )
+        res2 = await client.post(
+            f"/api/v1/hr/factory-training/batches/{batch_id2}/write-level1-ledger"
+        )
+        assert res2.status_code == 200, res2.text
+        ledger2 = await self._level1_ledger(db_session, subject2, trainer2.employee_number)
+        assert ledger2.assessment_result is None
+
+    async def test_write_level1_ledgers_writes_roster_and_dedups(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """一级写台账：按一级名单一人一条（方式取年度计划明细、来源=factory_l1、讲师=授课人），
+        重复调用查重跳过并回写最近写入时间。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        subject = f"2026年度厂级培训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="面授"
+        )
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+        })
+        assert res.status_code in (200, 201), res.text
+        batch_id = res.json()["data"]["id"]
+        # 名单人数不假设：本地库各部角色配置都会进一级名单，只要求训师在其中
+        detail = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+        roster_numbers = {r["employee_number"] for r in detail["level1_roster"]}
+        assert trainer.employee_number in roster_numbers
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res2.status_code == 200, res2.text
+        data = res2.json()["data"]
+        # 一人一条、写完回写时间
+        assert data["written"] == len(roster_numbers)
+        assert data["level1_ledgers_written_at"]
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == trainer.employee_number,
+            )
+        )).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].source_type == "factory_l1"
+        assert rows[0].training_method == "面授"
+        assert rows[0].training_date == date(2026, 12, 1)
+
+        res3 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res3.status_code == 200
+        assert res3.json()["data"]["written"] == 0
+        assert res3.json()["data"]["skipped"] == len(roster_numbers)
+
+    async def test_write_level1_ledgers_excludes_lecturer_flagged_rows(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """review 3：存量批次的一级快照里留着带「授课人」标记的行（早于「授课人不进名单」口径），
+        一级写台账时授课人不写成学员，只写真实学员。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        lecturer = await _add_profile(db_session, name=f"讲师{_rand()}", department=d_train)
+        member = await _add_profile(db_session, name=f"员一{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=member.name)
+        subject = f"2026年度厂级培训{_rand()}"
+        _, item = await _add_plan_item(
+            db_session, content_and_textbook=subject, training_method="面授"
+        )
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": subject, "initiator_department": d_init,
+            "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+        })
+        assert res.status_code in (200, 201), res.text
+        batch_id = res.json()["data"]["id"]
+        # 模拟存量快照：直接把授课人行补进 level1_roster（带「授课人」标记）
+        batch = await db_session.get(FactoryTrainingBatch, uuid.UUID(batch_id))
+        roster = list(batch.level1_roster or [])
+        roster.append({
+            "employee_number": lecturer.employee_number,
+            "name": lecturer.name,
+            "department": d_train,
+            "roles": ["授课人"],
+            "position": "讲师",
+        })
+        batch.level1_roster = roster
+        await db_session.commit()
+
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res2.status_code == 200, res2.text
+        written = res2.json()["data"]["written"]
+        # 名单里有授课人+学员，写入数 = 快照里非授课人行数
+        trainee_rows = [r for r in roster if "授课人" not in (r.get("roles") or [])]
+        assert written == len(trainee_rows)
+
+        lecturer_ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == lecturer.employee_number,
+            )
+        )).scalars().all()
+        assert lecturer_ledgers == []  # 授课人不写台账
+        member_ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == member.employee_number,
+            )
+        )).scalars().all()
+        assert len(member_ledgers) == 1 and member_ledgers[0].source_type == "factory_l1"
+
+    async def test_write_level1_ledgers_requires_level1_date(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """没填一级培训日期时一级写台账被 422 拦截。"""
+        d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+        trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
+        await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+        res = await client.post("/api/v1/hr/factory-training/batches", json={
+            "year": 2026, "subject": f"年度培训{_rand()}", "initiator_department": d_init,
+        })
+        batch_id = res.json()["data"]["id"]
+        res2 = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/write-level1-ledger")
+        assert res2.status_code == 422
+
+
 # ─── 批次关联年度计划明细 ───
 
 
@@ -2507,5 +2795,176 @@ class TestDeptSessionSync:
             json={"department": _unique_dept("未参与"), "sessions": [
                 {"training_date": "2026-12-20"},
             ]},
+        )
+        assert res.status_code == 422, res.text
+
+
+# ─── 满分设置（12-16 用户：问答记录表上选中的人恒满分、算进优秀人数、不参与随机） ───
+
+
+async def _full_score_batch(
+    db_session: AsyncSession, client: AsyncClient,
+) -> tuple[str, TrainingRosterProfile, str, str]:
+    """搭一场问答考核的批次：训师进一级名单、10 题 × 10 分（满分 100，优秀线 90、合格线 80）。
+
+    题目分值细，随机出来的优秀是 90、合格是 80，只有满分设置选中的人才是 100——断言能分清。
+    返回 (batch_id, 训师, 主题, 训师部门)。
+    """
+    d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
+    trainer = await _add_profile(db_session, name=f"满分训师{_rand()}", department=d_train)
+    await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
+    subject = f"满分设置厂级培训{_rand()}"
+    _, item = await _add_plan_item(
+        db_session, content_and_textbook=subject, training_method="面授", assessment_method="问答"
+    )
+    res = await client.post("/api/v1/hr/factory-training/batches", json={
+        "year": 2026, "subject": subject, "initiator_department": d_init,
+        "plan_item_id": str(item.id), "level1_date": "2026-12-01",
+    })
+    assert res.status_code in (200, 201), res.text
+    batch_id = res.json()["data"]["id"]
+    res2 = await client.put(
+        f"/api/v1/hr/factory-training/batches/{batch_id}/questions",
+        json={"questions": [
+            {"type": "问答", "question": f"满分考点{i}", "answer": "答案", "score": 10}
+            for i in range(1, 11)
+        ]},
+    )
+    assert res2.status_code == 200, res2.text
+    return batch_id, trainer, subject, d_train
+
+
+def _qa_record_rows(zip_bytes: bytes) -> dict[str, tuple[str, str]]:
+    """从材料包的问答实操记录表里取「姓名 → (得分情况, 总分)」（合并格子压掉连续重复后是 4 列）。"""
+    from docx import Document
+
+    with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
+        doc = Document(BytesIO(zf.read("问答实操记录表.docx")))
+    rows: dict[str, tuple[str, str]] = {}
+    for row in doc.tables[0].rows:
+        cells = [c.text for c in row.cells]
+        parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+        if len(parts) == 4 and parts[0].strip() and parts[3].strip().isdigit():
+            rows[parts[0].strip()] = (parts[1].strip(), parts[3].strip())
+    return rows
+
+
+class TestFullScoreSetting:
+    """问答实操记录表的「满分设置」：选中的人恒满分、算进优秀人数、不参与随机。
+
+    名单存在批次（一级）/ 部门场次（二级）上，生成材料出记录表与写台账读同一份设置；
+    改了名单之后，下一次出记录表 / 写台账按新名单重新定稿。
+    """
+
+    _BASE = "/api/v1/hr/factory-training/batches"
+
+    async def _level1_rows(self, client: AsyncClient, batch_id: str) -> dict[str, tuple[str, str]]:
+        res = await client.post(f"{self._BASE}/{batch_id}/level1-materials")
+        assert res.status_code == 200, res.text
+        return _qa_record_rows(res.content)
+
+    async def test_level1_full_score_people_are_full_on_paper_and_in_ledger(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """一级：保存满分名单后出一级材料，选中的人在问答记录表上恒满分「全对」，重导不变；
+        写台账带出的考核成绩就是这个满分。
+
+        不在一级名单里的人保存时被丢弃，响应里只剩名单上的人。
+        """
+        batch_id, trainer, subject, _ = await _full_score_batch(db_session, client)
+        res = await client.put(
+            f"{self._BASE}/{batch_id}/level1-full-scores",
+            json={"names": [trainer.name, "查无此人"]},
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["level1_full_score_names"] == [trainer.name]
+
+        first = await self._level1_rows(client, batch_id)
+        assert first[trainer.name] == ("全对，所有题目回答正确", "100")
+        assert (await self._level1_rows(client, batch_id))[trainer.name] == first[trainer.name]
+
+        write = await client.post(f"{self._BASE}/{batch_id}/write-level1-ledger")
+        assert write.status_code == 200, write.text
+        ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == trainer.employee_number,
+            )
+        )).scalars().all()
+        assert len(ledgers) == 1 and ledgers[0].assessment_result == "100"
+
+    async def test_level1_clearing_full_score_list_refinalizes(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """一级：把满分名单清空后再出材料，原来恒满分的人回到随机（不再满分），纸面与写台账都是新的一份。"""
+        batch_id, trainer, subject, _ = await _full_score_batch(db_session, client)
+        set_res = await client.put(
+            f"{self._BASE}/{batch_id}/level1-full-scores", json={"names": [trainer.name]},
+        )
+        assert set_res.status_code == 200, set_res.text
+        assert (await self._level1_rows(client, batch_id))[trainer.name][1] == "100"
+
+        clear = await client.put(f"{self._BASE}/{batch_id}/level1-full-scores", json={"names": []})
+        assert clear.status_code == 200, clear.text
+        assert clear.json()["data"]["level1_full_score_names"] == []
+        after = (await self._level1_rows(client, batch_id))[trainer.name][1]
+        # 满分 100 只有满分设置能给；随机出来的是优秀 90 或合格 80
+        assert after in ("90", "80"), after
+        write = await client.post(f"{self._BASE}/{batch_id}/write-level1-ledger")
+        assert write.status_code == 200, write.text
+        ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == trainer.employee_number,
+            )
+        )).scalars().all()
+        assert len(ledgers) == 1 and ledgers[0].assessment_result == after
+
+    async def test_record_full_score_setting_applies_to_level2_paper_and_ledger(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """二级：满分名单按场次存，只认这场参训名单里的人；这个部门的二级材料里选中的人恒满分，
+        二级写台账带出满分。"""
+        batch_id, trainer, subject, d_train = await _full_score_batch(db_session, client)
+        member = await _add_profile(db_session, name=f"满分员{_rand()}", department=d_train)
+        record_id = (await _batch_record(client, batch_id, d_train))["id"]
+        register = await client.put(
+            f"{self._BASE}/{batch_id}/records/{record_id}",
+            json={
+                "training_date": "2026-12-10",
+                "trainees": [{"employee_number": member.employee_number, "name": member.name}],
+            },
+        )
+        assert register.status_code == 200, register.text
+        res = await client.put(
+            f"{self._BASE}/{batch_id}/records/{record_id}/full-scores",
+            # 训师参加的是一级、不是这场二级的学员：不在参训名单里，丢弃
+            json={"names": [member.name, trainer.name]},
+        )
+        assert res.status_code == 200, res.text
+        record = next(r for r in res.json()["data"]["records"] if r["id"] == record_id)
+        assert record["full_score_names"] == [member.name]
+
+        export = await client.post(f"{self._BASE}/{batch_id}/records/{record_id}/materials")
+        assert export.status_code == 200, export.text
+        assert _qa_record_rows(export.content)[member.name] == ("全对，所有题目回答正确", "100")
+
+        write = await client.post(f"{self._BASE}/{batch_id}/records/{record_id}/write-ledger")
+        assert write.status_code == 200, write.text
+        ledgers = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.training_subject == subject,
+                TrainingLedger.employee_number == member.employee_number,
+            )
+        )).scalars().all()
+        assert len(ledgers) == 1 and ledgers[0].assessment_result == "100"
+
+    async def test_full_score_names_must_be_a_list(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """满分名单必须是姓名列表：传字符串整个请求 422，不会把一个字符串当成一个姓名存进去。"""
+        batch_id, _trainer, _subject, _ = await _full_score_batch(db_session, client)
+        res = await client.put(
+            f"{self._BASE}/{batch_id}/level1-full-scores", json={"names": "张三"},
         )
         assert res.status_code == 422, res.text

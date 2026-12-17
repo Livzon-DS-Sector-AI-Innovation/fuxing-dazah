@@ -101,7 +101,7 @@ const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; lab
     title: '岗位信息',
     fields: [
       { name: 'position', label: '职位', type: 'position' },
-      { name: 'duty', label: '职务' },
+      // 「职务」已下线（列、列头筛选、编辑弹窗都不出）：排序认组长 / 班长仍读 duty，数据照常留着
       { name: 'job_category', label: '岗位类别', type: 'options' },
       { name: 'concurrent_departments', label: '兼任部门' },
       { name: 'variety', label: '品种', type: 'variety' },
@@ -373,8 +373,10 @@ export default function TrainingRosterClient() {
     const labelOf = new Map<string, string>(
       EDIT_GROUPS.flatMap((g) => g.fields.map((f) => [String(f.name), f.label] as [string, string])),
     )
-    // 级别不外显，但报表用职级由它计算
+    // 级别不外显，但报表用职级由它计算；职务不在编辑弹窗里（列也已隐藏），但仍可设为跟随档案——
+    // 页头的跟随字段清单要叫得出它的中文名
     labelOf.set('level', '级别（报表用职级）')
+    labelOf.set('duty', '职务')
     return followFields.map((attr) => labelOf.get(attr)).filter((label): label is string => !!label)
   }, [followFields])
 
@@ -561,8 +563,8 @@ export default function TrainingRosterClient() {
       { title: '实际部门', dataIndex: 'actual_department', key: 'actual_department', width: 130 },
       { title: '班组', dataIndex: 'team', key: 'team', width: 90 },
       { title: '职位', dataIndex: 'position', key: 'position', width: 110 },
-      // 「职务」列已隐藏：接口和编辑弹窗仍带 duty，后面确认不要了再连数据一起删
-      // （列头筛选同步隐藏，见 rosterColumnFilters.tsx）
+      // 「职务」列已隐藏：接口仍带 duty，编辑弹窗也已下线这个字段（见 EDIT_GROUPS）；
+      // 排序认组长 / 班长仍读它，数据别删（列头筛选同步隐藏，见 rosterColumnFilters.tsx）
       {
         title: '报表用职级', dataIndex: 'report_level', key: 'report_level', width: 120,
         render: (v: string | null | undefined) => v || '其他人员',
@@ -670,8 +672,8 @@ export default function TrainingRosterClient() {
         title={scopedDepartments ? `独立维护的脱敏名册（当前可见部门：${scopedDepartments.join('、')}）` : '独立维护的脱敏名册'}
         description={<>
           {followedLabels.length
-          ? `人员随员工档案自动增减（总表只管进出）；「${followedLabels.join('、')}」随员工档案自动同步，名单上不可手动修改（个别人员可在「跟随设置」里设例外）；其余字段由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护；名单先按部门顺序，部门内按职位由高到低排，同一个小组（岗位类别）的人排在一起、组长 / 班长在前；标成非在岗的人不出在「员工花名册」和受训名单里，人数记到培训效果评估表的「缺席原因」栏。`
-          : '独立维护的脱敏名册：人员随员工档案自动增减（总表只管进出）；名单上的信息由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同、级别等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护；名单先按部门顺序，部门内按职位由高到低排，同一个小组（岗位类别）的人排在一起、组长 / 班长在前；标成非在岗的人不出在「员工花名册」和受训名单里，人数记到培训效果评估表的「缺席原因」栏。'}
+          ? `人员随员工档案自动增减（总表只管进出）；「${followedLabels.join('、')}」随员工档案自动同步，名单上不可手动修改（个别人员可在「跟随设置」里设例外）；其余字段由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护；名单先按部门顺序，部门内按职位由高到低排，同一个小组（岗位类别）的人排在一起、组长 / 班长在前；标成非在岗的人仍出在「员工花名册」上（「备注」列写的就是员工状态），不出在培训通知、签到表的受训名单里，人数记到培训效果评估表的「缺席原因」栏。`
+          : '独立维护的脱敏名册：人员随员工档案自动增减（总表只管进出）；名单上的信息由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同、级别等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护；名单先按部门顺序，部门内按职位由高到低排，同一个小组（岗位类别）的人排在一起、组长 / 班长在前；标成非在岗的人仍出在「员工花名册」上（「备注」列写的就是员工状态），不出在培训通知、签到表的受训名单里，人数记到培训效果评估表的「缺席原因」栏。'}
           {/* 姓名、实际部门恒跟随员工档案（2026-12-10）：对谁都不可改，这里说明一句 */}
           {'「姓名」「实际部门」跟随员工档案自动同步，名单上不可修改；要修改请到员工档案维护。'}
           {/* 数据范围受限的培训管理员：只影响能改谁，这里说明一句 */}

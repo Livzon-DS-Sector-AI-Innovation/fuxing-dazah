@@ -1,8 +1,9 @@
 """受训人员口径：培训材料取人、病假/产假/事假人数读培训人员名单的「员工状态」。
 
-业务背景（2026-12-11 用户口径）：非在岗的人（病假/产假/事假等）自动排除在花名册（受训名单）之外，
-人数关联写入培训效果评估表的「缺席原因」栏。此前这些统计读「人员状态」里的病假/产假——
-那一列恒跟随员工档案、名单上改不了，同步启用后没有入口能标，统计一直是 0。
+业务背景（2026-12-11 用户口径）：非在岗的人（病假/产假/事假等）自动排除在培训材料（通知/签到表/
+SOP/厂级名单）的受训名单之外，人数关联写入培训效果评估表的「缺席原因」栏；「员工花名册」不走
+这套口径——只剔除离职，非在岗的照常在册（见 test_roster_work_status_export）。此前这些统计读
+「人员状态」里的病假/产假——那一列恒跟随员工档案、名单上改不了，同步启用后没有入口能标，统计一直是 0。
 共享开发库有真实名单，用例自己造的部门名、姓名都带随机串，断言只围绕自己造的数据。
 """
 
@@ -334,3 +335,66 @@ class TestDocumentsFollowWorkStatus:
         assert _stat(res.content, "病假") == "0"
         assert _stat(res.content, "产假") == "0"
         assert _stat(res.content, "事假") == "0"
+
+    async def test_admin_evaluation_counts_probationers_as_expected(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """测试目标：试用期的人也是在岗人员，算进台账管理端评估表的「应到人数」——算不算应到
+        只看员工状态，与人员状态是在职还是试用期无关（2026-12-16 用户口径）；请假的试用期的人
+        同样不占应到、记进「缺席原因」栏。以前只数人员状态「在职」的，应到会少算成 1。"""
+        dept = f"试用期应到部{_rand()}"
+        tag = _rand()
+        await _add_person(db_session, name=f"在职在岗{tag}", department=dept)
+        await _add_person(db_session, name=f"试用期在岗甲{tag}", department=dept, status="试用期")
+        await _add_person(db_session, name=f"试用期在岗乙{tag}", department=dept, status="试用期")
+        await _add_person(db_session, name=f"试用期病假{tag}", department=dept, status="试用期", work_status="病假")
+
+        res = await client.post("/api/v1/hr/training-evaluations/export-admin", data={
+            "department": dept, "training_subject": f"试用期口径{tag}", "training_date": "2026-12-16",
+        })
+        assert res.status_code == 200, res.text
+
+        assert _stat(res.content, "应到人数") == "3"
+        assert _stat(res.content, "病假") == "1"
+        assert _stat(res.content, "产假") == "0"
+
+    async def test_qa_evaluation_counts_probationers_and_keeps_leave_out_of_expected(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """测试目标：考核场次导出的培训效果评估表，应到人数同样只看员工状态——在岗的试用期的人
+        算进去并照常记实到，请假的不占应到、人数写进「缺席原因」栏。以前这一份只数人员状态
+        「在职」的人：试用期被漏掉，请假的反而算进应到，病假 / 产假也不写。"""
+        dept = f"考核评估部{_rand()}"
+        tag = _rand()
+        on_duty = await _add_person(db_session, name=f"考核在岗{tag}", department=dept)
+        probationer = await _add_person(db_session, name=f"考核试用期{tag}", department=dept, status="试用期")
+        await _add_person(db_session, name=f"考核病假{tag}", department=dept, work_status="病假")
+        await _add_person(db_session, name=f"考核产假{tag}", department=dept, work_status="产假")
+
+        created = await client.post("/api/v1/hr/qa-assessments", json={
+            "subject": f"考核口径{tag}", "department": dept, "training_date": "2026-12-16",
+            "training_method": "问答",
+            "questions": [{"file_no": "SOP-1", "question": "考点", "answer": "是", "score": 10}],
+            "question_count": 1,
+            "trainee_names": [on_duty.name, probationer.name],
+        })
+        assert created.status_code == 201, created.text[:200]
+        aid = created.json()["data"]["id"]
+        # 两个在岗的人都参加考核（含试用期的），实到 2 人
+        saved = await client.put(f"/api/v1/hr/qa-assessments/{aid}/scores", json={
+            "assessed_date": "2026-12-16",
+            "scores": [
+                {"employee_name": on_duty.name, "wrong_questions": []},
+                {"employee_name": probationer.name, "wrong_questions": []},
+            ],
+        })
+        assert saved.status_code == 200, saved.text[:200]
+
+        evaluation = await client.get(f"/api/v1/hr/qa-assessments/{aid}/export-evaluation")
+        assert evaluation.status_code == 200, evaluation.text[:200]
+
+        # 以前：应到 = 人员状态「在职」的 3 人（含两个请假的、不含试用期的），实到却只有 1 人能对上
+        assert _stat(evaluation.content, "应到人数") == "2"
+        assert _stat(evaluation.content, "实到人数") == "2"
+        assert _stat(evaluation.content, "病假") == "1"
+        assert _stat(evaluation.content, "产假") == "1"

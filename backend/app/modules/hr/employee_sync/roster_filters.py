@@ -110,11 +110,13 @@ def _qualification_items(value: Any) -> list[str]:
 async def roster_filter_options(
     session: AsyncSession, *, scoped_departments: set[str] | None = None,
     visible_employee_numbers: frozenset[str] | None = None,
+    named_employee_numbers: frozenset[str] = frozenset(),
 ) -> dict[str, list[str]]:
     """各可筛选列的选项 = 这一列在名单上出现过的取值（去空）。
 
     scoped_departments 非空时与名单列表同口径（体现部门或实际部门在授权范围内的行）；
-    visible_employee_numbers 非空时再按品种限定收窄（与名单列表同口径）。
+    visible_employee_numbers 非空时再按品种限定收窄（与名单列表同口径）；
+    named_employee_numbers 是授权里「指定人员」，不受部门范围限制（同名单列表）。
     只按数据范围收敛、不随其它筛选条件变：下拉里看得到全貌，换着筛不用等选项重取。
     返回 {字段名: [取值]}，日期列没有选项（不在此列）。
     """
@@ -123,10 +125,15 @@ async def roster_filter_options(
         *columns, TrainingRosterProfile.level, TrainingRosterProfile.qualifications,
     ).where(TrainingRosterProfile.is_deleted.is_(False))
     if scoped_departments is not None:
-        stmt = stmt.where(or_(
+        scope_conds: list[ColumnElement[bool]] = [
             TrainingRosterProfile.department.in_(scoped_departments),
             TrainingRosterProfile.actual_department.in_(scoped_departments),
-        ))
+        ]
+        if named_employee_numbers:
+            scope_conds.append(
+                TrainingRosterProfile.employee_number.in_(named_employee_numbers)
+            )
+        stmt = stmt.where(or_(*scope_conds))
     if visible_employee_numbers is not None:
         stmt = stmt.where(roster_visible_condition(visible_employee_numbers))
     rows = (await session.execute(stmt)).all()

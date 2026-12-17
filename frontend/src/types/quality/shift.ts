@@ -43,6 +43,13 @@ export interface PersonnelItem {
   department: string | null
 }
 
+/** 班组成员的可选人员（质量控制部）；department 是通讯录同步的最新部门，不是建号时的旧值 */
+export interface ShiftMemberCandidate {
+  id: string
+  name: string
+  department: string | null
+}
+
 export interface ShiftTeamItem {
   id: string
   name: string

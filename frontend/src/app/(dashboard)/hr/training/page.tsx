@@ -86,7 +86,7 @@ const zones = [
       {
         key: 'question-bank',
         title: '题库',
-        desc: '各岗位共享题库，按部门/岗位筛选题目',
+        desc: '题库主题关联厂级 / 年度培训计划，培训时自动带出',
         icon: <DatabaseOutlined className="text-2xl text-[var(--color-primary)]" />,
         path: '/hr/training/question-bank',
       },
