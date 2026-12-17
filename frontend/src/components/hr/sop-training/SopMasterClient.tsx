@@ -101,7 +101,6 @@ export default function SopMasterClient() {
   const { message, modal } = App.useApp()
   const canManage = useHasPermission('hr:training:manage')
   const canGenerateDoc = useHasPermission('hr:training:document')
-  const canUseAiExam = useHasPermission('hr:training:exam')
 
   const [years, setYears] = useState<string[]>([])
   const [year, setYear] = useState(() => String(new Date().getFullYear()))
@@ -575,21 +574,6 @@ export default function SopMasterClient() {
               >
                 转培训
               </Button>
-            )}
-            {canUseAiExam && effectiveAssessment(r) === '问答' && (
-              <Tooltip title="AI 问答出题：上传培训文档生成题目，勾选后按 SOP 编号沉淀题库">
-                <Button
-                  type="text"
-                  size="small"
-                  onClick={() => {
-                    setQaTarget(r)
-                    setQaSeq((s) => s + 1)
-                    setQaOpen(true)
-                  }}
-                >
-                  AI出题
-                </Button>
-              </Tooltip>
             )}
             {canGenerateDoc && (
               <Button

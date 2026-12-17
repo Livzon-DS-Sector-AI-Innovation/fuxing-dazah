@@ -10,6 +10,8 @@ import type { ColumnsType } from 'antd/es/table'
 import type { UploadFile } from 'antd/es/upload/interface'
 import { RobotOutlined, UploadOutlined } from '@ant-design/icons'
 import { fetchQuestionBankCounts, syncQaToBank } from '@/actions/hr'
+import QuestionBankTopicSelect from '@/components/hr/QuestionBankTopicSelect'
+import type { QuestionBankTopicValue } from '@/types/hr'
 import { generateQaQuestions } from '@/lib/api/hr'
 
 interface SopQaFileOption {
@@ -40,7 +42,9 @@ const { Text } = Typography
 export default function SopQaGenerateModal({ open, files, onClose, onSynced }: SopQaGenerateModalProps) {
   const { message } = App.useApp()
   const [fileList, setFileList] = useState<UploadFile[]>([])
-  const [subject, setSubject] = useState('')
+  // 考核主题关联已有主题（12-17 优化）：厂级培训 / 年度计划 / SOP培训的主题可选，也可手输
+  const [topic, setTopic] = useState<QuestionBankTopicValue>({ plan_item_id: null, subject: '', file_no: null })
+  const subject = topic.subject.trim()
   const [count, setCount] = useState(4)
   const [generating, setGenerating] = useState(false)
   const [questions, setQuestions] = useState<QaRow[]>([])
@@ -115,6 +119,7 @@ export default function SopQaGenerateModal({ open, files, onClose, onSynced }: S
       const res = await syncQaToBank({
         file_no: targetNo,
         subject: subject || files[0]?.file_name || targetNo,
+        plan_item_id: topic.plan_item_id || null,
         questions: chosen.map((q) => ({ question: q.question.trim(), answer: q.answer, score: q.score })),
       })
       const inserted = res.data?.inserted ?? 0
@@ -202,12 +207,13 @@ export default function SopQaGenerateModal({ open, files, onClose, onSynced }: S
           >
             <Button icon={<UploadOutlined />}>上传该 SOP 的培训文档</Button>
           </Upload>
-          <Input
-            placeholder="考核主题（可留空，默认取文件名）"
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            style={{ width: 240 }}
-          />
+          <div style={{ width: 320 }}>
+            <QuestionBankTopicSelect
+              value={topic}
+              onChange={setTopic}
+              placeholder="考核主题：选已有主题（厂级/年度计划/SOP培训）或手输"
+            />
+          </div>
           <Text type="secondary">题数：</Text>
           <InputNumber min={1} max={10} value={count} onChange={(v) => setCount(v ?? 4)} />
           <Button type="primary" icon={<RobotOutlined />} loading={generating} onClick={() => { void handleGenerate() }}>
