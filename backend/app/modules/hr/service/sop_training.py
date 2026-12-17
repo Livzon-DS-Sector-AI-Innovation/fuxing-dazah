@@ -1098,10 +1098,11 @@ async def _on_duty_trainees(
     ]
 
 
-async def write_ledgers_for_entry(
-    session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, training_date: date,
+async def _write_entry_ledger_rows(
+    session: AsyncSession, hr_scope: HrAccessContext,
+    e: SopTrainingEntry, rec: SopTrainingRecord, training_date: date,
 ) -> dict[str, int]:
-    """二级表条目写入培训台账（一人一条、来源=SOP培训），同工号+同日期+同主题查重跳过。
+    """单条目台账行写入的核心（不提交）：单条写台账与登记表一键写台账共用。
 
     参训人员口径与生成纸面一致：条目配了分类人员（personnel）用之；没配则按培训名单该条目部门
     （体现部门）的在册参训人员兜底——与生成材料的取人口径一致（training_attendees）。
@@ -1110,13 +1111,6 @@ async def write_ledgers_for_entry(
     不回改成绩——所以先查重再定稿：全部已存在时定稿块原样保留，不出「纸面换了成绩、台账还是旧的」。
     题目认纸面的：并进多条合并出过纸的条目，块里是各登记记录题目的并集，盖住本条目的题目就照纸带出。
     """
-    e = await session.get(SopTrainingEntry, entry_id)
-    if not e or e.is_deleted:
-        raise HTTPException(404, "记录不存在")
-    _ensure_entry_in_scope(hr_scope, e)
-    rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
-    if rec is None:
-        raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
     trainees = [p for p in _json_loads(e.personnel) if isinstance(p, dict)]
     if not trainees:
         # 这条授权（这个部门）里指定的人员算这个部门的成员，兜底名单一并带上
@@ -1173,8 +1167,58 @@ async def write_ledgers_for_entry(
             created_by=hr_scope.user.id,
         ))
     e.ledgers_written_at = datetime.now(UTC)
-    await session.commit()
+    await session.flush()
     return {"written": len(new_trainees), "skipped": sum(1 for n in numbers if n) - len(new_trainees)}
+
+
+async def write_ledgers_for_entry(
+    session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, training_date: date,
+) -> dict[str, int]:
+    """二级表条目写入培训台账（一人一条、来源=SOP培训），同工号+同日期+同主题查重跳过。"""
+    e = await session.get(SopTrainingEntry, entry_id)
+    if not e or e.is_deleted:
+        raise HTTPException(404, "记录不存在")
+    _ensure_entry_in_scope(hr_scope, e)
+    rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
+    if rec is None:
+        raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
+    result = await _write_entry_ledger_rows(session, hr_scope, e, rec, training_date)
+    await session.commit()
+    return result
+
+
+async def write_record_ledgers(
+    session: AsyncSession, hr_scope: HrAccessContext, record_id: UUID, training_date: date,
+) -> dict[str, Any]:
+    """登记表一键写台账（12-17 用户）：把登记记录下全部条目的台账行一次写完。
+
+    每条条目走与单条写台账同一套口径（分类人员/部门名单兜底、非在岗不写、同工号+同日期+同主题
+    查重、问答成绩与纸面一致）；已经写过的行查重跳过，不会重复写。返回汇总计数。"""
+    record = (await session.execute(
+        select(SopTrainingRecord).where(
+            SopTrainingRecord.id == record_id,
+            SopTrainingRecord.is_deleted == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+    if record is None:
+        raise HTTPException(404, "登记记录不存在")
+    departments = _json_loads(record.involved_departments) or []
+    _ensure_departments_in_scope(hr_scope, departments)
+    entries = list((await session.execute(
+        select(SopTrainingEntry).where(
+            SopTrainingEntry.is_deleted == False,  # noqa: E712
+            SopTrainingEntry.record_id == str(record_id),
+        )
+    )).scalars().all())
+    if not entries:
+        raise HTTPException(422, "该登记记录还没有二级表条目：请先在「SOP培训二级表」安排场次")
+    written = skipped = 0
+    for e in entries:
+        result = await _write_entry_ledger_rows(session, hr_scope, e, record, training_date)
+        written += result["written"]
+        skipped += result["skipped"]
+    await session.commit()
+    return {"written": written, "skipped": skipped, "entries": len(entries)}
 
 
 async def _mark_generated(session: AsyncSession, e: SopTrainingEntry, operator: str) -> None:

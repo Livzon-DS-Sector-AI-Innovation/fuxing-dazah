@@ -659,6 +659,26 @@ export async function syncSopEntrySessions(
   } as WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number }>
 }
 
+/** 登记表一键写台账（12-17 用户）：把登记记录下全部条目的台账行一次写完（查重跳过） */
+export async function writeSopRecordLedgers(
+  recordId: string,
+  trainingDate: string,
+): Promise<WriteResult<{ written: number; skipped: number; entries: number }>> {
+  const result = await writeOp('写入培训台账失败', () =>
+    fetchHrApi<{
+      code: number
+      message: string
+      data: { written: number; skipped: number; entries: number }
+    }>(`/hr/sop-training-records/${encodeURIComponent(recordId)}/write-ledgers`, {
+      method: 'POST',
+      body: JSON.stringify({ training_date: trainingDate }),
+      errorMessage: '写入培训台账失败',
+    }),
+  )
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return result
+}
+
 /** 条目考核题目（12-17 选题赋分）：null=恢复按登记记录编号自动带出；列表=存这套（空=明确清空） */
 export async function setSopEntryQuestions(
   entryId: string,

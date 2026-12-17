@@ -539,6 +539,74 @@ class TestTrainerUploadLevel1Normalization:
         }
 
 
+class TestRecordWriteLedgers:
+    """登记表一键写台账（12-17 用户）：全部条目一次写完，查重跳过，成绩口径与单条一致。"""
+
+    @pytest.mark.asyncio
+    async def test_record_write_ledgers_writes_all_entries_and_dedups(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """两条目一次写完：各按自己的人员写、来源=SOP培训；再点一次全部跳过。"""
+        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
+
+        dept_a, dept_b = f"整表甲部{_rand()}", f"整表乙部{_rand()}"
+        rec, default_a = await TestSopEntrySessions()._record_with_default_entry(db_session, dept_a)
+        e_b = SopTrainingEntry(record_id=str(rec.id), department=dept_b)
+        db_session.add(e_b)
+        # 两条目都没配分类人员：按各部门的培训名单在册参训人员兜底
+        people = []
+        for dept, prefix in ((dept_a, "整表员A"), (dept_b, "整表员B")):
+            for i in range(2):
+                no = f"RW{uuid4().hex[:6]}"
+                people.append((no, f"{prefix}{i}"))
+                db_session.add(TrainingRosterProfile(
+                    employee_number=no, name=f"{prefix}{i}", department=dept,
+                    position="操作工", status="在职", work_status="在岗",
+                ))
+        await db_session.flush()
+
+        res = await client.post(
+            f"/api/v1/hr/sop-training-records/{rec.id}/write-ledgers",
+            json={"training_date": "2026-12-17"},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        assert data["entries"] == 2 and data["written"] == 4 and data["skipped"] == 0
+
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(TrainingLedger.source_type == "sop_training")
+        )).scalars().all()
+        sop_rows = [r for r in rows if r.training_date.isoformat() == "2026-12-17"]
+        assert {r.employee_number for r in sop_rows} == {no for no, _ in people}
+        assert all(r.source_id in {str(default_a.id), str(e_b.id)} for r in sop_rows)
+
+        again = await client.post(
+            f"/api/v1/hr/sop-training-records/{rec.id}/write-ledgers",
+            json={"training_date": "2026-12-17"},
+        )
+        assert again.status_code == 200, again.text
+        assert again.json()["data"]["written"] == 0
+        assert again.json()["data"]["skipped"] == 4
+
+    @pytest.mark.asyncio
+    async def test_record_write_ledgers_rejects_without_entries(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """没有二级表条目的登记：一键写台账 422 提示先安排场次。"""
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"无条目{uuid4().hex[:8]}",
+            involved_departments=json.dumps([f"无条目部{_rand()}"]), status="已提交",
+            initiator_department="QA",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        res = await client.post(
+            f"/api/v1/hr/sop-training-records/{rec.id}/write-ledgers",
+            json={"training_date": "2026-12-17"},
+        )
+        assert res.status_code == 422, res.text
+
+
 class TestSopEntrySessions:
     """SOP 二级表同部门多场（分批次培训）：加一场、场次名唯一、删除仅限待生成、
     编辑登记不清掉涉及部门下的手动场次、导出清单带场次列。"""
@@ -1313,7 +1381,9 @@ class TestSopQaScoreFinalization:
         # 签到表：开发库里有真实自定义模板版本（无 {培训目的} 标记）时 DB 版本优先，
         # 目的不会渲染——这是自定义模板的口径（「导出模板」页恢复默认/自行加标记后才会出现），
         # 这里按模板实际有没有标记断言，避免依赖共享库的自定义版本
-        from app.modules.hr.service.training_template_store import load_training_template_bytes
+        from app.modules.hr.service.training_template_store import (
+            load_training_template_bytes,
+        )
         signin_tpl, _ = await load_training_template_bytes(db_session, "training_signin_sheet")
         if "培训目的".encode() in signin_tpl:
             assert rec.training_purpose in _texts(signin), "签到表模板带标记时应写入培训目的"

@@ -179,6 +179,26 @@ async def list_sop_entries(
     )
 
 
+@router.post("/sop-training-records/{record_id}/write-ledgers", summary="登记表一键写台账（全部条目的台账行一次写完）")
+async def write_record_ledgers(
+    record_id: UUID,
+    payload: dict[str, Any],
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """登记表一键写台账：与各条目单独写台账同口径（查重跳过、问答成绩与纸面一致）。"""
+    raw = payload.get("training_date")
+    try:
+        training_date = date.fromisoformat(str(raw)) if raw else date.today()
+    except ValueError:
+        raise HTTPException(400, "培训日期格式应为 YYYY-MM-DD")
+    data = await svc.write_record_ledgers(session, hr_scope, record_id, training_date)
+    return success_response(
+        data=data,
+        message=f"已写入 {data['written']} 条、跳过 {data['skipped']} 条（{data['entries']} 个场次条目）",
+    )
+
+
 @router.put("/sop-training-records/{record_id}/entry-sessions", summary="分场次安排：一个部门的场次按「日期+标签」整批保存")
 async def sync_sop_entry_sessions(
     record_id: UUID,

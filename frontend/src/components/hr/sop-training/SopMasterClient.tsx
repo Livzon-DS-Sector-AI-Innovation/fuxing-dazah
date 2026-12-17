@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import Link from 'next/link'
-import { App, Button, Dropdown, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd'
+import { App, Button, DatePicker, Dropdown, Empty, Input, Modal, Segmented, Select, Space, Table, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -39,6 +39,8 @@ import { useHasPermission } from '@/hooks/hr'
 import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingRecord } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
+import { writeSopRecordLedgers } from '@/actions/hr'
+import dayjs from 'dayjs'
 import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopRecordFormModal from './SopRecordFormModal'
 import SopQaGenerateModal from './SopQaGenerateModal'
@@ -132,6 +134,10 @@ export default function SopMasterClient() {
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
   const [purposeSaving, setPurposeSaving] = useState(false)
+  // 一键写台账弹窗：选培训日期（缺省今天）后把登记下全部条目的台账行一次写完
+  const [ledgerTarget, setLedgerTarget] = useState<SopTrainingRecord | null>(null)
+  const [ledgerDate, setLedgerDate] = useState<dayjs.Dayjs | null>(dayjs())
+  const [ledgerWriting, setLedgerWriting] = useState(false)
 
   // 生成材料弹窗内改完题目快照 / 考核方式 / AI 出题入库后重新预览，题数/满分跟着刷新
   const refreshMaterialsPreview = async () => {
@@ -260,6 +266,31 @@ export default function SopMasterClient() {
     setChangeFilter(null)
     setKeyword('')
     setPage(1)
+  }
+
+  const handleRecordWriteLedgers = async () => {
+    if (!ledgerTarget || !ledgerDate) return
+    setLedgerWriting(true)
+    try {
+      const res = await writeSopRecordLedgers(ledgerTarget.id, ledgerDate.format('YYYY-MM-DD'))
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      const { written, skipped, entries } = res.data
+      message.success(
+        skipped > 0
+          ? `已写入 ${written} 条、跳过 ${skipped} 条（${entries} 个场次条目）`
+          : `已写入 ${written} 条（${entries} 个场次条目）`,
+      )
+      setLedgerTarget(null)
+      setLedgerDate(dayjs())
+      bumpReload()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '写入培训台账失败')
+    } finally {
+      setLedgerWriting(false)
+    }
   }
 
   const openCreate = () => {
@@ -570,6 +601,19 @@ export default function SopMasterClient() {
                 生成材料
               </Button>
             )}
+            {canManage && r.status === '已提交' && (
+              <Button
+                type="text"
+                size="small"
+                loading={ledgerWriting && ledgerTarget?.id === r.id}
+                onClick={() => {
+                  setLedgerTarget(r)
+                  setLedgerDate(dayjs())
+                }}
+              >
+                写台账
+              </Button>
+            )}
             {moreItems.length > 0 && (
               <Dropdown
                 trigger={['click']}
@@ -589,6 +633,36 @@ export default function SopMasterClient() {
       },
     },
   ]
+
+  const ledgerModal = (
+    <Modal
+      key={`record-ledger-${ledgerTarget?.id ?? 'none'}`}
+      open={ledgerTarget !== null}
+      title={ledgerTarget ? `「${ledgerTarget.file_name || ledgerTarget.file_no || ''}」一键写台账` : '写台账'}
+      okText="写入"
+      cancelText="取消"
+      confirmLoading={ledgerWriting}
+      onOk={() => { void handleRecordWriteLedgers() }}
+      onCancel={() => { if (!ledgerWriting) setLedgerTarget(null) }}
+      destroyOnHidden
+    >
+      <div className="space-y-3">
+        <div className="text-[13px] text-[var(--color-steel)]">
+          把这条登记下全部场次条目的台账行一次写完：按各条目的分类人员（没配按部门名单兜底）写进
+          「SOP培训台账」，同工号+同日期+同主题查重跳过，问答成绩与问答实操记录表纸面一致。
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[13px]">培训日期</span>
+          <DatePicker
+            value={ledgerDate}
+            onChange={setLedgerDate}
+            placeholder="选择培训日期"
+            style={{ width: 160 }}
+          />
+        </div>
+      </div>
+    </Modal>
+  )
 
   const emptyText =
     records.length === 0 ? `${year} 年还没有培训文件登记` : '没有符合当前筛选条件的登记'
@@ -767,6 +841,8 @@ export default function SopMasterClient() {
         ) : undefined}
         width={materialsTarget ? 680 : undefined}
       />
+
+      {ledgerModal}
     </div>
   )
 }
