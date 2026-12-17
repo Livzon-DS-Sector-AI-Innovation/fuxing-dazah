@@ -260,8 +260,9 @@ async def _current_department_names(
 
     账号上的 department 只在通讯录同步第一次建号时写入，之后调岗不刷新（sync_members 只在为空时写，
     SSO 登录也不写）；feishu_department_ids 每次同步都刷新。所以拿它的第一个（主部门）去部门表
-    换当前名称，调岗的人按现在的部门算；换不到（部门表里没有这个 ID、老数据没存 ID）回落到
-    账号上的 department。
+    换当前名称，调岗的人按现在的部门算；换不到（部门表里没有这个 ID、老数据没存 ID、部门已删除）
+    回落到账号上的 department。只认当前有效的部门：已删除的部门不能再代表「现在的部门」，
+    否则主部门撤编的账号照样换出旧部门名，按部门圈人的模块会继续把他算进去。
     """
     result: dict[uuid.UUID, str | None] = {}
     primary: dict[uuid.UUID, str] = {}
@@ -274,6 +275,7 @@ async def _current_department_names(
         department_rows = (await db.execute(
             select(Department.feishu_department_id, Department.name).where(
                 Department.feishu_department_id.in_(set(primary.values())),
+                *active_department_filters(),
             )
         )).all()
         names: dict[str, str] = {row[0]: row[1] for row in department_rows}
@@ -380,4 +382,6 @@ __all__ = [
     "get_user_names",
     "list_departments",
     "list_department_briefs",
+    "list_user_departments",
+    "UserDepartmentBrief",
 ]

@@ -91,6 +91,35 @@ async def test_accounts_without_synced_department_ids_fall_back_to_stored_depart
 
 
 @pytest.mark.asyncio
+async def test_deleted_departments_fall_back_to_stored_department(db_session: AsyncSession) -> None:
+    """主部门已删除（飞书侧撤掉 / 平台软删除）的账号换不出它的名字，回落到账号上的 department，不再算质量控制部。
+
+    业务场景：质量控制部撤编，部门表里这一行标了已删除，但成员的 feishu_department_ids 还指着它
+    （部门同步先跑完、成员同步没跟上）。此前照样能换出「质量控制部」这个名字，这些人继续被判成
+    质量控制部、出现在班组成员下拉里；已删除的部门不能再代表「现在的部门」。
+    """
+    feishu_removed_id, soft_deleted_id = f"od-{uuid.uuid4().hex[:12]}", f"od-{uuid.uuid4().hex[:12]}"
+    db_session.add_all([
+        Department(feishu_department_id=feishu_removed_id, name=QC, status_is_deleted=True),
+        Department(feishu_department_id=soft_deleted_id, name=QC, is_deleted=True),
+    ])
+    feishu_removed = _user("部门飞书已删", stored_department=FORMER, current_department_ids=[feishu_removed_id])
+    soft_deleted = _user("部门平台已删", stored_department=FORMER, current_department_ids=[soft_deleted_id])
+    db_session.add_all([feishu_removed, soft_deleted])
+    await db_session.flush()
+    member_ids = [feishu_removed.id, soft_deleted.id]
+
+    departments = await get_user_departments(db_session, member_ids)
+
+    assert departments == {feishu_removed.id: FORMER, soft_deleted.id: FORMER}
+    rule = quality_repository.members_outside_shift_department
+    assert rule(member_ids, departments) == member_ids
+    briefs = {b.id: b.department for b in await list_user_departments(db_session)}
+    assert briefs[feishu_removed.id] == FORMER
+    assert briefs[soft_deleted.id] == FORMER
+
+
+@pytest.mark.asyncio
 async def test_deleted_or_unknown_users_are_not_returned(db_session: AsyncSession) -> None:
     """已删除的账号、查不到的 ID 不出现在结果里（调用方按「部门不明」拦下）。"""
     gone = _user("已删除", stored_department=QC, current_department_ids=None)
