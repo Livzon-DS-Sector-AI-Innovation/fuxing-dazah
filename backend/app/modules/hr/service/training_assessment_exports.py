@@ -10,13 +10,68 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.models import QaScoreBlock
 from app.modules.hr.schemas.training_assessment_exports import QaRecordExportRequest
 from app.modules.hr.service.qa_assessments import _ensure_qa_assessment_access
+from app.modules.hr.service.qa_auto_scores import (
+    ensure_stored_score_rows,
+    score_block_key,
+)
+from app.modules.hr.service.training_attendees import (
+    FACTORY_LEVEL_DEPARTMENT,
+    LeaveCounts,
+    attendee_sql,
+    name_lookup_scope,
+    query_leave_counts,
+)
 from app.modules.hr.service.training_template_store import render_training_document
+
+
+async def _load_score_block(session: AsyncSession, key: str) -> dict[str, Any] | None:
+    """按内容指纹取已定稿的成绩块（没有或已软删返回 None）。"""
+    stored = (await session.execute(
+        select(QaScoreBlock.score_rows).where(
+            QaScoreBlock.block_key == key,
+            QaScoreBlock.is_deleted == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+    return stored if isinstance(stored, dict) else None
+
+
+async def _save_score_block(
+    session: AsyncSession,
+    key: str,
+    block: dict[str, Any],
+    *,
+    training_content: str,
+    training_department: str,
+    operator_id: UUID | None,
+) -> dict[str, Any]:
+    """存新定稿的成绩块并提交，返回最终沿用的块。
+
+    同一指纹并发导出会撞部分唯一索引：撞上的一方沿用先存的那份（先入为准）。
+    add 必须在保存点里面——begin_nested 进入时会先把挂起的对象 flush 出去，
+    在保存点外 flush 撞了唯一索引，整笔事务就废了。
+    """
+    try:
+        async with session.begin_nested():
+            session.add(QaScoreBlock(
+                block_key=key, score_rows=block,
+                training_content=(training_content or "")[:256] or None,
+                training_department=(training_department or "")[:128] or None,
+                created_by=operator_id,
+            ))
+            await session.flush()
+    except IntegrityError:
+        await session.commit()
+        return await _load_score_block(session, key) or block
+    await session.commit()
+    return block
 
 
 async def export_training_qa_record_with_scores(
@@ -156,12 +211,13 @@ async def export_score_report(
         })
         name_to_no: dict[str, str] = {}
         if missing_names:
+            dept_sql, dept_params = name_lookup_scope(hr_scope, body.training_department or None)
             roster_rows = (await session.execute(
                 text("SELECT name, employee_number FROM hr.training_roster_profiles "
                      "WHERE name = ANY(:names) AND is_deleted = false "
-                     "AND (CAST(:dept AS VARCHAR) IS NULL OR department = :dept OR actual_department = :dept) "
+                     + dept_sql +
                      "ORDER BY CASE WHEN status = '在职' THEN 0 ELSE 1 END, employee_number"),
-                {"names": missing_names, "dept": body.training_department or None},
+                {"names": missing_names, **dept_params},
             )).fetchall()
             grouped: dict[str, list[str]] = {}
             for nm, no in roster_rows:
@@ -230,8 +286,13 @@ async def export_training_qa_record(
     questions_json: str,
     trainee_names_json: str,
     trainee_target: str,
+    operator_id: UUID | None = None,
 ) -> BytesIO:
-    """从培训通知页直接导出问答实操记录表（有题目时得分情况自动随机生成，见 qa_auto_scores）。"""
+    """从培训通知页直接导出问答实操记录表（有题目时得分情况随机生成并定稿，见 qa_auto_scores）。
+
+    定稿与厂级同口径（12-15 用户）：通知页直接导出没有可挂的记录，成绩块按
+    「题目 + 名单 + 培训日期」的内容指纹存取——同一场培训重导拿到同一份分数。
+    """
     import json as _json
 
     from app.modules.hr.service.qa_record_generator import generate_qa_record
@@ -239,6 +300,16 @@ async def export_training_qa_record(
     questions = _json.loads(questions_json) if questions_json else []
     trainee_names = _json.loads(trainee_names_json) if trainee_names_json else []
     training_date_val = date.fromisoformat(training_date) if training_date else None
+
+    key = score_block_key(questions, trainee_names, training_date_val)
+    stored = await _load_score_block(session, key)
+    score_rows = ensure_stored_score_rows(stored, questions, trainee_names, training_date_val)
+    if score_rows is not None and stored is None:
+        score_rows = await _save_score_block(
+            session, key, score_rows,
+            training_content=training_content, training_department=training_department,
+            operator_id=operator_id,
+        )
 
     buffer = await render_training_document(
         session, "qa_record",
@@ -250,7 +321,8 @@ async def export_training_qa_record(
             training_department=training_department,
             questions=questions,
             trainee_names=trainee_names,
-            auto_fill_scores=True,
+            scores=(score_rows or {}).get("rows") or None,
+            auto_fill_scores=not score_rows,
             trainee_target=trainee_target or None,
             template_bytes=tb,
         ),
@@ -355,12 +427,23 @@ async def export_qa_evaluation(
     qualified = sum(1 for s in scores if pass_line <= (s[1] or 0) < excellent_line)
     unqualified = sum(1 for s in scores if (s[1] or 0) < pass_line)
 
-    # 应到人数 = 部门总人数
+    # 应到人数 = 部门里能出席的人数：非离职 / 待审批且员工状态在岗——试用期的人也在岗、同样算
+    # （2026-12-16 用户口径：算不算应到只看员工状态，与人员状态是在职还是试用期无关），口径同
+    # 台账管理端评估表、培训通知 / 签到表的名单。请假的（员工状态非在岗）不占应到，人数写进
+    # 「缺席原因」栏。（这条授权里指定的人员算这个部门的成员，一并算上）
+    dept_name = row[1] or ""
+    if dept_name:
+        dept_sql, dept_params = hr_scope.department_member_sql(dept_name, param="d")
+    else:
+        dept_sql, dept_params = "department = :d", {"d": ""}
     dept_count = (await session.execute(
-        text("SELECT count(*) FROM hr.training_roster_profiles WHERE department = :d AND is_deleted = false AND status = '在职'"),
-        {"d": row[1] or ""},
+        text(f"SELECT count(*) FROM hr.training_roster_profiles WHERE {dept_sql} AND is_deleted = false AND {attendee_sql()}"),
+        dept_params,
     )).scalar()
     expected = dept_count if dept_count else None
+    # 厂级场次的应到是一份合成名单（勾选部门全员 + 三角色），不按部门算，请假人数同样留空
+    by_department = bool(dept_name) and dept_name != FACTORY_LEVEL_DEPARTMENT
+    leave = await query_leave_counts(session, dept_name, hr_scope=hr_scope) if by_department else LeaveCounts()
 
     pass_rate = f"{(excellent + qualified) / max(total, 1) * 100:.0f}%" if total > 0 else ""
     participation = f"{total / max(expected or total, 1) * 100:.0f}%" if total > 0 else ""
@@ -383,6 +466,11 @@ async def export_qa_evaluation(
         # 厂级一级培训建场次时存过培训对象全文：照那句写（与通知/签到/记录表同一句）；
         # 没存过的场次不带，仍按原口径写受训人姓名
         trainee_target=(row[8] or "").strip() or None,
+        # 按部门统计时没有请假的人也写 0；厂级 / 没部门的场次留空（同台账管理端评估表）。
+        # 实到人数来自成绩，事假栏只写名单上标了事假的人数
+        sick_leave=leave.sick if by_department else None,
+        maternity_leave=leave.maternity if by_department else None,
+        personal_leave=leave.personal if by_department else None,
     )
     try:
         buffer = await render_training_document(
@@ -436,12 +524,13 @@ async def export_qa_scores(
     missing_names = sorted({s[0] for s in scores if s[0] and not s[1]})
     name_to_no: dict[str, str] = {}
     if missing_names:
+        dept_sql, dept_params = name_lookup_scope(hr_scope, dept or None)
         roster_rows = (await session.execute(
             text("SELECT name, employee_number FROM hr.training_roster_profiles "
                  "WHERE name = ANY(:names) AND is_deleted = false "
-                 "AND (CAST(:dept AS VARCHAR) IS NULL OR department = :dept OR actual_department = :dept) "
+                 + dept_sql +
                  "ORDER BY CASE WHEN status = '在职' THEN 0 ELSE 1 END, employee_number"),
-            {"names": missing_names, "dept": dept or None},
+            {"names": missing_names, **dept_params},
         )).fetchall()
         grouped: dict[str, list[str]] = {}
         for nm, no in roster_rows:

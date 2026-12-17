@@ -1,15 +1,17 @@
 """受训人员口径：培训材料取人、病假 / 产假人数统一读培训人员名单的「员工状态」。
 
 2026-12-11 用户口径：利用名单的「员工状态」，非在岗的人（病假 / 产假 / 事假等）自动排除在
-花名册（受训名单）之外，人数关联写入培训效果评估表的「缺席原因」栏。
+培训材料（通知 / 签到表 / SOP / 厂级名单）的受训名单之外，人数关联写入培训效果评估表的
+「缺席原因」栏。2026-12-16 用户补充：「员工花名册」不走这里——只剔除离职的人，非在岗的
+照常在册、「备注」列写员工状态（见 training_downloads.download_roster）。
 
 - 能出席 = 名单上的非离职 / 非待审批人员里，员工状态为在岗的；
 - 病假 / 产假 / 事假人数 = 同样范围内员工状态对应的人数（离职的人不算请假）；
 - 评估表「事假」栏 = 名单上标了事假的人 + 应到而未到的人（应到人数里本来就不含请假的人）。
 
 此前这些统计读的是「人员状态」里的病假 / 产假：那一列恒跟随员工档案、名单上改不了，
-同步启用后没有入口能标成病假 / 产假，统计一直是 0。名单页、花名册、培训通知 / 签到表 /
-评估表（通知页、SOP 全套材料、厂级一二级材料）都从这里取口径；前端同口径的实现在
+同步启用后没有入口能标成病假 / 产假，统计一直是 0。培训通知 / 签到表 / 评估表（通知页、
+SOP 全套材料、厂级一二级材料）都从这里取口径；前端同口径的实现在
 lib/hr/trainingAttendees.ts，改规则两边一起改。
 """
 
@@ -24,6 +26,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.employee_sync.config import DEFAULT_WORK_STATUS
 from app.modules.hr.models import TrainingRosterProfile
 
@@ -96,6 +99,21 @@ def attendee_conditions() -> list[ColumnElement[bool]]:
     ]
 
 
+def name_lookup_scope(
+    hr_scope: HrAccessContext, department: str | None,
+) -> tuple[str, dict[str, Any]]:
+    """「按姓名在这场培训的部门里反查工号」的范围条件（成绩单没带工号的人写台账前用）。
+
+    体现部门或实际部门是它的人 ∪ 这条授权（这个部门）里指定的人员——兼任的人在这场的
+    名单里，得能反查到工号。部门为空时按名单全量反查。返回 (SQL 片段, 绑定参数)：
+    片段以 AND 开头、自带结尾空格，直接接在 text() 查询的 WHERE 后面。
+    """
+    if not department:
+        return "", {}
+    dept_sql, dept_params = hr_scope.department_member_sql(department)
+    return f"AND ({dept_sql} OR actual_department = :dept) ", {**dept_params, "dept": department}
+
+
 def leave_counts_by_status(counts: Mapping[str | None, int]) -> LeaveCounts:
     """{员工状态: 人数} → 请假人数；在岗和认不出的取值不计入。"""
     return LeaveCounts(**{
@@ -111,12 +129,14 @@ def count_leave(work_statuses: Iterable[str | None]) -> LeaveCounts:
 async def query_leave_counts(
     session: AsyncSession, department: str | None = None, *,
     employee_numbers: list[str] | None = None,
+    hr_scope: HrAccessContext | None = None,
 ) -> LeaveCounts:
     """按体现部门（或给定工号）统计名单上的病假 / 产假 / 事假人数，没人是 0。
 
     只认体现部门；「厂级」= 全厂培训，取写了真实体现部门的人（「未分类」不算）。
     employee_numbers 提供时只统计名单内的人——厂级一级培训的应出席名单是合成名单
     （勾选部门全员 + 三角色），按全厂统计口径不再适用。部门、工号都没给时不去查，返回 0。
+    hr_scope 提供时，这条授权（这个部门）里指定的人员算这个部门的成员，一并统计。
 
     人数栏只是文档上的附注：统计出错不连累文档导出（记日志、按 0 写）。
     """
@@ -134,7 +154,14 @@ async def query_leave_counts(
             TrainingRosterProfile.department != UNCATEGORIZED_DEPARTMENT,
         ]
     elif department:
-        conditions.append(TrainingRosterProfile.department == department)
+        if hr_scope is not None:
+            conditions.append(hr_scope.department_member_condition(
+                department,
+                department_column=TrainingRosterProfile.department,
+                number_column=TrainingRosterProfile.employee_number,
+            ))
+        else:
+            conditions.append(TrainingRosterProfile.department == department)
     else:
         return LeaveCounts()
     try:

@@ -9,12 +9,12 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Iterable
+from collections.abc import Awaitable, Iterable, Mapping
 from datetime import datetime
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.employee_sync import bitable_client as bitable
@@ -1225,6 +1225,8 @@ class EmployeeSyncService:
         page_size: int = 20,
         scoped_departments: set[str] | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        named_employee_numbers: frozenset[str] = frozenset(),
+        named_by_department: Mapping[str, frozenset[str]] | None = None,
         follow_cfg: RosterFollowConfig | None = None,
         filters: RosterFieldFilters | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -1237,6 +1239,10 @@ class EmployeeSyncService:
         在授权范围内的行），与员工档案/SOP二级表共用「用户多部门访问授权」。
         visible_employee_numbers 非空时按品种限定收窄（部门数据权限的品种限定
         已算好的可见工号集，规则见 variety_scope）。
+        named_employee_numbers 是授权里「指定人员」的工号：这些人不受部门范围限制，
+        直接放行。named_by_department 是同一批人按授权部门的归档：按部门取人时，这个部门
+        这条授权里指定的人算这个部门的成员（兼任人员的体现部门在别处，页签和按部门导出
+        仍然带上他）。
         filters 是列头筛选（键见 roster_filters），与部门 / 关键词是「并且」关系。
         返回 (rows, total)。rows 每行 dict 的 key 为 ORM 字段名，
         另带 tags（该人的分类标签名列表）、follow_mode（生效的例外模式，空串 = 无例外）
@@ -1259,14 +1265,23 @@ class EmployeeSyncService:
                 stmt = stmt.where(cond)
                 count_stmt = count_stmt.where(cond)
         elif department:
-            cond = TrainingRosterProfile.department.ilike(f"{department}%")
-            stmt = stmt.where(cond)
-            count_stmt = count_stmt.where(cond)
+            dept_cond: ColumnElement[bool] = TrainingRosterProfile.department.ilike(f"{department}%")
+            # 这条授权（这个部门）里指定的人算这个部门的成员：部门页签、按部门导出都带上
+            dept_named = (named_by_department or {}).get(department)
+            if dept_named:
+                dept_cond = or_(dept_cond, TrainingRosterProfile.employee_number.in_(dept_named))
+            stmt = stmt.where(dept_cond)
+            count_stmt = count_stmt.where(dept_cond)
         if scoped_departments is not None:
-            scope_cond = or_(
+            scope_cond: ColumnElement[bool] = or_(
                 TrainingRosterProfile.department.in_(scoped_departments),
                 TrainingRosterProfile.actual_department.in_(scoped_departments),
             )
+            if named_employee_numbers:
+                scope_cond = or_(
+                    scope_cond,
+                    TrainingRosterProfile.employee_number.in_(named_employee_numbers),
+                )
             stmt = stmt.where(scope_cond)
             count_stmt = count_stmt.where(scope_cond)
         if visible_employee_numbers is not None:
@@ -1323,11 +1338,13 @@ class EmployeeSyncService:
     async def training_roster_filter_options(
         self, *, scoped_departments: set[str] | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        named_employee_numbers: frozenset[str] = frozenset(),
     ) -> dict[str, list[str]]:
         """名单页列头筛选的下拉选项：各可筛选列在名单上出现过的取值（数据范围与名单列表同口径）。"""
         return await roster_filter_options(
             self.session, scoped_departments=scoped_departments,
             visible_employee_numbers=visible_employee_numbers,
+            named_employee_numbers=named_employee_numbers,
         )
 
     async def _employee_departments(self, employee_numbers: list[str]) -> dict[str, str]:
@@ -1344,7 +1361,8 @@ class EmployeeSyncService:
         return {number: department for number, department in rows}
 
     async def training_roster_departments(
-        self, *, scoped_departments: set[str] | None = None
+        self, *, scoped_departments: set[str] | None = None,
+        named_by_department: Mapping[str, frozenset[str]] | None = None,
     ) -> list[dict[str, Any]]:
         """培训取人用的部门清单：名单上出现过的体现部门（有非离职人员的），按培训顺序排。
 
@@ -1357,6 +1375,8 @@ class EmployeeSyncService:
         ensure_dept_writable），把「实际部门在范围内、体现部门不在」的部门列出来会
         能选不能下（2026-12-10 用户口径「收紧下拉」）；名单页仍按体现部门或实际部门
         的口径展示人，两处口径就此分开。
+        named_by_department 是授权「指定人员」按授权部门的归档：指定的人算这条授权部门的
+        成员，人数并进这个部门（体现部门本来就是它的人不重复数），清单里没有这个部门时补上。
         """
         conds = [
             TrainingRosterProfile.is_deleted.is_(False),
@@ -1372,9 +1392,34 @@ class EmployeeSyncService:
             .group_by(TrainingRosterProfile.department)
             .order_by(TrainingRosterProfile.department)
         )).all()
+        counts: dict[str, int] = {department: count for department, count in rows}
+        for dept, extra in (await self._named_people_outside_department(named_by_department)).items():
+            counts[dept] = counts.get(dept, 0) + extra
         # 顺序用培训系统的部门顺序；不在顺序表里的部门保持名称序排在后面
-        ordered = sort_by_training_department(rows, key=lambda row: row[0])
+        ordered = sort_by_training_department(counts.items(), key=lambda row: row[0])
         return [{"department": department, "member_count": count} for department, count in ordered]
+
+    async def _named_people_outside_department(
+        self, named_by_department: Mapping[str, frozenset[str]] | None,
+    ) -> dict[str, int]:
+        """各授权部门指定的人里，体现部门不在这个部门的人数（这些人在上面按体现部门的计数里没算到）。"""
+        if not named_by_department:
+            return {}
+        numbers = [n for people in named_by_department.values() for n in people]
+        rows = (await self.session.execute(
+            select(TrainingRosterProfile.employee_number, TrainingRosterProfile.department).where(
+                TrainingRosterProfile.employee_number.in_(numbers),
+                TrainingRosterProfile.is_deleted.is_(False),
+                TrainingRosterProfile.status != "离职",
+            )
+        )).all()
+        department_of = {number: department for number, department in rows}
+        return {
+            dept: extra
+            for dept, people in named_by_department.items()
+            # 一个都没有（指定的人已离职 / 不在名单）就不建这一项，免得下拉里多出一个 0 人的部门
+            if (extra := sum(1 for n in people if department_of.get(n) not in (None, dept)))
+        }
 
     async def training_roster_edit_options(self) -> dict[str, Any]:
         """名单编辑弹窗的选项：部门下拉 = 部门表的全部部门，职位下拉 = 职位表的全部职位，
@@ -1438,6 +1483,7 @@ class EmployeeSyncService:
         self, employee_number: str, data: dict[str, Any],
         scoped_departments: set[str] | None = None,
         scoped_varieties: dict[str, frozenset[str]] | None = None,
+        named_employee_numbers: frozenset[str] = frozenset(),
         updated_by: UUID | None = None,
     ) -> TrainingRosterProfile:
         """编辑名单条目（工号不可改；仅接受白名单字段）。
@@ -1447,6 +1493,7 @@ class EmployeeSyncService:
         - 改成的体现部门不按范围拦（2026-12-09 用户口径：培训管理员保留修改培训人员名单的
           功能，可以把人改到任何部门，改出授权范围后这个人就不在其名单里了）。
         scoped_varieties 非空（授权带品种限定）时再按行可见规则拦（与名单列表同一规则）。
+        named_employee_numbers 是授权里「指定人员」：这些人两道范围校验都放行。
         姓名、实际部门恒跟随档案（2026-12-10 用户口径），对谁都不可改、入参一律忽略。
         清空有值的非空列（姓名/体现部门/职位）抛 RosterRequiredFieldError；
         员工状态取值不合法抛 RosterInvalidFieldError。
@@ -1459,20 +1506,21 @@ class EmployeeSyncService:
         )).scalar_one_or_none()
         if profile is None:
             raise ValueError(f"名单中不存在工号 {employee_number}")
-        if scoped_departments is not None and not any(
-            d in scoped_departments
-            for d in (profile.department, profile.actual_department) if d
-        ):
-            raise PermissionError(f"数据范围限制：仅可操作授权部门（{profile.department}）")
-        if scoped_varieties and not row_visible(
-            department=profile.department,
-            actual_department=profile.actual_department,
-            variety=profile.variety,
-            concurrent_variety=profile.concurrent_variety,
-            scoped_departments=frozenset(scoped_departments or set()),
-            restrictions=scoped_varieties,
-        ):
-            raise PermissionError("数据范围限制：仅可操作授权品种关联的人员")
+        if employee_number not in named_employee_numbers:
+            if scoped_departments is not None and not any(
+                d in scoped_departments
+                for d in (profile.department, profile.actual_department) if d
+            ):
+                raise PermissionError(f"数据范围限制：仅可操作授权部门（{profile.department}）")
+            if scoped_varieties and not row_visible(
+                department=profile.department,
+                actual_department=profile.actual_department,
+                variety=profile.variety,
+                concurrent_variety=profile.concurrent_variety,
+                scoped_departments=frozenset(scoped_departments or set()),
+                restrictions=scoped_varieties,
+            ):
+                raise PermissionError("数据范围限制：仅可操作授权品种关联的人员")
         # status 随总表自动同步，不开放手动编辑（改了也会被下轮对账覆盖）；
         # 实际部门同理——恒跟随档案部门，对谁都忽略（2026-12-10 用户口径）；
         # 已设为「跟随档案」的字段同理（人员例外 > 部门例外 > 全局规则）；

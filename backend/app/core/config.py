@@ -191,6 +191,11 @@ class Settings(BaseSettings):
     # （「仓储 → 系统 → 运行参数」，runtime_configs 表，60s 生效 + 审计）。
     # 本文件不再声明这些字段；未在页面配置时走 registry 默认值。
 
+    # 在线签字服务（独立部署；业务关联与签署证据由 app/platform/signature 承担）
+    # 留空 = 未配置，调用签字接口时报错，不影响启动
+    SIGNATURE_SERVICE_BASE_URL: str = ""
+    SIGNATURE_SERVICE_API_KEY: str = ""
+
     # JWT
     JWT_EXPIRE_SECONDS: int = 86400  # 24 hours
 

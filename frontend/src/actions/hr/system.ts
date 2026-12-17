@@ -121,12 +121,14 @@ export async function fetchUserDeptAccess(params?: { page?: number; page_size?: 
   return fetchHrApi(`/hr/user-department-access?page=${page}&page_size=${pageSize}`, { errorMessage: '加载访问授权失败' })
 }
 
-// scopes = 可管理内容（不传或空数组 = 全部内容）；varieties = 品种限定（不传或空数组 = 不限定）
+// scopes = 可管理内容（不传或空数组 = 全部内容）；varieties = 品种限定（不传或空数组 = 不限定）；
+// employee_numbers = 指定人员的工号（不传或空数组 = 没有）：这些人在本授权下恒可见，不受品种限定与部门限制
 export async function createUserDeptAccess(data: {
   user_id: string
   department: string
   scopes?: string[]
   varieties?: string[]
+  employee_numbers?: string[]
 }): Promise<DeptAccessResult<null>> {
   try {
     await fetchHrApi('/hr/user-department-access', {
@@ -141,15 +143,23 @@ export async function createUserDeptAccess(data: {
   }
 }
 
+// 三个字段都是整体替换：传空 = 全部内容 + 不限定 + 没有指定人员
 export async function updateUserDeptAccess(
   id: string,
   scopes: string[],
   varieties: string[],
-): Promise<DeptAccessResult<{ id: string; scopes: string[]; varieties: string[] }>> {
+  employeeNumbers: string[],
+): Promise<DeptAccessResult<{
+  id: string
+  scopes: string[]
+  varieties: string[]
+  employee_numbers: string[]
+  people: { employee_number: string; name: string; department: string }[]
+}>> {
   try {
     const res = await fetchHrApi(`/hr/user-department-access/${id}`, {
       method: 'PUT',
-      body: JSON.stringify({ scopes, varieties }),
+      body: JSON.stringify({ scopes, varieties, employee_numbers: employeeNumbers }),
       errorMessage: '保存授权失败',
     })
     return { ok: true, data: res.data }

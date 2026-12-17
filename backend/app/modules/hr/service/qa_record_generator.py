@@ -94,7 +94,8 @@ def generate_qa_record(
     及其余部门带出的角色），不再按「部门 + 群体词」拼。
 
     auto_fill_scores：没传 scores 时按名单+题目自动随机生成得分情况（口径同考核矩阵
-    「随机生成成绩」，见 qa_auto_scores；不落库，重新导出会重新随机）。
+    「随机生成成绩」，见 qa_auto_scores）。本函数不落库——各导出链路首次生成后由调用方
+    定稿存住，重导时传 scores 渲染同一份。
     只在有题目时生效——没题目考题区本来就是空白行手写，得分跟着留空。
     """
     raw = template_bytes or find_hr_template_bytes("qa_record")
@@ -161,7 +162,8 @@ def generate_qa_record(
         if scores:
             entries = [dict(s) for s in scores]
         elif auto_fill_scores and questions:
-            # 导出即随机生成「得分情况」（12-10 用户拍板）：不落库，重新导出会重新随机
+            # 没传 scores：导出即随机生成「得分情况」（12-10 用户拍板）。本函数不落库，
+            # 定稿由调用方存取（见 qa_auto_scores）
             from app.modules.hr.service.qa_auto_scores import build_auto_score_rows
 
             entries = build_auto_score_rows(questions, trainee_names, training_date)

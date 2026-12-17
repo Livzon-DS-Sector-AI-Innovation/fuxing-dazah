@@ -61,6 +61,26 @@ def employee_departed_expr() -> ColumnElement[bool]:
     return or_(Employee.status == "离职", has_departure)
 
 
+def roster_has_contract_period_expr() -> ColumnElement[bool]:
+    """员工档案里「登记了合同期」：起始日、结束日期任一有值。
+
+    档案里没有合同类型，结束日期为空就是无固定期限，这些人照样出档案行（不能只认有结束日期的）；
+    起止都没填的没有合同期可展示，不出。单条判定用同口径的 has_roster_contract_period。
+    """
+    return or_(
+        Employee.contract_start_date.is_not(None),
+        Employee.contract_end_date.is_not(None),
+    )
+
+
+def has_roster_contract_period(employee: Employee) -> bool:
+    """单个员工档案有没有登记合同期，口径同 roster_has_contract_period_expr。"""
+    return (
+        employee.contract_start_date is not None
+        or employee.contract_end_date is not None
+    )
+
+
 def in_service_conds() -> list[ColumnElement[bool]]:
     """在职台账条件：未软删且未离职（两本台账不交叉，离职人员合同归离职台账）。"""
     return [LaborContract.is_deleted.is_(False), not_(departed_expr())]
@@ -163,6 +183,8 @@ async def list_ledger_page(
 
     员工档案只有第一次合同的起止日期，续签不会写回档案，所以只给没有任何未删除
     电子合同的员工补一条「员工档案合同期」虚拟行；有电子合同的员工不再出档案行。
+    档案里登记了合同期的都算（见 roster_has_contract_period_expr），结束日期为空的
+    无固定期限也在内；无固定期限没有到期日，进不了到期筛选，状态算「正常」。
     两个来源先各自套同样的筛选条件再 UNION ALL，总数、排序、分页都以合并后的行算。
     visible_employee_numbers：品种限定可见工号集（None=不限，同 apply_list_scope 口径），
     电子合同行和档案行都按它收窄。
@@ -174,14 +196,13 @@ async def list_ledger_page(
     kw = f"%{(keyword or '').strip()}%" if keyword else None
     today = date.today()
     deadline = today + timedelta(days=expiring_within_days) if expiring_within_days is not None else None
+    # 品种限定：电子合同行、档案行两个来源都要按可见工号收窄
+    from app.modules.hr.employee_sync.variety_scope import number_visible_condition
 
     contract_conds = in_service_conds()
     if departments is not None:
         contract_conds.append(LaborContract.department.in_(departments))
     if visible_employee_numbers is not None:
-        from app.modules.hr.employee_sync.variety_scope import number_visible_condition
-
-        # 品种限定：电子合同行、档案行两个来源都要按可见工号收窄
         contract_conds.append(number_visible_condition(
             LaborContract.employee_number, visible_employee_numbers,
         ))
@@ -218,7 +239,7 @@ async def list_ledger_page(
 
     roster_conds: list[ColumnElement[bool]] = [
         Employee.is_deleted.is_(False),
-        Employee.contract_end_date.is_not(None),
+        roster_has_contract_period_expr(),
         not_(employee_departed_expr()),
         ~exists().where(
             LaborContract.employee_number == Employee.employee_number,
@@ -240,6 +261,7 @@ async def list_ledger_page(
         roster_conds.append(Employee.employee_number == employee_number)
     if deadline is not None:
         roster_conds.extend([
+            Employee.contract_end_date.is_not(None),  # 无固定期限的没有到期日
             Employee.contract_end_date >= today,
             Employee.contract_end_date <= deadline,
         ])

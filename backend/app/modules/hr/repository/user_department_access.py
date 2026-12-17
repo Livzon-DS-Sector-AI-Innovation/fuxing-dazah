@@ -1,12 +1,13 @@
 """多部门访问授权与培训管理员候选的数据访问。"""
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.models import HrUserDepartmentAccess
+from app.modules.hr.models import HrUserDepartmentAccess, TrainingRosterProfile
 from app.platform.identity.models import User
 
 
@@ -35,6 +36,25 @@ class UserDepartmentAccessRepository:
             ).order_by(User.name)
         )).scalars().all()
         return list(users)
+
+    async def roster_people(self, employee_numbers: Sequence[str]) -> dict[str, tuple[str, str]]:
+        """工号 → (姓名, 体现部门)，取自培训人员名单；名单上没有的工号不在返回里。
+
+        授权列表把「指定人员」的工号显示成姓名、新增/修改授权时校验工号在名单上，都读这一份。
+        """
+        if not employee_numbers:
+            return {}
+        rows = (await self.session.execute(
+            select(
+                TrainingRosterProfile.employee_number,
+                TrainingRosterProfile.name,
+                TrainingRosterProfile.department,
+            ).where(
+                TrainingRosterProfile.employee_number.in_(employee_numbers),
+                TrainingRosterProfile.is_deleted.is_(False),
+            )
+        )).all()
+        return {number: (name, department or "") for number, name, department in rows}
 
     async def list_page(
         self, page: int, page_size: int,

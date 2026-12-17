@@ -27,19 +27,20 @@ async def classification_options(
     直接在员工行上打的标签（如「分类1/分类2」）同样出现——都是本人创建的
     分类，按创建人过滤，看不到别人的分类/测试数据。
     人数按标签全量统计（分类人员跨部门联动，不按使用它的记录部门过滤）；
-    受限用户只统计授权部门内的人员。
+    受限用户只统计授权部门内的人员（授权里「指定人员」的人不受部门限制）。
     """
     creator = hr_scope.user.name or hr_scope.user.employee_no or ""
     # 数据范围：受限用户只能看授权部门内的人员（员工标签/分类属于员工 PII）；
-    # 授权带品种限定时再按可见工号集收窄（与名单同一规则）
+    # 授权带品种限定时再按可见工号集收窄（与名单同一规则）；授权「指定人员」不受部门限制
     dept_filter = ""
     variety_filter = ""
     tag_params: dict[str, Any] = {"creator": creator}
     if not hr_scope.is_unrestricted:
         if not hr_scope.scoped_departments:
             raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
-        dept_filter = "AND p.department = ANY(:scoped)"
+        dept_filter = "AND (p.department = ANY(:scoped) OR p.employee_number = ANY(:named))"
         tag_params["scoped"] = sorted(hr_scope.scoped_departments)
+        tag_params["named"] = sorted(hr_scope.named_employee_numbers)
         if hr_scope.visible_employee_numbers is not None:
             variety_filter = "AND p.employee_number = ANY(:visible)"
             tag_params["visible"] = sorted(hr_scope.visible_employee_numbers)
@@ -90,10 +91,12 @@ async def personnel_by_classifications(
     """按自定义分类拉取人员（可传多个分类取并集；标签可多打，人员可重复分类）。
 
     分类人员跨部门联动：只认本人打的标签，不按二级表/转训记录的部门过滤；
-    受限用户只返回授权部门内的人员；授权带品种限定时再按可见工号集收窄。
+    受限用户只返回授权部门内的人员（授权里「指定人员」的人不受部门限制）；
+    授权带品种限定时再按可见工号集收窄。
     排除离职/待审批和员工状态非在岗（病假/产假/事假）的人。
     """
-    # 数据范围：受限用户只能查授权部门（员工姓名/工号/岗位/状态属于 PII）
+    # 数据范围：受限用户只能查授权部门（员工姓名/工号/岗位/状态属于 PII）；
+    # 授权「指定人员」不受部门限制
     creator = hr_scope.user.name or hr_scope.user.employee_no or ""
     dept_filter = ""
     variety_filter = ""
@@ -103,8 +106,9 @@ async def personnel_by_classifications(
     if not hr_scope.is_unrestricted:
         if not hr_scope.scoped_departments:
             raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
-        dept_filter = "AND p.department = ANY(:scoped)"
+        dept_filter = "AND (p.department = ANY(:scoped) OR p.employee_number = ANY(:named))"
         params["scoped"] = sorted(hr_scope.scoped_departments)
+        params["named"] = sorted(hr_scope.named_employee_numbers)
         if hr_scope.visible_employee_numbers is not None:
             variety_filter = "AND p.employee_number = ANY(:visible)"
             params["visible"] = sorted(hr_scope.visible_employee_numbers)

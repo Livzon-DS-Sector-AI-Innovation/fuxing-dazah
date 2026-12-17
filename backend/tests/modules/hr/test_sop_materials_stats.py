@@ -165,7 +165,11 @@ class TestMaterialsWithStats:
 
     @pytest.mark.asyncio
     async def test_preview_record_materials(self, db_session: AsyncSession, client: AsyncClient) -> None:
-        """单条 preview：返回应到/病产假/事假基数（空名单时为 0）"""
+        """单条 preview：返回应到/病产假/事假基数（空名单时为 0）。
+
+        另带出满分设置要用的三项（考核方式、受训人员、已设的满分名单）：弹窗据此决定显不显示
+        「满分设置」、能选哪些人；没填考核方式按培训方式取默认，空名单时受训人员与满分名单都是空的。
+        """
         from app.modules.hr.models import SopTrainingRecord
 
         r = SopTrainingRecord(
@@ -178,8 +182,10 @@ class TestMaterialsWithStats:
         res = await client.get(f"/api/v1/hr/sop-training-records/{r.id}/materials-preview")
         assert res.status_code == 200, res.text
         data = res.json()["data"]
-        assert set(data.keys()) == {"expected_count", "sick_leave", "maternity_leave", "personal_leave"}
+        assert {"expected_count", "sick_leave", "maternity_leave", "personal_leave"} <= set(data.keys())
         assert isinstance(data["expected_count"], int)
+        assert data["assessment_method"] == "阅读并理解"  # 没填培训方式 / 考核方式时的默认
+        assert data["trainees"] == [] and data["full_score_names"] == []
 
     @pytest.mark.asyncio
     async def test_preview_batch_materials_requires_ids(self, client: AsyncClient) -> None:

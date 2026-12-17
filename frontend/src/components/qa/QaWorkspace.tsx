@@ -394,7 +394,7 @@ function qaSourceOptionLabel(source: QaSourceReference): string {
 }
 
 function PageIntro({ view }: { view: QaView }) {
-  const title = view === 'home' ? 'QA' : view === 'master-data' ? '质量主数据' : view === 'documents' ? '批准文件台账' : 'QA 操作日志'
+  const title = view === 'home' ? 'QA' : view === 'master-data' ? '质量主数据' : view === 'documents' ? '标准文件台账' : 'QA 操作日志'
   const subtitle = view === 'home'
     ? '集中管理已批准质量文件、质量主数据及其可追溯关系。'
     : view === 'master-data'
@@ -548,7 +548,7 @@ function QaHome() {
         </Card>
       ) : (
         <Card>
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={submittedKeyword ? '没有匹配的 QA 记录' : '输入关键词检索已批准文件和质量主数据'} />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={submittedKeyword ? '没有匹配的 QA 记录' : '输入关键词检索已标准文件和质量主数据'} />
         </Card>
       )}
     </>
@@ -1767,7 +1767,7 @@ function QaDocumentTypeManager({ open, onClose, onChanged }: { open: boolean; on
       destroyOnHidden
     >
       <p className="m-0 mb-4 text-[13px] leading-relaxed text-[var(--color-slate)]">
-        批准文件台账用它给文件归类。编码是其他系统引用该类型的键，创建后不可修改。
+        标准文件台账用它给文件归类。编码是其他系统引用该类型的键，创建后不可修改。
       </p>
 
       <div className="overflow-hidden rounded-[12px] border border-[var(--color-hairline)]">
@@ -2723,7 +2723,7 @@ function QaUploadVersionModal({ open, documentId, documentNo, documentTitle, cur
 
   return (
     <Modal
-      title="上传批准文件版本"
+      title="上传标准文件版本"
       open={open}
       onCancel={onClose}
       onOk={() => { void submit() }}

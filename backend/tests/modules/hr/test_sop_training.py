@@ -1034,3 +1034,415 @@ class TestSopEntrySessionSync:
         assert "转训日期" in headers
         row = [c.value for c in ws[2]]
         assert row[headers.index("转训日期")] == "2026-12-22"
+
+
+class TestSopQaScoreFinalization:
+    """SOP 问答实操记录表成绩定稿（12-15 用户：与厂级同口径）。
+
+    成绩在首次生成记录表时随机生成并存住（二级表存条目上、总表全套材料存登记记录上），
+    重导、写台账都是同一批分数；题目或名单变了才重新定稿。
+    """
+
+    async def _qa_record(
+        self, db_session: AsyncSession, *, departments: list[str],
+        assessment: str = "问答", with_questions: bool = True,
+    ) -> SopTrainingRecord:
+        """造一条登记记录和它对应的题库题（5 题 × 10 分，编号随机，不撞库里的题）。"""
+        from app.modules.hr.models import QuestionBank
+
+        file_no = f"SOP-FZ-{uuid4().hex[:8]}"
+        if with_questions:
+            db_session.add_all([
+                QuestionBank(
+                    file_no=file_no, question=f"定稿考点{i}", answer="答案", score=10, source="手工录入",
+                )
+                for i in range(1, 6)
+            ])
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"定稿{uuid4().hex[:8]}", file_no=file_no,
+            involved_departments=json.dumps(departments), status="已提交",
+            initiator_department="QA", assessment_method=assessment,
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        return rec
+
+    async def _entry(
+        self, db_session: AsyncSession, rec: SopTrainingRecord, department: str, names: list[str],
+    ) -> tuple[SopTrainingEntry, list[dict[str, str]]]:
+        """给登记记录造一条带分类人员的二级表条目，返回（条目, 人员）。"""
+        people = [{"employee_number": f"FZ{uuid4().hex[:6]}", "name": n} for n in names]
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department=department, personnel=json.dumps(people),
+        )
+        db_session.add(e)
+        await db_session.flush()
+        return e, people
+
+    @staticmethod
+    def _paper_scores(content: bytes, names: list[str]) -> dict[str, str]:
+        """从材料包的问答实操记录表里取「姓名 → 总分」（受训人行压掉合并格子的重复后是 4 列）。"""
+        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            doc = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
+        scores: dict[str, str] = {}
+        for row in doc.tables[0].rows:
+            cells = [c.text for c in row.cells]
+            parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+            if parts[0].strip() in names:
+                assert len(parts) == 4 and parts[3].strip(), f"受训人行应带总分：{parts}"
+                scores[parts[0].strip()] = parts[3].strip()
+        assert set(scores) == set(names), f"记录表上应每人一行：{scores}"
+        return scores
+
+    async def _ledger_scores(
+        self, db_session: AsyncSession, client: AsyncClient, entry: SopTrainingEntry,
+        people: list[dict[str, str]],
+    ) -> dict[str, str | None]:
+        """写台账并返回「姓名 → 台账考核成绩」（没出分的为 None）。"""
+        from app.modules.hr.models import TrainingLedger
+
+        res = await client.post(
+            f"/api/v1/hr/sop-training-entries/{entry.id}/write-ledger", json={"training_date": "2026-12-14"},
+        )
+        assert res.status_code == 200, res.text
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(TrainingLedger.source_id == str(entry.id))
+        )).scalars().all()
+        by_number = {r.employee_number: r.assessment_result for r in rows}
+        return {p["name"]: by_number[p["employee_number"]] for p in people}
+
+    @staticmethod
+    def _names(prefix: str, count: int) -> list[str]:
+        return [f"{prefix}{uuid4().hex[:6]}{i}" for i in range(1, count + 1)]
+
+    @pytest.mark.asyncio
+    async def test_entry_materials_freeze_scores_and_ledger_carries_them(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """二级表条目出问答记录表：重导分数不变，写台账带出的考核成绩就是纸面上那份。"""
+        names = self._names("学员", 4)
+        rec = await self._qa_record(db_session, departments=["定稿部"])
+        e, people = await self._entry(db_session, rec, "定稿部", names)
+
+        first = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials", json={"ids": [str(e.id)]},
+        )
+        assert first.status_code == 200, first.text
+        second = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials", json={"ids": [str(e.id)]},
+        )
+        assert second.status_code == 200, second.text
+        paper = self._paper_scores(first.content, names)
+        assert self._paper_scores(second.content, names) == paper, "重导问答记录表应与首次同一份分数"
+        assert all(s.isdigit() for s in paper.values())
+        assert e.score_rows and e.score_rows["sig"]["names"] == names
+
+        assert await self._ledger_scores(db_session, client, e, people) == paper
+
+    @pytest.mark.asyncio
+    async def test_write_ledger_before_export_finalizes_scores(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """没出过记录表就直接写台账：现定稿并带上分数，之后再生成材料的纸面与台账一致。"""
+        names = self._names("学员", 3)
+        rec = await self._qa_record(db_session, departments=["定稿部"])
+        e, people = await self._entry(db_session, rec, "定稿部", names)
+
+        ledger = await self._ledger_scores(db_session, client, e, people)
+        assert all((s or "").isdigit() for s in ledger.values()), ledger
+
+        paper = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials", json={"ids": [str(e.id)]},
+        )
+        assert paper.status_code == 200, paper.text
+        assert self._paper_scores(paper.content, names) == ledger
+
+    @pytest.mark.asyncio
+    async def test_single_entry_ledger_follows_merged_paper(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """两条目合并生成一套材料后：单条写台账沿用合并纸面上的分数，单独重导、再合并重导都不变。"""
+        names_a, names_b = self._names("甲员", 2), self._names("乙员", 2)
+        rec = await self._qa_record(db_session, departments=["甲部", "乙部"])
+        e1, people_a = await self._entry(db_session, rec, "甲部", names_a)
+        e2, people_b = await self._entry(db_session, rec, "乙部", names_b)
+
+        merged = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials",
+            json={"ids": [str(e1.id), str(e2.id)]},
+        )
+        assert merged.status_code == 200, merged.text
+        paper = self._paper_scores(merged.content, names_a + names_b)
+
+        ledger_a = await self._ledger_scores(db_session, client, e1, people_a)
+        assert ledger_a == {n: paper[n] for n in names_a}
+
+        alone = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials", json={"ids": [str(e1.id)]},
+        )
+        assert alone.status_code == 200, alone.text
+        assert self._paper_scores(alone.content, names_a) == {n: paper[n] for n in names_a}
+
+        merged_again = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials",
+            json={"ids": [str(e1.id), str(e2.id)]},
+        )
+        assert merged_again.status_code == 200, merged_again.text
+        assert self._paper_scores(merged_again.content, names_a + names_b) == paper
+
+    @pytest.mark.asyncio
+    async def test_record_materials_freeze_scores_on_record(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """总表全套材料的问答记录表：成绩定稿存在登记记录上，重导同一份。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        tag = uuid4().hex[:6]
+        dept = f"总表定稿部{tag}"
+        names = [f"总表员{tag}{i}" for i in range(1, 4)]
+        db_session.add_all([
+            TrainingRosterProfile(
+                employee_number=f"FZ{uuid4().hex[:6]}", name=n, department=dept,
+                position="操作工", status="在职", work_status="在岗",
+            )
+            for n in names
+        ])
+        rec = await self._qa_record(db_session, departments=[dept])
+        rec.initiator_department = dept
+        await db_session.flush()
+
+        first = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials", json={})
+        assert first.status_code == 200, first.text
+        second = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials", json={})
+        assert second.status_code == 200, second.text
+        paper = self._paper_scores(first.content, names)
+        assert self._paper_scores(second.content, names) == paper
+        assert rec.score_rows and rec.score_rows["sig"]["names"] == names
+
+    @pytest.mark.asyncio
+    async def test_written_exam_and_missing_questions_carry_no_scores(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """笔试考核、或问答但题库里没有对应编号的题：记录表不出分，台账考核成绩留空。"""
+        names = self._names("学员", 2)
+        written = await self._qa_record(db_session, departments=["笔试部"], assessment="笔试")
+        e_written, people_written = await self._entry(db_session, written, "笔试部", names)
+        assert await self._ledger_scores(db_session, client, e_written, people_written) == dict.fromkeys(names)
+
+        no_questions = await self._qa_record(db_session, departments=["无题部"], with_questions=False)
+        e_no, people_no = await self._entry(db_session, no_questions, "无题部", names)
+        assert await self._ledger_scores(db_session, client, e_no, people_no) == dict.fromkeys(names)
+        res = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials", json={"ids": [str(e_no.id)]},
+        )
+        assert res.status_code == 200, res.text
+        assert e_no.score_rows is None
+
+
+# 复用定稿用例的取分 / 写台账助手（新类不继承它——继承会把那批用例再收集一遍）
+_paper_scores = TestSopQaScoreFinalization._paper_scores
+_unique_names = TestSopQaScoreFinalization._names
+
+
+async def _ledger_scores(
+    db_session: AsyncSession, client: AsyncClient, entry: SopTrainingEntry,
+    people: list[dict[str, str]],
+) -> dict[str, str | None]:
+    """写台账并返回「姓名 → 台账考核成绩」（没出分的为 None）。"""
+    return await TestSopQaScoreFinalization()._ledger_scores(db_session, client, entry, people)
+
+
+async def _fine_qa_record(db_session: AsyncSession, *, departments: list[str]) -> SopTrainingRecord:
+    """造一条问答考核的登记记录和它的题库题：10 题 × 10 分（满分 100，优秀线 90、合格线 80）。
+
+    题目分值细，随机出来的优秀是 90、合格是 80，只有满分设置选中的人才是 100——断言能分清。
+    """
+    from app.modules.hr.models import QuestionBank
+
+    file_no = f"SOP-MF-{uuid4().hex[:8]}"
+    db_session.add_all([
+        QuestionBank(
+            file_no=file_no, question=f"满分考点{i}", answer="答案", score=10, source="手工录入",
+        )
+        for i in range(1, 11)
+    ])
+    rec = SopTrainingRecord(
+        year="2026", file_name=f"满分{uuid4().hex[:8]}", file_no=file_no,
+        involved_departments=json.dumps(departments), status="已提交",
+        initiator_department="QA", assessment_method="问答",
+    )
+    db_session.add(rec)
+    await db_session.flush()
+    return rec
+
+
+async def _entry_with_people(
+    db_session: AsyncSession, rec: SopTrainingRecord, department: str, names: list[str],
+) -> tuple[SopTrainingEntry, list[dict[str, str]]]:
+    """给登记记录造一条带分类人员的二级表条目，返回（条目, 人员）。"""
+    people = [{"employee_number": f"MF{uuid4().hex[:6]}", "name": n} for n in names]
+    e = SopTrainingEntry(
+        record_id=str(rec.id), department=department, personnel=json.dumps(people),
+    )
+    db_session.add(e)
+    await db_session.flush()
+    return e, people
+
+
+class TestSopFullScoreSetting:
+    """SOP 问答记录表的「满分设置」（12-16 用户）：选中的人恒满分、算进优秀人数、不参与随机。
+
+    二级表按条目存（合并生成时选的人按姓名落到各自所在的条目），总表全套材料按登记记录存；
+    出记录表与写台账读同一份设置，改了之后下一次出记录表 / 写台账重新定稿。
+    """
+
+    _ENTRIES = "/api/v1/hr/sop-training-entries"
+    _RECORDS = "/api/v1/hr/sop-training-records"
+
+    @pytest.mark.asyncio
+    async def test_entry_full_score_people_are_full_on_paper_and_in_ledger(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """二级表单条：设了满分的人记录表上恒满分、写台账带出满分、重导同一份；名单外的人保存时丢弃。"""
+        names = _unique_names("满分员", 4)
+        rec = await _fine_qa_record(db_session, departments=["满分部"])
+        e, people = await _entry_with_people(db_session, rec, "满分部", names)
+
+        res = await client.put(f"{self._ENTRIES}/full-scores", json={"ids": [str(e.id)], "names": [names[0], "查无此人"]})
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["full_scores"] == {str(e.id): [names[0]]}
+
+        first = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e.id)]})
+        assert first.status_code == 200, first.text
+        paper = _paper_scores(first.content, names)
+        assert paper[names[0]] == "100"
+        assert all(score in ("90", "80") for name, score in paper.items() if name != names[0]), paper
+        again = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e.id)]})
+        assert _paper_scores(again.content, names) == paper, "重导应沿用同一份分数"
+        assert await _ledger_scores(db_session, client, e, people) == paper
+
+    @pytest.mark.asyncio
+    async def test_merged_entries_keep_each_ones_full_score_people(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """勾选两条合并生成：选的人按姓名落到各自所在的条目；合并纸、单条写台账、单独重导、再合并都不变。"""
+        names_a, names_b = _unique_names("甲满", 3), _unique_names("乙满", 3)
+        rec = await _fine_qa_record(db_session, departments=["满分甲部", "满分乙部"])
+        e1, people_a = await _entry_with_people(db_session, rec, "满分甲部", names_a)
+        e2, people_b = await _entry_with_people(db_session, rec, "满分乙部", names_b)
+
+        preview = await client.post(
+            f"{self._ENTRIES}/materials-preview", json={"ids": [str(e1.id), str(e2.id)]},
+        )
+        assert preview.status_code == 200, preview.text
+        preview_data = preview.json()["data"]
+        assert preview_data["assessment_method"] == "问答"
+        assert [p["name"] for p in preview_data["trainees"]] == names_a + names_b
+        assert preview_data["full_score_names"] == [], "还没设过满分名单"
+
+        res = await client.put(f"{self._ENTRIES}/full-scores", json={
+            "ids": [str(e1.id), str(e2.id)], "names": [names_a[0], names_b[0], names_a[0]],
+        })
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["full_scores"] == {str(e1.id): [names_a[0]], str(e2.id): [names_b[0]]}
+        preview_again = await client.post(
+            f"{self._ENTRIES}/materials-preview", json={"ids": [str(e1.id), str(e2.id)]},
+        )
+        assert sorted(preview_again.json()["data"]["full_score_names"]) == sorted([names_a[0], names_b[0]])
+
+        merged = await client.post(
+            f"{self._ENTRIES}/batch-materials", json={"ids": [str(e1.id), str(e2.id)]},
+        )
+        assert merged.status_code == 200, merged.text
+        paper = _paper_scores(merged.content, names_a + names_b)
+        assert paper[names_a[0]] == "100" and paper[names_b[0]] == "100"
+
+        ledger_a = await _ledger_scores(db_session, client, e1, people_a)
+        ledger_b = await _ledger_scores(db_session, client, e2, people_b)
+        assert ledger_a == {n: paper[n] for n in names_a} and ledger_b == {n: paper[n] for n in names_b}
+
+        alone = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e1.id)]})
+        assert _paper_scores(alone.content, names_a) == {n: paper[n] for n in names_a}
+        merged_again = await client.post(
+            f"{self._ENTRIES}/batch-materials", json={"ids": [str(e1.id), str(e2.id)]},
+        )
+        assert _paper_scores(merged_again.content, names_a + names_b) == paper
+
+    @pytest.mark.asyncio
+    async def test_changing_full_score_list_refinalizes_on_next_ledger_and_export(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """定稿之后换了满分的人：还没重新出记录表就直接写台账，按新名单重新定稿；之后出的纸面与台账一致。"""
+        names = _unique_names("换满", 4)
+        rec = await _fine_qa_record(db_session, departments=["换满部"])
+        e, people = await _entry_with_people(db_session, rec, "换满部", names)
+        first = await client.put(f"{self._ENTRIES}/full-scores", json={"ids": [str(e.id)], "names": [names[0]]})
+        assert first.status_code == 200, first.text
+        paper = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e.id)]})
+        assert _paper_scores(paper.content, names)[names[0]] == "100"
+
+        swapped = await client.put(f"{self._ENTRIES}/full-scores", json={"ids": [str(e.id)], "names": [names[1]]})
+        assert swapped.status_code == 200, swapped.text
+        ledger = await _ledger_scores(db_session, client, e, people)
+        assert ledger[names[1]] == "100" and ledger[names[0]] in ("90", "80"), ledger
+        re_export = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e.id)]})
+        assert _paper_scores(re_export.content, names) == ledger
+
+    @pytest.mark.asyncio
+    async def test_record_materials_apply_full_score_setting(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """总表全套材料：预览带出受训人员名单和满分名单；设了满分的人在记录表上恒满分，重导同一份。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        tag = uuid4().hex[:6]
+        dept = f"满分总表部{tag}"
+        names = [f"满分总表员{tag}{i}" for i in range(1, 4)]
+        db_session.add_all([
+            TrainingRosterProfile(
+                employee_number=f"MF{uuid4().hex[:6]}", name=n, department=dept,
+                position="操作工", status="在职", work_status="在岗",
+            )
+            for n in names
+        ])
+        rec = await _fine_qa_record(db_session, departments=[dept])
+        rec.initiator_department = dept
+        await db_session.flush()
+
+        preview = await client.get(f"{self._RECORDS}/{rec.id}/materials-preview")
+        assert preview.status_code == 200, preview.text
+        data = preview.json()["data"]
+        assert data["assessment_method"] == "问答"
+        assert [p["name"] for p in data["trainees"]] == names
+        assert data["full_score_names"] == []
+
+        res = await client.put(f"{self._RECORDS}/{rec.id}/full-scores", json={"names": [names[1], "查无此人"]})
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["full_score_names"] == [names[1]]
+
+        first = await client.post(f"{self._RECORDS}/{rec.id}/materials", json={})
+        assert first.status_code == 200, first.text
+        paper = _paper_scores(first.content, names)
+        assert paper[names[1]] == "100" and paper[names[0]] in ("90", "80") and paper[names[2]] in ("90", "80")
+        second = await client.post(f"{self._RECORDS}/{rec.id}/materials", json={})
+        assert _paper_scores(second.content, names) == paper
+
+    @pytest.mark.asyncio
+    async def test_full_score_payload_validation(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """入参校验：names 不是列表 422；二级表没勾条目 400、条目不存在 404——不会存进半截名单。"""
+        names = _unique_names("校验", 2)
+        rec = await _fine_qa_record(db_session, departments=["校验部"])
+        e, _people = await _entry_with_people(db_session, rec, "校验部", names)
+
+        bad_record = await client.put(f"{self._RECORDS}/{rec.id}/full-scores", json={"names": names[0]})
+        assert bad_record.status_code == 422, bad_record.text
+        bad_entry = await client.put(f"{self._ENTRIES}/full-scores", json={"ids": [str(e.id)], "names": "张三"})
+        assert bad_entry.status_code == 422, bad_entry.text
+        no_ids = await client.put(f"{self._ENTRIES}/full-scores", json={"ids": [], "names": names})
+        assert no_ids.status_code == 400, no_ids.text
+        missing = await client.put(f"{self._ENTRIES}/full-scores", json={"ids": [str(uuid4())], "names": names})
+        assert missing.status_code == 404, missing.text
+        detail = (await client.get(f"{self._RECORDS}")).json()["data"]
+        assert next(r for r in detail if r["id"] == str(rec.id))["full_score_names"] == []

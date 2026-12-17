@@ -214,6 +214,8 @@ async def get_training_roster(
         page=max(page, 1), page_size=min(max(page_size, 1), _ROSTER_PAGE_SIZE_CAP),
         scoped_departments=scoped,
         visible_employee_numbers=hr_scope.visible_employee_numbers,
+        named_employee_numbers=hr_scope.named_employee_numbers,
+        named_by_department=hr_scope.named_by_department,
         follow_cfg=follow_cfg,
         filters=field_filters.to_filters(),
     )
@@ -256,6 +258,8 @@ async def export_training_roster(
         page=1, page_size=1_000_000,  # 导出全量，不受列表分页上限约束
         scoped_departments=scoped,
         visible_employee_numbers=hr_scope.visible_employee_numbers,
+        named_employee_numbers=hr_scope.named_employee_numbers,
+        named_by_department=hr_scope.named_by_department,
         filters=field_filters.to_filters(),
     )
 
@@ -313,7 +317,8 @@ async def get_training_roster_departments(
     """
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     departments = await EmployeeSyncService(session).training_roster_departments(
-        scoped_departments=scoped
+        scoped_departments=scoped,
+        named_by_department=hr_scope.named_by_department,
     )
     return success_response(data=departments, meta={
         "scoped_departments": sorted(scoped) if scoped is not None else None,
@@ -336,6 +341,7 @@ async def get_training_roster_filter_options(
     options = await EmployeeSyncService(session).training_roster_filter_options(
         scoped_departments=scoped,
         visible_employee_numbers=hr_scope.visible_employee_numbers,
+        named_employee_numbers=hr_scope.named_employee_numbers,
     )
     return success_response(data=options)
 
@@ -479,6 +485,7 @@ async def update_training_roster(
         await service.update_roster_entry(
             employee_number, data,
             scoped_departments=scoped, scoped_varieties=varieties,
+            named_employee_numbers=hr_scope.named_employee_numbers,
             updated_by=hr_scope.user.id,
         )
     # 有值的姓名/体现部门/职位被清空（NOT NULL 列，直接写库会 500）；库里本来就是空的

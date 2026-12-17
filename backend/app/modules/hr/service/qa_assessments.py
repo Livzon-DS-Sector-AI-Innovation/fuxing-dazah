@@ -21,6 +21,7 @@ from app.modules.hr.schemas.qa_assessments import (
     QaAssessmentCreateBody,
     QaScoreSaveBody,
 )
+from app.modules.hr.service.training_attendees import name_lookup_scope
 
 
 def _normalize_qa_lines(
@@ -188,7 +189,8 @@ async def save_qa_scores(
     score_emp_nos = [no for no in score_emp_nos if no]
 
     # 受限用户：一次查询校验所有工号的名单部门（防向其他部门人员插台账）；
-    # 授权带品种限定时再按行可见规则拦（与名单列表同一规则）
+    # 授权带品种限定时再按行可见规则拦（与名单列表同一规则）；
+    # 授权里「指定人员」的人两道校验都放行
     if not hr_scope.is_unrestricted:
         if hr_scope.data_scope == "self_only":
             if any(no != hr_scope.employee_number for no in score_emp_nos):
@@ -209,6 +211,8 @@ async def save_qa_scores(
                     roster_row = roster_map.get(no)
                     if roster_row is None:
                         raise HTTPException(400, f"工号 {no} 不在培训人员名单中，无法保存成绩")
+                    if hr_scope.is_named_person(no):
+                        continue
                     if not any(d and d in hr_scope.scoped_departments for d in roster_row[1:3]):
                         raise HTTPException(403, f"数据范围限制：工号 {no}（{roster_row[1]}）不在授权部门内")
                     if hr_scope.scoped_varieties and not row_visible(
@@ -337,12 +341,13 @@ async def save_qa_scores(
         missing_names = sorted({name for name, no, _ in scored_rows if not no})
         name_to_no: dict[str, str] = {}
         if missing_names:
+            dept_sql, dept_params = name_lookup_scope(hr_scope, assess_row[4] or None)
             roster_rows = (await session.execute(
                 text("SELECT name, employee_number FROM hr.training_roster_profiles "
                      "WHERE name = ANY(:names) AND is_deleted = false "
-                     "AND (CAST(:dept AS VARCHAR) IS NULL OR department = :dept OR actual_department = :dept) "
+                     + dept_sql +
                      "ORDER BY CASE WHEN status = '在职' THEN 0 ELSE 1 END, employee_number"),
-                {"names": missing_names, "dept": assess_row[4] or None},
+                {"names": missing_names, **dept_params},
             )).fetchall()
             grouped: dict[str, list[str]] = {}
             for nm, no in roster_rows:
@@ -435,13 +440,14 @@ async def random_qa_scores(
         raise HTTPException(400, "优秀率与合格率之和不能超过 1")
     # 历史场次可能仍是 90/80 而满分不足 90，收敛后再生成
     el, pl = _normalize_qa_lines(full_score_val, el, pl)
-    # 一次载入姓名→工号（限定本场次部门；同名多人不猜测）
+    # 一次载入姓名→工号（限定本场次部门，这条授权里指定的人员算本场次部门的成员；同名多人不猜测）
+    dept_sql, dept_params = name_lookup_scope(hr_scope, asmt[6] or None)
     roster_rows = (await session.execute(
         text("SELECT name, employee_number FROM hr.training_roster_profiles "
              "WHERE name = ANY(:names) AND is_deleted = false "
-             "AND (CAST(:dept AS VARCHAR) IS NULL OR department = :dept OR actual_department = :dept) "
+             + dept_sql +
              "ORDER BY CASE WHEN status = '在职' THEN 0 ELSE 1 END, employee_number"),
-        {"names": unique_names, "dept": asmt[6] or None},
+        {"names": unique_names, **dept_params},
     )).fetchall()
     grouped: dict[str, list[str]] = {}
     for nm, no in roster_rows:
@@ -601,12 +607,13 @@ async def sync_qa_to_ledger(
     missing_names = sorted({name for name, emp_no, _ in scores if not emp_no and name})
     name_to_no: dict[str, str] = {}
     if missing_names:
+        dept_sql, dept_params = name_lookup_scope(hr_scope, assess[4] or None)
         roster_rows = (await session.execute(
             text("SELECT name, employee_number FROM hr.training_roster_profiles "
                  "WHERE name = ANY(:names) AND is_deleted = false "
-                 "AND (CAST(:dept AS VARCHAR) IS NULL OR department = :dept OR actual_department = :dept) "
+                 + dept_sql +
                  "ORDER BY CASE WHEN status = '在职' THEN 0 ELSE 1 END, employee_number"),
-            {"names": missing_names, "dept": assess[4] or None},
+            {"names": missing_names, **dept_params},
         )).fetchall()
         grouped: dict[str, list[str]] = {}
         for nm, no in roster_rows:

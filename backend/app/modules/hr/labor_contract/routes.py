@@ -105,7 +105,8 @@ def _contract_dict(c: LaborContract, *, is_latest: bool = False) -> dict[str, An
 def _employee_archive_dict(e: Employee) -> dict[str, Any]:
     """员工档案合同期虚拟行：只读，没有合同 id / 扫描件，期限按档案起止日期归纳。"""
     start, end = e.contract_start_date, e.contract_end_date
-    if start is not None and end is not None:
+    # 结束日期为空即无固定期限，与电子合同同一套归纳；没有起始日就归纳不出期限
+    if start is not None:
         term_type, term_years = service.term_from_dates(start, end)
     else:
         term_type, term_years = LaborContract.TERM_FIXED, None

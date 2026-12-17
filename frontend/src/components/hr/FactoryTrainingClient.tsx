@@ -40,7 +40,6 @@ import {
 import type { ColumnsType } from 'antd/es/table'
 import {
   ArrowLeftOutlined,
-  BellOutlined,
   BookOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -48,6 +47,7 @@ import {
   NotificationOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SyncOutlined,
   UndoOutlined,
   UserAddOutlined,
 } from '@ant-design/icons'
@@ -68,6 +68,7 @@ import {
   sendFactoryCascadeNotify,
   setFactoryBatchExclusions,
   setFactoryBatchExtras,
+  syncFactoryBatchWithPlanItem,
   writeFactoryLevel1Ledgers,
   writeFactoryRecordLedgers,
 } from '@/actions/hr'
@@ -76,7 +77,7 @@ import SopMaterialsModal from '@/components/hr/sop-training/SopMaterialsModal'
 import { randomStats } from '@/lib/hr'
 import FactoryLevel1AssessmentSection, { assessmentDocs } from '@/components/hr/FactoryLevel1AssessmentSection'
 import FactoryLevel2AssessmentSection from '@/components/hr/FactoryLevel2AssessmentSection'
-import { downloadBase64File, isOnDuty } from '@/lib/hr'
+import { downloadBase64File, isAttendee } from '@/lib/hr'
 import type { SopEvaluationStats, SopMaterialsPreview } from '@/types/hr'
 import type {
   FactoryBatchDetail,
@@ -121,7 +122,6 @@ interface CascadeNotifyState {
  * @param planItems 计划明细驱动的嵌入模式：培训执行页直接列计划明细条目，
  *                  每条「执行」发起一个批次（一条明细=一场培训），不再单独新建批次
  * @param planId 年度计划 ID（计划模式才有）：「通知培训管理员转训」按它汇总这份计划的待转训内容
- * @param onNotify  行内「通知」：跳培训通知页生成材料（计划模式才有）
  * @param onEdit    行内「编辑」：编辑该条计划明细（计划模式才有）
  * @param onDelete  行内「删除」：删除该条计划明细（计划模式才有）
  */
@@ -140,12 +140,11 @@ export interface PlanItemLite {
   remarks?: string | null
 }
 
-export default function FactoryTrainingClient({ year: yearProp, embedded = false, planItems, planId, onNotify, onEdit, onDelete }: {
+export default function FactoryTrainingClient({ year: yearProp, embedded = false, planItems, planId, onEdit, onDelete }: {
   year?: number
   embedded?: boolean
   planItems?: PlanItemLite[]
   planId?: string
-  onNotify?: (item: PlanItemLite) => void
   onEdit?: (item: PlanItemLite) => void
   onDelete?: (item: PlanItemLite) => void | Promise<void>
 } = {}) {
@@ -249,7 +248,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createOpen])
 
-  // 手动补人：下拉用全厂在职名单；已补名单回显也在这里做（Form 随弹窗挂载后才能 setFieldsValue）
+  // 手动补人：下拉用全厂能出席的名单（非离职 / 待审批且员工状态在岗，试用期也算——与通知页、
+  // 后端各材料同一口径）；已补名单回显也在这里做（Form 随弹窗挂载后才能 setFieldsValue）
   useEffect(() => {
     if (!extrasOpen) return
     extrasForm.setFieldsValue({
@@ -258,7 +258,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     fetchAllTrainingRoster({})
       .then((res) => {
         const options = (res.data || [])
-          .filter((e: any) => e.status === '在职' && isOnDuty(e.work_status) && e.employee_number)
+          .filter((e: any) => isAttendee(e.status, e.work_status) && e.employee_number)
           .map((e: any) => ({
             employee_number: e.employee_number,
             name: e.name,
@@ -824,6 +824,83 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
   // 已登记（转训日期 + 参训名单）的二级记录数：只有这些部门能生成材料
   const registeredCount = (batch?.records || []).filter(isRegistered).length
 
+  // 培训主题 / 一级培训日期 / 授课人 是发起执行那一刻从年度计划明细带过来的。明细后来改了
+  // （编辑弹窗保存、重传 Excel）而这场培训没跟着变的项列在这里：页面提示，可一键按年度计划同步。
+  // 年度计划那一项是空的（如计划没填实施日期、发起时才定的）不算对不上——没有可同步的内容
+  const planDrift = useMemo(() => {
+    const plan = batch?.plan_item
+    if (!batch || !plan || plan.is_deleted) return []
+    const rows: { key: string; label: string; current: string; planned: string }[] = []
+    const content = (plan.content_and_textbook || '').trim()
+    if (content && content !== (batch.subject || '').trim()) {
+      rows.push({ key: 'subject', label: '培训主题', current: batch.subject, planned: content })
+    }
+    if (plan.confirm_date && plan.confirm_date !== batch.level1_date) {
+      rows.push({
+        key: 'level1_date', label: '一级培训日期', current: batch.level1_date || '—', planned: plan.confirm_date,
+      })
+    }
+    const trainer = (plan.position_and_count || '').trim()
+    if (trainer && trainer !== (batch.trainer_text || '').trim()) {
+      rows.push({
+        key: 'trainer_text', label: '授课人', current: batch.trainer_text || '—', planned: trainer,
+      })
+    }
+    return rows
+  }, [batch])
+
+  // 「同步年度计划」：先确认并列出会改的项，再把培训主题 / 一级培训日期 / 授课人 按年度计划现在的值覆盖。
+  // 闭包里只带原始值，不直接读 batch（进入闭包前 batch 一定有值：按钮只在详情里出现）
+  const confirmSyncPlan = () => {
+    const batchId = batch?.id
+    const drift = planDrift
+    if (!batchId || drift.length === 0) return
+    modal.confirm({
+      title: '按年度计划同步这场培训？',
+      width: 560,
+      content: (
+        <div className="space-y-1">
+          {drift.map((row) => (
+            <div key={row.key}>
+              {row.label}：<b>{row.current}</b> → <b>{row.planned}</b>
+            </div>
+          ))}
+          <div className="text-sm" style={{ color: 'var(--color-steel)' }}>
+            之后从这场培训生成的材料都按新值出；已经写进培训台账的记录不会自动跟着改，请自行核对。
+          </div>
+        </div>
+      ),
+      okText: '同步',
+      cancelText: '取消',
+      onOk: async () => {
+        // 结构化返回：失败原因（没权限 403 / 计划明细已删等）在这里拿得到，生产构建下也不会被脱敏
+        const res = await syncFactoryBatchWithPlanItem(batchId)
+        if (!res.ok) {
+          message.error(res.error)
+          return
+        }
+        setBatch(res.batch)
+        loadBatches()
+        if (res.planSync.synced.length > 0) {
+          message.success(`已按年度计划同步：${res.planSync.synced.join('、')}`)
+        }
+        const skipped = res.planSync.skipped
+        if (skipped.length > 0) {
+          modal.warning({
+            title: res.planSync.synced.length > 0 ? '有几项没同步' : '没有可同步的项',
+            content: (
+              <ul className="list-disc pl-5">
+                {skipped.map((item) => (
+                  <li key={item.field}>{item.label}：{item.reason}</li>
+                ))}
+              </ul>
+            ),
+          })
+        }
+      },
+    })
+  }
+
   // 计划模式：批次按条目索引（每条明细=一场培训）
   const batchByItem = useMemo(() => {
     const map: Record<string, FactoryBatchDetail> = {}
@@ -839,7 +916,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     setCreateOpen(true)
   }
 
-  // 条目表 = 计划明细的列 + 执行状态 + 行内操作（通知 / 执行·进入 / 删除）。
+  // 条目表 = 计划明细的列 + 执行状态 + 行内操作（编辑 / 执行·进入 / 删除）。
   // 执行页先要看的是哪场培训、谁讲、哪天、执行到哪，这些排前面；培训对象/课时/注意事项/备注
   // 只在宽屏（≥1600）显示——都摆出来 1440 宽要把「执行状态」挤到屏幕外
   const itemColumns: ColumnsType<PlanItemLite> = [
@@ -868,19 +945,14 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     {
       title: '操作',
       key: 'actions',
-      // 通知/编辑/执行·进入/删除四个按钮一行实际约 248px，列宽 200 时删除图标被裁出固定列
-      // 整个看不见（用户以为没有删除按钮，2026-12-14）。
-      width: 264,
+      // 编辑/执行·进入/删除三个按钮一行约 185px。固定列装不下时超出的按钮会被无声裁掉、整个看不见
+      // （12-14 出过：四个按钮时列宽 200，删除图标「消失」）——再加按钮要同步加宽
+      width: 200,
       fixed: 'right',
       render: (_: unknown, item: PlanItemLite) => {
         const b = batchByItem[item.id]
         return (
           <Space size="small">
-            {onNotify && (
-              <Button type="link" size="small" icon={<BellOutlined />} onClick={() => onNotify(item)}>
-                通知
-              </Button>
-            )}
             {onEdit && (
               <Button type="link" size="small" icon={<EditOutlined />} onClick={() => onEdit(item)}>
                 编辑
@@ -989,6 +1061,28 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
               ]}
             />
           </Card>
+
+          {planDrift.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              title={`${planDrift.map((row) => row.label).join('、')}与年度计划不一致`}
+              description={
+                <ul className="list-disc pl-5">
+                  {planDrift.map((row) => (
+                    <li key={row.key}>
+                      {row.label}：这场培训现在是「{row.current}」，年度计划是「{row.planned}」
+                    </li>
+                  ))}
+                </ul>
+              }
+              action={
+                <Button size="small" type="primary" icon={<SyncOutlined />} onClick={confirmSyncPlan}>
+                  同步年度计划
+                </Button>
+              }
+            />
+          )}
 
           <Tabs
             activeKey={activeTab}
@@ -1215,7 +1309,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           title={undefined}
           extra={
             <span className="text-gray-400 text-sm">
-              一条明细 = 一场培训：「执行」发起培训执行批次，「通知」去培训通知页生成材料
+              一条明细 = 一场培训：「执行」发起培训执行批次，「进入」后登记二级转训、生成材料、写台账
             </span>
           }
         >
@@ -1239,8 +1333,8 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             columns={itemColumns}
             dataSource={planItems}
             pagination={false}
-            // 窄屏九列的宽度之和（操作列 264）：再窄才出横向滚动，操作列始终固定在右侧
-            scroll={{ x: 1146 }}
+            // 窄屏九列的宽度之和（操作列 200）：再窄才出横向滚动，操作列始终固定在右侧
+            scroll={{ x: 1082 }}
             locale={{ emptyText: '厂级计划还没有明细，点右上角「新建计划」添加，或返回计划列表上传 Excel' }}
           />
         </Card>

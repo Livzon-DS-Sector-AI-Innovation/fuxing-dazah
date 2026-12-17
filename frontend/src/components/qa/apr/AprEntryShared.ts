@@ -40,6 +40,14 @@ export function groupSeriesItems(items: AprItem[]): AprFieldGroup[] {
   return groups
 }
 
+/** 「复制为新字段」的副本名：「名称（副本）」已被占用时顺延为「（副本2）」「（副本3）」…。 */
+export function nextCopyName(name: string, taken: Iterable<string>): string {
+  const used = new Set(taken)
+  let candidate = `${name}（副本）`
+  for (let n = 2; used.has(candidate); n += 1) candidate = `${name}（副本${n}）`
+  return candidate
+}
+
 /** 数值列只接受纯数字（允许负号、小数点与首尾空格），非法输入返回 null。 */
 export function parseNumeric(raw: string): number | null {
   const text = raw.trim()

@@ -169,12 +169,13 @@ async def export_prejob_training_plan(
 async def export_training_sign_in_sheet(
     payload: TrainingSignInSheetInput,
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> StreamingResponse:
     """根据填写的培训信息自动生成培训签到表 Word 文档。
 
     超过一页时表格自动续页（表头行每页重复），全部人在同一个 docx 里。
     """
-    buffer, safe_date = await svc.export_training_sign_in_sheet(session, payload)
+    buffer, safe_date = await svc.export_training_sign_in_sheet(session, payload, hr_scope)
 
     def _iterfile() -> Iterator[bytes]:
         buffer.seek(0)
@@ -210,9 +211,10 @@ async def export_training_notification(
     payload: TrainingNotificationInput,
     service: TrainingLedgerService = Depends(get_training_ledger_service),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> StreamingResponse:
     """根据填写的培训信息生成培训通知 Word 文档。培训台账需通过「添加到培训台账」按钮手动录入。"""
-    buffer, safe_date = await svc.export_training_notification(session, payload)
+    buffer, safe_date = await svc.export_training_notification(session, payload, hr_scope)
 
     def _iterfile() -> Iterator[bytes]:
         buffer.seek(0)

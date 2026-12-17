@@ -188,6 +188,23 @@ async def delete_sop_entry(
     return success_response(message="已删除")
 
 
+@router.put("/sop-training-entries/full-scores", summary="保存二级表条目问答记录表的满分名单（可一次多条）")
+async def set_entries_full_scores(
+    payload: dict[str, Any] = Body(...),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """「满分设置」（12-16 用户）：二级表条目的问答实操记录表上恒满分的人——算进优秀人数、不参与随机。
+
+    ids 是这次勾选的条目、names 是全量姓名（空列表=清除）：选的人按姓名落到各自所在的条目上，
+    一个人同时在几条里就几条都设。保存时不改已定稿的成绩，下一次生成材料或写台账时按新名单
+    重新定稿。数据范围与生成材料同一口径（逐条校验）。
+    必须注册在 PUT /sop-training-entries/{entry_id} 之前：FastAPI 按注册顺序匹配，
+    放在后面会被那条路径参数路由接走、把「full-scores」当成条目 ID 校验成 422。"""
+    data = await svc.set_entries_full_scores(session, hr_scope, payload or {})
+    return success_response(data=data, message="满分名单已保存")
+
+
 @router.put("/sop-training-entries/{entry_id}", summary="编辑二级表（分类/人员/培训师/完成时间/场次名）")
 async def update_sop_entry(
     entry_id: UUID,
@@ -249,9 +266,25 @@ async def preview_record_materials(
 ) -> JSONResponse:
     """弹窗预填用：返回单条材料导出时的应到人数（主办部门名单∪涉及部门一级培训师）与病产假数。
 
-    口径与 materials 接口的人员查询一致（两处同步改）。
+    名单与 materials 接口同出一份（_record_trainees）。另带出考核方式、受训人员名单和已设的
+    满分名单——生成材料弹窗的「满分设置」用。
     """
     return success_response(data=await svc.preview_record_materials(session, hr_scope, record_id))
+
+
+@router.put("/sop-training-records/{record_id}/full-scores", summary="保存总表全套材料问答记录表的满分名单")
+async def set_record_full_scores(
+    record_id: UUID,
+    payload: dict[str, Any] = Body(...),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """「满分设置」（12-16 用户）：总表全套材料的问答实操记录表上恒满分的人——算进优秀人数、不参与随机。
+
+    names 传全量姓名（空列表=清除），不在受训人员里的丢弃。保存时不改已定稿的成绩，
+    下一次生成全套材料时按新名单重新定稿。数据范围与生成全套材料同一口径。"""
+    data = await svc.set_record_full_scores(session, hr_scope, record_id, (payload or {}).get("names"))
+    return success_response(data=data, message="满分名单已保存")
 
 
 @router.post("/sop-training-entries/materials-preview", summary="一套材料·评估表统计基数预览")
@@ -262,7 +295,8 @@ async def preview_batch_materials(
 ) -> JSONResponse:
     """弹窗预填用：返回勾选条目一套材料的应到人数（分类人员并集）与部门病产假数。
 
-    未选分类人员时 expected_count 返回 0（导出接口会拦，弹窗先提示）。
+    未选分类人员时 expected_count 返回 0（导出接口会拦，弹窗先提示）。另带出考核方式、
+    受训人员并集和已设的满分名单——生成材料弹窗的「满分设置」用。
     """
     return success_response(data=await svc.preview_batch_materials(session, hr_scope, payload))
 

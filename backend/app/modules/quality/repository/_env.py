@@ -1,6 +1,7 @@
 """环境监测数据读写：监测点台账与监测记录。只负责查询与持久化，不做业务判断。"""
 
 import uuid
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from sqlalchemy import func, select
@@ -388,6 +389,23 @@ async def user_shift_groups(db: AsyncSession, user_id: uuid.UUID) -> set[str]:
         if uid in (t.member_ids or []):
             out.add(t.group_key)
     return out
+
+
+# 排班班组成员只收这个部门的人，按通讯录同步来的部门名判定。
+# 前端 TaskBoard.tsx 里有同一条规则（成员下拉只列这些部门的人），改这里要同步改那边。
+SHIFT_MEMBER_DEPARTMENT_PREFIX = "质量控制部"
+
+
+def is_shift_member_department(department: str | None) -> bool:
+    """部门名以「质量控制部」开头（如「质量控制部（QC部）」）才算班组成员可选范围。"""
+    return department is not None and department.startswith(SHIFT_MEMBER_DEPARTMENT_PREFIX)
+
+
+def members_outside_shift_department(
+    user_ids: Iterable[uuid.UUID], departments: Mapping[uuid.UUID, str | None]
+) -> list[uuid.UUID]:
+    """按传入顺序挑出不在班组成员可选范围内的人；查不到部门的（已删除或不存在）同样算在外。"""
+    return [uid for uid in user_ids if not is_shift_member_department(departments.get(uid))]
 
 
 async def upsert_shift_team(db: AsyncSession, tid: uuid.UUID | None, data: dict[str, Any]) -> QualityShiftTeam:

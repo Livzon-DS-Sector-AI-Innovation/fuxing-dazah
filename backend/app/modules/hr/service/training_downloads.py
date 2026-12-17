@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.service.records import OnboardingRecordService
 from app.modules.hr.service.roster_generator import generate_roster_sync
-from app.modules.hr.service.training_attendees import is_on_duty
 from app.modules.hr.service.training_person import (
     load_export_people,
     require_training_person,
@@ -30,14 +29,15 @@ async def download_roster(
 ) -> tuple[BytesIO, str]:
     """按部门生成员工花名册（Word）：人员与体现部门都取培训人员名单，性别按工号回查档案补上。
 
-    员工状态非在岗的人（病假 / 产假 / 事假）不出在花名册上（2026-12-11 用户口径，
-    见 training_attendees）——人数由培训效果评估表的「缺席原因」栏去写。
+    花名册只剔除离职的人（2026-12-16 用户口径，取代 12-11 的「非在岗也剔除」）：员工状态
+    非在岗（病假 / 产假 / 事假）的人照常在册，「备注」列写的就是他的员工状态。剔除非在岗的
+    是培训材料那头（通知 / 签到表 / SOP / 厂级名单，见 training_attendees），人数记在培训
+    效果评估表的「缺席原因」栏。
     """
     people, department = await load_export_people(session, hr_scope, department)
-    people = [p for p in people if is_on_duty(p.work_status)]
     if not people:
         # 一个人都没有时模板的 {姓名}/{体现部门} 占位符会原样露出来：直接点名，不给一份空模板
-        raise HTTPException(404, f"「{department or '全部'}」在培训人员名单中没有在岗人员")
+        raise HTTPException(404, f"「{department or '全部'}」在培训人员名单中没有在职人员")
     # 元组形态与 generate_roster_sync 的入参标注一致（list 不变型，需按入参宽度声明）
     employees: list[tuple[str | None, str | None, str | None, str | None, date | str | None, str | None]] = [
         (

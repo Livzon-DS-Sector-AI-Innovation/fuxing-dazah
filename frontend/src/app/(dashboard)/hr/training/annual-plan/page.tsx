@@ -22,6 +22,7 @@ import {
 } from '@/actions/hr'
 import FactoryTrainingClient from '@/components/hr/FactoryTrainingClient'
 import type { PlanItemLite } from '@/components/hr/FactoryTrainingClient'
+import type { PlanBatchSyncResult, PlanUploadBatchSync } from '@/types/hr/factoryTraining'
 
 // ─── 列表视图：按部门卡片 ───
 function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange, onReload }: {
@@ -30,12 +31,34 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
   reloadKey: number
   onYearChange: (y: number) => void; onKeywordChange: (k: string) => void; onReload: () => void
 }) {
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
   const router = useRouter()
   const [data, setData] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   // 关键词防抖 300ms 后再查（每敲一个字发一次请求）
   const debouncedKeyword = useDebounce(keyword.trim(), 300)
+
+  // 重传 Excel 带到培训执行的结果：有项目没带过去（如新日期晚于已登记的二级场次、没有执行批次的
+  // 管理权限）就弹窗逐条说明——上传提示里只报几项。不说的话，上传的人不知道执行页还停在旧值
+  const notifyUploadSync = (sync: PlanUploadBatchSync | undefined) => {
+    if (!sync?.skipped?.length) return
+    modal.warning({
+      title: '有项目没同步到培训执行',
+      width: 560,
+      content: (
+        <div className="space-y-1">
+          <ul className="list-disc pl-5">
+            {sync.skipped.map((item) => (
+              <li key={`${item.row}-${item.field}`}>第 {item.row} 行 · {item.label}：{item.reason}</li>
+            ))}
+          </ul>
+          <div>
+            进入这场培训的执行页，顶部会列出与年度计划不一致的项，可以在那里点「同步年度计划」按年度计划覆盖。
+          </div>
+        </div>
+      ),
+    })
+  }
 
   const load = async () => {
     setLoading(true)
@@ -80,7 +103,9 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
                 try {
                   const r = await uploadAnnualTrainingPlans(fd)
                   if (r.ok) {
-                    message.success(r.message); onReload()
+                    message.success(r.message)
+                    notifyUploadSync(r.batchSync)
+                    onReload()
                   } else {
                     message.error(r.error)
                   }
@@ -171,7 +196,7 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
 
 // ─── 明细视图：某个部门的计划明细 ───
 function PlanDetailView({ planId }: { planId: string }) {
-  const { message } = App.useApp()
+  const { message, modal } = App.useApp()
   const router = useRouter()
   const [items, setItems] = useState<any[]>([])
   const [planInfo, setPlanInfo] = useState<{ dept: string; year: number } | null>(null)
@@ -259,6 +284,32 @@ function PlanDetailView({ planId }: { planId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createOpen])
 
+  // 已发起厂级培训执行的明细：保存后培训主题 / 一级培训日期 / 授课人 会跟着带到培训执行。
+  // 带过去了几项、哪几项没带（及原因）由后端随保存结果回传，这里原样告诉保存的人——
+  // 不说的话，保存成功但进入执行看到的还是旧值，会以为没存上
+  const notifyBatchSync = (sync: PlanBatchSyncResult | undefined) => {
+    if (!sync) return
+    if (sync.synced.length > 0) message.success(`已保存，培训执行的${sync.synced.join('、')}已同步`)
+    else message.success('已保存')
+    if (sync.skipped.length === 0) return
+    modal.warning({
+      title: '培训执行里有没跟着改的项',
+      width: 560,
+      content: (
+        <div className="space-y-1">
+          <ul className="list-disc pl-5">
+            {sync.skipped.map((item) => (
+              <li key={item.field}>{item.label}：{item.reason}</li>
+            ))}
+          </ul>
+          <div>
+            进入这场培训的执行页，顶部会列出与年度计划不一致的项，可以在那里点「同步年度计划」按年度计划覆盖。
+          </div>
+        </div>
+      ),
+    })
+  }
+
   const handleOk = async () => {
     const vals = await createForm.validateFields()
     setCreating(true)
@@ -282,8 +333,8 @@ function PlanDetailView({ planId }: { planId: string }) {
         remarks: vals.remarks ?? null,
       }
       if (editingItem) {
-        await updateAnnualPlanItem(planId, editingItem.id, payload)
-        message.success('已保存')
+        const res = await updateAnnualPlanItem(planId, editingItem.id, payload)
+        notifyBatchSync(res?.data?.batch_sync as PlanBatchSyncResult | undefined)
       } else {
         await createAnnualPlanItem(planId, payload)
         message.success('创建成功')
@@ -402,8 +453,9 @@ function PlanDetailView({ planId }: { planId: string }) {
         }
       />
 
-      {/* 厂级计划只有培训执行一页：直接列计划明细条目，行内「通知」「执行/进入」「删除」；
-          部门计划保持只有明细。批次按计划年份过滤。 */}
+      {/* 厂级计划只有培训执行一页：直接列计划明细条目，行内「编辑」「执行/进入」「删除」
+          （12-16 用户：行内「通知」去掉了，材料在批次详情里生成）；部门计划保持只有明细。
+          批次按计划年份过滤。 */}
       {/* 是不是厂级计划要等计划信息取到才知道：加载期间只出转圈，
           免得先按部门计划闪一下明细表、再切成执行页 */}
       {loading && !planInfo ? (
@@ -430,7 +482,6 @@ function PlanDetailView({ planId }: { planId: string }) {
                 notes: it.notes,
                 remarks: it.remarks,
               }))}
-              onNotify={goToNotification}
               onEdit={(item) => openEdit(item)}
               onDelete={(item) => handleDelete(item.id)}
             />

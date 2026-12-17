@@ -340,3 +340,35 @@ class TestQuestionPool:
         data = res.json()["data"]
         assert data["subject"] == subject
         assert data["questions"] == []
+
+    async def test_pool_includes_bank_rows_linked_to_plan_item(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """上传题库时主题选的是这条计划（记了计划明细、主题与培训主题不同）：二级题目池也带得出。
+
+        一级和二级看到的是同一批关联题库，不依赖一级有没有先设置题目；
+        池里的题库题带着所属题库的主题，二级弹窗按它标出是哪份题库的题。
+        """
+        from app.modules.hr.models import QuestionBank
+
+        batch_id, _record, _trainer, _member, subject = await _registered_level2(
+            db_session, client
+        )
+        plan_item_id = (await client.get(f"{_BATCHES}/{batch_id}")).json()["data"]["plan_item_id"]
+        assert plan_item_id  # 这场培训关联着年度计划明细（一条明细=一场培训）
+        plan_subject = f"计划里的培训内容{_rand()}"
+        linked_question = f"关联计划的题库题{_rand()}"
+        db_session.add(QuestionBank(
+            subject=plan_subject, plan_item_id=plan_item_id,
+            question=linked_question, answer="参考答案C", score=5, source="题库",
+        ))
+        await db_session.flush()
+
+        res = await client.get(f"{_BATCHES}/{batch_id}/question-pool")
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        assert data["questions"] == [{
+            "type": "qa", "question": linked_question, "options": [],
+            "answer": "参考答案C", "score": 5, "source": "题库",
+            "file_no": None, "subject": plan_subject,
+        }]

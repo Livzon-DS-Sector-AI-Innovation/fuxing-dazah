@@ -49,7 +49,7 @@ export function ArchiveSourceTag({ hint = true }: { hint?: boolean }) {
     </span>
   )
   return hint ? (
-    <Tooltip title="来自员工档案「合同结束日期」，只读；录入电子合同后自动转为电子合同行">
+    <Tooltip title="来自员工档案的「合同期」（结束日期没填即无固定期限），只读；录入电子合同后自动转为电子合同行">
       {tag}
     </Tooltip>
   ) : tag

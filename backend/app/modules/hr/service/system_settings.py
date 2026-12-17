@@ -57,6 +57,7 @@ _TABLE_LABELS = {
     "candidate_analysis_reports": "候选人分析报告",
     "qa_assessments": "QA 考核",
     "qa_assessment_scores": "QA 考核成绩",
+    "qa_score_blocks": "问答记录表成绩定稿",
     "question_bank": "题库",
     "training_evaluations": "培训评估",
     "monthly_performance_evaluations": "月度绩效评价",

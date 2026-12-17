@@ -186,7 +186,7 @@ export const moduleMenus: ModuleMenu[] = [
     children: [
       { key: "overview", label: "概览", path: "/qa", permissions: QA_KNOWLEDGE_PERMISSIONS },
       { key: "master-data", label: "质量主数据", path: "/qa/master-data", permissions: QA_KNOWLEDGE_PERMISSIONS },
-      { key: "documents", label: "批准文件台账", path: "/qa/documents", permissions: QA_KNOWLEDGE_PERMISSIONS },
+      { key: "documents", label: "标准文件台账", path: "/qa/documents", permissions: QA_KNOWLEDGE_PERMISSIONS },
       // 偏差/CAPA 有独立读码；持 qa:all:read 的 QA 人员同样可见。
       { key: "deviation", label: "偏差管理", path: "/qa/deviation", permissions: ["qa:all:read", "qa:deviation:read", "qa:deviation:create", "qa:deviation:update"] },
       { key: "capa", label: "CAPA 管理", path: "/qa/capa", permissions: ["qa:all:read", "qa:capa:read", "qa:capa:create", "qa:capa:update"] },

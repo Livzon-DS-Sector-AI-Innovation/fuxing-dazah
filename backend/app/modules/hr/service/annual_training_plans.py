@@ -23,6 +23,7 @@ from app.modules.hr.schemas.training import (
     AnnualTrainingPlanUpdate,
 )
 from app.modules.hr.service.employee import EmployeeService
+from app.modules.hr.service.factory_training import sync_linked_batch_from_plan_item
 from app.modules.hr.service.training import (
     AnnualTrainingPlanItemService,
     AnnualTrainingPlanService,
@@ -72,6 +73,9 @@ async def upload_annual_training_plan(
 
     受限用户整文件预检（仅授权部门的行、不含厂级行，越权整份 422 拒绝），
     计划落到自己名下（created_by=上传人，仅自己可见）。
+    上传结果里带上带到培训执行的结果：提示里报几项没同步过去，逐项原因（Excel 行号、哪一项、
+    为什么）在 data.batch_sync.skipped 里——新日期晚于已登记的二级场次这类跳过，不提示的话
+    上传的人完全不知道执行页还是旧值。
     """
     # frozenset → set：只做类型对齐，成员不变
     allowed: set[str] | None = None
@@ -83,11 +87,20 @@ async def upload_annual_training_plan(
         content,
         allowed_departments=allowed,
         uploader_id=hr_scope.user.id,
+        hr_scope=hr_scope,
     )
     # 「其中 N 条归入厂级」让上传的人一眼看出厂级行有没有被识别出来（受限用户的文件不含厂级行）
     factory_note = f"，其中 {result['factory_level']} 条归入厂级" if result.get('factory_level') else ""
     if result.get('moved_to_factory'):
         factory_note += f"（{result['moved_to_factory']} 条由主办部门计划挪入）"
+    batch_sync = result.get("batch_sync") or {}
+    if batch_sync.get("synced_rows"):
+        factory_note += f"，{batch_sync['synced_rows']} 场培训的执行批次已按计划同步"
+    skipped = batch_sync.get("skipped") or []
+    if skipped:
+        # 逐项原因（哪一行、哪一项、为什么）在 data.batch_sync.skipped 里，页面弹窗逐条列出；
+        # 提示文案只报几项，免得被撑爆
+        factory_note += f"；{len(skipped)} 项没同步到培训执行"
     return result, factory_note
 
 
@@ -210,6 +223,45 @@ async def delete_annual_training_plan(
     await service.delete_plan(plan_id)
 
 
+def _visible_plan_condition(hr_scope: HrAccessContext) -> tuple[str, dict[str, object]]:
+    """受限用户看得到的计划的条件（调用方先确认解析得出授权部门）：厂级 + 自己上传
+    （created_by=本人）+ 存量老计划（无上传人）按授权部门。返回 (SQL 片段, 绑定参数)。
+
+    年度计划明细列表与「题库关联的计划明细必须在可见范围内」共用这一个口径，别各写一套。
+    """
+    legacy = sorted(hr_scope.scoped_departments)
+    placeholders = ", ".join(f":dept_{i}" for i in range(len(legacy)))
+    params: dict[str, object] = {"owner_uid": hr_scope.user.id}
+    for i, d in enumerate(legacy):
+        params[f"dept_{i}"] = d
+    return (
+        f"(p.department = '厂级' OR p.created_by = :owner_uid"
+        f" OR (p.created_by IS NULL AND p.department IN ({placeholders})))"
+    ), params
+
+
+async def plan_item_in_scope(
+    session: AsyncSession, hr_scope: HrAccessContext, item_id: UUID,
+) -> bool:
+    """这条年度计划明细在不在当前用户的可见范围内（口径同计划明细列表，见 _visible_plan_condition）。
+
+    题库按 ID 关联计划明细时用它把关：下拉里只列得出看得见的，接口也得认同一本账，
+    不能传别人的明细 ID 也收。受限又没有授权范围的（仅本人）一条都不可见。
+    """
+    if hr_scope.is_unrestricted:
+        return True
+    if not hr_scope.scoped_departments:
+        return False
+    visible_sql, params = _visible_plan_condition(hr_scope)
+    row = (await session.execute(text(f"""
+        SELECT 1 FROM hr.annual_training_plan_items i
+        JOIN hr.annual_training_plans p ON i.plan_id = p.id
+        WHERE i.id = :item_id AND i.is_deleted = false AND p.is_deleted = false
+          AND {visible_sql}
+    """), {"item_id": item_id, **params})).first()
+    return row is not None
+
+
 async def list_all_annual_plan_items(
     session: AsyncSession,
     hr_scope: HrAccessContext,
@@ -227,16 +279,9 @@ async def list_all_annual_plan_items(
         if not hr_scope.scoped_departments:
             # 年度计划按部门归属，self_only 无对应数据
             raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
-        # 厂级 + 自己上传（created_by=本人）+ 存量老计划（无上传人）按授权部门
-        legacy = sorted(hr_scope.scoped_departments)
-        placeholders = ", ".join(f":dept_{i}" for i in range(len(legacy)))
-        conditions.append(
-            f"(p.department = '厂级' OR p.created_by = :owner_uid"
-            f" OR (p.created_by IS NULL AND p.department IN ({placeholders})))"
-        )
-        params["owner_uid"] = hr_scope.user.id
-        for i, d in enumerate(legacy):
-            params[f"dept_{i}"] = d
+        visible_sql, visible_params = _visible_plan_condition(hr_scope)
+        conditions.append(visible_sql)
+        params.update(visible_params)
         department = None
     if year is not None:
         conditions.append("p.year = :year")
@@ -383,7 +428,13 @@ async def update_annual_training_plan_item(
     # flush 会把 onupdate 的 updated_at 标过期，不 refresh 的话下面序列化
     # 取 updated_at 触发同步懒加载，直接 MissingGreenlet 炸 500
     await session.refresh(item)
-    return AnnualTrainingPlanItemResponse.model_validate(item).model_dump(mode="json")
+    data = AnnualTrainingPlanItemResponse.model_validate(item).model_dump(mode="json")
+    # 厂级明细已发起培训执行的：培训主题 / 一级培训日期 / 授课人 一律按这次保存后的明细，
+    # 改了哪些、哪些没带过去（及原因）回给页面提示；没发起过执行就没有这一项
+    batch_sync = await sync_linked_batch_from_plan_item(session, item, hr_scope)
+    if batch_sync is not None:
+        data["batch_sync"] = batch_sync
+    return data
 
 
 def _generate_annual_plan_excel(plan: dict[str, Any], items: list[dict[str, Any]]) -> BytesIO:

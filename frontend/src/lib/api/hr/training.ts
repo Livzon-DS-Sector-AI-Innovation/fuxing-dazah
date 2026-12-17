@@ -4,6 +4,7 @@
 
 import { fetchHrUpload } from './_http'
 import type { TrainingTemplateVersion } from '@/types/hr/trainingTemplates'
+import type { PlanUploadBatchSync } from '@/types/hr/factoryTraining'
 
 /** AI 生成考核内容（上传培训材料，FormData 转发） */
 export async function generateAssessmentQuestions(formData: FormData): Promise<{ data: unknown }> {
@@ -18,10 +19,15 @@ export async function generateAssessmentQuestions(formData: FormData): Promise<{
  */
 export async function uploadAnnualTrainingPlans(
   formData: FormData,
-): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; message: string; batchSync?: PlanUploadBatchSync } | { ok: false; error: string }
+> {
   try {
-    const res = await fetchHrUpload<{ message?: string }>('/hr/annual-training-plans/upload', formData, '上传失败')
-    return { ok: true, message: res.message || '上传成功' }
+    const res = await fetchHrUpload<{
+      message?: string; data?: { batch_sync?: PlanUploadBatchSync } | null
+    }>('/hr/annual-training-plans/upload', formData, '上传失败')
+    // batchSync：重传带到培训执行的汇总（有项目没带过去时页面弹窗逐条说明）
+    return { ok: true, message: res.message || '上传成功', batchSync: res.data?.batch_sync ?? undefined }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : '上传失败' }
   }

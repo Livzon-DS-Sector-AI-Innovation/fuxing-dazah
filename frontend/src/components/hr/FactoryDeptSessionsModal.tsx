@@ -24,7 +24,7 @@ import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import { fetchAllTrainingRoster, syncFactoryDeptSessions, type TrainingRosterRow } from '@/actions/hr'
 import { fetchFactoryClassificationOptions, fetchFactoryClassificationPersonnel } from '@/lib/api/hr/sopDirectory'
-import { isOnDuty } from '@/lib/hr'
+import { isAttendee } from '@/lib/hr'
 import type { FactoryBatchDetail } from '@/types/hr/factoryTraining'
 
 interface Props {
@@ -76,7 +76,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     () => (deptRecords[0]?.trainers || []).map((t) => t.employee_number),
   )
   const [tagOptions, setTagOptions] = useState<{ tag_name: string; count: number }[]>([])
-  /** 部门全量人员（在册在职在岗、已排除一级名单与授课人） */
+  /** 部门全量人员（能出席：非离职 / 待审批且员工状态在岗，试用期也算；已排除一级名单与授课人） */
   const [deptRoster, setDeptRoster] = useState<{ employee_number: string; name: string }[]>([])
   /** 每组标签拉到的人员（按标签集合缓存），行尾人数与悬浮名单用 */
   const [peopleByTags, setPeopleByTags] = useState<Record<string, { employee_number: string; name: string }[]>>({})
@@ -95,7 +95,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     fetchAllTrainingRoster({ department })
       .then((res) => {
         setDeptRoster(((res.data || []) as TrainingRosterRow[])
-          .filter((e) => e.status === '在职' && isOnDuty(e.work_status ?? null) && !!e.employee_number && !notTrainees.has(e.employee_number!))
+          .filter((e) => isAttendee(e.status, e.work_status) && !!e.employee_number && !notTrainees.has(e.employee_number!))
           .map((e) => ({ employee_number: e.employee_number as string, name: e.name as string })))
       })
       .catch(() => message.error('加载部门培训名单失败'))

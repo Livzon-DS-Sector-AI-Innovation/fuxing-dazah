@@ -14,13 +14,14 @@
 import logging
 import re
 import uuid
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, Request
-from sqlalchemy import Select, or_, select
+from sqlalchemy import ColumnElement, Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
@@ -60,20 +61,29 @@ async def _resolve_own_department(db: AsyncSession, user: User) -> str | None:
 async def _resolve_scoped_departments(
     db: AsyncSession, user: User, department: str | None,
     scope_key: str | None = None,
-) -> tuple[frozenset[str], dict[str, frozenset[str]]]:
+) -> tuple[frozenset[str], dict[str, frozenset[str]], dict[str, frozenset[str]]]:
     """多部门数据范围：本人部门 + user_department_access 授权部门合并。
 
     scope_key 是当前请求所属的功能（grant_scope_for_path）：授权记录选了「可管理内容」时，
-    这个部门只在勾选的功能上生效；没选（全部内容）照常生效。本人部门不受约束。
+    这个部门只在勾选的功能上生效；没选（全部内容）照常生效。本人部门不受约束：本人部门
+    上的授权不分功能一律算进来，它上面的品种限定 / 指定人员才不会只在一部分页面上生效。
 
-    同时返回品种限定映射（部门 → 限定品种集）：授权选了「品种限定」时，这个部门里只能
-    看到/操作这些品种关联的人员（匹配口径见 variety_scope）；映射里没有的部门不受品种
-    限定。本人部门恒不限定。每用户每部门仅一条授权（部分唯一索引），没有合并歧义。
+    同时返回两条按人的授权口径：
+    - 品种限定映射（部门 → 限定品种集）：授权选了「品种限定」时，这个部门里只能看到/操作
+      这些品种关联的人员（匹配口径见 variety_scope）；映射里没有的部门不受品种限定。
+      落在本人部门上同样生效（2026-12-16 用户口径）——「本部门只管某几个品种」只能靠这条
+      授权配出来，豁免的话设置页填了也不收窄。每用户每部门仅一条授权（部分唯一索引），
+      没有合并歧义。
+    - 指定人员映射（授权部门 → 工号集）：授权选了「指定人员」= 这位管理员能管理这几个人
+      （2026-12-16 用户口径）——他们不受品种限定、也不受自己的体现部门限制；按部门取人时
+      算这条授权部门的成员（见 HrAccessContext.named_people_of）。它只放行不收窄，所以本人
+      部门上的授权照常算进来。
     """
     from app.modules.hr.models import HrUserDepartmentAccess
 
     dept_set: set[str] = set()
     variety_map: dict[str, frozenset[str]] = {}
+    named_by_department: dict[str, frozenset[str]] = {}
     if department:
         dept_set.add(department)
     grants = (await db.execute(
@@ -81,26 +91,40 @@ async def _resolve_scoped_departments(
             HrUserDepartmentAccess.department,
             HrUserDepartmentAccess.scopes,
             HrUserDepartmentAccess.varieties,
+            HrUserDepartmentAccess.employee_numbers,
         ).where(
             HrUserDepartmentAccess.user_id == user.id,
             HrUserDepartmentAccess.is_deleted == False,  # noqa: E712
         )
     )).all()
-    for dept, scopes, varieties in grants:
-        if not grant_covers_scopes(scopes, scope_key):
+    for dept, scopes, varieties, employee_numbers in grants:
+        # 本部门不走「可管理内容」这道门（它只约束别的部门）
+        if dept != department and not grant_covers_scopes(scopes, scope_key):
             continue
         dept_set.add(dept)
-        if varieties and dept != department:
+        if varieties:
             variety_map[dept] = frozenset(varieties)
-    return frozenset(dept_set), variety_map
+        if employee_numbers:
+            named_by_department[dept] = frozenset(employee_numbers)
+    return frozenset(dept_set), variety_map, named_by_department
+
+
+def _all_named_people(named_by_department: Mapping[str, frozenset[str]]) -> frozenset[str]:
+    """各授权部门指定人员的全集（不分部门的取人用它放行）。"""
+    return frozenset().union(*named_by_department.values()) if named_by_department else frozenset()
 
 
 async def _resolve_visible_numbers(
     db: AsyncSession,
     scoped_departments: frozenset[str],
     scoped_varieties: dict[str, frozenset[str]],
+    named_numbers: frozenset[str] = frozenset(),
 ) -> frozenset[str] | None:
     """品种限定下的可见工号集：没有任何品种限定时返回 None（零开销快路径）。
+
+    指定人员并进可见集：授权同时选了品种限定和指定人员时，指定的人不能被品种规则挡住。
+    只有指定人员、没有品种限定时仍返回 None——可见集的语义是「只留这些人」，而指定人员
+    是在部门规则之外「额外放行」，由各部门条件上的 named_person_condition 放行。
 
     仅品种限定的用户多一次名单行小查询；规则与行级判定共用 variety_scope。
     """
@@ -108,7 +132,10 @@ async def _resolve_visible_numbers(
         return None
     from app.modules.hr.employee_sync.variety_scope import visible_employee_numbers
 
-    return await visible_employee_numbers(db, scoped_departments, scoped_varieties)
+    visible = await visible_employee_numbers(db, scoped_departments, scoped_varieties)
+    if visible is None:
+        return None
+    return visible | named_numbers if named_numbers else visible
 
 
 @dataclass
@@ -120,15 +147,80 @@ class HrAccessContext:
     department: str | None  # 登录人在员工档案中的体现部门（数据范围受限时解析）
     employee_number: str | None
     scoped_departments: frozenset[str] = frozenset()  # 多部门数据范围（含本部门 + hr.user_department_access）
-    # 部门 → 品种限定（授权上的 varieties，空 dict = 没有任何品种限定）。本人部门恒不在其中
+    # 部门 → 品种限定（授权上的 varieties，空 dict = 没有任何品种限定）。本人部门上也可以有
     scoped_varieties: dict[str, frozenset[str]] = field(default_factory=dict)
     # 品种限定下的可见工号集（None = 不按品种过滤，未限定用户零开销）。
     # 由 deps 解析后算好；手工构造上下文的测试可以不填，走行级判定（ensure_person_visible）
     visible_employee_numbers: frozenset[str] | None = None
+    # 授权「指定人员」的工号全集（空 = 没有）：指定 = 这位管理员能管理这几个人，不分部门的
+    # 取人里恒可见——部门条件和品种规则都要让路。各处用 named_person_condition / is_named_person 放行，别各写一套
+    named_employee_numbers: frozenset[str] = frozenset()
+    # 同一批指定人员按授权部门归档（授权部门 → 工号集）：按部门取人时，他们算这条授权部门的
+    # 成员（部门页签、按部门导出、部门的培训材料都带上），口径见 named_people_of
+    named_by_department: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
     @property
     def is_unrestricted(self) -> bool:
         return self.data_scope == "all"
+
+    def is_named_person(self, employee_number: str | None) -> bool:
+        """这个工号是不是授权里「指定人员」的人（指定的意思是恒可见，各道按人的校验都放行）。"""
+        return bool(employee_number) and employee_number in self.named_employee_numbers
+
+    def named_person_condition(
+        self, number_column: InstrumentedAttribute[str] | ColumnElement[str],
+    ) -> ColumnElement[bool] | None:
+        """「在指定人员里」的 SQL 条件；没有指定人员时返回 None（调用方不必再 OR）。
+
+        用法：把它 OR 到自己的部门条件上——(部门命中 ∧ 品种规则) ∨ 指定人员。
+        """
+        if not self.named_employee_numbers:
+            return None
+        return number_column.in_(self.named_employee_numbers)
+
+    def named_people_of(self, department: str | None) -> frozenset[str]:
+        """这条授权部门里「指定人员」的工号集。
+
+        指定的人是兼任人员：体现部门在别处，但这边的培训管理员要能在自己部门的名册、
+        材料里带上他（2026-12-16 用户口径）。全量范围的人没有授权，按部门取人只认体现部门。
+        """
+        if self.is_unrestricted or not department:
+            return frozenset()
+        return self.named_by_department.get(department, frozenset())
+
+    def department_member_condition(
+        self,
+        department: str,
+        *,
+        department_column: InstrumentedAttribute[str] | ColumnElement[str],
+        number_column: InstrumentedAttribute[str] | ColumnElement[str],
+    ) -> ColumnElement[bool]:
+        """「这个部门的名单成员」的 SQL 条件（ORM / Core 查询用）。
+
+        体现部门是它的人 ∪ 这条授权（这个部门）里指定的人员；没有指定人员时就是普通的
+        部门相等条件。凡是「取某个部门的人」的查询都用它，别再手写 部门 == X。
+        """
+        cond: ColumnElement[bool] = department_column == department
+        named = self.named_people_of(department)
+        return cond if not named else or_(cond, number_column.in_(named))
+
+    def department_member_sql(
+        self, department: str, *, alias: str = "", param: str = "dept",
+    ) -> tuple[str, dict[str, Any]]:
+        """同 department_member_condition，给 text() 手写查询用：返回 (SQL 片段, 绑定参数)。
+
+        片段形如 `p.department = :dept` 或 `(p.department = :dept OR p.employee_number = ANY(:dept_named))`，
+        自带括号，调用方用 AND 接在 WHERE 后；参数字典原并进 execute 的参数里。
+        alias 是表别名（如 "p"），param 是部门参数名（一条查询里有两个部门参数时错开）。
+        """
+        prefix = f"{alias}." if alias else ""
+        named = self.named_people_of(department)
+        sql = f"{prefix}department = :{param}"
+        params: dict[str, Any] = {param: department}
+        if named:
+            sql = f"({sql} OR {prefix}employee_number = ANY(:{param}_named))"
+            params[f"{param}_named"] = sorted(named)
+        return sql, params
 
     @property
     def scoped_department(self) -> str | None:
@@ -141,8 +233,11 @@ class HrAccessContext:
         return None
 
     def ensure_can_access_employee(self, employee: "Employee") -> None:
-        """校验单条员工记录是否在数据范围内，越界抛 403。"""
-        if self.is_unrestricted:
+        """校验单条员工记录是否在数据范围内，越界抛 403。
+
+        授权里「指定人员」的人恒在范围内（他们的档案部门可以在授权部门之外）。
+        """
+        if self.is_unrestricted or self.is_named_person(employee.employee_number):
             return
         if self.data_scope == "self_only":
             if employee.employee_number != self.employee_number:
@@ -181,6 +276,7 @@ class HrAccessContext:
           写入的台账行在自己的列表里永远不可见
         - 授权带品种限定时，人员列表再按可见工号集收窄（名单行直接按工号；
           员工档案允许「不在名单上的人」——没有品种信息恒可见）
+        - 授权带「指定人员」时，这些人不管部门直接放行（OR 在部门条件上）
         """
         if self.is_unrestricted:
             return stmt
@@ -189,19 +285,23 @@ class HrAccessContext:
         actual = getattr(employee, "actual_department", None)
         if self.scoped_departments:
             if actual is not None:
-                stmt = stmt.where(or_(
+                scope_cond: ColumnElement[bool] = or_(
                     employee.department.in_(self.scoped_departments),
                     actual.in_(self.scoped_departments),
-                ))
+                )
             else:
-                stmt = stmt.where(employee.department.in_(self.scoped_departments))
+                scope_cond = employee.department.in_(self.scoped_departments)
         elif actual is not None:
-            stmt = stmt.where(or_(
+            scope_cond = or_(
                 employee.department == self.department,
                 actual == self.department,
-            ))
+            )
         else:
-            stmt = stmt.where(employee.department == self.department)
+            scope_cond = employee.department == self.department
+        named_cond = self.named_person_condition(employee.employee_number)
+        if named_cond is not None:
+            scope_cond = or_(scope_cond, named_cond)
+        stmt = stmt.where(scope_cond)
         if self.visible_employee_numbers is not None:
             from app.modules.hr.employee_sync.variety_scope import (
                 number_visible_condition,
@@ -224,8 +324,13 @@ class HrAccessContext:
 
         名单上没有这个工号（或没填工号）= 没有品种信息 = 恒可见；在名单上则按
         行可见规则判定（与列表查询的可见集同一规则，见 variety_scope.row_visible）。
+        授权里「指定人员」的人不受品种限定，恒可见。
         """
-        if self.is_unrestricted or not self.scoped_varieties:
+        if (
+            self.is_unrestricted
+            or not self.scoped_varieties
+            or self.is_named_person(employee_number)
+        ):
             return
         from app.modules.hr.employee_sync.variety_scope import person_visible
 
@@ -280,6 +385,18 @@ async def check_sensitive_permission(
     return "hr:profile:sensitive" in perms
 
 
+async def has_any_permission(db: AsyncSession, user: User, *codes: str) -> bool:
+    """不抛 403 的权限判断：服务层里「有这个权限才顺带做某件事」的分支用。
+
+    口径同 require_permission——持有任一权限码即为真；执行页的接口靠它做门禁时，
+    服务层的自动联动（如保存年度计划后同步执行批次）用这个判断决定做不做，两边不会走偏。
+    """
+    from app.platform.permission.deps import get_user_permissions
+
+    perms = await get_user_permissions(str(user.id), db)
+    return bool(set(codes) & perms)
+
+
 def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccessContext]]:
     """组合依赖工厂：权限检查 + 数据范围解析。
 
@@ -305,15 +422,16 @@ def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccess
         department = (
             await _resolve_own_department(db, user) if scope != "all" else None
         )
-        scoped_departments, scoped_varieties = (
+        scoped_departments, scoped_varieties, named_by_department = (
             await _resolve_scoped_departments(
                 db, user, department, grant_scope_for_path(request.url.path),
             )
             if scope in ("department", "department_and_children")
-            else (frozenset(), {})
+            else (frozenset(), {}, {})
         )
+        named_numbers = _all_named_people(named_by_department)
         visible_numbers = await _resolve_visible_numbers(
-            db, scoped_departments, scoped_varieties,
+            db, scoped_departments, scoped_varieties, named_numbers,
         )
 
         return HrAccessContext(
@@ -324,6 +442,8 @@ def require_hr_access(*codes: str) -> Callable[..., Coroutine[Any, Any, HrAccess
             scoped_departments=scoped_departments,
             scoped_varieties=scoped_varieties,
             visible_employee_numbers=visible_numbers,
+            named_employee_numbers=named_numbers,
+            named_by_department=named_by_department,
         )
 
     return _dependency
@@ -408,16 +528,18 @@ async def get_hr_scope(
     department: str | None = None
     scoped_departments: frozenset[str] = frozenset()
     scoped_varieties: dict[str, frozenset[str]] = {}
+    named_by_department: dict[str, frozenset[str]] = {}
     if scope in ("department", "department_and_children"):
         department = await _resolve_own_department(db, user)
         # 列表/导出口径 fail-closed：部门无法解析时 403，而不是放开成全公司数据
         if not department:
             raise ForbiddenException("数据范围限制：无法确定您的部门，请联系管理员")
-        scoped_departments, scoped_varieties = await _resolve_scoped_departments(
+        scoped_departments, scoped_varieties, named_by_department = await _resolve_scoped_departments(
             db, user, department, grant_scope_for_path(request.url.path),
         )
+    named_numbers = _all_named_people(named_by_department)
     visible_numbers = await _resolve_visible_numbers(
-        db, scoped_departments, scoped_varieties,
+        db, scoped_departments, scoped_varieties, named_numbers,
     )
 
     return HrAccessContext(
@@ -428,6 +550,8 @@ async def get_hr_scope(
         scoped_departments=scoped_departments,
         scoped_varieties=scoped_varieties,
         visible_employee_numbers=visible_numbers,
+        named_employee_numbers=named_numbers,
+        named_by_department=named_by_department,
     )
 
 
@@ -807,9 +931,10 @@ async def _ensure_ledger_employee_in_scope(
     """按工号校验培训名单行的数据范围（self_only 按本人工号），越界抛 403。
 
     人员口径 = 培训人员名单（体现/实际部门任一在授权范围内即可）；
-    授权带品种限定时再按行可见规则判定（与列表查询同一规则）。
+    授权带品种限定时再按行可见规则判定（与列表查询同一规则）；
+    授权里「指定人员」的人恒放行。
     """
-    if hr_scope.is_unrestricted:
+    if hr_scope.is_unrestricted or hr_scope.is_named_person(employee_number):
         return
     if hr_scope.data_scope == "self_only":
         if employee_number != hr_scope.employee_number:
