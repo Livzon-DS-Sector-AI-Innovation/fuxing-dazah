@@ -169,6 +169,12 @@ export default function QuestionPickerModal({
 
   // 已选题目
   const [rows, setRows] = useState<Row[]>(() => initialQuestions.map(newRow))
+  // 12-17 一次赋分给全部题目：每题分值统一，确认时盖到所有题上（已有题目全部同分则沿用）
+  const [uniformScore, setUniformScore] = useState<number | undefined>(() => {
+    const scores = initialQuestions.map((q) => q.score).filter((s): s is number => !!s && s > 0)
+    if (scores.length === 0) return undefined
+    return scores.every((s) => s === scores[0]) ? scores[0] : undefined
+  })
   const [checkedKeys, setCheckedKeys] = useState<Key[]>([])
   const [saveToBank, setSaveToBank] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -455,13 +461,13 @@ export default function QuestionPickerModal({
       message.warning('请先选题：从题库选、上传题目、AI 生成或手工录入')
       return
     }
-    // 分值只在选题时赋（12-17 用户口径）：没赋分的题拦下，不再默认 10 分
-    const unscored = valid.filter((row) => !(row.score && row.score > 0))
-    if (unscored.length > 0) {
-      message.error(`还有 ${unscored.length} 道题没有分值：请在「分值」列给每道题赋分后再确认`)
+    // 12-17 一次赋分给全部题目：确认前必须填「每题分值」，确认时盖到每道题上
+    if (!uniformScore || uniformScore <= 0) {
+      message.error('请先填「每题分值」：一次赋分应用到全部题目')
       return
     }
-    const bankable = valid.filter((row) => row.source !== '题库')
+    const scored = valid.map((row) => ({ ...row, score: uniformScore }))
+    const bankable = scored.filter((row) => row.source !== '题库')
     setSaving(true)
     try {
       if (saveToBank && bankable.length > 0) {
@@ -497,7 +503,7 @@ export default function QuestionPickerModal({
         if (failed > 0) message.warning(`有 ${failed} 题存入题库失败，不影响本次使用`)
         if (inserted > 0) message.info(`已存入题库 ${inserted} 题${inserted + failed < bankable.length ? `（${bankable.length - inserted - failed} 题与题库重复，没有重复入库）` : ''}`)
       }
-      await onConfirm(valid.map(toRow))
+      await onConfirm(scored.map(toRow))
       onClose()
     } catch (err: unknown) {
       message.error(errorText(err, '保存题目失败'))
@@ -507,7 +513,7 @@ export default function QuestionPickerModal({
   }
 
   const { Text } = Typography
-  const totalScore = rows.reduce((sum, row) => sum + (row.score || 0), 0)
+  const totalScore = rows.length * (uniformScore || 0)
   const hasBankable = rows.some((row) => row.source !== '题库')
 
   // 受限定模式（二级转训）的题目池表：只勾选，不编辑——要改题去「生成一级材料」弹窗里改
@@ -608,12 +614,6 @@ export default function QuestionPickerModal({
           placeholder="答案"
           onChange={(e) => updateRow(row.key, { answer: e.target.value })}
         />
-      ),
-    },
-    {
-      title: '分值', dataIndex: 'score', width: 76,
-      render: (_v, row) => (
-        <InputNumber min={1} max={100} value={row.score} onChange={(v) => updateRow(row.key, { score: v ?? undefined })} />
       ),
     },
     {
@@ -887,7 +887,16 @@ export default function QuestionPickerModal({
         <div className="flex items-center justify-between gap-3 pt-1">
           <Space>
             <Text strong>已选题目</Text>
-            <Text type="secondary">{rows.length} 题 · 满分 {totalScore} 分</Text>
+            <Text type="secondary">{rows.length} 题</Text>
+            <Text type="secondary">每题分值</Text>
+            <InputNumber
+              min={1} max={100}
+              style={{ width: 90 }}
+              value={uniformScore}
+              placeholder="赋分"
+              onChange={(v) => setUniformScore(v ?? undefined)}
+            />
+            <Text type="secondary">满分 {totalScore} 分</Text>
           </Space>
           <Space>
             <Button
