@@ -152,11 +152,11 @@ async def test_member_candidates_endpoint_lists_quality_control_by_current_depar
         quality_repository_env, "SHIFT_MEMBER_DEPARTMENT_PREFIX", f"{QC}-{tag}",
     )
 
-    res: JSONResponse = await api.list_shift_member_candidates_endpoint(  # type: ignore[arg-type]
+    res: JSONResponse = await api.list_shift_member_candidates_endpoint(
         db=db_session, _user=FAKE_USER,
     )
 
-    body = json.loads(res.body)
+    body = json.loads(bytes(res.body))
     listed = {row["id"]: row for row in body["data"]}
     assert set(listed) == {str(moved_in.id)}, "只列现在在质量控制部的人"
     assert listed[str(moved_in.id)]["department"] == qc_name
