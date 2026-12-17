@@ -1,10 +1,12 @@
 """档案更正：入档即固定的唯一出口。
 
 不开放补录；确需更正时由安环科在后台操作，必须填原因，系统保留原值、新值、
-操作人、时间和原因。可更正的有两类：
+操作人、时间和原因。可更正的有三类：
 - 档案字段（白名单）：三位培训师与部门经理的姓名、员工的飞书 user_id；从 HR 带来的
   关键信息（姓名、部门、岗位等）不在这里改。
 - 级次记录：某一级的培训开始日期、结束日期、实际学时。更正之后不自动重发上课通知。
+- 考试处置与签字点：重置补考（待补考且次数用完）、重开考试（待成绩回流且最新一场
+  取不到分）、重置签字点。
 
 培训师被换人、且那一级的任务卡（或班组级确认卡）已经发给旧人时：旧卡作废（再被点击
 按过期处理），给新人再排一张卡。
@@ -33,15 +35,20 @@ from app.modules.safety.constants import (
     AUDIENCE_DEPT_MANAGER,
     AUDIENCE_DEPT_TRAINER,
     AUDIENCE_TEAM_TRAINER,
+    CARD_EXAM_INVITE,
     CARD_TASK,
     CARD_TEAM_CONFIRM,
     CARD_WORK_CERT,
+    DELIVERY_PENDING,
     DELIVERY_SENT,
     DELIVERY_SUPERSEDED,
+    EXAM_PENDING_ANSWER,
     EXAM_RESULT_FAIL,
     EXAM_SCORED,
+    EXAM_VOIDED,
     LEVEL_COMPLETED,
     LEVEL_NAMES,
+    LEVEL_PENDING_RESULT,
     LEVEL_PENDING_RETAKE,
     LEVEL_PENDING_SIGN,
     SIGN_LEVEL_WORK_CERT,
@@ -72,6 +79,7 @@ from app.modules.safety.schemas import (
 from app.modules.safety.service import archive_query
 from app.modules.safety.service.change_log import (
     ENTITY_ARCHIVE,
+    ENTITY_EXAM_SESSION,
     ENTITY_LEVEL_PROGRESS,
     ENTITY_SIGN_RECORD,
     Operator,
@@ -307,6 +315,113 @@ async def _apply_exam_resets(
     return issued
 
 
+async def _plan_exam_reopens(
+    db: AsyncSession,
+    archive: TrainingArchive,
+    levels: Sequence[TrainingLevelProgress],
+    reopens: Sequence[ExamResetIn],
+) -> list[tuple[TrainingLevelProgress, ExamSession, SafetySettings]]:
+    """校验「重开考试」的请求：只对「停在待成绩回流、最新一场还没取到分」的级次放行。
+
+    死局解法：员工把一次性 token 消耗掉了、问卷星却没有给出可取的成绩（答卷没有
+    分数时取分只告警跳过，wjx_jid 不落），这一级会永远停在「待成绩回流」——重发
+    邀请还是同一个用过的 token，重置补考又只认「待补考＋已取分」。这里作废那一场、
+    新开一场并推卷。任何一项不过就抛 400——校验在写入之前，整个更正都不生效。
+    """
+    if not reopens:
+        return []
+    settings = await load_settings(db)
+    plans: list[tuple[TrainingLevelProgress, ExamSession, SafetySettings]] = []
+    for item in reopens:
+        name = LEVEL_NAMES[Level(item.level_code)]
+        row = level_row(levels, item.level_code)
+        if row is None:
+            raise AppException(message=f"档案没有{name}的培训记录")
+        if row.level_status != LEVEL_PENDING_RESULT:
+            raise AppException(
+                message=f"{name}没有停在「待成绩回流」，不能重开考试"
+            )
+        sessions = await repository.list_exam_sessions(
+            db, archive.id, level_code=item.level_code
+        )
+        latest = sessions[-1] if sessions else None
+        if (
+            latest is None
+            or latest.status != EXAM_PENDING_ANSWER
+            or latest.wjx_jid is not None
+        ):
+            raise AppException(
+                message=f"{name}最新一场考试已经取到分或不在等作答，不能重开考试"
+            )
+        if settings.paper_for(item.level_code) is None:
+            raise AppException(message=f"{name}还没配置试卷，发不出考试邀请")
+        plans.append((row, latest, settings))
+    return plans
+
+
+async def _apply_exam_reopens(
+    db: AsyncSession,
+    archive: TrainingArchive,
+    plans: Sequence[tuple[TrainingLevelProgress, ExamSession, SafetySettings]],
+    *,
+    operator: Operator,
+    reason: str,
+) -> int:
+    """执行重开考试：旧场次作废（状态留痕），建新场次、推新邀请卡（新 token）。
+
+    级次状态本来就是「待成绩回流」，不用动；新邀请卡送达后照旧停在这一状态。
+    旧场次的状态改「已作废」后，取分不再往它上面落分、重发邀请与补考调度也都不再认它。
+    """
+    issued = 0
+    # 旧场次的邀请卡还没发出去的撤回（标「已作废」）：卡里带的是旧 token，晚发到
+    # 工人手里就是一个作废的链接；已经发出去的收不回，由新卡的末行说明
+    deliveries = (
+        await repository.list_card_deliveries(db, archive.id) if plans else []
+    )
+    for row, stale, settings in plans:
+        old_status = stale.status
+        stale.status = EXAM_VOIDED
+        for card in deliveries:
+            if (
+                card.card_type == CARD_EXAM_INVITE
+                and card.level_code == stale.level_code
+                and card.status == DELIVERY_PENDING
+                and (card.payload or {}).get("token") == stale.token
+            ):
+                card.status = DELIVERY_SUPERSEDED
+        await db.flush()  # 钉死「先 UPDATE 后 INSERT」，与作废签字行同一写法
+        await record_change(
+            db,
+            archive_id=archive.id,
+            entity=ENTITY_EXAM_SESSION,
+            entity_id=str(stale.id),
+            field_name="status",
+            old_value=old_status,
+            new_value=EXAM_VOIDED,
+            operator=operator,
+            reason=reason,
+        )
+        new_session = await start_exam_session(
+            db,
+            archive=archive,
+            row=row,
+            settings=settings,
+            operator=operator,
+            at=now(),
+            reason=reason,
+        )
+        await queue_exam_invite(
+            db,
+            archive=archive,
+            session=new_session,
+            settings=settings,
+            last_line="上一场考试的链接已作废，请用这次的链接重新考试。",
+            remaining=max(0, retakes_remaining(settings, new_session.session_no)),
+        )
+        issued += 1
+    return issued
+
+
 async def _reissue_cards(
     db: AsyncSession,
     archive: TrainingArchive,
@@ -394,6 +509,7 @@ async def correct_archive(
     levels = await repository.list_level_progress(db, archive_id)
     level_changes, date_rows = _plan_level_changes(payload.levels, levels)
     reset_plans = await _plan_exam_resets(db, archive, levels, payload.exam_resets)
+    reopen_plans = await _plan_exam_reopens(db, archive, levels, payload.exam_reopens)
     sign_reset_plans = await _plan_sign_resets(db, archive, payload.sign_resets)
     provided = payload.fields.model_fields_set
     changes: list[tuple[str, object, object]] = []
@@ -465,6 +581,7 @@ async def correct_archive(
         not changes
         and not level_changes
         and not reset_plans
+        and not reopen_plans
         and not sign_reset_plans
         and not void_plans
         and issues == old_issues
@@ -516,6 +633,9 @@ async def correct_archive(
     reset_issued = await _apply_exam_resets(
         db, archive, reset_plans, operator=operator, reason=payload.reason
     )
+    reopen_issued = await _apply_exam_reopens(
+        db, archive, reopen_plans, operator=operator, reason=payload.reason
+    )
     # 换签字人：该人名下的签字行作废（删行；已取证的也作废留证据）、该级回「待签字」
     voided = await _void_sign_records(
         db, client, archive, levels, void_plans, operator=operator, reason=payload.reason
@@ -526,7 +646,7 @@ async def correct_archive(
     )
     return CorrectionResult(
         await _detail(db, archive_id),
-        reissued + reset_issued + voided + reset_sign_issued,
+        reissued + reset_issued + reopen_issued + voided + reset_sign_issued,
     )
 
 

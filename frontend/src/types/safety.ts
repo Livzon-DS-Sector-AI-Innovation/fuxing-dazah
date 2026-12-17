@@ -126,7 +126,7 @@ export interface LevelProgress {
 export interface ExamSession {
   session_no: number
   level_code: LevelCode
-  status: '待作答' | '已取分'
+  status: '待作答' | '已取分' | '已作废'
   invited_at: string | null
   /** 十进制数按字符串序列化 */
   score: string | number | null
@@ -342,6 +342,8 @@ export interface LearnAssignResult {
   created: number
   skipped: { employee_no: string; reason: string }[]
   no_account: string[]
+  /** 在职名单里找不到的目标（工号 dict 带 employee_no、部门 dict 带 department，都带 reason） */
+  unknown_targets?: { employee_no?: string; department?: string; reason: string }[]
 }
 
 export interface LearnCourseListParams {
@@ -597,6 +599,11 @@ export interface LedgerDetail {
   events: LedgerDetailEvent[]
   snapshots: LedgerDetailSnapshot[]
   verification: { face_issued?: number; face_passed?: number; face_failed?: number; tap_issued?: number; tap_passed?: number; tap_timeout?: number }
+  /** 状态与列表同一口径（异常/暂停优先显示） */
+  paused_reason: string | null
+  abnormal_at: string | null
+  abnormal_reason: string | null
+  resolved_at: string | null
 }
 
 export interface SnapshotRow {
@@ -608,6 +615,18 @@ export interface SnapshotRow {
   score: number | null
   created_at: string
   has_image: boolean
+}
+
+/** 台账筛选下拉里的一门课程（GET /learn/ledger/filters） */
+export interface LedgerFilterCourse {
+  id: string
+  title: string
+}
+
+/** 台账筛选选项：当前台账里出现过的部门（HR 归一名）与课程（不含已撤回任务） */
+export interface LedgerFilterOptions {
+  departments: string[]
+  courses: LedgerFilterCourse[]
 }
 
 // ── 模块设置（L4-06）──
@@ -637,4 +656,115 @@ export interface SafetySettingsView {
     active_learners: number
     face_warning: string
   }
+}
+
+// ── 手动操作与配置（设置页「手动操作／部门安全员／培训内容」页签、档案列表页）──
+
+/** 一轮建档扫描的统计（后端 ScanStatsOut） */
+export interface SafetyScanStats {
+  enabled: boolean
+  skipped_reason: string
+  scanned: number
+  built: number
+  failed: number
+  duplicates: number
+  transit_synced: number
+  transit_failed: number
+}
+
+/** 一轮调度的统计（后端 DispatchStatsOut） */
+export interface SafetyDispatchStats {
+  events_retried: number
+  archives_repaired: number
+  cards_sent: number
+  cards_unreachable: number
+  cards_retrying: number
+  cards_failed: number
+  cards_lost: number
+  cards_deferred: number
+  welcome_backfilled: number
+  correction_cards: number
+  skipped_reason: string
+  access_granted: number
+  access_failed: number
+  access_exhausted: number
+  transit_synced: number
+  transit_failed: number
+  transit_breaker_tripped: boolean
+}
+
+/** 一轮跟进的统计（后端 FollowupRoundStatsOut） */
+export interface SafetyFollowupRoundStats {
+  archives_scanned: number
+  cases_found: number
+  reminders_sent: number
+  reminders_suppressed: number
+  global_reminders: number
+  stalled_marked: number
+  skipped_reason: string
+}
+
+/** 一条部门安全员配置（后端 DeptOfficerOut） */
+export interface SafetyDeptOfficer {
+  department_name: string
+  leader_name: string | null
+  supervising_leader_name: string | null
+  safety_officer_name: string | null
+}
+
+/** 新增／覆盖一个部门的配置（后端 DeptOfficerIn）：没传的字段保持原值，传 null 表示清空 */
+export interface SafetyDeptOfficerInput {
+  department_name: string
+  leader_name?: string | null
+  supervising_leader_name?: string | null
+  safety_officer_name?: string | null
+}
+
+/** 一条培训内容条目（后端 TrainingContentItemOut） */
+export interface SafetyTrainingContentItem {
+  item_no: number
+  text: string
+}
+
+/** 某一级的培训内容清单（后端 TrainingContentOut；预置受控数据，只读） */
+export interface SafetyTrainingContent {
+  level_code: LevelCode
+  level_name: string
+  required_hours: number
+  version: string | null
+  items: SafetyTrainingContentItem[]
+}
+
+// ── 档案更正（后端 ArchiveCorrectionIn：必须填原因，逐字段留痕；已归档一律拒绝）──
+
+/** 可更正的档案字段（后端 CorrectionFieldsIn 白名单；字段之外的会被 422 拒绝） */
+export type SafetyCorrectionFieldKey =
+  | 'company_trainer_name'
+  | 'department_trainer_name'
+  | 'team_trainer_name'
+  | 'department_manager_name'
+  | 'feishu_user_id'
+
+/** 档案字段的更正值：只传要改的（当前值在档案详情里，改回原值等于没改、不留痕） */
+export type SafetyCorrectionFields = Partial<Record<SafetyCorrectionFieldKey, string | null>>
+
+/** 一级的培训记录更正（后端 LevelCorrectionIn）：三项至少改一项、不能传 null */
+export interface SafetyLevelCorrection {
+  level_code: LevelCode
+  training_start_date?: string
+  training_end_date?: string
+  actual_hours?: number
+}
+
+/** 一次档案更正的请求体（后端 ArchiveCorrectionIn）：原因必填，其余至少做一项 */
+export interface SafetyCorrectionPayload {
+  reason: string
+  fields?: SafetyCorrectionFields
+  levels?: SafetyLevelCorrection[]
+  /** 重置补考：级次须停在「待补考」且补考次数已用完、最新一场已取分不合格 */
+  exam_resets?: { level_code: LevelCode }[]
+  /** 重开考试：级次须停在「待成绩回流」且最新一场「待作答」没取到分；作废旧场次、新开一场并推卷 */
+  exam_reopens?: { level_code: LevelCode }[]
+  /** 重置签字点：删行重建、重发签字卡（已取证的也作废，证据留存） */
+  sign_resets?: { level_code: string; sign_role: string }[]
 }

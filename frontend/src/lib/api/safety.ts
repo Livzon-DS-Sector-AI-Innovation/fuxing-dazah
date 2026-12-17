@@ -1,9 +1,16 @@
-import { apiFetchPaginated, apiGet, apiPost } from '@/lib/http-client'
+import { apiFetchPaginated, apiGet, apiPost, apiPut } from '@/lib/http-client'
 import type {
   LevelCode,
   SafetyArchive,
   SafetyArchiveDetail,
   SafetyArchiveListParams,
+  SafetyCorrectionPayload,
+  SafetyDeptOfficer,
+  SafetyDeptOfficerInput,
+  SafetyDispatchStats,
+  SafetyFollowupRoundStats,
+  SafetyScanStats,
+  SafetyTrainingContent,
   SafetyTrainingRecords,
 } from '@/types/safety'
 
@@ -62,6 +69,11 @@ export async function resendSafetySignCard(id: string, signatureId: string): Pro
   return apiPost<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}/signatures/${signatureId}/resend`)
 }
 
+/** 档案更正（权限 safety:archive:manage）：原因必填、逐字段留痕；前置条件不符后端回 400 */
+export async function correctSafetyArchive(id: string, payload: SafetyCorrectionPayload): Promise<SafetyArchiveDetail> {
+  return apiPost<SafetyArchiveDetail>(`${SAFETY_BASE}/archives/${id}/corrections`, payload)
+}
+
 /** 签名图 URL（走带权限的代理接口，页面缩略图用） */
 export function safetySignatureImageUrl(id: string, signatureId: string): string {
   return `${SAFETY_BASE}/archives/${id}/signatures/${signatureId}/image`
@@ -98,4 +110,36 @@ async function throwResponseError(response: Response): Promise<void> {
     // 非 JSON 错误体：就用状态码
   }
   throw new Error(message)
+}
+
+// ── 手动操作与配置（设置页「手动操作／部门安全员／培训内容」页签、档案列表页）──
+
+/** 手动触发一轮建档扫描（权限 safety:archive:manage）；上一轮没跑完会返回 409 */
+export async function runSafetyArchiveScan(): Promise<SafetyScanStats> {
+  return apiPost<SafetyScanStats>(`${SAFETY_BASE}/archives/scan`)
+}
+
+/** 立即跑一轮调度：补正回填 → 授权 → 发卡 → 待补正卡 → 同步中转表 → 重试回调（权限 safety:archive:manage）；上一轮没跑完会返回 409 */
+export async function runSafetyCardsDispatch(): Promise<SafetyDispatchStats> {
+  return apiPost<SafetyDispatchStats>(`${SAFETY_BASE}/cards/dispatch`)
+}
+
+/** 手动触发一轮跟进（催办与停滞刷新；重复间隔的闸仍然生效，权限 safety:archive:manage）；上一轮没跑完会返回 409 */
+export async function runSafetyFollowup(): Promise<SafetyFollowupRoundStats> {
+  return apiPost<SafetyFollowupRoundStats>(`${SAFETY_BASE}/followup/run`)
+}
+
+/** 培训内容清单（只读，按级次分组，取该级最新版本；权限 safety:config:read） */
+export async function fetchSafetyTrainingContents(): Promise<SafetyTrainingContent[]> {
+  return apiGet<SafetyTrainingContent[]>(`${SAFETY_BASE}/training-contents`)
+}
+
+/** 部门安全员配置列表（按部门名排序，可按部门名或任一姓名关键字筛选；权限 safety:config:read） */
+export async function fetchSafetyDeptOfficers(keyword?: string): Promise<SafetyDeptOfficer[]> {
+  return apiGet<SafetyDeptOfficer[]>(`${SAFETY_BASE}/dept-officers${qs({ keyword })}`)
+}
+
+/** 新增或覆盖一个部门的配置（没传的字段保持原值，传 null 清空；后端对有变化的字段逐条留痕；权限 safety:config:manage） */
+export async function upsertSafetyDeptOfficer(payload: SafetyDeptOfficerInput): Promise<SafetyDeptOfficer> {
+  return apiPut<SafetyDeptOfficer>(`${SAFETY_BASE}/dept-officers`, payload)
 }

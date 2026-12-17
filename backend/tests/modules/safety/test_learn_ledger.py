@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
+from app.core.time import APP_TZ
 from app.modules.safety.constants import SESSION_PAUSED
 from app.modules.safety.models import (
     CardDelivery,
@@ -454,3 +455,185 @@ async def test_e2e_face_to_ledger_export(
         )
     ).scalar_one()
     assert event is not None
+
+
+# ── 日期筛选与导出时区（验收修复）──
+
+
+async def _start_with_heartbeat(
+    db_session: AsyncSession,
+    assignment: LearnAssignment,
+    lessons: list[Any],
+    employee_no: str,
+    *,
+    heartbeat_at: datetime,
+) -> None:
+    """开一个会话并把「最后一拍」摆到指定时刻（台账最后学习时间的数据源）。"""
+    from app.modules.safety.repository import upsert_raw_settings
+
+    await upsert_raw_settings(db_session, {"learn.face_mode": "optional"})
+    settings = await load_settings(db_session)
+    view = await learn_sessions.start_session(
+        db_session, employee_no=employee_no, assignment_id=assignment.id,
+        lesson_id=lessons[0].id, settings=settings, moment=START,
+        face_verifier=FakeFaceVerifier(),
+    )
+    await db_session.flush()
+    session_row = (
+        await db_session.execute(
+            select(LearnSession).where(LearnSession.session_token == view["session_token"])
+        )
+    ).scalar_one()
+    session_row.last_heartbeat_at = heartbeat_at
+    await db_session.flush()
+
+
+async def test_ledger_study_time_filters_over_http(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """带 study_from/study_to 的列表 200 且筛选正确；不带时区的值按北京时间补。"""
+    assignment, lessons, employee_no = await _mk_task(db_session)
+    # 最后一拍 UTC 2026-12-15 17:00 ＝ 北京时间 2026-12-16 01:00
+    await _start_with_heartbeat(
+        db_session, assignment, lessons, employee_no,
+        heartbeat_at=datetime(2026, 12, 15, 17, 0, tzinfo=UTC),
+    )
+
+    # 命中区间（UTC 起点＋带时区终点）：自己的任务在，且只中自己的
+    hit = await db_client.get(
+        "/api/v1/safety/learn/ledger",
+        params={
+            "keyword": employee_no,
+            "study_from": "2026-12-15T00:00:00Z",
+            "study_to": "2026-12-16T12:00:00+08:00",
+        },
+    )
+    assert hit.status_code == 200, hit.text
+    assert hit.json()["meta"]["total"] == 1
+    assert hit.json()["data"][0]["employee_no"] == employee_no
+
+    # 不带时区的区间按北京时间解释：北京 12-16 当天（含 01:00）能命中
+    naive = await db_client.get(
+        "/api/v1/safety/learn/ledger",
+        params={
+            "keyword": employee_no,
+            "study_from": "2026-12-16T00:00:00",
+            "study_to": "2026-12-17T00:00:00",
+        },
+    )
+    assert naive.status_code == 200, naive.text
+    assert naive.json()["meta"]["total"] == 1
+
+    # 区间外：0 行
+    miss = await db_client.get(
+        "/api/v1/safety/learn/ledger",
+        params={
+            "keyword": employee_no,
+            "study_from": "2026-12-01T00:00:00Z",
+            "study_to": "2026-12-02T00:00:00Z",
+        },
+    )
+    assert miss.status_code == 200, miss.text
+    assert miss.json()["meta"]["total"] == 0
+
+    # 坏日期 422
+    bad = await db_client.get(
+        "/api/v1/safety/learn/ledger",
+        params={"keyword": employee_no, "study_from": "not-a-date"},
+    )
+    assert bad.status_code == 422
+
+
+async def test_ledger_export_beijing_time_over_http(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """导出 Excel 的截止/最后学习时间按北京时间落格（原来直接截 UTC 串会差 8 小时）。"""
+    from openpyxl import load_workbook  # noqa: PLC0415
+
+    assignment, lessons, employee_no = await _mk_task(db_session)
+    # 截止 UTC 12-30 18:00 ＝ 北京 12-31 02:00：直接 [:10] 会错成 12-30
+    assignment.deadline_at = datetime(2026, 12, 31, 2, 0, tzinfo=APP_TZ)
+    await db_session.flush()
+    await _start_with_heartbeat(
+        db_session, assignment, lessons, employee_no,
+        heartbeat_at=datetime(2026, 12, 15, 17, 0, tzinfo=UTC),
+    )
+
+    export = await db_client.get(
+        "/api/v1/safety/learn/ledger/export", params={"keyword": employee_no}
+    )
+    assert export.status_code == 200, export.text
+    wb = load_workbook(io.BytesIO(export.content))
+    ws = wb.active
+    assert ws is not None
+    data_row = [cell.value for cell in next(ws.iter_rows(min_row=2, max_row=2))]
+    assert data_row[11] == "2026-12-31"  # 截止时间（北京时间日期）
+    assert data_row[16] == "2026-12-16 01:00:00"  # 最后学习时间（北京时间）
+
+
+async def test_ledger_export_limit_over_http(
+    db_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """超过导出上限返回 422 并提示收窄筛选，不静默截断（上限常量在用例里打小）。"""
+    from app.modules.safety import router_learn
+
+    monkeypatch.setattr(router_learn, "LEDGER_EXPORT_ROW_LIMIT", 1)
+    course, _lessons = await _course_with_lessons(db_session, video_count=1, duration=600.0)
+    employees = [
+        await add_hr_employee(
+            db_session,
+            department=f"L4TEST-车间{unique_tag()}",
+            number=f"L4T-{unique_tag()}",
+            name=f"L4TEST-导出{unique_tag()}",
+        )
+        for _ in range(2)
+    ]
+    outcome = await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=employees, operator=Operator.system()
+    )
+    assert len(outcome.created) == 2
+
+    res = await db_client.get(
+        "/api/v1/safety/learn/ledger/export", params={"keyword": "L2TEST-课"}
+    )
+    assert res.status_code == 422
+    assert "收窄" in res.json()["message"]
+
+
+async def test_ledger_filter_options_over_http(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """筛选选项接口：部门（HR 归一名）与课程全量；已撤回任务的课程与部门不出现。"""
+    course_a, _lessons_a = await _course_with_lessons(db_session, video_count=1, duration=600.0)
+    dept_a = f"L4TEST-选项甲 {unique_tag()}"
+    dept_b = f"L4TEST-选项乙 {unique_tag()}"
+    employee_a = await add_hr_employee(
+        db_session, department=dept_a, number=f"L4T-{unique_tag()}", name=f"L4TEST-选项{unique_tag()}"
+    )
+    employee_b = await add_hr_employee(
+        db_session, department=dept_b, number=f"L4T-{unique_tag()}", name=f"L4TEST-选项{unique_tag()}"
+    )
+    outcome = await learn_assignments.assign_course(
+        db_session, course=course_a, employee_nos=[employee_a, employee_b],
+        operator=Operator.system(),
+    )
+    assert len(outcome.created) == 2
+
+    res = await db_client.get("/api/v1/safety/learn/ledger/filters")
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert dept_a in data["departments"] and dept_b in data["departments"]
+    assert {"id": str(course_a.id), "title": course_a.title} in data["courses"]
+
+    # 撤回乙的任务后：乙的部门不再出现；甲的课程仍在
+    assignment_b = next(a for a in outcome.created if a.employee_no == employee_b)
+    await learn_assignments.recall_assignment(
+        db_session, assignment_b.id, operator=Operator.system()
+    )
+    await db_session.flush()
+    after = (await db_client.get("/api/v1/safety/learn/ledger/filters")).json()["data"]
+    assert dept_b not in after["departments"]
+    assert dept_a in after["departments"]
+    assert {"id": str(course_a.id), "title": course_a.title} in after["courses"]

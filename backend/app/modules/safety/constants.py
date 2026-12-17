@@ -191,6 +191,8 @@ LEVEL_COMPLETED = "已完成"
 #: 一场考试的两次状态：发出邀请等作答 → 取到分
 EXAM_PENDING_ANSWER = "待作答"
 EXAM_SCORED = "已取分"
+#: 旁支：更正「重开考试」作废的场次（token 已被消耗却取不到分，另开新场次推进）
+EXAM_VOIDED = "已作废"
 #: 考核结果（场次表与中转表口径）
 EXAM_RESULT_PASS = "合格"
 EXAM_RESULT_FAIL = "不合格"

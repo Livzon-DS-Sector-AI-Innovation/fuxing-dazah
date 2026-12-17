@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.exceptions import AppException, NotFoundException
 from app.core.response import paginated_response, success_response
+from app.core.time import APP_TZ
 from app.modules.safety.constants import COURSE_PUBLISHED
 from app.modules.safety.models import LearnAssignment, LearnCourse
 from app.modules.safety.schemas import (
@@ -389,6 +390,7 @@ async def create_assignments(
             created=len(outcome.created),
             skipped=outcome.skipped,
             no_account=outcome.no_account,
+            unknown_targets=outcome.unknown_targets,
         ).model_dump(mode="json"),
         message=outcome.as_summary(),
     )
@@ -487,15 +489,18 @@ async def resend_assignment_card(
 
 
 def _parse_iso(value: str | None, message: str) -> datetime | None:
-    """ISO 8601 查询参数 → datetime；空值 None，坏值 422。"""
-    from datetime import datetime  # noqa: PLC0415
+    """ISO 8601 查询参数 → datetime；空值 None，坏值 422。
 
+    不带时区的值按应用时区（Asia/Shanghai）补——查询参数「2026-12-15T00:00:00」
+    语义上是北京时间，不能落成 naive 与库里的 aware 值比较。
+    """
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(value)
     except ValueError as error:
         raise AppException(status_code=422, message=message) from error
+    return parsed.replace(tzinfo=APP_TZ) if parsed.tzinfo is None else parsed
 
 
 @router.get("/ledger", summary="学习台账（按人看进度/有效时长/核验结果；异常在这里处理）")
@@ -528,6 +533,10 @@ async def ledger_list(
     )
 
 
+#: 一次导出最多带出的行数；超过就要求收窄筛选，不做静默截断
+LEDGER_EXPORT_ROW_LIMIT = 10_000
+
+
 @router.get("/ledger/export", summary="导出台账 Excel（与列表同一套筛选）")
 async def ledger_export(
     _user: ReadLearn,
@@ -547,9 +556,28 @@ async def ledger_export(
         study_from=_parse_iso(study_from, "日期格式不对（ISO 8601）"),
         study_to=_parse_iso(study_to, "日期格式不对（ISO 8601）"),
     )
-    rows, _total = await learn_ledger.ledger_rows(db, filters, page=1, page_size=10_000)
+    rows, total = await learn_ledger.ledger_rows(
+        db, filters, page=1, page_size=LEDGER_EXPORT_ROW_LIMIT
+    )
+    if total > LEDGER_EXPORT_ROW_LIMIT:
+        raise AppException(
+            status_code=422,
+            message=(
+                f"符合条件的记录共 {total} 行，超过单次导出上限 {LEDGER_EXPORT_ROW_LIMIT} 行，"
+                "请收窄筛选条件后再导出"
+            ),
+        )
     wb = learn_ledger.export_workbook(rows)
     return learn_xlsx.xlsx_response(wb, "学习台账.xlsx")
+
+
+@router.get(
+    "/ledger/filters",
+    summary="台账筛选选项（出现过的部门与课程全量；不含已撤回任务）",
+)  # 固定路径要先于 /ledger/{assignment_id} 注册，否则 filters 会被当 UUID
+async def ledger_filter_options(_user: ReadLearn, db: DbSession) -> JSONResponse:
+    data = await learn_ledger.ledger_filter_options(db)
+    return success_response(data=data)
 
 
 @router.get("/ledger/{assignment_id}", summary="台账记录详情（每节进度＋事件时间线＋抓拍引用）")

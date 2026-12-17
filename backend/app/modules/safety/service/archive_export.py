@@ -87,6 +87,26 @@ class OnlineExhibitEntry:
 
 
 @dataclass(slots=True)
+class FreezeEvidenceEntry:
+    """固化取证页的一行：一个签字点的观测摘要。"""
+
+    point_label: str  # 如「公司级·受教育人」
+    signer: str
+    signed_at_text: str
+    image_sha256: str
+    event_hash: str  # 签字观测事件的链上 row_hash
+
+
+@dataclass(slots=True)
+class FreezeEvidence:
+    """固化取证页的素材：冻结说明与各签字点的观测哈希。"""
+
+    frozen_at_text: str
+    entries: list[FreezeEvidenceEntry]
+    chain_note: str
+
+
+@dataclass(slots=True)
 class LevelExhibit:
     """一级的导出素材：培训与签字字段全部取自平台库。
 
@@ -303,15 +323,54 @@ class _ArchivePDF(FPDF):
         self.set_text_color(0, 0, 0)
 
 
-def render_archive_pdf(data: ExportInput) -> bytes:
-    """纯渲染：装配好的输入 → PDF bytes。"""
+def render_archive_pdf(data: ExportInput, evidence: FreezeEvidence | None = None) -> bytes:
+    """纯渲染：装配好的输入 → PDF bytes。
+
+    evidence 非空时在末尾追加「固化取证页」（归档固化专用）；默认 None，
+    输出与不带取证页时逐字节一致。
+    """
     pdf = _ArchivePDF(data)
     _education_card_page(pdf, data)
     for exhibit in data.levels:
         _attendance_page(pdf, data, exhibit)
     _work_cert_page(pdf, data)
     _record_card_page(pdf, data)
+    if evidence is not None:
+        _evidence_page(pdf, data, evidence)
     return bytes(pdf.output())
+
+
+def _evidence_page(pdf: _ArchivePDF, data: ExportInput, evidence: FreezeEvidence) -> None:
+    """固化取证页：签字观测摘要与固化说明（归档固化追加在档案册末尾）。"""
+    _page_title(pdf, "固化取证页")
+    pdf.set_font("NotoSans", "", 10)
+    _row(pdf, [("档案编号", data.archive_no), ("固化时间", evidence.frozen_at_text)], [60, 122])
+    pdf.ln(2)
+    _section(pdf, "签字观测")
+    for entry in evidence.entries:
+        pdf.set_font("NotoSans", "", 9)
+        pdf.cell(50, 6, f"签字点：{entry.point_label}", border=1)
+        pdf.cell(60, 6, f"签字人：{entry.signer[:14]}", border=1)
+        pdf.cell(72, 6, f"签字时间：{entry.signed_at_text}", border=1, new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(
+            0,
+            6,
+            f"签名图 SHA-256：{entry.image_sha256}",
+            border=1,
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+        pdf.multi_cell(
+            0,
+            6,
+            f"观测事件行哈希：{entry.event_hash}",
+            border=1,
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+    pdf.ln(3)
+    pdf.set_font("NotoSans", "", 9)
+    pdf.multi_cell(0, 5, evidence.chain_note, border=0, new_x="LMARGIN", new_y="NEXT")
 
 
 def _page_title(pdf: _ArchivePDF, title: str) -> None:

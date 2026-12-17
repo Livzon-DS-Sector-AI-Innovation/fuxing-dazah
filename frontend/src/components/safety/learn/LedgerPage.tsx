@@ -2,13 +2,27 @@
 
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { App, Button, Card, Grid, Input, Select, Space, Table, Tabs, Tag } from 'antd'
+import {
+  App,
+  Button,
+  Card,
+  DatePicker,
+  Grid,
+  Input,
+  Pagination,
+  Select,
+  Space,
+  Table,
+  Tabs,
+  Tag,
+} from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { DownloadOutlined, SearchOutlined } from '@ant-design/icons'
+import type { Dayjs } from 'dayjs'
 import {
   exportLearnLedger,
-  fetchLearnCourses,
   fetchLearnLedger,
+  fetchLearnLedgerFilterOptions,
   fetchLearnSnapshots,
   learnSnapshotImageUrl,
   remindLearnAssignment,
@@ -17,6 +31,7 @@ import {
 import { downloadBlob } from '@/lib/api/safety'
 import { usePermission } from '@/hooks/usePermission'
 import { confirmResetFaceProfile, LEARN_PRIMARY } from './shared'
+import { fmtDate, fmtDateTime } from '@/components/safety/shared'
 import { LedgerDetailDrawer } from './LedgerDetailDrawer'
 import type { LedgerRow, SnapshotRow } from '@/types/safety'
 
@@ -49,9 +64,16 @@ function fmtMinutes(seconds: number): string {
   return `${Math.max(1, Math.round(seconds / 60))} 分钟`
 }
 
-function fmtDateTime(value: string | null): string {
-  if (!value) return '—'
-  return value.slice(0, 16).replace('T', ' ')
+/** 日期区间 → 查询参数：起当天 0 点（含）、止次日 0 点（后端 study_to 不含），整天语义。 */
+function rangeToParams(range: [Dayjs | null, Dayjs | null] | null): {
+  study_from: string | undefined
+  study_to: string | undefined
+} {
+  const [from, to] = range ?? [null, null]
+  return {
+    study_from: from ? from.startOf('day').toISOString() : undefined,
+    study_to: to ? to.add(1, 'day').startOf('day').toISOString() : undefined,
+  }
 }
 
 function FacePill({ row }: { row: LedgerRow }) {
@@ -102,31 +124,51 @@ export function LedgerPage() {
   const [courseId, setCourseId] = useState<string | undefined>()
   const [status, setStatus] = useState<string | undefined>()
   const [keyword, setKeyword] = useState('')
-  const [query, setQuery] = useState({ keyword: '', department: undefined as string | undefined, course_id: undefined as string | undefined, status: undefined as string | undefined })
+  const [studyRange, setStudyRange] = useState<[Dayjs | null, Dayjs | null] | null>(null)
+  const [query, setQuery] = useState({
+    keyword: '',
+    department: undefined as string | undefined,
+    course_id: undefined as string | undefined,
+    status: undefined as string | undefined,
+    study_from: undefined as string | undefined,
+    study_to: undefined as string | undefined,
+  })
   const [page, setPage] = useState(1)
   const [detailId, setDetailId] = useState<string | null>(null)
+  // 首帧 useBreakpoint 的 md 还没算出来，先按手机取 10 条；查询与分页器用同一个值，
+  // 不会出现「取了 10 条却标 20 条/页」的错位
+  const pageSize = isMobile ? 10 : 20
 
-  const courseQuery = useQuery({
-    queryKey: ['learn', 'courses', 'ledger-options'],
-    queryFn: () => fetchLearnCourses({ page_size: 100 }),
+  // 部门/课程下拉用全量选项接口（原来部门只取当前页、课程只取前 100 门）
+  const filterOptionsQuery = useQuery({
+    queryKey: ['learn', 'ledger', 'filter-options'],
+    queryFn: fetchLearnLedgerFilterOptions,
   })
 
   const listQuery = useQuery({
-    queryKey: ['learn', 'ledger', query, page],
+    queryKey: ['learn', 'ledger', query, page, pageSize],
     queryFn: () =>
       fetchLearnLedger({
         department: query.department,
         course_id: query.course_id,
         status: query.status,
         keyword: query.keyword || undefined,
+        study_from: query.study_from,
+        study_to: query.study_to,
         page,
-        page_size: isMobile ? 10 : 20,
+        page_size: pageSize,
       }),
   })
 
   const applyQuery = () => {
     setPage(1)
-    setQuery({ keyword, department, course_id: courseId, status })
+    setQuery({
+      keyword,
+      department,
+      course_id: courseId,
+      status,
+      ...rangeToParams(studyRange),
+    })
   }
 
   const invalidate = () => {
@@ -164,6 +206,8 @@ export function LedgerPage() {
       course_id: query.course_id,
       status: query.status,
       keyword: query.keyword || undefined,
+      study_from: query.study_from,
+      study_to: query.study_to,
     })
       .then((blob) => downloadBlob(blob, '学习台账.xlsx'))
       .catch((error: Error) => message.error(error.message))
@@ -189,7 +233,7 @@ export function LedgerPage() {
     },
     { title: '视频有效', dataIndex: 'video_seconds', width: 90, render: fmtMinutes },
     { title: '教材有效', dataIndex: 'doc_seconds', width: 90, render: fmtMinutes },
-    { title: '截止', dataIndex: 'deadline_at', width: 90, render: (v: string | null) => (v ? v.slice(0, 10) : '—') },
+    { title: '截止', dataIndex: 'deadline_at', width: 90, render: (v: string | null) => fmtDate(v) },
     { title: '人脸核验', key: 'face', width: 110, render: (_v, row) => <FacePill row={row} /> },
     { title: '状态', key: 'status', width: 130, render: (_v, row) => <StatusPill row={row} /> },
     {
@@ -229,19 +273,20 @@ export function LedgerPage() {
         allowClear
         value={department}
         onChange={setDepartment}
-        options={[
-          ...new Set((listQuery.data?.items ?? []).map((row) => row.department ?? '')),
-        ]
-          .filter(Boolean)
-          .map((dept) => ({ value: dept as string, label: dept as string }))}
+        options={(filterOptionsQuery.data?.departments ?? []).map((dept) => ({
+          value: dept,
+          label: dept,
+        }))}
       />
       <Select
         style={{ width: isMobile ? 140 : 200 }}
         placeholder="课程"
         allowClear
+        showSearch
+        optionFilterProp="label"
         value={courseId}
         onChange={setCourseId}
-        options={(courseQuery.data?.items ?? []).map((course) => ({
+        options={(filterOptionsQuery.data?.courses ?? []).map((course) => ({
           value: course.id,
           label: course.title,
         }))}
@@ -253,6 +298,13 @@ export function LedgerPage() {
         value={status}
         onChange={setStatus}
         options={STATUS_OPTIONS}
+      />
+      <DatePicker.RangePicker
+        style={{ width: isMobile ? 250 : 260, height: 44 }}
+        value={studyRange}
+        onChange={(values) => setStudyRange(values)}
+        allowClear
+        placeholder={['最后学习从', '最后学习到']}
       />
       <Input
         style={{ width: isMobile ? 160 : 200, height: 44 }}
@@ -299,24 +351,39 @@ export function LedgerPage() {
               </div>
               {filterRow}
               {isMobile ? (
-                <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {(listQuery.data?.items ?? []).map((row) => (
-                    <Card key={row.id} size="small" style={{ borderRadius: 12 }} hoverable onClick={() => setDetailId(row.id)}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span style={{ fontWeight: 600 }}>{row.employee_name}</span>
-                        <StatusPill row={row} />
-                      </div>
-                      <div style={{ fontSize: 12, color: 'var(--color-steel)', marginTop: 4 }}>
-                        {row.employee_no} · {row.department ?? '—'}
-                      </div>
-                      <div style={{ marginTop: 6 }}>{row.course_title}</div>
-                      <div style={{ fontSize: 12, color: 'var(--color-steel)', marginTop: 4 }}>
-                        进度 {row.progress_percent}% · 视频有效 {fmtMinutes(row.video_seconds)} ·{' '}
-                        {row.face_issued > 0 ? `人脸 ${row.face_passed}/${row.face_issued}` : '未核验'}
-                      </div>
-                    </Card>
-                  ))}
-                </div>
+                <>
+                  <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {(listQuery.data?.items ?? []).map((row) => (
+                      <Card key={row.id} size="small" style={{ borderRadius: 12 }} hoverable onClick={() => setDetailId(row.id)}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ fontWeight: 600 }}>{row.employee_name}</span>
+                          <StatusPill row={row} />
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--color-steel)', marginTop: 4 }}>
+                          {row.employee_no} · {row.department ?? '—'}
+                        </div>
+                        <div style={{ marginTop: 6 }}>{row.course_title}</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-steel)', marginTop: 4 }}>
+                          进度 {row.progress_percent}% · 视频有效 {fmtMinutes(row.video_seconds)} ·{' '}
+                          {row.face_issued > 0 ? `人脸 ${row.face_passed}/${row.face_issued}` : '未核验'}
+                        </div>
+                      </Card>
+                    ))}
+                  </div>
+                  {/* 手机端简洁分页（触控热区放大到 44px） */}
+                  {(listQuery.data?.total ?? 0) > pageSize && (
+                    <div style={{ marginTop: 12, display: 'flex', justifyContent: 'center' }}>
+                      <Pagination
+                        className="ledger-mobile-pagination"
+                        simple
+                        current={page}
+                        pageSize={pageSize}
+                        total={listQuery.data?.total ?? 0}
+                        onChange={setPage}
+                      />
+                    </div>
+                  )}
+                </>
               ) : (
                 <Table<LedgerRow>
                   style={{ marginTop: 12 }}
@@ -328,7 +395,7 @@ export function LedgerPage() {
                   scroll={{ x: 1240 }}
                   pagination={{
                     current: page,
-                    pageSize: 20,
+                    pageSize,
                     total: listQuery.data?.total ?? 0,
                     onChange: setPage,
                     showTotal: (total) => `共 ${total} 条`,
@@ -338,6 +405,19 @@ export function LedgerPage() {
               )}
               <style>{`
                 .ledger-row-abnormal > td { background: #fde0ec !important; }
+                .ledger-mobile-pagination .ant-pagination-prev .ant-pagination-item-link,
+                .ledger-mobile-pagination .ant-pagination-next .ant-pagination-item-link {
+                  min-width: 44px;
+                  height: 44px;
+                  display: inline-flex;
+                  align-items: center;
+                  justify-content: center;
+                }
+                .ledger-mobile-pagination .ant-pagination-simple-pager {
+                  height: 44px;
+                  line-height: 44px;
+                  padding: 0 12px;
+                }
               `}</style>
               <LedgerDetailDrawer
                 open={detailId !== null}
@@ -394,9 +474,10 @@ function SnapshotAuditPanel() {
             type="link"
             size="small"
             onClick={() => {
-              window.open(learnSnapshotImageUrl(row.id), '_blank')
+              // window.open 被弹窗拦截器挡下时返回 null：给个提示而不是无声无息
+              const win = window.open(learnSnapshotImageUrl(row.id), '_blank')
+              if (!win) message.error('浏览器拦截了新窗口，请允许弹窗后重试')
             }}
-            onError={() => message.error('图片打开失败（权限或已清理）')}
           >
             查看
           </Button>

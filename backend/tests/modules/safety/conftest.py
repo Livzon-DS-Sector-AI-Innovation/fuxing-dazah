@@ -606,9 +606,14 @@ def confirm_form(dates: Sequence[date]) -> dict[str, str]:
 # ── 文件存储 ──
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def storage_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """文件存储的本地根目录指到 tmp_path，不污染工作目录。"""
+    """文件存储的本地根目录指到 tmp_path，不污染工作目录。
+
+    对本目录所有用例自动生效（L4 验收 P2-4）：以前要显式请求才生效，没请求的用例
+    会把假视频、假抓拍写进真实的 ``backend/uploads/safety/learn/``——每跑一次全量就
+    留一个媒体目录和几个抓拍文件。显式请求仍然可以（拿返回的根路径）。
+    """
     from pathlib import Path as _Path
 
     from app.core import file_storage as _fs

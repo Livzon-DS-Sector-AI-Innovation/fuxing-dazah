@@ -17,6 +17,7 @@ SCAN_TASK_NAME = "safety.archive.auto_scan"
 DISPATCH_TASK_NAME = "safety.cards.dispatch"
 FOLLOWUP_TASK_NAME = "safety.followup.scan"
 MEDIA_PROCESS_TASK_NAME = "safety.learn.media.process"
+FREEZE_ANCHOR_TASK_NAME = "safety.sign.freeze_anchor"
 WS_LOOP_NAME = "safety.feishu.ws"
 
 
@@ -34,6 +35,7 @@ def test_register_declares_both_tasks_exactly_once() -> None:
         DISPATCH_TASK_NAME,
         FOLLOWUP_TASK_NAME,
         MEDIA_PROCESS_TASK_NAME,
+        FREEZE_ANCHOR_TASK_NAME,
     ]
 
 

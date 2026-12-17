@@ -366,11 +366,18 @@ async def pass_challenge(worker: Worker, db: DbSession, challenge_id: uuid.UUID)
     from app.modules.safety.service.config import load_settings  # noqa: PLC0415
 
     settings = await load_settings(db)
-    view = await learn_sessions.pass_challenge(
+    outcome = await learn_sessions.pass_challenge(
         db, employee_no=worker.employee_no, challenge_id=challenge_id, settings=settings
     )
+    # 先提交再回 409：超时转暂停是业务结果，要落库（抛异常会被 get_db 回滚）
     await db.commit()
-    return success_response(data=view)
+    data = {"session_token": outcome.session_token, "status": outcome.status}
+    if outcome.status_code == 409:
+        return JSONResponse(
+            status_code=409,
+            content={"code": 409, "message": outcome.message, "data": data},
+        )
+    return success_response(data=data)
 
 
 @router.post(

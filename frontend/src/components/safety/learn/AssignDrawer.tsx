@@ -13,6 +13,7 @@ import {
   resendLearnAssignmentCard,
   resetLearnAssignment,
   setLearnAssignmentDeadline,
+  AssignResult,
 } from '@/lib/api/safety-learn'
 
 const ASSIGNMENT_STATUS_LABELS: Record<string, { label: string; color: string }> = {
@@ -70,7 +71,7 @@ export function AssignModal({
       })
     return () => controller.abort()
   }, [open])
-  const [result, setResult] = useState<{ created: number; skipped: { employee_no: string; reason: string }[]; no_account: string[] } | null>(null)
+  const [result, setResult] = useState<AssignResult | null>(null)
 
   async function submit() {
     setSubmitting(true)
@@ -165,6 +166,19 @@ export function AssignModal({
                   {no}
                 </Tag>
               ))}
+            </div>
+          )}
+          {result.unknown_targets !== undefined && result.unknown_targets.length > 0 && (
+            <div style={{ marginTop: 8, color: '#e03131' }}>
+              在职名单里找不到 {result.unknown_targets.length} 个（没建任务，请核对工号/部门名）：
+              {result.unknown_targets.slice(0, 5).map((item, index) => (
+                <Tag key={item.employee_no ?? item.department ?? index} color="red">
+                  {item.employee_no ?? item.department}（{item.reason}）
+                </Tag>
+              ))}
+              {result.unknown_targets.length > 5 && (
+                <span>等 {result.unknown_targets.length - 5} 个</span>
+              )}
             </div>
           )}
         </div>

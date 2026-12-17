@@ -101,6 +101,9 @@ class SafetySettingsIn(BaseModel):
     learn_face_threshold: int | None = Field(default=None, ge=50, le=95)
     learn_snapshot_retention_days: int | None = Field(default=None, ge=0, le=3650)
     learn_enroll_id_check: bool | None = None
+    sign_freeze_enabled: bool | None = None
+    sign_freeze_tsa_url: str | None = Field(default=None, max_length=255)
+    sign_freeze_daily_time: time | None = None
 
     @field_validator("followup_remind_days")
     @classmethod
@@ -187,6 +190,10 @@ class SafetySettingsOut(BaseModel):
     learn_snapshot_retention_days: int
     learn_enroll_id_check: bool
     learn_face_warning: str
+    sign_freeze_enabled: bool
+    sign_freeze_tsa_url: str
+    sign_freeze_daily_time: str
+    freeze_last_run_date: str
 
 
 # ── 部门安全员配置 ──

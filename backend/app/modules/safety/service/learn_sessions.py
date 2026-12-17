@@ -420,6 +420,20 @@ class HeartbeatOutcome:
     not_recorded_reason: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ChallengeOutcome:
+    """点按验证的处理结果（路由层转成响应）。
+
+    业务结果（超时→已转暂停）走返回值而不是异常：生产的 ``get_db`` 遇到异常
+    会整段回滚，抛异常会把刚写的暂停一起撤掉（L4 验收 P1-5）。
+    """
+
+    status_code: int  # 200 通过；409 验证已超时，会话已转暂停
+    message: str | None
+    session_token: str
+    status: str
+
+
 async def _today_recorded_seconds(db: AsyncSession, employee_no: str, moment: datetime) -> float:
     """这个人今天（APP_TZ 自然日）已记入的总秒数（单日上限的基数）。"""
     today = moment.astimezone(APP_TZ).date()
@@ -803,7 +817,8 @@ async def heartbeat(
             recorded_seconds=0.0,
             boundary=progress.video_boundary_seconds,
             page=progress.doc_last_page,
-            challenge=None,
+            # 等验证时把当前验证带回去：页面刷新/漏掉发出那一拍的响应后还能把遮罩补出来
+            challenge=_challenge_view(session, settings),
             lesson_completed=progress.completed,
             abnormal=False,
         )
@@ -1021,10 +1036,8 @@ async def heartbeat(
             event_type=EVENT_CHALLENGE_ISSUED,
             moment=moment,
         )
-        challenge = {
-            "challenge_id": str(session.challenge_id),
-            "remaining_seconds": settings.learn_challenge_timeout_seconds,
-        }
+        # 和开课/恢复/人脸同一条视图（带 challenge_type——前端据此分流遮罩）
+        challenge = _challenge_view(session, settings)
 
     lesson_completed = await _check_lesson_completed(
         db, assignment=assignment, lesson=lesson, progress=progress, moment=moment
@@ -1140,8 +1153,12 @@ async def _check_assignment_completed(
 async def pass_challenge(
     db: AsyncSession, *, employee_no: str, challenge_id: uuid.UUID, settings: Any,
     moment: datetime | None = None,
-) -> dict[str, Any]:
-    """点按验证通过：回到进行中，last_heartbeat 设为现在（等验证的时间不计）。"""
+) -> ChallengeOutcome:
+    """点按验证通过：回到进行中，last_heartbeat 设为现在（等验证的时间不计）。
+
+    只接受点按验证——人脸挑战走 ``pass_face_challenge``，不能拿点按接口绕过
+    （L4 验收 P1-4）。超时转暂停是业务结果，走返回值不抛异常（见 ``ChallengeOutcome``）。
+    """
     moment = moment or now()
     session = (
         await db.execute(
@@ -1158,10 +1175,14 @@ async def pass_challenge(
         raise NotFoundException("验证", str(challenge_id))
     if session.status != SESSION_AWAITING_CHALLENGE:
         raise AppException(status_code=409, message="这个验证已经处理过了")
+    if session.challenge_type != CHALLENGE_TAP:
+        raise AppException(status_code=409, message="这个验证不是点按验证，请完成人脸核验")
     if session.challenge_deadline_at is not None and moment > session.challenge_deadline_at:
+        # 与心跳里的超时处理同口径：转暂停、计一次超时、清验证
         session.status = SESSION_PAUSED
         session.challenge_timeout += 1
         session.challenge_id = None
+        session.challenge_deadline_at = None
         await _record_event(
             db,
             employee_no=employee_no,
@@ -1171,7 +1192,12 @@ async def pass_challenge(
             event_type=EVENT_CHALLENGE_TIMEOUT,
             moment=moment,
         )
-        raise AppException(status_code=409, message="验证已超时，点「继续学习」恢复")
+        return ChallengeOutcome(
+            status_code=409,
+            message="验证已超时，点「继续学习」恢复",
+            session_token=session.session_token,
+            status=session.status,
+        )
     session.status = SESSION_ACTIVE
     session.challenge_passed += 1
     session.challenge_id = None
@@ -1191,7 +1217,12 @@ async def pass_challenge(
         event_type=EVENT_CHALLENGE_PASSED,
         moment=moment,
     )
-    return {"session_token": session.session_token, "status": session.status}
+    return ChallengeOutcome(
+        status_code=200,
+        message=None,
+        session_token=session.session_token,
+        status=session.status,
+    )
 
 
 async def pass_face_challenge(

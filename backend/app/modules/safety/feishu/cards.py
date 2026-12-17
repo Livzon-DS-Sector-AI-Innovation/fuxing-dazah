@@ -324,10 +324,16 @@ def _form(name: str, elements: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return {"tag": "form", "name": name, "elements": list(elements)}
 
 
-def _hours_text(hours: Decimal | None) -> str:
+def _hours_text(hours: Decimal | int | float | None) -> str:
+    """学时的文字：整数不带小数点。
+
+    从库里读出来是 Decimal，但确认培训日时在内存里写的是 int（``天数×8``）——
+    同一个会话里先确认再渲染卡片就会拿到 int，一律归一成 Decimal 再格式化。
+    """
     if hours is None:
         return "—"
-    return f"{hours.normalize():f}" if hours == hours.to_integral() else f"{hours:f}"
+    value = hours if isinstance(hours, Decimal) else Decimal(str(hours))
+    return f"{value.normalize():f}" if value == value.to_integral() else f"{value:f}"
 
 
 def date_range_text(start: date | None, end: date | None) -> str:

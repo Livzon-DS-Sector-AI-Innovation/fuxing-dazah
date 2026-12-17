@@ -14,14 +14,17 @@ from app.core.time import APP_TZ
 from app.modules.safety import repository
 from app.modules.safety.models import (
     LearnAssignment,
+    LearnCourse,
     LearnLesson,
     LearnLessonProgress,
+    LearnStudyRecord,
     TrainingArchive,
     TrainingLevelProgress,
 )
 from app.modules.safety.service import (
     learn_archive_records,
     learn_assignments,
+    learn_gate,
     learn_sessions,
 )
 from app.modules.safety.service.change_log import Operator
@@ -366,3 +369,88 @@ async def test_training_records_endpoint_http(
     assert data["required_pending_count"] == 1
     assert data["online_total_seconds"] == pytest.approx(company["online_total_seconds"])
     assert {item["kind"] for item in data["timeline"]} == {"offline", "online"}
+
+
+async def test_common_course_after_all_levels_done_lands_in_archive(
+    db_session: AsyncSession, archive_factory: ArchiveFactory
+) -> None:
+    """三级全部完成后补指派的通用课：挂最后完成的一级（班组），档案各处不再漏掉它。
+
+    缺陷回归：此前 archive_level 落 None——培训记录、中转表文案、门槛、催办
+    都按 ``archive_level == 级次`` 取数，这条任务只在工人端可见。
+    """
+    archive = await archive_factory(tag="L3T", suffix=uuid.uuid4().hex[:6])
+    await add_hr_employee(
+        db_session, department=archive.department, number=archive.employee_number,
+        name=archive.name,
+    )
+    await add_identity_user(
+        db_session, name=f"L3TEST-{archive.employee_number}",
+        employee_no=archive.employee_number, department=archive.department,
+    )
+    levels = list(
+        (
+            await db_session.execute(
+                select(TrainingLevelProgress).where(
+                    TrainingLevelProgress.archive_id == archive.id
+                )
+            )
+        ).scalars()
+    )
+    for row in levels:
+        row.level_status = "已完成"
+    await db_session.flush()
+
+    course = LearnCourse(
+        title=f"L3TEST-通用{uuid.uuid4().hex[:6]}",
+        level_tag="common",
+        is_required=True,
+        status="published",
+    )
+    db_session.add(course)
+    await db_session.flush()
+    outcome = await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=[archive.employee_number],
+        operator=Operator.system(),
+    )
+    assert len(outcome.created) == 1
+    assignment = outcome.created[0]
+    assert assignment.archive_level == "team"  # 最后完成的一级
+
+    # 学了 5 分钟（直接摆学习记录行，走汇总口径）
+    lesson = LearnLesson(
+        course_id=course.id, title="L3TEST-小节", lesson_type="video", position=1,
+    )
+    db_session.add(lesson)
+    await db_session.flush()
+    db_session.add(
+        LearnStudyRecord(
+            employee_no=archive.employee_number,
+            assignment_id=assignment.id,
+            lesson_id=lesson.id,
+            lesson_version=lesson.version,
+            study_date=NOW.astimezone(APP_TZ).date(),
+            record_type="video",
+            recorded_seconds=300,
+        )
+    )
+    await db_session.flush()
+
+    # 培训记录：班组级有线上条目；必修未完成也按班组级报
+    records = await learn_archive_records.collect_training_records(db_session, archive)
+    team = next(item for item in records.levels if item.level_code == "team")
+    assert team.online_total_seconds > 0
+    assert [entry.course_title for entry in team.online_entries] == [course.title]
+    assert records.required_pending_levels == ["team"]
+    assert records.required_pending_count == 1
+
+    # 完成门槛与催办共用的查询：按班组级能查到这条未完成必修
+    pending = await learn_gate.required_pending_for_level(
+        db_session, archive=archive, level_code="team"
+    )
+    assert [row.id for row in pending] == [assignment.id]
+
+    # 中转表「班组级线上培训」列有文案，公司级留空
+    texts = await learn_archive_records.online_texts_for_archive(db_session, archive)
+    assert f"·{course.title}（必修）未完成" in texts["team"]
+    assert texts["company"] == "" and texts["department"] == ""

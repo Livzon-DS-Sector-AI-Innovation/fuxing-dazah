@@ -1,4 +1,5 @@
-import { apiGet, apiPost } from '@/lib/http-client'
+import { apiFetchPaginated, apiGet, apiPost } from '@/lib/http-client'
+import { buildLoginHref } from '@/lib/safe-next'
 import type {
   FaceConsentView,
   WorkerAssignment,
@@ -47,15 +48,19 @@ export async function fetchWorkerMe(): Promise<WorkerMe> {
   return apiGet<WorkerMe>(`${ME_BASE}`)
 }
 
-export async function fetchWorkerAssignments(status?: string): Promise<{ items: WorkerAssignment[]; total: number }> {
-  const query = status ? `?status=${encodeURIComponent(status)}` : ''
-  const envelope = await apiGet<{ data?: WorkerAssignment[]; meta?: { total?: number } }>(
-    `${ME_BASE}/assignments${query}`,
+/** 我的学习任务列表（按页取；后端默认每页 20 条，不分页时超过 20 条的任务看不到） */
+export async function fetchWorkerAssignments(
+  status?: string, page = 1, pageSize = 20,
+): Promise<{ items: WorkerAssignment[]; total: number }> {
+  const params = new URLSearchParams()
+  if (status) params.set('status', status)
+  params.set('page', String(page))
+  params.set('page_size', String(pageSize))
+  // 分页接口的 data 是数组、total 在外层 meta：apiGet 会把信封拆掉，用分页版取两样
+  const result = await apiFetchPaginated<WorkerAssignment>(
+    `${ME_BASE}/assignments?${params.toString()}`,
   )
-  return {
-    items: envelope.data ?? [],
-    total: envelope.meta?.total ?? 0,
-  }
+  return { items: result.items, total: result.total }
 }
 
 export async function fetchWorkerAssignment(id: string): Promise<WorkerAssignmentDetail> {
@@ -82,19 +87,45 @@ export async function startSessionChecked(
     err.status = res.status
     throw err
   }
-  return unwrap(body)
+  return unwrap<WorkerSessionView>(body)
 }
 
-function unwrap(body: unknown): WorkerSessionView {
-  const payload = (body ?? {}) as { data?: WorkerSessionView | null }
-  return payload.data ?? (body as WorkerSessionView)
+/** 剥掉 { code, message, data } 外壳取 data；不是外壳就原样返回。 */
+function unwrap<T>(body: unknown): T {
+  const payload = (body ?? {}) as { data?: T | null }
+  return (payload.data ?? (body as T)) as T
 }
 
+/** 心跳非 2xx 时抛的错误：带上响应里的 data（会话状态、当前验证），页面据此显示遮罩或「继续学习」。 */
+export type HeartbeatError = Error & { status?: number; data?: WorkerHeartbeatView | null }
+
+/**
+ * 心跳：不走 apiPost——非 2xx 时要把响应里的 data 带给页面（等验证／已暂停的 409 都在
+ * data 里说明会话状态），http-client 的错误只带 status。401 的处理与 http-client 一致。
+ */
 export async function sendHeartbeat(
   token: string,
   body: { position?: number; page?: number },
 ): Promise<WorkerHeartbeatView> {
-  return apiPost<WorkerHeartbeatView>(`${ME_BASE}/sessions/${token}/heartbeat`, body)
+  const res = await fetch(`${ME_BASE}/sessions/${token}/heartbeat`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const parsed: unknown = await res.json().catch(() => null)
+  if (!res.ok) {
+    if (typeof window !== 'undefined' && res.status === 401) {
+      window.location.href = buildLoginHref(window.location.pathname + window.location.search)
+      throw new Error('登录已过期，正在跳转...') as HeartbeatError
+    }
+    const payload = (parsed ?? {}) as { message?: string; data?: WorkerHeartbeatView | null }
+    const err = new Error(payload.message || `心跳失败: ${res.status}`) as HeartbeatError
+    err.status = res.status
+    err.data = payload.data ?? null
+    throw err
+  }
+  return unwrap<WorkerHeartbeatView>(parsed)
 }
 
 export async function resumeSession(token: string): Promise<WorkerSessionView> {
@@ -203,7 +234,9 @@ export function beaconHeartbeat(
 ): void {
   void beaconPostJson(`${ME_BASE}/sessions/${token}/heartbeat`, body).then((data) => {
     if (onView !== undefined && data !== null && typeof data === 'object') {
-      onView(data as WorkerHeartbeatView)
+      // 成功响应是 { code, message, data } 外壳：剥掉再交给页面（原先把外壳当成视图，
+      // 读不到分界线，读 challenge 字段时还会抛错）
+      onView(unwrap<WorkerHeartbeatView>(data))
     }
   })
 }

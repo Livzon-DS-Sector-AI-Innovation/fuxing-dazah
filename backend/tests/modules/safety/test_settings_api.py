@@ -72,6 +72,10 @@ DEFAULTS: dict[str, object] = {
     "learn_snapshot_retention_days": 0,
     "learn_enroll_id_check": False,
     "learn_face_warning": "",
+    "sign_freeze_enabled": True,
+    "sign_freeze_tsa_url": "",
+    "sign_freeze_daily_time": "23:40",
+    "freeze_last_run_date": "",
 }
 
 

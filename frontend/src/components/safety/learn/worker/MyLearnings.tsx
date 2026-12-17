@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Alert, Card, Spin, Tag } from 'antd'
+import { Alert, Card, Pagination, Spin, Tag } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import {
   fetchWorkerAssignments,
@@ -20,7 +20,7 @@ const TAB_STATUS: Record<TabKey, string> = {
   已完成: 'completed',
 }
 
-
+const PAGE_SIZE = 20
 
 function deadlineText(assignment: WorkerAssignment): string {
   if (!assignment.deadline_at) return '不限期'
@@ -81,10 +81,12 @@ function AssignmentCard({ assignment }: { assignment: WorkerAssignment }) {
 /** 我的学习（模拟图①）：顶部身份、三个数、状态筛选、任务卡片。 */
 export function MyLearnings() {
   const [tab, setTab] = useState<TabKey>('进行中')
+  // 分页：一个页签下超过一页的任务要能翻到（原先只拿第一页的 20 条）
+  const [page, setPage] = useState(1)
   const meQuery = useQuery({ queryKey: ['worker', 'me'], queryFn: fetchWorkerMe })
   const listQuery = useQuery({
-    queryKey: ['worker', 'assignments', tab],
-    queryFn: () => fetchWorkerAssignments(TAB_STATUS[tab]),
+    queryKey: ['worker', 'assignments', tab, page],
+    queryFn: () => fetchWorkerAssignments(TAB_STATUS[tab], page, PAGE_SIZE),
   })
 
   if (meQuery.isError) {
@@ -136,7 +138,10 @@ export function MyLearnings() {
             <button
               key={key}
               type="button"
-              onClick={() => setTab(key)}
+              onClick={() => {
+                setTab(key)
+                setPage(1)
+              }}
               style={{
                 minWidth: 64,
                 height: 44,
@@ -166,6 +171,18 @@ export function MyLearnings() {
       {(listQuery.data?.items ?? []).map((assignment) => (
         <AssignmentCard key={assignment.id} assignment={assignment} />
       ))}
+      {(listQuery.data?.total ?? 0) > PAGE_SIZE && (
+        <div style={{ display: 'flex', justifyContent: 'center', marginTop: 8 }}>
+          <Pagination
+            current={page}
+            pageSize={PAGE_SIZE}
+            total={listQuery.data?.total ?? 0}
+            showSizeChanger={false}
+            showTotal={(total) => `共 ${total} 门`}
+            onChange={setPage}
+          />
+        </div>
+      )}
     </div>
   )
 }

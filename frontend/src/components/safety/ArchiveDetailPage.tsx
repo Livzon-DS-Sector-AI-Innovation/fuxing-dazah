@@ -15,6 +15,7 @@ import {
 } from '@/lib/api/safety'
 import { LEVEL_NAMES, type ChangeLog, type LevelProgress, type SafetyArchiveDetail, type TrainerCandidate } from '@/types/safety'
 import { CardDeliveryTable } from './CardDeliveryTable'
+import { CorrectionsPanel } from './CorrectionsPanel'
 import { ExamSessionTable } from './ExamSessionTable'
 import { SignatureTable } from './SignatureTable'
 import { TrainingRecordsCard } from './TrainingRecords'
@@ -322,6 +323,18 @@ export function ArchiveDetailPage({ id }: { id: string }) {
       >
         <CardDeliveryTable archiveId={detail.id} cards={detail.cards} />
       </Card>
+
+      {hasPermission('safety:archive:manage') && (
+        <Card
+          size="small"
+          title="档案更正"
+          style={cardStyle}
+          styles={sectionStyles}
+          extra={<span style={{ fontSize: 12, color: 'var(--color-steel)' }}>更正必填原因、逐条留痕；入档即固定，归档后不可更正</span>}
+        >
+          <CorrectionsPanel detail={detail} />
+        </Card>
+      )}
 
       <Card size="small" title="变更记录" style={cardStyle} styles={sectionStyles}>
         <Table<ChangeLog>

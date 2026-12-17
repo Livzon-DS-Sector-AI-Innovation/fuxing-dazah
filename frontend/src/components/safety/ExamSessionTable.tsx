@@ -1,6 +1,6 @@
 'use client'
 
-import { App, Button, Popconfirm, Table, Tag } from 'antd'
+import { App, Button, Popconfirm, Table, Tag, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { usePermission } from '@/hooks/usePermission'
@@ -46,8 +46,16 @@ export function ExamSessionTable({ archiveId, sessions }: { archiveId: string; s
       title: '状态',
       dataIndex: 'status',
       width: 90,
-      render: (value: ExamSession['status']) =>
-        value === '已取分' ? <Tag color="processing">已取分</Tag> : <Tag>待作答</Tag>,
+      render: (value: ExamSession['status']) => {
+        if (value === '已取分') return <Tag color="processing">已取分</Tag>
+        if (value === '已作废')
+          return (
+            <Tooltip title="这场考试已作废（链接重开），以新场次为准；变更记录里可查原因">
+              <Tag>已作废</Tag>
+            </Tooltip>
+          )
+        return <Tag>待作答</Tag>
+      },
     },
     { title: '邀请发出', dataIndex: 'invited_at', width: 140, render: (value: string | null) => fmtDateTime(value) },
     {

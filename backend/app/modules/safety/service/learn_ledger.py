@@ -147,7 +147,57 @@ async def ledger_rows(
         ]
     total = len(assembled)
     start = (page - 1) * page_size
-    return assembled[start : start + page_size], total
+    page_rows = assembled[start : start + page_size]
+    # 内部比较用 datetime，出服务前统一转 ISO 串（带时区），HTTP/导出同一份
+    for row in page_rows:
+        studied = row["last_study_at"]
+        row["last_study_at"] = studied.isoformat() if studied is not None else None
+    return page_rows, total
+
+
+async def ledger_filter_options(db: AsyncSession) -> dict[str, Any]:
+    """台账筛选下拉的全量选项：出现过的部门（HR 归一名）与课程（不含已撤回任务）。
+
+    部门口径与台账行显示一致：在职 HR 员工取归一部门，不在职的退回任务快照
+    部门（同样归一）。课程取任务快照上的（id, 课程名），按课程名排序。
+    """
+    rows = (
+        (
+            await db.execute(
+                select(
+                    LearnAssignment.employee_no,
+                    LearnAssignment.department,
+                    LearnAssignment.course_id,
+                    LearnAssignment.course_title,
+                ).where(
+                    LearnAssignment.is_deleted.is_(False),
+                    LearnAssignment.status != ASSIGNMENT_RECALLED,
+                )
+            )
+        )
+        .all()
+    )
+    hr_briefs = {
+        brief.employee_number: brief
+        for brief in await hr.list_employees(db, statuses=hr.ACTIVE_STATUSES)
+    }
+    departments: set[str] = set()
+    courses: dict[str, str] = {}
+    for employee_no, snapshot_department, course_id, course_title in rows:
+        brief = hr_briefs.get(employee_no)
+        normalized = hr.normalize_department(
+            brief.department if brief else snapshot_department
+        )
+        if normalized:
+            departments.add(normalized)
+        courses.setdefault(str(course_id), course_title)
+    return {
+        "departments": sorted(departments),
+        "courses": [
+            {"id": course_id, "title": courses[course_id]}
+            for course_id in sorted(courses, key=lambda cid: courses[cid])
+        ],
+    }
 
 
 async def _assemble(
@@ -368,8 +418,12 @@ async def _face_enrolled_nos(
 
 async def _last_study_times(
     db: AsyncSession, assignment_ids: Sequence[uuid.UUID]
-) -> dict[uuid.UUID, str | None]:
-    """每个任务的最后学习时间（会话最后一拍；没有会话为 None）。"""
+) -> dict[uuid.UUID, datetime | None]:
+    """每个任务的最后学习时间（会话最后一拍；没有会话为 None）。
+
+    返回 aware ``datetime``（列是 timestamptz），与 ``LedgerFilters.study_from`` /
+    ``study_to`` 同类型可比；对外输出（HTTP/导出）由调用方再转 ISO 串。
+    """
     if not assignment_ids:
         return {}
     rows = (
@@ -385,16 +439,20 @@ async def _last_study_times(
             .group_by(LearnSession.assignment_id)
         )
     ).all()
-    return {
-        row[0]: row[1].isoformat() if row[1] is not None else None for row in rows
-    }
+    return {row[0]: row[1] for row in rows}
 
 
 async def ledger_detail(db: AsyncSession, assignment_id: uuid.UUID) -> dict[str, Any] | None:
-    """记录详情：任务信息＋每节进度＋事件时间线＋验证统计＋抓拍缩略引用。"""
+    """记录详情：任务信息＋每节进度＋事件时间线＋验证统计＋抓拍缩略引用。
+
+    状态口径与列表一致（异常/暂停优先显示），并补上暂停原因、异常原因与
+    处理时间（这些在任务行上，基础详情不含）。
+    """
     detail = await learn_assignments.assignment_detail(db, assignment_id)
     if detail is None:
         return None
+    assignment_row = await learn_assignments.get_assignment(db, assignment_id)
+    assert assignment_row is not None  # 基础详情能取到，任务行必然在
     events = (
         (
             await db.execute(
@@ -432,8 +490,21 @@ async def ledger_detail(db: AsyncSession, assignment_id: uuid.UUID) -> dict[str,
         .all()
     )
     stats = await verification_stats(db, [assignment_id])
+    paused_map = await _paused_sessions(db, [assignment_id], [assignment_row])
+    paused_reason = (paused_map.get(assignment_id) or {}).get("reason")
+    abnormal = assignment_row.abnormal_at is not None and assignment_row.resolved_at is None
+    display_status = detail["status"]
+    if abnormal:
+        display_status = "abnormal"
+    elif paused_reason is not None:
+        display_status = "paused"
     return {
         **detail,
+        "status": display_status,
+        "paused_reason": paused_reason,
+        "abnormal_at": assignment_row.abnormal_at.isoformat() if assignment_row.abnormal_at else None,
+        "abnormal_reason": assignment_row.abnormal_reason,
+        "resolved_at": assignment_row.resolved_at.isoformat() if assignment_row.resolved_at else None,
         "events": [
             {
                 "event_type": event.event_type,
@@ -544,6 +615,26 @@ async def resolve_abnormal(
 
 # ── 导出 Excel ──
 
+
+def _as_app_tz(value: datetime) -> datetime:
+    """DB/ISO 时间 → 应用时区（naive 值按应用时区补，不依赖机器本地时区）。"""
+    return value.replace(tzinfo=APP_TZ) if value.tzinfo is None else value.astimezone(APP_TZ)
+
+
+def _fmt_export_date(value: str | None) -> str:
+    """ISO 时间串 → 北京时间日期（Excel 单元格格式；空值给空串）。"""
+    if not value:
+        return ""
+    return _as_app_tz(datetime.fromisoformat(value)).strftime("%Y-%m-%d")
+
+
+def _fmt_export_datetime(value: str | None) -> str:
+    """ISO 时间串 → 北京时间「YYYY-MM-DD HH:MM:SS」（Excel 单元格格式；空值给空串）。"""
+    if not value:
+        return ""
+    return _as_app_tz(datetime.fromisoformat(value)).strftime("%Y-%m-%d %H:%M:%S")
+
+
 EXPORT_HEADERS = [
     "姓名", "工号", "部门", "课程", "必修/选修", "级次", "进度",
     "每节完成情况", "视频有效(分钟)", "教材有效(分钟)", "累计(分钟)",
@@ -585,12 +676,12 @@ def export_row(row: dict[str, Any]) -> list[Any]:
         round(row["video_seconds"] / 60),
         round(row["doc_seconds"] / 60),
         round(row["total_seconds"] / 60),
-        (row["deadline_at"] or "")[:10],
+        _fmt_export_date(row["deadline_at"]),
         status_text,
         face,
         tap,
         row["card_status"] or "",
-        (row["last_study_at"] or "")[:19],
+        _fmt_export_datetime(row["last_study_at"]),
     ]
 
 

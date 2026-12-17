@@ -248,7 +248,7 @@ class LevelCorrectionIn(BaseModel):
 
 
 class ExamResetIn(BaseModel):
-    """重置某一级的补考：只对「补考次数用完、停在待补考」的级次有效。"""
+    """重置某一级的补考／重开某一级的考试：都只指明级次，前置条件由服务层校验。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -272,7 +272,7 @@ class SignResetIn(BaseModel):
 
 
 class ArchiveCorrectionIn(BaseModel):
-    """一次档案更正：必须填原因；档案字段、级次记录、重置补考至少做一项。"""
+    """一次档案更正：必须填原因；档案字段、级次记录、考试处置、签字点重置至少做一项。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -280,6 +280,7 @@ class ArchiveCorrectionIn(BaseModel):
     fields: CorrectionFieldsIn = Field(default_factory=CorrectionFieldsIn)
     levels: list[LevelCorrectionIn] = Field(default_factory=list)
     exam_resets: list[ExamResetIn] = Field(default_factory=list)
+    exam_reopens: list[ExamResetIn] = Field(default_factory=list)
     sign_resets: list[SignResetIn] = Field(default_factory=list)
 
     @field_validator("reason")
@@ -307,6 +308,14 @@ class ArchiveCorrectionIn(BaseModel):
             raise ValueError("同一级的重置请合并成一条")
         return value
 
+    @field_validator("exam_reopens")
+    @classmethod
+    def _reopens_not_repeated(cls, value: list[ExamResetIn]) -> list[ExamResetIn]:
+        codes = [item.level_code for item in value]
+        if len(codes) != len(set(codes)):
+            raise ValueError("同一级的重开请合并成一条")
+        return value
+
     @field_validator("sign_resets")
     @classmethod
     def _sign_resets_not_repeated(cls, value: list[SignResetIn]) -> list[SignResetIn]:
@@ -321,6 +330,7 @@ class ArchiveCorrectionIn(BaseModel):
             not self.fields.model_fields_set
             and not self.levels
             and not self.exam_resets
+            and not self.exam_reopens
             and not self.sign_resets
         ):
             raise ValueError("没有要更正的内容")

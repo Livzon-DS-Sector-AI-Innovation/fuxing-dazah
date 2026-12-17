@@ -8,8 +8,10 @@ import { ReloadOutlined } from '@ant-design/icons'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { PageHeading } from '@/components/shared/PageHeading'
 import { fetchSafetyArchives } from '@/lib/api/safety'
+import { usePermission } from '@/hooks/usePermission'
 import { ARCHIVE_STATUS_OPTIONS, LEVEL_NAMES, LEVEL_OPTIONS, type SafetyArchive } from '@/types/safety'
 import { ArchiveStatusPill, PILL, TransitPill, cardStyle, filterBarStyle, fmtDate, fmtDateTime, pageStyle } from './shared'
+import { ScanArchivesButton } from './settings/ManualOperationButton'
 
 const PAGE_SIZE = 20
 
@@ -51,6 +53,9 @@ const columns: ColumnsType<SafetyArchive> = [
 
 export function ArchiveListPage() {
   const router = useRouter()
+  // 手动扫描建档与后端一样按 safety:archive:manage 控制
+  const { hasPermission } = usePermission()
+  const canManageArchive = hasPermission('safety:archive:manage')
   // 输入框里的文字与真正用于查询的条件分开：点搜索（或清空）才触发请求
   const [keyword, setKeyword] = useState('')
   const [queryKeyword, setQueryKeyword] = useState('')
@@ -89,6 +94,12 @@ export function ArchiveListPage() {
           </Button>
         }
       />
+
+      {canManageArchive ? (
+        <div style={{ ...cardStyle, background: '#ffffff', padding: 16, marginBottom: 12 }}>
+          <ScanArchivesButton compact onDone={() => listQuery.refetch()} />
+        </div>
+      ) : null}
 
       <div style={{ ...cardStyle, background: '#ffffff', padding: 16 }}>
         <div style={{ ...filterBarStyle, borderRadius: 12, marginBottom: 12 }}>
@@ -172,7 +183,7 @@ export function ArchiveListPage() {
         )}
       </div>
       <Space style={{ marginTop: 12, color: 'var(--color-steel)', fontSize: 12 }}>
-        点击一行查看档案详情；本里程碑只读，更正与配置在后续里程碑提供界面。
+        点击一行查看档案详情：详情页可重发卡片、更正档案、导出 PDF；部门安全员与培训内容等配置，以及手动扫描／调度／跟进，在「模块设置」页维护。
       </Space>
     </div>
   )

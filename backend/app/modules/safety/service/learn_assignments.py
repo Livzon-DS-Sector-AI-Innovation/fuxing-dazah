@@ -78,19 +78,30 @@ def _level_label(level_tag: str) -> str:
     return labels.get(level_tag, level_tag)
 
 
+#: 在职名单里对不上的目标（unknown_targets）的 reason 文案
+UNKNOWN_EMPLOYEE_REASON = "在职员工里找不到（工号有误或已离职）"
+UNKNOWN_DEPARTMENT_REASON = "在职员工里没有这个部门"
+
+
 @dataclass(slots=True)
 class AssignOutcome:
-    """一次批量指派的结果：建了几条、跳过谁、谁没有平台账号。"""
+    """一次批量指派的结果：建了几条、跳过谁、谁没有平台账号、谁对不上。"""
 
     created: list[LearnAssignment] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
     no_account: list[str] = field(default_factory=list)
+    # 在职名单里找不到的目标（工号/部门）：工号 dict 带 employee_no、部门 dict 带
+    # department，都带 reason。不混进 skipped——skipped 是「人在、任务已有」
+    unknown_targets: list[dict[str, str]] = field(default_factory=list)
 
     def as_summary(self) -> str:
-        return (
+        summary = (
             f"新建 {len(self.created)}，跳过 {len(self.skipped)}，"
             f"无平台账号 {len(self.no_account)}"
         )
+        if self.unknown_targets:
+            summary += f"，找不到 {len(self.unknown_targets)}"
+        return summary
 
 
 async def get_assignment(db: AsyncSession, assignment_id: uuid.UUID) -> LearnAssignment | None:
@@ -121,7 +132,14 @@ async def _find_alive_archive(
 
 
 async def _archive_current_level(db: AsyncSession, archive: TrainingArchive) -> str | None:
-    """档案当前所在的级：按公司→部门→班组顺序，第一个还没完成的级。"""
+    """档案当前所在的级：按公司→部门→班组顺序，第一个还没完成的级。
+
+    三级全部完成时落到**最后完成的一级**（公司→部门→班组顺序里最后存在的那级）：
+    这时再补指派通用课，``archive_level`` 仍要是一个具体级次——培训记录汇总、
+    中转表文案、导出明细、完成门槛、催办检测都按 ``archive_level == 级次`` 取数，
+    落 None 会让这条任务从档案的每一处消失、只在工人端可见。
+    档案一行级次都没有时维持 None（本来就没有可挂的级）。
+    """
     rows = (
         await db.execute(
             select(TrainingLevelProgress).where(
@@ -131,11 +149,15 @@ async def _archive_current_level(db: AsyncSession, archive: TrainingArchive) -> 
         )
     ).scalars().all()
     by_code = {row.level_code: row for row in rows}
+    last_finished: str | None = None
     for level in LEVEL_ORDER:
         row = by_code.get(level.value)
-        if row is not None and row.level_status != LEVEL_COMPLETED:
+        if row is None:
+            continue
+        if row.level_status != LEVEL_COMPLETED:
             return level.value
-    return None
+        last_finished = level.value
+    return last_finished
 
 
 async def _resolve_archive_link(
@@ -260,9 +282,10 @@ async def assign_course(
     # 目标人：在职员工（工号过滤＋部门名归一过滤，两组取并集）
     briefs = await hr.list_employees(db, statuses=hr.ACTIVE_STATUSES)
     wanted_nos = {no.strip() for no in employee_nos if no.strip()}
-    wanted_departments = {
-        hr.normalize_department(name) for name in (departments or []) if name.strip()
-    }
+    dept_inputs = list(
+        dict.fromkeys(name.strip() for name in (departments or []) if name.strip())
+    )
+    wanted_departments = {hr.normalize_department(name) for name in dept_inputs}
     targets: dict[str, hr.HrEmployeeBrief] = {}
     for brief in briefs:
         if brief.employee_number in wanted_nos:
@@ -271,6 +294,18 @@ async def assign_course(
             targets[brief.employee_number] = brief
 
     outcome = AssignOutcome()
+    # 写错的工号、已离职的人、不存在的部门：在在职名单里对不上，单独记账
+    # （不静默忽略、也不混进 skipped——skipped 是「人在、任务已有」）
+    matched_departments = {brief.department for brief in targets.values()}
+    outcome.unknown_targets.extend(
+        {"employee_no": no, "reason": UNKNOWN_EMPLOYEE_REASON}
+        for no in sorted(wanted_nos - set(targets))
+    )
+    outcome.unknown_targets.extend(
+        {"department": name, "reason": UNKNOWN_DEPARTMENT_REASON}
+        for name in dept_inputs
+        if hr.normalize_department(name) not in matched_departments
+    )
     if not targets:
         return outcome
 
@@ -586,10 +621,16 @@ async def reset_assignment(db: AsyncSession, assignment_id: uuid.UUID, *, operat
 
 
 async def resend_card(db: AsyncSession, assignment_id: uuid.UUID, *, operator: Operator) -> LearnAssignment:
-    """重发任务卡：去重键版次 +1 重新入队；没有平台账号的任务发不出（409 提示）。"""
+    """重发任务卡：去重键版次 +1 重新入队；没有平台账号的任务发不出（409 提示）。
+
+    已完成的任务不能重发（与催办同口径，409）——学完的课再收「学习任务卡」
+    只会让工人困惑；想再来一轮用「重新指派」（新一轮从零开始）。
+    """
     assignment = await _require_assignment(db, assignment_id)
     if assignment.status == ASSIGNMENT_RECALLED:
         raise AppException(status_code=409, message="任务已撤回，先重新指派再发卡")
+    if assignment.status == ASSIGNMENT_COMPLETED:
+        raise AppException(status_code=409, message="这个任务已完成，不需要重发任务卡")
     if not assignment.recipient_feishu_user_id:
         raise AppException(status_code=409, message="这个人没有平台账号，发不出卡")
     assignment.card_dedupe_version += 1

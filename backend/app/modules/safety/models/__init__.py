@@ -27,6 +27,7 @@ from app.modules.safety.models._learn import (
     LearnStudyRecord,
 )
 from app.modules.safety.models._sign import SignatureReturn, SignRecord
+from app.modules.safety.models._signature_events import SignatureEvent
 
 __all__ = [
     "ArchiveChangeLog",
@@ -46,6 +47,7 @@ __all__ = [
     "LearnSnapshot",
     "LearnStudyRecord",
     "ModuleSetting",
+    "SignatureEvent",
     "SignatureReturn",
     "SignRecord",
     "TrainingArchive",

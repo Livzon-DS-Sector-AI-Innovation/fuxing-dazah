@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.core.time import now
 from app.modules.safety.service.archive_scan import (
@@ -162,6 +162,72 @@ FOLLOWUP_SCAN_TASK = TaskDefinition(
     ),
     coro=run_scheduled_followup,
     timeout_seconds=600,
+    module="safety",
+)
+
+
+# ── 归档固化的每日时间戳锚定 ──
+FREEZE_ANCHOR_INTERVAL_SECONDS = 300
+FREEZE_ANCHOR_TASK_NAME = "safety.sign.freeze_anchor"
+
+
+async def run_scheduled_freeze_anchor(
+    *,
+    sessions: SessionFactory | None = None,
+    clock: Callable[[], datetime] | None = None,
+    stamper_factory: Callable[[str], Any] | None = None,
+) -> None:
+    """定时锚定：每几分钟醒一次，读设置判断「到点没有、今天跑过没有」。
+
+    链头哈希送配置的 TSA 换 RFC3161 凭证、落 day_anchored 事件；TSA 失败不写
+    已跑标记，当天内下一轮自动重试。固化开关没开、TSA 地址没配时整轮跳过。
+    会话工厂、时钟与 TSA 工厂可注入（测试用回滚会话与离线假 TSA；不注入时用
+    应用全局工厂、真实时钟与真实 HTTP 客户端）。
+    """
+    from app.core.database import async_session_factory
+    from app.modules.safety import repository
+    from app.modules.safety.service.archive_freeze import run_daily_anchor
+    from app.modules.safety.service.config import (
+        KEY_FREEZE_LAST_RUN_DATE,
+        load_settings,
+    )
+
+    sessions = sessions or async_session_factory
+    moment_fn = clock or now
+    moment = moment_fn()
+    async with sessions() as db:
+        settings = await load_settings(db)
+        if not settings.freeze_enabled or not settings.freeze_tsa_url:
+            logger.debug("safety 每日锚定未启用（固化开关或 TSA 地址未配）")
+            return
+        if moment.time() < settings.freeze_daily_time:
+            logger.debug(
+                "safety 每日锚定未到点（设置 %s）",
+                settings.freeze_daily_time.strftime("%H:%M"),
+            )
+            return
+        if settings.freeze_last_run_date == moment.date().isoformat():
+            logger.debug("safety 每日锚定今天已跑过")
+            return
+    anchored = await run_daily_anchor(
+        sessions, settings=settings, stamper_factory=stamper_factory
+    )
+    if anchored:
+        async with sessions() as db:
+            await repository.upsert_raw_settings(
+                db, {KEY_FREEZE_LAST_RUN_DATE: moment.date().isoformat()}
+            )
+            await db.commit()
+
+
+FREEZE_ANCHOR_TASK = TaskDefinition(
+    name=FREEZE_ANCHOR_TASK_NAME,
+    schedule=ScheduleConfig(
+        strategy=ScheduleStrategy.INTERVAL,
+        interval_seconds=FREEZE_ANCHOR_INTERVAL_SECONDS,
+    ),
+    coro=run_scheduled_freeze_anchor,
+    timeout_seconds=300,
     module="safety",
 )
 

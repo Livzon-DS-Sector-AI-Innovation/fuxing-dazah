@@ -110,6 +110,16 @@ KEY_LEARN_ENROLL_ID_CHECK = "learn.enroll_id_check"
 #: 人脸凭证或服务的异常提示（系统写入、接口只读；空＝正常）
 KEY_LEARN_FACE_WARNING = "learn.face_warning"
 
+# ── 归档固化（签字事件链＋归档 PDF 冻结＋每日时间戳锚定）──
+#: 固化总开关：签字观测、归档冻结、每日锚定都随它（true/false）
+KEY_FREEZE_ENABLED = "sign.freeze_enabled"
+#: RFC3161 时间戳服务地址（TSA）；空＝不做每日锚定（链与 PDF 冻结照常）
+KEY_FREEZE_TSA_URL = "sign.freeze_tsa_url"
+#: 每日锚定的时刻（HH:MM）；到点当天跑一次，失败当天内自动重试
+KEY_FREEZE_DAILY_TIME = "sign.freeze_daily_time"
+#: 锚定轮的当天已跑标记（系统写入、接口只读；YYYY-MM-DD）
+KEY_FREEZE_LAST_RUN_DATE = "sign.freeze_last_run_date"
+
 #: 每级的考试开关与试卷信息键（按级次 code 取）
 EXAM_ENABLED_KEYS: dict[str, str] = {
     "company": KEY_EXAM_COMPANY_ENABLED,
@@ -195,6 +205,10 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_LEARN_SNAPSHOT_RETENTION_DAYS: "学习抓拍留存天数（0＝不清理）（L4 生效）",
     KEY_LEARN_ENROLL_ID_CHECK: "注册底照时是否核身份证二要素（true/false）（L4 生效）",
     KEY_LEARN_FACE_WARNING: "人脸凭证或服务的异常提示（系统写入；空＝正常）",
+    KEY_FREEZE_ENABLED: "归档固化开关（true/false）：签字事件链、归档 PDF 冻结随它，每日时间戳锚定还要配 TSA 地址",
+    KEY_FREEZE_TSA_URL: "RFC3161 时间戳服务地址（如 https://freetsa.org/tsr）；空＝不做每日锚定",
+    KEY_FREEZE_DAILY_TIME: "每日时间戳锚定的时刻（HH:MM，默认 23:40）",
+    KEY_FREEZE_LAST_RUN_DATE: "锚定轮最近一次跑的日期（系统写入；空＝还没跑过）",
     **{
         key: f"中转表{BITABLE_TABLE_LABELS[name]}的 table_id"
         for name, key in BITABLE_TABLE_KEYS.items()
@@ -296,6 +310,8 @@ LEARN_FACE_THRESHOLD_BOUNDS = (50, 95)
 DEFAULT_LEARN_SNAPSHOT_RETENTION_DAYS = 0
 LEARN_SNAPSHOT_RETENTION_DAYS_BOUNDS = (0, 3650)
 DEFAULT_LEARN_ENROLL_ID_CHECK = False
+
+DEFAULT_FREEZE_TIME = dtime(23, 40)
 
 # ── 签字默认值（M4；阈值与带宽来自 2026-12-08 阶段 A1 九张样本实测，见 M4 开发报告）──
 #: 平均笔画宽度达到它判「输入签字」：手写样本全域 3.9–5.1px，粗印刷体输入签字 5.9px
@@ -415,6 +431,16 @@ class SafetySettings:
     learn_enroll_id_check: bool = False
     #: 人脸凭证或服务的异常提示（系统写入；空＝正常）
     learn_face_warning: str = ""
+
+    # ── 归档固化 ──
+    #: 固化总开关：签字观测、归档 PDF 冻结随它；每日锚定另需配 TSA 地址
+    freeze_enabled: bool = True
+    #: RFC3161 时间戳服务地址；空＝不做每日锚定
+    freeze_tsa_url: str = ""
+    #: 每日锚定的时刻
+    freeze_daily_time: dtime = DEFAULT_FREEZE_TIME
+    #: 锚定轮最近一次跑的日期（空＝还没跑过）
+    freeze_last_run_date: str = ""
 
     def exam_enabled_for(self, level_code: str) -> bool:
         """某一级的考试开关是否打开。"""
@@ -781,6 +807,12 @@ def settings_from_kv(kv: Mapping[str, str]) -> SafetySettings:
         ),
         learn_enroll_id_check=_parse_bool_or(kv.get(KEY_LEARN_ENROLL_ID_CHECK, ""), default=False),
         learn_face_warning=kv.get(KEY_LEARN_FACE_WARNING, "").strip(),
+        freeze_enabled=_parse_bool_or(kv.get(KEY_FREEZE_ENABLED, ""), default=True),
+        freeze_tsa_url=kv.get(KEY_FREEZE_TSA_URL, "").strip(),
+        freeze_daily_time=_parse_clock(
+            kv.get(KEY_FREEZE_DAILY_TIME, ""), KEY_FREEZE_DAILY_TIME, DEFAULT_FREEZE_TIME
+        ),
+        freeze_last_run_date=kv.get(KEY_FREEZE_LAST_RUN_DATE, "").strip(),
     )
 
 

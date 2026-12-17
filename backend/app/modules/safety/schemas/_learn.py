@@ -204,11 +204,13 @@ class AssignmentDeadlineIn(BaseModel):
 
 
 class AssignmentCreateOut(BaseModel):
-    """指派结果：建了几条、跳过谁、谁没有平台账号。"""
+    """指派结果：建了几条、跳过谁、谁没有平台账号、谁在在职名单里找不到。"""
 
     created: int
     skipped: list[dict[str, str]]
     no_account: list[str]
+    # 工号 dict 带 employee_no、部门 dict 带 department，都带 reason
+    unknown_targets: list[dict[str, str]] = []
 
 
 class LessonProgressItem(BaseModel):

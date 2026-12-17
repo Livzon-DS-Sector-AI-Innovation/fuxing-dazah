@@ -5,6 +5,7 @@ import type {
   LearnCourseListParams,
   LearnLesson,
   LearnMedia,
+  LedgerFilterOptions,
 } from '@/types/safety'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || (typeof window === 'undefined' ? 'http://localhost:8000' : '')
@@ -225,6 +226,11 @@ export async function fetchLearnLedger(params: LedgerListParams = {}) {
 
 export async function fetchLearnLedgerDetail(id: string): Promise<LedgerDetail> {
   return apiGet<LedgerDetail>(`${LEARN_BASE}/ledger/${id}`)
+}
+
+/** 台账筛选选项（出现过的部门与课程全量；不含已撤回任务） */
+export async function fetchLearnLedgerFilterOptions(): Promise<LedgerFilterOptions> {
+  return apiGet<LedgerFilterOptions>(`${LEARN_BASE}/ledger/filters`)
 }
 
 /** 导出台账 Excel（与列表同一套筛选） */

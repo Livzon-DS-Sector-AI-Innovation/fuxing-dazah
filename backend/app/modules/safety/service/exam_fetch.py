@@ -29,9 +29,11 @@ from app.modules.safety.constants import (
     AUDIENCE_EMPLOYEE,
     CARD_EXAM_RESULT,
     EXAM_ISSUE_FIELD_PREFIX,
+    EXAM_PENDING_ANSWER,
     EXAM_RESULT_FAIL,
     EXAM_RESULT_PASS,
     EXAM_SCORED,
+    EXAM_VOIDED,
     LEVEL_COMPLETED,
     LEVEL_PENDING_RETAKE,
     Issue,
@@ -72,6 +74,24 @@ from app.modules.safety.wenjuanxing.client import WenjuanxingClient, WjxAnswer
 logger = logging.getLogger(__name__)
 
 Clock = Callable[[], datetime]
+
+
+async def _replacement_session(
+    db: AsyncSession, voided: ExamSession
+) -> ExamSession | None:
+    """已作废场次的接替者：同档案同级次最新的一场，且还在等作答、没取过分。"""
+    rows = await repository.list_exam_sessions(
+        db, voided.archive_id, level_code=voided.level_code
+    )
+    latest = rows[-1] if rows else None
+    if (
+        latest is not None
+        and latest.id != voided.id
+        and latest.status == EXAM_PENDING_ANSWER
+        and latest.wjx_jid is None
+    ):
+        return latest
+    return None
 
 SCORED_REASON = "问卷星取到成绩"
 PASS_REASON = "考试合格，本级完成"
@@ -279,6 +299,14 @@ class ScoreFetcher:
                 return
             if session.wjx_jid is not None:
                 return  # 已取过分：同一份答卷不二次推进
+            if session.status == EXAM_VOIDED:
+                # 已作废的场次（更正「重开考试」后的旧场次）：成绩不记在它上面。
+                # 工人手里还有旧卡，从旧链接考出来的卷记到接替的那一场上（它还在等
+                # 作答时）——不然考完了成绩凭空消失；没有能接的一场才丢弃
+                session = await _replacement_session(db, session) or session
+                if session.status == EXAM_VOIDED:
+                    stats.ignored += 1
+                    return
             if answer.score is None:
                 logger.warning(
                     "safety 答卷没有分数（jid=%s token 前缀=%s），跳过",

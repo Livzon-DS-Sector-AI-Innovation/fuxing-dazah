@@ -548,14 +548,19 @@ async def test_challenge_flow(
     assert outcome.challenge is not None  # 累计有效时长到阈值（30 秒）→ 到点发出
     assert outcome.session_status == "awaiting_challenge"
     assert outcome.recorded_seconds == 15.0  # 发出前的那段照记
+    # 载荷带类型：前端据此分流点按/人脸遮罩（L4 验收 P1-1——缺了它两个遮罩都不渲染）
+    assert outcome.challenge["challenge_type"] == "tap"
+    assert set(outcome.challenge) == {"challenge_id", "remaining_seconds", "challenge_type"}
 
-    # 等验证期间：不计时
+    # 等验证期间：不计时；409 里把当前验证带回去（漏掉发出那一拍时能补出遮罩）
     moment = _tick(moment, 15)
     outcome = await learn_sessions.heartbeat(
         db_session, employee_no=assignment.employee_no, token=view["session_token"],
         position=45, page=None, settings=settings, moment=moment,
     )
     assert outcome.status_code == 409 and outcome.recorded_seconds == 0.0
+    assert outcome.challenge is not None and outcome.challenge["challenge_type"] == "tap"
+    assert outcome.challenge["challenge_id"] == str(row.challenge_id)
 
     # 通过：回到进行中；等验证的时间不记（位置还是 30，分界线 15）
     pending = (
@@ -569,7 +574,7 @@ async def test_challenge_flow(
         challenge_id=pending.challenge_id,
         settings=settings, moment=_tick(moment, 10),
     )
-    assert passed["status"] == "active"
+    assert passed.status_code == 200 and passed.status == "active"
     outcome = await learn_sessions.heartbeat(
         db_session, employee_no=assignment.employee_no, token=view["session_token"],
         position=45, page=None, settings=settings, moment=_tick(moment, 25),
@@ -606,14 +611,25 @@ async def test_challenge_timeout_pauses_and_resume_no_backfill(
     ).scalar_one().challenge_id
     assert challenge_id is not None
 
-    # 超时后才点通过：转暂停并拒绝
+    # 超时后才点通过：转暂停并以 409 返回——不抛异常（抛了生产事务会把暂停一起回滚，
+    # L4 验收 P1-5），暂停要真的写在会话行上
     late_moment = moment + timedelta(seconds=91)
-    with pytest.raises(Exception) as exc_info:
-        await learn_sessions.pass_challenge(
-            db_session, employee_no=assignment.employee_no,
-            challenge_id=challenge_id, settings=settings, moment=late_moment,
+    late = await learn_sessions.pass_challenge(
+        db_session, employee_no=assignment.employee_no,
+        challenge_id=challenge_id, settings=settings, moment=late_moment,
+    )
+    assert late.status_code == 409 and "超时" in (late.message or "")
+    await db_session.flush()
+    paused_row = (
+        await db_session.execute(
+            select(LearnSession)
+            .where(LearnSession.session_token == view["session_token"])
+            .execution_options(populate_existing=True)
         )
-    assert "超时" in str(exc_info.value)
+    ).scalar_one()
+    assert paused_row.status == "paused"
+    assert paused_row.challenge_timeout == 1
+    assert paused_row.challenge_id is None
 
     # 心跳看到超时也转暂停（409 提示继续学习）
     outcome = await learn_sessions.heartbeat(

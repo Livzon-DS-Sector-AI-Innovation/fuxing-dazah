@@ -6,6 +6,9 @@ import { Alert, App, Button, Card, Input, InputNumber, Select, Space, Switch, Ta
 import { fetchSafetySettings, updateSafetySettings } from '@/lib/api/safety-settings'
 import { usePermission } from '@/hooks/usePermission'
 import type { SafetySettingsMetaField } from '@/types/safety'
+import { DeptOfficersTab } from './DeptOfficersTab'
+import { ManualOpsTab } from './ManualOpsTab'
+import { TrainingContentsTab } from './TrainingContentsTab'
 
 const GROUP_LABELS: Record<string, string> = {
   archive: '建档',
@@ -31,6 +34,8 @@ export function SettingsPage() {
   const queryClient = useQueryClient()
   const { hasPermission } = usePermission()
   const canManage = hasPermission('safety:config:manage')
+  // 手动操作（扫描／调度／跟进）走的是档案管理权限，与设置项的 config 权限无关
+  const canManageArchive = hasPermission('safety:archive:manage')
   const view = useQuery({ queryKey: ['safety', 'settings'], queryFn: fetchSafetySettings })
   // 本轮编辑中的改动：field → 新值（只在保存时提交）
   const [draft, setDraft] = useState<Record<string, unknown>>({})
@@ -130,45 +135,53 @@ export function SettingsPage() {
       />
       <Tabs
         defaultActiveKey="learn"
-        items={groups.map(({ group, label, fields }) => ({
-          key: group,
-          label,
-          children: (
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))',
-                gap: 16,
-              }}
-            >
-              <Card size="small" title={`${label}设置`} style={{ borderRadius: 12 }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  {fields.map((field) => (
-                    <SettingsField
-                      key={field.field}
-                      field={field}
-                      value={draft[field.field] !== undefined ? draft[field.field] : values[field.field]}
-                      changed={draft[field.field] !== undefined}
-                      readOnly={!canManage || field.read_only}
-                      onChange={(next) =>
-                        setDraft((prev) => {
-                          const nextDraft = { ...prev }
-                          if (JSON.stringify(next) === JSON.stringify(values[field.field])) {
-                            nextDraft[field.field] = undefined
-                          } else {
-                            nextDraft[field.field] = next
-                          }
-                          if (nextDraft[field.field] === undefined) delete nextDraft[field.field]
-                          return nextDraft
-                        })
-                      }
-                    />
-                  ))}
-                </div>
-              </Card>
-            </div>
-          ),
-        }))}
+        items={[
+          ...groups.map(({ group, label, fields }) => ({
+            key: group,
+            label,
+            children: (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))',
+                  gap: 16,
+                }}
+              >
+                <Card size="small" title={`${label}设置`} style={{ borderRadius: 12 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                    {fields.map((field) => (
+                      <SettingsField
+                        key={field.field}
+                        field={field}
+                        value={draft[field.field] !== undefined ? draft[field.field] : values[field.field]}
+                        changed={draft[field.field] !== undefined}
+                        readOnly={!canManage || field.read_only}
+                        onChange={(next) =>
+                          setDraft((prev) => {
+                            const nextDraft = { ...prev }
+                            if (JSON.stringify(next) === JSON.stringify(values[field.field])) {
+                              nextDraft[field.field] = undefined
+                            } else {
+                              nextDraft[field.field] = next
+                            }
+                            if (nextDraft[field.field] === undefined) delete nextDraft[field.field]
+                            return nextDraft
+                          })
+                        }
+                      />
+                    ))}
+                  </div>
+                </Card>
+              </div>
+            ),
+          })),
+          // 页面本身已被 config:read 守卫；部门安全员的修改在页签内再按 config:manage 控制
+          { key: 'dept-officers', label: '部门安全员', children: <DeptOfficersTab /> },
+          { key: 'training-contents', label: '培训内容', children: <TrainingContentsTab /> },
+          ...(canManageArchive
+            ? [{ key: 'manual-ops', label: '手动操作', children: <ManualOpsTab /> }]
+            : []),
+        ]}
       />
     </div>
   )

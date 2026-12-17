@@ -845,3 +845,41 @@ async def test_archive_records_show_face_method(
     company = next(item for item in records.levels if item.level_code == "company")
     assert company.online_entries
     assert all(entry.verification_method == "face" for entry in company.online_entries)
+
+
+async def test_pass_challenge_rejects_face_challenge(db_session: AsyncSession) -> None:
+    """点按接口不能通过人脸挑战（L4 验收 P1-4）：409，会话仍在等人脸核验、计数不动。"""
+    employee_no, _feishu = await _worker(db_session)
+    await _enroll(db_session, employee_no, verifier=FakeFaceVerifier())
+    assignment, lessons = await _assignment_with_course(db_session, employee_no)
+    settings = await load_settings(db_session)
+    view = await learn_sessions.start_session(
+        db_session,
+        employee_no=employee_no,
+        assignment_id=assignment.id,
+        lesson_id=lessons[0].id,
+        settings=settings,
+        moment=START,
+        face_verifier=FakeFaceVerifier(),
+    )
+    challenge_id = uuid.UUID(view["challenge"]["challenge_id"])
+    with pytest.raises(AppException) as exc_info:
+        await learn_sessions.pass_challenge(
+            db_session,
+            employee_no=employee_no,
+            challenge_id=challenge_id,
+            settings=settings,
+            moment=_tick(START, 20),
+        )
+    assert exc_info.value.status_code == 409
+    await db_session.flush()
+    row = (
+        await db_session.execute(
+            select(LearnSession)
+            .where(LearnSession.session_token == view["session_token"])
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert row.status == SESSION_AWAITING_CHALLENGE
+    assert row.challenge_type == "face" and row.challenge_id == challenge_id
+    assert row.face_passed == 0 and row.face_attempts == 0 and row.challenge_passed == 0

@@ -28,7 +28,7 @@ from app.modules.safety.constants import (
     Level,
 )
 from app.modules.safety.models import SignRecord, TrainingArchive, TrainingLevelProgress
-from app.modules.safety.service import base_access
+from app.modules.safety.service import archive_freeze, base_access
 from app.modules.safety.service.change_log import (
     ENTITY_ARCHIVE,
     Operator,
@@ -129,6 +129,14 @@ async def _archive_now(
             reason=reason + suffix if field == "overall_status" else reason,
         )
     touch_transit(archive, at)
+    if settings.freeze_enabled:
+        # 归档固化：签字观测落链＋冻结 PDF＋PAdES 自签；失败不阻断归档
+        try:
+            await archive_freeze.freeze_archive(db, archive, at=at, settings=settings)
+        except Exception as exc:  # noqa: BLE001 — 固化是加固，不是归档的前置
+            logger.warning(
+                "safety 归档固化失败（归档不受影响，%s）：%s", archive.archive_no, exc
+            )
     if client is not None and archive.feishu_user_id:
         try:
             await base_access.drop_signer_membership(

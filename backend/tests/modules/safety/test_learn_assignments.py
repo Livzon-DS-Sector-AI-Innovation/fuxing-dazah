@@ -254,6 +254,53 @@ async def test_assign_by_department(
     assert {row.employee_no for row in outcome.created} == {no1}
 
 
+async def test_assign_reports_unknown_targets(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """写错的工号、已离职的人、不存在的部门进 unknown_targets，不静默忽略也不混进 skipped。"""
+    course = await _make_course(db_session)
+    good_no, _ = await _make_worker(db_session, department="L2TEST-甲车间")
+    left_no = await add_hr_employee(
+        db_session, department="L2TEST-甲车间", number=f"L2T-{unique_tag()}", status="离职"
+    )
+
+    outcome = await learn_assignments.assign_course(
+        db_session,
+        course=course,
+        employee_nos=[good_no, left_no, "L2T-NO-SUCH-404"],
+        departments=["L2TEST-甲车间", "L2TEST-不存在车间"],
+        operator=Operator.system(),
+    )
+
+    assert len(outcome.created) == 1  # 只有在职名单里对得上的人建任务
+    assert outcome.skipped == []  # 对不上的不算「跳过」
+    unknown_nos = {
+        item["employee_no"] for item in outcome.unknown_targets if "employee_no" in item
+    }
+    unknown_depts = {
+        item["department"] for item in outcome.unknown_targets if "department" in item
+    }
+    assert unknown_nos == {left_no, "L2T-NO-SUCH-404"}  # 已离职与不存在的工号都对不上
+    assert unknown_depts == {"L2TEST-不存在车间"}
+    assert {
+        item["reason"] for item in outcome.unknown_targets
+    } == {
+        learn_assignments.UNKNOWN_EMPLOYEE_REASON,
+        learn_assignments.UNKNOWN_DEPARTMENT_REASON,
+    }
+    assert "找不到 3" in outcome.as_summary()  # 摘要带上数量（进接口 message 与留痕）
+
+    # 一个都对不上时同样要有结果（此前返回「新建 0，跳过 0」全静默）
+    empty = await learn_assignments.assign_course(
+        db_session,
+        course=course,
+        employee_nos=["L2T-NO-SUCH-404"],
+        operator=Operator.system(),
+    )
+    assert empty.created == [] and empty.skipped == []
+    assert len(empty.unknown_targets) == 1
+
+
 async def test_assign_attaches_archive(
     db_session: AsyncSession, shared_session_factory: SessionFactory
 ) -> None:
@@ -290,6 +337,44 @@ async def test_assign_attaches_archive(
     common_row = common_outcome.created[0]
     assert common_row.archive_id == linked.archive_id
     assert common_row.archive_level == "company"  # 通用课挂档案当前级（还没完成的级）
+
+
+async def test_common_course_after_all_levels_done_attaches_last_finished_level(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """三级全部完成后补指派通用课：挂最后完成的一级，不再落 None（否则培训记录、
+    门槛、催办、中转表按 archive_level 取数时这条任务会从档案里消失）。"""
+    common_course = await _make_course(db_session, level_tag="common")
+    employee_no, _ = await _make_worker(db_session)
+    archive = await _make_archive(
+        db_session,
+        employee_no,
+        overall_status="待签上岗证",
+        levels=[
+            ("company", "已完成"),
+            ("department", "已完成"),
+            ("team", "已完成"),
+        ],
+    )
+
+    outcome = await learn_assignments.assign_course(
+        db_session, course=common_course, employee_nos=[employee_no], operator=Operator.system()
+    )
+    row = outcome.created[0]
+    assert row.archive_id == archive.id
+    assert row.archive_level == "team"  # 最后完成的一级
+
+    # 后面的级没建行时：退到最后完成的级（部门）
+    employee_no2, _ = await _make_worker(db_session)
+    await _make_archive(
+        db_session,
+        employee_no2,
+        levels=[("company", "已完成"), ("department", "已完成")],
+    )
+    outcome2 = await learn_assignments.assign_course(
+        db_session, course=common_course, employee_nos=[employee_no2], operator=Operator.system()
+    )
+    assert outcome2.created[0].archive_level == "department"
 
 
 # ── 撤回 / 重置 / 改截止 / 重发卡 ──
@@ -438,6 +523,33 @@ async def test_deadline_and_resend_card(
     assert all("学习任务" in card["header"]["title"]["content"] for card in cards)
 
 
+async def test_resend_card_blocked_when_completed(
+    db_session: AsyncSession, shared_session_factory: SessionFactory
+) -> None:
+    """已完成的任务不能重发任务卡（与催办同口径 409）——否则工人会收到已学完课程的学习卡。"""
+    course = await _make_course(db_session)
+    employee_no, _feishu = await _make_worker(db_session)
+    outcome = await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+    )
+    assignment = outcome.created[0]
+    assignment.status = ASSIGNMENT_COMPLETED
+    assignment.completed_at = NOW
+    await db_session.flush()
+
+    with pytest.raises(AppException) as exc_info:
+        await learn_assignments.resend_card(db_session, assignment.id, operator=Operator.system())
+    assert exc_info.value.status_code == 409
+    assert "已完成" in str(exc_info.value)
+
+    # 卡没多发：版次还是 1，出口表里仍只有最初那张卡
+    refreshed = await learn_assignments.get_assignment(db_session, assignment.id)
+    assert refreshed is not None and refreshed.card_dedupe_version == 1
+    deliveries = await _deliveries(db_session, [assignment.id])
+    assert len(deliveries) == 1
+    assert deliveries[0].dedupe_key == learn_assignments.learn_task_key(assignment.id, 1)
+
+
 # ── 列表与详情 ──
 
 
@@ -530,6 +642,56 @@ async def test_assign_api_rejects_draft_course(
         json={"course_id": str(course.id), "employee_nos": []},
     )
     assert res.status_code == 422
+
+
+async def test_assign_api_reports_unknown_targets(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """指派 API：对不上的目标不进 skipped，结构化列表和摘要里的「找不到 N」都带出来。"""
+    course = await _make_course(db_session)
+    employee_no, _feishu = await _make_worker(db_session)
+
+    res = await db_client.post(
+        "/api/v1/safety/learn/assignments",
+        json={
+            "course_id": str(course.id),
+            "employee_nos": [employee_no, "L2T-GHOST-404"],
+            "departments": ["L2TEST-幽灵车间"],
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    data = body["data"]
+    assert data["created"] == 1
+    assert data["skipped"] == []  # 对不上的不算跳过
+    assert data["no_account"] == []
+    assert data["unknown_targets"] == [
+        {"employee_no": "L2T-GHOST-404", "reason": data["unknown_targets"][0]["reason"]},
+        {"department": "L2TEST-幽灵车间", "reason": data["unknown_targets"][1]["reason"]},
+    ]
+    assert all(item["reason"] for item in data["unknown_targets"])
+    assert "找不到 2" in body["message"]
+
+
+async def test_resend_card_api_blocked_when_completed(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """重发卡 API：已完成的任务 409（与催办同口径），文案一致。"""
+    course = await _make_course(db_session)
+    employee_no, _feishu = await _make_worker(db_session)
+    outcome = await learn_assignments.assign_course(
+        db_session, course=course, employee_nos=[employee_no], operator=Operator.system()
+    )
+    assignment = outcome.created[0]
+    assignment.status = ASSIGNMENT_COMPLETED
+    assignment.completed_at = NOW
+    await db_session.flush()
+
+    res = await db_client.post(
+        f"/api/v1/safety/learn/assignments/{assignment.id}/resend-card"
+    )
+    assert res.status_code == 409, res.text
+    assert "已完成" in res.json()["message"]
 
 
 async def test_concurrent_assign_skips_by_unique_index(

@@ -1,17 +1,22 @@
 'use client'
 
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { App, Button, DatePicker, Descriptions, Drawer, Space, Tag } from 'antd'
+import { Alert, App, Button, DatePicker, Descriptions, Drawer, Input, Space, Tag } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
   fetchLearnLedgerDetail,
   learnSnapshotImageUrl,
   recallLearnAssignment,
+  remindLearnAssignment,
   resetLearnAssignment,
+  resetLearnFaceProfile,
+  resolveLearnAssignmentAbnormal,
   resendLearnAssignmentCard,
   setLearnAssignmentDeadline,
 } from '@/lib/api/safety-learn'
-import { confirmResetFaceProfile } from './shared'
+import { fmtDateTime } from '@/components/safety/shared'
+import type { LedgerDetailSnapshot } from '@/types/safety'
 
 const EVENT_LABELS: Record<string, string> = {
   session_started: '开始学习',
@@ -32,9 +37,25 @@ const EVENT_LABELS: Record<string, string> = {
   face_timeout: '人脸核验超时',
 }
 
-function fmt(value: string | null): string {
+/** 状态中文（与台账列表同口径：异常/暂停优先显示） */
+const STATUS_TEXT: Record<string, string> = {
+  not_started: '未开始',
+  in_progress: '进行中',
+  completed: '已完成',
+  paused: '已暂停',
+  abnormal: '异常待处理',
+}
+
+/** 暂停/异常原因中文（后端存的是键） */
+const REASON_TEXT: Record<string, string> = {
+  face_failed: '人脸未通过',
+  face_timeout: '人脸超时',
+  challenge_timeout: '验证超时',
+}
+
+function reasonText(value: string | null): string {
   if (!value) return '—'
-  return value.slice(0, 19).replace('T', ' ')
+  return REASON_TEXT[value] ?? value
 }
 
 interface Props {
@@ -43,6 +64,54 @@ interface Props {
   canManage: boolean
   onClose: () => void
   onChanged: () => void
+}
+
+/** 抓拍缩略格：只有有 manage 权限的人能看到；点击才加载图片接口（每次打开后端留痕）。 */
+function SnapshotThumb({ snap }: { snap: LedgerDetailSnapshot }) {
+  const [revealed, setRevealed] = useState(false)
+  const frame = {
+    width: 96,
+    height: 96,
+    borderRadius: 8,
+  } as const
+  if (!snap.has_image) {
+    return (
+      <div
+        style={{
+          ...frame,
+          border: '1px dashed #c8c4be',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: '#a4a097',
+        }}
+      >
+        无图
+      </div>
+    )
+  }
+  if (!revealed) {
+    return (
+      <Button
+        style={{ ...frame, display: 'flex', flexDirection: 'column', gap: 2, whiteSpace: 'normal' }}
+        onClick={() => setRevealed(true)}
+      >
+        查看大图
+        <span style={{ fontSize: 11, color: 'var(--color-steel)' }}>（会留查看痕迹）</span>
+      </Button>
+    )
+  }
+  // raw <img>：图片接口只认 cookie，next/image 代理带不了凭证
+  return (
+    <a href={learnSnapshotImageUrl(snap.id)} target="_blank" rel="noreferrer">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={learnSnapshotImageUrl(snap.id)}
+        alt={`抓拍 ${fmtDateTime(snap.created_at)}`}
+        style={{ ...frame, objectFit: 'cover', border: '1px solid #e5e3df' }}
+      />
+    </a>
+  )
 }
 
 /** 记录详情抽屉（模拟图⑧的「记录」）：任务信息、每节进度、事件时间线、验证与抓拍。 */
@@ -96,14 +165,80 @@ export function LedgerDetailDrawer({ open, assignmentId, canManage, onClose, onC
     })
   }
 
+  const doResetAssignment = () => {
+    const record = detail.data
+    if (!record) return
+    modal.confirm({
+      title: '重置这个学习任务？',
+      content: `重置后 ${record.employee_name} 的《${record.course_title}》进度清零、回到未开始，要重新学一遍（学习记录保留）。`,
+      okText: '重置',
+      okButtonProps: { danger: true },
+      onOk: () =>
+        resetLearnAssignment(record.id)
+          .then(() => {
+            message.success('已重置任务')
+            onChanged()
+            void detail.refetch()
+          })
+          .catch((error: Error) => {
+            message.error(error.message)
+            throw error
+          }),
+    })
+  }
+
+  const doRecallAssignment = () => {
+    const record = detail.data
+    if (!record) return
+    modal.confirm({
+      title: '撤回这个学习任务？',
+      content: `撤回后《${record.course_title}》任务作废：进行中的学习立即结束，不再出现在台账，且不可恢复（学习记录保留在工人端与档案）。`,
+      okText: '撤回',
+      okButtonProps: { danger: true },
+      onOk: () =>
+        recallLearnAssignment(record.id)
+          .then(() => {
+            message.success('已撤回任务')
+            onChanged()
+            onClose()
+          })
+          .catch((error: Error) => {
+            message.error(error.message)
+            throw error
+          }),
+    })
+  }
+
   const doResetFace = () => {
     const record = detail.data
     if (!record) return
-    confirmResetFaceProfile(modal, record.employee_name, record.employee_no, () => {
-      message.success('已重置底照')
-      onChanged()
-      void detail.refetch()
-    }, message.error)
+    let reason = ''
+    modal.confirm({
+      title: `重置 ${record.employee_name} 的底照`,
+      content: (
+        <div>
+          <div style={{ marginBottom: 8 }}>重置后这个人可以重新注册底照。必须填写原因（留痕）：</div>
+          <Input.TextArea rows={2} onChange={(event) => { reason = event.target.value }} />
+        </div>
+      ),
+      okButtonProps: { danger: true },
+      onOk: () => {
+        if (!reason.trim()) {
+          message.error('请填写重置原因')
+          return Promise.reject(new Error('重置原因为空'))
+        }
+        return resetLearnFaceProfile(record.employee_no, reason.trim())
+          .then(() => {
+            message.success('已重置底照')
+            onChanged()
+            void detail.refetch()
+          })
+          .catch((error: Error) => {
+            message.error(error.message)
+            throw error
+          })
+      },
+    })
   }
 
   const record = detail.data
@@ -117,16 +252,33 @@ export function LedgerDetailDrawer({ open, assignmentId, canManage, onClose, onC
       footer={
         canManage && record ? (
           <Space size={8} wrap>
-            <Button size="small" onClick={() => runAction('重发任务卡', () => resendLearnAssignmentCard(record.id))}>
-              重发卡
-            </Button>
+            {/* 已完成的任务后端不再重发卡（409），入口一并对齐 */}
+            {(record.status === 'not_started' || record.status === 'in_progress') && (
+              <Button size="small" onClick={() => runAction('重发任务卡', () => resendLearnAssignmentCard(record.id))}>
+                重发卡
+              </Button>
+            )}
             <Button size="small" onClick={doDeadline}>
               改截止
             </Button>
-            <Button size="small" danger onClick={() => runAction('重置任务', () => resetLearnAssignment(record.id))}>
+            {record.status === 'abnormal' && (
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => runAction('处理异常', () => resolveLearnAssignmentAbnormal(record.id))}
+              >
+                处理异常
+              </Button>
+            )}
+            {(record.status === 'not_started' || record.status === 'in_progress') && (
+              <Button size="small" onClick={() => runAction('催办', () => remindLearnAssignment(record.id))}>
+                催办
+              </Button>
+            )}
+            <Button size="small" danger onClick={doResetAssignment}>
               重置任务
             </Button>
-            <Button size="small" danger onClick={() => runAction('撤回任务', () => recallLearnAssignment(record.id))}>
+            <Button size="small" danger onClick={doRecallAssignment}>
               撤回任务
             </Button>
             {(verification.face_issued ?? 0) > 0 && (
@@ -138,7 +290,20 @@ export function LedgerDetailDrawer({ open, assignmentId, canManage, onClose, onC
         ) : null
       }
     >
-      {record === undefined ? (
+      {detail.isError ? (
+        <div style={{ padding: 24 }}>
+          <Alert
+            type="error"
+            showIcon
+            title={`加载失败：${(detail.error as Error).message}`}
+            action={
+              <Button size="small" onClick={() => void detail.refetch()}>
+                重试
+              </Button>
+            }
+          />
+        </div>
+      ) : record === undefined ? (
         <div style={{ textAlign: 'center', padding: 48, color: 'var(--color-steel)' }}>加载中…</div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -149,10 +314,39 @@ export function LedgerDetailDrawer({ open, assignmentId, canManage, onClose, onC
               { key: 'name', label: '姓名', children: record.employee_name },
               { key: 'no', label: '工号', children: record.employee_no },
               { key: 'course', label: '课程', children: record.course_title, span: 2 },
-              { key: 'status', label: '状态', children: record.status },
-              { key: 'deadline', label: '截止', children: fmt(record.deadline_at) },
-              { key: 'started', label: '开始学习', children: fmt(record.started_at) },
-              { key: 'completed', label: '完成时间', children: fmt(record.completed_at) },
+              {
+                key: 'status',
+                label: '状态',
+                children: (
+                  <Tag
+                    color={
+                      record.status === 'abnormal'
+                        ? 'error'
+                        : record.status === 'paused'
+                          ? 'warning'
+                          : record.status === 'completed'
+                            ? 'success'
+                            : record.status === 'in_progress'
+                              ? 'processing'
+                              : 'default'
+                    }
+                  >
+                    {STATUS_TEXT[record.status] ?? record.status}
+                  </Tag>
+                ),
+              },
+              { key: 'deadline', label: '截止', children: fmtDateTime(record.deadline_at) },
+              { key: 'started', label: '开始学习', children: fmtDateTime(record.started_at) },
+              { key: 'completed', label: '完成时间', children: fmtDateTime(record.completed_at) },
+              ...(record.paused_reason
+                ? [{ key: 'pause_reason', label: '暂停原因', children: reasonText(record.paused_reason) }]
+                : []),
+              ...(record.abnormal_reason
+                ? [{ key: 'abnormal_reason', label: '异常原因', children: reasonText(record.abnormal_reason) }]
+                : []),
+              ...(record.resolved_at
+                ? [{ key: 'resolved_at', label: '异常处理时间', children: fmtDateTime(record.resolved_at) }]
+                : []),
               {
                 key: 'face',
                 label: '人脸核验',
@@ -202,7 +396,7 @@ export function LedgerDetailDrawer({ open, assignmentId, canManage, onClose, onC
               ) : (
                 record.events.map((event, index) => (
                   <div key={`${event.created_at}-${index}`} style={{ padding: '4px 0', borderBottom: '1px solid #f0eeec' }}>
-                    <span style={{ color: 'var(--color-steel)', marginRight: 8 }}>{fmt(event.created_at)}</span>
+                    <span style={{ color: 'var(--color-steel)', marginRight: 8 }}>{fmtDateTime(event.created_at)}</span>
                     {EVENT_LABELS[event.event_type] ?? event.event_type}
                     {event.detail ? (
                       <span style={{ color: 'var(--color-steel)' }}> · {event.detail.slice(0, 80)}</span>
@@ -213,40 +407,16 @@ export function LedgerDetailDrawer({ open, assignmentId, canManage, onClose, onC
             </div>
           </div>
           <div>
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>抓拍（有 manage 权限可查看大图）</div>
-            {record.snapshots.length === 0 ? (
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>抓拍{canManage ? '' : '（仅有管理权限的人可查看）'}</div>
+            {!canManage ? (
+              <div style={{ color: 'var(--color-steel)', fontSize: 12 }}>抓拍图片需要管理权限，且每次查看都会留痕</div>
+            ) : record.snapshots.length === 0 ? (
               <div style={{ color: 'var(--color-steel)', fontSize: 12 }}>还没有抓拍</div>
             ) : (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 {record.snapshots.map((snap) => (
                   <div key={snap.id} style={{ fontSize: 12, textAlign: 'center' }}>
-                    {snap.has_image ? (
-                      // 有 manage 权限的人点击才加载图片接口；每次打开后端留痕。
-                      // raw <img>：图片接口只认 cookie，next/image 代理带不了凭证
-                      <a href={learnSnapshotImageUrl(snap.id)} target="_blank" rel="noreferrer">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={learnSnapshotImageUrl(snap.id)}
-                          alt={`抓拍 ${fmt(snap.created_at)}`}
-                          style={{ width: 96, height: 96, objectFit: 'cover', borderRadius: 8, border: '1px solid #e5e3df' }}
-                        />
-                      </a>
-                    ) : (
-                      <div
-                        style={{
-                          width: 96,
-                          height: 96,
-                          borderRadius: 8,
-                          border: '1px dashed #c8c4be',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: '#a4a097',
-                        }}
-                      >
-                        无图
-                      </div>
-                    )}
+                    <SnapshotThumb snap={snap} />
                     <div style={{ color: 'var(--color-steel)' }}>
                       {snap.kind === 'enroll' ? '注册' : '核验'}
                       {snap.score != null ? ` ${snap.score.toFixed(0)}分` : ''}
