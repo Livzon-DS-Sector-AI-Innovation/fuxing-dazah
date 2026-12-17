@@ -31,6 +31,7 @@ import {
   fetchSopTrainingRecords,
   previewSopMasterMaterials,
   submitSopTrainingRecord,
+  updateSopTrainingRecord,
 } from '@/actions/hr'
 import { downloadBase64File, SOP_CHANGE_TYPE_META } from '@/lib/hr'
 import { setSopRecordFullScores } from '@/lib/api/hr'
@@ -42,6 +43,8 @@ import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopRecordFormModal from './SopRecordFormModal'
 import SopQaGenerateModal from './SopQaGenerateModal'
 import SopMaterialsModal from './SopMaterialsModal'
+import SopRecordAssessmentSection from './SopRecordAssessmentSection'
+import TrainingPurposeField from './TrainingPurposeField'
 import { randomStats } from '@/lib/hr'
 import {
   ChangeTypeFilter,
@@ -128,6 +131,15 @@ export default function SopMasterClient() {
   const [materialsInit, setMaterialsInit] = useState<SopEvaluationStats | null>(null)
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
+  const [purposeSaving, setPurposeSaving] = useState(false)
+
+  // 生成材料弹窗内改完题目快照 / 考核方式 / AI 出题入库后重新预览，题数/满分跟着刷新
+  const refreshMaterialsPreview = async () => {
+    if (!materialsTarget) return
+    try {
+      setMaterialsBase(await previewSopMasterMaterials(materialsTarget.id))
+    } catch { /* 刷新失败保留现有预览，不打断操作 */ }
+  }
 
   // 只按年份取数；其余筛选在前端做
   useEffect(() => {
@@ -703,7 +715,7 @@ export default function SopMasterClient() {
         open={qaOpen}
         files={qaTarget ? recordFiles(qaTarget) : []}
         onClose={() => setQaOpen(false)}
-        onSynced={() => bumpQaCounts()}
+        onSynced={() => { bumpQaCounts(); void refreshMaterialsPreview() }}
       />
 
       <SopMaterialsModal
@@ -714,19 +726,46 @@ export default function SopMasterClient() {
         onClose={() => setMaterialsTarget(null)}
         onExport={(stats) => { void handleMaterialsExport(stats) }}
         loading={generatingId !== null}
-        // 考核方式是问答才出问答实操记录表：弹窗顶部放「满分设置」，从这套材料的受训人员里选人
-        header={materialsTarget && materialsBase?.assessment_method === '问答' ? (
-          <FullScoreSetting
-            canEdit={canManage}
-            candidates={materialsBase.trainees ?? []}
-            value={materialsBase.full_score_names ?? []}
-            onSave={async (names) => {
-              const applied = await setSopRecordFullScores(materialsTarget.id, names)
-              setMaterialsBase({ ...materialsBase, full_score_names: applied })
-            }}
-          />
+        // 弹窗头部：培训目的（一级输入）+ 考核区（考核方式可改/题库选题赋分/AI 出题）+
+        // 满分设置（问答出问答实操记录表才显示）
+        header={materialsTarget ? (
+          <div className="space-y-4">
+            <TrainingPurposeField
+              value={materialsTarget.training_purpose ?? materialsBase?.training_purpose ?? null}
+              editable={canManage}
+              saving={purposeSaving}
+              onSave={async (purpose) => {
+                setPurposeSaving(true)
+                try {
+                  await updateSopTrainingRecord(materialsTarget.id, { training_purpose: purpose } as Partial<SopTrainingRecord>)
+                  setMaterialsTarget({ ...materialsTarget, training_purpose: purpose })
+                } finally {
+                  setPurposeSaving(false)
+                }
+              }}
+            />
+            <SopRecordAssessmentSection
+              record={materialsTarget}
+              preview={materialsBase}
+              canManage={canManage}
+              onRecordChange={setMaterialsTarget}
+              onPreviewRefresh={() => { void refreshMaterialsPreview() }}
+              onAiGenerate={() => { setQaTarget(materialsTarget); setQaSeq((n) => n + 1); setQaOpen(true) }}
+            />
+            {materialsBase?.assessment_method === '问答' && (
+              <FullScoreSetting
+                canEdit={canManage}
+                candidates={materialsBase.trainees ?? []}
+                value={materialsBase.full_score_names ?? []}
+                onSave={async (names) => {
+                  const applied = await setSopRecordFullScores(materialsTarget.id, names)
+                  setMaterialsBase({ ...materialsBase, full_score_names: applied })
+                }}
+              />
+            )}
+          </div>
         ) : undefined}
-        width={materialsBase?.assessment_method === '问答' ? 600 : undefined}
+        width={materialsTarget ? 680 : undefined}
       />
     </div>
   )

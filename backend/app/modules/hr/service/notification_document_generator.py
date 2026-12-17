@@ -177,6 +177,7 @@ def generate_training_notification(
         "{实施日期}": _dash(date_text),
         "{课时}": _dash(hours_text),
         "{培训方式}": _dash(data.training_method),
+        "{培训目的}": _dash(data.training_purpose),
         "{授课单位_培训师}": _dash(data.trainer),
         "{培训对象}": _compute_trainee_text(data),
         "{培训地点}": _dash(data.location),

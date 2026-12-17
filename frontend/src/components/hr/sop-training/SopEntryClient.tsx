@@ -30,6 +30,7 @@ import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopEntrySessionsModal from './SopEntrySessionsModal'
 import SopEntryAssessmentSection from './SopEntryAssessmentSection'
 import SopMaterialsModal from './SopMaterialsModal'
+import TrainingPurposeField from './TrainingPurposeField'
 import { randomStats } from '@/lib/hr'
 import { FileCell, MethodTimeCell, SoftTag, entryStatusTagMeta, splitSopEntryClassifications } from './cells'
 import styles from './sop-training.module.css'
@@ -648,11 +649,17 @@ export default function SopEntryClient() {
         onExport={(stats) => { void handleMaterialsExport(stats) }}
         loading={generating}
         // 考核方式是问答才出问答实操记录表：弹窗顶部放「满分设置」，从这套材料的受训人员（勾选条目的人员并集）里选人
-        header={materialIds.length > 0 && materialsBase?.assessment_method === '问答' ? (
-          <div>
+        header={materialIds.length > 0 ? (
+          <div className="space-y-4">
+            {/* 培训目的：二级不输入，只读复用登记表（一级）填的 */}
+            <TrainingPurposeField
+              value={materialsBase?.training_purpose ?? null}
+              editable={false}
+              followLabel="登记表"
+            />
             {/* 12-17 选题赋分：单条目生成时在弹窗里选题并给每道题赋分（多条目合并生成时题目区不显示，
                 各条目在单独生成时各自赋分） */}
-            {materialIds.length === 1 && (
+            {materialsBase?.assessment_method === '问答' && materialIds.length === 1 && (
               <SopEntryAssessmentSection
                 entry={materialEntry!}
                 assessmentMethod={materialsBase.assessment_method}
@@ -661,6 +668,7 @@ export default function SopEntryClient() {
                 }}
               />
             )}
+            {materialsBase?.assessment_method === '问答' && (
             <FullScoreSetting
               canEdit={canManage}
               candidates={materialsBase.trainees ?? []}
@@ -674,9 +682,10 @@ export default function SopEntryClient() {
                 })
               }}
             />
+            )}
           </div>
         ) : undefined}
-        width={materialsBase?.assessment_method === '问答' ? 600 : undefined}
+        width={materialsBase ? 680 : undefined}
       />
 
       <Modal

@@ -205,6 +205,8 @@ def _record_dict(r: SopTrainingRecord) -> dict[str, Any]:
         "color": r.color,
         "status": r.status,
         "assessment_method": r.assessment_method,
+        "assessment_questions": r.assessment_questions,
+        "training_purpose": r.training_purpose,
         "files": _record_files(r),
         "initiator_department": r.initiator_department,
         # 「满分设置」：总表全套材料问答记录表上恒满分的人
@@ -489,9 +491,14 @@ async def update_sop_record(
         payload["assessment_method"] = assessment
     if payload.get("color") and len(str(payload["color"]).strip()) > 8:
         raise HTTPException(400, "标记颜色值过长")
+    if "training_purpose" in payload:
+        purpose = str(payload.get("training_purpose") or "").strip() or None
+        if purpose and len(purpose) > 2000:
+            raise HTTPException(400, "培训目的过长（最多 2000 字）")
+        payload["training_purpose"] = purpose
     for key in ("year", "training_date", "file_name", "file_no", "files", "effective_date",
                 "method", "assessment_method", "complete_time", "trainer", "trainees",
-                "change_note", "color", "initiator_department"):
+                "change_note", "color", "initiator_department", "training_purpose"):
         if key in payload:
             setattr(r, key, payload[key])
     # status 由提交/生成材料流程控制，不允许客户端直接改写
@@ -791,6 +798,42 @@ async def set_sop_entry_questions(
     )).scalar_one()
     record_map = await _records_by_ids(session, [refreshed.record_id] if refreshed.record_id else [])
     return _entry_dict(refreshed, record_map)
+
+
+async def set_sop_record_questions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    record_id: UUID,
+    questions: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """登记表的考核题目快照（12-17 生成材料选题赋分）：null=恢复按文件编号从题库自动带出，
+    列表=存这套（空列表=明确清空，不出考核材料）。二级表条目的材料与台账按记录口径取题，
+    记录存了快照就跟随快照。"""
+    record = (await session.execute(
+        select(SopTrainingRecord).where(
+            SopTrainingRecord.id == record_id, SopTrainingRecord.is_deleted.is_(False),
+        )
+    )).scalar_one_or_none()
+    if record is None:
+        raise HTTPException(404, "登记记录不存在或已删除")
+    departments = _json_loads(record.involved_departments) or []
+    initiator = (record.initiator_department or "").strip() or (str(departments[0]).strip() if departments else "")
+    if initiator:
+        if not hr_scope.is_unrestricted:
+            if not hr_scope.scoped_departments or initiator not in hr_scope.scoped_departments:
+                raise HTTPException(403, "数据范围限制：仅可操作授权部门")
+    if questions is not None:
+        from app.modules.hr.service.assessment_questions import normalize_questions
+
+        record.assessment_questions = normalize_questions(questions)
+    else:
+        record.assessment_questions = None
+    await session.flush()
+    # UPDATE 后 updated_at 不回填，按规矩重新查一次再返回
+    refreshed = (await session.execute(
+        select(SopTrainingRecord).where(SopTrainingRecord.id == record_id)
+    )).scalar_one()
+    return _record_dict(refreshed)
 
 
 async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID) -> None:
@@ -1428,8 +1471,14 @@ async def generate_record_materials(
     lead_trainer = initiator_trainer or (sorted(trainer_map)[0] if trainer_map else (trainer or ""))
     leave = await query_leave_counts(session, initiator, hr_scope=hr_scope)
 
-    questions = await _lookup_exam_questions(session, _record_file_nos(record))
+    # 题目：登记上存了选题快照就用快照（重导同一套题与分值），否则按文件编号从题库自动带出
+    questions = (
+        record.assessment_questions
+        if record.assessment_questions is not None
+        else await _lookup_exam_questions(session, _record_file_nos(record))
+    )
     assessment = _effective_assessment(record.assessment_method, record.method)
+    purpose = (record.training_purpose or "").strip() or None
     # 培训对象口径：总表材料 = 发起部门全体成员 + 相关一级培训师（病产假附注按主办部门统计，保留）
     trainee_group = "全体成员及相关一级培训师"
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
@@ -1452,6 +1501,7 @@ async def generate_record_materials(
                 training_method=_method_label(record.method),
                 assessment_method=assessment,
                 trainee_group=trainee_group,
+                training_purpose=purpose,
             ), template_bytes=tpl_notification)
             sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
                 training_date=today, department=initiator, training_subject=subject,
@@ -1460,6 +1510,7 @@ async def generate_record_materials(
                 sick_count=leave.sick, maternity_count=leave.maternity,
                 assessment_method=assessment,
                 trainee_group=trainee_group,
+                training_purpose=purpose,
             ), template_bytes=tpl_signin)
             zf.writestr("培训通知.docx", notif_buf.getvalue())
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
@@ -1479,7 +1530,7 @@ async def generate_record_materials(
                     full_score_names=record.full_score_names,
                 )
                 record.score_rows = score_rows
-                # 12-17 总表没有选题赋分界面：题目无分值时不出自动成绩，纸面留受训人行手写
+                # 题目无分值时不出自动成绩，纸面留受训人行手写（总表选题赋分后同一口径）
                 missing_scores = bool(unscored_questions(questions))
                 zf.writestr(
                     "问答实操记录表.docx",
@@ -1492,6 +1543,7 @@ async def generate_record_materials(
                         auto_fill_scores=not score_rows and not missing_scores,
                         trainer_name=lead_trainer or "",
                         trainee_group=trainee_group,
+                        training_purpose=purpose or "",
                         template_bytes=tpl_qa,
                     ).getvalue(),
                 )
@@ -1520,6 +1572,7 @@ async def generate_record_materials(
                         expected=len(names), leave=leave,
                     ),
                     trainee_group=trainee_group,
+                    training_purpose=purpose,
                 ), template_bytes=tpl_evaluation).getvalue(),
             )
     except FileNotFoundError as e:
@@ -1563,6 +1616,11 @@ async def preview_record_materials(
     if initiator:
         trainees, _ = await _record_trainees(session, hr_scope, initiator, departments)
         leave = await query_leave_counts(session, initiator, hr_scope=hr_scope)
+    questions = (
+        record.assessment_questions
+        if record.assessment_questions is not None
+        else await _lookup_exam_questions(session, _record_file_nos(record))
+    )
     return {
         "expected_count": len(trainees),
         "sick_leave": leave.sick,
@@ -1571,6 +1629,10 @@ async def preview_record_materials(
         "assessment_method": _effective_assessment(record.assessment_method, record.method),
         "trainees": trainees,
         "full_score_names": [n for n in record.full_score_names or [] if n in {p["name"] for p in trainees}],
+        # 生成材料弹窗考核区：effective questions + 是否有自己的快照（快照优先，无快照=题库自动带）
+        "questions": questions,
+        "questions_custom": record.assessment_questions is not None,
+        "training_purpose": record.training_purpose,
     }
 
 
@@ -1611,6 +1673,11 @@ async def preview_batch_materials(
         "full_score_names": list(dict.fromkeys(
             n for e in rows for n in (e.full_score_names or []) if n in names
         )),
+        # 培训目的：二级不输入，只读复用登记表（一级）填的
+        "training_purpose": next(
+            (rec.training_purpose for rec in record_map.values() if rec is not None and rec.training_purpose),
+            None,
+        ),
     }
 
 

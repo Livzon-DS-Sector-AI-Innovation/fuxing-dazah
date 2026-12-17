@@ -31,6 +31,7 @@ class TrainingEvaluationInput(BaseModel):
     # 培训对象全文：提供时原样写入，不再按「部门 + 群体词」拼、不附人数
     # （厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）
     trainee_target: str | None = Field(default=None, max_length=512)
+    training_purpose: str | None = Field(default=None, max_length=512, description="培训目的（写入材料；登记表/厂级一级输入，二级复用）")
     # Post-training fields
     expected_count: int | None = Field(default=None, description="应到人数（模板标记 {部门总人数}）")
     actual_count: int | None = Field(default=None, description="实到人数（模板标记 {参与人数}）")
@@ -111,6 +112,7 @@ def generate_training_evaluation(
 
     mapping = {
         "{培训内容}": _dash(data.subject),
+        "{培训目的}": _dash(data.training_purpose),
         "{实施日期}": _dash(date_str),
         "{课时}": _dash(hours_str),
         "{培训方式}": _dash(data.training_method),

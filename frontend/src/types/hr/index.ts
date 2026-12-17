@@ -609,6 +609,10 @@ export interface SopTrainingRecord {
   updated_at: string
   /** 「满分设置」：总表全套材料的问答实操记录表上恒满分、算进优秀人数、不参与随机的人 */
   full_score_names?: string[]
+  /** 登记自己选的考核题目快照（12-17 生成材料选题赋分）；null=按文件编号从题库自动带出 */
+  assessment_questions?: AssessmentQuestion[] | null
+  /** 培训目的（一级输入，二级复用；写入通知/签到/问答实操/评估四类材料） */
+  training_purpose?: string | null
 }
 
 export interface SopTrainingPersonnel {
@@ -672,6 +676,12 @@ export interface SopMaterialsPreview {
   trainees?: SopMaterialsTrainee[]
   /** 已设的满分名单：问答记录表上恒满分、算进优秀人数、不参与随机（二级表勾选多条时是各条目的并集） */
   full_score_names?: string[]
+  /** 这套材料实际要用的题目（登记表=快照或题库带出；二级表=条目自己的或登记表口径） */
+  questions?: AssessmentQuestion[] | null
+  /** 题目是否来自自己存的快照（true=更换/恢复可点；false=题库自动带出） */
+  questions_custom?: boolean
+  /** 培训目的（一级的值；二级材料预览回传登记表的值供只读展示） */
+  training_purpose?: string | null
 }
 
 export interface SopMaterialsTrainee {

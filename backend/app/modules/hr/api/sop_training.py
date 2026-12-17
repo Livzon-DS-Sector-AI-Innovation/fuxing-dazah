@@ -122,6 +122,22 @@ async def update_sop_record(
     return success_response(message="已更新")
 
 
+@router.put("/sop-training-records/{record_id}/questions", summary="登记表考核题目（12-17 生成材料选题赋分）：null=按文件编号自动带出，列表=存这套")
+async def set_sop_record_questions(
+    record_id: UUID,
+    payload: dict[str, Any],
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """登记表的考核题目与分值按记录存快照：在生成材料弹窗的选题里赋分后保存。
+    之后全套材料/二级表材料/写台账优先用这套题与分值（重新定稿按新题目与分值）。"""
+    questions = payload.get("questions")
+    if questions is not None and not isinstance(questions, list):
+        raise HTTPException(400, "questions 需为题目列表或 null")
+    data = await svc.set_sop_record_questions(session, hr_scope, record_id, questions)
+    return success_response(data=data, message="考核题目已保存")
+
+
 @router.delete("/sop-training-records/{record_id}", summary="删除登记记录")
 async def delete_sop_record(
     record_id: UUID,

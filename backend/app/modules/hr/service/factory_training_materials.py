@@ -279,6 +279,7 @@ async def build_level2_documents(
                 issue_date=training_date,
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
+                training_purpose=batch.training_purpose,
             ),
             template_bytes=tb,
         ),
@@ -302,6 +303,7 @@ async def build_level2_documents(
                 trainee_target=level2_trainee_target(record.department),
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
+                training_purpose=batch.training_purpose,
             ),
             template_bytes=tb,
         ),
@@ -324,6 +326,7 @@ async def build_level2_documents(
                 **stats_fields,
                 department=record.department,
                 trainee_target=level2_trainee_target(record.department),
+                training_purpose=batch.training_purpose,
             ),
             template_bytes=tb,
         ),
@@ -363,6 +366,7 @@ async def build_level2_documents(
         # 培训对象写「部门全体员工」，与同套的通知/签到表/评估表同一句
         trainee_target=level2_trainee_target(record.department),
         score_rows=score_rows,
+        training_purpose=batch.training_purpose,
     )
     return documents
 
@@ -475,6 +479,7 @@ async def build_level1_documents(
                 # 一级合成名单本身不含病假/产假
                 sick_count=0,
                 maternity_count=0,
+                training_purpose=batch.training_purpose,
                 **time_fields,
             ),
             template_bytes=tb,
@@ -498,6 +503,7 @@ async def build_level1_documents(
                 trainee_target=trainee_target,
                 sick_count=0,
                 maternity_count=0,
+                training_purpose=batch.training_purpose,
                 **time_fields,
             ),
             template_bytes=tb,
@@ -522,6 +528,7 @@ async def build_level1_documents(
                     **stats_fields,
                     department=LEVEL1_DEPARTMENT,
                     trainee_target=trainee_target,
+                    training_purpose=batch.training_purpose,
                 ),
                 template_bytes=tb,
             ),
@@ -587,6 +594,7 @@ async def build_level1_assessment_documents(
         trainer=trainer,
         trainee_target=trainee_target,
         score_rows=score_rows,
+        training_purpose=batch.training_purpose,
     )
 
 
@@ -603,6 +611,7 @@ async def build_assessment_documents(
     trainer: str | None,
     trainee_target: str | None = None,
     score_rows: dict[str, Any] | None = None,
+    training_purpose: str | None = None,
 ) -> list[tuple[str, bytes]]:
     """一级/二级通用的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
 
@@ -634,6 +643,7 @@ async def build_assessment_documents(
                 auto_fill_scores=not stored,
                 trainer_name=(trainer or "")[:64],
                 trainee_target=trainee_target,
+                training_purpose=training_purpose or "",
                 template_bytes=tb,
             ),
         )

@@ -143,6 +143,9 @@ def test_nested_routes_get_their_own_permission() -> None:
         # 不能落到「任意 hr: 权限」兜底上
         ("POST", "/api/v1/hr/sop-training-entries/x1/write-ledger", "hr:training:manage"),
         ("POST", "/api/v1/hr/sop-training-entries/materials-preview", "hr:training:manage"),
+        # 条目/登记表的考核题目设置（12-17 生成材料选题赋分）
+        ("PUT", "/api/v1/hr/sop-training-entries/x1/questions", "hr:training:manage"),
+        ("PUT", "/api/v1/hr/sop-training-records/x1/questions", "hr:training:manage"),
     ]
     wrong = [
         f"{method} {path} → {_first_match_permission(path, method)!r}（应为 {expected!r}）"

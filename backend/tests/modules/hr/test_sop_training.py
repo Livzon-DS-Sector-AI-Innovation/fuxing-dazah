@@ -1233,6 +1233,102 @@ class TestSopQaScoreFinalization:
         assert rec.score_rows is None
 
     @pytest.mark.asyncio
+    async def test_record_questions_snapshot_priority_and_endpoint(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """登记表考核题目（12-17 生成材料选题赋分）：存了快照用快照（重导同一套），
+        null=恢复按文件编号从题库自动带出；材料预览回传 effective questions 与是否自定义。"""
+        rec = await self._qa_record(db_session, departments=["快照部"])
+
+        # 初始：无快照 → 题库自动带出 5 题，questions_custom=false
+        res = await client.get(f"/api/v1/hr/sop-training-records/{rec.id}/materials-preview")
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        assert data["questions_custom"] is False
+        assert len(data["questions"]) == 5
+
+        snapshot = [
+            {"type": "问答题", "question": "快照题1", "answer": "快照答1", "score": 20},
+            {"type": "问答题", "question": "快照题2", "answer": "快照答2", "score": 20},
+        ]
+        res = await client.put(f"/api/v1/hr/sop-training-records/{rec.id}/questions", json={"questions": snapshot})
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        # 落库经过 normalize_questions（题型/字段规整），断言题干与分值即可
+        assert [q["question"] for q in data["assessment_questions"]] == ["快照题1", "快照题2"]
+        assert all(q["score"] == 20 for q in data["assessment_questions"])
+
+        res = await client.get(f"/api/v1/hr/sop-training-records/{rec.id}/materials-preview")
+        data = res.json()["data"]
+        assert data["questions_custom"] is True
+        assert [q["question"] for q in data["questions"]] == ["快照题1", "快照题2"]
+
+        # null 恢复自动带题
+        res = await client.put(f"/api/v1/hr/sop-training-records/{rec.id}/questions", json={"questions": None})
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["assessment_questions"] is None
+
+    @pytest.mark.asyncio
+    async def test_record_materials_use_snapshot_scores_and_training_purpose(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """总表材料：题目用快照（带分值 → 出自动成绩）；培训目的写进通知/签到/评估/问答实操四类材料。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        tag = uuid4().hex[:6]
+        dept = f"目的部{tag}"
+        names = [f"目的员{tag}{i}" for i in range(1, 4)]
+        db_session.add_all([
+            TrainingRosterProfile(
+                employee_number=f"FZ{uuid4().hex[:6]}", name=n, department=dept,
+                position="操作工", status="在职", work_status="在岗",
+            )
+            for n in names
+        ])
+        rec = await self._qa_record(db_session, departments=[dept])
+        rec.initiator_department = dept
+        rec.assessment_questions = [
+            {"type": "问答题", "question": "快照题1", "answer": "快照答1", "score": 20},
+            {"type": "问答题", "question": "快照题2", "answer": "快照答2", "score": 20},
+        ]
+        rec.training_purpose = f"全员掌握新版 SOP 操作（目的测试{tag}）"
+        await db_session.flush()
+
+        res = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials", json={})
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
+            notif = Document(io.BytesIO(zf.read("培训通知.docx")))
+            signin = Document(io.BytesIO(zf.read("培训签到表.docx")))
+            qa = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
+            eval_doc = Document(io.BytesIO(zf.read("培训效果评估表.docx")))
+        def _texts(doc):
+            texts = [p.text for p in doc.paragraphs]
+            for t in doc.tables:
+                for row in t.rows:
+                    for c in row.cells:
+                        texts.append(c.text)
+            return "".join(texts)
+        for doc in (notif, qa, eval_doc):
+            assert rec.training_purpose in _texts(doc), f"培训目的应写入材料：{_texts(doc)[:200]}"
+        # 签到表：开发库里有真实自定义模板版本（无 {培训目的} 标记）时 DB 版本优先，
+        # 目的不会渲染——这是自定义模板的口径（「导出模板」页恢复默认/自行加标记后才会出现），
+        # 这里按模板实际有没有标记断言，避免依赖共享库的自定义版本
+        from app.modules.hr.service.training_template_store import load_training_template_bytes
+        signin_tpl, _ = await load_training_template_bytes(db_session, "training_signin_sheet")
+        if "培训目的".encode() in signin_tpl:
+            assert rec.training_purpose in _texts(signin), "签到表模板带标记时应写入培训目的"
+        # 快照带分值：问答记录表出自动成绩（每人总分 40），不再是空白手写
+        qa_texts = [p.text for p in qa.paragraphs]
+        for t in qa.tables:
+            for row in t.rows:
+                for c in row.cells:
+                    qa_texts.append(c.text)
+        assert any("40" in x for x in qa_texts), "快照题 2×20 分应有 40 分总分出现"
+        # 定稿成绩存住
+        await db_session.refresh(rec)
+        assert rec.score_rows is not None
+
+    @pytest.mark.asyncio
     async def test_written_exam_and_missing_questions_carry_no_scores(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:

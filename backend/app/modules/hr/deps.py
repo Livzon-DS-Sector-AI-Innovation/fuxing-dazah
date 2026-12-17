@@ -701,6 +701,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/sop-training-entries/batch-materials", {"POST": "hr:training:document"}),
     (r"/sop-training-entries/materials-preview", {"POST": "hr:training:manage"}),
     (r"/sop-training-entries/.*/write-ledger", {"POST": "hr:training:manage"}),
+    (r"/sop-training-entries/.*/questions", {"PUT": "hr:training:manage"}),
+    (r"/sop-training-records/.*/questions", {"PUT": "hr:training:manage"}),
     (r"/sop-training-records/.*/materials", {"POST": "hr:training:document"}),
     # GET 不设权限码，但数据范围必须按 training resource 计算：
     # 否则会合并用户其他资源角色的最宽范围，越权看全公司

@@ -127,29 +127,30 @@ class TestAutofillMarkers:
         from docx import Document as _Doc
 
         doc = _Doc()
-        table = doc.add_table(rows=6, cols=4)
+        table = doc.add_table(rows=7, cols=4)
         table.rows[0].cells[0].text = "培训内容"
         table.rows[1].cells[0].text = "培训对象"
         table.rows[1].cells[2].text = "培训方式"
-        table.rows[2].cells[0].text = "课时"
-        table.rows[2].cells[2].text = "考核方式"
-        table.rows[3].cells[0].text = "培训日期"
-        table.rows[4].cells[0].text = "姓名"
-        table.rows[4].cells[1].text = "部门"
-        table.rows[4].cells[2].text = "签名"
+        table.rows[2].cells[0].text = "培训目的"
+        table.rows[3].cells[0].text = "课时"
+        table.rows[3].cells[2].text = "考核方式"
+        table.rows[4].cells[0].text = "培训日期"
+        table.rows[5].cells[0].text = "姓名"
+        table.rows[5].cells[1].text = "部门"
+        table.rows[5].cells[2].text = "签名"
         buf = BytesIO()
         doc.save(buf)
         return buf.getvalue()
 
     def test_autofill_places_all_required_markers(self) -> None:
-        """空白签到表自动补齐全部 8 个必填标记：各标记落在对应标签右侧 / 姓名行下方，标签格不被写坏。"""
+        """空白签到表自动补齐全部 9 个必填标记：各标记落在对应标签右侧 / 姓名行下方，标签格不被写坏。"""
         new_bytes, placements, missing = store.autofill_markers(
             "training_signin_sheet", self._build_blank_form(),
         )
         placed_names = [p["marker"] for p in placements]
-        # 8 个必填全部补上
+        # 9 个必填全部补上（autofill 按标签扫描顺序落位）
         assert placed_names == [
-            "{培训内容}", "{培训对象}", "{培训方式}", "{课时}", "{考核方式}",
+            "{培训内容}", "{培训对象}", "{培训方式}", "{课时}", "{考核方式}", "{培训目的}",
             "{实施日期}", "{姓名}", "{体现部门}",
         ]
         assert missing == []
@@ -160,8 +161,9 @@ class TestAutofillMarkers:
         assert table.rows[0].cells[1].text == "{培训内容}"
         assert table.rows[1].cells[1].text == "{培训对象}"
         assert table.rows[1].cells[3].text == "{培训方式}"
-        assert table.rows[5].cells[0].text == "{姓名}"
-        assert table.rows[5].cells[1].text == "{体现部门}"
+        assert table.rows[2].cells[1].text == "{培训目的}"
+        assert table.rows[6].cells[0].text == "{姓名}"
+        assert table.rows[6].cells[1].text == "{体现部门}"
         # 标签格本身不被写坏
         assert table.rows[0].cells[0].text == "培训内容"
 

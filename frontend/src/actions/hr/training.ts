@@ -657,6 +657,24 @@ export async function setSopEntryQuestions(
   return result
 }
 
+/** 登记表考核题目（12-17 生成材料选题赋分）：null=恢复按文件编号自动带出，列表=存这套 */
+export async function setSopRecordQuestions(
+  recordId: string,
+  questions: AssessmentQuestion[] | null,
+): Promise<WriteResult<SopTrainingRecord>> {
+  const result = await writeOp('保存考核题目失败', () =>
+    fetchHrApi<{ code: number; message: string; data: SopTrainingRecord }>(
+      `/hr/sop-training-records/${encodeURIComponent(recordId)}/questions`,
+      { method: 'PUT', body: JSON.stringify({ questions }), errorMessage: '保存考核题目失败' },
+    ),
+  )
+  if (result.ok) {
+    revalidatePath('/hr/training/sop-master')
+    revalidatePath('/hr/training/sop-secondary')
+  }
+  return result
+}
+
 /** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */
 export async function deleteSopTrainingEntry(id: string): Promise<WriteResult<{ message: string }>> {
   const result = await writeOp('删除失败', () =>
