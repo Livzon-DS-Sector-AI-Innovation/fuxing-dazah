@@ -12,12 +12,14 @@ import type {
   SopObsoleteAddResult,
   SopObsoleteRemoveResult,
   SopPosition,
+  SopPositionCatalog,
+  SopPositionCatalogItem,
   SopPositionDetail,
   SopSection,
   SopSectionDetail,
   SopWriteResult,
 } from '@/types/hr/sopDirectory'
-import { fetchHrApi, writeOp } from './_helpers'
+import { fetchHrApi, fetchHrDownload, writeOp } from './_helpers'
 
 interface Envelope<T> {
   code: number
@@ -125,6 +127,47 @@ export async function setSopPositionSections(
       errorMessage: '保存失败',
     },
   ))
+}
+
+// ─── 岗位目录清单 ───
+
+/** 整体保存岗位目录清单：培训类别 + 明细（全量替换）。明细的顺序就是传入顺序 */
+export async function saveSopPositionCatalog(
+  id: string,
+  input: {
+    training_category: string | null
+    items: SopPositionCatalogItem[]
+  },
+): Promise<SopWriteResult<SopPositionCatalog>> {
+  return writeOp('保存失败', () => fetchHrApi<Envelope<SopPositionCatalog>>(
+    `/hr/sop-catalog/directory/${encodeURIComponent(id)}/catalog-list`,
+    { method: 'PUT', body: JSON.stringify(input), errorMessage: '保存失败' },
+  ))
+}
+
+/** 导出一个岗位的「员工培训目录清单」（Word）：保存过用保存的明细，没保存过按板块并集现算 */
+export async function exportSopPositionCatalog(
+  id: string,
+): Promise<{ base64: string; filename: string | null }> {
+  return fetchHrDownload(
+    `/hr/sop-catalog/directory/${encodeURIComponent(id)}/catalog-list/export`,
+    { errorMessage: '导出失败' },
+  )
+}
+
+/** 批量导出：按岗位列表的筛选口径每个岗位一份目录清单，打包 zip；没有明细的岗位不进压缩包 */
+export async function exportSopPositionCatalogBatch(input: {
+  department?: string
+  keyword?: string
+}): Promise<{ base64: string; filename: string | null }> {
+  const search = new URLSearchParams()
+  if (input.department) search.append('department', input.department)
+  if (input.keyword) search.append('keyword', input.keyword)
+  const query = search.toString()
+  return fetchHrDownload(
+    `/hr/sop-catalog/directory/catalog-list/batch-export${query ? `?${query}` : ''}`,
+    { errorMessage: '导出失败' },
+  )
 }
 
 // ─── 上传导入 ───

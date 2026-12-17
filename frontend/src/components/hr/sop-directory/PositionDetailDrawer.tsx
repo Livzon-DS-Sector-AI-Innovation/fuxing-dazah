@@ -6,7 +6,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { App, Button, Checkbox, Drawer, Empty, Skeleton, Spin, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { EditOutlined, SaveOutlined } from '@ant-design/icons'
+import { EditOutlined, FileTextOutlined, SaveOutlined } from '@ant-design/icons'
 import { setSopPositionSections } from '@/actions/hr'
 import { fetchSopPositionDetail, fetchSopSections } from '@/lib/api/hr/sopDirectory'
 import type {
@@ -35,6 +35,8 @@ interface Props {
   /** 抽屉里发生了写操作 */
   onChanged: () => void
   onRename: (position: SopPosition) => void
+  /** 打开这个岗位的目录清单（另一份可自由编辑、按模板导出的清单） */
+  onOpenCatalog?: (position: PositionTarget) => void
 }
 
 /** 组内表格的总宽：抽屉 1080px 减去左右内边距后还绰绰有余；窗口更窄时表格自己横向滚动 */
@@ -64,7 +66,7 @@ const fileColumns: ColumnsType<SopSectionItem> = [
 ]
 
 export default function PositionDetailDrawer({
-  target, open, canManage, refreshSeq, onClose, onChanged, onRename,
+  target, open, canManage, refreshSeq, onClose, onChanged, onRename, onOpenCatalog,
 }: Props) {
   const { message } = App.useApp()
   const [detail, setDetail] = useState<SopPositionDetail | null>(null)
@@ -292,10 +294,19 @@ export default function PositionDetailDrawer({
       size="min(1080px, 96vw)"
       destroyOnHidden
       title={title}
-      extra={canManage && position ? (
-        <Button icon={<EditOutlined />} onClick={() => position && onRename(position)}>
-          改名
-        </Button>
+      extra={position ? (
+        <div className={styles.cellLine}>
+          {onOpenCatalog && (
+            <Button icon={<FileTextOutlined />} onClick={() => onOpenCatalog(position)}>
+              目录清单
+            </Button>
+          )}
+          {canManage && (
+            <Button icon={<EditOutlined />} onClick={() => onRename(position)}>
+              改名
+            </Button>
+          )}
+        </div>
       ) : undefined}
     >
       {body}

@@ -96,6 +96,32 @@ export interface SopPositionDetail {
   groups: SopPositionFileGroup[]
 }
 
+/** 岗位目录清单明细的来源：section=从板块带出，catalog=从 SOP 目录挑选，manual=手填 */
+export type SopCatalogItemSource = 'section' | 'catalog' | 'manual'
+
+/** 岗位目录清单的一行明细；草稿行没落库，id 为 null */
+export interface SopPositionCatalogItem {
+  id: string | null
+  /** 引用的 SOP 主数据；手填的行为 null */
+  sop_document_id: string | null
+  /** 文件编号，导出「文件编号」列，可空 */
+  sop_number: string
+  /** 文件名称，导出「培训内容/文件名称」列，必填 */
+  file_name: string
+  /** 从板块带出时所在的板块名；目录挑选、手填的为 null */
+  section_name: string | null
+  source: SopCatalogItemSource
+  sort_order: number
+}
+
+/** 一个岗位的目录清单：保存后归岗位自己；is_saved=false 时 items 是所挂板块文件并集的草稿 */
+export interface SopPositionCatalog {
+  position: SopPosition
+  is_saved: boolean
+  training_category: string | null
+  items: SopPositionCatalogItem[]
+}
+
 /** SOP 目录（主数据）里的一行：一个编号一行 */
 export interface SopDocument {
   id: string
@@ -128,6 +154,8 @@ export interface SopObsoleteDocument {
 
 export interface SopDocumentListParams {
   department?: string
+  /** 文件板块筛选（只列该板块下的文件） */
+  section_id?: string
   file_type?: string
   keyword?: string
   /** true=已关联板块，false=未关联板块，不传=全部 */

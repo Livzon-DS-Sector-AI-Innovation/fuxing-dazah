@@ -2,20 +2,26 @@
 
 // 岗位目录：按部门列出真岗位（检验员这类），点开一个岗位勾选它要挂的文件板块。
 // 培训管理员可以增删岗位；岗位的文件清单 = 所挂板块文件的并集，板块在「文件板块」页签维护。
+// 行上「目录清单」是另一份：培训管理员自己维护、可自由增删改排序的清单明细，按模板导出
+// 《员工培训目录清单》；工具条的「批量导出目录清单」按当前筛选给每个岗位各出一份、打包 zip。
 
 import { useEffect, useState } from 'react'
 import { App, Button, Empty, Input, Select, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
   DeleteOutlined,
+  DownloadOutlined,
   EditOutlined,
+  FileTextOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
-import { deleteSopPosition } from '@/actions/hr'
+import { deleteSopPosition, exportSopPositionCatalogBatch } from '@/actions/hr'
 import { fetchSopPositions } from '@/lib/api/hr/sopDirectory'
+import { downloadBase64File } from '@/lib/hr'
 import type { SopPosition } from '@/types/hr/sopDirectory'
 import { STICKY_HEADER } from '../labor-contract/stickyHeader'
+import PositionCatalogDrawer from './PositionCatalogDrawer'
 import PositionDetailDrawer, { type PositionTarget } from './PositionDetailDrawer'
 import PositionFormModal from './PositionFormModal'
 import styles from './sopDirectory.module.css'
@@ -70,6 +76,9 @@ export default function PositionsTab({
 
   const [drawerTarget, setDrawerTarget] = useState<PositionTarget | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  // 目录清单抽屉：与板块抽屉各开各的
+  const [catalogTarget, setCatalogTarget] = useState<PositionTarget | null>(null)
+  const [catalogOpen, setCatalogOpen] = useState(false)
 
   // 表单弹窗每打开一次换一个 key：表单从初始值重新来，不靠 effect 同步
   const [formOpen, setFormOpen] = useState(false)
@@ -102,6 +111,33 @@ export default function PositionsTab({
   const openPosition = (position: PositionTarget) => {
     setDrawerTarget(position)
     setDrawerOpen(true)
+  }
+
+  const openCatalog = (position: PositionTarget) => {
+    setCatalogTarget(position)
+    setCatalogOpen(true)
+  }
+
+  // 批量导出：按当前筛选给每个岗位各出一份目录清单，打包 zip；口径与提示里说的一致
+  const handleBatchExport = () => {
+    const scope = [
+      department ? `部门「${department}」` : '全部部门',
+      keyword ? `岗位名称含「${keyword}」` : '',
+    ].filter(Boolean).join('，')
+    modal.confirm({
+      title: '批量导出目录清单？',
+      content: `按当前筛选（${scope}，共 ${positions.length} 个岗位）给每个岗位各生成一份「员工培训目录清单」，打包成一个 zip。保存过清单的用保存的明细，没保存过的按所挂板块的文件并集现算；没有明细的岗位不会出现在压缩包里。`,
+      okText: '导出',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          const r = await exportSopPositionCatalogBatch({ department, keyword: keyword || undefined })
+          downloadBase64File(r.base64, r.filename || '员工培训目录清单.zip')
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : '导出失败，请重试')
+        }
+      },
+    })
   }
 
   const openCreate = () => {
@@ -148,33 +184,47 @@ export default function PositionsTab({
     })
   }
 
+  // 「目录清单」谁都能点开看、导出；改名 / 删除只有培训管理员有
   const actionColumn: ColumnsType<SopPosition> = [
     {
       title: '操作',
       key: 'actions',
-      width: 170,
+      width: canManage ? 250 : 110,
       render: (_, r) => (
         <div className={styles.cellLine}>
           <Button
             type="link"
             size="small"
             className={styles.rowAction}
-            icon={<EditOutlined />}
-            onClick={(e) => { e.stopPropagation(); openRename(r) }}
+            icon={<FileTextOutlined />}
+            onClick={(e) => { e.stopPropagation(); openCatalog(r) }}
           >
-            改名
+            目录清单
           </Button>
-          <Button
-            type="link"
-            size="small"
-            danger
-            className={styles.rowAction}
-            icon={<DeleteOutlined />}
-            loading={deletingIds.includes(r.id)}
-            onClick={(e) => { e.stopPropagation(); handleDelete(r) }}
-          >
-            删除
-          </Button>
+          {canManage && (
+            <>
+              <Button
+                type="link"
+                size="small"
+                className={styles.rowAction}
+                icon={<EditOutlined />}
+                onClick={(e) => { e.stopPropagation(); openRename(r) }}
+              >
+                改名
+              </Button>
+              <Button
+                type="link"
+                size="small"
+                danger
+                className={styles.rowAction}
+                icon={<DeleteOutlined />}
+                loading={deletingIds.includes(r.id)}
+                onClick={(e) => { e.stopPropagation(); handleDelete(r) }}
+              >
+                删除
+              </Button>
+            </>
+          )}
         </div>
       ),
     },
@@ -201,7 +251,7 @@ export default function PositionsTab({
     ...nameColumn,
     ...(department ? [] : departmentColumn),
     ...countColumns,
-    ...(canManage ? actionColumn : []),
+    ...actionColumn,
   ]
 
   const filtered = Boolean(department || keyword)
@@ -240,6 +290,13 @@ export default function PositionsTab({
               onClick={() => setRefreshTick((n) => n + 1)}
             />
           </Tooltip>
+          <Button
+            icon={<DownloadOutlined />}
+            disabled={loading || failed || positions.length === 0}
+            onClick={handleBatchExport}
+          >
+            批量导出目录清单
+          </Button>
           {canManage && (
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
               新增岗位
@@ -289,6 +346,14 @@ export default function PositionsTab({
         onClose={() => setDrawerOpen(false)}
         onChanged={onChanged}
         onRename={openRename}
+        onOpenCatalog={openCatalog}
+      />
+
+      <PositionCatalogDrawer
+        target={catalogTarget}
+        open={catalogOpen}
+        canManage={canManage}
+        onClose={() => setCatalogOpen(false)}
       />
 
       <PositionFormModal

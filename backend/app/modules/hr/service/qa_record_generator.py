@@ -6,6 +6,7 @@
 - 受训人模板行（以 {姓名} 定位）：{姓名} {答题结果} {考核日期} {总分}
 考题区/受训人区按数据条数克隆模板行；无考题时考题区保留空白行供打印后手写。
 表头里系统该填的项（内容/日期/方式/对象）没内容时写「—」，与培训通知/签到表/效果评估表同口径；
+考题没有 SOP 编号时（多见于年度计划带的题）「文件编号」栏写「——」不留白（2026-12-17 用户）；
 培训目的没有数据来源、签字保持留空。受训人得分：调用方传 scores 写成绩，没传成绩
 但开了 auto_fill_scores（12-10 用户拍板：导出即随机生成）且带题目时按考核矩阵
 随机赋分的口径自动生成（见 qa_auto_scores）；其余情况留空现场手写。
@@ -37,6 +38,10 @@ _BLANK_QUESTION_ROWS = 5
 QUESTION_ANCHOR = "{题目}"
 TRAINEE_ANCHOR = "{姓名}"
 
+# 考题行的「文件编号」没填时写它（2026-12-17 用户）：年度计划带的题多没有 SOP 号，这格不留白。
+# 与表头空值的单个「—」（_dash）不是一个写法，各按用户给的口径，别合并。
+EMPTY_FILE_NO_MARK = "——"
+
 
 def _clone_row_after(table: Table, tpl_tr: CT_Row, after_tr: CT_Row) -> None:
     """在 after_tr 之后深拷贝插入一行（样式随模板行）。"""
@@ -48,11 +53,19 @@ def _row_fill_mapping(entry: dict[str, Any]) -> dict[str, str]:
     # 直接传给替换函数会抛 "replace() argument 2 must be str, not None"
     return {
         "{$index+1}": str(entry.get("seq") or ""),
-        "{文件编号}": entry.get("file_no") or "",
+        "{文件编号}": _file_no(entry.get("file_no")),
         "{题目}": entry.get("question") or "",
         "{正确答案}": entry.get("answer") or "",
         "{分值}": str(entry.get("score") or ""),
     }
+
+
+def _file_no(text: str | None) -> str:
+    """考题行的文件编号：题目没带 SOP 编号时写「——」，不留白。
+
+    只作用于有题的行；没题目时考题区的空白手写行不写（那是留给人现场填的）。
+    """
+    return text if text and text.strip() else EMPTY_FILE_NO_MARK
 
 
 def _dash(text: str | None) -> str:

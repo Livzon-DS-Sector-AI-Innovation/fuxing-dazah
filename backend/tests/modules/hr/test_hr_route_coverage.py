@@ -95,6 +95,8 @@ def test_nested_routes_get_their_own_permission() -> None:
         # 资料下载（花名册/个人培训登记表）：2026-12-08 起随培训域
         ("GET", "/api/v1/hr/roster", "hr:training:read"),
         ("GET", "/api/v1/hr/training-registration", "hr:training:read"),
+        # 内训师名录导出：与内训师台账列表同一个查看权限，能看列表就能导出
+        ("GET", "/api/v1/hr/trainers/export", "hr:trainer:read"),
         # 通知记录：查看是档案读权限，删除要系统设置管理权限
         ("GET", "/api/v1/hr/notification-logs", "hr:profile:read"),
         ("DELETE", "/api/v1/hr/notification-logs/x1", "hr:settings:manage"),
@@ -125,6 +127,13 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("GET", "/api/v1/hr/sop-catalog/directory/x1", "hr:training:read"),
         ("PUT", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:manage", "hr:training:position:manage")),
         ("DELETE", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:manage", "hr:training:position:manage")),
+        # 岗位目录清单：看 / 导出 / 批量导出是培训读权限，保存走岗位目录的写权限
+        ("GET", "/api/v1/hr/sop-catalog/directory/catalog-list/batch-export", "hr:training:read"),
+        ("GET", "/api/v1/hr/sop-catalog/directory/catalog-list/training-categories", "hr:training:read"),
+        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list", "hr:training:read"),
+        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list/draft", "hr:training:read"),
+        ("PUT", "/api/v1/hr/sop-catalog/directory/x1/catalog-list", ("hr:training:manage", "hr:training:position:manage")),
+        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list/export", "hr:training:read"),
         # review 2nd-10：板块写接口的「双权限」首条命中断言（文件增删已迁到 /sections/{id}/items）
         ("GET", "/api/v1/hr/sop-catalog/sections", "hr:training:read"),
         ("POST", "/api/v1/hr/sop-catalog/sections", ("hr:training:manage", "hr:training:position:manage")),

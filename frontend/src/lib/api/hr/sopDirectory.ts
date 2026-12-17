@@ -14,6 +14,7 @@ import type {
   SopObsoleteDocument,
   SopObsoleteListParams,
   SopPosition,
+  SopPositionCatalog,
   SopPositionDetail,
   SopSection,
   SopSectionDetail,
@@ -87,6 +88,29 @@ export async function fetchSopPositionDetail(id: string): Promise<{ data: SopPos
   }
 }
 
+/** 岗位目录清单：保存过用保存的明细，没保存过给所挂板块文件并集的草稿 */
+export async function fetchSopPositionCatalog(id: string): Promise<{ data: SopPositionCatalog }> {
+  return {
+    data: await apiGet<SopPositionCatalog>(
+      `${API_BASE}/hr/sop-catalog/directory/${encodeURIComponent(id)}/catalog-list`,
+    ),
+  }
+}
+
+/** 岗位当前的板块文件并集（「重新从板块带出」用），保存状态和培训类别照实带回 */
+export async function fetchSopPositionCatalogDraft(id: string): Promise<{ data: SopPositionCatalog }> {
+  return {
+    data: await apiGet<SopPositionCatalog>(
+      `${API_BASE}/hr/sop-catalog/directory/${encodeURIComponent(id)}/catalog-list/draft`,
+    ),
+  }
+}
+
+/** 培训类别联想词：已保存的清单上用过的值 */
+export async function fetchSopCatalogTrainingCategories(): Promise<string[]> {
+  return apiGet<string[]>(`${API_BASE}/hr/sop-catalog/directory/catalog-list/training-categories`)
+}
+
 // ─── SOP 目录（主数据） / 过时文件库 ───
 
 export async function fetchSopDocuments(
@@ -95,6 +119,7 @@ export async function fetchSopDocuments(
   const page = await apiFetchPaginated<SopDocument>(
     `${API_BASE}/hr/sop-catalog/documents${qs({
       department: params.department,
+      section_id: params.section_id,
       file_type: params.file_type,
       linked: params.linked,
       keyword: params.keyword,

@@ -228,9 +228,15 @@ async def rename_sop_position(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    """岗位改名；培训名单上同部门、职位是旧名的在册人员跟着改名，提示里带上人数。"""
+    position, renamed = await svc.rename_sop_position(
+        session, hr_scope, position_id, payload
+    )
     return success_response(
-        data=await svc.rename_sop_position(session, hr_scope, position_id, payload),
-        message="已保存",
+        data=position,
+        message=(
+            f"已保存，名单上 {renamed} 人的职位同步改名" if renamed else "已保存"
+        ),
     )
 
 
@@ -278,6 +284,7 @@ async def list_sop_documents(
     linked: bool | None = Query(
         None, description="true=已关联板块，false=未关联板块，不传=全部"
     ),
+    section_id: UUID | None = Query(None, description="文件板块筛选（只列该板块下的文件）"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
@@ -291,6 +298,7 @@ async def list_sop_documents(
         file_type=file_type,
         keyword=keyword,
         linked=linked,
+        section_id=section_id,
         page=page,
         page_size=page_size,
     )

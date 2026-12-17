@@ -1344,13 +1344,22 @@ def _count_after(cells: list[str], label: str) -> int:
     raise AssertionError(f"没找到 {label} 后面的数字：{cells}")
 
 
+def _text_after(data: bytes, label: str) -> str:
+    """docx 表格里某个标签格（如「授课人」）右侧那一格的文字。"""
+    for row in _docx_rows(data):
+        for i, cell in enumerate(row):
+            if cell.startswith(label) and i + 1 < len(row):
+                return row[i + 1].strip()
+    raise AssertionError(f"材料里没找到「{label}」格")
+
+
 class TestLevel2Materials:
     async def _create_batch_with_level2(
-        self, db_session: AsyncSession, client: AsyncClient
+        self, db_session: AsyncSession, client: AsyncClient, training_method: str = "自学",
     ) -> tuple[str, dict[str, Any], TrainingRosterProfile, TrainingRosterProfile, str]:
         """建一个带二级记录的批次（发起部门与转训部门都是随机唯一值），返回批次与二级记录。
 
-        批次挂一条计划明细（培训方式=自学）：二级材料与台账的培训方式跟一级一样取年度计划明细。
+        批次挂一条计划明细（培训方式默认=自学）：二级材料与台账的培训方式跟一级一样取年度计划明细。
         """
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -1358,7 +1367,7 @@ class TestLevel2Materials:
         await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
         subject = f"数据完整性转训{_rand()}"
         _, item = await _add_plan_item(
-            db_session, content_and_textbook=subject, training_method="自学"
+            db_session, content_and_textbook=subject, training_method=training_method
         )
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": subject,
@@ -1415,23 +1424,51 @@ class TestLevel2Materials:
             assert sorted(zf.namelist()) == sorted([
                 f"{dept}/培训通知.docx", f"{dept}/培训签到表.docx", f"{dept}/培训效果评估表.docx",
             ])
-            notification = _docx_text(zf.read(f"{dept}/培训通知.docx"))
+            notification_docx = zf.read(f"{dept}/培训通知.docx")
+            evaluation_docx = zf.read(f"{dept}/培训效果评估表.docx")
+            notification = _docx_text(notification_docx)
             sign_in = _docx_text(zf.read(f"{dept}/培训签到表.docx"))
-            evaluation = _docx_text(zf.read(f"{dept}/培训效果评估表.docx"))
+            evaluation = _docx_text(evaluation_docx)
 
         # 培训对象写「X部门全体员工」（跟一级材料同一写法，不带人数）；签到表本身列名单
         for text, label in ((notification, "通知"), (evaluation, "评估表")):
             assert f"{dept}全体员工" in text, f"{label}的培训对象应写部门全体员工：{text[:200]}"
         assert f"{dept}全体员工" in sign_in
-        # 通知：主题/方式/授课人/日期都取批次与登记信息
+        # 通知：主题/方式/日期取批次与登记信息
         assert subject in notification
         assert "自学" in notification            # 培训方式跟一级一样取年度计划明细，不再写「转训」
-        assert trainer.name in notification      # 授课人=转训人
+        # 纯自学没有授课人：转训人不印在通知和评估表上，授课人格写横杠
+        assert _text_after(notification_docx, "授课人") == "—"
+        assert _text_after(evaluation_docx, "培训师") == "—"
+        assert trainer.name not in notification + evaluation
         # 培训日期=登记的转训日期；材料里的日期统一写 2026.12.10，不再出现 2026-12-10
         assert "2026.12.10" in notification
         assert "2026-12-10" not in notification + sign_in + evaluation
         assert member.name in sign_in            # 签到表列出参训人员
         assert subject in evaluation
+
+    async def test_trainer_printed_when_plan_has_face_to_face(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """计划明细的培训方式带面授：二级转训的授课人=转训人，照常印在通知和评估表上。
+
+        业务场景：「纯自学不写授课人」只管自学——有面授环节的转训（面授、面授+自学）是转训人在讲，
+        材料上要写他的名字，不能因为培训方式里带「自学」两个字被划掉。
+        """
+        for method in ("面授", "面授+自学"):
+            batch_id, record, trainer, member, _subject = await self._create_batch_with_level2(
+                db_session, client, training_method=method
+            )
+            await self._register(client, batch_id, record["id"], member)
+            res = await client.post(f"/api/v1/hr/factory-training/batches/{batch_id}/materials")
+            assert res.status_code == 200, res.text
+            dept = record["department"]
+            with zipfile.ZipFile(BytesIO(res.content)) as zf:
+                notification = zf.read(f"{dept}/培训通知.docx")
+                evaluation = zf.read(f"{dept}/培训效果评估表.docx")
+            assert method in _docx_text(notification)
+            assert _text_after(notification, "授课人") == trainer.name
+            assert _text_after(evaluation, "培训师") == trainer.name
 
     async def test_single_department_zip_requires_registration(
         self, db_session: AsyncSession, client: AsyncClient

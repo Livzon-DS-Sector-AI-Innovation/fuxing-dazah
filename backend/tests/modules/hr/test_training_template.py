@@ -81,7 +81,7 @@ class TestDefaultMarkers:
     def test_template_def_carries_full_default_markers(self) -> None:
         """HR 把官方默认模板原样传回来时，向导不该把它自带的标记报成「不被识别」。
 
-        模板清单下发的 default_markers 必须是该导出默认模板的完整标记清单（11 个导出逐个核对），
+        模板清单下发的 default_markers 必须是该导出默认模板的完整标记清单（每个导出逐个核对），
         前端据此把默认模板自带的标记排除在误报之外。
         """
         for tdef in TEMPLATES:

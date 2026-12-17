@@ -252,3 +252,51 @@
   font-weight: 600;
   color: var(--color-ink);
 }
+
+/* ===== 岗位目录清单 ===== */
+.catalogHead {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+.fieldLabel {
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+/* 清单抽屉底栏：左边是保存状态，右边是按钮 */
+.catalogFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+/* 清单表里的行内图标按钮：不折行——折了会把整行撑高，虚拟表格的行高就乱了 */
+.rowActions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 清单表里可编辑的格子：无边框输入框加上浅底色，看得出「这里能改」 */
+.catalogInput {
+  padding-inline: 8px;
+  border-radius: var(--rounded-sm);
+  background: var(--color-surface-soft);
+  transition: background 0.15s;
+}
+
+.catalogInput:hover {
+  background: var(--color-tint-gray);
+}
+
+.catalogInput:focus,
+.catalogInput:focus-within {
+  background: var(--color-canvas);
+  box-shadow: 0 0 0 2px var(--color-tint-lavender);
+}

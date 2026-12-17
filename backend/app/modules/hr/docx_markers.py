@@ -94,6 +94,12 @@ def _replace_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]) -> None
         _rewrite_paragraph(paragraph, replaced)
 
 
+def replace_markers_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]) -> None:
+    """段落级替换，语义同 replace_markers。供直接按格子元素定位行的生成器用——
+    replace_markers_in_row 每次按行号重取整张表的格子，上千行的清单会退化成平方级。"""
+    _replace_in_paragraph(paragraph, mapping)
+
+
 def replace_markers_in_row(row: _Row, mapping: dict[str, str]) -> None:
     """行级替换（克隆出的数据行填充用），语义同 replace_markers。"""
     seen_tcs: list[CT_Tc] = []

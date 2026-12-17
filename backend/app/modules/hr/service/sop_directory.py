@@ -3,7 +3,9 @@
 - 文件板块：QA 文件目录的收纳单位（管理制度、物料检验…），上传目录文件自动建，培训管理员可以
   改名 / 删除、手工增删板块下的文件。文件只能从 SOP 主数据里挑，不能在板块下新建或改写；
 - 岗位目录：检验员这类真岗位，勾选若干板块。岗位的培训文件清单 = 所挂板块文件的并集（同一份
-  文件只出现一次）；板块文件变了，岗位清单跟着变；
+  文件只出现一次）；板块文件变了，岗位清单跟着变。岗位目录同时是培训系统的岗位主数据：
+  培训人员名单编辑弹窗的「职位」下拉从这里取（2026-12-17 起不再读人事的职位表），存量职位
+  由 import_positions_from_organization 一次性带过来；
 - SOP 主数据：一个编号一行，只由上传目录文件写入，页面上不提供删除——想让一份文件从目录里消失，
   走过时文件库。
 
@@ -17,16 +19,19 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import (
+    HrPosition,
     SopDocument,
     SopPosition,
     SopPositionSection,
     SopSection,
     SopSectionItem,
+    TrainingRosterProfile,
 )
 from app.modules.hr.schemas.sop_directory import (
     SopPositionCreate,
@@ -707,29 +712,59 @@ async def rename_sop_position(
     hr_scope: HrAccessContext,
     position_id: UUID,
     payload: SopPositionRename,
-) -> dict[str, Any]:
-    """岗位改名（板块关联不变）。"""
+) -> tuple[dict[str, Any], int]:
+    """岗位改名（板块关联不变），返回 (岗位, 名单上跟着改名的人数)。
+
+    名单的「职位」存的是岗位名：同部门、职位是旧名的在册人员一并改成新名，否则名单上留着
+    旧名、下拉里也对不上。别的部门同名职位的、已移出名单的不动。
+    """
     name = normalize_directory_name(payload.name)
     if not name:
         raise HTTPException(400, "岗位名称不能为空")
     position = await _get_position(session, position_id)
     hr_scope.ensure_dept_writable([position.department])
     await _ensure_unique_position_name(session, position.department, name, exclude=position.id)
+    old_name = position.name
     position.name = name
     try:
         await session.flush()
     except IntegrityError:
         raise HTTPException(409, f"「{position.department}」下已经有名为「{name}」的岗位")
+    # 名单跟着改是要留痕的：改名写审计日志，带上跟着改的人数
+    result = await session.execute(
+        update(TrainingRosterProfile)
+        .where(
+            TrainingRosterProfile.department == position.department,
+            TrainingRosterProfile.position == old_name,
+            TrainingRosterProfile.is_deleted.is_(False),
+        )
+        .values(position=name)
+    )
+    # DML 的返回运行时是 CursorResult（带 rowcount），静态类型 Result 上没有该属性
+    renamed = result.rowcount if isinstance(result, CursorResult) else 0
+    await record_audit_log(
+        session,
+        action="hr.sop_directory.position.rename",
+        user=hr_scope.user,
+        resource_type=RESOURCE_TYPE,
+        extra={
+            "id": str(position.id),
+            "department": position.department,
+            "old_name": old_name,
+            "name": name,
+            "roster_rows_renamed": renamed,
+        },
+    )
     # UPDATE 后 updated_at 不回填到内存对象，按规矩重新查一次再返回
     row = await _get_position(session, position_id)
     counts = await _position_link_counts(session, [row.id])
-    return _position_dict(row, *counts.get(row.id, (0, 0)))
+    return _position_dict(row, *counts.get(row.id, (0, 0))), renamed
 
 
 async def delete_sop_position(
     session: AsyncSession, hr_scope: HrAccessContext, position_id: UUID
 ) -> dict[str, Any]:
-    """删除岗位：连同它勾选的板块关联一起软删。板块、板块下的文件和其它岗位不受影响。"""
+    """删除岗位：连同它勾选的板块关联、它的目录清单一起软删。板块、板块下的文件和其它岗位不受影响。"""
     position = await _get_position(session, position_id)
     hr_scope.ensure_dept_writable([position.department])
     counts = await _position_link_counts(session, [position.id])
@@ -741,6 +776,10 @@ async def delete_sop_position(
         )
         .values(is_deleted=True)
     )
+    # 清单服务要借这里的岗位文件并集算草稿，模块级互相 import 会绕成环，用到时再导
+    from app.modules.hr.service.sop_position_catalog import soft_delete_position_catalog
+
+    await soft_delete_position_catalog(session, position.id)
     position.is_deleted = True
     await session.flush()
     summary = {
@@ -757,6 +796,53 @@ async def delete_sop_position(
         extra=summary,
     )
     return summary
+
+
+async def import_positions_from_organization(session: AsyncSession) -> dict[str, int]:
+    """把人事「岗位管理」页维护的职位表复制进岗位目录，每个环境跑一次
+    （scripts/sync_sop_positions.py）。
+
+    培训名单的职位下拉改读岗位目录后，存量职位靠这里带过来。按「部门 + 岗位名」比对：岗位
+    目录里已有的（含手工建的、已删除的）原样保留，不动它的板块和排序，只补缺的；职位表里
+    重复的活跃行只建一个。新岗位排在该部门现有岗位之后，彼此保持职位表的先后。只在这一次
+    读职位表——培训与人事的岗位从此各管各的，之后互不同步。不替调用方提交：脚本自己决定
+    提交还是回滚。返回 {"created": 新建数, "skipped": 已有或重复而跳过数}。
+    """
+    org_rows = (await session.execute(
+        select(HrPosition.department, HrPosition.name)
+        .where(HrPosition.is_deleted.is_(False))
+        .order_by(HrPosition.department, HrPosition.sort_order, HrPosition.name)
+    )).all()
+    # 已删除的也算已有：重复跑不把培训管理员删掉的岗位再捞回来（岗位自由删）
+    have = {
+        (department.strip(), normalize_directory_name(name))
+        for department, name in (await session.execute(
+            select(SopPosition.department, SopPosition.name)
+        )).all()
+    }
+    # 新岗位接着该部门最后一个岗位往后排（含已删除的，与手工新增同一口径）
+    last_sort: dict[str, int] = {
+        department: int(last or 0)
+        for department, last in (await session.execute(
+            select(SopPosition.department, func.max(SopPosition.sort_order))
+            .group_by(SopPosition.department)
+        )).all()
+    }
+    next_sort = {department: last + 10 for department, last in last_sort.items()}
+
+    created = skipped = 0
+    for org_department, org_name in org_rows:
+        department, name = (org_department or "").strip(), normalize_directory_name(org_name or "")
+        if not department or not name or (department, name) in have:
+            skipped += 1
+            continue
+        have.add((department, name))
+        sort_order = next_sort.get(department, 10)
+        next_sort[department] = sort_order + 10
+        session.add(SopPosition(department=department, name=name, sort_order=sort_order))
+        created += 1
+    await session.flush()
+    return {"created": created, "skipped": skipped}
 
 
 async def _load_position_links(
@@ -928,6 +1014,7 @@ async def list_sop_documents(
     file_type: str | None = None,
     keyword: str | None = None,
     linked: bool | None = None,
+    section_id: UUID | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -948,6 +1035,13 @@ async def list_sop_documents(
         conditions.append(SopDocument.department == department)
     if file_type:
         conditions.append(SopDocument.file_type == file_type)
+    if section_id:
+        conditions.append(SopDocument.id.in_(
+            select(SopSectionItem.sop_document_id).where(
+                SopSectionItem.section_id == section_id,
+                SopSectionItem.is_deleted.is_(False),
+            )
+        ))
     if linked is True:
         conditions.append(count_column > 0)
     elif linked is False:
