@@ -769,3 +769,118 @@ async def test_import_multi_value_requires_all_columns() -> None:
         values = await _values(ac, batch["id"])
         assert values[(low["id"], 1)]["value_num"] == pytest.approx(26.8)
         assert values[(high["id"], 1)]["value_num"] == pytest.approx(27.2)
+
+
+# ───────────────────────── 跨分组同名列导入 ─────────────────────────
+
+
+async def _mk_same_name_items(ac: AsyncClient, section_id: str) -> dict[str, dict]:
+    """跨分组同名列布局：解吸[温度, 时间]、脱钙[pH, 温度]、无分组[温度]。
+
+    两个带分组的「温度」分别落在合并分组的首列与末列，无分组的「温度」紧跟在
+    合并组之后——分组行读错（空格一律当无分组、或一律沿用左边的分组）都会串列。
+    """
+    jx_temp = await _mk_item(ac, section_id, name_cn="温度", group_name="解吸")
+    jx_time = await _mk_item(ac, section_id, name_cn="时间", group_name="解吸")
+    tc_ph = await _mk_item(ac, section_id, name_cn="pH", group_name="脱钙")
+    tc_temp = await _mk_item(ac, section_id, name_cn="温度", group_name="脱钙")
+    free_temp = await _mk_item(ac, section_id, name_cn="温度")
+    return {
+        "jx_temp": jx_temp,
+        "jx_time": jx_time,
+        "tc_ph": tc_ph,
+        "tc_temp": tc_temp,
+        "free_temp": free_temp,
+    }
+
+
+async def test_import_same_name_across_groups_by_group_row() -> None:
+    """下载的模板（第一行是合并的分组行）填数回传：跨分组同名列的数据各归各位。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        cols = await _mk_same_name_items(ac, section["id"])
+        batch = await _mk_batch(ac, section["id"], batch_no="SN2601001")
+        resp = await ac.get(
+            f"/api/v1/qa/apr/sections/{section['id']}/import-template",
+            params={"year": 2025},
+        )
+        assert resp.status_code == 200, resp.text
+        wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+        ws = wb["数据录入"]
+        # 模板自带的分组行：解吸 B1:C1、脱钙 D1:E1，无分组列的 F1 留空
+        assert {str(r) for r in ws.merged_cells.ranges} >= {"B1:C1", "D1:E1"}
+        ws.append(["SN2601001", 25, 60, 7.0, 30, 99])
+        buf = io.BytesIO()
+        wb.save(buf)
+        resp = await _import(ac, section["id"], buf.getvalue())
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["ok"] is True, _err_texts(data)
+        vals = await _values(ac, batch["id"])
+        assert vals[(cols["jx_temp"]["id"], 1)]["value_num"] == pytest.approx(25)
+        assert vals[(cols["jx_time"]["id"], 1)]["value_num"] == pytest.approx(60)
+        assert vals[(cols["tc_ph"]["id"], 1)]["value_num"] == pytest.approx(7.0)
+        assert vals[(cols["tc_temp"]["id"], 1)]["value_num"] == pytest.approx(30)
+        assert vals[(cols["free_temp"]["id"], 1)]["value_num"] == pytest.approx(99)
+
+
+async def test_import_same_name_without_group_row_rejected() -> None:
+    """只有表头行、没有分组行的文件遇到跨分组同名列：整单拒绝并列出可选分组。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_same_name_items(ac, section["id"])
+        content = _xlsx([["批号", "温度", "温度"], ["SN2601002", 25, 30]])
+        resp = await _import(ac, section["id"], content)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["ok"] is False
+        text = _err_texts(data)
+        assert "列名「温度」" in text
+        assert "解吸" in text and "脱钙" in text
+        assert "分组名" in text
+        # 零落库：文件里的批号没有被登记
+        resp = await ac.get(
+            "/api/v1/qa/apr/batches",
+            params={"section_id": section["id"], "year": 2025, "keyword": "SN2601002"},
+        )
+        assert resp.json()["data"] == []
+
+
+async def test_import_same_name_with_wrong_group_label_rejected() -> None:
+    """表头上一行填了分组但和列定义对不上：拒绝，不退回按名称猜。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_same_name_items(ac, section["id"])
+        content = _xlsx(
+            [["", "纳滤", ""], ["批号", "温度", "温度"], ["SN2601003", 25, 30]]
+        )
+        resp = await _import(ac, section["id"], content)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["ok"] is False
+        assert "列名「温度」" in _err_texts(data)
+
+
+async def test_import_same_name_by_code_accepted() -> None:
+    """跨分组同名列在表头改用列编码即可导入，数据各归各位。"""
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        cols = await _mk_same_name_items(ac, section["id"])
+        batch = await _mk_batch(ac, section["id"], batch_no="SN2601004")
+        content = _xlsx(
+            [
+                ["批号", cols["tc_temp"]["code"], cols["jx_temp"]["code"]],
+                ["SN2601004", 30, 25],
+            ]
+        )
+        resp = await _import(ac, section["id"], content)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["ok"] is True, _err_texts(data)
+        vals = await _values(ac, batch["id"])
+        assert vals[(cols["tc_temp"]["id"], 1)]["value_num"] == pytest.approx(30)
+        assert vals[(cols["jx_temp"]["id"], 1)]["value_num"] == pytest.approx(25)

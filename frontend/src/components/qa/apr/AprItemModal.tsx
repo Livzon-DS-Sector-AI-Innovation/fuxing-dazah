@@ -364,6 +364,7 @@ export function AprItemModal({
             name="name_cn"
             label="名称（中文）"
             style={ITEM_STYLE}
+            tooltip="同一表头分组下不可重名；不同分组可以同名"
             rules={[{ required: true, whitespace: true, message: '请输入列名称' }]}
           >
             <Input autoFocus maxLength={200} placeholder="如 斜面培养基消后 PH" />
