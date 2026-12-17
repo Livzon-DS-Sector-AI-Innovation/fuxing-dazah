@@ -98,13 +98,6 @@ const zones = [
         path: '/hr/training/question-bank',
       },
       {
-        key: 'ai-exam',
-        title: 'AI 出题',
-        desc: '上传培训文件，AI 自动识别内容并生成试卷，支持导出 Word',
-        icon: <RobotOutlined className="text-2xl text-[var(--color-primary)]" />,
-        path: '/hr/training/ai-exam',
-      },
-      {
         key: 'sop-master',
         title: 'SOP培训登记表',
         desc: 'SOP 培训登记与转培训管理',

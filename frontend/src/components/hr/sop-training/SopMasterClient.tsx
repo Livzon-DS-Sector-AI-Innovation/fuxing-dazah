@@ -43,7 +43,6 @@ import { writeSopRecordLedgers } from '@/actions/hr'
 import dayjs from 'dayjs'
 import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopRecordFormModal from './SopRecordFormModal'
-import SopQaGenerateModal from './SopQaGenerateModal'
 import SopMaterialsModal from './SopMaterialsModal'
 import SopRecordAssessmentSection from './SopRecordAssessmentSection'
 import TrainingPurposeField from './TrainingPurposeField'
@@ -108,11 +107,8 @@ export default function SopMasterClient() {
   const [dispatchProgress, setDispatchProgress] = useState<Record<string, DispatchProgress>>({})
   // 题库按 SOP 编号计数：问答/笔试的材料按编号带题，列表上先让人看见「哪些还没题」
   const [qaCounts, setQaCounts] = useState<Record<string, number>>({})
-  const [qaCountsTick, bumpQaCounts] = useReducer((n: number) => n + 1, 0)
-  const [qaOpen, setQaOpen] = useState(false)
-  const [qaTarget, setQaTarget] = useState<SopTrainingRecord | null>(null)
+  const [qaCountsTick] = useReducer((n: number) => n + 1, 0)
   // 每次打开弹窗换 key：AI 出题弹窗整体重新挂载，上传/生成状态不用靠 effect 复位
-  const [qaSeq, setQaSeq] = useState(0)
   const [loading, setLoading] = useState(true)
   const [progress, setProgress] = useState<ProgressFilter>('all')
   const [changeFilter, setChangeFilter] = useState<string | null>(null)
@@ -199,7 +195,7 @@ export default function SopMasterClient() {
     return () => { cancelled = true }
   }, [])
 
-  // 题库题数按编号批量拉一次；AI 出题入库后 bumpQaCounts 重拉
+  // 题库题数按编号批量拉一次
   useEffect(() => {
     const nos = [
       ...new Set(
@@ -768,14 +764,6 @@ export default function SopMasterClient() {
         }}
       />
 
-      <SopQaGenerateModal
-        key={`qa-${qaSeq}`}
-        open={qaOpen}
-        files={qaTarget ? recordFiles(qaTarget) : []}
-        onClose={() => setQaOpen(false)}
-        onSynced={() => { bumpQaCounts(); void refreshMaterialsPreview() }}
-      />
-
       <SopMaterialsModal
         key={`materials-${materialsSeq}`}
         open={materialsTarget !== null}
@@ -808,7 +796,6 @@ export default function SopMasterClient() {
               canManage={canManage}
               onRecordChange={setMaterialsTarget}
               onPreviewRefresh={() => { void refreshMaterialsPreview() }}
-              onAiGenerate={() => { setQaTarget(materialsTarget); setQaSeq((n) => n + 1); setQaOpen(true) }}
             />
             {materialsBase?.assessment_method === '问答' && (
               <FullScoreSetting

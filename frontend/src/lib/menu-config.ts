@@ -300,7 +300,6 @@ export const moduleMenus: ModuleMenu[] = [
             key: "training-resources", label: "培训资源", path: "/hr/training", group: true,
             children: [
               { key: "training-question-bank", label: "题库", path: "/hr/training/question-bank", permissions: ["hr:training:questionbank"] },
-              { key: "training-ai-exam", label: "AI 出题", path: "/hr/training/ai-exam", permissions: ["hr:training:exam"] },
               { key: "sop-master", label: "SOP培训登记表", path: "/hr/training/sop-master", permissions: ["hr:training:read"] },
               { key: "sop-secondary", label: "SOP培训二级表", path: "/hr/training/sop-secondary", permissions: ["hr:training:read"] },
               // 权限码与后端 hr/deps.py 路由映射对齐：资料下载 2026-12-08 起随培训域（hr:training:read），

@@ -7,7 +7,7 @@
 
 import { useState } from 'react'
 import { App, Button, Select, Tag, Typography } from 'antd'
-import { FormOutlined, RobotOutlined } from '@ant-design/icons'
+import { FormOutlined } from '@ant-design/icons'
 import { setSopRecordQuestions, updateSopTrainingRecord } from '@/actions/hr'
 import type { AssessmentQuestion, SopMaterialsPreview, SopTrainingRecord } from '@/types/hr'
 import QuestionPickerModal from '../QuestionPickerModal'
@@ -26,13 +26,11 @@ interface SopRecordAssessmentSectionProps {
   onRecordChange: (record: SopTrainingRecord) => void
   /** 存完题目 / AI 出题入库后让父组件重新预览（题数/满分刷新） */
   onPreviewRefresh: () => void
-  /** AI 出题入口（父组件打开 SopQaGenerateModal） */
-  onAiGenerate?: () => void
   canManage: boolean
 }
 
 export default function SopRecordAssessmentSection({
-  record, preview, onRecordChange, onPreviewRefresh, onAiGenerate, canManage,
+  record, preview, onRecordChange, onPreviewRefresh, canManage,
 }: SopRecordAssessmentSectionProps) {
   const { message } = App.useApp()
   const [savingMethod, setSavingMethod] = useState(false)
@@ -103,11 +101,6 @@ export default function SopRecordAssessmentSection({
           />
         ) : (
           <Text>{effectiveMethod || '按培训方式默认'}</Text>
-        )}
-        {onAiGenerate && canManage && (
-          <Button size="small" icon={<RobotOutlined />} onClick={onAiGenerate}>
-            AI 出题入库
-          </Button>
         )}
       </div>
       <div className="text-sm">
