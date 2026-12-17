@@ -116,6 +116,8 @@ export async function fetchQuestionBank(params?: {
   subject?: string
   /** 关联的年度计划明细 ID（精确匹配） */
   plan_item_id?: string
+  /** 归属板块：sop=SOP培训、factory=厂级计划、annual=年度计划、other=手输主题 */
+  scope?: string
 }): Promise<{ data: QuestionBankItem[]; meta?: { total: number } }> {
   const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 50 })
   return fetchHrApi(`/hr/question-bank${qs}`, { errorMessage: '题库检索失败' })

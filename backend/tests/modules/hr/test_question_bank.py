@@ -553,3 +553,51 @@ async def test_linking_plan_item_outside_visible_scope_is_rejected(
     assert (await client.get(_BASE, params={"keyword": question})).json()["data"][0][
         "plan_item_id"
     ] == str(factory_item.id)
+
+@pytest.mark.asyncio
+async def test_search_scope_filter_and_plan_kind(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """归属板块（12-17）：scope 筛选按 归属（SOP培训=有编号 / 厂级计划=「厂级」计划的明细 /
+    年度计划=其余计划明细 / 其它=两者都空）过滤，行上带出 plan_kind。"""
+    sop_no = _rand("SCOP")
+    sop_question = f"SOP板块题{_rand()}"
+    await client.post(_BASE, json={
+        "items": [{"question": sop_question, "answer": "答", "file_no": sop_no, "subject": "SOP主题"}],
+    })
+    _, factory_item = await _add_plan_item(db_session, content_and_textbook=f"厂级选题主题{_rand()}")
+    factory_question = f"厂级板块题{_rand()}"
+    await client.post(_BASE, json={
+        "items": [{"question": factory_question, "answer": "答"}],
+        "plan_item_id": str(factory_item.id),
+    })
+    annual_item, _annual_dept = await _add_department_plan_item(db_session, f"年度选题主题{_rand()}")
+    annual_question = f"年度板块题{_rand()}"
+    await client.post(_BASE, json={
+        "items": [{"question": annual_question, "answer": "答"}],
+        "plan_item_id": str(annual_item.id),
+    })
+    other_question = f"手输主题题{_rand()}"
+    await client.post(_BASE, json={
+        "items": [{"question": other_question, "answer": "答", "subject": "手输主题"}],
+    })
+
+    async def scope_questions(scope: str) -> list[str]:
+        res = await client.get(_BASE, params={"scope": scope, "page_size": 200})
+        assert res.status_code == 200, res.text
+        return [row["question"] for row in res.json()["data"]]
+
+    sop_rows = await scope_questions("sop")
+    assert sop_question in sop_rows and factory_question not in sop_rows and annual_question not in sop_rows and other_question not in sop_rows
+    factory_rows = await scope_questions("factory")
+    assert factory_question in factory_rows and sop_question not in factory_rows and annual_question not in factory_rows
+    annual_rows = await scope_questions("annual")
+    assert annual_question in annual_rows and factory_question not in annual_rows and sop_question not in annual_rows
+    other_rows = await scope_questions("other")
+    assert other_question in other_rows and sop_question not in other_rows and factory_question not in other_rows
+
+    # 行上带 plan_kind：厂级计划的题是 factory、年度计划的是 annual
+    res = await client.get(_BASE, params={"keyword": factory_question})
+    assert res.json()["data"][0]["plan_kind"] == "factory"
+    res = await client.get(_BASE, params={"keyword": annual_question})
+    assert res.json()["data"][0]["plan_kind"] == "annual"

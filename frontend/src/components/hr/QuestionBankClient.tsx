@@ -112,7 +112,7 @@ export default function QuestionBankClient() {
       const res = await addQuestionBankItems([{
         question: values.question,
         answer: values.answer,
-        file_no: (values.file_no || '').trim() || undefined,
+        file_no: (topic.file_no || values.file_no || '').trim() || undefined,
         subject: topic.subject.trim(),
       }], '手工录入', topic.plan_item_id)
       if (!res.ok) {
@@ -129,7 +129,7 @@ export default function QuestionBankClient() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="题库" description="上传题库文档后完善主题（关联厂级 / 年度培训计划）和 SOP号；培训时自动带出和计划关联的题库" actions={
+      <PageHeader title="题库" description="上传题库文档后完善归属板块（年度计划 / 厂级计划 / SOP培训）和主题；培训时自动带出关联的题库" actions={
         <Space>
           <Upload accept=".docx" showUploadList={false}
             beforeUpload={(file) => {
@@ -167,11 +167,22 @@ export default function QuestionBankClient() {
           columns={[
             { title: 'SOP号 / 文件编号', dataIndex: 'file_no', width: 150, ellipsis: true,
               render: (v: string | null) => v || '—' },
-            { title: '主题', dataIndex: 'subject', width: 240, ellipsis: true,
+            { title: '主题 / 归属板块', dataIndex: 'subject', width: 260, ellipsis: true,
               // 点主题 = 按这个主题精确筛，列出同一主题下的整份题库
-              render: (v: string | null) => v
-                ? <Button type="link" size="small" className="px-0" onClick={() => filterBySubject(v)}>{v}</Button>
-                : <span className="text-[var(--color-stone)]">—</span> },
+              render: (v: string | null, item: QuestionBankItem) => (
+                <div className="flex flex-wrap items-center gap-1">
+                  {item.file_no
+                    ? <Tag color="blue">SOP培训</Tag>
+                    : item.plan_kind === 'factory'
+                      ? <Tag color="purple">厂级计划</Tag>
+                      : item.plan_kind === 'annual'
+                        ? <Tag color="green">年度计划</Tag>
+                        : <Tag>其它</Tag>}
+                  {v
+                    ? <Button type="link" size="small" className="px-0" onClick={() => filterBySubject(v)}>{v}</Button>
+                    : <span className="text-[var(--color-stone)]">—</span>}
+                </div>
+              ) },
             { title: '考题', dataIndex: 'question', ellipsis: true },
             { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
             { title: '来源', dataIndex: 'source', width: 84,

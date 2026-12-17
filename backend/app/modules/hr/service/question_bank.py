@@ -119,6 +119,7 @@ async def add_question_bank_items(
 
 def _bank_row(row: Any) -> dict[str, Any]:
     """题库查询结果的一行 → 接口返回的题目（列顺序见各处 SELECT）。"""
+    plan_department = row[8] if len(row) > 8 else None
     return {
         "id": str(row[0]),
         "file_no": row[1],
@@ -128,10 +129,14 @@ def _bank_row(row: Any) -> dict[str, Any]:
         "usage_count": row[5],
         "subject": row[6],
         "plan_item_id": row[7],
+        # 归属板块：计划明细的部门（「厂级」那份=厂级计划）；file_no 有值是 SOP培训
+        "plan_kind": "factory" if plan_department == "厂级" else "annual" if row[7] else None,
     }
 
 
-_SEARCH_COLUMNS = "id, file_no, question, answer, source, usage_count, subject, plan_item_id"
+_SEARCH_COLUMNS = (
+    "b.id, b.file_no, b.question, b.answer, b.source, b.usage_count, b.subject, b.plan_item_id, pl.department"
+)
 
 
 async def qbank_search(
@@ -142,31 +147,49 @@ async def qbank_search(
     page_size: int,
     subject: str | None = None,
     plan_item_id: str | None = None,
+    scope: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """题库检索分页（按使用次数倒序）。返回 (题目列表, 总数)。
 
-    file_no / keyword 是模糊匹配；subject（主题）与 plan_item_id（关联的计划明细）是精确匹配。
+    file_no / keyword 是模糊匹配；subject（主题）与 plan_item_id（关联的计划明细）是精确匹配；
+    scope 是归属板块（sop=SOP培训、factory=厂级计划、annual=年度计划、other=手输主题）。
     """
-    where = "WHERE is_deleted = false"
+    where = "WHERE b.is_deleted = false"
     params: dict[str, Any] = {"lim": page_size, "off": (page - 1) * page_size}
     if file_no:
-        where += " AND file_no ILIKE :fn"
+        where += " AND b.file_no ILIKE :fn"
         params["fn"] = f"%{file_no}%"
     if keyword:
-        where += " AND (question ILIKE :kw OR subject ILIKE :kw)"
+        where += " AND (b.question ILIKE :kw OR b.subject ILIKE :kw)"
         params["kw"] = f"%{keyword}%"
     if subject and subject.strip():
-        where += " AND subject = :subj"
+        where += " AND b.subject = :subj"
         params["subj"] = subject.strip()
     if plan_item_id and plan_item_id.strip():
-        where += " AND plan_item_id = :pid"
+        where += " AND b.plan_item_id = :pid"
         params["pid"] = plan_item_id.strip()
+    if scope == "sop":
+        where += " AND b.file_no IS NOT NULL AND b.file_no <> ''"
+    elif scope == "factory":
+        where += " AND b.plan_item_id IS NOT NULL AND pl.department = '厂级'"
+    elif scope == "annual":
+        where += " AND b.plan_item_id IS NOT NULL AND pl.department IS NOT NULL AND pl.department <> '厂级'"
+    elif scope == "other":
+        where += " AND (b.file_no IS NULL OR b.file_no = '') AND b.plan_item_id IS NULL"
+    # plan_item_id 是字符串列（历史遗留），计划明细 id 是 UUID：按文本比对
+    # plan_item_id 是字符串列（历史遗留），计划明细 id 是 UUID：按文本比对；
+    # 部门在计划主表上（「厂级」那份计划=厂级计划），再联一层取 department
+    join = (
+        "LEFT JOIN hr.annual_training_plan_items p ON p.id::text = b.plan_item_id AND p.is_deleted = false "
+        "LEFT JOIN hr.annual_training_plans pl ON pl.id = p.plan_id AND pl.is_deleted = false"
+    )
     r = await session.execute(
-        text(f"SELECT {_SEARCH_COLUMNS} FROM hr.question_bank {where} ORDER BY usage_count DESC LIMIT :lim OFFSET :off"),
+        text(f"SELECT {_SEARCH_COLUMNS} FROM hr.question_bank b {join} {where} "
+             "ORDER BY b.usage_count DESC LIMIT :lim OFFSET :off"),
         params,
     )
     total = (await session.execute(
-        text(f"SELECT COUNT(*) FROM hr.question_bank {where}"),
+        text(f"SELECT COUNT(*) FROM hr.question_bank b {join} {where}"),
         {k: v for k, v in params.items() if k != "lim" and k != "off"},
     )).scalar() or 0
     return [_bank_row(row) for row in r], total

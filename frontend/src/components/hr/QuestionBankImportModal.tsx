@@ -48,7 +48,9 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
         if (cancelled) return
         setPreview(data)
         form.setFieldsValue({
-          topic: data.subject ? { plan_item_id: null, subject: data.subject } : { plan_item_id: null, subject: '' },
+          topic: data.subject
+            ? { plan_item_id: null, subject: data.subject, file_no: null }
+            : { plan_item_id: null, subject: '', file_no: null },
           file_no: data.file_no || '',
         })
       })
@@ -75,8 +77,8 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
       const fd = new FormData()
       fd.append('file', file)
       fd.append('subject', topic.subject.trim())
-      // SOP号选填：填了写进这份题库的每一道题，不填保留文档里各题自带的编号
-      fd.append('file_no', (values.file_no || '').trim())
+      // SOP号：主题从 SOP 目录池选时用它带的编号；否则用表单里填的（选填，不填保留文档里各题自带的编号）
+      fd.append('file_no', (topic.file_no || values.file_no || '').trim())
       if (topic.plan_item_id) fd.append('plan_item_id', topic.plan_item_id)
       const res = await importQuestionBankDocx(fd)
       const data = (res.data ?? {}) as Partial<QuestionBankImportResult>

@@ -1197,6 +1197,8 @@ export interface QuestionBankItem {
   subject?: string | null
   /** 主题选自计划时关联的年度计划明细 ID（「厂级」那份计划 = 厂级培训计划）；手输的为空 */
   plan_item_id?: string | null
+  /** 归属板块（后端按关联的计划明细部门推导）：factory=厂级计划、annual=年度计划；null=手输主题/SOP培训 */
+  plan_kind?: 'factory' | 'annual' | null
   question: string
   answer: string
   score: number
@@ -1216,10 +1218,11 @@ export interface QuestionBankPlanTopic {
   plan_kind: 'factory' | 'annual'
 }
 
-/** 题库主题选择器的值：选了计划主题带计划明细 ID；手输的只有主题文字 */
+/** 题库主题选择器的值：选了计划主题带计划明细 ID；SOP培训带文件编号；手输的只有主题文字 */
 export interface QuestionBankTopicValue {
   plan_item_id: string | null
   subject: string
+  file_no: string | null
 }
 
 /** 上传题库文档后的解析预览（不入库），给上传者完善基础信息前看 */

@@ -45,11 +45,16 @@ async def qbank_search(
     keyword: str | None = Query(None),
     subject: str | None = Query(None, description="主题（精确匹配）"),
     plan_item_id: str | None = Query(None, description="关联的年度计划明细 ID（精确匹配）"),
+    scope: str | None = Query(
+        None, description="归属板块：sop=SOP培训、factory=厂级计划、annual=年度计划、other=手输主题",
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(200, ge=1, le=500),
     session: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
-    data, total = await svc.qbank_search(session, file_no, keyword, page, page_size, subject, plan_item_id)
+    data, total = await svc.qbank_search(
+        session, file_no, keyword, page, page_size, subject, plan_item_id, scope,
+    )
     return success_response(
         data=data,
         meta={"total": total, "page": page, "page_size": page_size},
