@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord, TrainingLedger
 from app.modules.hr.service import classification_people
+from app.modules.hr.service.assessment_questions import unscored_questions
 from app.modules.hr.service.qa_auto_scores import (
     ensure_stored_score_rows,
     lock_score_row,
@@ -634,6 +635,8 @@ def _entry_dict(e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord]) -
         "personnel_count": len(personnel),
         # 「满分设置」：这条的问答记录表上恒满分的人
         "full_score_names": e.full_score_names or [],
+        # 自己选的考核题目（12-17 选题赋分）：null=按编号从题库自动带出
+        "questions": e.questions if e.questions is not None else None,
         "generated_by": e.generated_by,
         "generated_at": str(e.generated_at) if e.generated_at else None,
         "ledgers_written_at": str(e.ledgers_written_at) if e.ledgers_written_at else None,
@@ -754,6 +757,40 @@ async def _ensure_entry_session_available(
             label = name or "默认条目（空场次名）"
             raise HTTPException(400, f"「{department}」已有{label}，换一个场次名称")
     return name
+
+
+async def set_sop_entry_questions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    entry_id: UUID,
+    questions: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """二级表条目的考核题目按条目存（12-17 选题赋分）：null=回到按登记记录编号自动带出，
+    列表=存这套（空列表=明确清空，不出考核材料）。题目与分值在生成材料弹窗的选题里赋好。"""
+    entry = (await session.execute(
+        select(SopTrainingEntry).where(
+            SopTrainingEntry.id == entry_id, SopTrainingEntry.is_deleted.is_(False),
+        )
+    )).scalar_one_or_none()
+    if entry is None:
+        raise HTTPException(404, "场次条目不存在或已删除")
+    if not hr_scope.is_unrestricted:
+        scoped = hr_scope.scoped_departments
+        if not scoped or entry.department not in scoped:
+            raise HTTPException(403, f"数据范围限制：仅可操作授权部门（{entry.department}）")
+    if questions is not None:
+        from app.modules.hr.service.assessment_questions import normalize_questions
+
+        entry.questions = normalize_questions(questions)
+    else:
+        entry.questions = None
+    await session.flush()
+    # UPDATE 后 updated_at 不回填，按规矩重新查一次再返回
+    refreshed = (await session.execute(
+        select(SopTrainingEntry).where(SopTrainingEntry.id == entry_id)
+    )).scalar_one()
+    record_map = await _records_by_ids(session, [refreshed.record_id] if refreshed.record_id else [])
+    return _entry_dict(refreshed, record_map)
 
 
 async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID) -> None:
@@ -1055,7 +1092,11 @@ async def write_ledgers_for_entry(
     score_by_name: dict[str, int] = {}
     if new_trainees and _effective_assessment(rec.assessment_method, rec.method) == "问答":
         names = [str(p.get("name") or "").strip() for p in trainees]
-        questions = await _lookup_exam_questions(session, _record_file_nos(rec))
+        questions = _entry_questions(e, await _lookup_exam_questions(session, _record_file_nos(rec)))
+        if questions and _effective_assessment(rec.assessment_method, rec.method) == "问答":
+            missing = unscored_questions(questions)
+            if missing:
+                raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在该条目的生成材料弹窗里选题赋分")
         # 出过记录表（单独或并进合并的一套材料）就沿用纸面上的分；没出过现定稿。
         # 定稿之后改过满分名单的（纸面满分的人与现在的设置对不上）也重新定稿，台账跟新设置走。
         # 先锁住条目行、按库里的现值判：并发口径见 qa_auto_scores.lock_score_row
@@ -1193,8 +1234,20 @@ def _evaluation_stats_kwargs(
     }
 
 
+def _entry_questions(
+    entry: SopTrainingEntry, fallback: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """条目的考核题目（12-17 选题赋分）：自己选过的（含明确清空）用自己的，否则按编号自动带出。"""
+    if entry.questions is None:
+        return fallback
+    return list(entry.questions)
+
+
 async def _lookup_exam_questions(session: AsyncSession, file_nos: list[str]) -> list[dict[str, Any]]:
-    """按 SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer, score}]。
+    """按 SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer}]。
+
+    分值不再属于题库（12-17 口径）：SOP 二级表没有选题赋分界面，题目不带分值，
+    问答实操记录表按无分处理（自动成绩留空手写）。
 
     按编号、再按入库顺序稳定排序：IN 查询不保证返回顺序，而定稿成绩的指纹和纸面题号都认
     这个顺序——两次查询顺序不同会被当成「题目变了」重新定稿，同一场培训的分数就换了。
@@ -1214,7 +1267,7 @@ async def _lookup_exam_questions(session: AsyncSession, file_nos: list[str]) -> 
         )
     ).scalars().all()
     return [
-        {"file_no": q.file_no or "", "question": q.question, "answer": q.answer, "score": q.score or 0}
+        {"file_no": q.file_no or "", "question": q.question, "answer": q.answer, "score": 0}
         for q in rows
     ]
 
@@ -1426,6 +1479,8 @@ async def generate_record_materials(
                     full_score_names=record.full_score_names,
                 )
                 record.score_rows = score_rows
+                # 12-17 总表没有选题赋分界面：题目无分值时不出自动成绩，纸面留受训人行手写
+                missing_scores = bool(unscored_questions(questions))
                 zf.writestr(
                     "问答实操记录表.docx",
                     generate_qa_record(
@@ -1434,7 +1489,7 @@ async def generate_record_materials(
                         training_department=initiator,
                         questions=questions, trainee_names=names,
                         scores=(score_rows or {}).get("rows") or None,
-                        auto_fill_scores=not score_rows,
+                        auto_fill_scores=not score_rows and not missing_scores,
                         trainer_name=lead_trainer or "",
                         trainee_group=trainee_group,
                         template_bytes=tpl_qa,
@@ -1740,9 +1795,13 @@ async def batch_generate_materials(
             ), template_bytes=tpl_signin)
             zf.writestr("培训通知.docx", notif_buf.getvalue())
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
-            # 考核记录按考核方式：问答→问答实操记录表（按 SOP 编号匹配题库；得分情况随机生成并定稿
-            # 存在每条选中条目上，重导/写台账同一份）；笔试→试卷（有题才含）
-            questions = await _lookup_exam_questions(session, file_nos)
+            # 考核记录按考核方式：问答→问答实操记录表（条目自己选的题优先，否则按 SOP 编号匹配题库；
+            # 得分情况随机生成并定稿存在每条选中条目上，重导/写台账同一份）；笔试→试卷（有题才含）
+            questions = _entry_questions(e, await _lookup_exam_questions(session, file_nos))
+            if assessment == "问答" and questions:
+                missing = unscored_questions(questions)
+                if missing:
+                    raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在该条目的生成材料弹窗里选题赋分")
             if assessment == "问答":
                 from app.modules.hr.service.qa_record_generator import (
                     generate_qa_record,

@@ -542,7 +542,6 @@ class QuestionBank(BaseModel):
     file_no: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="SOP/文件编号")
     question: Mapped[str] = mapped_column(Text, nullable=False, comment="题目")
     answer: Mapped[str | None] = mapped_column(Text, nullable=True, comment="参考答案")
-    score: Mapped[int | None] = mapped_column(Integer, nullable=True, default=10, comment="分值")
     source: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="来源：手工录入 / docx_import")
     subject: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="关联主题（检索用）")
     plan_item_id: Mapped[str | None] = mapped_column(
@@ -719,6 +718,11 @@ class SopTrainingEntry(BaseModel):
         JSON, nullable=True,
         comment="该条目问答记录表的满分名单 [姓名]（12-16 用户「满分设置」）：恒满分、算进优秀人数、"
                 "不参与随机；改了之后下一次出记录表/写台账重新定稿",
+    )
+    questions: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该条目自己选的考核题目快照 [{type,question,answer,score,source}]（12-17 选题赋分）："
+                "null=按登记记录的文件编号从题库自动带出；空列表=明确清空（不出考核材料）",
     )
 
 

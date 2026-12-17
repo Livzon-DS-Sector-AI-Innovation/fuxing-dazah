@@ -1,3 +1,5 @@
+import type { AssessmentQuestion } from './assessmentQuestions'
+
 export interface Employee {
   id: string
   employee_number: string
@@ -636,6 +638,8 @@ export interface SopTrainingEntry {
   generated_at: string | null
   /** 最近一次写入培训台账的时间（null=还没写过） */
   ledgers_written_at: string | null
+  /** 自己选的考核题目与分值（12-17 选题赋分）：null=按登记记录编号自动带出；[]=明确清空 */
+  questions: AssessmentQuestion[] | null
   /** 「满分设置」：这条的问答实操记录表上恒满分、算进优秀人数、不参与随机的人 */
   full_score_names?: string[]
   created_at: string

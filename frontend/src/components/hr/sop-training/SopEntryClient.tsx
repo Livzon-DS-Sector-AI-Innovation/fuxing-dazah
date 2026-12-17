@@ -28,6 +28,7 @@ import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { ClassificationChip } from '@/components/hr/training-roster/classificationChip'
 import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopEntrySessionsModal from './SopEntrySessionsModal'
+import SopEntryAssessmentSection from './SopEntryAssessmentSection'
 import SopMaterialsModal from './SopMaterialsModal'
 import { randomStats } from '@/lib/hr'
 import { FileCell, MethodTimeCell, SoftTag, entryStatusTagMeta, splitSopEntryClassifications } from './cells'
@@ -88,6 +89,10 @@ export default function SopEntryClient() {
   const [generatingIds, setGeneratingIds] = useState<string[] | null>(null)
   // 本次生成弹窗对应的条目 ids：行上单条生成与勾选批量生成都走它
   const [materialIds, setMaterialIds] = useState<string[]>([])
+  // 单条目勾选生成材料时，弹窗里的选题赋分区用它（多条目合并生成时不显示题目区）
+  const materialEntry = materialIds.length === 1
+    ? (entries.find((e) => e.id === materialIds[0]) ?? null)
+    : null
   // 生成材料弹窗：先拉统计基数（应到/病产假）再让用户填或随机生成合格统计
   const [materialsOpen, setMaterialsOpen] = useState(false)
   const [materialsBase, setMaterialsBase] = useState<SopMaterialsPreview | null>(null)
@@ -644,19 +649,32 @@ export default function SopEntryClient() {
         loading={generating}
         // 考核方式是问答才出问答实操记录表：弹窗顶部放「满分设置」，从这套材料的受训人员（勾选条目的人员并集）里选人
         header={materialIds.length > 0 && materialsBase?.assessment_method === '问答' ? (
-          <FullScoreSetting
-            canEdit={canManage}
-            candidates={materialsBase.trainees ?? []}
-            value={materialsBase.full_score_names ?? []}
-            onSave={async (names) => {
-              // 勾选的每一条都存：选的人按姓名落到各自所在的条目上，弹窗里回显各条目名单的并集
-              const applied = await setSopEntriesFullScores(materialIds, names)
-              setMaterialsBase({
-                ...materialsBase,
-                full_score_names: [...new Set(Object.values(applied).flat())],
-              })
-            }}
-          />
+          <div>
+            {/* 12-17 选题赋分：单条目生成时在弹窗里选题并给每道题赋分（多条目合并生成时题目区不显示，
+                各条目在单独生成时各自赋分） */}
+            {materialIds.length === 1 && (
+              <SopEntryAssessmentSection
+                entry={materialEntry!}
+                assessmentMethod={materialsBase.assessment_method}
+                onEntryChange={(updated) => {
+                  setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
+                }}
+              />
+            )}
+            <FullScoreSetting
+              canEdit={canManage}
+              candidates={materialsBase.trainees ?? []}
+              value={materialsBase.full_score_names ?? []}
+              onSave={async (names) => {
+                // 勾选的每一条都存：选的人按姓名落到各自所在的条目上，弹窗里回显各条目名单的并集
+                const applied = await setSopEntriesFullScores(materialIds, names)
+                setMaterialsBase({
+                  ...materialsBase,
+                  full_score_names: [...new Set(Object.values(applied).flat())],
+                })
+              }}
+            />
+          </div>
         ) : undefined}
         width={materialsBase?.assessment_method === '问答' ? 600 : undefined}
       />

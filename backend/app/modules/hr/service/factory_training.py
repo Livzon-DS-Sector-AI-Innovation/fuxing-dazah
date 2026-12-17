@@ -1902,7 +1902,6 @@ async def get_batch_question_pool(session: AsyncSession, batch_id: str) -> dict[
         bank_question = normalize_question({
             "question": row.question,
             "answer": row.answer or "",
-            "score": row.score,
             "source": row.source or "题库",
             "file_no": row.file_no,
         })

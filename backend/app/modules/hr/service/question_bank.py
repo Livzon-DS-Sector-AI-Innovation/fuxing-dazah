@@ -29,8 +29,9 @@ from app.modules.hr.service.annual_training_plans import (
 )
 from app.modules.hr.service.qa_docx_importer import parse_qbank_docx
 
-# 库里 hr.question_bank 的真实约束和 ORM 模型有出入（12-16 实测）：answer / score / source 是 NOT NULL，
+# 库里 hr.question_bank 的真实约束和 ORM 模型有出入（12-16 实测）：answer / source 是 NOT NULL，
 # file_no 是 varchar(64)（模型写的是可空 / 128）。写入按库的约束来，别照模型。
+# score 列已随 0649ee423da7 删除：分值在选题时赋，不属于题库。
 _FILE_NO_MAX = 64
 
 
@@ -99,15 +100,13 @@ async def add_question_bank_items(
         await session.execute(
             text(
                 "INSERT INTO hr.question_bank "
-                "(id, file_no, question, answer, score, subject, plan_item_id, source) "
-                "VALUES (gen_random_uuid(), :fn, :q, :a, :s, :subj, :pid, :src)"
+                "(id, file_no, question, answer, subject, plan_item_id, source) "
+                "VALUES (gen_random_uuid(), :fn, :q, :a, :subj, :pid, :src)"
             ),
             {
                 "fn": _clean_file_no(q.get("file_no")),
                 "q": q["question"],
-                # 库里 answer / score 是 NOT NULL：没填的存空串 / 默认 10，不能存 NULL（会 500）
                 "a": str(q.get("answer") or ""),
-                "s": q.get("score") if q.get("score") is not None else 10,
                 "subj": linked_subject or (str(q.get("subject") or "").strip()[:256] or None),
                 "pid": str(plan_item.id) if plan_item else None,
                 "src": payload.source,
@@ -125,15 +124,14 @@ def _bank_row(row: Any) -> dict[str, Any]:
         "file_no": row[1],
         "question": row[2],
         "answer": row[3],
-        "score": row[4],
-        "source": row[5],
-        "usage_count": row[6],
-        "subject": row[7],
-        "plan_item_id": row[8],
+        "source": row[4],
+        "usage_count": row[5],
+        "subject": row[6],
+        "plan_item_id": row[7],
     }
 
 
-_SEARCH_COLUMNS = "id, file_no, question, answer, score, source, usage_count, subject, plan_item_id"
+_SEARCH_COLUMNS = "id, file_no, question, answer, source, usage_count, subject, plan_item_id"
 
 
 async def qbank_search(
@@ -210,7 +208,7 @@ async def qbank_linked(session: AsyncSession, plan_item_id: str | None, subject:
     """
     rows = await linked_bank_rows(session, plan_item_id, subject)
     questions = [_bank_row((
-        row.id, row.file_no, row.question, row.answer, row.score, row.source,
+        row.id, row.file_no, row.question, row.answer, row.source,
         row.usage_count, row.subject, row.plan_item_id,
     )) for row in rows]
     banks: dict[tuple[str | None, str | None], int] = {}
@@ -323,14 +321,13 @@ async def qbank_import_docx(
         await session.execute(
             text(
                 "INSERT INTO hr.question_bank "
-                "(id, file_no, question, answer, score, subject, plan_item_id, source) "
-                "VALUES (gen_random_uuid(), :fn, :q, :a, :s, :subj, :pid, :src)"
+                "(id, file_no, question, answer, subject, plan_item_id, source) "
+                "VALUES (gen_random_uuid(), :fn, :q, :a, :subj, :pid, :src)"
             ),
             {
                 "fn": row_file_no,
                 "q": q["question"],
                 "a": q["answer"] or "",
-                "s": q["score"],
                 "subj": bank_subject,
                 "pid": linked_id,
                 "src": "docx_import",

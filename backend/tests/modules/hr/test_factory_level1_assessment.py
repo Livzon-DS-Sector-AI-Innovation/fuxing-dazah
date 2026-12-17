@@ -388,6 +388,7 @@ class TestPureHelpers:
         试卷上和别的选择题排得一样，参考答案能连选项内容写；问答实操记录表上仍然并回题干。"""
         question = normalize_question({
             "question": "洁净区压差应保持（  ）\nA. 正压\nB. 负压\nC. 常压\nD. 无所谓", "answer": "C", "file_no": "题库-1",
+            "score": 10,  # 12-17 选题赋分：分值在选题时赋，纯函数测试按已赋分口径
         })
         assert question is not None
         assert question["type"] == "choice"

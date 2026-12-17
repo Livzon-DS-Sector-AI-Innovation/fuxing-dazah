@@ -21,6 +21,7 @@ import {
   SopMaterialsPreview,
   ClassificationMember,
   EmployeeClassification,
+  type AssessmentQuestion,
 } from '@/types/hr'
 import type { TrainingTemplateDef, TrainingTemplateVersion } from '@/types/hr/trainingTemplates'
 import { sortTrainingDepartments } from '@/lib/hr'
@@ -639,6 +640,21 @@ export async function syncSopEntrySessions(
       : undefined,
     error: result.ok ? undefined : result.error,
   } as WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number }>
+}
+
+/** 条目考核题目（12-17 选题赋分）：null=恢复按登记记录编号自动带出；列表=存这套（空=明确清空） */
+export async function setSopEntryQuestions(
+  entryId: string,
+  questions: AssessmentQuestion[] | null,
+): Promise<WriteResult<SopTrainingEntry>> {
+  const result = await writeOp('保存考核题目失败', () =>
+    fetchHrApi<{ code: number; message: string; data: SopTrainingEntry }>(
+      `/hr/sop-training-entries/${encodeURIComponent(entryId)}/questions`,
+      { method: 'PUT', body: JSON.stringify({ questions }), errorMessage: '保存考核题目失败' },
+    ),
+  )
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return result
 }
 
 /** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */

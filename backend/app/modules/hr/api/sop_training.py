@@ -177,6 +177,22 @@ async def sync_sop_entry_sessions(
     return success_response(data=data, message="分场次安排已保存")
 
 
+@router.put("/sop-training-entries/{entry_id}/questions", summary="条目考核题目（12-17 选题赋分）：null=按编号自动带出，列表=存这套")
+async def set_sop_entry_questions(
+    entry_id: UUID,
+    payload: dict[str, Any],
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """二级表条目的考核题目与分值按条目存：在生成材料弹窗的选题里赋分后保存。
+    之后生成材料/写台账用这套题与分值（重新定稿按新题目与分值）。"""
+    questions = payload.get("questions")
+    if questions is not None and not isinstance(questions, list):
+        raise HTTPException(400, "questions 需为题目列表或 null")
+    data = await svc.set_sop_entry_questions(session, hr_scope, entry_id, questions)
+    return success_response(data=data, message="考核题目已保存")
+
+
 @router.delete("/sop-training-entries/{entry_id}", summary="删除场次（仅待生成且未写台账）")
 async def delete_sop_entry(
     entry_id: UUID,

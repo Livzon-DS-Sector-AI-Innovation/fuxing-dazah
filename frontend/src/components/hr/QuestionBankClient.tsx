@@ -60,7 +60,7 @@ export default function QuestionBankClient() {
 
   const [addOpen, setAddOpen] = useState(false)
   const [adding, setAdding] = useState(false)
-  const [addForm] = Form.useForm<{ topic: QuestionBankTopicValue; file_no?: string; question: string; answer?: string; score?: number }>()
+  const [addForm] = Form.useForm<{ topic: QuestionBankTopicValue; file_no?: string; question: string; answer?: string }>()
 
   // 请求序号：连续检索时旧关键词的慢响应晚归要丢弃，别盖到新结果上
   const loadSeqRef = useRef(0)
@@ -99,7 +99,7 @@ export default function QuestionBankClient() {
   }
 
   const handleAdd = async () => {
-    let values: { topic: QuestionBankTopicValue; file_no?: string; question: string; answer?: string; score?: number }
+    let values: { topic: QuestionBankTopicValue; file_no?: string; question: string; answer?: string }
     try {
       values = await addForm.validateFields()
     } catch {
@@ -112,7 +112,6 @@ export default function QuestionBankClient() {
       const res = await addQuestionBankItems([{
         question: values.question,
         answer: values.answer,
-        score: values.score,
         file_no: (values.file_no || '').trim() || undefined,
         subject: topic.subject.trim(),
       }], '手工录入', topic.plan_item_id)
@@ -175,7 +174,6 @@ export default function QuestionBankClient() {
                 : <span className="text-[var(--color-stone)]">—</span> },
             { title: '考题', dataIndex: 'question', ellipsis: true },
             { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
-            { title: '分', dataIndex: 'score', width: 50, align: 'center' as const },
             { title: '来源', dataIndex: 'source', width: 84,
               render: (v: string) => <Tag color={v === 'AI生成' ? 'purple' : v === '历史导入' ? 'orange' : 'blue'}>{v}</Tag> },
             { title: '使用次数', dataIndex: 'usage_count', width: 80, align: 'center' as const },
@@ -219,7 +217,7 @@ export default function QuestionBankClient() {
       )}
 
       <Modal title="手工添加题目" open={addOpen} onCancel={() => setAddOpen(false)} onOk={handleAdd} confirmLoading={adding} width={560}>
-        <Form form={addForm} layout="vertical" initialValues={{ score: 10 }}>
+        <Form form={addForm} layout="vertical">
           <Form.Item name="topic" label="主题" required rules={[topicRequired]}
             extra="从厂级培训计划 / 年度培训计划的培训内容里选，选中后这道题就关联那条计划；计划里没有的直接输入">
             <QuestionBankTopicSelect />
@@ -233,9 +231,6 @@ export default function QuestionBankClient() {
           </Form.Item>
           <Form.Item name="answer" label="答案">
             <Input.TextArea rows={3} />
-          </Form.Item>
-          <Form.Item name="score" label="分值">
-            <InputNumber min={0} style={{ width: '100%' }} />
           </Form.Item>
         </Form>
       </Modal>

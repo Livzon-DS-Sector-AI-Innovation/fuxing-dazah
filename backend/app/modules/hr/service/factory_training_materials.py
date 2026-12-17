@@ -30,6 +30,7 @@ import random
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -44,6 +45,7 @@ from app.modules.hr.service.assessment_questions import (
     normalize_questions,
     to_record_rows,
     total_score,
+    unscored_questions,
 )
 from app.modules.hr.service.evaluation_document_generator import (
     TrainingEvaluationInput,
@@ -336,6 +338,10 @@ async def build_level2_documents(
     # 先锁住场次行、按库里的现值判：两人同时首次导出，后到的等先到的提交后沿用同一份
     score_rows = None
     if assessment_method == "问答":
+        # 选题赋分闸门（12-17）：没赋分的题直接 422，不再默认 10 分
+        missing = unscored_questions(record_questions(record, batch))
+        if missing:
+            raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在选题弹窗给每道题赋分")
         stored = await lock_score_row(
             session, FactoryTrainingDeptRecord.id == record.id, FactoryTrainingDeptRecord.score_rows,
         )
@@ -554,6 +560,10 @@ async def build_level1_assessment_documents(
     """
     score_rows = None
     if assessment_method == "问答":
+        # 选题赋分闸门（12-17）：没赋分的题直接 422，不再默认 10 分
+        missing = unscored_questions(batch_questions(batch))
+        if missing:
+            raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在选题弹窗给每道题赋分")
         # 定稿成绩存批次上：题目/名单/满分设置没变就一直沿用（重导不变），变了重新定稿；
         # 没题目时 ensure_stored_score_rows 返回 None，纸面留空手写。
         # 先锁住批次行、按库里的现值判：两人同时首次导出，后到的等先到的提交后沿用同一份

@@ -144,7 +144,7 @@ class TestRecordMaterialsComposition:
         file_no = f"SOP-EXAM-{_rand()}"
         db_session.add(QuestionBank(
             file_no=file_no, question=f"{file_no} 的适用范围是什么？", answer="见文件第 1 章",
-            score=10, source="手工录入",
+            source="手工录入",
         ))
         await db_session.flush()
         rec = await _insert_record(db_session, method="T", assessment="笔试", file_no=file_no)

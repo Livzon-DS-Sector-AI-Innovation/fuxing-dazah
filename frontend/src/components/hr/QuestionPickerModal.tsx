@@ -43,7 +43,7 @@ import type {
 
 /** 已选题目的一行：统一形态的题目 + 表格用的本行 key */
 /** 表格行：题目本身 + 行 key。subject 只在弹窗里标出「是哪份题库里的题」，不随题目存到批次上 */
-type Row = AssessmentQuestion & { key: string; subject?: string | null }
+type Row = Omit<AssessmentQuestion, 'score'> & { score?: number; key: string; subject?: string | null }
 
 type Source = 'linked' | 'bank' | 'upload' | 'ai'
 
@@ -67,7 +67,7 @@ const OPTION_LINE = /^[A-H]\s*[.．、:：]\s*\S/
 
 let rowSeq = 0
 const newRow = (
-  question: Omit<AssessmentQuestion, 'type'> & { type?: AssessmentQuestionType; subject?: string | null },
+  question: Omit<AssessmentQuestion, 'type' | 'score'> & { type?: AssessmentQuestionType; subject?: string | null; score?: number },
 ): Row => {
   rowSeq += 1
   const { subject, ...rest } = question
@@ -98,7 +98,7 @@ function inferType(question: string, answer: string): AssessmentQuestionType {
 /** 去掉表格用的行 key，只留题目本身 */
 const toRow = (row: Row): AssessmentQuestion => {
   const question: AssessmentQuestion = {
-    type: row.type, question: row.question, answer: row.answer, score: row.score, source: row.source,
+    type: row.type, question: row.question, answer: row.answer, score: row.score ?? 0, source: row.source,
   }
   if (row.options && row.options.length > 0) question.options = row.options
   const fileNo = row.file_no?.trim()
@@ -128,20 +128,23 @@ interface QuestionPickerModalProps {
    * 不显示题库检索、上传、AI 生成和手工录入，其他题库的题目不出现。
    */
   scopedPool?: AssessmentQuestion[]
+  /** 「从题库选择」默认按这个 SOP 编号检索（SOP 二级表条目只从登记记录的编号下选题） */
+  initialBankFileNo?: string
   /** 确认选题：拿到最终的题目（题干为空的行已剔除） */
   onConfirm: (questions: AssessmentQuestion[]) => Promise<void> | void
   onClose: () => void
 }
 
 export default function QuestionPickerModal({
-  open, subject, planItemId, assessmentMethod, initialQuestions, presetQuestions, scopedPool, onConfirm, onClose,
+  open, subject, planItemId, assessmentMethod, initialQuestions, presetQuestions, scopedPool,
+  initialBankFileNo, onConfirm, onClose,
 }: QuestionPickerModalProps) {
   const { message } = App.useApp()
 
   // 二级转训的受限定模式：勾选池里的题就是选题，没有其他来源
   const scoped = scopedPool !== undefined
   // 题目对号：按题干 + 选项内容（池里的题和已存的题都是同一来源规整出来的，能对上）
-  const poolKeyOf = (q: AssessmentQuestion) =>
+  const poolKeyOf = (q: Pick<AssessmentQuestion, 'question' | 'options'>) =>
     `${q.question}|${(q.options || []).map((o) => `${o.label}.${o.text}`).join(',')}`
   const poolRows: Row[] = (scopedPool || []).map((q, i) => ({
     ...q,
@@ -191,7 +194,7 @@ export default function QuestionPickerModal({
   const [bankTotal, setBankTotal] = useState(0)
   const [bankPage, setBankPage] = useState(1)
   const [bankLoading, setBankLoading] = useState(false)
-  const [bankFileNo, setBankFileNo] = useState('')
+  const [bankFileNo, setBankFileNo] = useState(initialBankFileNo ?? '')
   const [bankKeyword, setBankKeyword] = useState(subject)
   const [bankPickedIds, setBankPickedIds] = useState<Key[]>([])
   // 翻页后前面页的题目不在当前页数据里，选题要靠这份累积的缓存
@@ -229,7 +232,7 @@ export default function QuestionPickerModal({
   // 打开即按培训主题检索题库（默认来源是「从题库选择」）
   useEffect(() => {
     let cancelled = false
-    fetchQuestionBank({ keyword: subject, page: 1, page_size: BANK_PAGE_SIZE })
+    fetchQuestionBank({ file_no: initialBankFileNo || undefined, keyword: subject, page: 1, page_size: BANK_PAGE_SIZE })
       .then((res) => {
         if (cancelled) return
         const items = res.data || []
@@ -285,7 +288,7 @@ export default function QuestionPickerModal({
       .map((id) => bankCacheRef.current.get(String(id)))
       .filter((item): item is QuestionBankItem => !!item)
       .map((item) => newRow({
-        question: item.question, answer: item.answer || '', score: item.score || 10,
+        question: item.question, answer: item.answer || '', score: item.score,
         source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
@@ -303,7 +306,7 @@ export default function QuestionPickerModal({
     const picked = (linked?.questions ?? [])
       .filter((item) => wanted.includes(item.id))
       .map((item) => newRow({
-        question: item.question, answer: item.answer || '', score: item.score || 10,
+        question: item.question, answer: item.answer || '', score: item.score,
         source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
@@ -328,7 +331,7 @@ export default function QuestionPickerModal({
       const res = await parseQuestionFile(fd)
       const parsed = res.data?.questions || []
       const added = appendRows(parsed.map((q) => newRow({
-        question: q.question || '', answer: q.answer || '', score: q.score || 10, source: '上传',
+        question: q.question || '', answer: q.answer || '', score: q.score, source: '上传',
       })))
       message.success(
         added < parsed.length
@@ -361,7 +364,7 @@ export default function QuestionPickerModal({
         const res = await generateQaQuestions(fd)
         const generated = res.data?.questions || []
         const added = appendRows(generated.map((q) => newRow({
-          type: 'qa', question: q.question || '', answer: q.answer || '', score: q.score || 10, source: 'AI生成',
+          type: 'qa', question: q.question || '', answer: q.answer || '', score: q.score, source: 'AI生成',
           file_no: fileNo || undefined,
         })))
         message.success(
@@ -384,7 +387,7 @@ export default function QuestionPickerModal({
           ['fill_blank', data.fill_blank_questions || []],
         ]
         const generated = groups.flatMap(([type, list]) => list.map((q) => newRow({
-          type, question: q.question || '', answer: q.answer || '', score: q.score || 10,
+          type, question: q.question || '', answer: q.answer || '', ...(q.score ? { score: q.score } : {}),
           options: q.options, source: 'AI生成', file_no: fileNo || undefined,
         })))
         const added = appendRows(generated)
@@ -431,6 +434,11 @@ export default function QuestionPickerModal({
     if (scoped) {
       // 受限定模式：勾选的池内题就是这场二级转训要考的题（全部取消=清空，回到用批次那套的口径由调用方定）
       const picked = poolRows.filter((row) => poolChecked.includes(row.key)).map(toRow)
+      const poolUnscored = picked.filter((row) => !(row.score && row.score > 0))
+      if (poolUnscored.length > 0) {
+        message.error(`有 ${poolUnscored.length} 道题还没有分值：请先在「生成一级材料」弹窗的选题里给题目赋分`)
+        return
+      }
       setSaving(true)
       try {
         await onConfirm(picked)
@@ -445,6 +453,12 @@ export default function QuestionPickerModal({
     const valid = rows.filter((row) => row.question.trim())
     if (valid.length === 0) {
       message.warning('请先选题：从题库选、上传题目、AI 生成或手工录入')
+      return
+    }
+    // 分值只在选题时赋（12-17 用户口径）：没赋分的题拦下，不再默认 10 分
+    const unscored = valid.filter((row) => !(row.score && row.score > 0))
+    if (unscored.length > 0) {
+      message.error(`还有 ${unscored.length} 道题没有分值：请在「分值」列给每道题赋分后再确认`)
       return
     }
     const bankable = valid.filter((row) => row.source !== '题库')
@@ -599,7 +613,7 @@ export default function QuestionPickerModal({
     {
       title: '分值', dataIndex: 'score', width: 76,
       render: (_v, row) => (
-        <InputNumber min={1} max={100} value={row.score} onChange={(v) => updateRow(row.key, { score: v ?? 10 })} />
+        <InputNumber min={1} max={100} value={row.score} onChange={(v) => updateRow(row.key, { score: v ?? undefined })} />
       ),
     },
     {
@@ -879,7 +893,7 @@ export default function QuestionPickerModal({
             <Button
               icon={<PlusOutlined />}
               // 空行直接加（appendRows 会跳过题干为空的行，那是给解析/生成结果去空用的）
-              onClick={() => setRows((prev) => [...prev, newRow({ question: '', answer: '', score: 10, source: '手工录入', type: 'qa' })])}
+              onClick={() => setRows((prev) => [...prev, newRow({ question: '', answer: '', source: '手工录入', type: 'qa' })])}
             >
               手工录入
             </Button>

@@ -513,19 +513,16 @@ async def save_questions_to_bank(
         )).first()
         if dup:
             continue
-        raw_score = q.get("score")
-        score = int(raw_score) if isinstance(raw_score, (int, float)) and raw_score > 0 else 10
         await session.execute(
             text(
                 "INSERT INTO hr.question_bank "
-                "(id, file_no, question, answer, score, source, subject, plan_item_id) "
-                "VALUES (gen_random_uuid(), :fn, :q, :a, :s, :src, :sub, :pid)"
+                "(id, file_no, question, answer, source, subject, plan_item_id) "
+                "VALUES (gen_random_uuid(), :fn, :q, :a, :src, :sub, :pid)"
             ),
             {
                 "fn": number,
                 "q": question,
                 "a": str(q.get("answer") or ""),
-                "s": score,
                 "src": source,
                 "sub": subject or None,
                 "pid": linked_id,

@@ -36,6 +36,7 @@ from tests.modules.hr.test_sop_training import (
     TestSopQaScoreFinalization,
     _ledger_scores,
     _paper_scores,
+    _set_entry_questions,
 )
 
 _FACTORY = "/api/v1/hr/factory-training/batches"
@@ -199,6 +200,7 @@ class TestSopLedgerUsesTheSameRosterAsPaper:
         entry = SopTrainingEntry(record_id=str(rec.id), department=dept, personnel=json.dumps(people))
         db_session.add(entry)
         await db_session.flush()
+        await _set_entry_questions(client, str(entry.id), count=5, stem="定稿考点")
 
         paper = await client.post(f"{_ENTRIES}/batch-materials", json={"ids": [str(entry.id)]})
         assert paper.status_code == 200, paper.text
@@ -235,6 +237,8 @@ class TestSopLedgerUsesTheSameRosterAsPaper:
         rec_b = await helper._qa_record(db_session, departments=["乙部"])
         entry_a, people_a = await helper._entry(db_session, rec_a, "甲部", names_a)
         entry_b, people_b = await helper._entry(db_session, rec_b, "乙部", names_b)
+        await _set_entry_questions(client, str(entry_a.id), count=5, stem="定稿考点")
+        await _set_entry_questions(client, str(entry_b.id), count=5, stem="定稿考点")
         assert rec_a.file_no != rec_b.file_no
 
         merged = await client.post(
@@ -258,6 +262,7 @@ class TestSopLedgerUsesTheSameRosterAsPaper:
         helper = TestSopQaScoreFinalization()
         rec = await helper._qa_record(db_session, departments=["复核部"])
         entry, people = await helper._entry(db_session, rec, "复核部", names)
+        await _set_entry_questions(client, str(entry.id), count=5, stem="定稿考点")
         assert await _ledger_scores(db_session, client, entry, people)
         block_before = copy.deepcopy(entry.score_rows)
 

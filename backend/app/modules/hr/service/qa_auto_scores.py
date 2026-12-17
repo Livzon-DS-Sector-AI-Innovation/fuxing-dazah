@@ -33,7 +33,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 # 每题没写分值时的缺省分（与通知页前端 q.score || 10 同口径）
-DEFAULT_SCORE = 10
 
 
 def _unique_names(values: Iterable[Any] | None) -> list[str]:
@@ -141,7 +140,7 @@ def build_auto_score_rows(
     seed 供测试固定随机结果；缺省用系统随机。
     """
     q_scores = [
-        int(q.get("score") or DEFAULT_SCORE) if isinstance(q, dict) else DEFAULT_SCORE
+        int(q.get("score") or 0) if isinstance(q, dict) else 0
         for q in questions or []
     ]
     full = sum(q_scores)
@@ -217,7 +216,7 @@ def _score_sig(
         "questions": [
             [
                 str(q.get("question") or "") if isinstance(q, dict) else "",
-                int(q.get("score") or DEFAULT_SCORE) if isinstance(q, dict) else DEFAULT_SCORE,
+                int(q.get("score") or 0) if isinstance(q, dict) else 0,
             ]
             for q in questions or []
         ],

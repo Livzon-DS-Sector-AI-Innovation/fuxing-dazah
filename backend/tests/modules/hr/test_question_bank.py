@@ -28,7 +28,7 @@ async def test_add_search_and_soft_delete(client: AsyncClient) -> None:
     question = f"{keyword}型设备的清洁规程是什么？"
     res = await client.post(_BASE, json={
         "items": [
-            {"file_no": file_no, "question": question, "answer": "按SOP执行清洁", "score": 10},
+            {"file_no": file_no, "question": question, "answer": "按SOP执行清洁"},
             # 无题目的行被跳过
             {"file_no": file_no, "answer": "没有题目"},
         ],
@@ -67,12 +67,12 @@ async def test_manual_add_stores_topic_and_plan_link(
     question_free = f"没关联计划的手工题{_rand()}"
 
     res = await client.post(_BASE, json={
-        "items": [{"question": question_linked, "answer": "答", "score": 10, "subject": "随手填的主题"}],
+        "items": [{"question": question_linked, "answer": "答", "subject": "随手填的主题"}],
         "plan_item_id": str(item.id),
     })
     assert res.status_code == 200, res.text
     res = await client.post(_BASE, json={
-        "items": [{"question": question_free, "answer": "答", "score": 10, "subject": "手输的主题"}],
+        "items": [{"question": question_free, "answer": "答", "subject": "手输的主题"}],
     })
     assert res.status_code == 200, res.text
 
@@ -96,19 +96,20 @@ async def test_manual_add_stores_topic_and_plan_link(
 async def test_missing_answer_and_long_number_follow_real_table_constraints(client: AsyncClient) -> None:
     """不填答案的手工题、没写答案要点的导入题都能入库；超长编号截到 64 位。
 
-    库里 hr.question_bank 的 answer / score 是 NOT NULL、file_no 是 varchar(64)（与 ORM 模型有出入）：
+    库里 hr.question_bank 的 answer 是 NOT NULL、file_no 是 varchar(64)（与 ORM 模型有出入）：
     直接存 NULL / 超长值会 500（12-16 走查时手工添加不填答案就报了）。
+    score 列已随 0649ee423da7 删除：分值在选题时赋，题库不带分值。
     """
     question = f"不填答案的手工题{_rand()}"
     long_no = _rand("SOP") * 6  # 远超 64 位
     res = await client.post(_BASE, json={
-        "items": [{"question": question, "file_no": long_no, "score": None}],
+        "items": [{"question": question, "file_no": long_no}],
     })
     assert res.status_code == 200, res.text
     rows = (await client.get(_BASE, params={"keyword": "不填答案的手工题"})).json()["data"]
     assert len(rows) == 1
     assert rows[0]["answer"] == ""
-    assert rows[0]["score"] == 10
+    assert "score" not in rows[0]
     assert rows[0]["file_no"] == long_no[:64]
 
     # 段落式题库里没写答案要点的题：解析出的 answer 是 None，入库存空串
@@ -122,7 +123,7 @@ async def test_missing_answer_and_long_number_follow_real_table_constraints(clie
     assert res.status_code == 201, res.text
     assert res.json()["data"]["imported"] == 1
     rows = (await client.get(_BASE, params={"keyword": "没写答案的导入题"})).json()["data"]
-    assert [(r["answer"], r["score"]) for r in rows] == [("", 10)]
+    assert [r["answer"] for r in rows] == [""]
 
 
 def _build_training_docx(subject: str, file_no: str, question: str) -> bytes:
@@ -245,7 +246,6 @@ async def test_import_docx_paragraph_bank(client: AsyncClient) -> None:
     assert any("【考点】" in r["answer"] for r in rows)
     first = next(r for r in rows if "商业道德" in r["question"])
     assert "《反不正当竞争法》第二条" in first["answer"]
-    assert first["score"] == 10
 
     # 重复导入：file_no 为空也能按题干去重
     res2 = await _import(client, content, f"{subject}.docx", subject=topic)
@@ -463,8 +463,8 @@ async def test_counts_by_file_nos(client: AsyncClient) -> None:
     other = _rand("SOP")
     await client.post(_BASE, json={
         "items": [
-            {"file_no": file_no, "question": f"{file_no} 清洁浓度?", "answer": "0.5%", "score": 10},
-            {"file_no": file_no, "question": f"{file_no} 清洁温度?", "answer": "室温", "score": 10},
+            {"file_no": file_no, "question": f"{file_no} 清洁浓度?", "answer": "0.5%"},
+            {"file_no": file_no, "question": f"{file_no} 清洁温度?", "answer": "室温"},
         ],
     })
     assert (await client.get(_BASE, params={"file_no": file_no})).json()["meta"]["total"] == 2
@@ -532,7 +532,7 @@ async def test_linking_plan_item_outside_visible_scope_is_rejected(
 
     with _as_department_scoped_user(test_user):
         res = await client.post(_BASE, json={
-            "items": [{"question": question, "answer": "答", "score": 10}],
+            "items": [{"question": question, "answer": "答"}],
             "plan_item_id": str(other_item.id),
         })
         assert res.status_code == 403, res.text
@@ -545,7 +545,7 @@ async def test_linking_plan_item_outside_visible_scope_is_rejected(
 
         # 厂级计划对解析得出部门的培训管理员可见：照常关联，主题以计划的培训内容为准
         res = await client.post(_BASE, json={
-            "items": [{"question": f"{question}厂级", "answer": "答", "score": 10}],
+            "items": [{"question": f"{question}厂级", "answer": "答"}],
             "plan_item_id": str(factory_item.id),
         })
         assert res.status_code == 200, res.text
