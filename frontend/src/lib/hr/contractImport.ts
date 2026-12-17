@@ -102,5 +102,6 @@ export function formatSize(size: number): string {
 export function seqLabel(seqNo: number): string {
   if (seqNo <= 1) return '第一次签订'
   if (seqNo === 2) return '第二次续签'
+  if (seqNo === 3) return '第三次续签'
   return `第 ${seqNo} 次续签`
 }

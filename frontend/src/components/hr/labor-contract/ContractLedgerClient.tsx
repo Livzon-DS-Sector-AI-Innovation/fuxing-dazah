@@ -246,7 +246,7 @@ export default function ContractLedgerClient() {
   ]
 
   const narrowed = !!(keyword || department || expiringDays || status)
-  const emptyText = narrowed ? '这个筛选下没有合同。' : '还没有劳动合同档案。存量合同点右上角「导入存量合同」批量导入，单份点「录入合同」。'
+  const emptyText = narrowed ? '这个筛选下没有合同。' : '还没有劳动合同档案。存量合同点右上角「导入合同」批量导入，单份点「录入合同」。'
 
   return (
     <div className="flex flex-col gap-4">
@@ -298,7 +298,7 @@ export default function ContractLedgerClient() {
           <div className={styles.toolbarActions}>
             {isHr && (
               <Button icon={<InboxOutlined />} onClick={() => setImportOpen(true)}>
-                导入存量合同
+                导入合同
               </Button>
             )}
             <Button type="primary" icon={<FileAddOutlined />} onClick={() => setFormOpen(true)}>
@@ -345,6 +345,7 @@ export default function ContractLedgerClient() {
       <ContractDetailDrawer
         contractId={detailId}
         canManage={canManage}
+        allowReceipt
         onClose={() => setDetailId(null)}
         onChanged={refreshAll}
       />
@@ -352,6 +353,7 @@ export default function ContractLedgerClient() {
       <ContractFormModal
         open={formOpen}
         mode="create"
+        canArchive={isHr}
         onClose={() => setFormOpen(false)}
         onSaved={() => { setFormOpen(false); refreshAll() }}
       />

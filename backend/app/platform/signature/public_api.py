@@ -34,6 +34,7 @@ __all__ = [
     "get_signature_png",
     "initiate_signature",
     "list_business_signatures",
+    "register_signature_business",
 ]
 
 
@@ -130,3 +131,11 @@ async def get_signature_png(
     return await service.get_signature_png(
         db, business_type=business_type, business_id=business_id, token=token
     )
+
+
+def register_signature_business(business_type: str, label: str) -> None:
+    """业务模块登记自己的签字业务名称（模块加载时调一次）。
+
+    「我发起的签字」公共列表按这个名称标明是哪个业务发起的，平台不认识各业务。
+    """
+    service.register_business(business_type, label)

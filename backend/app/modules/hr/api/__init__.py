@@ -63,6 +63,9 @@ from app.modules.hr.labor_contract.archive_routes import (
 from app.modules.hr.labor_contract.departure_contract_routes import (
     router as departure_contract_router,
 )
+from app.modules.hr.labor_contract.receipt_routes import (
+    router as labor_contract_receipt_router,
+)
 from app.modules.hr.labor_contract.renewal_routes import (
     router as labor_contract_renewal_router,
 )
@@ -91,6 +94,7 @@ router.include_router(employee_certificate_router)
 router.include_router(labor_contract_renewal_router)
 router.include_router(labor_contract_router)
 router.include_router(labor_contract_archive_router)
+router.include_router(labor_contract_receipt_router)
 router.include_router(departure_contract_router)
 router.include_router(offboarding_router)
 router.include_router(departure_ledger_router)

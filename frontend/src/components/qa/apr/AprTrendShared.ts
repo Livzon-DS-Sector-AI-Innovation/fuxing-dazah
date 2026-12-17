@@ -11,7 +11,7 @@ export interface AprRefLine {
   kind: AprRefLineKind
   side: AprRefLineSide
   value: number
-  /** 画在线端的标签，如「行动上限 30」。 */
+  /** 画在线端右侧的标签，如「行动上限 30」。 */
   name: string
 }
 
@@ -46,9 +46,51 @@ export function buildTrendRefLines(
       const value = limits[key]
       if (value == null) return []
       const { kind, side, label } = REF_LINE_META[key]
-      return [{ kind, side, value, name: `${label} ${value}` }]
+      // 统计推算的限值带浮点噪声（标准 8.3~8.6 的警戒上限是 8.524999999999999），
+      // 按 12 位有效数字收干净；画线仍用原值。
+      return [{ kind, side, value, name: `${label} ${Number(value.toPrecision(12))}` }]
     },
   )
+}
+
+/**
+ * 参考线标签防重叠（像素）。ys 是各标签正对自己线时的中心 y，返回与之一一对应的新中心 y：
+ * 相邻标签至少隔 pitch，且总位移最小——挤在一起的标签以各自贴线位置的中心对称排开；
+ * 自下而上收回越界，最下面的标签不越过 bottom（横轴上方）。
+ */
+export function spreadLabelYs(ys: number[], pitch: number, bottom: number): number[] {
+  const order = ys.map((_, i) => i).sort((a, b) => ys[a] - ys[b])
+  const blocks: { sum: number; members: number[] }[] = []
+  for (const i of order) {
+    blocks.push({ sum: ys[i], members: [i] })
+    // 相邻两块的中心距装不下「两块并排」所需的一半间距时并成一块，并完再看前一块
+    for (let k = blocks.length - 1; k > 0; k--) {
+      const prev = blocks[k - 1]
+      const cur = blocks[k]
+      const need = ((prev.members.length + cur.members.length) / 2) * pitch
+      if (cur.sum / cur.members.length - prev.sum / prev.members.length >= need) break
+      prev.sum += cur.sum
+      prev.members.push(...cur.members)
+      blocks.pop()
+    }
+  }
+  const out = [...ys]
+  for (const { sum, members } of blocks) {
+    members.forEach((i, k) => {
+      out[i] = sum / members.length + (k - (members.length - 1) / 2) * pitch
+    })
+  }
+  for (let k = order.length - 1; k >= 0; k--) {
+    out[order[k]] = Math.min(out[order[k]], k < order.length - 1 ? out[order[k + 1]] - pitch : bottom)
+  }
+  return out
+}
+
+/** 标签宽度估算（像素）：汉字按字号、其余字符按 0.6 字号。只用来给右侧留白定宽。 */
+export function refLabelWidth(text: string, fontSize: number): number {
+  let width = 0
+  for (const ch of text) width += ch.charCodeAt(0) > 0x2e7f ? fontSize : fontSize * 0.6
+  return width
 }
 
 /** 关键工艺参数图上警戒/行动限的来源说明（弹窗元信息用）；其它类别返回 null。 */

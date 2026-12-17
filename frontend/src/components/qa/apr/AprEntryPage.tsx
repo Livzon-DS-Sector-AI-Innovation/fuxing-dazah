@@ -768,7 +768,7 @@ export function AprEntryPage() {
     {
       title: '批号',
       dataIndex: 'batchNo',
-      width: 150,
+      width: 165,
       align: 'center',
       fixed: 'left',
       render: (value: string, row) => {

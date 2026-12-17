@@ -4,10 +4,11 @@ import { useState, useEffect, useRef, useLayoutEffect, useMemo } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { Dropdown, Avatar } from "antd"
-import { LogoutOutlined, UserOutlined, EllipsisOutlined } from "@ant-design/icons"
+import { LogoutOutlined, UserOutlined, EllipsisOutlined, FormOutlined } from "@ant-design/icons"
 import { moduleMenus } from "@/lib/menu-config"
 import { ModuleIcon, BellIcon } from "@/components/icons"
 import { FeedbackEntry } from "@/components/feedback"
+import { MySignaturesDrawer } from "@/components/signature"
 import styles from "./TopNav.module.css"
 import chromeStyles from './LayoutChrome.module.css'
 import { logout, getCurrentUser, getImpersonationStatus } from "@/actions/auth"
@@ -22,7 +23,13 @@ const GAP = 2          // gap-0.5 → 0.125rem ≈ 2px
 const MORE_W = 40      // 更多按钮固定宽度 w-10
 const RESERVE = MORE_W + GAP + 2 // 更多按钮占位 + 间距 + 微调安全余量
 
-const LOGOUT_MENU_ITEMS = [
+// 头像下拉菜单：我发起的签字（跨业务）+ 退出登录
+const USER_MENU_ITEMS = [
+  {
+    key: "my-signatures",
+    label: "我发起的签字",
+    icon: <FormOutlined />,
+  },
   {
     key: "logout",
     label: "退出登录",
@@ -36,6 +43,7 @@ export function TopNav() {
   const router = useRouter()
   const activeModule = pathname.split("/")[1] || "production"
   const [loggingOut, setLoggingOut] = useState(false)
+  const [signaturesOpen, setSignaturesOpen] = useState(false)
   const [user, setUser] = useState<User | null>(null)
   const { hasPermission, isLoaded } = usePermission()
   const { collapsed, toggle: toggleSidebar } = useSidebarStore()
@@ -260,8 +268,9 @@ export function TopNav() {
         </button>
         <Dropdown
           menu={{
-            items: LOGOUT_MENU_ITEMS,
+            items: USER_MENU_ITEMS,
             onClick: (info) => {
+              if (info.key === "my-signatures") setSignaturesOpen(true)
               if (info.key === "logout") handleLogout()
             },
           }}
@@ -282,6 +291,8 @@ export function TopNav() {
           </button>
         </Dropdown>
       </div>
+
+      <MySignaturesDrawer open={signaturesOpen} onClose={() => setSignaturesOpen(false)} />
     </header>
     </>
   )

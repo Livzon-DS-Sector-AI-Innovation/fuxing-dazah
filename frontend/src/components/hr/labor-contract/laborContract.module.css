@@ -461,6 +461,313 @@
   background: var(--color-surface);
 }
 
+/* ===== 合同录入 / 编辑弹窗 =====
+   录入表单左栏填字段，右栏从上到下是合同摘要和（HR 的）归档与签收；
+   摘要跟着表单里将要保存的值走，不只是展示后端的推算结果。 */
+
+.formTitle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.formTitleMain {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.formTitleSub {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.formLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 24px;
+  align-items: start;
+}
+
+.formMain {
+  min-width: 0;
+}
+
+.formGroup {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.formGroup + .formGroup {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.contractForm .formGroupTitle {
+  margin: 0 0 10px;
+  padding: 0;
+  border: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--color-ink);
+}
+
+.contractForm :global(.ant-form-item) {
+  margin-bottom: 16px;
+}
+
+.contractForm :global(.ant-form-item-extra) {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+/* 起止日期并排：两个日期各占一列，中间「至」与输入框垂直居中 */
+.periodRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: 8px;
+}
+
+.contractForm .periodRow :global(.ant-form-item) {
+  margin-bottom: 0;
+}
+
+.periodJoin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  margin-top: 29px; /* 标签行高 21px + 标签与控件的间距 8px */
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.openEndedItem {
+  margin-top: 4px;
+}
+
+/* 右栏：在弹窗白底上压一层浅灰，像档案夹里的侧袋，跟左栏字段分开 */
+.formSide {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+  background: var(--color-surface);
+}
+
+.sideBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sideBlock + .sideBlock {
+  padding-top: 16px;
+  border-top: 1px solid var(--color-hairline);
+}
+
+.sideHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sideTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--color-ink);
+}
+
+.sideTag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--rounded-xs);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--color-steel);
+  box-shadow: inset 0 0 0 1px var(--color-hairline-strong);
+}
+
+.summarySeq {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-ink);
+}
+
+.summaryList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.summaryRow {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.summaryRow dt {
+  color: var(--color-steel);
+}
+
+.summaryRow dd {
+  margin: 0;
+  color: var(--color-charcoal);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.summaryEmpty {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-slate);
+}
+
+.formSide :global(.ant-form-item) {
+  margin-bottom: 12px;
+}
+
+.formSide .receiptItem {
+  margin-bottom: 0;
+}
+
+.scanField {
+  min-width: 0;
+}
+
+.scanPicker :global(.ant-upload-btn) {
+  padding: 14px 10px;
+}
+
+.scanPicker :global(.ant-upload.ant-upload-drag) {
+  background: var(--color-canvas);
+  border-color: var(--color-hairline-strong);
+}
+
+.scanPicker :global(.ant-upload.ant-upload-drag:hover) {
+  border-color: var(--color-primary);
+}
+
+.scanIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-bottom: 6px;
+  border-radius: var(--rounded-md);
+  background: var(--color-tint-lavender);
+  color: var(--color-primary-deep);
+  font-size: 16px;
+}
+
+.scanTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--color-ink);
+}
+
+.scanHint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.scanFile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--color-canvas);
+  font-size: 12px;
+}
+
+.scanFileIcon {
+  flex: none;
+  color: var(--color-primary);
+  font-size: 14px;
+}
+
+.scanFileName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-ink);
+}
+
+.scanFileMeta {
+  flex: none;
+  color: var(--color-steel);
+  font-variant-numeric: tabular-nums;
+}
+
+.scanRemove {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--color-steel);
+  cursor: pointer;
+}
+
+.scanRemove:hover {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.scanRemove:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+/* 窄窗口下摘要与归档叠到字段下方；DOM 顺序本来就是先字段后侧栏，Tab 顺序不用改 */
+@media (max-width: 860px) {
+  .formLayout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* ===== 存量导入弹窗 ===== */
 
 .importSteps {
