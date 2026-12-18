@@ -5,7 +5,7 @@
 - 岗位目录：检验员这类真岗位，勾选若干板块。岗位的培训文件清单 = 所挂板块文件的并集（同一份
   文件只出现一次）；板块文件变了，岗位清单跟着变。岗位目录同时是培训系统的岗位主数据：
   培训人员名单编辑弹窗的「职位」下拉从这里取（2026-12-17 起不再读人事的职位表），存量职位
-  由 import_positions_from_organization 一次性带过来；
+  由 import_org_positions（岗位目录页的「从人事岗位导入」）一次性带过来；
 - SOP 主数据：一个编号一行，只由上传目录文件写入，页面上不提供删除——想让一份文件从目录里消失，
   走过时文件库。
 
@@ -798,16 +798,19 @@ async def delete_sop_position(
     return summary
 
 
-async def import_positions_from_organization(session: AsyncSession) -> dict[str, int]:
-    """把人事「岗位管理」页维护的职位表复制进岗位目录，每个环境跑一次
-    （scripts/sync_sop_positions.py）。
+async def import_org_positions(
+    session: AsyncSession, hr_scope: HrAccessContext
+) -> dict[str, int]:
+    """把人事「岗位管理」页维护的职位表一次性复制进岗位目录（岗位目录页的「从人事岗位导入」）。
 
-    培训名单的职位下拉改读岗位目录后，存量职位靠这里带过来。按「部门 + 岗位名」比对：岗位
-    目录里已有的（含手工建的、已删除的）原样保留，不动它的板块和排序，只补缺的；职位表里
-    重复的活跃行只建一个。新岗位排在该部门现有岗位之后，彼此保持职位表的先后。只在这一次
-    读职位表——培训与人事的岗位从此各管各的，之后互不同步。不替调用方提交：脚本自己决定
-    提交还是回滚。返回 {"created": 新建数, "skipped": 已有或重复而跳过数}。
+    培训名单的职位下拉改读岗位目录后，存量职位靠这里带过来（数据范围受限的管理员导入不了
+    整张职位表，只放全量范围）。按「部门 + 岗位名」比对：岗位目录里已有的（含手工建的、
+    已删除的）原样保留，不动它的板块和排序，只补缺的；职位表里重复的活跃行只建一个。新岗位
+    排在该部门现有岗位之后，彼此保持职位表的先后。只在这一次读职位表——培训与人事的岗位
+    从此各管各的，之后互不同步。返回 {"created": 新建数, "skipped": 已有或重复而跳过数}。
     """
+    if not hr_scope.is_unrestricted:
+        raise HTTPException(403, "只有数据范围为全部的管理员可以导入人事职位表")
     org_rows = (await session.execute(
         select(HrPosition.department, HrPosition.name)
         .where(HrPosition.is_deleted.is_(False))
@@ -842,6 +845,13 @@ async def import_positions_from_organization(session: AsyncSession) -> dict[str,
         session.add(SopPosition(department=department, name=name, sort_order=sort_order))
         created += 1
     await session.flush()
+    await record_audit_log(
+        session,
+        action="hr.sop_directory.position.import_org",
+        user=hr_scope.user,
+        resource_type=RESOURCE_TYPE,
+        extra={"created": created, "skipped": skipped},
+    )
     return {"created": created, "skipped": skipped}
 
 
@@ -871,28 +881,19 @@ async def _position_detail(
 ) -> dict[str, Any]:
     """岗位详情（不含权限判断）：挂的板块 + 文件清单（板块并集，同一份文件只出现一次）。"""
     links = await _load_position_links(session, position.id)
-    section_ids = [section.id for _, section in links]
-    items_by_section: dict[UUID, list[tuple[SopSectionItem, SopDocument]]] = {}
-    if section_ids:
-        rows = await session.execute(
-            select(SopSectionItem, SopDocument)
-            .join(SopDocument, SopDocument.id == SopSectionItem.sop_document_id)
-            .where(
-                SopSectionItem.section_id.in_(section_ids),
-                SopSectionItem.is_deleted.is_(False),
-                SopDocument.is_deleted.is_(False),
-            )
-            .order_by(
-                SopSectionItem.section_id,
-                SopSectionItem.group_order,
-                SopSectionItem.sort_order,
-                SopSectionItem.created_at,
-                SopSectionItem.id,
-            )
-        )
-        for item, document in rows.all():
-            items_by_section.setdefault(item.section_id, []).append((item, document))
+    return _assemble_position_detail(
+        position, links, await _section_items_by_section(
+            session, [section.id for _, section in links]
+        ),
+    )
 
+
+def _assemble_position_detail(
+    position: SopPosition,
+    links: list[tuple[SopPositionSection, SopSection]],
+    items_by_section: dict[UUID, list[tuple[SopSectionItem, SopDocument]]],
+) -> dict[str, Any]:
+    """按预取的板块关联和文件行拼一个岗位的详情（并集去重口径见 _position_detail）。"""
     sections: list[dict[str, Any]] = []
     groups: list[dict[str, Any]] = []
     seen_documents: set[UUID] = set()
@@ -927,6 +928,69 @@ async def _position_detail(
         "position": _position_dict(position, len(links), file_count),
         "sections": sections,
         "groups": groups,
+    }
+
+
+async def _section_items_by_section(
+    session: AsyncSession, section_ids: Sequence[UUID],
+) -> dict[UUID, list[tuple[SopSectionItem, SopDocument]]]:
+    """一批板块下的文件行（板块内按原顺序），按板块分组。"""
+    if not section_ids:
+        return {}
+    items_by_section: dict[UUID, list[tuple[SopSectionItem, SopDocument]]] = {}
+    rows = await session.execute(
+        select(SopSectionItem, SopDocument)
+        .join(SopDocument, SopDocument.id == SopSectionItem.sop_document_id)
+        .where(
+            SopSectionItem.section_id.in_(list(section_ids)),
+            SopSectionItem.is_deleted.is_(False),
+            SopDocument.is_deleted.is_(False),
+        )
+        .order_by(
+            SopSectionItem.section_id,
+            SopSectionItem.group_order,
+            SopSectionItem.sort_order,
+            SopSectionItem.created_at,
+            SopSectionItem.id,
+        )
+    )
+    for item, document in rows.all():
+        items_by_section.setdefault(item.section_id, []).append((item, document))
+    return items_by_section
+
+
+async def position_details_batch(
+    session: AsyncSession, positions: Sequence[SopPosition],
+) -> dict[UUID, dict[str, Any]]:
+    """一批岗位的详情（口径与 _position_detail 一致）：两条查询预取全部板块关联和文件行，
+    再按岗位拼装——批量导出别每个岗位查两轮（review 24）。"""
+    if not positions:
+        return {}
+    link_map: dict[UUID, list[tuple[SopPositionSection, SopSection]]] = {}
+    section_ids: set[UUID] = set()
+    for link, section in (await session.execute(
+        select(SopPositionSection, SopSection)
+        .join(SopSection, SopSection.id == SopPositionSection.section_id)
+        .where(
+            SopPositionSection.position_id.in_([p.id for p in positions]),
+            SopPositionSection.is_deleted.is_(False),
+            SopSection.is_deleted.is_(False),
+        )
+        .order_by(
+            SopPositionSection.position_id,
+            SopPositionSection.sort_order,
+            SopPositionSection.created_at,
+            SopPositionSection.id,
+        )
+    )).all():
+        link_map.setdefault(link.position_id, []).append((link, section))
+        section_ids.add(section.id)
+    items_by_section = await _section_items_by_section(session, list(section_ids))
+    return {
+        position.id: _assemble_position_detail(
+            position, link_map.get(position.id, []), items_by_section
+        )
+        for position in positions
     }
 
 

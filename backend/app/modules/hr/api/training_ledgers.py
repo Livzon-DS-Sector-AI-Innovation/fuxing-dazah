@@ -143,13 +143,18 @@ async def training_ledger_person(
 @router.get("/training-ledgers/export", summary="导出培训台账Excel")
 async def export_training_ledger(
     employee_number: str = Query(..., description="员工工号"),
+    source_types: str | None = Query(
+        None, description="按来源过滤（逗号分隔，如 sop_training）；不传导出全部来源"
+    ),
     ledger_service: TrainingLedgerService = Depends(get_training_ledger_service),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> StreamingResponse:
-    """根据员工数据生成并导出培训台账 Excel 文件（表头与页面预览同一份数据）。"""
+    """根据员工数据生成并导出培训台账 Excel 文件（表头与页面预览同一份数据）；
+    传了 source_types 时导出与页面列表同一来源口径。"""
+    types = frozenset(t.strip() for t in (source_types or "").split(",") if t.strip()) or None
     buffer, employee_dict = await svc.export_training_ledger(
-        session, hr_scope, employee_number, ledger_service,
+        session, hr_scope, employee_number, ledger_service, source_types=types,
     )
 
     safe_name = employee_dict["name"] or "unknown"

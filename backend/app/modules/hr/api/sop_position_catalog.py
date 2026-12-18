@@ -9,7 +9,7 @@
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,12 +45,17 @@ async def list_catalog_training_categories(
 async def export_position_catalogs(
     department: str | None = Query(None, description="部门筛选，与岗位列表同口径"),
     keyword: str | None = Query(None, description="岗位名称关键词"),
+    state: str | None = Query(
+        None, description="状态筛选与列表同口径：linked=已挂板块、unlinked=未挂板块，不传=全部"
+    ),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> StreamingResponse:
     """筛选出的岗位各出一份「员工培训目录清单」，打包 zip；没有明细的岗位不进压缩包。"""
+    if state not in (None, "", "all", "linked", "unlinked"):
+        raise HTTPException(400, "state 只支持 all / linked / unlinked")
     buffer, filename = await svc.export_position_catalogs_batch(
-        session, hr_scope, department, keyword
+        session, hr_scope, department, keyword, state or None
     )
     return StreamingResponse(
         iter([buffer.read()]),

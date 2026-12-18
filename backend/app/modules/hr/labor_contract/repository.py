@@ -208,9 +208,22 @@ async def list_ledger_page(
     if departments is not None:
         contract_conds.append(LaborContract.department.in_(departments))
     if visible_employee_numbers is not None:
+        # 名单外的人按「当前员工档案部门」判（与档案行、单人详情 person_visible 同源）：
+        # 合同行自带的 department 是签合同时的部门快照，员工后来调进受限部门时它还是旧部门，
+        # 按它判会让列表和详情一个显示一个 403
+        employee_department_now = (
+            select(Employee.department)
+            .where(
+                Employee.employee_number == LaborContract.employee_number,
+                Employee.is_deleted.is_(False),
+            )
+            .limit(1)
+            .correlate(LaborContract)
+            .scalar_subquery()
+        )
         contract_conds.append(number_visible_condition(
             LaborContract.employee_number, visible_employee_numbers,
-            department_column=LaborContract.department,
+            department_column=employee_department_now,
             restricted_departments=restricted_departments,
         ))
     if kw:

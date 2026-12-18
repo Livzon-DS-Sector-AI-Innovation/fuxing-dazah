@@ -27,6 +27,9 @@ _CALLBACK_REGISTRARS: tuple[tuple[str, str], ...] = (
     ("app.modules.hr.title_review.bitable_handler", "register_feishu_callbacks"),
     ("app.modules.hr.service.employee_info_collection", "register_feishu_callbacks"),
     ("app.modules.hr.service.interview_score", "register_feishu_callbacks"),
+    # 合同续签的确认按钮走全局卡片 action 表，重复注册直接抛错：不打桩的话第二个
+    # register 用例会撞上第一个用例留下的注册
+    ("app.modules.hr.labor_contract.renewal", "register_feishu_callbacks"),
 )
 
 

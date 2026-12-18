@@ -205,6 +205,25 @@ async def create_sop_position(
     )
 
 
+@router.post(
+    "/sop-catalog/directory/import-organization",
+    summary="岗位目录：从人事岗位导入",
+)
+async def import_sop_positions_from_org(
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """把人事「岗位管理」的存量职位一次性复制进岗位目录，已有的跳过、可重复执行。
+
+    只在数据范围为全部时可用（受限管理员在页面上看不到入口）。
+    """
+    result = await svc.import_org_positions(session, hr_scope)
+    return success_response(
+        data=result,
+        message=f"新建岗位 {result['created']} 个，已有 / 重复跳过 {result['skipped']} 个",
+    )
+
+
 @router.get(
     "/sop-catalog/directory/{position_id}",
     summary="岗位目录：岗位详情",

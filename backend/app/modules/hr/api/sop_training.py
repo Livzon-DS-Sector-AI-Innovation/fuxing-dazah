@@ -130,7 +130,11 @@ async def set_sop_record_questions(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     """登记表的考核题目与分值按记录存快照：在生成材料弹窗的选题里赋分后保存。
-    之后全套材料/二级表材料/写台账优先用这套题与分值（重新定稿按新题目与分值）。"""
+    之后全套材料/二级表材料/写台账优先用这套题与分值（重新定稿按新题目与分值）。
+
+    数据范围与编辑/删除登记同口径（按发起部门判）：受限培训管理员改不了别的部门的
+    登记快照；发起部门为空的记录对受限用户拒绝（fail-closed）。"""
+    await _ensure_sop_record_in_scope(session, record_id, hr_scope)
     questions = payload.get("questions")
     if questions is not None and not isinstance(questions, list):
         raise HTTPException(400, "questions 需为题目列表或 null")

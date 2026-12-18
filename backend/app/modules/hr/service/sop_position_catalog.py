@@ -130,6 +130,7 @@ async def _payload(
     items: list[dict[str, Any]],
     is_saved: bool,
     training_category: str | None,
+    updated_at: str | None = None,
 ) -> dict[str, Any]:
     counts = await directory_svc._position_link_counts(session, [position.id])
     return {
@@ -139,6 +140,8 @@ async def _payload(
         "is_saved": is_saved,
         "training_category": training_category,
         "items": items,
+        # 乐观版本（review 9）：保存时原样带回（base_updated_at），后端对不上就 409
+        "updated_at": updated_at,
     }
 
 
@@ -166,6 +169,7 @@ async def get_position_catalog(
     return await _payload(
         session, position, items=items, is_saved=catalog is not None,
         training_category=category,
+        updated_at=catalog.updated_at.isoformat() if catalog and catalog.updated_at else None,
     )
 
 
@@ -215,18 +219,38 @@ async def save_position_catalog(
 
     明细带 id 的是已有行（含软删的历史行，原样复活并改内容 / 位置），不带的是新增；不在这次
     保存里的有效行软删。保存后清单就归岗位自己，板块再变不跟着动。
+
+    乐观版本（review 9）：入参带 base_updated_at（打开清单时的 updated_at；打开时还没保存过
+    传字面量 "draft"）时与库里的现值比对——两个人同时编辑同一份清单，后提交的按旧快照全量
+    覆盖前者（新增丢、已软删的复活、排序错乱）还都返回 200，对不上就 409 让他重新加载。
+    不传不校验（兼容旧客户端）。
     """
     position = await directory_svc._get_position(session, position_id)
     hr_scope.ensure_dept_writable([position.department])
     lines = _normalize_lines(payload.items)
 
     catalog = await _load_catalog(session, position.id)
+    base_version = (payload.base_updated_at or "").strip() or None
+    if base_version == "draft":
+        # 打开时还没保存过（草稿）：现在库里已经有保存的清单 = 打开之后别人先存了
+        if catalog is not None:
+            raise HTTPException(409, "这份清单刚被别人保存过，请重新加载后再改")
+    elif base_version is not None:
+        current_version = (
+            catalog.updated_at.isoformat() if catalog and catalog.updated_at else None
+        )
+        if base_version != current_version:
+            raise HTTPException(409, "这份清单刚被别人保存过，请重新加载后再改")
     history: dict[UUID, SopPositionCatalogItem] = {}
     if catalog is None:
         catalog = SopPositionCatalog(position_id=position.id, created_by=hr_scope.user.id)
         session.add(catalog)
-        # 先落清单行拿到 id（INSERT 走 RETURNING，id 回填），明细才挂得上去
-        await session.flush()
+        # 先落清单行拿到 id（INSERT 走 RETURNING，id 回填），明细才挂得上去；
+        # 两个人同时第一次保存同一个岗位——唯一索引兜底，冲突转 409（flush 在 try 里）
+        try:
+            await session.flush()
+        except IntegrityError:
+            raise HTTPException(409, "这个岗位的清单刚被别人保存过，请刷新后重试")
     else:
         # 这个清单下的全部明细，含软删的历史行：带 id 的行原样复活并改内容 / 位置
         history = {
@@ -385,13 +409,21 @@ async def export_position_catalogs_batch(
     hr_scope: HrAccessContext,
     department: str | None = None,
     keyword: str | None = None,
+    state: str | None = None,
 ) -> tuple[BytesIO, str]:
-    """批量导出：筛选（部门 / 关键词 / 数据范围）与岗位列表同一口径，每个岗位一份，打包 zip。
+    """批量导出：筛选（部门 / 关键词 / 挂板块状态 / 数据范围）与岗位列表同一口径，每个岗位
+    一份，打包 zip。
 
     保存过清单的用保存的明细，没保存过的按板块并集现算；没有明细的岗位不进压缩包。
+    state=linked / unlinked 与列表页的状态筛选同口径（review 23：导出不能比列表多出岗位）。
     逐份生成是同步的 CPU 活，放线程里跑，不卡事件循环。
     """
     listed = await directory_svc.list_sop_positions(session, hr_scope, department, keyword)
+    if state in ("linked", "unlinked"):
+        listed = [
+            item for item in listed
+            if (int(item["section_count"] or 0) > 0) == (state == "linked")
+        ]
     if not listed:
         raise HTTPException(400, "没有符合条件的岗位，未生成")
     rows_by_id = {
@@ -437,10 +469,19 @@ async def export_position_catalogs_batch(
             items_by_catalog.setdefault(row.catalog_id, []).append(row)
 
     jobs: list[tuple[str, dict[str, Any]]] = []
+    # 没保存过清单的岗位统一按板块并集现算草稿：两条查询批量预取（review 24），
+    # 别每个岗位各查两轮
+    unsaved = [row for row in positions if row.id not in catalogs_by_position]
+    drafts = {
+        position_id: _draft_lines(detail)
+        for position_id, detail in (
+            await directory_svc.position_details_batch(session, unsaved)
+        ).items()
+    }
     for position in positions:
         catalog = catalogs_by_position.get(position.id)
         if catalog is None:
-            lines, category = await build_draft(session, position), None
+            lines, category = drafts.get(position.id, []), None
         else:
             lines, category = (
                 [_line(row) for row in items_by_catalog.get(catalog.id, [])],

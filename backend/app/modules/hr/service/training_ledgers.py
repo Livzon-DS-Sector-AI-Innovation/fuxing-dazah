@@ -376,8 +376,12 @@ async def export_training_ledger(
     hr_scope: HrAccessContext,
     employee_number: str,
     ledger_service: TrainingLedgerService,
+    source_types: frozenset[str] | None = None,
 ) -> tuple[BytesIO, dict[str, Any]]:
-    """根据员工数据生成培训台账 Excel 内容（表头与页面预览同一份数据）。"""
+    """根据员工数据生成培训台账 Excel 内容（表头与页面预览同一份数据）。
+
+    source_types（review 15）：SOP 台账这类按来源过滤的页面导出同一口径——不传导出全部来源。
+    """
     employee_dict = await _training_ledger_header(session, hr_scope, employee_number)
     records, _ = await ledger_service.list_records(
         employee_number=employee_number,
@@ -385,6 +389,7 @@ async def export_training_ledger(
         page_size=1000,
         sort_by="training_date",
         sort_order="asc",
+        source_types=source_types,
     )
     record_dicts = [
         TrainingLedgerResponse.model_validate(r).model_dump(mode="json")

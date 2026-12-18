@@ -436,7 +436,8 @@ class TrainingRosterUpdateInput(BaseModel):
     department: str | None = None
     actual_department: str | None = None
     team: str | None = None
-    position: str | None = None
+    # 职位读 SOP 岗位目录（名称最长 64），列也是 String(64)：入参同宽（review 17）
+    position: str | None = Field(None, max_length=64)
     duty: str | None = None
     job_category: str | None = None
     level: str | None = None

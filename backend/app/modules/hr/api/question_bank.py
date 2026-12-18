@@ -91,10 +91,16 @@ async def qbank_plan_topics(
 async def qbank_linked(
     plan_item_id: str | None = Query(None, description="这场培训关联的年度计划明细 ID"),
     subject: str | None = Query(None, description="这场培训的主题"),
+    sop_record_id: str | None = Query(
+        None, description="SOP 登记选题上下文：只带该登记绑定的题 + 未绑定的兜底题",
+    ),
     session: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
-    """关联到同一条计划明细、或主题与这场培训一致的题库题；两个条件都没传返回空。"""
-    data = await svc.qbank_linked(session, plan_item_id, subject)
+    """关联到同一条计划明细、或主题与这场培训一致的题库题；两个条件都没传返回空。
+
+    传了 sop_record_id 时严格绑定：其它登记绑定的题不进这份关联题库（同编号重新登记不串题）。
+    """
+    data = await svc.qbank_linked(session, plan_item_id, subject, sop_record_id)
     return success_response(data=data)
 
 

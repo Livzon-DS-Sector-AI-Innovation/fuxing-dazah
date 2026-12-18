@@ -29,7 +29,7 @@ from app.modules.hr.models import (
     SopSectionItem,
     TrainingRosterProfile,
 )
-from app.modules.hr.service.sop_directory import import_positions_from_organization
+from app.modules.hr.service.sop_directory import import_org_positions
 from app.modules.hr.service.sop_directory_obsolete import documents_by_number
 from app.modules.hr.service.sop_directory_parser import CatalogEntry, CatalogKey
 from app.platform.audit.models import AuditLog
@@ -1685,16 +1685,20 @@ async def test_position_rename_cascades_to_roster_and_delete_leaves_roster_alone
 
 
 async def test_import_positions_fills_gaps_once_and_keeps_existing(
-    client: AsyncClient, db_session: AsyncSession,
+    client: AsyncClient, db_session: AsyncSession, test_user: User,
 ) -> None:
-    """测试目标：一次性同步把人事职位表的职位补进岗位目录。岗位目录里已有的（手工建的、
-    已删除的）原样保留，排序和板块不动，只建缺的——重复跑不会把培训管理员删掉的岗位捞回来；
-    职位表里重复的活跃行只建一个、空名字不建、名字按手工新增的口径归一（半角括号转全角）；
-    新岗位排在该部门现有岗位之后并保持职位表的先后。再跑一遍什么都不建。同步完，名单编辑
-    的职位下拉里能看到新岗位。"""
+    """测试目标：岗位目录页的「从人事岗位导入」把人事职位表的职位补进岗位目录。岗位目录里
+    已有的（手工建的、已删除的）原样保留，排序和板块不动，只建缺的——重复跑不会把培训管理
+    员删掉的岗位捞回来；职位表里重复的活跃行只建一个、空名字不建、名字按手工新增的口径归一
+    （半角括号转全角）；新岗位排在该部门现有岗位之后并保持职位表的先后。再跑一遍什么都不建。
+    同步完，名单编辑的职位下拉里能看到新岗位。"""
+    hr_scope = HrAccessContext(
+        user=test_user, data_scope="all", department=None,
+        employee_number=test_user.employee_no,
+    )
     # 跑在共享库上、函数同步的是整张职位表：先同步一遍把库里真实的职位带进来（事务内，用例
     # 结束回滚），之后的 created / skipped 就只反映本用例造的数据
-    baseline = await import_positions_from_organization(db_session)
+    baseline = await import_org_positions(db_session, hr_scope)
     dept, other = _dept(), _dept()
     db_session.add_all([
         HrPosition(department=dept, name="班组长", sort_order=10),
@@ -1710,7 +1714,7 @@ async def test_import_positions_fills_gaps_once_and_keeps_existing(
     db_session.add_all([kept, deleted])
     await db_session.flush()
 
-    result = await import_positions_from_organization(db_session)
+    result = await import_org_positions(db_session, hr_scope)
     # 之前同步过的职位表行（基线新建 + 基线跳过）这一次全部跳过，再加本用例跳过的 4 条
     assert result == {
         "created": 2, "skipped": baseline["created"] + baseline["skipped"] + 4,
@@ -1728,7 +1732,7 @@ async def test_import_positions_fills_gaps_once_and_keeps_existing(
     assert kept_sort == 5
 
     # 重复跑：什么都不建
-    assert await import_positions_from_organization(db_session) == {
+    assert await import_org_positions(db_session, hr_scope) == {
         "created": 0, "skipped": result["skipped"] + 2,
     }
 
@@ -1737,6 +1741,16 @@ async def test_import_positions_fills_gaps_once_and_keeps_existing(
     positions = {(p["department"], p["name"]) for p in res.json()["data"]["positions"]}
     assert {(dept, "班组长"), (dept, "检验员（微生物）"), (dept, "操作工")} <= positions
     assert (other, "包装工") not in positions
+
+
+async def test_import_org_positions_endpoint_scoped_admin_gets_403(
+    client: AsyncClient, test_user: User,
+) -> None:
+    """测试目标：数据范围受限的培训管理员调不了「从人事岗位导入」——导入的是整张职位表，
+    会建出授权部门以外的岗位，接口只放全量范围（403 而不是悄悄跳过别的部门）。"""
+    use_scope(app, test_user, frozenset({_dept()}))
+    res = await client.post(f"{DIRECTORY}/import-organization")
+    assert res.status_code == 403, res.text
 
 
 async def test_position_scoped_admin_and_readonly_permissions(

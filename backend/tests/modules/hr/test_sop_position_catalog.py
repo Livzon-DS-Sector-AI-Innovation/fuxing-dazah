@@ -88,12 +88,18 @@ async def _save(
     position_id: str,
     items: list[dict[str, Any]],
     training_category: str | None = None,
+    base_updated_at: str | None = None,
+    *,
+    with_version: bool = False,
 ) -> Any:
-    """整体保存清单，返回响应（用例自己断言状态码）。"""
-    return await client.put(
-        f"{CATALOG}/{position_id}/catalog-list",
-        json={"training_category": training_category, "items": items},
-    )
+    """整体保存清单，返回响应（用例自己断言状态码）。
+
+    with_version=True 时把 base_updated_at 传进载荷（哪怕 None）：模拟新版前端
+    「打开时带了版本就一定回传」的行为。"""
+    payload: dict[str, Any] = {"training_category": training_category, "items": items}
+    if with_version:
+        payload["base_updated_at"] = base_updated_at
+    return await client.put(f"{CATALOG}/{position_id}/catalog-list", json=payload)
 
 
 def _line(number: str, name: str, **extra: Any) -> dict[str, Any]:
@@ -250,6 +256,49 @@ async def test_save_is_full_replacement_and_reuses_row_ids(
     assert emptied["is_saved"] is True
     assert emptied["items"] == []
     assert emptied["training_category"] == "岗位培训"
+
+
+async def test_save_rejects_stale_version(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """测试目标：两人同时编辑同一份清单，后提交的带旧版本（base_updated_at）保存 → 409，
+    不会用旧快照覆盖前者（review 9：全量替换没有版本校验时后到者静默丢前者的改动）。
+    版本对得上照常保存；不传版本（旧客户端）不校验。"""
+    seeded = await _seed_position(client)
+    position_id = seeded["position"]["id"]
+    draft = await _catalog_of(client, position_id)
+
+    # A 先保存（A 打开时是草稿，版本传 "draft"）
+    first = await _save(
+        client, position_id, draft["items"], "岗位培训", "draft", with_version=True,
+    )
+    assert first.status_code == 200, first.text
+    saved = await _catalog_of(client, position_id)
+    assert saved["updated_at"] is not None, "保存过以后应带版本（updated_at）"
+
+    # B 也拿着打开时的草稿版本（"draft"）再保存：A 已经先存了，B 409，A 的内容原样保留
+    stale = await _save(
+        client, position_id, [], "B的类别", "draft", with_version=True,
+    )
+    assert stale.status_code == 409, stale.text
+    assert "重新加载" in stale.json()["message"]
+    kept = await _catalog_of(client, position_id)
+    assert kept["training_category"] == "岗位培训"
+    assert _numbers(kept) == _numbers(saved)
+
+    # 带当前版本保存：通过，版本往前走
+    fresh = await _save(
+        client, position_id, kept["items"], "B的类别", saved["updated_at"], with_version=True,
+    )
+    assert fresh.status_code == 200, fresh.text
+    advanced = await _catalog_of(client, position_id)
+    assert advanced["training_category"] == "B的类别"
+    # 注：updated_at 用库端 now()，同一测试事务里两次保存可能取到同一时刻；
+    # 生产里每次保存是独立事务，版本必然前进，这里不断言两值不等
+
+    # 不传版本（旧客户端 / 明确不带）：不校验，照常保存
+    legacy = await _save(client, position_id, kept["items"], "旧客户端")
+    assert legacy.status_code == 200, legacy.text
 
 
 async def test_save_rejects_blank_file_name_with_row_number(client: AsyncClient) -> None:

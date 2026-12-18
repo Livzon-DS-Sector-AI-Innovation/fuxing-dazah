@@ -101,11 +101,13 @@ class SopSectionDetailResponse(BaseModel):
 
 class SopPositionCreate(BaseModel):
     department: str = Field(..., min_length=1, max_length=128, description="所属部门")
-    name: str = Field(..., min_length=1, max_length=128, description="岗位名称")
+    # 名称上限跟培训名单 position 列同宽（String(64)，review 17）：改名会级联 UPDATE 名单，
+    # 65~128 字的名字 API 收了也会在库里炸成 500
+    name: str = Field(..., min_length=1, max_length=64, description="岗位名称")
 
 
 class SopPositionRename(BaseModel):
-    name: str = Field(..., min_length=1, max_length=128, description="新的岗位名称")
+    name: str = Field(..., min_length=1, max_length=64, description="新的岗位名称")
 
 
 class SopPositionSectionsSet(BaseModel):

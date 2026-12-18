@@ -739,11 +739,14 @@ async def test_lookup_exam_questions_strict_binding(db_session: AsyncSession) ->
 async def test_qbank_counts_includes_bound_questions(
     db_session: AsyncSession, client: AsyncClient,
 ) -> None:
-    """题库计数：传登记记录时把挂它的题一并计入；只按编号数时只数没挂登记的存量题。"""
+    """题库计数（12-18 严格绑定口径）：绑定题按登记记录 ID 归属计数（题上存的编号对不上也不丢
+    ——合并登记存过拼接编号、改过编号的题都算得出），file_no 只数没挂登记的存量题；
+    只按编号数时不把别的登记绑定的题算进来。"""
     file_no = _rand("SOPC")
     rec = await _make_sop_record(db_session, file_no=file_no)
+    # 绑定的题故意存一个和编号对不上的 file_no：归属看记录，不看编号
     await client.post(_BASE, json={
-        "items": [{"question": f"计数绑定的题{_rand()}", "file_no": file_no, "answer": "答"}],
+        "items": [{"question": f"计数绑定的题{_rand()}", "file_no": f"拼接{file_no}", "answer": "答"}],
         "sop_record_id": str(rec.id),
     })
     await client.post(_BASE, json={
@@ -753,8 +756,77 @@ async def test_qbank_counts_includes_bound_questions(
     with_record = (await client.get(
         f"{_BASE}/counts", params={"file_nos": file_no, "record_ids": str(rec.id)},
     )).json()["data"]["counts"]
-    assert with_record[file_no] == 2
+    assert with_record[file_no] == 1, "file_no 只数未绑定的存量题"
+    assert with_record[str(rec.id)] == 1, "绑定题按记录 ID 计数，编号对不上也不丢"
     without_record = (await client.get(
         f"{_BASE}/counts", params={"file_nos": file_no},
     )).json()["data"]["counts"]
     assert without_record[file_no] == 1
+    assert str(rec.id) not in without_record
+
+
+async def test_linked_bank_excludes_other_records_bound_questions(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """关联题库（培训时自动带出）：带登记上下文时只出该登记绑定的题 + 未绑定的兜底题——
+    同编号两条登记（跨年重新登记）互不串题（12-18 修复：以前 A 绑的题会出现在 B 的
+    「关联题库」页签里，能被「全部加入已选」带进 B 的题目快照）。"""
+    file_no = _rand("SOPLK")
+    subject = f"关联主题{_rand()}"
+    rec_a = await _make_sop_record(db_session, file_no=file_no, file_name=subject)
+    rec_b = await _make_sop_record(db_session, year="2025", file_no=file_no, file_name=subject)
+    bound_q = f"绑登记A的关联题{_rand()}"
+    legacy_q = f"未绑定的兜底题{_rand()}"
+    await client.post(_BASE, json={
+        "items": [{"question": bound_q, "file_no": file_no, "answer": "答"}],
+        "sop_record_id": str(rec_a.id),
+    })
+    await client.post(_BASE, json={
+        "items": [{"question": legacy_q, "file_no": file_no, "answer": "答", "subject": subject}],
+    })
+
+    linked_b = (await client.get(
+        f"{_BASE}/linked",
+        params={"subject": subject, "sop_record_id": str(rec_b.id)},
+    )).json()["data"]
+    questions_b = {q["question"] for q in linked_b["questions"]}
+    assert bound_q not in questions_b, "登记 B 的关联题库不能出现 A 绑定的题"
+    assert legacy_q in questions_b, "未绑定的兜底题照常带出"
+
+    linked_a = (await client.get(
+        f"{_BASE}/linked",
+        params={"subject": subject, "sop_record_id": str(rec_a.id)},
+    )).json()["data"]
+    questions_a = {q["question"] for q in linked_a["questions"]}
+    assert {bound_q, legacy_q} <= questions_a
+
+
+async def test_add_question_rejects_record_out_of_scope(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """题库绑定登记的数据范围校验：受限培训管理员不能把题绑到别的部门发起的登记上（403）；
+    发起部门为空的记录对受限用户同样拒绝（fail-closed），全量范围不受影响。"""
+    from app.main import app
+    from tests.modules.hr.support import use_scope
+
+    own, other = f"题库绑定本部{_rand()}", f"题库绑定他部{_rand()}"
+    own_rec = await _make_sop_record(db_session, file_no=_rand("SOPOW"))
+    own_rec.initiator_department = own
+    other_rec = await _make_sop_record(db_session, file_no=_rand("SOPOX"))
+    other_rec.initiator_department = other
+    empty_rec = await _make_sop_record(db_session, file_no=_rand("SOPEN"))
+    await db_session.flush()
+
+    use_scope(app, test_user, frozenset({own}))
+    res_other = await client.post(_BASE, json={
+        "items": [{"question": "绑别人的登记"}], "sop_record_id": str(other_rec.id),
+    })
+    assert res_other.status_code == 403, res_other.text
+    res_empty = await client.post(_BASE, json={
+        "items": [{"question": "绑无部门的登记"}], "sop_record_id": str(empty_rec.id),
+    })
+    assert res_empty.status_code == 403, res_empty.text
+    res_own = await client.post(_BASE, json={
+        "items": [{"question": f"绑自己部门的登记{_rand()}"}], "sop_record_id": str(own_rec.id),
+    })
+    assert res_own.status_code == 200, res_own.text

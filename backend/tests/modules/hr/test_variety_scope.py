@@ -510,6 +510,52 @@ async def test_contract_ledger_narrows_roster_absent_people_of_restricted_depart
 
 
 @pytest.mark.asyncio
+async def test_contract_ledger_rows_follow_archive_department_for_roster_absent(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """电子合同行的名单外人员分支按「当前档案部门」判，不按合同行的部门快照（12-18 修复）。
+
+    业务场景：员工不在培训名单上、签合同时在不受限部门、后来档案调进带品种限定的授权部门
+    ——按合同快照判会出现在列表里，点开详情却按档案部门 403。两边统一按档案部门：
+    调进受限部门隐藏、从受限部门调出照常可见，与档案行、单人详情同口径。
+    """
+    from app.modules.hr.labor_contract.models import LaborContract
+
+    own, granted = (_rand(n) for n in ("本部门", "限定部"))
+    # 名单外：签合同时在「本部门」（不受限），档案现已调到「限定部」（受限）→ 隐藏
+    moved_in = await _add_roster_absent_employee(
+        db_session, name="调进受限部", department=granted,
+    )
+    # 名单外：签合同时在「限定部」（受限），档案现已调到「本部门」（不受限）→ 可见
+    moved_out = await _add_roster_absent_employee(
+        db_session, name="调出受限部", department=own,
+    )
+    for number, name, department in (
+        (moved_in, "调进受限部", own), (moved_out, "调出受限部", granted),
+    ):
+        db_session.add(LaborContract(
+            employee_number=number, name=name, department=department,
+            seq_no=1, term_type=LaborContract.TERM_FIXED_3Y,
+            start_date=date(2024, 1, 1), end_date=date.today() + timedelta(days=300),
+        ))
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=granted, varieties=["达托一期"],
+    ))
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        res = await client.get(f"{_HR}/labor-contracts", params={"page_size": 100})
+        assert res.status_code == 200, res.text
+        numbers = {row["employee_number"] for row in res.json()["data"]}
+        assert moved_in not in numbers, "档案已调进受限部门：合同行应隐藏（详情也 403）"
+        assert moved_out in numbers, "档案已调出受限部门：合同行应可见（详情也放行）"
+        # 与单人详情同口径：列表隐藏的那个点开 403，可见的那个 200
+        contracts = {r["employee_number"]: r for r in res.json()["data"]}
+        assert moved_out in contracts
+
+
+@pytest.mark.asyncio
 async def test_grant_without_varieties_keeps_old_behaviour(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
 ) -> None:

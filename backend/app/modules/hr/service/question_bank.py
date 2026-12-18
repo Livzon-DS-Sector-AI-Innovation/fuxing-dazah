@@ -12,7 +12,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ForbiddenException
@@ -84,10 +84,14 @@ async def _linked_plan_item(
     return item
 
 
-async def _linked_sop_record(session: AsyncSession, sop_record_id: str | None) -> SopTrainingRecord | None:
+async def _linked_sop_record(
+    session: AsyncSession, sop_record_id: str | None, hr_scope: HrAccessContext,
+) -> SopTrainingRecord | None:
     """取题库要关联的 SOP 培训登记表记录（12-18 题库关联登记记录）。
 
-    没传返回 None；传了但找不到是 400（别静默存成没关联）。
+    没传返回 None；传了但找不到是 400（别静默存成没关联）。还得在当前用户的数据范围内
+    （按发起部门判，与编辑/删除登记同口径）：受限培训管理员不能把题绑到别的部门发起的
+    登记上——发起部门为空的记录对受限用户拒绝（fail-closed），全量范围不受影响。
     """
     cleaned = (sop_record_id or "").strip()
     if not cleaned:
@@ -104,6 +108,7 @@ async def _linked_sop_record(session: AsyncSession, sop_record_id: str | None) -
     )).scalar_one_or_none()
     if not record:
         raise HTTPException(400, "关联的登记表记录不存在，请重新选择")
+    hr_scope.ensure_can_access_department(record.initiator_department)
     return record
 
 
@@ -117,7 +122,7 @@ async def add_question_bank_items(
     该条登记（_linked_sop_record）。
     """
     plan_item = await _linked_plan_item(session, payload.plan_item_id, hr_scope)
-    sop_record = await _linked_sop_record(session, payload.sop_record_id)
+    sop_record = await _linked_sop_record(session, payload.sop_record_id, hr_scope)
     linked_subject = (plan_item.content_and_textbook or "").strip()[:256] if plan_item else ""
     inserted = 0
     for q in payload.items:
@@ -184,7 +189,9 @@ async def qbank_search(
     file_no / keyword 是模糊匹配；subject（主题）与 plan_item_id（关联的计划明细）是精确匹配；
     scope 是归属板块（sop=SOP培训、factory=厂级计划、annual=年度计划、other=手输主题）。
     sop_record_id 是登记记录精确筛选（登记选题用）：限定在该条登记绑定的题 + 没挂任何登记、
-    且满足其余条件的存量题——挂了其他登记的题不会漏进来（严格绑定口径）。
+    且满足其余条件的存量题——挂了其他登记的题不会漏进来（严格绑定口径）。file_no 只用来筛
+    未绑定的存量题：绑定题的归属看记录不看编号（合并登记的题存的是拼接串、改过编号也对不上，
+    按编号筛会把登记自己的绑定题筛丢）。
     """
     where = "WHERE b.is_deleted = false"
     params: dict[str, Any] = {"lim": page_size, "off": (page - 1) * page_size}
@@ -192,7 +199,10 @@ async def qbank_search(
         where += " AND (b.sop_record_id = :rid OR b.sop_record_id IS NULL)"
         params["rid"] = sop_record_id.strip()
     if file_no:
-        where += " AND b.file_no ILIKE :fn"
+        if sop_record_id and sop_record_id.strip():
+            where += " AND (b.sop_record_id = :rid OR b.file_no ILIKE :fn)"
+        else:
+            where += " AND b.file_no ILIKE :fn"
         params["fn"] = f"%{file_no}%"
     if keyword:
         where += " AND (b.question ILIKE :kw OR b.subject ILIKE :kw)"
@@ -247,24 +257,46 @@ def linked_conditions(plan_item_id: str | None, subject: str | None) -> list[Any
     return conditions
 
 
-async def linked_bank_rows(session: AsyncSession, plan_item_id: str | None, subject: str | None) -> list[QuestionBank]:
-    """和一场培训关联的题库题（没删的），按使用次数倒序；两个条件都空返回空列表。"""
+async def linked_bank_rows(
+    session: AsyncSession, plan_item_id: str | None, subject: str | None,
+    sop_record_id: str | None = None,
+) -> list[QuestionBank]:
+    """和一场培训关联的题库题（没删的），按使用次数倒序；两个条件都空返回空列表。
+
+    sop_record_id（SOP 登记选题上下文）：带上时 = 该登记绑定的题（不看计划/主题条件，登记
+    自己的题库恒在）+ 没挂任何登记、命中计划/主题的兜底题——挂在其它登记上的题不进这份
+    关联题库（严格绑定：同一 SOP 编号跨年重新登记，两条登记不互相串题）。没有计划/主题
+    条件时只剩该登记自己绑定的题。
+    """
     conditions = linked_conditions(plan_item_id, subject)
-    if not conditions:
+    rid = (sop_record_id or "").strip()
+    if not conditions and not rid:
         return []
+    stmt = select(QuestionBank).where(QuestionBank.is_deleted == False)  # noqa: E712
+    if conditions and rid:
+        stmt = stmt.where(or_(
+            QuestionBank.sop_record_id == rid,
+            and_(QuestionBank.sop_record_id.is_(None), or_(*conditions)),
+        ))
+    elif conditions:
+        stmt = stmt.where(or_(*conditions))
+    else:
+        stmt = stmt.where(QuestionBank.sop_record_id == rid)
     return list((await session.execute(
-        select(QuestionBank)
-        .where(QuestionBank.is_deleted == False, or_(*conditions))  # noqa: E712
-        .order_by(QuestionBank.usage_count.desc(), QuestionBank.id)
+        stmt.order_by(QuestionBank.usage_count.desc(), QuestionBank.id)
     )).scalars().all())
 
 
-async def qbank_linked(session: AsyncSession, plan_item_id: str | None, subject: str | None) -> dict[str, Any]:
+async def qbank_linked(
+    session: AsyncSession, plan_item_id: str | None, subject: str | None,
+    sop_record_id: str | None = None,
+) -> dict[str, Any]:
     """培训时自动带出的题库：和这场培训关联的题，按题库（主题 + SOP号）分组计数。
 
     返回 {questions: 题目列表, banks: [{subject, file_no, question_count}], total}。
+    sop_record_id 的口径见 linked_bank_rows（严格绑定：别的登记绑定的题不串进来）。
     """
-    rows = await linked_bank_rows(session, plan_item_id, subject)
+    rows = await linked_bank_rows(session, plan_item_id, subject, sop_record_id)
     questions = [_bank_row((
         row.id, row.file_no, row.question, row.answer, row.source,
         row.usage_count, row.subject, row.plan_item_id,
@@ -286,36 +318,54 @@ async def qbank_linked(session: AsyncSession, plan_item_id: str | None, subject:
 async def qbank_counts(session: AsyncSession, file_nos: str, record_ids: str = "") -> dict[str, int]:
     """SOP 培训总表/登记表单展示「题库已有几题」用；编号无题也返回 0，不跳过。
 
-    严格绑定口径（12-18）：传了登记记录 ID 时，挂这些登记的题一并计入（按题上存的 file_no 归到
-    对应编号）；只按编号数的存量题（没挂任何登记的）照旧计入。没传记录 ID（总表 / 新建登记
-    还没存上记录）只数没挂登记的存量题——挂到其他登记的题不算在文件编号头上。
+    严格绑定口径（12-18）：绑定题一律以 sop_record_id 判归属——传了记录 ID 时按记录各数一份
+    （record_counts，题上存的编号是什么都不影响），file_no 只数没挂任何登记的存量题
+    （counts）。「该登记绑定的 N 题 + 这些编号下未绑定的 M 题」加起来才是这行登记可用的题数，
+    合并登记存的「A；B」拼接编号、后来改过的编号都不会把绑定题数丢掉。
     """
     nos = list(dict.fromkeys(s.strip() for s in file_nos.split(",") if s.strip()))
     rids = list(dict.fromkeys(s.strip() for s in record_ids.split(",") if s.strip()))
     counts = {n: 0 for n in nos}
     if not nos and not rids:
         return counts
-    conditions = ["is_deleted = false"]
+    conditions = ["is_deleted = false", "sop_record_id IS NULL"]
     params: dict[str, Any] = {}
     if nos:
+        conditions.append("file_no = ANY(:nos)")
         params["nos"] = nos
-        if rids:
-            conditions.append("(sop_record_id IS NULL AND file_no = ANY(:nos) OR sop_record_id = ANY(:rids))")
-            params["rids"] = rids
-        else:
-            conditions.append("sop_record_id IS NULL AND file_no = ANY(:nos)")
-    elif rids:
-        conditions.append("sop_record_id = ANY(:rids)")
+    if nos and not rids:
+        rows = (await session.execute(
+            text(
+                f"SELECT file_no, COUNT(*) FROM hr.question_bank WHERE {' AND '.join(conditions)} GROUP BY file_no"
+            ),
+            params,
+        )).all()
+        for file_no, cnt in rows:
+            if file_no in counts:
+                counts[file_no] = int(cnt)
+        return counts
+    if rids:
         params["rids"] = rids
-    rows = (await session.execute(
-        text(
-            f"SELECT file_no, COUNT(*) FROM hr.question_bank WHERE {' AND '.join(conditions)} GROUP BY file_no"
-        ),
-        params,
-    )).all()
-    for file_no, cnt in rows:
-        if file_no in counts:
-            counts[file_no] = int(cnt)
+        # 未绑定题按编号数
+        unbound = (await session.execute(
+            text(
+                f"SELECT file_no, COUNT(*) FROM hr.question_bank WHERE {' AND '.join(conditions)} GROUP BY file_no"
+            ),
+            params,
+        )).all() if nos else []
+        for file_no, cnt in unbound:
+            if file_no in counts:
+                counts[file_no] = int(cnt)
+        # 绑定题按记录数（归属不看编号）
+        by_record = (await session.execute(
+            text(
+                "SELECT sop_record_id, COUNT(*) FROM hr.question_bank "
+                "WHERE is_deleted = false AND sop_record_id = ANY(:rids) GROUP BY sop_record_id"
+            ),
+            params,
+        )).all()
+        for record_id, cnt in by_record:
+            counts[str(record_id)] = counts.get(str(record_id), 0) + int(cnt)
     return counts
 
 
@@ -375,7 +425,7 @@ async def qbank_import_docx(
     """
     preview = parse_bank_docx(content, filename)
     plan_item = await _linked_plan_item(session, plan_item_id, hr_scope)
-    sop_record = await _linked_sop_record(session, sop_record_id)
+    sop_record = await _linked_sop_record(session, sop_record_id, hr_scope)
     bank_subject = ((plan_item.content_and_textbook if plan_item else None) or subject or "").strip()[:256]
     if not bank_subject:
         raise HTTPException(400, "请完善题库主题")

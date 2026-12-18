@@ -3,7 +3,7 @@
 业务背景（2026-12-08）：QA 部 41 人的签到表导出来，每两页表格之间夹着一页空白。
 原因有两层——
 1. 生成器按「每页 15 人」拆成多张表，表与表之间隔着「模板尾部空段落 + 分页符段落」；
-   这张表一页本来就排到页底（页眉约 5cm + 表头 5 行 + 15 人），页底放不下的空段落被挤到
+   这张表一页本来就排到页底（页眉约 5cm + 表头 6 行 + 15 人），页底放不下的空段落被挤到
    新的一页，分页符再把下一张表推到再下一页，中间就剩一页空白。
 2. 替换标记时顺手给文档新建了模板里没有的空页脚，正文又被往上顶了一截，页面更容易排满。
 
@@ -29,8 +29,8 @@ from app.modules.hr.service.signin_document_generator import (
 )
 from app.modules.hr.template_utils import find_hr_template_bytes
 
-# 仓库默认模板：表头 5 行 + 1 行签到模板行 + 1 行培训师签字行
-HEADER_ROW_COUNT = 5
+# 仓库默认模板：表头 6 行（培训目的行 2026-12-17 起加入）+ 1 行签到模板行 + 1 行培训师签字行
+HEADER_ROW_COUNT = 6
 
 
 class _SheetPayload(TypedDict):
@@ -120,7 +120,7 @@ class TestSigninSheetFlowsAcrossPages:
         assert len(rows) == HEADER_ROW_COUNT + 3 + 1
         assert _row_names(doc, HEADER_ROW_COUNT, HEADER_ROW_COUNT + 3) == ["甲", "乙", "丙"]
         assert "内部程序——部门与岗位职责" in rows[0].cells[1].text
-        assert "自学" in rows[1].cells[3].text
+        assert "自学" in rows[2].cells[3].text
         assert _page_breaks(doc) == 0
 
     def test_no_people_leaves_header_and_trainer_row_only(self) -> None:
@@ -244,6 +244,11 @@ class TestSignInSheetEndpoint:
         rows = doc.tables[0].rows
         assert len(doc.tables) == 1
         assert _page_breaks(doc) == 0
-        assert len(rows) == HEADER_ROW_COUNT + 41 + 1
-        assert all(_has_repeat_header(row) for row in rows[:HEADER_ROW_COUNT])
+        # 库里可能存着用户上传的自定义模板（没有 2026-12-17 加的培训目的行）：表头行数
+        # 按文档里第一个签到行（姓名行）动态取，仓库默认模板和自定义模板都能对上
+        header_count = next(
+            i for i, row in enumerate(rows) if row.cells[0].text.startswith("姓名")
+        ) + 1
+        assert len(rows) == header_count + 41 + 1
+        assert all(_has_repeat_header(row) for row in rows[:header_count])
         assert _part_names(doc, "footer") == []

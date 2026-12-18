@@ -2,13 +2,16 @@
 
 import logging
 from io import BytesIO
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from docx import Document as DocxDocument
 from docx.styles.style import ParagraphStyle
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr import config as hr_config
+
+if TYPE_CHECKING:
+    from app.modules.hr.deps import HrAccessContext
 
 logger = logging.getLogger(__name__)
 
@@ -473,21 +476,35 @@ async def save_questions_to_bank(
     source: str = "AI生成",
     subject: str = "",
     plan_item_id: str | None = None,
+    sop_record_id: str | None = None,
+    hr_scope: "HrAccessContext | None" = None,
 ) -> int:
     """把出题结果写入共享题库（question_bank），后续考核矩阵/题库选题可复用。
 
     选择题把选项并入题干多行文本，保证题库详情信息完整。
-    按 (file_no, question) 去重：同一材料重复出题不重复入库。file_no 为空（年度计划这类
-    没有 SOP 编号的培训）按空值比对，不能写成 `file_no = :fn`——空值永远比不相等，会重复入库。
+    按 (file_no, question, sop_record_id) 去重：同一材料重复出题不重复入库。file_no 为空
+    （年度计划这类没有 SOP 编号的培训）按空值比对，不能写成 `file_no = :fn`——空值永远比
+    不相等，会重复入库；同一题已绑在别的登记上时不算重复（严格绑定：SOP 登记里出的题要给
+    当前登记留一份副本）。
     plan_item_id 是这场培训关联的年度计划明细：传了就记上，之后培训时按计划带出关联题库。
+    sop_record_id 是 SOP 登记记录：传了就绑定（同编号其它登记不串题）；传了它时必须带
+    hr_scope 校验登记在数据范围内（与题库导入同一口径，别的部门的登记不能绑）。
     """
     from sqlalchemy import text
 
-    from app.modules.hr.service.question_bank import find_plan_item
+    from app.modules.hr.service.question_bank import _linked_sop_record, find_plan_item
 
     # 存题库是顺带的事：关联的计划明细已经删了就当没关联，不让主流程失败
     plan_item = await find_plan_item(session, plan_item_id)
     linked_id = str(plan_item.id) if plan_item else None
+    record_id: str | None = None
+    if (sop_record_id or "").strip():
+        if hr_scope is None:
+            from fastapi import HTTPException
+
+            raise HTTPException(403, "缺少用户上下文，不能绑定登记记录")
+        record = await _linked_sop_record(session, sop_record_id, hr_scope)
+        record_id = str(record.id) if record else None
     inserted = 0
     # 没有编号的存 NULL（不存空串）：题库列表里显示为空，去重按空值比对
     number: str | None = (file_no or "").strip() or None
@@ -506,18 +523,19 @@ async def save_questions_to_bank(
             question = "\n".join(lines)
         dup = (await session.execute(
             text(
-                "SELECT 1 FROM hr.question_bank "
-                "WHERE file_no IS NOT DISTINCT FROM :fn AND question = :q AND is_deleted = false LIMIT 1"
+                "SELECT 1 FROM hr.question_bank WHERE file_no IS NOT DISTINCT FROM :fn "
+                "AND question = :q AND sop_record_id IS NOT DISTINCT FROM :rid "
+                "AND is_deleted = false LIMIT 1"
             ),
-            {"fn": number, "q": question},
+            {"fn": number, "q": question, "rid": record_id},
         )).first()
         if dup:
             continue
         await session.execute(
             text(
                 "INSERT INTO hr.question_bank "
-                "(id, file_no, question, answer, source, subject, plan_item_id) "
-                "VALUES (gen_random_uuid(), :fn, :q, :a, :src, :sub, :pid)"
+                "(id, file_no, question, answer, source, subject, plan_item_id, sop_record_id) "
+                "VALUES (gen_random_uuid(), :fn, :q, :a, :src, :sub, :pid, :rid)"
             ),
             {
                 "fn": number,
@@ -526,6 +544,7 @@ async def save_questions_to_bank(
                 "src": source,
                 "sub": subject or None,
                 "pid": linked_id,
+                "rid": record_id,
             },
         )
         inserted += 1

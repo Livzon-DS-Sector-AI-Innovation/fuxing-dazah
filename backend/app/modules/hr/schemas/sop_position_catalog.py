@@ -50,16 +50,23 @@ class SopPositionCatalogSave(BaseModel):
     items: list[SopPositionCatalogItemInput] = Field(
         default_factory=list, max_length=MAX_CATALOG_ITEMS
     )
+    # 乐观版本（review 9）：打开清单时服务端返回的 updated_at（ISO 串，没保存过为 null）。
+    # 传了且与库里的现值对不上 → 409（他处已保存），不传不校验（兼容旧客户端）
+    base_updated_at: str | None = Field(
+        default=None, max_length=64, description="打开清单时的版本（updated_at，ISO）"
+    )
 
 
 class SopPositionCatalogData(BaseModel):
-    """一个岗位的清单：岗位本身 + 是否保存过 + 培训类别 + 明细。"""
+    """一个岗位的清单：岗位本身 + 是否保存过 + 培训类别 + 明细 + 版本。"""
 
     position: SopPositionResponse
     # false = 还没保存过，items 是按板块并集带出的草稿
     is_saved: bool
     training_category: str | None = None
     items: list[SopPositionCatalogItemResponse] = Field(default_factory=list)
+    # 保存过的清单的 updated_at（ISO 串）：保存时原样带回做乐观版本校验；草稿为 null
+    updated_at: str | None = None
 
 
 class SopPositionCatalogResponse(BaseModel):

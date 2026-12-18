@@ -17,6 +17,7 @@ from docx.oxml.ns import qn
 from docx.oxml.table import CT_Row
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from fastapi import HTTPException
 
 from app.modules.hr.docx_markers import (
     clear_unused_markers,
@@ -90,6 +91,12 @@ def generate_position_catalog_list_sync(
 
     items = list(data.get("items") or [])
     located = _find_template_row(doc)
+    if located is None and items:
+        # 模板行写在表格外（段落里）或没有：上传校验只查标记出现在全文，这里数据填不进去
+        # ——静默返回只有表头的空清单会当正式文件打印出去（review 20）
+        raise HTTPException(
+            400, "模板里找不到明细模板行：请把 {SOP编号} / {文件名称} 标记放在表格的同一行里"
+        )
     if located is not None:
         table, tpl_idx = located
         # 签署行在模板行之后：克隆出来的明细行都插在模板行后面，签署行始终排在最后
