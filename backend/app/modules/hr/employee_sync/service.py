@@ -73,7 +73,7 @@ from app.modules.hr.models import (
     EmployeeTag,
     HeadcountPlan,
     HrDepartment,
-    HrPosition,
+    SopPosition,
     TrainingRosterProfile,
 )
 from app.modules.hr.repository import EmployeeRepository
@@ -1422,13 +1422,17 @@ class EmployeeSyncService:
         }
 
     async def training_roster_edit_options(self) -> dict[str, Any]:
-        """名单编辑弹窗的选项：部门下拉 = 部门表的全部部门，职位下拉 = 职位表的全部职位，
-        品种 / 兼任品种下拉 = 名单上出现过的品种（见 roster_varieties）。
+        """名单编辑弹窗的选项：部门下拉 = 部门表的全部部门，职位下拉 = SOP 目录「岗位目录」里
+        的全部在用岗位，品种 / 兼任品种下拉 = 名单上出现过的品种（见 roster_varieties）。
 
+        职位读岗位目录、不读人事的职位表（2026-12-17 用户口径：培训独立于人事，培训系统的
+        岗位以后都在 SOP 目录「岗位目录」里增删改，与招聘、编制互不相干）；存量职位由
+        scripts/sync_sop_positions.py 一次性复制进岗位目录。岗位被删后名单上的人保留原来的
+        职位名（自由删，不拦），改名则连带改名单（见 sop_directory.rename_sop_position）。
         全量、不按数据范围过滤：数据范围只管培训管理员「能改谁」，不管「能改成什么」——
         体现部门可以改成任何部门，下拉里选不到就改不了（2026-12-09 用户口径）。部门表 /
-        职位表自己的接口按范围收敛，并且要组织架构、职位读权限，纯培训角色调不通，
-        所以名单编辑单独给一份。只返回名称，不带负责人、编制等信息。
+        岗位目录自己的接口按范围收敛，部门表还要组织架构读权限，纯培训角色调不通，
+        所以名单编辑单独给一份。只返回名称，不带板块、编制等信息。
         返回 {"departments": [部门名], "positions": [{"department", "name"}],
         "varieties": [品种]}；部门按培训顺序排，品种按名称排。
         """
@@ -1439,11 +1443,11 @@ class EmployeeSyncService:
             .where(HrDepartment.is_deleted.is_(False))
             .order_by(HrDepartment.created_at)
         )).scalars().all()
-        # 同一部门内沿用职位表自己的排序；历史数据有重复的活跃行，按「部门 + 职位」去重
+        # 同一部门内沿用岗位目录自己的排序，按「部门 + 岗位」去重
         position_rows = (await self.session.execute(
-            select(HrPosition.department, HrPosition.name, HrPosition.sort_order)
-            .where(HrPosition.is_deleted.is_(False))
-            .order_by(HrPosition.department, HrPosition.sort_order, HrPosition.name)
+            select(SopPosition.department, SopPosition.name, SopPosition.sort_order)
+            .where(SopPosition.is_deleted.is_(False))
+            .order_by(SopPosition.department, SopPosition.sort_order, SopPosition.name)
         )).all()
         positions: list[dict[str, str]] = []
         seen: set[tuple[str, str]] = set()

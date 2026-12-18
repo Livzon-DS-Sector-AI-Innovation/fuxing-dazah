@@ -668,6 +668,7 @@ class EmployeeService:
         uncategorized_only: bool = False,
         departments: set[str] | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        restricted_departments: frozenset[str] = frozenset(),
         named_employee_numbers: frozenset[str] = frozenset(),
         # 字段级筛选项（枚举下拉/日期范围/年龄区间等），键名与 repository 对齐
         filters: dict[str, Any] | None = None,
@@ -678,6 +679,7 @@ class EmployeeService:
             uncategorized_only=uncategorized_only,
             departments=departments,
             visible_employee_numbers=visible_employee_numbers,
+            restricted_departments=restricted_departments,
             named_employee_numbers=named_employee_numbers,
             status=status,
             keyword=keyword,
@@ -730,6 +732,7 @@ class EmployeeService:
             uncategorized_only=uncategorized_only,
             departments=scoped_departments,
             visible_employee_numbers=hr_scope.visible_employee_numbers,
+            restricted_departments=frozenset(hr_scope.scoped_varieties),
             named_employee_numbers=hr_scope.named_employee_numbers,
             filters=filters or None,
         )
@@ -759,12 +762,14 @@ class EmployeeService:
         departments: set[str] | None = None,
         employee_number: str | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        restricted_departments: frozenset[str] = frozenset(),
         named_employee_numbers: frozenset[str] = frozenset(),
     ) -> dict[str, list[str]]:
         """筛选下拉选项：聚合各可枚举字段的现有取值（按数据范围收敛，品种限定、指定人员同口径）。"""
         return await self.repo.get_filter_options(
             departments=departments, employee_number=employee_number,
             visible_employee_numbers=visible_employee_numbers,
+            restricted_departments=restricted_departments,
             named_employee_numbers=named_employee_numbers,
         )
 

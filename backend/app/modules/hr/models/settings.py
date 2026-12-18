@@ -60,7 +60,9 @@ class HrUserDepartmentAccess(BaseModel):
         comment="可管理内容（空=全部）；培训人员名单恒生效，其余取值见 grant_scopes",
     )
     # 品种限定：空 = 不限定；非空 = 这个部门里只能看到/操作这些品种关联的人员
-    # （匹配口径 = 名单的品种 ∪ 兼任品种，顿号拆单项；名单上没填品种的人恒可见）
+    # （匹配口径 = 名单的品种 ∪ 兼任品种，顿号拆单项；没填品种的人匹配不上，2026-12-17 起
+    # 不再放行。规则见 employee_sync/variety_scope；下面的列注释还是建表时的话术，
+    # 没为它单独加纯注释迁移）
     varieties: Mapped[list[str] | None] = mapped_column(
         JSON, nullable=True,
         comment="品种限定（空=不限定）；匹配=名单品种∪兼任品种，没填品种的人恒可见",

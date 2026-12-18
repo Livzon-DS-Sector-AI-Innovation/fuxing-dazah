@@ -176,6 +176,7 @@ async def list_ledger_page(
     contract_status: str | None = None,
     employee_number: str | None = None,
     visible_employee_numbers: frozenset[str] | None = None,
+    restricted_departments: frozenset[str] = frozenset(),
     offset: int = 0,
     limit: int = 20,
 ) -> tuple[int, list[LedgerRef]]:
@@ -187,7 +188,8 @@ async def list_ledger_page(
     无固定期限也在内；无固定期限没有到期日，进不了到期筛选，状态算「正常」。
     两个来源先各自套同样的筛选条件再 UNION ALL，总数、排序、分页都以合并后的行算。
     visible_employee_numbers：品种限定可见工号集（None=不限，同 apply_list_scope 口径），
-    电子合同行和档案行都按它收窄。
+    电子合同行和档案行都按它收窄；不在培训名单上的人按 restricted_departments（带品种
+    限定的范围部门）判——落在这些部门里的一并收窄。
     contract_status：按合同状态筛选（正常 / 续签中 / 未续签 / 终止）。状态是每位员工的，
     所以只出每人最新的一份（与到期筛选同理）。
     """
@@ -205,6 +207,8 @@ async def list_ledger_page(
     if visible_employee_numbers is not None:
         contract_conds.append(number_visible_condition(
             LaborContract.employee_number, visible_employee_numbers,
+            department_column=LaborContract.department,
+            restricted_departments=restricted_departments,
         ))
     if kw:
         contract_conds.append(or_(
@@ -251,6 +255,8 @@ async def list_ledger_page(
     if visible_employee_numbers is not None:
         roster_conds.append(number_visible_condition(
             Employee.employee_number, visible_employee_numbers,
+            department_column=Employee.department,
+            restricted_departments=restricted_departments,
         ))
     if kw:
         roster_conds.append(or_(

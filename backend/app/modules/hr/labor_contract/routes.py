@@ -239,6 +239,7 @@ async def list_contracts(
         contract_status=status,
         employee_number=employee_number,
         visible_employee_numbers=ctx.visible_employee_numbers,
+        restricted_departments=frozenset(ctx.scoped_varieties),
         offset=(page - 1) * page_size,
         limit=page_size,
     )
