@@ -32,8 +32,6 @@ from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-# 每题没写分值时的缺省分（与通知页前端 q.score || 10 同口径）
-
 
 def _unique_names(values: Iterable[Any] | None) -> list[str]:
     """名单规整：去首尾空格、去空、按出现顺序去重（记录表上的受训人行就这么压掉同名重复）。"""

@@ -220,7 +220,7 @@ async def test_create_defaults_seq_from_timeline(db_session: AsyncSession) -> No
         start_date=date(2024, 3, 1), end_date=None,
     )
     assert (current.seq_no, current.term_type, current.end_date) == (3, LaborContract.TERM_OPEN, None)
-    assert current.seq_label == "第 3 次续签"
+    assert current.seq_label == "第三次续签"
 
     first = await service.create_contract(
         db_session, employee_number=veteran.employee_number,
@@ -282,7 +282,7 @@ async def test_entry_preview_and_create_api(client: AsyncClient, db_session: Asy
     assert res.status_code == 200, res.text
     data = res.json()["data"]
     assert data["seq_no"] == 3
-    assert data["seq_label"] == "第 3 次续签 · 无固定期限"
+    assert data["seq_label"] == "第三次续签 · 无固定期限"
     assert data["end_date"] is None
     assert data["years_employed"] is not None and data["years_employed"] >= 9
 

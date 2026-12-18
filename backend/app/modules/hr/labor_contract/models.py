@@ -15,6 +15,17 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.shared.base_model import BaseModel
 
 
+def seq_label(seq_no: int) -> str:
+    """签订次数的文字（合同行与录入预推共用一份）：第一次签订 / 第二次续签 / 第三次续签…"""
+    if seq_no <= 1:
+        return "第一次签订"
+    if seq_no == 2:
+        return "第二次续签"
+    if seq_no == 3:
+        return "第三次续签"
+    return f"第 {seq_no} 次续签"
+
+
 class LaborContract(BaseModel):
     """劳动合同档案。
 
@@ -157,11 +168,7 @@ class LaborContract(BaseModel):
 
     @property
     def seq_label(self) -> str:
-        if self.seq_no <= 1:
-            return "第一次签订"
-        if self.seq_no == 2:
-            return "第二次续签"
-        return f"第 {self.seq_no} 次续签"
+        return seq_label(self.seq_no)
 
     @property
     def origin_label(self) -> str:

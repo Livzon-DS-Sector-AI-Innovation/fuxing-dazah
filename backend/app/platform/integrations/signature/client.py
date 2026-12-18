@@ -17,7 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import get_settings
 
-_TIMEOUT = httpx.Timeout(60.0)
+# 连接阶段最多等 5 秒：服务不可达时不让发起人干等；读写放宽到 60 秒（发起签署要把扫描件整个传过去）
+_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 
 
 class SignatureServiceError(Exception):

@@ -37,7 +37,7 @@ PLAN_ANNOTATE_PROMPT = """你是五金仓库的采购助理。下面是月度采
 10-40 字的采购建议注释，指出消耗趋势（升/降/平稳）或异常波动（如有），供仓管员
 审核计划时参考。严格输出 JSON（不要任何解释文字或代码块包裹）：
 
-{"notes": [{"name": "物资名称（原样）", "note": "建议注释"}]}
+{{"notes": [{{"name": "物资名称（原样）", "note": "建议注释"}}]}}
 
 数据：
 {rows}"""
@@ -128,7 +128,7 @@ async def annotate_items(db: AsyncSession, plan: HardwarePurchasePlan) -> int:
         for i in targets
     )
 
-    async with warehouse_audit_scope(
+    with warehouse_audit_scope(
         "hardware_plan_annotation",
         resource="plan_annotate",
         channel="system",

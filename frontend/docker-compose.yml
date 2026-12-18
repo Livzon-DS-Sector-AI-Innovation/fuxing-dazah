@@ -4,5 +4,5 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - API_BASE_URL=http://192.168.3.100:8000
+      - API_BASE_URL=http://192.168.133.3:8000
     restart: unless-stopped

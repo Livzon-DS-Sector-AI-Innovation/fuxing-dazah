@@ -30,10 +30,13 @@ from app.modules.qa.schemas.apr import (
 )
 from app.modules.qa.service.apr.common import (
     _actor_id,
+    _display_name,
+    _field_display_key,
     _get_item_or_404,
     _get_product_or_404,
     _get_section_or_404,
     _item_dict,
+    _normalize_field_text,
     _product_dict,
     _section_dict,
 )
@@ -628,11 +631,59 @@ async def _ensure_sort_order_outside_group(
     )
 
 
+async def _ensure_field_name_unique(
+    db: AsyncSession,
+    section_id: uuid.UUID,
+    *,
+    name_cn: str,
+    group_name: str | None,
+    series_labels: list[str] | None = None,
+    exclude_ids: set[uuid.UUID] | None = None,
+) -> None:
+    """同段内「同分组（空分组算一个分组）+ 同显示名」的启用列只能有一个。
+
+    判重键与 Excel 导入匹配列同口径：名称/显示名（多值成员为「名称（取值）」）
+    与分组名都做 NFKC 归一 + 去首尾空白；多值字段每个取值各占一个显示名，
+    所以单值列「X（取值）」也会和同组多值字段 X 的该取值撞名。
+    多值字段的成员共用名称，调用方把整组成员放进 exclude_ids，按一个字段比。
+    只看启用列：停用是淘汰有值列的唯一方式，停用列再占名会让这个名字用不了。
+    """
+    group = (group_name or "").strip()
+    group_key = _normalize_field_text(group_name)
+    labels: list[str | None] = list(series_labels) if series_labels else [None]
+    wanted_displays = [
+        _display_name({"name_cn": name_cn, "series_label": label}) for label in labels
+    ]
+    wanted_by_key = {
+        _normalize_field_text(display): display for display in wanted_displays
+    }
+    name_key = _normalize_field_text(name_cn)
+    excluded = exclude_ids or set()
+    for other in await repo.list_items(db, section_id, active_only=True):
+        if other.id in excluded:
+            continue
+        if _normalize_field_text(other.group_name) != group_key:
+            continue
+        if _normalize_field_text(other.name_cn) == name_key:
+            conflict_name = name_cn
+        else:
+            other_key = _field_display_key(other.name_cn, other.series_label)
+            if other_key not in wanted_by_key:
+                continue
+            conflict_name = wanted_by_key[other_key]
+        where = f"分组「{group}」下" if group else "未分组的列里"
+        raise AppException(
+            status_code=409,
+            message=f"{where}已有同名列「{conflict_name}」，请换个名称或表头分组",
+        )
+
+
 async def create_item(
     db: AsyncSession, payload: AprItemCreate, user: User | None
 ) -> dict[str, Any]:
     """新增列定义；series_labels 非空时一次建 N 行同组字段（仅数值列）。"""
-    await _get_section_or_404(db, payload.section_id)
+    # 同段列定义写入先锁段行：判重是「先查后写」，靠行锁让并发写排队。
+    await _get_section_or_404(db, payload.section_id, for_update=True)
     labels = list(payload.series_labels)
     if labels and payload.value_type != AprValueType.NUMBER:
         raise AppException(status_code=422, message="只有数值列支持多值。")
@@ -648,6 +699,13 @@ async def create_item(
         raise AppException(
             status_code=409, message=f"列编码 {base_code} 在该段内已存在"
         )
+    await _ensure_field_name_unique(
+        db,
+        payload.section_id,
+        name_cn=payload.name_cn,
+        group_name=payload.group_name,
+        series_labels=labels,
+    )
     if payload.sort_order is not None:
         await _ensure_sort_order_outside_group(
             db, payload.section_id, payload.sort_order
@@ -689,6 +747,9 @@ async def update_item(
 ) -> dict[str, Any]:
     """编辑列定义：共享字段同步整组；series 按期望列表对账成员。"""
     row = await _get_item_or_404(db, item_id)
+    # 段行锁后再读一次列定义，避免等待期间别人改了名称/分组却按旧值判重。
+    await _get_section_or_404(db, row.section_id, for_update=True)
+    row = await _get_item_or_404(db, item_id)
     members = await _group_members(db, row)
     desired = payload.series
     data = _normalize_item_data(
@@ -703,6 +764,42 @@ async def update_item(
             raise AppException(
                 status_code=409, message=f"列编码 {new_code} 在该段内已存在"
             )
+    # 同分组内显示名唯一：只在名称/分组/取值真的变了或停用列重新启用时查；
+    # 前端保存每次都重传名称/分组，按「字段是否在请求里」查会拦住存量重名列
+    # 改其它属性。多值字段整组成员共用名称，按一个字段比。
+    effective_name = data.get("name_cn", row.name_cn)
+    effective_group = data.get("group_name", row.group_name)
+    current_labels = [member.series_label for member in members if member.series_label]
+    effective_labels: list[str]
+    if desired is not None:
+        effective_labels = (
+            [spec.label for spec in desired] if len(desired) > 1 else []
+        )
+    else:
+        effective_labels = current_labels
+    current_keys = {
+        _field_display_key(member.name_cn, member.series_label) for member in members
+    }
+    new_keys = (
+        {_field_display_key(effective_name, label) for label in effective_labels}
+        if effective_labels
+        else {_field_display_key(effective_name, None)}
+    )
+    changed = (
+        new_keys != current_keys
+        or _normalize_field_text(effective_group)
+        != _normalize_field_text(row.group_name)
+    )
+    reactivating = data.get("is_active") is True and not row.is_active
+    if changed or reactivating:
+        await _ensure_field_name_unique(
+            db,
+            row.section_id,
+            name_cn=effective_name,
+            group_name=effective_group,
+            series_labels=effective_labels,
+            exclude_ids={member.id for member in members},
+        )
     new_sort = data.get("sort_order")
     if new_sort is not None and (
         desired is not None or row.series_group_id is not None
@@ -837,6 +934,10 @@ async def _reconcile_series(
         if spec.id is not None and current_by_id[spec.id].series_label != spec.label
     ]
     for member in renaming:
+        # 单值列转多值时原列还没入组：先入组再写临时取值名，否则这一条 UPDATE
+        # 是「有取值名无分组」，会撞 ck_qa_apr_items_series_pair。
+        if member.series_group_id is None:
+            member.series_group_id = group_id
         member.series_label = f"~{uuid.uuid4().hex[:12]}"
     if renaming:
         await db.flush()

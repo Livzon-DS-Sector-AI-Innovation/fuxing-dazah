@@ -46,7 +46,7 @@ async def test_term_label_follows_actual_dates(db_session: AsyncSession) -> None
         start_date=date(2032, 1, 15), end_date=None,
     )
     assert (open_ended.term_type, open_ended.end_date, open_ended.term_label) == ("open", None, "无固定期限")
-    assert open_ended.seq_label == "第 3 次续签"
+    assert open_ended.seq_label == "第三次续签"
 
 
 @pytest.mark.asyncio

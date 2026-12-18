@@ -10,8 +10,9 @@ import type { UploadFile } from 'antd'
 import { InboxOutlined } from '@ant-design/icons'
 import styles from './laborContract.module.css'
 
-const ACCEPT = '.jpg,.jpeg,.png,.webp,.bmp,.pdf'
-const MAX_SIZE_MB = 20
+/** 合同扫描件的格式与大小上限（与后端 archive_service 一致）；录入表单里的上传槽共用 */
+export const ACCEPT = '.jpg,.jpeg,.png,.webp,.pdf'
+export const MAX_SIZE_MB = 20
 const DEFAULT_NOTE = '归档后文件名按「工号 + 姓名 + 签订次数 + 起止日期」自动生成。'
 
 interface Props {

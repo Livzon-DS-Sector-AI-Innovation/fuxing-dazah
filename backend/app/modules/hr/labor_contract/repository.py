@@ -134,13 +134,16 @@ def contract_status_expr(
     )
 
 
-async def get(db: AsyncSession, contract_id: UUID) -> LaborContract | None:
-    return (await db.execute(
-        select(LaborContract).where(
-            LaborContract.id == contract_id,
-            LaborContract.is_deleted.is_(False),
-        )
-    )).scalar_one_or_none()
+async def get(
+    db: AsyncSession, contract_id: UUID, *, for_update: bool = False,
+) -> LaborContract | None:
+    stmt = select(LaborContract).where(
+        LaborContract.id == contract_id,
+        LaborContract.is_deleted.is_(False),
+    )
+    if for_update:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return (await db.execute(stmt)).scalar_one_or_none()
 
 
 async def list_by_employee(

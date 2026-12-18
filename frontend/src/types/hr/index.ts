@@ -2010,6 +2010,35 @@ export interface ContractRenewal {
   created_at: string | null
 }
 
+/** 签收确认的状态：由这份合同的签字记录现算（未发送 / 待签署 / 已签收 / 已过期） */
+export type ContractReceiptStatus = 'none' | 'pending' | 'signed' | 'expired'
+
+/** 一次签收确认的发送记录（外部签字服务上的一条签署） */
+export interface ContractReceiptRecord {
+  token: string
+  status: 'pending' | 'signed' | 'expired'
+  status_label: string
+  created_at: string | null
+  expires_at: string
+  signed_at: string | null
+  /** 签署链接被员工打开的次数；null = 还没从签字服务刷新到 */
+  opened_count: number | null
+  last_opened_at: string | null
+  /** 签署时的设备校验结论：first_binding / matched / unmatched / unknown */
+  device_check: string | null
+  has_signature: boolean
+}
+
+/** 一份合同的签收情况：状态、现在能不能发（不能发的原因）、历次发送记录 */
+export interface ContractReceipt {
+  status: ContractReceiptStatus
+  status_label: string
+  can_send: boolean
+  blocked_reason: string | null
+  current: ContractReceiptRecord | null
+  history: ContractReceiptRecord[]
+}
+
 /** 一份劳动合同档案：起止日期与签订次数 + 扫描件。合同行本身不做状态流转；
  *  「合同状态」按到期日和续签记录现算，随行下发 */
 export interface LaborContract {

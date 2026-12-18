@@ -1,0 +1,567 @@
+/* 「我发起的签字」抽屉与列表共用样式。
+   颜色只用 globals.css 的设计 token：浅灰抽屉底 + 白色签字簿 + 压深一档的语义文字。 */
+
+/* ===== 抽屉外壳 ===== */
+
+.drawerHeader:global(.ant-drawer-header) {
+  padding: 18px 20px 16px;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.drawerTitleWrap:global(.ant-drawer-title) {
+  box-shadow: none;
+  color: var(--color-ink);
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: normal;
+}
+
+.drawerBody:global(.ant-drawer-body) {
+  padding: 20px;
+  background: var(--color-surface);
+}
+
+.drawerTitle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* 骑缝小方章：跟 HR 的「档」章同一套纸面语言，「签」用主色 */
+.seal {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 28%, var(--color-hairline));
+  border-radius: var(--rounded-md);
+  background: var(--color-tint-lavender);
+  color: var(--color-primary-deep);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.titleText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.drawerHeading {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-ink);
+}
+
+.drawerSubtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+/* ===== 签字簿 ===== */
+
+.page {
+  min-width: 0;
+}
+
+.ledger {
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-lg);
+  background: var(--color-canvas);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--color-hairline-soft);
+}
+
+.total {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--color-charcoal);
+  font-variant-numeric: tabular-nums;
+}
+
+.refresh:global(.ant-btn) {
+  height: 32px;
+  padding: 0 8px;
+  color: var(--color-slate);
+}
+
+.refresh:global(.ant-btn):hover {
+  color: var(--color-ink);
+}
+
+.alert {
+  padding: 12px 16px;
+}
+
+.alert + .records {
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.records {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ===== 记录行：原生 details/summary，整行可点、键盘可切换 ===== */
+
+.record {
+  display: block;
+}
+
+.record + .record {
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.recordSummary {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 14px 16px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.recordSummary::-webkit-details-marker {
+  display: none;
+}
+
+.recordSummary:hover {
+  background: var(--color-surface-soft);
+}
+
+.recordSummary:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+  border-radius: var(--rounded-sm);
+}
+
+.chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  color: var(--color-steel);
+  font-size: 11px;
+  transition: transform 150ms ease;
+}
+
+.record[open] .chevron {
+  transform: rotate(90deg);
+}
+
+.recordMain {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.recordHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.recordTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.recordStatus {
+  flex: none;
+}
+
+.recordMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.metaItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+}
+
+.metaLabel {
+  color: var(--color-steel);
+}
+
+.metaValue {
+  color: var(--color-slate);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.recordDetail {
+  padding: 0 16px 16px 42px;
+}
+
+/* ===== 展开后的签署信息 ===== */
+
+.detailGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 272px;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 12px 16px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--color-hairline-soft);
+  border-radius: var(--rounded-md);
+  background: var(--color-surface-soft);
+}
+
+.fact {
+  min-width: 0;
+}
+
+.factWide {
+  grid-column: 1 / -1;
+}
+
+.fact dt {
+  margin: 0 0 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.fact dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.device {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.deviceSummary {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.deviceRaw {
+  margin-top: 2px;
+}
+
+.deviceRawToggle {
+  width: fit-content;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-primary-deep);
+  cursor: pointer;
+}
+
+.deviceRawToggle:hover {
+  color: var(--color-primary);
+}
+
+.deviceRawToggle:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.deviceRawList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--color-hairline);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-slate);
+}
+
+.deviceRawRow {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.deviceRawRow dt {
+  margin: 0;
+  color: var(--color-steel);
+}
+
+.deviceRawRow dd {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.signatureColumn {
+  min-width: 0;
+}
+
+.signatureSheet {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--color-canvas);
+}
+
+.signatureBox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 96px;
+  padding: 4px 8px;
+}
+
+.signatureBox :global(.ant-image) {
+  display: block;
+  width: 100%;
+}
+
+.signatureBox :global(.ant-image-img) {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.signatureCaption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-hairline-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.signatureCaptionTitle {
+  font-weight: 600;
+  color: var(--color-charcoal);
+}
+
+.signatureEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 180px;
+  padding: 20px;
+  border: 1px dashed var(--color-hairline-strong);
+  border-radius: var(--rounded-md);
+  background: var(--color-canvas);
+  text-align: center;
+}
+
+.signatureEmptyTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-slate);
+}
+
+.signatureEmptyText {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-steel);
+}
+
+/* ===== 状态与语义标签 ===== */
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--rounded-sm);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.businessTag {
+  height: 20px;
+  padding: 0 7px;
+  font-weight: 500;
+  color: var(--color-primary-deep);
+  background: var(--color-tint-lavender);
+}
+
+.statusPending {
+  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
+  background: var(--color-tint-peach);
+}
+
+.statusSigned {
+  color: color-mix(in srgb, var(--color-success-deep) 85%, var(--color-ink));
+  background: var(--color-tint-mint);
+}
+
+.statusExpired {
+  color: var(--color-slate);
+  background: var(--color-tint-gray);
+}
+
+.deviceProgress {
+  background: var(--color-tint-lavender);
+  color: var(--color-primary-deep);
+}
+
+.deviceDone {
+  color: color-mix(in srgb, var(--color-success-deep) 85%, var(--color-ink));
+  background: var(--color-tint-mint);
+}
+
+.deviceRisk {
+  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
+  background: var(--color-tint-rose);
+}
+
+.deviceNeutral {
+  color: var(--color-slate);
+  background: var(--color-tint-gray);
+}
+
+/* ===== 加载 / 空 / 分页 ===== */
+
+.skeletonRow {
+  padding: 14px 16px;
+}
+
+.skeletonRow + .skeletonRow {
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+.skeletonRow :global(.ant-skeleton-paragraph) {
+  margin-bottom: 0;
+}
+
+.emptyWrap {
+  padding: 28px 16px 32px;
+}
+
+.emptyCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.emptyTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-charcoal);
+}
+
+.emptyHint {
+  font-size: 12px;
+  color: var(--color-steel);
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-hairline-soft);
+}
+
+/* ===== 窄屏 ===== */
+
+@media (max-width: 720px) {
+  .detailGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .recordDetail {
+    padding-left: 16px;
+  }
+}
+
+@media (max-width: 520px) {
+  .drawerHeader:global(.ant-drawer-header) {
+    padding: 16px;
+  }
+
+  .drawerBody:global(.ant-drawer-body) {
+    padding: 12px;
+  }
+
+  .toolbar {
+    padding: 8px 10px 8px 12px;
+  }
+
+  .recordSummary {
+    padding: 12px;
+  }
+
+  .recordDetail {
+    padding: 0 12px 12px;
+  }
+
+  .facts {
+    padding: 12px;
+  }
+
+  .footer {
+    padding: 10px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron {
+    transition: none;
+  }
+}

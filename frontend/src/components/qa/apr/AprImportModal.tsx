@@ -126,11 +126,12 @@ export function AprImportModal({
             description="按下表修复 Excel 后重新上传；所有错误修完才会一次性写入。"
             style={{ marginBottom: 12 }}
           />
-          <Table<AprImportCellError>
+          <Table<AprImportCellError & { key: number }>
             size="small"
-            rowKey={(r) => `${r.row}-${r.column ?? ''}-${r.message}`}
+            rowKey="key"
             columns={errorColumns}
-            dataSource={result.errors}
+            // 跨分组同名列的错误文字完全一样，按内容拼 key 会重复，改用序号
+            dataSource={result.errors.map((error, key) => ({ ...error, key }))}
             pagination={false}
             scroll={{ y: 260 }}
           />

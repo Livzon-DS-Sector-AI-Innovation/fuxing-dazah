@@ -158,7 +158,7 @@ INCIDENT_SPEC = LedgerImportSpec(
     date_str_fields=("occurred_date",),
 )
 
-# 劳动合同不在这里导：合同是电子档案，存量扫描件走劳动合同页的「导入存量合同」
+# 劳动合同不在这里导：合同是电子档案，存量扫描件走劳动合同页的「导入合同」
 # （逐份上传 PDF，自动识别合同信息并推算签订次数），单份在劳动合同页录入。
 
 LEDGER_IMPORT_SPECS: dict[str, LedgerImportSpec] = {

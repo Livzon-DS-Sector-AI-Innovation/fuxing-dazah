@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException, DuplicateException, NotFoundException
 from app.modules.hr.labor_contract import archive_service, renewal, seq_inference
 from app.modules.hr.labor_contract import repository as repo
-from app.modules.hr.labor_contract.models import LaborContract
+from app.modules.hr.labor_contract.models import LaborContract, seq_label
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +53,7 @@ def next_term_preview(seq_no: int) -> str:
     """录入表单展示用：本次签订类型与次数（如「第二次续签 · 6 年」）。"""
     term_type, years = term_for_seq(seq_no)
     label = LaborContract.TERM_LABELS[term_type] if term_type != LaborContract.TERM_FIXED else f"{years} 年"
-    order = "第一次签订" if seq_no <= 1 else ("第二次续签" if seq_no == 2 else f"第 {seq_no} 次续签")
-    return f"{order} · {label}"
+    return f"{seq_label(seq_no)} · {label}"
 
 
 def term_from_dates(start_date: date, end_date: date | None) -> tuple[str, int | None]:

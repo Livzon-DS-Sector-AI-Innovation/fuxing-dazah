@@ -132,12 +132,21 @@ async def list_sections(db: AsyncSession, product_id: uuid.UUID) -> list[AprSect
     return list(result.scalars())
 
 
-async def get_section(db: AsyncSession, section_id: uuid.UUID) -> AprSection | None:
-    result = await db.execute(
+async def get_section(
+    db: AsyncSession,
+    section_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> AprSection | None:
+    """取模板段；for_update=True 加行锁，把同段列定义写入串行化。"""
+    stmt = (
         select(AprSection)
         .where(AprSection.id == section_id, AprSection.is_deleted.is_(False))
         .execution_options(populate_existing=True)
     )
+    if for_update:
+        stmt = stmt.with_for_update()
+    result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 

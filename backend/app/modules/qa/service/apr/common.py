@@ -170,8 +170,10 @@ async def _get_product_or_404(db: AsyncSession, product_id: uuid.UUID) -> AprPro
     return product
 
 
-async def _get_section_or_404(db: AsyncSession, section_id: uuid.UUID) -> AprSection:
-    section = await repo.get_section(db, section_id)
+async def _get_section_or_404(
+    db: AsyncSession, section_id: uuid.UUID, *, for_update: bool = False
+) -> AprSection:
+    section = await repo.get_section(db, section_id, for_update=for_update)
     if section is None:
         raise NotFoundException("模板段", str(section_id))
     return section
@@ -327,6 +329,24 @@ def _display_name(item: AprItem | dict[str, Any]) -> str:
     name = str(_item_field(item, "name_cn") or "")
     label = _item_field(item, "series_label")
     return f"{name}（{label}）" if label else name
+
+
+def _normalize_field_text(value: Any) -> str:
+    """列名/分组/表头共用的归一：NFKC（全角半角统一）+ 去首尾空白。
+
+    保存判重与 Excel 导入匹配必须用同一口径，否则两边会把同一组列名认出
+    不同结果（如「温度（1）」与「温度(1)」）。
+    """
+    if value is None:
+        return ""
+    return _nfkc("NFKC", str(value)).strip()
+
+
+def _field_display_key(name_cn: str, series_label: str | None) -> str:
+    """列显示名（与 _display_name 同口径）的归一判重键。"""
+    return _normalize_field_text(
+        _display_name({"name_cn": name_cn, "series_label": series_label})
+    )
 
 
 def _item_precision(item: dict[str, Any]) -> int:

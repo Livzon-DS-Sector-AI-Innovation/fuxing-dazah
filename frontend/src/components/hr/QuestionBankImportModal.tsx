@@ -107,6 +107,7 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
     { title: 'SOP号 / 文件编号', dataIndex: 'file_no', width: 150, ellipsis: true, render: (v: string | null | undefined) => v || '—' },
     { title: '考题', dataIndex: 'question' },
     { title: '答案', dataIndex: 'answer', width: 220, ellipsis: true, render: (v: string | null | undefined) => v || '—' },
+    { title: '分', dataIndex: 'score', width: 50, align: 'center' },
   ]
 
   return (

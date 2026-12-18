@@ -12,7 +12,6 @@ import io
 import math
 import uuid
 from typing import Any
-from unicodedata import normalize as _nfkc
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,8 +23,10 @@ from app.modules.qa.service.apr.common import (
     _actor_id,
     _display_name,
     _ensure_year_open,
+    _field_display_key,
     _get_product_or_404,
     _get_section_or_404,
+    _normalize_field_text,
     _normalize_quick_values,
     _quick_values_hint,
     _record_value_changes,
@@ -44,18 +45,12 @@ _IMPORT_MAX_READ_ROWS = 20_000
 _IMPORT_MAX_ERRORS = 100
 
 
-def _normalize_header_cell(value: Any) -> str:
-    if value is None:
-        return ""
-    return _nfkc("NFKC", str(value)).strip()
-
-
 def _cell_is_blank(value: Any) -> bool:
     """空格 / - / / / — 视为未填；数值 0 是有效测量值不算空。"""
     if value is None:
         return True
     if isinstance(value, str):
-        return _nfkc("NFKC", value).strip() in _IMPORT_BLANK_MARKERS
+        return _normalize_field_text(value) in _IMPORT_BLANK_MARKERS
     return False
 
 
@@ -77,7 +72,7 @@ def _parse_import_cell(
             if not math.isfinite(num):
                 return None, "数值无效（inf/nan 不被接受）。"
             return {"value_num": num, "value_text": None}, None
-        text = _nfkc("NFKC", str(value)).strip()
+        text = _normalize_field_text(value)
         parsed_num: float | None
         try:
             parsed_num = float(text)
@@ -93,7 +88,7 @@ def _parse_import_cell(
             None,
             f"数值列只接受数字或文字结果：{_quick_values_hint(item.quick_values)}",
         )
-    text = _nfkc("NFKC", str(value)).strip()
+    text = _normalize_field_text(value)
     if len(text) > 300:
         return None, "文字超过 300 字上限。"
     return {"value_num": None, "value_text": text}, None
@@ -102,10 +97,63 @@ def _parse_import_cell(
 def _locate_header(all_rows: list[tuple[Any, ...]]) -> tuple[int, list[str]] | None:
     """表头探测：前 N 行里找含「批号」的行（模板 r1 是分组行，表头在 r2）。"""
     for idx in range(min(_IMPORT_HEADER_SCAN_ROWS, len(all_rows))):
-        cells = [_normalize_header_cell(c) for c in all_rows[idx]]
+        cells = [_normalize_field_text(c) for c in all_rows[idx]]
         if any(c in _IMPORT_BATCH_HEADERS for c in cells):
             return idx, cells
     return None
+
+
+def _read_group_labels(
+    ws: Any, all_rows: list[tuple[Any, ...]], header_idx: int
+) -> dict[int, str]:
+    """表头上一行各列的分组标签（0 基列号 → NFKC 归一文本），用来区分跨分组同名列。
+
+    模板的分组行是合并单元格写的，而 read_only 工作表不暴露合并信息：合并组里的
+    非首列读出来是空，分不清「合并组里的后续列」和「紧跟其后的无分组列」，所以直接
+    流式读该 sheet XML 的 <mergeCell>，把锚点值展开到整段。
+    返回值里值为 "" 表示确定是无分组；取不到合并结构时不猜，空标签一律当未知
+    （不出现在返回值里），宁可让同名列报错也不把它误认成无分组列。
+    """
+    if header_idx == 0:
+        return {}
+    row = all_rows[header_idx - 1]
+    labels = {
+        col: text
+        for col, value in enumerate(row)
+        if (text := _normalize_field_text(value))
+    }
+    # shortcut: 合并结构借 openpyxl read_only 工作表自己读行用的私有属性（3.1.5），
+    # 升级后若取不到，同名列导入会报错而不是错列。
+    path = getattr(ws, "_worksheet_path", None)
+    archive = getattr(getattr(ws, "parent", None), "_archive", None)
+    if path is None or archive is None:
+        return labels
+
+    import xml.etree.ElementTree as ET
+
+    from openpyxl.utils import range_boundaries
+
+    with archive.open(path) as src:
+        for _, elem in ET.iterparse(src, events=("end",)):
+            ref = elem.get("ref")
+            if elem.tag.endswith("}mergeCell") and ref:
+                min_col, min_row, max_col, max_row = range_boundaries(ref)
+                # 整行/整列合并没有行列号（None），不会落在分组行上
+                if (
+                    min_row == max_row == header_idx  # XML 行号从 1 计
+                    and min_col is not None
+                    and max_col is not None
+                ):
+                    anchor = (
+                        _normalize_field_text(row[min_col - 1]) if min_col <= len(row) else ""
+                    )
+                    for col in range(min_col - 1, max_col):
+                        labels.setdefault(col, anchor)
+            elem.clear()
+    # 读得到合并结构：这一行既没值、也不在合并段里的列，就是确定的无分组
+    for col in range(len(all_rows[header_idx])):
+        labels.setdefault(col, "")
+    return labels
 
 
 def _map_columns(
@@ -113,17 +161,19 @@ def _map_columns(
     header_row_idx: int,
     items: list[AprItem],
     errors: list[dict[str, Any]],
+    group_labels: dict[int, str],
 ) -> tuple[int, int | None, dict[int, AprItem]] | None:
     """表头 → 列定义映射；不可映射（批号缺失/未知列/重名）时向 errors 记录并返回 None。
 
-    先按列编码（段内唯一稳定标识），再按显示名；重名拒绝按名匹配。
+    先按列编码（段内唯一稳定标识），再按显示名；跨分组同名列按表头上一行的分组
+    标签区分（group_labels：列号 → 归一文本，无分组列为 ""，取不到标签的列不在其中）。
     字典 key 与表头同样过 NFKC 归一：库内列名常含全角字符（培养温度（最低）），
     只归一表头一侧会把模板自产的表头也认不出来。
     """
-    by_code = {_normalize_header_cell(i.code): i for i in items}
+    by_code = {_normalize_field_text(i.code): i for i in items}
     by_name: dict[str, list[AprItem]] = {}
     for i in items:
-        key = _normalize_header_cell(_display_name(i))
+        key = _field_display_key(i.name_cn, i.series_label)
         by_name.setdefault(key, []).append(i)
 
     batch_col: int | None = None
@@ -164,17 +214,33 @@ def _map_columns(
                 )
                 continue
             if len(candidates) > 1:
-                errors.append(
-                    {
-                        "row": header_row_idx + 1,
-                        "column": name,
-                        "message": (
-                            f"列名「{name}」在该段内重复，"
-                            f"请在表头改用列编码（如 {candidates[0].code}）。"
-                        ),
-                    }
-                )
-                continue
+                # 跨分组同名列：按表头上一行的分组标签区分；标签未知或对不上都
+                # 不猜，让用户补分组行或改用列编码。
+                label = group_labels.get(col)
+                matched = [
+                    i
+                    for i in candidates
+                    if label is not None and _normalize_field_text(i.group_name) == label
+                ]
+                if len(matched) != 1:
+                    groups = "、".join(
+                        sorted(
+                            {_normalize_field_text(i.group_name) or "无分组" for i in candidates}
+                        )
+                    )
+                    errors.append(
+                        {
+                            "row": header_row_idx + 1,
+                            "column": name,
+                            "message": (
+                                f"列名「{name}」在该段内对应多个列（分组：{groups}），"
+                                f"请在表头上一行填写分组名，或改用列编码"
+                                f"（如 {candidates[0].code}）。"
+                            ),
+                        }
+                    )
+                    continue
+                candidates = matched
             item = candidates[0]
         if item.id in seen_item_cols:
             errors.append(
@@ -266,7 +332,7 @@ def _parse_data_rows(
         if isinstance(raw_batch, float) and raw_batch.is_integer():
             batch_no = str(int(raw_batch))
         else:
-            batch_no = _nfkc("NFKC", str(raw_batch)).strip()
+            batch_no = _normalize_field_text(raw_batch)
         if not batch_no or len(batch_no) > 64:
             errors.append(
                 {
@@ -290,7 +356,7 @@ def _parse_data_rows(
                         }
                     )
                 else:
-                    label = _nfkc("NFKC", str(raw_label)).strip()
+                    label = _normalize_field_text(raw_label)
                     if len(label) > 32:
                         errors.append(
                             {
@@ -592,7 +658,14 @@ async def import_section_values(
 
     errors: list[dict[str, Any]] = []
     items = await repo.list_items(db, section_id, active_only=True)
-    mapping = _map_columns(header, header_idx, items, errors)
+    # 跨分组同名列靠表头上一行的分组名区分；只有表头里真出现同名时才去读分组行。
+    names = [_field_display_key(i.name_cn, i.series_label) for i in items]
+    group_labels = (
+        await asyncio.to_thread(_read_group_labels, ws, all_rows, header_idx)
+        if header_idx > 0 and any(names.count(n) > 1 for n in set(header) if n)
+        else {}
+    )
+    mapping = _map_columns(header, header_idx, items, errors, group_labels)
     if mapping is None:
         return _fail(errors)
     batch_col, label_col, col_items = mapping
@@ -638,7 +711,7 @@ async def import_section_values(
     # 批号查找 key 同样 NFKC 归一（与解析侧对称）；文件中的新批号自动登记为
     # 该段批次（复用登记批次的唯一守卫），结果里透明报告新登记数。
     registered = {
-        _normalize_header_cell(b.batch_no): b
+        _normalize_field_text(b.batch_no): b
         for b in await repo.list_batches_of_section(db, section_id, year=year)
     }
     write_ops, plan_errors = _plan_write_ops(

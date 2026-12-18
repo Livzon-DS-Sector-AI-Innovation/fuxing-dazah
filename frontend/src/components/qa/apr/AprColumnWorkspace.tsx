@@ -32,7 +32,11 @@ import { actionError, PILL } from '@/components/qa/deviation/shared'
 import { createAprItem, deleteAprItem, reorderAprItems, updateAprItem } from '@/actions/qa'
 import type { AprItem, AprProduct, AprSection } from '@/types/qa'
 import { AprMeta, AprSheet } from './AprChrome'
-import { groupSeriesItems, type AprFieldGroup } from './AprEntryShared'
+import {
+  groupSeriesItems,
+  nextCopyName,
+  type AprFieldGroup,
+} from './AprEntryShared'
 import { AprItemModal } from './AprItemModal'
 import {
   CATEGORY_LABEL,
@@ -169,7 +173,8 @@ export function AprColumnWorkspace({
     try {
       const result = await createAprItem({
         section_id: section!.id,
-        name_cn: `${item.name_cn}（副本）`,
+        // 「（副本）」可能已经有了（连点两次复制，同分组同名会被后端拒绝），顺延编号
+        name_cn: nextCopyName(item.name_cn, items.map((row) => row.name_cn)),
         name_en: item.name_en ?? null,
         group_name: item.group_name ?? null,
         category: item.category,

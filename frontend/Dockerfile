@@ -29,9 +29,9 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile
 
 # API 地址（构建时 bake 进 JS + rewrite 代理），默认值可通过 docker compose build --build-arg 覆盖
-ARG NEXT_PUBLIC_API_BASE_URL=http://192.168.3.100:8000
+ARG NEXT_PUBLIC_API_BASE_URL=http://192.168.133.3:8000
 ENV NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
-ARG API_BASE_URL=http://192.168.3.100:8000
+ARG API_BASE_URL=http://192.168.133.3:8000
 ENV API_BASE_URL=${API_BASE_URL}
 
 # 生产 sourcemap：默认开启（保持原有行为），排查完可用 --build-arg ENABLE_SOURCEMAPS=false 关闭以加速构建/减小镜像
@@ -74,6 +74,6 @@ USER nextjs
 EXPOSE 3000
 
 # API_BASE_URL 是服务端变量，运行时通过 docker run -e 或 docker-compose environment 覆盖
-ENV API_BASE_URL=http://192.168.3.100:8000
+ENV API_BASE_URL=http://192.168.133.3:8000
 
 CMD ["node", "server.js"]

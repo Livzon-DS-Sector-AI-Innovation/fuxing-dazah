@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import unquote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import openpyxl
 import pytest
@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.main import app as fastapi_app
+from app.modules.qa.models import AprItem
 from app.platform.identity.deps import get_current_user
 from app.platform.identity.models import User
 from tests.conftest import _test_session_factory
@@ -2414,6 +2415,68 @@ async def test_multi_value_swap_labels() -> None:
         assert [item["series_label"] for item in members] == ["最高", "最低"]
 
 
+async def test_single_value_item_converted_to_multi_value() -> None:
+    """单值列在编辑里切成多值：原列成为第一个取值，已录入的数据和列位置都跟着原列。
+
+    前端切换时发 series=[{id: 原列, label}, {label: 新取值}]。原列的
+    series_group_id 还是空，两段式改名若先把取值名腾成临时值而没先入组，
+    会撞 ck_qa_apr_items_series_pair（有取值名无分组）直接 500。
+    """
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        origin = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            spec_min=26.0,
+            spec_max=28.0,
+            oot_min=None,
+            oot_max=None,
+        )
+        neighbor = await _mk_item(ac, section["id"], name_cn="pH")
+        batch = await _mk_batch(ac, section["id"])
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": origin["id"], "value_num": 27.2}]},
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{origin['id']}",
+            json={
+                "series": [
+                    {"id": origin["id"], "label": "最低"},
+                    {"label": "最高"},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        group_id = resp.json()["data"]["series_group_id"]
+        assert group_id
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        members = [item for item in items if item["series_group_id"] == group_id]
+        assert len(members) == 2
+        assert members[0]["id"] == origin["id"]
+        assert [item["series_label"] for item in members] == ["最低", "最高"]
+        assert all(item["name_cn"] == "培养温度" for item in members)
+        # 整组仍站在原列的位置上，后面的列顺延、不被插队
+        assert max(item["sort_order"] for item in members) < next(
+            item["sort_order"] for item in items if item["id"] == neighbor["id"]
+        )
+        # 原列的数据跟着原列走
+        resp = await ac.get(f"/api/v1/qa/apr/batches/{batch['id']}/values")
+        values = resp.json()["data"]["values"]
+        assert [(entry["item_id"], entry["value_num"]) for entry in values] == [
+            (origin["id"], pytest.approx(27.2))
+        ]
+
+
 async def test_sort_order_rejects_landing_inside_multi_value_group() -> None:
     """显式列顺序落在多值字段的取值之间时拒绝：成员必须始终相邻。
 
@@ -2465,3 +2528,302 @@ async def test_sort_order_rejects_landing_inside_multi_value_group() -> None:
             if item["series_group_id"] == anchor["series_group_id"]
         ]
         assert ids.index(member_ids[1]) == ids.index(member_ids[0]) + 1
+
+
+# ───────────────────────── 同分组内列名唯一 ─────────────────────────
+
+
+async def test_item_same_name_ungrouped_rejected() -> None:
+    """同一模板段内两个无分组列不能同名：第二个 409，并指明是未分组列撞名。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_item(ac, section["id"], name_cn="温度")
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={"section_id": section["id"], "name_cn": "温度"},
+        )
+        assert resp.status_code == 409, resp.text
+        assert "未分组的列里已有同名列「温度」" in resp.json()["message"]
+
+
+async def test_item_same_name_in_same_group_rejected() -> None:
+    """同一模板段内同一表头分组下不能有同名列：第二个 409，并带上分组名。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={"section_id": section["id"], "name_cn": "温度", "group_name": "解吸"},
+        )
+        assert resp.status_code == 409, resp.text
+        assert "分组「解吸」下已有同名列「温度」" in resp.json()["message"]
+
+
+async def test_item_same_name_in_other_group_allowed() -> None:
+    """不同表头分组下可以同名：跨分组再建同名列 201，各归各的列。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        other = await _mk_item(ac, section["id"], name_cn="温度", group_name="脱钙")
+        assert other["group_name"] == "脱钙"
+
+
+async def test_item_same_name_as_multi_value_field_rejected() -> None:
+    """多值字段按一个字段算：同分组下不能再建一个同名的单值列（409）。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            group_name="发酵",
+            series_labels=["最低", "最高"],
+        )
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={"section_id": section["id"], "name_cn": "培养温度", "group_name": "发酵"},
+        )
+        assert resp.status_code == 409, resp.text
+
+
+async def test_item_rename_into_same_group_name_rejected() -> None:
+    """编辑列定义把名称改成同分组已有的列名 → 409，提示带分组名。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        other = await _mk_item(ac, section["id"], name_cn="时间", group_name="解吸")
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{other['id']}", json={"name_cn": "温度"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "分组「解吸」下已有同名列「温度」" in resp.json()["message"]
+
+
+async def test_item_move_into_group_with_same_name_rejected() -> None:
+    """只改表头分组、名称不动，落进已有同名列的分组 → 409。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        await _mk_item(ac, section["id"], name_cn="温度", group_name="脱钙")
+        moving = await _mk_item(ac, section["id"], name_cn="温度", group_name="浓缩")
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{moving['id']}", json={"group_name": "脱钙"}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "分组「脱钙」下已有同名列「温度」" in resp.json()["message"]
+
+
+async def test_item_resave_own_name_allowed() -> None:
+    """保存时原样重传自己的名称（前端每次都带）不能被自己绊成 409。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        item = await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{item['id']}",
+            json={"name_cn": "温度", "group_name": "解吸", "unit": "℃"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["unit"] == "℃"
+
+
+async def test_item_inactive_name_can_be_reused() -> None:
+    """停用列不占名：同分组停用一个列后，可以重建一个同名的新列。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        old = await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{old['id']}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+        await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+
+
+async def test_item_reactivate_with_name_conflict_rejected() -> None:
+    """重新启用一列，名称已被同分组的新列占用 → 409。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        old = await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{old['id']}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+        await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{old['id']}", json={"is_active": True}
+        )
+        assert resp.status_code == 409, resp.text
+        assert "分组「解吸」下已有同名列「温度」" in resp.json()["message"]
+
+
+async def test_multi_value_resave_same_name_allowed() -> None:
+    """编辑多值字段时原样重传名称：成员共用名称不算冲突，保存成功。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        field = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            group_name="发酵",
+            series_labels=["最低", "最高"],
+        )
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{field['id']}",
+            json={"name_cn": "培养温度", "unit": "℃"},
+        )
+        assert resp.status_code == 200, resp.text
+
+
+# ───────────────────────── 显示名判重（与 Excel 导入同一口径）─────────────────────────
+
+
+async def test_item_display_name_collision_with_single_value_rejected() -> None:
+    """同组单值列的显示名撞上多值字段某取值的显示名 → 409。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            group_name="发酵",
+            series_labels=["最低", "最高"],
+        )
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={
+                "section_id": section["id"],
+                "name_cn": "培养温度（最低）",
+                "group_name": "发酵",
+            },
+        )
+        assert resp.status_code == 409, resp.text
+        assert "同名列「培养温度（最低）」" in resp.json()["message"]
+
+
+async def test_item_multi_value_label_collides_with_existing_single_name() -> None:
+    """新建多值字段的取值显示名撞上同组已有单值列 → 409。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度（最低）",
+            group_name="发酵",
+        )
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={
+                "section_id": section["id"],
+                "name_cn": "培养温度",
+                "category": "cpp",
+                "group_name": "发酵",
+                "series_labels": ["最低", "最高"],
+            },
+        )
+        assert resp.status_code == 409, resp.text
+        assert "同名列「培养温度（最低）」" in resp.json()["message"]
+
+
+async def test_item_nfkc_equivalent_name_rejected() -> None:
+    """只差全角/半角的列名归一后同名 → 409（导入按 NFKC 匹配）。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_item(ac, section["id"], name_cn="温度（1）", group_name="解吸")
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={
+                "section_id": section["id"],
+                "name_cn": "温度(1)",
+                "group_name": "解吸",
+            },
+        )
+        assert resp.status_code == 409, resp.text
+        assert "同名列「温度(1)」" in resp.json()["message"]
+
+
+async def test_item_nfkc_equivalent_group_rejected() -> None:
+    """只差全角/半角的分组名归一后算同一分组，同名列仍被拒。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸（A）")
+        resp = await ac.post(
+            "/api/v1/qa/apr/items",
+            json={
+                "section_id": section["id"],
+                "name_cn": "温度",
+                "group_name": "解吸(A)",
+            },
+        )
+        assert resp.status_code == 409, resp.text
+
+
+async def test_item_series_label_change_into_name_conflict_rejected() -> None:
+    """改多值字段取值名，让成员显示名撞上同组单值列 → 409。"""
+    async with _client(MANAGE) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度（最低）",
+            group_name="发酵",
+        )
+        field = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            group_name="发酵",
+            series_labels=["第1次", "第2次"],
+        )
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{field['id']}",
+            json={
+                "series": [
+                    {"id": field["id"], "label": "最低"},
+                    {"label": "最高"},
+                ]
+            },
+        )
+        assert resp.status_code == 409, resp.text
+        assert "同名列「培养温度（最低）」" in resp.json()["message"]
+
+
+async def test_item_legacy_duplicate_other_fields_editable() -> None:
+    """旧数据里同组同名的启用列：重传原名称改其它字段不会被新校验拦住。"""
+    async with _client(MANAGE) as (ac, session):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"])
+        item = await _mk_item(ac, section["id"], name_cn="温度", group_name="解吸")
+        session.add(
+            AprItem(
+                section_id=UUID(section["id"]),
+                code=f"LEG{uuid4().hex[:6]}",
+                name_cn="温度",
+                group_name="解吸",
+                sort_order=999,
+            )
+        )
+        await session.flush()
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{item['id']}",
+            json={"name_cn": "温度", "group_name": "解吸", "unit": "℃"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["unit"] == "℃"
