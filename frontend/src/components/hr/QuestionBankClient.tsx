@@ -7,7 +7,6 @@ import {
   Card,
   Form,
   Input,
-  InputNumber,
   Modal,
   Popconfirm,
   Space,
@@ -242,9 +241,6 @@ export default function QuestionBankClient() {
           </Form.Item>
           <Form.Item name="answer" label="答案">
             <Input.TextArea rows={3} />
-          </Form.Item>
-          <Form.Item name="score" label="分值">
-            <InputNumber min={0} style={{ width: '100%' }} />
           </Form.Item>
         </Form>
       </Modal>

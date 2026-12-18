@@ -107,7 +107,8 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
     { title: 'SOP号 / 文件编号', dataIndex: 'file_no', width: 150, ellipsis: true, render: (v: string | null | undefined) => v || '—' },
     { title: '考题', dataIndex: 'question' },
     { title: '答案', dataIndex: 'answer', width: 220, ellipsis: true, render: (v: string | null | undefined) => v || '—' },
-    { title: '分', dataIndex: 'score', width: 50, align: 'center' },
+    // 分值列已删（题库不再存分值，赋分在选题时做——review 22）：预览不再显示「分」，
+    // 免得用户以为填了的分值会保存
   ]
 
   return (

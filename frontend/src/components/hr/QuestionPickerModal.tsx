@@ -270,7 +270,7 @@ export default function QuestionPickerModal({
   useEffect(() => {
     if (scoped || (!planItemId && !subject.trim())) return
     let cancelled = false
-    fetchLinkedQuestionBank({ planItemId, subject })
+    fetchLinkedQuestionBank({ planItemId, subject, sopRecordId })
       .then((data) => {
         if (cancelled) return
         setLinked(data)
@@ -308,7 +308,8 @@ export default function QuestionPickerModal({
       .map((id) => bankCacheRef.current.get(String(id)))
       .filter((item): item is QuestionBankItem => !!item)
       .map((item) => newRow({
-        question: item.question, answer: item.answer || '', score: item.score,
+        question: item.question, answer: item.answer || '',
+        // 题库题不带分值（分值在选题时赋，review 22）：带 0 进来会被「确认前必须赋分」拦住
         source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
@@ -326,7 +327,7 @@ export default function QuestionPickerModal({
     const picked = (linked?.questions ?? [])
       .filter((item) => wanted.includes(item.id))
       .map((item) => newRow({
-        question: item.question, answer: item.answer || '', score: item.score,
+        question: item.question, answer: item.answer || '',
         source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
@@ -505,6 +506,8 @@ export default function QuestionPickerModal({
               source,
               // 这场培训关联着计划明细的，存进去的题也关联上：下次按计划带得出
               plan_item_id: planItemId || null,
+              // SOP 登记选题上下文：新题绑到这条登记上，同编号其它登记不串题（严格绑定）
+              sop_record_id: sopRecordId || null,
               questions: list.map((row) => ({
                 question: row.question.trim(), answer: row.answer, score: row.score, options: row.options,
               })),

@@ -436,7 +436,8 @@ export default function TrainingLedgerClient({
 
   const handleExport = async () => {
     try {
-      const r = await exportTrainingLedger(employeeNumber)
+      // 按来源过滤的页面（SOP 台账）导出同一来源口径，别把别的来源混进 Excel（review 15）
+      const r = await exportTrainingLedger(employeeNumber, sourceTypes)
       downloadBase64File(r.base64, r.filename)
       message.success('导出成功')
     } catch (err: any) {
@@ -566,9 +567,11 @@ export default function TrainingLedgerClient({
             options={searchOptions}
             allowClear
           />
-          <Link href="/hr/training/ledger/new">
-            <Button icon={<PlusOutlined />}>新建台账</Button>
-          </Link>
+          {!sourceTypes?.length && (
+            <Link href="/hr/training/ledger/new">
+              <Button icon={<PlusOutlined />}>新建台账</Button>
+            </Link>
+          )}
         </div>
 
         {/* 筛选栏 */}
@@ -644,7 +647,7 @@ export default function TrainingLedgerClient({
                 </Button>
               </Popconfirm>
             )}
-            {canImport && (
+            {canImport && !sourceTypes?.length && (
               <Button icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>导入</Button>
             )}
             <Button icon={<ExportOutlined />} onClick={handleExportEvaluation} disabled={!filterDept} loading={evalExporting}>
@@ -753,9 +756,11 @@ export default function TrainingLedgerClient({
       <div className="no-print flex flex-wrap items-center gap-4">
         <Button icon={<PrinterOutlined />} onClick={handlePrint}>打印</Button>
         <Button icon={<ExportOutlined />} onClick={handleExport}>导出</Button>
-        <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd} disabled={!!editingId}>
-          添加培训记录
-        </Button>
+        {!sourceTypes?.length && (
+          <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd} disabled={!!editingId}>
+            添加培训记录
+          </Button>
+        )}
         <Space>
           <DatePicker placeholder="日期起" value={dateFrom ? dayjs(dateFrom) : null}
             onChange={(d) => setDateFrom(d ? d.format('YYYY-MM-DD') : null)} />

@@ -1203,7 +1203,6 @@ export interface QuestionBankItem {
   sop_record_id?: string | null
   question: string
   answer: string
-  score: number
   source: string
   department?: string | null
   usage_count: number
@@ -1235,7 +1234,7 @@ export interface QuestionBankParsePreview {
   subject: string
   /** 全部题共用的文件编号；没有、或各题编号不一致时为 null（SOP号由上传者填） */
   file_no: string | null
-  questions: { file_no?: string | null; question: string; answer?: string | null; score: number }[]
+  questions: { file_no?: string | null; question: string; answer?: string | null }[]
   total: number
 }
 

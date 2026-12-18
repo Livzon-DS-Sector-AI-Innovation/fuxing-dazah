@@ -8,10 +8,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { App, Button, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { DownloadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { deleteSopPosition, exportSopPositionCatalogBatch } from '@/actions/hr'
-import { fetchSopPositions } from '@/lib/api/hr/sopDirectory'
-import { downloadBase64File } from '@/lib/hr'
+import { DownloadOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { deleteSopPosition, importOrgPositions } from '@/actions/hr'
+import { exportSopPositionCatalogBatch, fetchSopPositions } from '@/lib/api/hr/sopDirectory'
+import { downloadBlob } from '@/lib/hr/download'
 import { useDebounce } from '@/hooks/hr'
 import type { SopPosition } from '@/types/hr/sopDirectory'
 import { STICKY_HEADER } from '../labor-contract/stickyHeader'
@@ -58,6 +58,8 @@ export default function PositionsTab({
   const [failed, setFailed] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
   const [deletingIds, setDeletingIds] = useState<string[]>([])
+  // 「从人事岗位导入」按钮的加载态
+  const [importing, setImporting] = useState(false)
 
   const [drawerTarget, setDrawerTarget] = useState<PositionTarget | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -103,21 +105,30 @@ export default function PositionsTab({
     setCatalogOpen(true)
   }
 
-  // 批量导出：按当前筛选给每个岗位各出一份目录清单，打包 zip；口径与提示里说的一致
+  // 批量导出：按当前筛选（部门 / 关键词 / 挂板块状态）给每个岗位各出一份目录清单，打包 zip；
+  // 口径与提示里说的一致——状态筛了「未挂板块」就不会把已挂板块的岗位打进包里
   const handleBatchExport = () => {
     const scope = [
       department ? `部门「${department}」` : '全部部门',
       keyword ? `岗位名称含「${keyword}」` : '',
+      state === 'linked' ? '已挂板块' : state === 'unlinked' ? '未挂板块' : '',
     ].filter(Boolean).join('，')
+    // 状态筛选后的岗位数（与 visible 同口径）：这里不能引用下面的 useMemo——react-compiler
+    // 保不住它的 memoization（preserve-manual-memoization），本地按同一条件数一遍
+    const visibleCount = state === 'all'
+      ? positions.length
+      : positions.filter((p) => (state === 'unlinked' ? isUnlinked(p) : !isUnlinked(p))).length
     modal.confirm({
       title: '批量导出目录清单？',
-      content: `按当前筛选（${scope}，共 ${positions.length} 个岗位）给每个岗位各生成一份「员工培训目录清单」，打包成一个 zip。保存过清单的用保存的明细，没保存过的按所挂板块的文件并集现算；没有明细的岗位不会出现在压缩包里。`,
+      content: `按当前筛选（${scope}，共 ${visibleCount} 个岗位）给每个岗位各生成一份「员工培训目录清单」，打包成一个 zip。保存过清单的用保存的明细，没保存过的按所挂板块的文件并集现算；没有明细的岗位不会出现在压缩包里。`,
       okText: '导出',
       cancelText: '取消',
       onOk: async () => {
         try {
-          const r = await exportSopPositionCatalogBatch({ department, keyword: keyword || undefined })
-          downloadBase64File(r.base64, r.filename || '员工培训目录清单.zip')
+          const r = await exportSopPositionCatalogBatch({
+            department, keyword: keyword || undefined, state,
+          })
+          downloadBlob(r.blob, r.filename)
         } catch (err) {
           message.error(err instanceof Error ? err.message : '导出失败，请重试')
         }
@@ -130,6 +141,28 @@ export default function PositionsTab({
     setFormPosition(null)
     setFormKey((k) => k + 1)
     setFormOpen(true)
+  }
+
+  // 从人事「岗位管理」带存量职位：名单的职位下拉改读岗位目录后，每个环境第一次用要跑一遍；
+  // 只补缺的、可重复点，岗位目录里已有的（含删掉的）不动
+  const handleImportOrg = () => {
+    modal.confirm({
+      title: '从人事岗位导入？',
+      content: '把人事「岗位管理」里的存量职位复制进岗位目录，岗位目录里已有的（含已删除的）不动，只补缺的。培训名单的职位下拉读的是岗位目录，每个环境第一次用前需要导一遍；之后两边各管各的，不会再同步。',
+      okText: '导入',
+      cancelText: '取消',
+      onOk: async () => {
+        setImporting(true)
+        const res = await importOrgPositions()
+        setImporting(false)
+        if (!res.ok) {
+          message.error(res.error)
+          return
+        }
+        message.success(res.message || '导入完成')
+        onChanged()
+      },
+    })
   }
 
   const openRename = (position: SopPosition) => {
@@ -318,9 +351,16 @@ export default function PositionsTab({
             批量导出目录清单
           </Button>
           {canManage && (
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-              新增岗位
-            </Button>
+            <>
+              <Tooltip title="把人事「岗位管理」的存量职位一次性带进岗位目录（只补缺的）">
+                <Button icon={<ImportOutlined />} loading={importing} onClick={handleImportOrg}>
+                  从人事岗位导入
+                </Button>
+              </Tooltip>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                新增岗位
+              </Button>
+            </>
           )}
         </div>
       </div>

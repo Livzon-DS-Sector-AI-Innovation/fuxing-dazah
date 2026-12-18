@@ -134,10 +134,14 @@ export async function createTrainingLedgerPage(
   })
 }
 
-/** 导出个人培训台账（xlsx） */
-export async function exportTrainingLedger(employeeNumber: string): Promise<{ base64: string; filename: string }> {
+/** 导出个人培训台账（xlsx）。sourceTypes：按来源过滤的页面（如 SOP 台账）导出同一口径 */
+export async function exportTrainingLedger(
+  employeeNumber: string, sourceTypes?: string[],
+): Promise<{ base64: string; filename: string }> {
+  const qs = new URLSearchParams({ employee_number: employeeNumber })
+  if (sourceTypes?.length) qs.set('source_types', sourceTypes.join(','))
   const { base64, filename } = await fetchHrDownload(
-    `/hr/training-ledgers/export?employee_number=${encodeURIComponent(employeeNumber)}`,
+    `/hr/training-ledgers/export?${qs.toString()}`,
     { errorMessage: '导出培训台账失败' }
   )
   return { base64, filename: filename || '培训台账.xlsx' }

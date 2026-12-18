@@ -120,6 +120,8 @@ export interface SopPositionCatalog {
   is_saved: boolean
   training_category: string | null
   items: SopPositionCatalogItem[]
+  /** 保存过的清单的 updated_at（ISO）：保存时原样回传做乐观版本校验；草稿为 null */
+  updated_at?: string | null
 }
 
 /** SOP 目录（主数据）里的一行：一个编号一行 */

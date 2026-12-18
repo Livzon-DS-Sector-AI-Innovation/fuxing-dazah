@@ -235,11 +235,19 @@ export default function SopEntryClient() {
     syncUrl({ record: undefined })
   }
 
-  // 「安排场次」：行按钮打开该登记该部门的场次行弹窗（每行=日期+标签/全量选人）
-  const openSessions = (e: SopTrainingEntry) => {
+  // 「安排场次」：行按钮打开该登记该部门的场次行弹窗（每行=日期+标签/全量选人）。
+  // 打开前先重拉一次二级表：弹窗乐观锁基线取自条目 updated_at，撞 400「分场次
+  // 安排已在他处变更」后按提示关掉重开，要真换到新基线才能保存成功
+  const openSessions = async (e: SopTrainingEntry) => {
     if (!e.record_id) {
       message.error('该条目没有关联的登记记录，不能安排场次')
       return
+    }
+    try {
+      const r = await fetchSopTrainingEntries({})
+      setEntries(r.data || [])
+    } catch {
+      // 重拉失败不拦着打开：只是基线没刷新，保存时的乐观锁照常兜底报错
     }
     setSessionsTarget({
       recordId: e.record_id,
@@ -658,8 +666,10 @@ export default function SopEntryClient() {
               followLabel="登记表"
             />
             {/* 12-17 选题赋分：单条目生成时在弹窗里选题并给每道题赋分（多条目合并生成时题目区不显示，
-                各条目在单独生成时各自赋分） */}
-            {materialsBase?.assessment_method === '问答' && materialIds.length === 1 && (
+                各条目在单独生成时各自赋分）。问答要赋分出自动成绩；笔试也要——题库自动带出的
+                题没有分值，不赋分试卷每题都是 0 分（12-18 review） */}
+            {(materialsBase?.assessment_method === '问答'
+              || materialsBase?.assessment_method === '笔试') && materialIds.length === 1 && (
               <SopEntryAssessmentSection
                 entry={materialEntry!}
                 assessmentMethod={materialsBase.assessment_method}

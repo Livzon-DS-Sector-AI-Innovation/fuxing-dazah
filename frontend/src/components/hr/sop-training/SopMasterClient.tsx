@@ -129,7 +129,8 @@ export default function SopMasterClient() {
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
   const [purposeSaving, setPurposeSaving] = useState(false)
-  // 一键写台账弹窗：选培训日期（缺省今天）后把登记下全部条目的台账行一次写完
+  // 一键写台账弹窗：选培训日期后把登记下全部条目的台账行一次写完。
+  // 默认值用登记的培训日期（review 16：登记的日期不是今天时，直接确认会把台账全写成今天）
   const [ledgerTarget, setLedgerTarget] = useState<SopTrainingRecord | null>(null)
   const [ledgerDate, setLedgerDate] = useState<dayjs.Dayjs | null>(dayjs())
   const [ledgerWriting, setLedgerWriting] = useState(false)
@@ -195,7 +196,8 @@ export default function SopMasterClient() {
     return () => { cancelled = true }
   }, [])
 
-  // 题库题数按编号批量拉一次
+  // 题库题数按编号 + 登记记录批量拉一次：绑定题按记录 ID 计（严格绑定——合并登记存过
+  // 拼接编号、改过编号的题不会丢），未绑定题按文件编号计
   useEffect(() => {
     const nos = [
       ...new Set(
@@ -204,9 +206,12 @@ export default function SopMasterClient() {
           .filter(Boolean),
       ),
     ]
+    const recordIds = records.map((r) => r.id)
     let cancelled = false
     ;(async () => {
-      const r = nos.length ? await fetchQuestionBankCounts(nos).catch(() => null) : null
+      const r = (nos.length || recordIds.length)
+        ? await fetchQuestionBankCounts(nos, recordIds).catch(() => null)
+        : null
       if (cancelled) return
       // 计数拉不到不影响主表，考核题库列退成占位
       setQaCounts(r?.data?.counts ?? {})
@@ -524,7 +529,8 @@ export default function SopMasterClient() {
           return <span className={styles.placeholder}>—</span>
         }
         const nos = recordFiles(r).map((f) => (f.file_no ?? '').trim()).filter(Boolean)
-        const total = nos.reduce((sum, no) => sum + (qaCounts[no] ?? 0), 0)
+        // 该登记绑定的题 + 这些编号下未绑定的存量题
+        const total = (qaCounts[r.id] ?? 0) + nos.reduce((sum, no) => sum + (qaCounts[no] ?? 0), 0)
         return total > 0 ? (
           <span
             className={styles.num}
@@ -536,7 +542,7 @@ export default function SopMasterClient() {
           <Tooltip
             title={
               nos.length
-                ? '题库还没有这些编号的考题，用行上「AI 出题」入库后，生成的材料自动带题'
+                ? '题库还没有这些编号的考题：点行上「生成材料」在选题弹窗里补题赋分后，生成的材料自动带题'
                 : '登记没填 SOP 编号：题库按编号匹配不到，生成材料时留空白行手写'
             }
           >
@@ -588,7 +594,8 @@ export default function SopMasterClient() {
                 loading={ledgerWriting && ledgerTarget?.id === r.id}
                 onClick={() => {
                   setLedgerTarget(r)
-                  setLedgerDate(dayjs())
+                  // 条目填过转训日期的后端按各条目自己的日期写；这里默认登记的培训日期，没填才是今天
+                  setLedgerDate(r.training_date ? dayjs(r.training_date) : dayjs())
                 }}
               >
                 写台账

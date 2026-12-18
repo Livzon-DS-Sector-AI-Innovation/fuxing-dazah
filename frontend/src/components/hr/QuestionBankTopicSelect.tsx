@@ -123,14 +123,17 @@ export default function QuestionBankTopicSelect({ value, onChange, id, placehold
   }
 
   const planOptions = useMemo(() => {
+    // 按输入的关键词筛（review 14：Select 设了 filterOption={false}，这里不筛的话输入没有效果）
+    const kw = search.trim().toLowerCase()
     const list = topics
       .filter((t) => (scope === 'factory' ? t.plan_kind === 'factory' : t.plan_kind === 'annual'))
+      .filter((t) => !kw || topicLabel(t).toLowerCase().includes(kw) || t.department.toLowerCase().includes(kw))
       .sort((a, b) =>
         (b.year ?? 0) - (a.year ?? 0)
         || (a.month || '').localeCompare(b.month || '')
         || a.department.localeCompare(b.department))
     return list.map((t) => ({ value: t.id, label: topicLabel(t) }))
-  }, [topics, scope])
+  }, [topics, scope, search])
 
   // 已存的登记记录不在当前年份列表里时，补一条显示项（按存下的文件名展示，不点也看得懂）
   const sopOptions = useMemo(() => {

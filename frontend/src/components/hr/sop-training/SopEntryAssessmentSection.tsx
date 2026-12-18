@@ -40,18 +40,14 @@ export default function SopEntryAssessmentSection({
     setPickerOpen(true)
   }
 
+  // 保存失败要抛给调用方（选题弹窗接住：不关弹窗、保住这次选的题，review 21）
   const save = async (questions: AssessmentQuestion[] | null, tip: string) => {
     setSaving(true)
     try {
       const res = await setSopEntryQuestions(entry.id, questions)
-      if (!res.ok) {
-        message.error(res.error)
-        return
-      }
+      if (!res.ok) throw new Error(res.error)
       onEntryChange(res.data)
       message.success(tip)
-    } catch (err: unknown) {
-      message.error(err instanceof Error && err.message ? err.message : '考核题目保存失败')
     } finally {
       setSaving(false)
     }
@@ -81,7 +77,16 @@ export default function SopEntryAssessmentSection({
           {own === null ? '选题赋分' : '调整题目与分值'}
         </Button>
         {own !== null && (
-          <Button size="small" type="text" loading={saving} onClick={() => save(null, '已恢复按编号自动带出')}>
+          <Button
+            size="small"
+            type="text"
+            loading={saving}
+            onClick={() => {
+              save(null, '已恢复按编号自动带出').catch((err: unknown) => {
+                message.error(err instanceof Error && err.message ? err.message : '恢复失败，请重试')
+              })
+            }}
+          >
             恢复自动带出
           </Button>
         )}
@@ -96,6 +101,7 @@ export default function SopEntryAssessmentSection({
         sopRecordId={entry.record_id}
         initialQuestions={own ?? []}
         onConfirm={async (questions) => {
+          // 抛错时弹窗自己会留下并报错；只有保存成功才走到关闭
           await save(questions, '考核题目已保存')
           setPickerOpen(false)
         }}

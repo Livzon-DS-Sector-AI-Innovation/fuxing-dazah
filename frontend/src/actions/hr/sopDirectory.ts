@@ -19,7 +19,7 @@ import type {
   SopSectionDetail,
   SopWriteResult,
 } from '@/types/hr/sopDirectory'
-import { fetchHrApi, fetchHrDownload, writeOp } from './_helpers'
+import { fetchHrApi, writeOp } from './_helpers'
 
 interface Envelope<T> {
   code: number
@@ -114,6 +114,16 @@ export async function deleteSopPosition(id: string): Promise<SopWriteResult<null
   ))
 }
 
+/** 把人事「岗位管理」的存量职位一次性复制进岗位目录，已有的跳过、可重复执行 */
+export async function importOrgPositions(): Promise<
+  SopWriteResult<{ created: number; skipped: number }>
+> {
+  return writeOp('导入失败', () => fetchHrApi<Envelope<{ created: number; skipped: number }>>(
+    '/hr/sop-catalog/directory/import-organization',
+    { method: 'POST', errorMessage: '导入失败' },
+  ))
+}
+
 /** 整体保存岗位勾选的板块；岗位的文件清单 = 所挂板块文件的并集 */
 export async function setSopPositionSections(
   id: string,
@@ -131,43 +141,21 @@ export async function setSopPositionSections(
 
 // ─── 岗位目录清单 ───
 
-/** 整体保存岗位目录清单：培训类别 + 明细（全量替换）。明细的顺序就是传入顺序 */
+/** 整体保存岗位目录清单：培训类别 + 明细（全量替换）。明细的顺序就是传入顺序。
+ *  base_updated_at 是打开清单时的版本（updated_at；草稿传 'draft'）：对不上后端 409，
+ *  防止两个人同时编辑、后提交的用旧快照覆盖前者。 */
 export async function saveSopPositionCatalog(
   id: string,
   input: {
     training_category: string | null
     items: SopPositionCatalogItem[]
+    base_updated_at?: string | null
   },
 ): Promise<SopWriteResult<SopPositionCatalog>> {
   return writeOp('保存失败', () => fetchHrApi<Envelope<SopPositionCatalog>>(
     `/hr/sop-catalog/directory/${encodeURIComponent(id)}/catalog-list`,
     { method: 'PUT', body: JSON.stringify(input), errorMessage: '保存失败' },
   ))
-}
-
-/** 导出一个岗位的「员工培训目录清单」（Word）：保存过用保存的明细，没保存过按板块并集现算 */
-export async function exportSopPositionCatalog(
-  id: string,
-): Promise<{ base64: string; filename: string | null }> {
-  return fetchHrDownload(
-    `/hr/sop-catalog/directory/${encodeURIComponent(id)}/catalog-list/export`,
-    { errorMessage: '导出失败' },
-  )
-}
-
-/** 批量导出：按岗位列表的筛选口径每个岗位一份目录清单，打包 zip；没有明细的岗位不进压缩包 */
-export async function exportSopPositionCatalogBatch(input: {
-  department?: string
-  keyword?: string
-}): Promise<{ base64: string; filename: string | null }> {
-  const search = new URLSearchParams()
-  if (input.department) search.append('department', input.department)
-  if (input.keyword) search.append('keyword', input.keyword)
-  const query = search.toString()
-  return fetchHrDownload(
-    `/hr/sop-catalog/directory/catalog-list/batch-export${query ? `?${query}` : ''}`,
-    { errorMessage: '导出失败' },
-  )
 }
 
 // ─── 上传导入 ───

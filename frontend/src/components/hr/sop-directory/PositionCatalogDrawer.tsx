@@ -29,9 +29,10 @@ import {
   SaveOutlined,
   SearchOutlined,
 } from '@ant-design/icons'
-import { exportSopPositionCatalog, saveSopPositionCatalog } from '@/actions/hr'
-import { downloadBase64File } from '@/lib/hr'
+import { saveSopPositionCatalog } from '@/actions/hr'
+import { downloadBlob } from '@/lib/hr/download'
 import {
+  exportSopPositionCatalog,
   fetchSopCatalogTrainingCategories,
   fetchSopPositionCatalog,
   fetchSopPositionCatalogDraft,
@@ -90,9 +91,18 @@ function toRows(items: SopPositionCatalogItem[]): CatalogRow[] {
   return items.map((item) => ({ key: item.id ?? newLocalKey(), ...item }))
 }
 
-/** 打开时的培训类别：保存过用保存值；没保存过自动生成「岗位职责：部门名称」（仍可手改） */
+/** 没保存过时的默认培训类别：「岗位职责：部门名称」（仍可手改） */
 function defaultCategory(department: string | undefined): string {
   return department ? `岗位职责：${department}` : ''
+}
+
+/** 打开时的培训类别：保存过用保存值（清空就是空，不填回默认）；没保存过才自动生成
+ * ——已保存的空类别重新打开又被显示成默认值、再保存会把默认值写回去（review 18） */
+function initialCategory(
+  data: SopPositionCatalog, department: string | undefined,
+): string {
+  if (data.is_saved) return data.training_category ?? ''
+  return data.training_category || defaultCategory(department)
 }
 
 /** 清单内容的指纹：培训类别 + 每行的内容与顺序（去空白后比），用来判断有没有未保存的修改 */
@@ -142,7 +152,7 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
         if (cancelled) return
         setCatalog(r.data)
         setRows(toRows(r.data.items))
-        setCategory(r.data.training_category || defaultCategory(target?.department))
+        setCategory(initialCategory(r.data, target?.department))
         setSelectedKeys([])
         setKeyword('')
         setFailed(false)
@@ -154,6 +164,18 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
     })()
     return () => { cancelled = true }
   }, [open, target, queryKey])
+
+  // 关掉后清掉本地编辑态（动画走完再清）：下一次打开（哪怕是同一个岗位）重新取数，
+  // 不拿上一次放弃的修改垫屏、失败时也能看到错误页而不是旧内容（review 18）
+  const resetAfterClose = () => {
+    setCatalog(null)
+    setRows([])
+    setCategory('')
+    setSelectedKeys([])
+    setKeyword('')
+    setFailed(false)
+    setLoadedKey(null)
+  }
 
   // 培训类别默认自动生成为「岗位职责：部门名称」，仍可手改；联想拿别处用过的值
   useEffect(() => {
@@ -175,8 +197,14 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
   const targetDepartment = target?.department
   const dirty = useMemo(
     () => shown !== null && signature(category, rows)
-      // 没保存过时，自动生成的培训类别就是起点：一打开不算「有修改」
-      !== signature(shown.training_category || defaultCategory(targetDepartment), shown.items),
+      // 没保存过时，自动生成的培训类别就是起点：一打开不算「有修改」；
+      // 已保存的清单以保存值为基线（空类别存的就是空，别再跟默认值比出「有修改」）
+      !== signature(
+        shown.is_saved
+          ? (shown.training_category ?? '')
+          : (shown.training_category || defaultCategory(targetDepartment)),
+        shown.items,
+      ),
     [category, rows, shown, targetDepartment],
   )
   // 没保存过的清单（带出来的草稿）不改也能点保存：把自动生成的培训类别和明细存下来
@@ -292,11 +320,26 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
           source: row.source,
           sort_order: index,
         })),
+        // 乐观版本（review 9）：打开时的版本原样带回，别人先保存过就是 409，不能直接重试覆盖
+        base_updated_at: shown?.updated_at ?? 'draft',
       })
       if (!res.ok) {
+        // 409（他处已保存）：给「重新加载」入口，不能拿旧快照直接重试覆盖
+        if (res.error.includes('重新加载')) {
+          modal.confirm({
+            title: '这份清单刚被别人保存过',
+            content: '你打开之后别人先保存过这份清单。点「重新加载」拿最新的内容接着改——这次改的明细和培训类别会丢。',
+            okText: '重新加载',
+            cancelText: '先不管',
+            onOk: () => setRefreshTick((n) => n + 1),
+          })
+          return
+        }
         message.error(res.error)
         return
       }
+      // 保存期间岗位被切换（保存 A 的响应回来时屏上已是 B）时不把 A 的内容写到 B 的屏上
+      if (res.data.position.id !== target.id) return
       setCatalog(res.data)
       setRows(toRows(res.data.items))
       setCategory(res.data.training_category ?? '')
@@ -304,7 +347,7 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
       message.success(res.message || '已保存')
     } catch (err) {
       // 请求本身没跑成（断网 / 重启 / 请求被拒）时不卡加载态
-      message.error(err instanceof Error ? err.message : '保存失败，请重试')
+      message.error(err instanceof Error && err.message ? err.message : '保存失败，请重试')
     } finally {
       setSaving(false)
     }
@@ -315,8 +358,8 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
     if (!target) return
     setExporting(true)
     try {
-      const r = await exportSopPositionCatalog(target.id)
-      downloadBase64File(r.base64, r.filename || `员工培训目录清单_${target.department}_${target.name}.docx`)
+      const r = await exportSopPositionCatalog(target)
+      downloadBlob(r.blob, r.filename)
     } catch (err) {
       message.error(err instanceof Error ? err.message : '导出失败，请重试')
     } finally {
@@ -559,6 +602,7 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
     <Drawer
       open={open}
       onClose={handleClose}
+      afterOpenChange={(visible) => { if (!visible) resetAfterClose() }}
       size="min(1080px, 96vw)"
       destroyOnHidden
       title={title}

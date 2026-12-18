@@ -63,19 +63,15 @@ export default function SopRecordAssessmentSection({
     }
   }
 
+  // 保存失败要抛给调用方（选题弹窗接住：不关弹窗、保住这次选的题，review 21）
   const saveQuestions = async (questions: AssessmentQuestion[] | null, tip: string) => {
     setSavingQuestions(true)
     try {
       const res = await setSopRecordQuestions(record.id, questions)
-      if (!res.ok) {
-        message.error(res.error)
-        return
-      }
+      if (!res.ok) throw new Error(res.error)
       onRecordChange(res.data)
       onPreviewRefresh()
       message.success(tip)
-    } catch (err: unknown) {
-      message.error(err instanceof Error && err.message ? err.message : '考核题目保存失败')
     } finally {
       setSavingQuestions(false)
     }
@@ -157,7 +153,10 @@ export default function SopRecordAssessmentSection({
         assessmentMethod={pickerMethod}
         sopRecordId={record.id}
         initialQuestions={effective ?? []}
-        onConfirm={(questions: AssessmentQuestion[]) => { void saveQuestions(questions, `已保存 ${questions.length} 道题`) }}
+        onConfirm={async (questions: AssessmentQuestion[]) => {
+          // 抛错时弹窗自己会留下并报错；只有保存成功才走到关闭
+          await saveQuestions(questions, `已保存 ${questions.length} 道题`)
+        }}
         onClose={() => setPickerOpen(false)}
       />
     </div>

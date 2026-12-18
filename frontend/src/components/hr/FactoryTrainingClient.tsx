@@ -459,6 +459,14 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     loadBatches()
   }
 
+  // 行内「登记」打开分场次弹窗前先重拉批次详情：弹窗乐观锁基线取自 batch.records 的
+  // updated_at，不重拉的话撞 422「分场次安排已在他处变更」后按提示关掉重开，
+  // 基线还是旧值、保存会再撞一次——重开必须真的换到新基线
+  const openSessionsEdit = async (row: FactoryDeptRecord) => {
+    if (batch) await loadDetail(batch.id)
+    setRecordEdit(row)
+  }
+
   const handleWriteLedgers = async (record: FactoryDeptRecord) => {
     if (!batch) return
     try {
@@ -795,8 +803,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       width: 300,
       render: (_: unknown, row: FactoryDeptRecord) => (
         <Space size={4}>
-          {/* 登记弹窗按部门铺场次行，名单/选项由弹窗自己加载；这里只定下是哪个部门 */}
-          <Button size="small" icon={<EditOutlined />} onClick={() => setRecordEdit(row)}>登记</Button>
+          {/* 登记弹窗按部门铺场次行，名单/选项由弹窗自己加载；这里只定下是哪个部门。
+              打开前先重拉批次详情刷新乐观锁基线（见 openSessionsEdit） */}
+          <Button size="small" icon={<EditOutlined />} onClick={() => { void openSessionsEdit(row) }}>登记</Button>
           <Tooltip title={isRegistered(row) ? undefined : '先登记转训日期和参训名单，才能生成材料'}>
             <Button
               size="small"
@@ -1501,8 +1510,9 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           title={materialsTarget.level === 1 ? '生成一级培训材料' : undefined}
           width={materialsTarget.level === 1 ? 680 : 640}
           header={
-            batch && (materialsTarget.level === 1 || ['问答', '笔试'].includes(batch.assessment_method || ''))
-              ? (
+            // 只要有批次就显示培训目的（一级可编辑、二级只读）——不再放进考核方式的条件里：
+            // 考核方式为空或「阅读并理解」时目的也要能看到（review 10）
+            batch ? (
                 <div className="space-y-4">
                   {/* 培训目的：一级输入、二级只读复用（都写入通知/签到/问答实操/评估四类材料） */}
                   <TrainingPurposeField
@@ -1516,16 +1526,19 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
                         }
                       : undefined}
                   />
-                  {materialsTarget.level === 1
-                    ? <FactoryLevel1AssessmentSection batch={batch} onBatchChange={setBatch} />
-                    : (
-                      <FactoryLevel2AssessmentSection
-                        batch={batch}
-                        // 保存题目后 setBatch 换了批次，这里跟着取 records 里的新记录，别用点按钮时的旧副本
-                        record={batch.records?.find((x) => x.id === materialsTarget.record.id) ?? materialsTarget.record}
-                        onBatchChange={setBatch}
-                      />
-                    )}
+                  {/* 考核材料区仍按考核方式显示：问答 / 笔试才有题目，阅读并理解 / 没填不显示 */}
+                  {['问答', '笔试'].includes(batch.assessment_method || '')
+                    ? (materialsTarget.level === 1
+                        ? <FactoryLevel1AssessmentSection batch={batch} onBatchChange={setBatch} />
+                        : (
+                          <FactoryLevel2AssessmentSection
+                            batch={batch}
+                            // 保存题目后 setBatch 换了批次，这里跟着取 records 里的新记录，别用点按钮时的旧副本
+                            record={batch.records?.find((x) => x.id === materialsTarget.record.id) ?? materialsTarget.record}
+                            onBatchChange={setBatch}
+                          />
+                        ))
+                    : null}
                 </div>
               )
               : undefined
