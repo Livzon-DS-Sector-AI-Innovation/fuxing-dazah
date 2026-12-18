@@ -25,8 +25,9 @@ class TrainingRosterProfile(BaseModel):
     """培训人员名单（脱敏独立数据集）。
 
     人员增减跟随员工档案同步（新增复制初值、离职/删除移除），
-    字段值由培训管理独立维护，不被总表覆盖；只含白名单字段，
-    敏感个人信息（身份证/学校/专业/出生/联系方式等）一律不存在。
+    字段值由培训管理独立维护，不被总表覆盖；只含白名单字段
+    （2026-12-18 起学校/专业也进白名单、培训管理可编辑），
+    敏感个人信息（身份证/出生/联系方式等）一律不存在。
     """
 
     __tablename__ = "training_roster_profiles"
@@ -55,6 +56,11 @@ class TrainingRosterProfile(BaseModel):
     # ─── 教育与用工（白名单镜像） ───
     education: Mapped[str | None] = mapped_column(String(16), nullable=True, comment="学历")
     graduation_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="毕业时间")
+    school: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="学校（名单独立维护，进名单复制档案初值）")
+    major: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="专业（名单独立维护，可留空——高中学历没有专业；进名单复制档案初值）",
+    )
     status_category: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="用工性质")
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="在职", server_default="在职", comment="人员状态",

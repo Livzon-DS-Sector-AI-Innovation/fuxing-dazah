@@ -238,8 +238,8 @@ async def export_training_roster(
 ) -> StreamingResponse:
     """导出当前筛选范围的全量名单（数据范围与列表接口一致，列头筛选与列表同口径）。
 
-    名单是脱敏数据集没有性别/专业/学校列：「性别」「专业」「学校」按工号回查员工档案
-    补上（同花名册 / 个人培训登记表口径），档案里没有这个工号的留空。
+    学校 / 专业是名单列（培训管理可编辑，进名单时复制档案初值）；「性别」名单上没有
+    这一列，按工号回查员工档案补上，档案里没有这个工号的留空。
     """
     from io import BytesIO
     from urllib.parse import quote
@@ -268,20 +268,18 @@ async def export_training_roster(
         filters=field_filters.to_filters(),
     )
 
-    # 性别 / 专业 / 学校按工号回查档案（12-18 下载名单带这三列）：档案无此工号 = 留空
+    # 「性别」不在名单白名单里（2026-12-18 起学校/专业已进名单，走名单列）：
+    # 按工号回查档案补上，档案无此工号 = 留空
     supplements = await load_archive_supplements(
         session, [str(row.get("employee_number") or "") for row in rows],
     )
     gender_of = {number: sup.gender for number, sup in supplements.items()}
-    major_of = {number: sup.major for number, sup in supplements.items()}
-    school_of = {number: sup.school for number, sup in supplements.items()}
     for row in rows:
         row["gender"] = gender_of.get(row.get("employee_number") or "", "")
-        row["major"] = major_of.get(row.get("employee_number") or "", "")
-        row["school"] = school_of.get(row.get("employee_number") or "", "")
 
-    # 列 = 白名单列 + 「性别」「专业」「学校」（紧跟「姓名」，按工号回查档案）+ 「报表用职级」
-    # （紧跟「职务」列，与前端列序一致）；人员状态与名单页一样不出列（数据照常同步，统计仍读它）
+    # 列 = 白名单列（学校/专业按名单列序在「毕业时间」后）+ 「性别」（紧跟「姓名」，按工号
+    # 回查档案）+ 「报表用职级」（紧跟「职务」列，与前端列序一致）；人员状态与名单页一样
+    # 不出列（数据照常同步，统计仍读它）
     columns: list[tuple[str, str]] = []
     for label, attr in TRAINING_ROSTER_FIELDS.items():
         if attr in ROSTER_HIDDEN_FIELDS:
@@ -289,8 +287,6 @@ async def export_training_roster(
         columns.append((label, attr))
         if attr == "name":
             columns.append(("性别", "gender"))
-            columns.append(("专业", "major"))
-            columns.append(("学校", "school"))
         if attr == "duty":
             columns.append((REPORT_LEVEL_LABEL, REPORT_LEVEL_FIELD))
 
@@ -467,6 +463,9 @@ class TrainingRosterUpdateInput(BaseModel):
     concurrent_variety: str | None = None
     education: str | None = None
     graduation_date: date | None = None
+    # 学校/专业（2026-12-18）：名单独立维护、可编辑；专业可留空（高中学历没有专业）
+    school: str | None = Field(None, max_length=128)
+    major: str | None = Field(None, max_length=64)
     status_category: str | None = None
     work_status: str | None = Field(
         None, description="员工状态：在岗 / 产假 / 病假 / 事假（不能为空）",

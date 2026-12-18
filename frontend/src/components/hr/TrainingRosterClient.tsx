@@ -112,6 +112,9 @@ const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; lab
     fields: [
       { name: 'education', label: '学历', type: 'options' },
       { name: 'graduation_date', label: '毕业时间', type: 'date' },
+      // 学校/专业（2026-12-18 用户口径）：名单独立维护、可编辑；专业可留空（高中学历没有专业）
+      { name: 'school', label: '学校' },
+      { name: 'major', label: '专业' },
     ],
   },
   {
@@ -573,6 +576,8 @@ export default function TrainingRosterClient() {
       { title: '兼任品种', dataIndex: 'concurrent_variety', key: 'concurrent_variety', width: 110, ellipsis: true, render: (v: string | null) => v || '-' },
       { title: '学历', dataIndex: 'education', key: 'education', width: 80 },
       { title: '毕业时间', dataIndex: 'graduation_date', key: 'graduation_date', width: 110, render: dateText },
+      { title: '学校', dataIndex: 'school', key: 'school', width: 130, ellipsis: true, render: (v: string | null | undefined) => v || '-' },
+      { title: '专业', dataIndex: 'major', key: 'major', width: 110, ellipsis: true, render: (v: string | null | undefined) => v || '-' },
       { title: '用工性质', dataIndex: 'status_category', key: 'status_category', width: 90 },
       // 「人员状态」（在职/离职/试用期…）不在名单上显示：接口仍带 status（统计靠它），这里不出列
       {

@@ -64,6 +64,10 @@ export interface TrainingRosterRow {
   concurrent_variety?: string | null
   education?: string | null
   graduation_date?: string | null
+  /** 学校（2026-12-18 起名单可编辑，进名单复制档案初值） */
+  school?: string | null
+  /** 专业（名单可编辑，可留空——高中学历没有专业） */
+  major?: string | null
   status_category?: string | null
   /** 人员状态（在职/离职/试用期…）：随员工档案同步。名单页和下载的 Excel 不显示这一列，接口照常返回 */
   status: string
