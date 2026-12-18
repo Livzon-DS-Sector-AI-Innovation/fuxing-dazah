@@ -285,6 +285,33 @@ class TestSopRegisterFlow:
         assert data[1] == {"department": dept_b, "trainer": None}
 
     @pytest.mark.asyncio
+    async def test_dept_trainers_lookup_batch_falls_back_to_trainers_ledger(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """批量查一级培训师的兜底分支（登记表弹窗拿全部名单部门过滤用）：配置表没配的部门
+        取内训师台账 is_level1 的最早一条，同一次请求里两种来源混着来也各自对。"""
+        from app.modules.hr.models import DeptTrainingPersonnel, HrTrainer
+        dept_config = f"配置部{uuid4().hex[:6]}"
+        dept_ledger = f"台账部{uuid4().hex[:6]}"
+        dept_none = f"都没配部{uuid4().hex[:6]}"
+        db_session.add(DeptTrainingPersonnel(
+            display_department=dept_config, department=dept_config, level1_trainer="张培训师"))
+        db_session.add(HrTrainer(
+            name="李培训师", department=dept_ledger, is_level1="一级培训师"))
+        db_session.add(HrTrainer(
+            name="王培训师", department=dept_ledger, is_level1="-"))
+        await db_session.flush()
+        res = await client.get("/api/v1/hr/sop-training-records/dept-trainers", params=[
+            ("departments", dept_config), ("departments", dept_ledger), ("departments", dept_none),
+        ])
+        assert res.status_code == 200, res.text
+        assert res.json()["data"] == [
+            {"department": dept_config, "trainer": "张培训师"},
+            {"department": dept_ledger, "trainer": "李培训师"},
+            {"department": dept_none, "trainer": None},
+        ]
+
+    @pytest.mark.asyncio
     async def test_export_records_xlsx(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """导出登记表（对齐模板版式）"""
         from app.modules.hr.models import SopTrainingRecord

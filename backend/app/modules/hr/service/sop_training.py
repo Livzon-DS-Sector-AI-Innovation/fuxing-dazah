@@ -351,12 +351,51 @@ async def list_sop_record_years(session: AsyncSession) -> list[str]:
 async def sop_record_dept_trainers(
     session: AsyncSession, departments: list[str]
 ) -> list[dict[str, str | None]]:
-    """按部门查一级培训师：选择培训涉及部门后自动关联各对应部门的被培训人员。"""
-    result: list[dict[str, str | None]] = []
-    for dept in departments:
-        trainer = await _lookup_level1_trainer(session, dept)
-        result.append({"department": dept, "trainer": trainer})
-    return result
+    """按部门查一级培训师：选择培训涉及部门后自动关联各对应部门的被培训人员。
+
+    批量两查（配置表一次 + 内训师台账一次）而不是逐部门循环——登记表弹窗打开时会拿
+    全部名单部门来过滤「没配置一级培训师的部门不进下拉」（2026-12-18 用户口径），
+    35 个部门逐查是 70 条 SQL。口径与 _lookup_level1_trainer 一致：配置表
+    level1_trainer 优先，未配置兜底内训师台账 is_level1 的该部门培训师（每部门最早一条）。
+    """
+    from app.modules.hr.models import DeptTrainingPersonnel, HrTrainer
+
+    depts = list(dict.fromkeys(d for d in departments if d))
+    if not depts:
+        return []
+    config_rows = (await session.execute(
+        select(DeptTrainingPersonnel).where(
+            DeptTrainingPersonnel.is_deleted == False,  # noqa: E712
+            DeptTrainingPersonnel.display_department.in_(depts),
+        )
+    )).scalars().all()
+    config_by_dept: dict[str, str] = {}
+    for row in config_rows:
+        if row.level1_trainer and row.display_department:
+            config_by_dept.setdefault(row.display_department, row.level1_trainer)
+
+    trainer_by_dept: dict[str, str] = {}
+    fallback_depts = [d for d in depts if d not in config_by_dept]
+    if fallback_depts:
+        rows = (await session.execute(
+            select(HrTrainer).where(
+                HrTrainer.is_deleted == False,  # noqa: E712
+                HrTrainer.department.in_(fallback_depts),
+                # 「一级培训师」是页面新增/Excel 归一化后的取值；是/1/true 兼容历史存量值
+                HrTrainer.is_level1.in_(["一级培训师", "是", "1", "true", "True"]),
+            ).order_by(HrTrainer.created_at.asc())
+        )).scalars().all()
+        for trainer in rows:
+            if trainer.department:
+                trainer_by_dept.setdefault(trainer.department, trainer.name)
+
+    return [
+        {
+            "department": d,
+            "trainer": config_by_dept.get(d) or trainer_by_dept.get(d),
+        }
+        for d in departments
+    ]
 
 
 async def list_sop_records(

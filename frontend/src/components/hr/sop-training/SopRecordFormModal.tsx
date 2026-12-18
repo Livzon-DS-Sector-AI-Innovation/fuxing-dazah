@@ -126,6 +126,10 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
   /** 新增多份文件时可选「合并为一条登记」；默认分开（每份一条，维持原行为） */
   const [mergeIntoOne, setMergeIntoOne] = useState(false)
   const [deptOptions, setDeptOptions] = useState<{ label: string; value: string }[]>([])
+  // 配置了一级培训师的部门（2026-12-18 用户口径）：没配置的部门（如未分类、还没配培训师的部门）
+  // 不进发起部门/涉及部门下拉；全选也只选这批。deptOptions = 这批 + 存量登记里已选但没培训师的部门
+  // （后者只为编辑老记录时回显值不丢，不在全选范围里）
+  const [trainerDeptOptions, setTrainerDeptOptions] = useState<{ label: string; value: string }[]>([])
   const [deptTrainers, setDeptTrainers] = useState<{ department: string; trainer: string | null }[]>([])
 
   const initialValues = useMemo(() => toFormValues(editing, year), [editing, year])
@@ -188,13 +192,36 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
     ;(async () => {
       try {
         const r = await fetchTrainingRosterDepartments()
-        if (!cancelled) setDeptOptions((r.data || []).map((d) => ({ label: d.department, value: d.department })))
+        if (cancelled) return
+        const all = (r.data || []).map((d) => ({ label: d.department, value: d.department }))
+        // 没配置一级培训师的部门不进下拉（配置表优先 + 内训师台账兜底，与后端 dept-trainers 同口径）。
+        // 拉培训师失败时不过滤（fail-open，不阻塞登记）
+        try {
+          const t = await fetchSopDeptTrainers(all.map((o) => o.value))
+          if (cancelled) return
+          const trainerOf = new Set(
+            (t.data ?? []).filter((x) => x.trainer).map((x) => x.department),
+          )
+          const withTrainer = all.filter((o) => trainerOf.has(o.value))
+          // 编辑存量登记：已选但当时没培训师的部门保留在选项里，否则回显值会掉出选项
+          const keep = new Set<string>([
+            ...(initialValues.involved_departments ?? []),
+            ...(initialValues.initiator_department ? [initialValues.initiator_department] : []),
+          ])
+          const kept = all.filter((o) => !trainerOf.has(o.value) && keep.has(o.value))
+          setTrainerDeptOptions(withTrainer)
+          setDeptOptions([...withTrainer, ...kept])
+        } catch {
+          setTrainerDeptOptions(all)
+          setDeptOptions(all)
+        }
       } catch {
         if (!cancelled) message.error('加载部门列表失败')
       }
     })()
     return () => { cancelled = true }
-    // message 刻意不进依赖：App.useApp() 的实例进 effect 依赖会引发重复触发
+    // message / initialValues 刻意不进依赖：App.useApp() 的实例进 effect 依赖会引发重复触发；
+    // 弹窗每次打开按 formSeq 重挂载（父组件 key），挂载时 editing 即当次的初始值
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -220,14 +247,16 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
     }
   }
 
-  // 全选口径固定为全部部门，不随搜索词变化：antd 在 blur/ESC/点选项后会静默清搜索框（不发 onSearch），
-  // 若按搜索结果算「当前 N 项」会与列表实际显示脱节；35 个部门的场景也不需要「按结果全选」
+  // 全选口径固定为全部有培训师的部门，不随搜索词变化：antd 在 blur/ESC/点选项后会静默清搜索框
+  // （不发 onSearch），若按搜索结果算「当前 N 项」会与列表实际显示脱节；35 个部门的场景也不需要
+  // 「按结果全选」。没配置一级培训师的部门不在全选范围里（选项里可能因编辑存量登记而保留一两个）
   const allDepartmentsSelected =
-    deptOptions.length > 0 && deptOptions.every((o) => selectedDepartments.includes(o.value))
-  const someDepartmentsSelected = deptOptions.some((o) => selectedDepartments.includes(o.value))
+    trainerDeptOptions.length > 0 &&
+    trainerDeptOptions.every((o) => selectedDepartments.includes(o.value))
+  const someDepartmentsSelected = trainerDeptOptions.some((o) => selectedDepartments.includes(o.value))
 
   const toggleAllDepartments = (checked: boolean) => {
-    const next = checked ? deptOptions.map((o) => o.value) : []
+    const next = checked ? trainerDeptOptions.map((o) => o.value) : []
     // setFieldsValue 不触发 onValuesChange：dirty 与培训师联动在这里手动补
     form.setFieldsValue({ involved_departments: next })
     setDirty(true)
@@ -527,10 +556,10 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
                     <Checkbox
                       checked={allDepartmentsSelected}
                       indeterminate={someDepartmentsSelected && !allDepartmentsSelected}
-                      disabled={!deptOptions.length}
+                      disabled={!trainerDeptOptions.length}
                       onChange={(e) => toggleAllDepartments(e.target.checked)}
                     >
-                      全选{deptOptions.length ? `（${deptOptions.length}）` : ''}
+                      全选{trainerDeptOptions.length ? `（${trainerDeptOptions.length}）` : ''}
                     </Checkbox>
                   </div>
                   {menu}
