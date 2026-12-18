@@ -36,14 +36,18 @@ def _names() -> list[str]:
 
 
 def _paper_scores(doc_bytes: bytes, names: list[str]) -> dict[str, str]:
-    """取记录表上「姓名 → 总分」（受训人行压掉合并格子的重复后是 4 列：姓名/得分情况/考核日期/总分）。"""
+    """取记录表上「姓名 → 总分」（受训人行压掉合并格子的重复后是 4 列：姓名/得分情况/考核日期/总分）。
+
+    记录表是「考题表 + 得分表」两张表，受训人行在第二张——两张表的行都要找。
+    """
     scores: dict[str, str] = {}
-    for row in Document(io.BytesIO(doc_bytes)).tables[0].rows:
-        cells = [c.text for c in row.cells]
-        parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
-        if parts[0].strip() in names:
-            assert len(parts) == 4, f"受训人行应是 4 列：{parts}"
-            scores[parts[0].strip()] = parts[3].strip()
+    for table in Document(io.BytesIO(doc_bytes)).tables:
+        for row in table.rows:
+            cells = [c.text for c in row.cells]
+            parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+            if parts[0].strip() in names:
+                assert len(parts) == 4, f"受训人行应是 4 列：{parts}"
+                scores[parts[0].strip()] = parts[3].strip()
     assert set(scores) == set(names), f"记录表上应每人一行：{scores}"
     return scores
 
@@ -116,8 +120,9 @@ class TestNotificationQaRecordFinalization:
         names = _names()
         content = await _export(client, names, questions=[])
         doc = Document(io.BytesIO(content))
+        # 受训人行在得分表（第二张表）——两张表的行一起查
         scored = [
-            row for row in doc.tables[0].rows
+            row for table in doc.tables for row in table.rows
             if row.cells[0].text.strip() in names and row.cells[-1].text.strip()
         ]
         assert not scored, "没题目时总分不应有值"

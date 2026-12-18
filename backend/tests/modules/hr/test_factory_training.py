@@ -2872,17 +2872,21 @@ async def _full_score_batch(
 
 
 def _qa_record_rows(zip_bytes: bytes) -> dict[str, tuple[str, str]]:
-    """从材料包的问答实操记录表里取「姓名 → (得分情况, 总分)」（合并格子压掉连续重复后是 4 列）。"""
+    """从材料包的问答实操记录表里取「姓名 → (得分情况, 总分)」（合并格子压掉连续重复后是 4 列）。
+
+    记录表是「考题表 + 得分表」两张表，受训人行在第二张——两张表的行都要找。
+    """
     from docx import Document
 
     with zipfile.ZipFile(BytesIO(zip_bytes)) as zf:
         doc = Document(BytesIO(zf.read("问答实操记录表.docx")))
     rows: dict[str, tuple[str, str]] = {}
-    for row in doc.tables[0].rows:
-        cells = [c.text for c in row.cells]
-        parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
-        if len(parts) == 4 and parts[0].strip() and parts[3].strip().isdigit():
-            rows[parts[0].strip()] = (parts[1].strip(), parts[3].strip())
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [c.text for c in row.cells]
+            parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+            if len(parts) == 4 and parts[0].strip() and parts[3].strip().isdigit():
+                rows[parts[0].strip()] = (parts[1].strip(), parts[3].strip())
     return rows
 
 

@@ -36,11 +36,13 @@ def _trainee_row(doc_bytes: bytes, name: str) -> list[str]:
 
     受训人区一行在 XML 里是 9 个格子（姓名×2 / 得分情况×4 / 考核日期×2 / 总分×1），
     压掉连续重复后就是语义上的 4 列：姓名、得分情况、考核日期、总分。
+    默认模板是「考题表 + 得分表」两张表，受训人行在第二张——两张表的行都要找。
     """
-    for row in Document(BytesIO(doc_bytes)).tables[0].rows:
-        cells = [c.text for c in row.cells]
-        if cells[0].strip() == name:
-            return [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+    for table in Document(BytesIO(doc_bytes)).tables:
+        for row in table.rows:
+            cells = [c.text for c in row.cells]
+            if cells[0].strip() == name:
+                return [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
     raise AssertionError(f"没找到受训人 {name} 的行")
 
 

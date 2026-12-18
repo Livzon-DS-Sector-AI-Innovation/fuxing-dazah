@@ -44,7 +44,10 @@ _ENTRIES = "/api/v1/hr/sop-training-entries"
 
 
 def _paper_cells(zip_bytes: bytes, name: str) -> list[str]:
-    """问答实操记录表上某位受训人那一行（压掉合并格子的重复后是 4 列：姓名/得分情况/考核日期/总分）。"""
+    """问答实操记录表上某位受训人那一行（压掉合并格子的重复后是 4 列：姓名/得分情况/考核日期/总分）。
+
+    记录表是「考题表 + 得分表」两张表，受训人行在第二张——两张表的行都要找。
+    """
     import io
     import zipfile
 
@@ -52,11 +55,12 @@ def _paper_cells(zip_bytes: bytes, name: str) -> list[str]:
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         doc = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
-    for row in doc.tables[0].rows:
-        cells = [c.text for c in row.cells]
-        parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
-        if len(parts) == 4 and parts[0].strip() == name:
-            return [p.strip() for p in parts]
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [c.text for c in row.cells]
+            parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+            if len(parts) == 4 and parts[0].strip() == name:
+                return [p.strip() for p in parts]
     raise AssertionError(f"记录表上没有 {name} 这一行")
 
 

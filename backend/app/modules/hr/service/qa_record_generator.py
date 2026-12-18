@@ -5,6 +5,9 @@
 - 考题模板行（以 {题目} 定位）：{$index+1} {文件编号} {题目} {正确答案} {分值}
 - 受训人模板行（以 {姓名} 定位）：{姓名} {答题结果} {考核日期} {总分}
 考题区/受训人区按数据条数克隆模板行；无考题时考题区保留空白行供打印后手写。
+考题行与受训人行各在自己所在的表里定位：默认模板是「考题表 + 得分表」两张表（各带培训
+信息栏与列头、中间分页，表头行设了「重复标题行」，翻页时每页顶部都带表头）；两类行写在
+同一张表里的单表模板照常可用。
 表头里系统该填的项（内容/日期/方式/对象）没内容时写「—」，与培训通知/签到表/效果评估表同口径；
 考题没有 SOP 编号时（多见于年度计划带的题）「文件编号」栏写「——」不留白（2026-12-17 用户）；
 培训目的没有数据来源、签字保持留空。受训人得分：调用方传 scores 写成绩，没传成绩
@@ -18,8 +21,11 @@ from io import BytesIO
 from typing import Any
 
 from docx import Document
+from docx.document import Document as DocumentObject
+from docx.oxml.ns import qn
 from docx.oxml.table import CT_Row
 from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import (
@@ -28,6 +34,7 @@ from app.modules.hr.docx_markers import (
     remove_row,
     replace_markers,
     replace_markers_in_row,
+    row_text,
     set_cell_text,
 )
 from app.modules.hr.template_utils import find_hr_template_bytes
@@ -46,6 +53,34 @@ EMPTY_FILE_NO_MARK = "——"
 def _clone_row_after(table: Table, tpl_tr: CT_Row, after_tr: CT_Row) -> None:
     """在 after_tr 之后深拷贝插入一行（样式随模板行）。"""
     after_tr.addnext(copy.deepcopy(tpl_tr))
+
+
+def _find_marker_row(doc: DocumentObject, marker: str) -> tuple[Table, int] | None:
+    """返回含指定标记的行所在的表及其行下标；考题行与受训人行可以各在一张表里。"""
+    for table in doc.tables:
+        idx = find_row_index_by_marker(table, marker)
+        if idx is not None:
+            return table, idx
+    return None
+
+
+def _remove_row_if_blank(table: Table, idx: int) -> None:
+    """删掉模板自带的那一行空白行；那一行有内容就不动。
+
+    单表模板里紧跟考题行的可能就是受训人行（模板没留空白行），不能一律当空白行删掉。
+    """
+    if idx < len(table.rows) and not row_text(table.rows[idx]).strip():
+        remove_row(table, idx)
+
+
+def _keep_last_trainee_with_signature(table: Table, last_trainee_idx: int) -> None:
+    """最后一名受训人行设「与下段同页」：页底放不下时它和培训师签字行一起翻页，签字行不单独落页。"""
+    if last_trainee_idx + 1 >= len(table.rows):
+        return
+    # 合并单元格会重复出现，按格子元素去重
+    for tc in dict.fromkeys(cell._tc for cell in table.rows[last_trainee_idx].cells):
+        for p_el in tc.findall(qn("w:p")):
+            Paragraph(p_el, table).paragraph_format.keep_with_next = True
 
 
 def _row_fill_mapping(entry: dict[str, Any]) -> dict[str, str]:
@@ -113,7 +148,9 @@ def generate_qa_record(
     """
     raw = template_bytes or find_hr_template_bytes("qa_record")
     doc = Document(BytesIO(raw))
-    table = doc.tables[0]
+    # 考题行与受训人行各在自己所在的表里定位，不假设都在第一张表里：默认模板是
+    # 「考题表 + 得分表」两张表，受训人行在第二张表
+    q_row = _find_marker_row(doc, QUESTION_ANCHOR)
 
     date_str = format_doc_date(training_date)
     questions = questions or []
@@ -135,8 +172,8 @@ def generate_qa_record(
     })
 
     # ── 考题区域 ──
-    q_tpl_idx = find_row_index_by_marker(table, QUESTION_ANCHOR)
-    if q_tpl_idx is not None:
+    if q_row is not None:
+        table, q_tpl_idx = q_row
         q_tpl_tr = table.rows[q_tpl_idx]._tr
         if questions:
             entries = [
@@ -151,9 +188,7 @@ def generate_qa_record(
             for qi, entry in enumerate(entries):
                 replace_markers_in_row(table.rows[q_tpl_idx + qi], _row_fill_mapping(entry))
             # 删除模板自带的空白行（紧随数据块之后的那一行）
-            empty_row_idx = q_tpl_idx + len(entries)
-            if empty_row_idx < len(table.rows):
-                remove_row(table, empty_row_idx)
+            _remove_row_if_blank(table, q_tpl_idx + len(entries))
         else:
             # 没有题目：清空模板行并补足空白行供打印后手写
             for cell in table.rows[q_tpl_idx].cells:
@@ -163,14 +198,13 @@ def generate_qa_record(
                 _clone_row_after(table, q_tpl_tr, after_tr)
                 after_tr = after_tr.getnext()
             # 删除模板自带的空行（现在位于空白块之后）
-            empty_row_idx = q_tpl_idx + _BLANK_QUESTION_ROWS
-            if empty_row_idx < len(table.rows):
-                remove_row(table, empty_row_idx)
+            _remove_row_if_blank(table, q_tpl_idx + _BLANK_QUESTION_ROWS)
         # 模板行本身保留（有题时它是第一道题，无题时是第一个空白行）
 
-    # ── 受训人员区域 ──
-    t_tpl_idx = find_row_index_by_marker(table, TRAINEE_ANCHOR)
-    if t_tpl_idx is not None:
+    # ── 受训人员区域 ──（考题区克隆/删行之后再定位：单表模板里受训人行的行号会跟着变）
+    t_row = _find_marker_row(doc, TRAINEE_ANCHOR)
+    if t_row is not None:
+        table, t_tpl_idx = t_row
         t_tpl_tr = table.rows[t_tpl_idx]._tr
         if scores:
             entries = [dict(s) for s in scores]
@@ -189,6 +223,7 @@ def generate_qa_record(
                 after_tr = after_tr.getnext()
             for ei, entry in enumerate(entries):
                 replace_markers_in_row(table.rows[t_tpl_idx + ei], _trainee_fill_mapping(entry))
+            _keep_last_trainee_with_signature(table, t_tpl_idx + len(entries) - 1)
         else:
             # 无数据：清空模板行保留空白行（与历史行为一致）
             for cell in table.rows[t_tpl_idx].cells:

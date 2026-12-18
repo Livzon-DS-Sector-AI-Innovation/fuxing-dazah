@@ -89,6 +89,73 @@ class TestDocumentGenerators:
         assert table.rows[1].cells[1].text == "面授：2026.12.15 08:00—12:00；自学：2026.12.16"
         assert table.rows[1].cells[3].text == "4小时"
 
+    def test_notification_self_study_prints_dash_instead_of_trainer(self) -> None:
+        """培训方式是自学：授课人格写横杠，年度计划「培训师」列带过来的人名不印在通知上。
+
+        业务场景：年度计划里培训方式填了自学、培训师列却带着人，导出的通知上「培训方式：自学」
+        旁边印着授课人——授课人是面授才有的，自学没有授课人，这一格按没填处理写「—」。
+        """
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.notification_document_generator import (
+            TrainingNotificationInput,
+            generate_training_notification,
+        )
+
+        buf = generate_training_notification(TrainingNotificationInput(
+            department="甲级", training_date=date(2026, 12, 28), subject="负责任营销",
+            trainer="张讲师", training_method="自学",
+            time_slots=[{"date": "2026-12-28", "start": "", "end": ""}],
+        ))
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        assert table.rows[2].cells[1].text == "自学"
+        assert table.rows[2].cells[3].text == "—"
+
+    def test_notification_face_to_face_keeps_trainer(self) -> None:
+        """面授照常写授课人：横杠只针对自学，不能把有授课人的培训也划掉。"""
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.notification_document_generator import (
+            TrainingNotificationInput,
+            generate_training_notification,
+        )
+
+        buf = generate_training_notification(TrainingNotificationInput(
+            department="甲级", training_date=date(2026, 12, 28), subject="负责任营销",
+            trainer="张讲师", training_method="面授",
+            time_slots=[{"date": "2026-12-28", "start": "08:00", "end": "12:00"}],
+        ))
+        table = Document(BytesIO(buf.getvalue())).tables[0]
+        assert table.rows[2].cells[1].text == "面授"
+        assert table.rows[2].cells[3].text == "张讲师"
+
+    def test_notification_dual_mode_keeps_trainer(self) -> None:
+        """面授+自学 / 自学+面授 有面授环节，授课人照常写：不因为培训方式里带「自学」被划掉。"""
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.notification_document_generator import (
+            TrainingNotificationInput,
+            generate_training_notification,
+        )
+
+        for method in ("面授+自学", "自学+面授"):
+            buf = generate_training_notification(TrainingNotificationInput(
+                department="甲级", training_date=date(2026, 12, 28), subject="负责任营销",
+                trainer="张讲师", training_method=method,
+                face_date=date(2026, 12, 28),
+                face_to_face_time_start="08:00", face_to_face_time_end="12:00",
+                self_study_date=date(2026, 12, 29),
+            ))
+            table = Document(BytesIO(buf.getvalue())).tables[0]
+            assert table.rows[2].cells[1].text == method
+            assert table.rows[2].cells[3].text == "张讲师"
+
     def test_notification_blank_fields_are_dashed(self) -> None:
         """没填的项（授课人/培训地点等）导出时写横杠，不留空白格。"""
         from io import BytesIO
@@ -181,6 +248,32 @@ class TestDocumentGenerators:
         assert table.rows[2].cells[11].text == "—"       # 培训师
         assert table.rows[8].cells[1].text == "—"        # 考核方式
 
+    def test_evaluation_self_study_prints_dash_instead_of_trainer(self) -> None:
+        """培训方式是自学：培训师格写横杠，与同一套材料里的培训通知同口径（授课人是面授才有的）。
+
+        业务场景：厂级二级转训的评估表培训方式取年度计划明细（自学）、培训师取转训人——
+        通知上授课人已经划线，同一包里的评估表不能再印着转训人的名字。面授和双模式照常写。
+        """
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.evaluation_document_generator import (
+            TrainingEvaluationInput,
+            generate_training_evaluation,
+        )
+
+        def trainer_cell(method: str) -> str:
+            buf = generate_training_evaluation(TrainingEvaluationInput(
+                subject="负责任营销", training_date=date(2026, 12, 28),
+                training_method=method, trainer="张讲师", department="甲级",
+            ))
+            return Document(BytesIO(buf.getvalue())).tables[0].rows[2].cells[11].text
+
+        assert trainer_cell("自学") == "—"
+        assert trainer_cell("面授") == "张讲师"
+        assert trainer_cell("自学+面授") == "张讲师"
+
     def test_evaluation_all_header_fields_dashed_when_only_subject_given(self) -> None:
         """只传培训主题：培训信息栏其余六格全部写横杠，一格都不留白（纯空格也算没填）。
 
@@ -240,17 +333,65 @@ class TestDocumentGenerators:
         buf = generate_qa_record(
             training_content="合规培训", training_method="问答", trainee_names=["学员甲"],
         )
-        table = Document(BytesIO(buf.getvalue())).tables[0]
+        doc = Document(BytesIO(buf.getvalue()))
+        table = doc.tables[0]
         assert table.rows[0].cells[3].text == "合规培训"
         assert table.rows[2].cells[3].text == "—"        # 培训日期（场次没填）
         assert table.rows[2].cells[7].text == "问答"
         assert table.rows[3].cells[3].text == "—"        # 培训部门/对象（没填部门）
         # 手填项保持留空
         assert table.rows[1].cells[3].text == ""         # 培训目的
-        trainee = next(r for r in table.rows if r.cells[0].text.strip() == "学员甲")
+        # 受训人行在第二张表（得分表）——两张表的行一起找
+        trainee = next(r for t in doc.tables for r in t.rows if r.cells[0].text.strip() == "学员甲")
         assert trainee.cells[2].text == ""               # 得分情况
         assert trainee.cells[6].text == ""               # 考核日期
         assert trainee.cells[8].text == ""               # 总分
+
+    def test_qa_record_questions_without_sop_number_are_dashed_in_file_no(self) -> None:
+        """问答实操记录表：考题没带 SOP 编号时「文件编号」栏写「——」，不留白。
+
+        业务场景：年度计划的培训从关联题库带题，或者选题时没填「编号」，题目没有 SOP 号——
+        以前导出的记录表上这几格是空白，看着像漏印（2026-12-17 用户：空格自动写「——」）。
+        同一张表里有编号的题照写编号；题号 / 考题 / 答案 / 分数不受影响。
+        """
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.assessment_questions import to_record_rows
+        from app.modules.hr.service.qa_record_generator import generate_qa_record
+
+        # 关联题库带出的题（没编号）、编号只打了空格的题、有编号的题：走厂级材料同一条转换
+        questions = to_record_rows([
+            {"type": "qa", "question": "发生火灾第一步做什么", "answer": "报警", "score": 10},
+            {"type": "qa", "question": "灭火器怎么用", "answer": "提拔握压", "score": 10, "file_no": "  "},
+            {"type": "qa", "question": "洁净区行为规范", "answer": "见 SOP", "score": 10, "file_no": "SOP.QC.0001"},
+        ])
+        table = Document(BytesIO(generate_qa_record(
+            training_content="2026 年度安全培训", questions=questions, trainee_names=["学员甲"],
+        ).getvalue())).tables[0]
+        rows = {r.cells[4].text: r for r in table.rows}      # 考题格 → 这一行
+        assert rows["发生火灾第一步做什么"].cells[1].text == "——"     # 文件编号（题目没编号）
+        assert rows["灭火器怎么用"].cells[1].text == "——"             # 文件编号（编号只有空格也算没填）
+        assert rows["洁净区行为规范"].cells[1].text == "SOP.QC.0001"  # 有编号照写
+        first = rows["发生火灾第一步做什么"]
+        assert first.cells[0].text == "1"                   # 题号
+        assert first.cells[7].text == "报警"                # 答案
+        assert first.cells[8].text == "10"                  # 分数
+
+    def test_qa_record_handwriting_rows_stay_blank_without_questions(self) -> None:
+        """没题目时考题区保留的 5 个空白手写行整行留空（含「文件编号」栏）——「——」只写给有题但没编号的行。"""
+        from io import BytesIO
+
+        from docx import Document
+
+        from app.modules.hr.service.qa_record_generator import generate_qa_record
+
+        table = Document(BytesIO(generate_qa_record(training_content="新员工培训").getvalue())).tables[0]
+        header_idx = next(i for i, r in enumerate(table.rows) if r.cells[0].text.startswith("序号"))
+        blank_rows = table.rows[header_idx + 1:header_idx + 6]
+        assert len(blank_rows) == 5
+        assert all(c.text == "" for r in blank_rows for c in r.cells)
 
     def test_registration_empty_records_removes_loop_markers(self) -> None:
         """台账为空时生成培训登记表：模板循环标记（{#台账}/{/台账}）不残留在正文里。"""

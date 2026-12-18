@@ -401,7 +401,7 @@ class TestMarkerGeneratorsWithCustomTemplate:
         """问答记录表：有题时逐题填入并带上培训目的，无题时保留空白行，两种情况都不残留标记。"""
         from app.modules.hr.service.qa_record_generator import generate_qa_record
 
-        # 有题：逐题一行
+        # 记录表是「考题表 + 得分表」两张表，考题与受训人行各在一张——两张表的格子都查
         doc = Document(BytesIO(generate_qa_record(
             training_content="GMP", training_purpose="目的X", training_date=None,
             questions=[
@@ -410,13 +410,12 @@ class TestMarkerGeneratorsWithCustomTemplate:
             ],
             trainee_names=["张三"],
         ).getvalue()))
-        table = doc.tables[0]
-        texts = [c.text for row in table.rows for c in row.cells]
+        texts = [c.text for table in doc.tables for row in table.rows for c in row.cells]
         assert any("Q1" in t for t in texts) and any("Q2" in t for t in texts)
         assert any("目的X" in t for t in texts)
         assert not any("{" in t for t in texts)  # 无残留标记
 
         # 无题：保留 5 个空白行
         doc2 = Document(BytesIO(generate_qa_record(training_content="GMP").getvalue()))
-        texts2 = [c.text for row in doc2.tables[0].rows for c in row.cells]
+        texts2 = [c.text for table in doc2.tables for row in table.rows for c in row.cells]
         assert not any("{" in t for t in texts2)

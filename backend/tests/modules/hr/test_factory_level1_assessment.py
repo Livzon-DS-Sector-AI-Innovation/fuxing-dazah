@@ -87,15 +87,19 @@ def _docx_paragraphs(data: bytes) -> list[str]:
 
 
 def _table_rows(data: bytes) -> list[list[str]]:
-    """第一张表逐行的单元格文字（合并单元格去重）。"""
+    """各表逐行的单元格文字（合并单元格去重），行按表序接起来。
+
+    问答记录表是「考题表 + 得分表」两张表，受训人行在第二张——不能只看第一张表。
+    """
     rows = []
-    for row in Document(BytesIO(data)).tables[0].rows:
-        cells, seen = [], set()
-        for cell in row.cells:
-            if cell._tc not in seen:
-                seen.add(cell._tc)
-                cells.append(cell.text.strip())
-        rows.append(cells)
+    for table in Document(BytesIO(data)).tables:
+        for row in table.rows:
+            cells, seen = [], set()
+            for cell in row.cells:
+                if cell._tc not in seen:
+                    seen.add(cell._tc)
+                    cells.append(cell.text.strip())
+            rows.append(cells)
     return rows
 
 

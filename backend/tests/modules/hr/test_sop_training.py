@@ -1150,16 +1150,20 @@ class TestSopQaScoreFinalization:
 
     @staticmethod
     def _paper_scores(content: bytes, names: list[str]) -> dict[str, str]:
-        """从材料包的问答实操记录表里取「姓名 → 总分」（受训人行压掉合并格子的重复后是 4 列）。"""
+        """从材料包的问答实操记录表里取「姓名 → 总分」（受训人行压掉合并格子的重复后是 4 列）。
+
+        记录表是「考题表 + 得分表」两张表，受训人行在第二张——两张表的行都要找。
+        """
         with zipfile.ZipFile(io.BytesIO(content)) as zf:
             doc = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
         scores: dict[str, str] = {}
-        for row in doc.tables[0].rows:
-            cells = [c.text for c in row.cells]
-            parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
-            if parts[0].strip() in names:
-                assert len(parts) == 4 and parts[3].strip(), f"受训人行应带总分：{parts}"
-                scores[parts[0].strip()] = parts[3].strip()
+        for table in doc.tables:
+            for row in table.rows:
+                cells = [c.text for c in row.cells]
+                parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+                if parts[0].strip() in names:
+                    assert len(parts) == 4 and parts[3].strip(), f"受训人行应带总分：{parts}"
+                    scores[parts[0].strip()] = parts[3].strip()
         assert set(scores) == set(names), f"记录表上应每人一行：{scores}"
         return scores
 
@@ -1291,12 +1295,13 @@ class TestSopQaScoreFinalization:
         with zipfile.ZipFile(io.BytesIO(first.content)) as zf:
             doc = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
         seen: set[str] = set()
-        for row in doc.tables[0].rows:
-            cells = [c.text for c in row.cells]
-            parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
-            if parts[0].strip() in names:
-                seen.add(parts[0].strip())
-                assert all(not p.strip().isdigit() for p in parts), f"总分应留空手写：{parts}"
+        for table in doc.tables:  # 记录表是「考题表 + 得分表」两张，受训人行在第二张
+            for row in table.rows:
+                cells = [c.text for c in row.cells]
+                parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+                if parts[0].strip() in names:
+                    seen.add(parts[0].strip())
+                    assert all(not p.strip().isdigit() for p in parts), f"总分应留空手写：{parts}"
         assert seen == set(names)
         assert rec.score_rows is None
 
@@ -1623,12 +1628,13 @@ class TestSopFullScoreSetting:
         with zipfile.ZipFile(io.BytesIO(first.content)) as zf:
             doc = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
         seen: set[str] = set()
-        for row in doc.tables[0].rows:
-            cells = [c.text for c in row.cells]
-            parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
-            if parts[0].strip() in names:
-                seen.add(parts[0].strip())
-                assert all(not p.strip().isdigit() for p in parts), f"总分应留空手写：{parts}"
+        for table in doc.tables:  # 记录表是「考题表 + 得分表」两张，受训人行在第二张
+            for row in table.rows:
+                cells = [c.text for c in row.cells]
+                parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+                if parts[0].strip() in names:
+                    seen.add(parts[0].strip())
+                    assert all(not p.strip().isdigit() for p in parts), f"总分应留空手写：{parts}"
         assert seen == set(names)
         second = await client.post(f"{self._RECORDS}/{rec.id}/materials", json={})
         assert second.status_code == 200, second.text
