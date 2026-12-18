@@ -721,6 +721,11 @@ class SopTrainingEntry(BaseModel):
     personnel: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="分类人员，JSON 数组：[{\"employee_number\":\"\",\"name\":\"\"}]"
     )
+    manual_personnel: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该场单独点选的人员快照 [{employee_number,name}]（2026-12-18：与分类标签并列取并集；"
+                "空=没手动选人）。标签也空时才是部门全量人员",
+    )
     generated_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="生成材料操作人")
     generated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="生成材料时间"

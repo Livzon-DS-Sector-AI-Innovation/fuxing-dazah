@@ -636,6 +636,8 @@ export interface SopTrainingEntry {
   training_date: string | null
   /** 自定义分类，多选按「；」连接（对应创建人员工标签），展示用 splitSopEntryClassifications 拆 */
   classification: string | null
+  /** 单独点选的人员快照（2026-12-18）：与分类标签并列取并集；空=没手动选人 */
+  manual_personnel?: SopTrainingPersonnel[] | null
   personnel: SopTrainingPersonnel[]
   personnel_count: number
   generated_by: string | null
@@ -1286,7 +1288,6 @@ export interface TrainingNotificationData {
   /** 培训对象全文（提供时后端原样写入；厂级一级培训：发起部门、勾选部门全体员工，及其余部门勾选的角色） */
   trainee_target?: string
   issuer_department?: string
-  issue_date?: string
 }
 
 export interface TrainingLedgerPageRecord {

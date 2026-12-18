@@ -389,8 +389,8 @@ async def test_export_uses_the_same_filters_as_list(
 async def test_export_includes_gender_and_major_from_archive(
     db_session: AsyncSession, client: AsyncClient,
 ) -> None:
-    """「下载名单」带性别与专业（12-18）：两者都不在名单白名单里，按工号回查员工档案补上；
-    档案里没有这个工号的留空；「性别」「专业」紧跟「姓名」。"""
+    """「下载名单」带性别、专业与学校（12-18）：三者都不在名单白名单里，按工号回查员工
+    档案补上；档案里没有这个工号的留空；「性别」「专业」「学校」紧跟「姓名」。"""
     from app.modules.hr.models import Employee
 
     dept = _rand("导出部")
@@ -399,6 +399,7 @@ async def test_export_includes_gender_and_major_from_archive(
     db_session.add(Employee(
         employee_number=hit.employee_number, name="有档案甲",
         department=dept, position="操作工", gender="女", major="药学",
+        school="丽珠大学",
         hire_date=date(2023, 1, 1),  # 库里 hire_date 是 NOT NULL
     ))
     await db_session.flush()
@@ -409,9 +410,13 @@ async def test_export_includes_gender_and_major_from_archive(
     header = [cell.value for cell in ws[1]]
     gender_idx = header.index("性别")
     major_idx = header.index("专业")
+    school_idx = header.index("学校")
     assert header.index("姓名") + 1 == gender_idx and gender_idx + 1 == major_idx
+    assert major_idx + 1 == school_idx, "「学校」紧跟「专业」"
     by_number = {row[0]: row for row in ws.iter_rows(min_row=2, values_only=True)}
     assert by_number[hit.employee_number][gender_idx] == "女"
     assert by_number[hit.employee_number][major_idx] == "药学"
+    assert by_number[hit.employee_number][school_idx] == "丽珠大学"
     assert by_number[no_archive.employee_number][gender_idx] in (None, "")
     assert by_number[no_archive.employee_number][major_idx] in (None, "")
+    assert by_number[no_archive.employee_number][school_idx] in (None, "")

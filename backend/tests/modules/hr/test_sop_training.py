@@ -1015,6 +1015,102 @@ class TestSopEntrySessionSync:
         assert kept["training_date"] == "2026-12-21"
 
     @pytest.mark.asyncio
+    async def test_sync_manual_personnel_only_picks_specific_people(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """行只单独点人、不选标签（2026-12-18）：该场人员 = 点选的人（不是全量），
+        点选快照存 manual_personnel 供回显，分类为空。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"点选部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}" for _ in range(3)]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"点选学员{i}", department=dept, position="操作工",
+            ))
+        rec = await self._make_record(db_session, [dept])
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"training_date": "2026-12-20", "manual_employee_numbers": [nos[0], nos[1]]},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        entry = self._entries(data)[0]
+        assert sorted(p["employee_number"] for p in entry["personnel"]) == sorted(nos[:2])
+        assert sorted(p["employee_number"] for p in entry["manual_personnel"]) == sorted(nos[:2])
+        assert entry["classification"] is None
+        assert data["trainees_missing"] == 0
+
+    @pytest.mark.asyncio
+    async def test_sync_manual_and_tags_union_with_dedupe(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """标签与单独点选混合（2026-12-18）：人员 = 标签人 ∪ 点选人（重复工号只留一份）。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"混选部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}" for _ in range(3)]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"混选学员{i}", department=dept, position="操作工",
+            ))
+        tag = f"混选组{uuid4().hex[:4]}"
+        for no in nos[:2]:
+            await self._tag(db_session, no, tag)
+        rec = await self._make_record(db_session, [dept])
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "training_date": "2026-12-20",
+                    "classification": [tag],
+                    "manual_employee_numbers": [nos[1], nos[2]],  # nos[1] 与标签重复
+                },
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        entry = self._entries(data)[0]
+        assert sorted(p["employee_number"] for p in entry["personnel"]) == sorted(nos)
+        assert sorted(p["employee_number"] for p in entry["manual_personnel"]) == sorted(nos[1:])
+        assert data["trainees_dropped"] == 1, "标签与点选重复的工号应计一次剔除"
+        assert data["trainees_missing"] == 0
+
+    @pytest.mark.asyncio
+    async def test_sync_manual_number_outside_department_dropped_and_counted(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """点选的工号不在该部门全量人员池里（离职/调走/别的部门）：剔除并计数回报，
+        不塞进该场人员。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"剔除部{uuid4().hex[:6]}"
+        no = f"WL{uuid4().hex[:6]}"
+        db_session.add(TrainingRosterProfile(
+            employee_number=no, name="在池学员", department=dept, position="操作工",
+        ))
+        rec = await self._make_record(db_session, [dept])
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "training_date": "2026-12-20",
+                    "manual_employee_numbers": [no, f"GONE{uuid4().hex[:6]}"],
+                },
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        entry = self._entries(data)[0]
+        assert [p["employee_number"] for p in entry["personnel"]] == [no]
+        assert data["trainees_missing"] == 1, "池里没有的工号应计数剔除"
+
+    @pytest.mark.asyncio
     async def test_sync_auto_names_sessions_when_multiple_rows(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
