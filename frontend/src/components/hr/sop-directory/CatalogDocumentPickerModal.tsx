@@ -27,11 +27,12 @@ interface Props {
   onConfirm: (documents: SopDocument[]) => void
 }
 
+// 列宽给紧一点，把宽度让给文件名称列（中英文两行）；名称过长时省略，悬停看全名
 const columns: ColumnsType<SopDocument> = [
   {
     title: '文件编号',
     key: 'number',
-    width: 180,
+    width: 130,
     // 编号不显示版本段
     render: (_, r) => <span className={styles.cellMono}>{r.sop_number}</span>,
   },
@@ -40,11 +41,11 @@ const columns: ColumnsType<SopDocument> = [
     key: 'name',
     render: (_, r) => <DocumentNameCell name={r.file_name} nameEn={r.file_name_en} />,
   },
-  { title: '类型', key: 'type', width: 104, render: (_, r) => <FileTypeTag type={r.file_type} /> },
+  { title: '类型', key: 'type', width: 96, render: (_, r) => <FileTypeTag type={r.file_type} /> },
   {
     title: '生效日期',
     key: 'date',
-    width: 124,
+    width: 108,
     render: (_, r) => <span className={styles.cellNum}>{formatDate(r.effective_date)}</span>,
   },
 ]
@@ -134,7 +135,7 @@ export default function CatalogDocumentPickerModal({
     {
       title: '状态',
       key: 'state',
-      width: 124,
+      width: 118,
       render: (_, r) => (existing.has(r.id)
         ? <ToneTag tone="neutral">已在清单里</ToneTag>
         : <span className={styles.cellMuted}>—</span>),
@@ -201,7 +202,9 @@ export default function CatalogDocumentPickerModal({
           loading={loading}
           columns={[...columns, ...stateColumn]}
           dataSource={failed ? [] : rows}
-          scroll={{ y: 360 }}
+          // 列宽定死：文件名称列吃掉剩余宽度，中英文名过长时省略
+          tableLayout="fixed"
+          scroll={{ x: 840, y: 360 }}
           rowSelection={{
             selectedRowKeys: picked.map((doc) => doc.id),
             // 翻页后前一页勾选的记得住

@@ -6,11 +6,12 @@
 import { useEffect, useState } from 'react'
 import { Button, Empty, Input, Select, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { ReloadOutlined } from '@ant-design/icons'
+import { ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { fetchSopDocuments } from '@/lib/api/hr/sopDirectory'
 import type { SopDocument } from '@/types/hr/sopDirectory'
+import { useDebounce } from '@/hooks/hr'
 import { STICKY_HEADER } from '../labor-contract/stickyHeader'
-import { DocumentNameCell, FileTypeTag } from './SopCells'
+import { DeptChip, DocumentNameCell, FileTypeTag, TabNote } from './SopCells'
 import { formatDate } from './helpers'
 import styles from './sopDirectory.module.css'
 
@@ -30,7 +31,7 @@ const columns: ColumnsType<SopDocument> = [
   {
     title: '文件编号',
     key: 'number',
-    width: 180,
+    width: 150,
     // 编号不显示版本段（SOP.03.1234.001 只显示 SOP.03.1234）
     render: (_, r) => <span className={styles.cellMono}>{r.sop_number}</span>,
   },
@@ -40,21 +41,33 @@ const columns: ColumnsType<SopDocument> = [
     render: (_, r) => <DocumentNameCell name={r.file_name} nameEn={r.file_name_en} />,
   },
   { title: '类型', key: 'type', width: 104, render: (_, r) => <FileTypeTag type={r.file_type} /> },
-  { title: '部门', dataIndex: 'department', key: 'department', width: 180, render: (_, r) => r.department || '—' },
+  {
+    title: '部门',
+    dataIndex: 'department',
+    key: 'department',
+    width: 200,
+    render: (_, r) => <DeptChip name={r.department} />,
+  },
   {
     title: '生效日期',
     key: 'date',
     width: 124,
     render: (_, r) => <span className={styles.cellNum}>{formatDate(r.effective_date)}</span>,
   },
+  // 没归到任何板块的文件不会进任何岗位的培训清单
+  // 没归到任何板块的文件不会进任何岗位的培训清单；「没有」的状态用灰字，胶囊留给真实状态
   {
     title: '关联板块',
     key: 'linked',
-    width: 100,
+    width: 104,
     align: 'right',
     render: (_, r) => (r.section_count > 0
       ? <span className={styles.cellNum}>{r.section_count}</span>
-      : <span className={styles.cellMuted}>未关联</span>),
+      : (
+        <Tooltip title="还没归到任何文件板块：不会出现在岗位的培训文件清单里">
+          <span className={styles.cellMuted}>未关联</span>
+        </Tooltip>
+      )),
   },
 ]
 
@@ -70,7 +83,9 @@ export default function DocumentsTab({ active, departments, refreshSeq }: Props)
   const [department, setDepartment] = useState<string | undefined>()
   const [fileType, setFileType] = useState<string | undefined>()
   const [linked, setLinked] = useState<'true' | 'false' | undefined>()
-  const [keyword, setKeyword] = useState('')
+  const [search, setSearch] = useState('')
+  // 输入停一下再去搜：边敲边筛，不每敲一个字发一次请求
+  const keyword = useDebounce(search.trim(), 300)
   const [page, setPage] = useState(1)
   const [rows, setRows] = useState<SopDocument[]>([])
   const [total, setTotal] = useState(0)
@@ -112,49 +127,52 @@ export default function DocumentsTab({ active, departments, refreshSeq }: Props)
     : '没有符合条件的文件。上传 QA 下发的 GMP 文件目录后，文件会出现在这里。'
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
+      <TabNote>
+        全公司的文件清单，只由上传目录文件写入，这里不提供新增和删除。
+        要让一份文件从目录里消失，到「过时文件库」登记它的编号。
+      </TabNote>
+
       <div className={styles.toolbar}>
-        <p className={styles.toolbarNote}>
-          全公司的文件清单，只由上传目录文件写入，这里不提供新增和删除。
-          要让一份文件从目录里消失，请在「过时文件库」登记它的编号。
-        </p>
+        <Select
+          style={{ width: 180 }}
+          aria-label="部门"
+          placeholder="全部部门"
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          value={department}
+          onChange={(value: string | undefined) => { setDepartment(value || undefined); setPage(1) }}
+          options={departments.map((name) => ({ value: name, label: name }))}
+        />
+        <Select
+          style={{ width: 132 }}
+          aria-label="文件类型"
+          placeholder="全部类型"
+          allowClear
+          value={fileType}
+          onChange={(value: string | undefined) => { setFileType(value || undefined); setPage(1) }}
+          options={TYPE_OPTIONS}
+        />
+        <Select
+          style={{ width: 140 }}
+          aria-label="关联情况"
+          placeholder="关联情况"
+          allowClear
+          value={linked}
+          onChange={(value: 'true' | 'false' | undefined) => { setLinked(value || undefined); setPage(1) }}
+          options={LINKED_OPTIONS}
+        />
+        <Input
+          allowClear
+          aria-label="搜索文件"
+          placeholder="搜索文件编号 / 名称"
+          style={{ width: 240 }}
+          prefix={<SearchOutlined className="text-[var(--color-stone)]" />}
+          value={search}
+          onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+        />
         <div className={styles.toolbarActions}>
-          <Select
-            style={{ width: 180 }}
-            aria-label="部门"
-            placeholder="全部部门"
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            value={department}
-            onChange={(value: string | undefined) => { setDepartment(value || undefined); setPage(1) }}
-            options={departments.map((name) => ({ value: name, label: name }))}
-          />
-          <Select
-            style={{ width: 132 }}
-            aria-label="文件类型"
-            placeholder="全部类型"
-            allowClear
-            value={fileType}
-            onChange={(value: string | undefined) => { setFileType(value || undefined); setPage(1) }}
-            options={TYPE_OPTIONS}
-          />
-          <Select
-            style={{ width: 140 }}
-            aria-label="关联情况"
-            placeholder="关联情况"
-            allowClear
-            value={linked}
-            onChange={(value: 'true' | 'false' | undefined) => { setLinked(value || undefined); setPage(1) }}
-            options={LINKED_OPTIONS}
-          />
-          <Input.Search
-            allowClear
-            aria-label="搜索文件"
-            placeholder="搜索文件编号 / 名称"
-            style={{ width: 240 }}
-            onSearch={(value) => { setKeyword(value.trim()); setPage(1) }}
-          />
           <Tooltip title="刷新">
             <Button
               aria-label="刷新 SOP 目录"
@@ -173,6 +191,8 @@ export default function DocumentsTab({ active, departments, refreshSeq }: Props)
           loading={loading}
           columns={columns}
           dataSource={failed ? [] : rows}
+          // 列宽定死：文件名称列吃掉剩余宽度，中英文名过长时省略，不把后面的列顶出去
+          tableLayout="fixed"
           scroll={{ x: 960 }}
           locale={{
             emptyText: loading ? null : (

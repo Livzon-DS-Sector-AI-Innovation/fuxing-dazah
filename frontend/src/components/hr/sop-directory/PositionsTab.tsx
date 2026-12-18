@@ -5,28 +5,30 @@
 // 行上「目录清单」是另一份：培训管理员自己维护、可自由增删改排序的清单明细，按模板导出
 // 《员工培训目录清单》；工具条的「批量导出目录清单」按当前筛选给每个岗位各出一份、打包 zip。
 
-import { useEffect, useState } from 'react'
-import { App, Button, Empty, Input, Select, Table, Tooltip } from 'antd'
+import { useEffect, useMemo, useState } from 'react'
+import { App, Button, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import {
-  DeleteOutlined,
-  DownloadOutlined,
-  EditOutlined,
-  FileTextOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-} from '@ant-design/icons'
+import { DownloadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { deleteSopPosition, exportSopPositionCatalogBatch } from '@/actions/hr'
 import { fetchSopPositions } from '@/lib/api/hr/sopDirectory'
 import { downloadBase64File } from '@/lib/hr'
+import { useDebounce } from '@/hooks/hr'
 import type { SopPosition } from '@/types/hr/sopDirectory'
 import { STICKY_HEADER } from '../labor-contract/stickyHeader'
 import PositionCatalogDrawer from './PositionCatalogDrawer'
 import PositionDetailDrawer, { type PositionTarget } from './PositionDetailDrawer'
 import PositionFormModal from './PositionFormModal'
+import { TabNote, withCount } from './SopCells'
 import styles from './sopDirectory.module.css'
 
 const PAGE_SIZE = 20
+
+/** 状态筛选：没挂板块的岗位带不出培训内容，入职培训里也选不到 */
+type StateFilter = 'all' | 'linked' | 'unlinked'
+
+const isUnlinked = (p: SopPosition) => p.section_count === 0
+
+const UNLINKED_HINT = '还没挂文件板块：点开岗位勾选；没挂板块的岗位在新员工入职培训里选不到'
 
 interface Props {
   /** 页签是否在前台：只在被看到时取数 */
@@ -39,33 +41,16 @@ interface Props {
   onChanged: () => void
 }
 
-const departmentColumn: ColumnsType<SopPosition> = [
-  { title: '部门', dataIndex: 'department', key: 'department', width: 200 },
-]
-
-const countColumns: ColumnsType<SopPosition> = [
-  {
-    title: '板块',
-    key: 'sections',
-    width: 90,
-    align: 'right',
-    render: (_, r) => <span className={styles.cellNum}>{r.section_count}</span>,
-  },
-  {
-    title: '文件',
-    key: 'files',
-    width: 90,
-    align: 'right',
-    render: (_, r) => <span className={styles.cellNum}>{r.file_count}</span>,
-  },
-]
-
 export default function PositionsTab({
   active, canManage, departments, refreshSeq, onChanged,
 }: Props) {
   const { message, modal } = App.useApp()
   const [department, setDepartment] = useState<string | undefined>(undefined)
-  const [keyword, setKeyword] = useState('')
+  const [search, setSearch] = useState('')
+  // 输入停一下再去搜：边敲边筛，不每敲一个字发一次请求
+  const keyword = useDebounce(search.trim(), 300)
+  const [state, setState] = useState<StateFilter>('all')
+  const [page, setPage] = useState(1)
   const [positions, setPositions] = useState<SopPosition[]>([])
   // 屏上这批数据对应的查询条件；null = 还没加载过
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -184,19 +169,66 @@ export default function PositionsTab({
     })
   }
 
+  // 状态筛选只分「有没有挂板块」，在前端筛；计数按当前部门 / 关键词筛出来的这一批算
+  const unlinkedCount = useMemo(() => positions.filter(isUnlinked).length, [positions])
+  const visible = useMemo(() => {
+    if (state === 'all') return positions
+    return positions.filter((p) => (state === 'unlinked' ? isUnlinked(p) : !isUnlinked(p)))
+  }, [positions, state])
+
   // 「目录清单」谁都能点开看、导出；改名 / 删除只有培训管理员有
-  const actionColumn: ColumnsType<SopPosition> = [
+  const columns: ColumnsType<SopPosition> = [
+    {
+      title: '岗位',
+      key: 'name',
+      render: (_, r) => (
+        <div className={styles.cellStack}>
+          <button
+            type="button"
+            className={styles.nameButton}
+            // 整行点了也打开；这里拦住冒泡，免得同一次点击开两遍
+            onClick={(e) => { e.stopPropagation(); openPosition(r) }}
+          >
+            {r.name}
+          </button>
+          {/* 按部门筛过以后每行都是同一个部门，次行就不重复了 */}
+          {!department && <span className={styles.cellSecondary}>{r.department}</span>}
+        </div>
+      ),
+    },
+    {
+      title: '板块',
+      key: 'sections',
+      width: 116,
+      align: 'right',
+      // 「没有」的状态用灰字（与登记表的「时间未填」同一写法），胶囊留给真实状态
+      render: (_, r) => (isUnlinked(r)
+        ? (
+          <Tooltip title={UNLINKED_HINT}>
+            <span className={styles.cellMuted}>未挂板块</span>
+          </Tooltip>
+        )
+        : <span className={styles.cellNum}>{r.section_count}</span>),
+    },
+    {
+      title: '文件',
+      key: 'files',
+      width: 96,
+      align: 'right',
+      render: (_, r) => (r.file_count > 0
+        ? <span className={styles.cellNum}>{r.file_count}</span>
+        : <span className={styles.cellMuted}>—</span>),
+    },
     {
       title: '操作',
       key: 'actions',
-      width: canManage ? 250 : 110,
+      width: canManage ? 212 : 100,
       render: (_, r) => (
-        <div className={styles.cellLine}>
+        <Space size={4}>
           <Button
-            type="link"
             size="small"
-            className={styles.rowAction}
-            icon={<FileTextOutlined />}
+            color="primary"
+            variant="outlined"
             onClick={(e) => { e.stopPropagation(); openCatalog(r) }}
           >
             目录清单
@@ -204,20 +236,16 @@ export default function PositionsTab({
           {canManage && (
             <>
               <Button
-                type="link"
+                type="text"
                 size="small"
-                className={styles.rowAction}
-                icon={<EditOutlined />}
                 onClick={(e) => { e.stopPropagation(); openRename(r) }}
               >
                 改名
               </Button>
               <Button
-                type="link"
+                type="text"
                 size="small"
                 danger
-                className={styles.rowAction}
-                icon={<DeleteOutlined />}
                 loading={deletingIds.includes(r.id)}
                 onClick={(e) => { e.stopPropagation(); handleDelete(r) }}
               >
@@ -225,36 +253,12 @@ export default function PositionsTab({
               </Button>
             </>
           )}
-        </div>
+        </Space>
       ),
     },
   ]
 
-  const nameColumn: ColumnsType<SopPosition> = [
-    {
-      title: '岗位',
-      key: 'name',
-      render: (_, r) => (
-        <button
-          type="button"
-          className={styles.nameButton}
-          // 整行点了也打开；这里拦住冒泡，免得同一次点击开两遍
-          onClick={(e) => { e.stopPropagation(); openPosition(r) }}
-        >
-          {r.name}
-        </button>
-      ),
-    },
-  ]
-
-  const columns: ColumnsType<SopPosition> = [
-    ...nameColumn,
-    ...(department ? [] : departmentColumn),
-    ...countColumns,
-    ...actionColumn,
-  ]
-
-  const filtered = Boolean(department || keyword)
+  const filtered = Boolean(department || keyword || state !== 'all')
   const emptyDescription = failed
     ? '岗位列表没有加载出来。'
     : filtered
@@ -262,7 +266,12 @@ export default function PositionsTab({
       : '还没有岗位。检验员这类真岗位在这里建，建好后勾选文件板块得到培训文件清单。'
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
+      <TabNote>
+        岗位是检验员这类真岗位，也是「培训人员名单」里职位的来源。点开岗位勾选本部门的文件板块，
+        培训文件清单就是所挂板块文件的并集；行上「目录清单」导出《员工培训目录清单》。
+      </TabNote>
+
       <div className={styles.toolbar}>
         <Select
           style={{ width: 200 }}
@@ -272,15 +281,26 @@ export default function PositionsTab({
           showSearch
           optionFilterProp="label"
           value={department}
-          onChange={(value: string | undefined) => setDepartment(value || undefined)}
+          onChange={(value: string | undefined) => { setDepartment(value || undefined); setPage(1) }}
           options={departments.map((name) => ({ value: name, label: name }))}
         />
-        <Input.Search
+        <Input
           allowClear
           aria-label="搜索岗位"
           placeholder="搜索岗位名称"
           style={{ width: 240 }}
-          onSearch={setKeyword}
+          prefix={<SearchOutlined className="text-[var(--color-stone)]" />}
+          value={search}
+          onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+        />
+        <Segmented
+          value={state}
+          onChange={(v) => { setState(v as StateFilter); setPage(1) }}
+          options={[
+            { value: 'all', label: withCount('全部', positions.length) },
+            { value: 'linked', label: withCount('已挂板块', positions.length - unlinkedCount) },
+            { value: 'unlinked', label: withCount('未挂板块', unlinkedCount) },
+          ]}
         />
         <div className={styles.toolbarActions}>
           <Tooltip title="刷新">
@@ -313,7 +333,7 @@ export default function PositionsTab({
           loading={loading}
           columns={columns}
           // 失败时不拿上一次的数据冒充最新结果
-          dataSource={failed ? [] : positions}
+          dataSource={failed ? [] : visible}
           scroll={{ x: 760 }}
           onRow={(r) => ({ onClick: () => openPosition(r), style: { cursor: 'pointer' } })}
           locale={{
@@ -331,9 +351,12 @@ export default function PositionsTab({
             ),
           }}
           pagination={{
-            defaultPageSize: PAGE_SIZE,
+            current: page,
+            pageSize: PAGE_SIZE,
+            total: visible.length,
             showSizeChanger: false,
             showTotal: (t) => `共 ${t} 个岗位`,
+            onChange: setPage,
           }}
         />
       </div>

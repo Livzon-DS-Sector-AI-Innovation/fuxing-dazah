@@ -90,6 +90,11 @@ function toRows(items: SopPositionCatalogItem[]): CatalogRow[] {
   return items.map((item) => ({ key: item.id ?? newLocalKey(), ...item }))
 }
 
+/** 打开时的培训类别：保存过用保存值；没保存过自动生成「岗位职责：部门名称」（仍可手改） */
+function defaultCategory(department: string | undefined): string {
+  return department ? `岗位职责：${department}` : ''
+}
+
 /** 清单内容的指纹：培训类别 + 每行的内容与顺序（去空白后比），用来判断有没有未保存的修改 */
 function signature(category: string, lines: readonly LineFields[]): string {
   return JSON.stringify([
@@ -137,8 +142,7 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
         if (cancelled) return
         setCatalog(r.data)
         setRows(toRows(r.data.items))
-        // 培训类别自动生成为「岗位职责：部门名称」；已有保存值用保存值（仍可手改）
-        setCategory(r.data.training_category || (target ? `岗位职责：${target.department}` : ''))
+        setCategory(r.data.training_category || defaultCategory(target?.department))
         setSelectedKeys([])
         setKeyword('')
         setFailed(false)
@@ -168,10 +172,15 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
 
   // 换了一个岗位打开时，不拿上一个岗位的内容垫一下
   const shown = catalog && catalog.position.id === target?.id ? catalog : null
+  const targetDepartment = target?.department
   const dirty = useMemo(
-    () => shown !== null && signature(category, rows) !== signature(shown.training_category ?? '', shown.items),
-    [category, rows, shown],
+    () => shown !== null && signature(category, rows)
+      // 没保存过时，自动生成的培训类别就是起点：一打开不算「有修改」
+      !== signature(shown.training_category || defaultCategory(targetDepartment), shown.items),
+    [category, rows, shown, targetDepartment],
   )
+  // 没保存过的清单（带出来的草稿）不改也能点保存：把自动生成的培训类别和明细存下来
+  const canSave = canManage && shown !== null && (dirty || !shown.is_saved)
 
   // 行在整份清单里的位置：序号和上下移都按它算，搜索只影响看得见哪些行
   const fullIndex = useMemo(() => new Map(rows.map((row, index) => [row.key, index])), [rows])
@@ -568,7 +577,7 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
                 type="primary"
                 icon={<SaveOutlined />}
                 loading={saving}
-                disabled={!dirty}
+                disabled={!canSave}
                 onClick={() => { void handleSave() }}
               >
                 保存

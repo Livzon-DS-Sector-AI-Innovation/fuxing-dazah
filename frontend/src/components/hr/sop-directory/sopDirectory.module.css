@@ -1,6 +1,26 @@
-/* SOP 目录（重制）界面共用样式：岗位管理目录 / SOP 目录 / 过时文件库 / 上传导入。
-   颜色只用 globals.css 的设计 token；工具行、表格、单元格与证件资料库同一套观感。
-   antd 的类名必须包 :global()——否则会被当成本模块的类名一起哈希，选择器永远匹配不到。 */
+/* SOP 目录界面共用样式：文件板块 / 岗位目录 / SOP 目录 / 过时文件库，以及它们的抽屉、弹窗。
+   视觉语言与 SOP 培训登记表同一套（见 sop-training.module.css）：两行单元格、软色胶囊标签、
+   部门芯片、带计数的筛选、安静的文字按钮。颜色只用 globals.css 的设计 token。
+   antd 的类名必须包 :global()——否则会被当成本模块的类名一起哈希，选择器永远匹配不到；
+   要压过 antd 自带样式的地方用双类名提权（antd 的单类名规则不分先后）。 */
+
+/* ===== 页签说明行 ===== */
+/* 页签下的一句话：说清这一页是什么、能做什么；更长的说明在使用手册里 */
+.tabNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-steel);
+}
+
+.tabNoteIcon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--color-stone);
+}
 
 /* ===== 筛选工具行 ===== */
 .toolbar {
@@ -16,17 +36,6 @@
   align-items: center;
   gap: 8px;
   margin-left: auto;
-}
-
-/* 工具行里的一句说明 */
-.toolbarNote {
-  /* 裸 <p> 自带默认外边距，Tailwind 的 reset 压不到这里 */
-  flex: 1 1 240px;
-  min-width: 0;
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--color-slate);
 }
 
 /* ===== 表格 ===== */
@@ -50,13 +59,32 @@
 }
 
 /* ===== 单元格 ===== */
+/* 两行单元格：主行是名称，次行是部门 / 英文名等补充信息；两行各自超长省略 */
 .cellStack {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
   min-width: 0;
-  padding: 3px 0;
+  padding: 2px 0;
+}
+
+.cellPrimary {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--color-ink);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cellSecondary {
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-steel);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cellLine {
@@ -72,16 +100,6 @@
   color: var(--color-ink);
 }
 
-.cellSub {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--color-steel);
-}
-
 .cellCode {
   font-size: 12px;
   color: var(--color-steel);
@@ -91,24 +109,33 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 文件编号：等宽数字，不折行 */
 .cellMono {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .cellMuted {
   color: var(--color-stone);
 }
 
-/* 点得动的名字（打开岗位文件） */
+/* 点得动的名字（打开板块 / 岗位）：就是单元格的主行 */
 .nameButton {
+  display: inline-block;
+  max-width: 100%;
   height: auto;
   padding: 0;
+  overflow: hidden;
   border: 0;
   background: none;
+  color: var(--color-ink);
   font-size: inherit;
   font-weight: 500;
-  color: var(--color-ink);
+  line-height: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -122,45 +149,124 @@
   border-radius: var(--rounded-xs);
 }
 
-.rowAction {
-  height: auto;
-  padding: 0;
-  font-weight: 500;
-}
-
 /* ===== 标签 ===== */
-/* 颜色只表达「要不要关注」：类型、来源都是事实，用中性色；
-   自动识别出的过时、需要用户留意的用警示色 */
-.tag {
+/* 软色胶囊标签：过渡色底 + 同色系深字，可带同色圆点；取色见 SopCells 的 TONE_META。
+   颜色只表达「要不要关注」：类型、来源是事实，用中性色；要留意的用警示色 */
+.tag.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
   margin-inline-end: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--rounded-full);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.tag.tagNeutral {
+.tagDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+/* 部门芯片：表格里的部门列用它，一眼认出这是一个部门 */
+.deptChip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-radius: var(--rounded-sm);
+  background: var(--color-surface);
   color: var(--color-slate);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ===== 筛选 ===== */
+/* 分类筛选芯片：单选、可取消；色点与表格行首色条同源，兼作图例 */
+.chipGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chipBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px 0 9px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--color-canvas);
+  color: var(--color-slate);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .chipBtn:hover {
+    border-color: var(--color-hairline-strong);
+    color: var(--color-ink);
+  }
+}
+
+.chipBtn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.chipDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+/* 分段筛选 / 页签上的计数 */
+.segCount {
+  margin-left: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.6;
+}
+
+.tabCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--rounded-full);
   background: var(--color-tint-gray);
+  color: var(--color-slate);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
-.tag.tagProgress {
-  color: var(--color-primary-deep);
-  background: var(--color-tint-lavender);
+/* 数量还没取到：先占着位置不显示 */
+.tabCountPending {
+  visibility: hidden;
 }
 
-.tag.tagWarning {
-  color: color-mix(in srgb, var(--color-warning) 60%, var(--color-ink));
-  background: var(--color-tint-peach);
+/* ===== 行首色条 ===== */
+/* 过时文件库：自动识别出的过时（重新上传后不再出现）可能认错，行首一道橙色提示要人工核对 */
+.rowFlagUpload > td:first-child {
+  box-shadow: inset 3px 0 0 var(--color-warning);
 }
 
-.tag.tagRisk {
-  color: color-mix(in srgb, var(--color-error) 65%, var(--color-ink));
-  background: var(--color-tint-rose);
-}
-
-.tag.tagDone {
-  color: color-mix(in srgb, var(--color-success-deep) 85%, var(--color-ink));
-  background: var(--color-tint-mint);
-}
-
-/* ===== 岗位文件抽屉 ===== */
+/* ===== 抽屉 ===== */
 .drawerHead {
   display: flex;
   flex-direction: column;
@@ -203,14 +309,95 @@
 }
 
 .groupTitle {
+  min-width: 0;
+  overflow: hidden;
   font-size: 15px;
   font-weight: 600;
   color: var(--color-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
+/* 组头右侧的补充信息：靠右对齐，窄屏放不下时才换行 */
 .groupMeta {
+  margin-left: auto;
   font-size: 12px;
   color: var(--color-steel);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 组头下面不放表格、放说明或勾选列表时的内容区 */
+.groupBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+}
+
+/* 勾选板块的磁贴：整块可点，勾上的用主色描边 + 浅紫底 */
+.sectionGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  padding: 12px 16px 16px;
+}
+
+.sectionTile {
+  min-width: 0;
+}
+
+.sectionTile :global(.ant-checkbox-wrapper) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--color-canvas);
+}
+
+.sectionTile :global(.ant-checkbox-wrapper) > span:last-child {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sectionTile :global(.ant-checkbox-wrapper) {
+    transition:
+      border-color 0.15s,
+      background-color 0.15s;
+  }
+}
+
+@media (hover: hover) {
+  .sectionTile:not(.sectionTileChecked):hover :global(.ant-checkbox-wrapper) {
+    border-color: var(--color-hairline-strong);
+  }
+}
+
+.sectionTileChecked :global(.ant-checkbox-wrapper),
+.sectionTileChecked:hover :global(.ant-checkbox-wrapper) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-bg);
+}
+
+.tileName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tileCount {
+  flex: none;
+  font-size: 12px;
+  color: var(--color-steel);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 抽屉底部的口径说明 */
@@ -221,7 +408,7 @@
   color: var(--color-steel);
 }
 
-/* ===== 上传导入 ===== */
+/* ===== 弹窗里的说明 ===== */
 .hint {
   margin: 0;
   font-size: 13px;
@@ -288,7 +475,6 @@
   padding-inline: 8px;
   border-radius: var(--rounded-sm);
   background: var(--color-surface-soft);
-  transition: background 0.15s;
 }
 
 .catalogInput:hover {
