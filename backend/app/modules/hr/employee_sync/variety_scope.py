@@ -173,12 +173,19 @@ def number_visible_condition(
     *,
     department_column: InstrumentedAttribute[str] | ColumnElement[str] | None = None,
     restricted_departments: frozenset[str] = frozenset(),
+    scoped_departments: frozenset[str] | None = None,
 ) -> ColumnElement[bool]:
     """员工档案类查询的品种可见条件（列由调用方给，适配 join 别名）。
 
     工号在可见集里即可见。不在名单上的人没有品种信息：档案部门落在不受限的范围部门里
     照常可见，落在限定的部门里一并收窄（含工号为空的兜底——NULL NOT IN 语义是 NULL，
     不显式处理会被整行过滤掉）。调用方不给部门列时无从判断归属，按最严处理：只认可见集。
+
+    scoped_departments（review 2nd-2）：查询行的部门列不等于档案部门时（合同台账的合同行
+    带的是签约时的部门快照），名单外分支必须同时要求档案部门落在范围内——只判「不在限定
+    部门」会把档案已调出范围的人留在列表里，点详情 `_archive_visible` 却 403。传了就与
+    单人校验同源：档案部门 ∈ scoped 且 ∉ restricted。不传 = 查询本身已按范围部门过滤
+    （apply_list_scope 那批调用方），维持只判 restricted。
     """
     in_visible: ColumnElement[bool] = number_column.in_(visible)
     if department_column is None or not restricted_departments:
@@ -187,10 +194,10 @@ def number_visible_condition(
         select(TrainingRosterProfile.employee_number)
         .where(TrainingRosterProfile.is_deleted.is_(False))
     )
+    outside = or_(number_column.is_(None), number_column.notin_(roster_numbers))
+    if scoped_departments is not None:
+        outside = and_(outside, department_column.in_(scoped_departments))
     return or_(
         in_visible,
-        and_(
-            or_(number_column.is_(None), number_column.notin_(roster_numbers)),
-            department_column.notin_(restricted_departments),
-        ),
+        and_(outside, department_column.notin_(restricted_departments)),
     )

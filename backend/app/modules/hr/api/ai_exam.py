@@ -187,11 +187,11 @@ async def api_sync_qa_to_bank(
             hr_scope=hr_scope,
         )
     except HTTPException:
-        await session.rollback()
+        # 业务 4xx 原样抛（失败时 get_db 的 teardown 统一 rollback——路由内显式
+        # rollback 会把测试隔离抹掉）
         raise
     except Exception:
         logger.warning("问答题目同步题库失败", exc_info=True)
-        await session.rollback()
         raise HTTPException(500, "同步题库失败")
     return success_response(
         data={"inserted": inserted}, message=f"已同步 {inserted} 题到题库大全"

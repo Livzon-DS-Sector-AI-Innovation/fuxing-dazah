@@ -86,17 +86,20 @@ async def build_draft(session: AsyncSession, position: SopPosition) -> list[dict
 
 
 async def _load_catalog(
-    session: AsyncSession, position_id: UUID
+    session: AsyncSession, position_id: UUID, *, for_update: bool = False
 ) -> SopPositionCatalog | None:
-    """岗位有效（未软删）的清单；没保存过返回 None。"""
-    return (
-        await session.execute(
-            select(SopPositionCatalog).where(
-                SopPositionCatalog.position_id == position_id,
-                SopPositionCatalog.is_deleted.is_(False),
-            )
-        )
-    ).scalar_one_or_none()
+    """岗位有效（未软删）的清单；没保存过返回 None。
+
+    for_update 供保存路径用：锁住清单行，两个并发保存排队执行——后到者读到的是前者
+    提交后的新版本，比对必不通过（409），不会再都拿同一版本通过（review 2nd-1）。
+    """
+    stmt = select(SopPositionCatalog).where(
+        SopPositionCatalog.position_id == position_id,
+        SopPositionCatalog.is_deleted.is_(False),
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def _load_items(
@@ -130,7 +133,7 @@ async def _payload(
     items: list[dict[str, Any]],
     is_saved: bool,
     training_category: str | None,
-    updated_at: str | None = None,
+    version: int = 0,
 ) -> dict[str, Any]:
     counts = await directory_svc._position_link_counts(session, [position.id])
     return {
@@ -140,8 +143,8 @@ async def _payload(
         "is_saved": is_saved,
         "training_category": training_category,
         "items": items,
-        # 乐观版本（review 9）：保存时原样带回（base_updated_at），后端对不上就 409
-        "updated_at": updated_at,
+        # 乐观版本（review 9）：保存时原样带回（base_version），后端对不上就 409
+        "version": version,
     }
 
 
@@ -169,7 +172,7 @@ async def get_position_catalog(
     return await _payload(
         session, position, items=items, is_saved=catalog is not None,
         training_category=category,
-        updated_at=catalog.updated_at.isoformat() if catalog and catalog.updated_at else None,
+        version=catalog.version if catalog else 0,
     )
 
 
@@ -220,37 +223,38 @@ async def save_position_catalog(
     明细带 id 的是已有行（含软删的历史行，原样复活并改内容 / 位置），不带的是新增；不在这次
     保存里的有效行软删。保存后清单就归岗位自己，板块再变不跟着动。
 
-    乐观版本（review 9）：入参带 base_updated_at（打开清单时的 updated_at；打开时还没保存过
-    传字面量 "draft"）时与库里的现值比对——两个人同时编辑同一份清单，后提交的按旧快照全量
-    覆盖前者（新增丢、已软删的复活、排序错乱）还都返回 200，对不上就 409 让他重新加载。
-    不传不校验（兼容旧客户端）。
+    乐观版本（review 2nd-1 收口）：入参 base_version 必填（打开时的 version；打开时还没
+    保存过传 "draft"）。并发防护靠三层——
+    1. 先锁岗位行（与删除岗位互斥：删除先提交则这里 404，不再往已删岗位挂明细）；
+    2. 再锁清单行（FOR UPDATE，两个保存排队，后到者读到前者提交后的版本）；
+    3. 版本比对 + 唯一索引兜底，对不上 409 让他重新加载。
+    不传版本 pydantic 直接 422：接口随本 PR 新增，没有旧客户端可兼容。
     """
-    position = await directory_svc._get_position(session, position_id)
+    position = await directory_svc._get_position(session, position_id, for_update=True)
     hr_scope.ensure_dept_writable([position.department])
     lines = _normalize_lines(payload.items)
 
-    catalog = await _load_catalog(session, position.id)
-    base_version = (payload.base_updated_at or "").strip() or None
-    if base_version == "draft":
+    catalog = await _load_catalog(session, position.id, for_update=True)
+    if payload.base_version == "draft":
         # 打开时还没保存过（草稿）：现在库里已经有保存的清单 = 打开之后别人先存了
         if catalog is not None:
             raise HTTPException(409, "这份清单刚被别人保存过，请重新加载后再改")
-    elif base_version is not None:
-        current_version = (
-            catalog.updated_at.isoformat() if catalog and catalog.updated_at else None
-        )
-        if base_version != current_version:
-            raise HTTPException(409, "这份清单刚被别人保存过，请重新加载后再改")
+    elif catalog is None or catalog.version != payload.base_version:
+        # 打开后清单被别人保存过（版本对不上）或被删（岗位删连带，正常走不到，兜底）
+        raise HTTPException(409, "这份清单刚被别人保存过，请重新加载后再改")
     history: dict[UUID, SopPositionCatalogItem] = {}
     if catalog is None:
-        catalog = SopPositionCatalog(position_id=position.id, created_by=hr_scope.user.id)
+        catalog = SopPositionCatalog(
+            # version 语义 = 已保存次数：首存从 0 起步，收尾统一 +1 后为 1（草稿恒 0）
+            position_id=position.id, created_by=hr_scope.user.id, version=0
+        )
         session.add(catalog)
         # 先落清单行拿到 id（INSERT 走 RETURNING，id 回填），明细才挂得上去；
         # 两个人同时第一次保存同一个岗位——唯一索引兜底，冲突转 409（flush 在 try 里）
         try:
             await session.flush()
         except IntegrityError:
-            raise HTTPException(409, "这个岗位的清单刚被别人保存过，请刷新后重试")
+            raise HTTPException(409, "这份清单刚被别人保存过，请重新加载后再改")
     else:
         # 这个清单下的全部明细，含软删的历史行：带 id 的行原样复活并改内容 / 位置
         history = {
@@ -293,11 +297,15 @@ async def save_position_catalog(
     category = (payload.training_category or "").strip() or None
     catalog.training_category = category
     catalog.updated_by = hr_scope.user.id
+    # 每次保存显式 +1（review 2nd-1）：updated_at 靠 onupdate，只改明细、表头没变时行不发
+    # UPDATE、版本会原地不动；version 变了 ORM 必发 UPDATE，版本必然前进
+    catalog.version = (catalog.version or 0) + 1
     try:
         await session.flush()
     except IntegrityError:
-        # 两个人同时第一次保存同一个岗位的清单——唯一索引兜底，冲突转 409
-        raise HTTPException(409, "这个岗位的清单刚被别人保存过，请刷新后重试")
+        # 两个人同时第一次保存同一个岗位的清单——唯一索引兜底，冲突转 409（文案统一，
+        # 前端按「重新加载」给重新加载入口）
+        raise HTTPException(409, "这份清单刚被别人保存过，请重新加载后再改")
     await record_audit_log(
         session,
         action="hr.sop_directory.catalog.save",

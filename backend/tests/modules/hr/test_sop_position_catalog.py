@@ -10,9 +10,12 @@ import re
 from io import BytesIO
 from typing import Any
 from urllib.parse import unquote
+from uuid import UUID
 from zipfile import ZipFile
 
+import pytest
 from docx import Document
+from fastapi import HTTPException
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +25,7 @@ from app.modules.hr.models import SopPositionCatalog, SopPositionCatalogItem
 from app.modules.hr.service.position_catalog_list_generator import (
     generate_position_catalog_list_sync,
 )
+from app.modules.hr.template_utils import find_hr_template_bytes
 from app.platform.identity.models import User
 from tests.modules.hr.support import as_role, use_scope
 from tests.modules.hr.test_sop_directory import (
@@ -88,17 +92,25 @@ async def _save(
     position_id: str,
     items: list[dict[str, Any]],
     training_category: str | None = None,
-    base_updated_at: str | None = None,
+    base_version: int | str | None = None,
     *,
-    with_version: bool = False,
+    without_version: bool = False,
 ) -> Any:
     """整体保存清单，返回响应（用例自己断言状态码）。
 
-    with_version=True 时把 base_updated_at 传进载荷（哪怕 None）：模拟新版前端
-    「打开时带了版本就一定回传」的行为。"""
+    base_version 默认 None：先取当前清单的版本再保存——模拟真实前端「打开弹窗拿到版本、
+    原样回传」（草稿传 "draft"）。取版本的 GET 不炸（外部门岗位的保存用例要先经过这一步、
+    真正的断言落在 PUT 上）。要构造版本冲突的用例显式传 base_version；
+    without_version=True 刻意不传（base_version 必填，接口应 422）。"""
     payload: dict[str, Any] = {"training_category": training_category, "items": items}
-    if with_version:
-        payload["base_updated_at"] = base_updated_at
+    if not without_version:
+        if base_version is None:
+            res = await client.get(
+                f"{CATALOG}/{position_id}/catalog-list"
+            )
+            data = res.json()["data"] if res.status_code == 200 else None
+            base_version = data["version"] if data and data["is_saved"] else "draft"
+        payload["base_version"] = base_version
     return await client.put(f"{CATALOG}/{position_id}/catalog-list", json=payload)
 
 
@@ -261,44 +273,106 @@ async def test_save_is_full_replacement_and_reuses_row_ids(
 async def test_save_rejects_stale_version(
     client: AsyncClient, db_session: AsyncSession
 ) -> None:
-    """测试目标：两人同时编辑同一份清单，后提交的带旧版本（base_updated_at）保存 → 409，
+    """测试目标：两人同时编辑同一份清单，后提交的带旧版本（base_version）保存 → 409，
     不会用旧快照覆盖前者（review 9：全量替换没有版本校验时后到者静默丢前者的改动）。
-    版本对得上照常保存；不传版本（旧客户端）不校验。"""
+    草稿哨兵同理：A 打开时还是草稿，别人先存过，A 带 "draft" 再保存 → 409。
+    版本对得上照常保存；不传版本 → 422（必填，没有旧客户端可兼容）。"""
     seeded = await _seed_position(client)
     position_id = seeded["position"]["id"]
     draft = await _catalog_of(client, position_id)
+    assert draft["version"] == 0, "没保存过（草稿）版本应为 0"
 
     # A 先保存（A 打开时是草稿，版本传 "draft"）
     first = await _save(
-        client, position_id, draft["items"], "岗位培训", "draft", with_version=True,
+        client, position_id, draft["items"], "岗位培训", "draft",
     )
     assert first.status_code == 200, first.text
     saved = await _catalog_of(client, position_id)
-    assert saved["updated_at"] is not None, "保存过以后应带版本（updated_at）"
+    assert saved["version"] == 1, "首次保存后版本应为 1（version = 已保存次数）"
 
     # B 也拿着打开时的草稿版本（"draft"）再保存：A 已经先存了，B 409，A 的内容原样保留
-    stale = await _save(
-        client, position_id, [], "B的类别", "draft", with_version=True,
-    )
+    stale = await _save(client, position_id, [], "B的类别", "draft")
     assert stale.status_code == 409, stale.text
     assert "重新加载" in stale.json()["message"]
     kept = await _catalog_of(client, position_id)
     assert kept["training_category"] == "岗位培训"
     assert _numbers(kept) == _numbers(saved)
 
-    # 带当前版本保存：通过，版本往前走
+    # B 还拿着 A 存完那个时刻的旧整数版本再改一版再保存：中间 A 又存了一次 → 409
+    stale_int = await _save(client, position_id, [], "B的类别", saved["version"])
+    await _save(client, position_id, kept["items"], "A的类别", kept["version"])
+    resaved = await _catalog_of(client, position_id)
+    assert resaved["version"] > saved["version"], "再次保存版本必须前进"
+    stale_int = await _save(client, position_id, [], "B的类别", saved["version"])
+    assert stale_int.status_code == 409, stale_int.text
+    assert _numbers(await _catalog_of(client, position_id)) == _numbers(resaved), (
+        "409 的保存不能覆盖他处的新内容"
+    )
+
+    # 带当前版本保存：通过，版本继续往前走
     fresh = await _save(
-        client, position_id, kept["items"], "B的类别", saved["updated_at"], with_version=True,
+        client, position_id, kept["items"], "B的类别", resaved["version"],
     )
     assert fresh.status_code == 200, fresh.text
     advanced = await _catalog_of(client, position_id)
     assert advanced["training_category"] == "B的类别"
-    # 注：updated_at 用库端 now()，同一测试事务里两次保存可能取到同一时刻；
-    # 生产里每次保存是独立事务，版本必然前进，这里不断言两值不等
+    assert advanced["version"] == resaved["version"] + 1
 
-    # 不传版本（旧客户端 / 明确不带）：不校验，照常保存
-    legacy = await _save(client, position_id, kept["items"], "旧客户端")
-    assert legacy.status_code == 200, legacy.text
+
+async def test_save_version_always_advances(client: AsyncClient) -> None:
+    """测试目标：版本必须每次保存都前进（review 2nd-1）——只改明细、表头字段（培训类别）
+    一个都没变的保存也要 +1；此前拿 updated_at 当版本时这种保存行不发 UPDATE、版本原地不动。"""
+    seeded = await _seed_position(client)
+    position_id = seeded["position"]["id"]
+    saved = await _save(client, position_id, [], "岗位培训", "draft")
+    assert saved.status_code == 200, saved.text
+    snapshot = await _catalog_of(client, position_id)
+
+    # 原样重存：培训类别、明细全没变
+    again = await _save(
+        client, position_id, snapshot["items"], snapshot["training_category"],
+        snapshot["version"],
+    )
+    assert again.status_code == 200, again.text
+    repeated = await _catalog_of(client, position_id)
+    assert repeated["version"] == snapshot["version"] + 1, "内容没变的保存版本也要 +1"
+
+
+async def test_save_without_version_is_rejected(client: AsyncClient) -> None:
+    """测试目标：base_version 必填（review 2nd-1 收口）——不传 422，不存在「不传不校验」
+    的旁路（接口随本 PR 新增，没有旧客户端可兼容）。"""
+    seeded = await _seed_position(client)
+    position_id = seeded["position"]["id"]
+    draft = await _catalog_of(client, position_id)
+
+    res = await _save(
+        client, position_id, draft["items"], "岗位培训", without_version=True,
+    )
+    assert res.status_code == 422, res.text
+    assert (await _catalog_of(client, position_id))["is_saved"] is False
+
+
+async def test_save_after_position_deleted_is_404(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """测试目标：保存与删除岗位并发的口径（review 2nd-1）——岗位先被删除（连带软删清单），
+    之后落进来的保存请求 404，不会把清单复活、留下孤儿明细。"""
+    seeded = await _seed_position(client)
+    position_id = seeded["position"]["id"]
+    saved = await _save(client, position_id, [], "岗位培训", "draft")
+    assert saved.status_code == 200, saved.text
+
+    res = await client.delete(f"{CATALOG}/{position_id}")
+    assert res.status_code == 200, res.text
+    # 删除后按保存流程再打：_get_position 锁住读到的已是删除后的状态 → 404
+    stale = await _save(client, position_id, [], "迟到的类别", "draft")
+    assert stale.status_code == 404, stale.text
+    orphan = (await db_session.execute(
+        select(SopPositionCatalogItem)
+        .join(SopPositionCatalog, SopPositionCatalog.id == SopPositionCatalogItem.catalog_id)
+        .where(SopPositionCatalog.position_id == UUID(position_id))
+    )).scalars().all()
+    assert all(row.is_deleted for row in orphan), "岗位删了不能再有有效清单明细"
 
 
 async def test_save_rejects_blank_file_name_with_row_number(client: AsyncClient) -> None:
@@ -492,19 +566,19 @@ async def test_scoped_admin_can_only_touch_own_department_catalog(
 
 async def test_read_role_views_and_exports_but_only_manage_roles_save(client: AsyncClient) -> None:
     """测试目标：只有培训查看权限的人能看清单、能导出，保存 403；
-    只有独立岗位目录权限（没有培训管理）的培训管理员照样能保存。"""
+    只有独立岗位目录权限（没有培训管理）的培训管理员照样能保存。
+    保存走真实流程（带 base_version）——权限拦截发生在入参校验之后，裸载荷只会先吃 422。"""
     seeded = await _seed_position(client)
     position_id = seeded["position"]["id"]
-    payload = {"training_category": "岗位培训", "items": [_line("A", "x")]}
 
     with as_role({"hr:training:read"}):
         assert (await client.get(f"{CATALOG}/{position_id}/catalog-list")).status_code == 200
         assert (await client.get(f"{CATALOG}/{position_id}/catalog-list/export")).status_code == 200
         assert (await client.get(BATCH_EXPORT)).status_code == 200
-        assert (await client.put(f"{CATALOG}/{position_id}/catalog-list", json=payload)).status_code == 403
+        assert (await _save(client, position_id, [_line("A", "x")], "岗位培训")).status_code == 403
 
     with as_role({"hr:training:position:manage"}):
-        res = await client.put(f"{CATALOG}/{position_id}/catalog-list", json=payload)
+        res = await _save(client, position_id, [_line("A", "x")], "岗位培训")
     assert res.status_code == 200, res.text
     assert _numbers(res.json()["data"]) == ["A"]
 
@@ -533,3 +607,32 @@ def test_generator_marks_repeating_header_and_keeps_signature_attached() -> None
     kept = [index for index, row in enumerate(rows) if "<w:keepNext" in row]
     assert header == [0, 1, 2]
     assert kept == [0, 1, 2, len(rows) - 2]
+
+
+def test_generator_rejects_empty_items_and_missing_template_row() -> None:
+    """测试目标：生成器对空明细和模板行定位不到一律 400（review 2nd-7）——两个新生成器
+    契约一致：不留空行兜底（{$index+1} 这类符号开头的标记新正则不清、会留成字面量）。"""
+    with pytest.raises(HTTPException) as empty:
+        generate_position_catalog_list_sync(
+            {"department": "甲部", "position_name": "乙岗", "training_category": "培训", "items": []}
+        )
+    assert empty.value.status_code == 400
+
+    # 模板行搬到表格外（段落里）：_find_template_row 定位不到 → 400
+    default = find_hr_template_bytes("position_catalog_list")
+    broken = Document(BytesIO(default))
+    table = broken.tables[0]
+    row = table.rows[3]  # 明细模板行（表头三行之后）
+    row._tr.getparent().remove(row._tr)
+    buf = BytesIO()
+    broken.save(buf)
+    with pytest.raises(HTTPException) as missing:
+        generate_position_catalog_list_sync(
+            {
+                "department": "甲部", "position_name": "乙岗", "training_category": "培训",
+                "items": [{"sop_number": "A", "file_name": "文件"}],
+            },
+            template_bytes=buf.getvalue(),
+        )
+    assert missing.value.status_code == 400
+    assert "明细模板行" in missing.value.detail

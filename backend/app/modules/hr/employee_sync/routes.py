@@ -236,7 +236,11 @@ async def export_training_roster(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     _ctx: HrAccessContext = Depends(require_hr_basic),
 ) -> StreamingResponse:
-    """导出当前筛选范围的全量名单（数据范围与列表接口一致，列头筛选与列表同口径）。"""
+    """导出当前筛选范围的全量名单（数据范围与列表接口一致，列头筛选与列表同口径）。
+
+    名单是脱敏数据集没有性别/专业列：「性别」「专业」按工号回查员工档案补上（同花名册 /
+    个人培训登记表口径），档案里没有这个工号的留空。
+    """
     from io import BytesIO
     from urllib.parse import quote
 
@@ -250,6 +254,7 @@ async def export_training_roster(
         REPORT_LEVEL_FIELD,
         REPORT_LEVEL_LABEL,
     )
+    from app.modules.hr.service.training_person import load_archive_supplements
 
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
@@ -263,13 +268,26 @@ async def export_training_roster(
         filters=field_filters.to_filters(),
     )
 
-    # 列 = 白名单列 + 「报表用职级」（紧跟「职务」列，与前端列序一致）；
-    # 人员状态与名单页一样不出列（数据照常同步，统计仍读它）
+    # 性别 / 专业按工号回查档案（12-18 下载名单带这两列）：档案无此工号 = 留空
+    supplements = await load_archive_supplements(
+        session, [str(row.get("employee_number") or "") for row in rows],
+    )
+    gender_of = {number: sup.gender for number, sup in supplements.items()}
+    major_of = {number: sup.major for number, sup in supplements.items()}
+    for row in rows:
+        row["gender"] = gender_of.get(row.get("employee_number") or "", "")
+        row["major"] = major_of.get(row.get("employee_number") or "", "")
+
+    # 列 = 白名单列 + 「性别」「专业」（紧跟「姓名」，按工号回查档案）+ 「报表用职级」
+    # （紧跟「职务」列，与前端列序一致）；人员状态与名单页一样不出列（数据照常同步，统计仍读它）
     columns: list[tuple[str, str]] = []
     for label, attr in TRAINING_ROSTER_FIELDS.items():
         if attr in ROSTER_HIDDEN_FIELDS:
             continue
         columns.append((label, attr))
+        if attr == "name":
+            columns.append(("性别", "gender"))
+            columns.append(("专业", "major"))
         if attr == "duty":
             columns.append((REPORT_LEVEL_LABEL, REPORT_LEVEL_FIELD))
 

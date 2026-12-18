@@ -1726,6 +1726,41 @@ class TestSopQuestionBinding:
         assert "登记快照题1" in body and "满分考点1" not in body
 
     @pytest.mark.asyncio
+    async def test_record_questions_rejects_out_of_scope(
+        self, db_session: AsyncSession, client: AsyncClient, test_user: User,
+    ) -> None:
+        """保存登记考核题目按发起部门判数据范围（review 2nd-4 测试补充）：受限培训管理员
+        改不了别的部门发起的登记的题目快照；发起部门为空的记录对受限用户同样拒绝
+        （fail-closed，与编辑/删除登记同一口径）。"""
+        from app.main import app
+        from tests.modules.hr.support import use_scope
+
+        own, other = f"选题本部{uuid4().hex[:6]}", f"选题他部{uuid4().hex[:6]}"
+        rec_own = await _fine_qa_record(db_session, departments=[own])
+        rec_own.initiator_department = own
+        rec_other = await _fine_qa_record(db_session, departments=[other])
+        rec_other.initiator_department = other
+        rec_empty = await _fine_qa_record(db_session, departments=["空发起部"])
+        rec_empty.initiator_department = None
+        await db_session.flush()
+
+        use_scope(app, test_user, frozenset({own}))
+        snapshot = [{"type": "qa", "question": "越权题", "answer": "答", "score": 10}]
+        for rec, tip in ((rec_other, "别的部门发起的登记"), (rec_empty, "发起部门为空的登记")):
+            res = await client.put(
+                f"{self._RECORDS}/{rec.id}/questions", json={"questions": snapshot},
+            )
+            assert res.status_code == 403, f"{tip}应 403：{res.text}"
+        assert (await db_session.get(
+            SopTrainingRecord, rec_other.id
+        )).assessment_questions is None, "越权的保存不能落库"
+
+        res = await client.put(
+            f"{self._RECORDS}/{rec_own.id}/questions", json={"questions": snapshot},
+        )
+        assert res.status_code == 200, res.text
+
+    @pytest.mark.asyncio
     async def test_record_write_ledgers_rejects_out_of_scope_stale_entry(
         self, db_session: AsyncSession, client: AsyncClient, test_user: User,
     ) -> None:

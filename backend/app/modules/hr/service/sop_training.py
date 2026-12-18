@@ -262,6 +262,23 @@ def _entries_assessment(
     return _effective_assessment(assessment_val, method_val), method_val
 
 
+def _entries_training_purpose(
+    rows: Sequence[SopTrainingEntry], record_map: dict[str, SopTrainingRecord],
+) -> str | None:
+    """多条二级表条目合并时的培训目的（review 2nd-7）。
+
+    二级不输入，只读复用登记表（一级）填的：按勾选条目的顺序取第一条去空白后非空的值。
+    预览（preview_batch_materials）与生成（batch_generate_materials）都走这里——之前
+    预览按 record_map.values()（IN 查询无序）取、且没去空白，多条登记目的不同或只有
+    空白时弹窗预览和导出材料会不一致。
+    """
+    for e in rows:
+        rec = record_map.get(e.record_id or "")
+        if rec and str(rec.training_purpose or "").strip():
+            return str(rec.training_purpose).strip()
+    return None
+
+
 # ─── 合并登记（一条记录含多份培训文件） ───
 
 
@@ -1757,11 +1774,8 @@ async def preview_batch_materials(
         "full_score_names": list(dict.fromkeys(
             n for e in rows for n in (e.full_score_names or []) if n in names
         )),
-        # 培训目的：二级不输入，只读复用登记表（一级）填的
-        "training_purpose": next(
-            (rec.training_purpose for rec in record_map.values() if rec is not None and rec.training_purpose),
-            None,
-        ),
+        # 培训目的：二级不输入，只读复用登记表（一级）填的——与生成材料同口径（review 2nd-7）
+        "training_purpose": _entries_training_purpose(rows, record_map),
     }
 
 
@@ -1887,14 +1901,10 @@ async def batch_generate_materials(
     training_date = next((e.training_date for e in rows if e.training_date), today)
     # 培训方式/考核方式在登记记录上（二级表无该列），取第一条有值的记录
     assessment, method_val = _entries_assessment(rows, record_map)
-    # 培训目的二级不输入，只读复用登记表（一级）填的：与总表预览/生成同一来源（preview_batch_materials），
-    # 多条登记取第一条有值的；四类材料（通知/签到/问答记录/评估）都带上，导出与预览一致
-    purpose = next(
-        (str(rec.training_purpose or "").strip() for rec in (
-            record_map.get(e.record_id or "") for e in rows
-        ) if rec and str(rec.training_purpose or "").strip()),
-        None,
-    )
+    # 培训目的二级不输入，只读复用登记表（一级）填的：与总表预览同一来源（preview_batch_materials
+    # 走 _entries_training_purpose），多条登记按勾选条目顺序取第一条非空的；
+    # 四类材料（通知/签到/问答记录/评估）都带上，导出与预览一致
+    purpose = _entries_training_purpose(rows, record_map)
     # 培训对象口径：二级表材料默认「该部门 全体成员」；条目按标签选人时写「xx部门 标签名」
     # （多条不同标签按「、」连接），如「xx部门 班组长」。标签选人已排除病产假，
     # 全部门口径的「（病假x人、产假y人除外）」附注不适用，随之省略。

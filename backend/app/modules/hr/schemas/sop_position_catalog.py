@@ -50,10 +50,10 @@ class SopPositionCatalogSave(BaseModel):
     items: list[SopPositionCatalogItemInput] = Field(
         default_factory=list, max_length=MAX_CATALOG_ITEMS
     )
-    # 乐观版本（review 9）：打开清单时服务端返回的 updated_at（ISO 串，没保存过为 null）。
-    # 传了且与库里的现值对不上 → 409（他处已保存），不传不校验（兼容旧客户端）
-    base_updated_at: str | None = Field(
-        default=None, max_length=64, description="打开清单时的版本（updated_at，ISO）"
+    # 乐观版本（review 2nd-1）：必填。打开清单时服务端返回的 version（没保存过传 "draft"）。
+    # 与库里的现值对不上 → 409（他处已保存），不传直接 422——没有旧客户端，不留旁路
+    base_version: int | Literal["draft"] = Field(
+        description="打开清单时的版本（version 整数）；打开时还没保存过传 \"draft\""
     )
 
 
@@ -65,8 +65,8 @@ class SopPositionCatalogData(BaseModel):
     is_saved: bool
     training_category: str | None = None
     items: list[SopPositionCatalogItemResponse] = Field(default_factory=list)
-    # 保存过的清单的 updated_at（ISO 串）：保存时原样带回做乐观版本校验；草稿为 null
-    updated_at: str | None = None
+    # 乐观版本（review 2nd-1）：保存过为保存次数（从 1 起），草稿为 0；保存时原样带回
+    version: int = 0
 
 
 class SopPositionCatalogResponse(BaseModel):

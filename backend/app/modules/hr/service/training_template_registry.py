@@ -199,7 +199,7 @@ TEMPLATES: list[TrainingTemplateDef] = [
     TrainingTemplateDef(
         key="work_permit",
         name="上岗证",
-        description="新员工上岗证，培训清单从岗位培训表自动带出",
+        description="新员工上岗证，培训内容=三门必修课+岗位在 SOP 目录挂载的板块内容",
         default_file="上岗证模板.docx",
         section="新员工入职培训",
         usages=("入职培训页·导出上岗证",),
@@ -209,8 +209,8 @@ TEMPLATES: list[TrainingTemplateDef] = [
             _m("{学历}", "学历"),
             _m("{体现部门}", "部门"),
             _m("{培训起止日期}", "培训计划最早~最晚日期（点分格式，如 2026.12.01 ~ 2026.12.20）"),
-            _m("{培训清单内容}", "岗位培训内容清单"),
-            _m("{培训师}", "培训师（去重后顿号连接）"),
+            _m("{培训清单内容}", "培训内容：企业文化与制度/安全培训教育/GMP基础知识三门必修课在前，岗位 SOP 板块内容在后，顿号连接"),
+            _m("{培训师}", "培训指导人员：必修课授课人（刘欣文/段荣梅/徐媛）+ 各项培训师，去重后顿号连接"),
         ],
     ),
     TrainingTemplateDef(

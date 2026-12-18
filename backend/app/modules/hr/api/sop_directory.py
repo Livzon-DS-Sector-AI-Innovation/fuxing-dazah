@@ -182,9 +182,14 @@ async def list_sop_positions(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """检验员这类真岗位，带板块数、文件数（所挂板块文件的并集）。"""
+    """检验员这类真岗位，带板块数、文件数（所挂板块文件的并集）。
+
+    meta.can_import_org（review 2nd-3）：「从人事岗位导入」只放全量数据范围——受限管理员
+    的页面上不显示入口（点了也是 403）。由后端下发能力位，写权限码前端自己已有。
+    """
     return success_response(
-        data=await svc.list_sop_positions(session, hr_scope, department, keyword)
+        data=await svc.list_sop_positions(session, hr_scope, department, keyword),
+        meta={"can_import_org": hr_scope.is_unrestricted},
     )
 
 

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr import config as hr_config
 from app.modules.hr.ai_service import AiChatService
 from app.modules.hr.service import ai_exam as ai_exam_service
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_training import _add_plan_item
 
@@ -399,3 +400,43 @@ class TestSyncToBank:
             params={"sop_record_id": str(rec_c.id), "keyword": question},
         )).json()["data"]
         assert rows_c == [], "同编号其它登记不能按 file_no 兜底串到绑定的题"
+
+    async def test_sop_record_binding_rejects_out_of_scope(
+        self, db_session: AsyncSession, client: AsyncClient, test_user: User,
+    ) -> None:
+        """存题库绑定登记的数据范围（review 2nd-4 测试补充）：受限培训管理员把题同步到别的
+        部门发起的登记上 403；发起部门为空的登记同样拒绝（fail-closed，与题库导入同口径）。"""
+        from app.main import app
+        from app.modules.hr.models import SopTrainingRecord
+        from tests.modules.hr.support import use_scope
+
+        own, other = f"同步本部{_rand()}", f"同步他部{_rand()}"
+        rec_own = SopTrainingRecord(
+            year="2026", file_name=f"范围登记甲{_rand()}", status="草稿",
+            initiator_department=own,
+        )
+        rec_other = SopTrainingRecord(
+            year="2026", file_name=f"范围登记乙{_rand()}", status="草稿",
+            initiator_department=other,
+        )
+        rec_empty = SopTrainingRecord(
+            year="2026", file_name=f"范围登记丙{_rand()}", status="草稿",
+            initiator_department=None,
+        )
+        db_session.add_all([rec_own, rec_other, rec_empty])
+        await db_session.flush()
+
+        use_scope(app, test_user, frozenset({own}))
+        for rec, tip in ((rec_other, "别的部门发起的登记"), (rec_empty, "发起部门为空的登记")):
+            res = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+                "file_no": f"SOP403-{rec.id.hex[:6]}", "subject": "范围绑定", "source": "上传",
+                "sop_record_id": str(rec.id),
+                "questions": [{"question": f"{tip}的同步题？", "answer": "答", "score": 10}],
+            })
+            assert res.status_code == 403, f"{tip}应 403：{res.text}"
+        ok = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+            "file_no": f"SOP403-{rec_own.id.hex[:6]}", "subject": "范围绑定", "source": "上传",
+            "sop_record_id": str(rec_own.id),
+            "questions": [{"question": "自己部门的同步题？", "answer": "答", "score": 10}],
+        })
+        assert ok.status_code == 200, ok.text

@@ -62,37 +62,31 @@ def generate_trainer_directory_sync(
     qualification_scope / certification_date / confirmation_date（date 或 ISO 文本），
     可选 remarks / department。
 
-    没有内训师时模板行清空留成一行空白行（调用方按口径提前拦下，这里只是兜底）。
+    模板行定位不到或没有内训师一律 400（review 2nd-7，与岗位目录清单生成器同一口径）：
+    API 层对空名单提前拦下、这里不可达，但契约要一致——空行兜底留着的话 {$index+1} 这类
+    符号开头的标记新正则不清、会留成字面量。
     """
     raw = template_bytes or find_hr_template_bytes("trainer_directory")
     doc = Document(BytesIO(raw))
 
     located = _find_template_row(doc)
-    if located is None and trainers:
+    if located is None:
         # 模板行写在表格外（段落里）或没有：静默返回只有表头和签署行的空名录会当正式
         # 文件打印出去（review 20，与岗位目录清单生成器同一口径）
         raise HTTPException(
             400, "模板里找不到内训师明细模板行：请把 {#内训师} 那组标记放在表格的同一行里"
         )
-    if located is not None:
-        table, tpl_idx = located
-        if trainers:
-            tpl_tr: CT_Row = table.rows[tpl_idx]._tr
-            # 先克隆出其余数据行（保持干净模板行），再逐行填充
-            after_tr = tpl_tr
-            for _ in trainers[1:]:
-                after_tr.addnext(copy.deepcopy(tpl_tr))
-                after_tr = after_tr.getnext()
-            for offset, trainer in enumerate(trainers):
-                replace_markers_in_row(table.rows[tpl_idx + offset], _row_mapping(offset + 1, trainer))
-        else:
-            # 一个人都没有（接口会提前拦下，这里是兜底）：模板行整行清空留一行空白。
-            # 显式清而不靠 clear_unused_markers——残留标记清理的正则收紧后（review 27）
-            # {$index+1} 这类以符号开头的标记不再被当标记删掉
-            replace_markers_in_row(
-                table.rows[tpl_idx],
-                {marker: "" for marker in _row_mapping(0, {}).keys()},
-            )
+    if not trainers:
+        raise HTTPException(400, "内训师名录没有数据行，未生成")
+    table, tpl_idx = located
+    tpl_tr: CT_Row = table.rows[tpl_idx]._tr
+    # 先克隆出其余数据行（保持干净模板行），再逐行填充
+    after_tr = tpl_tr
+    for _ in trainers[1:]:
+        after_tr.addnext(copy.deepcopy(tpl_tr))
+        after_tr = after_tr.getnext()
+    for offset, trainer in enumerate(trainers):
+        replace_markers_in_row(table.rows[tpl_idx + offset], _row_mapping(offset + 1, trainer))
 
     clear_unused_markers(doc)
 

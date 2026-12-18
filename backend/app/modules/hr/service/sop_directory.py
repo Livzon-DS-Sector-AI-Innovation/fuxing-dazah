@@ -34,6 +34,7 @@ from app.modules.hr.models import (
     TrainingRosterProfile,
 )
 from app.modules.hr.schemas.sop_directory import (
+    MAX_POSITION_NAME_LENGTH,
     SopPositionCreate,
     SopPositionRename,
     SopPositionSectionsSet,
@@ -644,14 +645,17 @@ async def list_sop_positions(
     return [_position_dict(row, *counts.get(row.id, (0, 0))) for row in rows]
 
 
-async def _get_position(session: AsyncSession, position_id: UUID) -> SopPosition:
-    row = (
-        await session.execute(
-            select(SopPosition).where(
-                SopPosition.id == position_id, SopPosition.is_deleted.is_(False)
-            )
-        )
-    ).scalar_one_or_none()
+async def _get_position(
+    session: AsyncSession, position_id: UUID, *, for_update: bool = False
+) -> SopPosition:
+    # for_update：写路径（保存清单 / 删除岗位）锁岗位行——保存与删除并发时后到者等前者
+    # 提交，不会再往已删岗位上挂明细（review 2nd-1）；SQLite 忽略 FOR UPDATE，无碍
+    stmt = select(SopPosition).where(
+        SopPosition.id == position_id, SopPosition.is_deleted.is_(False)
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    row = (await session.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(404, "岗位不存在或已删除")
     return row
@@ -765,7 +769,9 @@ async def delete_sop_position(
     session: AsyncSession, hr_scope: HrAccessContext, position_id: UUID
 ) -> dict[str, Any]:
     """删除岗位：连同它勾选的板块关联、它的目录清单一起软删。板块、板块下的文件和其它岗位不受影响。"""
-    position = await _get_position(session, position_id)
+    # 锁岗位行再软删（review 2nd-1）：与保存清单并发时两下排队——保存先提交，这里照删
+    # （整岗连带软删）；删除先提交，保存那边的 _get_position 读到已删 404，不留孤儿明细
+    position = await _get_position(session, position_id, for_update=True)
     hr_scope.ensure_dept_writable([position.department])
     counts = await _position_link_counts(session, [position.id])
     await session.execute(
@@ -807,7 +813,8 @@ async def import_org_positions(
     整张职位表，只放全量范围）。按「部门 + 岗位名」比对：岗位目录里已有的（含手工建的、
     已删除的）原样保留，不动它的板块和排序，只补缺的；职位表里重复的活跃行只建一个。新岗位
     排在该部门现有岗位之后，彼此保持职位表的先后。只在这一次读职位表——培训与人事的岗位
-    从此各管各的，之后互不同步。返回 {"created": 新建数, "skipped": 已有或重复而跳过数}。
+    从此各管各的，之后互不同步。返回 {"created": 新建数, "skipped": 已有/重复/超长而跳过数,
+    "overlength": 因超长跳过的数}。
     """
     if not hr_scope.is_unrestricted:
         raise HTTPException(403, "只有数据范围为全部的管理员可以导入人事职位表")
@@ -833,9 +840,15 @@ async def import_org_positions(
     }
     next_sort = {department: last + 10 for department, last in last_sort.items()}
 
-    created = skipped = 0
+    created = skipped = overlength = 0
     for org_department, org_name in org_rows:
         department, name = (org_department or "").strip(), normalize_directory_name(org_name or "")
+        # 岗位名超长（职位表是 128 列，培训名单的职位列只有 64）跳过不建：这种岗位建出来
+        # 在培训名单编辑里选不上也存不进（review 2nd-4），别硬截断造假名字
+        if department and name and len(name) > MAX_POSITION_NAME_LENGTH:
+            overlength += 1
+            skipped += 1
+            continue
         if not department or not name or (department, name) in have:
             skipped += 1
             continue
@@ -844,15 +857,20 @@ async def import_org_positions(
         next_sort[department] = sort_order + 10
         session.add(SopPosition(department=department, name=name, sort_order=sort_order))
         created += 1
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        # 两个全量管理员同时导入：后到者撞部门内唯一索引（review 2nd-3）——转 409 让他重试，
+        # 重试时对方建的都已在库里、幂等跳过，不能裸抛 500
+        raise HTTPException(409, "岗位刚被别人导入过，请重试")
     await record_audit_log(
         session,
         action="hr.sop_directory.position.import_org",
         user=hr_scope.user,
         resource_type=RESOURCE_TYPE,
-        extra={"created": created, "skipped": skipped},
+        extra={"created": created, "skipped": skipped, "overlength": overlength},
     )
-    return {"created": created, "skipped": skipped}
+    return {"created": created, "skipped": skipped, "overlength": overlength}
 
 
 async def _load_position_links(

@@ -78,7 +78,9 @@ def generate_position_catalog_list_sync(
     """同步生成岗位目录清单。data 含 department / position_name / training_category 和
     items（按清单顺序，每项含 sop_number / file_name）。
 
-    没有明细时模板行清空留成一行空白行（调用方按口径提前拦下，这里只是兜底）。
+    没有明细时模板行留成一行空白行（调用方按口径提前拦下，这里只是兜底）。
+    模板行定位不到一律 400（review 2nd-7）：不再只拦有明细的——空清单走这条兜底时会静默
+    出一份只有表头的清单，且 {$index+1} 这类数字开头的标记新正则不清、会留成字面量。
     """
     raw = template_bytes or find_hr_template_bytes("position_catalog_list")
     doc = Document(BytesIO(raw))
@@ -91,30 +93,32 @@ def generate_position_catalog_list_sync(
 
     items = list(data.get("items") or [])
     located = _find_template_row(doc)
-    if located is None and items:
+    if located is None:
         # 模板行写在表格外（段落里）或没有：上传校验只查标记出现在全文，这里数据填不进去
         # ——静默返回只有表头的空清单会当正式文件打印出去（review 20）
         raise HTTPException(
             400, "模板里找不到明细模板行：请把 {SOP编号} / {文件名称} 标记放在表格的同一行里"
         )
-    if located is not None:
-        table, tpl_idx = located
-        # 签署行在模板行之后：克隆出来的明细行都插在模板行后面，签署行始终排在最后
-        _mark_header_rows_repeating(table, tpl_idx)
-        _keep_header_with_first_item(table, tpl_idx)
-        if items:
-            tpl_tr: CT_Row = table.rows[tpl_idx]._tr
-            row_trs: list[CT_Row] = [tpl_tr]
-            after_tr = tpl_tr
-            for _ in items[1:]:
-                new_tr = copy.deepcopy(tpl_tr)
-                after_tr.addnext(new_tr)
-                after_tr = new_tr
-                row_trs.append(new_tr)
-            for seq, (tr, item) in enumerate(zip(row_trs, items, strict=True), start=1):
-                _fill_row(tr, table, _row_mapping(seq, item))
-            # 最后一条明细和签署行绑在一起：签署行不孤零零落在新一页
-            _keep_row_with_next(row_trs[-1], table)
+    if not items:
+        # API 层对空明细提前拦下、这里不可达；契约保持一致（review 2nd-7）：不留空行兜底——
+        # 模板行不填的话 {$index+1} 这类符号开头的标记新正则不清、会留成字面量
+        raise HTTPException(400, "清单没有明细，未生成")
+    table, tpl_idx = located
+    # 签署行在模板行之后：克隆出来的明细行都插在模板行后面，签署行始终排在最后
+    _mark_header_rows_repeating(table, tpl_idx)
+    _keep_header_with_first_item(table, tpl_idx)
+    tpl_tr: CT_Row = table.rows[tpl_idx]._tr
+    row_trs: list[CT_Row] = [tpl_tr]
+    after_tr = tpl_tr
+    for _ in items[1:]:
+        new_tr = copy.deepcopy(tpl_tr)
+        after_tr.addnext(new_tr)
+        after_tr = new_tr
+        row_trs.append(new_tr)
+    for seq, (tr, item) in enumerate(zip(row_trs, items, strict=True), start=1):
+        _fill_row(tr, table, _row_mapping(seq, item))
+    # 最后一条明细和签署行绑在一起：签署行不孤零零落在新一页
+    _keep_row_with_next(row_trs[-1], table)
 
     clear_unused_markers(doc)
 

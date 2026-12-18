@@ -36,6 +36,11 @@ class SopPositionCatalog(BaseModel):
     training_category: Mapped[str | None] = mapped_column(
         String(128), comment="培训类别（导出表头，培训管理员手填）"
     )
+    # 乐观版本（review 2nd-1）：每次保存显式 +1。不用 updated_at 当版本——它靠 onupdate，
+    # 只改明细、表头字段没变时不发 UPDATE，版本会原地不动（时钟精度也撑不住高频保存）
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1", comment="乐观版本：每次保存 +1"
+    )
 
 
 class SopPositionCatalogItem(BaseModel):

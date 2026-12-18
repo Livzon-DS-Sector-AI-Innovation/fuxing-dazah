@@ -16,6 +16,7 @@ from docx import Document
 from docx.document import Document as DocumentObject
 from docx.oxml.ns import qn
 from docx.table import _Cell, _Row
+from fastapi import HTTPException
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -197,14 +198,26 @@ class TestTrainerDirectoryGenerator:
         assert rows[1] == ["1", "甲", "", "", "", "", ""]
         assert rows[2][4] == "2024.03.05" and rows[2][5] == "2026.12.12"
 
-    def test_no_trainers_leaves_single_blank_row(self) -> None:
-        """一个人都没有（接口会提前拦下，这里是生成器兜底）：模板行清成一行空白，标记不外露，签署行还在。"""
-        doc = Document(generate_trainer_directory_sync([]))
-        rows = _rows(doc)
+    def test_no_trainers_or_missing_template_row_rejected(self) -> None:
+        """空名单或模板行定位不到一律 400（review 2nd-7，与岗位目录清单生成器同一口径）：
+        接口层已提前拦下、这里不可达，但契约保持一致——不留空行兜底，{$index+1} 这类
+        符号开头的标记在兜底路径会留成字面量。"""
+        with pytest.raises(HTTPException) as empty:
+            generate_trainer_directory_sync([])
+        assert empty.value.status_code == 400
 
-        assert len(rows) == 3
-        assert rows[1] == [""] * 7
-        assert "{" not in _document_text(doc)
+        # 模板行搬到表格外（段落里）：_find_template_row 定位不到 → 400
+        default = find_hr_template_bytes(TEMPLATE_KEY)
+        broken = Document(BytesIO(default))
+        table = broken.tables[0]
+        row = table.rows[1]
+        row._tr.getparent().remove(row._tr)
+        buf = BytesIO()
+        broken.save(buf)
+        with pytest.raises(HTTPException) as missing:
+            generate_trainer_directory_sync([_trainer("甲")], template_bytes=buf.getvalue())
+        assert missing.value.status_code == 400
+        assert "明细模板行" in missing.value.detail
 
 
 # ───────────────────────── 导出接口 ─────────────────────────

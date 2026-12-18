@@ -11,6 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 NUMBER_MAX_LENGTH = 64
 
+# 岗位名上限跟培训名单 position 列同宽（String(64)，review 17）：改名会级联 UPDATE 名单，
+# 65 字以上的名字 API 收了也会在名单编辑里选不上、存不进。建岗 / 改名 / 从人事岗位导入共用
+MAX_POSITION_NAME_LENGTH = 64
+
 
 # ── 文件板块 ──
 
@@ -101,13 +105,15 @@ class SopSectionDetailResponse(BaseModel):
 
 class SopPositionCreate(BaseModel):
     department: str = Field(..., min_length=1, max_length=128, description="所属部门")
-    # 名称上限跟培训名单 position 列同宽（String(64)，review 17）：改名会级联 UPDATE 名单，
-    # 65~128 字的名字 API 收了也会在库里炸成 500
-    name: str = Field(..., min_length=1, max_length=64, description="岗位名称")
+    name: str = Field(
+        ..., min_length=1, max_length=MAX_POSITION_NAME_LENGTH, description="岗位名称"
+    )
 
 
 class SopPositionRename(BaseModel):
-    name: str = Field(..., min_length=1, max_length=64, description="新的岗位名称")
+    name: str = Field(
+        ..., min_length=1, max_length=MAX_POSITION_NAME_LENGTH, description="新的岗位名称"
+    )
 
 
 class SopPositionSectionsSet(BaseModel):

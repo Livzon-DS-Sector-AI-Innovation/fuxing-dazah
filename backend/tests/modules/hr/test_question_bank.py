@@ -666,6 +666,43 @@ async def test_add_bound_to_sop_record_strict(
     assert bad.status_code == 400, bad.text
 
 
+async def test_search_with_file_no_and_record_id_uses_binding_for_bound_rows(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """检索同时带 file_no + sop_record_id 的分支（review 2nd-4 测试补充）：绑定题的归属看
+    记录不看编号——题上存的是拼接编号、跟 file_no 对不上也要出来；file_no 只筛未绑定的
+    存量题；挂在别的登记上的题即使编号匹配也不进来。"""
+    file_no = _rand("SOPX")
+    rec_a = await _make_sop_record(db_session, file_no=file_no)
+    rec_b = await _make_sop_record(db_session, year="2025", file_no=file_no)
+
+    # 绑定题存一个和 file_no 完全对不上的拼接编号（合并登记的口径）
+    bound_q = f"组合检索的绑定题{_rand()}"
+    await client.post(_BASE, json={
+        "items": [{"question": bound_q, "file_no": f"{file_no}拼接", "answer": "答"}],
+        "sop_record_id": str(rec_a.id),
+    })
+    # 挂在别的登记上、编号匹配的题：不进 A 的组合检索
+    other_bound_q = f"挂在B的组合检索题{_rand()}"
+    await client.post(_BASE, json={
+        "items": [{"question": other_bound_q, "file_no": file_no, "answer": "答"}],
+        "sop_record_id": str(rec_b.id),
+    })
+    # 编号不匹配的存量题：file_no 筛掉
+    await client.post(_BASE, json={"items": [{"question": f"编号不符的存量题{_rand()}", "file_no": f"别的{_rand()}", "answer": "答"}]})
+    # 编号匹配的存量题：照常带出
+    matched_q = f"编号匹配的存量题{_rand()}"
+    await client.post(_BASE, json={"items": [{"question": matched_q, "file_no": file_no, "answer": "答"}]})
+
+    rows = (await client.get(_BASE, params={
+        "file_no": file_no, "sop_record_id": str(rec_a.id),
+    })).json()["data"]
+    questions = {r["question"] for r in rows}
+    assert bound_q in questions, "绑定题按记录归属，编号对不上也要出来"
+    assert matched_q in questions, "编号匹配的未绑定存量题照常带出"
+    assert other_bound_q not in questions, "挂在别的登记上的题不能按编号漏进来"
+
+
 async def test_import_docx_bound_to_sop_record(
     db_session: AsyncSession, client: AsyncClient,
 ) -> None:
@@ -777,8 +814,10 @@ async def test_linked_bank_excludes_other_records_bound_questions(
     rec_b = await _make_sop_record(db_session, year="2025", file_no=file_no, file_name=subject)
     bound_q = f"绑登记A的关联题{_rand()}"
     legacy_q = f"未绑定的兜底题{_rand()}"
+    # bound_q 带主题入库（review 2nd-4 补强）：不带主题时按主题过滤的旧实现也能把它滤掉、
+    # 负向断言假通过——带上主题后这道题「本该」出现在 B 里，全靠 record 绑定把它拦住
     await client.post(_BASE, json={
-        "items": [{"question": bound_q, "file_no": file_no, "answer": "答"}],
+        "items": [{"question": bound_q, "file_no": file_no, "answer": "答", "subject": subject}],
         "sop_record_id": str(rec_a.id),
     })
     await client.post(_BASE, json={

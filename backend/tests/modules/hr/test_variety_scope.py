@@ -17,6 +17,7 @@ from datetime import date, timedelta
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import (
@@ -513,25 +514,33 @@ async def test_contract_ledger_narrows_roster_absent_people_of_restricted_depart
 async def test_contract_ledger_rows_follow_archive_department_for_roster_absent(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
 ) -> None:
-    """电子合同行的名单外人员分支按「当前档案部门」判，不按合同行的部门快照（12-18 修复）。
+    """电子合同行的名单外人员分支按「当前档案部门」判，不按合同行的部门快照（12-18 修复 +
+    review 2nd-2 补 scoped 收口），列表与单人详情同口径：
 
-    业务场景：员工不在培训名单上、签合同时在不受限部门、后来档案调进带品种限定的授权部门
-    ——按合同快照判会出现在列表里，点开详情却按档案部门 403。两边统一按档案部门：
-    调进受限部门隐藏、从受限部门调出照常可见，与档案行、单人详情同口径。
+    1. 签合同时在不受限部门、档案调进带品种限定的授权部门 → 列表隐藏、详情 403；
+    2. 签合同时在受限部门、档案调出（还在范围内）→ 列表可见、详情 200；
+    3. 合同部门在授权范围内、档案调到范围外的第三部门（不受限）→ 详情按 _archive_visible
+       判 403（档案部门不在不受限的范围部门里）；列表只判「不在受限部门」会把这行留下，
+       就出现「列表显示、点开 403」——两处必须同判「档案部门 ∈ scoped 且 ∉ restricted」。
     """
     from app.modules.hr.labor_contract.models import LaborContract
 
-    own, granted = (_rand(n) for n in ("本部门", "限定部"))
-    # 名单外：签合同时在「本部门」（不受限），档案现已调到「限定部」（受限）→ 隐藏
+    own, granted, third = (_rand(n) for n in ("本部门", "限定部", "范围外"))
+    # 1. 名单外：签合同时在「本部门」（不受限），档案现已调到「限定部」（受限）→ 隐藏
     moved_in = await _add_roster_absent_employee(
         db_session, name="调进受限部", department=granted,
     )
-    # 名单外：签合同时在「限定部」（受限），档案现已调到「本部门」（不受限）→ 可见
+    # 2. 名单外：签合同时在「限定部」（受限），档案现已调到「本部门」（不受限）→ 可见
     moved_out = await _add_roster_absent_employee(
         db_session, name="调出受限部", department=own,
     )
+    # 3. 名单外：合同部门在授权范围内，档案调到范围外的第三部门（没配品种限定）→ 两边都不可见
+    moved_away = await _add_roster_absent_employee(
+        db_session, name="调出范围", department=third,
+    )
     for number, name, department in (
         (moved_in, "调进受限部", own), (moved_out, "调出受限部", granted),
+        (moved_away, "调出范围", granted),
     ):
         db_session.add(LaborContract(
             employee_number=number, name=name, department=department,
@@ -549,10 +558,26 @@ async def test_contract_ledger_rows_follow_archive_department_for_roster_absent(
         assert res.status_code == 200, res.text
         numbers = {row["employee_number"] for row in res.json()["data"]}
         assert moved_in not in numbers, "档案已调进受限部门：合同行应隐藏（详情也 403）"
+        assert moved_away not in numbers, (
+            "档案已调出数据范围：合同行应隐藏——只判「不在受限部门」会把它留下，点开详情却 403"
+        )
         assert moved_out in numbers, "档案已调出受限部门：合同行应可见（详情也放行）"
-        # 与单人详情同口径：列表隐藏的那个点开 403，可见的那个 200
+
+        # 与单人详情同口径（review 2nd-2：真正请求详情接口，不是重复查列表）：
+        # 列表隐藏的两个点开 403，可见的那个 200
         contracts = {r["employee_number"]: r for r in res.json()["data"]}
-        assert moved_out in contracts
+        detail_visible = await client.get(
+            f"{_HR}/labor-contracts/{contracts[moved_out]['id']}"
+        )
+        assert detail_visible.status_code == 200, detail_visible.text
+        for number in (moved_in, moved_away):
+            contract_id = await db_session.scalar(
+                select(LaborContract.id).where(LaborContract.employee_number == number)
+            )
+            detail_hidden = await client.get(f"{_HR}/labor-contracts/{contract_id}")
+            assert detail_hidden.status_code == 403, (
+                f"{number} 的详情应 403（档案部门不在不受限的范围部门里）"
+            )
 
 
 @pytest.mark.asyncio
