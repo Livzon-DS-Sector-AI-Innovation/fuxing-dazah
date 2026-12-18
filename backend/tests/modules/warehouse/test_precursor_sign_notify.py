@@ -42,6 +42,16 @@ def _signed(*names: str, signed: bool = False) -> Signoff:
     return Signoff(tuple(names), tuple(f"ou_{name}" for name in names), signed)
 
 
+def _on_row(record_id: str, *names: str) -> Signoff:
+    """一处落在飞书平衡表某一行上的签名：人员列选了 names，记下这一行的 record_id。"""
+    return Signoff(
+        tuple(names),
+        tuple(f"ou_{name}" for name in names),
+        False,
+        (record_id,) * len(names),
+    )
+
+
 def _group(
     month: str,
     lines: dict[str, tuple[str | None, Signoff, Signoff]] | None = None,
@@ -287,6 +297,51 @@ class TestPlan:
         (recipient,) = plan.recipients
         assert recipient.items[0].label == "丙酮（*G35260503738660）·提炼工程四部"
 
+    def test_each_place_carries_the_row_to_sign(self) -> None:
+        """每一处待签带上这个人要签的那一行的 record_id：仓管员一处一行，使用人 / 领料人逐行。"""
+        report = _report(
+            _group(
+                "2026-12",
+                {
+                    "提炼工程四部": ("0.64", _on_row("recA", "王五"), _on_row("recA", "赵六")),
+                    "提炼工程二部": ("1.2", _on_row("recB", "王五"), Signoff()),
+                },
+                has_inbound=True,
+                keeper=_on_row("recHead", "张三"),
+            )
+        )
+        plan = sign_notify.plan_sign_reminders(report, TODAY)
+        assert plan is not None
+        assert plan.recipients == (
+            SignRecipient("ou_张三", "张三", (SignItem("keeper", BATCH, "recHead"),)),
+            SignRecipient(
+                "ou_王五",
+                "王五",
+                (
+                    SignItem("user", f"{BATCH}·提炼工程四部", "recA"),
+                    SignItem("user", f"{BATCH}·提炼工程二部", "recB"),
+                ),
+            ),
+            SignRecipient(
+                "ou_赵六", "赵六", (SignItem("picker", f"{BATCH}·提炼工程四部", "recA"),)
+            ),
+        )
+        assert plan.unsigned == 4
+
+    def test_two_rows_with_the_same_label_are_two_places(self) -> None:
+        """两行要签的内容看着一样（同品名同批号、不同备案证号）：是两行就列两处，各直达各的行。"""
+        first = _group("2026-12", {"提炼工程四部": ("0.64", _on_row("recA", "王五"), Signoff())})
+        second = replace(
+            first,
+            cert="G35260503738661",
+            lines=(replace(first.lines[0], user_sign=_on_row("recB", "王五")),),
+        )
+        plan = sign_notify.plan_sign_reminders(_report(first, second), TODAY)
+        assert plan is not None
+        (recipient,) = plan.recipients
+        assert [item.record_id for item in recipient.items] == ["recA", "recB"]
+        assert plan.unsigned == 2
+
 
 class TestCard:
     """提醒卡片：让收件人一眼看出要签哪里、点哪里去签。"""
@@ -341,6 +396,74 @@ class TestCard:
         assert len(self._markdowns(card)) == 2
         assert "打开月度平衡表" not in str(card)
 
+    def test_each_place_links_straight_to_its_row(self) -> None:
+        """卡片上每一处都是直达要签那一行的链接（表链接带 record 参数），开头点明可以点。"""
+        recipient = SignRecipient(
+            "ou_w",
+            "王五",
+            (
+                SignItem("user", f"{BATCH}·提炼工程四部", "recAbc123"),
+                SignItem("picker", f"{BATCH}·提炼工程二部", "recX9"),
+            ),
+        )
+        card = sign_notify.build_sign_reminder_card(recipient, "2026-12", TABLE_URL)
+        intro, places, link = self._markdowns(card)
+        assert intro == (
+            "王五 你好，2026-12 易制毒月度平衡表已生成，点下面每一处可直接打开要签的那一行，"
+            "请在飞书多维表里完成在线签字："
+        )
+        assert places == (
+            f"**使用人签名**\n• [{BATCH}·提炼工程四部]({TABLE_URL}&record=recAbc123)\n\n"
+            f"**领料人签名**\n• [{BATCH}·提炼工程二部]({TABLE_URL}&record=recX9)"
+        )
+        assert link == f"[📋 打开月度平衡表去签字]({TABLE_URL})"
+
+    def test_place_without_a_row_is_listed_as_plain_text(self) -> None:
+        """拿不到行 id 的那一处只列文字、不出坏链接；同一张卡片里能定位的照常是链接。"""
+        recipient = SignRecipient(
+            "ou_w",
+            "王五",
+            (
+                SignItem("user", f"{BATCH}·提炼工程四部", "recA"),
+                SignItem("picker", f"{BATCH}·提炼工程二部"),
+            ),
+        )
+        places = self._markdowns(
+            sign_notify.build_sign_reminder_card(recipient, "2026-12", TABLE_URL)
+        )[1]
+        assert places == (
+            f"**使用人签名**\n• [{BATCH}·提炼工程四部]({TABLE_URL}&record=recA)\n\n"
+            f"**领料人签名**\n• {BATCH}·提炼工程二部"
+        )
+
+    def test_no_table_link_means_no_row_links_either(self) -> None:
+        """表链接拿不到时，有行 id 也不出链接（行链接是在表链接上拼出来的），也不提示可以点。"""
+        recipient = SignRecipient("ou_w", "王五", (SignItem("user", BATCH, "recA"),))
+        intro, places = self._markdowns(
+            sign_notify.build_sign_reminder_card(recipient, "2026-12", "")
+        )
+        assert intro.endswith("已生成，请在飞书多维表里完成在线签字：")
+        assert places == f"**使用人签名**\n• {BATCH}"
+
+    def test_record_id_that_cannot_go_into_a_link_is_ignored(self) -> None:
+        """行 id 的形态不像飞书记录 id（带空格、括号等）时只列文字：宁可不能直达，也不出坏链接。"""
+        recipient = SignRecipient("ou_w", "王五", (SignItem("user", BATCH, "rec A)x"),))
+        places = self._markdowns(
+            sign_notify.build_sign_reminder_card(recipient, "2026-12", TABLE_URL)
+        )[1]
+        assert places == f"**使用人签名**\n• {BATCH}"
+
+    def test_brackets_in_a_label_do_not_break_the_link(self) -> None:
+        """批次名里带方括号（会拆坏链接语法）：换成全角后链接仍然指向那一行。"""
+        label = "丙酮[工业级]（批号 H26112004）·提炼工程四部"
+        recipient = SignRecipient("ou_w", "王五", (SignItem("user", label, "recA"),))
+        places = self._markdowns(
+            sign_notify.build_sign_reminder_card(recipient, "2026-12", TABLE_URL)
+        )[1]
+        assert places == (
+            f"**使用人签名**\n• [丙酮［工业级］（批号 H26112004）·提炼工程四部]({TABLE_URL}&record=recA)"
+        )
+
 
 class TestDeliver:
     """发提醒：一人一张私聊卡片，受通知总闸管，发完留审计。"""
@@ -374,6 +497,22 @@ class TestDeliver:
             unsigned=3,
             dry_run=False,
         )
+
+    async def test_sent_card_links_straight_to_the_row_to_sign(
+        self, sender: _FakeSender, audit: list[dict[str, Any]]
+    ) -> None:
+        """发出去的卡片里，这一处是指向要签那一行的直达链接，不只是整张表的入口。"""
+        plan = SignReminderPlan(
+            month="2026-12",
+            recipients=(
+                SignRecipient("ou_zhang", "张三", (SignItem("keeper", BATCH, "recHead"),)),
+            ),
+            unreachable=(),
+            unsigned=1,
+        )
+        await sign_notify.deliver_sign_reminders(plan, table_url=TABLE_URL)
+        ((_, card),) = sender.calls
+        assert f"[{BATCH}]({TABLE_URL}&record=recHead)" in str(card)
 
     async def test_one_person_failing_does_not_stop_the_others(
         self, sender: _FakeSender, audit: list[dict[str, Any]]

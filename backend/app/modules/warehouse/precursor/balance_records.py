@@ -11,7 +11,8 @@
 - 数量、日期取表里的展示列（公式已按 3 位小数取整），「/」表示无值；
 - 签名取签名字段右边那列「人员」（仓管员人员 / 使用人人员 / 领料人人员）里的姓名。签名只在
   页面上展示，导出件的签名列仍留空供手签；表里的「…签字时间」列（修改时间类型）平台不读。
-  另记下人员列里的 open_id 和签字列里有没有签名图片，供生成当月平衡表后提醒签字用。
+  另记下人员列里的 open_id、签字列里有没有签名图片、这一行的 record_id，供生成当月平衡表后
+  提醒签字用（卡片上每一处直达要签的那一行）。
 """
 
 from __future__ import annotations
@@ -117,6 +118,7 @@ def _date_range(value: Any) -> tuple[str | None, str | None]:
 class _Row:
     """飞书平衡表的一行（取好要用的列）。"""
 
+    record_id: str  # 飞书记录 id：提醒卡片的直达链接指向这一行
     month: str
     seq: str
     line_seq: str
@@ -157,30 +159,40 @@ def _has_signature(value: Any) -> bool:
     return bool(text_of(value))
 
 
-def _signoff(fields: dict[str, Any], role: str) -> Signoff:
+def _signoff(fields: dict[str, Any], role: str, record_id: str) -> Signoff:
     """一处签名：签名字段右边那列「人员」选的人。
 
     ``role`` 为 keeper / user / picker；签字列里已经有签名图片的记在 ``has_signature``。
+    ``record_id`` 是这一行在飞书表里的记录 id，跟着每个人记进 ``record_ids``。
     """
     persons = persons_of(fields.get(BALANCE_FIELDS[f"{role}_signers"]))
     return Signoff(
         names=tuple(person.name for person in persons),
         open_ids=tuple(person.open_id for person in persons),
         has_signature=_has_signature(fields.get(BALANCE_FIELDS[f"{role}_signature"])),
+        record_ids=(record_id,) * len(persons),
     )
 
 
 def _merge_signoffs(signoffs: Iterable[Signoff]) -> Signoff:
     """多处签名合成一处：同一个人（按 open_id 认，没有 id 按姓名）按先后只留一次；
-    任何一处已经签了名图片就算签过。"""
+    任何一处已经签了名图片就算签过。
+
+    每个人记下第一次出现的那一行：先出现的行排在前面，所以调用方要把仓管员该签的
+    首行放到最前，这个人的直达链接才指向那一行。
+    """
     items = tuple(signoffs)
-    persons: dict[str, tuple[str, str]] = {}  # open_id（或姓名）→ (open_id, 姓名)
+    # open_id（或姓名）→ (open_id, 姓名, record_id)
+    persons: dict[str, tuple[str, str, str]] = {}
     for signoff in items:
-        for open_id, name in zip(signoff.open_ids, signoff.names, strict=True):
-            persons.setdefault(open_id or name, (open_id, name))
+        for open_id, name, record_id in zip(
+            signoff.open_ids, signoff.names, signoff.record_ids, strict=True
+        ):
+            persons.setdefault(open_id or name, (open_id, name, record_id))
     return Signoff(
-        names=tuple(name for _, name in persons.values()),
-        open_ids=tuple(open_id for open_id, _ in persons.values()),
+        names=tuple(name for _, name, _ in persons.values()),
+        open_ids=tuple(open_id for open_id, _, _ in persons.values()),
+        record_ids=tuple(record_id for _, _, record_id in persons.values()),
         has_signature=any(signoff.has_signature for signoff in items),
     )
 
@@ -188,6 +200,7 @@ def _merge_signoffs(signoffs: Iterable[Signoff]) -> Signoff:
 def _row(item: dict[str, Any]) -> _Row | None:
     """飞书记录 → :class:`_Row`；缺「月份」或「批次」的行归不进任何批次组，丢弃。"""
     fields = item.get("fields") or {}
+    record_id = text_of(item.get("record_id"))
 
     def text(name: str) -> str:
         return text_of(fields.get(BALANCE_FIELDS[name]))
@@ -203,6 +216,7 @@ def _row(item: dict[str, Any]) -> _Row | None:
     date_from, date_to = _date_range(fields.get(BALANCE_FIELDS["out_date"]))
     inbound_date = text("inbound_date")
     return _Row(
+        record_id=record_id,
         month=month,
         seq=text("seq"),
         line_seq=text("line_seq"),
@@ -228,9 +242,9 @@ def _row(item: dict[str, Any]) -> _Row | None:
         date_to=date_to,
         balance=balance,
         balance_text=balance_text or "0",
-        keeper=_signoff(fields, "keeper"),
-        user=_signoff(fields, "user"),
-        picker=_signoff(fields, "picker"),
+        keeper=_signoff(fields, "keeper", record_id),
+        user=_signoff(fields, "user", record_id),
+        picker=_signoff(fields, "picker", record_id),
     )
 
 
@@ -271,8 +285,11 @@ def _group(month: str, members: list[_Row]) -> BalanceGroup:
         closing=lines[-1].balance,
         negative=(head.opening is not None and head.opening < 0)
         or any(row.balance is not None and row.balance < 0 for row in members),
-        # 仓管员签名是整批入库签一次：组内各行选的仓管员合并
-        keeper_sign=_merge_signoffs(row.keeper for row in members),
+        # 仓管员签名是整批入库签一次：组内各行选的仓管员合并。首行排在最前——仓管员在
+        # 首行也被选了时，TA 的直达链接指向首行（带入库信息的那行）
+        keeper_sign=_merge_signoffs(
+            [head.keeper, *(row.keeper for row in members if row is not head)]
+        ),
     )
 
 

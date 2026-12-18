@@ -389,3 +389,42 @@ class TestSignatures:
         rows[1]["fields"]["入库仓管员签名"] = [{"name": "签字_x.png", "type": "image/png"}]
         group = read_balance(rows, *NOVEMBER, MATERIALS).groups[0]
         assert group.keeper_sign == Signoff(("张三",), ("ou_张三",), True)
+
+    def test_each_signature_remembers_the_row_to_sign(self) -> None:
+        """使用人、领料员签名逐行：每处签名记下自己所在行的 record_id，提醒卡片据此直达那一行。"""
+        rows = _hcl_bought_and_used_rows()
+        # rows[0] 是提炼工程二部，rows[1] 是提炼工程五部（组内排前）
+        rows[0]["fields"].update(使用人人员=_person("王五"), 领料人人员=_person("赵六"))
+        rows[1]["fields"].update(使用人人员=_person("钱七"))
+        (group,) = read_balance(rows, *NOVEMBER, MATERIALS).groups
+        by_dept = {line.dept: line for line in group.lines}
+        assert by_dept["提炼工程二部"].user_sign.record_ids == (rows[0]["record_id"],)
+        assert by_dept["提炼工程二部"].picker_sign.record_ids == (rows[0]["record_id"],)
+        assert by_dept["提炼工程五部"].user_sign.record_ids == (rows[1]["record_id"],)
+
+    def test_keeper_is_pointed_at_the_head_row_of_the_batch(self) -> None:
+        """仓管员整批签一次，可能被选在组内好几行：记的是首行（带入库信息、仓管员该签的那行），
+        哪怕另一行按「组内序」排在前面。"""
+        rows = _hcl_bought_and_used_rows()
+        for row in rows:
+            row["fields"]["仓管员人员"] = _person("张三")
+        head = next(row for row in rows if row["fields"]["首行"] == 1)
+        group = read_balance(rows, *NOVEMBER, MATERIALS).groups[0]
+        assert group.keeper_sign.record_ids == (head["record_id"],)
+
+    def test_each_keeper_keeps_the_row_they_were_chosen_on(self) -> None:
+        """两位仓管员选在不同行：各记各的行；首行没选到的那位指向自己被选中的那一行。"""
+        rows = _hcl_bought_and_used_rows()
+        rows[0]["fields"]["仓管员人员"] = _person("张三")
+        rows[1]["fields"]["仓管员人员"] = _person("李四")
+        group = read_balance(rows, *NOVEMBER, MATERIALS).groups[0]
+        assert group.keeper_sign.names == ("张三", "李四")
+        assert group.keeper_sign.record_ids == (rows[0]["record_id"], rows[1]["record_id"])
+
+    def test_row_without_a_record_id_leaves_the_target_blank(self) -> None:
+        """飞书没返回 record_id 的行照常读入：签名处记的行是空串（卡片上这一处只列文字，不出坏链接）。"""
+        row = _row(本月入库=1, 仓管员人员=_person("张三"), 使用人人员=_person("王五"))
+        del row["record_id"]
+        group = read_balance([row], *NOVEMBER, MATERIALS).groups[0]
+        assert group.keeper_sign.record_ids == ("",)
+        assert group.lines[0].user_sign.record_ids == ("",)

@@ -9,11 +9,15 @@
 - 哪些不提醒：签字列里已经有签名图片的、人员列没选人的；
 - 发不到的：人员列是手填文本或取不到 open_id 的，记进 ``unreachable`` 回给页面提示；
 - 发送走 ``notification.send_card_to_user``，受仓储通知总闸控制（演练模式只落日志）。
+
+卡片上每一处待签都是直达链接（表链接带 ``record`` 参数）：点一下就打开平衡表里要签的
+那一行，不用在整张表里找自己要签的行。
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -40,14 +44,21 @@ ROLE_LABELS: tuple[tuple[str, str], ...] = (
 )
 # 一张卡片里最多列这么多处，超出的只报个数（卡片内容有长度上限）
 CARD_ITEM_LIMIT = 20
+# 能拼进链接的记录 id（飞书的 record_id 形如 rec 开头的字母数字串）；对不上的只列文字
+_RECORD_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 @dataclass(frozen=True)
 class SignItem:
-    """一处待签字：哪一处签名（keeper / user / picker）+ 平衡表上的哪一行。"""
+    """一处待签字：哪一处签名（keeper / user / picker）+ 平衡表上的哪一行。
+
+    ``record_id`` 是那一行在飞书平衡表里的记录 id，卡片上这一处据此渲染成直达链接；
+    拿不到时（读表没返回、或报表数据是前端交回来的）为空串，这一处只列文字。
+    """
 
     role: str
     label: str
+    record_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -106,8 +117,10 @@ def plan_sign_reminders(
     def add(signoff: Signoff, role: str, label: str) -> None:
         if signoff.has_signature:
             return
-        item = SignItem(role=role, label=label)
-        for open_id, name in zip(signoff.open_ids, signoff.names, strict=True):
+        for open_id, name, record_id in zip(
+            signoff.open_ids, signoff.names, signoff.record_ids, strict=True
+        ):
+            item = SignItem(role=role, label=label, record_id=record_id)
             items = places.setdefault((open_id, name), [])
             if item not in items:
                 items.append(item)
@@ -140,29 +153,50 @@ def plan_sign_reminders(
     )
 
 
+def record_url(table_url: str, record_id: str) -> str:
+    """平衡表里某一行的直达链接（表链接带 ``record`` 参数）；没表链接或记录 id 拼不进
+    链接时为空串。"""
+    if not table_url or not _RECORD_ID.fullmatch(record_id):
+        return ""
+    return f"{table_url}&record={record_id}"
+
+
+def _place_line(label: str, record_id: str, table_url: str) -> str:
+    """卡片上的一处待签：能定位时是指向那一行的链接，否则只是文字。"""
+    url = record_url(table_url, record_id)
+    if not url:
+        return f"• {label}"
+    # 方括号是 markdown 链接语法的边界：标签里出现的换成全角，免把链接拆坏
+    text = label.replace("[", "［").replace("]", "］")
+    return f"• [{text}]({url})"
+
+
 def build_sign_reminder_card(
     recipient: SignRecipient, month: str, table_url: str
 ) -> dict[str, Any]:
-    """提醒卡片：这个人在 ``month`` 的平衡表上要签哪些地方 + 去签字的表链接。"""
+    """提醒卡片：这个人在 ``month`` 的平衡表上要签哪些地方，每一处直达要签的那一行；
+    定位不到的只列文字，末尾另有整张表的链接兜底。"""
     from app.modules.warehouse.agent.cards import build_card
 
     shown = recipient.items[:CARD_ITEM_LIMIT]
     sections: list[str] = []
     for role, title in ROLE_LABELS:
-        lines = [f"• {item.label}" for item in shown if item.role == role]
+        lines = [
+            _place_line(item.label, item.record_id, table_url)
+            for item in shown
+            if item.role == role
+        ]
         if lines:
             sections.append(f"**{title}**\n" + "\n".join(lines))
     hidden = len(recipient.items) - len(shown)
     if hidden > 0:
         sections.append(f"……另有 {hidden} 处，请到表里查看")
+    intro = f"{recipient.name} 你好，{month} 易制毒月度平衡表已生成，"
+    if any(record_url(table_url, item.record_id) for item in shown):
+        intro += "点下面每一处可直接打开要签的那一行，"
+    intro += "请在飞书多维表里完成在线签字："
     elements: list[dict[str, Any]] = [
-        {
-            "tag": "markdown",
-            "content": (
-                f"{recipient.name} 你好，{month} 易制毒月度平衡表已生成，"
-                "请在飞书多维表里完成在线签字："
-            ),
-        },
+        {"tag": "markdown", "content": intro},
         {"tag": "hr"},
         {"tag": "markdown", "content": "\n\n".join(sections)},
     ]

@@ -156,6 +156,15 @@ class TestGenerateReport:
             for group in report.balance_groups
         ] == [("*G35260503738660", "2026-11", "8", "7.36")]
 
+    async def test_movements_come_along_with_the_report(self, wired: dict[str, str]) -> None:
+        """生成时读到的入库 / 出库流水原样带出来（全部历史），供平衡表出现负数时回查原因。"""
+        report, inbound, outbound = await service.generate_report_with_records(
+            date(2026, 11, 21), date(2026, 11, 30)
+        )
+        assert report.inbound_rows == ()  # 报表只留时间段内的流水
+        assert [record.record_id for record in inbound] == ["in1"]  # 流水是读到的全部
+        assert outbound == ()
+
     async def test_partial_month_reads_the_whole_month_balance(
         self, wired: dict[str, str]
     ) -> None:
