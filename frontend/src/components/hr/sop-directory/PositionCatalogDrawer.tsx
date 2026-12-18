@@ -5,7 +5,7 @@
 // （「重新从板块带出」重新取并集）。清单不参与新员工入职培训取数——那里仍按板块并集。
 // 没有编辑权限的人只读，照样能导出。
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   App,
   AutoComplete,
@@ -139,6 +139,10 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
   // 「从 SOP 目录添加」弹窗每打开一次换一个 key：搜索条件和勾选从头上
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerKey, setPickerKey] = useState(0)
+  // 响应守卫用（review 2nd-5）：保存的序号与当前岗位，异步响应回来只认最新的
+  const saveSeqRef = useRef(0)
+  const targetRef = useRef(target)
+  targetRef.current = target
 
   const queryKey = JSON.stringify([target?.id, refreshTick])
   const loading = open && loadedKey !== queryKey
@@ -307,9 +311,15 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
       message.error(`第 ${blankIndex + 1} 行的文件名称不能为空`)
       return
     }
+    // 本次保存的序号 + 保存时锁定的岗位（review 2nd-5）：响应回来时只认「屏上还是这个岗位、
+    // 且这期间没有再保存过」的响应——handleSave 里的 target 是发起那次渲染的闭包，保存 A
+    // 期间切到 B 时它恒等于 A，靠它比对是死代码，A 的响应照样覆盖 B 的屏
+    const seq = saveSeqRef.current + 1
+    saveSeqRef.current = seq
+    const savedPositionId = target.id
     setSaving(true)
     try {
-      const res = await saveSopPositionCatalog(target.id, {
+      const res = await saveSopPositionCatalog(savedPositionId, {
         training_category: category.trim() || null,
         items: rows.map((row, index) => ({
           id: row.id,
@@ -320,9 +330,12 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
           source: row.source,
           sort_order: index,
         })),
-        // 乐观版本（review 9）：打开时的版本原样带回，别人先保存过就是 409，不能直接重试覆盖
-        base_updated_at: shown?.updated_at ?? 'draft',
+        // 乐观版本（review 2nd-1）：打开时的版本原样带回（草稿传 'draft'），别人先保存过就是
+        // 409，不能直接重试覆盖。保存只在清单加载出来后可点，shown 为 null 走不到这里
+        base_version: shown && shown.is_saved ? shown.version : 'draft',
       })
+      // 过期响应（保存期间换了岗位、又发起了新的保存）：丢弃，不覆盖屏上的内容
+      if (seq !== saveSeqRef.current || targetRef.current?.id !== savedPositionId) return
       if (!res.ok) {
         // 409（他处已保存）：给「重新加载」入口，不能拿旧快照直接重试覆盖
         if (res.error.includes('重新加载')) {
@@ -338,8 +351,6 @@ export default function PositionCatalogDrawer({ target, open, canManage, onClose
         message.error(res.error)
         return
       }
-      // 保存期间岗位被切换（保存 A 的响应回来时屏上已是 B）时不把 A 的内容写到 B 的屏上
-      if (res.data.position.id !== target.id) return
       setCatalog(res.data)
       setRows(toRows(res.data.items))
       setCategory(res.data.training_category ?? '')

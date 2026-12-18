@@ -673,6 +673,7 @@ export default function SopEntryClient() {
               <SopEntryAssessmentSection
                 entry={materialEntry!}
                 assessmentMethod={materialsBase.assessment_method}
+                canManage={canManage}
                 onEntryChange={(updated) => {
                   setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
                 }}

@@ -60,6 +60,8 @@ export default function PositionsTab({
   const [deletingIds, setDeletingIds] = useState<string[]>([])
   // 「从人事岗位导入」按钮的加载态
   const [importing, setImporting] = useState(false)
+  // 后端下发的「从人事岗位导入」能力位：数据范围受限的管理员看不到入口（review 2nd-3）
+  const [canImportOrg, setCanImportOrg] = useState(false)
 
   const [drawerTarget, setDrawerTarget] = useState<PositionTarget | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -85,6 +87,8 @@ export default function PositionsTab({
         const r = await fetchSopPositions({ department, keyword: keyword || undefined })
         if (cancelled) return
         setPositions(r.data || [])
+        // 能力位（review 2nd-3）：「从人事岗位导入」只放全量数据范围，受限管理员页面上不显示
+        setCanImportOrg(r.canImportOrg === true)
         setFailed(false)
       } catch {
         if (!cancelled) setFailed(true)
@@ -159,7 +163,15 @@ export default function PositionsTab({
           message.error(res.error)
           return
         }
-        message.success(res.message || '导入完成')
+        const { created, skipped, overlength } = res.data
+        // 超长跳过是例外情况，单独点出来（名字超过培训名单职位列的 64 字宽度，建出来选不上）
+        if (overlength > 0) {
+          message.warning(
+            `新增 ${created} 个、跳过 ${skipped} 个（其中 ${overlength} 个名字超过 64 字，没有导入）`,
+          )
+        } else {
+          message.success(`新增 ${created} 个、跳过 ${skipped} 个`)
+        }
         onChanged()
       },
     })
@@ -352,11 +364,14 @@ export default function PositionsTab({
           </Button>
           {canManage && (
             <>
-              <Tooltip title="把人事「岗位管理」的存量职位一次性带进岗位目录（只补缺的）">
-                <Button icon={<ImportOutlined />} loading={importing} onClick={handleImportOrg}>
-                  从人事岗位导入
-                </Button>
-              </Tooltip>
+              {/* 数据范围受限的管理员看不到入口（导入的是整张职位表，后端能力位下发，review 2nd-3） */}
+              {canImportOrg && (
+                <Tooltip title="把人事「岗位管理」的存量职位一次性带进岗位目录（只补缺的）">
+                  <Button icon={<ImportOutlined />} loading={importing} onClick={handleImportOrg}>
+                    从人事岗位导入
+                  </Button>
+                </Tooltip>
+              )}
               <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
                 新增岗位
               </Button>

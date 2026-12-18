@@ -4,7 +4,7 @@
 // （review 15：读操作禁止走 Server Action——没有缓存去重、客户端串联派发；写操作仍留在
 // actions/hr/sopDirectory.ts，与全站写口径一致）。文件导入的直传见文件尾 importSopDirectoryDirect。
 
-import { apiFetchPaginated, apiGet } from '@/lib/http-client'
+import { apiFetchPaginated, apiGet, apiGetWithMeta } from '@/lib/http-client'
 import { fetchHrBlob } from './_http'
 import { sortTrainingDepartments } from '@/lib/hr'
 import type { SopClassificationOption, SopPersonnelOption } from '@/types/hr'
@@ -77,8 +77,15 @@ export async function fetchSopSectionDetail(id: string): Promise<{ data: SopSect
 export async function fetchSopPositions(params: {
   department?: string
   keyword?: string
-}): Promise<{ data: SopPosition[] }> {
-  return { data: await apiGet<SopPosition[]>(`${API_BASE}/hr/sop-catalog/directory${qs(params)}`) }
+}): Promise<{ data: SopPosition[]; canImportOrg?: boolean }> {
+  // meta 里带着「从人事岗位导入」的能力位（数据范围受限的管理员页面上不显示入口）
+  const res = await apiGetWithMeta<SopPosition[]>(
+    `${API_BASE}/hr/sop-catalog/directory${qs(params)}`,
+  )
+  return {
+    data: res.data ?? [],
+    canImportOrg: res.meta?.can_import_org === true,
+  }
 }
 
 export async function fetchSopPositionDetail(id: string): Promise<{ data: SopPositionDetail }> {

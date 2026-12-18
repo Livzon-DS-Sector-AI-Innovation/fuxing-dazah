@@ -21,10 +21,12 @@ interface SopEntryAssessmentSectionProps {
   onEntryChange: (entry: SopTrainingEntry) => void
   /** 考核方式：决定题目区显示（问答要赋分；笔试只用题面） */
   assessmentMethod: string
+  /** 能否管理题目（培训管理权限，review 2nd-9）：只读的人看得到题、点不了选题 */
+  canManage: boolean
 }
 
 export default function SopEntryAssessmentSection({
-  entry, onEntryChange, assessmentMethod,
+  entry, onEntryChange, assessmentMethod, canManage,
 }: SopEntryAssessmentSectionProps) {
   const { message } = App.useApp()
   const [saving, setSaving] = useState(false)
@@ -68,27 +70,32 @@ export default function SopEntryAssessmentSection({
         ) : (
           <Tag color="blue">{own.length} 题 · 满分 {score} 分</Tag>
         )}
-        <Button
-          size="small"
-          icon={<FormOutlined />}
-          loading={saving}
-          onClick={openPicker}
-        >
-          {own === null ? '选题赋分' : '调整题目与分值'}
-        </Button>
-        {own !== null && (
-          <Button
-            size="small"
-            type="text"
-            loading={saving}
-            onClick={() => {
-              save(null, '已恢复按编号自动带出').catch((err: unknown) => {
-                message.error(err instanceof Error && err.message ? err.message : '恢复失败，请重试')
-              })
-            }}
-          >
-            恢复自动带出
-          </Button>
+        {/* 题目操作按钮按 manage 权限收口（review 2nd-9）：只读的人看得到题、点不了 */}
+        {canManage && (
+          <>
+            <Button
+              size="small"
+              icon={<FormOutlined />}
+              loading={saving}
+              onClick={openPicker}
+            >
+              {own === null ? '选题赋分' : '调整题目与分值'}
+            </Button>
+            {own !== null && (
+              <Button
+                size="small"
+                type="text"
+                loading={saving}
+                onClick={() => {
+                  save(null, '已恢复按编号自动带出').catch((err: unknown) => {
+                    message.error(err instanceof Error && err.message ? err.message : '恢复失败，请重试')
+                  })
+                }}
+              >
+                恢复自动带出
+              </Button>
+            )}
+          </>
         )}
       </div>
 

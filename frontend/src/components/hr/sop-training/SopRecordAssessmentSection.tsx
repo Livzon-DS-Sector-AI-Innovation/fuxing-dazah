@@ -121,12 +121,25 @@ export default function SopRecordAssessmentSection({
           {custom && (effective ?? []).length > 0 ? (
             <>
               <Tag color="blue">{(effective ?? []).length} 题 · 满分 {score} 分</Tag>
-              <Button size="small" icon={<FormOutlined />} loading={savingQuestions} onClick={() => { setPickerSeq((n) => n + 1); setPickerOpen(true) }}>
-                更换题目
-              </Button>
-              <Button size="small" loading={savingQuestions} onClick={() => { void saveQuestions(null, '已恢复按文件编号从题库自动带题') }}>
-                恢复自动带题
-              </Button>
+              {canManage && (
+                <>
+                  <Button size="small" icon={<FormOutlined />} loading={savingQuestions} onClick={() => { setPickerSeq((n) => n + 1); setPickerOpen(true) }}>
+                    更换题目
+                  </Button>
+                  <Button
+                    size="small"
+                    loading={savingQuestions}
+                    onClick={() => {
+                      saveQuestions(null, '已恢复按文件编号从题库自动带题').catch((err: unknown) => {
+                        // 恢复也是保存（review 2nd-6）：失败要提示，不能 unhandled rejection
+                        message.error(err instanceof Error && err.message ? err.message : '恢复失败，请重试')
+                      })
+                    }}
+                  >
+                    恢复自动带题
+                  </Button>
+                </>
+              )}
             </>
           ) : (
             <>
@@ -135,9 +148,11 @@ export default function SopRecordAssessmentSection({
               ) : (
                 <Text type="secondary">题库里还没有这批文件的题目</Text>
               )}
-              <Button size="small" icon={<FormOutlined />} loading={savingQuestions} onClick={() => { setPickerSeq((n) => n + 1); setPickerOpen(true) }}>
-                设置题目
-              </Button>
+              {canManage && (
+                <Button size="small" icon={<FormOutlined />} loading={savingQuestions} onClick={() => { setPickerSeq((n) => n + 1); setPickerOpen(true) }}>
+                  设置题目
+                </Button>
+              )}
             </>
           )}
           <Text type="secondary" className="text-xs">

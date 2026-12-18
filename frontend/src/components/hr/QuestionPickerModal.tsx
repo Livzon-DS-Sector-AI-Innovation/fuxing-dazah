@@ -33,6 +33,7 @@ import {
   parseQuestionFile,
 } from '@/lib/api/hr'
 import { fetchQuestionBank, syncQaToBank } from '@/actions/hr'
+import { useHasPermission } from '@/hooks/hr'
 import { ASSESSMENT_QUESTION_TYPE_LABELS } from '@/types/hr'
 import type {
   AssessmentQuestion,
@@ -142,6 +143,10 @@ export default function QuestionPickerModal({
   initialBankFileNo, sopRecordId, onConfirm, onClose,
 }: QuestionPickerModalProps) {
   const { message } = App.useApp()
+  // 来源页签按权限收口（review 2nd-9）：检索题库要 hr:training:questionbank，
+  // AI 生成 / 上传解析 / 存入题库要 hr:training:exam——没权限的页签不显示（点了也是 403）
+  const canReadBank = useHasPermission('hr:training:questionbank')
+  const canExam = useHasPermission('hr:training:exam')
 
   // 二级转训的受限定模式：勾选池里的题就是选题，没有其他来源
   const scoped = scopedPool !== undefined
@@ -178,11 +183,14 @@ export default function QuestionPickerModal({
     return scores.every((s) => s === scores[0]) ? scores[0] : undefined
   })
   const [checkedKeys, setCheckedKeys] = useState<Key[]>([])
-  const [saveToBank, setSaveToBank] = useState(true)
+  // 无 exam 权限（存题库走 POST /exam/sync-qa-to-bank）默认不存，复选框也不显示（review 2nd-9）
+  const [saveToBank, setSaveToBank] = useState(canExam)
   const [saving, setSaving] = useState(false)
 
-  // 来源切换
-  const [source, setSource] = useState<Source>('bank')
+  // 来源切换：默认停在第一个有权限的来源（受限角色看不到没权限的页签）
+  const [source, setSource] = useState<Source>(
+    canReadBank ? 'bank' : canExam ? 'upload' : 'bank',
+  )
 
   // 关联题库：上传题库时主题选了这条计划（或主题与这场培训一致）的题，打开即取；有就默认停在这个来源
   const [linked, setLinked] = useState<LinkedQuestionBank | null>(null)
@@ -190,12 +198,20 @@ export default function QuestionPickerModal({
   const hasLinked = (linked?.total ?? 0) > 0
   // 用户自己切过来源后，关联题库晚到不再抢着切回来
   const sourceTouchedRef = useRef(false)
+  // 没权限的来源不进页签（review 2nd-9）：题库检索要 questionbank，上传/AI 要 exam。
+  // 三个都没有时页签整条不出（弹窗里只剩已选题目与手工录入——这些不走后端）
   const sourceOptions = useMemo(
-    () => (hasLinked ? [{ label: '关联题库', value: 'linked' as const }, ...SOURCE_OPTIONS] : SOURCE_OPTIONS),
-    [hasLinked],
+    () => (hasLinked ? [{ label: '关联题库', value: 'linked' as const }, ...SOURCE_OPTIONS] : SOURCE_OPTIONS)
+      .filter((option) => (
+        option.value === 'linked' || option.value === 'bank' ? canReadBank : canExam
+      )),
+    [hasLinked, canReadBank, canExam],
   )
-  // 当前展示的来源：「关联题库」没取到时退回「从题库选择」
-  const activeSource: Source = source === 'linked' && !hasLinked ? 'bank' : source
+  // 当前展示的来源：「关联题库」没取到时退回「从题库选择」；没权限的来源落到第一个可用的
+  const requestedSource: Source = source === 'linked' && !hasLinked ? 'bank' : source
+  const activeSource: Source = sourceOptions.some((option) => option.value === requestedSource)
+    ? requestedSource
+    : (sourceOptions[0]?.value as Source)
 
   // 题库
   const [bankItems, setBankItems] = useState<QuestionBankItem[]>([])
@@ -243,8 +259,9 @@ export default function QuestionPickerModal({
     }
   }
 
-  // 打开即按培训主题检索题库（默认来源是「从题库选择」）
+  // 打开即按培训主题检索题库（默认来源是「从题库选择」）；没检索权限的（questionbank）不发请求
   useEffect(() => {
+    if (!canReadBank) return
     let cancelled = false
     fetchQuestionBank({
       file_no: initialBankFileNo || undefined,
@@ -266,9 +283,9 @@ export default function QuestionPickerModal({
   }, [])
 
   // 打开即取和这场培训关联的题库（关联到这条计划明细，或主题与这场培训一致）。
-  // 受限定模式（二级转训）不取：题目池里后端已经并进这些题。
+  // 受限定模式（二级转训）不取：题目池里后端已经并进这些题；没题库检索权限的（questionbank）也不取
   useEffect(() => {
-    if (scoped || (!planItemId && !subject.trim())) return
+    if (scoped || !canReadBank || (!planItemId && !subject.trim())) return
     let cancelled = false
     fetchLinkedQuestionBank({ planItemId, subject, sopRecordId })
       .then((data) => {
@@ -569,7 +586,6 @@ export default function QuestionPickerModal({
     { title: 'SOP号 / 文件编号', dataIndex: 'file_no', width: 150, ellipsis: true, render: (v: string | null) => v || '—' },
     { title: '考题', dataIndex: 'question', ellipsis: true },
     { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
-    { title: '分', dataIndex: 'score', width: 50, align: 'center' },
     {
       title: '来源', dataIndex: 'source', width: 80,
       render: (v: string) => <Tag color={v === 'AI生成' ? 'purple' : 'blue'}>{v || '—'}</Tag>,
@@ -589,7 +605,6 @@ export default function QuestionPickerModal({
     },
     { title: '考题', dataIndex: 'question', ellipsis: true },
     { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
-    { title: '分', dataIndex: 'score', width: 50, align: 'center' },
     {
       // 宽一点：放得下「docx_import」
       title: '来源', dataIndex: 'source', width: 104,
@@ -745,7 +760,9 @@ export default function QuestionPickerModal({
           />
         )}
 
-        <Segmented options={sourceOptions} value={activeSource} onChange={(v) => switchSource(v as Source)} />
+        {sourceOptions.length > 0 && (
+          <Segmented options={sourceOptions} value={activeSource} onChange={(v) => switchSource(v as Source)} />
+        )}
         {/* 这份培训没有关联题库时提一句怎么关联；有就不用提示——已经默认停在「关联题库」 */}
         {linked && !hasLinked && (
           <Text type="secondary" className="text-xs">
@@ -938,7 +955,7 @@ export default function QuestionPickerModal({
           scroll={{ y: 240 }}
           locale={{ emptyText: '还没有选题：从上面选，或点「手工录入」' }}
         />
-        {hasBankable && (
+        {hasBankable && canExam && (
           <Checkbox checked={saveToBank} onChange={(e) => setSaveToBank(e.target.checked)}>
             同时存入题库（带编号的按编号、其余按培训主题归类，下次可以直接从题库选；题库里已有的不重复入库）
           </Checkbox>

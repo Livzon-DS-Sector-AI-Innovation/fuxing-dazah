@@ -114,11 +114,12 @@ export async function deleteSopPosition(id: string): Promise<SopWriteResult<null
   ))
 }
 
-/** 把人事「岗位管理」的存量职位一次性复制进岗位目录，已有的跳过、可重复执行 */
+/** 把人事「岗位管理」的存量职位一次性复制进岗位目录，已有的跳过、可重复执行；
+ *  overlength = 因名字超过名单职位列宽度（64 字）而跳过的条数 */
 export async function importOrgPositions(): Promise<
-  SopWriteResult<{ created: number; skipped: number }>
+  SopWriteResult<{ created: number; skipped: number; overlength: number }>
 > {
-  return writeOp('导入失败', () => fetchHrApi<Envelope<{ created: number; skipped: number }>>(
+  return writeOp('导入失败', () => fetchHrApi<Envelope<{ created: number; skipped: number; overlength: number }>>(
     '/hr/sop-catalog/directory/import-organization',
     { method: 'POST', errorMessage: '导入失败' },
   ))
@@ -142,14 +143,14 @@ export async function setSopPositionSections(
 // ─── 岗位目录清单 ───
 
 /** 整体保存岗位目录清单：培训类别 + 明细（全量替换）。明细的顺序就是传入顺序。
- *  base_updated_at 是打开清单时的版本（updated_at；草稿传 'draft'）：对不上后端 409，
- *  防止两个人同时编辑、后提交的用旧快照覆盖前者。 */
+ *  base_version 是打开清单时的版本（保存过 = version 整数，草稿传 'draft'）：对不上后端 409，
+ *  防止两个人同时编辑、后提交的用旧快照覆盖前者；必填，不传 422。 */
 export async function saveSopPositionCatalog(
   id: string,
   input: {
     training_category: string | null
     items: SopPositionCatalogItem[]
-    base_updated_at?: string | null
+    base_version: number | 'draft'
   },
 ): Promise<SopWriteResult<SopPositionCatalog>> {
   return writeOp('保存失败', () => fetchHrApi<Envelope<SopPositionCatalog>>(
