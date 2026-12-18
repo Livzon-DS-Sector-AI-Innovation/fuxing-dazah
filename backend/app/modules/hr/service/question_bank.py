@@ -21,6 +21,7 @@ from app.modules.hr.models import (
     AnnualTrainingPlan,
     AnnualTrainingPlanItem,
     QuestionBank,
+    SopTrainingRecord,
 )
 from app.modules.hr.schemas.question_bank import AddQuestionItems
 from app.modules.hr.service.annual_training_plans import (
@@ -83,15 +84,40 @@ async def _linked_plan_item(
     return item
 
 
+async def _linked_sop_record(session: AsyncSession, sop_record_id: str | None) -> SopTrainingRecord | None:
+    """取题库要关联的 SOP 培训登记表记录（12-18 题库关联登记记录）。
+
+    没传返回 None；传了但找不到是 400（别静默存成没关联）。
+    """
+    cleaned = (sop_record_id or "").strip()
+    if not cleaned:
+        return None
+    try:
+        record_id = UUID(cleaned)
+    except ValueError:
+        raise HTTPException(400, "关联的登记表记录不存在，请重新选择")
+    record = (await session.execute(
+        select(SopTrainingRecord).where(
+            SopTrainingRecord.id == record_id,
+            SopTrainingRecord.is_deleted == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+    if not record:
+        raise HTTPException(400, "关联的登记表记录不存在，请重新选择")
+    return record
+
+
 async def add_question_bank_items(
     session: AsyncSession, payload: AddQuestionItems, hr_scope: HrAccessContext,
 ) -> int:
     """手动添加题目到题库。返回插入的题数。
 
     关联了计划明细的，主题以它的培训内容为准（这一批题共用）；没关联的用各题自带的主题；
-    关联的明细须在当前用户的可见范围内（_linked_plan_item）。
+    关联的明细须在当前用户的可见范围内（_linked_plan_item）。挂了登记记录的，题目严格绑定
+    该条登记（_linked_sop_record）。
     """
     plan_item = await _linked_plan_item(session, payload.plan_item_id, hr_scope)
+    sop_record = await _linked_sop_record(session, payload.sop_record_id)
     linked_subject = (plan_item.content_and_textbook or "").strip()[:256] if plan_item else ""
     inserted = 0
     for q in payload.items:
@@ -100,8 +126,8 @@ async def add_question_bank_items(
         await session.execute(
             text(
                 "INSERT INTO hr.question_bank "
-                "(id, file_no, question, answer, subject, plan_item_id, source) "
-                "VALUES (gen_random_uuid(), :fn, :q, :a, :subj, :pid, :src)"
+                "(id, file_no, question, answer, subject, plan_item_id, source, sop_record_id) "
+                "VALUES (gen_random_uuid(), :fn, :q, :a, :subj, :pid, :src, :rid)"
             ),
             {
                 "fn": _clean_file_no(q.get("file_no")),
@@ -110,6 +136,7 @@ async def add_question_bank_items(
                 "subj": linked_subject or (str(q.get("subject") or "").strip()[:256] or None),
                 "pid": str(plan_item.id) if plan_item else None,
                 "src": payload.source,
+                "rid": str(sop_record.id) if sop_record else None,
             },
         )
         inserted += 1
@@ -129,13 +156,15 @@ def _bank_row(row: Any) -> dict[str, Any]:
         "usage_count": row[5],
         "subject": row[6],
         "plan_item_id": row[7],
-        # 归属板块：计划明细的部门（「厂级」那份=厂级计划）；file_no 有值是 SOP培训
+        # 归属板块：计划明细的部门（「厂级」那份=厂级计划）；file_no / sop_record_id 有值是 SOP培训
         "plan_kind": "factory" if plan_department == "厂级" else "annual" if row[7] else None,
+        "sop_record_id": row[9] if len(row) > 9 else None,
     }
 
 
 _SEARCH_COLUMNS = (
-    "b.id, b.file_no, b.question, b.answer, b.source, b.usage_count, b.subject, b.plan_item_id, pl.department"
+    "b.id, b.file_no, b.question, b.answer, b.source, b.usage_count, b.subject, b.plan_item_id, "
+    "pl.department, b.sop_record_id"
 )
 
 
@@ -148,14 +177,20 @@ async def qbank_search(
     subject: str | None = None,
     plan_item_id: str | None = None,
     scope: str | None = None,
+    sop_record_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """题库检索分页（按使用次数倒序）。返回 (题目列表, 总数)。
 
     file_no / keyword 是模糊匹配；subject（主题）与 plan_item_id（关联的计划明细）是精确匹配；
     scope 是归属板块（sop=SOP培训、factory=厂级计划、annual=年度计划、other=手输主题）。
+    sop_record_id 是登记记录精确筛选（登记选题用）：限定在该条登记绑定的题 + 没挂任何登记、
+    且满足其余条件的存量题——挂了其他登记的题不会漏进来（严格绑定口径）。
     """
     where = "WHERE b.is_deleted = false"
     params: dict[str, Any] = {"lim": page_size, "off": (page - 1) * page_size}
+    if sop_record_id and sop_record_id.strip():
+        where += " AND (b.sop_record_id = :rid OR b.sop_record_id IS NULL)"
+        params["rid"] = sop_record_id.strip()
     if file_no:
         where += " AND b.file_no ILIKE :fn"
         params["fn"] = f"%{file_no}%"
@@ -169,13 +204,13 @@ async def qbank_search(
         where += " AND b.plan_item_id = :pid"
         params["pid"] = plan_item_id.strip()
     if scope == "sop":
-        where += " AND b.file_no IS NOT NULL AND b.file_no <> ''"
+        where += " AND ((b.file_no IS NOT NULL AND b.file_no <> '') OR b.sop_record_id IS NOT NULL)"
     elif scope == "factory":
         where += " AND b.plan_item_id IS NOT NULL AND pl.department = '厂级'"
     elif scope == "annual":
         where += " AND b.plan_item_id IS NOT NULL AND pl.department IS NOT NULL AND pl.department <> '厂级'"
     elif scope == "other":
-        where += " AND (b.file_no IS NULL OR b.file_no = '') AND b.plan_item_id IS NULL"
+        where += " AND (b.file_no IS NULL OR b.file_no = '') AND b.plan_item_id IS NULL AND b.sop_record_id IS NULL"
     # plan_item_id 是字符串列（历史遗留），计划明细 id 是 UUID：按文本比对
     # plan_item_id 是字符串列（历史遗留），计划明细 id 是 UUID：按文本比对；
     # 部门在计划主表上（「厂级」那份计划=厂级计划），再联一层取 department
@@ -248,21 +283,39 @@ async def qbank_linked(session: AsyncSession, plan_item_id: str | None, subject:
     }
 
 
-async def qbank_counts(session: AsyncSession, file_nos: str) -> dict[str, int]:
-    """SOP 培训总表/登记表单展示「题库已有几题」用；编号无题也返回 0，不跳过。"""
+async def qbank_counts(session: AsyncSession, file_nos: str, record_ids: str = "") -> dict[str, int]:
+    """SOP 培训总表/登记表单展示「题库已有几题」用；编号无题也返回 0，不跳过。
+
+    严格绑定口径（12-18）：传了登记记录 ID 时，挂这些登记的题一并计入（按题上存的 file_no 归到
+    对应编号）；只按编号数的存量题（没挂任何登记的）照旧计入。没传记录 ID（总表 / 新建登记
+    还没存上记录）只数没挂登记的存量题——挂到其他登记的题不算在文件编号头上。
+    """
     nos = list(dict.fromkeys(s.strip() for s in file_nos.split(",") if s.strip()))
+    rids = list(dict.fromkeys(s.strip() for s in record_ids.split(",") if s.strip()))
     counts = {n: 0 for n in nos}
+    if not nos and not rids:
+        return counts
+    conditions = ["is_deleted = false"]
+    params: dict[str, Any] = {}
     if nos:
-        rows = (await session.execute(
-            text(
-                "SELECT file_no, COUNT(*) FROM hr.question_bank "
-                "WHERE is_deleted = false AND file_no = ANY(:nos) GROUP BY file_no"
-            ),
-            {"nos": nos},
-        )).all()
-        for file_no, cnt in rows:
-            if file_no in counts:
-                counts[file_no] = int(cnt)
+        params["nos"] = nos
+        if rids:
+            conditions.append("(sop_record_id IS NULL AND file_no = ANY(:nos) OR sop_record_id = ANY(:rids))")
+            params["rids"] = rids
+        else:
+            conditions.append("sop_record_id IS NULL AND file_no = ANY(:nos)")
+    elif rids:
+        conditions.append("sop_record_id = ANY(:rids)")
+        params["rids"] = rids
+    rows = (await session.execute(
+        text(
+            f"SELECT file_no, COUNT(*) FROM hr.question_bank WHERE {' AND '.join(conditions)} GROUP BY file_no"
+        ),
+        params,
+    )).all()
+    for file_no, cnt in rows:
+        if file_no in counts:
+            counts[file_no] = int(cnt)
     return counts
 
 
@@ -310,16 +363,19 @@ async def qbank_import_docx(
     subject: str = "",
     file_no: str | None = None,
     plan_item_id: str | None = None,
+    sop_record_id: str | None = None,
     hr_scope: HrAccessContext,
 ) -> dict[str, Any]:
     """上传 .docx 题库文档入库：基础信息由上传者完善后才调这里，整份题库共用。
 
     主题必填；关联了计划明细的主题以它的培训内容为准，明细须在当前用户的可见范围内
     （hr_scope 必传，口径见 _linked_plan_item）。SOP号（选填）填了写进每一道题，
-    没填保留文档里各题自带的文件编号。同一编号 + 同题干（没编号按空值比）已存在的不重复入库。
+    没填保留文档里各题自带的文件编号。挂了登记记录的整份题库严格绑定该条登记（12-18）。
+    同一编号 + 同题干（没编号按空值比）+ 同一登记记录（没挂按空值比）已存在的不重复入库。
     """
     preview = parse_bank_docx(content, filename)
     plan_item = await _linked_plan_item(session, plan_item_id, hr_scope)
+    sop_record = await _linked_sop_record(session, sop_record_id)
     bank_subject = ((plan_item.content_and_textbook if plan_item else None) or subject or "").strip()[:256]
     if not bank_subject:
         raise HTTPException(400, "请完善题库主题")
@@ -327,25 +383,27 @@ async def qbank_import_docx(
     # 超长编号不截会撞 varchar 长度、500
     bank_file_no = _clean_file_no(file_no)
     linked_id = str(plan_item.id) if plan_item else None
+    record_id = str(sop_record.id) if sop_record else None
 
     imported = 0
     for q in preview["questions"]:
-        # 检查去重：同 file_no + question（file_no 为空时用 IS NOT DISTINCT FROM 匹配 NULL）
+        # 检查去重：同 file_no + question + 登记记录（file_no / 记录为空时用 IS NOT DISTINCT FROM 匹配 NULL）
         row_file_no = bank_file_no or _clean_file_no(q.get("file_no"))
         existing = (await session.execute(
             text(
                 "SELECT 1 FROM hr.question_bank "
-                "WHERE file_no IS NOT DISTINCT FROM :fn AND question = :q AND is_deleted = false"
+                "WHERE file_no IS NOT DISTINCT FROM :fn AND question = :q "
+                "AND sop_record_id IS NOT DISTINCT FROM :rid AND is_deleted = false"
             ),
-            {"fn": row_file_no, "q": q["question"]},
+            {"fn": row_file_no, "q": q["question"], "rid": record_id},
         )).first()
         if existing:
             continue
         await session.execute(
             text(
                 "INSERT INTO hr.question_bank "
-                "(id, file_no, question, answer, subject, plan_item_id, source) "
-                "VALUES (gen_random_uuid(), :fn, :q, :a, :subj, :pid, :src)"
+                "(id, file_no, question, answer, subject, plan_item_id, source, sop_record_id) "
+                "VALUES (gen_random_uuid(), :fn, :q, :a, :subj, :pid, :src, :rid)"
             ),
             {
                 "fn": row_file_no,
@@ -354,6 +412,7 @@ async def qbank_import_docx(
                 "subj": bank_subject,
                 "pid": linked_id,
                 "src": "docx_import",
+                "rid": record_id,
             },
         )
         imported += 1
@@ -364,6 +423,7 @@ async def qbank_import_docx(
         "subject": bank_subject,
         "file_no": bank_file_no,
         "plan_item_id": linked_id,
+        "sop_record_id": record_id,
         "total": total,
         "imported": imported,
         "skipped": total - imported,

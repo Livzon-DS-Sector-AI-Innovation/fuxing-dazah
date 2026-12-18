@@ -540,10 +540,16 @@ class QuestionBank(BaseModel):
     __table_args__ = (
         Index("ix_question_bank_file_no", "file_no"),
         Index("ix_question_bank_plan_item", "plan_item_id"),
+        Index("ix_question_bank_sop_record", "sop_record_id"),
         {"schema": "hr"},
     )
 
     file_no: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="SOP/文件编号")
+    sop_record_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True,
+        comment="关联的 SOP 培训登记表记录 ID（12-18 题库关联登记记录）：挂了记录的题严格绑定该条登记，"
+                "只归它（含其二级表条目）带出；没挂记录的题仍按 file_no 匹配兜底",
+    )
     question: Mapped[str] = mapped_column(Text, nullable=False, comment="题目")
     answer: Mapped[str | None] = mapped_column(Text, nullable=True, comment="参考答案")
     source: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="来源：手工录入 / docx_import")

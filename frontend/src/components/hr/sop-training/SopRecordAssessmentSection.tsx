@@ -155,6 +155,7 @@ export default function SopRecordAssessmentSection({
         open={pickerOpen}
         subject={record.file_name}
         assessmentMethod={pickerMethod}
+        sopRecordId={record.id}
         initialQuestions={effective ?? []}
         onConfirm={(questions: AssessmentQuestion[]) => { void saveQuestions(questions, `已保存 ${questions.length} 道题`) }}
         onClose={() => setPickerOpen(false)}

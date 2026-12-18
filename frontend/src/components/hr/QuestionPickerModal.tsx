@@ -130,6 +130,8 @@ interface QuestionPickerModalProps {
   scopedPool?: AssessmentQuestion[]
   /** 「从题库选择」默认按这个 SOP 编号检索（SOP 二级表条目只从登记记录的编号下选题） */
   initialBankFileNo?: string
+  /** SOP 培训登记表记录 ID（12-18）：题库检索严格绑定这条登记——该登记绑定的题 + 没挂登记的存量题 */
+  sopRecordId?: string | null
   /** 确认选题：拿到最终的题目（题干为空的行已剔除） */
   onConfirm: (questions: AssessmentQuestion[]) => Promise<void> | void
   onClose: () => void
@@ -137,7 +139,7 @@ interface QuestionPickerModalProps {
 
 export default function QuestionPickerModal({
   open, subject, planItemId, assessmentMethod, initialQuestions, presetQuestions, scopedPool,
-  initialBankFileNo, onConfirm, onClose,
+  initialBankFileNo, sopRecordId, onConfirm, onClose,
 }: QuestionPickerModalProps) {
   const { message } = App.useApp()
 
@@ -222,7 +224,13 @@ export default function QuestionPickerModal({
   const loadBank = async (page = 1) => {
     setBankLoading(true)
     try {
-      const res = await fetchQuestionBank({ file_no: bankFileNo, keyword: bankKeyword, page, page_size: BANK_PAGE_SIZE })
+      const res = await fetchQuestionBank({
+        file_no: bankFileNo,
+        keyword: bankKeyword,
+        page,
+        page_size: BANK_PAGE_SIZE,
+        sop_record_id: sopRecordId || undefined,
+      })
       const items = res.data || []
       for (const item of items) bankCacheRef.current.set(item.id, item)
       setBankItems(items)
@@ -238,7 +246,13 @@ export default function QuestionPickerModal({
   // 打开即按培训主题检索题库（默认来源是「从题库选择」）
   useEffect(() => {
     let cancelled = false
-    fetchQuestionBank({ file_no: initialBankFileNo || undefined, keyword: subject, page: 1, page_size: BANK_PAGE_SIZE })
+    fetchQuestionBank({
+      file_no: initialBankFileNo || undefined,
+      keyword: subject,
+      page: 1,
+      page_size: BANK_PAGE_SIZE,
+      sop_record_id: sopRecordId || undefined,
+    })
       .then((res) => {
         if (cancelled) return
         const items = res.data || []

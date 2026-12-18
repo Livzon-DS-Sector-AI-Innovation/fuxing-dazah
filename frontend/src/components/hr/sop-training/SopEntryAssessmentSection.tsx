@@ -93,6 +93,7 @@ export default function SopEntryAssessmentSection({
         subject={entry.file_name || entry.file_no || entry.department}
         assessmentMethod={(assessmentMethod as '问答' | '笔试') || '问答'}
         initialBankFileNo={entry.file_no || undefined}
+        sopRecordId={entry.record_id}
         initialQuestions={own ?? []}
         onConfirm={async (questions) => {
           await save(questions, '考核题目已保存')

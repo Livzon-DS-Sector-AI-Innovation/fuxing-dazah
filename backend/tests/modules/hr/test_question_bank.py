@@ -9,7 +9,11 @@ from docx import Document
 from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.models import AnnualTrainingPlan, AnnualTrainingPlanItem
+from app.modules.hr.models import (
+    AnnualTrainingPlan,
+    AnnualTrainingPlanItem,
+    SopTrainingRecord,
+)
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_training import _add_plan_item
@@ -601,3 +605,156 @@ async def test_search_scope_filter_and_plan_kind(
     assert res.json()["data"][0]["plan_kind"] == "factory"
     res = await client.get(_BASE, params={"keyword": annual_question})
     assert res.json()["data"][0]["plan_kind"] == "annual"
+
+
+# ─── SOP 培训登记表记录关联（12-18 严格绑定） ───
+
+
+async def _make_sop_record(
+    db_session: AsyncSession,
+    *,
+    year: str = "2026",
+    file_no: str | None = None,
+    file_name: str | None = None,
+) -> SopTrainingRecord:
+    """造一条没删的登记表记录（草稿就够题库关联用）。"""
+    rec = SopTrainingRecord(
+        year=year, file_name=file_name or f"登记文件{_rand()}", file_no=file_no, status="草稿",
+    )
+    db_session.add(rec)
+    await db_session.flush()
+    return rec
+
+
+async def test_add_bound_to_sop_record_strict(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """手工添加挂登记记录：严格绑定该条登记——同文件的其他登记看不到，挂了其他登记的题不漏进来。"""
+    file_no = _rand("SOPR")
+    rec_a = await _make_sop_record(db_session, file_no=file_no)
+    rec_b = await _make_sop_record(db_session, year="2025", file_no=file_no)
+
+    bound_q = f"挂在登记A的题{_rand()}"
+    legacy_q = f"没挂登记的存量题{_rand()}"
+    res = await client.post(_BASE, json={
+        "items": [{"question": bound_q, "file_no": file_no, "answer": "绑A的答案"}],
+        "sop_record_id": str(rec_a.id),
+    })
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["inserted"] == 1
+    await client.post(_BASE, json={"items": [{"question": legacy_q, "file_no": file_no, "answer": "存量答案"}]})
+
+    # 登记 A：挂它的题 + 没挂登记的存量题都看得到
+    rows_a = (await client.get(_BASE, params={"sop_record_id": str(rec_a.id)})).json()["data"]
+    assert {r["question"] for r in rows_a} >= {bound_q, legacy_q}
+    bound_row = next(r for r in rows_a if r["question"] == bound_q)
+    assert bound_row["sop_record_id"] == str(rec_a.id)
+
+    # 登记 B（同文件编号）：挂在 A 上的题不漏进来，只看得到存量题
+    rows_b = (await client.get(_BASE, params={"sop_record_id": str(rec_b.id)})).json()["data"]
+    assert bound_q not in [r["question"] for r in rows_b]
+    assert legacy_q in [r["question"] for r in rows_b]
+
+    # 板块筛选：挂了记录的题也算 SOP培训
+    rows_sop = (await client.get(_BASE, params={"scope": "sop", "keyword": bound_q})).json()["data"]
+    assert [r["question"] for r in rows_sop] == [bound_q]
+
+    # 关联的登记记录不存在：400
+    bad = await client.post(_BASE, json={
+        "items": [{"question": "挂不存在的登记"}], "sop_record_id": str(uuid4()),
+    })
+    assert bad.status_code == 400, bad.text
+
+
+async def test_import_docx_bound_to_sop_record(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """docx 导入挂登记记录：整份题库绑到那条登记；去重按（编号, 题干, 登记）算——别的登记再导同一份照入。"""
+    subject = _rand("主题")
+    file_no = _rand("SOPI")
+    question = f"{subject}绑登记的导入题"
+    content = _build_training_docx(subject, file_no, question)
+    rec_a = await _make_sop_record(db_session, file_no=file_no)
+    rec_b = await _make_sop_record(db_session, year="2025", file_no=file_no)
+
+    res = await _import(
+        client, content, f"{subject}.docx", subject=subject, file_no=file_no, sop_record_id=str(rec_a.id),
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["data"]["imported"] == 2
+    assert res.json()["data"]["sop_record_id"] == str(rec_a.id)
+
+    # 同一登记再导同一份：按（编号, 题干, 登记）去重全部跳过
+    res2 = await _import(
+        client, content, f"{subject}.docx", subject=subject, file_no=file_no, sop_record_id=str(rec_a.id),
+    )
+    assert res2.json()["data"]["imported"] == 0
+    assert res2.json()["data"]["skipped"] == 2
+
+    # 另一条登记导同一份：不撞 A 的去重，照入
+    res3 = await _import(
+        client, content, f"{subject}.docx", subject=subject, file_no=file_no, sop_record_id=str(rec_b.id),
+    )
+    assert res3.json()["data"]["imported"] == 2
+
+    rows_a = (await client.get(_BASE, params={"sop_record_id": str(rec_a.id), "keyword": question})).json()["data"]
+    rows_b = (await client.get(_BASE, params={"sop_record_id": str(rec_b.id), "keyword": question})).json()["data"]
+    assert len(rows_a) == 2 and len(rows_b) == 2
+    assert all(r["sop_record_id"] == str(rec_a.id) for r in rows_a)
+    assert all(r["sop_record_id"] == str(rec_b.id) for r in rows_b)
+
+
+async def test_lookup_exam_questions_strict_binding(db_session: AsyncSession) -> None:
+    """出题取数：挂了登记的题只归那条登记；没挂登记的按编号兜底；同编号的其他登记不串题。"""
+    from app.modules.hr.models import QuestionBank
+    from app.modules.hr.service.sop_training import _lookup_exam_questions
+
+    file_no = _rand("SOPL")
+    rec_a = await _make_sop_record(db_session, file_no=file_no)
+    rec_b = await _make_sop_record(db_session, year="2025", file_no=file_no)
+    db_session.add_all([
+        QuestionBank(
+            question="绑登记A的出题", answer="答A", source="手工录入",
+            file_no=file_no, subject="出题取数", sop_record_id=str(rec_a.id),
+        ),
+        QuestionBank(
+            question="没挂登记的出题", answer="答存量", source="手工录入",
+            file_no=file_no, subject="出题取数",
+        ),
+    ])
+    await db_session.flush()
+
+    qs_a = await _lookup_exam_questions(db_session, [file_no], [str(rec_a.id)])
+    assert {q["question"] for q in qs_a} == {"绑登记A的出题", "没挂登记的出题"}
+    qs_b = await _lookup_exam_questions(db_session, [file_no], [str(rec_b.id)])
+    assert [q["question"] for q in qs_b] == ["没挂登记的出题"]
+    # 没传登记记录：只按编号取没挂登记的题
+    qs_none = await _lookup_exam_questions(db_session, [file_no])
+    assert [q["question"] for q in qs_none] == ["没挂登记的出题"]
+    # 编号里没有的登记绑定题不会漏进来
+    qs_other = await _lookup_exam_questions(db_session, [f"{_rand('OTHER')}"], [str(rec_a.id)])
+    assert [q["question"] for q in qs_other] == ["绑登记A的出题"]
+
+
+async def test_qbank_counts_includes_bound_questions(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """题库计数：传登记记录时把挂它的题一并计入；只按编号数时只数没挂登记的存量题。"""
+    file_no = _rand("SOPC")
+    rec = await _make_sop_record(db_session, file_no=file_no)
+    await client.post(_BASE, json={
+        "items": [{"question": f"计数绑定的题{_rand()}", "file_no": file_no, "answer": "答"}],
+        "sop_record_id": str(rec.id),
+    })
+    await client.post(_BASE, json={
+        "items": [{"question": f"计数存量的题{_rand()}", "file_no": file_no, "answer": "答"}],
+    })
+
+    with_record = (await client.get(
+        f"{_BASE}/counts", params={"file_nos": file_no, "record_ids": str(rec.id)},
+    )).json()["data"]["counts"]
+    assert with_record[file_no] == 2
+    without_record = (await client.get(
+        f"{_BASE}/counts", params={"file_nos": file_no},
+    )).json()["data"]["counts"]
+    assert without_record[file_no] == 1

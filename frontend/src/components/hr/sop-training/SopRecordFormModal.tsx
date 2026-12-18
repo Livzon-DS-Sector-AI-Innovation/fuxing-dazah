@@ -151,7 +151,8 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
           next = { total: null, missing: [] } // 还没填编号也提示：不查库，纯文案
         } else {
           try {
-            const r = await fetchQuestionBankCounts(fileNos)
+            // 编辑存量登记时把这登记绑定的题一并计入（严格绑定口径）；新建登记还没记录，只数没挂登记的题
+            const r = await fetchQuestionBankCounts(fileNos, editing ? [editing.id] : undefined)
             const counts = r.data?.counts ?? {}
             next = {
               total: fileNos.reduce((sum, no) => sum + (counts[no] ?? 0), 0),

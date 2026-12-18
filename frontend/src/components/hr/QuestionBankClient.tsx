@@ -114,7 +114,7 @@ export default function QuestionBankClient() {
         answer: values.answer,
         file_no: (topic.file_no || values.file_no || '').trim() || undefined,
         subject: topic.subject.trim(),
-      }], '手工录入', topic.plan_item_id)
+      }], '手工录入', topic.plan_item_id, topic.sop_record_id)
       if (!res.ok) {
         message.error(res.error)
         return
@@ -171,7 +171,7 @@ export default function QuestionBankClient() {
               // 点主题 = 按这个主题精确筛，列出同一主题下的整份题库
               render: (v: string | null, item: QuestionBankItem) => (
                 <div className="flex flex-wrap items-center gap-1">
-                  {item.file_no
+                  {item.file_no || item.sop_record_id
                     ? <Tag color="blue">SOP培训</Tag>
                     : item.plan_kind === 'factory'
                       ? <Tag color="purple">厂级计划</Tag>
@@ -230,7 +230,7 @@ export default function QuestionBankClient() {
       <Modal title="手工添加题目" open={addOpen} onCancel={() => setAddOpen(false)} onOk={handleAdd} confirmLoading={adding} width={560}>
         <Form form={addForm} layout="vertical">
           <Form.Item name="topic" label="主题" required rules={[topicRequired]}
-            extra="从厂级培训计划 / 年度培训计划的培训内容里选，选中后这道题就关联那条计划；计划里没有的直接输入">
+            extra="从厂级培训计划 / 年度培训计划的培训内容里选，选中后这道题就关联那条计划；SOP培训从培训文件登记表里选记录，题目严格绑定那条登记；计划里没有的直接输入">
             <QuestionBankTopicSelect />
           </Form.Item>
           <Form.Item name="file_no" label="SOP号 / 文件编号（选填）">

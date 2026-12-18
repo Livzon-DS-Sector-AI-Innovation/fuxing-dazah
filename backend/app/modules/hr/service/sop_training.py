@@ -17,7 +17,7 @@ from typing import Any, TypedDict
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import ColumnElement, and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
@@ -1129,7 +1129,7 @@ async def _write_entry_ledger_rows(
     score_by_name: dict[str, int] = {}
     if new_trainees and _effective_assessment(rec.assessment_method, rec.method) == "问答":
         names = [str(p.get("name") or "").strip() for p in trainees]
-        questions = _entry_questions(e, await _lookup_exam_questions(session, _record_file_nos(rec)))
+        questions = _entry_questions(e, await _lookup_exam_questions(session, _record_file_nos(rec), [str(rec.id)]))
         if questions and _effective_assessment(rec.assessment_method, rec.method) == "问答":
             missing = unscored_questions(questions)
             if missing:
@@ -1330,8 +1330,14 @@ def _entry_questions(
     return list(entry.questions)
 
 
-async def _lookup_exam_questions(session: AsyncSession, file_nos: list[str]) -> list[dict[str, Any]]:
-    """按 SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer}]。
+async def _lookup_exam_questions(
+    session: AsyncSession, file_nos: list[str], record_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """按登记记录 / SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer}]。
+
+    严格绑定口径（12-18 题库关联登记记录）：挂了登记的题只归那几条登记（record_ids 传了才带出），
+    没挂登记的存量题按 file_no 匹配兜底；挂到其他登记的题不算在 file_no 头上，不会漏进别的登记。
+    record_ids 为空时只按 file_no 匹配没挂登记的题。
 
     分值不再属于题库（12-17 口径）：SOP 二级表没有选题赋分界面，题目不带分值，
     问答实操记录表按无分处理（自动成绩留空手写）。
@@ -1339,16 +1345,28 @@ async def _lookup_exam_questions(session: AsyncSession, file_nos: list[str]) -> 
     按编号、再按入库顺序稳定排序：IN 查询不保证返回顺序，而定稿成绩的指纹和纸面题号都认
     这个顺序——两次查询顺序不同会被当成「题目变了」重新定稿，同一场培训的分数就换了。
     """
-    if not file_nos:
+    if not file_nos and not record_ids:
         return []
     from app.modules.hr.models import QuestionBank
+
+    conditions: list[ColumnElement[bool]] = []
+    if record_ids:
+        conditions.append(QuestionBank.sop_record_id.in_(record_ids))
+        if file_nos:
+            conditions.append(
+                and_(QuestionBank.sop_record_id.is_(None), QuestionBank.file_no.in_(file_nos))
+            )
+    elif file_nos:
+        conditions.append(
+            and_(QuestionBank.sop_record_id.is_(None), QuestionBank.file_no.in_(file_nos))
+        )
 
     rows = (
         await session.execute(
             select(QuestionBank)
             .where(
                 QuestionBank.is_deleted == False,  # noqa: E712
-                QuestionBank.file_no.in_(file_nos),
+                or_(*conditions),
             )
             .order_by(QuestionBank.file_no, QuestionBank.id)
         )
@@ -1519,7 +1537,7 @@ async def generate_record_materials(
     questions = (
         record.assessment_questions
         if record.assessment_questions is not None
-        else await _lookup_exam_questions(session, _record_file_nos(record))
+        else await _lookup_exam_questions(session, _record_file_nos(record), [str(record.id)])
     )
     assessment = _effective_assessment(record.assessment_method, record.method)
     purpose = (record.training_purpose or "").strip() or None
@@ -1663,7 +1681,7 @@ async def preview_record_materials(
     questions = (
         record.assessment_questions
         if record.assessment_questions is not None
-        else await _lookup_exam_questions(session, _record_file_nos(record))
+        else await _lookup_exam_questions(session, _record_file_nos(record), [str(record.id)])
     )
     return {
         "expected_count": len(trainees),
@@ -1908,7 +1926,11 @@ async def batch_generate_materials(
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
             # 考核记录按考核方式：问答→问答实操记录表（条目自己选的题优先，否则按 SOP 编号匹配题库；
             # 得分情况随机生成并定稿存在每条选中条目上，重导/写台账同一份）；笔试→试卷（有题才含）
-            questions = _entry_questions(e, await _lookup_exam_questions(session, file_nos))
+            questions = _entry_questions(
+                e, await _lookup_exam_questions(
+                    session, file_nos, [str(e.record_id)] if e.record_id else None,
+                ),
+            )
             if assessment == "问答" and questions:
                 missing = unscored_questions(questions)
                 if missing:

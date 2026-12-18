@@ -1199,6 +1199,8 @@ export interface QuestionBankItem {
   plan_item_id?: string | null
   /** 归属板块（后端按关联的计划明细部门推导）：factory=厂级计划、annual=年度计划；null=手输主题/SOP培训 */
   plan_kind?: 'factory' | 'annual' | null
+  /** 关联的 SOP 培训登记表记录 ID（12-18）：挂了记录的题严格绑定该条登记 */
+  sop_record_id?: string | null
   question: string
   answer: string
   score: number
@@ -1223,6 +1225,8 @@ export interface QuestionBankTopicValue {
   plan_item_id: string | null
   subject: string
   file_no: string | null
+  /** 关联的 SOP 培训登记表记录 ID（12-18）：主题从登记表记录里选时存这条记录，严格绑定 */
+  sop_record_id: string | null
 }
 
 /** 上传题库文档后的解析预览（不入库），给上传者完善基础信息前看 */
