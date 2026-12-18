@@ -33,6 +33,7 @@ import {
   parseQuestionFile,
 } from '@/lib/api/hr'
 import { fetchQuestionBank, syncQaToBank } from '@/actions/hr'
+import { useHasPermission } from '@/hooks/hr'
 import { ASSESSMENT_QUESTION_TYPE_LABELS } from '@/types/hr'
 import type {
   AssessmentQuestion,
@@ -43,7 +44,7 @@ import type {
 
 /** 已选题目的一行：统一形态的题目 + 表格用的本行 key */
 /** 表格行：题目本身 + 行 key。subject 只在弹窗里标出「是哪份题库里的题」，不随题目存到批次上 */
-type Row = AssessmentQuestion & { key: string; subject?: string | null }
+type Row = Omit<AssessmentQuestion, 'score'> & { score?: number; key: string; subject?: string | null }
 
 type Source = 'linked' | 'bank' | 'upload' | 'ai'
 
@@ -67,7 +68,7 @@ const OPTION_LINE = /^[A-H]\s*[.．、:：]\s*\S/
 
 let rowSeq = 0
 const newRow = (
-  question: Omit<AssessmentQuestion, 'type'> & { type?: AssessmentQuestionType; subject?: string | null },
+  question: Omit<AssessmentQuestion, 'type' | 'score'> & { type?: AssessmentQuestionType; subject?: string | null; score?: number },
 ): Row => {
   rowSeq += 1
   const { subject, ...rest } = question
@@ -98,7 +99,7 @@ function inferType(question: string, answer: string): AssessmentQuestionType {
 /** 去掉表格用的行 key，只留题目本身 */
 const toRow = (row: Row): AssessmentQuestion => {
   const question: AssessmentQuestion = {
-    type: row.type, question: row.question, answer: row.answer, score: row.score, source: row.source,
+    type: row.type, question: row.question, answer: row.answer, score: row.score ?? 0, source: row.source,
   }
   if (row.options && row.options.length > 0) question.options = row.options
   const fileNo = row.file_no?.trim()
@@ -128,20 +129,29 @@ interface QuestionPickerModalProps {
    * 不显示题库检索、上传、AI 生成和手工录入，其他题库的题目不出现。
    */
   scopedPool?: AssessmentQuestion[]
+  /** 「从题库选择」默认按这个 SOP 编号检索（SOP 二级表条目只从登记记录的编号下选题） */
+  initialBankFileNo?: string
+  /** SOP 培训登记表记录 ID（12-18）：题库检索严格绑定这条登记——该登记绑定的题 + 没挂登记的存量题 */
+  sopRecordId?: string | null
   /** 确认选题：拿到最终的题目（题干为空的行已剔除） */
   onConfirm: (questions: AssessmentQuestion[]) => Promise<void> | void
   onClose: () => void
 }
 
 export default function QuestionPickerModal({
-  open, subject, planItemId, assessmentMethod, initialQuestions, presetQuestions, scopedPool, onConfirm, onClose,
+  open, subject, planItemId, assessmentMethod, initialQuestions, presetQuestions, scopedPool,
+  initialBankFileNo, sopRecordId, onConfirm, onClose,
 }: QuestionPickerModalProps) {
   const { message } = App.useApp()
+  // 来源页签按权限收口（review 2nd-9）：检索题库要 hr:training:questionbank，
+  // AI 生成 / 上传解析 / 存入题库要 hr:training:exam——没权限的页签不显示（点了也是 403）
+  const canReadBank = useHasPermission('hr:training:questionbank')
+  const canExam = useHasPermission('hr:training:exam')
 
   // 二级转训的受限定模式：勾选池里的题就是选题，没有其他来源
   const scoped = scopedPool !== undefined
   // 题目对号：按题干 + 选项内容（池里的题和已存的题都是同一来源规整出来的，能对上）
-  const poolKeyOf = (q: AssessmentQuestion) =>
+  const poolKeyOf = (q: Pick<AssessmentQuestion, 'question' | 'options'>) =>
     `${q.question}|${(q.options || []).map((o) => `${o.label}.${o.text}`).join(',')}`
   const poolRows: Row[] = (scopedPool || []).map((q, i) => ({
     ...q,
@@ -166,12 +176,21 @@ export default function QuestionPickerModal({
 
   // 已选题目
   const [rows, setRows] = useState<Row[]>(() => initialQuestions.map(newRow))
+  // 12-17 一次赋分给全部题目：每题分值统一，确认时盖到所有题上（已有题目全部同分则沿用）
+  const [uniformScore, setUniformScore] = useState<number | undefined>(() => {
+    const scores = initialQuestions.map((q) => q.score).filter((s): s is number => !!s && s > 0)
+    if (scores.length === 0) return undefined
+    return scores.every((s) => s === scores[0]) ? scores[0] : undefined
+  })
   const [checkedKeys, setCheckedKeys] = useState<Key[]>([])
-  const [saveToBank, setSaveToBank] = useState(true)
+  // 无 exam 权限（存题库走 POST /exam/sync-qa-to-bank）默认不存，复选框也不显示（review 2nd-9）
+  const [saveToBank, setSaveToBank] = useState(canExam)
   const [saving, setSaving] = useState(false)
 
-  // 来源切换
-  const [source, setSource] = useState<Source>('bank')
+  // 来源切换：默认停在第一个有权限的来源（受限角色看不到没权限的页签）
+  const [source, setSource] = useState<Source>(
+    canReadBank ? 'bank' : canExam ? 'upload' : 'bank',
+  )
 
   // 关联题库：上传题库时主题选了这条计划（或主题与这场培训一致）的题，打开即取；有就默认停在这个来源
   const [linked, setLinked] = useState<LinkedQuestionBank | null>(null)
@@ -179,19 +198,27 @@ export default function QuestionPickerModal({
   const hasLinked = (linked?.total ?? 0) > 0
   // 用户自己切过来源后，关联题库晚到不再抢着切回来
   const sourceTouchedRef = useRef(false)
+  // 没权限的来源不进页签（review 2nd-9）：题库检索要 questionbank，上传/AI 要 exam。
+  // 三个都没有时页签整条不出（弹窗里只剩已选题目与手工录入——这些不走后端）
   const sourceOptions = useMemo(
-    () => (hasLinked ? [{ label: '关联题库', value: 'linked' as const }, ...SOURCE_OPTIONS] : SOURCE_OPTIONS),
-    [hasLinked],
+    () => (hasLinked ? [{ label: '关联题库', value: 'linked' as const }, ...SOURCE_OPTIONS] : SOURCE_OPTIONS)
+      .filter((option) => (
+        option.value === 'linked' || option.value === 'bank' ? canReadBank : canExam
+      )),
+    [hasLinked, canReadBank, canExam],
   )
-  // 当前展示的来源：「关联题库」没取到时退回「从题库选择」
-  const activeSource: Source = source === 'linked' && !hasLinked ? 'bank' : source
+  // 当前展示的来源：「关联题库」没取到时退回「从题库选择」；没权限的来源落到第一个可用的
+  const requestedSource: Source = source === 'linked' && !hasLinked ? 'bank' : source
+  const activeSource: Source = sourceOptions.some((option) => option.value === requestedSource)
+    ? requestedSource
+    : (sourceOptions[0]?.value as Source)
 
   // 题库
   const [bankItems, setBankItems] = useState<QuestionBankItem[]>([])
   const [bankTotal, setBankTotal] = useState(0)
   const [bankPage, setBankPage] = useState(1)
   const [bankLoading, setBankLoading] = useState(false)
-  const [bankFileNo, setBankFileNo] = useState('')
+  const [bankFileNo, setBankFileNo] = useState(initialBankFileNo ?? '')
   const [bankKeyword, setBankKeyword] = useState(subject)
   const [bankPickedIds, setBankPickedIds] = useState<Key[]>([])
   // 翻页后前面页的题目不在当前页数据里，选题要靠这份累积的缓存
@@ -213,7 +240,13 @@ export default function QuestionPickerModal({
   const loadBank = async (page = 1) => {
     setBankLoading(true)
     try {
-      const res = await fetchQuestionBank({ file_no: bankFileNo, keyword: bankKeyword, page, page_size: BANK_PAGE_SIZE })
+      const res = await fetchQuestionBank({
+        file_no: bankFileNo,
+        keyword: bankKeyword,
+        page,
+        page_size: BANK_PAGE_SIZE,
+        sop_record_id: sopRecordId || undefined,
+      })
       const items = res.data || []
       for (const item of items) bankCacheRef.current.set(item.id, item)
       setBankItems(items)
@@ -226,10 +259,17 @@ export default function QuestionPickerModal({
     }
   }
 
-  // 打开即按培训主题检索题库（默认来源是「从题库选择」）
+  // 打开即按培训主题检索题库（默认来源是「从题库选择」）；没检索权限的（questionbank）不发请求
   useEffect(() => {
+    if (!canReadBank) return
     let cancelled = false
-    fetchQuestionBank({ keyword: subject, page: 1, page_size: BANK_PAGE_SIZE })
+    fetchQuestionBank({
+      file_no: initialBankFileNo || undefined,
+      keyword: subject,
+      page: 1,
+      page_size: BANK_PAGE_SIZE,
+      sop_record_id: sopRecordId || undefined,
+    })
       .then((res) => {
         if (cancelled) return
         const items = res.data || []
@@ -243,11 +283,11 @@ export default function QuestionPickerModal({
   }, [])
 
   // 打开即取和这场培训关联的题库（关联到这条计划明细，或主题与这场培训一致）。
-  // 受限定模式（二级转训）不取：题目池里后端已经并进这些题。
+  // 受限定模式（二级转训）不取：题目池里后端已经并进这些题；没题库检索权限的（questionbank）也不取
   useEffect(() => {
-    if (scoped || (!planItemId && !subject.trim())) return
+    if (scoped || !canReadBank || (!planItemId && !subject.trim())) return
     let cancelled = false
-    fetchLinkedQuestionBank({ planItemId, subject })
+    fetchLinkedQuestionBank({ planItemId, subject, sopRecordId })
       .then((data) => {
         if (cancelled) return
         setLinked(data)
@@ -285,7 +325,8 @@ export default function QuestionPickerModal({
       .map((id) => bankCacheRef.current.get(String(id)))
       .filter((item): item is QuestionBankItem => !!item)
       .map((item) => newRow({
-        question: item.question, answer: item.answer || '', score: item.score || 10,
+        question: item.question, answer: item.answer || '',
+        // 题库题不带分值（分值在选题时赋，review 22）：带 0 进来会被「确认前必须赋分」拦住
         source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
@@ -303,7 +344,7 @@ export default function QuestionPickerModal({
     const picked = (linked?.questions ?? [])
       .filter((item) => wanted.includes(item.id))
       .map((item) => newRow({
-        question: item.question, answer: item.answer || '', score: item.score || 10,
+        question: item.question, answer: item.answer || '',
         source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
@@ -328,7 +369,7 @@ export default function QuestionPickerModal({
       const res = await parseQuestionFile(fd)
       const parsed = res.data?.questions || []
       const added = appendRows(parsed.map((q) => newRow({
-        question: q.question || '', answer: q.answer || '', score: q.score || 10, source: '上传',
+        question: q.question || '', answer: q.answer || '', score: q.score, source: '上传',
       })))
       message.success(
         added < parsed.length
@@ -361,7 +402,7 @@ export default function QuestionPickerModal({
         const res = await generateQaQuestions(fd)
         const generated = res.data?.questions || []
         const added = appendRows(generated.map((q) => newRow({
-          type: 'qa', question: q.question || '', answer: q.answer || '', score: q.score || 10, source: 'AI生成',
+          type: 'qa', question: q.question || '', answer: q.answer || '', score: q.score, source: 'AI生成',
           file_no: fileNo || undefined,
         })))
         message.success(
@@ -384,7 +425,7 @@ export default function QuestionPickerModal({
           ['fill_blank', data.fill_blank_questions || []],
         ]
         const generated = groups.flatMap(([type, list]) => list.map((q) => newRow({
-          type, question: q.question || '', answer: q.answer || '', score: q.score || 10,
+          type, question: q.question || '', answer: q.answer || '', ...(q.score ? { score: q.score } : {}),
           options: q.options, source: 'AI生成', file_no: fileNo || undefined,
         })))
         const added = appendRows(generated)
@@ -431,6 +472,11 @@ export default function QuestionPickerModal({
     if (scoped) {
       // 受限定模式：勾选的池内题就是这场二级转训要考的题（全部取消=清空，回到用批次那套的口径由调用方定）
       const picked = poolRows.filter((row) => poolChecked.includes(row.key)).map(toRow)
+      const poolUnscored = picked.filter((row) => !(row.score && row.score > 0))
+      if (poolUnscored.length > 0) {
+        message.error(`有 ${poolUnscored.length} 道题还没有分值：请先在「生成一级材料」弹窗的选题里给题目赋分`)
+        return
+      }
       setSaving(true)
       try {
         await onConfirm(picked)
@@ -447,7 +493,13 @@ export default function QuestionPickerModal({
       message.warning('请先选题：从题库选、上传题目、AI 生成或手工录入')
       return
     }
-    const bankable = valid.filter((row) => row.source !== '题库')
+    // 12-17 一次赋分给全部题目：确认前必须填「每题分值」，确认时盖到每道题上
+    if (!uniformScore || uniformScore <= 0) {
+      message.error('请先填「每题分值」：一次赋分应用到全部题目')
+      return
+    }
+    const scored = valid.map((row) => ({ ...row, score: uniformScore }))
+    const bankable = scored.filter((row) => row.source !== '题库')
     setSaving(true)
     try {
       if (saveToBank && bankable.length > 0) {
@@ -471,6 +523,8 @@ export default function QuestionPickerModal({
               source,
               // 这场培训关联着计划明细的，存进去的题也关联上：下次按计划带得出
               plan_item_id: planItemId || null,
+              // SOP 登记选题上下文：新题绑到这条登记上，同编号其它登记不串题（严格绑定）
+              sop_record_id: sopRecordId || null,
               questions: list.map((row) => ({
                 question: row.question.trim(), answer: row.answer, score: row.score, options: row.options,
               })),
@@ -483,7 +537,7 @@ export default function QuestionPickerModal({
         if (failed > 0) message.warning(`有 ${failed} 题存入题库失败，不影响本次使用`)
         if (inserted > 0) message.info(`已存入题库 ${inserted} 题${inserted + failed < bankable.length ? `（${bankable.length - inserted - failed} 题与题库重复，没有重复入库）` : ''}`)
       }
-      await onConfirm(valid.map(toRow))
+      await onConfirm(scored.map(toRow))
       onClose()
     } catch (err: unknown) {
       message.error(errorText(err, '保存题目失败'))
@@ -493,7 +547,7 @@ export default function QuestionPickerModal({
   }
 
   const { Text } = Typography
-  const totalScore = rows.reduce((sum, row) => sum + (row.score || 0), 0)
+  const totalScore = rows.length * (uniformScore || 0)
   const hasBankable = rows.some((row) => row.source !== '题库')
 
   // 受限定模式（二级转训）的题目池表：只勾选，不编辑——要改题去「生成一级材料」弹窗里改
@@ -532,7 +586,6 @@ export default function QuestionPickerModal({
     { title: 'SOP号 / 文件编号', dataIndex: 'file_no', width: 150, ellipsis: true, render: (v: string | null) => v || '—' },
     { title: '考题', dataIndex: 'question', ellipsis: true },
     { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
-    { title: '分', dataIndex: 'score', width: 50, align: 'center' },
     {
       title: '来源', dataIndex: 'source', width: 80,
       render: (v: string) => <Tag color={v === 'AI生成' ? 'purple' : 'blue'}>{v || '—'}</Tag>,
@@ -552,7 +605,6 @@ export default function QuestionPickerModal({
     },
     { title: '考题', dataIndex: 'question', ellipsis: true },
     { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
-    { title: '分', dataIndex: 'score', width: 50, align: 'center' },
     {
       // 宽一点：放得下「docx_import」
       title: '来源', dataIndex: 'source', width: 104,
@@ -594,12 +646,6 @@ export default function QuestionPickerModal({
           placeholder="答案"
           onChange={(e) => updateRow(row.key, { answer: e.target.value })}
         />
-      ),
-    },
-    {
-      title: '分值', dataIndex: 'score', width: 76,
-      render: (_v, row) => (
-        <InputNumber min={1} max={100} value={row.score} onChange={(v) => updateRow(row.key, { score: v ?? 10 })} />
       ),
     },
     {
@@ -714,7 +760,9 @@ export default function QuestionPickerModal({
           />
         )}
 
-        <Segmented options={sourceOptions} value={activeSource} onChange={(v) => switchSource(v as Source)} />
+        {sourceOptions.length > 0 && (
+          <Segmented options={sourceOptions} value={activeSource} onChange={(v) => switchSource(v as Source)} />
+        )}
         {/* 这份培训没有关联题库时提一句怎么关联；有就不用提示——已经默认停在「关联题库」 */}
         {linked && !hasLinked && (
           <Text type="secondary" className="text-xs">
@@ -873,13 +921,22 @@ export default function QuestionPickerModal({
         <div className="flex items-center justify-between gap-3 pt-1">
           <Space>
             <Text strong>已选题目</Text>
-            <Text type="secondary">{rows.length} 题 · 满分 {totalScore} 分</Text>
+            <Text type="secondary">{rows.length} 题</Text>
+            <Text type="secondary">每题分值</Text>
+            <InputNumber
+              min={1} max={100}
+              style={{ width: 90 }}
+              value={uniformScore}
+              placeholder="赋分"
+              onChange={(v) => setUniformScore(v ?? undefined)}
+            />
+            <Text type="secondary">满分 {totalScore} 分</Text>
           </Space>
           <Space>
             <Button
               icon={<PlusOutlined />}
               // 空行直接加（appendRows 会跳过题干为空的行，那是给解析/生成结果去空用的）
-              onClick={() => setRows((prev) => [...prev, newRow({ question: '', answer: '', score: 10, source: '手工录入', type: 'qa' })])}
+              onClick={() => setRows((prev) => [...prev, newRow({ question: '', answer: '', source: '手工录入', type: 'qa' })])}
             >
               手工录入
             </Button>
@@ -898,7 +955,7 @@ export default function QuestionPickerModal({
           scroll={{ y: 240 }}
           locale={{ emptyText: '还没有选题：从上面选，或点「手工录入」' }}
         />
-        {hasBankable && (
+        {hasBankable && canExam && (
           <Checkbox checked={saveToBank} onChange={(e) => setSaveToBank(e.target.checked)}>
             同时存入题库（带编号的按编号、其余按培训主题归类，下次可以直接从题库选；题库里已有的不重复入库）
           </Checkbox>

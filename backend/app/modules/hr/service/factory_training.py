@@ -1213,6 +1213,8 @@ async def _batch_response(
         "assessment_method": method,
         "assessment_method_source": method_source,
         "assessment_questions": batch.assessment_questions or [],
+        # 培训目的：保存成功后重开弹窗要能看到（review 10：批次响应里漏了它，前端一直显示没填）
+        "training_purpose": batch.training_purpose,
         # 「满分设置」：一级问答记录表上恒满分的人
         "level1_full_score_names": batch.level1_full_score_names or [],
         "status": batch.status,
@@ -1902,7 +1904,6 @@ async def get_batch_question_pool(session: AsyncSession, batch_id: str) -> dict[
         bank_question = normalize_question({
             "question": row.question,
             "answer": row.answer or "",
-            "score": row.score,
             "source": row.source or "题库",
             "file_no": row.file_no,
         })

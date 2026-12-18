@@ -168,6 +168,7 @@ def _fill_metadata(doc: DocumentObject, data: TrainingSignInSheetInput) -> None:
         "{培训内容}": _dash(data.topic),
         "{培训对象}": _compute_trainee_text(data),
         "{培训方式}": _dash(data.training_method),
+        "{培训目的}": _dash(data.training_purpose),
         "{课时}": _dash(_compute_hours_text(data)),
         "{考核方式}": _dash(data.assessment_method),
         "{实施日期}": _dash(_compute_date_text(data)),

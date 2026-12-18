@@ -4,7 +4,8 @@
 // （review 15：读操作禁止走 Server Action——没有缓存去重、客户端串联派发；写操作仍留在
 // actions/hr/sopDirectory.ts，与全站写口径一致）。文件导入的直传见文件尾 importSopDirectoryDirect。
 
-import { apiFetchPaginated, apiGet } from '@/lib/http-client'
+import { apiFetchPaginated, apiGet, apiGetWithMeta } from '@/lib/http-client'
+import { fetchHrBlob } from './_http'
 import { sortTrainingDepartments } from '@/lib/hr'
 import type { SopClassificationOption, SopPersonnelOption } from '@/types/hr'
 import type {
@@ -14,6 +15,7 @@ import type {
   SopObsoleteDocument,
   SopObsoleteListParams,
   SopPosition,
+  SopPositionCatalog,
   SopPositionDetail,
   SopSection,
   SopSectionDetail,
@@ -75,8 +77,15 @@ export async function fetchSopSectionDetail(id: string): Promise<{ data: SopSect
 export async function fetchSopPositions(params: {
   department?: string
   keyword?: string
-}): Promise<{ data: SopPosition[] }> {
-  return { data: await apiGet<SopPosition[]>(`${API_BASE}/hr/sop-catalog/directory${qs(params)}`) }
+}): Promise<{ data: SopPosition[]; canImportOrg?: boolean }> {
+  // meta 里带着「从人事岗位导入」的能力位（数据范围受限的管理员页面上不显示入口）
+  const res = await apiGetWithMeta<SopPosition[]>(
+    `${API_BASE}/hr/sop-catalog/directory${qs(params)}`,
+  )
+  return {
+    data: res.data ?? [],
+    canImportOrg: res.meta?.can_import_org === true,
+  }
 }
 
 export async function fetchSopPositionDetail(id: string): Promise<{ data: SopPositionDetail }> {
@@ -87,6 +96,63 @@ export async function fetchSopPositionDetail(id: string): Promise<{ data: SopPos
   }
 }
 
+/** 岗位目录清单：保存过用保存的明细，没保存过给所挂板块文件并集的草稿 */
+export async function fetchSopPositionCatalog(id: string): Promise<{ data: SopPositionCatalog }> {
+  return {
+    data: await apiGet<SopPositionCatalog>(
+      `${API_BASE}/hr/sop-catalog/directory/${encodeURIComponent(id)}/catalog-list`,
+    ),
+  }
+}
+
+/** 岗位当前的板块文件并集（「重新从板块带出」用），保存状态和培训类别照实带回 */
+export async function fetchSopPositionCatalogDraft(id: string): Promise<{ data: SopPositionCatalog }> {
+  return {
+    data: await apiGet<SopPositionCatalog>(
+      `${API_BASE}/hr/sop-catalog/directory/${encodeURIComponent(id)}/catalog-list/draft`,
+    ),
+  }
+}
+
+/** 培训类别联想词：已保存的清单上用过的值 */
+export async function fetchSopCatalogTrainingCategories(): Promise<string[]> {
+  return apiGet<string[]>(`${API_BASE}/hr/sop-catalog/directory/catalog-list/training-categories`)
+}
+
+/** 导出一个岗位的「员工培训目录清单」（Word，浏览器直连下载）：保存过用保存的明细，
+ *  没保存过按板块并集现算；文件名在客户端拼 */
+export async function exportSopPositionCatalog(position: {
+  id: string; department: string; name: string
+}): Promise<{ blob: Blob; filename: string }> {
+  const blob = await fetchHrBlob(
+    `/hr/sop-catalog/directory/${encodeURIComponent(position.id)}/catalog-list/export`,
+    '导出失败',
+  )
+  return {
+    blob,
+    filename: `员工培训目录清单_${position.department}_${position.name}.docx`
+      .replace(/[\\/:*?"<>|\r\n\t]/g, '_'),
+  }
+}
+
+/** 批量导出：按岗位列表的筛选口径每个岗位一份目录清单，打包 zip（浏览器直连下载）；
+ *  没有明细的岗位不进压缩包 */
+export async function exportSopPositionCatalogBatch(params: {
+  department?: string; keyword?: string; state?: 'all' | 'linked' | 'unlinked'
+}): Promise<{ blob: Blob; filename: string }> {
+  const search = new URLSearchParams()
+  if (params.department) search.append('department', params.department)
+  if (params.keyword) search.append('keyword', params.keyword)
+  if (params.state && params.state !== 'all') search.append('state', params.state)
+  const query = search.toString()
+  const blob = await fetchHrBlob(
+    `/hr/sop-catalog/directory/catalog-list/batch-export${query ? `?${query}` : ''}`,
+    '导出失败',
+  )
+  const scope = (params.department || '全部岗位').replace(/[\\/:*?"<>|\r\n\t]/g, '_')
+  return { blob, filename: `员工培训目录清单_${scope}_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.zip` }
+}
+
 // ─── SOP 目录（主数据） / 过时文件库 ───
 
 export async function fetchSopDocuments(
@@ -95,6 +161,7 @@ export async function fetchSopDocuments(
   const page = await apiFetchPaginated<SopDocument>(
     `${API_BASE}/hr/sop-catalog/documents${qs({
       department: params.department,
+      section_id: params.section_id,
       file_type: params.file_type,
       linked: params.linked,
       keyword: params.keyword,

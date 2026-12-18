@@ -27,6 +27,7 @@ from app.platform.identity.api import (
     router as identity_router,
 )
 from app.platform.permission.api import router as permission_router
+from app.platform.signature.api import router as signature_router
 from app.platform.system import router as system_router
 
 api_router = APIRouter()
@@ -62,4 +63,5 @@ api_router.include_router(quality_router, prefix="/quality", tags=["质量管理
 api_router.include_router(qa_router, prefix="/qa", tags=["QA"])
 api_router.include_router(meter_router, prefix="/meter", tags=["仪表管理"])
 api_router.include_router(feedback_router, prefix="/feedback", tags=["系统反馈"])
+api_router.include_router(signature_router, prefix="/signature-requests", tags=["在线签字"])
 api_router.include_router(permission_router, prefix="/permission", tags=["权限管理"])

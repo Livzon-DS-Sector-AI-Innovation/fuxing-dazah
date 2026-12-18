@@ -28,7 +28,9 @@ import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import { ClassificationChip } from '@/components/hr/training-roster/classificationChip'
 import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopEntrySessionsModal from './SopEntrySessionsModal'
+import SopEntryAssessmentSection from './SopEntryAssessmentSection'
 import SopMaterialsModal from './SopMaterialsModal'
+import TrainingPurposeField from './TrainingPurposeField'
 import { randomStats } from '@/lib/hr'
 import { FileCell, MethodTimeCell, SoftTag, entryStatusTagMeta, splitSopEntryClassifications } from './cells'
 import styles from './sop-training.module.css'
@@ -88,6 +90,10 @@ export default function SopEntryClient() {
   const [generatingIds, setGeneratingIds] = useState<string[] | null>(null)
   // 本次生成弹窗对应的条目 ids：行上单条生成与勾选批量生成都走它
   const [materialIds, setMaterialIds] = useState<string[]>([])
+  // 单条目勾选生成材料时，弹窗里的选题赋分区用它（多条目合并生成时不显示题目区）
+  const materialEntry = materialIds.length === 1
+    ? (entries.find((e) => e.id === materialIds[0]) ?? null)
+    : null
   // 生成材料弹窗：先拉统计基数（应到/病产假）再让用户填或随机生成合格统计
   const [materialsOpen, setMaterialsOpen] = useState(false)
   const [materialsBase, setMaterialsBase] = useState<SopMaterialsPreview | null>(null)
@@ -229,11 +235,19 @@ export default function SopEntryClient() {
     syncUrl({ record: undefined })
   }
 
-  // 「安排场次」：行按钮打开该登记该部门的场次行弹窗（每行=日期+标签/全量选人）
-  const openSessions = (e: SopTrainingEntry) => {
+  // 「安排场次」：行按钮打开该登记该部门的场次行弹窗（每行=日期+标签/全量选人）。
+  // 打开前先重拉一次二级表：弹窗乐观锁基线取自条目 updated_at，撞 400「分场次
+  // 安排已在他处变更」后按提示关掉重开，要真换到新基线才能保存成功
+  const openSessions = async (e: SopTrainingEntry) => {
     if (!e.record_id) {
       message.error('该条目没有关联的登记记录，不能安排场次')
       return
+    }
+    try {
+      const r = await fetchSopTrainingEntries({})
+      setEntries(r.data || [])
+    } catch {
+      // 重拉失败不拦着打开：只是基线没刷新，保存时的乐观锁照常兜底报错
     }
     setSessionsTarget({
       recordId: e.record_id,
@@ -643,22 +657,46 @@ export default function SopEntryClient() {
         onExport={(stats) => { void handleMaterialsExport(stats) }}
         loading={generating}
         // 考核方式是问答才出问答实操记录表：弹窗顶部放「满分设置」，从这套材料的受训人员（勾选条目的人员并集）里选人
-        header={materialIds.length > 0 && materialsBase?.assessment_method === '问答' ? (
-          <FullScoreSetting
-            canEdit={canManage}
-            candidates={materialsBase.trainees ?? []}
-            value={materialsBase.full_score_names ?? []}
-            onSave={async (names) => {
-              // 勾选的每一条都存：选的人按姓名落到各自所在的条目上，弹窗里回显各条目名单的并集
-              const applied = await setSopEntriesFullScores(materialIds, names)
-              setMaterialsBase({
-                ...materialsBase,
-                full_score_names: [...new Set(Object.values(applied).flat())],
-              })
-            }}
-          />
+        header={materialIds.length > 0 ? (
+          <div className="space-y-4">
+            {/* 培训目的：二级不输入，只读复用登记表（一级）填的 */}
+            <TrainingPurposeField
+              value={materialsBase?.training_purpose ?? null}
+              editable={false}
+              followLabel="登记表"
+            />
+            {/* 12-17 选题赋分：单条目生成时在弹窗里选题并给每道题赋分（多条目合并生成时题目区不显示，
+                各条目在单独生成时各自赋分）。问答要赋分出自动成绩；笔试也要——题库自动带出的
+                题没有分值，不赋分试卷每题都是 0 分（12-18 review） */}
+            {(materialsBase?.assessment_method === '问答'
+              || materialsBase?.assessment_method === '笔试') && materialIds.length === 1 && (
+              <SopEntryAssessmentSection
+                entry={materialEntry!}
+                assessmentMethod={materialsBase.assessment_method}
+                canManage={canManage}
+                onEntryChange={(updated) => {
+                  setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
+                }}
+              />
+            )}
+            {materialsBase?.assessment_method === '问答' && (
+            <FullScoreSetting
+              canEdit={canManage}
+              candidates={materialsBase.trainees ?? []}
+              value={materialsBase.full_score_names ?? []}
+              onSave={async (names) => {
+                // 勾选的每一条都存：选的人按姓名落到各自所在的条目上，弹窗里回显各条目名单的并集
+                const applied = await setSopEntriesFullScores(materialIds, names)
+                setMaterialsBase({
+                  ...materialsBase,
+                  full_score_names: [...new Set(Object.values(applied).flat())],
+                })
+              }}
+            />
+            )}
+          </div>
         ) : undefined}
-        width={materialsBase?.assessment_method === '问答' ? 600 : undefined}
+        width={materialsBase ? 680 : undefined}
       />
 
       <Modal

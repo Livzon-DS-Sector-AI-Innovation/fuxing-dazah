@@ -151,11 +151,14 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
           next = { total: null, missing: [] } // 还没填编号也提示：不查库，纯文案
         } else {
           try {
-            const r = await fetchQuestionBankCounts(fileNos)
+            // 编辑存量登记时把这登记绑定的题一并计入（严格绑定口径）；新建登记还没记录，只数没挂登记的题
+            const r = await fetchQuestionBankCounts(fileNos, editing ? [editing.id] : undefined)
             const counts = r.data?.counts ?? {}
+            // 绑定题按记录 ID 计数（严格绑定：题上存的编号对不上也不丢），未绑定题按编号数
+            const bound = editing ? (counts[editing.id] ?? 0) : 0
             next = {
-              total: fileNos.reduce((sum, no) => sum + (counts[no] ?? 0), 0),
-              missing: fileNos.filter((no) => !(counts[no] ?? 0)),
+              total: bound + fileNos.reduce((sum, no) => sum + (counts[no] ?? 0), 0),
+              missing: fileNos.filter((no) => !(counts[no] ?? 0) && !bound),
             }
           } catch {
             next = null // 计数拉不到就不提示，不阻塞登记
@@ -483,9 +486,9 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
             ) : qaHint.total > 0 && !qaHint.missing.length ? (
               <>题库已收录这些编号的 <b className="text-[var(--color-ink)]">{qaHint.total}</b> 道考题，「生成一套材料」时问答实操记录表自动带题</>
             ) : qaHint.total > 0 ? (
-              <>题库已收录 {qaHint.total} 道考题；这些编号尚无题：{qaHint.missing.join('、')}——保存后可在总表行上用「AI 出题」补题</>
+              <>题库已收录 {qaHint.total} 道考题；这些编号尚无题：{qaHint.missing.join('、')}——保存后在总表行上点「生成材料」，在选题弹窗里补题</>
             ) : (
-              <>题库还没有这些编号（{fileNos.join('、')}）的考题：保存后可在总表行上用「AI 出题」补题，生成材料时问答实操记录表留空白行手写</>
+              <>题库还没有这些编号（{fileNos.join('、')}）的考题：保存后在总表行上点「生成材料」，在选题弹窗里补题；不补的话生成材料时问答实操记录表留空白行手写</>
             )}
           </div>
         )}

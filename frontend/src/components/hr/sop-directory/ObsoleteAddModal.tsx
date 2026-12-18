@@ -7,7 +7,8 @@
 import { useState } from 'react'
 import { App, Button, Input, Modal } from 'antd'
 import { addSopObsolete } from '@/actions/hr'
-import type { SopObsoleteAddResult } from '@/types/hr/sopDirectory'
+import type { SopObsoleteAddResult, SopDocument } from '@/types/hr/sopDirectory'
+import CatalogDocumentPickerModal from './CatalogDocumentPickerModal'
 import { splitNumbers } from './helpers'
 import styles from './sopDirectory.module.css'
 
@@ -36,6 +37,29 @@ export default function ObsoleteAddModal({ open, onClose, onAdded }: Props) {
   const [reason, setReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<SopObsoleteAddResult | null>(null)
+  // 从目录池勾选：弹窗每打开一次换一个 key，搜索条件和勾选从头上
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerKey, setPickerKey] = useState(0)
+
+  // 从目录池勾选的文件并入编号输入框（去重后追加；重复登记由后端按「已在库里」归类）
+  const handlePicked = (documents: SopDocument[]) => {
+    const existing = new Set(splitNumbers(text))
+    const lines: string[] = []
+    let added = 0
+    for (const doc of documents) {
+      const no = (doc.sop_number || '').trim()
+      if (no && !existing.has(no)) {
+        existing.add(no)
+        lines.push(no)
+        added += 1
+      }
+    }
+    if (lines.length > 0) setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n` : '') + lines.join('\n'))
+    setPickerOpen(false)
+    message.success(
+      added ? `已从目录池加入 ${added} 个编号${documents.length - added ? `（${documents.length - added} 个已在输入框里）` : ''}` : '所选编号都已在输入框里',
+    )
+  }
 
   const handleAdd = async () => {
     const numbers = splitNumbers(text)
@@ -108,8 +132,12 @@ export default function ObsoleteAddModal({ open, onClose, onAdded }: Props) {
         <div className="flex flex-col gap-3">
           <div>
             <p className={styles.hint}>
-              每行一个文件编号，也可以用逗号、空格分隔；可以带版本号（如 SOP.06.4701.003），按去掉版本号的编号登记。
+              每行一个文件编号，也可以用逗号、空格分隔；可以带版本号（如 SOP.06.4701.003），按去掉版本号的编号登记；
+              也可以点「从目录池勾选」按部门/板块/关键词从 SOP 目录里挑。
             </p>
+            <Button size="small" onClick={() => { setPickerKey((n) => n + 1); setPickerOpen(true) }}>
+              从目录池勾选
+            </Button>
             <Input.TextArea
               aria-label="文件编号"
               rows={6}
@@ -131,6 +159,13 @@ export default function ObsoleteAddModal({ open, onClose, onAdded }: Props) {
           </p>
         </div>
       )}
+      <CatalogDocumentPickerModal
+        key={`obsolete-picker-${pickerKey}`}
+        open={pickerOpen}
+        existingDocumentIds={[]}
+        onClose={() => setPickerOpen(false)}
+        onConfirm={handlePicked}
+      />
     </Modal>
   )
 }

@@ -4,6 +4,7 @@
 // 受 action 请求体上限约束；其余接口仍在 actions/hr。新增请求一律写在本目录，actions/hr 只减不增。
 export * from './employeeCertificates'
 export * from './laborContractArchive'
+export * from './laborContractReceipt'
 export * from './laborContractRenewal'
 export * from './ledgerImport'
 export * from './offboarding'

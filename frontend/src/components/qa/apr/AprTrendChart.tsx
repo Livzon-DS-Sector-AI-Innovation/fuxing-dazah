@@ -6,7 +6,12 @@ import type { EChartsOption } from 'echarts'
 import ReactECharts from 'echarts-for-react'
 import { antdTheme } from '@/lib/antd-theme'
 import { AprChromeStyles, AprMeta } from './AprChrome'
-import { buildTrendRefLines, type AprRefLineKind } from './AprTrendShared'
+import {
+  buildTrendRefLines,
+  refLabelWidth,
+  spreadLabelYs,
+  type AprRefLineKind,
+} from './AprTrendShared'
 import type { AprTrend, AprTrendPointStatus } from '@/types/qa'
 
 // ECharts 画在 canvas 上，读不到 CSS 变量，统一从 antd 主题 token 取色（与 DESIGN.md 同源）。
@@ -48,6 +53,9 @@ const STATUS_LABEL: Record<AprTrendPointStatus, string> = {
   oot: 'OOT 预警',
   oos: 'OOS 超标',
 }
+
+// 参考线标签排在绘图区右侧的留白里：字号 11 的标签高约 13，标签之间留 17；距绘图区 8px。
+const REF_LABEL = { fontSize: 11, pitch: 17, gap: 8 } as const
 
 type MarkLine = {
   yAxis: number
@@ -162,6 +170,25 @@ export function AprTrendChart({
     const labelInterval = Math.max(0, Math.ceil(categories.length / targetLabels) - 1)
     const rotate = sparse ? 30 : 0
 
+    // 参考线标签画在绘图区右侧的留白里，从线端自然接出来。ECharts 的 markLine 标签
+    // 没有防重叠，这里按坐标轴范围算出每条线的像素 y，把挤在一起的标签上下错开
+    // （见 spreadLabelYs）；留白宽度随最长的标签走。
+    const grid = { left: 64, right: 24, top: 40, bottom: many ? 104 : sparse ? 78 : 48 }
+    const toPx = (value: number) =>
+      grid.top + ((axisCeil - value) / (axisCeil - axisFloor)) * (height - grid.top - grid.bottom)
+    const labelled = markLines.filter((m) => m.labelled !== false)
+    const spread = spreadLabelYs(
+      labelled.map((m) => toPx(m.yAxis)),
+      REF_LABEL.pitch,
+      height - grid.bottom - REF_LABEL.fontSize / 2,
+    )
+    // 各标签相对自己线端的纵向位移；没挤在一起的标签位移为 0，正对线端
+    const labelShift = new Map(labelled.map((m, i) => [m, toPx(m.yAxis) - spread[i]]))
+    grid.right = Math.max(
+      grid.right,
+      REF_LABEL.gap * 2 + Math.max(0, ...labelled.map((m) => refLabelWidth(m.name, REF_LABEL.fontSize))),
+    )
+
     const seriesOption = series.map((entry, index) => ({
       type: 'line' as const,
       name: entry.label,
@@ -191,12 +218,24 @@ export function AprTrendChart({
         ? {
             markLine: {
               symbol: 'none',
-              label: { position: 'insideEndTop' as const, fontSize: 11, color: T.stone },
+              label: {
+                position: 'insideEndTop' as const,
+                align: 'left' as const,
+                verticalAlign: 'middle' as const,
+                fontSize: REF_LABEL.fontSize,
+                color: T.stone,
+              },
+              // distance 是 [横向, 纵向]：横向取负把标签送到线端右侧留白，纵向是标签相对线端的位移
               data: markLines.map((m) => ({
                 name: m.name,
                 yAxis: m.yAxis,
                 lineStyle: { color: m.color, type: m.type, width: 1 },
-                label: { show: m.labelled !== false, formatter: m.name, color: m.color },
+                label: {
+                  show: m.labelled !== false,
+                  formatter: m.name,
+                  color: m.color,
+                  distance: [-REF_LABEL.gap, labelShift.get(m) ?? 0],
+                },
               })),
             },
           }
@@ -204,12 +243,7 @@ export function AprTrendChart({
     }))
 
     const option: EChartsOption = {
-      grid: {
-        left: 64,
-        right: 24,
-        top: 40,
-        bottom: many ? 104 : sparse ? 78 : 48,
-      },
+      grid,
       tooltip: {
         trigger: 'axis',
         formatter: (params: unknown) => {
@@ -292,7 +326,7 @@ export function AprTrendChart({
       series: seriesOption,
     }
     return { option, refs, multi }
-  }, [trend])
+  }, [trend, height])
 
   if (loading)
     return (

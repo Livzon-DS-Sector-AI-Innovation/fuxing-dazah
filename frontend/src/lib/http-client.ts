@@ -96,6 +96,17 @@ export async function apiGet<T>(url: string, options?: RequestInit): Promise<T> 
   return unwrapApiData(json)
 }
 
+/** 要读响应 meta（后端下发的能力位等）的 GET：返回 data + meta，不丢信息 */
+export async function apiGetWithMeta<T>(
+  url: string,
+  options?: RequestInit,
+): Promise<{ data: T; meta?: Record<string, unknown> }> {
+  const json = await request<{ data?: T | null; meta?: Record<string, unknown> }>(
+    url, { ...options, method: 'GET' },
+  )
+  return { data: json.data as T, meta: json.meta }
+}
+
 export async function apiPost<T>(url: string, body?: unknown, options?: RequestInit): Promise<T> {
   const json = await request<T | ApiDataEnvelope<T>>(url, {
     ...options,

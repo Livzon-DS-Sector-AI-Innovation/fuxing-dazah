@@ -70,6 +70,13 @@ const zones = [
         path: '/hr/training/ledger',
       },
       {
+        key: 'sop-ledger',
+        title: 'SOP培训台账',
+        desc: 'SOP 培训登记表与二级表写入的培训记录：按部门与培训内容筛选、录入考核成绩、自动统计合格率',
+        icon: <HistoryOutlined className="text-2xl text-[var(--color-primary)]" />,
+        path: '/hr/training/sop-ledger',
+      },
+      {
         key: 'qa-assessments',
         title: '考核历史',
         desc: '问答考核场次与成绩的历史查询',
@@ -89,13 +96,6 @@ const zones = [
         desc: '题库主题关联厂级 / 年度培训计划，培训时自动带出',
         icon: <DatabaseOutlined className="text-2xl text-[var(--color-primary)]" />,
         path: '/hr/training/question-bank',
-      },
-      {
-        key: 'ai-exam',
-        title: 'AI 出题',
-        desc: '上传培训文件，AI 自动识别内容并生成试卷，支持导出 Word',
-        icon: <RobotOutlined className="text-2xl text-[var(--color-primary)]" />,
-        path: '/hr/training/ai-exam',
       },
       {
         key: 'sop-master',

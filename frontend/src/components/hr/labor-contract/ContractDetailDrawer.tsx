@@ -1,8 +1,8 @@
 'use client'
 
 // 合同详情抽屉：① 合同信息（签订次数、期限、起止日期）→ ② 扫描件（历次归档 / 上传替换 / 原件调阅留痕）
-// → ③ 这位员工的历次合同。
-// 合同行本身不做流转：这里能做的是改正档案信息、删除录错的合同、上传扫描件；「合同状态」只读展示，
+// → ③ 签收确认（仅在职劳动合同台账）→ ④ 这位员工的历次合同。
+// 合同行本身不做流转：这里能做的是改正档案信息、删除录错的合同、上传扫描件、发送签收确认；「合同状态」只读展示，
 // 发起续签、终止、撤销都在台账的「操作」列。劳动合同档案页与离职合同台账共用。
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
@@ -14,6 +14,7 @@ import type { LaborContract, LaborContractDetail } from '@/types/hr'
 import EmployeeAvatar from '../employee/EmployeeAvatar'
 import ContractFormModal from './ContractFormModal'
 import ContractArchivePanel from './ContractArchivePanel'
+import ContractReceiptPanel from './ContractReceiptPanel'
 import { confirmAsync } from './confirm'
 import { ArchiveStatusTag, ToneTag } from './ContractCells'
 import { ContractStatusBadge } from './ContractStatusBadge'
@@ -23,6 +24,8 @@ interface Props {
   contractId: string | null
   /** 有「管理劳动合同」权限：可编辑 / 删除（扫描件上传另由后端按数据范围下发） */
   canManage: boolean
+  /** 显示「签收确认」区：在职劳动合同台账打开；离职合同台账不开（离职人员不能再发） */
+  allowReceipt?: boolean
   onClose: () => void
   onChanged: () => void
 }
@@ -32,7 +35,7 @@ function SectionTitle({ children }: { children: ReactNode }) {
   return <h3 className={`${styles.sectionTitle} m-0`}>{children}</h3>
 }
 
-export default function ContractDetailDrawer({ contractId, canManage, onClose, onChanged }: Props) {
+export default function ContractDetailDrawer({ contractId, canManage, allowReceipt = false, onClose, onChanged }: Props) {
   const { message, modal } = App.useApp()
   const [detail, setDetail] = useState<LaborContractDetail | null>(null)
   const [editOpen, setEditOpen] = useState(false)
@@ -185,6 +188,16 @@ export default function ContractDetailDrawer({ contractId, canManage, onClose, o
                   if (currentId) void load(currentId)
                   onChanged()
                 }}
+              />
+            )}
+
+            {/* 签收确认：员工签完纸质合同后请其在线确认已收到合同（仅 HR 可见；发送另需管理权限，把关在后端） */}
+            {c.id && allowReceipt && c.can_archive && (
+              <ContractReceiptPanel
+                contractId={c.id}
+                employeeName={c.name}
+                canManage={canManage}
+                archiveUploadedAt={c.archive_uploaded_at}
               />
             )}
 

@@ -6,7 +6,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { App, Button, Checkbox, Drawer, Empty, Skeleton, Spin, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { EditOutlined, SaveOutlined } from '@ant-design/icons'
+import { EditOutlined, FileTextOutlined, SaveOutlined } from '@ant-design/icons'
 import { setSopPositionSections } from '@/actions/hr'
 import { fetchSopPositionDetail, fetchSopSections } from '@/lib/api/hr/sopDirectory'
 import type {
@@ -35,6 +35,8 @@ interface Props {
   /** 抽屉里发生了写操作 */
   onChanged: () => void
   onRename: (position: SopPosition) => void
+  /** 打开这个岗位的目录清单（另一份可自由编辑、按模板导出的清单） */
+  onOpenCatalog?: (position: PositionTarget) => void
 }
 
 /** 组内表格的总宽：抽屉 1080px 减去左右内边距后还绰绰有余；窗口更窄时表格自己横向滚动 */
@@ -64,7 +66,7 @@ const fileColumns: ColumnsType<SopSectionItem> = [
 ]
 
 export default function PositionDetailDrawer({
-  target, open, canManage, refreshSeq, onClose, onChanged, onRename,
+  target, open, canManage, refreshSeq, onClose, onChanged, onRename, onOpenCatalog,
 }: Props) {
   const { message } = App.useApp()
   const [detail, setDetail] = useState<SopPositionDetail | null>(null)
@@ -171,52 +173,63 @@ export default function PositionDetailDrawer({
             {shown.sections.length} 个板块 · 文件清单 {shown.position.file_count} 份（板块并集，同一份文件只算一次）
           </span>
         </header>
-        {canManage && (
-          <p className={styles.hint}>
-            勾选本部门的文件板块，岗位的培训文件清单就是这些板块文件的并集；板块里的文件变了，清单跟着变。
-          </p>
-        )}
-        {!sectionsLoaded && !sectionsFailed && <Skeleton active paragraph={{ rows: 1 }} />}
-        {sectionsFailed && (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="板块列表没有加载出来。">
-            <Button onClick={() => setRefreshTick((n) => n + 1)}>重新加载</Button>
-          </Empty>
-        )}
-        {sectionsLoaded && deptSections.length === 0 && (
-          <p className={styles.hint}>这个部门还没有文件板块：先到「文件板块」页签上传目录文件或新增板块。</p>
-        )}
+        <div className={styles.groupBody}>
+          {canManage && (
+            <p className={styles.hint}>
+              勾选本部门的文件板块，岗位的培训文件清单就是这些板块文件的并集；板块里的文件变了，清单跟着变。
+            </p>
+          )}
+          {!sectionsLoaded && !sectionsFailed && <Skeleton active paragraph={{ rows: 2 }} />}
+          {sectionsFailed && (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="板块列表没有加载出来。">
+              <Button onClick={() => setRefreshTick((n) => n + 1)}>重新加载</Button>
+            </Empty>
+          )}
+          {sectionsLoaded && deptSections.length === 0 && (
+            <p className={styles.hint}>这个部门还没有文件板块：先到「文件板块」页签上传目录文件或新增板块。</p>
+          )}
+        </div>
         {sectionsLoaded && deptSections.length > 0 && (
           <>
-            <div className="flex flex-col gap-1" data-sop-section-checkboxes="">
-              {deptSections.map((s) => (
-                <Checkbox
-                  key={s.id}
-                  checked={checkedIds.includes(s.id)}
-                  disabled={!canManage}
-                  onChange={(e) => {
-                    setCheckedIds((ids) =>
-                      e.target.checked ? [...ids, s.id] : ids.filter((id) => id !== s.id),
-                    )
-                  }}
-                >
-                  {s.name}
-                  <span className={styles.cellMuted}>（{s.file_count} 份文件）</span>
-                </Checkbox>
-              ))}
+            {/* 一块磁贴一个板块：整块可点，勾上的换主色描边 + 浅紫底 */}
+            <div className={styles.sectionGrid} data-sop-section-checkboxes="">
+              {deptSections.map((s) => {
+                const checked = checkedIds.includes(s.id)
+                return (
+                  <div
+                    key={s.id}
+                    className={`${styles.sectionTile} ${checked ? styles.sectionTileChecked : ''}`}
+                  >
+                    <Checkbox
+                      checked={checked}
+                      disabled={!canManage}
+                      onChange={(e) => {
+                        setCheckedIds((ids) =>
+                          e.target.checked ? [...ids, s.id] : ids.filter((id) => id !== s.id),
+                        )
+                      }}
+                    >
+                      <span className={styles.tileName} title={s.name}>{s.name}</span>
+                      <span className={styles.tileCount}>（{s.file_count} 份文件）</span>
+                    </Checkbox>
+                  </div>
+                )
+              })}
             </div>
             {canManage && (
-              <Tooltip title={dirty ? '' : '勾选没有变化'}>
-                <Button
-                  type="primary"
-                  icon={<SaveOutlined />}
-                  className="mt-3"
-                  disabled={!dirty}
-                  loading={savingSections}
-                  onClick={() => { void handleSaveSections() }}
-                >
-                  保存板块勾选
-                </Button>
-              </Tooltip>
+              <div className="px-4 pb-4">
+                <Tooltip title={dirty ? '' : '勾选没有变化'}>
+                  <Button
+                    type="primary"
+                    icon={<SaveOutlined />}
+                    disabled={!dirty}
+                    loading={savingSections}
+                    onClick={() => { void handleSaveSections() }}
+                  >
+                    保存板块勾选
+                  </Button>
+                </Tooltip>
+              </div>
             )}
           </>
         )}
@@ -235,7 +248,7 @@ export default function PositionDetailDrawer({
           data-sop-group={group.label}
         >
           <header className={styles.groupHead}>
-            <span className={styles.groupTitle}>
+            <span className={styles.groupTitle} title={`${group.section_name}${group.subject ? ` · ${group.label}` : ''}`}>
               {group.section_name}
               {group.subject && (
                 <span className={styles.cellMuted}> · {group.label}</span>
@@ -292,10 +305,19 @@ export default function PositionDetailDrawer({
       size="min(1080px, 96vw)"
       destroyOnHidden
       title={title}
-      extra={canManage && position ? (
-        <Button icon={<EditOutlined />} onClick={() => position && onRename(position)}>
-          改名
-        </Button>
+      extra={position ? (
+        <div className={styles.cellLine}>
+          {onOpenCatalog && (
+            <Button icon={<FileTextOutlined />} onClick={() => onOpenCatalog(position)}>
+              目录清单
+            </Button>
+          )}
+          {canManage && (
+            <Button icon={<EditOutlined />} onClick={() => onRename(position)}>
+              改名
+            </Button>
+          )}
+        </div>
       ) : undefined}
     >
       {body}

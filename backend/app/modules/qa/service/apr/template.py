@@ -934,6 +934,10 @@ async def _reconcile_series(
         if spec.id is not None and current_by_id[spec.id].series_label != spec.label
     ]
     for member in renaming:
+        # 单值列转多值时原列还没入组：先入组再写临时取值名，否则这一条 UPDATE
+        # 是「有取值名无分组」，会撞 ck_qa_apr_items_series_pair。
+        if member.series_group_id is None:
+            member.series_group_id = group_id
         member.series_label = f"~{uuid.uuid4().hex[:12]}"
     if renaming:
         await db.flush()

@@ -1,3 +1,5 @@
+import type { AssessmentQuestion } from './assessmentQuestions'
+
 export interface Employee {
   id: string
   employee_number: string
@@ -607,6 +609,10 @@ export interface SopTrainingRecord {
   updated_at: string
   /** 「满分设置」：总表全套材料的问答实操记录表上恒满分、算进优秀人数、不参与随机的人 */
   full_score_names?: string[]
+  /** 登记自己选的考核题目快照（12-17 生成材料选题赋分）；null=按文件编号从题库自动带出 */
+  assessment_questions?: AssessmentQuestion[] | null
+  /** 培训目的（一级输入，二级复用；写入通知/签到/问答实操/评估四类材料） */
+  training_purpose?: string | null
 }
 
 export interface SopTrainingPersonnel {
@@ -636,6 +642,8 @@ export interface SopTrainingEntry {
   generated_at: string | null
   /** 最近一次写入培训台账的时间（null=还没写过） */
   ledgers_written_at: string | null
+  /** 自己选的考核题目与分值（12-17 选题赋分）：null=按登记记录编号自动带出；[]=明确清空 */
+  questions: AssessmentQuestion[] | null
   /** 「满分设置」：这条的问答实操记录表上恒满分、算进优秀人数、不参与随机的人 */
   full_score_names?: string[]
   created_at: string
@@ -668,6 +676,12 @@ export interface SopMaterialsPreview {
   trainees?: SopMaterialsTrainee[]
   /** 已设的满分名单：问答记录表上恒满分、算进优秀人数、不参与随机（二级表勾选多条时是各条目的并集） */
   full_score_names?: string[]
+  /** 这套材料实际要用的题目（登记表=快照或题库带出；二级表=条目自己的或登记表口径） */
+  questions?: AssessmentQuestion[] | null
+  /** 题目是否来自自己存的快照（true=更换/恢复可点；false=题库自动带出） */
+  questions_custom?: boolean
+  /** 培训目的（一级的值；二级材料预览回传登记表的值供只读展示） */
+  training_purpose?: string | null
 }
 
 export interface SopMaterialsTrainee {
@@ -1183,9 +1197,12 @@ export interface QuestionBankItem {
   subject?: string | null
   /** 主题选自计划时关联的年度计划明细 ID（「厂级」那份计划 = 厂级培训计划）；手输的为空 */
   plan_item_id?: string | null
+  /** 归属板块（后端按关联的计划明细部门推导）：factory=厂级计划、annual=年度计划；null=手输主题/SOP培训 */
+  plan_kind?: 'factory' | 'annual' | null
+  /** 关联的 SOP 培训登记表记录 ID（12-18）：挂了记录的题严格绑定该条登记 */
+  sop_record_id?: string | null
   question: string
   answer: string
-  score: number
   source: string
   department?: string | null
   usage_count: number
@@ -1202,10 +1219,13 @@ export interface QuestionBankPlanTopic {
   plan_kind: 'factory' | 'annual'
 }
 
-/** 题库主题选择器的值：选了计划主题带计划明细 ID；手输的只有主题文字 */
+/** 题库主题选择器的值：选了计划主题带计划明细 ID；SOP培训带文件编号；手输的只有主题文字 */
 export interface QuestionBankTopicValue {
   plan_item_id: string | null
   subject: string
+  file_no: string | null
+  /** 关联的 SOP 培训登记表记录 ID（12-18）：主题从登记表记录里选时存这条记录，严格绑定 */
+  sop_record_id: string | null
 }
 
 /** 上传题库文档后的解析预览（不入库），给上传者完善基础信息前看 */
@@ -1214,7 +1234,7 @@ export interface QuestionBankParsePreview {
   subject: string
   /** 全部题共用的文件编号；没有、或各题编号不一致时为 null（SOP号由上传者填） */
   file_no: string | null
-  questions: { file_no?: string | null; question: string; answer?: string | null; score: number }[]
+  questions: { file_no?: string | null; question: string; answer?: string | null }[]
   total: number
 }
 
@@ -1987,6 +2007,35 @@ export interface ContractRenewal {
   /** 被续签那份合同的到期日 */
   current_end_date: string
   created_at: string | null
+}
+
+/** 签收确认的状态：由这份合同的签字记录现算（未发送 / 待签署 / 已签收 / 已过期） */
+export type ContractReceiptStatus = 'none' | 'pending' | 'signed' | 'expired'
+
+/** 一次签收确认的发送记录（外部签字服务上的一条签署） */
+export interface ContractReceiptRecord {
+  token: string
+  status: 'pending' | 'signed' | 'expired'
+  status_label: string
+  created_at: string | null
+  expires_at: string
+  signed_at: string | null
+  /** 签署链接被员工打开的次数；null = 还没从签字服务刷新到 */
+  opened_count: number | null
+  last_opened_at: string | null
+  /** 签署时的设备校验结论：first_binding / matched / unmatched / unknown */
+  device_check: string | null
+  has_signature: boolean
+}
+
+/** 一份合同的签收情况：状态、现在能不能发（不能发的原因）、历次发送记录 */
+export interface ContractReceipt {
+  status: ContractReceiptStatus
+  status_label: string
+  can_send: boolean
+  blocked_reason: string | null
+  current: ContractReceiptRecord | null
+  history: ContractReceiptRecord[]
 }
 
 /** 一份劳动合同档案：起止日期与签订次数 + 扫描件。合同行本身不做状态流转；

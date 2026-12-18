@@ -311,9 +311,9 @@ class TestQuestionPool:
         res = await client.put(f"{_BATCHES}/{batch_id}/questions", json={"questions": [_QA_QUESTIONS[0]]})
         assert res.status_code == 200, res.text
         # 题库：同主题归档的一道、其他主题的一道、和批次题同题干的重复题（分值/答案不同）
-        db_session.add(QuestionBank(subject=subject, question=f"同主题题库题{_rand()}", answer="参考答案A", score=5, source="题库"))
-        db_session.add(QuestionBank(subject="别的培训主题", question=f"其他主题题库题{_rand()}", answer="参考答案B", score=5, source="题库"))
-        db_session.add(QuestionBank(subject=subject, question=_QA_QUESTIONS[0]["question"], answer="题库里的重复答案", score=99, source="题库"))
+        db_session.add(QuestionBank(subject=subject, question=f"同主题题库题{_rand()}", answer="参考答案A", source="题库"))
+        db_session.add(QuestionBank(subject="别的培训主题", question=f"其他主题题库题{_rand()}", answer="参考答案B", source="题库"))
+        db_session.add(QuestionBank(subject=subject, question=_QA_QUESTIONS[0]["question"], answer="题库里的重复答案", source="题库"))
         await db_session.flush()
 
         res = await client.get(f"{_BATCHES}/{batch_id}/question-pool")
@@ -360,7 +360,7 @@ class TestQuestionPool:
         linked_question = f"关联计划的题库题{_rand()}"
         db_session.add(QuestionBank(
             subject=plan_subject, plan_item_id=plan_item_id,
-            question=linked_question, answer="参考答案C", score=5, source="题库",
+            question=linked_question, answer="参考答案C", source="题库",
         ))
         await db_session.flush()
 
@@ -369,6 +369,6 @@ class TestQuestionPool:
         data = res.json()["data"]
         assert data["questions"] == [{
             "type": "qa", "question": linked_question, "options": [],
-            "answer": "参考答案C", "score": 5, "source": "题库",
+            "answer": "参考答案C", "score": 0, "source": "题库",
             "file_no": None, "subject": plan_subject,
         }]

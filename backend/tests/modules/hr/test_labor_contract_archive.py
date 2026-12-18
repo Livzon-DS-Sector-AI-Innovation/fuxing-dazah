@@ -149,6 +149,7 @@ async def test_upload_rejects_invalid_files(client: AsyncClient, db_session: Asy
     url = f"{API}/labor-contracts/{contract.id}/archive"
     cases = [
         ("说明.txt", b"plain text", "text/plain"),
+        ("扫描件.bmp", b"BM" + b"\x00" * 16, "image/bmp"),  # BMP 不再允许上传
         ("假的.pdf", fx.PNG, "application/pdf"),  # PNG 内容冒充 PDF
         ("空.png", b"", "image/png"),
     ]

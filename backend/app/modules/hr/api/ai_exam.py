@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.response import success_response
-from app.modules.hr.deps import require_hr_basic
+from app.modules.hr.deps import HrAccessContext, get_hr_scope, require_hr_basic
 from app.modules.hr.schemas.ai_exam import ExamExportRequest
 from app.modules.hr.service.ai_exam import (
     EXAM_QUESTION_KEYS,
@@ -157,10 +157,13 @@ async def api_parse_questions(
 async def api_sync_qa_to_bank(
     payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """把出题结果同步进共享题库（去重：同 file_no + 同题干不重复入库）。
+    """把出题结果同步进共享题库（去重：同 file_no + 同题干 + 同登记记录不重复入库）。
 
-    选题弹窗带 plan_item_id（这场培训关联的年度计划明细）时一并记上，之后培训时按计划带出。
+    选题弹窗带 plan_item_id（这场培训关联的年度计划明细）时一并记上，之后培训时按计划带出；
+    带 sop_record_id（SOP 登记选题上下文）时绑定那条登记——同编号其它登记不串题，
+    且登记须在当前用户的数据范围内（按发起部门判，与题库导入同一口径）。
     """
     questions = payload.get("questions") or []
     if not questions:
@@ -180,10 +183,15 @@ async def api_sync_qa_to_bank(
             source=source,
             subject=str(payload.get("subject") or ""),
             plan_item_id=str(payload.get("plan_item_id") or "") or None,
+            sop_record_id=str(payload.get("sop_record_id") or "") or None,
+            hr_scope=hr_scope,
         )
+    except HTTPException:
+        # 业务 4xx 原样抛（失败时 get_db 的 teardown 统一 rollback——路由内显式
+        # rollback 会把测试隔离抹掉）
+        raise
     except Exception:
         logger.warning("问答题目同步题库失败", exc_info=True)
-        await session.rollback()
         raise HTTPException(500, "同步题库失败")
     return success_response(
         data={"inserted": inserted}, message=f"已同步 {inserted} 题到题库大全"

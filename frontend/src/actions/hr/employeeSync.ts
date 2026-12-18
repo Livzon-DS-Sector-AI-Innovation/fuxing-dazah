@@ -227,7 +227,7 @@ export async function saveTrainingRosterFollowConfig(
   return res
 }
 
-/** 导出培训人员名单 Excel（含报表用职级列，按当前筛选范围导出全量）。
+/** 导出培训人员名单 Excel（含报表用职级列与性别、专业——性别/专业按工号回查员工档案补上），按当前筛选范围导出全量。
  * 只负责取数：返回 base64 + 文件名，文件落地由客户端组件调 downloadBase64File 完成
  * （'use server' 环境无 window，不能在这里触发浏览器下载）。 */
 export async function exportTrainingRoster(params?: {

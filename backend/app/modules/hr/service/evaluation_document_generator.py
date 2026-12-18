@@ -1,7 +1,8 @@
 """培训效果评估表 Word 文档生成器 — 基于 {标记} 模板（模板可由用户自维护）。
 
 模板标记清单见 training_template_registry（键 training_evaluation）。
-培训信息栏（内容/日期/课时/方式/培训师/对象/考核方式）没填的项写「—」，与培训通知、签到表同口径。
+培训信息栏（内容/日期/课时/方式/培训师/对象/考核方式）没填的项写「—」，与培训通知、签到表同口径；
+培训方式是纯自学时培训师格同样写「—」（授课人是面授才有的，判定与通知共用一处）。
 统计类标记未提供数据时写空（培训后手填）；参与率与合格率都为空时整句评价隐藏。
 """
 
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.docx_markers import clear_unused_markers, replace_markers
+from app.modules.hr.service.notification_document_generator import trainer_cell_text
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 
@@ -31,6 +33,7 @@ class TrainingEvaluationInput(BaseModel):
     # 培训对象全文：提供时原样写入，不再按「部门 + 群体词」拼、不附人数
     # （厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）
     trainee_target: str | None = Field(default=None, max_length=512)
+    training_purpose: str | None = Field(default=None, max_length=2000, description="培训目的（写入材料；登记表/厂级一级输入，二级复用）")
     # Post-training fields
     expected_count: int | None = Field(default=None, description="应到人数（模板标记 {部门总人数}）")
     actual_count: int | None = Field(default=None, description="实到人数（模板标记 {参与人数}）")
@@ -111,10 +114,11 @@ def generate_training_evaluation(
 
     mapping = {
         "{培训内容}": _dash(data.subject),
+        "{培训目的}": _dash(data.training_purpose),
         "{实施日期}": _dash(date_str),
         "{课时}": _dash(hours_str),
         "{培训方式}": _dash(data.training_method),
-        "{授课单位_培训师}": _dash(data.trainer),
+        "{授课单位_培训师}": trainer_cell_text(data.training_method, data.trainer),
         "{培训对象}": _dash(people),
         "{考核方式}": _dash(data.assessment_method),
         # 统计区：没数据写空（培训后手填），不划线

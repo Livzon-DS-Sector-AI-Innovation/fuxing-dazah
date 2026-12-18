@@ -171,9 +171,10 @@ class TestAssessmentDocumentsDates:
         text = _docx_text(buf.getvalue())
         assert "2026.12.08" in text  # 表头培训日期
         assert not ISO_DATE_RE.search(text)
+        # 记录表是「考题表 + 得分表」两张表，受训人行在第二张——两张表的行一起找
         rows = {
             name: [c.text for c in row.cells]
-            for row in Document(BytesIO(buf.getvalue())).tables[0].rows
+            for table in Document(BytesIO(buf.getvalue())).tables for row in table.rows
             for name in ("李四", "王五") if name in "".join(c.text for c in row.cells)
         }
         for name in ("李四", "王五"):

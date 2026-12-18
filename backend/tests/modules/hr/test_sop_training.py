@@ -14,6 +14,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
+from app.platform.identity.models import User
 
 
 def _docx_text(content: bytes) -> str:
@@ -25,6 +26,12 @@ def _docx_text(content: bytes) -> str:
             for cell in row.cells:
                 parts.extend(p.text for p in cell.paragraphs)
     return "\n".join(parts)
+
+
+def _docx_text_from_zip(zip_content: bytes, member: str) -> str:
+    """从材料 zip 里取指定 docx 的全文（断言包内材料内容用）。"""
+    with zipfile.ZipFile(io.BytesIO(zip_content)) as zf:
+        return _docx_text(zf.read(member))
 
 
 class TestSopRegisterFlow:
@@ -350,8 +357,8 @@ class TestMaterialsHelpers:
         from app.modules.hr.service.sop_training import _lookup_exam_questions
 
         file_no = f"SOP-{_rand()}"
-        q1 = hr_models.QuestionBank(file_no=file_no, question="题目一", answer="答案一", score=10, source="手工录入")
-        q2 = hr_models.QuestionBank(file_no="OTHER", question="题目二", answer="答案二", score=5, source="手工录入")
+        q1 = hr_models.QuestionBank(file_no=file_no, question="题目一", answer="答案一", source="手工录入")
+        q2 = hr_models.QuestionBank(file_no="OTHER", question="题目二", answer="答案二", source="手工录入")
         db_session.add_all([q1, q2])
         await db_session.flush()
         questions = await _lookup_exam_questions(db_session, [file_no])
@@ -539,6 +546,74 @@ class TestTrainerUploadLevel1Normalization:
         }
 
 
+class TestRecordWriteLedgers:
+    """登记表一键写台账（12-17 用户）：全部条目一次写完，查重跳过，成绩口径与单条一致。"""
+
+    @pytest.mark.asyncio
+    async def test_record_write_ledgers_writes_all_entries_and_dedups(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """两条目一次写完：各按自己的人员写、来源=SOP培训；再点一次全部跳过。"""
+        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
+
+        dept_a, dept_b = f"整表甲部{_rand()}", f"整表乙部{_rand()}"
+        rec, default_a = await TestSopEntrySessions()._record_with_default_entry(db_session, dept_a)
+        e_b = SopTrainingEntry(record_id=str(rec.id), department=dept_b)
+        db_session.add(e_b)
+        # 两条目都没配分类人员：按各部门的培训名单在册参训人员兜底
+        people = []
+        for dept, prefix in ((dept_a, "整表员A"), (dept_b, "整表员B")):
+            for i in range(2):
+                no = f"RW{uuid4().hex[:6]}"
+                people.append((no, f"{prefix}{i}"))
+                db_session.add(TrainingRosterProfile(
+                    employee_number=no, name=f"{prefix}{i}", department=dept,
+                    position="操作工", status="在职", work_status="在岗",
+                ))
+        await db_session.flush()
+
+        res = await client.post(
+            f"/api/v1/hr/sop-training-records/{rec.id}/write-ledgers",
+            json={"training_date": "2026-12-17"},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        assert data["entries"] == 2 and data["written"] == 4 and data["skipped"] == 0
+
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(TrainingLedger.source_type == "sop_training")
+        )).scalars().all()
+        sop_rows = [r for r in rows if r.training_date.isoformat() == "2026-12-17"]
+        assert {r.employee_number for r in sop_rows} == {no for no, _ in people}
+        assert all(r.source_id in {str(default_a.id), str(e_b.id)} for r in sop_rows)
+
+        again = await client.post(
+            f"/api/v1/hr/sop-training-records/{rec.id}/write-ledgers",
+            json={"training_date": "2026-12-17"},
+        )
+        assert again.status_code == 200, again.text
+        assert again.json()["data"]["written"] == 0
+        assert again.json()["data"]["skipped"] == 4
+
+    @pytest.mark.asyncio
+    async def test_record_write_ledgers_rejects_without_entries(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """没有二级表条目的登记：一键写台账 422 提示先安排场次。"""
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"无条目{uuid4().hex[:8]}",
+            involved_departments=json.dumps([f"无条目部{_rand()}"]), status="已提交",
+            initiator_department="QA",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        res = await client.post(
+            f"/api/v1/hr/sop-training-records/{rec.id}/write-ledgers",
+            json={"training_date": "2026-12-17"},
+        )
+        assert res.status_code == 422, res.text
+
+
 class TestSopEntrySessions:
     """SOP 二级表同部门多场（分批次培训）：加一场、场次名唯一、删除仅限待生成、
     编辑登记不清掉涉及部门下的手动场次、导出清单带场次列。"""
@@ -575,7 +650,8 @@ class TestSopEntrySessions:
                  "WHERE record_id = :rid AND is_deleted = false ORDER BY created_at"),
             {"rid": str(rec.id)},
         )).fetchall()
-        assert [r[0] for r in rows] == [None, "第一批"]
+        # 同事务内两条目的 created_at 可能相同，先后不定——断言与顺序无关
+        assert sorted(r[0] or "" for r in rows) == ["", "第一批"]
 
     @pytest.mark.asyncio
     async def test_create_entry_rejects_outside_department_and_duplicates(
@@ -1054,7 +1130,7 @@ class TestSopQaScoreFinalization:
         if with_questions:
             db_session.add_all([
                 QuestionBank(
-                    file_no=file_no, question=f"定稿考点{i}", answer="答案", score=10, source="手工录入",
+                    file_no=file_no, question=f"定稿考点{i}", answer="答案", source="手工录入",
                 )
                 for i in range(1, 6)
             ])
@@ -1081,16 +1157,20 @@ class TestSopQaScoreFinalization:
 
     @staticmethod
     def _paper_scores(content: bytes, names: list[str]) -> dict[str, str]:
-        """从材料包的问答实操记录表里取「姓名 → 总分」（受训人行压掉合并格子的重复后是 4 列）。"""
+        """从材料包的问答实操记录表里取「姓名 → 总分」（受训人行压掉合并格子的重复后是 4 列）。
+
+        记录表是「考题表 + 得分表」两张表，受训人行在第二张——两张表的行都要找。
+        """
         with zipfile.ZipFile(io.BytesIO(content)) as zf:
             doc = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
         scores: dict[str, str] = {}
-        for row in doc.tables[0].rows:
-            cells = [c.text for c in row.cells]
-            parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
-            if parts[0].strip() in names:
-                assert len(parts) == 4 and parts[3].strip(), f"受训人行应带总分：{parts}"
-                scores[parts[0].strip()] = parts[3].strip()
+        for table in doc.tables:
+            for row in table.rows:
+                cells = [c.text for c in row.cells]
+                parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+                if parts[0].strip() in names:
+                    assert len(parts) == 4 and parts[3].strip(), f"受训人行应带总分：{parts}"
+                    scores[parts[0].strip()] = parts[3].strip()
         assert set(scores) == set(names), f"记录表上应每人一行：{scores}"
         return scores
 
@@ -1123,6 +1203,7 @@ class TestSopQaScoreFinalization:
         names = self._names("学员", 4)
         rec = await self._qa_record(db_session, departments=["定稿部"])
         e, people = await self._entry(db_session, rec, "定稿部", names)
+        await _set_entry_questions(client, str(e.id), count=5, stem="定稿考点")
 
         first = await client.post(
             "/api/v1/hr/sop-training-entries/batch-materials", json={"ids": [str(e.id)]},
@@ -1147,6 +1228,7 @@ class TestSopQaScoreFinalization:
         names = self._names("学员", 3)
         rec = await self._qa_record(db_session, departments=["定稿部"])
         e, people = await self._entry(db_session, rec, "定稿部", names)
+        await _set_entry_questions(client, str(e.id), count=5, stem="定稿考点")
 
         ledger = await self._ledger_scores(db_session, client, e, people)
         assert all((s or "").isdigit() for s in ledger.values()), ledger
@@ -1166,6 +1248,8 @@ class TestSopQaScoreFinalization:
         rec = await self._qa_record(db_session, departments=["甲部", "乙部"])
         e1, people_a = await self._entry(db_session, rec, "甲部", names_a)
         e2, people_b = await self._entry(db_session, rec, "乙部", names_b)
+        await _set_entry_questions(client, str(e1.id), count=5, stem="定稿考点")
+        await _set_entry_questions(client, str(e2.id), count=5, stem="定稿考点")
 
         merged = await client.post(
             "/api/v1/hr/sop-training-entries/batch-materials",
@@ -1191,10 +1275,11 @@ class TestSopQaScoreFinalization:
         assert self._paper_scores(merged_again.content, names_a + names_b) == paper
 
     @pytest.mark.asyncio
-    async def test_record_materials_freeze_scores_on_record(
+    async def test_record_materials_blank_scores_without_assignment(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """总表全套材料的问答记录表：成绩定稿存在登记记录上，重导同一份。"""
+        """总表全套材料的问答记录表（12-17 起）：总表没有选题赋分界面，题目按编号从题库
+        自动带出且无分值——自动成绩下线，纸面留空手写，登记记录上不存定稿。"""
         from app.modules.hr.models import TrainingRosterProfile
 
         tag = uuid4().hex[:6]
@@ -1213,11 +1298,117 @@ class TestSopQaScoreFinalization:
 
         first = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials", json={})
         assert first.status_code == 200, first.text
-        second = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials", json={})
-        assert second.status_code == 200, second.text
-        paper = self._paper_scores(first.content, names)
-        assert self._paper_scores(second.content, names) == paper
-        assert rec.score_rows and rec.score_rows["sig"]["names"] == names
+        # 每人一行、总分格留空（无分值 → 无自动成绩）
+        with zipfile.ZipFile(io.BytesIO(first.content)) as zf:
+            doc = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
+        seen: set[str] = set()
+        for table in doc.tables:  # 记录表是「考题表 + 得分表」两张，受训人行在第二张
+            for row in table.rows:
+                cells = [c.text for c in row.cells]
+                parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+                if parts[0].strip() in names:
+                    seen.add(parts[0].strip())
+                    assert all(not p.strip().isdigit() for p in parts), f"总分应留空手写：{parts}"
+        assert seen == set(names)
+        assert rec.score_rows is None
+
+    @pytest.mark.asyncio
+    async def test_record_questions_snapshot_priority_and_endpoint(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """登记表考核题目（12-17 生成材料选题赋分）：存了快照用快照（重导同一套），
+        null=恢复按文件编号从题库自动带出；材料预览回传 effective questions 与是否自定义。"""
+        rec = await self._qa_record(db_session, departments=["快照部"])
+
+        # 初始：无快照 → 题库自动带出 5 题，questions_custom=false
+        res = await client.get(f"/api/v1/hr/sop-training-records/{rec.id}/materials-preview")
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        assert data["questions_custom"] is False
+        assert len(data["questions"]) == 5
+
+        snapshot = [
+            {"type": "问答题", "question": "快照题1", "answer": "快照答1", "score": 20},
+            {"type": "问答题", "question": "快照题2", "answer": "快照答2", "score": 20},
+        ]
+        res = await client.put(f"/api/v1/hr/sop-training-records/{rec.id}/questions", json={"questions": snapshot})
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        # 落库经过 normalize_questions（题型/字段规整），断言题干与分值即可
+        assert [q["question"] for q in data["assessment_questions"]] == ["快照题1", "快照题2"]
+        assert all(q["score"] == 20 for q in data["assessment_questions"])
+
+        res = await client.get(f"/api/v1/hr/sop-training-records/{rec.id}/materials-preview")
+        data = res.json()["data"]
+        assert data["questions_custom"] is True
+        assert [q["question"] for q in data["questions"]] == ["快照题1", "快照题2"]
+
+        # null 恢复自动带题
+        res = await client.put(f"/api/v1/hr/sop-training-records/{rec.id}/questions", json={"questions": None})
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["assessment_questions"] is None
+
+    @pytest.mark.asyncio
+    async def test_record_materials_use_snapshot_scores_and_training_purpose(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """总表材料：题目用快照（带分值 → 出自动成绩）；培训目的写进通知/签到/评估/问答实操四类材料。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        tag = uuid4().hex[:6]
+        dept = f"目的部{tag}"
+        names = [f"目的员{tag}{i}" for i in range(1, 4)]
+        db_session.add_all([
+            TrainingRosterProfile(
+                employee_number=f"FZ{uuid4().hex[:6]}", name=n, department=dept,
+                position="操作工", status="在职", work_status="在岗",
+            )
+            for n in names
+        ])
+        rec = await self._qa_record(db_session, departments=[dept])
+        rec.initiator_department = dept
+        rec.assessment_questions = [
+            {"type": "问答题", "question": "快照题1", "answer": "快照答1", "score": 20},
+            {"type": "问答题", "question": "快照题2", "answer": "快照答2", "score": 20},
+        ]
+        rec.training_purpose = f"全员掌握新版 SOP 操作（目的测试{tag}）"
+        await db_session.flush()
+
+        res = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials", json={})
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
+            notif = Document(io.BytesIO(zf.read("培训通知.docx")))
+            signin = Document(io.BytesIO(zf.read("培训签到表.docx")))
+            qa = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
+            eval_doc = Document(io.BytesIO(zf.read("培训效果评估表.docx")))
+        def _texts(doc):
+            texts = [p.text for p in doc.paragraphs]
+            for t in doc.tables:
+                for row in t.rows:
+                    for c in row.cells:
+                        texts.append(c.text)
+            return "".join(texts)
+        for doc in (notif, qa, eval_doc):
+            assert rec.training_purpose in _texts(doc), f"培训目的应写入材料：{_texts(doc)[:200]}"
+        # 签到表：开发库里有真实自定义模板版本（无 {培训目的} 标记）时 DB 版本优先，
+        # 目的不会渲染——这是自定义模板的口径（「导出模板」页恢复默认/自行加标记后才会出现），
+        # 这里按模板实际有没有标记断言，避免依赖共享库的自定义版本
+        from app.modules.hr.service.training_template_store import (
+            load_training_template_bytes,
+        )
+        signin_tpl, _ = await load_training_template_bytes(db_session, "training_signin_sheet")
+        if "培训目的".encode() in signin_tpl:
+            assert rec.training_purpose in _texts(signin), "签到表模板带标记时应写入培训目的"
+        # 快照带分值：问答记录表出自动成绩（每人总分 40），不再是空白手写
+        qa_texts = [p.text for p in qa.paragraphs]
+        for t in qa.tables:
+            for row in t.rows:
+                for c in row.cells:
+                    qa_texts.append(c.text)
+        assert any("40" in x for x in qa_texts), "快照题 2×20 分应有 40 分总分出现"
+        # 定稿成绩存住
+        await db_session.refresh(rec)
+        assert rec.score_rows is not None
 
     @pytest.mark.asyncio
     async def test_written_exam_and_missing_questions_carry_no_scores(
@@ -1252,6 +1443,20 @@ async def _ledger_scores(
     return await TestSopQaScoreFinalization()._ledger_scores(db_session, client, entry, people)
 
 
+async def _set_entry_questions(
+    client: AsyncClient, entry_id: str, *, count: int = 10, stem: str = "满分考点",
+) -> None:
+    """12-17 选题赋分：给条目存一套带分值的题（生成材料弹窗选题后保存的口径）。"""
+    res = await client.put(
+        f"/api/v1/hr/sop-training-entries/{entry_id}/questions",
+        json={"questions": [
+            {"type": "qa", "question": f"{stem}{i}", "answer": "答案", "score": 10}
+            for i in range(1, count + 1)
+        ]},
+    )
+    assert res.status_code == 200, res.text
+
+
 async def _fine_qa_record(db_session: AsyncSession, *, departments: list[str]) -> SopTrainingRecord:
     """造一条问答考核的登记记录和它的题库题：10 题 × 10 分（满分 100，优秀线 90、合格线 80）。
 
@@ -1262,7 +1467,7 @@ async def _fine_qa_record(db_session: AsyncSession, *, departments: list[str]) -
     file_no = f"SOP-MF-{uuid4().hex[:8]}"
     db_session.add_all([
         QuestionBank(
-            file_no=file_no, question=f"满分考点{i}", answer="答案", score=10, source="手工录入",
+            file_no=file_no, question=f"满分考点{i}", answer="答案", source="手工录入",
         )
         for i in range(1, 11)
     ])
@@ -1307,6 +1512,7 @@ class TestSopFullScoreSetting:
         names = _unique_names("满分员", 4)
         rec = await _fine_qa_record(db_session, departments=["满分部"])
         e, people = await _entry_with_people(db_session, rec, "满分部", names)
+        await _set_entry_questions(client, str(e.id))
 
         res = await client.put(f"{self._ENTRIES}/full-scores", json={"ids": [str(e.id)], "names": [names[0], "查无此人"]})
         assert res.status_code == 200, res.text
@@ -1330,6 +1536,8 @@ class TestSopFullScoreSetting:
         rec = await _fine_qa_record(db_session, departments=["满分甲部", "满分乙部"])
         e1, people_a = await _entry_with_people(db_session, rec, "满分甲部", names_a)
         e2, people_b = await _entry_with_people(db_session, rec, "满分乙部", names_b)
+        await _set_entry_questions(client, str(e1.id))
+        await _set_entry_questions(client, str(e2.id))
 
         preview = await client.post(
             f"{self._ENTRIES}/materials-preview", json={"ids": [str(e1.id), str(e2.id)]},
@@ -1376,6 +1584,7 @@ class TestSopFullScoreSetting:
         names = _unique_names("换满", 4)
         rec = await _fine_qa_record(db_session, departments=["换满部"])
         e, people = await _entry_with_people(db_session, rec, "换满部", names)
+        await _set_entry_questions(client, str(e.id))
         first = await client.put(f"{self._ENTRIES}/full-scores", json={"ids": [str(e.id)], "names": [names[0]]})
         assert first.status_code == 200, first.text
         paper = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e.id)]})
@@ -1422,10 +1631,20 @@ class TestSopFullScoreSetting:
 
         first = await client.post(f"{self._RECORDS}/{rec.id}/materials", json={})
         assert first.status_code == 200, first.text
-        paper = _paper_scores(first.content, names)
-        assert paper[names[1]] == "100" and paper[names[0]] in ("90", "80") and paper[names[2]] in ("90", "80")
+        # 12-17 起总表没有选题赋分界面：题目按编号自动带出且无分值，记录表总分留空手写
+        with zipfile.ZipFile(io.BytesIO(first.content)) as zf:
+            doc = Document(io.BytesIO(zf.read("问答实操记录表.docx")))
+        seen: set[str] = set()
+        for table in doc.tables:  # 记录表是「考题表 + 得分表」两张，受训人行在第二张
+            for row in table.rows:
+                cells = [c.text for c in row.cells]
+                parts = [c for i, c in enumerate(cells) if i == 0 or c != cells[i - 1]]
+                if parts[0].strip() in names:
+                    seen.add(parts[0].strip())
+                    assert all(not p.strip().isdigit() for p in parts), f"总分应留空手写：{parts}"
+        assert seen == set(names)
         second = await client.post(f"{self._RECORDS}/{rec.id}/materials", json={})
-        assert _paper_scores(second.content, names) == paper
+        assert second.status_code == 200, second.text
 
     @pytest.mark.asyncio
     async def test_full_score_payload_validation(
@@ -1446,3 +1665,173 @@ class TestSopFullScoreSetting:
         assert missing.status_code == 404, missing.text
         detail = (await client.get(f"{self._RECORDS}")).json()["data"]
         assert next(r for r in detail if r["id"] == str(rec.id))["full_score_names"] == []
+
+
+class TestSopQuestionBinding:
+    """二级表题目口径（12-18 严格绑定）：条目快照 → 登记记录快照 → 按编号从题库带出。
+
+    合并生成材料取各条目有效题目的并集；登记表存了选题快照后，二级表材料与写台账
+    跟随同一套题与分值；一键写台账对登记下每条条目逐条校验数据范围。
+    """
+
+    _ENTRIES = "/api/v1/hr/sop-training-entries"
+    _RECORDS = "/api/v1/hr/sop-training-records"
+
+    @pytest.mark.asyncio
+    async def test_merged_materials_combine_each_entrys_questions(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """勾选两条不同登记的条目合并生成材料：问答记录表的题目是两条各自有效题目的并集，
+        谁的题都不丢（12-18 修复：以前只用循环最后一条的题目）。"""
+        rec_a = await _fine_qa_record(db_session, departments=["合并取题部"])
+        rec_b = await _fine_qa_record(db_session, departments=["合并取题部"])
+        e_a, _ = await _entry_with_people(db_session, rec_a, "合并取题部", _unique_names("合并甲", 2))
+        e_b, _ = await _entry_with_people(db_session, rec_b, "合并取题部", _unique_names("合并乙", 2))
+        # 两条条目各自选了不同的题（条目快照）
+        await _set_entry_questions(client, str(e_a.id), stem="甲条目考点")
+        await _set_entry_questions(client, str(e_b.id), stem="乙条目考点")
+
+        res = await client.post(
+            f"{self._ENTRIES}/batch-materials", json={"ids": [str(e_a.id), str(e_b.id)]},
+        )
+        assert res.status_code == 200, res.text
+        body = _docx_text_from_zip(res.content, "问答实操记录表.docx")
+        assert "甲条目考点1" in body, "第一条条目的题应在记录表上"
+        assert "乙条目考点1" in body, "第二条条目的题也应在记录表上，不能只剩最后一条的"
+
+    @pytest.mark.asyncio
+    async def test_entry_materials_and_ledger_follow_record_snapshot(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """登记表存了选题快照（带分值）后：条目没自己选题（questions 为 null）时，二级表
+        生成材料与写台账都用登记的这套题与分值——不回落到题库自动带出的无分值题
+        （那条路会让写台账 422、纸面分值与登记表对不上）。"""
+        names = _unique_names("快照学员", 2)
+        rec = await _fine_qa_record(db_session, departments=["快照部"])
+        e, people = await _entry_with_people(db_session, rec, "快照部", names)
+        snapshot = [
+            {"type": "qa", "question": f"登记快照题{i}", "answer": "答案", "score": 10}
+            for i in range(1, 4)
+        ]
+        res = await client.put(f"{self._RECORDS}/{rec.id}/questions", json={"questions": snapshot})
+        assert res.status_code == 200, res.text
+
+        # 写台账跟随登记快照出分（若回落题库的无分值题会 422）
+        scores = await _ledger_scores(db_session, client, e, people)
+        assert all((s or "").isdigit() for s in scores.values()), scores
+        # 纸面题目也是登记快照这套
+        paper = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e.id)]})
+        assert paper.status_code == 200, paper.text
+        body = _docx_text_from_zip(paper.content, "问答实操记录表.docx")
+        assert "登记快照题1" in body and "满分考点1" not in body
+
+    @pytest.mark.asyncio
+    async def test_record_questions_rejects_out_of_scope(
+        self, db_session: AsyncSession, client: AsyncClient, test_user: User,
+    ) -> None:
+        """保存登记考核题目按发起部门判数据范围（review 2nd-4 测试补充）：受限培训管理员
+        改不了别的部门发起的登记的题目快照；发起部门为空的记录对受限用户同样拒绝
+        （fail-closed，与编辑/删除登记同一口径）。"""
+        from app.main import app
+        from tests.modules.hr.support import use_scope
+
+        own, other = f"选题本部{uuid4().hex[:6]}", f"选题他部{uuid4().hex[:6]}"
+        rec_own = await _fine_qa_record(db_session, departments=[own])
+        rec_own.initiator_department = own
+        rec_other = await _fine_qa_record(db_session, departments=[other])
+        rec_other.initiator_department = other
+        rec_empty = await _fine_qa_record(db_session, departments=["空发起部"])
+        rec_empty.initiator_department = None
+        await db_session.flush()
+
+        use_scope(app, test_user, frozenset({own}))
+        snapshot = [{"type": "qa", "question": "越权题", "answer": "答", "score": 10}]
+        for rec, tip in ((rec_other, "别的部门发起的登记"), (rec_empty, "发起部门为空的登记")):
+            res = await client.put(
+                f"{self._RECORDS}/{rec.id}/questions", json={"questions": snapshot},
+            )
+            assert res.status_code == 403, f"{tip}应 403：{res.text}"
+        assert (await db_session.get(
+            SopTrainingRecord, rec_other.id
+        )).assessment_questions is None, "越权的保存不能落库"
+
+        res = await client.put(
+            f"{self._RECORDS}/{rec_own.id}/questions", json={"questions": snapshot},
+        )
+        assert res.status_code == 200, res.text
+
+    @pytest.mark.asyncio
+    async def test_record_write_ledgers_rejects_out_of_scope_stale_entry(
+        self, db_session: AsyncSession, client: AsyncClient, test_user: User,
+    ) -> None:
+        """一键写台账逐条校验条目数据范围：登记的涉及部门都在授权范围、但下面还留着别的
+        部门的旧条目（移出涉及部门后 _sync_entries 不删已生成的条目）时，受限管理员
+        一键写台账 403——不能借登记级校验把别的部门的台账行写进去。"""
+        from app.main import app
+        from tests.modules.hr.support import use_scope
+
+        own, other = f"一键授权部{uuid4().hex[:6]}", f"一键越权部{uuid4().hex[:6]}"
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"一键{uuid4().hex[:8]}", file_no=f"SOP-YJ-{uuid4().hex[:8]}",
+            involved_departments=json.dumps([own]), status="已提交",
+            initiator_department="QA", assessment_method="问答",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        stale = SopTrainingEntry(
+            record_id=str(rec.id), department=other,
+            personnel=json.dumps([
+                {"employee_number": f"YJ{uuid4().hex[:6]}", "name": f"越权学员{uuid4().hex[:4]}"}
+            ]),
+        )
+        db_session.add(stale)
+        await db_session.flush()
+
+        use_scope(app, test_user, frozenset({own}))
+        res = await client.post(
+            f"{self._RECORDS}/{rec.id}/write-ledgers", json={"training_date": "2026-12-18"},
+        )
+        assert res.status_code == 403, res.text
+        from app.modules.hr.models import TrainingLedger
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(TrainingLedger.source_id == str(stale.id))
+        )).scalars().all()
+        assert rows == [], "越权条目不应写进台账"
+
+    @pytest.mark.asyncio
+    async def test_written_exam_requires_scores_and_omits_zero(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """二级笔试（12-18 review）：自动带出的题没有分值时生成材料 422（提示先选题赋分）；
+        选题赋分后试卷印上分值，无分值的题不印「（0分）」。"""
+        from app.modules.hr.models import QuestionBank
+
+        file_no = f"SOP-BS-{uuid4().hex[:8]}"
+        db_session.add_all([
+            QuestionBank(file_no=file_no, question=f"笔试考点{i}", answer="答案", source="手工录入")
+            for i in range(1, 4)
+        ])
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"笔试赋分{uuid4().hex[:8]}", file_no=file_no,
+            involved_departments=json.dumps(["笔试赋分部"]), status="已提交",
+            initiator_department="QA", assessment_method="笔试",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        e, _ = await _entry_with_people(
+            db_session, rec, "笔试赋分部", _unique_names("笔试学员", 2),
+        )
+
+        # 没选题赋分：题库自动带出的题都是 0 分，生成材料 422
+        res = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e.id)]})
+        assert res.status_code == 422, res.text
+        assert "还没有分值" in res.json()["message"]
+
+        # 选题赋分后：试卷里印分值、有满分行
+        await _set_entry_questions(client, str(e.id), count=3, stem="笔试考点")
+        res2 = await client.post(f"{self._ENTRIES}/batch-materials", json={"ids": [str(e.id)]})
+        assert res2.status_code == 200, res2.text
+        paper = _docx_text_from_zip(res2.content, "培训试卷.docx")
+        assert "笔试考点1（10分）" in paper
+        assert "（0分）" not in paper
+        assert "满分：30 分" in paper

@@ -45,11 +45,19 @@ async def qbank_search(
     keyword: str | None = Query(None),
     subject: str | None = Query(None, description="主题（精确匹配）"),
     plan_item_id: str | None = Query(None, description="关联的年度计划明细 ID（精确匹配）"),
+    scope: str | None = Query(
+        None, description="归属板块：sop=SOP培训、factory=厂级计划、annual=年度计划、other=手输主题",
+    ),
+    sop_record_id: str | None = Query(
+        None, description="SOP 培训登记表记录 ID（精确筛选，登记选题用）：该登记绑定的题 + 没挂登记的存量题",
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(200, ge=1, le=500),
     session: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
-    data, total = await svc.qbank_search(session, file_no, keyword, page, page_size, subject, plan_item_id)
+    data, total = await svc.qbank_search(
+        session, file_no, keyword, page, page_size, subject, plan_item_id, scope, sop_record_id,
+    )
     return success_response(
         data=data,
         meta={"total": total, "page": page, "page_size": page_size},
@@ -59,10 +67,11 @@ async def qbank_search(
 @router.get("/question-bank/counts", summary="按文件编号批量统计题库题数")
 async def qbank_counts(
     file_nos: str = Query("", description="逗号分隔的文件编号（精确匹配，同材料打包口径）"),
+    record_ids: str = Query("", description="逗号分隔的 SOP 培训登记表记录 ID（选填）：挂这些登记的题一并计入"),
     session: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
     """SOP 培训总表/登记表单展示「题库已有几题」用；编号无题也返回 0，不跳过。"""
-    counts = await svc.qbank_counts(session, file_nos)
+    counts = await svc.qbank_counts(session, file_nos, record_ids)
     return success_response(data={"counts": counts})
 
 
@@ -82,10 +91,16 @@ async def qbank_plan_topics(
 async def qbank_linked(
     plan_item_id: str | None = Query(None, description="这场培训关联的年度计划明细 ID"),
     subject: str | None = Query(None, description="这场培训的主题"),
+    sop_record_id: str | None = Query(
+        None, description="SOP 登记选题上下文：只带该登记绑定的题 + 未绑定的兜底题",
+    ),
     session: AsyncSession = Depends(get_db),
 ) -> JSONResponse:
-    """关联到同一条计划明细、或主题与这场培训一致的题库题；两个条件都没传返回空。"""
-    data = await svc.qbank_linked(session, plan_item_id, subject)
+    """关联到同一条计划明细、或主题与这场培训一致的题库题；两个条件都没传返回空。
+
+    传了 sop_record_id 时严格绑定：其它登记绑定的题不进这份关联题库（同编号重新登记不串题）。
+    """
+    data = await svc.qbank_linked(session, plan_item_id, subject, sop_record_id)
     return success_response(data=data)
 
 
@@ -112,17 +127,20 @@ async def qbank_import_docx(
     subject: str = Form("", description="题库主题（必填）：从厂级 / 年度培训计划的培训内容里选，或手输"),
     file_no: str = Form("", description="SOP号（选填）：填了写进这份题库的每一道题"),
     plan_item_id: str | None = Form(None, description="主题选自计划时，那条年度计划明细的 ID"),
+    sop_record_id: str | None = Form(None, description="主题选自 SOP 培训登记表时，那条登记记录的 ID（严格绑定）"),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """基础信息完善后入库：整份题库共用主题 / SOP号 / 关联计划。
+    """基础信息完善后入库：整份题库共用主题 / SOP号 / 关联计划 / 登记的 SOP 培训登记记录。
 
-    SOP号超长按库里的列宽截断；关联的计划明细须在当前用户的可见范围内（越权 403）。
+    SOP号超长按库里的列宽截断；关联的计划明细须在当前用户的可见范围内（越权 403）；
+    关联的登记记录不存在是 400。
     """
     content = await _read_docx(file)
     result = await svc.qbank_import_docx(
         session, content, file.filename or "",
-        subject=subject, file_no=file_no, plan_item_id=plan_item_id, hr_scope=hr_scope,
+        subject=subject, file_no=file_no, plan_item_id=plan_item_id,
+        sop_record_id=sop_record_id, hr_scope=hr_scope,
     )
     return success_response(
         data=result,

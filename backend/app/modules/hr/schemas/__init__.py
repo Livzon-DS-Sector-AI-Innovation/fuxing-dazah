@@ -147,6 +147,14 @@ from app.modules.hr.schemas.sop_directory import (
     SopSectionRename,
     SopSectionResponse,
 )
+from app.modules.hr.schemas.sop_position_catalog import (
+    SopPositionCatalogCategoryListResponse,
+    SopPositionCatalogData,
+    SopPositionCatalogItemInput,
+    SopPositionCatalogItemResponse,
+    SopPositionCatalogResponse,
+    SopPositionCatalogSave,
+)
 from app.modules.hr.schemas.system_settings import (
     NotificationLogBatchDelete,
     SystemSettingsUpdate,
@@ -338,6 +346,12 @@ __all__ = [
     "SopObsoleteAdd",
     "SopObsoleteRemove",
     "SopObsoleteResponse",
+    "SopPositionCatalogCategoryListResponse",
+    "SopPositionCatalogData",
+    "SopPositionCatalogItemInput",
+    "SopPositionCatalogItemResponse",
+    "SopPositionCatalogResponse",
+    "SopPositionCatalogSave",
     "SopPositionCreate",
     "SopPositionDetailData",
     "SopPositionDetailResponse",

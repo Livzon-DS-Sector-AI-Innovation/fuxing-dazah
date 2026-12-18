@@ -22,8 +22,10 @@ if TYPE_CHECKING:
     # 仅类型标注用：合并单元格去重记录的是底层 CT_Tc 元素
     from docx.oxml.table import CT_Tc
 
-# 残留标记清理：{xxx} / {#xxx} / {/xxx}（成绩单清理逻辑同款正则）
-LEFTOVER_MARKER_RE = re.compile(r"\{[#/]?[^}]*\}")
+# 残留标记清理：{xxx} / {#xxx} / {/xxx}（成绩单清理逻辑同款思路）。
+# 首字符限定为字母 / 中文 / 下划线（review 27）：所有模板标记都是这种词（{姓名}、{#台账}），
+# 纯数字或数字开头的花括号（文件名里的「记录表{2025}」）是正文内容，不当标记删掉
+LEFTOVER_MARKER_RE = re.compile(r"\{[#/]?[^\W\d_][\w\u4e00-\u9fff]*\}")
 
 
 # ───────────────────────── 段落遍历 ─────────────────────────
@@ -92,6 +94,12 @@ def _replace_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]) -> None
             replaced = replaced.replace(name, value)
     if replaced != full:
         _rewrite_paragraph(paragraph, replaced)
+
+
+def replace_markers_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]) -> None:
+    """段落级替换，语义同 replace_markers。供直接按格子元素定位行的生成器用——
+    replace_markers_in_row 每次按行号重取整张表的格子，上千行的清单会退化成平方级。"""
+    _replace_in_paragraph(paragraph, mapping)
 
 
 def replace_markers_in_row(row: _Row, mapping: dict[str, str]) -> None:

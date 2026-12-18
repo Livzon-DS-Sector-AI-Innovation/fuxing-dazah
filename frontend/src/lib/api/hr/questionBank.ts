@@ -32,11 +32,12 @@ export async function fetchQuestionBankPlanTopics(params?: { year?: number; keyw
 
 /** 和一场培训关联的题库（培训时自动带出）：关联到同一条计划明细，或主题与这场培训一致 */
 export async function fetchLinkedQuestionBank(params: {
-  planItemId?: string | null; subject?: string | null
+  planItemId?: string | null; subject?: string | null; sopRecordId?: string | null
 }): Promise<LinkedQuestionBank> {
   const qs = new URLSearchParams()
   if (params.planItemId) qs.set('plan_item_id', params.planItemId)
   if (params.subject) qs.set('subject', params.subject)
+  if (params.sopRecordId) qs.set('sop_record_id', params.sopRecordId)
   const res = await fetchHrJson<{ data: LinkedQuestionBank }>(
     `/hr/question-bank/linked?${qs.toString()}`, '加载关联题库失败',
   )

@@ -103,10 +103,10 @@ export default function PositionFormModal({
           extra="岗位是检验员这类真岗位，按部门维护，同一部门下不能重名；建好后在岗位详情里勾选文件板块，把要培训的文件带进来。"
           rules={[
             { required: true, whitespace: true, message: '请输入岗位名称' },
-            { max: 128, message: '岗位名称最多 128 个字' },
+            { max: 64, message: '岗位名称最多 64 个字' },
           ]}
         >
-          <Input placeholder="如：检验员" maxLength={128} />
+          <Input placeholder="如：检验员" maxLength={64} />
         </Form.Item>
       </Form>
     </Modal>

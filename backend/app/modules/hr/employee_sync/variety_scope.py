@@ -1,28 +1,31 @@
 """部门数据权限的「品种限定」：名单品种关联人员的可见性规则与查询辅助。
 
 一条授权可以再限定「品种」（hr.user_department_access.varieties）：被授权人在授权部门里
-只能看到/选择/操作这些品种关联的人员。口径（2026-12-11 用户拍板）：
+只能看到/选择/操作这些品种关联的人员。口径（2026-12-11 用户拍板，2026-12-17 调整）：
 
 - 匹配 = 名单「品种」∪「兼任品种」（顿号拆单项后取并集，与名单编辑/筛选拆法一致）；
-- 没填品种的人（两列都空或「——」）恒可见——品种只在提炼等车间维护，全厂 800+ 个「——」
-  不该被任何品种限定误伤；不在名单上的人（档案有、名单没有）没有品种信息，同理恒可见；
+- 限定的部门里只见匹配的人（2026-12-17 用户口径「只可见选中范围的人」，取代此前
+  「没填品种的人恒可见」）：没填品种的人（两列都空或「——」）匹配不上任何限定品种，
+  一并不可见——限定的部门不维护品种时就等于全员不可见，要放行个别人用授权上的
+  「指定人员」。不在名单上的人（档案有、名单没有）同样没有品种信息，按档案部门判：
+  落在限定的部门里不可见，落在不受限的范围部门里照常可见；
 - 品种只收窄「人」：部门级对象（年度计划、SOP 目录等）不受影响。
 
 - visible_employee_numbers：算「可见工号集」（授权带品种限定时才查库，无限定返回 None，
   调用方据此完全跳过品种过滤）；
 - person_visible：单个工号的可见性（单人校验用）；
 - roster_visible_condition / number_visible_condition：把可见集落成 SQL 条件
-  （名单查询直接按工号 IN；员工档案查询要放行「不在名单上的人」）。
+  （名单查询直接按工号 IN；员工档案查询还要处理「不在名单上的人」）。
 """
 
 from collections.abc import Mapping
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app.modules.hr.employee_sync.roster_varieties import split_varieties
-from app.modules.hr.models import TrainingRosterProfile
+from app.modules.hr.models import Employee, TrainingRosterProfile
 
 NO_VARIETY_MARK = "——"  # 名单上「没有品种」的既成写法，见 roster_varieties
 
@@ -45,15 +48,14 @@ def row_visible(
 
     restrictions 是部门 → 限定品种集的映射（只含有限定的部门，缺失 = 不限定）。
     先按部门判：行的体现部门/实际部门与范围的交集为空 → 不可见（正常链路里部门
-    过滤先行，这里兜底保持一致）。再按品种判：本行没填品种 → 恒可见；任一命中
-    部门不受限定 → 可见；任一命中部门的限定品种与本行品种并集有交集 → 可见。
+    过滤先行，这里兜底保持一致）。再按品种判：任一命中部门不受限定 → 可见；任一命中
+    部门的限定品种与本行品种并集有交集 → 可见；命中的部门都带限定且都对不上
+    （含本行没填品种）→ 不可见。
     """
     matched = {d for d in (department, actual_department) if d and d in scoped_departments}
     if not matched:
         return False
     row_varieties = person_varieties(variety, concurrent_variety)
-    if not row_varieties:
-        return True
     for dept in matched:
         allowed = restrictions.get(dept)
         if allowed is None or row_varieties & allowed:
@@ -102,6 +104,25 @@ async def visible_employee_numbers(
     })
 
 
+async def _archive_visible(
+    session: AsyncSession,
+    employee_number: str,
+    scoped_departments: frozenset[str],
+    restrictions: Mapping[str, frozenset[str]],
+) -> bool:
+    """不在名单上的人（只看档案）：档案的体现部门落在不受品种限定的范围部门里才可见。"""
+    unrestricted = frozenset(d for d in scoped_departments if d not in restrictions)
+    if not unrestricted:
+        return False
+    department = (await session.execute(
+        select(Employee.department).where(
+            Employee.employee_number == employee_number,
+            Employee.is_deleted.is_(False),
+        )
+    )).scalars().first()
+    return department is not None and department in unrestricted
+
+
 async def person_visible(
     session: AsyncSession,
     employee_number: str | None,
@@ -110,8 +131,9 @@ async def person_visible(
 ) -> bool:
     """单个工号在品种限定下是否可见。
 
-    没有品种限定、没填工号、或名单上没有这个人（档案有名单没有 → 没有品种信息）
-    都恒可见；在名单上则按行可见规则判定。
+    没有品种限定、没填工号都恒可见；在名单上按行可见规则判定；名单上没有的人
+    （档案有、名单没有）没有品种信息，按档案的体现部门判——落在不受限的范围部门里
+    才可见。
     """
     if not restrictions or not employee_number:
         return True
@@ -127,7 +149,9 @@ async def person_visible(
         )
     )).first()
     if row is None:
-        return True
+        return await _archive_visible(
+            session, employee_number, scoped_departments, restrictions,
+        )
     return row_visible(
         department=row.department,
         actual_department=row.actual_department,
@@ -146,18 +170,34 @@ def roster_visible_condition(visible: frozenset[str]) -> ColumnElement[bool]:
 def number_visible_condition(
     number_column: InstrumentedAttribute[str] | ColumnElement[str],
     visible: frozenset[str],
+    *,
+    department_column: InstrumentedAttribute[str] | ColumnElement[str] | None = None,
+    restricted_departments: frozenset[str] = frozenset(),
+    scoped_departments: frozenset[str] | None = None,
 ) -> ColumnElement[bool]:
     """员工档案类查询的品种可见条件（列由调用方给，适配 join 别名）。
 
-    不在名单上的人没有品种信息，恒可见（含工号为空的兜底——NULL NOT IN 语义
-    是 NULL，不显式放行会被整行过滤掉）。
+    工号在可见集里即可见。不在名单上的人没有品种信息：档案部门落在不受限的范围部门里
+    照常可见，落在限定的部门里一并收窄（含工号为空的兜底——NULL NOT IN 语义是 NULL，
+    不显式处理会被整行过滤掉）。调用方不给部门列时无从判断归属，按最严处理：只认可见集。
+
+    scoped_departments（review 2nd-2）：查询行的部门列不等于档案部门时（合同台账的合同行
+    带的是签约时的部门快照），名单外分支必须同时要求档案部门落在范围内——只判「不在限定
+    部门」会把档案已调出范围的人留在列表里，点详情 `_archive_visible` 却 403。传了就与
+    单人校验同源：档案部门 ∈ scoped 且 ∉ restricted。不传 = 查询本身已按范围部门过滤
+    （apply_list_scope 那批调用方），维持只判 restricted。
     """
+    in_visible: ColumnElement[bool] = number_column.in_(visible)
+    if department_column is None or not restricted_departments:
+        return in_visible
     roster_numbers = (
         select(TrainingRosterProfile.employee_number)
         .where(TrainingRosterProfile.is_deleted.is_(False))
     )
+    outside = or_(number_column.is_(None), number_column.notin_(roster_numbers))
+    if scoped_departments is not None:
+        outside = and_(outside, department_column.in_(scoped_departments))
     return or_(
-        number_column.in_(visible),
-        number_column.is_(None),
-        number_column.notin_(roster_numbers),
+        in_visible,
+        and_(outside, department_column.notin_(restricted_departments)),
     )

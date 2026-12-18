@@ -61,6 +61,7 @@ const fileColumns: ColumnsType<SopSectionItem> = [
     width: 118,
     render: (_, r) => <span className={styles.cellNum}>{formatDate(r.effective_date)}</span>,
   },
+  // 手工添加的文件可以并入上传带入的组，所以来源要逐份标
   { title: '来源', key: 'source', width: 104, render: (_, r) => <ItemSourceTag source={r.source} /> },
 ]
 
@@ -125,7 +126,7 @@ export default function SectionDetailDrawer({
     {
       title: '操作',
       key: 'actions',
-      width: 88,
+      width: 76,
       render: (_, r) => (
         <Popconfirm
           title="从这个板块移除？"
@@ -135,10 +136,9 @@ export default function SectionDetailDrawer({
           onConfirm={() => { void handleRemove(r) }}
         >
           <Button
-            type="link"
+            type="text"
             size="small"
             danger
-            className={styles.rowAction}
             loading={removingIds.includes(r.id)}
           >
             移除
@@ -179,7 +179,7 @@ export default function SectionDetailDrawer({
         data-sop-group={group.label}
       >
         <header className={styles.groupHead}>
-          <span className={styles.groupTitle}>{group.label}</span>
+          <span className={styles.groupTitle} title={group.label}>{group.label}</span>
           <ItemSourceTag source={group.source} />
           <span className={styles.groupMeta}>{group.items.length} 份文件</span>
         </header>

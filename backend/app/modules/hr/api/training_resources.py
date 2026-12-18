@@ -1,9 +1,10 @@
 """培训基础资料路由：岗位培训内容、内训师、部门培训人员、SOP 目录。"""
 
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -20,6 +21,8 @@ from app.modules.hr.service import training_resources as svc
 from app.modules.hr.service.employee import EmployeeService
 
 router = APIRouter()
+
+_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 @router.get("/position-trainings", summary="岗位培训内容列表")
@@ -95,6 +98,23 @@ async def list_trainers(
     return paginated_response(
         data=data,
         page=page, page_size=page_size, total=total,
+    )
+
+
+@router.get("/trainers/export", summary="导出内训师名录")
+async def export_trainers(
+    department: str | None = Query(None, description="部门筛选，与列表同口径"),
+    keyword: str | None = Query(None, description="姓名 / 可培训部门关键词"),
+    is_level1: str | None = Query(None, description="一级培训师筛选（一级培训师 / -）"),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> StreamingResponse:
+    """导出内训师名录（Word）：取人、排序与筛选同内训师台账列表，不分页、整份导出。"""
+    buffer, filename = await svc.export_trainer_directory(session, hr_scope, department, keyword, is_level1)
+    return StreamingResponse(
+        iter([buffer.read()]),
+        media_type=_DOCX_MIME,
+        headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(filename)}"},
     )
 
 

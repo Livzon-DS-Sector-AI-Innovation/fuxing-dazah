@@ -43,7 +43,6 @@ ALLOWED_EXTENSIONS: dict[str, str] = {
     ".jpeg": "image/jpeg",
     ".png": "image/png",
     ".webp": "image/webp",
-    ".bmp": "image/bmp",
     ".pdf": "application/pdf",
 }
 MAX_SIZE = 20 * 1024 * 1024

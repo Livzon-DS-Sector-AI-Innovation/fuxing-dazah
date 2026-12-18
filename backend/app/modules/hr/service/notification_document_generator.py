@@ -1,7 +1,7 @@
 """培训通知 Word 文档生成器 — 基于 {标记} 模板（模板可由用户自维护）。
 
 模板标记清单见 training_template_registry（键 training_notification）。
-填充口径（自学只记日期、空值写横杠等）与历史版本一致：本模块只负责
+填充口径：自学只记日期、空值写横杠、纯自学不写授课人。本模块只负责
 「计算填充值 → 替换模板标记」，模板结构与样式由模板文件决定。
 """
 
@@ -42,6 +42,21 @@ def _compute_hours(start: str | None, end: str | None) -> str:
 def _dash(text: str | None) -> str:
     """没填的项写横杠，导出的通知不留空白格."""
     return text if text and text.strip() else "—"
+
+
+def is_self_study_only(training_method: str | None) -> bool:
+    """这场培训是不是纯自学：培训方式含「自学」且不含「面授」。
+
+    授课人是面授才有的，纯自学没有人讲课；双模式（面授+自学 / 自学+面授）有面授环节，
+    不算纯自学。
+    """
+    method = training_method or ""
+    return "自学" in method and "面授" not in method
+
+
+def trainer_cell_text(training_method: str | None, trainer: str | None) -> str:
+    """材料上「授课人」一格的写法：纯自学写横杠（年度计划「培训师」列带着人也不印），否则没填才写横杠。"""
+    return "—" if is_self_study_only(training_method) else _dash(trainer)
 
 
 def _fmt_date(d: date | None, t_start: str | None, t_end: str | None, label: str) -> str:
@@ -177,7 +192,8 @@ def generate_training_notification(
         "{实施日期}": _dash(date_text),
         "{课时}": _dash(hours_text),
         "{培训方式}": _dash(data.training_method),
-        "{授课单位_培训师}": _dash(data.trainer),
+        "{培训目的}": _dash(data.training_purpose),
+        "{授课单位_培训师}": trainer_cell_text(data.training_method, data.trainer),
         "{培训对象}": _compute_trainee_text(data),
         "{培训地点}": _dash(data.location),
         "{考核方式}": _dash(data.assessment_method),

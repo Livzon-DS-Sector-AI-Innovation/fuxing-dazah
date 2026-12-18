@@ -107,14 +107,23 @@ async def test_initiate_persists_business_record(
 
 
 async def test_initiate_translates_service_error_to_502(
-    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """外部服务不可用时发起签字：对外统一成 502 AppException（模块端点可直接透传）。"""
+    """外部服务失败时发起签字：对外统一成 502 AppException（模块端点可直接透传），
+    界面只看到一句能照着做的话，技术原因（未配置 / 连不上 / 鉴权失败）只进日志。"""
 
     async def fake_create(**kwargs: object) -> client.SignatureCreated:
-        raise client.SignatureServiceError("连接签字服务失败")
+        raise client.SignatureServiceError("签字服务未配置：请在 .env 设置 SIGNATURE_SERVICE_API_KEY")
 
     monkeypatch.setattr(client, "create_signature_request", fake_create)
+    # 业务日志不向根 logger 传播，pytest 的 caplog 抓不到：直接记下 logger 的调用
+    logged: list[str] = []
+
+    class _Logger:
+        def error(self, message: str, *args: object) -> None:
+            logged.append(message % args)
+
+    monkeypatch.setattr(service, "logger", _Logger())
 
     with pytest.raises(AppException) as ei:
         await public_api.initiate_signature(
@@ -126,6 +135,19 @@ async def test_initiate_translates_service_error_to_502(
             content=[{"type": "markdown", "markdown": "m"}],
         )
     assert ei.value.status_code == 502
+    # 给 HR 看的是业务文案：不出现环境变量名、英文报错这类技术细节
+    assert ei.value.message == service.SERVICE_UNAVAILABLE_MESSAGE
+    assert "SIGNATURE_SERVICE_API_KEY" not in ei.value.message
+    # 技术原因留给排查的人
+    assert len(logged) == 1 and "SIGNATURE_SERVICE_API_KEY" in logged[0]
+
+
+def test_client_times_out_fast_on_connect_but_allows_large_uploads() -> None:
+    """连接签字服务最多等 5 秒（服务不可达时不让用户干等）；
+    读写仍放宽到 60 秒（发起签署要把合同扫描件整个传过去）。"""
+    assert client._TIMEOUT.connect == 5.0
+    assert client._TIMEOUT.read == 60.0
+    assert client._TIMEOUT.write == 60.0
 
 
 async def test_list_refresh_captures_signature_evidence_once(

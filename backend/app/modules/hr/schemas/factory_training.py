@@ -61,6 +61,9 @@ class FactoryBatchUpdateBody(BaseModel):
         max_length=16,
         description="这场培训实际的考核方式：问答 / 笔试 / 空串（不出考核材料）；传 null = 回到跟随年度计划",
     )
+    training_purpose: str | None = Field(
+        None, max_length=2000, description="培训目的（厂级一级输入，各部门二级复用；写入通知/签到/问答实操/评估材料）",
+    )
 
 
 class Level1ExtrasBody(BaseModel):

@@ -2415,6 +2415,68 @@ async def test_multi_value_swap_labels() -> None:
         assert [item["series_label"] for item in members] == ["最高", "最低"]
 
 
+async def test_single_value_item_converted_to_multi_value() -> None:
+    """单值列在编辑里切成多值：原列成为第一个取值，已录入的数据和列位置都跟着原列。
+
+    前端切换时发 series=[{id: 原列, label}, {label: 新取值}]。原列的
+    series_group_id 还是空，两段式改名若先把取值名腾成临时值而没先入组，
+    会撞 ck_qa_apr_items_series_pair（有取值名无分组）直接 500。
+    """
+    async with _client(MANAGE | ENTER) as (ac, _):
+        product = await _mk_product(ac)
+        section = await _mk_section(ac, product["id"], data_kind="production")
+        origin = await _mk_item(
+            ac,
+            section["id"],
+            name_cn="培养温度",
+            category="cpp",
+            spec_min=26.0,
+            spec_max=28.0,
+            oot_min=None,
+            oot_max=None,
+        )
+        neighbor = await _mk_item(ac, section["id"], name_cn="pH")
+        batch = await _mk_batch(ac, section["id"])
+        resp = await ac.put(
+            f"/api/v1/qa/apr/batches/{batch['id']}/values",
+            json={"values": [{"item_id": origin["id"], "value_num": 27.2}]},
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await ac.patch(
+            f"/api/v1/qa/apr/items/{origin['id']}",
+            json={
+                "series": [
+                    {"id": origin["id"], "label": "最低"},
+                    {"label": "最高"},
+                ]
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        group_id = resp.json()["data"]["series_group_id"]
+        assert group_id
+
+        resp = await ac.get(
+            "/api/v1/qa/apr/sections", params={"product_id": product["id"]}
+        )
+        items = resp.json()["data"][0]["items"]
+        members = [item for item in items if item["series_group_id"] == group_id]
+        assert len(members) == 2
+        assert members[0]["id"] == origin["id"]
+        assert [item["series_label"] for item in members] == ["最低", "最高"]
+        assert all(item["name_cn"] == "培养温度" for item in members)
+        # 整组仍站在原列的位置上，后面的列顺延、不被插队
+        assert max(item["sort_order"] for item in members) < next(
+            item["sort_order"] for item in items if item["id"] == neighbor["id"]
+        )
+        # 原列的数据跟着原列走
+        resp = await ac.get(f"/api/v1/qa/apr/batches/{batch['id']}/values")
+        values = resp.json()["data"]["values"]
+        assert [(entry["item_id"], entry["value_num"]) for entry in values] == [
+            (origin["id"], pytest.approx(27.2))
+        ]
+
+
 async def test_sort_order_rejects_landing_inside_multi_value_group() -> None:
     """显式列顺序落在多值字段的取值之间时拒绝：成员必须始终相邻。
 

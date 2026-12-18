@@ -5,6 +5,7 @@
 """
 
 from collections.abc import Sequence
+from io import BytesIO
 from typing import Any
 from uuid import UUID
 
@@ -32,10 +33,14 @@ from app.modules.hr.schemas.training_resources import (
     TrainerCreate,
 )
 from app.modules.hr.service.employee import EmployeeService
+from app.modules.hr.service.trainer_directory_generator import (
+    generate_trainer_directory_sync,
+)
 from app.modules.hr.service.training_department_order import (
     sort_training_departments,
     training_department_order_sql,
 )
+from app.modules.hr.service.training_template_store import render_training_document
 from app.modules.hr.xlsx_utils import read_first_sheet_rows
 
 
@@ -136,6 +141,45 @@ async def upload_trainers(
     return await service.upload_trainers(content, allowed_departments=allowed)
 
 
+def _trainer_conditions(
+    hr_scope: HrAccessContext,
+    department: str | None,
+    keyword: str | None,
+    is_level1: str | None,
+) -> list[Any]:
+    """内训师台账列表与名录导出共用的筛选条件：数据范围 → 部门 → 一级培训师 → 关键词。
+
+    数据范围：范围受限的人只看授权部门（内训师按部门归属，没有「仅本人」的数据）；点名了
+    授权范围外的部门直接 403，与 SOP 目录、花名册导出同口径。以前只授权一个部门的人点名
+    别的部门会被静默换成自己的部门，授权多个部门的人点名别的部门则照常返回那个部门的数据。
+    """
+    conditions: list[Any] = [HrTrainer.is_deleted == False]  # noqa: E712
+    if not hr_scope.is_unrestricted:
+        if not hr_scope.scoped_departments:
+            raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
+        if department and department not in hr_scope.scoped_departments:
+            raise ForbiddenException("数据范围限制：仅可查看授权部门")
+    if department:
+        conditions.append(HrTrainer.department == department)
+    elif not hr_scope.is_unrestricted:
+        conditions.append(HrTrainer.department.in_(hr_scope.scoped_departments))
+    if is_level1:
+        conditions.append(HrTrainer.is_level1 == is_level1)
+    if keyword:
+        conditions.append(
+            or_(HrTrainer.name.ilike(f"%{keyword}%"), HrTrainer.trainable_departments.ilike(f"%{keyword}%"))
+        )
+    return conditions
+
+
+# 部门按培训系统的部门顺序排（同一部门内按姓名）；末键落到主键，同名同部门的行先后才稳定
+_TRAINER_ORDER = (
+    training_department_order_sql(HrTrainer.department),
+    HrTrainer.name,
+    HrTrainer.id,
+)
+
+
 async def list_trainers(
     session: AsyncSession,
     hr_scope: HrAccessContext,
@@ -146,40 +190,38 @@ async def list_trainers(
     page_size: int,
 ) -> tuple[list[dict[str, Any]], int]:
     """内训师台账分页列表（受限用户只看授权部门）。"""
-    if not hr_scope.is_unrestricted:
-        if not hr_scope.scoped_departments:
-            # 内训师按部门归属，self_only 无对应数据
-            raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
-        if len(hr_scope.scoped_departments) == 1:
-            department = next(iter(hr_scope.scoped_departments))
-        # 多部门：department 保持 None，在 query 层用 IN 处理
-    query = select(HrTrainer).where(HrTrainer.is_deleted == False)  # noqa: E712
-    count_q = select(func.count()).select_from(HrTrainer).where(HrTrainer.is_deleted == False)  # noqa: E712
-    if department:
-        query = query.where(HrTrainer.department == department)
-        count_q = count_q.where(HrTrainer.department == department)
-    elif not hr_scope.is_unrestricted and hr_scope.scoped_departments:
-        query = query.where(HrTrainer.department.in_(hr_scope.scoped_departments))
-        count_q = count_q.where(HrTrainer.department.in_(hr_scope.scoped_departments))
-    if is_level1:
-        query = query.where(HrTrainer.is_level1 == is_level1)
-        count_q = count_q.where(HrTrainer.is_level1 == is_level1)
-    if keyword:
-        query = query.where(
-            or_(HrTrainer.name.ilike(f"%{keyword}%"), HrTrainer.trainable_departments.ilike(f"%{keyword}%"))
-        )
-        count_q = count_q.where(
-            or_(HrTrainer.name.ilike(f"%{keyword}%"), HrTrainer.trainable_departments.ilike(f"%{keyword}%"))
-        )
-
-    total = (await session.execute(count_q)).scalar() or 0
-    # 部门按培训系统的部门顺序排（同一部门内按姓名）
+    conditions = _trainer_conditions(hr_scope, department, keyword, is_level1)
+    total = (await session.execute(select(func.count()).select_from(HrTrainer).where(*conditions))).scalar() or 0
     rows = (await session.execute(
-        query.order_by(training_department_order_sql(HrTrainer.department), HrTrainer.name)
+        select(HrTrainer).where(*conditions)
+        .order_by(*_TRAINER_ORDER)
         .offset((page - 1) * page_size).limit(page_size)
     )).scalars().all()
 
     return [TrainerResponse.model_validate(r).model_dump(mode="json") for r in rows], total
+
+
+async def export_trainer_directory(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    department: str | None,
+    keyword: str | None,
+    is_level1: str | None,
+) -> tuple[BytesIO, str]:
+    """导出内训师名录（Word）：取人、排序、筛选与内训师台账列表同一口径，不分页。
+
+    没有符合条件的内训师时 404 点名，不给一份只有表头的空名录。
+    """
+    conditions = _trainer_conditions(hr_scope, department, keyword, is_level1)
+    rows = (await session.execute(select(HrTrainer).where(*conditions).order_by(*_TRAINER_ORDER))).scalars().all()
+    if not rows:
+        raise HTTPException(404, "没有符合条件的内训师，未生成名录")
+    trainers = [TrainerResponse.model_validate(r).model_dump(mode="json") for r in rows]
+    buffer = await render_training_document(
+        session, "trainer_directory",
+        lambda tb: generate_trainer_directory_sync(trainers, template_bytes=tb),
+    )
+    return buffer, f"内训师名录_{department}.docx" if department else "内训师名录.docx"
 
 
 async def create_trainer(

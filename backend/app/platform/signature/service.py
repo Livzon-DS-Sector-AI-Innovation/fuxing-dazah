@@ -11,7 +11,7 @@ import asyncio
 import base64
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +25,22 @@ logger = logging.getLogger(__name__)
 
 # 列表刷新单条远端查询最多等这么久；宁可返回本地快照，也不让列表被签字服务拖住
 _REFRESH_TIMEOUT_SECONDS = 5.0
+
+# 发起失败时给界面看的话。未配置、鉴权失败、连接失败这些技术原因只进日志（排查的人看），
+# 不出现在业务系统的提示里
+SERVICE_UNAVAILABLE_MESSAGE = "签字服务暂时不可用，请稍后重试或联系管理员"
+
+# 业务模块登记的签字业务名称（register_business）：「我发起的签字」列表按它标明是哪个业务发起的
+_BUSINESS_LABELS: dict[str, str] = {}
+
+
+def register_business(business_type: str, label: str) -> None:
+    """业务模块登记自己的签字业务名称；没登记过的业务类型原样显示类型键。"""
+    _BUSINESS_LABELS[business_type] = label
+
+
+def business_label(business_type: str) -> str:
+    return _BUSINESS_LABELS.get(business_type, business_type)
 
 
 async def initiate(
@@ -51,7 +67,8 @@ async def initiate(
             content=content,
         )
     except client.SignatureServiceError as e:
-        raise AppException(status_code=502, message=str(e)) from e
+        logger.error("发起签署失败（业务 %s/%s）：%s", business_type, business_id, e)
+        raise AppException(status_code=502, message=SERVICE_UNAVAILABLE_MESSAGE) from e
 
     record = SignatureRequest(
         business_type=business_type,
@@ -113,21 +130,44 @@ async def _refresh_pending(
     await db.flush()
 
 
+async def _refreshed(
+    db: AsyncSession, load: Callable[[], Awaitable[list[SignatureRequest]]],
+) -> list[SignatureRequest]:
+    """取一批记录，其中 pending 的向远端刷新一次（见到已签署即落证据）。
+    UPDATE 后必须 re-select，避免 onupdate 的 updated_at 触发懒加载（async 铁律）。"""
+    records = await load()
+    pending = [r for r in records if r.status == SignatureStatus.PENDING.value]
+    if not pending:
+        return records
+    await _refresh_pending(db, pending)
+    return await load()
+
+
 async def list_for_business(
     db: AsyncSession, *, business_type: str, business_id: str
 ) -> list[SignatureRequest]:
-    """业务下全部签字记录（含 pending 内联刷新）。UPDATE 后必须 re-select，
-    避免 onupdate 的 updated_at 触发懒加载（async 铁律）。"""
-    records = await repository.list_for_business(
-        db, business_type=business_type, business_id=business_id
-    )
-    pending = [r for r in records if r.status == SignatureStatus.PENDING.value]
-    if pending:
-        await _refresh_pending(db, pending)
+    """业务下全部签字记录（含 pending 内联刷新）。"""
+
+    async def load() -> list[SignatureRequest]:
         return await repository.list_for_business(
             db, business_type=business_type, business_id=business_id
         )
-    return records
+
+    return await _refreshed(db, load)
+
+
+async def list_initiated_by(
+    db: AsyncSession, *, user_id: uuid.UUID, offset: int = 0, limit: int = 20,
+) -> tuple[list[SignatureRequest], int]:
+    """某位用户发起的全部签字（跨业务，最新在前）与总数；pending 同样内联刷新。"""
+
+    async def load() -> list[SignatureRequest]:
+        return await repository.list_initiated_by(
+            db, user_id=user_id, offset=offset, limit=limit
+        )
+
+    records = await _refreshed(db, load)
+    return records, await repository.count_initiated_by(db, user_id=user_id)
 
 
 def effective_status(record: SignatureRequest, *, now: datetime | None = None) -> str:
@@ -153,5 +193,15 @@ async def get_signature_png(
     if record is None:
         raise NotFoundException("签署记录", token)
     if record.signature_png is None:
+        raise NotFoundException("签名图", token)
+    return base64.b64decode(record.signature_png)
+
+
+async def get_initiated_signature_png(
+    db: AsyncSession, *, user_id: uuid.UUID, token: str,
+) -> bytes:
+    """读取自己发起的某条签字的签名图；别人发起的按不存在处理。"""
+    record = await repository.get_initiated_by_token(db, user_id=user_id, token=token)
+    if record is None or record.signature_png is None:
         raise NotFoundException("签名图", token)
     return base64.b64decode(record.signature_png)

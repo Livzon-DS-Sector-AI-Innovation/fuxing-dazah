@@ -17,12 +17,13 @@ from typing import Any, TypedDict
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import ColumnElement, and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord, TrainingLedger
 from app.modules.hr.service import classification_people
+from app.modules.hr.service.assessment_questions import unscored_questions
 from app.modules.hr.service.qa_auto_scores import (
     ensure_stored_score_rows,
     lock_score_row,
@@ -204,6 +205,8 @@ def _record_dict(r: SopTrainingRecord) -> dict[str, Any]:
         "color": r.color,
         "status": r.status,
         "assessment_method": r.assessment_method,
+        "assessment_questions": r.assessment_questions,
+        "training_purpose": r.training_purpose,
         "files": _record_files(r),
         "initiator_department": r.initiator_department,
         # 「满分设置」：总表全套材料问答记录表上恒满分的人
@@ -257,6 +260,23 @@ def _entries_assessment(
             assessment_val = rec.assessment_method
             break
     return _effective_assessment(assessment_val, method_val), method_val
+
+
+def _entries_training_purpose(
+    rows: Sequence[SopTrainingEntry], record_map: dict[str, SopTrainingRecord],
+) -> str | None:
+    """多条二级表条目合并时的培训目的（review 2nd-7）。
+
+    二级不输入，只读复用登记表（一级）填的：按勾选条目的顺序取第一条去空白后非空的值。
+    预览（preview_batch_materials）与生成（batch_generate_materials）都走这里——之前
+    预览按 record_map.values()（IN 查询无序）取、且没去空白，多条登记目的不同或只有
+    空白时弹窗预览和导出材料会不一致。
+    """
+    for e in rows:
+        rec = record_map.get(e.record_id or "")
+        if rec and str(rec.training_purpose or "").strip():
+            return str(rec.training_purpose).strip()
+    return None
 
 
 # ─── 合并登记（一条记录含多份培训文件） ───
@@ -488,9 +508,14 @@ async def update_sop_record(
         payload["assessment_method"] = assessment
     if payload.get("color") and len(str(payload["color"]).strip()) > 8:
         raise HTTPException(400, "标记颜色值过长")
+    if "training_purpose" in payload:
+        purpose = str(payload.get("training_purpose") or "").strip() or None
+        if purpose and len(purpose) > 2000:
+            raise HTTPException(400, "培训目的过长（最多 2000 字）")
+        payload["training_purpose"] = purpose
     for key in ("year", "training_date", "file_name", "file_no", "files", "effective_date",
                 "method", "assessment_method", "complete_time", "trainer", "trainees",
-                "change_note", "color", "initiator_department"):
+                "change_note", "color", "initiator_department", "training_purpose"):
         if key in payload:
             setattr(r, key, payload[key])
     # status 由提交/生成材料流程控制，不允许客户端直接改写
@@ -634,6 +659,8 @@ def _entry_dict(e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord]) -
         "personnel_count": len(personnel),
         # 「满分设置」：这条的问答记录表上恒满分的人
         "full_score_names": e.full_score_names or [],
+        # 自己选的考核题目（12-17 选题赋分）：null=按编号从题库自动带出
+        "questions": e.questions if e.questions is not None else None,
         "generated_by": e.generated_by,
         "generated_at": str(e.generated_at) if e.generated_at else None,
         "ledgers_written_at": str(e.ledgers_written_at) if e.ledgers_written_at else None,
@@ -756,6 +783,70 @@ async def _ensure_entry_session_available(
     return name
 
 
+async def set_sop_entry_questions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    entry_id: UUID,
+    questions: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """二级表条目的考核题目按条目存（12-17 选题赋分）：null=回到按登记记录编号自动带出，
+    列表=存这套（空列表=明确清空，不出考核材料）。题目与分值在生成材料弹窗的选题里赋好。"""
+    entry = (await session.execute(
+        select(SopTrainingEntry).where(
+            SopTrainingEntry.id == entry_id, SopTrainingEntry.is_deleted.is_(False),
+        )
+    )).scalar_one_or_none()
+    if entry is None:
+        raise HTTPException(404, "场次条目不存在或已删除")
+    if not hr_scope.is_unrestricted:
+        scoped = hr_scope.scoped_departments
+        if not scoped or entry.department not in scoped:
+            raise HTTPException(403, f"数据范围限制：仅可操作授权部门（{entry.department}）")
+    if questions is not None:
+        from app.modules.hr.service.assessment_questions import normalize_questions
+
+        entry.questions = normalize_questions(questions)
+    else:
+        entry.questions = None
+    await session.flush()
+    # UPDATE 后 updated_at 不回填，按规矩重新查一次再返回
+    refreshed = (await session.execute(
+        select(SopTrainingEntry).where(SopTrainingEntry.id == entry_id)
+    )).scalar_one()
+    record_map = await _records_by_ids(session, [refreshed.record_id] if refreshed.record_id else [])
+    return _entry_dict(refreshed, record_map)
+
+
+async def set_sop_record_questions(
+    session: AsyncSession,
+    hr_scope: HrAccessContext,
+    record_id: UUID,
+    questions: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """登记表的考核题目快照（12-17 生成材料选题赋分）：null=恢复按文件编号从题库自动带出，
+    列表=存这套（空列表=明确清空，不出考核材料）。二级表条目的材料与台账按记录口径取题，
+    记录存了快照就跟随快照。"""
+    record = (await session.execute(
+        select(SopTrainingRecord).where(
+            SopTrainingRecord.id == record_id, SopTrainingRecord.is_deleted.is_(False),
+        )
+    )).scalar_one_or_none()
+    if record is None:
+        raise HTTPException(404, "登记记录不存在或已删除")
+    if questions is not None:
+        from app.modules.hr.service.assessment_questions import normalize_questions
+
+        record.assessment_questions = normalize_questions(questions)
+    else:
+        record.assessment_questions = None
+    await session.flush()
+    # UPDATE 后 updated_at 不回填，按规矩重新查一次再返回
+    refreshed = (await session.execute(
+        select(SopTrainingRecord).where(SopTrainingRecord.id == record_id)
+    )).scalar_one()
+    return _record_dict(refreshed)
+
+
 async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID) -> None:
     """删除（软删）手工加的场次条目：只有「待生成且没写台账」的能删，删了会让已完成培训/台账记录失据。"""
     e = await session.get(SopTrainingEntry, entry_id)
@@ -851,6 +942,8 @@ async def sync_sop_entry_sessions(
         raise HTTPException(400, f"「{department}」不在这条登记的涉及部门里，不能安排场次")
 
     rows_payload = payload.get("sessions") or []
+    # 排序保证「哪条删不动先报谁」稳定：无序 SELECT 的返回顺序不保证（共享库上行数一多
+    # 就会翻），同一个用例单独跑和合着跑报的条目会不一样
     existing = list(
         (
             await session.execute(
@@ -858,7 +951,7 @@ async def sync_sop_entry_sessions(
                     SopTrainingEntry.is_deleted == False,  # noqa: E712
                     SopTrainingEntry.record_id == str(record_id),
                     SopTrainingEntry.department == department,
-                )
+                ).order_by(SopTrainingEntry.created_at, SopTrainingEntry.id)
             )
         ).scalars().all()
     )
@@ -897,9 +990,14 @@ async def sync_sop_entry_sessions(
             raise HTTPException(400, f"「{department}」的场次名称「{label}」在列表里重复了，换一个")
         seen_names[name] = label
 
-    # 删除：不在提交列表里的条目；已生成材料或已写台账的删不动（材料与台账都要留痕）
+    # 删除：不在提交列表里的条目；已生成材料或已写台账的删不动（材料与台账都要留痕）。
+    # 报错优先报「已生成」的（保护更强：材料已出）；created_at 同一事务里可能同刻、
+    # id 是随机 UUID——只按它们排会随机报哪条，这里给个确定的先后
     deletable: list[SopTrainingEntry] = []
-    for e in existing:
+    for e in sorted(
+        existing,
+        key=lambda row: (row.status == "待生成", row.created_at or datetime.min.replace(tzinfo=UTC), row.id),
+    ):
         if str(e.id) in submitted:
             continue
         if e.status != "待生成" or e.ledgers_written_at is not None:
@@ -1018,10 +1116,11 @@ async def _on_duty_trainees(
     ]
 
 
-async def write_ledgers_for_entry(
-    session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, training_date: date,
+async def _write_entry_ledger_rows(
+    session: AsyncSession, hr_scope: HrAccessContext,
+    e: SopTrainingEntry, rec: SopTrainingRecord, training_date: date,
 ) -> dict[str, int]:
-    """二级表条目写入培训台账（一人一条、来源=SOP培训），同工号+同日期+同主题查重跳过。
+    """单条目台账行写入的核心（不提交）：单条写台账与登记表一键写台账共用。
 
     参训人员口径与生成纸面一致：条目配了分类人员（personnel）用之；没配则按培训名单该条目部门
     （体现部门）的在册参训人员兜底——与生成材料的取人口径一致（training_attendees）。
@@ -1030,13 +1129,6 @@ async def write_ledgers_for_entry(
     不回改成绩——所以先查重再定稿：全部已存在时定稿块原样保留，不出「纸面换了成绩、台账还是旧的」。
     题目认纸面的：并进多条合并出过纸的条目，块里是各登记记录题目的并集，盖住本条目的题目就照纸带出。
     """
-    e = await session.get(SopTrainingEntry, entry_id)
-    if not e or e.is_deleted:
-        raise HTTPException(404, "记录不存在")
-    _ensure_entry_in_scope(hr_scope, e)
-    rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
-    if rec is None:
-        raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
     trainees = [p for p in _json_loads(e.personnel) if isinstance(p, dict)]
     if not trainees:
         # 这条授权（这个部门）里指定的人员算这个部门的成员，兜底名单一并带上
@@ -1055,7 +1147,11 @@ async def write_ledgers_for_entry(
     score_by_name: dict[str, int] = {}
     if new_trainees and _effective_assessment(rec.assessment_method, rec.method) == "问答":
         names = [str(p.get("name") or "").strip() for p in trainees]
-        questions = await _lookup_exam_questions(session, _record_file_nos(rec))
+        questions = await _effective_entry_questions(session, e, rec)
+        if questions and _effective_assessment(rec.assessment_method, rec.method) == "问答":
+            missing = unscored_questions(questions)
+            if missing:
+                raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在该条目的生成材料弹窗里选题赋分")
         # 出过记录表（单独或并进合并的一套材料）就沿用纸面上的分；没出过现定稿。
         # 定稿之后改过满分名单的（纸面满分的人与现在的设置对不上）也重新定稿，台账跟新设置走。
         # 先锁住条目行、按库里的现值判：并发口径见 qa_auto_scores.lock_score_row
@@ -1089,8 +1185,64 @@ async def write_ledgers_for_entry(
             created_by=hr_scope.user.id,
         ))
     e.ledgers_written_at = datetime.now(UTC)
-    await session.commit()
+    await session.flush()
     return {"written": len(new_trainees), "skipped": sum(1 for n in numbers if n) - len(new_trainees)}
+
+
+async def write_ledgers_for_entry(
+    session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID, training_date: date,
+) -> dict[str, int]:
+    """二级表条目写入培训台账（一人一条、来源=SOP培训），同工号+同日期+同主题查重跳过。"""
+    e = await session.get(SopTrainingEntry, entry_id)
+    if not e or e.is_deleted:
+        raise HTTPException(404, "记录不存在")
+    _ensure_entry_in_scope(hr_scope, e)
+    rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
+    if rec is None:
+        raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
+    result = await _write_entry_ledger_rows(session, hr_scope, e, rec, training_date)
+    await session.commit()
+    return result
+
+
+async def write_record_ledgers(
+    session: AsyncSession, hr_scope: HrAccessContext, record_id: UUID, training_date: date,
+) -> dict[str, Any]:
+    """登记表一键写台账（12-17 用户）：把登记记录下全部条目的台账行一次写完。
+
+    每条条目走与单条写台账同一套口径（分类人员/部门名单兜底、非在岗不写、同工号+同日期+同主题
+    查重、问答成绩与纸面一致）；已经写过的行查重跳过，不会重复写。
+    台账日期（review 16）：条目自己填过转训日期的按它落（多场次各写各的日期），
+    没填的用弹窗选的日期。返回汇总计数。"""
+    record = (await session.execute(
+        select(SopTrainingRecord).where(
+            SopTrainingRecord.id == record_id,
+            SopTrainingRecord.is_deleted == False,  # noqa: E712
+        )
+    )).scalar_one_or_none()
+    if record is None:
+        raise HTTPException(404, "登记记录不存在")
+    departments = _json_loads(record.involved_departments) or []
+    _ensure_departments_in_scope(hr_scope, departments)
+    entries = list((await session.execute(
+        select(SopTrainingEntry).where(
+            SopTrainingEntry.is_deleted == False,  # noqa: E712
+            SopTrainingEntry.record_id == str(record_id),
+        )
+    )).scalars().all())
+    if not entries:
+        raise HTTPException(422, "该登记记录还没有二级表条目：请先在「SOP培训二级表」安排场次")
+    written = skipped = 0
+    for e in entries:
+        # 一键写台账逐条校验数据范围——_sync_entries 会保留已生成的旧条目，登记把某部门移出
+        # 涉及部门后该部门的条目还在，只按登记的涉及部门拦不住它们
+        _ensure_entry_in_scope(hr_scope, e)
+        entry_date = e.training_date or training_date
+        result = await _write_entry_ledger_rows(session, hr_scope, e, record, entry_date)
+        written += result["written"]
+        skipped += result["skipped"]
+    await session.commit()
+    return {"written": written, "skipped": skipped, "entries": len(entries)}
 
 
 async def _mark_generated(session: AsyncSession, e: SopTrainingEntry, operator: str) -> None:
@@ -1193,42 +1345,87 @@ def _evaluation_stats_kwargs(
     }
 
 
-async def _lookup_exam_questions(session: AsyncSession, file_nos: list[str]) -> list[dict[str, Any]]:
-    """按 SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer, score}]。
+async def _effective_entry_questions(
+    session: AsyncSession, entry: SopTrainingEntry, rec: SopTrainingRecord | None,
+) -> list[dict[str, Any]]:
+    """二级表条目有效题目的统一取法（12-18 严格绑定）：条目自己选过的（entry.questions
+    非 None，含明确清空）→ 登记记录的选题快照（assessment_questions 非 None）→ 按
+    编号从题库自动带出。
+
+    二级表生成材料、写台账、合并成绩定义都走这一份——登记表里选好带分值的题后，
+    二级材料和台账跟随同一套题与分值，不各查各的。关联登记缺失时没有自动带出的来源，
+    只剩条目 / 登记快照里有啥用啥。
+    """
+    if entry.questions is not None:
+        return list(entry.questions)
+    if rec is not None and rec.assessment_questions is not None:
+        return list(rec.assessment_questions)
+    if rec is None:
+        return []
+    return await _lookup_exam_questions(session, _record_file_nos(rec), [str(rec.id)])
+
+
+async def _lookup_exam_questions(
+    session: AsyncSession, file_nos: list[str], record_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """按登记记录 / SOP 编号查找题库题目（试卷打包用），返回 [{file_no, question, answer}]。
+
+    严格绑定口径（12-18 题库关联登记记录）：挂了登记的题只归那几条登记（record_ids 传了才带出），
+    没挂登记的存量题按 file_no 匹配兜底；挂到其他登记的题不算在 file_no 头上，不会漏进别的登记。
+    record_ids 为空时只按 file_no 匹配没挂登记的题。
+
+    分值不再属于题库（12-17 口径）：SOP 二级表没有选题赋分界面，题目不带分值，
+    问答实操记录表按无分处理（自动成绩留空手写）。
 
     按编号、再按入库顺序稳定排序：IN 查询不保证返回顺序，而定稿成绩的指纹和纸面题号都认
     这个顺序——两次查询顺序不同会被当成「题目变了」重新定稿，同一场培训的分数就换了。
     """
-    if not file_nos:
+    if not file_nos and not record_ids:
         return []
     from app.modules.hr.models import QuestionBank
+
+    conditions: list[ColumnElement[bool]] = []
+    if record_ids:
+        conditions.append(QuestionBank.sop_record_id.in_(record_ids))
+        if file_nos:
+            conditions.append(
+                and_(QuestionBank.sop_record_id.is_(None), QuestionBank.file_no.in_(file_nos))
+            )
+    elif file_nos:
+        conditions.append(
+            and_(QuestionBank.sop_record_id.is_(None), QuestionBank.file_no.in_(file_nos))
+        )
 
     rows = (
         await session.execute(
             select(QuestionBank)
             .where(
                 QuestionBank.is_deleted == False,  # noqa: E712
-                QuestionBank.file_no.in_(file_nos),
+                or_(*conditions),
             )
             .order_by(QuestionBank.file_no, QuestionBank.id)
         )
     ).scalars().all()
     return [
-        {"file_no": q.file_no or "", "question": q.question, "answer": q.answer, "score": q.score or 0}
+        {"file_no": q.file_no or "", "question": q.question, "answer": q.answer, "score": 0}
         for q in rows
     ]
 
 
 def _generate_exam_docx(subject: str, questions: list[dict[str, Any]]) -> BytesIO:
-    """从零生成培训试卷 docx（题目+参考答案）。"""
+    """从零生成培训试卷 docx（题目+参考答案）。没有分值的题不印「（0分）」——分值在选题时赋，
+    题库自动带出的题没分值就留空，不把「0 分」印在正式卷面上。"""
     from docx import Document
 
     doc = Document()
     doc.add_heading(f"培训试卷 — {subject}", level=1)
     total = 0
     for i, q in enumerate(questions, start=1):
-        doc.add_paragraph(f"{i}. {q['question']}（{q['score']}分）")
-        total += int(q.get("score") or 0)
+        score = int(q.get("score") or 0)
+        doc.add_paragraph(
+            f"{i}. {q['question']}（{score}分）" if score > 0 else f"{i}. {q['question']}"
+        )
+        total += score
     if total:
         doc.add_paragraph(f"满分：{total} 分")
     doc.add_heading("参考答案", level=2)
@@ -1375,8 +1572,14 @@ async def generate_record_materials(
     lead_trainer = initiator_trainer or (sorted(trainer_map)[0] if trainer_map else (trainer or ""))
     leave = await query_leave_counts(session, initiator, hr_scope=hr_scope)
 
-    questions = await _lookup_exam_questions(session, _record_file_nos(record))
+    # 题目：登记上存了选题快照就用快照（重导同一套题与分值），否则按文件编号从题库自动带出
+    questions = (
+        record.assessment_questions
+        if record.assessment_questions is not None
+        else await _lookup_exam_questions(session, _record_file_nos(record), [str(record.id)])
+    )
     assessment = _effective_assessment(record.assessment_method, record.method)
+    purpose = (record.training_purpose or "").strip() or None
     # 培训对象口径：总表材料 = 发起部门全体成员 + 相关一级培训师（病产假附注按主办部门统计，保留）
     trainee_group = "全体成员及相关一级培训师"
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
@@ -1399,6 +1602,7 @@ async def generate_record_materials(
                 training_method=_method_label(record.method),
                 assessment_method=assessment,
                 trainee_group=trainee_group,
+                training_purpose=purpose,
             ), template_bytes=tpl_notification)
             sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
                 training_date=today, department=initiator, training_subject=subject,
@@ -1407,6 +1611,7 @@ async def generate_record_materials(
                 sick_count=leave.sick, maternity_count=leave.maternity,
                 assessment_method=assessment,
                 trainee_group=trainee_group,
+                training_purpose=purpose,
             ), template_bytes=tpl_signin)
             zf.writestr("培训通知.docx", notif_buf.getvalue())
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
@@ -1426,6 +1631,8 @@ async def generate_record_materials(
                     full_score_names=record.full_score_names,
                 )
                 record.score_rows = score_rows
+                # 题目无分值时不出自动成绩，纸面留受训人行手写（总表选题赋分后同一口径）
+                missing_scores = bool(unscored_questions(questions))
                 zf.writestr(
                     "问答实操记录表.docx",
                     generate_qa_record(
@@ -1434,9 +1641,10 @@ async def generate_record_materials(
                         training_department=initiator,
                         questions=questions, trainee_names=names,
                         scores=(score_rows or {}).get("rows") or None,
-                        auto_fill_scores=not score_rows,
+                        auto_fill_scores=not score_rows and not missing_scores,
                         trainer_name=lead_trainer or "",
                         trainee_group=trainee_group,
+                        training_purpose=purpose or "",
                         template_bytes=tpl_qa,
                     ).getvalue(),
                 )
@@ -1465,6 +1673,7 @@ async def generate_record_materials(
                         expected=len(names), leave=leave,
                     ),
                     trainee_group=trainee_group,
+                    training_purpose=purpose,
                 ), template_bytes=tpl_evaluation).getvalue(),
             )
     except FileNotFoundError as e:
@@ -1508,6 +1717,11 @@ async def preview_record_materials(
     if initiator:
         trainees, _ = await _record_trainees(session, hr_scope, initiator, departments)
         leave = await query_leave_counts(session, initiator, hr_scope=hr_scope)
+    questions = (
+        record.assessment_questions
+        if record.assessment_questions is not None
+        else await _lookup_exam_questions(session, _record_file_nos(record), [str(record.id)])
+    )
     return {
         "expected_count": len(trainees),
         "sick_leave": leave.sick,
@@ -1516,6 +1730,10 @@ async def preview_record_materials(
         "assessment_method": _effective_assessment(record.assessment_method, record.method),
         "trainees": trainees,
         "full_score_names": [n for n in record.full_score_names or [] if n in {p["name"] for p in trainees}],
+        # 生成材料弹窗考核区：effective questions + 是否有自己的快照（快照优先，无快照=题库自动带）
+        "questions": questions,
+        "questions_custom": record.assessment_questions is not None,
+        "training_purpose": record.training_purpose,
     }
 
 
@@ -1556,6 +1774,8 @@ async def preview_batch_materials(
         "full_score_names": list(dict.fromkeys(
             n for e in rows for n in (e.full_score_names or []) if n in names
         )),
+        # 培训目的：二级不输入，只读复用登记表（一级）填的——与生成材料同口径（review 2nd-7）
+        "training_purpose": _entries_training_purpose(rows, record_map),
     }
 
 
@@ -1636,7 +1856,6 @@ async def batch_generate_materials(
 
     # 每条记录必须先选好分类人员（材料人员口径 = 分类人员）
     file_names: list[str] = []
-    file_nos: list[str] = []
     names: list[str] = []
     emp_nos: list[str] = []
     _seen_keys: set[str] = set()
@@ -1647,10 +1866,6 @@ async def batch_generate_materials(
         fname = (rec.file_name if rec else None) or e.file_name or "SOP培训"  # type: ignore[attr-defined]
         if fname not in file_names:
             file_names.append(fname)
-        if rec:
-            for no in _record_file_nos(rec):
-                if no and no not in file_nos:
-                    file_nos.append(no)
         personnel = _json_loads(e.personnel)
         if not personnel:
             raise HTTPException(400, f"「{fname}」尚未选择分类人员，请先在该条目选择分类人员后再生成材料")
@@ -1686,6 +1901,10 @@ async def batch_generate_materials(
     training_date = next((e.training_date for e in rows if e.training_date), today)
     # 培训方式/考核方式在登记记录上（二级表无该列），取第一条有值的记录
     assessment, method_val = _entries_assessment(rows, record_map)
+    # 培训目的二级不输入，只读复用登记表（一级）填的：与总表预览同一来源（preview_batch_materials
+    # 走 _entries_training_purpose），多条登记按勾选条目顺序取第一条非空的；
+    # 四类材料（通知/签到/问答记录/评估）都带上，导出与预览一致
+    purpose = _entries_training_purpose(rows, record_map)
     # 培训对象口径：二级表材料默认「该部门 全体成员」；条目按标签选人时写「xx部门 标签名」
     # （多条不同标签按「、」连接），如「xx部门 班组长」。标签选人已排除病产假，
     # 全部门口径的「（病假x人、产假y人除外）」附注不适用，随之省略。
@@ -1728,6 +1947,7 @@ async def batch_generate_materials(
                 assessment_method=assessment,
                 trainee_group=trainee_group,
                 omit_leave_note=bool(groups),
+                training_purpose=purpose,
             ), template_bytes=tpl_notification)
             sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
                 training_date=training_date, department=dept, training_subject=subject,
@@ -1737,12 +1957,34 @@ async def batch_generate_materials(
                 assessment_method=assessment,
                 trainee_group=trainee_group,
                 omit_leave_note=bool(groups),
+                training_purpose=purpose,
             ), template_bytes=tpl_signin)
             zf.writestr("培训通知.docx", notif_buf.getvalue())
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
-            # 考核记录按考核方式：问答→问答实操记录表（按 SOP 编号匹配题库；得分情况随机生成并定稿
-            # 存在每条选中条目上，重导/写台账同一份）；笔试→试卷（有题才含）
-            questions = await _lookup_exam_questions(session, file_nos)
+            # 考核记录按考核方式：问答→问答实操记录表、笔试→试卷（有题才含）。
+            # 题目 = 各选中条目各自有效题目（条目快照 → 登记快照 → 按编号题库带出，
+            # _effective_entry_questions）按选择顺序去重合并——合并的是哪几条就用哪几条的题，
+            # 不再只认循环里最后一条的题目
+            questions: list[dict[str, Any]] = []
+            _seen_questions: set[tuple[str, str]] = set()
+            for e in rows:
+                for entry_question in await _effective_entry_questions(
+                    session, e, record_map.get(e.record_id or ""),
+                ):
+                    question_key = (
+                        str(entry_question.get("file_no") or ""),
+                        str(entry_question.get("question") or ""),
+                    )
+                    if question_key not in _seen_questions:
+                        _seen_questions.add(question_key)
+                        questions.append(entry_question)
+            if questions and assessment in ("问答", "笔试"):
+                missing = unscored_questions(questions)
+                if missing:
+                    raise HTTPException(
+                        422,
+                        f"题目「{missing[0]}」还没有分值：请先在该条目的生成材料弹窗里选题赋分",
+                    )
             if assessment == "问答":
                 from app.modules.hr.service.qa_record_generator import (
                     generate_qa_record,
@@ -1789,6 +2031,7 @@ async def batch_generate_materials(
                         auto_fill_scores=not score_rows,
                         trainer_name=trainer or "",
                         trainee_group=trainee_group,
+                        training_purpose=purpose or "",
                         template_bytes=tpl_qa,
                     ).getvalue(),
                 )
@@ -1811,6 +2054,7 @@ async def batch_generate_materials(
                     expected_count=len(names),
                     # 病产假与通知/签到表同口径（部门培训名单的员工状态统计）
                     sick_leave=leave.sick, maternity_leave=leave.maternity,
+                    training_purpose=purpose,
                     # 弹窗预填的评估表统计（可选）：校验与比率换算见 _evaluation_stats_kwargs
                     **_evaluation_stats_kwargs(
                         payload.get("evaluation_stats") or {},

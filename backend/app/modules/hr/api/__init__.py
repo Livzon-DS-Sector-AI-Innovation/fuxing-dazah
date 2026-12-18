@@ -42,6 +42,9 @@ from app.modules.hr.api.recruitment_position_info import (
 from app.modules.hr.api.regularization import router as regularization_router
 from app.modules.hr.api.resume_screening import router as resume_screening_router
 from app.modules.hr.api.sop_directory import router as sop_directory_router
+from app.modules.hr.api.sop_position_catalog import (
+    router as sop_position_catalog_router,
+)
 from app.modules.hr.api.sop_training import router as sop_training_router
 from app.modules.hr.api.system_settings import router as system_settings_router
 from app.modules.hr.api.training_assessment_exports import (
@@ -62,6 +65,9 @@ from app.modules.hr.labor_contract.archive_routes import (
 )
 from app.modules.hr.labor_contract.departure_contract_routes import (
     router as departure_contract_router,
+)
+from app.modules.hr.labor_contract.receipt_routes import (
+    router as labor_contract_receipt_router,
 )
 from app.modules.hr.labor_contract.renewal_routes import (
     router as labor_contract_renewal_router,
@@ -91,6 +97,7 @@ router.include_router(employee_certificate_router)
 router.include_router(labor_contract_renewal_router)
 router.include_router(labor_contract_router)
 router.include_router(labor_contract_archive_router)
+router.include_router(labor_contract_receipt_router)
 router.include_router(departure_contract_router)
 router.include_router(offboarding_router)
 router.include_router(departure_ledger_router)
@@ -125,4 +132,5 @@ router.include_router(training_assessment_exports_router)
 router.include_router(annual_training_plans_router)
 router.include_router(training_resources_router)
 router.include_router(sop_directory_router)
+router.include_router(sop_position_catalog_router)
 router.include_router(exam_papers_router)
