@@ -37,8 +37,8 @@ def _row_containing(table, fragment: str):
 
 
 class TestDocumentGenerators:
-    def test_notification_uses_issue_date(self) -> None:
-        """落款的签发日期用显式 issue_date；落款是表单自带的「年 月 日」结构，不跟数据格的点分写法。"""
+    def test_notification_issue_date_line_left_blank(self) -> None:
+        """落款的签发日期不写：落款日期行留空给员工手写，导出文档不出现系统填的年月日。"""
         from io import BytesIO
 
         from docx import Document
@@ -49,11 +49,12 @@ class TestDocumentGenerators:
         )
 
         buf = generate_training_notification(TrainingNotificationInput(
-            department="甲部门", training_date=date(2026, 11, 11),
-            issue_date=date(2026, 11, 5), subject="测试培训",
+            department="甲部门", training_date=date(2026, 11, 11), subject="测试培训",
         ))
         doc = Document(BytesIO(buf.getvalue()))
-        assert "2026年11月05日" in doc.paragraphs[1].text
+        # 落款日期行是正文第 2 段（部门/Dept 行之后），留空供手写
+        assert doc.paragraphs[1].text.strip() == ""
+        assert "{签发日期}" not in doc.paragraphs[1].text
 
     def test_notification_self_study_without_time_keeps_date_and_dashes_hours(self) -> None:
         """自学没有固定培训时间：日期照写（不带时间）、课时写横杠；时段里的 ISO 日期写成 2026.12.15。"""

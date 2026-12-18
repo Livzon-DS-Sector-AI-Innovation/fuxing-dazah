@@ -150,26 +150,6 @@ def _compute_trainee_text(data: TrainingNotificationInput) -> str:
     return people
 
 
-def _compute_issue_date_str(data: TrainingNotificationInput) -> str:
-    """落款日期优先使用显式 issue_date；否则取首个 time_slot / 培训日期。
-
-    落款是纸质表单自带的「年/Y　月/M　日/D」结构，写「2026年12月15日」；
-    表格里数据格的日期才统一成 2026.12.15（format_doc_date）。
-    """
-    issue_d = data.issue_date or data.training_date
-    if data.issue_date is None and data.time_slots:
-        first_slot_date = data.time_slots[0].get("date", "")
-        if first_slot_date:
-            try:
-                issue_d = datetime.strptime(first_slot_date, "%Y-%m-%d").date()
-            except ValueError:
-                pass
-    d = issue_d
-    if not d:
-        return ""
-    return f"{d.year}年{d.month:02d}月{d.day:02d}日"
-
-
 def generate_training_notification(
     data: TrainingNotificationInput,
     template_bytes: bytes | None = None,
@@ -184,9 +164,8 @@ def generate_training_notification(
         topic_parts.append(data.content)
 
     mapping = {
-        # 页眉：部门/Dept 行与落款日期行
+        # 页眉：部门/Dept 行（落款日期行留空，签发日期由员工手写）
         "{体现部门}": data.issuer_department or data.department or "",
-        "{签发日期}": _compute_issue_date_str(data),
         # 表格
         "{培训内容}": _dash(" — ".join(topic_parts)),
         "{实施日期}": _dash(date_text),

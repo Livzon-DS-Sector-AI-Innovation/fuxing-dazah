@@ -356,13 +356,13 @@ export default function TrainingNotificationClient() {
     })
   }
 
-  // 培训日期回填：单模式写首个时段（落款日期同日）；双模式写面授日期与时间，自学日期由用户另选
+  // 培训日期回填：单模式写首个时段；双模式写面授日期与时间，自学日期由用户另选
   const buildDateFields = (dateStr: string, method?: string): Record<string, any> => {
     const d = dayjs(dateStr)
     if (method && DUAL_TRAINING_METHODS.has(method)) {
       return { face_date: d, face_time: defaultTimeRange() }
     }
-    return { time_slots: [{ date: d, time: defaultTimeRange() }], issue_date: d }
+    return { time_slots: [{ date: d, time: defaultTimeRange() }] }
   }
 
   // 从年度计划厂级明细跳转：一条明细=一场培训。名单取这条计划在「培训执行」里发起的批次快照
@@ -619,9 +619,6 @@ export default function TrainingNotificationClient() {
           : {}),
         // 落款默认同培训部门（厂级培训即「厂级」），可在「落款部门」另选
         issuer_department: values.issuer_department || docDepartment(traineeDepts, values.department),
-        issue_date: values.issue_date
-          ? values.issue_date.format('YYYY-MM-DD')
-          : (firstDate ? firstDate.format('YYYY-MM-DD') : undefined),
       }
       const r = await generateTrainingNotification(payload)
       downloadBase64File(r.base64, r.filename || '培训通知.docx')
@@ -981,7 +978,6 @@ export default function TrainingNotificationClient() {
       ? traineeDepts.map((d) => `「${d}」全体成员`).join('、')
       : `「${deptValue}」全体成员`
   const firstSlotDate = isDualMode ? (watchedFaceDate || null) : (timeSlotsValue?.[0]?.date || null)
-  const issueDateValue = formValues?.issue_date || firstSlotDate
 
   // 从 time_slots（或双模式的面授时段）计算日期字符串：培训日期写 2026.12.15，与导出的 Word 同写法
   const dateStr = (() => {
@@ -1317,10 +1313,6 @@ export default function TrainingNotificationClient() {
               />
             </Form.Item>
 
-            <Form.Item name="issue_date" label="落款日期">
-              <DatePicker className="w-full" placeholder="默认为培训日期" />
-            </Form.Item>
-
             <Form.Item name="content" label="培训内容" className="md:col-span-2">
               <Input.TextArea rows={3} placeholder="请输入培训内容" />
             </Form.Item>
@@ -1640,22 +1632,16 @@ export default function TrainingNotificationClient() {
                 </tbody>
               </table>
 
-              {/* 底部签发 */}
+              {/* 底部签发：落款日期留空，签发日期由员工手写 */}
               <div className="flex justify-between items-end mt-4 text-sm px-2">
                 <p>
                   部门/Dept：<span className="border-b border-gray-800 px-4 min-w-[100px] inline-block">{issuerValue || '___'}</span>
                   &nbsp;&nbsp;&nbsp;&nbsp;签发人/Issued by：<span className="border-b border-gray-800 px-4 min-w-[80px] inline-block"></span>
                 </p>
                 <p>
-                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[60px]">
-                    {issueDateValue ? issueDateValue.format('YYYY') : '____'}
-                  </span>年
-                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[30px]">
-                    {issueDateValue ? issueDateValue.format('MM') : '__'}
-                  </span>月
-                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[30px]">
-                    {issueDateValue ? issueDateValue.format('DD') : '__'}
-                  </span>日
+                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[60px]">____</span>年
+                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[30px]">__</span>月
+                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[30px]">__</span>日
                 </p>
               </div>
             </div>

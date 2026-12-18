@@ -276,7 +276,6 @@ async def build_level2_documents(
                 trainee_names=names,
                 trainee_target=level2_trainee_target(record.department),
                 issuer_department=record.department,
-                issue_date=training_date,
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
                 training_purpose=batch.training_purpose,
@@ -475,7 +474,6 @@ async def build_level1_documents(
                 trainee_names=names,
                 trainee_target=trainee_target,
                 issuer_department=LEVEL1_DEPARTMENT,
-                issue_date=level1_date,
                 # 一级合成名单本身不含病假/产假
                 sick_count=0,
                 maternity_count=0,

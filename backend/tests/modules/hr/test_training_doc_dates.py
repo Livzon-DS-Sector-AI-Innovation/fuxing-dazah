@@ -2,8 +2,7 @@
 
 业务背景（12-08 用户）：生成的培训资料里日期写法混杂——培训通知 / 签到表的培训日期是
 2026-12-08，效果评估表是 2026.12.08，新员工培训记录的报到日期是 2026-12-08。统一成
-效果评估表的点分写法。例外是培训通知落款的签发日期：纸质表单的落款行本身就是
-「年/Y　月/M　日/D」的固定结构，保持「2026年12月08日」。
+效果评估表的点分写法。培训通知落款的签发日期不写（落款日期行留空，由员工手写）。
 
 各生成器用仓库默认模板直接出文档，核对文档里实际写出来的字；接口层再按真实业务流
 （前端传 ISO 日期）走一遍四个导出接口。
@@ -114,10 +113,11 @@ class TestNotificationAndSignInDates:
         assert "2026.12.08" in text
         assert not ISO_DATE_RE.search(text)
 
-    def test_issue_date_keeps_year_month_day_form(self) -> None:
-        """通知落款的签发日期是表单自带的「年 月 日」结构：仍写 2026年12月08日，不改成点分。"""
-        text = self._notification(issue_date=date(2026, 12, 8))
-        assert "2026年12月08日" in text
+    def test_issue_date_line_left_blank(self) -> None:
+        """通知落款的签发日期不写：落款日期行留空给员工手写，不出现系统填的年月日。"""
+        text = self._notification()
+        assert "2026年12月08日" not in text
+        assert "{签发日期}" not in text
 
     def test_sign_in_sheet_training_date_is_dotted(self) -> None:
         """签到表与通知同口径：培训日期写 2026.12.08，多时段逐个转换。"""
