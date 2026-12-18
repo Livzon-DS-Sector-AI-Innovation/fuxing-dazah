@@ -101,17 +101,11 @@ def extract_questions(doc: DocumentObject) -> list[dict[str, Any]]:
                 file_no = meaningful[0] if len(meaningful) > 0 else ""
                 question = meaningful[1] if len(meaningful) > 1 else ""
                 answer = meaningful[2] if len(meaningful) > 2 else ""
-                score_str = meaningful[3] if len(meaningful) > 3 else ""
-                try:
-                    score = int(score_str)
-                except (ValueError, TypeError):
-                    score = 10
                 if question:
                     results.append({
                         "file_no": file_no,
                         "question": question,
                         "answer": answer,
-                        "score": score,
                     })
             # 一张表只取一块问答区
             break

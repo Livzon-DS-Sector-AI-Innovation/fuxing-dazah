@@ -33,7 +33,6 @@ interface RosterColumnFilterSpec {
 // 列 key 与 TrainingRosterClient 的列定义一致。「资格」列是多选，筛选项是「包含其中一项」
 const ROSTER_COLUMN_FILTERS: RosterColumnFilterSpec[] = [
   { columnKey: 'actual_department', field: 'actual_department', label: '实际部门', kind: 'select' },
-  { columnKey: 'team', field: 'team', label: '班组', kind: 'select' },
   { columnKey: 'position', field: 'position', label: '职位', kind: 'select' },
   // 「职务」列已隐藏，列头筛选一并下掉；接口仍支持 duty 筛选，恢复列时把这行加回来
   { columnKey: 'report_level', field: 'report_level', label: '报表用职级', kind: 'select' },

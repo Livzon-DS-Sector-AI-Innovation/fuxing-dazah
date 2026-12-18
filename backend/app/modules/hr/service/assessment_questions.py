@@ -12,7 +12,6 @@ import re
 from typing import Any
 
 QUESTION_TYPES = ("qa", "choice", "true_false", "multi_choice", "fill_blank")
-DEFAULT_SCORE = 10
 # 各处对题型的叫法（AI 出题返回「问答」，旧试卷存的是英文键名）
 _TYPE_ALIASES = {
     "问答": "qa", "简答": "qa", "简答题": "qa", "问答题": "qa", "short_answer": "qa",
@@ -63,13 +62,14 @@ def _clean_options(value: Any) -> list[dict[str, str]]:
 
 
 def _clean_score(value: Any) -> int:
+    """分值只在选题时赋：没赋过的题按 0 兜底，由生成闸门（ensure_scores_assigned）拦下。"""
     if isinstance(value, bool) or value is None:
-        return DEFAULT_SCORE
+        return 0
     try:
         score = int(float(value))
     except (TypeError, ValueError):
-        return DEFAULT_SCORE
-    return score if score > 0 else DEFAULT_SCORE
+        return 0
+    return score if score > 0 else 0
 
 
 def _split_stem_options(question: str, options: list[dict[str, str]]) -> tuple[str, list[dict[str, str]]]:
@@ -171,3 +171,14 @@ def to_record_rows(questions: list[dict[str, Any]] | None) -> list[dict[str, Any
         }
         for q in questions or []
     ]
+
+
+def unscored_questions(questions: list[dict[str, Any]] | None) -> list[str]:
+    """选题赋分后的闸门：返回没有正分值的题面（没赋分的题不再默认 10 分，生成时拦下）。"""
+    out: list[str] = []
+    for q in questions or []:
+        score = q.get("score") if isinstance(q, dict) else None
+        if not score or int(score) <= 0:
+            text = str((q or {}).get("question") or "").strip()
+            out.append(text[:40] + ("…" if len(text) > 40 else ""))
+    return out

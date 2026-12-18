@@ -4,25 +4,26 @@
 // （按适用对象分组）。培训管理员可以增删板块、给板块添加 / 移除文件；文件只能从 SOP 目录里引用，
 // 不能在这里新建。上传目录文件时按文件名自动建板块。
 
-import { useEffect, useState } from 'react'
-import { App, Button, Empty, Input, Select, Table, Tooltip } from 'antd'
+import { useEffect, useMemo, useState } from 'react'
+import { App, Button, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import {
-  DeleteOutlined,
-  EditOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-  UploadOutlined,
-} from '@ant-design/icons'
+import { PlusOutlined, ReloadOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons'
 import { deleteSopSection } from '@/actions/hr'
 import { fetchSopSections } from '@/lib/api/hr/sopDirectory'
+import { useDebounce } from '@/hooks/hr'
 import type { SopSection } from '@/types/hr/sopDirectory'
 import { STICKY_HEADER } from '../labor-contract/stickyHeader'
 import SectionDetailDrawer, { type SectionTarget } from './SectionDetailDrawer'
 import SectionFormModal from './SectionFormModal'
+import { TabNote, withCount } from './SopCells'
 import styles from './sopDirectory.module.css'
 
 const PAGE_SIZE = 20
+
+/** 状态筛选：空板块 = 手工新建后还没添加文件 */
+type StateFilter = 'all' | 'filled' | 'empty'
+
+const isEmpty = (s: SopSection) => s.item_count === 0
 
 interface Props {
   /** 页签是否在前台：只在被看到时取数 */
@@ -39,33 +40,16 @@ interface Props {
   onUpload: () => void
 }
 
-const departmentColumn: ColumnsType<SopSection> = [
-  { title: '部门', dataIndex: 'department', key: 'department', width: 200 },
-]
-
-const countColumns: ColumnsType<SopSection> = [
-  {
-    title: '适用对象',
-    key: 'groups',
-    width: 100,
-    align: 'right',
-    render: (_, r) => <span className={styles.cellNum}>{r.group_count}</span>,
-  },
-  {
-    title: '文件',
-    key: 'items',
-    width: 100,
-    align: 'right',
-    render: (_, r) => <span className={styles.cellNum}>{r.item_count}</span>,
-  },
-]
-
 export default function SectionsTab({
   active, canManage, departments, defaultDepartment, refreshSeq, onChanged, onUpload,
 }: Props) {
   const { message, modal } = App.useApp()
   const [department, setDepartment] = useState<string | undefined>(defaultDepartment || undefined)
-  const [keyword, setKeyword] = useState('')
+  const [search, setSearch] = useState('')
+  // 输入停一下再去搜：边敲边筛，不每敲一个字发一次请求
+  const keyword = useDebounce(search.trim(), 300)
+  const [state, setState] = useState<StateFilter>('all')
+  const [page, setPage] = useState(1)
   const [sections, setSections] = useState<SopSection[]>([])
   // 屏上这批数据对应的查询条件；null = 还没加载过
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
@@ -154,63 +138,83 @@ export default function SectionsTab({
     })
   }
 
+  // 状态筛选只分「有没有文件」，在前端筛；计数按当前部门 / 关键词筛出来的这一批算
+  const emptyCount = useMemo(() => sections.filter(isEmpty).length, [sections])
+  const visible = useMemo(() => {
+    if (state === 'all') return sections
+    return sections.filter((s) => (state === 'empty' ? isEmpty(s) : !isEmpty(s)))
+  }, [sections, state])
+
   const actionColumn: ColumnsType<SopSection> = [
     {
       title: '操作',
       key: 'actions',
-      width: 170,
+      width: 132,
       render: (_, r) => (
-        <div className={styles.cellLine}>
+        <Space size={4}>
           <Button
-            type="link"
+            type="text"
             size="small"
-            className={styles.rowAction}
-            icon={<EditOutlined />}
             onClick={(e) => { e.stopPropagation(); openRename(r) }}
           >
             改名
           </Button>
           <Button
-            type="link"
+            type="text"
             size="small"
             danger
-            className={styles.rowAction}
-            icon={<DeleteOutlined />}
             loading={deletingIds.includes(r.id)}
             onClick={(e) => { e.stopPropagation(); handleDelete(r) }}
           >
             删除
           </Button>
-        </div>
-      ),
-    },
-  ]
-
-  const nameColumn: ColumnsType<SopSection> = [
-    {
-      title: '板块',
-      key: 'name',
-      render: (_, r) => (
-        <button
-          type="button"
-          className={styles.nameButton}
-          // 整行点了也打开；这里拦住冒泡，免得同一次点击开两遍
-          onClick={(e) => { e.stopPropagation(); openSection(r) }}
-        >
-          {r.name}
-        </button>
+        </Space>
       ),
     },
   ]
 
   const columns: ColumnsType<SopSection> = [
-    ...nameColumn,
-    ...(department ? [] : departmentColumn),
-    ...countColumns,
+    {
+      title: '板块',
+      key: 'name',
+      render: (_, r) => (
+        <div className={styles.cellStack}>
+          <button
+            type="button"
+            className={styles.nameButton}
+            // 整行点了也打开；这里拦住冒泡，免得同一次点击开两遍
+            onClick={(e) => { e.stopPropagation(); openSection(r) }}
+          >
+            {r.name}
+          </button>
+          {/* 按部门筛过以后每行都是同一个部门，次行就不重复了 */}
+          {!department && <span className={styles.cellSecondary}>{r.department}</span>}
+        </div>
+      ),
+    },
+    {
+      title: '适用对象',
+      key: 'groups',
+      width: 104,
+      align: 'right',
+      render: (_, r) => (isEmpty(r)
+        ? <span className={styles.cellMuted}>—</span>
+        : <span className={styles.cellNum}>{r.group_count}</span>),
+    },
+    {
+      title: '文件',
+      key: 'items',
+      width: 104,
+      align: 'right',
+      // 「没有」的状态用灰字（与登记表的「时间未填」同一写法），胶囊留给真实状态
+      render: (_, r) => (isEmpty(r)
+        ? <span className={styles.cellMuted}>空板块</span>
+        : <span className={styles.cellNum}>{r.item_count}</span>),
+    },
     ...(canManage ? actionColumn : []),
   ]
 
-  const filtered = Boolean(department || keyword)
+  const filtered = Boolean(department || keyword || state !== 'all')
   const emptyDescription = failed
     ? '板块列表没有加载出来。'
     : filtered
@@ -218,7 +222,12 @@ export default function SectionsTab({
       : '还没有板块。上传 QA 下发的 GMP 文件目录，会按文件里的板块自动建立；也可以先手动新增一个空板块。'
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
+      <TabNote>
+        板块是 QA 文件目录的收纳单位（管理制度、物料检验…）。点板块打开它下面的文件，按适用对象分组；
+        上传目录文件时按文件名自动建板块。
+      </TabNote>
+
       <div className={styles.toolbar}>
         <Select
           style={{ width: 200 }}
@@ -228,15 +237,26 @@ export default function SectionsTab({
           showSearch
           optionFilterProp="label"
           value={department}
-          onChange={(value: string | undefined) => setDepartment(value || undefined)}
+          onChange={(value: string | undefined) => { setDepartment(value || undefined); setPage(1) }}
           options={departments.map((name) => ({ value: name, label: name }))}
         />
-        <Input.Search
+        <Input
           allowClear
           aria-label="搜索板块"
           placeholder="搜索板块名称"
           style={{ width: 240 }}
-          onSearch={setKeyword}
+          prefix={<SearchOutlined className="text-[var(--color-stone)]" />}
+          value={search}
+          onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+        />
+        <Segmented
+          value={state}
+          onChange={(v) => { setState(v as StateFilter); setPage(1) }}
+          options={[
+            { value: 'all', label: withCount('全部', sections.length) },
+            { value: 'filled', label: withCount('有文件', sections.length - emptyCount) },
+            { value: 'empty', label: withCount('空板块', emptyCount) },
+          ]}
         />
         <div className={styles.toolbarActions}>
           <Tooltip title="刷新">
@@ -262,7 +282,7 @@ export default function SectionsTab({
           loading={loading}
           columns={columns}
           // 失败时不拿上一次的数据冒充最新结果
-          dataSource={failed ? [] : sections}
+          dataSource={failed ? [] : visible}
           scroll={{ x: 760 }}
           onRow={(r) => ({ onClick: () => openSection(r), style: { cursor: 'pointer' } })}
           locale={{
@@ -285,9 +305,12 @@ export default function SectionsTab({
             ),
           }}
           pagination={{
-            defaultPageSize: PAGE_SIZE,
+            current: page,
+            pageSize: PAGE_SIZE,
+            total: visible.length,
             showSizeChanger: false,
             showTotal: (t) => `共 ${t} 个板块`,
+            onChange: setPage,
           }}
         />
       </div>

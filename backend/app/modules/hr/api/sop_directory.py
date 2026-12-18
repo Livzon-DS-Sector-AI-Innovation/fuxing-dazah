@@ -182,9 +182,14 @@ async def list_sop_positions(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """检验员这类真岗位，带板块数、文件数（所挂板块文件的并集）。"""
+    """检验员这类真岗位，带板块数、文件数（所挂板块文件的并集）。
+
+    meta.can_import_org（review 2nd-3）：「从人事岗位导入」只放全量数据范围——受限管理员
+    的页面上不显示入口（点了也是 403）。由后端下发能力位，写权限码前端自己已有。
+    """
     return success_response(
-        data=await svc.list_sop_positions(session, hr_scope, department, keyword)
+        data=await svc.list_sop_positions(session, hr_scope, department, keyword),
+        meta={"can_import_org": hr_scope.is_unrestricted},
     )
 
 
@@ -202,6 +207,25 @@ async def create_sop_position(
         data=[await svc.create_sop_position(session, hr_scope, payload)],
         message="新增成功",
         status_code=201,
+    )
+
+
+@router.post(
+    "/sop-catalog/directory/import-organization",
+    summary="岗位目录：从人事岗位导入",
+)
+async def import_sop_positions_from_org(
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """把人事「岗位管理」的存量职位一次性复制进岗位目录，已有的跳过、可重复执行。
+
+    只在数据范围为全部时可用（受限管理员在页面上看不到入口）。
+    """
+    result = await svc.import_org_positions(session, hr_scope)
+    return success_response(
+        data=result,
+        message=f"新建岗位 {result['created']} 个，已有 / 重复跳过 {result['skipped']} 个",
     )
 
 
@@ -228,9 +252,15 @@ async def rename_sop_position(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
+    """岗位改名；培训名单上同部门、职位是旧名的在册人员跟着改名，提示里带上人数。"""
+    position, renamed = await svc.rename_sop_position(
+        session, hr_scope, position_id, payload
+    )
     return success_response(
-        data=await svc.rename_sop_position(session, hr_scope, position_id, payload),
-        message="已保存",
+        data=position,
+        message=(
+            f"已保存，名单上 {renamed} 人的职位同步改名" if renamed else "已保存"
+        ),
     )
 
 
@@ -278,6 +308,7 @@ async def list_sop_documents(
     linked: bool | None = Query(
         None, description="true=已关联板块，false=未关联板块，不传=全部"
     ),
+    section_id: UUID | None = Query(None, description="文件板块筛选（只列该板块下的文件）"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
@@ -291,6 +322,7 @@ async def list_sop_documents(
         file_type=file_type,
         keyword=keyword,
         linked=linked,
+        section_id=section_id,
         page=page,
         page_size=page_size,
     )

@@ -384,3 +384,34 @@ async def test_export_uses_the_same_filters_as_list(
     rows = list(ws.iter_rows(min_row=2, values_only=True))
     assert ws.cell(row=1, column=1).value == "工号"
     assert [row[0] for row in rows] == [hit.employee_number]
+
+
+async def test_export_includes_gender_and_major_from_archive(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """「下载名单」带性别与专业（12-18）：两者都不在名单白名单里，按工号回查员工档案补上；
+    档案里没有这个工号的留空；「性别」「专业」紧跟「姓名」。"""
+    from app.modules.hr.models import Employee
+
+    dept = _rand("导出部")
+    hit = await _add(db_session, dept, name="有档案甲")
+    no_archive = await _add(db_session, dept, name="无档案乙")
+    db_session.add(Employee(
+        employee_number=hit.employee_number, name="有档案甲",
+        department=dept, position="操作工", gender="女", major="药学",
+        hire_date=date(2023, 1, 1),  # 库里 hire_date 是 NOT NULL
+    ))
+    await db_session.flush()
+
+    res = await client.get(_EXPORT, params={"department": dept})
+    assert res.status_code == 200, res.text
+    ws = load_workbook(BytesIO(res.content)).worksheets[0]
+    header = [cell.value for cell in ws[1]]
+    gender_idx = header.index("性别")
+    major_idx = header.index("专业")
+    assert header.index("姓名") + 1 == gender_idx and gender_idx + 1 == major_idx
+    by_number = {row[0]: row for row in ws.iter_rows(min_row=2, values_only=True)}
+    assert by_number[hit.employee_number][gender_idx] == "女"
+    assert by_number[hit.employee_number][major_idx] == "药学"
+    assert by_number[no_archive.employee_number][gender_idx] in (None, "")
+    assert by_number[no_archive.employee_number][major_idx] in (None, "")

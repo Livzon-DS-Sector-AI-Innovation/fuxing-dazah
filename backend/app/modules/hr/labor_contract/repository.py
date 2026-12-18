@@ -179,6 +179,8 @@ async def list_ledger_page(
     contract_status: str | None = None,
     employee_number: str | None = None,
     visible_employee_numbers: frozenset[str] | None = None,
+    restricted_departments: frozenset[str] = frozenset(),
+    scoped_departments: frozenset[str] | None = None,
     offset: int = 0,
     limit: int = 20,
 ) -> tuple[int, list[LedgerRef]]:
@@ -190,7 +192,10 @@ async def list_ledger_page(
     无固定期限也在内；无固定期限没有到期日，进不了到期筛选，状态算「正常」。
     两个来源先各自套同样的筛选条件再 UNION ALL，总数、排序、分页都以合并后的行算。
     visible_employee_numbers：品种限定可见工号集（None=不限，同 apply_list_scope 口径），
-    电子合同行和档案行都按它收窄。
+    电子合同行和档案行都按它收窄；不在培训名单上的人按「档案部门 ∈ scoped 且
+    ∉ restricted（带品种限定的范围部门）」判——与单人详情 _archive_visible 同源
+    （review 2nd-2：合同行是部门快照，只判 ∉ restricted 会把档案调出范围的人留在
+    列表、点详情 403）。
     contract_status：按合同状态筛选（正常 / 续签中 / 未续签 / 终止）。状态是每位员工的，
     所以只出每人最新的一份（与到期筛选同理）。
     """
@@ -206,8 +211,24 @@ async def list_ledger_page(
     if departments is not None:
         contract_conds.append(LaborContract.department.in_(departments))
     if visible_employee_numbers is not None:
+        # 名单外的人按「当前员工档案部门」判（与档案行、单人详情 person_visible 同源）：
+        # 合同行自带的 department 是签合同时的部门快照，员工后来调进受限部门时它还是旧部门，
+        # 按它判会让列表和详情一个显示一个 403
+        employee_department_now = (
+            select(Employee.department)
+            .where(
+                Employee.employee_number == LaborContract.employee_number,
+                Employee.is_deleted.is_(False),
+            )
+            .limit(1)
+            .correlate(LaborContract)
+            .scalar_subquery()
+        )
         contract_conds.append(number_visible_condition(
             LaborContract.employee_number, visible_employee_numbers,
+            department_column=employee_department_now,
+            restricted_departments=restricted_departments,
+            scoped_departments=scoped_departments,
         ))
     if kw:
         contract_conds.append(or_(
@@ -254,6 +275,9 @@ async def list_ledger_page(
     if visible_employee_numbers is not None:
         roster_conds.append(number_visible_condition(
             Employee.employee_number, visible_employee_numbers,
+            department_column=Employee.department,
+            restricted_departments=restricted_departments,
+            scoped_departments=scoped_departments,
         ))
     if kw:
         roster_conds.append(or_(

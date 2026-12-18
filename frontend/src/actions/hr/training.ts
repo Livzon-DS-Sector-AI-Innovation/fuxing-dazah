@@ -21,6 +21,7 @@ import {
   SopMaterialsPreview,
   ClassificationMember,
   EmployeeClassification,
+  type AssessmentQuestion,
 } from '@/types/hr'
 import type { TrainingTemplateDef, TrainingTemplateVersion } from '@/types/hr/trainingTemplates'
 import { sortTrainingDepartments } from '@/lib/hr'
@@ -36,9 +37,16 @@ export async function fetchTrainingLedgers(
     date_to?: string
     page?: number
     page_size?: number
+    /** 来源类型筛选（SOP 专属台账页传 ['sop_training']） */
+    source_types?: string[]
   }
 ): Promise<TrainingLedgerListResponse> {
-  const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 100 })
+  const qs = buildQueryString({
+    ...params,
+    source_types: params?.source_types?.join(','),
+    page: params?.page || 1,
+    page_size: params?.page_size || 100,
+  })
   return fetchHrApi<TrainingLedgerListResponse>(`/hr/training-ledgers${qs}`, { errorMessage: '获取培训台账列表失败' })
 }
 
@@ -126,10 +134,14 @@ export async function createTrainingLedgerPage(
   })
 }
 
-/** 导出个人培训台账（xlsx） */
-export async function exportTrainingLedger(employeeNumber: string): Promise<{ base64: string; filename: string }> {
+/** 导出个人培训台账（xlsx）。sourceTypes：按来源过滤的页面（如 SOP 台账）导出同一口径 */
+export async function exportTrainingLedger(
+  employeeNumber: string, sourceTypes?: string[],
+): Promise<{ base64: string; filename: string }> {
+  const qs = new URLSearchParams({ employee_number: employeeNumber })
+  if (sourceTypes?.length) qs.set('source_types', sourceTypes.join(','))
   const { base64, filename } = await fetchHrDownload(
-    `/hr/training-ledgers/export?employee_number=${encodeURIComponent(employeeNumber)}`,
+    `/hr/training-ledgers/export?${qs.toString()}`,
     { errorMessage: '导出培训台账失败' }
   )
   return { base64, filename: filename || '培训台账.xlsx' }
@@ -164,8 +176,15 @@ export async function fetchTrainingLedgersAdmin(params?: {
   date_to?: string
   page?: number
   page_size?: number
+  /** 来源类型筛选（SOP 专属台账页传 ['sop_training']） */
+  source_types?: string[]
 }): Promise<{ code: number; message: string; data: any[]; meta: { page: number; page_size: number; total: number } }> {
-  const qs = buildQueryString({ ...params, page: params?.page || 1, page_size: params?.page_size || 20 })
+  const qs = buildQueryString({
+    ...params,
+    source_types: params?.source_types?.join(','),
+    page: params?.page || 1,
+    page_size: params?.page_size || 20,
+  })
   return fetchHrApi(`/hr/training-ledgers/admin${qs}`, { errorMessage: '获取管理员台账列表失败' })
 }
 
@@ -182,17 +201,20 @@ export async function fetchTrainingLedgerStats(params?: {
   training_subject?: string
   date_from?: string
   date_to?: string
+  /** 来源类型筛选（SOP 专属台账页传 ['sop_training']） */
+  source_types?: string[]
 }): Promise<{ code: number; message: string; data: { total_count: number; assessed_count: number; qualified_count: number; unqualified_count: number; pass_rate: string; avg_score: number | null } }> {
-  const qs = buildQueryString(params || {})
+  const qs = buildQueryString({ ...(params || {}), source_types: params?.source_types?.join(',') })
   return fetchHrApi(`/hr/training-ledgers/admin/stats${qs}`, { errorMessage: '获取培训统计失败' })
 }
 
-export async function fetchLedgerDepartments(): Promise<{ code: number; message: string; data: string[] }> {
-  return fetchHrApi('/hr/training-ledgers/admin/departments', { errorMessage: '获取台账部门列表失败' })
+export async function fetchLedgerDepartments(sourceTypes?: string[]): Promise<{ code: number; message: string; data: string[] }> {
+  const qs = buildQueryString({ source_types: sourceTypes?.join(',') })
+  return fetchHrApi(`/hr/training-ledgers/admin/departments${qs}`, { errorMessage: '获取台账部门列表失败' })
 }
 
-export async function fetchLedgerSubjects(department?: string): Promise<{ code: number; message: string; data: string[] }> {
-  const qs = buildQueryString({ department })
+export async function fetchLedgerSubjects(department?: string, sourceTypes?: string[]): Promise<{ code: number; message: string; data: string[] }> {
+  const qs = buildQueryString({ department, source_types: sourceTypes?.join(',') })
   return fetchHrApi(`/hr/training-ledgers/admin/subjects${qs}`, { errorMessage: '获取培训内容列表失败' })
 }
 
@@ -639,6 +661,59 @@ export async function syncSopEntrySessions(
       : undefined,
     error: result.ok ? undefined : result.error,
   } as WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number }>
+}
+
+/** 登记表一键写台账（12-17 用户）：把登记记录下全部条目的台账行一次写完（查重跳过） */
+export async function writeSopRecordLedgers(
+  recordId: string,
+  trainingDate: string,
+): Promise<WriteResult<{ written: number; skipped: number; entries: number }>> {
+  const result = await writeOp('写入培训台账失败', () =>
+    fetchHrApi<{
+      code: number
+      message: string
+      data: { written: number; skipped: number; entries: number }
+    }>(`/hr/sop-training-records/${encodeURIComponent(recordId)}/write-ledgers`, {
+      method: 'POST',
+      body: JSON.stringify({ training_date: trainingDate }),
+      errorMessage: '写入培训台账失败',
+    }),
+  )
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return result
+}
+
+/** 条目考核题目（12-17 选题赋分）：null=恢复按登记记录编号自动带出；列表=存这套（空=明确清空） */
+export async function setSopEntryQuestions(
+  entryId: string,
+  questions: AssessmentQuestion[] | null,
+): Promise<WriteResult<SopTrainingEntry>> {
+  const result = await writeOp('保存考核题目失败', () =>
+    fetchHrApi<{ code: number; message: string; data: SopTrainingEntry }>(
+      `/hr/sop-training-entries/${encodeURIComponent(entryId)}/questions`,
+      { method: 'PUT', body: JSON.stringify({ questions }), errorMessage: '保存考核题目失败' },
+    ),
+  )
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return result
+}
+
+/** 登记表考核题目（12-17 生成材料选题赋分）：null=恢复按文件编号自动带出，列表=存这套 */
+export async function setSopRecordQuestions(
+  recordId: string,
+  questions: AssessmentQuestion[] | null,
+): Promise<WriteResult<SopTrainingRecord>> {
+  const result = await writeOp('保存考核题目失败', () =>
+    fetchHrApi<{ code: number; message: string; data: SopTrainingRecord }>(
+      `/hr/sop-training-records/${encodeURIComponent(recordId)}/questions`,
+      { method: 'PUT', body: JSON.stringify({ questions }), errorMessage: '保存考核题目失败' },
+    ),
+  )
+  if (result.ok) {
+    revalidatePath('/hr/training/sop-master')
+    revalidatePath('/hr/training/sop-secondary')
+  }
+  return result
 }
 
 /** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */

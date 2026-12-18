@@ -49,8 +49,11 @@ async def list_training_ledgers(
     date_to: date | None,
     page_params: PageParams,
     service: TrainingLedgerService,
+    source_types: frozenset[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """培训台账列表：不受限走 service 查询，受限按名单收敛后自行分页。"""
+    """培训台账列表：不受限走 service 查询，受限按名单收敛后自行分页。
+
+    source_types：按来源类型收窄（SOP 专属台账页传 {"sop_training"}）。"""
     if hr_scope.is_unrestricted:
         records, total = await service.list_records(
             employee_number=employee_number,
@@ -60,6 +63,7 @@ async def list_training_ledgers(
             page_size=page_params.page_size,
             sort_by="training_date",
             sort_order="asc",
+            source_types=source_types,
         )
     else:
         # 数据范围受限：join 培训名单强制收敛到本部门/本人，查别部门工号返回空
@@ -69,6 +73,8 @@ async def list_training_ledgers(
             .join(TrainingRosterProfile, TrainingLedger.employee_number == TrainingRosterProfile.employee_number)
             .where(TrainingLedger.is_deleted == False, TrainingRosterProfile.is_deleted == False,  # noqa: E712
                    TrainingLedger.employee_number.not_in(departed_subq)))
+        if source_types is not None:
+            stmt = stmt.where(TrainingLedger.source_type.in_(source_types))
         if employee_number:
             stmt = stmt.where(TrainingLedger.employee_number == employee_number)
         if date_from:
@@ -370,8 +376,12 @@ async def export_training_ledger(
     hr_scope: HrAccessContext,
     employee_number: str,
     ledger_service: TrainingLedgerService,
+    source_types: frozenset[str] | None = None,
 ) -> tuple[BytesIO, dict[str, Any]]:
-    """根据员工数据生成培训台账 Excel 内容（表头与页面预览同一份数据）。"""
+    """根据员工数据生成培训台账 Excel 内容（表头与页面预览同一份数据）。
+
+    source_types（review 15）：SOP 台账这类按来源过滤的页面导出同一口径——不传导出全部来源。
+    """
     employee_dict = await _training_ledger_header(session, hr_scope, employee_number)
     records, _ = await ledger_service.list_records(
         employee_number=employee_number,
@@ -379,6 +389,7 @@ async def export_training_ledger(
         page_size=1000,
         sort_by="training_date",
         sort_order="asc",
+        source_types=source_types,
     )
     record_dicts = [
         TrainingLedgerResponse.model_validate(r).model_dump(mode="json")
@@ -399,10 +410,13 @@ async def ledger_admin(
     date_to: date | None,
     page: int,
     page_size: int,
+    source_types: frozenset[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """管理员培训台账总览：join 名单取部门与姓名，按数据范围收敛后分页。"""
     cols = (TrainingLedger.id, TrainingLedger.employee_number, TrainingRosterProfile.name.label("employee_name"), TrainingLedger.training_subject, TrainingLedger.training_date, TrainingLedger.training_method, TrainingLedger.trainer, TrainingLedger.assessment_result, TrainingRosterProfile.department)
     stmt = select(*cols).join(TrainingRosterProfile, TrainingLedger.employee_number == TrainingRosterProfile.employee_number).where(TrainingLedger.is_deleted == False, TrainingRosterProfile.is_deleted == False)  # noqa: E712
+    if source_types is not None:
+        stmt = stmt.where(TrainingLedger.source_type.in_(source_types))
     if hr_scope.is_unrestricted and department:
         stmt = stmt.where(TrainingRosterProfile.department == department)
     stmt = hr_scope.apply_list_scope(stmt, TrainingRosterProfile)
@@ -420,11 +434,14 @@ async def ledger_admin(
 
 async def ledger_admin_departments(
     session: AsyncSession, hr_scope: HrAccessContext,
+    source_types: frozenset[str] | None = None,
 ) -> list[str]:
     """台账中的部门列表：受限角色的下拉框只给本部门/本人。"""
     stmt = (select(TrainingRosterProfile.department).select_from(TrainingLedger)
         .join(TrainingRosterProfile, TrainingLedger.employee_number == TrainingRosterProfile.employee_number)
         .where(TrainingLedger.is_deleted == False, TrainingRosterProfile.is_deleted == False))  # noqa: E712
+    if source_types is not None:
+        stmt = stmt.where(TrainingLedger.source_type.in_(source_types))
     # 数据范围受限角色的下拉框只给本部门/本人
     stmt = hr_scope.apply_list_scope(stmt, TrainingRosterProfile)
     r = (await session.execute(stmt.distinct().order_by(TrainingRosterProfile.department))).all()
@@ -434,11 +451,14 @@ async def ledger_admin_departments(
 
 async def ledger_admin_subjects(
     session: AsyncSession, hr_scope: HrAccessContext, department: str | None,
+    source_types: frozenset[str] | None = None,
 ) -> list[str]:
     """台账中的培训内容列表。"""
     stmt = (select(TrainingLedger.training_subject).select_from(TrainingLedger)
         .join(TrainingRosterProfile, TrainingLedger.employee_number == TrainingRosterProfile.employee_number)
         .where(TrainingLedger.is_deleted == False, TrainingRosterProfile.is_deleted == False))  # noqa: E712
+    if source_types is not None:
+        stmt = stmt.where(TrainingLedger.source_type.in_(source_types))
     if hr_scope.is_unrestricted and department:
         stmt = stmt.where(TrainingRosterProfile.department == department)
     stmt = hr_scope.apply_list_scope(stmt, TrainingRosterProfile)
@@ -453,9 +473,12 @@ async def ledger_admin_stats(
     training_subject: str | None,
     date_from: date | None,
     date_to: date | None,
+    source_types: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """培训台账统计：合格数按成绩文本统一口径解析。"""
     base = select(TrainingLedger.assessment_result).select_from(TrainingLedger).join(TrainingRosterProfile, TrainingLedger.employee_number == TrainingRosterProfile.employee_number).where(TrainingLedger.is_deleted == False, TrainingRosterProfile.is_deleted == False)  # noqa: E712
+    if source_types is not None:
+        base = base.where(TrainingLedger.source_type.in_(source_types))
     if hr_scope.is_unrestricted and department:
         base = base.where(TrainingRosterProfile.department == department)
     base = hr_scope.apply_list_scope(base, TrainingRosterProfile)

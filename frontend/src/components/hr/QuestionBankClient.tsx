@@ -7,7 +7,6 @@ import {
   Card,
   Form,
   Input,
-  InputNumber,
   Modal,
   Popconfirm,
   Space,
@@ -60,7 +59,7 @@ export default function QuestionBankClient() {
 
   const [addOpen, setAddOpen] = useState(false)
   const [adding, setAdding] = useState(false)
-  const [addForm] = Form.useForm<{ topic: QuestionBankTopicValue; file_no?: string; question: string; answer?: string; score?: number }>()
+  const [addForm] = Form.useForm<{ topic: QuestionBankTopicValue; file_no?: string; question: string; answer?: string }>()
 
   // 请求序号：连续检索时旧关键词的慢响应晚归要丢弃，别盖到新结果上
   const loadSeqRef = useRef(0)
@@ -99,7 +98,7 @@ export default function QuestionBankClient() {
   }
 
   const handleAdd = async () => {
-    let values: { topic: QuestionBankTopicValue; file_no?: string; question: string; answer?: string; score?: number }
+    let values: { topic: QuestionBankTopicValue; file_no?: string; question: string; answer?: string }
     try {
       values = await addForm.validateFields()
     } catch {
@@ -112,10 +111,9 @@ export default function QuestionBankClient() {
       const res = await addQuestionBankItems([{
         question: values.question,
         answer: values.answer,
-        score: values.score,
-        file_no: (values.file_no || '').trim() || undefined,
+        file_no: (topic.file_no || values.file_no || '').trim() || undefined,
         subject: topic.subject.trim(),
-      }], '手工录入', topic.plan_item_id)
+      }], '手工录入', topic.plan_item_id, topic.sop_record_id)
       if (!res.ok) {
         message.error(res.error)
         return
@@ -130,7 +128,7 @@ export default function QuestionBankClient() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="题库" description="上传题库文档后完善主题（关联厂级 / 年度培训计划）和 SOP号；培训时自动带出和计划关联的题库" actions={
+      <PageHeader title="题库" description="上传题库文档后完善归属板块（年度计划 / 厂级计划 / SOP培训）和主题；培训时自动带出关联的题库" actions={
         <Space>
           <Upload accept=".docx" showUploadList={false}
             beforeUpload={(file) => {
@@ -168,14 +166,24 @@ export default function QuestionBankClient() {
           columns={[
             { title: 'SOP号 / 文件编号', dataIndex: 'file_no', width: 150, ellipsis: true,
               render: (v: string | null) => v || '—' },
-            { title: '主题', dataIndex: 'subject', width: 240, ellipsis: true,
+            { title: '主题 / 归属板块', dataIndex: 'subject', width: 260, ellipsis: true,
               // 点主题 = 按这个主题精确筛，列出同一主题下的整份题库
-              render: (v: string | null) => v
-                ? <Button type="link" size="small" className="px-0" onClick={() => filterBySubject(v)}>{v}</Button>
-                : <span className="text-[var(--color-stone)]">—</span> },
+              render: (v: string | null, item: QuestionBankItem) => (
+                <div className="flex flex-wrap items-center gap-1">
+                  {item.file_no || item.sop_record_id
+                    ? <Tag color="blue">SOP培训</Tag>
+                    : item.plan_kind === 'factory'
+                      ? <Tag color="purple">厂级计划</Tag>
+                      : item.plan_kind === 'annual'
+                        ? <Tag color="green">年度计划</Tag>
+                        : <Tag>其它</Tag>}
+                  {v
+                    ? <Button type="link" size="small" className="px-0" onClick={() => filterBySubject(v)}>{v}</Button>
+                    : <span className="text-[var(--color-stone)]">—</span>}
+                </div>
+              ) },
             { title: '考题', dataIndex: 'question', ellipsis: true },
             { title: '答案', dataIndex: 'answer', ellipsis: true, width: 200 },
-            { title: '分', dataIndex: 'score', width: 50, align: 'center' as const },
             { title: '来源', dataIndex: 'source', width: 84,
               render: (v: string) => <Tag color={v === 'AI生成' ? 'purple' : v === '历史导入' ? 'orange' : 'blue'}>{v}</Tag> },
             { title: '使用次数', dataIndex: 'usage_count', width: 80, align: 'center' as const },
@@ -219,9 +227,9 @@ export default function QuestionBankClient() {
       )}
 
       <Modal title="手工添加题目" open={addOpen} onCancel={() => setAddOpen(false)} onOk={handleAdd} confirmLoading={adding} width={560}>
-        <Form form={addForm} layout="vertical" initialValues={{ score: 10 }}>
+        <Form form={addForm} layout="vertical">
           <Form.Item name="topic" label="主题" required rules={[topicRequired]}
-            extra="从厂级培训计划 / 年度培训计划的培训内容里选，选中后这道题就关联那条计划；计划里没有的直接输入">
+            extra="从厂级培训计划 / 年度培训计划的培训内容里选，选中后这道题就关联那条计划；SOP培训从培训文件登记表里选记录，题目严格绑定那条登记；计划里没有的直接输入">
             <QuestionBankTopicSelect />
           </Form.Item>
           <Form.Item name="file_no" label="SOP号 / 文件编号（选填）">
@@ -233,9 +241,6 @@ export default function QuestionBankClient() {
           </Form.Item>
           <Form.Item name="answer" label="答案">
             <Input.TextArea rows={3} />
-          </Form.Item>
-          <Form.Item name="score" label="分值">
-            <InputNumber min={0} style={{ width: '100%' }} />
           </Form.Item>
         </Form>
       </Modal>

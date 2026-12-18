@@ -274,8 +274,9 @@ class HrAccessContext:
           培训名单等带「实际部门」列的表按 体现部门 OR 实际部门 放行——与
           _ensure_ledger_employee_in_scope 等写入口径一致，否则受限用户刚
           写入的台账行在自己的列表里永远不可见
-        - 授权带品种限定时，人员列表再按可见工号集收窄（名单行直接按工号；
-          员工档案允许「不在名单上的人」——没有品种信息恒可见）
+        - 授权带品种限定时，人员列表再按可见工号集收窄（名单行直接按工号；限定的部门里
+          只见匹配品种的人。员工档案对「不在名单上的人」按档案部门判——不受限的范围
+          部门里照常可见）
         - 授权带「指定人员」时，这些人不管部门直接放行（OR 在部门条件上）
         """
         if self.is_unrestricted:
@@ -314,6 +315,8 @@ class HrAccessContext:
             else:
                 stmt = stmt.where(number_visible_condition(
                     employee.employee_number, self.visible_employee_numbers,
+                    department_column=employee.department,
+                    restricted_departments=frozenset(self.scoped_varieties),
                 ))
         return stmt
 
@@ -322,9 +325,9 @@ class HrAccessContext:
     ) -> None:
         """品种限定下的单人可见性校验，越界抛 403。
 
-        名单上没有这个工号（或没填工号）= 没有品种信息 = 恒可见；在名单上则按
-        行可见规则判定（与列表查询的可见集同一规则，见 variety_scope.row_visible）。
-        授权里「指定人员」的人不受品种限定，恒可见。
+        在名单上按行可见规则判定（与列表查询的可见集同一规则，见 variety_scope.row_visible）；
+        名单上没有这个工号的人按档案部门判——落在不受品种限定的范围部门里才可见；
+        没填工号的人无从判定，放行。授权里「指定人员」的人不受品种限定，恒可见。
         """
         if (
             self.is_unrestricted
@@ -701,7 +704,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/sop-training-entries/batch-materials", {"POST": "hr:training:document"}),
     (r"/sop-training-entries/materials-preview", {"POST": "hr:training:manage"}),
     (r"/sop-training-entries/.*/write-ledger", {"POST": "hr:training:manage"}),
+    (r"/sop-training-entries/.*/questions", {"PUT": "hr:training:manage"}),
+    (r"/sop-training-records/.*/questions", {"PUT": "hr:training:manage"}),
     (r"/sop-training-records/.*/materials", {"POST": "hr:training:document"}),
+    (r"/sop-training-records/.*/write-ledgers", {"POST": "hr:training:manage"}),
     # GET 不设权限码，但数据范围必须按 training resource 计算：
     # 否则会合并用户其他资源角色的最宽范围，越权看全公司
     (r"/sop-training-entries", {"PUT": "hr:training:manage", "DELETE": "hr:training:manage",

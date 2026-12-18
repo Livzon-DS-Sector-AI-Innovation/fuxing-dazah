@@ -92,7 +92,6 @@ const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; lab
       { name: 'name', label: '姓名' },
       { name: 'department', label: '体现部门', type: 'department' },
       { name: 'actual_department', label: '实际部门', type: 'department' },
-      { name: 'team', label: '班组' },
       { name: 'status_category', label: '用工性质', type: 'options' },
       { name: 'work_status', label: '员工状态', type: 'work_status' },
     ],
@@ -174,7 +173,8 @@ export default function TrainingRosterClient() {
   const restricted = scopedDepartments !== null
   const [loading, setLoading] = useState(true)
   const [editing, setEditing] = useState<TrainingRosterRow | null>(null)
-  // 编辑弹窗「职位」下拉的选项：全部部门的职位，按表单里选中的体现部门带出该部门的那几个
+  // 编辑弹窗「职位」下拉的选项：SOP 目录「岗位目录」里全部部门的岗位（培训的岗位主数据，不读人事的
+  // 职位表），按表单里选中的体现部门带出该部门的那几个
   const [editPositions, setEditPositions] = useState<{ name: string; department: string }[]>([])
   // 编辑弹窗「品种 / 兼任品种」下拉的选项：名单上出现过的品种收敛成一份（两列共用），随编辑选项一起取
   const [varieties, setVarieties] = useState<string[]>([])
@@ -192,7 +192,7 @@ export default function TrainingRosterClient() {
 
   // ── 跟随员工档案的字段（全局规则）；行上的 follow_mode 是按人例外，优先于全局 ──
   const [followFields, setFollowFields] = useState<string[]>([])
-  // 可跟随的字段范围（后端下发）：档案里没有来源的字段（班组/品种/培训字段…）无论怎么设
+  // 可跟随的字段范围（后端下发）：档案里没有来源的字段（品种/培训字段…）无论怎么设
   // 都只能在名单维护；实际部门恒跟随（见 LOCKED_FOLLOW_FIELDS），也不在这份清单里
   const [followableFields, setFollowableFields] = useState<string[]>([])
   const [followOpen, setFollowOpen] = useState(false)
@@ -321,7 +321,7 @@ export default function TrainingRosterClient() {
   // 部门页签 + 编辑弹窗的「体现部门 / 职位」下拉（实际部门恒跟随档案、只读展示，用不到下拉）。
   // 权限是异步载入的，按 canManage 分两路：
   // 能编辑名单的人取「名单编辑选项」——全量、不按数据范围过滤（数据范围只管能改谁，培训管理员
-  // 可以把人改到任何部门），也不依赖组织架构 / 职位读权限（纯培训角色调那两个接口是 403，下拉是空的）；
+  // 可以把人改到任何部门），也不依赖组织架构读权限（纯培训角色调部门表接口是 403，下拉是空的）；
   // 只读的人不编辑名单，部门页签照旧取部门表。
   useEffect(() => {
     let cancelled = false
@@ -561,7 +561,6 @@ export default function TrainingRosterClient() {
       }] : []),
       { title: '体现部门', dataIndex: 'department', key: 'department', width: 130 },
       { title: '实际部门', dataIndex: 'actual_department', key: 'actual_department', width: 130 },
-      { title: '班组', dataIndex: 'team', key: 'team', width: 90 },
       { title: '职位', dataIndex: 'position', key: 'position', width: 110 },
       // 「职务」列已隐藏：接口仍带 duty，编辑弹窗也已下线这个字段（见 EDIT_GROUPS）；
       // 排序认组长 / 班长仍读它，数据别删（列头筛选同步隐藏，见 rosterColumnFilters.tsx）

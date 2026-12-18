@@ -22,6 +22,8 @@ import ImportResultModal from './ImportResultModal'
 import ObsoleteTab from './ObsoleteTab'
 import PositionsTab from './PositionsTab'
 import SectionsTab from './SectionsTab'
+import { TabLabel } from './SopCells'
+import { useSopDirectoryCounts } from './useSopDirectoryCounts'
 
 type TabKey = 'sections' | 'positions' | 'documents' | 'obsolete'
 
@@ -46,6 +48,8 @@ export default function SopDirectoryClient() {
   // 导入完成后文件板块定位到那个部门：换 key 让页签带着新的默认部门重新挂载
   const [focusDepartment, setFocusDepartment] = useState<string | undefined>()
   const [sectionsKey, setSectionsKey] = useState(0)
+  // 页签标签上的数量：跟着 refreshSeq 重取，任何一个页签里的写操作之后都会变
+  const counts = useSopDirectoryCounts(refreshSeq)
 
   useEffect(() => {
     let cancelled = false
@@ -79,7 +83,7 @@ export default function SopDirectoryClient() {
   const items: TabsProps['items'] = [
     {
       key: 'sections',
-      label: '文件板块',
+      label: <TabLabel name="文件板块" count={counts.sections} />,
       children: (
         <SectionsTab
           key={sectionsKey}
@@ -95,7 +99,7 @@ export default function SopDirectoryClient() {
     },
     {
       key: 'positions',
-      label: '岗位目录',
+      label: <TabLabel name="岗位目录" count={counts.positions} />,
       children: (
         <PositionsTab
           active={activeTab === 'positions'}
@@ -108,7 +112,7 @@ export default function SopDirectoryClient() {
     },
     {
       key: 'documents',
-      label: 'SOP目录',
+      label: <TabLabel name="SOP目录" count={counts.documents} />,
       children: (
         <DocumentsTab
           active={activeTab === 'documents'}
@@ -119,7 +123,7 @@ export default function SopDirectoryClient() {
     },
     {
       key: 'obsolete',
-      label: '过时文件库',
+      label: <TabLabel name="过时文件库" count={counts.obsolete} />,
       children: (
         <ObsoleteTab
           active={activeTab === 'obsolete'}
@@ -136,7 +140,7 @@ export default function SopDirectoryClient() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="SOP目录"
-        description="上传 QA 下发的 GMP 文件目录建立全公司的文件清单（按板块收纳），再建岗位勾选板块得到各岗位的培训文件清单；过时的编号进过时文件库，上传时自动剔除。"
+        description="上传 QA 的 GMP 文件目录建立全公司文件清单并按板块收纳；岗位勾选板块得到培训文件清单，过时的编号进过时文件库。"
         actions={
           <>
             {canManage && (

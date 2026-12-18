@@ -222,6 +222,7 @@ class EmployeeRepository:
         uncategorized_only: bool = False,
         departments: set[str] | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        restricted_departments: frozenset[str] = frozenset(),
         named_employee_numbers: frozenset[str] = frozenset(),
         page: int = 1,
         page_size: int = 20,
@@ -243,10 +244,12 @@ class EmployeeRepository:
         if scope_cond is not None:
             stmt = stmt.where(scope_cond)
         if visible_employee_numbers is not None:
-            # 品种限定（部门数据权限）：不在可见工号集里的人隐藏；
-            # 不在名单上的人没有品种信息，恒可见（见 variety_scope）
+            # 品种限定（部门数据权限）：不在可见工号集里的人隐藏；不在名单上的人按档案
+            # 部门判——落在 restricted_departments（带品种限定的范围部门）里一并收窄
             stmt = stmt.where(number_visible_condition(
                 Employee.employee_number, visible_employee_numbers,
+                department_column=Employee.department,
+                restricted_departments=restricted_departments,
             ))
         if uncategorized_only:
             # 「未归类」版面：部门为空，或部门名不在部门表中（含部门已删除）。
@@ -366,13 +369,15 @@ class EmployeeRepository:
         departments: set[str] | None = None,
         employee_number: str | None = None,
         visible_employee_numbers: frozenset[str] | None = None,
+        restricted_departments: frozenset[str] = frozenset(),
         named_employee_numbers: frozenset[str] = frozenset(),
     ) -> dict[str, list[str]]:
         """聚合各可枚举字段的现有取值，作为筛选下拉选项。
 
         员工表体量小（数百行），一次查询拉所需列后内存去重即可；
         选项跟随数据变化，避免硬编码枚举过期。
-        visible_employee_numbers 非空时按品种限定收窄（与员工列表同口径）；
+        visible_employee_numbers 非空时按品种限定收窄（与员工列表同口径，名单外的人
+        按 restricted_departments 判归属）；
         named_employee_numbers 是授权「指定人员」，不受部门范围限制（与员工列表同口径）。
         """
         cols = [getattr(Employee, f) for f in self.ENUM_FILTER_FIELDS]
@@ -391,6 +396,8 @@ class EmployeeRepository:
         if visible_employee_numbers is not None:
             stmt = stmt.where(number_visible_condition(
                 Employee.employee_number, visible_employee_numbers,
+                department_column=Employee.department,
+                restricted_departments=restricted_departments,
             ))
         rows = (await self.session.execute(stmt)).all()
         options: dict[str, list[str]] = {}

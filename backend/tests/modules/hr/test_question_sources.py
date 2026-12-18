@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr import config as hr_config
 from app.modules.hr.ai_service import AiChatService
 from app.modules.hr.service import ai_exam as ai_exam_service
+from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.test_factory_training import _add_plan_item
 
@@ -333,3 +334,109 @@ class TestSyncToBank:
         assert res.status_code == 200, res.text
         rows = (await client.get("/api/v1/hr/question-bank", params={"keyword": subject})).json()["data"]
         assert {row["plan_item_id"] for row in rows} == {str(item.id), None}
+
+    async def test_sop_record_binding_and_triple_dedup(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """SOP 登记选题里「存入题库」：题上写 sop_record_id（同编号其它登记不串题）；去重按
+        （编号, 题干, 登记记录）三元组——同一题已绑在别的登记上时不算重复，当前登记照样入库；
+        登记不在数据范围内时 403（与题库导入同一口径）。"""
+        from app.modules.hr.models import SopTrainingRecord
+
+        file_no = _rand("SYNC")
+        rec_a = SopTrainingRecord(
+            year="2026", file_name=f"同步登记{_rand()}", file_no=file_no, status="草稿",
+            initiator_department="QA",
+        )
+        rec_b = SopTrainingRecord(
+            year="2025", file_name=f"同步登记旧{_rand()}", file_no=file_no, status="草稿",
+            initiator_department="QA",
+        )
+        db_session.add_all([rec_a, rec_b])
+        await db_session.flush()
+        question = f"{file_no} 存题库绑定的题？"
+
+        # 登记范围外的用户绑不上：403（test_user 默认全量，这里用不存在的用户上下文不好造，
+        # 直接验证 200 路径 + 三元组去重；403 路径在 test_question_bank 里按部门范围覆盖）
+        res = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+            "file_no": file_no, "subject": "SOP登记", "source": "上传",
+            "sop_record_id": str(rec_a.id),
+            "questions": [{"question": question, "answer": "答", "score": 10}],
+        })
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["inserted"] == 1
+
+        # 同一登记再同步：三元组命中，不重复入库
+        again = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+            "file_no": file_no, "subject": "SOP登记", "source": "上传",
+            "sop_record_id": str(rec_a.id),
+            "questions": [{"question": question, "answer": "答", "score": 10}],
+        })
+        assert again.json()["data"]["inserted"] == 0
+
+        # 同一题绑到另一条登记：不算重复（旧二元组判重会把它当重复跳过），照入
+        other = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+            "file_no": file_no, "subject": "SOP登记", "source": "上传",
+            "sop_record_id": str(rec_b.id),
+            "questions": [{"question": question, "answer": "答", "score": 10}],
+        })
+        assert other.status_code == 200, other.text
+        assert other.json()["data"]["inserted"] == 1
+
+        rows = (await client.get(
+            "/api/v1/hr/question-bank", params={"keyword": question},
+        )).json()["data"]
+        assert sorted(str(r["sop_record_id"]) for r in rows) == sorted([str(rec_a.id), str(rec_b.id)])
+
+        # 绑定的题不漏进没绑定的检索（同编号第三条登记视角）
+        rec_c = SopTrainingRecord(
+            year="2024", file_name=f"同步登记三{_rand()}", file_no=file_no, status="草稿",
+            initiator_department="QA",
+        )
+        db_session.add(rec_c)
+        await db_session.flush()
+        rows_c = (await client.get(
+            "/api/v1/hr/question-bank",
+            params={"sop_record_id": str(rec_c.id), "keyword": question},
+        )).json()["data"]
+        assert rows_c == [], "同编号其它登记不能按 file_no 兜底串到绑定的题"
+
+    async def test_sop_record_binding_rejects_out_of_scope(
+        self, db_session: AsyncSession, client: AsyncClient, test_user: User,
+    ) -> None:
+        """存题库绑定登记的数据范围（review 2nd-4 测试补充）：受限培训管理员把题同步到别的
+        部门发起的登记上 403；发起部门为空的登记同样拒绝（fail-closed，与题库导入同口径）。"""
+        from app.main import app
+        from app.modules.hr.models import SopTrainingRecord
+        from tests.modules.hr.support import use_scope
+
+        own, other = f"同步本部{_rand()}", f"同步他部{_rand()}"
+        rec_own = SopTrainingRecord(
+            year="2026", file_name=f"范围登记甲{_rand()}", status="草稿",
+            initiator_department=own,
+        )
+        rec_other = SopTrainingRecord(
+            year="2026", file_name=f"范围登记乙{_rand()}", status="草稿",
+            initiator_department=other,
+        )
+        rec_empty = SopTrainingRecord(
+            year="2026", file_name=f"范围登记丙{_rand()}", status="草稿",
+            initiator_department=None,
+        )
+        db_session.add_all([rec_own, rec_other, rec_empty])
+        await db_session.flush()
+
+        use_scope(app, test_user, frozenset({own}))
+        for rec, tip in ((rec_other, "别的部门发起的登记"), (rec_empty, "发起部门为空的登记")):
+            res = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+                "file_no": f"SOP403-{rec.id.hex[:6]}", "subject": "范围绑定", "source": "上传",
+                "sop_record_id": str(rec.id),
+                "questions": [{"question": f"{tip}的同步题？", "answer": "答", "score": 10}],
+            })
+            assert res.status_code == 403, f"{tip}应 403：{res.text}"
+        ok = await client.post(f"{_EXAM}/sync-qa-to-bank", json={
+            "file_no": f"SOP403-{rec_own.id.hex[:6]}", "subject": "范围绑定", "source": "上传",
+            "sop_record_id": str(rec_own.id),
+            "questions": [{"question": "自己部门的同步题？", "answer": "答", "score": 10}],
+        })
+        assert ok.status_code == 200, ok.text

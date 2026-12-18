@@ -48,7 +48,9 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
         if (cancelled) return
         setPreview(data)
         form.setFieldsValue({
-          topic: data.subject ? { plan_item_id: null, subject: data.subject } : { plan_item_id: null, subject: '' },
+          topic: data.subject
+            ? { plan_item_id: null, subject: data.subject, file_no: null, sop_record_id: null }
+            : { plan_item_id: null, subject: '', file_no: null, sop_record_id: null },
           file_no: data.file_no || '',
         })
       })
@@ -75,9 +77,11 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
       const fd = new FormData()
       fd.append('file', file)
       fd.append('subject', topic.subject.trim())
-      // SOP号选填：填了写进这份题库的每一道题，不填保留文档里各题自带的编号
-      fd.append('file_no', (values.file_no || '').trim())
+      // SOP号：主题从登记表记录选时用它带的编号；否则用表单里填的（选填，不填保留文档里各题自带的编号）
+      fd.append('file_no', (topic.file_no || values.file_no || '').trim())
       if (topic.plan_item_id) fd.append('plan_item_id', topic.plan_item_id)
+      // 主题从登记表记录选时，整份题库严格绑定那条登记记录
+      if (topic.sop_record_id) fd.append('sop_record_id', topic.sop_record_id)
       const res = await importQuestionBankDocx(fd)
       const data = (res.data ?? {}) as Partial<QuestionBankImportResult>
       message.success(res.message || '导入成功')
@@ -103,7 +107,8 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
     { title: 'SOP号 / 文件编号', dataIndex: 'file_no', width: 150, ellipsis: true, render: (v: string | null | undefined) => v || '—' },
     { title: '考题', dataIndex: 'question' },
     { title: '答案', dataIndex: 'answer', width: 220, ellipsis: true, render: (v: string | null | undefined) => v || '—' },
-    { title: '分', dataIndex: 'score', width: 50, align: 'center' },
+    // 分值列已删（题库不再存分值，赋分在选题时做——review 22）：预览不再显示「分」，
+    // 免得用户以为填了的分值会保存
   ]
 
   return (
@@ -146,7 +151,7 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
               name="topic"
               label="主题"
               required
-              extra="从厂级培训计划 / 年度培训计划的培训内容里选，确认后这份题库就关联那条计划，培训时（一级、二级）自动带出；计划里没有的主题直接输入，不关联计划"
+              extra="从厂级培训计划 / 年度培训计划的培训内容里选，确认后这份题库就关联那条计划，培训时（一级、二级）自动带出；SOP培训从培训文件登记表里选记录，题目严格绑定那条登记；计划里没有的主题直接输入，不关联计划"
               rules={[{
                 validator: (_rule, value: QuestionBankTopicValue | undefined) =>
                   value?.subject?.trim() ? Promise.resolve() : Promise.reject(new Error('请选择题库主题')),

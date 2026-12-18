@@ -945,6 +945,8 @@ export default function TrainingNotificationClient() {
   const deptValue = deptWatch || ''
   const trainingMethodValue = trainingMethodWatch || ''
   const trainerValue = trainerWatch || ''
+  // 自学没有授课人（授课人是面授才有的）：通知 / 效果评估表的预览与导出一致写横杠
+  const trainerText = isSelfStudy ? '—' : trainerValue
   // 授课人姓名（「培训师」列可能是多人）：应出席人员下拉里同名的人置灰
   const trainerNames = new Set(splitTrainerNames(trainerValue))
 
@@ -1238,7 +1240,9 @@ export default function TrainingNotificationClient() {
 
             <Form.Item
               label="培训师"
-              extra="授课人是来讲课的，不是学员：不计入应出席人员，不出现在签到表上"
+              extra={isSelfStudy
+                ? '自学没有授课人：导出的通知、效果评估表上这一格写「—」，这里选了也不印；选了的人仍不计入应出席人员'
+                : '授课人是来讲课的，不是学员：不计入应出席人员，不出现在签到表上'}
             >
               <div className="flex gap-2">
                 <Select
@@ -1593,7 +1597,7 @@ export default function TrainingNotificationClient() {
                     </td>
                     <td className="border border-gray-700 p-2">{trainingMethodValue || '___'}</td>
                     <td className="border border-gray-700 p-2 font-bold bg-gray-50">授课人<br /><span className="text-xs font-normal">Trainer</span></td>
-                    <td className="border border-gray-700 p-2">{trainerValue || '___'}</td>
+                    <td className="border border-gray-700 p-2">{trainerText || '___'}</td>
                   </tr>
                   {/* 培训对象 */}
                   <tr>
@@ -1788,7 +1792,7 @@ export default function TrainingNotificationClient() {
           <Card className="mt-6">
             <EvaluationPreview
               topicStr={topicStr} dateStr={dateStr}
-              trainingMethodValue={trainingMethodValue} trainerValue={trainerValue}
+              trainingMethodValue={trainingMethodValue} trainerValue={trainerText}
               assessmentMethodValue={assessmentMethodValue} deptValue={deptValue}
               traineeDepts={traineeDepts} previewNames={previewNames}
               // 厂级培训：预览的培训对象与导出同一句（其余培训沿用受训部门）

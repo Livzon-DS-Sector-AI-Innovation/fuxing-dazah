@@ -6,10 +6,11 @@ import {
   DatePicker, Popconfirm, Tabs, Tooltip,
 } from 'antd'
 import type { Dayjs } from 'dayjs'
-import { SearchOutlined, UploadOutlined, EditOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { SearchOutlined, UploadOutlined, EditOutlined, DeleteOutlined, PlusOutlined, DownloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
+import { downloadBlob } from '@/lib/hr'
 
 import {
   fetchTrainingDepartmentOptions, fetchTrainers, createTrainer, updateTrainer, deleteTrainer,
@@ -17,7 +18,7 @@ import {
   fetchDeptTrainingPersonnel, createDeptTrainingPersonnel, updateDeptTrainingPersonnel,
   deleteDeptTrainingPersonnel, fetchDeptPersonnelNameOptions,
 } from '@/actions/hr'
-import { uploadDeptTrainingPersonnel, uploadTrainers } from '@/lib/api/hr'
+import { uploadDeptTrainingPersonnel, exportTrainerDirectory, uploadTrainers } from '@/lib/api/hr'
 
 // ─── 内训师台账 Tab ───
 
@@ -37,6 +38,9 @@ function TrainersTab() {
   const [form] = Form.useForm()
   // 新增时由认证日期自动带出的日期（认证日期 3 年后）
   const autoFilledDate = useRef<Dayjs | null>(null)
+  // 列表最近一次加载实际带的筛选：导出名录按它取人。搜索框里敲了字还没回车时列表仍是旧结果，导出也跟列表一致
+  const appliedFilters = useRef<{ keyword?: string; department?: string; is_level1?: string }>({})
+  const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
     fetchTrainingDepartmentOptions()
@@ -45,12 +49,10 @@ function TrainersTab() {
   }, [])
 
   const load = async (p = 1) => {
+    appliedFilters.current = { keyword: keyword || undefined, department: dept, is_level1: level1 }
     setLoading(true)
     try {
-      const d = await fetchTrainers({
-        keyword: keyword || undefined, department: dept, is_level1: level1,
-        page: p, page_size: 50,
-      })
+      const d = await fetchTrainers({ ...appliedFilters.current, page: p, page_size: 50 })
       setData(d.data || [])
       setTotal(d.meta?.total || 0)
     } catch (err) {
@@ -139,6 +141,16 @@ function TrainersTab() {
     load(page)
   }
 
+  const handleExport = async () => {
+    setExporting(true)
+    try {
+      const { blob, filename } = await exportTrainerDirectory(appliedFilters.current)
+      downloadBlob(blob, filename)
+    } catch (err) {
+      message.error((err as Error)?.message || '导出内训师名录失败')
+    } finally { setExporting(false) }
+  }
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -156,6 +168,9 @@ function TrainersTab() {
             }}>
               <Button icon={<UploadOutlined />}>上传内训师</Button>
             </Upload>
+            <Tooltip title="按列表当前的筛选导出 Word 名录：部门、搜索、一级培训师筛选都会带上">
+              <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>导出名录</Button>
+            </Tooltip>
             <PageGuideButton />
           </Space>
         }

@@ -414,3 +414,39 @@ async def test_list_scope_matches_actual_department(
     assert len(rows) == 2
     assert any(r.actual_department == "安环部scope测试" for r in rows)
     assert all(r.department != "装配车间scope测试" or r.actual_department == "安环部scope测试" for r in rows)
+
+
+async def test_admin_source_types_filter(db_session: AsyncSession, client: AsyncClient) -> None:
+    """SOP 专属台账的来源筛选：source_types=sop_training 只出 SOP 来源的记录，其他来源不混进来。"""
+    from app.modules.hr.models import TrainingRosterProfile
+
+    # 管理员总览 join 名单取部门：给两条记录补上名单行（与管理员总览其他用例同口径）
+    dept = f"SOP台账部{_rand()}"
+    sop = await _make_training_ledger(db_session, training_subject=f"SOP培训{_rand()}")
+    sop.source_type = "sop_training"
+    other = await _make_training_ledger(db_session, training_subject=f"通知培训{_rand()}")
+    other.source_type = "notification"
+    for rec in (sop, other):
+        db_session.add(TrainingRosterProfile(
+            employee_number=rec.employee_number, name=f"台账员{_rand()}",
+            department=dept, position="操作工", status="在职", work_status="在岗",
+        ))
+    await db_session.flush()
+
+    filtered = await client.get("/api/v1/hr/training-ledgers/admin", params={
+        "source_types": "sop_training", "page_size": 100,
+    })
+    assert filtered.status_code == 200, filtered.text
+    subjects = {r["training_subject"] for r in filtered.json()["data"]}
+    assert sop.training_subject in subjects
+    assert other.training_subject not in subjects
+
+    stats = await client.get("/api/v1/hr/training-ledgers/admin/stats", params={
+        "source_types": "sop_training",
+    })
+    assert stats.status_code == 200, stats.text
+
+    departments = await client.get("/api/v1/hr/training-ledgers/admin/departments", params={
+        "source_types": "sop_training",
+    })
+    assert departments.status_code == 200, departments.text

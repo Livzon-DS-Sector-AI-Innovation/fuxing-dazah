@@ -13,19 +13,25 @@ from typing import Any
 
 import pytest
 from docx import Document
+from fastapi import HTTPException
 from httpx import AsyncClient
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.modules.hr.service.sop_directory_import as sop_directory_import
 from app.main import app
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import (
+    HrPosition,
     SopDocument,
+    SopPosition,
     SopPositionSection,
     SopSection,
     SopSectionItem,
+    TrainingRosterProfile,
 )
+from app.modules.hr.service.sop_directory import import_org_positions
 from app.modules.hr.service.sop_directory_obsolete import documents_by_number
 from app.modules.hr.service.sop_directory_parser import CatalogEntry, CatalogKey
 from app.platform.audit.models import AuditLog
@@ -38,6 +44,7 @@ SECTIONS = "/api/v1/hr/sop-catalog/sections"
 DIRECTORY = "/api/v1/hr/sop-catalog/directory"
 DOCUMENTS = "/api/v1/hr/sop-catalog/documents"
 OBSOLETE = "/api/v1/hr/sop-catalog/obsolete"
+ROSTER_EDIT_OPTIONS = "/api/v1/hr/employee-sync/training-roster/edit-options"
 
 # 测试用编号的部门段用 98：真实目录里没有这个部门代号，不会和库里已有的数据撞编号
 _SERIAL_BASE = int(_rand(), 16) % 8000 + 1000
@@ -1606,6 +1613,218 @@ async def test_position_create_rename_delete_and_section_link_rules(
         )
     ).scalar()
     assert actions == 1
+
+
+async def _add_roster_person(
+    db_session: AsyncSession, department: str, position: str, *, is_deleted: bool = False,
+) -> str:
+    """造一名单人员（工号随机），返回工号；is_deleted=True 表示已移出名单。"""
+    number = _rand("ROST")
+    db_session.add(TrainingRosterProfile(
+        employee_number=number, name="名单员工", department=department, position=position,
+        status="在职", is_deleted=is_deleted,
+    ))
+    await db_session.flush()
+    return number
+
+
+async def _roster_positions(
+    db_session: AsyncSession, numbers: Sequence[str],
+) -> dict[str, str]:
+    """这些工号在名单上的职位：工号 → 职位。"""
+    rows = await db_session.execute(
+        select(TrainingRosterProfile.employee_number, TrainingRosterProfile.position)
+        .where(TrainingRosterProfile.employee_number.in_(numbers))
+    )
+    return {number: position for number, position in rows.all()}
+
+
+async def test_position_rename_cascades_to_roster_and_delete_leaves_roster_alone(
+    client: AsyncClient, db_session: AsyncSession, test_user: User,
+) -> None:
+    """测试目标：岗位目录是培训名单的职位来源，改名要跟着改名单——同部门、职位是旧名的在册
+    人员一并改成新名，提示里带上人数；别的部门同名职位的、已移出名单的、别的职位都不动，
+    并写审计日志。删除岗位不拦（自由删）：名单上的人保留原来的职位名，只是名单编辑的职位
+    下拉里不再有这个岗位。"""
+    dept, other = _dept(), _dept()
+    created = await _create_position(client, dept, "发酵操作工")
+    same_dept = [await _add_roster_person(db_session, dept, "发酵操作工") for _ in range(2)]
+    other_dept = await _add_roster_person(db_session, other, "发酵操作工")
+    removed = await _add_roster_person(db_session, dept, "发酵操作工", is_deleted=True)
+    other_position = await _add_roster_person(db_session, dept, "提炼操作工")
+
+    res = await client.put(f"{DIRECTORY}/{created['id']}", json={"name": "发酵工"})
+    assert res.status_code == 200, res.text
+    assert res.json()["message"] == "已保存，名单上 2 人的职位同步改名"
+    assert res.json()["data"]["name"] == "发酵工"
+    assert await _roster_positions(
+        db_session, [*same_dept, other_dept, removed, other_position]
+    ) == {
+        same_dept[0]: "发酵工",
+        same_dept[1]: "发酵工",
+        other_dept: "发酵操作工",
+        removed: "发酵操作工",
+        other_position: "提炼操作工",
+    }
+    extras = (await db_session.execute(
+        select(AuditLog.extra).where(
+            AuditLog.action == "hr.sop_directory.position.rename",
+            AuditLog.user_id == test_user.id,
+        )
+    )).scalars().all()
+    assert extras == [{
+        "id": created["id"], "department": dept, "old_name": "发酵操作工", "name": "发酵工",
+        "roster_rows_renamed": 2,
+    }]
+
+    res = await client.delete(f"{DIRECTORY}/{created['id']}")
+    assert res.status_code == 200, res.text
+    assert await _roster_positions(db_session, same_dept) == {number: "发酵工" for number in same_dept}
+    res = await client.get(ROSTER_EDIT_OPTIONS)
+    assert res.status_code == 200, res.text
+    listed = {(p["department"], p["name"]) for p in res.json()["data"]["positions"]}
+    assert (dept, "发酵工") not in listed
+
+
+async def test_import_positions_fills_gaps_once_and_keeps_existing(
+    client: AsyncClient, db_session: AsyncSession, test_user: User,
+) -> None:
+    """测试目标：岗位目录页的「从人事岗位导入」把人事职位表的职位补进岗位目录。岗位目录里
+    已有的（手工建的、已删除的）原样保留，排序和板块不动，只建缺的——重复跑不会把培训管理
+    员删掉的岗位捞回来；职位表里重复的活跃行只建一个、空名字不建、名字按手工新增的口径归一
+    （半角括号转全角）；新岗位排在该部门现有岗位之后并保持职位表的先后。再跑一遍什么都不建。
+    同步完，名单编辑的职位下拉里能看到新岗位。"""
+    hr_scope = HrAccessContext(
+        user=test_user, data_scope="all", department=None,
+        employee_number=test_user.employee_no,
+    )
+    # 跑在共享库上、函数同步的是整张职位表：先同步一遍把库里真实的职位带进来（事务内，用例
+    # 结束回滚），之后的 created / skipped 就只反映本用例造的数据
+    baseline = await import_org_positions(db_session, hr_scope)
+    dept, other = _dept(), _dept()
+    db_session.add_all([
+        HrPosition(department=dept, name="班组长", sort_order=10),
+        HrPosition(department=dept, name="操作工", sort_order=20),
+        # 历史数据：同一职位有重复的活跃行
+        HrPosition(department=dept, name="操作工", sort_order=30),
+        HrPosition(department=dept, name=" 检验员(微生物) ", sort_order=40),
+        HrPosition(department=other, name="包装工", sort_order=10),
+        HrPosition(department=other, name="   ", sort_order=20),
+        # 职位表是 128 列：超过培训名单 position 列宽（64）的名字建不得，跳过并计数
+        HrPosition(department=other, name="超" * 65, sort_order=30),
+    ])
+    kept = SopPosition(department=dept, name="操作工", sort_order=5)
+    deleted = SopPosition(department=other, name="包装工", sort_order=7, is_deleted=True)
+    db_session.add_all([kept, deleted])
+    await db_session.flush()
+
+    result = await import_org_positions(db_session, hr_scope)
+    # 之前同步过的职位表行（基线新建 + 基线跳过）这一次全部跳过，再加本用例跳过的 5 条
+    # （重复操作工、空名字、超长名、两部门已有的包装工）
+    assert result == {
+        "created": 2, "skipped": baseline["created"] + baseline["skipped"] + 5,
+        "overlength": 1,
+    }
+    listed = (await client.get(DIRECTORY, params={"department": dept})).json()["data"]
+    assert [(p["name"], p["section_count"]) for p in listed] == [
+        ("操作工", 0), ("班组长", 0), ("检验员（微生物）", 0),
+    ]
+    assert (await db_session.execute(
+        select(SopPosition).where(SopPosition.department == other)
+    )).scalars().all() == [deleted], "超长名没有建出来"
+    kept_sort = await db_session.scalar(
+        select(SopPosition.sort_order).where(SopPosition.id == kept.id)
+    )
+    assert kept_sort == 5
+
+    # 重复跑：什么都不建
+    assert await import_org_positions(db_session, hr_scope) == {
+        "created": 0, "skipped": result["skipped"] + 2, "overlength": 1,
+    }
+
+    res = await client.get(ROSTER_EDIT_OPTIONS)
+    assert res.status_code == 200, res.text
+    positions = {(p["department"], p["name"]) for p in res.json()["data"]["positions"]}
+    assert {(dept, "班组长"), (dept, "检验员（微生物）"), (dept, "操作工")} <= positions
+    assert (other, "包装工") not in positions
+
+
+async def test_import_org_positions_endpoint_full_scope_creates_and_audits(
+    client: AsyncClient, db_session: AsyncSession,
+) -> None:
+    """测试目标：「从人事岗位导入」走 HTTP 的全量口径（review 2nd-3 测试补充）——全量管理员
+    POST 200、写审计日志（含 created/skipped/overlength）；导入是幂等的，审计每跑一次记一条。"""
+    res = await client.post(f"{DIRECTORY}/import-organization")
+    assert res.status_code == 200, res.text
+    first = res.json()["data"]
+
+    # 事务里直接查审计：动作名对上、extra 带上三个计数
+    logs = (await db_session.execute(
+        select(AuditLog).where(
+            AuditLog.action == "hr.sop_directory.position.import_org"
+        ).order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+    )).scalars().all()
+    assert logs, "导入要写审计日志"
+    assert set(logs[0].extra) >= {"created", "skipped", "overlength"}
+    assert logs[0].extra["created"] == first["created"]
+
+    # 紧接着再跑：幂等，created=0，审计再记一条
+    again = await client.post(f"{DIRECTORY}/import-organization")
+    assert again.status_code == 200, again.text
+    assert again.json()["data"]["created"] == 0
+    logs2 = (await db_session.execute(
+        select(AuditLog).where(
+            AuditLog.action == "hr.sop_directory.position.import_org"
+        ).order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+    )).scalars().all()
+    assert len(logs2) == len(logs) + 1
+
+
+async def test_import_org_positions_read_role_gets_403(client: AsyncClient) -> None:
+    """测试目标：只有培训查看权限的角色调「从人事岗位导入」是 403——导入是写操作（review
+    2nd-3 测试补充）。"""
+    with as_role({"hr:training:read"}):
+        res = await client.post(f"{DIRECTORY}/import-organization")
+    assert res.status_code == 403, res.text
+
+
+async def test_import_org_positions_conflict_maps_to_409(
+    db_session: AsyncSession, test_user: User, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """测试目标：两个全量管理员同时导入、后到者撞部门内唯一索引时不裸抛 500——
+    flush 的 IntegrityError 映射成 409 让人重试（重试幂等）。用 monkeypatch 让 flush
+    抛一次冲突模拟并发到货。"""
+    hr_scope = HrAccessContext(
+        user=test_user, data_scope="all", department=None,
+        employee_number=test_user.employee_no,
+    )
+    db_session.add(HrPosition(department=_dept(), name="并发岗", sort_order=10))
+    await db_session.flush()
+
+    original_flush = db_session.flush
+
+    async def _flush_once_conflict() -> None:
+        if _flush_once_conflict.armed:  # type: ignore[attr-defined]
+            _flush_once_conflict.armed = False  # type: ignore[attr-defined]
+            raise IntegrityError("unique", None, Exception("simulated"))
+        await original_flush()
+
+    _flush_once_conflict.armed = True  # type: ignore[attr-defined]
+    monkeypatch.setattr(db_session, "flush", _flush_once_conflict)
+
+    with pytest.raises(HTTPException) as err:
+        await import_org_positions(db_session, hr_scope)
+    assert err.value.status_code == 409, "唯一索引冲突应转 409，不能裸抛 500"
+
+
+async def test_import_org_positions_endpoint_scoped_admin_gets_403(
+    client: AsyncClient, test_user: User,
+) -> None:
+    """测试目标：数据范围受限的培训管理员调不了「从人事岗位导入」——导入的是整张职位表，
+    会建出授权部门以外的岗位，接口只放全量范围（403 而不是悄悄跳过别的部门）。"""
+    use_scope(app, test_user, frozenset({_dept()}))
+    res = await client.post(f"{DIRECTORY}/import-organization")
+    assert res.status_code == 403, res.text
 
 
 async def test_position_scoped_admin_and_readonly_permissions(

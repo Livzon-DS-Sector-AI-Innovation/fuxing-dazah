@@ -180,6 +180,7 @@ async def get_employee_filter_options(
     options = await service.list_filter_options(
         departments=departments, employee_number=employee_number,
         visible_employee_numbers=hr_scope.visible_employee_numbers,
+        restricted_departments=frozenset(hr_scope.scoped_varieties),
         named_employee_numbers=hr_scope.named_employee_numbers,
     )
     return success_response(data=options)

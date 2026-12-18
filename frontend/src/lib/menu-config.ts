@@ -292,6 +292,7 @@ export const moduleMenus: ModuleMenu[] = [
             key: "training-records", label: "培训记录", path: "/hr/training", group: true,
             children: [
               { key: "training-ledger", label: "培训台账", path: "/hr/training/ledger", permissions: ["hr:training:read"] },
+              { key: "sop-training-ledger", label: "SOP培训台账", path: "/hr/training/sop-ledger", permissions: ["hr:training:read"] },
               { key: "training-qa-assessments", label: "考核历史", path: "/hr/training/qa-assessments", permissions: ["hr:training:assessment"] },
             ],
           },
@@ -299,7 +300,6 @@ export const moduleMenus: ModuleMenu[] = [
             key: "training-resources", label: "培训资源", path: "/hr/training", group: true,
             children: [
               { key: "training-question-bank", label: "题库", path: "/hr/training/question-bank", permissions: ["hr:training:questionbank"] },
-              { key: "training-ai-exam", label: "AI 出题", path: "/hr/training/ai-exam", permissions: ["hr:training:exam"] },
               { key: "sop-master", label: "SOP培训登记表", path: "/hr/training/sop-master", permissions: ["hr:training:read"] },
               { key: "sop-secondary", label: "SOP培训二级表", path: "/hr/training/sop-secondary", permissions: ["hr:training:read"] },
               // 权限码与后端 hr/deps.py 路由映射对齐：资料下载 2026-12-08 起随培训域（hr:training:read），

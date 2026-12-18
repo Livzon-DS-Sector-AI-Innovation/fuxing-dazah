@@ -59,13 +59,12 @@ export default function FactoryLevel2AssessmentSection({
     }
   }
 
+  // 保存失败要抛给调用方（选题弹窗接住：不关弹窗、保住这次选的题，review 21 同 SOP 口径）
   const save = async (questions: AssessmentQuestion[] | null, tip: string) => {
     setSaving(true)
     try {
       onBatchChange(await setFactoryRecordQuestions(batch.id, record.id, questions))
       message.success(tip)
-    } catch (err: unknown) {
-      message.error(err instanceof Error && err.message ? err.message : '考核题目保存失败')
     } finally {
       setSaving(false)
     }
@@ -117,7 +116,11 @@ export default function FactoryLevel2AssessmentSection({
           <Button
             size="small"
             loading={saving}
-            onClick={() => { void save(null, '已改回用一级那套题') }}
+            onClick={() => {
+              save(null, '已改回用一级那套题').catch((err: unknown) => {
+                message.error(err instanceof Error && err.message ? err.message : '保存失败，请重试')
+              })
+            }}
           >
             改回用一级那套
           </Button>

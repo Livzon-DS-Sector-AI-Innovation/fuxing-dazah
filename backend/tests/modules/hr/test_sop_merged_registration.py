@@ -121,7 +121,7 @@ class TestMergedMaterials:
 
         no1, no2 = f"SOP-ME-{_rand()}", f"SOP-ME-{_rand()}"
         db_session.add(QuestionBank(
-            file_no=no2, question=f"{no2} 的责任部门是谁？", answer="见第 3 章", score=10, source="手工录入",
+            file_no=no2, question=f"{no2} 的责任部门是谁？", answer="见第 3 章", source="手工录入",
         ))
         rec = SopTrainingRecord(
             year="2026", file_name=f"合并卷{_rand()}甲；合并卷{_rand()}乙",

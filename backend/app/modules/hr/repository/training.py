@@ -42,9 +42,12 @@ class TrainingLedgerRepository:
         sort_by: str = "training_date",
         sort_order: str = "desc",
         exclude_employee_numbers: Any | None = None,
+        source_types: frozenset[str] | None = None,
     ) -> tuple[list[TrainingLedger], int]:
         stmt = select(TrainingLedger).where(TrainingLedger.is_deleted.is_(False))
 
+        if source_types is not None:
+            stmt = stmt.where(TrainingLedger.source_type.in_(source_types))
         if employee_number:
             stmt = stmt.where(TrainingLedger.employee_number == employee_number)
         if date_from:

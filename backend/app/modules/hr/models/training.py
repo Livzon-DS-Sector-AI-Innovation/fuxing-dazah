@@ -359,6 +359,10 @@ class FactoryTrainingBatch(BaseModel):
         JSON, nullable=True,
         comment="考核题目快照 [{type,question,answer,score,source}]：一级材料与考核矩阵共用",
     )
+    training_purpose: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+        comment="培训目的（厂级一级输入，各部门二级复用）：写入培训通知/签到表/问答实操记录表/效果评估表",
+    )
     level1_ledgers_written_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
         comment="最近一次按一级名单写入培训台账时间",
@@ -536,13 +540,18 @@ class QuestionBank(BaseModel):
     __table_args__ = (
         Index("ix_question_bank_file_no", "file_no"),
         Index("ix_question_bank_plan_item", "plan_item_id"),
+        Index("ix_question_bank_sop_record", "sop_record_id"),
         {"schema": "hr"},
     )
 
     file_no: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="SOP/文件编号")
+    sop_record_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True,
+        comment="关联的 SOP 培训登记表记录 ID（12-18 题库关联登记记录）：挂了记录的题严格绑定该条登记，"
+                "只归它（含其二级表条目）带出；没挂记录的题仍按 file_no 匹配兜底",
+    )
     question: Mapped[str] = mapped_column(Text, nullable=False, comment="题目")
     answer: Mapped[str | None] = mapped_column(Text, nullable=True, comment="参考答案")
-    score: Mapped[int | None] = mapped_column(Integer, nullable=True, default=10, comment="分值")
     source: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="来源：手工录入 / docx_import")
     subject: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="关联主题（检索用）")
     plan_item_id: Mapped[str | None] = mapped_column(
@@ -641,6 +650,15 @@ class SopTrainingRecord(BaseModel):
     effective_date: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="生效日期，草案填——")
     method: Mapped[str | None] = mapped_column(String(4), nullable=True, comment="培训方式：R（按完成时间）/ T（按课时）")
     assessment_method: Mapped[str | None] = mapped_column(String(16), nullable=True, comment="考核方式：阅读并理解/问答/笔试（空=按培训方式取默认）")
+    assessment_questions: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该登记自己选的考核题目快照 [{type,question,answer,score,source}]（12-17 生成材料选题赋分）："
+                "null=按登记文件的编号从题库自动带出；材料/台账优先用快照",
+    )
+    training_purpose: Mapped[str | None] = mapped_column(
+        Text, nullable=True,
+        comment="培训目的（登记表一级输入，二级自动复用）：写入培训通知/签到表/问答实操记录表/效果评估表",
+    )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="R：培训完成时间；T：培训课时（日期+时段）")
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（集中培训时填写）")
     trainees: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="培训对象，默认「X部门全体员工及相关部门培训师」")
@@ -719,6 +737,11 @@ class SopTrainingEntry(BaseModel):
         JSON, nullable=True,
         comment="该条目问答记录表的满分名单 [姓名]（12-16 用户「满分设置」）：恒满分、算进优秀人数、"
                 "不参与随机；改了之后下一次出记录表/写台账重新定稿",
+    )
+    questions: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该条目自己选的考核题目快照 [{type,question,answer,score,source}]（12-17 选题赋分）："
+                "null=按登记记录的文件编号从题库自动带出；空列表=明确清空（不出考核材料）",
     )
 
 

@@ -312,8 +312,10 @@ async def test_roster_edit_options_not_filtered_by_data_scope(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
 ) -> None:
     """测试目标：范围限本部门的培训管理员，编辑弹窗的部门下拉是部门表的全部部门、职位带得出
-    任何部门的（体现部门可以改成别的部门），不按数据范围过滤；部门按人事定的培训顺序排。
-    对照：组织架构自己的部门 / 职位接口在这个身份下照旧只有授权部门，没有因此放开。"""
+    SOP 目录「岗位目录」里任何部门的岗位（体现部门可以改成别的部门），不按数据范围过滤；
+    部门按人事定的培训顺序排。职位只读岗位目录：人事职位表里独有的职位不出现在这份选项里
+    （2026-12-17 起培训的岗位与人事各管各的）。对照：组织架构自己的部门 / 职位接口在这个
+    身份下照旧只有授权部门，没有因此放开。"""
     own, other = _rand("授权部"), _rand("范围外")
     executive, admin = f"高管{_rand()}", f"行政后勤{_rand()}"
     db_session.add_all([
@@ -321,8 +323,10 @@ async def test_roster_edit_options_not_filtered_by_data_scope(
         for name in (admin, executive, own, other)
     ])
     db_session.add_all([
-        hr_models.HrPosition(department=own, name="本部门岗"),
-        hr_models.HrPosition(department=other, name="范围外岗"),
+        hr_models.SopPosition(department=own, name="本部门岗"),
+        hr_models.SopPosition(department=other, name="范围外岗"),
+        # 只有人事职位表才有的职位：培训名单的职位下拉不再读它
+        hr_models.HrPosition(department=own, name="人事独有岗"),
     ])
     await db_session.flush()
     test_user.department = own
@@ -349,13 +353,15 @@ async def test_roster_edit_options_not_filtered_by_data_scope(
             assert departments.index(executive) < departments.index(admin)
             positions = {(p["department"], p["name"]) for p in res.json()["data"]["positions"]}
             assert {(own, "本部门岗"), (other, "范围外岗")} <= positions
+            assert (own, "人事独有岗") not in positions
 
             org_departments = await client.get("/api/v1/hr/departments")
             assert org_departments.status_code == 200, org_departments.text
             assert {d["name"] for d in org_departments.json()["data"]} == {own}
             org_positions = await client.get("/api/v1/hr/positions")
             assert org_positions.status_code == 200, org_positions.text
-            assert {p["department"] for p in org_positions.json()["data"]} == {own}
+            org_position_rows = org_positions.json()["data"]
+            assert {(p["department"], p["name"]) for p in org_position_rows} == {(own, "人事独有岗")}
     finally:
         app.dependency_overrides.pop(get_hr_scope, None)
 

@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import Link from 'next/link'
-import { App, Button, Dropdown, Empty, Input, Segmented, Select, Space, Table, Tooltip } from 'antd'
+import { App, Button, DatePicker, Dropdown, Empty, Input, Modal, Segmented, Select, Space, Table, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
@@ -31,6 +31,7 @@ import {
   fetchSopTrainingRecords,
   previewSopMasterMaterials,
   submitSopTrainingRecord,
+  updateSopTrainingRecord,
 } from '@/actions/hr'
 import { downloadBase64File, SOP_CHANGE_TYPE_META } from '@/lib/hr'
 import { setSopRecordFullScores } from '@/lib/api/hr'
@@ -38,10 +39,13 @@ import { useHasPermission } from '@/hooks/hr'
 import type { SopEvaluationStats, SopMaterialsPreview, SopTrainingRecord } from '@/types/hr'
 import PageHeader from '@/components/hr/PageHeader'
 import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
+import { writeSopRecordLedgers } from '@/actions/hr'
+import dayjs from 'dayjs'
 import FullScoreSetting from '@/components/hr/FullScoreSetting'
 import SopRecordFormModal from './SopRecordFormModal'
-import SopQaGenerateModal from './SopQaGenerateModal'
 import SopMaterialsModal from './SopMaterialsModal'
+import SopRecordAssessmentSection from './SopRecordAssessmentSection'
+import TrainingPurposeField from './TrainingPurposeField'
 import { randomStats } from '@/lib/hr'
 import {
   ChangeTypeFilter,
@@ -96,7 +100,6 @@ export default function SopMasterClient() {
   const { message, modal } = App.useApp()
   const canManage = useHasPermission('hr:training:manage')
   const canGenerateDoc = useHasPermission('hr:training:document')
-  const canUseAiExam = useHasPermission('hr:training:exam')
 
   const [years, setYears] = useState<string[]>([])
   const [year, setYear] = useState(() => String(new Date().getFullYear()))
@@ -104,11 +107,8 @@ export default function SopMasterClient() {
   const [dispatchProgress, setDispatchProgress] = useState<Record<string, DispatchProgress>>({})
   // 题库按 SOP 编号计数：问答/笔试的材料按编号带题，列表上先让人看见「哪些还没题」
   const [qaCounts, setQaCounts] = useState<Record<string, number>>({})
-  const [qaCountsTick, bumpQaCounts] = useReducer((n: number) => n + 1, 0)
-  const [qaOpen, setQaOpen] = useState(false)
-  const [qaTarget, setQaTarget] = useState<SopTrainingRecord | null>(null)
+  const [qaCountsTick] = useReducer((n: number) => n + 1, 0)
   // 每次打开弹窗换 key：AI 出题弹窗整体重新挂载，上传/生成状态不用靠 effect 复位
-  const [qaSeq, setQaSeq] = useState(0)
   const [loading, setLoading] = useState(true)
   const [progress, setProgress] = useState<ProgressFilter>('all')
   const [changeFilter, setChangeFilter] = useState<string | null>(null)
@@ -128,6 +128,20 @@ export default function SopMasterClient() {
   const [materialsInit, setMaterialsInit] = useState<SopEvaluationStats | null>(null)
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
+  const [purposeSaving, setPurposeSaving] = useState(false)
+  // 一键写台账弹窗：选培训日期后把登记下全部条目的台账行一次写完。
+  // 默认值用登记的培训日期（review 16：登记的日期不是今天时，直接确认会把台账全写成今天）
+  const [ledgerTarget, setLedgerTarget] = useState<SopTrainingRecord | null>(null)
+  const [ledgerDate, setLedgerDate] = useState<dayjs.Dayjs | null>(dayjs())
+  const [ledgerWriting, setLedgerWriting] = useState(false)
+
+  // 生成材料弹窗内改完题目快照 / 考核方式 / AI 出题入库后重新预览，题数/满分跟着刷新
+  const refreshMaterialsPreview = async () => {
+    if (!materialsTarget) return
+    try {
+      setMaterialsBase(await previewSopMasterMaterials(materialsTarget.id))
+    } catch { /* 刷新失败保留现有预览，不打断操作 */ }
+  }
 
   // 只按年份取数；其余筛选在前端做
   useEffect(() => {
@@ -182,7 +196,8 @@ export default function SopMasterClient() {
     return () => { cancelled = true }
   }, [])
 
-  // 题库题数按编号批量拉一次；AI 出题入库后 bumpQaCounts 重拉
+  // 题库题数按编号 + 登记记录批量拉一次：绑定题按记录 ID 计（严格绑定——合并登记存过
+  // 拼接编号、改过编号的题不会丢），未绑定题按文件编号计
   useEffect(() => {
     const nos = [
       ...new Set(
@@ -191,9 +206,12 @@ export default function SopMasterClient() {
           .filter(Boolean),
       ),
     ]
+    const recordIds = records.map((r) => r.id)
     let cancelled = false
     ;(async () => {
-      const r = nos.length ? await fetchQuestionBankCounts(nos).catch(() => null) : null
+      const r = (nos.length || recordIds.length)
+        ? await fetchQuestionBankCounts(nos, recordIds).catch(() => null)
+        : null
       if (cancelled) return
       // 计数拉不到不影响主表，考核题库列退成占位
       setQaCounts(r?.data?.counts ?? {})
@@ -248,6 +266,31 @@ export default function SopMasterClient() {
     setChangeFilter(null)
     setKeyword('')
     setPage(1)
+  }
+
+  const handleRecordWriteLedgers = async () => {
+    if (!ledgerTarget || !ledgerDate) return
+    setLedgerWriting(true)
+    try {
+      const res = await writeSopRecordLedgers(ledgerTarget.id, ledgerDate.format('YYYY-MM-DD'))
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      const { written, skipped, entries } = res.data
+      message.success(
+        skipped > 0
+          ? `已写入 ${written} 条、跳过 ${skipped} 条（${entries} 个场次条目）`
+          : `已写入 ${written} 条（${entries} 个场次条目）`,
+      )
+      setLedgerTarget(null)
+      setLedgerDate(dayjs())
+      bumpReload()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '写入培训台账失败')
+    } finally {
+      setLedgerWriting(false)
+    }
   }
 
   const openCreate = () => {
@@ -486,7 +529,8 @@ export default function SopMasterClient() {
           return <span className={styles.placeholder}>—</span>
         }
         const nos = recordFiles(r).map((f) => (f.file_no ?? '').trim()).filter(Boolean)
-        const total = nos.reduce((sum, no) => sum + (qaCounts[no] ?? 0), 0)
+        // 该登记绑定的题 + 这些编号下未绑定的存量题
+        const total = (qaCounts[r.id] ?? 0) + nos.reduce((sum, no) => sum + (qaCounts[no] ?? 0), 0)
         return total > 0 ? (
           <span
             className={styles.num}
@@ -498,7 +542,7 @@ export default function SopMasterClient() {
           <Tooltip
             title={
               nos.length
-                ? '题库还没有这些编号的考题，用行上「AI 出题」入库后，生成的材料自动带题'
+                ? '题库还没有这些编号的考题：点行上「生成材料」在选题弹窗里补题赋分后，生成的材料自动带题'
                 : '登记没填 SOP 编号：题库按编号匹配不到，生成材料时留空白行手写'
             }
           >
@@ -533,21 +577,6 @@ export default function SopMasterClient() {
                 转培训
               </Button>
             )}
-            {canUseAiExam && effectiveAssessment(r) === '问答' && (
-              <Tooltip title="AI 问答出题：上传培训文档生成题目，勾选后按 SOP 编号沉淀题库">
-                <Button
-                  type="text"
-                  size="small"
-                  onClick={() => {
-                    setQaTarget(r)
-                    setQaSeq((s) => s + 1)
-                    setQaOpen(true)
-                  }}
-                >
-                  AI出题
-                </Button>
-              </Tooltip>
-            )}
             {canGenerateDoc && (
               <Button
                 type="text"
@@ -556,6 +585,20 @@ export default function SopMasterClient() {
                 onClick={() => { void handleMaterials(r) }}
               >
                 生成材料
+              </Button>
+            )}
+            {canManage && r.status === '已提交' && (
+              <Button
+                type="text"
+                size="small"
+                loading={ledgerWriting && ledgerTarget?.id === r.id}
+                onClick={() => {
+                  setLedgerTarget(r)
+                  // 条目填过转训日期的后端按各条目自己的日期写；这里默认登记的培训日期，没填才是今天
+                  setLedgerDate(r.training_date ? dayjs(r.training_date) : dayjs())
+                }}
+              >
+                写台账
               </Button>
             )}
             {moreItems.length > 0 && (
@@ -577,6 +620,36 @@ export default function SopMasterClient() {
       },
     },
   ]
+
+  const ledgerModal = (
+    <Modal
+      key={`record-ledger-${ledgerTarget?.id ?? 'none'}`}
+      open={ledgerTarget !== null}
+      title={ledgerTarget ? `「${ledgerTarget.file_name || ledgerTarget.file_no || ''}」一键写台账` : '写台账'}
+      okText="写入"
+      cancelText="取消"
+      confirmLoading={ledgerWriting}
+      onOk={() => { void handleRecordWriteLedgers() }}
+      onCancel={() => { if (!ledgerWriting) setLedgerTarget(null) }}
+      destroyOnHidden
+    >
+      <div className="space-y-3">
+        <div className="text-[13px] text-[var(--color-steel)]">
+          把这条登记下全部场次条目的台账行一次写完：按各条目的分类人员（没配按部门名单兜底）写进
+          「SOP培训台账」，同工号+同日期+同主题查重跳过，问答成绩与问答实操记录表纸面一致。
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[13px]">培训日期</span>
+          <DatePicker
+            value={ledgerDate}
+            onChange={setLedgerDate}
+            placeholder="选择培训日期"
+            style={{ width: 160 }}
+          />
+        </div>
+      </div>
+    </Modal>
+  )
 
   const emptyText =
     records.length === 0 ? `${year} 年还没有培训文件登记` : '没有符合当前筛选条件的登记'
@@ -698,14 +771,6 @@ export default function SopMasterClient() {
         }}
       />
 
-      <SopQaGenerateModal
-        key={`qa-${qaSeq}`}
-        open={qaOpen}
-        files={qaTarget ? recordFiles(qaTarget) : []}
-        onClose={() => setQaOpen(false)}
-        onSynced={() => bumpQaCounts()}
-      />
-
       <SopMaterialsModal
         key={`materials-${materialsSeq}`}
         open={materialsTarget !== null}
@@ -714,20 +779,48 @@ export default function SopMasterClient() {
         onClose={() => setMaterialsTarget(null)}
         onExport={(stats) => { void handleMaterialsExport(stats) }}
         loading={generatingId !== null}
-        // 考核方式是问答才出问答实操记录表：弹窗顶部放「满分设置」，从这套材料的受训人员里选人
-        header={materialsTarget && materialsBase?.assessment_method === '问答' ? (
-          <FullScoreSetting
-            canEdit={canManage}
-            candidates={materialsBase.trainees ?? []}
-            value={materialsBase.full_score_names ?? []}
-            onSave={async (names) => {
-              const applied = await setSopRecordFullScores(materialsTarget.id, names)
-              setMaterialsBase({ ...materialsBase, full_score_names: applied })
-            }}
-          />
+        // 弹窗头部：培训目的（一级输入）+ 考核区（考核方式可改/题库选题赋分/AI 出题）+
+        // 满分设置（问答出问答实操记录表才显示）
+        header={materialsTarget ? (
+          <div className="space-y-4">
+            <TrainingPurposeField
+              value={materialsTarget.training_purpose ?? materialsBase?.training_purpose ?? null}
+              editable={canManage}
+              saving={purposeSaving}
+              onSave={async (purpose) => {
+                setPurposeSaving(true)
+                try {
+                  await updateSopTrainingRecord(materialsTarget.id, { training_purpose: purpose } as Partial<SopTrainingRecord>)
+                  setMaterialsTarget({ ...materialsTarget, training_purpose: purpose })
+                } finally {
+                  setPurposeSaving(false)
+                }
+              }}
+            />
+            <SopRecordAssessmentSection
+              record={materialsTarget}
+              preview={materialsBase}
+              canManage={canManage}
+              onRecordChange={setMaterialsTarget}
+              onPreviewRefresh={() => { void refreshMaterialsPreview() }}
+            />
+            {materialsBase?.assessment_method === '问答' && (
+              <FullScoreSetting
+                canEdit={canManage}
+                candidates={materialsBase.trainees ?? []}
+                value={materialsBase.full_score_names ?? []}
+                onSave={async (names) => {
+                  const applied = await setSopRecordFullScores(materialsTarget.id, names)
+                  setMaterialsBase({ ...materialsBase, full_score_names: applied })
+                }}
+              />
+            )}
+          </div>
         ) : undefined}
-        width={materialsBase?.assessment_method === '问答' ? 600 : undefined}
+        width={materialsTarget ? 680 : undefined}
       />
+
+      {ledgerModal}
     </div>
   )
 }
