@@ -200,7 +200,7 @@ export default function RecruitmentPositionsClient() {
     <div className="space-y-4">
       <PageHeader
         title="招聘岗位信息"
-        description="为每个岗位保存一份岗位职责和任职要求；新建招聘需求选中岗位后自动带出，不必每次重填。"
+        description="为每个岗位保存岗位职责与任职要求；新建招聘需求选中岗位自动带出，不必每次重填。"
         actions={<PageGuideButton />}
       />
 

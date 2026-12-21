@@ -214,7 +214,7 @@ export default function VarietyPanel({
         showIcon
         className="mb-4"
         message="品种选项的维护入口"
-        description="名单上已有的品种已自动收纳进字典。在此新增的品种会立刻出现在名单编辑弹窗「品种 / 兼任品种」和部门授权「品种限定」的下拉里；停用后从下拉里消失，名单上已填的品种原样保留；改名会连带更新名单与授权里写着的旧名。"
+        description="在此新增的品种立刻出现在名单编辑与授权「品种限定」下拉；停用后从下拉消失、名单上已填的原样保留；改名连带更新名单与授权的旧名。"
       />
       {canManage && (
         <div className="flex items-center gap-2 mb-4">
@@ -242,23 +242,21 @@ export default function VarietyPanel({
         locale={{ emptyText: canManage ? '还没有品种，点上方「新增品种」添加' : '还没有品种' }}
       />
 
-      {legacy.length > 0 && (
+      {canManage && (
         <div className="mt-4">
           <div className="flex items-center justify-between mb-2">
             <p className="text-[13px] text-[var(--color-steel)]">
               存量品种（名单 / 授权里已经在用、还没进字典的旧值）：收录后即可改名 / 停用 / 删除。
             </p>
-            {canManage && (
-              <Button size="small" type="primary" ghost loading={saving} onClick={() => void handleCollectAll()}>
-                全部收录
-              </Button>
-            )}
+            <Button size="small" type="primary" ghost loading={saving} onClick={() => void handleCollectAll()}>
+              全部收录
+            </Button>
           </div>
-          <Space size={[8, 8]} wrap>
-            {legacy.map((name) => (
-              <Tag key={name} className="!py-1 !px-2">
-                <span className="font-medium">{name}</span>
-                {canManage && (
+          {legacy.length > 0 ? (
+            <Space size={[8, 8]} wrap>
+              {legacy.map((name) => (
+                <Tag key={name} className="!py-1 !px-2">
+                  <span className="font-medium">{name}</span>
                   <Button
                     type="link" size="small"
                     loading={saving}
@@ -266,10 +264,12 @@ export default function VarietyPanel({
                   >
                     收录
                   </Button>
-                )}
-              </Tag>
-            ))}
-          </Space>
+                </Tag>
+              ))}
+            </Space>
+          ) : (
+            <p className="text-xs text-[var(--color-steel)]">暂无待收录的存量品种。</p>
+          )}
         </div>
       )}
 

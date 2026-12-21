@@ -658,7 +658,7 @@ export default function SopMasterClient() {
     <div className="space-y-4">
       <PageHeader
       title="SOP培训登记表"
-      description="登记需要培训的 SOP 文件；「转培训」即派发给涉及部门的二级表，各部门的生成进度在这里汇总"
+      description="登记需要培训的 SOP 文件；「转培训」派发到涉及部门的二级表，进度在这里汇总"
         actions={
           <Space>
             <Tooltip title={`导出 ${year} 年全部登记（Excel，不受筛选影响）`}>

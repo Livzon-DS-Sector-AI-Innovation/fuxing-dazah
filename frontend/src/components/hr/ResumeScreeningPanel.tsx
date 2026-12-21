@@ -229,7 +229,7 @@ export default function ResumeScreeningPanel({ refreshToken = 0, onDataChanged }
       <Alert
         type="info" showIcon
         title="AI 初筛结果排名总览：全部岗位按胜任度总分降序，点击姓名查看简历原文"
-        description="简历上传与 AI 初筛入口在「岗位招聘」各岗位卡上（支持批量）；本页汇总所有初筛结果供横向对比，展开行可看完整匹配度报告，旧的上传初筛结果可转候选人。"
+        description="简历上传与 AI 初筛在「岗位招聘」各岗位卡上；本页汇总初筛结果供横向对比，旧结果可转候选人。"
       />
 
       <div className="flex gap-3 flex-wrap items-center">

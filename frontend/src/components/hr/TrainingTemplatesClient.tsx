@@ -205,7 +205,7 @@ export default function TrainingTemplatesClient() {
     <div className="space-y-4">
       <PageHeader
         title="导出模板"
-        description="培训各类导出文档的 Word 模板自助维护：在 Word 里改样式文字后上传换版，导出即时生效"
+        description="自助维护各类导出文档的 Word 模板：改完上传换版，导出即时生效"
         actions={
           <>
             <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>

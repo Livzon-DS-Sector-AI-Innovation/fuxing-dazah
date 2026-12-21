@@ -151,7 +151,7 @@ export default function QuestionBankImportModal({ open, file, onClose, onImporte
               name="topic"
               label="主题"
               required
-              extra="从厂级培训计划 / 年度培训计划的培训内容里选，确认后这份题库就关联那条计划，培训时（一级、二级）自动带出；SOP培训从培训文件登记表里选记录，题目严格绑定那条登记；计划里没有的主题直接输入，不关联计划"
+              extra="从年度计划 / 厂级计划的培训内容里选，确认后题库关联那条计划、培训时自动带出；SOP培训从登记表选记录严格绑定；计划里没有的主题直接输入"
               rules={[{
                 validator: (_rule, value: QuestionBankTopicValue | undefined) =>
                   value?.subject?.trim() ? Promise.resolve() : Promise.reject(new Error('请选择题库主题')),

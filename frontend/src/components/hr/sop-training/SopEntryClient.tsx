@@ -511,7 +511,7 @@ export default function SopEntryClient() {
     <div className="space-y-4">
       <PageHeader
         title="SOP培训二级表"
-        description="总表「转培训」后，任务按涉及部门派发到这里；行内「安排场次」按场填转训日期、选参训人员（分类标签或全量人员），日期不同就是不同场次，人太多一次训不完点「+ 添加一场」；生成材料即完成，自动带出本部门一级培训师；勾选多条 SOP 可合并生成一套培训材料"
+        description="总表「转培训」后任务按部门派发到这里；行内「安排场次」填日期、选参训人员（标签或全量），日期不同即不同场次；生成材料即完成，自动带出一级培训师；勾选多条可合并生成一套材料"
         actions={
           <Space>
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => { void handleExport() }}>

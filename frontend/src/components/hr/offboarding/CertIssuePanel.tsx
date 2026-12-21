@@ -139,7 +139,7 @@ export default function CertIssuePanel({
         </Button>
         <Popconfirm
           title="确认开具证明？"
-          description="还没预览的话建议先预览核对一遍。开具后进入送达环节，证明 PDF 归档。"
+          description="建议先预览核对；开具后进入送达环节，证明 PDF 归档。"
           okText="开具"
           cancelText="再核对一下"
           onConfirm={() => void issue()}

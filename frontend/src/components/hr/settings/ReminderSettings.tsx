@@ -84,7 +84,7 @@ export default function ReminderSettings() {
   return (
     <SettingsSection
       title="转正与合同到期提醒"
-      description="每天定时通过飞书卡片提醒接收人：哪些员工即将转正、哪些劳动合同即将到期。接收人留空则不推送；保存前可先「发送测试」确认卡片送得到。"
+      description="每天飞书卡片提醒接收人：哪些员工即将转正、哪些合同即将到期；留空不推送，保存前可先「发送测试」。"
     >
       {!initial ? (
         <div className={`${styles.panel} ${styles.emptyHint}`}>
@@ -123,12 +123,12 @@ export default function ReminderSettings() {
                 ariaLabel="劳动合同提前提醒天数"
                 min={1}
                 max={365}
-                extra="到期日距今天在这个天数以内（含当天到期）的会列进提醒；电子合同档案和员工档案的日期不一致时，取今天以后最早的那个"
+                extra="到期日距今在此天数内（含当天）会列入提醒；电子合同与档案日期不一致时，取今天之后最早的那个"
               />
               <Form.Item
                 name="contract_receivers"
                 label="接收人"
-                extra="在职人员都会提醒：有电子合同的看档案里最新的一份，没有电子 PDF 劳动合同的按员工档案的「合同期」；续签后录入新合同就不再提醒"
+                extra="在职人员都会提醒：优先看最新一份电子合同，没有电子 PDF 的按档案「合同期」；续签录入新合同后不再提醒"
               >
                 <ReceiverSelect />
               </Form.Item>

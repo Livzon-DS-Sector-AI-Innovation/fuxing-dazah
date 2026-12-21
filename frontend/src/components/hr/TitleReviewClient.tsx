@@ -103,7 +103,7 @@ export default function TitleReviewClient() {
     <div className="space-y-4">
       <PageHeader
         title="评审管理"
-        description="员工飞书审批申报（部门负责人→HR）→ 系统同步 → 评委内网匿名投票 → 票数判定 → 飞书通知结果"
+        description="飞书申报 → 系统同步 → 匿名投票 → 票数判定 → 飞书通知"
         actions={<PageGuideButton />}
       />
 

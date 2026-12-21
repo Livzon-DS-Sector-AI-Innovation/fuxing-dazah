@@ -99,7 +99,7 @@ export default function SectionFormModal({
         <Form.Item
           name="name"
           label="板块名称"
-          extra="板块是 QA 文件目录的收纳单位（管理制度、物料检验…）。上传目录文件时按文件名括号里的「部门简称-板块-对象」自动建，名称对得上就归到同一个板块；同一部门下板块名称不能重复。"
+          extra="板块是 QA 文件目录的收纳单位（管理制度、物料检验…）。上传目录文件按文件名「部门简称-板块-对象」自动建，同名归同一板块；同部门不能重名。"
           rules={[
             { required: true, whitespace: true, message: '请输入板块名称' },
             { max: 128, message: '板块名称最多 128 个字' },

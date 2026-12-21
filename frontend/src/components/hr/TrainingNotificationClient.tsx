@@ -1255,9 +1255,7 @@ export default function TrainingNotificationClient() {
 
             <Form.Item
               label="培训师"
-              extra={isSelfStudy
-                ? '自学没有授课人：导出的通知、效果评估表上这一格写「—」，这里选了也不印；选了的人仍不计入应出席人员'
-                : '授课人是来讲课的，不是学员：不计入应出席人员，不出现在签到表上'}
+              extra={isSelfStudy ? '自学无授课人：选了也不印、不计入应出席' : undefined}
             >
               <div className="flex gap-2">
                 <Select
