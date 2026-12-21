@@ -28,6 +28,7 @@
 """
 
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 from sqlalchemy import ColumnElement, and_, or_, select
@@ -205,6 +206,33 @@ def mask_person_rows(
         for row in rows or []
         if str(row.get("employee_number") or "").strip() in visible
     ]
+
+
+def preserve_invisible_rows(
+    existing: Sequence[Mapping[str, Any]] | None,
+    new_numbers: set[str],
+    visible: frozenset[str] | None,
+    valid_numbers: AbstractSet[str] | None = None,
+) -> list[dict[str, Any]]:
+    """保存时保留「对方品种」的存量人员（2026-12-21 用户：不可覆盖别人的信息）。
+
+    品种限定下的编辑器看不到这些人（响应里已屏蔽），保存不能把他们覆盖掉：
+    已有快照里、不在本次提交的工号里、且对编辑器不可见的人原样带回去。
+    valid_numbers 给定时只保留仍在有效池里的人（部门在册在岗名单）——与不受限
+    保存的重算口径一致（离职/调走的人不受限保存本来就会剔除）；不给定时
+    （跨部门的补充/移出名单）原样保留。visible=None 返回空列表。
+    """
+    if visible is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for row in existing or []:
+        number = str(row.get("employee_number") or "").strip()
+        if not number or number in visible or number in new_numbers:
+            continue
+        if valid_numbers is not None and number not in valid_numbers:
+            continue
+        out.append(dict(row))
+    return out
 
 
 def roster_visible_condition(visible: frozenset[str]) -> ColumnElement[bool]:

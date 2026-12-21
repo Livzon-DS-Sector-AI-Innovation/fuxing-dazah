@@ -21,7 +21,10 @@ from sqlalchemy import ColumnElement, and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
-from app.modules.hr.employee_sync.variety_scope import mask_person_rows
+from app.modules.hr.employee_sync.variety_scope import (
+    mask_person_rows,
+    preserve_invisible_rows,
+)
 from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord, TrainingLedger
 from app.modules.hr.service import classification_people
 from app.modules.hr.service.assessment_questions import unscored_questions
@@ -30,6 +33,7 @@ from app.modules.hr.service.qa_auto_scores import (
     lock_score_row,
     lock_score_rows,
     merge_stored_score_rows,
+    narrowed_score_rows_for,
     stored_scores_for,
 )
 from app.modules.hr.service.training_attendees import (
@@ -820,12 +824,53 @@ async def update_sop_entry(
         if key in payload:
             setattr(e, key, payload[key])
     if "personnel" in payload:
-        e.personnel = json.dumps(payload["personnel"], ensure_ascii=False)
+        cleaned = payload["personnel"] if isinstance(payload["personnel"], list) else []
+        # 品种限定下的保存不能覆盖对方品种的人（2026-12-21 口径，与分场次保存同口径）
+        if hr_scope.visible_employee_numbers is not None:
+            existing = _json_loads(e.personnel)
+            if existing:
+                pool = {
+                    r["employee_number"]
+                    for r in await _department_roster(session, hr_scope, e.department)
+                }
+                cleaned = [
+                    *cleaned,
+                    *preserve_invisible_rows(
+                        existing,
+                        {
+                            str(p.get("employee_number") or "").strip()
+                            for p in cleaned if isinstance(p, dict)
+                        },
+                        hr_scope.visible_employee_numbers,
+                        valid_numbers=pool,
+                    ),
+                ]
+        e.personnel = json.dumps(cleaned, ensure_ascii=False)
     if "manual_personnel" in payload:
         raw = payload["manual_personnel"]
         if raw is not None and not isinstance(raw, list):
             raise HTTPException(400, "manual_personnel 需为人员列表或 null")
-        e.manual_personnel = raw or None
+        cleaned = list(raw or [])
+        # 品种限定下的保存不能覆盖对方品种的点选（2026-12-21 口径）
+        if hr_scope.visible_employee_numbers is not None:
+            existing = (
+                e.manual_personnel if isinstance(e.manual_personnel, list) else []
+            )
+            if existing:
+                pool = {
+                    r["employee_number"]
+                    for r in await _department_roster(session, hr_scope, e.department)
+                }
+                cleaned = [
+                    *cleaned,
+                    *preserve_invisible_rows(
+                        existing,
+                        {str(p.get("employee_number") or "").strip() for p in cleaned},
+                        hr_scope.visible_employee_numbers,
+                        valid_numbers=pool,
+                    ),
+                ]
+        e.manual_personnel = cleaned or None
     await session.commit()
 
 
@@ -968,11 +1013,11 @@ def _auto_entry_session_names(rows: list[dict[str, Any]]) -> None:
         row["session_name"] = name
 
 
-async def _department_all_personnel(
+async def _department_roster(
     session: AsyncSession, hr_scope: HrAccessContext, department: str,
 ) -> list[dict[str, str]]:
-    """部门「全量人员」：培训名单该部门在册在职在岗人员（与写台账兜底同口径，
-    品种限定下只取可见工号；这条授权里指定的人员算这个部门的成员，一并带上）。"""
+    """部门「全量人员」池（不按品种过滤）：培训名单该部门在册在职在岗人员，
+    这条授权里指定的人员算这个部门的成员，一并带上。"""
     dept_sql, dept_params = hr_scope.department_member_sql(department)
     rows = (
         await session.execute(text(
@@ -981,14 +1026,24 @@ async def _department_all_personnel(
             "ORDER BY employee_number"
         ), dept_params)
     ).fetchall()
-    visible = hr_scope.visible_employee_numbers
     out: list[dict[str, str]] = []
     for number, name in rows:
         number = str(number or "").strip()
-        if not number or (visible is not None and number not in visible):
+        if not number:
             continue
         out.append({"employee_number": number, "name": str(name or "").strip()})
     return out
+
+
+async def _department_all_personnel(
+    session: AsyncSession, hr_scope: HrAccessContext, department: str,
+) -> list[dict[str, str]]:
+    """部门「全量人员」（品种限定下只取可见工号）：取人环节的收窄口径，见 _department_roster。"""
+    visible = hr_scope.visible_employee_numbers
+    return [
+        row for row in await _department_roster(session, hr_scope, department)
+        if visible is None or row["employee_number"] in visible
+    ]
 
 
 async def sync_sop_entry_sessions(
@@ -1167,8 +1222,6 @@ async def sync_sop_entry_sessions(
         else:
             # 标签和单独点选都没有 = 全量人员：该部门在册在职在岗（品种限定下只取可见工号）
             people = await _pool()
-        # JSON 列直接存列表（SQLAlchemy 自动序列化），与 trainees/classification_tags 同口径
-        entry.manual_personnel = manual_people or None
         seen: set[str] = set()
         cleaned: list[dict[str, str]] = []
         for p in people:
@@ -1181,6 +1234,38 @@ async def sync_sop_entry_sessions(
                 "employee_number": number,
                 "name": str(p.get("name") or "").strip(),
             })
+        # 品种限定下的保存不能覆盖对方品种的人（2026-12-21 口径）：已有快照里、
+        # 编辑器不可见且仍在部门有效池里的人原样保留（离职/调走的不受限保存本来也会剔除）
+        if hr_scope.visible_employee_numbers is not None:
+            existing_manual = (
+                entry.manual_personnel if isinstance(entry.manual_personnel, list) else []
+            )
+            existing_personnel = _json_loads(entry.personnel)
+            if existing_manual or existing_personnel:
+                pool = {
+                    r["employee_number"]
+                    for r in await _department_roster(session, hr_scope, department)
+                }
+                manual_people = [
+                    *manual_people,
+                    *preserve_invisible_rows(
+                        existing_manual,
+                        {p["employee_number"] for p in manual_people},
+                        hr_scope.visible_employee_numbers,
+                        valid_numbers=pool,
+                    ),
+                ]
+                cleaned = [
+                    *cleaned,
+                    *preserve_invisible_rows(
+                        existing_personnel,
+                        {p["employee_number"] for p in cleaned},
+                        hr_scope.visible_employee_numbers,
+                        valid_numbers=pool,
+                    ),
+                ]
+        # JSON 列直接存列表（SQLAlchemy 自动序列化），与 trainees/classification_tags 同口径
+        entry.manual_personnel = manual_people or None
         entry.personnel = json.dumps(cleaned, ensure_ascii=False)
     for e in deletable:
         e.is_deleted = True
@@ -1241,16 +1326,16 @@ async def _write_entry_ledger_rows(
     不回改成绩——所以先查重再定稿：全部已存在时定稿块原样保留，不出「纸面换了成绩、台账还是旧的」。
     题目认纸面的：并进多条合并出过纸的条目，块里是各登记记录题目的并集，盖住本条目的题目就照纸带出。
     """
-    trainees = [p for p in _json_loads(e.personnel) if isinstance(p, dict)]
-    if not trainees:
+    raw_personnel = [p for p in _json_loads(e.personnel) if isinstance(p, dict)]
+    if raw_personnel:
+        # 品种限定下只写可见工号的台账行（2026-12-21 用户「不可改动别人的信息」）
+        trainees = mask_person_rows(raw_personnel, hr_scope.visible_employee_numbers)
+        if not trainees:
+            raise HTTPException(422, "该条目名单上的人不在您的授权品种范围内，没有可写台账的人员")
+    else:
         # 这条授权（这个部门）里指定的人员算这个部门的成员，兜底名单一并带上
-        dept_sql, dept_params = hr_scope.department_member_sql(e.department)
-        rows = (await session.execute(text(
-            "SELECT employee_number, name FROM hr.training_roster_profiles "
-            f"WHERE {dept_sql} AND is_deleted = false AND {attendee_sql()} "
-            "ORDER BY name"
-        ), dept_params)).fetchall()
-        trainees = [{"employee_number": r[0], "name": r[1]} for r in rows]
+        # （品种限定下只取可见工号，与 _department_all_personnel 同口径）
+        trainees = await _department_all_personnel(session, hr_scope, e.department)
     trainees = await _on_duty_trainees(session, trainees)
     subject = (rec.file_name or "")[:256]
     numbers = [str(p.get("employee_number") or "").strip() for p in trainees]
@@ -1267,23 +1352,31 @@ async def _write_entry_ledger_rows(
         # 出过记录表（单独或并进合并的一套材料）就沿用纸面上的分；没出过现定稿。
         # 定稿之后改过满分名单的（纸面满分的人与现在的设置对不上）也重新定稿，台账跟新设置走。
         # 先锁住条目行、按库里的现值判：并发口径见 qa_auto_scores.lock_score_row
-        stored = await lock_score_row(session, SopTrainingEntry.id == e.id, SopTrainingEntry.score_rows)
-        file_nos = _record_file_nos(rec)
-        score_by_name = stored_scores_for(
-            stored, questions, names, full_score_names=e.full_score_names,
-            source_key=str(e.id), source_file_nos=file_nos,
-        ) or {}
-        if not score_by_name:
-            block = ensure_stored_score_rows(
-                stored, questions, names, training_date, full_score_names=e.full_score_names,
+        if hr_scope.visible_employee_numbers is not None:
+            # 品种收窄（2026-12-21 口径）：只给我的人带成绩，不锁行、不写回条目定稿块
+            rows = narrowed_score_rows_for(
+                e.score_rows, questions, names, training_date,
+                full_score_names=[n for n in e.full_score_names or [] if n in names],
             )
-            if block is not None:
-                if "sources" in block:
-                    # 合并出纸的块没被沿用（这条登记的 SOP 编号变了等）：题没变才走到这里，
-                    # 去掉合并来源、存成条目自己的块，下次不再按合并块的口径比
-                    block = {k: v for k, v in block.items() if k != "sources"}
-                e.score_rows = block
-                score_by_name = {str(r["name"]): r["total_score"] for r in block["rows"]}
+            score_by_name = {r["name"]: r["total_score"] for r in rows or []}
+        else:
+            stored = await lock_score_row(session, SopTrainingEntry.id == e.id, SopTrainingEntry.score_rows)
+            file_nos = _record_file_nos(rec)
+            score_by_name = stored_scores_for(
+                stored, questions, names, full_score_names=e.full_score_names,
+                source_key=str(e.id), source_file_nos=file_nos,
+            ) or {}
+            if not score_by_name:
+                block = ensure_stored_score_rows(
+                    stored, questions, names, training_date, full_score_names=e.full_score_names,
+                )
+                if block is not None:
+                    if "sources" in block:
+                        # 合并出纸的块没被沿用（这条登记的 SOP 编号变了等）：题没变才走到这里，
+                        # 去掉合并来源、存成条目自己的块，下次不再按合并块的口径比
+                        block = {k: v for k, v in block.items() if k != "sources"}
+                    e.score_rows = block
+                    score_by_name = {str(r["name"]): r["total_score"] for r in block["rows"]}
     for person in new_trainees:
         name = str(person.get("name") or "").strip()
         session.add(TrainingLedger(
@@ -1571,10 +1664,14 @@ async def _record_trainees(
         ),
         dept_params,
     )).fetchall() if initiator else []
-    people: dict[str, dict[str, str]] = {
-        r[0]: {"name": r[0], "employee_number": str(r[1] or ""), "department": initiator}
-        for r in emp_rows
-    }
+    # 品种限定下只留可见工号的名单行（2026-12-21 口径）；一级培训师行没有工号，不受品种屏蔽
+    visible = hr_scope.visible_employee_numbers
+    people: dict[str, dict[str, str]] = {}
+    for r in emp_rows:
+        number = str(r[1] or "").strip()
+        if number and visible is not None and number not in visible:
+            continue
+        people[r[0]] = {"name": r[0], "employee_number": number, "department": initiator}
     trainer_map: dict[str, str] = {}
     for dept in departments:
         dept = str(dept).strip()
@@ -1734,15 +1831,26 @@ async def generate_record_materials(
                     generate_qa_record,
                 )
 
-                # 先锁住登记记录行、按库里的现值判（两人同时首次导出，后到的沿用先到的定稿）
-                stored = await lock_score_row(
-                    session, SopTrainingRecord.id == record.id, SopTrainingRecord.score_rows,
-                )
-                score_rows = ensure_stored_score_rows(
-                    stored, questions, names, today,
-                    full_score_names=record.full_score_names,
-                )
-                record.score_rows = score_rows
+                if hr_scope.visible_employee_numbers is not None:
+                    # 品种收窄（2026-12-21 用户「不可改动别人的信息」）：只给我的人出分，
+                    # 不锁行、不写回登记定稿块——别人的行保持原样
+                    rows = narrowed_score_rows_for(
+                        record.score_rows, questions, names, today,
+                        full_score_names=[
+                            n for n in record.full_score_names or [] if n in names
+                        ],
+                    )
+                    score_rows = {"rows": rows} if rows else None
+                else:
+                    # 先锁住登记记录行、按库里的现值判（两人同时首次导出，后到的沿用先到的定稿）
+                    stored = await lock_score_row(
+                        session, SopTrainingRecord.id == record.id, SopTrainingRecord.score_rows,
+                    )
+                    score_rows = ensure_stored_score_rows(
+                        stored, questions, names, today,
+                        full_score_names=record.full_score_names,
+                    )
+                    record.score_rows = score_rows
                 # 题目无分值时不出自动成绩，纸面留受训人行手写（总表选题赋分后同一口径）
                 missing_scores = bool(unscored_questions(questions))
                 zf.writestr(
@@ -1863,7 +1971,9 @@ async def preview_batch_materials(
     trainees: list[dict[str, str]] = []
     seen: set[str] = set()
     for e in rows:
-        for p in _json_loads(e.personnel) or []:
+        for p in mask_person_rows(
+            _json_loads(e.personnel) or [], hr_scope.visible_employee_numbers,
+        ):
             nm = str(p.get("name", "")).strip() if isinstance(p, dict) else ""
             no = str(p.get("employee_number", "")).strip() if isinstance(p, dict) else ""
             # 去重键用工号（空工号退化为姓名），与导出同口径，防同名被吞
@@ -1935,7 +2045,16 @@ async def set_record_full_scores(
     )
     trainees, _ = await _record_trainees(session, hr_scope, initiator, departments)
     allowed = {p["name"] for p in trainees}
-    record.full_score_names = [n for n in _clean_names(names) if n in allowed]
+    names = [n for n in _clean_names(names) if n in allowed]
+    # 品种限定下的保存不能覆盖对方品种的满分名单（2026-12-21 口径）：名单上仍存在、
+    # 但编辑器不可见的人的名字原样保留
+    if hr_scope.visible_employee_numbers is not None and initiator:
+        invisible_names = {
+            r["name"] for r in await _department_roster(session, hr_scope, initiator)
+            if r["employee_number"] not in hr_scope.visible_employee_numbers
+        }
+        names = [*names, *[n for n in record.full_score_names or [] if n in invisible_names]]
+    record.full_score_names = names
     await session.commit()
     return {"full_score_names": record.full_score_names}
 
@@ -1957,6 +2076,18 @@ async def set_entries_full_scores(
             for p in _json_loads(e.personnel) or [] if isinstance(p, dict)
         }
         names = [n for n in wanted if n in own]
+        # 品种限定下的保存不能覆盖对方品种的满分名单（2026-12-21 口径）：条目人员里
+        # 仍存在、但编辑器不可见的人的名字原样保留
+        own_visible = {
+            str(p.get("name") or "").strip()
+            for p in mask_person_rows(
+                _json_loads(e.personnel) or [], hr_scope.visible_employee_numbers,
+            ) if isinstance(p, dict)
+        }
+        names = [
+            *names,
+            *[n for n in e.full_score_names or [] if n in own and n not in own_visible],
+        ]
         e.full_score_names = names
         applied[str(e.id)] = names
     await session.commit()
@@ -1991,9 +2122,14 @@ async def batch_generate_materials(
         fname = (rec.file_name if rec else None) or e.file_name or "SOP培训"  # type: ignore[attr-defined]
         if fname not in file_names:
             file_names.append(fname)
-        personnel = _json_loads(e.personnel)
-        if not personnel:
+        personnel = mask_person_rows(_json_loads(e.personnel), hr_scope.visible_employee_numbers)
+        if not _json_loads(e.personnel):
             raise HTTPException(400, f"「{fname}」尚未选择分类人员，请先在该条目选择分类人员后再生成材料")
+        if not personnel:
+            raise HTTPException(
+                400,
+                f"「{fname}」的人员不在您的授权品种范围内，没有可生成材料的人员",
+            )
         for p in personnel:
             nm = str(p.get("name", "")).strip()
             no = str(p.get("employee_number", "")).strip()
@@ -2125,34 +2261,49 @@ async def batch_generate_materials(
 
                 # 满分设置：各条目上满分名单的并集（合并生成的弹窗里选的人已按人落到各自所在的条目）
                 full_score_names = [n for e in rows for n in (e.full_score_names or [])]
-                # 先锁住这几条条目行（按 ID 排序加锁）、按库里的现值判：两人同时首次导出，
-                # 后到的沿用先到的定稿
-                locked = await lock_score_rows(
-                    session, SopTrainingEntry.id.in_([e.id for e in rows]),
-                    SopTrainingEntry.id, SopTrainingEntry.score_rows,
-                )
-                # 各条目之前各出过记录表的，能拼齐这份名单就沿用各自已定稿的分数；
-                # 拼不齐（有人没出过纸 / 题目变了 / 满分设置变了）按整份名单重新定稿
-                score_rows = merge_stored_score_rows(
-                    [locked.get(e.id) for e in rows], questions, names, full_score_names, training_date,
-                ) or ensure_stored_score_rows(
-                    None, questions, names, training_date, full_score_names=full_score_names,
-                )
-                if score_rows is not None:
-                    # 记下每条条目出纸时各自登记的 SOP 编号：纸面题目是各登记的并集，之后单独给
-                    # 某条写台账时对照它判断「这条登记的题目没变」→ 照纸带出（stored_scores_for）
-                    score_rows = {
-                        **score_rows,
-                        "sources": {
-                            str(e.id): (
-                                _record_file_nos(record_map[e.record_id])
-                                if e.record_id and e.record_id in record_map else None
-                            )
-                            for e in rows
-                        },
-                    }
-                for e in rows:
-                    e.score_rows = score_rows
+                if hr_scope.visible_employee_numbers is not None:
+                    # 品种收窄（2026-12-21 用户「不可改动别人的信息」）：只给我的人出分，
+                    # 不锁行、不写回各条目定稿块——别人的行保持原样
+                    full_score_names = [n for n in full_score_names if n in names]
+                    score_rows = merge_stored_score_rows(
+                        [e.score_rows for e in rows], questions, names,
+                        full_score_names, training_date,
+                    )
+                    if score_rows is None:
+                        fresh = narrowed_score_rows_for(
+                            None, questions, names, training_date,
+                            full_score_names=full_score_names,
+                        )
+                        score_rows = {"rows": fresh} if fresh else None
+                else:
+                    # 先锁住这几条条目行（按 ID 排序加锁）、按库里的现值判：两人同时首次导出，
+                    # 后到的沿用先到的定稿
+                    locked = await lock_score_rows(
+                        session, SopTrainingEntry.id.in_([e.id for e in rows]),
+                        SopTrainingEntry.id, SopTrainingEntry.score_rows,
+                    )
+                    # 各条目之前各出过记录表的，能拼齐这份名单就沿用各自已定稿的分数；
+                    # 拼不齐（有人没出过纸 / 题目变了 / 满分设置变了）按整份名单重新定稿
+                    score_rows = merge_stored_score_rows(
+                        [locked.get(e.id) for e in rows], questions, names, full_score_names, training_date,
+                    ) or ensure_stored_score_rows(
+                        None, questions, names, training_date, full_score_names=full_score_names,
+                    )
+                    if score_rows is not None:
+                        # 记下每条条目出纸时各自登记的 SOP 编号：纸面题目是各登记的并集，之后单独给
+                        # 某条写台账时对照它判断「这条登记的题目没变」→ 照纸带出（stored_scores_for）
+                        score_rows = {
+                            **score_rows,
+                            "sources": {
+                                str(e.id): (
+                                    _record_file_nos(record_map[e.record_id])
+                                    if e.record_id and e.record_id in record_map else None
+                                )
+                                for e in rows
+                            },
+                        }
+                    for e in rows:
+                        e.score_rows = score_rows
                 zf.writestr(
                     "问答实操记录表.docx",
                     generate_qa_record(

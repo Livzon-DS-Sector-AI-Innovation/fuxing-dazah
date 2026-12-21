@@ -13,7 +13,11 @@ from httpx import AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
+from app.modules.hr.models import (
+    SopTrainingEntry,
+    SopTrainingRecord,
+    TrainingRosterProfile,
+)
 from app.platform.identity.models import User
 
 
@@ -2058,3 +2062,70 @@ class TestSopEntryVarietyMasking:
         full = await list_sop_entries(db_session, full_ctx, None, None, None)
         assert full[0]["personnel_count"] == 2
         assert len(full[0]["manual_personnel"]) == 2
+
+
+class TestSopEntryVarietySaveMerge:
+    """品种限定下的分场次保存不能覆盖对方品种的人（2026-12-21 口径）。"""
+
+    @pytest.mark.asyncio
+    async def test_sync_entry_sessions_preserves_invisible_people(self, db_session: AsyncSession) -> None:
+        from app.modules.hr.deps import HrAccessContext
+        from app.modules.hr.service.sop_training import sync_sop_entry_sessions
+
+        d = f"保存合部{_rand()}"
+        mine = TrainingRosterProfile(
+            employee_number="M001", name="我方人", department=d,
+            position="操作工", status="在职", work_status="在岗",
+        )
+        other = TrainingRosterProfile(
+            employee_number="O001", name="对方人", department=d,
+            position="操作工", status="在职", work_status="在岗",
+        )
+        db_session.add_all([mine, other])
+        await db_session.flush()
+        rec = SopTrainingRecord(
+            year="2026", file_name="合并测试", initiator_department=d,
+            involved_departments=json.dumps([d], ensure_ascii=False),
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department=d,
+            personnel=json.dumps([
+                {"employee_number": "M001", "name": "我方人"},
+                {"employee_number": "O001", "name": "对方人"},
+            ], ensure_ascii=False),
+        )
+        db_session.add(e)
+        await db_session.flush()
+
+        class _U:
+            name = "受限员"
+            employee_no = "R001"
+
+        ctx = HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="department",
+            department=d,
+            employee_number="R001",
+            scoped_departments=frozenset({d}),
+            visible_employee_numbers=frozenset({"M001"}),
+        )
+        # 全量行（无标签无点选）：重算只会得到我方的人，对方的人必须被合并保留
+        await sync_sop_entry_sessions(db_session, ctx, str(rec.id), {
+            "department": d,
+            "sessions": [{
+                "entry_id": str(e.id),
+                "session_name": None,
+                "classification": None,
+                "manual_employee_numbers": [],
+            }],
+        })
+        rows = (await db_session.execute(
+            select(SopTrainingEntry).where(
+                SopTrainingEntry.id == e.id, SopTrainingEntry.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+        assert len(rows) == 1
+        personnel = json.loads(rows[0].personnel)
+        assert {p["employee_number"] for p in personnel} == {"M001", "O001"}
