@@ -45,3 +45,14 @@ def test_env_example_documents_safety_feishu_credentials() -> None:
 
     assert "SAFETY_FEISHU_APP_ID=" in text
     assert "SAFETY_FEISHU_APP_SECRET=" in text
+
+
+def test_env_example_documents_face_library_api_key() -> None:
+    """员工照片库开放上传接口的密钥占位（留空＝接口未启用）。"""
+    text = _ENV_EXAMPLE.read_text(encoding="utf-8")
+
+    assert "SAFETY_FACE_LIBRARY_API_KEY=" in text
+
+
+def test_settings_declare_empty_face_library_api_key_by_default() -> None:
+    assert Settings.model_fields["SAFETY_FACE_LIBRARY_API_KEY"].default == ""

@@ -111,6 +111,10 @@ class Settings(BaseSettings):
     SAFETY_FACE_SECRET_ID: str = ""
     SAFETY_FACE_SECRET_KEY: str = ""
 
+    # 安全模块员工照片库开放上传接口密钥（L4b，X-API-Key 鉴权；支持逗号分隔多把）；
+    # 缺省为空＝开放上传接口未启用（503），管理端查询/删除不受影响。
+    SAFETY_FACE_LIBRARY_API_KEY: str = ""
+
     # Upload
     UPLOAD_DIR: str = "./uploads"
     MAX_UPLOAD_SIZE_MB: int = 10

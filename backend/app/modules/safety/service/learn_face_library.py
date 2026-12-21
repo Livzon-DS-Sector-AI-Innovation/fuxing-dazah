@@ -53,8 +53,11 @@ LIBRARY_CONSENT_VERSION = "photo-library/v1"
 
 
 def detect_photo_content_type(data: bytes) -> str | None:
-    """按字节头识别照片类型（不信上传方自报的 Content-Type）。"""
-    if data.startswith(b"\xff\xd8\xff"):
+    """按字节头识别照片类型（不信上传方自报的 Content-Type）。
+
+    JPEG 只认 SOI（``FF D8``）：字节头第三位随 APP 标记段而变，不固定是 FF。
+    """
+    if data.startswith(b"\xff\xd8"):
         return "image/jpeg"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -333,7 +336,7 @@ async def list_photos(
     """照片库列表（元数据，不含图片内容）：关键字搜工号/姓名，按上传时间倒序。"""
     from app.modules.safety.service import learn_enroll  # noqa: PLC0415
 
-    conditions = [LearnFaceLibrary.is_deleted.is_(False)]
+    conditions: list[Any] = [LearnFaceLibrary.is_deleted.is_(False)]
     text_keyword = (keyword or "").strip()
     if text_keyword:
         from app.shared.sql import escape_like  # noqa: PLC0415

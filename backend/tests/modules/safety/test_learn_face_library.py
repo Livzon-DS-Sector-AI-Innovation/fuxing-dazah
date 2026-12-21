@@ -400,15 +400,31 @@ async def test_no_base_photo_anywhere_falls_back_to_tap(
 # ── HTTP 契约 ──
 
 
+class _KeySettings:
+    """替代 get_settings 的桩：只带照片库开放接口密钥（get_settings 有 lru_cache，
+    测试改环境变量读不到，按既有模式打模块内的引用）。"""
+
+    def __init__(self, api_key: str) -> None:
+        self.SAFETY_FACE_LIBRARY_API_KEY = api_key
+
+
+def _patch_api_key(
+    monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    monkeypatch.setattr(
+        learn_face_library, "get_settings", lambda: _KeySettings(api_key)
+    )
+
+
 async def test_open_upload_requires_api_key(
     db_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """开放上传接口：未配置密钥 503；密钥缺失/错误 401。"""
-    monkeypatch.setenv("SAFETY_FACE_LIBRARY_API_KEY", "")
     url = "/api/v1/safety/learn/face-library/lib-emp"
+    _patch_api_key(monkeypatch, "")
     res = await db_client.put(url, content=GOOD_IMAGE)
     assert res.status_code == 503, res.text
-    monkeypatch.setenv("SAFETY_FACE_LIBRARY_API_KEY", TEST_API_KEY)
+    _patch_api_key(monkeypatch, TEST_API_KEY)
     res = await db_client.put(url, content=GOOD_IMAGE)
     assert res.status_code == 401, res.text
     res = await db_client.put(
@@ -424,7 +440,7 @@ async def test_open_upload_happy_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """开放上传（HTTP）：正确密钥登记照片即生效，底照同步；重复上传返回 replaced。"""
-    monkeypatch.setenv("SAFETY_FACE_LIBRARY_API_KEY", TEST_API_KEY)
+    _patch_api_key(monkeypatch, TEST_API_KEY)
     employee_no = await _worker(db_session)
     headers = {"X-API-Key": TEST_API_KEY, "Content-Type": "image/jpeg"}
     url = f"/api/v1/safety/learn/face-library/{employee_no}?source=hr_sync&note=首批导入"
@@ -432,8 +448,8 @@ async def test_open_upload_happy_path(
     res = await db_client.put(url, content=GOOD_IMAGE, headers=headers)
     assert res.status_code == 200, res.text
     body = res.json()["data"]
-    assert body["employee_no"] == employee_no
     assert body["replaced"] is False
+    assert body["photo"]["employee_no"] == employee_no
     assert body["photo"]["version"] == 1
     assert body["photo"]["photo_sha256"] == hashlib.sha256(GOOD_IMAGE).hexdigest()
     assert body["photo"]["source"] == "hr_sync"
@@ -449,7 +465,7 @@ async def test_open_upload_rejects_bad_image(
     db_client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """开放上传（HTTP）：空照片 422；非图片 422；超限 413；工号不在 HR 404。"""
-    monkeypatch.setenv("SAFETY_FACE_LIBRARY_API_KEY", TEST_API_KEY)
+    _patch_api_key(monkeypatch, TEST_API_KEY)
     headers = {"X-API-Key": TEST_API_KEY}
     base = "/api/v1/safety/learn/face-library"
 
@@ -511,11 +527,8 @@ async def test_face_library_endpoints_require_permissions(
     db_client: AsyncClient,
     db_session: AsyncSession,
     storage_root: Any,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """无 learn 权限的登录用户：列表 403、删除 403（开放上传走密钥不受影响）。"""
-
-    monkeypatch.setenv("SAFETY_FACE_LIBRARY_API_KEY", TEST_API_KEY)
     employee_no = await _worker(db_session)
 
     async def _no_perms(user_id: str, db: object) -> set[str]:
