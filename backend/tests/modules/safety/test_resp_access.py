@@ -18,6 +18,7 @@ from app.core.exceptions import AppException
 from app.modules.safety.constants import (
     ACCESS_MAX_ATTEMPTS,
     RESP_FIELD_ATTACHMENT,
+    RESP_FIELD_SIGNED_PDF,
     RESP_FIELD_RESP_NO,
     RESP_FIELD_SIGNATURE,
     RESP_FIELD_SIGNER,
@@ -157,6 +158,7 @@ EXPECTED_ROLE_RULES = {
         "年度": 1,
         "模板版本": 1,
         RESP_FIELD_ATTACHMENT: 1,
+        RESP_FIELD_SIGNED_PDF: 1,
         RESP_FIELD_SIGNATURE: 3,
         "最后更新时间": 1,
         "修改人": 1,

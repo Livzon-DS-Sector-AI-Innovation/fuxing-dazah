@@ -22,6 +22,7 @@ from app.modules.safety.constants import (
     RESP_FIELD_NAME,
     RESP_FIELD_RESP_NO,
     RESP_FIELD_SIGNATURE,
+    RESP_FIELD_SIGNED_PDF,
     RESP_FIELD_SIGNER,
     RESP_FIELD_TEMPLATE_VERSION,
     RESP_FIELD_UPDATED_AT,
@@ -59,6 +60,7 @@ RESP_FIELDS: tuple[FieldSpec, ...] = (
     _text(RESP_FIELD_TEMPLATE_VERSION),
     FieldSpec(RESP_FIELD_ATTACHMENT, 17),
     FieldSpec(RESP_FIELD_SIGNATURE, 17, ui_type="Signature"),
+    FieldSpec(RESP_FIELD_SIGNED_PDF, 17),
     FieldSpec(
         RESP_FIELD_UPDATED_AT, 1002, field_property={"date_formatter": "yyyy-MM-dd HH:mm"}
     ),

@@ -323,7 +323,7 @@ class Dispatcher:
             if not settings.resp_enabled:
                 return
             frozen, failed = await resp_freeze.freeze_pending_resp_signatures(
-                db, at=self._clock()
+                db, at=self._clock(), settings=settings, client=self._resp
             )
             await db.commit()
         stats.resp_frozen += frozen

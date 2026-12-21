@@ -84,6 +84,7 @@ EXPECTED_FIELD_SHAPE = [
     ("模板版本", 1, None, None),
     ("责任书文件", 17, None, None),
     ("签字", 17, "Signature", None),
+    ("签署责任书", 17, None, None),
     ("最后更新时间", 1002, "ModifiedTime", {"date_formatter": "yyyy-MM-dd HH:mm"}),
     ("修改人", 1004, "ModifiedUser", None),
 ]
@@ -101,7 +102,7 @@ async def test_creates_base_and_table_then_writes_ids_back(db_session: AsyncSess
     assert result.created_table is True
     assert result.created_fields == [
         "应签人", "姓名", "部门", "年度", "模板版本",
-        "责任书文件", "签字", "最后更新时间", "修改人",
+        "责任书文件", "签字", "签署责任书", "最后更新时间", "修改人",
     ]  # 主字段「责任书编号」随表建
     assert fake.bases[result.app_token]["name"] == RESP_BASE_NAME
     assert fake.tables[result.table_id]["name"] == RESP_TABLE_NAME

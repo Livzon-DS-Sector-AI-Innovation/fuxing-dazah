@@ -13,6 +13,7 @@ import hashlib
 import logging
 from datetime import datetime
 from io import BytesIO
+from typing import Any
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,7 @@ from app.modules.safety.models import (
 )
 from app.modules.safety.service import signature_chain
 from app.modules.safety.service.archive_export import find_font
+from app.modules.safety.service.config import SafetySettings
 
 logger = logging.getLogger(__name__)
 
@@ -143,11 +145,15 @@ async def freeze_resp_signature(
     signature: RespSignature,
     *,
     at: datetime,
+    settings: SafetySettings | None = None,
+    client: Any = None,
 ) -> bool:
     """固化一条已取证的签署记录。成功 True；失败 False（错误落 freeze_error）。
 
     幂等：已固化的记录直接返回 False 不重复冻结。失败不抛——调用方
-    （重试轮）靠 freeze_error 判断要不要再试。
+    （重试轮）靠 freeze_error 判断要不要再试。settings＋client 齐备时，
+    固化完成后把签字版 PDF 上传到行内「签署责任书」列（此时取证早已完成、
+    修改人证据已上链，行内修改人此后显示为机器人不影响取证有效性）。
     """
     if signature.status == RESP_STATUS_FROZEN or signature.frozen_sha256:
         return False
@@ -211,6 +217,8 @@ async def freeze_resp_signature(
         signature.freeze_error = None
         task.frozen_count = (task.frozen_count or 0) + 1
         await db.flush()
+        if settings is not None and client is not None:
+            await _upload_signed_pdf(client, settings, signature, signed)
         return True
     except Exception as exc:  # noqa: BLE001 — 固化失败留错误，重试轮再试
         logger.warning("safety 责任书固化失败（%s）：%s", signature.resp_no, exc)
@@ -249,11 +257,36 @@ async def _render_evidence(
     )
 
 
+async def _upload_signed_pdf(client: Any, settings: SafetySettings, signature: RespSignature, pdf: bytes) -> None:
+    """把签字版 PDF 传进行内「签署责任书」列（最佳 effort：失败仅告警不回滚固化）。"""
+    try:
+        from app.modules.safety.constants import RESP_FIELD_SIGNED_PDF as FIELD
+
+        token = await client.upload_media(
+            settings.resp_base_app_token,
+            file_name=f"{signature.resp_no}.pdf",
+            data=pdf,
+        )
+        await client.update_record_fields(
+            settings.resp_base_app_token,
+            settings.resp_table_id,
+            signature.bitable_record_id or "",
+            {FIELD: [{"file_token": token}]},
+            action="上传签字版责任书",
+        )
+    except Exception as exc:  # noqa: BLE001 — 行内附件缺失不影响固化与台账下载
+        logger.warning(
+            "safety 责任书签字版 PDF 上传行内失败（%s）：%s", signature.resp_no, exc
+        )
+
+
 async def freeze_pending_resp_signatures(
     db: AsyncSession,
     *,
     at: datetime,
     limit: int = 50,
+    settings: SafetySettings | None = None,
+    client: Any = None,
 ) -> tuple[int, int]:
     """把「已取证」的记录批量固化，返回（成功数, 失败数）。供调度轮调用。"""
     records = list(
@@ -271,7 +304,7 @@ async def freeze_pending_resp_signatures(
     )
     ok = failed = 0
     for record in records:
-        if await freeze_resp_signature(db, record, at=at):
+        if await freeze_resp_signature(db, record, at=at, settings=settings, client=client):
             ok += 1
         else:
             failed += 1
