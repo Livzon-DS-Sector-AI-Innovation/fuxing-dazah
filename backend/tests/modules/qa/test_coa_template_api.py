@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 import pytest
 from httpx import AsyncClient, Response
 
+from app.core import time as app_time
 from app.modules.qa import file_service
 from app.modules.qa.service.coa.template_address import TemplateDoc, flat_text
 from app.modules.qa.service.coa.template_bind import annotate as template_annotate
@@ -442,33 +443,38 @@ class TestRender:
             blocked = await ac.post(f"/api/v1/qa/coa/reports/{report['id']}/render")
             assert blocked.status_code == 422 and "没有登记值" in blocked.json()["message"]
 
-    async def test_report_without_serial_cannot_render_until_filled(
+    async def test_report_without_serial_is_blocked_until_one_is_generated(
         self, memory_storage: dict[str, bytes], stub_annotation: list[str]
     ) -> None:
-        """流水号登记时选填，但模板标注默认把它当必填：没填就出不了 COA，补上后能出。"""
+        """流水号登记时可以不填，但出具前要先生成：没有号的记录预检被拦、直接出具也不发号；
+        生成后写回报告，再出具才出文件，文件上印的就是这个号。"""
         async with _client(MANAGE | ISSUE) as (ac, _):
             standard = await _bound_standard(ac)
             report = await _report(ac, standard, serial_no=None)
-            assert report["serial_no"] is None
-            render = f"/api/v1/qa/coa/reports/{report['id']}/render"
-            check = _check(await ac.post(render, params={"dry_run": "true"}))
-            assert check["ok"] is False
-            assert {(b["field"], b["label"]) for b in check["blocking"]} == {
-                ("batch:serial_no", "流水号")
-            }
-            blocked = await ac.post(render)
-            assert blocked.status_code == 422 and "没有登记值" in blocked.json()["message"]
+            base = f"/api/v1/qa/coa/reports/{report['id']}"
+            expected = f"{app_time.today():%y%m%d}01"  # 这个品种今天还没用过号
 
-            # 补上流水号后能出
-            resp = await ac.patch(
-                f"/api/v1/qa/coa/reports/{report['id']}", json={"serial_no": "26081215"}
-            )
-            assert resp.status_code == 200, resp.text
-            assert _check(await ac.post(render, params={"dry_run": "true"}))["ok"] is True
-            resp = await ac.post(render)
+            check = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
+            assert check["ok"] is False
+            assert check["serial_no"] is None
+            assert [(b["kind"], b["field"]) for b in check["blocking"]] == [
+                ("missing", "batch:serial_no")
+            ]
+            # 出具本身不发号：直接出具被拦，报告上仍然是空的
+            blocked = await ac.post(f"{base}/render")
+            assert blocked.status_code == 422 and "没有登记值" in blocked.json()["message"]
+            assert _check(await ac.get(base))["serial_no"] is None
+
+            generated = _check(await ac.post(f"{base}/serial"))
+            assert generated == {"serial_no": expected}
+            assert _check(await ac.get(base))["serial_no"] == expected
+
+            check = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
+            assert (check["ok"], check["serial_no"]) == (True, expected)
+            resp = await ac.post(f"{base}/render")
             assert resp.status_code == 200, resp.text[:200]
             assert TemplateDoc(resp.content).by_id["P1"].text == (
-                "CERTIFICATE OF ANALYSIS   26081215"
+                f"CERTIFICATE OF ANALYSIS   {expected}"
             )
 
     async def test_render_downloads_the_filled_docx(

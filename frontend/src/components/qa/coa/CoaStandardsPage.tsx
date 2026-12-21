@@ -756,7 +756,7 @@ export function CoaStandardsPage() {
                         !currentStandard.version && (
                           <span className={styles.metaEmpty}>客户 / 药典 / 版本 未填写</span>
                         )}
-                      <MetaItem label="已出具 COA">{currentStandard.report_count ?? 0} 份</MetaItem>
+                      <MetaItem label="已登记 COA">{currentStandard.report_count ?? 0} 份</MetaItem>
                     </dl>
                   </div>
                   {(canIssue || canManage) && (

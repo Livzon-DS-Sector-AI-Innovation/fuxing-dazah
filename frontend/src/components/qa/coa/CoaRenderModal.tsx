@@ -1,15 +1,24 @@
 'use client'
 
+import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
-import { Alert, App, Button, Modal, Spin } from 'antd'
+import { Alert, App, Button, Modal, Spin, Tag } from 'antd'
 import { DownloadOutlined, LinkOutlined, PrinterOutlined } from '@ant-design/icons'
-import { checkCoaRender, coaPrintUrl, downloadCoaRender } from '@/lib/api/qa'
-import type { CoaReport } from '@/types/qa'
+import {
+  checkCoaRender,
+  coaPrintUrl,
+  downloadCoaRender,
+  generateCoaSerial,
+} from '@/lib/api/qa'
+import type { CoaRenderBlocking, CoaReport } from '@/types/qa'
 import { describeSlot } from './coaTemplateBindingModel'
+import styles from './CoaRenderModal.module.css'
 
 export interface CoaRenderModalProps {
   report: CoaReport
+  /** 重开：出过的记录先换一个系统流水号，再重新出具（原流水号的留档保留）。 */
+  reissue?: boolean
   /** 标准页靠产品码/模板码定位到这份标准（URL 参数），缺项处理完回去接着做 */
   productCode: string
   standardCode: string
@@ -23,17 +32,42 @@ const errorText = (error: unknown, fallback: string) =>
 
 const UNBOUND_NOUN = { unbound_items: '个项目', unbound_batch: '项批次信息' } as const
 
+type RenderMode = 'issue' | 'again' | 'reissue'
+
+/** 按钮和完成提示跟这次的动作走：首次出具 / 沿用当前流水号再出一份 / 重开换号。 */
+const ACTION_TEXT: Record<RenderMode, { verb: string; print: string; download: string }> = {
+  issue: { verb: '出具', print: '出具并打印', download: '出具并下载' },
+  again: { verb: '生成', print: '快速打印', download: '下载 COA' },
+  reissue: { verb: '重开', print: '重开并打印', download: '重开并下载' },
+}
+
 export function CoaRenderModal({
   report,
+  reissue = false,
   productCode,
   standardCode,
   onClose,
   onEdit,
 }: CoaRenderModalProps) {
+  // 没出具过的记录这次就是「出具」；出过的再点生成是沿用当前流水号再出一份
+  const mode: RenderMode = reissue ? 'reissue' : (report.issued_count ?? 0) > 0 ? 'again' : 'issue'
+  const action = ACTION_TEXT[mode]
   const { message } = App.useApp()
   const router = useRouter()
   const queryClient = useQueryClient()
+  // 这次弹窗里刚生成出来的流水号：有了它才放出出具按钮
+  const [generated, setGenerated] = useState<string | null>(null)
   const preflight = useMutation({ mutationFn: () => checkCoaRender(report.id) })
+  const generate = useMutation({
+    mutationFn: () => generateCoaSerial(report.id, reissue),
+    onSuccess: ({ serial_no }) => {
+      setGenerated(serial_no)
+      // 号已经写回记录：台账那一行的流水号要跟着变；再预检一遍，出文件的按钮才出来
+      void queryClient.invalidateQueries({ queryKey: ['qa', 'coa'] })
+      message.success(`已${reissue ? '换新' : '生成'}流水号 ${serial_no}`)
+      preflight.mutate()
+    },
+  })
   const download = useMutation({
     mutationFn: async () => ({
       blob: await downloadCoaRender(report.id),
@@ -50,9 +84,9 @@ export function CoaRenderModal({
       anchor.remove()
       // 过早回收会让个别浏览器拿不到文件
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      // 出文件即留档：验证弹窗里的生成记录要能看到这一次
-      void queryClient.invalidateQueries({ queryKey: ['qa', 'coa', 'renders'] })
-      message.success(`已生成并留档 ${filename}`)
+      // 出文件即留档：验证弹窗里的生成记录、记录上的出具次数都要跟着变
+      void queryClient.invalidateQueries({ queryKey: ['qa', 'coa'] })
+      message.success(`已${action.verb}并留档 ${filename}`)
       onClose()
     },
   })
@@ -65,10 +99,21 @@ export function CoaRenderModal({
       return
     }
     opened.opener = null
+    // 重开一次只换一个号：打印版在新标签页里出，这边跟着关掉，免得同一弹窗再点一次又换一个号
+    if (reissue) onClose()
   }
 
   const check = preflight.data
-  const missing = check?.blocking.filter((b) => b.kind === 'missing') ?? []
+  const busy = generate.isPending || download.isPending
+  // 流水号是出具前明确的一步：记录上没有号（重开则是还没换新号）时，先让人点「生成流水号」
+  const serial = generated ?? check?.serial_no ?? null
+  const needsSerial = check != null && (reissue ? generated == null : serial == null)
+  // 流水号缺失由「生成流水号」按钮解决，不再混在「缺登记值」的清单里
+  const missing =
+    check?.blocking.filter(
+      (b): b is Extract<CoaRenderBlocking, { kind: 'missing' }> =>
+        b.kind === 'missing' && !(b.field === 'batch:serial_no' && needsSerial)
+    ) ?? []
   const stale = check?.blocking.filter((b) => b.kind === 'stale') ?? []
   const missingItems = missing.filter((b) => b.item).map((b) => b.label)
   const missingBatch = missing.filter((b) => !b.item).map((b) => b.label)
@@ -82,22 +127,22 @@ export function CoaRenderModal({
 
   return (
     <Modal
-      title={`生成 COA — 批号 ${report.batch_no}`}
+      title={`${reissue ? '重开' : '生成'} COA — 批号 ${report.batch_no}`}
       open
       onCancel={onClose}
       width={620}
-      mask={{ closable: !download.isPending }}
-      keyboard={!download.isPending}
+      mask={{ closable: !busy }}
+      keyboard={!busy}
       afterOpenChange={(open) => {
         if (open && !preflight.data && !preflight.isPending) preflight.mutate()
       }}
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Button onClick={onClose} disabled={download.isPending}>
+          <Button onClick={onClose} disabled={busy}>
             关闭
           </Button>
           {missing.length > 0 && (
-            <Button onClick={onEdit} disabled={download.isPending}>
+            <Button onClick={onEdit} disabled={busy}>
               去补录
             </Button>
           )}
@@ -106,20 +151,31 @@ export function CoaRenderModal({
               去核对模板标注
             </Button>
           )}
-          {check?.ok && (
-            <>
-              <Button icon={<PrinterOutlined />} onClick={openPrint} disabled={download.isPending}>
-                快速打印
-              </Button>
-              <Button
-                type="primary"
-                icon={<DownloadOutlined />}
-                loading={download.isPending}
-                onClick={() => download.mutate()}
-              >
-                下载 COA
-              </Button>
-            </>
+          {needsSerial ? (
+            <Button
+              type="primary"
+              loading={generate.isPending}
+              disabled={preflight.isPending}
+              onClick={() => generate.mutate()}
+            >
+              {reissue ? '生成新流水号' : '生成流水号'}
+            </Button>
+          ) : (
+            check?.ok && (
+              <>
+                <Button icon={<PrinterOutlined />} onClick={openPrint} disabled={download.isPending}>
+                  {action.print}
+                </Button>
+                <Button
+                  type="primary"
+                  icon={<DownloadOutlined />}
+                  loading={download.isPending}
+                  onClick={() => download.mutate()}
+                >
+                  {action.download}
+                </Button>
+              </>
+            )
           )}
         </div>
       }
@@ -145,8 +201,102 @@ export function CoaRenderModal({
         />
       )}
 
-      {check && !check.ok && (
+      {check && (
         <div style={{ display: 'grid', gap: 12 }}>
+          {/* 即将印到 COA 上的流水号：出文件之前先让人看清是哪个号；没有号就先生成 */}
+          <div className={styles.serialStrip}>
+            <span className={styles.serialLabel}>流水号</span>
+            {serial ? (
+              <span className={styles.serialValue}>{serial}</span>
+            ) : (
+              <span className={styles.serialEmpty}>还没有流水号</span>
+            )}
+            {generated !== null && generated === serial ? (
+              <Tag color="success">系统分配</Tag>
+            ) : mode === 'again' ? (
+              <Tag>沿用</Tag>
+            ) : null}
+          </div>
+          {needsSerial && !reissue && (
+            <p className={styles.serialNote}>
+              出具前先生成流水号：系统按「当天日期 + 本品种当日序号」编号，生成后写回这条记录。
+            </p>
+          )}
+          {reissue && report.serial_no && (
+            <p className={styles.serialNote}>
+              重开会换新流水号。原流水号 {report.serial_no} 的文件仍可在「历史」里下载。
+            </p>
+          )}
+          {generate.isError && (
+            <Alert
+              type="error"
+              showIcon
+              title="流水号没有生成"
+              description={errorText(generate.error, '请稍后重试')}
+            />
+          )}
+          {check.ok && download.isError && (
+            <Alert
+              type="error"
+              showIcon
+              title="生成失败"
+              description={errorText(download.error, '请稍后重试')}
+            />
+          )}
+          {check.ok && (
+            <>
+              {/* 下载前先讲清楚：按哪份模板、写进去多少内容、出什么文件 */}
+              <dl
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'auto minmax(0, 1fr)',
+                  gap: '6px 16px',
+                  margin: 0,
+                  fontSize: 13,
+                  lineHeight: 1.6,
+                }}
+              >
+                <dt style={{ color: 'var(--color-steel)' }}>模板</dt>
+                <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>
+                  {check.template || '（未记录文件名）'}
+                </dd>
+                <dt style={{ color: 'var(--color-steel)' }}>写入</dt>
+                <dd style={{ margin: 0 }}>
+                  {check.written
+                    ? `${check.written.positions} 个位置（批次信息 ${check.written.batch} 项 · 检测结果 ${check.written.items} 项）`
+                    : '按已确认的模板标注'}
+                </dd>
+                <dt style={{ color: 'var(--color-steel)' }}>文件</dt>
+                <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{check.filename}</dd>
+                <dt style={{ color: 'var(--color-steel)' }}>打印</dt>
+                <dd style={{ margin: 0 }}>
+                  在新标签页打开 PDF，用阅读器里的打印按钮打印；首次打开约需数秒
+                </dd>
+              </dl>
+              {noEnglish.length > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title="有判定词没有英文对照，COA 上只会出现中文"
+                  description={`${[...new Set(noEnglish.map((w) => w.text))].join('、')}。可在模板标注的「判定词英文对照」里补上后重新生成。`}
+                />
+              )}
+              {unbound.map((warning) => (
+                <Alert
+                  key={warning.kind}
+                  type="warning"
+                  showIcon
+                  title={`有 ${warning.count} ${UNBOUND_NOUN[warning.kind]}有登记值，但模板里没有标注位置`}
+                  description={`不会出现在 COA 上：${warning.labels.join('、')}${warning.count > warning.labels.length ? ' 等' : ''}。`}
+                />
+              ))}
+            </>
+          )}
+        </div>
+      )}
+
+      {check && !check.ok && (missing.length > 0 || stale.length > 0) && (
+        <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
           {missing.length > 0 && (
             <Alert
               type="error"
@@ -178,65 +328,6 @@ export function CoaRenderModal({
               }
             />
           )}
-        </div>
-      )}
-
-      {check?.ok && download.isError && (
-        <Alert
-          type="error"
-          showIcon
-          title="生成失败"
-          description={errorText(download.error, '请稍后重试')}
-        />
-      )}
-
-      {check?.ok && (
-        <div style={{ display: 'grid', gap: 12 }}>
-          {/* 下载前先讲清楚：按哪份模板、写进去多少内容、出什么文件 */}
-          <dl
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'auto minmax(0, 1fr)',
-              gap: '6px 16px',
-              margin: 0,
-              fontSize: 13,
-              lineHeight: 1.6,
-            }}
-          >
-            <dt style={{ color: 'var(--color-steel)' }}>模板</dt>
-            <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>
-              {check.template || '（未记录文件名）'}
-            </dd>
-            <dt style={{ color: 'var(--color-steel)' }}>写入</dt>
-            <dd style={{ margin: 0 }}>
-              {check.written
-                ? `${check.written.positions} 个位置（批次信息 ${check.written.batch} 项 · 检测结果 ${check.written.items} 项）`
-                : '按已确认的模板标注'}
-            </dd>
-            <dt style={{ color: 'var(--color-steel)' }}>文件</dt>
-            <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{check.filename}</dd>
-            <dt style={{ color: 'var(--color-steel)' }}>打印</dt>
-            <dd style={{ margin: 0 }}>
-              在新标签页打开 PDF，用阅读器里的打印按钮打印；首次打开约需数秒
-            </dd>
-          </dl>
-          {noEnglish.length > 0 && (
-            <Alert
-              type="warning"
-              showIcon
-              title="有判定词没有英文对照，COA 上只会出现中文"
-              description={`${[...new Set(noEnglish.map((w) => w.text))].join('、')}。可在模板标注的「判定词英文对照」里补上后重新生成。`}
-            />
-          )}
-          {unbound.map((warning) => (
-            <Alert
-              key={warning.kind}
-              type="warning"
-              showIcon
-              title={`有 ${warning.count} ${UNBOUND_NOUN[warning.kind]}有登记值，但模板里没有标注位置`}
-              description={`不会出现在 COA 上：${warning.labels.join('、')}${warning.count > warning.labels.length ? ' 等' : ''}。`}
-            />
-          ))}
         </div>
       )}
     </Modal>

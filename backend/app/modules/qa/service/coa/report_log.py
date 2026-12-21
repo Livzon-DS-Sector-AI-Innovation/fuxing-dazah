@@ -14,8 +14,9 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.qa.models import CoaReport
-from app.platform.audit.service import record_audit_log
+from app.platform.audit.service import list_audit_logs, record_audit_log
 from app.platform.identity.models import User
+from app.platform.identity.public_api import get_user_names
 
 COA_LOG_RESOURCE = "qa.coa_report"
 
@@ -24,11 +25,18 @@ COA_LOG_ACTION_CREATED = "report_created"
 COA_LOG_ACTION_UPDATED = "report_updated"
 COA_LOG_ACTION_VOIDED = "report_voided"
 COA_LOG_ACTION_RENDERED = "report_rendered"
-COA_LOG_ACTIONS = (
+
+# 操作日志页只列这三个：编辑的逐格记录在出具登记页的记录「历史」里看，不再重复列
+COA_LOG_ACTIONS_OPERATION_LOG = (
+    COA_LOG_ACTION_CREATED,
+    COA_LOG_ACTION_VOIDED,
+    COA_LOG_ACTION_RENDERED,
+)
+# 记录「历史」里的修改记录：出具与重开看生成留档，不在这里重复
+COA_LOG_ACTIONS_RECORD_HISTORY = (
     COA_LOG_ACTION_CREATED,
     COA_LOG_ACTION_UPDATED,
     COA_LOG_ACTION_VOIDED,
-    COA_LOG_ACTION_RENDERED,
 )
 
 # 一格快照：{值, 备注}；None 表示这一格是空的。
@@ -166,3 +174,34 @@ async def record_report_log(
             **extra,
         },
     )
+
+
+async def list_report_changes(
+    db: AsyncSession, report_id: uuid.UUID
+) -> list[dict[str, Any]]:
+    """一份登记的登记/编辑/作废记录（新的在前），给出具登记页的记录「历史」用。
+
+    不走操作日志的来源注册表：编辑记录已从操作日志页收掉，这里要连编辑一起给。
+    shortcut: 一份登记最多回 200 条修改记录，超了再分页。
+    """
+    logs, _total = await list_audit_logs(
+        db,
+        resource_types=[COA_LOG_RESOURCE],
+        actions=list(COA_LOG_ACTIONS_RECORD_HISTORY),
+        resource_id=report_id,
+        page_size=200,
+    )
+    names = await get_user_names(db, [log.user_id for log in logs])
+    return [
+        {
+            "id": log.id,
+            "created_at": log.created_at,
+            "actor_id": log.user_id,
+            "actor_name": names.get(log.user_id) if log.user_id else None,
+            "action": log.action,
+            "old_value": log.old_value,
+            "new_value": log.new_value,
+            "extra": log.extra or {},
+        }
+        for log in logs
+    ]

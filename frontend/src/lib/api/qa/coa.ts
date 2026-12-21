@@ -8,6 +8,7 @@ import type {
   CoaRenderRecord,
   CoaReport,
   CoaReportImportPreview,
+  CoaReportLog,
   CoaScanVerifyResult,
   CoaReportSearchResult,
   CoaRenderCheck,
@@ -147,12 +148,21 @@ export async function saveCoaTemplateBinding(
   return apiPut<CoaTemplateState>(`${COA_BASE}/standards/${standardId}/template/binding`, payload)
 }
 
-/** 生成 COA 的预检：缺项、旧值泄漏（拦截）与警告（缺英文、未标注到模板的项目）。 */
+/** 生成流水号：系统按「当天日期 + 该品种当日序号」编号并写回记录，是出具前独立的一步。
+ *  reissue 是重开：已有流水号也换新号。没有号时原样返回记录上现有的（不重开）。 */
+export async function generateCoaSerial(reportId: string, reissue = false): Promise<{ serial_no: string }> {
+  return apiPost<{ serial_no: string }>(
+    `${COA_BASE}/reports/${reportId}/serial${qs({ reissue: reissue || undefined })}`
+  )
+}
+
+/** 生成 COA 的预检：缺项、旧值泄漏（拦截）与警告（缺英文、未标注到模板的项目）。
+ *  没有流水号的记录在这里就会被拦（serial_no 为空）：先调 generateCoaSerial。 */
 export async function checkCoaRender(reportId: string): Promise<CoaRenderCheck> {
   return apiPost<CoaRenderCheck>(`${COA_BASE}/reports/${reportId}/render?dry_run=true`)
 }
 
-/** 生成并取回 COA docx；预检没过时抛 422（error.detail 是预检清单）。 */
+/** 生成并取回 COA docx；预检没过时抛 422（error.detail 是预检清单）。用的是记录上现有的流水号。 */
 export async function downloadCoaRender(reportId: string): Promise<Blob> {
   const res = await fetch(`${COA_BASE}/reports/${reportId}/render`, {
     method: 'POST',
@@ -167,6 +177,11 @@ export function coaPrintUrl(reportId: string): string {
   return `${COA_BASE}/reports/${reportId}/print`
 }
 
+/** 一份登记的修改记录（登记/编辑/作废，新的在前）：出具登记页记录「历史」用；出具与重开看生成留档。 */
+export async function fetchCoaReportLogs(reportId: string): Promise<CoaReportLog[]> {
+  return apiGet<CoaReportLog[]>(`${COA_BASE}/reports/${reportId}/logs`)
+}
+
 // ─────────────────────── 生成留档与验证 ───────────────────────
 
 /** 生成留档列表（新的在前）。 */
@@ -177,7 +192,9 @@ export async function fetchCoaRenders(params: {
   page?: number
   page_size?: number
 } = {}): Promise<QaPage<CoaRenderRecord>> {
-  const result = await apiFetchPaginated<CoaRenderRecord>(`${COA_BASE}/renders?${qs(params)}`)
+  // qs() 的返回值自带开头的 ?，这里不能再拼一个（renders??report_id=… 会让第一个筛选参数被后端当成
+  // 「?report_id」而忽略，等于没筛）
+  const result = await apiFetchPaginated<CoaRenderRecord>(`${COA_BASE}/renders${qs(params)}`)
   return { items: result.items, total: result.total, page: result.page, page_size: result.page_size }
 }
 

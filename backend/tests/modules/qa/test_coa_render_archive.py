@@ -80,6 +80,13 @@ async def _logs(ac: AsyncClient, report_id: str) -> list[Any]:
     return list(resp.json()["data"])
 
 
+async def _changes(ac: AsyncClient, report_id: str) -> list[Any]:
+    """这份登记的修改记录：出具登记页记录「历史」读的接口。"""
+    resp = await ac.get(f"/api/v1/qa/coa/reports/{report_id}/logs")
+    assert resp.status_code == 200, resp.text[:200]
+    return list(resp.json()["data"])
+
+
 async def _detail(ac: AsyncClient, report_id: str) -> dict[str, Any]:
     return _check(await ac.get(f"/api/v1/qa/coa/reports/{report_id}"))
 
@@ -511,9 +518,10 @@ class TestVerify:
 
 
 class TestOperationLog:
-    async def test_register_edit_render_void_are_logged(
+    async def test_edits_live_on_the_record_and_the_rest_on_operation_log(
         self, memory_storage: dict[str, bytes], stub_annotation: list[str]
     ) -> None:
+        """操作日志页只留登记/生成/作废；逐格的编辑记录挪到记录自己的「历史」里，两处都带操作人。"""
         async with _client(RENDER | AUDIT) as (ac, _):
             standard = await _bound_standard(ac)
             report = await _report(ac, standard)
@@ -538,9 +546,8 @@ class TestOperationLog:
             by_action: dict[str, list[dict[str, Any]]] = {}
             for log in logs:
                 by_action.setdefault(log["action"], []).append(log)
-            assert set(by_action) == {
+            assert set(by_action) == {  # 编辑记录不再进操作日志页
                 "report_created",
-                "report_updated",
                 "report_rendered",
                 "report_voided",
             }
@@ -553,14 +560,6 @@ class TestOperationLog:
             assert created["new_value"]["生产日期"] == {"值": "2026-07-30"}
             assert created["extra"]["source"] == "manual"
 
-            updated = by_action["report_updated"][0]
-            assert updated["old_value"]["水分"] == {"值": "1.5"}
-            assert updated["new_value"]["水分"] == {"值": "0.63", "备注": "复测"}
-            assert updated["old_value"]["包装规格"] == {"值": "6kg/Tin"}
-            assert updated["new_value"]["包装规格"] == {"值": "10kg/Tin"}
-            assert "杂质A-RRT约0.76" not in updated["new_value"]  # 没动的格不记
-            assert updated["extra"]["changed"] == 2
-
             # 同一事务里几条日志时间相同，按文件摘要认哪次生成是哪次
             rendered = {log["extra"]["file_sha256"]: log for log in by_action["report_rendered"]}
             assert set(rendered) == {_sha(first), _sha(second)}
@@ -569,6 +568,21 @@ class TestOperationLog:
 
             voided = by_action["report_voided"][0]
             assert voided["old_value"] == {"值数量": 3} and voided["new_value"] is None
+
+            changes = await _changes(ac, report["id"])
+            assert sorted(change["action"] for change in changes) == [
+                "report_created",
+                "report_updated",
+                "report_voided",
+            ]  # 出具与重开看留档，不在这里重复
+            assert all(change["actor_name"] for change in changes)
+            updated = next(change for change in changes if change["action"] == "report_updated")
+            assert updated["old_value"]["水分"] == {"值": "1.5"}
+            assert updated["new_value"]["水分"] == {"值": "0.63", "备注": "复测"}
+            assert updated["old_value"]["包装规格"] == {"值": "6kg/Tin"}
+            assert updated["new_value"]["包装规格"] == {"值": "10kg/Tin"}
+            assert "杂质A-RRT约0.76" not in updated["new_value"]  # 没动的格不记
+            assert updated["extra"]["changed"] == 2
 
     async def test_saving_without_changes_writes_no_log(
         self, memory_storage: dict[str, bytes], stub_annotation: list[str]

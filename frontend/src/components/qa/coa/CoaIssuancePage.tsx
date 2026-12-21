@@ -16,6 +16,7 @@ import {
   Tooltip,
   Upload,
 } from 'antd'
+import type { DefaultOptionType } from 'antd/es/select'
 import type { ColumnsType } from 'antd/es/table'
 import {
   CheckCircleFilled,
@@ -27,12 +28,14 @@ import {
   FileSearchOutlined,
   FileTextOutlined,
   FileWordOutlined,
+  HistoryOutlined,
   InboxOutlined,
   LeftOutlined,
   LinkOutlined,
   LoadingOutlined,
   PlusOutlined,
   RightOutlined,
+  ReloadOutlined,
   SafetyCertificateOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons'
@@ -93,17 +96,14 @@ import { CoaBatchLookupPanel } from './CoaBatchLookup'
 import { CoaCopyModal } from './CoaCopyModal'
 import { CoaEnterDatePicker } from './CoaEnterDatePicker'
 import { CoaRenderModal } from './CoaRenderModal'
+import { CoaReportHistory } from './CoaReportHistory'
 import { CoaVerifyModal } from './CoaVerifyModal'
 import { CoaScanVerifyModal } from './CoaScanVerifyModal'
 import { reportColumnKeyOf, stripBuiltinFields } from './CoaBatchFieldsEditor'
 import type { CoaReportColumn } from './CoaBatchFieldsEditor'
+import { firstStandardId, standardPickOptions } from './coaStandardPick'
 import limitStyles from './CoaLimitFlag.module.css'
 import styles from './CoaIssuancePage.module.css'
-
-/** 模板单选下拉的展示名。 */
-function standardLabel(s: CoaStandard) {
-  return `${s.code} ${s.name}${s.customer ? ` · ${s.customer}` : ''}`
-}
 
 /** 出具记录表里一格越界结果：哪份报告、哪个项目、怎么越的。 */
 interface CoaLimitCell {
@@ -468,10 +468,10 @@ function CoaReportFormModal({
                   onPressEnter={focusNextHeadInput}
                 />
               </Form.Item>
-              {/* 流水号选填：登记时往往还没分配，出 COA 时模板标注会拦 */}
+              {/* 流水号可以不填：出具前在出具弹窗里先生成并写回记录 */}
               <Form.Item name="serial_no" label="流水号">
                 <Input
-                  placeholder="还没分配可留空"
+                  placeholder="留空则出具前生成"
                   data-coa-head-input
                   onPressEnter={focusNextHeadInput}
                 />
@@ -877,7 +877,7 @@ function CoaImportFileReview({
               placeholder="选择客户标准"
               disabled={parsing}
               value={standard?.id}
-              options={standardOptions.map((s) => ({ value: s.id, label: standardLabel(s) }))}
+              options={standardPickOptions(standardOptions)}
               onChange={onStandardChange}
             />
           </Form.Item>
@@ -1613,8 +1613,10 @@ export function CoaIssuancePage() {
   const [importOpen, setImportOpen] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
   const [editing, setEditing] = useState<CoaReport | null>(null)
-  // 正在生成 COA 的报告（预检/下载弹窗按它挂载）
-  const [rendering, setRendering] = useState<CoaReport | null>(null)
+  // 正在生成 / 重开 COA 的报告（预检/下载弹窗按它挂载）；reissue=重开，换一个系统流水号
+  const [rendering, setRendering] = useState<{ report: CoaReport; reissue: boolean } | null>(
+    null,
+  )
   // 验证弹窗：一份 docx 是不是系统出的、生成后有没有被改
   const [verifyOpen, setVerifyOpen] = useState(false)
   // 校验报告弹窗：盖章签字后的 COA 扫描件对照客户标准核一遍（不落库）
@@ -1652,12 +1654,14 @@ export function CoaIssuancePage() {
     enabled: !!activeProduct,
   })
   const standards = standardsQuery.data ?? []
-  // 模板记忆选择：显式切换 > URL 模板码（仅在本产品的标准列表内解析）> 第一个
+  // 模板下拉的选项：累计登记最多的前几个置顶成「常用」（口径见 coaStandardPick）
+  const pickOptions = standardPickOptions(standards)
+  // 模板记忆选择：显式切换 > URL 模板码（仅在本产品的标准列表内解析）> 第一个（常用里登记最多的）
   const pickedStandard = standards.some((s) => s.id === pickedStandardId) ? pickedStandardId : null
   const urlStandardId = standardParam
     ? (standards.find((s) => s.code === standardParam)?.id ?? null)
     : null
-  const activeStandardId = pickedStandard ?? urlStandardId ?? standards[0]?.id ?? null
+  const activeStandardId = pickedStandard ?? urlStandardId ?? firstStandardId(pickOptions) ?? null
   const activeStandard = standards.find((s) => s.id === activeStandardId) ?? null
 
   // 单模板矩阵：列=该模板项目，行=该模板报告；standards[0] 带项目与生效批次字段集
@@ -1961,7 +1965,9 @@ export function CoaIssuancePage() {
                   <span className={styles.standardCount}>{standards.length} 个模板</span>
                 )}
               </div>
-              <Select
+              {/* 选项是「叶子 | 分组」的联合数组，不固定泛型的话 optionRender 里的 data 会被推成联合；
+                  分组标题不走 optionRender，data 上只有叶子的字段 */}
+              <Select<string, DefaultOptionType>
                 className={styles.standardSelect}
                 placeholder={
                   standardsQuery.isLoading
@@ -1972,21 +1978,20 @@ export function CoaIssuancePage() {
                 }
                 value={activeStandard?.id}
                 loading={standardsQuery.isLoading}
+                // 放得下两个组标题加 10 个常用，常用的一屏看全、不用滚
+                listHeight={384}
                 disabled={!standardsQuery.isLoading && standards.length === 0}
                 showSearch={{ optionFilterProp: 'label' }}
-                options={standards.map((s) => ({
-                  value: s.id,
-                  label: `${s.code} ${s.name}${s.customer ? ` · ${s.customer}` : ''}`,
-                  code: s.code,
-                  name: s.name,
-                  customer: s.customer,
-                }))}
+                options={pickOptions}
                 optionRender={(option) => (
                   <div className={styles.standardOption}>
                     <span className={styles.optionCode}>{option.data.code}</span>
                     <span className={styles.optionName}>{option.data.name}</span>
                     {option.data.customer && (
                       <span className={styles.optionCustomer}>{option.data.customer}</span>
+                    )}
+                    {option.data.reportCount > 0 && (
+                      <span className={styles.optionCount}>登记 {option.data.reportCount} 份</span>
                     )}
                   </div>
                 )}
@@ -2184,7 +2189,36 @@ export function CoaIssuancePage() {
                     dataIndex: 'serial_no',
                     fixed: 'start',
                     align: 'center' as const,
-                    render: (v: string | null) => v ?? <span className={styles.emptyCell}>—</span>,
+                    width: 104,
+                    // 登记时不必填：出具前生成。重开换过的旧号同样代表这份 COA，但不平铺
+                    // （号一多会把这一列撑宽）：只报个数，悬停看清单。列宽定死，不随号数变
+                    render: (_v: string | null, record: CoaReport) => {
+                      const serials = record.serial_nos ?? []
+                      if (serials.length === 0) {
+                        return <span className={styles.emptyCell}>出具前生成</span>
+                      }
+                      const earlier = serials.slice(0, -1)
+                      return (
+                        <span className={styles.serialCell}>
+                          <span>{serials[serials.length - 1]}</span>
+                          {earlier.length > 0 && (
+                            <Tooltip
+                              title={
+                                <div className={styles.serialList}>
+                                  {earlier.map((serial, index) => (
+                                    <div key={`${serial}-${index}`}>{serial}</div>
+                                  ))}
+                                </div>
+                              }
+                            >
+                              <span className={styles.serialOld}>
+                                此前 {earlier.length} 个
+                              </span>
+                            </Tooltip>
+                          )}
+                        </span>
+                      )
+                    },
                   },
                   ...batchColumns,
                   ...itemColumns,
@@ -2198,11 +2232,15 @@ export function CoaIssuancePage() {
                         <div className={styles.rowActions}>
                           <Tooltip
                             title={
-                              templateBound
-                                ? '按模板标注生成 COA docx'
-                                : templateStale
+                              !templateBound
+                                ? templateStale
                                   ? '标注确认后字段配置变了，重新核对并保存标注后才能生成'
                                   : '这份标准还没标注模板，暂时不能生成'
+                                : (record.issued_count ?? 0) > 0
+                                  ? '生成 COA docx，沿用当前流水号'
+                                  : record.serial_no
+                                    ? '出具 COA，用记录上的流水号'
+                                    : '出具 COA：先生成流水号，再出具'
                             }
                           >
                             <Button
@@ -2211,9 +2249,22 @@ export function CoaIssuancePage() {
                               icon={<FileWordOutlined />}
                               disabled={!templateBound}
                               aria-label={`生成批号 ${record.batch_no} 的 COA`}
-                              onClick={() => setRendering(record)}
+                              onClick={() => setRendering({ report: record, reissue: false })}
                             />
                           </Tooltip>
+                          {/* 出具过的记录才有「重开」：先换一个系统流水号，再重新出具；原流水号的留档保留 */}
+                          {(record.issued_count ?? 0) > 0 && (
+                            <Tooltip title="重开：先生成新流水号，再重新出具">
+                              <Button
+                                type="text"
+                                size="small"
+                                icon={<ReloadOutlined />}
+                                disabled={!templateBound}
+                                aria-label={`重开批号 ${record.batch_no} 的 COA`}
+                                onClick={() => setRendering({ report: record, reissue: true })}
+                              />
+                            </Tooltip>
+                          )}
                           <Tooltip title="编辑">
                             <Button
                               type="text"
@@ -2235,6 +2286,20 @@ export function CoaIssuancePage() {
                               />
                             </Tooltip>
                           )}
+                          {/* 这份登记的经历：出具与重开（各用了哪个流水号）、谁在什么时候登记/编辑/作废 */}
+                          <Popover
+                            trigger="click"
+                            placement="leftTop"
+                            title={`批号 ${record.batch_no} 的出具与修改历史`}
+                            content={<CoaReportHistory report={record} />}
+                          >
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<HistoryOutlined />}
+                              aria-label={`查看批号 ${record.batch_no} 的出具与修改历史`}
+                            />
+                          </Popover>
                           <Tooltip title="作废">
                             <Button
                               type="text"
@@ -2259,14 +2324,21 @@ export function CoaIssuancePage() {
         <>
           {rendering && (
             <CoaRenderModal
-              key={rendering.id}
-              report={rendering}
+              key={rendering.report.id}
+              report={rendering.report}
+              reissue={rendering.reissue}
               productCode={activeProduct.code}
               standardCode={activeStandard.code}
-              onClose={() => setRendering(null)}
-              onEdit={() => {
+              // 出具会把流水号回填到记录，关弹窗时刷一遍台账
+              // （快速打印在新标签页里出文件，这边收不到它完成的信号）
+              onClose={() => {
                 setRendering(null)
-                setEditing(rendering)
+                invalidate()
+              }}
+              onEdit={() => {
+                const report = rendering.report
+                setRendering(null)
+                setEditing(report)
               }}
             />
           )}

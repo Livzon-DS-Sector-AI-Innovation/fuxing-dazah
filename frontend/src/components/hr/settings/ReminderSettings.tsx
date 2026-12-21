@@ -3,7 +3,7 @@
 // 系统配置 →「转正与合同到期提醒」：两类定时提醒的接收人、开关、提前天数。
 // 配置存后端 system_settings KV（hr_reminder.contract_expiry.* 与旧键
 // probation_reminder.open_ids），定时任务每天运行前读取：
-// 转正提醒 09:00（提前 7 天固定）、劳动合同到期提醒 09:10（提前天数可配，缺省 50）。
+// 转正提醒 09:00（提前 7 天固定）、劳动合同到期提醒每周一、周五 09:10（提前天数可配，缺省 50）。
 // 接收人按「姓名」保存，发送时由后端解析成 open_id（同名多人不发送）——所以提供「发送测试」
 // 让配置的人能确认卡片确实送得到。
 
@@ -73,7 +73,7 @@ export default function ReminderSettings() {
         'hr_reminder.contract_expiry.days_ahead': String(values.contract_days_ahead ?? DEFAULT_CONTRACT_DAYS_AHEAD),
         'hr_reminder.contract_expiry.open_ids': (values.contract_receivers || []).join(','),
       })
-      message.success('提醒配置已保存（次日定时任务生效）')
+      message.success('提醒配置已保存（下次定时任务生效）')
     } catch (e: unknown) {
       message.error(e instanceof Error ? e.message : '保存失败')
     } finally {
@@ -84,7 +84,7 @@ export default function ReminderSettings() {
   return (
     <SettingsSection
       title="转正与合同到期提醒"
-      description="每天飞书卡片提醒接收人：哪些员工即将转正、哪些合同即将到期；留空不推送，保存前可先「发送测试」。"
+      description="飞书卡片定时提醒接收人：哪些员工即将转正、哪些合同即将到期；留空不推送，保存前可先「发送测试」。"
     >
       {!initial ? (
         <div className={`${styles.panel} ${styles.emptyHint}`}>
@@ -108,7 +108,7 @@ export default function ReminderSettings() {
 
           <RulePanel
             title="劳动合同到期提醒"
-            meta={`每天 09:10 · 合同到期前 ${contractDaysAhead} 天起提醒`}
+            meta={`每周一、周五 09:10 · 合同到期前 ${contractDaysAhead} 天起提醒`}
             extra={(
               <Form.Item name="contract_enabled" valuePropName="checked" noStyle>
                 <Switch checkedChildren="启用" unCheckedChildren="停用" aria-label="启用劳动合同到期提醒" />

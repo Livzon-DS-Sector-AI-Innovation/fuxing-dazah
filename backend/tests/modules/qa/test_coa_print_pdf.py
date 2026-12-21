@@ -25,6 +25,7 @@ from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from httpx import AsyncClient
 
+from app.core import time as app_time
 from app.core.exceptions import AppException
 from app.modules.qa.service.coa import template_pdf
 from app.modules.qa.service.coa.template_pdf import docx_to_pdf, find_soffice
@@ -157,6 +158,40 @@ async def test_print_after_download_reuses_the_archive(
         )
         assert len(await _records(ac, report["id"])) == 1
         assert len(await _render_logs(ac, report["id"])) == 2
+
+
+async def test_print_uses_the_serial_on_the_record_and_never_mints_one(
+    print_cache: Path,
+    fake_soffice: list[bytes],
+    memory_storage: dict[str, bytes],
+    stub_annotation: list[str],
+) -> None:
+    """快速打印和下载是同一套规则：没有流水号时被拦、不替人发号；生成后用那个号，
+    重开是先换号再打印，出来的就是新号。"""
+    async with _client(PRINT_PERMS) as (ac, _):
+        standard = await _bound_standard(ac)
+        report = await _report(ac, standard, serial_no=None)
+        url = PRINT.format(report["id"])
+        base = f"/api/v1/qa/coa/reports/{report['id']}"
+        first = f"{app_time.today():%y%m%d}01"
+
+        blocked = await ac.get(url)
+        assert blocked.status_code == 422 and "没有登记值" in blocked.text
+        assert (await ac.get(base)).json()["data"]["serial_no"] is None
+
+        assert (await ac.post(f"{base}/serial")).status_code == 200
+        printed = await ac.get(url)
+        assert printed.status_code == 200, printed.text[:200]
+        assert (await ac.get(base)).json()["data"]["serial_no"] == first
+
+        assert (await ac.post(f"{base}/serial", params={"reissue": "true"})).status_code == 200
+        reopened = await ac.get(url)
+        assert reopened.status_code == 200, reopened.text[:200]
+        assert (await ac.get(base)).json()["data"]["serial_no"] == f"{app_time.today():%y%m%d}02"
+        assert sorted(row["serial_no"] for row in await _records(ac, report["id"])) == [
+            first,
+            f"{app_time.today():%y%m%d}02",
+        ]
 
 
 async def test_print_blocked_without_values_gives_readable_page(

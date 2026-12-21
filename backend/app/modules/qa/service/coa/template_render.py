@@ -7,6 +7,7 @@
 - 标注确认后字段配置变了（标注引用的字段被移除、新增字段还没标注位置、
   类型/单位变了）→ 报错，重新核对并保存标注之后才能生成
 - 必填字段没有登记值 → 拦截并列出缺项：不许带着模板旧值或空白出报告
+  （流水号也算必填：出具页先点「生成流水号」写回记录，再出具，见 generate_report_serial）
 
 生成后的扫描：
 - 原模板里的旧批号/旧流水号/旧日期还出现在输出里 → 有位置漏标了，拦截
@@ -21,23 +22,29 @@ import hashlib
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import file_storage
+from app.core import time as app_time
 from app.core.exceptions import AppException
 from app.modules.qa.models import CoaReport, CoaStandard
 from app.modules.qa.repository import coa as repo
 from app.modules.qa.service.coa.common import (
+    _actor_id,
     compose_batch_info,
     get_report_or_404,
     get_standard_or_404,
     resolve_standard_fields,
 )
-from app.modules.qa.service.coa.render_archive import archive_render
+from app.modules.qa.service.coa.render_archive import _serial_no, archive_render
+from app.modules.qa.service.coa.report_log import (
+    COA_LOG_ACTION_UPDATED,
+    record_report_log,
+)
 from app.modules.qa.service.coa.template_address import (
     TemplateDoc,
     flat_text,
@@ -100,6 +107,66 @@ def format_value(
             missing_english = True
     tail = suffix if not text or _NUMBER_LIKE_RE.match(text) else ""
     return text + tail, missing_english
+
+
+# ─────────────────────── 流水号 ───────────────────────
+
+
+async def _next_serial(db: AsyncSession, product_id: uuid.UUID) -> str:
+    """系统流水号：北京时间当天 yymmdd + 两位序号（如 26122101），超 99 自然进三位。
+
+    序号 = 当天该品种已用到的最大序号 + 1。「已用到」包括今天出具过的（留档快照里的号，
+    重开后旧号只留在这里）和记录上现存的今天开的号（已生成还没出具的、人工填的）。
+    生成流水号和出具是两步：只数出具记录的话，还没出具的几份会拿到同一个号。
+    """
+    day = app_time.today()
+    prefix = f"{day:%y%m%d}"
+    since = datetime.combine(day, time.min, tzinfo=app_time.APP_TZ)
+    renders, _total = await repo.list_render_records(db, product_id=product_id, since=since)
+    reports = await repo.list_reports(db, product_id)
+    used = {_serial_no(record) for record in renders} | {
+        report.serial_no for report in reports
+    }
+    sequences = [
+        int(serial[len(prefix) :])
+        for serial in used
+        if serial and serial.startswith(prefix) and serial[len(prefix) :].isdigit()
+    ]
+    return f"{prefix}{max(sequences, default=0) + 1:02d}"
+
+
+async def generate_report_serial(
+    db: AsyncSession, report_id: uuid.UUID, user: User | None = None, *, reissue: bool = False
+) -> str:
+    """给一份登记生成系统流水号并写回报告——出具前独立的一步，出具本身不发号。
+
+    reissue=False：已经有号就原样返回（不动人工填的号）；reissue=True（重开）恒换新号。
+    先锁品种行再定号：同品种的生成串行化；等锁期间这份报告可能已被生成过，锁内重读。
+    """
+    report = await get_report_or_404(db, report_id)
+    await repo.lock_product(db, report.product_id)
+    report = await get_report_or_404(db, report_id)
+    if report.serial_no and not reissue:
+        return report.serial_no
+    previous = report.serial_no
+    report.serial_no = await _next_serial(db, report.product_id)
+    report.updated_by = _actor_id(user)
+    await db.flush()
+    # 换号留痕：记录「历史」里看得到谁在什么时候生成了 / 换掉了流水号
+    product = await repo.get_product(db, report.product_id)
+    standard = await get_standard_or_404(db, report.standard_id)
+    await record_report_log(
+        db,
+        action=COA_LOG_ACTION_UPDATED,
+        report=report,
+        user=user,
+        product_name=product.name if product else None,
+        standard_code=standard.code,
+        old_cells={"流水号": {"值": previous}} if previous else None,
+        new_cells={"流水号": {"值": report.serial_no}},
+        changed=1,
+    )
+    return report.serial_no
 
 
 # ─────────────────────── 取数与守卫 ───────────────────────
@@ -277,6 +344,8 @@ def _build(ctx: _Context) -> tuple[bytes | None, dict[str, Any]]:
         },
         "blocking": blocking,
         "warnings": warnings,
+        # 记录上现有的流水号；为空说明还没生成，出具页先让人点「生成流水号」
+        "serial_no": ctx.report.serial_no,
         # 逐字段写了什么：生成留档存的就是它（验证时逐位比对）
         "writes": written_fields,
     }
@@ -311,7 +380,9 @@ def _build(ctx: _Context) -> tuple[bytes | None, dict[str, Any]]:
     return ctx.doc.bytes(), check
 
 
-async def check_report_render(db: AsyncSession, report_id: uuid.UUID) -> dict[str, Any]:
+async def check_report_render(
+    db: AsyncSession, report_id: uuid.UUID
+) -> dict[str, Any]:
     """预检：缺项、旧值泄漏（拦截项）与警告（缺英文、没标注到模板的字段）。"""
     ctx = await _prepare(db, report_id)
     _data, check = await asyncio.to_thread(_build, ctx)

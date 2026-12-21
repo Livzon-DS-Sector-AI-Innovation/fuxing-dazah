@@ -1,5 +1,7 @@
 // QA COA 域类型，对应后端 app/modules/qa/{models,schemas}/coa（/api/v1/qa/coa）。
 
+import type { QaOperationLog } from './qa'
+
 export type CoaValueType = 'number' | 'text'
 export type CoaSourceType = 'manual' | 'import'
 export type CoaFieldType = 'text' | 'date'
@@ -167,13 +169,18 @@ export interface CoaReport {
   standard_code?: string | null
   /** 详情/矩阵接口返回：批次信息合成视图（key=生效字段集字段键，含内置 3 键）。 */
   batch_info?: Record<string, string>
+  /** 矩阵接口返回：出具次数（生成留档只增不删，一条就是一次出具；出过才给「重开」入口）。 */
+  issued_count?: number
+  /** 矩阵/检索接口返回：这份登记出过的全部流水号（旧→新，最后一个是当前号）。
+   *  重开换过的旧号同样代表这份 COA：按旧号检索也能查到这条记录。 */
+  serial_nos?: string[]
 }
 
 export interface CoaReportInput {
   product_id: string
   standard_id: string
   batch_no: string
-  /** 流水号：内置批次字段但选填（没填传 null；出 COA 时由模板标注决定要不要拦）。 */
+  /** 流水号：内置批次字段但选填（没填传 null；出具前在出具弹窗里先生成）。 */
   serial_no: string | null
   mfg_date?: string | null
   exp_date?: string | null
@@ -513,6 +520,8 @@ export interface CoaRenderCheck {
   template?: string | null
   /** 这次写进模板的内容概要（被清空的位置不算） */
   written?: { batch: number; items: number; positions: number }
+  /** 记录上现有的流水号；为空说明还没生成——出具前要先调生成流水号（没有号时预检也会被拦） */
+  serial_no?: string | null
   blocking: CoaRenderBlocking[]
   warnings: CoaRenderWarning[]
 }
@@ -538,7 +547,15 @@ export interface CoaRenderRecord {
   actor_name: string | null
   /** 所属登记此后已被作废（留档仍然保留） */
   report_voided: boolean
+  /** 这次出具写进 COA 的流水号 */
+  serial_no?: string | null
 }
+
+/** 一份登记在记录「历史」里的一条修改记录（登记/编辑/作废）；出具与重开看生成留档。 */
+export type CoaReportLog = Pick<
+  QaOperationLog,
+  'id' | 'created_at' | 'actor_id' | 'actor_name' | 'action' | 'old_value' | 'new_value' | 'extra'
+>
 
 /**
  * 验证结论：

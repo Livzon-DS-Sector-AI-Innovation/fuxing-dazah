@@ -101,7 +101,11 @@ async def archive_render(
             file_key=stored.key,
             file_sha256=stored.sha256,
             template_sha256=standard.template_sha256,
-            values_snapshot={"fields": check.get("writes") or []},
+            values_snapshot={
+                "fields": check.get("writes") or [],
+                # 流水号可能没有绑到模板位置：单独存一份，旧号检索与历史不依赖标注
+                "serial_no": report.serial_no,
+            },
             created_by=actor,
             updated_by=actor,
         ),
@@ -188,9 +192,43 @@ async def _record_dicts(
             "actor_id": row.created_by,
             "actor_name": names.get(row.created_by) if row.created_by else None,
             "report_voided": voided.get(row.report_id),
+            "serial_no": _serial_no(row),
         }
         for row in rows
     ]
+
+
+def _serial_no(record: CoaRenderRecord) -> str | None:
+    """这次出具用的流水号：新留档读顶层 serial_no，旧留档回退到值快照的写入字段。"""
+    snapshot = record.values_snapshot or {}
+    if snapshot.get("serial_no"):
+        return str(snapshot["serial_no"])
+    return next(
+        (
+            str(entry.get("raw"))
+            for entry in snapshot.get("fields", [])
+            if entry.get("field") == "batch:serial_no" and entry.get("raw")
+        ),
+        None,
+    )
+
+
+def serials_of_renders(rows: Sequence[CoaRenderRecord]) -> dict[uuid.UUID, list[str]]:
+    """留档行 → 报告 id → 出过的流水号（从旧到新）。重开换号后旧号只在这里，但同样代表这份 COA。"""
+    issued: dict[uuid.UUID, list[str]] = {}
+    for row in sorted(rows, key=lambda record: record.created_at):
+        serial = _serial_no(row)
+        if serial and (not issued.get(row.report_id) or issued[row.report_id][-1] != serial):
+            issued.setdefault(row.report_id, []).append(serial)
+    return issued
+
+
+def all_serials(current: str | None, issued: Sequence[str]) -> list[str]:
+    """一份登记的全部流水号（旧→新）：出过的都算，记录上现存的排最后（已生成还没出具的也在）。"""
+    serials = list(issued)
+    if current and (not serials or serials[-1] != current):
+        serials.append(current)
+    return serials
 
 
 def _positions(record: CoaRenderRecord) -> int:
