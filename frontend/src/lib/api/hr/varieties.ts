@@ -46,3 +46,12 @@ export async function updateTrainingVariety(
 export async function deleteTrainingVariety(id: string): Promise<void> {
   await fetchHrJson(`${BASE}/${id}`, '删除失败', { method: 'DELETE' })
 }
+
+/** 一键收录全部存量品种（幂等，管理员触发）：返回本次收录数 */
+export async function collectLegacyVarieties(): Promise<number> {
+  const res = await fetchHrJson<{ data: { collected: number } }>(
+    `${BASE}/collect-legacy`, '收录存量品种失败',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+  )
+  return res.data?.collected ?? 0
+}
