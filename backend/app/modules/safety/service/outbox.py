@@ -78,6 +78,27 @@ def work_cert_key(archive_id: uuid.UUID, edition: int = 1) -> str:
     return base if edition == 1 else f"{base}:{edition}"
 
 
+def resp_sign_card_key(signature_id: uuid.UUID, edition: int = 1) -> str:
+    """责任书签署卡的去重键：签署记录＋版次（首发是 1；催签/删行重建后升版各发各的）。"""
+    base = f"resp_sign:{signature_id}"
+    return base if edition == 1 else f"{base}:{edition}"
+
+
+def resp_returned_card_key(signature_id: uuid.UUID, edition: int = 1) -> str:
+    """责任书退回卡的去重键：签署记录＋第几次退回（随重签反复发；同一张不重发）。
+
+    edition 取退回后的 return_count：每次退回各是一张新卡，历史版次的键各不相同；
+    同一次退回重复入队（如中途重跑）拿不到 created，不会刷屏。
+    """
+    base = f"resp_returned:{signature_id}"
+    return base if edition == 1 else f"{base}:{edition}"
+
+
+def resp_notice_key(scope: str) -> str:
+    """责任书通知卡的去重范围：如 f"annual:{年度}"（同一件事只提醒一次）。"""
+    return f"resp_notice:{scope}"
+
+
 
 
 def correction_key(scope: str) -> str:

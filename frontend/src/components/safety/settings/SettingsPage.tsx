@@ -16,8 +16,9 @@ const GROUP_LABELS: Record<string, string> = {
   sign: '签字',
   followup: '跟进',
   learn: '在线学习',
+  resp: '责任书',
 }
-const GROUP_ORDER = ['archive', 'exam', 'sign', 'followup', 'learn']
+const GROUP_ORDER = ['archive', 'exam', 'sign', 'followup', 'learn', 'resp']
 
 /** 腾讯云一次完整核验（静态活体＋比对）的单价（元/次）。
  * 出处：D:\Agent Work\l4-dev\face-service-verification.md（L4-00 记录，2026-12-15）：

@@ -60,6 +60,9 @@ CARD_EXAM_RESULT = "exam_result"  # 成绩卡（员工；合格／不合格）
 CARD_SIGN = "sign"  # 签字卡（员工／培训师；退回卡用同型卡加原因行）
 CARD_WORK_CERT = "work_cert"  # 上岗证卡（部门经理）
 CARD_LEARN_TASK = "learn_task"  # 学习任务卡（员工；L2 在线学习，指向 /learn 页）
+CARD_RESP_SIGN = "resp_sign"  # 责任书签署卡（应签人本人；深链直达责任书签字表那一行）
+CARD_RESP_RETURNED = "resp_returned"  # 责任书退回卡（输入签字被清除，请本人手写重签）
+CARD_RESP_NOTICE = "resp_notice"  # 责任书通知卡（安环科收件人；年度任务自动发起等）
 
 #: 卡片类型的中文名（留痕原因、接口与页面共用）
 CARD_NAMES: dict[str, str] = {
@@ -73,6 +76,9 @@ CARD_NAMES: dict[str, str] = {
     CARD_EXAM_RESULT: "成绩卡",
     CARD_SIGN: "签字卡",
     CARD_WORK_CERT: "上岗证卡",
+    CARD_RESP_SIGN: "责任书签署卡",
+    CARD_RESP_RETURNED: "责任书退回卡",
+    CARD_RESP_NOTICE: "责任书通知卡",
 }
 
 AUDIENCE_EMPLOYEE = "employee"
@@ -438,3 +444,43 @@ FACE_PAUSE_TIMEOUT = "face_timeout"
 
 #: 会话中一次核验最多提交几次（首拍＋重试 2 次）
 FACE_MAX_ATTEMPTS = 3
+
+# ── 责任书在线签发（R1）──
+#: 模板状态：启用中（可发起任务）/ 停用（历史引用保留）
+RESP_TEMPLATE_ACTIVE = "active"
+RESP_TEMPLATE_RETIRED = "retired"
+#: 任务类型与状态
+RESP_TASK_KIND_ANNUAL = "annual"
+RESP_TASK_KIND_ONBOARDING = "onboarding"
+RESP_TASK_IN_PROGRESS = "in_progress"
+RESP_TASK_COMPLETED = "completed"
+RESP_TASK_CLOSED = "closed"
+#: 签署记录状态：待建行 → 待签 → 已取证 → 已固化；旁支：不一致、已作废（删行重建）
+RESP_STATUS_ROW_PENDING = "待建行"
+RESP_STATUS_PENDING_SIGN = "待签"
+RESP_STATUS_CAPTURED = "已取证"
+RESP_STATUS_FROZEN = "已固化"
+RESP_STATUS_INCONSISTENT = "不一致"
+RESP_STATUS_VOIDED = "已作废"
+#: 适用对象（R1 只做工人；预留上级会签）
+RESP_AUDIENCE_WORKER = "worker"
+#: 责任书编号前缀
+RESP_NO_PREFIX = "RZS"
+#: 独立 Base 名（与三级档案 Base 隔离：高级权限/默认角色/角色数上限都互不干扰）
+RESP_BASE_NAME = "责任书签署"
+#: 责任书签字表（Base 里只有这一张业务表）
+RESP_TABLE_NAME = "责任书签字表"
+#: 签字人角色（记录规则＝「应签人」包含访问者本人；字段级只放签字可编辑）
+RESP_SIGNER_ROLE_NAME = "责任书签字人"
+
+#: 责任书签字表的字段名（bootstrap 建列、建行 payload、角色规则都按名引用）
+RESP_FIELD_RESP_NO = "责任书编号"
+RESP_FIELD_SIGNER = "应签人"
+RESP_FIELD_NAME = "姓名"
+RESP_FIELD_DEPARTMENT = "部门"
+RESP_FIELD_YEAR = "年度"
+RESP_FIELD_TEMPLATE_VERSION = "模板版本"
+RESP_FIELD_ATTACHMENT = "责任书文件"
+RESP_FIELD_SIGNATURE = "签字"
+RESP_FIELD_UPDATED_AT = "最后更新时间"
+RESP_FIELD_MODIFIED_BY = "修改人"

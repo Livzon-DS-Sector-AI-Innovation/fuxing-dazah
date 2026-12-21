@@ -120,6 +120,32 @@ KEY_FREEZE_DAILY_TIME = "sign.freeze_daily_time"
 #: 锚定轮的当天已跑标记（系统写入、接口只读；YYYY-MM-DD）
 KEY_FREEZE_LAST_RUN_DATE = "sign.freeze_last_run_date"
 
+# ── 责任书在线签发（R1）──
+#: 责任书签发总开关：关时全部调度步骤空转
+KEY_RESP_ENABLED = "resp.enabled"
+#: 独立 Base「责任书签署」的 app_token（bootstrap 跑通后系统写入、接口只读）
+KEY_RESP_BASE_APP_TOKEN = "resp.base_app_token"
+#: 责任书签字表的 table_id（系统写入、接口只读）
+KEY_RESP_TABLE_ID = "resp.table_id"
+#: 责任书「责任书签字人」角色的 id（权限初始化后系统写入、接口只读；空＝没做责任书权限初始化）
+KEY_RESP_SIGNER_ROLE_ID = "resp.signer_role_id"
+#: 新员工三级培训建档完成后自动创建责任书补签任务
+KEY_RESP_AUTO_ENROLL_NEW = "resp.auto_enroll_new"
+#: 每周自动催办开关
+KEY_RESP_REMINDER_ENABLED = "resp.reminder_enabled"
+#: 每周催办的星期（1=周一 … 7=周日）
+KEY_RESP_REMINDER_WEEKDAY = "resp.reminder_weekday"
+#: 年度任务定时自动发起开关（默认关：手动发起为主）
+KEY_RESP_AUTO_ANNUAL_ENABLED = "resp.auto_annual_enabled"
+#: 年度任务自动发起日期（MM-DD）
+KEY_RESP_AUTO_ANNUAL_DATE = "resp.auto_annual_date"
+#: 责任书输入签字判定阈值（平均笔画宽度，粗印刷体兜底网口径，同签字判定）
+KEY_RESP_JUDGE_THRESHOLD = "resp.judge_threshold"
+#: 每周催办／年度自动发起最近一次跑的日期（系统写入、接口只读；YYYY-MM-DD）
+KEY_RESP_REMINDER_LAST_RUN_DATE = "resp.reminder_last_run_date"
+#: 每周催办的星期合理范围
+RESP_REMINDER_WEEKDAY_BOUNDS = (1, 7)
+
 #: 每级的考试开关与试卷信息键（按级次 code 取）
 EXAM_ENABLED_KEYS: dict[str, str] = {
     "company": KEY_EXAM_COMPANY_ENABLED,
@@ -209,6 +235,17 @@ SETTING_DESCRIPTIONS: dict[str, str] = {
     KEY_FREEZE_TSA_URL: "RFC3161 时间戳服务地址（如 https://freetsa.org/tsr）；空＝不做每日锚定",
     KEY_FREEZE_DAILY_TIME: "每日时间戳锚定的时刻（HH:MM，默认 23:40）",
     KEY_FREEZE_LAST_RUN_DATE: "锚定轮最近一次跑的日期（系统写入；空＝还没跑过）",
+    KEY_RESP_ENABLED: "责任书签发总开关（true/false）：关时全部责任书调度步骤空转",
+    KEY_RESP_BASE_APP_TOKEN: "独立 Base「责任书签署」的 app_token（bootstrap 跑通后系统写入）",
+    KEY_RESP_TABLE_ID: "责任书签字表的 table_id（bootstrap 跑通后系统写入）",
+    KEY_RESP_SIGNER_ROLE_ID: "责任书「责任书签字人」角色的 id（权限初始化后系统写入；空＝未做责任书权限初始化）",
+    KEY_RESP_AUTO_ENROLL_NEW: "新员工建档完成后自动创建责任书补签任务（true/false）",
+    KEY_RESP_REMINDER_ENABLED: "每周自动催办未签者（true/false）",
+    KEY_RESP_REMINDER_WEEKDAY: "每周催办的星期（1=周一 … 7=周日）",
+    KEY_RESP_AUTO_ANNUAL_ENABLED: "年度任务定时自动发起（true/false，默认关：手动发起为主）",
+    KEY_RESP_AUTO_ANNUAL_DATE: "年度任务自动发起日期（MM-DD，默认 01-05）",
+    KEY_RESP_JUDGE_THRESHOLD: "责任书输入签字判定阈值（平均笔画宽度，1.0–20.0）",
+    KEY_RESP_REMINDER_LAST_RUN_DATE: "每周催办／年度自动发起最近一次跑的日期（系统写入；空＝还没跑过）",
     **{
         key: f"中转表{BITABLE_TABLE_LABELS[name]}的 table_id"
         for name, key in BITABLE_TABLE_KEYS.items()
@@ -441,6 +478,30 @@ class SafetySettings:
     freeze_daily_time: dtime = DEFAULT_FREEZE_TIME
     #: 锚定轮最近一次跑的日期（空＝还没跑过）
     freeze_last_run_date: str = ""
+
+    # ── 责任书在线签发（R1）──
+    #: 责任书签发总开关：关时全部责任书调度步骤空转
+    resp_enabled: bool = False
+    #: 独立 Base「责任书签署」的 app_token：空＝没做责任书 bootstrap
+    resp_base_app_token: str = ""
+    #: 责任书签字表的 table_id
+    resp_table_id: str = ""
+    #: 「责任书签字人」角色的 id：空＝没做责任书权限初始化
+    resp_signer_role_id: str = ""
+    #: 新员工三级培训建档完成后自动创建责任书补签任务
+    resp_auto_enroll_new: bool = True
+    #: 每周自动催办未签者
+    resp_reminder_enabled: bool = True
+    #: 每周催办的星期（1=周一 … 7=周日）
+    resp_reminder_weekday: int = 1
+    #: 年度任务定时自动发起（默认关：手动发起为主）
+    resp_auto_annual_enabled: bool = False
+    #: 年度任务自动发起日期（MM-DD）
+    resp_auto_annual_date: str = "01-05"
+    #: 责任书输入签字判定阈值（同签字判定的兜底网口径）
+    resp_judge_threshold: float = DEFAULT_TYPED_STROKE_THRESHOLD
+    #: 每周催办／年度自动发起最近一次跑的日期（空＝还没跑过；年度侧用它判「当年发没发起过」）
+    resp_reminder_last_run_date: str = ""
 
     def exam_enabled_for(self, level_code: str) -> bool:
         """某一级的考试开关是否打开。"""
@@ -813,6 +874,27 @@ def settings_from_kv(kv: Mapping[str, str]) -> SafetySettings:
             kv.get(KEY_FREEZE_DAILY_TIME, ""), KEY_FREEZE_DAILY_TIME, DEFAULT_FREEZE_TIME
         ),
         freeze_last_run_date=kv.get(KEY_FREEZE_LAST_RUN_DATE, "").strip(),
+        resp_enabled=_parse_bool_or(kv.get(KEY_RESP_ENABLED, ""), default=False),
+        resp_base_app_token=kv.get(KEY_RESP_BASE_APP_TOKEN, "").strip(),
+        resp_table_id=kv.get(KEY_RESP_TABLE_ID, "").strip(),
+        resp_signer_role_id=kv.get(KEY_RESP_SIGNER_ROLE_ID, "").strip(),
+        resp_auto_enroll_new=_parse_bool_or(kv.get(KEY_RESP_AUTO_ENROLL_NEW, ""), default=True),
+        resp_reminder_enabled=_parse_bool_or(kv.get(KEY_RESP_REMINDER_ENABLED, ""), default=True),
+        resp_reminder_weekday=_parse_bounded_int(
+            kv.get(KEY_RESP_REMINDER_WEEKDAY, "").strip(),
+            bounds=RESP_REMINDER_WEEKDAY_BOUNDS,
+            default=1,
+        ),
+        resp_auto_annual_enabled=_parse_bool_or(
+            kv.get(KEY_RESP_AUTO_ANNUAL_ENABLED, ""), default=False
+        ),
+        resp_auto_annual_date=kv.get(KEY_RESP_AUTO_ANNUAL_DATE, "").strip() or "01-05",
+        resp_judge_threshold=_parse_bounded_float(
+            kv.get(KEY_RESP_JUDGE_THRESHOLD, "").strip(),
+            bounds=TYPED_THRESHOLD_BOUNDS,
+            default=DEFAULT_TYPED_STROKE_THRESHOLD,
+        ),
+        resp_reminder_last_run_date=kv.get(KEY_RESP_REMINDER_LAST_RUN_DATE, "").strip(),
     )
 
 

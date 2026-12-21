@@ -104,6 +104,27 @@ class SafetySettingsIn(BaseModel):
     sign_freeze_enabled: bool | None = None
     sign_freeze_tsa_url: str | None = Field(default=None, max_length=255)
     sign_freeze_daily_time: time | None = None
+    resp_enabled: bool | None = None
+    resp_auto_enroll_new: bool | None = None
+    resp_reminder_enabled: bool | None = None
+    resp_reminder_weekday: int | None = Field(default=None, ge=1, le=7)
+    resp_auto_annual_enabled: bool | None = None
+    resp_auto_annual_date: str | None = Field(default=None, max_length=5)
+    resp_judge_threshold: float | None = Field(default=None, ge=1, le=20)
+
+    @field_validator("resp_auto_annual_date")
+    @classmethod
+    def _annual_date_is_mmdd(cls, value: str | None) -> str | None:
+        """年度自动发起日期必须是 MM-DD 且月日在合理范围（运行时另有兜底）。"""
+        if value is None:
+            return None
+        parts = value.split("-")
+        if len(parts) != 2 or not all(part.isdigit() and len(part) == 2 for part in parts):
+            raise ValueError("年度发起日期格式必须是 MM-DD")
+        month, day = int(parts[0]), int(parts[1])
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            raise ValueError("年度发起日期不合法")
+        return value
 
     @field_validator("followup_remind_days")
     @classmethod
@@ -194,6 +215,17 @@ class SafetySettingsOut(BaseModel):
     sign_freeze_tsa_url: str
     sign_freeze_daily_time: str
     freeze_last_run_date: str
+    resp_enabled: bool
+    resp_base_app_token: str
+    resp_table_id: str
+    resp_signer_role_id: str
+    resp_auto_enroll_new: bool
+    resp_reminder_enabled: bool
+    resp_reminder_weekday: int
+    resp_auto_annual_enabled: bool
+    resp_auto_annual_date: str
+    resp_judge_threshold: float
+    resp_reminder_last_run_date: str
 
 
 # ── 部门安全员配置 ──

@@ -55,4 +55,20 @@ PERMISSIONS: list[PermissionDef] = [
         "manage",
         "维护课程与小节、上传媒体、发布与下架、处理媒体异常",
     ),
+    PermissionDef(
+        "safety:resp:read",
+        "查看责任书台账",
+        "safety",
+        "resp",
+        "read",
+        "查看责任书模板、任务、签署台账与统计，下载归档件",
+    ),
+    PermissionDef(
+        "safety:resp:manage",
+        "管理责任书签发",
+        "safety",
+        "resp",
+        "manage",
+        "上传模板、发起签署任务、催签、作废重建、按需导出",
+    ),
 ]

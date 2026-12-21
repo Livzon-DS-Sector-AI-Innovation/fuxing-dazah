@@ -16,6 +16,9 @@ from app.modules.safety.constants import (
     CARD_LEARN_TASK,
     CARD_NAMES,
     CARD_NOTICE,
+    CARD_RESP_NOTICE,
+    CARD_RESP_RETURNED,
+    CARD_RESP_SIGN,
     CARD_RESULT,
     CARD_SIGN,
     CARD_TASK,
@@ -35,6 +38,10 @@ from app.modules.safety.feishu.cards import (
     learn_task_card,
     notice_card,
     record_deep_link,
+    resp_notice_card,
+    resp_returned_card,
+    resp_sign_card,
+    resp_sign_card_captured,
     result_card,
     sign_card,
     sign_card_captured,
@@ -323,6 +330,12 @@ def build_card(
     """
     if delivery.card_type == CARD_LEARN_TASK:
         return learn_task_card_for(delivery, settings)
+    if delivery.card_type == CARD_RESP_SIGN:
+        return resp_sign_card_for(delivery, settings)
+    if delivery.card_type == CARD_RESP_RETURNED:
+        return resp_returned_card_for(delivery, settings)
+    if delivery.card_type == CARD_RESP_NOTICE:
+        return resp_notice_card_for(delivery)
     if archive is None:
         raise FeishuError(SEND_ACTION, None, "这张卡需要档案，但出口行没有档案 id")
     if delivery.card_type == CARD_WELCOME:
@@ -370,6 +383,68 @@ def learn_task_card_for(delivery: CardDelivery, settings: SafetySettings) -> dic
         button_text="开始学习",
         # 平台前端地址在平台设置上（SafetySettings 没有这一项）
         url=f"{get_settings().FRONTEND_URL}/learn/assignments/{assignment_id}",
+    )
+
+
+# ── 责任书签署卡（safety-resp；与档案无关，参数在排卡时快照）──
+
+
+def resp_sign_card_for(delivery: CardDelivery, settings: SafetySettings) -> dict[str, Any]:
+    """责任书签署卡：任务/姓名/部门/编号/模板版本都在排卡时写进参数；行没建出来发不出去。"""
+    payload = delivery.payload or {}
+    record_id = str(payload.get("record_id") or "")
+    if not settings.resp_base_app_token or not settings.resp_table_id:
+        raise FeishuError(SEND_ACTION, None, "责任书签字表未初始化，签署卡发不出去")
+    if not record_id:
+        raise FeishuError(SEND_ACTION, None, "责任书签署卡缺少签字表行，发不出去")
+    link = record_deep_link(settings.resp_base_app_token, settings.resp_table_id, record_id)
+    return resp_sign_card(
+        task_title=str(payload.get("task_title") or ""),
+        employee=str(payload.get("employee") or ""),
+        department=str(payload.get("department") or ""),
+        resp_no=str(payload.get("resp_no") or ""),
+        template_label=str(payload.get("template_label") or ""),
+        link=link,
+    )
+
+
+def resp_sign_card_captured_for(delivery: CardDelivery, *, signed_at_text: str) -> dict[str, Any]:
+    """责任书签署卡·已取证（原地更新）：绿卡、无按钮（取证轮更新用）。"""
+    payload = delivery.payload or {}
+    return resp_sign_card_captured(
+        task_title=str(payload.get("task_title") or ""),
+        employee=str(payload.get("employee") or ""),
+        resp_no=str(payload.get("resp_no") or ""),
+        signed_at=signed_at_text,
+    )
+
+
+def resp_returned_card_for(delivery: CardDelivery, settings: SafetySettings) -> dict[str, Any]:
+    """责任书退回卡：任务/编号/模板版本与退回原因都在退回时写进参数；行没建出来发不出去。"""
+    payload = delivery.payload or {}
+    record_id = str(payload.get("record_id") or "")
+    if not settings.resp_base_app_token or not settings.resp_table_id:
+        raise FeishuError(SEND_ACTION, None, "责任书签字表未初始化，退回卡发不出去")
+    if not record_id:
+        raise FeishuError(SEND_ACTION, None, "责任书退回卡缺少签字表行，发不出去")
+    link = record_deep_link(settings.resp_base_app_token, settings.resp_table_id, record_id)
+    return resp_returned_card(
+        task_title=str(payload.get("task_title") or ""),
+        employee=str(payload.get("employee") or ""),
+        department=str(payload.get("department") or ""),
+        resp_no=str(payload.get("resp_no") or ""),
+        template_label=str(payload.get("template_label") or ""),
+        link=link,
+        reason=str(payload.get("reason") or "判定为输入签字"),
+    )
+
+
+def resp_notice_card_for(delivery: CardDelivery) -> dict[str, Any]:
+    """责任书通知卡：标题与说明行都在入队时写进了卡片参数（无按钮）。"""
+    payload = delivery.payload or {}
+    return resp_notice_card(
+        title=str(payload.get("title") or CARD_NAMES[CARD_RESP_NOTICE]),
+        lines=[str(line) for line in payload.get("lines") or []],
     )
 
 

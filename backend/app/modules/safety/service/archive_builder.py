@@ -32,7 +32,7 @@ from app.modules.safety.models import (
     TrainingContentItem,
     TrainingLevelProgress,
 )
-from app.modules.safety.service import learn_auto_assign
+from app.modules.safety.service import learn_auto_assign, resp_onboarding
 from app.modules.safety.service.identity import IdentityResolver
 from app.modules.safety.service.outbox import queue_initial_cards
 from app.modules.safety.service.schedule_flow import initial_scheduled_dates
@@ -287,4 +287,7 @@ async def create_archive(db: AsyncSession, plan: ArchivePlan) -> TrainingArchive
     await learn_auto_assign.auto_assign_for_level(
         db, archive=archive, level_code=Level.COMPANY.value
     )
+    # R1（设计文档 §5.10）：建档完成即给新员工补签责任书（同一事务；开关关着零动作，
+    # 钩子失败只留日志不影响建档）。建行/发卡由既有调度轮接手。
+    await resp_onboarding.enroll_after_archive(db, archive)
     return archive

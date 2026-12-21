@@ -768,3 +768,87 @@ export interface SafetyCorrectionPayload {
   /** 重置签字点：删行重建、重发签字卡（已取证的也作废，证据留存） */
   sign_resets?: { level_code: string; sign_role: string }[]
 }
+
+// ── 责任书在线签发（R1）──
+
+/** 一个责任书模板版本（后端 RespTemplateOut） */
+export interface RespTemplate {
+  id: string
+  name: string
+  audience: string
+  version: number
+  sha256: string
+  status: 'active' | 'retired'
+  remark: string | null
+  created_at: string
+}
+
+/** 一条签署任务（后端 RespTaskOut） */
+export interface RespTask {
+  id: string
+  title: string
+  year: number
+  template_id: string
+  template_version: number
+  template_sha256: string
+  scope_kind: 'all' | 'departments'
+  scope_payload: { departments?: string[]; skipped_unresolved?: number } | null
+  kind: 'annual' | 'onboarding'
+  status: 'in_progress' | 'completed' | 'closed'
+  total_count: number
+  signed_count: number
+  frozen_count: number
+  created_at: string
+}
+
+/** 发起结果（后端 RespTaskCreatedOut） */
+export interface RespTaskCreated {
+  task: RespTask
+  created_count: number
+  skipped_unresolved: number
+}
+
+/** 催签结果（后端 RespRemindOut）：本次新排出去的签署卡张数 */
+export interface RespRemindResult {
+  queued: number
+}
+
+/** 台账里的一条签署记录（后端 RespLedgerItemOut） */
+export interface RespLedgerItem {
+  id: string
+  task_id: string
+  resp_no: string
+  employee_no: string
+  employee_name: string
+  department: string
+  status: '待建行' | '待签' | '已取证' | '已固化' | '不一致' | '已作废'
+  return_count: number
+  signer_user_id: string | null
+  signed_at: string | null
+  frozen_sha256: string | null
+  created_at: string
+}
+
+/** 签署进度统计（后端 RespStatsOut） */
+export interface RespStats {
+  total: number
+  signed: number
+  unsigned: number
+  inconsistent: number
+  frozen: number
+  voided: number
+  sign_rate: number
+}
+
+/** 任务详情（后端 RespTaskDetailOut） */
+export interface RespTaskDetail {
+  task: RespTask
+  records: {
+    id: string
+    resp_no: string
+    employee_no: string
+    employee_name: string
+    department: string
+    status: RespLedgerItem['status']
+  }[]
+}

@@ -83,6 +83,17 @@ from app.modules.safety.service.config import (
     KEY_QUIET_END,
     KEY_QUIET_START,
     KEY_REMIND_DAYS,
+    KEY_RESP_AUTO_ANNUAL_DATE,
+    KEY_RESP_AUTO_ANNUAL_ENABLED,
+    KEY_RESP_AUTO_ENROLL_NEW,
+    KEY_RESP_BASE_APP_TOKEN,
+    KEY_RESP_ENABLED,
+    KEY_RESP_JUDGE_THRESHOLD,
+    KEY_RESP_REMINDER_ENABLED,
+    KEY_RESP_REMINDER_LAST_RUN_DATE,
+    KEY_RESP_REMINDER_WEEKDAY,
+    KEY_RESP_SIGNER_ROLE_ID,
+    KEY_RESP_TABLE_ID,
     KEY_SIGN_MAX_RETURNS,
     KEY_SIGN_TYPED_THRESHOLD,
     KEY_SIGN_TYPED_UNCERTAIN_BAND,
@@ -151,6 +162,13 @@ FIELD_KEYS: dict[str, str] = {
     "learn_face_threshold": KEY_LEARN_FACE_THRESHOLD,
     "learn_snapshot_retention_days": KEY_LEARN_SNAPSHOT_RETENTION_DAYS,
     "learn_enroll_id_check": KEY_LEARN_ENROLL_ID_CHECK,
+    "resp_enabled": KEY_RESP_ENABLED,
+    "resp_auto_enroll_new": KEY_RESP_AUTO_ENROLL_NEW,
+    "resp_reminder_enabled": KEY_RESP_REMINDER_ENABLED,
+    "resp_reminder_weekday": KEY_RESP_REMINDER_WEEKDAY,
+    "resp_auto_annual_enabled": KEY_RESP_AUTO_ANNUAL_ENABLED,
+    "resp_auto_annual_date": KEY_RESP_AUTO_ANNUAL_DATE,
+    "resp_judge_threshold": KEY_RESP_JUDGE_THRESHOLD,
 }
 
 #: 系统写入、接口只读的设置字段：不能通过更新接口改，只随「当前值」一起读出
@@ -162,6 +180,10 @@ READ_ONLY_FIELDS: dict[str, str] = {
     "exam_last_score_fetch_error_at": KEY_EXAM_LAST_SCORE_FETCH_ERROR_AT,
     "learn_face_warning": KEY_LEARN_FACE_WARNING,
     "freeze_last_run_date": KEY_FREEZE_LAST_RUN_DATE,
+    "resp_base_app_token": KEY_RESP_BASE_APP_TOKEN,
+    "resp_table_id": KEY_RESP_TABLE_ID,
+    "resp_signer_role_id": KEY_RESP_SIGNER_ROLE_ID,
+    "resp_reminder_last_run_date": KEY_RESP_REMINDER_LAST_RUN_DATE,
 }
 
 #: 每个对外字段的说明，给接口与以后的配置页用
@@ -238,6 +260,17 @@ FIELD_LABELS: dict[str, str] = {
     "learn_enroll_id_check": "底照身份证核验",
     "learn_face_warning": "人脸服务异常提示",
     "followup_learn_days": "线上必修课催办",
+    "resp_enabled": "责任书签发开关",
+    "resp_base_app_token": "责任书 Base 地址",
+    "resp_table_id": "责任书签字表 table_id",
+    "resp_signer_role_id": "「责任书签字人」角色 id",
+    "resp_auto_enroll_new": "入职自动补签",
+    "resp_reminder_enabled": "每周自动催办",
+    "resp_reminder_weekday": "每周催办日",
+    "resp_auto_annual_enabled": "年度自动发起",
+    "resp_auto_annual_date": "年度发起日期",
+    "resp_judge_threshold": "输入签字判定阈值",
+    "resp_reminder_last_run_date": "每周催办最近跑的日期",
 }
 
 #: 对外字段 → 类型（settings 页的控件形态；json=结构化文本，enum=下拉）
@@ -305,6 +338,17 @@ FIELD_TYPES: dict[str, str] = {
     "learn_enroll_id_check": "bool",
     "learn_face_warning": "string",
     "followup_learn_days": "int",
+    "resp_enabled": "bool",
+    "resp_auto_enroll_new": "bool",
+    "resp_reminder_enabled": "bool",
+    "resp_reminder_weekday": "int",
+    "resp_auto_annual_enabled": "bool",
+    "resp_auto_annual_date": "string",
+    "resp_judge_threshold": "float",
+    "resp_base_app_token": "string",
+    "resp_table_id": "string",
+    "resp_signer_role_id": "string",
+    "resp_reminder_last_run_date": "string",
 }
 
 #: 对外字段 → 设置页分组（建档/考试/签字/跟进/在线学习）
@@ -372,6 +416,17 @@ FIELD_GROUPS: dict[str, str] = {
     "learn_enroll_id_check": "learn",
     "learn_face_warning": "learn",
     "followup_learn_days": "followup",
+    "resp_enabled": "resp",
+    "resp_auto_enroll_new": "resp",
+    "resp_reminder_enabled": "resp",
+    "resp_reminder_weekday": "resp",
+    "resp_auto_annual_enabled": "resp",
+    "resp_auto_annual_date": "resp",
+    "resp_judge_threshold": "resp",
+    "resp_base_app_token": "resp",
+    "resp_table_id": "resp",
+    "resp_signer_role_id": "resp",
+    "resp_reminder_last_run_date": "resp",
 }
 
 #: 数值字段的可选 min/max 与单位（meta 里只在有值时输出）
@@ -401,6 +456,8 @@ _FIELD_BOUNDS: dict[str, tuple[int | float, int | float]] = {
     "learn_face_interval_minutes": (10, 240),
     "learn_face_threshold": (50, 95),
     "learn_snapshot_retention_days": (0, 3650),
+    "resp_reminder_weekday": (1, 7),
+    "resp_judge_threshold": (1.0, 20.0),
 }
 
 _FIELD_UNITS: dict[str, str] = {
@@ -626,6 +683,17 @@ def to_out(settings: SafetySettings) -> SafetySettingsOut:
         sign_freeze_tsa_url=settings.freeze_tsa_url,
         sign_freeze_daily_time=settings.freeze_daily_time.strftime("%H:%M"),
         freeze_last_run_date=settings.freeze_last_run_date,
+        resp_enabled=settings.resp_enabled,
+        resp_base_app_token=settings.resp_base_app_token,
+        resp_table_id=settings.resp_table_id,
+        resp_signer_role_id=settings.resp_signer_role_id,
+        resp_auto_enroll_new=settings.resp_auto_enroll_new,
+        resp_reminder_enabled=settings.resp_reminder_enabled,
+        resp_reminder_weekday=settings.resp_reminder_weekday,
+        resp_auto_annual_enabled=settings.resp_auto_annual_enabled,
+        resp_auto_annual_date=settings.resp_auto_annual_date,
+        resp_judge_threshold=settings.resp_judge_threshold,
+        resp_reminder_last_run_date=settings.resp_reminder_last_run_date,
     )
 
 
@@ -662,11 +730,42 @@ async def update_settings(
                 field_name=key,
                 old_value=current.get(key),
                 new_value=raw,
-                operator=operator,
-                reason=reason,
-            )
+            operator=operator,
+            reason=reason,
+        )
     return to_out(await load_settings(db))
 
+
+async def update_system_settings(
+    db: AsyncSession,
+    values: Mapping[str, str],
+    *,
+    operator: Operator,
+    reason: str,
+) -> None:
+    """系统写路径：回写只读设置键（bootstrap 的 token／table_id、权限初始化的角色 id）。
+
+    只读键不在接口的可写字段里（READ_ONLY_FIELDS），只能由系统在跑通对应步骤后写回；
+    没变化的键不写也不留痕，变化的键逐键记一条变更记录。不提交事务，由调用方随业务
+    一起 commit。
+    """
+    current = await repository.load_raw_settings(db)
+    updates = {key: value for key, value in values.items() if current.get(key, "") != value}
+    if not updates:
+        return
+    await repository.upsert_raw_settings(db, updates)
+    for key, raw in updates.items():
+        await record_change(
+            db,
+            archive_id=None,
+            entity=ENTITY_MODULE_SETTING,
+            entity_id=key,
+            field_name=key,
+            old_value=current.get(key),
+            new_value=raw,
+            operator=operator,
+            reason=reason,
+        )
 
 
 async def update_settings_checked(

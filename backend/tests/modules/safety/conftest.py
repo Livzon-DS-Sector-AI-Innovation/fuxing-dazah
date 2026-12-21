@@ -46,6 +46,10 @@ from app.modules.safety.models import (
     LearnMedia,
     LearnSession,
     LearnStudyRecord,
+    RespReturn,
+    RespSignature,
+    RespTask,
+    RespTemplate,
     SignatureReturn,
     SignRecord,
     TrainingArchive,
@@ -234,6 +238,10 @@ async def db_session() -> AsyncIterator[AsyncSession]:
                 LearnMedia,
                 LearnSession,
                 LearnStudyRecord,
+                RespReturn,
+                RespSignature,
+                RespTask,
+                RespTemplate,
                 SignRecord,
                 SignatureReturn,
             ):
@@ -508,6 +516,15 @@ async def add_identity_user(
     )
     await db.flush()
     return user_id
+
+
+@pytest.fixture
+async def operator(db_session: AsyncSession) -> User:
+    """一个落库的管理员账号：责任书模板/任务的 created_by 外键要它。"""
+    user = User(name="safety 测试管理员", employee_no=f"SAFETY-ADM-{unique_tag()}")
+    db_session.add(user)
+    await db_session.flush()
+    return user
 
 
 # ── 档案造数 ──

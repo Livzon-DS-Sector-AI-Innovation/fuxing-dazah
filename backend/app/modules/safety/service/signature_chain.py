@@ -31,6 +31,10 @@ EVENT_SIGNATURE_OBSERVED = "signature_observed"
 EVENT_ARCHIVE_FROZEN = "archive_frozen"
 #: 事件类型：链头哈希拿到 RFC3161 可信时间戳
 EVENT_DAY_ANCHORED = "day_anchored"
+#: 事件类型：一条责任书签署被平台观测到（R1 责任书）
+EVENT_RESP_SIGNATURE_OBSERVED = "resp_signature_observed"
+#: 事件类型：一份责任书固化出归档件（R1 责任书）
+EVENT_RESP_FROZEN = "resp_frozen"
 
 
 def canonical_payload(payload: Mapping[str, Any]) -> str:

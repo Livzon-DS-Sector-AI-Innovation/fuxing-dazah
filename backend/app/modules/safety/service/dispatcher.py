@@ -22,12 +22,17 @@ from app.modules.safety.service import (
     exam_config,
     exam_fetch,
     exam_flow,
+    resp_capture,
+    resp_flow,
+    resp_freeze,
+    resp_reminders,
     sign_capture,
     sign_flow,
 )
 from app.modules.safety.service.base_access import AccessStats, grant_pending_access
 from app.modules.safety.service.card_events import EventProcessor, retry_failed_events
 from app.modules.safety.service.card_sender import CardSender, SendStats
+from app.modules.safety.service.config import load_settings
 from app.modules.safety.service.correction_cards import (
     CorrectionStats,
     queue_correction_cards,
@@ -86,6 +91,22 @@ class DispatchStats:
     sign_capture_breaker: bool = False
     sign_watch_date_updates: int = 0
     sign_watch_mismatches: int = 0
+    resp_rows_built: int = 0
+    resp_cards_queued: int = 0
+    resp_failed: int = 0
+    resp_exhausted: int = 0
+    resp_breaker_tripped: bool = False
+    resp_checked: int = 0
+    resp_captured: int = 0
+    resp_returned: int = 0
+    resp_mismatched: int = 0
+    resp_errors: int = 0
+    resp_capture_breaker: bool = False
+    resp_frozen: int = 0
+    resp_freeze_failed: int = 0
+    resp_reminded: int = 0
+    resp_annual_created: int = 0
+    resp_annual_notified: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -111,6 +132,23 @@ class DispatchStats:
         self.sign_failed += sign.failed
         self.sign_exhausted += sign.exhausted
         self.sign_breaker_tripped = sign.breaker_tripped
+
+    def add_resp(self, resp: resp_flow.RespBuildStats) -> None:
+        """把一轮责任书建行的统计累加进来。"""
+        self.resp_rows_built += resp.rows_built
+        self.resp_cards_queued += resp.cards_queued
+        self.resp_failed += resp.failed
+        self.resp_exhausted += resp.exhausted
+        self.resp_breaker_tripped = resp.breaker_tripped
+
+    def add_resp_capture(self, capture: resp_capture.RespCaptureStats) -> None:
+        """把一轮责任书取证的统计累加进来。"""
+        self.resp_checked += capture.checked
+        self.resp_captured += capture.captured
+        self.resp_returned += capture.returned
+        self.resp_mismatched += capture.mismatched
+        self.resp_errors += capture.errors
+        self.resp_capture_breaker = capture.breaker_tripped
 
     def add_send(self, send: SendStats) -> None:
         """把一轮发卡的统计累加进来。"""
@@ -173,6 +211,7 @@ class Dispatcher:
         sender: Sender | None = None,
         transit: BitableClient | None = None,
         access: BitableClient | None = None,
+        resp: BitableClient | None = None,
         clock: Clock = now,
     ) -> None:
         self._sessions = sessions
@@ -180,6 +219,7 @@ class Dispatcher:
         self._sender = sender  # 缺省每轮现建一个（按 Settings 凭证取共享客户端）
         self._transit = transit  # 缺省由同步逻辑按 Settings 凭证取共享客户端
         self._access = access  # 缺省由授权逻辑按 Settings 凭证取共享客户端
+        self._resp = resp  # 缺省由责任书建行逻辑按 Settings 凭证取共享客户端
         self._clock = clock
         self._lock = asyncio.Lock()
         #: 正在跑的那一轮结束时被 set；没有轮次在跑时为 None
@@ -244,6 +284,11 @@ class Dispatcher:
         M4 起取分排在发卡之前、建签字行紧随其后：这一轮取到的合格成绩，这一轮
         就把签字行建出来、签字卡排进队列；发卡一步把这一轮新排的卡一起送出。
         M6 起确认过的级次在发卡前到点升级「培训中」（卡片的形态跟着级次状态走）。
+        safety-resp 起责任书建行也排在发卡之前：这一轮建好的行、授好的权、排的
+        签署卡，这一轮就送出去（开关关着时该步空转）；取证与固化紧跟发卡之后：
+        工人这一轮签的字这一轮就取证、固化（设计文档 §5.5「单条取证即固化」）。
+        每周催办与年度自动发起放在 resp 步骤组的末尾：新发起的任务与催办重排的
+        卡，下一轮建行/发送步骤自然接手（当天已跑标记防重，设置可运行时改）。
         """
         return (
             self._repair_archives,
@@ -251,12 +296,56 @@ class Dispatcher:
             self._grant_access,
             self._fetch_scores,
             self._build_sign_rows,
+            self._build_resp_rows,
             self._send_cards,
+            self._capture_resp_signatures,
+            self._freeze_resp,
+            self._resp_weekly_reminder,
             self._capture_signatures,
             self._schedule_retakes,
             self._queue_corrections,
             self._sync_transit,
             self._retry_failed_events,
+        )
+
+    async def _capture_resp_signatures(self, stats: DispatchStats) -> None:
+        """轮询责任书签字表取证：下载存图、三道校验、退回或放行（resp_enabled 关着时整步空转）。"""
+        stats.add_resp_capture(
+            await resp_capture.capture_resp_signatures(
+                self._sessions, client=self._resp, clock=self._clock
+            )
+        )
+
+    async def _freeze_resp(self, stats: DispatchStats) -> None:
+        """把已取证的责任书记录固化（resp_enabled 关着时整步空转；失败留 error 重试轮再试）。"""
+        async with self._sessions() as db:
+            settings = await load_settings(db)
+            if not settings.resp_enabled:
+                return
+            frozen, failed = await resp_freeze.freeze_pending_resp_signatures(
+                db, at=self._clock()
+            )
+            await db.commit()
+        stats.resp_frozen += frozen
+        stats.resp_freeze_failed += failed
+
+    async def _resp_weekly_reminder(self, stats: DispatchStats) -> None:
+        """每周自动催办＋年度任务定时自动发起（resp_enabled 关着时整步空转）。
+
+        当天已跑标记（resp.reminder_last_run_date）防重；年度发起后给待补正卡
+        收件人排通知卡，催办重排的签署卡走下一轮发卡步骤送出。
+        """
+        result = await resp_reminders.run_scheduled_reminders(
+            self._sessions, clock=self._clock
+        )
+        stats.resp_reminded += result.reminded
+        stats.resp_annual_created += result.annual_created
+        stats.resp_annual_notified += result.annual_notified
+
+    async def _build_resp_rows(self, stats: DispatchStats) -> None:
+        """责任书建行、授权、排签署卡（resp_enabled 关着时整步空转）。"""
+        stats.add_resp(
+            await resp_flow.build_resp_rows(self._sessions, client=self._resp, clock=self._clock)
         )
 
     async def _build_sign_rows(self, stats: DispatchStats) -> None:

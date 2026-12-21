@@ -167,12 +167,16 @@ class FeishuClient:
         action: str,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        data: dict[str, str] | None = None,
+        files: dict[str, Any] | None = None,
         transport_attempts: int = CONNECT_ATTEMPTS,
     ) -> dict[str, Any]:
         """带 token 的业务请求：返回整个响应体；token 失效码清缓存后重试一次。
 
         transport_attempts：传输类失败最多试几次。不能重复的调用（发卡）传 1，
         失败时看 FeishuError.request_sent 判断请求有没有可能已经送达。
+        json_body 是 JSON 请求体；multipart/form-data（媒体上传）用 data（表单字段）
+        加 files（文件段），两者与 json_body 互斥。
         """
         try:
             return await self._authorized(
@@ -181,6 +185,8 @@ class FeishuClient:
                 action=action,
                 params=params,
                 json_body=json_body,
+                data=data,
+                files=files,
                 transport_attempts=transport_attempts,
             )
         except _TokenInvalidError as exc:
@@ -193,6 +199,8 @@ class FeishuClient:
                     action=action,
                     params=params,
                     json_body=json_body,
+                    data=data,
+                    files=files,
                     transport_attempts=transport_attempts,
                 )
             except _TokenInvalidError as again:
@@ -214,6 +222,8 @@ class FeishuClient:
         action: str,
         params: dict[str, Any] | None,
         json_body: dict[str, Any] | None,
+        data: dict[str, str] | None = None,
+        files: dict[str, Any] | None = None,
         transport_attempts: int,
     ) -> dict[str, Any]:
         try:
@@ -227,6 +237,8 @@ class FeishuClient:
             action=action,
             params=params,
             json_body=json_body,
+            data=data,
+            files=files,
             headers={"Authorization": f"Bearer {token}"},
             transport_attempts=transport_attempts,
         )
@@ -239,6 +251,8 @@ class FeishuClient:
         action: str,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        data: dict[str, str] | None = None,
+        files: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         root: bool = False,
         transport_attempts: int = CONNECT_ATTEMPTS,
@@ -250,7 +264,13 @@ class FeishuClient:
         while True:
             try:
                 response = await self._http.request(
-                    method, url, params=params, json=json_body, headers=headers
+                    method,
+                    url,
+                    params=params,
+                    json=json_body,
+                    data=data,
+                    files=files,
+                    headers=headers,
                 )
                 data = _parse_json(response)
             except (httpx.TransportError, ValueError) as exc:

@@ -31,6 +31,9 @@ from app.modules.safety.constants import (
     CARD_EXAM_INVITE,
     CARD_LEARN_TASK,
     CARD_NAMES,
+    CARD_RESP_NOTICE,
+    CARD_RESP_RETURNED,
+    CARD_RESP_SIGN,
     CARD_WELCOME,
     DELIVERY_FAILED,
     DELIVERY_LOST,
@@ -72,6 +75,14 @@ WELCOME_LINK_WAIT = timedelta(hours=1)
 
 NO_ACCOUNT_MESSAGE = "收件人没有飞书账号"
 LOST_STUCK_MESSAGE = "发送结果不明：发卡途中进程中断，为避免重复发卡不自动重发"
+
+#: 与档案无关的卡：参数在入队时快照、收件人在入队时就定好（发送时不需要档案）
+NO_ARCHIVE_CARD_TYPES = (
+    CARD_LEARN_TASK,
+    CARD_RESP_SIGN,
+    CARD_RESP_RETURNED,
+    CARD_RESP_NOTICE,
+)
 
 
 @dataclass(slots=True)
@@ -186,9 +197,10 @@ class CardSender:
             if delivery is None:
                 return
             try:
-                if delivery.card_type == CARD_LEARN_TASK:
-                    # 学习任务卡（L2）：收件人在指派时就定好。Q6 甲：与其它卡一致——
-                    # 守静默时段；挂了档案的还要守灰度名单（建档即发卡，深夜不扰人）
+                if delivery.card_type in NO_ARCHIVE_CARD_TYPES:
+                    # 学习任务卡（L2）/责任书签署卡：收件人在入队时就定好。Q6 甲：与
+                    # 其它卡一致——守静默时段；挂了档案的还要守灰度名单（建档即发卡，
+                    # 深夜不扰人）
                     if archive is not None and archive.department not in settings.gray_departments:
                         stats.deferred += 1  # 部门已移出灰度名单：继续排队
                         return

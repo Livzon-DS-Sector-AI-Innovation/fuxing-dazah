@@ -26,6 +26,12 @@ from app.modules.safety.models._learn import (
     LearnSnapshot,
     LearnStudyRecord,
 )
+from app.modules.safety.models._resp import (
+    RespReturn,
+    RespSignature,
+    RespTask,
+    RespTemplate,
+)
 from app.modules.safety.models._sign import SignatureReturn, SignRecord
 from app.modules.safety.models._signature_events import SignatureEvent
 
@@ -47,6 +53,10 @@ __all__ = [
     "LearnSnapshot",
     "LearnStudyRecord",
     "ModuleSetting",
+    "RespReturn",
+    "RespSignature",
+    "RespTask",
+    "RespTemplate",
     "SignatureEvent",
     "SignatureReturn",
     "SignRecord",

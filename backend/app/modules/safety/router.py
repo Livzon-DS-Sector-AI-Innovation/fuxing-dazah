@@ -19,6 +19,7 @@ from app.modules.safety.feishu.bitable_client import open_bitable
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.router_learn import router as learn_router
 from app.modules.safety.router_learn_worker import router as learn_worker_router
+from app.modules.safety.router_resp import router as resp_router
 from app.modules.safety.schemas import (
     ArchiveCorrectionIn,
     ArchiveTrainingRecordsOut,
@@ -64,6 +65,7 @@ router = APIRouter()
 
 router.include_router(learn_router)  # 在线学习子域（L1）：/safety/learn/*
 router.include_router(learn_worker_router)  # 工人端（L2）：/safety/learn/me/*
+router.include_router(resp_router)  # 责任书在线签发子域（R1）：/safety/resp/*
 
 _module = MODULES_BY_CODE["safety"]
 

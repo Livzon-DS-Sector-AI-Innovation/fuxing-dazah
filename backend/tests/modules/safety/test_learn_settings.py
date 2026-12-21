@@ -135,7 +135,7 @@ def test_meta_covers_all_fields_with_structure() -> None:
         assert entry["label"]
         assert entry["description"]
         assert entry["type"] in {"string", "int", "float", "bool", "date", "time", "json", "enum"}
-        assert entry["group"] in {"archive", "exam", "sign", "followup", "learn"}
+        assert entry["group"] in {"archive", "exam", "sign", "followup", "learn", "resp"}
         assert entry["read_only"] is (name in READ_ONLY_FIELDS)
     # 在线学习分组：14 个 learn_* 字段；followup.learn_days 归跟进组
     learn_fields = {name for name, entry in meta.items() if entry["group"] == "learn"}

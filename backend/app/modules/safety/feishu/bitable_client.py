@@ -167,14 +167,24 @@ class BitableClient:
     # ── 记录 ──
 
     async def batch_create_records(
-        self, app_token: str, table_id: str, records: list[dict[str, Any]]
+        self,
+        app_token: str,
+        table_id: str,
+        records: list[dict[str, Any]],
+        *,
+        user_id_type: str | None = None,
     ) -> list[dict[str, Any]]:
-        """批量新建记录（每项是 fields 字典），返回带 record_id 的记录列表。"""
+        """批量新建记录（每项是 fields 字典），返回带 record_id 的记录列表。
+
+        写人员字段时传 user_id_type="user_id"，人员按 user_id 写（同 batch_update_records）。
+        """
+        params = {"user_id_type": user_id_type} if user_id_type else None
         data = _unwrap(
             await self._feishu.request(
                 "POST",
                 f"{BITABLE}/apps/{app_token}/tables/{table_id}/records/batch_create",
                 action="批量新建记录",
+                params=params,
                 json_body={"records": [{"fields": fields} for fields in records]},
             )
         )
@@ -328,6 +338,25 @@ class BitableClient:
             action="把成员移出自定义角色",
             params={"member_id_type": "user_id"},
         )
+
+    async def list_role_members(
+        self, app_token: str, role_id: str, *, page_size: int = LIST_PAGE_SIZE
+    ) -> list[str]:
+        """列出自定义角色的成员 id（自动翻页）。
+
+        应用按 user_id 加的成员登记的是 user_id；在飞书界面上加的可能是别的标识，
+        所以这里只做「在不在名单」的判断时，应以加成员时用的同一类 id 来对。
+        """
+        items = await self._all_pages(
+            f"{BITABLE}/apps/{app_token}/roles/{role_id}/members",
+            action="列出角色成员",
+            page_size=page_size,
+        )
+        return [
+            str(item["member_id"])
+            for item in items
+            if isinstance(item, dict) and item.get("member_id")
+        ]
 
     async def add_view_collaborator(self, app_token: str, user_id: str) -> None:
         """把一个人加成这个 Base 的协作者（可阅读）。
@@ -498,6 +527,33 @@ class BitableClient:
             action=action,
             json_body={"fields": fields},
         )
+
+    # ── 媒体（附件）──
+
+    async def upload_media(self, app_token: str, *, file_name: str, data: bytes) -> str:
+        """上传一个附件（drive 媒体上传，multipart/form-data），返回 file_token。
+
+        责任书建行用它把模板 PDF 传进 Base，再以附件字段值 [{"file_token": …}] 建行。
+        parent_type 用 bitable_file（多维表格附件），parent_node 是 Base 的 app_token。
+        """
+        body = _unwrap(
+            await self._feishu.request(
+                "POST",
+                "/drive/v1/medias/upload_all",
+                action="上传附件",
+                data={
+                    "file_name": file_name,
+                    "parent_type": "bitable_file",
+                    "parent_node": app_token,
+                    "size": str(len(data)),
+                },
+                files={"file": (file_name, data)},
+            )
+        )
+        file_token = (body.get("file") or {}).get("file_token")
+        if not file_token:
+            raise FeishuError("上传附件", None, "响应里没有 file_token")
+        return str(file_token)
 
     async def download_media(
         self, app_token: str, file_token: str, *, record_url: str | None = None

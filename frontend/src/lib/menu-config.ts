@@ -341,11 +341,12 @@ export const moduleMenus: ModuleMenu[] = [
     icon: "shield",
     path: "/safety",
     // 权限码与后端 safety/permissions.py 对齐；有档案读或课程库读任一权限即见菜单
-    permissions: ["safety:archive:read", "safety:learn:read"],
+    permissions: ["safety:archive:read", "safety:learn:read", "safety:resp:read"],
     children: [
       { key: "learn-courses", label: "课程库", path: "/safety/learn/courses", permissions: ["safety:learn:read"] },
       { key: "learn-ledger", label: "学习台账", path: "/safety/learn/ledger", permissions: ["safety:learn:read"] },
       { key: "archives", label: "三级培训档案", path: "/safety", permissions: ["safety:archive:read"] },
+      { key: "resp", label: "责任书", path: "/safety/resp", permissions: ["safety:resp:read"] },
       { key: "safety-settings", label: "模块设置", path: "/safety/settings", permissions: ["safety:config:read"] },
     ],
   },

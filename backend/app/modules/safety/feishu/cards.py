@@ -773,3 +773,101 @@ def work_cert_card_captured(*, employee: str, signed_at: str) -> dict[str, Any]:
     )
 
 
+# ── 责任书签署（safety-resp）──
+
+
+def resp_sign_card(
+    *,
+    task_title: str,
+    employee: str,
+    department: str,
+    resp_no: str,
+    template_label: str,
+    link: str,
+) -> dict[str, Any]:
+    """责任书签署卡（应签人本人）：深链直达责任书签字表里自己那一行。
+
+    行内已带责任书 PDF 附件，先读条款再在「签字」列手写签名；
+    文案末尾提示升级飞书（v8 口径：旧客户端签不了签字字段）。
+    """
+    head = [
+        f"**任务**：{task_title}",
+        f"**姓名**：{employee}　**部门**：{department}",
+        f"**责任书编号**：{resp_no}",
+        f"**模板版本**：{template_label}",
+        "",
+        "请点「去签署」打开你的责任书，先阅读附件全文，再在「签字」列**本人手写签名**。",
+        "如页面提示不支持，请先升级飞书。",
+    ]
+    return envelope(
+        f"请签署：{employee}的安全生产责任书",
+        [markdown("\n".join(head)), divider(), url_button("去签署", link)],
+        template="blue",
+    )
+
+
+def resp_sign_card_captured(
+    *, task_title: str, employee: str, resp_no: str, signed_at: str
+) -> dict[str, Any]:
+    """责任书签署卡·已取证（原地更新）：绿卡、无按钮，防止误点重签。"""
+    text = "\n".join(
+        [
+            f"**任务**：{task_title}",
+            f"**责任书编号**：{resp_no}",
+            f"**姓名**：{employee}",
+            f"签字时间：{signed_at or '（以平台存证为准）'}",
+            "平台已取证归档，本卡无需操作。",
+        ]
+    )
+    return envelope(
+        f"已签署：{employee}的安全生产责任书",
+        [markdown(text)],
+        template="green",
+    )
+
+
+def resp_returned_card(
+    *,
+    task_title: str,
+    employee: str,
+    department: str,
+    resp_no: str,
+    template_label: str,
+    link: str,
+    reason: str,
+) -> dict[str, Any]:
+    """责任书退回卡：判定为输入签字已清除退回，请本人手写重签。
+
+    深链还是直达那一行（行没动，只清了签字列）；文案末尾带升级提示（v8 口径）。
+    """
+    head = [
+        f"**任务**：{task_title}",
+        f"**姓名**：{employee}　**部门**：{department}",
+        f"**责任书编号**：{resp_no}",
+        f"**模板版本**：{template_label}",
+        "",
+        f"**退回原因**：{reason}",
+        "上一次签名已被平台清除，请点「去重签」打开你的责任书，在「签字」列**本人手写签名**。",
+        "如页面提示不支持，请先升级飞书。",
+    ]
+    return envelope(
+        f"请重签：{employee}的安全生产责任书",
+        [markdown("\n".join(head)), divider(), url_button("去重签", link)],
+        template="orange",
+    )
+
+
+def resp_notice_card(*, title: str, lines: Sequence[str]) -> dict[str, Any]:
+    """责任书通知卡（安环科收件人）：标题加几行说明，无按钮。
+
+    年度任务自动发起这类「系统做了件事，管理员该知道」的通知；标题与说明行
+    都在入队时写进卡片参数。与档案无关，收件人在入队时就定好。
+    """
+    body = "\n".join(lines)
+    return envelope(
+        title,
+        [markdown(body)] if body else [],
+        template="blue",
+    )
+
+

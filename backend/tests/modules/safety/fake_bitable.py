@@ -1,17 +1,23 @@
 """内存版多维表格：站在 HTTP 边界上模拟飞书 Bitable 接口（配 httpx.MockTransport）。
 
-只实现中转表用得到的路由，行为照 M0／M2 实测：新建 Base 自带一张「数据表」、
+只实现中转表与责任书用得到的路由，行为照 M0／M2 实测：新建 Base 自带一张「数据表」、
 建表只带主字段、字段逐个加、文本字段 search 返回富文本数组而单条 GET 返回纯字符串、
 人员/修改人字段 search 返回数组而单条 GET 返回单个对象、批量更新时空字符串与 null 清空字段、
 开启高级权限时自动建默认角色「普通用户」（对所有数据表可编辑）、建角色的响应是 data.role、
-列角色的 page_size 上限 30、加协作者时对方已有的权限更高会回 1063003、
+列角色的 page_size 上限 30、列角色成员返回 member_id 列表、
+加协作者时对方已有的权限更高会回 1063003、
 在飞书界面上手动加的协作者在名单里按 open_id 登记（按 user_id 加的才是 userid）、
-通讯录可以按 user_id 查到 open_id。
+通讯录可以按 user_id 查到 open_id、
+媒体上传（multipart）存下字节后可按 file_token 下载、
+记录里附件字段的值写的是 [{file_token}] 而读回来带 name/size/type/url 元数据。
 """
 
 from __future__ import annotations
 
 import json
+from email.message import EmailMessage
+from email.parser import BytesParser
+from email.policy import HTTP
 from typing import Any
 
 import httpx
@@ -23,6 +29,8 @@ _V2_BASE = "/open-apis/base/v2"
 _DRIVE_PERMISSIONS = "/open-apis/drive/v1/permissions/"
 #: 通讯录接口的前缀：/open-apis/contact/v3/users/{user_id}
 _CONTACT_USERS = "/open-apis/contact/v3/users/"
+#: 媒体上传接口（multipart/form-data）
+_MEDIA_UPLOAD_ALL = "/open-apis/drive/v1/medias/upload_all"
 
 #: 系统字段在接口里的界面类型（照 M0 实测返回）
 _SYSTEM_UI_TYPES: dict[int, str] = {1002: "ModifiedTime", 1004: "ModifiedUser"}
@@ -33,6 +41,15 @@ ROLE_PAGE_SIZE_MAX = 30
 #: 协作者权限从低到高
 _PERM_RANK = {"view": 1, "edit": 2, "full_access": 3}
 
+#: 按扩展名猜附件的 MIME 类型（官方返回值里有 type；模拟常用几类就够）
+_MIME_BY_SUFFIX = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".pdf": "application/pdf",
+}
+
 
 def ok(data: dict[str, Any]) -> httpx.Response:
     return httpx.Response(200, json={"code": 0, "msg": "ok", "data": data})
@@ -40,6 +57,44 @@ def ok(data: dict[str, Any]) -> httpx.Response:
 
 def failed(code: int, msg: str = "fake failure") -> httpx.Response:
     return httpx.Response(400, json={"code": code, "msg": msg})
+
+
+def _guess_mime(file_name: str) -> str:
+    lower = file_name.lower()
+    return next(
+        (mime for suffix, mime in _MIME_BY_SUFFIX.items() if lower.endswith(suffix)),
+        "application/octet-stream",
+    )
+
+
+def _parse_multipart(request: httpx.Request) -> tuple[dict[str, str], str, bytes]:
+    """解析 multipart/form-data 请求体：返回（表单字段, 文件名, 文件字节）。
+
+    httpx 只负责按 multipart 编码请求，不提供解析；用标准库 email 解析器按
+    HTTP 政策拆段（请求头里的 content-type 带着 boundary）。
+    """
+    parser = BytesParser(policy=HTTP)
+    message = parser.parsebytes(
+        b"Content-Type: "
+        + request.headers.get("content-type", "").encode()
+        + b"\r\n\r\n"
+        + request.content
+    )
+    fields: dict[str, str] = {}
+    file_name = ""
+    file_data = b""
+    if isinstance(message, EmailMessage):
+        for part in message.iter_parts():
+            payload = part.get_payload(decode=True)
+            if not isinstance(payload, bytes):
+                continue  # multipart 容器段没有字节载荷
+            name = str(part.get_param("name", header="content-disposition") or "")
+            filename = part.get_filename()
+            if filename:
+                file_name, file_data = str(filename), payload
+            elif name:
+                fields[name] = payload.decode("utf-8", "replace")
+    return fields, file_name, file_data
 
 
 class FakeBitable:
@@ -132,7 +187,72 @@ class FakeBitable:
         media = self.medias.get(token)
         if media is None:
             return failed(99991661, "file not found")
-        return httpx.Response(200, content=media[0], headers={"Content-Type": "image/png"})
+        return httpx.Response(
+            200,
+            content=media[0],
+            headers={"Content-Type": _guess_mime(media[1])},
+        )
+
+    def _handle_media_upload(self, request: httpx.Request) -> httpx.Response:
+        """POST /drive/v1/medias/upload_all —— multipart 上传，存下字节返回 file_token。"""
+        self._count("upload_media")
+        if response := self._maybe_fail("upload_media"):
+            return response
+        fields, file_name, file_data = _parse_multipart(request)
+        if not file_name or not file_data:
+            return failed(99992402, "multipart body must carry a file part")
+        for required in ("file_name", "parent_type", "parent_node", "size"):
+            if not fields.get(required):
+                return failed(99992402, f"missing form field {required}")
+        if fields["parent_type"] != "bitable_file":
+            return failed(99992402, "parent_type must be bitable_file")
+        token = self._new_id("fil")
+        self.medias[token] = (file_data, file_name)
+        return ok({"file": {"file_token": token}})
+
+    def _official_attachments(
+        self, table: dict[str, Any], fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        """把附件字段值展开成官方返回的形态。
+
+        建行／更新传的是 [{"file_token": …}]（官方入参）；接口读回来的值带
+        name/size/type/url 元数据（按 file_token 查 medias 补齐）。fake.sign_record
+        模拟签字时写的就是完整形态，原样保留。token 不在 medias 里时原样透传。
+        """
+        attachment_fields = {
+            definition["field_name"]
+            for definition in table["fields"]
+            if definition["type"] == 17
+        }
+        out = dict(fields)
+        for name in attachment_fields & out.keys():
+            value = out[name]
+            if not isinstance(value, list):
+                continue
+            expanded: list[Any] = []
+            for entry in value:
+                if not isinstance(entry, dict) or not entry.get("file_token"):
+                    expanded.append(entry)
+                    continue
+                token = str(entry["file_token"])
+                media = self.medias.get(token)
+                if media is None:
+                    expanded.append(entry)
+                    continue
+                data, stored_name = media
+                expanded.append(
+                    {
+                        "file_token": token,
+                        "name": entry.get("name") or stored_name,
+                        "size": entry.get("size") if entry.get("size") is not None else len(data),
+                        "type": entry.get("type") or _guess_mime(stored_name),
+                        "url": entry.get("url")
+                        or f"https://open.feishu.cn/open-apis/drive/v1/medias/{token}/download",
+                        "tmp_url": entry.get("tmp_url") or "",
+                    }
+                )
+            out[name] = expanded
+        return out
 
     def collaborators(self, app_token: str) -> dict[str, str]:
         """Base 的协作者：member_id → 权限。"""
@@ -170,6 +290,8 @@ class FakeBitable:
             )
         if request.headers.get("Authorization") != f"Bearer tok{self.tokens_issued}":
             return failed(99991663, "tenant access token invalid")
+        if path == _MEDIA_UPLOAD_ALL:
+            return self._handle_media_upload(request)
         if path.startswith("/open-apis/drive/v1/medias/"):
             return self._handle_media(path)
         if path.startswith(_DRIVE_PERMISSIONS):
@@ -263,6 +385,17 @@ class FakeBitable:
                 role["role_name"] = body["role_name"]
                 role["table_roles"] = body.get("table_roles") or []
                 return ok({})
+
+            # GET /apps/{app}/roles/{role_id}/members —— 列出角色成员（自动翻页）
+            if parts[4:] == ["members"] and request.method == "GET":
+                self._count("list_role_members")
+                if response := self._maybe_fail("list_role_members"):
+                    return response
+                members = base["role_members"].get(role["role_id"], [])
+                listing = [
+                    {"member_type": "userid", "member_id": member} for member in members
+                ]
+                return ok(self._page(request, listing))
 
             # POST /apps/{app}/roles/{role_id}/members —— 加成员（?member_id_type=user_id）
             if parts[4:] == ["members"] and request.method == "POST":
@@ -358,8 +491,9 @@ class FakeBitable:
             if response := self._maybe_fail("create_record"):
                 return response
             record_id = self._new_id("rec")
-            table["records"][record_id] = dict(self._body(request)["fields"])
-            return ok({"record": {"record_id": record_id, "fields": table["records"][record_id]}})
+            fields = self._official_attachments(table, self._body(request)["fields"])
+            table["records"][record_id] = dict(fields)
+            return ok({"record": {"record_id": record_id, "fields": dict(fields)}})
 
         # PUT .../records/{rid} —— 只改传入的字段（清签名用它）
         if len(parts) == 6 and parts[4] == "records" and request.method == "PUT":
@@ -369,7 +503,7 @@ class FakeBitable:
             fields = table["records"].get(parts[5])
             if fields is None:
                 return failed(1254040, "record not found")
-            body_fields = self._body(request)["fields"]
+            body_fields = self._official_attachments(table, self._body(request)["fields"])
             for key, value in body_fields.items():
                 if value is None:
                     fields.pop(key, None)
@@ -385,8 +519,9 @@ class FakeBitable:
             created = []
             for entry in self._body(request)["records"]:
                 record_id = self._new_id("rec")
-                table["records"][record_id] = dict(entry["fields"])
-                created.append({"record_id": record_id, "fields": dict(entry["fields"])})
+                fields = self._official_attachments(table, entry["fields"])
+                table["records"][record_id] = dict(fields)
+                created.append({"record_id": record_id, "fields": dict(fields)})
             return ok({"records": created})
 
         # POST .../records/batch_update —— 批量更新已有记录
@@ -401,7 +536,9 @@ class FakeBitable:
                 fields = table["records"].get(record_id)
                 if fields is None:
                     return failed(1254043, "record not found")
-                for name, value in (entry.get("fields") or {}).items():
+                for name, value in self._official_attachments(
+                    table, entry.get("fields") or {}
+                ).items():
                     if value is None or value == "":
                         fields.pop(name, None)
                     else:

@@ -76,6 +76,17 @@ DEFAULTS: dict[str, object] = {
     "sign_freeze_tsa_url": "",
     "sign_freeze_daily_time": "23:40",
     "freeze_last_run_date": "",
+    "resp_enabled": False,
+    "resp_base_app_token": "",
+    "resp_table_id": "",
+    "resp_signer_role_id": "",
+    "resp_auto_enroll_new": True,
+    "resp_reminder_enabled": True,
+    "resp_reminder_weekday": 1,
+    "resp_auto_annual_enabled": False,
+    "resp_auto_annual_date": "01-05",
+    "resp_judge_threshold": 5.8,
+    "resp_reminder_last_run_date": "",
 }
 
 

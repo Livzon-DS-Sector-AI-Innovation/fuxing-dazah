@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import APP_TZ
+from app.modules.safety.constants import RESP_STATUS_ROW_PENDING
 from app.modules.safety.feishu.bitable_client import BitableClient
 from app.modules.safety.feishu.card_client import CardClient
 from app.modules.safety.feishu.cards import record_deep_link
@@ -45,7 +46,9 @@ from app.modules.safety.service.dispatcher import (
 from app.modules.safety.service.outbox import queue_initial_cards, welcome_key
 from app.modules.safety.service.repair import RepairStats
 from app.modules.safety.service.transit_sync import SessionFactory, TransitStats
+from app.platform.identity.models import User
 from tests.modules.safety.conftest import ArchiveFactory, unique_tag
+from tests.modules.safety.fake_bitable import FakeBitable
 from tests.modules.safety.fake_feishu import FakeFeishu
 from tests.modules.safety.test_card_events import (
     V2_CALLBACK,
@@ -53,6 +56,8 @@ from tests.modules.safety.test_card_events import (
     pk,
     stored_events,
 )
+from tests.modules.safety.test_resp_access import scheme_ready
+from tests.modules.safety.test_resp_flow import make_task_with_signatures, make_template
 from tests.modules.safety.test_transit_sync import fake_feishu_client, ts
 
 #: 一条回调在 FAILED_AT 处理失败；退避 1 分钟后到期
@@ -248,6 +253,22 @@ async def test_a_round_sends_cards_then_syncs_the_transit_table_then_retries_cal
         "sign_capture_breaker": False,
         "sign_watch_date_updates": 0,
         "sign_watch_mismatches": 0,
+        "resp_rows_built": 0,
+        "resp_cards_queued": 0,
+        "resp_failed": 0,
+        "resp_exhausted": 0,
+        "resp_breaker_tripped": False,
+        "resp_checked": 0,
+        "resp_captured": 0,
+        "resp_returned": 0,
+        "resp_mismatched": 0,
+        "resp_errors": 0,
+        "resp_capture_breaker": False,
+        "resp_frozen": 0,
+        "resp_freeze_failed": 0,
+        "resp_reminded": 0,
+        "resp_annual_created": 0,
+        "resp_annual_notified": 0,
     }
 
 
@@ -543,6 +564,43 @@ async def test_access_is_granted_before_the_cards_go_out_so_the_welcome_card_lin
     assert len(sent) == 1
     link = record_deep_link(settings.bitable_app_token, settings.bitable_table_ids["person"], record_id)
     assert link in json.dumps(sent[0], ensure_ascii=False)
+
+
+# ── 责任书建行步骤：resp_enabled 门控 ──
+
+
+async def test_resp_step_stays_idle_until_the_switch_turns_on(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    operator: User,
+) -> None:
+    """resp_enabled 关着时责任书建行步骤空转；打开后同一轮把行建出来、卡排进队列。"""
+    fake = FakeBitable()
+    client, _ = await scheme_ready(db_session, fake)
+    template = await make_template(db_session, operator)
+    _task, signatures = await make_task_with_signatures(
+        db_session, template, operator, users=("u_emp",)
+    )
+    dispatcher = Dispatcher(
+        shared_session_factory,
+        processor=RecordingProcessor(),
+        sender=StubSender(),
+        transit=idle_transit(),
+        resp=client,
+        clock=lambda: DUE_AT,
+    )
+
+    off = await dispatcher.run()
+
+    assert (off.resp_rows_built, off.resp_cards_queued, off.resp_failed) == (0, 0, 0)
+    assert fake.calls("upload_media") == 0  # 开关关着：一个请求都不发
+    await db_session.refresh(signatures[0])
+    assert signatures[0].status == RESP_STATUS_ROW_PENDING
+
+    await upsert_raw_settings(db_session, {"resp.enabled": "true"})
+    on = await dispatcher.run()
+
+    assert (on.resp_rows_built, on.resp_cards_queued) == (1, 1)
 
 
 # ── 定时入口 ──
