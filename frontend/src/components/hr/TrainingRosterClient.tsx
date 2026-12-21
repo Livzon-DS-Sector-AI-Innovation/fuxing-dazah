@@ -823,7 +823,7 @@ export default function TrainingRosterClient() {
 
       <Drawer
         title="品种管理"
-        width={560}
+        size={560}
         open={varietyOpen}
         onClose={() => setVarietyOpen(false)}
         destroyOnHidden
