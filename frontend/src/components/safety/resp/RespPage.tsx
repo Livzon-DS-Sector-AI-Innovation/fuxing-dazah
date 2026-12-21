@@ -6,6 +6,7 @@ import {
   App,
   Button,
   Card,
+  Image,
   Input,
   Modal,
   Pagination,
@@ -23,10 +24,12 @@ import {
   downloadRespArchive,
   exportRespTask,
   fetchRespLedger,
+  fetchRespSignatureImage,
   fetchRespStats,
   fetchRespTasks,
   fetchRespTemplates,
   remindRespTask,
+  returnRespSignature,
   updateRespTemplateStatus,
   uploadRespTemplate,
 } from '@/lib/api/safety-resp'
@@ -422,6 +425,9 @@ function LedgerCard({ canManage }: { canManage: boolean }) {
   const [status, setStatus] = useState<string | undefined>()
   const [keyword, setKeyword] = useState('')
   const [page, setPage] = useState(1)
+  const [previewId, setPreviewId] = useState<string | null>(null)
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null)
+  const [returnTarget, setReturnTarget] = useState<RespLedgerItem | null>(null)
   const pageSize = 20
 
   const tasksQuery = useQuery({ queryKey: ['resp', 'tasks'], queryFn: fetchRespTasks })
@@ -462,6 +468,37 @@ function LedgerCard({ canManage }: { canManage: boolean }) {
           >
             下载
           </Button>
+        ) : (
+          '—'
+        ),
+    },
+    {
+      title: '签字审核',
+      width: 150,
+      render: (_, row) =>
+        row.status === '已取证' ? (
+          <Space size="small">
+            <Button
+              size="small"
+              onClick={async () => {
+                try {
+                  const blob = await fetchRespSignatureImage(row.id)
+                  if (previewSrc) URL.revokeObjectURL(previewSrc)
+                  setPreviewSrc(URL.createObjectURL(blob))
+                  setPreviewId(row.id)
+                } catch (err) {
+                  message.error(err instanceof Error ? err.message : '读取签名失败')
+                }
+              }}
+            >
+              签名
+            </Button>
+            {canManage && (
+              <Button size="small" danger onClick={() => setReturnTarget(row)}>
+                退回
+              </Button>
+            )}
+          </Space>
         ) : (
           '—'
         ),
@@ -521,6 +558,79 @@ function LedgerCard({ canManage }: { canManage: boolean }) {
         showSizeChanger={false}
         showTotal={(total) => `共 ${total} 条`}
       />
+      <Modal
+        title={previewId ? `签名预览（${previewId.slice(0, 8)}…）` : '签名预览'}
+        open={previewId !== null}
+        onCancel={() => {
+          if (previewSrc) URL.revokeObjectURL(previewSrc)
+          setPreviewSrc(null)
+          setPreviewId(null)
+        }}
+        footer={null}
+        width={560}
+      >
+        {previewSrc && <Image src={previewSrc} alt="签名" style={{ width: '100%' }} />}
+      </Modal>
+      <ReturnModal
+        target={returnTarget}
+        onClose={() => setReturnTarget(null)}
+        onDone={() => {
+          setReturnTarget(null)
+          message.success('已退回，签字已清除并通知本人重签')
+          ledgerQuery.refetch()
+        }}
+      />
     </Card>
+  )
+}
+
+function ReturnModal({
+  target,
+  onClose,
+  onDone,
+}: {
+  target: RespLedgerItem | null
+  onClose: () => void
+  onDone: () => void
+}) {
+  const { message } = App.useApp()
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  return (
+    <Modal
+      title={target ? `人工审核退回：${target.employee_name}（${target.resp_no}）` : ''}
+      open={target !== null}
+      onCancel={onClose}
+      confirmLoading={busy}
+      onOk={async () => {
+        if (!target) return
+        if (reason.trim().length < 2) {
+          message.warning('请填退回原因（进退回留痕）')
+          return
+        }
+        setBusy(true)
+        try {
+          await returnRespSignature(target.id, reason.trim())
+          onDone()
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : '退回失败')
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <Input.TextArea
+          rows={3}
+          placeholder="退回原因（如：签名与本人手写不符，请重新手写签署）"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        <span style={{ color: '#999' }}>
+          退回会清除其签字字段并通知本人重签；连续退回达上限将标记「不一致」。历史留痕不删除。
+        </span>
+      </Space>
+    </Modal>
   )
 }

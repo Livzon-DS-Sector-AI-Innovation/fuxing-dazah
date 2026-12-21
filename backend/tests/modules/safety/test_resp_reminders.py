@@ -615,7 +615,10 @@ async def test_onboarding_hook_switch_off_means_zero_action(
 
     assert enrolled is False
     task = await db_session.scalar(
-        select(RespTask).where(RespTask.kind == RESP_TASK_KIND_ONBOARDING)
+        select(RespTask).where(
+                RespTask.kind == RESP_TASK_KIND_ONBOARDING,
+                RespTask.is_deleted.is_(False),
+            )
     )
     assert task is None
 

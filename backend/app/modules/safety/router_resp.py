@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.response import paginated_response, success_response
+from app.modules.safety.feishu.bitable_client import open_bitable
 from app.modules.safety.schemas import (
     RespLedgerItemOut,
     RespRemindOut,
+    RespReturnIn,
     RespSignatureBriefOut,
     RespStatsOut,
     RespTaskCreatedOut,
@@ -24,6 +26,7 @@ from app.modules.safety.schemas import (
     RespTemplateStatusIn,
 )
 from app.modules.safety.service import (
+    resp_capture,
     resp_export,
     resp_ledger,
     resp_reminders,
@@ -237,4 +240,50 @@ async def void_signature(
     return success_response(
         data=RespSignatureBriefOut.model_validate(signature).model_dump(mode="json"),
         message="记录已作废",
+    )
+
+
+@router.post(
+    "/signatures/{signature_id}/return",
+    summary="人工审核退回（仅已取证记录）：清签字字段＋留痕＋回待签，达到上限标不一致",
+)
+async def return_signature(
+    user: ManageResp,
+    db: DbSession,
+    signature_id: uuid.UUID,
+    payload: RespReturnIn,
+) -> JSONResponse:
+    from app.core.database import async_session_factory
+    from app.modules.safety.service.config import load_settings
+
+    settings = await load_settings(db)
+    stored = await resp_capture.manual_return(
+        async_session_factory,
+        open_bitable(),
+        settings,
+        signature_id,
+        reason=payload.reason,
+        operator_id=user.id,
+    )
+    return success_response(
+        data=RespSignatureBriefOut.model_validate(stored).model_dump(mode="json"),
+        message="已退回，请通知本人重新手写签署",
+    )
+
+
+@router.get(
+    "/signatures/{signature_id}/signature.png",
+    summary="查看当前签名图（人工审核用）",
+    response_class=Response,
+)
+async def signature_image(
+    _user: ReadResp, db: DbSession, signature_id: uuid.UUID
+) -> Response:
+    from urllib.parse import quote
+
+    content, filename = await resp_capture.signature_image(db, signature_id)
+    return Response(
+        content=content,
+        media_type="image/png",
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(filename)}"},
     )

@@ -62,6 +62,7 @@ from app.modules.safety.schemas._learn import (
 from app.modules.safety.schemas._resp import (
     RespLedgerItemOut,
     RespRemindOut,
+    RespReturnIn,
     RespSignatureBriefOut,
     RespStatsOut,
     RespTaskCreatedOut,
@@ -125,6 +126,7 @@ __all__ = [
     "TrainingContentItemOut",
     "TrainingContentOut",
     "RespLedgerItemOut",
+    "RespReturnIn",
     "RespRemindOut",
     "RespSignatureBriefOut",
     "RespStatsOut",

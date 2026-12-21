@@ -129,3 +129,11 @@ class RespRemindOut(BaseModel):
     """催签结果：本次新排出去的签署卡张数（去重后）。"""
 
     queued: int
+
+
+class RespReturnIn(BaseModel):
+    """人工审核退回：原因必填（进退回留痕与退回卡）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=2, max_length=200)

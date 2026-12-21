@@ -13,16 +13,18 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fpdf import FPDF
 from PIL import Image, ImageDraw
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import file_storage
+from app.core.exceptions import AppException
 from app.core.time import APP_TZ
 from app.modules.safety.constants import (
     CARD_RESP_RETURNED,
@@ -35,6 +37,7 @@ from app.modules.safety.constants import (
 )
 from app.modules.safety.feishu.bitable_client import BitableClient
 from app.modules.safety.models import (
+    CardDelivery,
     RespReturn,
     RespSignature,
     RespTask,
@@ -531,3 +534,185 @@ async def test_dispatcher_capture_and_freeze_steps(
     stored = file_storage.read_object("safety", signature.frozen_pdf_key)
     assert stored is not None
     assert hashlib.sha256(stored[0]).hexdigest() == signature.frozen_sha256
+
+
+# ── 人工审核层：台账看签名缩略图后人工退回 ──
+
+
+async def test_manual_review_return_clears_signature_flips_card_and_requires_resign(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    operator: Any,
+    patch_cards: Any,
+    storage_root: Path,
+) -> None:
+    fake, client, settings, template, task, signatures = await _scene(
+        db_session, shared_session_factory, operator, template_data=_template_pdf()
+    )
+    signature = signatures[0]
+    im = FakeFeishu()
+    card_client = patch_cards(im)
+    await upsert_raw_settings(db_session, {"push.enabled": "true"})
+    sent = await CardSender(shared_session_factory, cards=card_client, clock=lambda: AT).run()
+    assert sent.sent == 1
+
+    png = signature_png(4)
+    _sign(fake, settings, signature, png=png, signer_id="u_emp", signer_name="张0")
+    stats = await _capture(shared_session_factory, client, settings)
+    assert stats.captured == 1
+    green_message_id = im.message_id_for("u_emp")
+
+    stored = await resp_capture.manual_return(
+        shared_session_factory,
+        client,
+        settings,
+        signature.id,
+        reason="签名与本人手写不符",
+        at=AT + timedelta(minutes=5),
+    )
+
+    assert stored.status == RESP_STATUS_PENDING_SIGN
+    # 「清除签字记录」：当前有效签字证据清空，被退回的那张归档进退回留痕
+    assert stored.signature_storage_key is None
+    assert stored.signature_sha256 is None
+    assert stored.signature_size is None
+    assert stored.signature_file_token is not None  # 记下被退回的 token，重签新 token 才算新
+    assert stored.return_count == 1
+    returns = (
+        await db_session.execute(select(RespReturn).where(RespReturn.signature_id == signature.id))
+    ).scalars().all()
+    assert len(returns) == 1
+    assert returns[0].reason.startswith("人工审核退回")
+    assert returns[0].removed_sha256 == hashlib.sha256(png).hexdigest()
+    # 远端签字字段已清（平台对行的唯一写入例外）
+    resp_row = fake.tables[settings.resp_table_id]["records"][signature.bitable_record_id]
+    assert RESP_FIELD_SIGNATURE not in (resp_row.get("fields") or {})
+    # 退回卡入队（本次退回一张，edition=1）
+    returned = (
+        await db_session.execute(
+            select(CardDelivery).where(
+                CardDelivery.card_type == CARD_RESP_RETURNED,
+                CardDelivery.is_deleted.is_(False),
+            )
+        )
+    ).scalars().all()
+    assert len(returned) == 1
+    # 已送达的绿卡被原地翻成退回卡
+    updates = im.messages[green_message_id]["updates"]
+    assert len(updates) == 2  # 第一次：取证绿卡；第二次：翻成退回卡
+    latest = json.dumps(updates[-1], ensure_ascii=False)
+    assert "请重签" in latest
+    assert "人工审核退回" in latest
+    # 退回不落哈希链（链上只有观测与固化两类 resp 事件）
+    events = (
+        await db_session.execute(
+            select(SignatureEvent).where(
+                SignatureEvent.event_type.in_(("resp_signature_observed", "resp_frozen"))
+            )
+        )
+    ).scalars().all()
+    assert all(e.payload.get("resp_no") != signature.resp_no for e in events if e.event_type == "resp_frozen")
+
+
+async def test_manual_return_rejects_records_that_are_not_captured(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    operator: Any,
+) -> None:
+    fake, client, settings, template, task, signatures = await _scene(
+        db_session, shared_session_factory, operator
+    )
+    pending = signatures[0]
+    with pytest.raises(AppException) as exc_info:
+        await resp_capture.manual_return(
+            shared_session_factory,
+            client,
+            settings,
+            pending.id,
+            reason="未签记录走作废",
+            at=AT,
+        )
+    assert exc_info.value.status_code == 400
+
+
+async def test_manual_return_stops_at_limit(
+    db_session: AsyncSession,
+    shared_session_factory: SessionFactory,
+    operator: Any,
+    patch_cards: Any,
+) -> None:
+    fake, client, settings, template, task, signatures = await _scene(
+        db_session, shared_session_factory, operator, template_data=_template_pdf()
+    )
+    signature = signatures[0]
+    im = FakeFeishu()
+    patch_cards(im)
+    await upsert_raw_settings(db_session, {"push.enabled": "true"})
+    cards_client = patch_cards(im)
+    await CardSender(shared_session_factory, cards=cards_client, clock=lambda: AT).run()
+    png = signature_png(4)
+    _sign(fake, settings, signature, png=png)
+    await _capture(shared_session_factory, client, settings)
+    # 预置：已退回过上限-1 次
+    await db_session.execute(
+        update(RespSignature)
+        .where(RespSignature.id == signature.id)
+        .values(return_count=settings.sign_max_returns - 1)
+    )
+    await db_session.flush()
+
+    with pytest.raises(AppException) as exc_info:
+        await resp_capture.manual_return(
+            shared_session_factory,
+            client,
+            settings,
+            signature.id,
+            reason="再次人工判定非手写",
+            at=AT,
+        )
+    assert exc_info.value.status_code == 409
+    row = await _row(db_session, signature)
+    assert row.status == RESP_STATUS_INCONSISTENT
+    assert row.return_count == settings.sign_max_returns
+    # 达到上限不再发退回卡
+    returned = (
+        await db_session.execute(
+            select(CardDelivery).where(
+                CardDelivery.card_type == CARD_RESP_RETURNED,
+                CardDelivery.is_deleted.is_(False),
+            )
+        )
+    ).scalars().all()
+    assert returned == []
+
+
+async def test_signature_image_endpoint(
+    db_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """签名图端点：有签名 200，无签名 404（人工审核看缩略图用）。"""
+    import uuid as _uuid
+
+
+    png = bytes([0x89]) + b"PNG fake signature bytes"
+    key = f"resp_signatures_test/{unique_tag()}.png"
+    file_storage.store_object("safety", key, png, content_type="image/png")
+    signature = RespSignature(
+        task_id=_uuid.uuid4(),
+        employee_no=f"R1C-{unique_tag()}",
+        employee_name="R1CTEST-签字人",
+        department="R1CTEST-车间",
+        feishu_user_id=f"r1c{unique_tag().lower()}",
+        resp_no=f"RZS-2027-{int(unique_tag()[:6], 16) % 900000 + 100000}",
+        status=RESP_STATUS_CAPTURED,
+        signature_storage_key=key,
+        signature_sha256=hashlib.sha256(png).hexdigest(),
+    )
+    db_session.add(signature)
+    await db_session.flush()
+    res = await db_client.get(f"/api/v1/safety/resp/signatures/{signature.id}/signature.png")
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "image/png"
+    assert res.content == png
+
+    res = await db_client.get(f"/api/v1/safety/resp/signatures/{_uuid.uuid4()}/signature.png")
+    assert res.status_code == 404

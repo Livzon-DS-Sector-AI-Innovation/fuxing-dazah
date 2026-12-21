@@ -45,6 +45,7 @@ from app.modules.safety.constants import (
     TIME_FLOOR,
 )
 from app.modules.safety.feishu.bitable_client import BitableClient, open_bitable
+from app.modules.safety.feishu.cards import record_deep_link
 from app.modules.safety.feishu.client import FeishuError
 from app.modules.safety.models import (
     CardDelivery,
@@ -519,7 +520,12 @@ async def _reject_typed(
     return "mismatched"
 
 
-async def _queue_returned_card(session_factory: SessionFactory, signature_id: uuid.UUID, edition: int) -> None:
+async def _queue_returned_card(
+    session_factory: SessionFactory,
+    signature_id: uuid.UUID,
+    edition: int,
+    reason: str = RESP_RETURN_REASON,
+) -> None:
     """给一次退回排退回卡（收件人与卡片参数在入队时就定好）；同一次退回不重发。"""
     async with session_factory() as db:
         signature = await _live_signature(db, signature_id)
@@ -527,7 +533,7 @@ async def _queue_returned_card(session_factory: SessionFactory, signature_id: uu
             await db.commit()
             return
         payload = await _resp_card_payload(db, signature)
-        payload["reason"] = RESP_RETURN_REASON
+        payload["reason"] = reason
         await enqueue_card(
             db,
             archive_id=None,
@@ -638,3 +644,181 @@ async def _record_error(session_factory: SessionFactory, record: RespSignature, 
             await db.commit()
     logger.warning("safety 责任书取证失败（%s）：%s", record.resp_no, exc)
     return "error"
+
+
+# ── 人工审核层（安管员在台账看签名缩略图后人工退回；自动判定只能兜住粗印刷体，
+#    手写体字型的输入签字要靠人眼——M4 阶段 A 的既知边界）──
+
+
+async def manual_return(
+    session_factory: SessionFactory,
+    client: BitableClient,
+    settings: SafetySettings,
+    signature_id: uuid.UUID,
+    *,
+    reason: str,
+    operator_id: uuid.UUID | None = None,
+    at: datetime | None = None,
+) -> RespSignature:
+    """人工审核退回一条「已取证」的记录：清签字字段 → 留痕 → 清证据字段 → 回待签。
+
+    与自动判定退回（_reject_typed）同一套护栏顺序：先清远端成功才落库；
+    签名图归档进退回留痕（RespReturn）不删——清的是「当前有效签字」，历史留档。
+    退回到 sign_max_returns 上限时标「不一致」不再退回。已签之后的记录
+    （已固化）与未签记录不适用，分别 400／404。
+    """
+    from app.modules.safety.constants import (
+        RESP_STATUS_CAPTURED,
+        RESP_STATUS_INCONSISTENT,
+        RESP_STATUS_PENDING_SIGN,
+    )
+
+    moment = at or now()
+    cleaned_reason = reason.strip()
+    if not cleaned_reason:
+        raise AppException(400, "退回原因不能为空")
+    async with session_factory() as db:
+        record = await db.get(RespSignature, signature_id)
+        if record is None or record.is_deleted:
+            raise AppException(404, "签署记录不存在")
+        if record.status != RESP_STATUS_CAPTURED:
+            raise AppException(400, "只能人工退回「已取证」的记录；未签请用作废，已固化证据不动")
+        if not record.bitable_record_id:
+            raise AppException(400, "该记录还没有签字表行，无需退回")
+        stored_png = (
+            file_storage.read_object("safety", record.signature_storage_key)
+            if record.signature_storage_key
+            else None
+        )
+
+    # 先清远端签字字段（平台对行的唯一写入例外）；失败抛错不下账
+    await client.update_record_fields(
+        settings.resp_base_app_token,
+        settings.resp_table_id,
+        record.bitable_record_id or "",
+        {RESP_FIELD_SIGNATURE: None},
+        action="人工审核退回清除签字",
+    )
+
+    full_reason = f"人工审核退回：{cleaned_reason}"
+    async with session_factory() as db:
+        stored = await db.get(RespSignature, signature_id)
+        if stored is None:
+            raise AppException(404, "签署记录不存在")
+        db.add(
+            RespReturn(
+                signature_id=stored.id,
+                returned_at=moment,
+                reason=full_reason,
+                removed_storage_key=record.signature_storage_key,
+                removed_sha256=record.signature_sha256,
+                features={"operator_id": str(operator_id) if operator_id else None},
+            )
+        )
+        stored.return_count += 1
+        stored.last_returned_at = moment
+        stored.signature_file_token = record.signature_file_token  # 记下被退回的签名：重签新 token 才算新
+        stored.signature_storage_key = None
+        stored.signature_sha256 = None
+        stored.signature_size = None
+        stored.status = (
+            RESP_STATUS_INCONSISTENT if stored.return_count >= settings.sign_max_returns
+            else RESP_STATUS_PENDING_SIGN
+        )
+        stored.updated_by = operator_id
+        return_count_now = stored.return_count
+        limit_reached = stored.status == RESP_STATUS_INCONSISTENT
+        await db.commit()
+
+    if limit_reached:
+        # 与自动路径一致：达到上限标「不一致」，不再发退回卡
+        logger.warning(
+            "safety 责任书人工审核退回达到上限（%s，共 %d 次）：%s",
+            stored.resp_no,
+            return_count_now,
+            cleaned_reason,
+        )
+        raise AppException(409, f"该记录已退回 {return_count_now} 次，达到上限，已标「不一致」")
+
+    await _queue_returned_card(session_factory, signature_id, return_count_now, reason=full_reason)
+    await _flip_delivered_card_to_returned(session_factory, settings, signature_id)
+    logger.warning(
+        "safety 责任书人工审核退回（%s，第 %d 次）：%s",
+        stored.resp_no,
+        return_count_now,
+        cleaned_reason,
+    )
+    return stored
+
+
+async def _flip_delivered_card_to_returned(
+    session_factory: SessionFactory,
+    settings: SafetySettings,
+    signature_id: uuid.UUID,
+) -> None:
+    """已送达的签署卡若是绿色「已签署」，原地翻成退回卡（找到了才翻，找不到跳过）。"""
+    from app.modules.safety.constants import CARD_RESP_SIGN
+    from app.modules.safety.feishu.cards import resp_returned_card
+    from app.modules.safety.models import CardDelivery
+
+    async with session_factory() as db:
+        delivery = (
+            await db.scalars(
+                select(CardDelivery).where(
+                    CardDelivery.card_type == CARD_RESP_SIGN,
+                    CardDelivery.is_deleted.is_(False),
+                    CardDelivery.message_id.is_not(None),
+                )
+            )
+        ).first()
+        if delivery is None or not delivery.message_id:
+            return
+        payload = delivery.payload or {}
+        signature = await db.get(RespSignature, signature_id)
+        if signature is None:
+            return
+        task = await db.get(RespTask, signature.task_id)
+        template = await db.get(RespTemplate, task.template_id) if task is not None else None
+        template_label = (
+            f"{template.name} v{task.template_version}" if task is not None and template is not None else ""
+        )
+        link = record_deep_link(
+            settings.resp_base_app_token,
+            settings.resp_table_id,
+            signature.bitable_record_id or "",
+        )
+        message_id = delivery.message_id
+        employee_name = signature.employee_name
+        department = signature.department
+        resp_no = signature.resp_no
+    if message_id is None:
+        return
+    try:
+        card = resp_returned_card(
+            task_title=str(payload.get("task_title") or ""),
+            employee=str(payload.get("employee") or employee_name),
+            department=str(payload.get("department") or department),
+            resp_no=str(payload.get("resp_no") or resp_no),
+            template_label=template_label,
+            link=link,
+            reason="人工审核退回：签名非本人手写，请重新手写签署",
+        )
+        from app.modules.safety.service.action_support import open_card_client
+
+        await open_card_client().update_card(message_id, card)
+    except Exception as exc:  # noqa: BLE001 — 翻卡失败不影响退回本身
+        logger.warning("safety 责任书退回翻卡失败：%s", exc)
+
+
+async def signature_image(db: AsyncSession, signature_id: uuid.UUID) -> tuple[bytes, str]:
+    """当前有效签名图（人工审核看缩略图用）；没有时 404。"""
+    record = await db.get(RespSignature, signature_id)
+    if record is None or record.is_deleted:
+        raise AppException(404, "签署记录不存在")
+    if not record.signature_storage_key:
+        raise AppException(404, "该记录当前没有有效签名")
+    stored = file_storage.read_object("safety", record.signature_storage_key)
+    if stored is None:
+        raise AppException(404, "签名图文件缺失")
+    content, _ct = stored
+    return content, f"{record.resp_no}.png"

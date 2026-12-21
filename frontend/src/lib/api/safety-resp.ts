@@ -125,3 +125,26 @@ export async function downloadRespArchive(signatureId: string): Promise<Blob> {
   }
   return response.blob()
 }
+
+/** 查看当前签名图（人工审核用；走 cookie 鉴权取二进制） */
+export async function fetchRespSignatureImage(signatureId: string): Promise<Blob> {
+  const response = await fetch(`${RESP_BASE}/signatures/${signatureId}/signature.png`, {
+    credentials: 'include',
+  })
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    throw new Error(text.slice(0, 200) || `读取签名失败: ${response.status}`)
+  }
+  return response.blob()
+}
+
+/** 人工审核退回（仅已取证记录）：清签字字段＋留痕＋回待签 */
+export async function returnRespSignature(
+  signatureId: string,
+  reason: string,
+): Promise<{ id: string; status: string }> {
+  return apiPost<{ id: string; status: string }>(
+    `${RESP_BASE}/signatures/${signatureId}/return`,
+    { reason },
+  )
+}
