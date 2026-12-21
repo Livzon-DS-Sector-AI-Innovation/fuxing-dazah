@@ -836,3 +836,39 @@ async def test_restricted_admin_cannot_write_variety_dict(
         assert res.status_code == 403, res.text
         res = await client.get("/api/v1/hr/training-varieties")
         assert res.status_code == 200, res.text  # 列表可看
+
+
+def test_preserve_invisible_rows_keeps_only_invisible() -> None:
+    """保存合并口径：只保留「对编辑器不可见」的存量行，可见/已提交/失效池外的不留。"""
+    from app.modules.hr.employee_sync.variety_scope import (
+        mask_person_rows,
+        preserve_invisible_rows,
+    )
+
+    existing = [
+        {"employee_number": "1", "name": "可见"},
+        {"employee_number": "2", "name": "对方"},
+        {"employee_number": "3", "name": "离职"},
+    ]
+    # 有部门池校验：只保留仍在池里的不可见人
+    assert preserve_invisible_rows(
+        existing, new_numbers={"1"}, visible=frozenset({"1"}),
+        valid_numbers=frozenset({"2"}),
+    ) == [{"employee_number": "2", "name": "对方"}]
+    # 无池校验（跨部门补充/移出名单）：不可见的一律保留
+    assert preserve_invisible_rows(
+        existing, {"1"}, frozenset({"1"}), valid_numbers=None,
+    ) == [
+        {"employee_number": "2", "name": "对方"},
+        {"employee_number": "3", "name": "离职"},
+    ]
+    # 没有品种限定：不保留任何东西（原快照就是全量的，由新名单整体替换）
+    assert preserve_invisible_rows(existing, {"1"}, None) == []
+    # 本次提交已包含的工号不算「被覆盖」
+    assert preserve_invisible_rows(
+        existing, {"2"}, frozenset({"1"}), valid_numbers=frozenset({"2"}),
+    ) == []
+    # 屏蔽不改变原行
+    assert mask_person_rows(existing, frozenset({"1"})) == [
+        {"employee_number": "1", "name": "可见"},
+    ]

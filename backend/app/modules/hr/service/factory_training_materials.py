@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.employee_sync.variety_scope import mask_person_rows
 from app.modules.hr.models import (
     AnnualTrainingPlanItem,
     FactoryTrainingBatch,
@@ -71,6 +72,7 @@ from app.modules.hr.service.notification_document_generator import (
 from app.modules.hr.service.qa_auto_scores import (
     ensure_stored_score_rows,
     lock_score_row,
+    narrowed_score_rows_for,
 )
 from app.modules.hr.service.qa_record_generator import generate_qa_record
 from app.modules.hr.service.signin_document_generator import (
@@ -248,12 +250,18 @@ async def build_level2_documents(
         )
     # 生成时按当前员工状态把请假的人从名单里剔掉（与 SOP 二级同口径，2026-12-18）：
     # 保存后转病产假的人不进通知/签到名单，且正是按快照统计出的病产假人数，名单与缺席原因同一份归口
+    visible = hr_scope.visible_employee_numbers if hr_scope else None
+    if visible is not None and record.trainees and not mask_person_rows(record.trainees, visible):
+        raise AppException(
+            status_code=422,
+            message="该场次名单上的人不在您的授权品种范围内，没有可生成材料的人员",
+        )
     on_duty = await on_duty_trainees(
         session,
         [{
             "employee_number": str(t.get("employee_number") or "").strip(),
             "name": str(t.get("name") or "").strip(),
-        } for t in record.trainees or []],
+        } for t in mask_person_rows(record.trainees, visible)],
     )
     names = [str(p.get("name") or "").strip() for p in on_duty]
     names = [name for name in names if name]
@@ -369,14 +377,23 @@ async def build_level2_documents(
         missing = unscored_questions(record_questions(record, batch))
         if missing:
             raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在选题弹窗给每道题赋分")
-        stored = await lock_score_row(
-            session, FactoryTrainingDeptRecord.id == record.id, FactoryTrainingDeptRecord.score_rows,
-        )
-        score_rows = ensure_stored_score_rows(
-            stored, record_questions(record, batch), names, training_date,
-            full_score_names=record.full_score_names,
-        )
-        record.score_rows = score_rows
+        if visible is not None:
+            # 品种收窄（2026-12-21 用户「不可改动别人的信息」）：只给我的人出分，
+            # 不锁行、不写回场次定稿块——别人的行保持原样
+            rows = narrowed_score_rows_for(
+                record.score_rows, record_questions(record, batch), names, training_date,
+                full_score_names=[n for n in record.full_score_names or [] if n in names],
+            )
+            score_rows = {"rows": rows} if rows else None
+        else:
+            stored = await lock_score_row(
+                session, FactoryTrainingDeptRecord.id == record.id, FactoryTrainingDeptRecord.score_rows,
+            )
+            score_rows = ensure_stored_score_rows(
+                stored, record_questions(record, batch), names, training_date,
+                full_score_names=record.full_score_names,
+            )
+            record.score_rows = score_rows
     documents += await build_assessment_documents(
         session,
         assessment_method=assessment_method,
@@ -443,6 +460,7 @@ async def build_level1_documents(
     session: AsyncSession,
     batch: FactoryTrainingBatch,
     evaluation_stats: dict[str, Any] | None = None,
+    visible: frozenset[str] | None = None,
 ) -> list[tuple[str, bytes]]:
     """一级培训的一套材料：返回 [(zip 内文件名, docx 字节)]，顺序为 通知/签到表/评估表/考核材料。
 
@@ -451,6 +469,7 @@ async def build_level1_documents(
     resolve_assessment_method，考核材料按它出（build_level1_assessment_documents）。
     须先填一级培训日期且一级名单非空。
     evaluation_stats 口径同二级材料：缺省按默认全员实到预填，传 {} 表示留空。
+    品种限定下（2026-12-21 口径）名单按可见工号屏蔽，成绩只给我的人出、不写回批次定稿块。
     """
     if len(batch.subject or "") > _SUBJECT_MAX_LEN:
         raise AppException(
@@ -460,11 +479,17 @@ async def build_level1_documents(
     if not batch.level1_date:
         raise AppException(status_code=422, message="请先填写一级培训日期，再生成一级培训材料")
     level1_date = batch.level1_date
-    rows = await batch_trainees(session, batch)
+    rows = mask_person_rows(await batch_trainees(session, batch), visible)
     names = [str(row.get("name") or "").strip() for row in rows]
     names = [name for name in names if name]
     if not names:
-        raise AppException(status_code=422, message="一级培训名单是空的，请先刷新或手动补人")
+        raise AppException(
+            status_code=422,
+            message=(
+                "一级培训名单里没有您授权品种范围内的人员"
+                if visible is not None else "一级培训名单是空的，请先刷新或手动补人"
+            ),
+        )
     stats = (
         default_evaluation_stats(len(names)) if evaluation_stats is None else evaluation_stats
     )
@@ -569,6 +594,7 @@ async def build_level1_documents(
         trainer=trainer,
         trainee_target=trainee_target,
         trainee_names=names,
+        visible=visible,
     )
     return documents
 
@@ -582,11 +608,13 @@ async def build_level1_assessment_documents(
     trainer: str | None,
     trainee_target: str,
     trainee_names: list[str],
+    visible: frozenset[str] | None = None,
 ) -> list[tuple[str, bytes]]:
     """一级培训的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
 
     问答的得分情况用批次上的定稿成绩（没有就现定稿并存回批次），与写台账同一份；
     「满分设置」选中的人恒满分（12-16 用户），名单存批次上。
+    品种限定下（2026-12-21 口径）：只给我的人出分，不锁行、不写回批次定稿块。
     """
     score_rows = None
     if assessment_method == "问答":
@@ -594,17 +622,27 @@ async def build_level1_assessment_documents(
         missing = unscored_questions(batch_questions(batch))
         if missing:
             raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在选题弹窗给每道题赋分")
-        # 定稿成绩存批次上：题目/名单/满分设置没变就一直沿用（重导不变），变了重新定稿；
-        # 没题目时 ensure_stored_score_rows 返回 None，纸面留空手写。
-        # 先锁住批次行、按库里的现值判：两人同时首次导出，后到的等先到的提交后沿用同一份
-        stored = await lock_score_row(
-            session, FactoryTrainingBatch.id == batch.id, FactoryTrainingBatch.level1_score_rows,
-        )
-        score_rows = ensure_stored_score_rows(
-            stored, batch_questions(batch), trainee_names, batch.level1_date,
-            full_score_names=batch.level1_full_score_names,
-        )
-        batch.level1_score_rows = score_rows
+        if visible is not None:
+            rows = narrowed_score_rows_for(
+                batch.level1_score_rows, batch_questions(batch), trainee_names,
+                batch.level1_date,
+                full_score_names=[
+                    n for n in batch.level1_full_score_names or [] if n in trainee_names
+                ],
+            )
+            score_rows = {"rows": rows} if rows else None
+        else:
+            # 定稿成绩存批次上：题目/名单/满分设置没变就一直沿用（重导不变），变了重新定稿；
+            # 没题目时 ensure_stored_score_rows 返回 None，纸面留空手写。
+            # 先锁住批次行、按库里的现值判：两人同时首次导出，后到的等先到的提交后沿用同一份
+            stored = await lock_score_row(
+                session, FactoryTrainingBatch.id == batch.id, FactoryTrainingBatch.level1_score_rows,
+            )
+            score_rows = ensure_stored_score_rows(
+                stored, batch_questions(batch), trainee_names, batch.level1_date,
+                full_score_names=batch.level1_full_score_names,
+            )
+            batch.level1_score_rows = score_rows
     return await build_assessment_documents(
         session,
         assessment_method=assessment_method,

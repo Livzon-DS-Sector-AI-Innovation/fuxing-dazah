@@ -34,6 +34,8 @@ from app.modules.hr.models import (
     TrainingRosterProfile,
 )
 from app.modules.hr.service.factory_training import (
+    _batch_response,
+    _record_response,
     apply_extras,
     clean_trainer_text,
     compute_level1_roster,
@@ -3092,3 +3094,114 @@ class TestLevel2DocumentsLeaveScope:
         docs = await build_level2_documents(db_session, batch, full, None, None)
         evaluation = next(b for name, b in docs if name == "培训效果评估表.docx")
         assert self._eval_stat(evaluation, "病假") == "2"
+
+
+@pytest.mark.asyncio
+async def test_responses_mask_people_for_variety_scope(db_session: AsyncSession) -> None:
+    """品种限定下批次响应与二级记录的人员快照按可见工号屏蔽（2026-12-21 口径）：
+    记录本身照常可见、培训师不屏蔽、无品种限定时原样返回全量。"""
+    d = _unique_dept("品种屏蔽")
+    mine = await _add_profile(db_session, name="我方人", department=d)
+    other = await _add_profile(db_session, name="对方人", department=d)
+    batch = FactoryTrainingBatch(
+        year=2026, subject="品种屏蔽批次", initiator_department=d,
+        level1_roster=[
+            {"employee_number": mine.employee_number, "name": mine.name,
+             "department": d, "roles": [], "reasons": []},
+            {"employee_number": other.employee_number, "name": other.name,
+             "department": d, "roles": [], "reasons": []},
+        ],
+    )
+    db_session.add(batch)
+    await db_session.flush()
+    record = FactoryTrainingDeptRecord(
+        batch_id=str(batch.id), department=d,
+        trainer_employee_number=other.employee_number, trainer_name=other.name,
+        trainers=[{"employee_number": other.employee_number, "name": other.name, "role": "培训师"}],
+        trainees=[
+            {"employee_number": mine.employee_number, "name": mine.name},
+            {"employee_number": other.employee_number, "name": other.name},
+        ],
+    )
+    db_session.add(record)
+    await db_session.flush()
+
+    visible = frozenset({str(mine.employee_number)})
+
+    masked_batch = await _batch_response(db_session, batch, visible=visible)
+    assert [r["employee_number"] for r in masked_batch["level1_roster"]] == [str(mine.employee_number)]
+    full_batch = await _batch_response(db_session, batch, visible=None)
+    assert len(full_batch["level1_roster"]) == 2
+
+    masked_rec = _record_response(record, visible=visible)
+    assert [t["employee_number"] for t in masked_rec["trainees"]] == [str(mine.employee_number)]
+    # 培训师不屏蔽（2026-12-21 口径）
+    assert masked_rec["trainers"][0]["employee_number"] == str(other.employee_number)
+    assert masked_rec["trainer_name"] == other.name
+    assert len(_record_response(record, visible=None)["trainees"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_write_ledgers_for_record_narrows_to_visible(
+    db_session: AsyncSession, test_user: Any,
+) -> None:
+    """品种限定下写台账只写可见工号（2026-12-21 口径「不可改动别人的信息」）：对方的人不写。"""
+    from app.modules.hr.service.factory_training import write_ledgers_for_record
+
+    d = _unique_dept("台账收窄")
+    mine = await _add_profile(db_session, name="我方人", department=d)
+    other = await _add_profile(db_session, name="对方人", department=d)
+    batch = FactoryTrainingBatch(year=2026, subject="台账收窄批次", initiator_department=d)
+    db_session.add(batch)
+    await db_session.flush()
+    record = FactoryTrainingDeptRecord(
+        batch_id=str(batch.id), department=d, training_date=date.today(),
+        trainees=[
+            {"employee_number": mine.employee_number, "name": mine.name},
+            {"employee_number": other.employee_number, "name": other.name},
+        ],
+    )
+    db_session.add(record)
+    await db_session.flush()
+
+    result = await write_ledgers_for_record(
+        db_session, batch, record, operator_id=test_user.id,
+        visible=frozenset({str(mine.employee_number)}),
+    )
+    assert result["written"] == 1
+    rows = (await db_session.execute(
+        select(TrainingLedger).where(TrainingLedger.source_id == str(record.id))
+    )).scalars().all()
+    assert [r.employee_number for r in rows] == [str(mine.employee_number)]
+    # 快照本身不被动：对方的人仍在场次名单里
+    assert {t["employee_number"] for t in record.trainees} == {
+        str(mine.employee_number), str(other.employee_number),
+    }
+
+
+@pytest.mark.asyncio
+async def test_narrowed_score_rows_for_reuses_or_freshens(db_session: AsyncSession) -> None:
+    """品种收窄下的成绩行：块盖得住就沿用、盖不住只给我的人现随机，不影响块本身。"""
+    from app.modules.hr.service.qa_auto_scores import (
+        ensure_stored_score_rows,
+        narrowed_score_rows_for,
+    )
+
+    questions = [
+        {"type": "问答", "question": "题1", "answer": "答", "score": 10, "source": None},
+    ]
+    stored = ensure_stored_score_rows(
+        None, questions, ["我方人", "对方人"], date(2026, 12, 21),
+    )
+    assert stored is not None
+    # 块盖得住（题目没变、两人都在块里）→ 沿用块里的分
+    reused = narrowed_score_rows_for(stored, questions, ["我方人"], date(2026, 12, 22))
+    assert reused is not None and [r["name"] for r in reused] == ["我方人"]
+    assert reused[0]["total_score"] == next(
+        r["total_score"] for r in stored["rows"] if r["name"] == "我方人"
+    )
+    assert reused[0]["assessed_date"] == "2026-12-22"  # 考核日期跟着这一次的
+    # 块盖不住（块里没这个人）→ 只给我的人现随机，返回的行不含别人
+    fresh = narrowed_score_rows_for(stored, questions, ["新人"], date(2026, 12, 21))
+    assert fresh is not None and [r["name"] for r in fresh] == ["新人"]
+    assert len(fresh) == 1

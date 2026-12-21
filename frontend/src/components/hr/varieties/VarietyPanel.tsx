@@ -7,9 +7,9 @@
 
 import { useEffect, useState } from 'react'
 import {
-  Alert, App, Button, Input, Modal, Popconfirm, Space, Table, Tag,
+  Alert, App, Button, Input, Modal, Popconfirm, Space, Table, Tag, Upload,
 } from 'antd'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { PlusOutlined, ReloadOutlined, ImportOutlined } from '@ant-design/icons'
 import { usePermission } from '@/hooks/usePermission'
 import { usePermissionStore } from '@/stores/permission'
 import {
@@ -17,6 +17,7 @@ import {
   createTrainingVariety,
   deleteTrainingVariety,
   fetchTrainingVarieties,
+  importVarieties,
   updateTrainingVariety,
 } from '@/lib/api/hr'
 import type { TrainingVarietyItem } from '@/types/hr'
@@ -45,6 +46,12 @@ export default function VarietyPanel({
   const [saving, setSaving] = useState(false)
   const [renaming, setRenaming] = useState<TrainingVarietyItem | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  const [importOpen, setImportOpen] = useState(false)
+  const [importText, setImportText] = useState('')
+  const [importFile, setImportFile] = useState<File | null>(null)
+  const [importResult, setImportResult] = useState<{
+    imported: string[]; skipped: string[]; invalid: string[]
+  } | null>(null)
 
   const load = async () => {
     try {
@@ -85,6 +92,32 @@ export default function VarietyPanel({
     } finally {
       setSaving(false)
     }
+  }
+
+  const handleImport = async () => {
+    if (!importFile && !importText.trim()) return message.warning('请上传 Excel 或粘贴品种名')
+    setSaving(true)
+    try {
+      const result = await importVarieties({
+        file: importFile ?? undefined,
+        text: importText.trim() || undefined,
+      })
+      setImportResult(result)
+      message.success(`已导入 ${result.imported.length} 个品种`)
+      onChanged?.()
+      await load()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导入失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const closeImport = () => {
+    setImportOpen(false)
+    setImportText('')
+    setImportFile(null)
+    setImportResult(null)
   }
 
   const handleCollectAll = async () => {
@@ -213,7 +246,7 @@ export default function VarietyPanel({
         type="info"
         showIcon
         className="mb-4"
-        message="品种选项的维护入口"
+        title="品种选项的维护入口"
         description="在此新增的品种立刻出现在名单编辑与授权「品种限定」下拉；停用后从下拉消失、名单上已填的原样保留；改名连带更新名单与授权的旧名。"
       />
       {canManage && (
@@ -228,6 +261,9 @@ export default function VarietyPanel({
           />
           <Button type="primary" icon={<PlusOutlined />} loading={saving} onClick={() => void handleAdd()}>
             新增品种
+          </Button>
+          <Button icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>
+            批量导入
           </Button>
           <Button icon={<ReloadOutlined />} onClick={handleRefresh}>刷新</Button>
         </div>
@@ -278,6 +314,50 @@ export default function VarietyPanel({
           品种字典是全局数据：新增 / 改名 / 停用 / 删除仅数据范围为全部的管理员可操作。
         </p>
       )}
+
+      <Modal
+        title="批量导入品种"
+        open={importOpen}
+        okText="导入"
+        cancelText="关闭"
+        confirmLoading={saving}
+        okButtonProps={{ disabled: !!importResult }}
+        onOk={() => void handleImport()}
+        onCancel={closeImport}
+        destroyOnHidden
+      >
+        <Upload
+          accept=".xlsx"
+          maxCount={1}
+          beforeUpload={(file) => { setImportFile(file); setImportResult(null); return false }}
+          onRemove={() => setImportFile(null)}
+          fileList={importFile ? [{ uid: 'import', name: importFile.name }] : []}
+        >
+          <Button icon={<ImportOutlined />}>选择 Excel（.xlsx）</Button>
+        </Upload>
+        <p className="text-xs text-[var(--color-steel)] mt-1 mb-3">
+          Excel 第一列一列一个品种名（表头行可留「品种」）。
+        </p>
+        <Input.TextArea
+          rows={6}
+          placeholder={'也可以直接粘贴品种名：\n一行一个，或用逗号、顿号分隔'}
+          value={importText}
+          disabled={!!importFile}
+          onChange={(e) => setImportText(e.target.value)}
+        />
+        {importResult && (
+          <Alert
+            className="mt-3"
+            type="success"
+            showIcon
+            title={`已导入 ${importResult.imported.length} 个`}
+            description={
+              (importResult.skipped.length ? `已存在跳过：${importResult.skipped.join('、')}` : '') +
+              (importResult.invalid.length ? `；非法值（空/超长/「——」）：${importResult.invalid.join('、')}` : '')
+            }
+          />
+        )}
+      </Modal>
 
       <Modal
         title={`改名「${renaming?.name ?? ''}」`}

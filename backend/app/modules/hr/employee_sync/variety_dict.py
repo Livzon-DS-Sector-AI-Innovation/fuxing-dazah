@@ -14,6 +14,7 @@
 （数据里没有的品种筛不出人，选项跟着数据走），不并入字典。
 """
 
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
@@ -292,3 +293,100 @@ async def collect_legacy_varieties(
         added += 1
     await session.flush()
     return added
+
+
+async def import_varieties(
+    session: AsyncSession, names: list[str], updated_by: UUID | None = None,
+) -> dict[str, list[str]]:
+    """批量导入品种名（服务器恢复品种数据用）：去空白、去重保序。
+
+    合法且字典里没有的插入（启用）；已存在（未删除行）进 skipped；
+    非法值（空/超 64 字/「——」占位）进 invalid。返回 {imported, skipped, invalid} 三个清单。
+    """
+    imported: list[str] = []
+    skipped: list[str] = []
+    invalid: list[str] = []
+    seen: set[str] = set()
+    for raw in names:
+        item = (raw or "").strip()
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        try:
+            clean = _clean_variety_name(item)
+        except AppException:
+            invalid.append(item)
+            continue
+        if await _find_active_by_name(session, clean):
+            skipped.append(clean)
+            continue
+        session.add(TrainingVariety(name=clean, is_active=True, updated_by=updated_by))
+        imported.append(clean)
+    await session.flush()
+    return {"imported": imported, "skipped": skipped, "invalid": invalid}
+
+
+async def import_roster_varieties(
+    session: AsyncSession,
+    rows: list[dict[str, str]],
+    updated_by: UUID | None = None,
+) -> dict[str, Any]:
+    """按工号把品种 / 兼任品种写回名单（服务器恢复品种数据用）。
+
+    rows 每项含 employee_number，可选 variety / concurrent_variety：
+    - 文件里有内容的列才更新（空白不动）；「——」按"没有品种"原样写回；
+    - 工号不在名单（未删除行）进 not_found；品种值超 64 字进 invalid 且该行不更新；
+    - 文件里出现的品种名（两列顿号拆项、去「——」）自动补进品种字典（幂等）。
+    返回 {updated, blank, not_found, invalid, varieties_added}。
+    """
+    numbers = [str(r.get("employee_number") or "").strip() for r in rows]
+    profiles = {
+        p.employee_number: p
+        for p in (await session.execute(
+            select(TrainingRosterProfile).where(
+                TrainingRosterProfile.employee_number.in_(numbers),
+                TrainingRosterProfile.is_deleted.is_(False),
+            )
+        )).scalars().all()
+    }
+    updated = 0
+    blank = 0
+    not_found: list[str] = []
+    invalid: list[dict[str, str]] = []
+    collected: list[str] = []
+    for r in rows:
+        number = str(r.get("employee_number") or "").strip()
+        profile = profiles.get(number)
+        if profile is None:
+            not_found.append(number)
+            continue
+        variety = (r.get("variety") or "").strip()
+        concurrent = (r.get("concurrent_variety") or "").strip()
+        if not variety and not concurrent:
+            blank += 1
+            continue
+        if len(variety) > 64 or len(concurrent) > 256:
+            invalid.append({"employee_number": number, "reason": "品种值过长"})
+            continue
+        changed = False
+        if variety:
+            profile.variety = variety
+            changed = True
+        if concurrent:
+            profile.concurrent_variety = concurrent
+            changed = True
+        if changed:
+            profile.updated_by = updated_by
+            updated += 1
+        for cell in (variety, concurrent):
+            for item in split_varieties(cell):
+                if item and item != NO_VARIETY_MARK and item not in collected:
+                    collected.append(item)
+    result = await import_varieties(session, collected, updated_by=updated_by)
+    return {
+        "updated": updated,
+        "blank": blank,
+        "not_found": not_found,
+        "invalid": invalid,
+        "varieties_added": result["imported"],
+    }
