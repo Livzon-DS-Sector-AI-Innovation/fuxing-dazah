@@ -252,3 +252,27 @@ class FaceProfileResetIn(BaseModel):
     """重置底照（L4-05）：必须写原因（留痕）。"""
 
     reason: str = Field(min_length=1, max_length=200)
+
+
+class FaceLibraryPhotoOut(BaseModel):
+    """照片库照片的元数据（不含图片内容；看原图走带权限的照片接口）。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    employee_no: str
+    employee_name: str
+    version: int
+    content_type: str
+    size_bytes: int
+    photo_sha256: str
+    source: str | None = None
+    note: str | None = None
+    uploaded_at: datetime
+
+
+class FaceLibraryUploadOut(BaseModel):
+    """照片库上传结果：照片元数据＋是否替换了已有照片。"""
+
+    photo: FaceLibraryPhotoOut
+    replaced: bool

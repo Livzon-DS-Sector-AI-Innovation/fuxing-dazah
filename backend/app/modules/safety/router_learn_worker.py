@@ -280,7 +280,7 @@ async def assignment_detail(worker: Worker, db: DbSession, assignment_id: uuid.U
 
 @router.post(
     "/assignments/{assignment_id}/lessons/{lesson_id}/sessions",
-    summary="开会话（顶掉其它设备；顺序未解锁 409；媒体没准备好 409；必做未注册 409 face_not_enrolled）",
+    summary="开会话（顶掉其它设备；顺序未解锁 409；媒体没准备好 409；无底照走点按不拦）",
 )
 async def start_session(
     worker: Worker,

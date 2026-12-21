@@ -227,7 +227,7 @@ async def online_entries_by_level(
     db: AsyncSession, archive: TrainingArchive
 ) -> dict[str, list[OnlineEntry]]:
     """这份档案各级的线上学习条目（按日升序；只算未撤回任务，Q7 甲）。"""
-    from app.modules.safety.service.learn_enroll import get_profile  # noqa: PLC0415
+    from app.modules.safety.service.learn_enroll import has_base_photo  # noqa: PLC0415
 
     tasks_by_level = await _archive_tasks_by_level(db, archive)
     all_tasks = [task for tasks in tasks_by_level.values() for task in tasks]
@@ -237,8 +237,9 @@ async def online_entries_by_level(
     completed = await _completed_keys(db, task_ids)
     challenges = await _challenge_counts(db, task_ids)
     face_passed = await _face_passed_tasks(db, task_ids)
-    # 核验方式＝有**当前有效**底照且该任务人脸通过过（底照重置后旧条目回落「点按」）
-    face_enrolled = (await get_profile(db, archive.employee_number)) is not None
+    # 核验方式＝有**当前有效**底照（照片库或自拍注册）且该任务人脸通过过（底照
+    # 重置/删除后旧条目回落「点按」）
+    face_enrolled = await has_base_photo(db, archive.employee_number)
     task_by_id = {task.id: task for task in all_tasks}
 
     rows = (

@@ -341,20 +341,10 @@ async def start_session(
         if not review_mode
         else None
     )
-    # L4-02/03：人脸核验可用性——必做模式下未注册不能开始学习（降级时不拦）；
-    # 可用且已注册且非复习模式 → 开课必核一次
+    # L4-02/03 + 照片库：人脸核验可用性——有底照（照片库或自拍注册）才发人脸；
+    # 底照没建档时照片库里有照片就自动接管（photo_source=library）；
+    # 都没有（照片库未上传）则退为点按，不拦学习。
     face = await _face_context(db, settings, employee_no=employee_no, verifier=face_verifier)
-    if (
-        settings.learn_face_mode == "required"
-        and not review_mode
-        and face.profile is None
-        and face.reason is None
-    ):
-        raise AppException(
-            status_code=409,
-            message="请先完成人脸注册，再开始学习",
-            detail="face_not_enrolled",
-        )
     face_ready = not review_mode and face.usable
     session = LearnSession(
         assignment_id=assignment.id,
@@ -586,6 +576,7 @@ async def _face_context(
     """人脸可用性判定（核验器 None／reason 非空／无底照都算不可用）。
 
     ``verifier`` 显式传入（测试/注入假实现）时跳过凭证检查、只看失败窗口。
+    底照没建档但照片库里有这个人的照片时，自动从照片库接管（photo_source=library）。
     """
     from app.modules.safety.service import learn_enroll, learn_face  # noqa: PLC0415
 
@@ -593,6 +584,12 @@ async def _face_context(
         return FaceContext(verifier=None, reason=None, profile=None)
     resolved, reason = await learn_face.face_state(db, settings, verifier=verifier)
     profile = await learn_enroll.get_profile(db, employee_no)
+    if profile is None:
+        from app.modules.safety.service import learn_face_library  # noqa: PLC0415
+
+        profile = await learn_face_library.ensure_profile_from_library(
+            db, employee_no=employee_no
+        )
     return FaceContext(verifier=resolved, reason=reason, profile=profile)
 
 

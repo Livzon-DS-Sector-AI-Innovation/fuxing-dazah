@@ -155,20 +155,21 @@ async def test_start_session_face_challenge_over_http(
     assert passed.json()["data"]["status"] == "active"
 
 
-async def test_start_session_requires_enrollment_over_http(
+async def test_start_session_without_base_photo_degrades_over_http(
     worker_client: AsyncClient,
     worker_user: Any,
     db_session: AsyncSession,
     fake_face_verifier: FakeFaceVerifier,
 ) -> None:
-    """必做模式未注册：开会话 409，响应 detail 带 face_not_enrolled。"""
+    """必做模式无底照（照片库未上传、也未自拍注册）：开会话不拦，走点按。"""
     assignment, lessons = await _assign_course(db_session, worker_user.employee_no)
     started = await worker_client.post(
         f"/api/v1/safety/learn/me/assignments/{assignment.id}/lessons/{lessons[0].id}/sessions"
     )
-    assert started.status_code == 409, started.text
-    body = started.json()
-    assert body.get("detail") == "face_not_enrolled"
+    assert started.status_code == 200, started.text
+    body = started.json()["data"]
+    assert body["status"] == "active"
+    assert body["challenge"] is None  # 没有底照：不发人脸
 
 
 async def test_face_challenge_retry_then_pause_over_http(

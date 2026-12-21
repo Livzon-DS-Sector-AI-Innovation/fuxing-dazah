@@ -17,7 +17,7 @@ from alembic import command
 from app.core.config import get_settings
 
 BACKEND_DIR = Path(__file__).resolve().parents[3]
-#: 内容三张（L1）＋学习五张（L2）——都在「1e331fbd5ecf 之后的 learn 迁移」里建
+#: 内容三张（L1）＋学习五张（L2）＋照片库（L4b）——都在「1e331fbd5ecf 之后的 learn 迁移」里建
 LEARN_TABLES = (
     "learn_courses",
     "learn_lessons",
@@ -27,6 +27,7 @@ LEARN_TABLES = (
     "learn_sessions",
     "learn_events",
     "learn_study_records",
+    "learn_face_library",
 )
 
 

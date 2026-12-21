@@ -19,6 +19,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.file_storage import read_object, store_object
+from app.core.time import APP_TZ
 from app.modules.safety.constants import (
     RESP_STATUS_CAPTURED,
     RESP_STATUS_FROZEN,
@@ -177,6 +178,21 @@ async def freeze_resp_signature(
                 signature_png = stored[0]
 
         observed_hash = await _observed_row_hash(db, signature.resp_no)
+        date_text = (
+            f"{signature.signed_at.astimezone(APP_TZ).year} 年 "
+            f"{signature.signed_at.astimezone(APP_TZ).month} 月 "
+            f"{signature.signed_at.astimezone(APP_TZ).day} 日"
+            if signature.signed_at
+            else ""
+        )
+        # 签署版：签名贴签署栏、填部门与日期（回传行内「签署责任书」列的就是它）
+        signed_version = _build_signed_version(
+            template_bytes,
+            signature_png,
+            department=signature.department,
+            date_text=date_text,
+            layout=template.stamp_layout,
+        )
         evidence = await _render_evidence(
             signature=signature,
             task=task,
@@ -185,7 +201,8 @@ async def freeze_resp_signature(
             signature_png=signature_png,
             observed_row_hash=observed_hash,
         )
-        merged = _append_evidence_page(template_bytes, evidence)
+        # 后台取证版＝签署版＋取证页（取证页不回传，只留在平台归档件里）
+        merged = _append_evidence_page(signed_version, evidence)
 
         # PAdES 自签（复用档案固化的自管证书；签名不可用时降级为不签名）
         from app.modules.safety.service.archive_freeze import _sign_pdf
@@ -194,6 +211,9 @@ async def freeze_resp_signature(
         digest = hashlib.sha256(signed).hexdigest()
         storage_key = f"resp_archives/{signature.id}/{digest}.pdf"
         store_object("safety", storage_key, signed, content_type="application/pdf")
+        signed_sha = hashlib.sha256(signed_version).hexdigest()
+        signed_key = f"resp_signed/{signature.id}/{signed_sha}.pdf"
+        store_object("safety", signed_key, signed_version, content_type="application/pdf")
 
         await signature_chain.append_event(
             db,
@@ -201,6 +221,7 @@ async def freeze_resp_signature(
             payload={
                 "resp_no": signature.resp_no,
                 "frozen_sha256": digest,
+                "signed_sha256": signed_sha,
                 "storage_key": storage_key,
                 "template_sha256": template.sha256,
                 "signature_sha256": signature.signature_sha256,
@@ -218,7 +239,7 @@ async def freeze_resp_signature(
         task.frozen_count = (task.frozen_count or 0) + 1
         await db.flush()
         if settings is not None and client is not None:
-            await _upload_signed_pdf(client, settings, signature, signed)
+            await _upload_signed_pdf(client, settings, signature, signed_version)
         return True
     except Exception as exc:  # noqa: BLE001 — 固化失败留错误，重试轮再试
         logger.warning("safety 责任书固化失败（%s）：%s", signature.resp_no, exc)
@@ -254,6 +275,91 @@ async def _render_evidence(
         signature_png=signature_png,
         signature_sha256=signature.signature_sha256,
         observed_row_hash=observed_row_hash,
+    )
+
+
+#: 默认签署栏版式（fpdf2 顶部起算 pt；对齐标准签署页：签署栏在末页底部）
+DEFAULT_STAMP_LAYOUT: dict[str, Any] = {
+    "sig": [88, 238, 60],   # 签名图（x, y, 宽）
+    "dept": [42, 266],      # 部门填空
+    "date": [150, 266],     # 日期填空
+}
+
+
+def _build_signed_version(
+    template_pdf: bytes,
+    signature_png: bytes | None,
+    *,
+    department: str,
+    date_text: str,
+    layout: dict[str, Any] | None,
+) -> bytes:
+    """签署版：模板末页按签署栏坐标贴签名图、填部门与日期（不加取证页）。
+
+    坐标系与 fpdf2 一致（页面顶部起算 pt）。模板未配置 stamp_layout 时用
+    默认版式（末页底部，对齐标准签署页模板）。
+    """
+    from fpdf import FPDF
+    from pyhanko.pdf_utils import generic
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+    from pyhanko.pdf_utils.reader import PdfFileReader
+
+    cfg = {**DEFAULT_STAMP_LAYOUT, **(layout or {})}
+    sig_x, sig_y, sig_w = (cfg.get("sig") or [88, 238, 60])
+    dept_x, dept_y = (cfg.get("dept") or [42, 266])
+    date_x, date_y = (cfg.get("date") or [150, 266])
+
+    font_path = str(find_font())
+
+    def _overlay(width: float, height: float) -> bytes:
+        pdf = FPDF(unit="pt", format=(width, height))
+        pdf.add_font("NotoSans", "", font_path)
+        pdf.add_page()
+        if signature_png:
+            pdf.image(BytesIO(signature_png), x=sig_x, y=sig_y, w=sig_w)
+        pdf.set_font("NotoSans", "", 11)
+        pdf.set_xy(dept_x, dept_y)
+        pdf.cell(text=department)
+        pdf.set_xy(date_x, date_y)
+        pdf.cell(text=date_text)
+        return BytesIO(pdf.output()).getvalue()
+
+    # 目标页尺寸（默认末页）：按 MediaBox 缩放覆盖页，1:1 对齐
+    template_reader = PdfFileReader(BytesIO(template_pdf))
+    page_count = template_reader.root["/Pages"]["/Count"]
+    target_ix = (cfg.get("page") or page_count) - 1
+    if target_ix < 0:
+        target_ix = page_count + target_ix
+    page_container, page_ix, _ctx = template_reader.find_page_container(target_ix)
+    page_ref = page_container.get_object().raw_get("/Kids")[page_ix]
+    media_box = page_ref.get_object().get("/MediaBox")
+    if media_box is not None:
+        page_w, page_h = float(media_box[2]), float(media_box[3])
+    else:
+        page_w, page_h = 595.0, 842.0
+
+    overlay_pdf = _overlay(page_w, page_h)
+
+    writer = IncrementalPdfFileWriter(BytesIO(template_pdf))
+    overlay_reader = PdfFileReader(BytesIO(overlay_pdf))
+    xobj = writer.import_page_as_xobject(overlay_reader, page_ix=0)
+    resources = generic_dict({
+        "/XObject": generic_dict({"/Fx0": xobj}),
+    })
+    stream = generic.StreamObject(stream_data=f"q {page_w} 0 0 {page_h} 0 0 cm /Fx0 Do Q".encode())
+    stream_ref = writer.add_object(stream)
+    writer.add_stream_to_page(target_ix, stream_ref, resources=resources)
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def generic_dict(pairs: dict[str, Any]) -> Any:
+    """pyHanko DictionaryObject 快捷构造（pdf_name 键）。"""
+    from pyhanko.pdf_utils import generic
+
+    return generic.DictionaryObject(
+        {generic.pdf_name(key): value for key, value in pairs.items()}
     )
 
 

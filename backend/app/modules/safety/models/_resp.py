@@ -70,6 +70,11 @@ class RespTemplate(BaseModel):
         server_default=RESP_TEMPLATE_ACTIVE,
         comment="active 启用中（可发起任务）/ retired 停用（历史引用保留）",
     )
+    stamp_layout: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="签署栏盖章坐标 {page,sig:[x,y,w],dept:[x,y],date:[x,y]}（pt，fpdf2 顶部起算）；空＝默认版式（末页底部）",
+    )
     remark: Mapped[str | None] = mapped_column(String(255), nullable=True, comment="备注")
 
 

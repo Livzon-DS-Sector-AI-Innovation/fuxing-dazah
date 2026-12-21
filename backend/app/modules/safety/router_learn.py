@@ -30,6 +30,8 @@ from app.modules.safety.schemas import (
     CourseCreateIn,
     CourseOut,
     CourseUpdateIn,
+    FaceLibraryPhotoOut,
+    FaceLibraryUploadOut,
     FaceProfileResetIn,
     LearnMediaOut,
     LessonCreateIn,
@@ -41,6 +43,7 @@ from app.modules.safety.service import (
     learn_assignments,
     learn_courses,
     learn_enroll,
+    learn_face_library,
     learn_ledger,
     learn_media_process,
     learn_media_upload,
@@ -632,6 +635,101 @@ async def reset_face_profile(
     )
     await db.commit()
     return success_response(data=None, message="已重置底照")
+
+
+# ── 员工人脸照片库（底照的公司来源；照片字节存数据库）──
+
+
+@router.put(
+    "/face-library/{employee_no}",
+    summary="照片库上传（开放接口：X-API-Key 鉴权；按工号登记/替换照片，上传即生效）",
+)
+async def upload_face_library_photo(
+    request: Request,
+    db: DbSession,
+    employee_no: str,
+    source: str | None = Query(default=None, max_length=64, description="来源标识（上传方自报，如 hr_sync）"),
+    note: str | None = Query(default=None, max_length=255, description="备注"),
+) -> JSONResponse:
+    from app.core.time import now  # noqa: PLC0415
+
+    learn_face_library.require_open_api_key(request.headers.get("X-API-Key"))
+    image = await request.body()
+    photo, replaced = await learn_face_library.upload_photo(
+        db,
+        employee_no=employee_no,
+        image=image,
+        source=source,
+        note=note,
+        moment=now(),
+    )
+    await db.commit()
+    return success_response(
+        data=FaceLibraryUploadOut(
+            photo=FaceLibraryPhotoOut.model_validate(photo),
+            replaced=replaced,
+        ).model_dump(mode="json"),
+        message="照片已更新" if replaced else "照片已登记",
+    )
+
+
+@router.get(
+    "/face-library",
+    summary="照片库列表（元数据，不含图片内容；关键字搜工号/姓名；分页）",
+)
+async def list_face_library_photos(
+    _user: ReadLearn,
+    db: DbSession,
+    keyword: str | None = Query(default=None, max_length=64, description="工号或姓名关键字"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> JSONResponse:
+    items, total = await learn_face_library.list_photos(
+        db, keyword=keyword, page=page, page_size=page_size
+    )
+    return paginated_response(data=items, page=page, page_size=page_size, total=total)
+
+
+@router.get(
+    "/face-library/{employee_no}/photo",
+    summary="查看照片库照片原图（manage 权限；no-store）",
+)
+async def face_library_photo_image(
+    _user: ManageLearn, db: DbSession, employee_no: str
+) -> Response:
+    photo = await learn_face_library.get_live_photo(db, employee_no)
+    if photo is None:
+        raise NotFoundException("照片库照片", employee_no)
+    return Response(
+        content=photo.photo_data,
+        media_type=photo.content_type,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.delete(
+    "/face-library/{employee_no}",
+    summary="删除照片库照片（软删；同步移除该员工的核验底照，回落点按/自拍注册）",
+)
+async def delete_face_library_photo(
+    user: ManageLearn,
+    db: DbSession,
+    employee_no: str,
+    reason: str | None = Query(default=None, max_length=200, description="删除原因（进变更记录）"),
+) -> JSONResponse:
+    from app.core.time import now  # noqa: PLC0415
+
+    removed = await learn_face_library.delete_photo(
+        db,
+        employee_no=employee_no,
+        operator=Operator.from_user(user),
+        moment=now(),
+        reason=reason,
+    )
+    if not removed:
+        raise NotFoundException("照片库照片", employee_no)
+    await db.commit()
+    return success_response(data=None, message="照片已删除，核验底照已同步移除")
 
 
 @router.get("/snapshots", summary="抓拍审计列表（姓名/工号、结果、日期范围筛选；分页）")

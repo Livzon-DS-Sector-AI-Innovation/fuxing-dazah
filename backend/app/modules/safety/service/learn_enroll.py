@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -59,6 +60,32 @@ async def get_profile(db: AsyncSession, employee_no: str) -> LearnFaceProfile | 
     ).scalar_one_or_none()
 
 
+async def active_profile_nos(
+    db: AsyncSession, employee_nos: Sequence[str]
+) -> set[str]:
+    """这批工号里有有效底照行的集合（批量判断「已注册」用，不读图片）。"""
+    if not employee_nos:
+        return set()
+    rows = (
+        await db.execute(
+            select(LearnFaceProfile.employee_no).where(
+                LearnFaceProfile.employee_no.in_(employee_nos),
+                LearnFaceProfile.is_deleted.is_(False),
+            )
+        )
+    ).all()
+    return {row[0] for row in rows}
+
+
+async def has_base_photo(db: AsyncSession, employee_no: str) -> bool:
+    """这个人当前有没有可用底照（照片库照片或自拍注册任一）。"""
+    from app.modules.safety.service import learn_face_library  # noqa: PLC0415
+
+    if await learn_face_library.has_live_photo(db, employee_no):
+        return True
+    return await get_profile(db, employee_no) is not None
+
+
 async def read_base_photo(profile: LearnFaceProfile) -> bytes | None:
     """读底照原字节（比对前用；对象缺失时 None——按「底照不可用」处理）。"""
     from app.modules.safety.service import learn_media_store  # noqa: PLC0415
@@ -72,7 +99,7 @@ async def enroll_state(
 ) -> dict[str, Any]:
     """注册页首屏数据：授权文本（版本＋哈希）、是否已注册、模式、降级提示。"""
     _verifier, reason = await face_state(db, settings)
-    profile = await get_profile(db, employee_no)
+    has_photo = await has_base_photo(db, employee_no)
     payload = consent_payload()
     return {
         "consent": {
@@ -81,7 +108,7 @@ async def enroll_state(
             "consent": payload.consent,
             "sha256": payload.sha256,
         },
-        "enrolled": profile is not None,
+        "enrolled": has_photo,
         "face_mode": settings.learn_face_mode,
         "liveness_enabled": settings.learn_face_liveness,
         "id_check_enabled": settings.learn_enroll_id_check,

@@ -400,12 +400,13 @@ async def _paused_sessions(
 async def _face_enrolled_nos(
     db: AsyncSession, employee_nos: Sequence[str]
 ) -> set[str]:
-    """这批人里注册了**有效**底照的工号集合（台账「未注册底照」列态用）。"""
+    """这批人里有**有效**底照（自拍注册或照片库照片）的工号集合（台账列态用）。"""
     from app.modules.safety.models import LearnFaceProfile  # noqa: PLC0415
+    from app.modules.safety.service import learn_face_library  # noqa: PLC0415
 
     if not employee_nos:
         return set()
-    rows = (
+    profile_rows = (
         await db.execute(
             select(LearnFaceProfile.employee_no).where(
                 LearnFaceProfile.employee_no.in_(employee_nos),
@@ -413,7 +414,9 @@ async def _face_enrolled_nos(
             )
         )
     ).all()
-    return {row[0] for row in rows}
+    enrolled = {row[0] for row in profile_rows}
+    enrolled |= await learn_face_library.live_photo_nos(db, employee_nos)
+    return enrolled
 
 
 async def _last_study_times(

@@ -445,6 +445,10 @@ FACE_PAUSE_TIMEOUT = "face_timeout"
 #: 会话中一次核验最多提交几次（首拍＋重试 2 次）
 FACE_MAX_ATTEMPTS = 3
 
+#: 底照来源（learn_face_profiles.photo_source）：自拍注册 / 员工照片库
+PHOTO_SOURCE_SELFIE = "selfie"
+PHOTO_SOURCE_LIBRARY = "library"
+
 # ── 责任书在线签发（R1）──
 #: 模板状态：启用中（可发起任务）/ 停用（历史引用保留）
 RESP_TEMPLATE_ACTIVE = "active"

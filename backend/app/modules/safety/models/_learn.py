@@ -23,6 +23,7 @@ from sqlalchemy import (
     Float,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     Uuid,
@@ -36,6 +37,7 @@ from app.modules.safety.constants import (
     COURSE_DRAFT,
     LESSON_VIDEO,
     MEDIA_UPLOADING,
+    PHOTO_SOURCE_SELFIE,
     SESSION_ACTIVE,
 )
 from app.shared.base_model import BaseModel
@@ -542,11 +544,14 @@ class LearnStudyRecord(BaseModel):
     )
 
 class LearnFaceProfile(BaseModel):
-    """一个人的注册底照（L4-02）：一人一条有效底照（软删后可重新注册）。
+    """一个人的有效底照（L4-02）：一人一条（软删后可重新注册/重新同步）。
 
     人脸照片是敏感个人信息：对象存在私有前缀 ``safety/learn/face/`` 下、
     只走带权限接口；授权按版本留痕（版本＋文本哈希在行上，同意另有事件）。
     底照不受抓拍留存期影响，只在管理员「重置底照」时删除对象。
+    底照来源两选一：``photo_source=library``（员工照片库，字节存
+    ``learn_face_library.photo_data``，``source_ref`` 指向照片库行）或
+    ``selfie``（工人自拍注册，对象在 ``photo_object_key``）。
     """
 
     __tablename__ = "learn_face_profiles"
@@ -571,6 +576,71 @@ class LearnFaceProfile(BaseModel):
         comment="注册时是否做了身份证二要素核验（结果不留，号码不落库）",
     )
     enrolled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, comment="注册（生效）时间")
+    photo_source: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=PHOTO_SOURCE_SELFIE,
+        server_default=PHOTO_SOURCE_SELFIE,
+        comment="底照来源（selfie 自主注册 / library 员工照片库）",
+    )
+    source_ref: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="来源标识（照片库来源时为照片库行 id；本人注册为空）",
+    )
+
+
+class LearnFaceLibrary(BaseModel):
+    """员工照片库（L4b）：人脸核验底照的公司来源，照片字节直接存数据库。
+
+    外部系统（HR/人事/安环科）经开放上传接口按工号登记照片：一人一条活行
+    （部分唯一索引：工号 where 未删除），重新上传时旧行软删、版本号加一。
+    照片属敏感个人信息：字节只在本表 ``photo_data`` 列与同步出的核验底照
+    对象（私有前缀）里，接口返回一律不带图片内容，不写日志、不落静态目录。
+    """
+
+    __tablename__ = "learn_face_library"
+    __table_args__ = (
+        Index(
+            "uq_safety_learn_face_library_employee",
+            "employee_no",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+        ),
+        Index("ix_safety_learn_face_library_employee_no", "employee_no"),
+        {"schema": "safety"},
+    )
+
+    employee_no: Mapped[str] = mapped_column(String(32), nullable=False, comment="工号（HR 口径）")
+    employee_name: Mapped[str] = mapped_column(String(64), nullable=False, comment="姓名（上传时快照）")
+    version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+        comment="版本号：同一工号每次上传自增（旧行软删留档）",
+    )
+    content_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, comment="照片类型（image/jpeg / image/png）"
+    )
+    photo_data: Mapped[bytes] = mapped_column(
+        LargeBinary, nullable=False, comment="照片原始字节（存数据库）"
+    )
+    photo_sha256: Mapped[str] = mapped_column(
+        String(64), nullable=False, comment="照片字节的 SHA-256 校验值"
+    )
+    size_bytes: Mapped[int] = mapped_column(
+        Integer, nullable=False, comment="照片字节数"
+    )
+    source: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="来源标识（上传方自报，如 hr_sync / 人事系统）"
+    )
+    note: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="备注"
+    )
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, comment="最近一次上传（生效）时间"
+    )
 
 
 class LearnSnapshot(BaseModel):

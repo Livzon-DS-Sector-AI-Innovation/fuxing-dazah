@@ -355,25 +355,24 @@ async def test_enroll_rejected_while_degraded(
 # ── 会话中核验（L4-03）──
 
 
-async def test_required_mode_blocks_start_without_profile(
+async def test_required_mode_without_base_photo_falls_back_to_tap(
     db_session: AsyncSession,
 ) -> None:
-    """必做模式：未注册底照不能开始学习（409 + face_not_enrolled）。"""
+    """必做模式＋无底照（照片库未上传、也未自拍注册）：不拦学习，退为点按。"""
     employee_no, _feishu = await _worker(db_session)
     assignment, lessons = await _assignment_with_course(db_session, employee_no)
     settings = await load_settings(db_session)
-    with pytest.raises(AppException) as exc_info:
-        await learn_sessions.start_session(
-            db_session,
-            employee_no=employee_no,
-            assignment_id=assignment.id,
-            lesson_id=lessons[0].id,
-            settings=settings,
-            moment=START,
-            face_verifier=FakeFaceVerifier(),
-        )
-    assert exc_info.value.status_code == 409
-    assert exc_info.value.detail_msg == "face_not_enrolled"
+    view = await learn_sessions.start_session(
+        db_session,
+        employee_no=employee_no,
+        assignment_id=assignment.id,
+        lesson_id=lessons[0].id,
+        settings=settings,
+        moment=START,
+        face_verifier=FakeFaceVerifier(),
+    )
+    assert view["status"] == "active"
+    assert view["challenge"] is None  # 没有底照：不发人脸，走点按节奏
 
 
 async def test_required_mode_degraded_falls_back_to_tap(
