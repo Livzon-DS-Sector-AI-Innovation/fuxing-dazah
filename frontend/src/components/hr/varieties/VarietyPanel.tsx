@@ -246,7 +246,7 @@ export default function VarietyPanel({
         type="info"
         showIcon
         className="mb-4"
-        message="品种选项的维护入口"
+        title="品种选项的维护入口"
         description="在此新增的品种立刻出现在名单编辑与授权「品种限定」下拉；停用后从下拉消失、名单上已填的原样保留；改名连带更新名单与授权的旧名。"
       />
       {canManage && (
@@ -350,7 +350,7 @@ export default function VarietyPanel({
             className="mt-3"
             type="success"
             showIcon
-            message={`已导入 ${importResult.imported.length} 个`}
+            title={`已导入 ${importResult.imported.length} 个`}
             description={
               (importResult.skipped.length ? `已存在跳过：${importResult.skipped.join('、')}` : '') +
               (importResult.invalid.length ? `；非法值（空/超长/「——」）：${importResult.invalid.join('、')}` : '')
