@@ -391,3 +391,80 @@ async def test_collect_legacy_endpoint(
     finally:
         app.dependency_overrides.pop(get_hr_scope, None)
 
+
+
+async def test_import_varieties_from_text_and_excel(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """批量导入品种（服务器恢复品种数据用）：文本粘贴与 Excel 第一列均可；
+    已存在跳过、非法值（「——」）单独列出、幂等可重复导入；受限管理员 403。"""
+    from app.main import app
+    from app.modules.hr.deps import get_hr_scope
+    from tests.modules.hr.support import scoped_override
+
+    existing = await create_variety(db_session, _rand("已存在"))
+    await db_session.flush()
+    new_a, new_b = _rand("导入甲"), _rand("导入乙")
+
+    with as_role({"hr:training:manage", "hr:training:read"}):
+        # 文本粘贴：换行 / 顿号 / 逗号混合分隔
+        res = await client.post(
+            "/api/v1/hr/training-varieties/import",
+            data={"text": f"{new_a}\n{new_b}，{existing.name}、——\n"},
+        )
+        assert res.status_code == 200, res.text
+        result = res.json()["data"]
+        assert sorted(result["imported"]) == sorted([new_a, new_b])
+        assert result["skipped"] == [existing.name]
+        assert result["invalid"] == ["——"]
+
+        # 幂等：再导一次全部跳过
+        res = await client.post(
+            "/api/v1/hr/training-varieties/import",
+            data={"text": f"{new_a}、{new_b}"},
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["imported"] == []
+        assert sorted(res.json()["data"]["skipped"]) == sorted([new_a, new_b])
+
+        # Excel 第一列（带「品种」表头）
+        from io import BytesIO
+
+        from openpyxl import Workbook
+
+        x1, x2 = _rand("表甲"), _rand("表乙")
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["品种"])
+        ws.append([x1])
+        ws.append([x2])
+        buf = BytesIO()
+        wb.save(buf)
+        res = await client.post(
+            "/api/v1/hr/training-varieties/import",
+            files={"file": (
+                "varieties.xlsx", buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )},
+        )
+        assert res.status_code == 200, res.text
+        assert sorted(res.json()["data"]["imported"]) == sorted([x1, x2])
+
+        res = await client.get(_VARIETIES)
+        names = {item["name"] for item in res.json()["data"]}
+        assert {new_a, new_b, x1, x2, existing.name} <= names
+
+    # 受限管理员 403
+    test_user.department = _rand("受限本部")
+    app.dependency_overrides[get_hr_scope] = scoped_override(
+        test_user, frozenset({test_user.department}),
+    )
+    try:
+        with as_role({"hr:training:manage", "hr:training:read"}):
+            res = await client.post(
+                "/api/v1/hr/training-varieties/import",
+                data={"text": "另一个品种"},
+            )
+            assert res.status_code == 403, res.text
+    finally:
+        app.dependency_overrides.pop(get_hr_scope, None)

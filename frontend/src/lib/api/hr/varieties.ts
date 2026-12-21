@@ -2,7 +2,7 @@
 
 // 培训品种字典：管理页 CRUD（浏览器直连后端）。
 
-import { fetchHrJson } from './_http'
+import { fetchHrJson, fetchHrUpload } from './_http'
 import type { TrainingVarietyItem } from '@/types/hr'
 
 const BASE = '/hr/training-varieties'
@@ -54,4 +54,18 @@ export async function collectLegacyVarieties(): Promise<number> {
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
   )
   return res.data?.collected ?? 0
+}
+
+/** 批量导入品种：Excel 第一列或粘贴文本；返回导入/跳过/非法三份清单 */
+export async function importVarieties(params: {
+  file?: File
+  text?: string
+}): Promise<{ imported: string[]; skipped: string[]; invalid: string[] }> {
+  const fd = new FormData()
+  if (params.file) fd.append('file', params.file)
+  if (params.text) fd.append('text', params.text)
+  const res = await fetchHrUpload<{
+    data: { imported: string[]; skipped: string[]; invalid: string[] }
+  }>(`${BASE}/import`, fd, '导入品种失败')
+  return res.data
 }

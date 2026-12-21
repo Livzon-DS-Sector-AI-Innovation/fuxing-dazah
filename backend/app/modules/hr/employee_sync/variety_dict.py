@@ -292,3 +292,34 @@ async def collect_legacy_varieties(
         added += 1
     await session.flush()
     return added
+
+
+async def import_varieties(
+    session: AsyncSession, names: list[str], updated_by: UUID | None = None,
+) -> dict[str, list[str]]:
+    """批量导入品种名（服务器恢复品种数据用）：去空白、去重保序。
+
+    合法且字典里没有的插入（启用）；已存在（未删除行）进 skipped；
+    非法值（空/超 64 字/「——」占位）进 invalid。返回 {imported, skipped, invalid} 三个清单。
+    """
+    imported: list[str] = []
+    skipped: list[str] = []
+    invalid: list[str] = []
+    seen: set[str] = set()
+    for raw in names:
+        item = (raw or "").strip()
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        try:
+            clean = _clean_variety_name(item)
+        except AppException:
+            invalid.append(item)
+            continue
+        if await _find_active_by_name(session, clean):
+            skipped.append(clean)
+            continue
+        session.add(TrainingVariety(name=clean, is_active=True, updated_by=updated_by))
+        imported.append(clean)
+    await session.flush()
+    return {"imported": imported, "skipped": skipped, "invalid": invalid}
