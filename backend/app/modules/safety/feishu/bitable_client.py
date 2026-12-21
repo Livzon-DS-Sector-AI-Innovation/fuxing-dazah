@@ -550,7 +550,7 @@ class BitableClient:
                 files={"file": (file_name, data)},
             )
         )
-        file_token = (body.get("file") or {}).get("file_token")
+        file_token = body.get("file_token")  # 2026-12-21 真机实测：data 顶层，不是 file.file_token
         if not file_token:
             raise FeishuError("上传附件", None, "响应里没有 file_token")
         return str(file_token)

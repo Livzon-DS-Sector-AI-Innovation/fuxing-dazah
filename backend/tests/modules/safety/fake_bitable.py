@@ -208,7 +208,8 @@ class FakeBitable:
             return failed(99992402, "parent_type must be bitable_file")
         token = self._new_id("fil")
         self.medias[token] = (file_data, file_name)
-        return ok({"file": {"file_token": token}})
+        # 真实响应是 data 顶层 file_token（2026-12-21 真机实测；此前误仿成 file.file_token）
+        return ok({"file_token": token})
 
     def _official_attachments(
         self, table: dict[str, Any], fields: dict[str, Any]
