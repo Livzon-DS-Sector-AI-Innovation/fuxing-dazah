@@ -61,10 +61,12 @@ import {
 import { generateAssessmentQuestions } from '@/lib/api/hr'
 import {
   countLeave,
+  countLeaveScoped,
   downloadBase64File,
   NO_LEAVE,
   sortTrainingDepartments,
   type LeaveCounts,
+  type RosterRow,
   isAttendee,
 } from '@/lib/hr'
 import { evaluationStatsIssue, useEvaluationStats, useUnsavedConfirm } from '@/hooks/hr'
@@ -237,6 +239,8 @@ export default function TrainingNotificationClient() {
   // 受训部门名单里请假的人数（按名单的「员工状态」：病假/产假/事假，评估表「缺席原因」栏用；
   // 这些人不进应出席名单）。厂级一级培训的名单是合成名单（不含请假的人），恒为 0
   const [leaveCounts, setLeaveCounts] = useState<LeaveCounts>(NO_LEAVE)
+  // 完整名单行（含病产假）按部门存下：品种筛选收窄后请假人数按筛选范围内的人重算
+  const fullRosterRef = useRef<Record<string, RosterRow[]>>({})
   const [addingToLedger, setAddingToLedger] = useState(false)
   const [trainerDept, setTrainerDept] = useState<string | undefined>(undefined)
   const [trainerEmployees, setTrainerEmployees] = useState<{ value: string; label: string }[]>([])
@@ -356,13 +360,13 @@ export default function TrainingNotificationClient() {
     })
   }
 
-  // 培训日期回填：单模式写首个时段（落款日期同日）；双模式写面授日期与时间，自学日期由用户另选
+  // 培训日期回填：单模式写首个时段；双模式写面授日期与时间，自学日期由用户另选
   const buildDateFields = (dateStr: string, method?: string): Record<string, any> => {
     const d = dayjs(dateStr)
     if (method && DUAL_TRAINING_METHODS.has(method)) {
       return { face_date: d, face_time: defaultTimeRange() }
     }
-    return { time_slots: [{ date: d, time: defaultTimeRange() }], issue_date: d }
+    return { time_slots: [{ date: d, time: defaultTimeRange() }] }
   }
 
   // 从年度计划厂级明细跳转：一条明细=一场培训。名单取这条计划在「培训执行」里发起的批次快照
@@ -463,21 +467,22 @@ export default function TrainingNotificationClient() {
         if (!isStale()) setLevel1Loading(false)
       }
     } else {
-      const allFull: any[] = []
-      const leave: LeaveCounts = { ...NO_LEAVE }
+      const allFull: RosterRow[] = []
+      const fullRows: RosterRow[] = []
+      fullRosterRef.current = {}
       for (const dept of depts) {
         try {
           const res = await fetchAllTrainingRoster({ department: dept })
-          // 部门口径由名单接口保证（只认体现部门），这里剔除不可出席状态
+          // 部门口径由名单接口保证（只认体现部门），完整行（含病产假）另存一份，
+          // 品种筛选收窄后请假人数从这份里按同一关键词重算（2026-12-18 按拉取的人员归口）
+          fullRosterRef.current[dept] = res.data || []
+          fullRows.push(...(res.data || []))
           allFull.push(...pickTrainees(res.data))
-          const l = countLeave(res.data)
-          leave.sick += l.sick
-          leave.maternity += l.maternity
-          leave.personal += l.personal
         } catch { /* ignore */ }
       }
       if (isStale()) return
-      setLeaveCounts(leave)
+      // 跨部门去重后数请假（兼任多部门的人只算一次），此时品种筛选刚被 applyRoster 清空
+      setLeaveCounts(countLeaveScoped(fullRows, []))
       applyRoster(allFull)
     }
     if (!isStale()) await loadVarieties(depts)
@@ -541,6 +546,8 @@ export default function TrainingNotificationClient() {
     }
     setTrainerDept(deptName)
     fetchAllTrainingRoster({ department: deptName }).then(res => {
+      // 完整名单存一份：品种筛选收窄后请假人数从这里按同一关键词重算（与受训部门 onChange 同口径）
+      fullRosterRef.current = { [deptName]: res.data || [] }
       // 应出席人员 value 用复合键（同名不同工号可区分）；培训师下拉的 value 必须是姓名（trainer 字段发后端的是姓名）
       const emps = pickTrainees(res.data).map((e: any) => ({
         value: `${e.name}::${e.employee_number}`, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
@@ -616,12 +623,14 @@ export default function TrainingNotificationClient() {
               ...factoryTargetField(traineeDepts, values),
               employee_numbers: employeeNumbers.length ? employeeNumbers : undefined,
             }
-          : {}),
+          : {
+              // 非厂级：请假人数按「拉取的人员」归口（品种筛选已收窄 leaveCounts），
+              // 后端收到就不再按部门全量覆盖（2026-12-18）
+              sick_count: leaveCounts.sick,
+              maternity_count: leaveCounts.maternity,
+            }),
         // 落款默认同培训部门（厂级培训即「厂级」），可在「落款部门」另选
         issuer_department: values.issuer_department || docDepartment(traineeDepts, values.department),
-        issue_date: values.issue_date
-          ? values.issue_date.format('YYYY-MM-DD')
-          : (firstDate ? firstDate.format('YYYY-MM-DD') : undefined),
       }
       const r = await generateTrainingNotification(payload)
       downloadBase64File(r.base64, r.filename || '培训通知.docx')
@@ -664,7 +673,12 @@ export default function TrainingNotificationClient() {
         employee_names: (values.employee_names || []).map(nameOfKey),
         employee_departments: values.employee_names?.length ? Object.fromEntries(values.employee_names.map((n: string) => [nameOfKey(n), nameToDeptMap[n] || ''])) : {},
         ...factoryTargetField(traineeDepts, values),
-        ...(isFactoryLevel && employeeNumbers.length ? { employee_numbers: employeeNumbers } : {}),
+        ...(isFactoryLevel && employeeNumbers.length ? { employee_numbers: employeeNumbers } : {
+          // 非厂级：请假人数按「拉取的人员」归口（品种筛选已收窄 leaveCounts），
+          // 后端收到就不再按部门全量覆盖（2026-12-18）
+          sick_count: leaveCounts.sick,
+          maternity_count: leaveCounts.maternity,
+        }),
       }
       const r = await generateTrainingSignInSheet(payload)
       downloadBase64File(r.base64, r.filename || '培训签到表.docx')
@@ -981,7 +995,6 @@ export default function TrainingNotificationClient() {
       ? traineeDepts.map((d) => `「${d}」全体成员`).join('、')
       : `「${deptValue}」全体成员`
   const firstSlotDate = isDualMode ? (watchedFaceDate || null) : (timeSlotsValue?.[0]?.date || null)
-  const issueDateValue = formValues?.issue_date || firstSlotDate
 
   // 从 time_slots（或双模式的面授时段）计算日期字符串：培训日期写 2026.12.15，与导出的 Word 同写法
   const dateStr = (() => {
@@ -1120,6 +1133,8 @@ export default function TrainingNotificationClient() {
                   // 自动加载该部门员工作为受训人员
                   try {
                     const res = await fetchAllTrainingRoster({ department: dept })
+                    // 完整名单存一份：品种筛选收窄后请假人数从这里按同一关键词重算
+                    fullRosterRef.current = { [dept]: res.data || [] }
                     const emps = pickTrainees(res.data).map((e: any) => ({
                       value: e.name, label: `${e.name} - ${e.department || dept} (${e.employee_number})`,
                       employee_number: e.employee_number,
@@ -1317,10 +1332,6 @@ export default function TrainingNotificationClient() {
               />
             </Form.Item>
 
-            <Form.Item name="issue_date" label="落款日期">
-              <DatePicker className="w-full" placeholder="默认为培训日期" />
-            </Form.Item>
-
             <Form.Item name="content" label="培训内容" className="md:col-span-2">
               <Input.TextArea rows={3} placeholder="请输入培训内容" />
             </Form.Item>
@@ -1441,6 +1452,9 @@ export default function TrainingNotificationClient() {
                   employee_names: withoutTrainer(names, form.getFieldValue('trainer')),
                   variety_filter: vals,
                 })
+                // 请假人数按「拉取的人员」归口（2026-12-18 用户口径）：品种筛选收窄后，
+                // 病假/产假/事假人数只在命中品种关键词的人里数（跨部门去重），清空筛选恢复部门口径
+                setLeaveCounts(countLeaveScoped(Object.values(fullRosterRef.current).flat(), vals))
               }}
             />
           </Form.Item>
@@ -1640,22 +1654,16 @@ export default function TrainingNotificationClient() {
                 </tbody>
               </table>
 
-              {/* 底部签发 */}
+              {/* 底部签发：落款日期留空，签发日期由员工手写 */}
               <div className="flex justify-between items-end mt-4 text-sm px-2">
                 <p>
                   部门/Dept：<span className="border-b border-gray-800 px-4 min-w-[100px] inline-block">{issuerValue || '___'}</span>
                   &nbsp;&nbsp;&nbsp;&nbsp;签发人/Issued by：<span className="border-b border-gray-800 px-4 min-w-[80px] inline-block"></span>
                 </p>
                 <p>
-                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[60px]">
-                    {issueDateValue ? issueDateValue.format('YYYY') : '____'}
-                  </span>年
-                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[30px]">
-                    {issueDateValue ? issueDateValue.format('MM') : '__'}
-                  </span>月
-                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[30px]">
-                    {issueDateValue ? issueDateValue.format('DD') : '__'}
-                  </span>日
+                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[60px]">____</span>年
+                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[30px]">__</span>月
+                  <span className="border-b border-gray-800 px-2 inline-block text-center min-w-[30px]">__</span>日
                 </p>
               </div>
             </div>

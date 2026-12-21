@@ -71,9 +71,11 @@ export {
 } from './departmentOrder'
 export {
   countLeave,
+  countLeaveScoped,
   isAttendee,
   isOnDuty,
   NO_LEAVE,
   type LeaveCounts,
+  type RosterRow,
 } from './trainingAttendees'
 export { randomStats } from './evaluationStats'

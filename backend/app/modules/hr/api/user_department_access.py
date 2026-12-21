@@ -36,15 +36,12 @@ async def list_user_dept_access(
     session: AsyncSession = Depends(get_db),
     _ctx: HrAccessContext = Depends(require_hr_access("hr:settings:manage")),
 ) -> JSONResponse:
-    from app.modules.hr.employee_sync.roster_varieties import roster_variety_options
-    from app.modules.hr.employee_sync.variety_scope import NO_VARIETY_MARK
+    from app.modules.hr.employee_sync.variety_dict import variety_scope_options
 
     data, total = await UserDepartmentAccessService(session).list_access(page, page_size)
     # 可管理内容的目录与品种选项随列表下发：设置页的下拉和列都读这一份，不在前端另抄。
-    # 品种选项 = 名单上出现过的值去掉「——」（它表示没填品种，作为限定值没有意义）
-    grant_varieties = [
-        v for v in await roster_variety_options(session) if v != NO_VARIETY_MARK
-    ]
+    # 品种选项 = 启用品种字典 ∪ 名单存量值，另加「——」（= 没填品种的行，仅名单页管理口径生效）
+    grant_varieties = await variety_scope_options(session)
     return success_response(data=data, meta={
         "page": page, "page_size": page_size, "total": total,
         "grant_scopes": grant_scope_catalog(),

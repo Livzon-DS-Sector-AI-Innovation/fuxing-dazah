@@ -64,6 +64,10 @@ export interface TrainingRosterRow {
   concurrent_variety?: string | null
   education?: string | null
   graduation_date?: string | null
+  /** 学校（2026-12-18 起名单可编辑，进名单复制档案初值） */
+  school?: string | null
+  /** 专业（名单可编辑，可留空——高中学历没有专业） */
+  major?: string | null
   status_category?: string | null
   /** 人员状态（在职/离职/试用期…）：随员工档案同步。名单页和下载的 Excel 不显示这一列，接口照常返回 */
   status: string
@@ -97,6 +101,8 @@ export async function fetchTrainingRoster(params?: {
   page_size?: number
   /** 列头筛选（与「下载名单」同口径） */
   filters?: TrainingRosterFilters
+  /** 仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传） */
+  include_no_variety?: boolean
 }): Promise<{
   data: TrainingRosterRow[]
   meta?: {
@@ -113,6 +119,7 @@ export async function fetchTrainingRoster(params?: {
   if (params?.keyword) qs.set('keyword', params.keyword)
   if (params?.page) qs.set('page', String(params.page))
   qs.set('page_size', String(params?.page_size ?? 20))
+  if (params?.include_no_variety) qs.set('include_no_variety', 'true')
   for (const [key, value] of Object.entries(rosterFiltersToParams(params?.filters ?? {}))) {
     qs.set(key, value)
   }
@@ -122,9 +129,13 @@ export async function fetchTrainingRoster(params?: {
 }
 
 /** 培训人员名单列头筛选的下拉选项：各可筛选列在名单上出现过的取值（后端按数据范围聚合）。 */
-export async function fetchTrainingRosterFilterOptions(): Promise<TrainingRosterFilterOptions> {
+export async function fetchTrainingRosterFilterOptions(params?: {
+  /** 仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传） */
+  include_no_variety?: boolean
+}): Promise<TrainingRosterFilterOptions> {
+  const qs = params?.include_no_variety ? '?include_no_variety=true' : ''
   const res = await fetchHrApi<{ code: number; message: string; data: TrainingRosterFilterOptions }>(
-    '/hr/employee-sync/training-roster/filter-options',
+    `/hr/employee-sync/training-roster/filter-options${qs}`,
     { errorMessage: '加载名单筛选选项失败' },
   )
   return res.data || {}
@@ -227,7 +238,7 @@ export async function saveTrainingRosterFollowConfig(
   return res
 }
 
-/** 导出培训人员名单 Excel（含报表用职级列与性别、专业——性别/专业按工号回查员工档案补上），按当前筛选范围导出全量。
+/** 导出培训人员名单 Excel（含报表用职级列；学校/专业是名单列、性别按工号回查员工档案补上），按当前筛选范围导出全量。
  * 只负责取数：返回 base64 + 文件名，文件落地由客户端组件调 downloadBase64File 完成
  * （'use server' 环境无 window，不能在这里触发浏览器下载）。 */
 export async function exportTrainingRoster(params?: {
@@ -235,10 +246,13 @@ export async function exportTrainingRoster(params?: {
   keyword?: string
   /** 列头筛选：与列表同一组条件，下载的就是列表当前筛选出的那些人 */
   filters?: TrainingRosterFilters
+  /** 仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传） */
+  include_no_variety?: boolean
 }): Promise<{ base64: string; filename: string | null }> {
   const qs = new URLSearchParams()
   if (params?.department) qs.set('department', params.department)
   if (params?.keyword) qs.set('keyword', params.keyword)
+  if (params?.include_no_variety) qs.set('include_no_variety', 'true')
   for (const [key, value] of Object.entries(rosterFiltersToParams(params?.filters ?? {}))) {
     qs.set(key, value)
   }

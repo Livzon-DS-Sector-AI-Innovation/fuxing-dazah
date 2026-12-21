@@ -1031,8 +1031,10 @@ async def set_sop_position_sections(
 ) -> dict[str, Any]:
     """整体保存岗位勾选的板块（全量替换，界面是勾选列表）。
 
-    口径：岗位只挂同部门的板块——板块的文件跟着 QA 的目录走，跨部门挂会把别的部门上传时
-    重新整理的文件也带进本部门岗位的清单里，先不放开。
+    口径（2026-12-18 用户改）：岗位可以挂任意部门的板块，不再局限于本部门——跨部门挂
+    会把别的部门上传时重新整理的文件也带进本岗位的清单，这是预期行为。数据范围照旧：
+    受限管理员只能改自己授权部门的岗位（ensure_dept_writable），勾的板块也必须是
+    其数据范围内可见的（visible_departments，与板块列表同一口径）。
     """
     position = await _get_position(session, position_id)
     hr_scope.ensure_dept_writable([position.department])
@@ -1054,13 +1056,19 @@ async def set_sop_position_sections(
         missing = [str(sid) for sid in wanted if sid not in sections_by_id]
         if missing:
             raise HTTPException(400, "有板块已被删除或不存在，请刷新后重试")
-        outside = sorted(
-            {row.department for row in sections_by_id.values() if row.department != position.department}
-        )
-        if outside:
-            raise HTTPException(
-                400, f"岗位只能勾选同部门的板块（{'、'.join(outside)} 的板块不行）"
+        scoped = visible_departments(hr_scope)
+        if scoped is not None:
+            out_of_scope = sorted(
+                {
+                    row.department
+                    for row in sections_by_id.values()
+                    if row.department not in scoped
+                }
             )
+            if out_of_scope:
+                raise HTTPException(
+                    403, f"数据范围限制：不能勾选数据范围外的板块（{'、'.join(out_of_scope)}）"
+                )
 
     history = await session.execute(
         select(SopPositionSection).where(SopPositionSection.position_id == position.id)

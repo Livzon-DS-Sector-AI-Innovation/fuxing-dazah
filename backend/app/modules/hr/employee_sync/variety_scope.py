@@ -11,6 +11,12 @@
   落在限定的部门里不可见，落在不受限的范围部门里照常可见；
 - 品种只收窄「人」：部门级对象（年度计划、SOP 目录等）不受影响。
 
+2026-12-21 用户口径补充：授权品种限定允许选「——」（= 没填品种的行），但只在
+培训人员名单页的管理口径生效（row_visible / person_visible / visible_employee_numbers
+的 dash_matches_none=True 调用方）：管理员在名单页能看见并修改这类人（改品种或改
+体现部门）。SOP 二级、厂级、花名册、通知等其他场景仍走严格口径（dash_matches_none
+缺省 False），没填品种的人在这些场景依旧选不中，直到名单上把品种补上。
+
 - visible_employee_numbers：算「可见工号集」（授权带品种限定时才查库，无限定返回 None，
   调用方据此完全跳过品种过滤）；
 - person_visible：单个工号的可见性（单人校验用）；
@@ -43,6 +49,7 @@ def row_visible(
     concurrent_variety: str | None,
     scoped_departments: frozenset[str],
     restrictions: Mapping[str, frozenset[str]],
+    dash_matches_none: bool = False,
 ) -> bool:
     """一行名单在品种限定下是否可见。
 
@@ -51,6 +58,11 @@ def row_visible(
     过滤先行，这里兜底保持一致）。再按品种判：任一命中部门不受限定 → 可见；任一命中
     部门的限定品种与本行品种并集有交集 → 可见；命中的部门都带限定且都对不上
     （含本行没填品种）→ 不可见。
+
+    dash_matches_none（2026-12-21 用户口径，仅培训人员名单页的管理口径用）：
+    限定里选了「——」时，没填品种的行（两列空或「——」）也视为命中——名单页上管理员
+    要把这类人改成有品种/改体现部门。其他场景（SOP 二级、厂级、花名册、通知等）不传
+    此参数，品种取人规则不变。
     """
     matched = {d for d in (department, actual_department) if d and d in scoped_departments}
     if not matched:
@@ -58,7 +70,11 @@ def row_visible(
     row_varieties = person_varieties(variety, concurrent_variety)
     for dept in matched:
         allowed = restrictions.get(dept)
-        if allowed is None or row_varieties & allowed:
+        if allowed is None:
+            return True
+        if dash_matches_none and NO_VARIETY_MARK in allowed and not row_varieties:
+            return True
+        if row_varieties & allowed:
             return True
     return False
 
@@ -67,11 +83,13 @@ async def visible_employee_numbers(
     session: AsyncSession,
     scoped_departments: frozenset[str],
     restrictions: Mapping[str, frozenset[str]],
+    dash_matches_none: bool = False,
 ) -> frozenset[str] | None:
     """品种限定下的可见工号集；没有品种限定（或范围为空）返回 None。
 
     只在授权带品种限定时调用：拉范围内名单行（体现部门或实际部门命中），按行可见
     规则算工号集。返回 None 时调用方完全跳过品种过滤，未限定用户零额外开销。
+    dash_matches_none 见 row_visible：仅名单页管理口径传 True。
     """
     if not restrictions or not scoped_departments:
         return None
@@ -100,6 +118,7 @@ async def visible_employee_numbers(
             concurrent_variety=row.concurrent_variety,
             scoped_departments=scoped_departments,
             restrictions=restrictions,
+            dash_matches_none=dash_matches_none,
         )
     })
 
@@ -128,12 +147,13 @@ async def person_visible(
     employee_number: str | None,
     scoped_departments: frozenset[str],
     restrictions: Mapping[str, frozenset[str]],
+    dash_matches_none: bool = False,
 ) -> bool:
     """单个工号在品种限定下是否可见。
 
     没有品种限定、没填工号都恒可见；在名单上按行可见规则判定；名单上没有的人
     （档案有、名单没有）没有品种信息，按档案的体现部门判——落在不受限的范围部门里
-    才可见。
+    才可见。dash_matches_none 见 row_visible：仅名单页管理口径传 True。
     """
     if not restrictions or not employee_number:
         return True
@@ -159,6 +179,7 @@ async def person_visible(
         concurrent_variety=row.concurrent_variety,
         scoped_departments=scoped_departments,
         restrictions=restrictions,
+        dash_matches_none=dash_matches_none,
     )
 
 

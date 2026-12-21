@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, App, Button, DatePicker, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip,
+  Alert, App, Button, DatePicker, Drawer, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip,
 } from 'antd'
-import { DownloadOutlined, EditOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
+import { DatabaseOutlined, DownloadOutlined, EditOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs, { Dayjs } from 'dayjs'
 import {
@@ -30,6 +30,7 @@ import RosterTagCell from './training-roster/RosterTagCell'
 import ClassificationManagerDrawer from './training-roster/ClassificationManagerDrawer'
 import RosterFollowSettingsDrawer from './training-roster/RosterFollowSettingsDrawer'
 import { applyRosterColumnFilters, RosterFilterChips } from './training-roster/rosterColumnFilters'
+import { VarietyPanel } from './varieties'
 
 /** 固定选项（口径与员工档案表单一致） */
 const FIXED_OPTIONS: Record<string, { value: string; label: string }[]> = {
@@ -112,6 +113,9 @@ const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; lab
     fields: [
       { name: 'education', label: '学历', type: 'options' },
       { name: 'graduation_date', label: '毕业时间', type: 'date' },
+      // 学校/专业（2026-12-18 用户口径）：名单独立维护、可编辑；专业可留空（高中学历没有专业）
+      { name: 'school', label: '学校' },
+      { name: 'major', label: '专业' },
     ],
   },
   {
@@ -188,6 +192,9 @@ export default function TrainingRosterClient() {
   // 跟随设置是影响全员的规则，走系统配置权限；订阅 store 的版本做条件渲染（水合安全）
   // 后端 _require_full_scope 只放行全量范围：受限管理员点开会立即 403，按钮按范围隐藏
   const hrDataScope = usePermissionStore((s) => s.dataScopes['hr'])
+  // 品种字典是全局数据（改名/停用/删除影响所有部门）：权限 + 全量数据范围才能维护（2026-12-21 评审口径）
+  const canManageVarieties = hrDataScope === 'all'
+    && hasPermission('hr:training:manage', 'hr:training:variety:manage')
   const canConfigure = useHasPermission('hr:settings:manage') && hrDataScope === 'all'
 
   // ── 跟随员工档案的字段（全局规则）；行上的 follow_mode 是按人例外，优先于全局 ──
@@ -196,6 +203,10 @@ export default function TrainingRosterClient() {
   // 都只能在名单维护；实际部门恒跟随（见 LOCKED_FOLLOW_FIELDS），也不在这份清单里
   const [followableFields, setFollowableFields] = useState<string[]>([])
   const [followOpen, setFollowOpen] = useState(false)
+  // 品种字典抽屉（收纳品种管理，见 VarietyPanel）
+  const [varietyOpen, setVarietyOpen] = useState(false)
+  // 品种字典改动后 bump 一版：编辑弹窗的品种下拉随版本重取
+  const [varietiesVersion, setVarietiesVersion] = useState(0)
 
   // ── 人员分类（培训专用，挂在名单上；按创建人隔离） ──
   // 标签本身随名单行下发（row.tags），这里只维护分类清单：它决定胶囊配色与可勾选项
@@ -284,6 +295,8 @@ export default function TrainingRosterClient() {
         keyword: kw || undefined,
         department: dept || undefined,
         filters: fieldFilters,
+        // 名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入
+        include_no_variety: true,
       })
       if (seq !== seqRef.current) return
       setRows(res.data || [])
@@ -308,7 +321,7 @@ export default function TrainingRosterClient() {
   // 不静默——否则筛选用不了却看不出原因
   useEffect(() => {
     let cancelled = false
-    fetchTrainingRosterFilterOptions()
+    fetchTrainingRosterFilterOptions({ include_no_variety: true })
       .then((o) => { if (!cancelled) setFilterOptions(o) })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -348,7 +361,7 @@ export default function TrainingRosterClient() {
         .catch(() => showDepartments([]))
     }
     return () => { cancelled = true }
-  }, [canManage])
+  }, [canManage, varietiesVersion])
 
   /** 某人的某字段是否跟随员工档案：按人例外优先于全局字段规则，
    *  但都只作用于可跟随字段——「全部跟随」不代表档案里没有的字段也变只读 */
@@ -429,6 +442,8 @@ export default function TrainingRosterClient() {
         keyword: keyword || undefined,
         department: tabDepartment || undefined,
         filters,
+        // 与列表同一份可见集（名单页管理口径）
+        include_no_variety: true,
       })
       downloadBase64File(base64, filename || '培训人员名单.xlsx')
       message.success('名单已下载')
@@ -573,6 +588,8 @@ export default function TrainingRosterClient() {
       { title: '兼任品种', dataIndex: 'concurrent_variety', key: 'concurrent_variety', width: 110, ellipsis: true, render: (v: string | null) => v || '-' },
       { title: '学历', dataIndex: 'education', key: 'education', width: 80 },
       { title: '毕业时间', dataIndex: 'graduation_date', key: 'graduation_date', width: 110, render: dateText },
+      { title: '学校', dataIndex: 'school', key: 'school', width: 130, ellipsis: true, render: (v: string | null | undefined) => v || '-' },
+      { title: '专业', dataIndex: 'major', key: 'major', width: 110, ellipsis: true, render: (v: string | null | undefined) => v || '-' },
       { title: '用工性质', dataIndex: 'status_category', key: 'status_category', width: 90 },
       // 「人员状态」（在职/离职/试用期…）不在名单上显示：接口仍带 status（统计靠它），这里不出列
       {
@@ -614,8 +631,9 @@ export default function TrainingRosterClient() {
   const tabItems = [
     { key: 'all', label: '全部' },
     ...visibleDepartments.map(name => ({ key: name, label: name })),
-    // 部门表里已有「未分类」时不再追加同名兜底页签（此前会出现两个「未分类」，查询结果相同）
-    ...(scopedDepartments || visibleDepartments.includes('未分类')
+    // 「未分类」兜底页签（2026-12-21 起受限管理员也有）：体现部门未分类、实际部门在授权
+    // 范围内的人在这里管理（改体现部门/品种）；部门表里已有「未分类」时不重复追加
+    ...(visibleDepartments.includes('未分类')
       ? []
       : [{ key: 'uncategorized', label: '未分类' }]),
   ]
@@ -641,6 +659,9 @@ export default function TrainingRosterClient() {
             />
             {canManage && (
               <Button icon={<TagsOutlined />} onClick={() => setClassDrawerOpen(true)}>分类管理</Button>
+            )}
+            {canManageVarieties && (
+              <Button icon={<DatabaseOutlined />} onClick={() => setVarietyOpen(true)}>品种管理</Button>
             )}
             {canConfigure && (
               <Button icon={<SettingOutlined />} onClick={() => setFollowOpen(true)}>跟随设置</Button>
@@ -799,6 +820,16 @@ export default function TrainingRosterClient() {
         onClose={() => setClassDrawerOpen(false)}
         onChanged={handleClassificationChanged}
       />
+
+      <Drawer
+        title="品种管理"
+        width={560}
+        open={varietyOpen}
+        onClose={() => setVarietyOpen(false)}
+        destroyOnHidden
+      >
+        <VarietyPanel onChanged={() => setVarietiesVersion(v => v + 1)} />
+      </Drawer>
 
       {followOpen && (
         <RosterFollowSettingsDrawer

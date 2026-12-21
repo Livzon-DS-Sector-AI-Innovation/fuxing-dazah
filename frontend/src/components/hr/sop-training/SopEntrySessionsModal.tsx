@@ -3,17 +3,18 @@
 /**
  * 安排场次弹窗（SOP培训二级表，按登记记录 + 部门）：场次按行列，日期不同即为不同场次。
  *
- * 每行 = 转训日期 + 人员来源（选分类标签，或留空 = 该部门全量人员），行尾「+ 添加一场」
- * 虚线按钮加新场（同培训通知添加时段的交互）。保存时整批提交 PUT /entry-sessions：
- * 按标签/全量把人算好快照进各场人员（保存后名单变化不影响已存的场次）、场次名留空的
- * 由服务端自动命名「第一批…」、列表里删掉的行会删除对应条目（已生成材料的删不动）。
- * 转训日期会落到生成的材料与写台账的默认日期上。
+ * 每行 = 转训日期 + 人员来源（分类标签 / 单独点人，可混合取并集；都空 = 该部门全量人员），
+ * 行尾「+ 添加一场」虚线按钮加新场（同培训通知添加时段的交互）。保存时整批提交
+ * PUT /entry-sessions：按标签/点选把人算好快照进各场人员（保存后名单变化不影响已存的
+ * 场次）、场次名留空的由服务端自动命名「第一批…」、列表里删掉的行会删除对应条目
+ * （已生成材料的删不动）。转训日期会落到生成的材料与写台账的默认日期上。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, DatePicker, Modal, Select, Space, Tag, Tooltip, message } from 'antd'
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import { fetchAllTrainingRoster, fetchSopClassifications, fetchSopPersonnel, syncSopEntrySessions } from '@/actions/hr'
+import type { TrainingRosterRow } from '@/actions/hr'
 import { isAttendee } from '@/lib/hr'
 import type { SopTrainingEntry } from '@/types/hr'
 
@@ -35,8 +36,10 @@ interface SessionRow {
   /** 已有场次保留原名；新场留空，由服务端自动命名「第一批…」 */
   sessionName: string | null
   date: Dayjs | null
-  /** 人员来源：分类标签；空 = 全量人员 */
+  /** 人员来源：分类标签；空 = 全量人员（与单独点选并列取并集） */
   tags: string[]
+  /** 单独点选的工号（2026-12-18）；与标签取并集，都空 = 全量人员 */
+  manualNumbers: string[]
 }
 
 let rowSeq = 0
@@ -55,28 +58,28 @@ export default function SopEntrySessionsModal({
     sessionName: e.session_name,
     date: e.training_date ? dayjs(e.training_date) : null,
     tags: (e.classification || '').split('；').map((t) => t.trim()).filter(Boolean),
+    manualNumbers: (e.manual_personnel ?? []).map((p) => p.employee_number),
   })))
   const [tagOptions, setTagOptions] = useState<{ tag_name: string; count: number }[]>([])
-  /** 部门全量人员（能出席：非离职 / 待审批且员工状态在岗，试用期也算），行尾人数用 */
-  const [deptCount, setDeptCount] = useState<number | null>(null)
+  /** 部门全量人员（能出席：非离职 / 待审批且员工状态在岗，试用期也算），全量人数与单独点人选项用 */
+  const [deptRoster, setDeptRoster] = useState<TrainingRosterRow[]>([])
   /** 每组标签拉到的人员（按标签集合缓存），行尾人数与悬浮名单用 */
   const [peopleByTags, setPeopleByTags] = useState<Record<string, { employee_number: string; name: string }[]>>({})
   const [saving, setSaving] = useState(false)
   // 拉人请求发出去了的标签集合（防重复拉；放 ref 里不进渲染）
   const fetchingRef = useRef<Set<string>>(new Set())
 
-  // 分类选项 + 部门全量人数（异步回来不进渲染帧；父组件条件渲染，重开=重新挂载）
+  // 分类选项 + 部门全量人员（异步回来不进渲染帧；父组件条件渲染，重开=重新挂载）
   useEffect(() => {
     fetchSopClassifications()
       .then((r) => setTagOptions(r.data || []))
       .catch(() => { /* 选项加载失败不阻塞 */ })
     fetchAllTrainingRoster({ department })
       .then((res) => {
-        setDeptCount((res.data || [])
-          .filter((e) => isAttendee(e.status, e.work_status) && !!e.employee_number)
-          .length)
+        setDeptRoster((res.data || [])
+          .filter((e) => isAttendee(e.status, e.work_status) && !!e.employee_number))
       })
-      .catch(() => { /* 全量人数拉不到就不显示，不阻塞 */ })
+      .catch(() => { /* 全量人员拉不到就不显示，不阻塞 */ })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -106,24 +109,49 @@ export default function SopEntrySessionsModal({
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)))
   }
 
+  const deptCount = deptRoster.length
+  const manualOptions = deptRoster.map((r) => ({
+    label: `${r.name}（${r.employee_number}）`,
+    value: r.employee_number,
+  }))
+
   const peopleCountOf = (row: SessionRow): number | null => {
-    if (!row.tags.length) return deptCount
-    const cached = peopleByTags[[...row.tags].sort().join('；')]
-    return cached ? cached.length : null  // 拉到了就显示（0 人也照写），没拉到才是「统计中…」
+    // 标签与点选都没有 = 全量人员（deptRoster 是异步来的，没拉到前是 0 人）
+    if (!row.tags.length && !row.manualNumbers.length) return deptCount
+    if (row.tags.length) {
+      const cached = peopleByTags[[...row.tags].sort().join('；')]
+      if (!cached) return null // 拉到了就显示（0 人也照写），没拉到才是「统计中…」
+      const numbers = new Set<string>(row.manualNumbers)
+      cached.forEach((p) => numbers.add(p.employee_number))
+      return numbers.size
+    }
+    return row.manualNumbers.length
   }
 
   const peopleNamesOf = (row: SessionRow): string[] => {
-    if (!row.tags.length) return []
-    return (peopleByTags[[...row.tags].sort().join('；')] || []).map((p) => p.name)
+    const names = new Set<string>()
+    if (row.tags.length) {
+      (peopleByTags[[...row.tags].sort().join('；')] || []).forEach((p) => names.add(p.name))
+    }
+    for (const number of row.manualNumbers) {
+      const person = deptRoster.find((r) => r.employee_number === number)
+      if (person) names.add(person.name)
+    }
+    return [...names]
   }
 
   const handleSave = async () => {
-    // 标签是按创建人隔离的：换了个账号打开别人的场次，标签拉不到人，保存会把该场人员清空——拦下
-    const emptyTagNames = [...new Set(rows.flatMap((r) => (r.tags.length && peopleCountOf(r) === 0 ? r.tags : [])))]
+    // 标签是按创建人隔离的：换了个账号打开别人的场次，标签拉不到人，保存会把标签人清空——拦下
+    // （只拦标签口径：单独点选的人不依赖创建人，点选还在就能正常保存）
+    const emptyTagNames = [...new Set(rows.flatMap((r) => {
+      if (!r.tags.length) return []
+      const cached = peopleByTags[[...r.tags].sort().join('；')]
+      return cached && cached.length === 0 ? r.tags : []
+    }))]
     if (emptyTagNames.length) {
       message.error(
         `标签「${emptyTagNames.join('」、「')}」在当前账号下拉不到人（分类按创建人隔离），`
-        + '保存会清空该场人员。请用建标签的账号操作，或改选自己能拉到人的标签/全量人员',
+        + '保存会清空这些标签的人。请用建标签的账号操作，或改选自己能拉到人的标签/单独点人/全量人员',
       )
       return
     }
@@ -136,6 +164,7 @@ export default function SopEntrySessionsModal({
           session_name: r.sessionName,
           training_date: r.date ? r.date.format('YYYY-MM-DD') : null,
           classification: r.tags.length ? r.tags : null,
+          manual_employee_numbers: r.manualNumbers.length ? r.manualNumbers : null,
         })),
         opened_at: openedAt,
       })
@@ -143,13 +172,12 @@ export default function SopEntrySessionsModal({
         message.error(res.error)
         return
       }
-      const { traineesDropped } = res.data
+      const { traineesDropped, traineesMissing } = res.data
       onSaved()
-      message.success(
-        traineesDropped > 0
-          ? `已保存 ${rows.length} 场（${traineesDropped} 个重复工号已剔除）`
-          : `已保存 ${rows.length} 场`,
-      )
+      const parts = [`已保存 ${rows.length} 场`]
+      if (traineesDropped > 0) parts.push(`${traineesDropped} 个重复工号已剔除`)
+      if (traineesMissing > 0) parts.push(`${traineesMissing} 个点选工号不在本部门名单、已剔除`)
+      message.success(parts.join('，'))
       onClose()
     } catch (err) {
       message.error(err instanceof Error ? err.message : '保存培训场次失败')
@@ -191,14 +219,29 @@ export default function SopEntrySessionsModal({
                   showSearch
                   allowClear
                   optionFilterProp="label"
-                  placeholder="按分类标签选人；留空 = 该部门全量人员"
-                  style={{ minWidth: 260 }}
+                  placeholder="按分类标签选人"
+                  style={{ minWidth: 240 }}
                   value={row.tags}
                   onChange={(tags: string[]) => patchRow(row.key, { tags })}
                   options={tagOptions.map((c) => ({
                     label: `${c.tag_name}（${c.count}人）`,
                     value: c.tag_name,
                   }))}
+                />
+              </div>
+              <div>
+                <div className="text-xs text-gray-400 mb-0.5">单独点人（与标签取并集）</div>
+                <Select
+                  mode="multiple"
+                  showSearch
+                  allowClear
+                  optionFilterProp="label"
+                  placeholder="从本部门名单点选"
+                  style={{ minWidth: 220 }}
+                  maxTagCount="responsive"
+                  value={row.manualNumbers}
+                  onChange={(numbers: string[]) => patchRow(row.key, { manualNumbers: numbers })}
+                  options={manualOptions}
                 />
               </div>
               <div style={{ paddingTop: 22 }}>
@@ -233,6 +276,7 @@ export default function SopEntrySessionsModal({
             sessionName: null,
             date: null,
             tags: [],
+            manualNumbers: [],
           }])}
           icon={<PlusOutlined />}
           block
@@ -240,7 +284,7 @@ export default function SopEntrySessionsModal({
           添加一场
         </Button>
         <p className="text-xs text-gray-400">
-          日期不同就是不同场次，场次名自动按「第一批/第二批」生成；保存时按各场选的标签/全量把人算好存进名单，之后名单变化不影响已保存的场次。转训日期会落在生成的材料上，也是「写台账」的默认日期。
+          日期不同就是不同场次，场次名自动按「第一批/第二批」生成；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员），之后名单变化不影响已保存的场次。转训日期会落在生成的材料上，也是「写台账」的默认日期。
         </p>
       </div>
     </Modal>

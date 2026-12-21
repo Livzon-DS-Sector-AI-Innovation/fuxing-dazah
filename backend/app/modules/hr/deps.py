@@ -138,6 +138,36 @@ async def _resolve_visible_numbers(
     return visible | named_numbers if named_numbers else visible
 
 
+async def resolve_roster_visible_numbers(
+    db: AsyncSession,
+    scoped_departments: frozenset[str],
+    scoped_varieties: dict[str, frozenset[str]],
+    named_numbers: frozenset[str] = frozenset(),
+) -> frozenset[str] | None:
+    """培训人员名单页专用的可见工号集（2026-12-21 用户口径）。
+
+    授权品种限定里选了「——」（= 没填品种的行）时，返回把这类行也算进来的可见集——
+    名单页上管理员要看见并修改这类人（改品种 / 改体现部门）。授权没有品种限定、或
+    限定里没有「——」时返回 None：调用方回退严格口径（hr_scope.visible_employee_numbers /
+    不按品种过滤），SOP、厂级、花名册等其他场景的品种取人规则不受影响。
+    """
+    if not scoped_varieties:
+        return None
+    from app.modules.hr.employee_sync.variety_scope import (
+        NO_VARIETY_MARK,
+        visible_employee_numbers,
+    )
+
+    if not any(NO_VARIETY_MARK in allowed for allowed in scoped_varieties.values()):
+        return None
+    visible = await visible_employee_numbers(
+        db, scoped_departments, scoped_varieties, dash_matches_none=True,
+    )
+    if visible is None:
+        return None
+    return visible | named_numbers if named_numbers else visible
+
+
 @dataclass
 class HrAccessContext:
     """人事模块访问上下文——用户信息 + 数据范围。"""
@@ -621,6 +651,13 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/roster$", "hr:training:read"),
     # 培训导出模板管理（用户自维护 docx 模板）
     (r"/training-export-templates.*", "hr:training:template"),
+    # 培训品种字典（名单「品种/兼任品种」与授权「品种限定」的选项维护入口）
+    (r"/training-variet", {
+        "GET": ("hr:training:read", "hr:training:variety:manage"),
+        "POST": ("hr:training:manage", "hr:training:variety:manage"),
+        "PUT": ("hr:training:manage", "hr:training:variety:manage"),
+        "DELETE": ("hr:training:manage", "hr:training:variety:manage"),
+    }),
     # 厂级培训两级管理（批次/一级名单/二级转训）。2026-12-09 起与 SOP 培训同一套口径：
     # 查看 = 培训查看、生成材料 = 培训文档、其余操作 = 培训管理；单独的厂级培训权限对全部接口照常有效
     # （_FACTORY_TRAINING_* 均为任一满足）。此前所有接口只认 hr:training:factory，而这个权限码

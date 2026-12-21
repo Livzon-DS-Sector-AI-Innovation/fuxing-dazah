@@ -1,0 +1,48 @@
+'use client'
+
+// 培训品种字典：管理页 CRUD（浏览器直连后端）。
+
+import { fetchHrJson } from './_http'
+import type { TrainingVarietyItem } from '@/types/hr'
+
+const BASE = '/hr/training-varieties'
+
+/** 字典全量（含停用）+ 还没进字典的存量品种名，供品种管理面板展示 */
+export async function fetchTrainingVarieties(): Promise<{
+  items: TrainingVarietyItem[]
+  legacy: string[]
+}> {
+  const res = await fetchHrJson<{
+    data: TrainingVarietyItem[]
+    meta?: { legacy?: string[] }
+  }>(BASE, '加载品种列表失败')
+  return { items: res.data ?? [], legacy: res.meta?.legacy ?? [] }
+}
+
+export async function createTrainingVariety(name: string): Promise<TrainingVarietyItem> {
+  const res = await fetchHrJson<{ data: TrainingVarietyItem }>(BASE, '新增品种失败', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  return res.data
+}
+
+/** 改名 / 启停用；改名连带更新名单与授权品种限定，message 会说明受影响行数 */
+export async function updateTrainingVariety(
+  id: string, payload: { name?: string; is_active?: boolean },
+): Promise<{ data: TrainingVarietyItem; message: string }> {
+  const res = await fetchHrJson<{ data: TrainingVarietyItem; message: string }>(
+    `${BASE}/${id}`, '保存失败',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
+  return { data: res.data, message: res.message || '已保存' }
+}
+
+export async function deleteTrainingVariety(id: string): Promise<void> {
+  await fetchHrJson(`${BASE}/${id}`, '删除失败', { method: 'DELETE' })
+}

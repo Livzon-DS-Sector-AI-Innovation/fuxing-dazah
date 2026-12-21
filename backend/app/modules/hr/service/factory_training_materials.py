@@ -76,7 +76,10 @@ from app.modules.hr.service.qa_record_generator import generate_qa_record
 from app.modules.hr.service.signin_document_generator import (
     generate_training_sign_in_sheet,
 )
-from app.modules.hr.service.training_attendees import query_leave_counts
+from app.modules.hr.service.training_attendees import (
+    on_duty_trainees,
+    query_scoped_leave_counts,
+)
 from app.modules.hr.service.training_template_store import render_training_document
 
 LEVEL1_DEPARTMENT = "厂级"
@@ -243,18 +246,40 @@ async def build_level2_documents(
             status_code=422,
             message=f"培训主题超过 {_SUBJECT_MAX_LEN} 字，培训通知放不下，请先缩短主题再生成材料",
         )
-    names = [str(t.get("name") or "").strip() for t in record.trainees or []]
+    # 生成时按当前员工状态把请假的人从名单里剔掉（与 SOP 二级同口径，2026-12-18）：
+    # 保存后转病产假的人不进通知/签到名单，且正是按快照统计出的病产假人数，名单与缺席原因同一份归口
+    on_duty = await on_duty_trainees(
+        session,
+        [{
+            "employee_number": str(t.get("employee_number") or "").strip(),
+            "name": str(t.get("name") or "").strip(),
+        } for t in record.trainees or []],
+    )
+    names = [str(p.get("name") or "").strip() for p in on_duty]
     names = [name for name in names if name]
     # 授课人 = 该部门全部二级培训师（多位用顿号连写）
     trainer = "、".join(trainer_names_of(record))[:64] or None
     training_date = record.training_date
-    assert training_date is not None and names  # is_registered 已保证
+    assert training_date is not None  # is_registered 已保证
+    if not names:
+        raise AppException(
+            status_code=422,
+            message="该场次名单上的人当前都不在岗（病假/产假/事假），没有可出席人员，无法生成材料",
+        )
     # 评估表统计：None=默认全员实到；{}=留空；有值=按传入的（校验不合格恒 0）
     stats = (
         default_evaluation_stats(len(names)) if evaluation_stats is None else evaluation_stats
     )
-    # 病假/产假/事假的人不在参训名单里，人数按该部门培训名单的「员工状态」统计、写进评估表
-    leave = await query_leave_counts(session, record.department, hr_scope=hr_scope)
+    # 病假/产假/事假的人不在参训名单里，人数写进评估表「缺席原因」（2026-12-18 用户口径：
+    # 按拉取的人员归口）——标签选人时按场次快照工号统计（保存后转病产假的人算缺席，
+    # 保存时就请着假的本就不在快照里）；全量人员维持按部门统计
+    leave = await query_scoped_leave_counts(
+        session, record.department, hr_scope=hr_scope,
+        scoped_numbers=(
+            [str(t.get("employee_number") or "").strip() for t in record.trainees or []]
+            if record.classification_tags else None
+        ),
+    )
     stats_fields = evaluation_stats_kwargs(stats, len(names), on_personal_leave=leave.personal)
     date_text = training_date.isoformat()
     # 只写日期：二级转训不登记起止时间，课时空
@@ -276,7 +301,6 @@ async def build_level2_documents(
                 trainee_names=names,
                 trainee_target=level2_trainee_target(record.department),
                 issuer_department=record.department,
-                issue_date=training_date,
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
                 training_purpose=batch.training_purpose,
@@ -475,7 +499,6 @@ async def build_level1_documents(
                 trainee_names=names,
                 trainee_target=trainee_target,
                 issuer_department=LEVEL1_DEPARTMENT,
-                issue_date=level1_date,
                 # 一级合成名单本身不含病假/产假
                 sick_count=0,
                 maternity_count=0,

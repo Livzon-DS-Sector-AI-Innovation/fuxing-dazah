@@ -313,7 +313,7 @@ export default function PositionsTab({
   return (
     <div className="flex flex-col gap-3">
       <TabNote>
-        岗位是检验员这类真岗位，也是「培训人员名单」里职位的来源。点开岗位勾选本部门的文件板块，
+        岗位是检验员这类真岗位，也是「培训人员名单」里职位的来源。点开岗位勾选文件板块（可跨部门），
         培训文件清单就是所挂板块文件的并集；行上「目录清单」导出《员工培训目录清单》。
       </TabNote>
 

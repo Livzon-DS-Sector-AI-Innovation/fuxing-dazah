@@ -1520,7 +1520,7 @@ async def test_position_create_rename_delete_and_section_link_rules(
     client: AsyncClient, db_session: AsyncSession, test_user: User
 ) -> None:
     """测试目标：岗位按部门手工维护——新增（全角括号归一、部门内不重名）、改名、删除（带走板块关联，
-    板块和文件不受影响）；勾选板块只能勾本部门的、勾已删除的板块 400；这些动作里删除进审计日志。"""
+    板块和文件不受影响）；勾选板块可跨部门、勾已删除的板块 400；这些动作里删除进审计日志。"""
     dept, other = _dept(), _dept()
     created = await _create_position(client, dept, "QC检验员(化学)")
     assert created["name"] == "QC检验员（化学）"
@@ -1573,8 +1573,9 @@ async def test_position_create_rename_delete_and_section_link_rules(
         f"{DIRECTORY}/{created['id']}/sections",
         json={"section_ids": [own_section, other_section]},
     )
-    assert res.status_code == 400, res.text
-    assert "板块" in res.json()["message"]
+    # 2026-12-18 口径变更：岗位可挂任意部门的板块，跨部门勾选照常通过
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["position"]["file_count"] == 2
 
     # 勾上的板块被删除后：岗位详情里不再出现它（关联随之软删），岗位本身还在
     detail = await _set_position_sections(client, created["id"], [own_section])
@@ -1827,11 +1828,42 @@ async def test_import_org_positions_endpoint_scoped_admin_gets_403(
     assert res.status_code == 403, res.text
 
 
+async def test_position_can_mount_sections_from_other_departments(
+    client: AsyncClient,
+) -> None:
+    """测试目标（2026-12-18 口径变更）：岗位挂载的板块不再局限于本部门——全量管理员可以
+    把别的部门的板块挂到自己部门的岗位上，文件清单是两边板块文件的并集。"""
+    own, other = _dept(), _dept()
+    await _import(
+        client,
+        own,
+        [( _filename("发酵生产（二）", "替考拉宁"),
+           _catalog("发酵生产：替考拉宁", _standard(_sop(1))))],
+    )
+    await _import(
+        client,
+        other,
+        [( _filename("提炼生产", "雷帕霉素"),
+           _catalog("提炼生产：雷帕霉素", _standard(_sop(2))))],
+    )
+    own_section = (await _sections(client, own))[0]["id"]
+    other_section = (await _sections(client, other))[0]["id"]
+
+    created = await _create_position(client, own, "发酵工")
+    detail = await _set_position_sections(client, created["id"], [own_section, other_section])
+    assert detail["position"]["file_count"] == 2, "本部门 + 跨部门的板块文件都应进清单"
+    assert _position_numbers(detail) == [_sop(1), _sop(2)]
+
+
+
 async def test_position_scoped_admin_and_readonly_permissions(
     client: AsyncClient, test_user: User
 ) -> None:
-    """测试目标：岗位目录沿用板块的权限口径——数据范围受限的培训管理员只能在自己部门建岗位、勾板块
-    （勾别的部门的板块 400）；只有培训查看权限的角色能看岗位但不能建、改名、勾板块、删除。"""
+    """测试目标：岗位目录沿用板块的权限口径——数据范围受限的培训管理员只能在自己部门建岗位、
+    勾板块（勾数据范围外的板块 403）；只有培训查看权限的角色能看岗位但不能建、改名、勾板块、删除。
+
+    2026-12-18 口径变更：岗位可挂任意部门的板块（不再限于本部门）；受限管理员勾的板块
+    仍是数据范围内可见的（范围外的 403）。"""
     own, other = _dept(), _dept()
     await _import(
         client,
@@ -1864,7 +1896,7 @@ async def test_position_scoped_admin_and_readonly_permissions(
         f"{DIRECTORY}/{created['id']}/sections",
         json={"section_ids": [other_section]},
     )
-    assert res.status_code == 400, res.text  # 岗位只能勾同部门的板块，跨部门勾选被拦下
+    assert res.status_code == 403, res.text  # 板块可跨部门挂，但数据范围外的板块 403
     detail = await _set_position_sections(client, created["id"], [own_section])
     assert detail["position"]["file_count"] == 1
 

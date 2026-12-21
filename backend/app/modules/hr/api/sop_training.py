@@ -203,16 +203,17 @@ async def write_record_ledgers(
     )
 
 
-@router.put("/sop-training-records/{record_id}/entry-sessions", summary="分场次安排：一个部门的场次按「日期+标签」整批保存")
+@router.put("/sop-training-records/{record_id}/entry-sessions", summary="分场次安排：一个部门的场次按「日期+标签/单独点人」整批保存")
 async def sync_sop_entry_sessions(
     record_id: UUID,
     payload: dict[str, Any],
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """分场次安排弹窗一次保存：每行一个场次（日期 + 分类标签 → 保存时按标签快照该场人员）。
-    带 entry_id=改已有条目、不带=新建；列表里没有的已有条目仅「待生成」可删，已生成的
-    400 报出条目名。返回该部门刷新后的条目列表 + trainees_dropped。"""
+    """分场次安排弹窗一次保存：每行一个场次（日期 + 分类标签/单独点选人员，可混合取并集，
+    都空 = 该部门全量人员）→ 保存时按标签/点选快照该场人员。带 entry_id=改已有条目、
+    不带=新建；列表里没有的已有条目仅「待生成」可删，已生成的 400 报出条目名。
+    返回该部门刷新后的条目列表 + trainees_dropped + trainees_missing。"""
     data = await svc.sync_sop_entry_sessions(session, hr_scope, str(record_id), payload)
     return success_response(data=data, message="分场次安排已保存")
 

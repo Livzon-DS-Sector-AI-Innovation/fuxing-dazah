@@ -60,7 +60,7 @@ interface GrantFormValues {
 }
 
 const SCOPE_HINT = '不选 = 全部内容。选了之后，这个部门只在所选内容里生效；培训人员名单不受这里限制，授权了就能看能改。授权的部门就是这个人的本部门时，这里选什么都不影响。'
-const VARIETY_HINT = '不选 = 不限定。选了之后，这个部门里只能看到/操作所选品种关联的人员（含兼任品种）；没填品种的人也看不到。不在培训人员名单上的人按员工档案的部门算：档案部门落在带品种限定的授权部门里才隐藏，落在其它（不受限的）授权部门里照常可见。要放行个别的人用「指定人员」。授权的部门就是这个人的本部门时同样生效，不受「可管理内容」影响。'
+const VARIETY_HINT = '不选 = 不限定。选了之后，这个部门里只能看到/操作所选品种关联的人员（含兼任品种）；没填品种的人也看不到。选「——」= 把没填品种的人也放进来，但只在培训人员名单页生效（在那里改这些人的品种/体现部门）；SOP 培训、厂级培训、花名册等场景仍按品种取人，没填品种的人照样选不中。不在培训人员名单上的人按员工档案的部门算：档案部门落在带品种限定的授权部门里才隐藏，落在其它（不受限的）授权部门里照常可见。要放行个别的人用「指定人员」。授权的部门就是这个人的本部门时同样生效，不受「可管理内容」影响。'
 const PEOPLE_HINT = '不选 = 不额外指定。选了的人，这位管理员就能管理：不受品种限定和部门限制，体现部门在别的部门的兼任人员也能选。他们同时算这个部门的成员，名单的部门页签、按部门下载的名单 / 花名册和培训材料里都会带上（部门一栏照实写他自己的体现部门）。'
 
 // 列表「指定人员」一格最多放几个名字，其余折叠成「+N」（鼠标悬停看全）
@@ -285,7 +285,12 @@ export default function DeptAccessSettings() {
 
   const scopeLabel = (key: string) => scopeOptions.find((s) => s.key === key)?.label || key
   const scopeSelectOptions = scopeOptions.map((s) => ({ value: s.key, label: s.label }))
-  const varietySelectOptions = varietyOptions.map((v) => ({ value: v, label: v }))
+  // 「——」= 没填品种的行：仅名单页管理口径生效（SOP/厂级/花名册等场景仍按品种取人）
+  const varietySelectOptions = varietyOptions.map((v) => ({
+    value: v,
+    label: v === '——' ? '——（没有品种）' : v,
+  }))
+  const varietyLabel = (v: string) => (v === '——' ? '——（没有品种）' : v)
 
   const peopleTags = (record: UserDeptAccessRecord) => {
     const people: GrantPerson[] = record.people?.length
@@ -341,7 +346,7 @@ export default function DeptAccessSettings() {
         const list = varieties || []
         return (
           <Space size={[4, 4]} wrap>
-            {list.length === 0 ? <Tag>全部人员</Tag> : list.map((v) => <Tag key={v}>{v}</Tag>)}
+            {list.length === 0 ? <Tag>全部人员</Tag> : list.map((v) => <Tag key={v}>{varietyLabel(v)}</Tag>)}
           </Space>
         )
       },

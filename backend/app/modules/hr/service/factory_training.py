@@ -68,7 +68,10 @@ from app.modules.hr.service.qa_auto_scores import (
     ensure_stored_score_rows,
     lock_score_row,
 )
-from app.modules.hr.service.training_attendees import attendee_conditions
+from app.modules.hr.service.training_attendees import (
+    attendee_conditions,
+    on_duty_trainees,
+)
 from app.modules.hr.service.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
@@ -976,9 +979,23 @@ async def write_ledgers_for_record(
     所以先查重再定稿：全部已存在时定稿块原样保留，不出「纸面换了成绩、台账还是旧的」。"""
     if not record.training_date:
         raise AppException(status_code=422, message="请先填写二级转训日期，再写入培训台账")
-    trainees = record.trainees or []
-    if not trainees:
+    raw_trainees = record.trainees or []
+    if not raw_trainees:
         raise AppException(status_code=422, message="该部门还没有二级参训名单，请先勾选参训人员")
+    # 与二级材料同一批人：生成时已按当前员工状态剔除请假的人，台账同样剔除（2026-12-18，
+    # 名单与缺席原因同一份归口）——保存后转病产假的人既不在纸面上、也不写台账
+    trainees = await on_duty_trainees(
+        session,
+        [{
+            "employee_number": str(t.get("employee_number") or "").strip(),
+            "name": str(t.get("name") or "").strip(),
+        } for t in raw_trainees],
+    )
+    if not trainees:
+        raise AppException(
+            status_code=422,
+            message="该场次名单上的人当前都不在岗（病假/产假/事假），没有可写台账的人员",
+        )
     trainer = "、".join(trainer_names_of(record)) or None
     plan_item = await load_plan_item(session, batch.plan_item_id)
     training_method = clean_trainer_text(plan_item.training_method if plan_item else None)

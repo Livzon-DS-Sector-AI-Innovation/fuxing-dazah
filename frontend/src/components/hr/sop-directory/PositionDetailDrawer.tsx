@@ -73,8 +73,8 @@ export default function PositionDetailDrawer({
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
-  // 本部门可选的板块（勾选项）
-  const [deptSections, setDeptSections] = useState<{ id: string; name: string; file_count: number }[]>([])
+  // 可勾选的板块（勾选项）：全部部门（2026-12-18 起可跨部门挂载，不再只列本部门）
+  const [deptSections, setDeptSections] = useState<{ id: string; name: string; department: string; file_count: number }[]>([])
   const [sectionsLoaded, setSectionsLoaded] = useState(false)
   const [sectionsFailed, setSectionsFailed] = useState(false)
   // 勾选的板块 ID：打开时跟详情对齐，之后本地暂存、点保存才提交
@@ -103,15 +103,17 @@ export default function PositionDetailDrawer({
     return () => { cancelled = true }
   }, [open, target, queryKey])
 
-  // 可勾选的板块 = 本部门的全部板块（岗位只能挂同部门的板块）
+  // 可勾选的板块 = 全部板块（2026-12-18 起岗位可挂任意部门的板块，不再限本部门）
   useEffect(() => {
     if (!open || !target) return
     let cancelled = false
     ;(async () => {
       try {
-        const r = await fetchSopSections({ department: target.department })
+        const r = await fetchSopSections({})
         if (cancelled) return
-        setDeptSections((r.data || []).map((s) => ({ id: s.id, name: s.name, file_count: s.item_count })))
+        setDeptSections((r.data || []).map((s) => ({
+          id: s.id, name: s.name, department: s.department, file_count: s.item_count,
+        })))
         setSectionsLoaded(true)
         setSectionsFailed(false)
       } catch {
@@ -176,7 +178,7 @@ export default function PositionDetailDrawer({
         <div className={styles.groupBody}>
           {canManage && (
             <p className={styles.hint}>
-              勾选本部门的文件板块，岗位的培训文件清单就是这些板块文件的并集；板块里的文件变了，清单跟着变。
+              勾选文件板块（可跨部门），岗位的培训文件清单就是这些板块文件的并集；板块里的文件变了，清单跟着变。
             </p>
           )}
           {!sectionsLoaded && !sectionsFailed && <Skeleton active paragraph={{ rows: 2 }} />}
@@ -186,12 +188,12 @@ export default function PositionDetailDrawer({
             </Empty>
           )}
           {sectionsLoaded && deptSections.length === 0 && (
-            <p className={styles.hint}>这个部门还没有文件板块：先到「文件板块」页签上传目录文件或新增板块。</p>
+            <p className={styles.hint}>还没有文件板块：先到「文件板块」页签上传目录文件或新增板块。</p>
           )}
         </div>
         {sectionsLoaded && deptSections.length > 0 && (
           <>
-            {/* 一块磁贴一个板块：整块可点，勾上的换主色描边 + 浅紫底 */}
+            {/* 一块磁贴一个板块：整块可点，勾上的换主色描边 + 浅紫底；跨部门的板块带上部门名 */}
             <div className={styles.sectionGrid} data-sop-section-checkboxes="">
               {deptSections.map((s) => {
                 const checked = checkedIds.includes(s.id)
@@ -209,7 +211,12 @@ export default function PositionDetailDrawer({
                         )
                       }}
                     >
-                      <span className={styles.tileName} title={s.name}>{s.name}</span>
+                      <span className={styles.tileName} title={s.name}>
+                        {s.name}
+                        {s.department !== target?.department && (
+                          <span className={styles.cellMuted}>（{s.department}）</span>
+                        )}
+                      </span>
                       <span className={styles.tileCount}>（{s.file_count} 份文件）</span>
                     </Checkbox>
                   </div>

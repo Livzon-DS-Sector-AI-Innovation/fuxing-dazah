@@ -627,8 +627,9 @@ export async function fetchSopTrainingEntries(params?: {
   return fetchHrApi(`/hr/sop-training-entries${qs}`, { errorMessage: '获取二级表失败' })
 }
 
-/** 安排场次：同登记一个部门的场次按「日期 + 标签/全量」整批保存（增/改/删），
- * 保存时按标签/全量把人快照进各场人员；返回该部门刷新后的条目列表 + traineesDropped */
+/** 安排场次：同登记一个部门的场次按「日期 + 标签/单独点人/全量」整批保存（增/改/删），
+ * 标签与单独点人可混合取并集、都空=全量；保存时把人快照进各场人员；
+ * 返回该部门刷新后的条目列表 + traineesDropped + traineesMissing */
 export async function syncSopEntrySessions(
   recordId: string,
   data: {
@@ -637,18 +638,20 @@ export async function syncSopEntrySessions(
       entry_id?: string | null
       session_name?: string | null
       training_date?: string | null
-      /** 分类标签名列表；非空=按标签快照人员，空=全量人员 */
+      /** 分类标签名列表；非空=按标签快照人员，与单独点选取并集，两者都空=全量人员 */
       classification?: string[] | null
+      /** 单独点选的工号（2026-12-18）；与标签取并集，都空=全量人员 */
+      manual_employee_numbers?: string[] | null
     }[]
     /** 弹窗打开时该部门条目最新的 updated_at（乐观锁） */
     opened_at?: string | null
   },
-): Promise<WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number }>> {
+): Promise<WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number; traineesMissing: number }>> {
   const result = await writeOp('保存培训场次失败', () =>
     fetchHrApi<{
       code: number
       message: string
-      data: { entries: SopTrainingEntry[]; trainees_dropped?: number }
+      data: { entries: SopTrainingEntry[]; trainees_dropped?: number; trainees_missing?: number }
     }>(
       `/hr/sop-training-records/${recordId}/entry-sessions`,
       { method: 'PUT', body: JSON.stringify(data), errorMessage: '保存培训场次失败' },
@@ -657,10 +660,14 @@ export async function syncSopEntrySessions(
   return {
     ok: result.ok,
     data: result.ok
-      ? { entries: result.data.entries || [], traineesDropped: result.data.trainees_dropped ?? 0 }
+      ? {
+          entries: result.data.entries || [],
+          traineesDropped: result.data.trainees_dropped ?? 0,
+          traineesMissing: result.data.trainees_missing ?? 0,
+        }
       : undefined,
     error: result.ok ? undefined : result.error,
-  } as WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number }>
+  } as WriteResult<{ entries: SopTrainingEntry[]; traineesDropped: number; traineesMissing: number }>
 }
 
 /** 登记表一键写台账（12-17 用户）：把登记记录下全部条目的台账行一次写完（查重跳过） */
