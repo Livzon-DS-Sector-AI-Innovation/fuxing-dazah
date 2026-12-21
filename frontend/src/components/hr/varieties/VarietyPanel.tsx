@@ -13,6 +13,7 @@ import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { usePermission } from '@/hooks/usePermission'
 import { usePermissionStore } from '@/stores/permission'
 import {
+  collectLegacyVarieties,
   createTrainingVariety,
   deleteTrainingVariety,
   fetchTrainingVarieties,
@@ -81,6 +82,24 @@ export default function VarietyPanel({
       await load()
     } catch (err) {
       message.error(err instanceof Error ? err.message : '新增失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleCollectAll = async () => {
+    setSaving(true)
+    try {
+      const collected = await collectLegacyVarieties()
+      message.success(
+        collected
+          ? `已收录 ${collected} 个存量品种，现在可以改名/停用/删除`
+          : '没有待收录的存量品种',
+      )
+      onChanged?.()
+      await load()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '收录失败')
     } finally {
       setSaving(false)
     }
@@ -225,9 +244,16 @@ export default function VarietyPanel({
 
       {legacy.length > 0 && (
         <div className="mt-4">
-          <p className="text-[13px] text-[var(--color-steel)] mb-2">
-            存量品种（名单 / 授权里已经在用、还没进字典的旧值）：收录后即可改名 / 停用 / 删除。
-          </p>
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-[13px] text-[var(--color-steel)]">
+              存量品种（名单 / 授权里已经在用、还没进字典的旧值）：收录后即可改名 / 停用 / 删除。
+            </p>
+            {canManage && (
+              <Button size="small" type="primary" ghost loading={saving} onClick={() => void handleCollectAll()}>
+                全部收录
+              </Button>
+            )}
+          </div>
           <Space size={[8, 8]} wrap>
             {legacy.map((name) => (
               <Tag key={name} className="!py-1 !px-2">

@@ -350,3 +350,44 @@ async def test_legacy_names_listed_and_collected(db_session: AsyncSession, clien
         legacy = res.json()["meta"]["legacy"]
         assert legacy_a not in legacy and legacy_b in legacy
         assert any(item["name"] == legacy_a for item in res.json()["data"])
+
+
+async def test_collect_legacy_endpoint(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """一键收录全部存量品种（管理员触发、幂等，迁移不写数据的替代方案）：
+    全量范围的管理员一次收齐，重复执行不新增；受限管理员 403。"""
+    from app.main import app
+    from app.modules.hr.deps import get_hr_scope
+    from tests.modules.hr.support import scoped_override
+
+    legacy_a, legacy_b = _rand("存量甲"), _rand("存量乙")
+    await _add_roster(db_session, variety=legacy_a, concurrent_variety=legacy_b)
+    await db_session.flush()
+
+    with as_role({"hr:training:manage", "hr:training:read"}):
+        res = await client.post("/api/v1/hr/training-varieties/collect-legacy")
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["collected"] == 2
+
+        res = await client.get(_VARIETIES)
+        assert legacy_a not in res.json()["meta"]["legacy"]
+        assert legacy_b not in res.json()["meta"]["legacy"]
+
+        # 幂等：再跑一次没有新增
+        res = await client.post("/api/v1/hr/training-varieties/collect-legacy")
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["collected"] == 0
+
+    # 受限管理员 403（全局数据，同新增/改名口径）
+    test_user.department = _rand("受限本部")
+    app.dependency_overrides[get_hr_scope] = scoped_override(
+        test_user, frozenset({test_user.department}),
+    )
+    try:
+        with as_role({"hr:training:manage", "hr:training:read"}):
+            res = await client.post("/api/v1/hr/training-varieties/collect-legacy")
+            assert res.status_code == 403, res.text
+    finally:
+        app.dependency_overrides.pop(get_hr_scope, None)
+

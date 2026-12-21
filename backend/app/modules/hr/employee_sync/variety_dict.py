@@ -217,8 +217,9 @@ async def delete_variety(
 async def variety_option_pool(session: AsyncSession) -> list[str]:
     """编辑/授权下拉的选项池 = 启用中的字典名 ∪ 名单上字典里没有的存量值，按名称排。
 
-    存量品种已由回填迁移（206162149e06）自动收纳进字典，兜底段只覆盖「字典里根本没有的值」
-    （如「——」保留写法、直接改库的异类值）——字典里停用的品种不会再从兜底路径复活，
+    存量品种在品种管理面板「全部收录」后进字典（迁移不写数据，2026-12-21 评审口径）；
+    兜底段覆盖「字典里根本没有的值」（收录前的存量值、「——」保留写法、直接改库的
+    异类值），保证字典为空时下拉照常可选——字典里停用的品种不会再从兜底路径复活，
     停用 = 真从下拉消失（名单上已填的人原样保留展示）。
     """
     dict_names = set((await session.execute(
@@ -272,3 +273,22 @@ async def legacy_variety_names(session: AsyncSession) -> list[str]:
         name for name in names
         if name and name != NO_VARIETY_MARK and name not in dict_names
     )
+
+
+async def collect_legacy_varieties(
+    session: AsyncSession, updated_by: UUID | None = None,
+) -> int:
+    """一键把全部存量品种收录进字典（幂等，由管理员在品种管理面板触发）。
+
+    迁移不写数据的替代方案（2026-12-21 评审口径）：存量名逐个插入字典行（启用），
+    已在字典里的跳过；返回本次新增的行数。收录后这些品种即可改名/停用/删除。
+    """
+    names = await legacy_variety_names(session)
+    added = 0
+    for name in names:
+        if await _find_active_by_name(session, name):
+            continue
+        session.add(TrainingVariety(name=name, is_active=True, updated_by=updated_by))
+        added += 1
+    await session.flush()
+    return added
