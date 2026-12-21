@@ -12,6 +12,7 @@ from app.core.exceptions import AppException, ForbiddenException
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.employee_sync.variety_dict import (
+    collect_legacy_varieties,
     create_variety,
     delete_variety,
     legacy_variety_names,
@@ -95,6 +96,25 @@ async def update_training_variety(
     if stats.get("roster") or stats.get("grants"):
         message = f"已改名，名单 {stats['roster']} 行、授权品种限定 {stats['grants']} 条一并更新"
     return success_response(data=variety_dict(row), message=message)
+
+
+@router.post("/training-varieties/collect-legacy", summary="一键收录全部存量品种")
+async def collect_legacy_training_varieties(
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """把名单/授权里出现的、还没进字典的存量品种全部收录进字典（幂等，管理员触发）。
+
+    迁移不写数据的替代方案（2026-12-21 评审口径）：收录后这些品种即可改名/停用/删除，
+    品种管理面板「存量」区一键执行，重复执行幂等（已收录的跳过）。
+    """
+    _require_full_scope(hr_scope)
+    added = await collect_legacy_varieties(session, updated_by=hr_scope.user.id)
+    await session.commit()
+    return success_response(
+        data={"collected": added},
+        message=f"已收录 {added} 个存量品种" if added else "没有待收录的存量品种",
+    )
 
 
 @router.delete("/training-varieties/{variety_id}", summary="删除品种")
