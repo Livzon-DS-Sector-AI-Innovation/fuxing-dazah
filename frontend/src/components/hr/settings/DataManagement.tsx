@@ -124,7 +124,7 @@ export default function DataManagement() {
   return (
     <SettingsSection
       title="数据管理"
-      description="查看人事各数据表的记录数，清空测试数据或指定数据表。清空是物理删除，不可恢复，生产环境同样生效。"
+      description="查看各数据表记录数，可清空测试数据或指定表；清空是物理删除、不可恢复，生产环境同样生效。"
       actions={<Button icon={<ReloadOutlined />} onClick={refreshAll} loading={tablesLoading || testLoading}>刷新</Button>}
     >
       <div className={styles.panel}>

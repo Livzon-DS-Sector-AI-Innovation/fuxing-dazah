@@ -100,7 +100,7 @@ export default function PositionFormModal({
         <Form.Item
           name="name"
           label="岗位名称"
-          extra="岗位是检验员这类真岗位，按部门维护，同一部门下不能重名；建好后在岗位详情里勾选文件板块，把要培训的文件带进来。"
+          extra="岗位是检验员这类真岗位，按部门维护、同部门不能重名；建好后在岗位详情勾选文件板块带入培训文件。"
           rules={[
             { required: true, whitespace: true, message: '请输入岗位名称' },
             { max: 64, message: '岗位名称最多 64 个字' },

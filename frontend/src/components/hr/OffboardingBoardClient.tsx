@@ -274,7 +274,7 @@ export default function OffboardingBoardClient({
     <div className="space-y-4">
       <PageHeader
         title="离职办理"
-        description="一个人一张办理单，从发起到办结：提交部门审批 → 部门审批 → 清退会签 → 开具证明 → 送达签收 → 员工签字 → 办结。"
+        description="一人一张办理单：部门审批 → 清退会签 → 开具证明 → 送达签收 → 员工签字 → 办结。"
         actions={<PageGuideButton />}
       />
 
