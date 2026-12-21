@@ -70,10 +70,8 @@ def variety_dict(variety: TrainingVariety) -> dict[str, object]:
     }
 
 
-async def create_variety(
-    session: AsyncSession, name: str, updated_by: UUID | None = None,
-) -> TrainingVariety:
-    """新增品种；重名（未删除行）或撞「——」占位报 422。"""
+def _clean_variety_name(name: str) -> str:
+    """新品种名的统一校验：去空白、限 64 字、不能是「——」占位（新增与改名共用）。"""
     clean = name.strip()
     if not clean:
         raise AppException(status_code=422, message="品种名不能为空")
@@ -84,6 +82,14 @@ async def create_variety(
             status_code=422,
             message=f"「{NO_VARIETY_MARK}」是「没有品种」的保留写法，不能作为品种名",
         )
+    return clean
+
+
+async def create_variety(
+    session: AsyncSession, name: str, updated_by: UUID | None = None,
+) -> TrainingVariety:
+    """新增品种；重名（未删除行）或撞「——」占位报 422。"""
+    clean = _clean_variety_name(name)
     if await _find_active_by_name(session, clean):
         raise AppException(status_code=422, message=f"品种「{clean}」已存在")
     row = TrainingVariety(name=clean, is_active=True, updated_by=updated_by)
@@ -118,16 +124,7 @@ async def rename_variety(
     updated_by: UUID | None = None,
 ) -> tuple[TrainingVariety, dict[str, int]]:
     """改名并连带更新名单品种/兼任品种与授权品种限定；重名报 422。返回 (行, 受影响行数)。"""
-    clean = new_name.strip()
-    if not clean:
-        raise AppException(status_code=422, message="品种名不能为空")
-    if len(clean) > 64:
-        raise AppException(status_code=422, message="品种名过长（最多 64 字）")
-    if clean == NO_VARIETY_MARK:
-        raise AppException(
-            status_code=422,
-            message=f"「{NO_VARIETY_MARK}」是「没有品种」的保留写法，不能作为品种名",
-        )
+    clean = _clean_variety_name(new_name)
     row = await _get(session, variety_id)
     if clean == row.name:
         return row, {"roster": 0, "grants": 0}
@@ -135,25 +132,32 @@ async def rename_variety(
     if clash is not None and clash.id != row.id:
         raise AppException(status_code=422, message=f"品种「{clean}」已存在")
 
-    # ── 名单：品种列精确匹配，兼任品种按顿号拆项精确替换 ──
+    # ── 名单：品种/兼任品种两列都按顿号拆项精确替换（权限匹配、选项池同口径），
+    # 同一行无论命中几列只计一次（2026-12-21 评审修复）──
     roster_rows = (await session.execute(
         select(TrainingRosterProfile)
         .where(TrainingRosterProfile.is_deleted.is_(False))
     )).scalars().all()
     roster_changed = 0
     for profile in roster_rows:
-        if profile.variety == row.name:
-            profile.variety = clean
-            profile.updated_by = updated_by
-            roster_changed += 1
+        changed = False
+        if profile.variety:
+            items = split_varieties(profile.variety)
+            if row.name in items:
+                profile.variety = "、".join(
+                    clean if item == row.name else item for item in items
+                )
+                changed = True
         if profile.concurrent_variety:
             items = split_varieties(profile.concurrent_variety)
             if row.name in items:
                 profile.concurrent_variety = "、".join(
                     clean if item == row.name else item for item in items
                 )
-                profile.updated_by = updated_by
-                roster_changed += 1
+                changed = True
+        if changed:
+            profile.updated_by = updated_by
+            roster_changed += 1
 
     # ── 授权品种限定：JSON 列表逐项替换 ──
     grants = (await session.execute(
@@ -244,3 +248,27 @@ async def variety_scope_options(session: AsyncSession) -> list[str]:
     """
     pool = await variety_option_pool(session)
     return [name for name in pool if name != NO_VARIETY_MARK] + [NO_VARIETY_MARK]
+
+
+async def legacy_variety_names(session: AsyncSession) -> list[str]:
+    """还没进字典的存量品种名（品种管理页「存量」项）：名单「品种/兼任品种」（顿号拆项）
+    ∪ 授权品种限定里出现、但字典未删除行里没有的名字，「——」与空白除外，按名称排。
+
+    迁移不回填数据（仓库规则）：存量名靠这份清单在页面上展示，管理员逐个「收录」
+    （create_variety）后即可改名/停用/删除；收录前选项池照常可选（启用字典 ∪ 存量值）。
+    """
+    dict_names = set((await session.execute(
+        select(TrainingVariety.name)
+        .where(TrainingVariety.is_deleted.is_(False))
+    )).scalars().all())
+    names = set(await roster_variety_options(session))
+    grants = (await session.execute(
+        select(HrUserDepartmentAccess.varieties)
+        .where(HrUserDepartmentAccess.is_deleted.is_(False))
+    )).all()
+    for (varieties,) in grants:
+        names.update(split_varieties(*(varieties or [])))
+    return sorted(
+        name for name in names
+        if name and name != NO_VARIETY_MARK and name not in dict_names
+    )

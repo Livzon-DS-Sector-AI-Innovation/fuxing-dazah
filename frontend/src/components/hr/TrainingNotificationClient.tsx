@@ -546,6 +546,8 @@ export default function TrainingNotificationClient() {
     }
     setTrainerDept(deptName)
     fetchAllTrainingRoster({ department: deptName }).then(res => {
+      // 完整名单存一份：品种筛选收窄后请假人数从这里按同一关键词重算（与受训部门 onChange 同口径）
+      fullRosterRef.current = { [deptName]: res.data || [] }
       // 应出席人员 value 用复合键（同名不同工号可区分）；培训师下拉的 value 必须是姓名（trainer 字段发后端的是姓名）
       const emps = pickTrainees(res.data).map((e: any) => ({
         value: `${e.name}::${e.employee_number}`, label: `${e.name} - ${e.department || deptName} (${e.employee_number})`,
@@ -1131,6 +1133,8 @@ export default function TrainingNotificationClient() {
                   // 自动加载该部门员工作为受训人员
                   try {
                     const res = await fetchAllTrainingRoster({ department: dept })
+                    // 完整名单存一份：品种筛选收窄后请假人数从这里按同一关键词重算
+                    fullRosterRef.current = { [dept]: res.data || [] }
                     const emps = pickTrainees(res.data).map((e: any) => ({
                       value: e.name, label: `${e.name} - ${e.department || dept} (${e.employee_number})`,
                       employee_number: e.employee_number,

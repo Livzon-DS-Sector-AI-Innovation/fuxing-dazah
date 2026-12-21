@@ -11,6 +11,7 @@ import {
 } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { usePermission } from '@/hooks/usePermission'
+import { usePermissionStore } from '@/stores/permission'
 import {
   createTrainingVariety,
   deleteTrainingVariety,
@@ -29,9 +30,14 @@ export default function VarietyPanel({
 }) {
   const { message } = App.useApp()
   const { hasPermission } = usePermission()
-  const canManage = hasPermission('hr:training:manage', 'hr:training:variety:manage')
+  const hrDataScope = usePermissionStore((s) => s.dataScopes['hr'])
+  // 品种字典是全局数据：改名/停用/删除影响所有部门，仅数据范围为全部的管理员可写（2026-12-21 评审口径）
+  const canManage = hrDataScope === 'all'
+    && hasPermission('hr:training:manage', 'hr:training:variety:manage')
 
   const [items, setItems] = useState<TrainingVarietyItem[]>(initialItems ?? [])
+  // 还没进字典的存量品种名（名单/授权里出现的旧值）：可逐个「收录」进字典后再管理
+  const [legacy, setLegacy] = useState<string[]>([])
   // 首屏即处于加载态：挂载拉取完成前表格一直转圈
   const [loading, setLoading] = useState(true)
   const [newName, setNewName] = useState('')
@@ -41,7 +47,9 @@ export default function VarietyPanel({
 
   const load = async () => {
     try {
-      setItems(await fetchTrainingVarieties())
+      const res = await fetchTrainingVarieties()
+      setItems(res.items)
+      setLegacy(res.legacy)
     } catch (err) {
       message.error(err instanceof Error ? err.message : '加载品种列表失败')
     } finally {
@@ -73,6 +81,20 @@ export default function VarietyPanel({
       await load()
     } catch (err) {
       message.error(err instanceof Error ? err.message : '新增失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleCollect = async (name: string) => {
+    setSaving(true)
+    try {
+      await createTrainingVariety(name)
+      message.success(`存量品种「${name}」已收录进字典`)
+      onChanged?.()
+      await load()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '收录失败')
     } finally {
       setSaving(false)
     }
@@ -200,6 +222,36 @@ export default function VarietyPanel({
         pagination={false}
         locale={{ emptyText: canManage ? '还没有品种，点上方「新增品种」添加' : '还没有品种' }}
       />
+
+      {legacy.length > 0 && (
+        <div className="mt-4">
+          <p className="text-[13px] text-[var(--color-steel)] mb-2">
+            存量品种（名单 / 授权里已经在用、还没进字典的旧值）：收录后即可改名 / 停用 / 删除。
+          </p>
+          <Space size={[8, 8]} wrap>
+            {legacy.map((name) => (
+              <Tag key={name} className="!py-1 !px-2">
+                <span className="font-medium">{name}</span>
+                {canManage && (
+                  <Button
+                    type="link" size="small"
+                    loading={saving}
+                    onClick={() => void handleCollect(name)}
+                  >
+                    收录
+                  </Button>
+                )}
+              </Tag>
+            ))}
+          </Space>
+        </div>
+      )}
+
+      {!canManage && (
+        <p className="text-xs text-[var(--color-steel)] mt-4">
+          品种字典是全局数据：新增 / 改名 / 停用 / 删除仅数据范围为全部的管理员可操作。
+        </p>
+      )}
 
       <Modal
         title={`改名「${renaming?.name ?? ''}」`}

@@ -189,11 +189,12 @@ export default function TrainingRosterClient() {
   const seqRef = useRef(0)
   const { hasPermission } = usePermission()
   const canManage = hasPermission('hr:training:manage')
-  // 品种字典：培训管理或独立的品种字典权限都能维护
-  const canManageVarieties = hasPermission('hr:training:manage', 'hr:training:variety:manage')
   // 跟随设置是影响全员的规则，走系统配置权限；订阅 store 的版本做条件渲染（水合安全）
   // 后端 _require_full_scope 只放行全量范围：受限管理员点开会立即 403，按钮按范围隐藏
   const hrDataScope = usePermissionStore((s) => s.dataScopes['hr'])
+  // 品种字典是全局数据（改名/停用/删除影响所有部门）：权限 + 全量数据范围才能维护（2026-12-21 评审口径）
+  const canManageVarieties = hrDataScope === 'all'
+    && hasPermission('hr:training:manage', 'hr:training:variety:manage')
   const canConfigure = useHasPermission('hr:settings:manage') && hrDataScope === 'all'
 
   // ── 跟随员工档案的字段（全局规则）；行上的 follow_mode 是按人例外，优先于全局 ──
@@ -294,6 +295,8 @@ export default function TrainingRosterClient() {
         keyword: kw || undefined,
         department: dept || undefined,
         filters: fieldFilters,
+        // 名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入
+        include_no_variety: true,
       })
       if (seq !== seqRef.current) return
       setRows(res.data || [])
@@ -318,7 +321,7 @@ export default function TrainingRosterClient() {
   // 不静默——否则筛选用不了却看不出原因
   useEffect(() => {
     let cancelled = false
-    fetchTrainingRosterFilterOptions()
+    fetchTrainingRosterFilterOptions({ include_no_variety: true })
       .then((o) => { if (!cancelled) setFilterOptions(o) })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -439,6 +442,8 @@ export default function TrainingRosterClient() {
         keyword: keyword || undefined,
         department: tabDepartment || undefined,
         filters,
+        // 与列表同一份可见集（名单页管理口径）
+        include_no_variety: true,
       })
       downloadBase64File(base64, filename || '培训人员名单.xlsx')
       message.success('名单已下载')

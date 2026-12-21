@@ -7,10 +7,16 @@ import type { TrainingVarietyItem } from '@/types/hr'
 
 const BASE = '/hr/training-varieties'
 
-/** 字典全量（含停用），供品种管理页展示 */
-export async function fetchTrainingVarieties(): Promise<TrainingVarietyItem[]> {
-  const res = await fetchHrJson<{ data: TrainingVarietyItem[] }>(BASE, '加载品种列表失败')
-  return res.data ?? []
+/** 字典全量（含停用）+ 还没进字典的存量品种名，供品种管理面板展示 */
+export async function fetchTrainingVarieties(): Promise<{
+  items: TrainingVarietyItem[]
+  legacy: string[]
+}> {
+  const res = await fetchHrJson<{
+    data: TrainingVarietyItem[]
+    meta?: { legacy?: string[] }
+  }>(BASE, '加载品种列表失败')
+  return { items: res.data ?? [], legacy: res.meta?.legacy ?? [] }
 }
 
 export async function createTrainingVariety(name: string): Promise<TrainingVarietyItem> {

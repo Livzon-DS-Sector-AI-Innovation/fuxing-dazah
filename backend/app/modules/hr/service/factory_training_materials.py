@@ -246,8 +246,6 @@ async def build_level2_documents(
             status_code=422,
             message=f"培训主题超过 {_SUBJECT_MAX_LEN} 字，培训通知放不下，请先缩短主题再生成材料",
         )
-    names = [str(t.get("name") or "").strip() for t in record.trainees or []]
-    names = [name for name in names if name]
     # 生成时按当前员工状态把请假的人从名单里剔掉（与 SOP 二级同口径，2026-12-18）：
     # 保存后转病产假的人不进通知/签到名单，且正是按快照统计出的病产假人数，名单与缺席原因同一份归口
     on_duty = await on_duty_trainees(

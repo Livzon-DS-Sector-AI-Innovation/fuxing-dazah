@@ -8,12 +8,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.exceptions import AppException
+from app.core.exceptions import AppException, ForbiddenException
 from app.core.response import success_response
 from app.modules.hr.deps import HrAccessContext, get_hr_scope
 from app.modules.hr.employee_sync.variety_dict import (
     create_variety,
     delete_variety,
+    legacy_variety_names,
     list_varieties,
     rename_variety,
     set_variety_active,
@@ -21,6 +22,16 @@ from app.modules.hr.employee_sync.variety_dict import (
 )
 
 router = APIRouter()
+
+
+def _require_full_scope(hr_scope: HrAccessContext) -> None:
+    """品种字典是全 HR 共享数据（表没有部门字段）：改名/停用/删除会影响所有部门的
+    名单与授权品种限定，只允许数据范围为全部的管理员操作（2026-12-21 评审口径）。"""
+    if not hr_scope.is_unrestricted:
+        raise ForbiddenException(
+            "品种字典是全局数据（改名/停用/删除会影响所有部门的名单与授权品种限定），"
+            "仅数据范围为全部的管理员可操作"
+        )
 
 
 class VarietyCreate(BaseModel):
@@ -37,9 +48,13 @@ async def list_training_varieties(
     session: AsyncSession = Depends(get_db),
     _ctx: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """品种字典全量（含停用），供品种管理页展示。"""
+    """品种字典全量（含停用），供品种管理页展示；meta.legacy = 名单/授权里出现但
+    还没进字典的存量品种名（页面上可逐个「收录」进字典，迁移不做数据回填）。"""
     rows = await list_varieties(session)
-    return success_response(data=[variety_dict(r) for r in rows])
+    return success_response(
+        data=[variety_dict(r) for r in rows],
+        meta={"legacy": await legacy_variety_names(session)},
+    )
 
 
 @router.post("/training-varieties", summary="新增品种")
@@ -49,6 +64,7 @@ async def add_training_variety(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     """新增一个品种，进入名单编辑与授权限定的选项池。"""
+    _require_full_scope(hr_scope)
     row = await create_variety(session, payload.name, updated_by=hr_scope.user.id)
     await session.commit()
     return success_response(data=variety_dict(row), message="品种已新增", status_code=201)
@@ -62,6 +78,7 @@ async def update_training_variety(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     """改名连带更新名单品种/兼任品种与授权品种限定；is_active 控制是否出现在选项池。"""
+    _require_full_scope(hr_scope)
     if payload.name is None and payload.is_active is None:
         raise AppException(status_code=422, message="没有要修改的内容")
     stats: dict[str, int] = {}
@@ -87,6 +104,7 @@ async def remove_training_variety(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     """删除无人使用的品种；名单或授权还在引用时拒绝（引导先改名或停用）。"""
+    _require_full_scope(hr_scope)
     await delete_variety(session, variety_id, updated_by=hr_scope.user.id)
     await session.commit()
     return success_response(message="已删除")

@@ -981,7 +981,48 @@ class TestSopEntrySessionSync:
             assert e["status"] == "待生成"
 
     @pytest.mark.asyncio
-    async def test_sync_row_without_tags_snapshots_all_department(
+    async def test_sync_manual_numbers_all_invalid_does_not_fall_back_to_whole_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """只传无效点选工号（2026-12-21 评审修复）：不能静默落成全部门人员，
+        400 报出、且不写入任何人员。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"点选部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}", f"WL{uuid4().hex[:6]}"]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"在岗学员{i}", department=dept, position="操作工",
+            ))
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(record_id=str(rec.id), department=dept))
+        await db_session.flush()
+        entries = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        entry_id = entries[0]["id"]
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "entry_id": entry_id,
+                    "training_date": "2026-12-21",
+                    "manual_employee_numbers": [f"WL不存在{uuid4().hex[:6]}"],
+                },
+            ]},
+        )
+        assert res.status_code == 400, res.text
+        assert "都不在部门在岗人员池里" in res.text
+        # 条目没有写进全部门人员
+        refreshed = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        saved = next(e for e in refreshed if e["id"] == entry_id)
+        assert saved["personnel"] == []
+
+    @pytest.mark.asyncio
+    async def test_sync_rows_without_tags_snapshots_all_department(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
         """行不带标签 = 全量人员：该部门培训名单在册在职在岗的人快照进条目人员，

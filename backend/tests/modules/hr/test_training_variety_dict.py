@@ -309,3 +309,44 @@ async def test_uda_grant_varieties_include_dict_values(
     grant_varieties = res.json()["meta"]["grant_varieties"]
     assert any("字典品种B" in v for v in grant_varieties)
     assert "——" in grant_varieties
+
+
+async def test_rename_splits_multi_value_variety_column(db_session: AsyncSession) -> None:
+    """品种列的多值单元格（「A、B」）与兼任品种同口径拆项替换（2026-12-21 评审修复）：
+    两列命中同一行只计一次。"""
+    old_name, new_name = _rand("旧名"), _rand("新名")
+    row = await create_variety(db_session, old_name)
+    await db_session.flush()
+    both = await _add_roster(db_session, variety=f"{old_name}、胶囊", concurrent_variety=f"{old_name}、片剂")
+    await db_session.flush()
+
+    _, stats = await rename_variety(db_session, row.id, new_name)
+    await db_session.flush()
+
+    assert stats == {"roster": 1, "grants": 0}
+    both = await _refetch(db_session, TrainingRosterProfile, both.id)
+    assert both.variety == f"{new_name}、胶囊"
+    assert both.concurrent_variety == f"{new_name}、片剂"
+
+
+async def test_legacy_names_listed_and_collected(db_session: AsyncSession, client: AsyncClient) -> None:
+    """存量品种（名单/授权里出现、没进字典的旧值）随字典列表的 meta.legacy 下发，
+    「收录」（POST create）后从存量清单消失、进入字典（迁移不做数据回填，2026-12-21 评审）。"""
+    legacy_a, legacy_b = _rand("存量甲"), _rand("存量乙")
+    await _add_roster(db_session, variety=legacy_a)
+    await _add_grant(db_session, [legacy_b])
+    await db_session.flush()
+
+    with as_role({"hr:training:manage", "hr:training:read"}):
+        res = await client.get(_VARIETIES)
+        assert res.status_code == 200, res.text
+        assert {legacy_a, legacy_b} <= set(res.json()["meta"]["legacy"])
+        assert all(item["name"] not in (legacy_a, legacy_b) for item in res.json()["data"])
+
+        res = await client.post(_VARIETIES, json={"name": legacy_a})
+        assert res.status_code == 201, res.text
+
+        res = await client.get(_VARIETIES)
+        legacy = res.json()["meta"]["legacy"]
+        assert legacy_a not in legacy and legacy_b in legacy
+        assert any(item["name"] == legacy_a for item in res.json()["data"])

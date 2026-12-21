@@ -467,3 +467,20 @@ class TestDocumentsFollowWorkStatus:
         assert _stat(evaluation.content, "实到人数") == "2"
         assert _stat(evaluation.content, "病假") == "1"
         assert _stat(evaluation.content, "产假") == "1"
+
+
+class TestScopedLeaveEmptySnapshot:
+    async def test_empty_snapshot_counts_zero_not_department(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """收窄场次（有分类标签/点选）但快照为空时请假人数为 0，不退化回按部门统计
+        （2026-12-21 评审修复）。"""
+        from app.modules.hr.service.training_attendees import (
+            LeaveCounts,
+            query_scoped_leave_counts,
+        )
+
+        dept = f"空快照部{_rand()}"
+        await _add_person(db_session, name=f"部门病假{_rand()}", department=dept, work_status="病假")
+        counts = await query_scoped_leave_counts(db_session, dept, scoped_numbers=[])
+        assert counts == LeaveCounts()

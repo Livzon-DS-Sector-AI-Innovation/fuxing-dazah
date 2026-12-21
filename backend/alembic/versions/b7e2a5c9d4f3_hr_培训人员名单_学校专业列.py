@@ -5,7 +5,10 @@
 进名单时从员工档案复制初值，此后由培训管理独立维护（不随档案同步覆盖），
 换数据源的组织字段刷新时仅空值补齐。
 
-加列后用员工档案回填一次存量值（档案没有工号/没有值的不动）。
+只做 DDL（仓库规则：迁移脚本不写数据）。存量名单不加回填：读路径按
+「名单列有值用名单值；NULL = 从未填写，按工号回查员工档案兜底；空串 = 明确清空，
+不回落档案」显示与导出（见 employee_sync/service.training_roster 与
+routes.export_training_roster 的 load_archive_supplements 兜底）。
 
 Revision ID: b7e2a5c9d4f3
 Revises: 95f3c7d4a1b2
@@ -34,18 +37,6 @@ def upgrade() -> None:
         "training_roster_profiles",
         sa.Column("major", sa.String(64), nullable=True, comment="专业（可留空，名单独立维护）"),
         schema="hr",
-    )
-    # 存量回填：名单行按工号取员工档案的学校/专业（名单上已有的本地值不会被覆盖——
-    # 这两列刚加，必然为空；档案里没有该工号/没有值的不动）
-    op.execute(
-        """
-        UPDATE hr.training_roster_profiles AS r
-        SET school = e.school, major = e.major
-        FROM hr.employees AS e
-        WHERE e.employee_number = r.employee_number
-          AND e.is_deleted = false
-          AND r.is_deleted = false
-        """
     )
 
 

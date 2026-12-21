@@ -188,9 +188,12 @@ async def query_scoped_leave_counts(
 
     培训范围被品种/分类/点选收窄时（scoped_numbers 给拉取工号快照），请假人数按快照里的人
     统计：保存时在岗、之后转病假/产假/事假的人算缺席；保存时就请着假的人本就不在快照里，
-    不算这场培训的缺席。scoped_numbers 为 None（部门全量口径）时维持按部门统计。
+    不算这场培训的缺席。scoped_numbers 为 None（部门全量口径）时维持按部门统计；
+    快照为空列表（标签下没有任何成员）直接 0，不退化回按部门统计（2026-12-21 评审修复）。
     """
     if scoped_numbers is not None:
+        if not scoped_numbers:
+            return LeaveCounts()
         return await query_leave_counts(
             session, employee_numbers=scoped_numbers, hr_scope=hr_scope,
         )

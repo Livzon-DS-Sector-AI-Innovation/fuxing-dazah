@@ -1142,8 +1142,16 @@ async def sync_sop_entry_sessions(
         else:
             people = []
             entry.classification = None
-        if tags or manual_people:
+        # 按「请求里有没有选人」分支（2026-12-21 评审修复）：单独点了人但工号全都没解析出来时，
+        # 不能静默落成全部门人员——报 400 让管理员知道点选没生效
+        if tags or manual_numbers:
             people = [*people, *manual_people]
+            if not people:
+                raise HTTPException(
+                    400,
+                    f"该场次点选的 {len(manual_numbers or [])} 个工号都不在部门在岗人员池里"
+                    "（已离职/调走或不在本部门），未保存任何人员",
+                )
         else:
             # 标签和单独点选都没有 = 全量人员：该部门在册在职在岗（品种限定下只取可见工号）
             people = await _pool()

@@ -234,7 +234,8 @@ async def test_update_roster_entry_school_and_major(
     db_session: AsyncSession, client: AsyncClient,
 ) -> None:
     """学校/专业是名单可编辑字段（2026-12-18 用户口径）：编辑写入照常生效；
-    专业可以清空（高中学历没有专业），清空不报错。"""
+    专业可以清空（高中学历没有专业）——显式清空存空串（明确清空，显示/导出不回落档案），
+    清空不报错（2026-12-21 评审口径）。"""
     dept = _rand("教育编部")
     profile = await _add_roster(db_session, dept)
 
@@ -254,7 +255,7 @@ async def test_update_roster_entry_school_and_major(
     assert cleared.status_code == 200, cleared.text
     await db_session.refresh(profile)
     assert profile.school == "丽珠大学"
-    assert profile.major is None, "专业可留空（高中学历没有专业）"
+    assert profile.major == "", "专业可留空：显式清空存空串（不回落档案）"
 
 
 async def test_update_roster_entry_tolerates_preexisting_empty_required_fields(

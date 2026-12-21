@@ -186,12 +186,37 @@ class TrainingRosterFilterParams:
         return {key: value for key, value in vars(self).items() if value}
 
 
+async def _roster_visible_numbers(
+    session: AsyncSession, hr_scope: HrAccessContext, include_no_variety: bool,
+) -> frozenset[str] | None:
+    """名单页各接口（列表 / 导出 / 列筛选项）共用的可见工号集（2026-12-21 评审口径）。
+
+    include_no_variety=True 只允许培训人员名单页前端传：授权品种限定选了「——」时，
+    没填品种的行也并进可见集（名单页管理口径——管理员在页面上改这类人的品种/体现部门）。
+    其他调用方（SOP 分场次、厂级分场、培训通知、台账、打印等）不传该参数，维持
+    hr_scope.visible_employee_numbers 严格口径，品种取人规则不变。
+    """
+    visible = hr_scope.visible_employee_numbers
+    if not include_no_variety or visible is None:
+        return visible
+    from app.modules.hr.deps import resolve_roster_visible_numbers
+
+    extended = await resolve_roster_visible_numbers(
+        session, frozenset(hr_scope.scoped_departments),
+        hr_scope.scoped_varieties, hr_scope.named_employee_numbers,
+    )
+    return extended if extended is not None else visible
+
+
 @router.get("/training-roster", summary="培训专用脱敏名单（仅白名单字段，敏感信息不出库）")
 async def get_training_roster(
     department: str | None = None,
     keyword: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    include_no_variety: bool = Query(
+        False, description="仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传）",
+    ),
     field_filters: TrainingRosterFilterParams = Depends(),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
@@ -209,18 +234,7 @@ async def get_training_roster(
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     follow_cfg = await load_roster_follow_config(session)
-    # 名单页专用可见集：授权品种限定选了「——」时把没填品种的行也算进来（仅名单页管理口径，
-    # 管理员在页面上改这类人的品种/体现部门；其他场景仍走 hr_scope.visible_employee_numbers 严格口径）
-    visible = hr_scope.visible_employee_numbers
-    if visible is not None:
-        from app.modules.hr.deps import resolve_roster_visible_numbers
-
-        extended = await resolve_roster_visible_numbers(
-            session, frozenset(scoped or set()),
-            hr_scope.scoped_varieties, hr_scope.named_employee_numbers,
-        )
-        if extended is not None:
-            visible = extended
+    visible = await _roster_visible_numbers(session, hr_scope, include_no_variety)
     rows, total = await service.training_roster(
         department=department, keyword=keyword,
         page=max(page, 1), page_size=min(max(page_size, 1), _ROSTER_PAGE_SIZE_CAP),
@@ -243,6 +257,9 @@ async def get_training_roster(
 async def export_training_roster(
     department: str | None = None,
     keyword: str | None = None,
+    include_no_variety: bool = Query(
+        False, description="仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传）",
+    ),
     field_filters: TrainingRosterFilterParams = Depends(),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
@@ -250,8 +267,9 @@ async def export_training_roster(
 ) -> StreamingResponse:
     """导出当前筛选范围的全量名单（数据范围与列表接口一致，列头筛选与列表同口径）。
 
-    学校 / 专业是名单列（培训管理可编辑，进名单时复制档案初值）；「性别」名单上没有
-    这一列，按工号回查员工档案补上，档案里没有这个工号的留空。
+    学校 / 专业是名单列（培训管理可编辑；NULL = 从未填写，按工号回查员工档案兜底，
+    空串 = 明确清空不回落）；「性别」名单上没有这一列，按工号回查员工档案补上，
+    档案里没有这个工号的留空。
     """
     from io import BytesIO
     from urllib.parse import quote
@@ -274,7 +292,7 @@ async def export_training_roster(
         department=department, keyword=keyword,
         page=1, page_size=1_000_000,  # 导出全量，不受列表分页上限约束
         scoped_departments=scoped,
-        visible_employee_numbers=hr_scope.visible_employee_numbers,
+        visible_employee_numbers=await _roster_visible_numbers(session, hr_scope, include_no_variety),
         named_employee_numbers=hr_scope.named_employee_numbers,
         named_by_department=hr_scope.named_by_department,
         filters=field_filters.to_filters(),
@@ -357,6 +375,9 @@ async def get_training_roster_departments(
 # 同样必须注册在 PUT /training-roster/{employee_number} 之前（否则 "filter-options" 被当成工号）
 @router.get("/training-roster/filter-options", summary="培训人员名单筛选选项（各列现有取值聚合）")
 async def get_training_roster_filter_options(
+    include_no_variety: bool = Query(
+        False, description="仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传）",
+    ),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
     _ctx: HrAccessContext = Depends(require_hr_basic),
@@ -369,7 +390,7 @@ async def get_training_roster_filter_options(
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     options = await EmployeeSyncService(session).training_roster_filter_options(
         scoped_departments=scoped,
-        visible_employee_numbers=hr_scope.visible_employee_numbers,
+        visible_employee_numbers=await _roster_visible_numbers(session, hr_scope, include_no_variety),
         named_employee_numbers=hr_scope.named_employee_numbers,
     )
     return success_response(data=options)

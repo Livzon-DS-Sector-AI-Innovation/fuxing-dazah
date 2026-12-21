@@ -772,13 +772,21 @@ async def test_dash_grant_shows_no_variety_people_only_in_roster_page(
     await db_session.flush()
 
     with _as_department_scoped_user(test_user):
-        # 名单页（管理口径）：没填品种的人可见，未分类页签列实际部门命中的未归类人
-        roster = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
+        # 严格口径（其他页面同款，不传 include_no_variety）：没填品种的人不可见
+        strict = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
+        strict_numbers = {r["employee_number"] for r in strict}
+        assert uncategorized not in strict_numbers and none_variety not in strict_numbers
+
+        # 名单页（管理口径，传 include_no_variety=true）：没填品种的人可见，
+        # 未分类页签列实际部门命中的未归类人
+        roster = (await client.get(f"{_ROSTER}?page_size=200&include_no_variety=true")).json()["data"]
         numbers = {r["employee_number"] for r in roster}
         assert {uncategorized, none_variety} <= numbers
         assert other not in numbers
 
-        tab = (await client.get(f"{_ROSTER}?page_size=200&department=未分类")).json()["data"]
+        tab = (await client.get(
+            f"{_ROSTER}?page_size=200&department=未分类&include_no_variety=true",
+        )).json()["data"]
         tab_numbers = {r["employee_number"] for r in tab}
         assert uncategorized in tab_numbers
         assert none_variety not in tab_numbers and other not in tab_numbers
@@ -788,6 +796,43 @@ async def test_dash_grant_shows_no_variety_people_only_in_roster_page(
         emp_numbers = {e["employee_number"] for e in employees}
         assert uncategorized not in emp_numbers and none_variety not in emp_numbers
 
+        # 导出与列表同一份可见集（第 4 条评审）：带参数时没填品种的人进 Excel，
+        # 行数与列表一致；不带参数时不进
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        exp = await client.get(
+            f"{_ROSTER}/export", params={"include_no_variety": "true"},
+        )
+        assert exp.status_code == 200, exp.text
+        ws = load_workbook(BytesIO(exp.content)).worksheets[0]
+        exported = {row[0] for row in ws.iter_rows(min_row=2, values_only=True) if row[0]}
+        assert {uncategorized, none_variety} <= exported
+        exp_strict = await client.get(f"{_ROSTER}/export")
+        ws_strict = load_workbook(BytesIO(exp_strict.content)).worksheets[0]
+        exported_strict = {
+            row[0] for row in ws_strict.iter_rows(min_row=2, values_only=True) if row[0]
+        }
+        assert uncategorized not in exported_strict and none_variety not in exported_strict
+
         # 名单页编辑放行：把没品种的人改成有品种（这正是管理口径的目的）
         res = await client.put(f"{_ROSTER}/{uncategorized}", json={"variety": "达托一期"})
         assert res.status_code == 200, res.text
+
+
+@pytest.mark.asyncio
+async def test_restricted_admin_cannot_write_variety_dict(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """品种字典是全局数据（2026-12-21 评审口径）：数据范围受限的培训管理员
+    即使有培训管理权限，新增/改名/停用/删除也一律 403。"""
+    own = _rand("本部门")
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        res = await client.post("/api/v1/hr/training-varieties", json={"name": "新品种"})
+        assert res.status_code == 403, res.text
+        res = await client.get("/api/v1/hr/training-varieties")
+        assert res.status_code == 200, res.text  # 列表可看

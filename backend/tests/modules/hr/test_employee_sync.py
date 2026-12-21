@@ -21,6 +21,7 @@ from app.modules.hr.employee_sync import config as sync_config
 from app.modules.hr.employee_sync import scheduled
 from app.modules.hr.employee_sync import service as sync_service
 from app.modules.hr.employee_sync.mapping import convert_source_fields
+from app.modules.hr.models import TrainingRosterProfile
 from app.modules.hr.repository import EmployeeRepository
 from app.modules.hr.service import EmployeeService
 from tests.modules.hr.conftest import _rand
@@ -236,6 +237,42 @@ class TestTrainingRoster:
         for key in ("id_card", "phone", "birth_year", "marital_status",
                     "emergency_contact_name", "native_place"):
             assert key not in row
+
+
+    async def test_roster_school_major_fall_back_to_archive_when_null(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """学校/专业迁移不回填（仓库规则）：名单值 NULL = 从未填写，列表按工号回查
+        员工档案兜底；空串 = 编辑时明确清空，保持空串不回落（2026-12-21 评审口径）。"""
+        number = f"E{_rand()}"
+        db_session.add(hr_models.Employee(
+            name="兜底甲", employee_number=number, department="质控部", position="QC",
+            status="在职", hire_date=date(2023, 6, 1),
+            school="兜底大学", major="兜底专业", education="本科",
+        ))
+        db_session.add(hr_models.TrainingRosterProfile(
+            employee_number=number, name="兜底甲", department="质控部", position="QC",
+            status="在职", hire_date=date(2023, 6, 1), school=None, major=None,
+        ))
+        await db_session.flush()
+
+        service = sync_service.EmployeeSyncService(db_session)
+        rows, _total = await service.training_roster(keyword=number)
+        assert len(rows) == 1
+        assert rows[0]["school"] == "兜底大学"
+        assert rows[0]["major"] == "兜底专业"
+
+        # 空串 = 明确清空：不回落档案
+        profile = (await db_session.execute(
+            select(TrainingRosterProfile).where(
+                TrainingRosterProfile.employee_number == number,
+            )
+        )).scalar_one()
+        profile.school = ""
+        profile.major = ""
+        await db_session.flush()
+        rows, _total = await service.training_roster(keyword=number)
+        assert rows[0]["school"] == "" and rows[0]["major"] == ""
 
 
 # ─── 全量对账（mock bitable） ───

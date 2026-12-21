@@ -101,6 +101,8 @@ export async function fetchTrainingRoster(params?: {
   page_size?: number
   /** 列头筛选（与「下载名单」同口径） */
   filters?: TrainingRosterFilters
+  /** 仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传） */
+  include_no_variety?: boolean
 }): Promise<{
   data: TrainingRosterRow[]
   meta?: {
@@ -117,6 +119,7 @@ export async function fetchTrainingRoster(params?: {
   if (params?.keyword) qs.set('keyword', params.keyword)
   if (params?.page) qs.set('page', String(params.page))
   qs.set('page_size', String(params?.page_size ?? 20))
+  if (params?.include_no_variety) qs.set('include_no_variety', 'true')
   for (const [key, value] of Object.entries(rosterFiltersToParams(params?.filters ?? {}))) {
     qs.set(key, value)
   }
@@ -126,9 +129,13 @@ export async function fetchTrainingRoster(params?: {
 }
 
 /** 培训人员名单列头筛选的下拉选项：各可筛选列在名单上出现过的取值（后端按数据范围聚合）。 */
-export async function fetchTrainingRosterFilterOptions(): Promise<TrainingRosterFilterOptions> {
+export async function fetchTrainingRosterFilterOptions(params?: {
+  /** 仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传） */
+  include_no_variety?: boolean
+}): Promise<TrainingRosterFilterOptions> {
+  const qs = params?.include_no_variety ? '?include_no_variety=true' : ''
   const res = await fetchHrApi<{ code: number; message: string; data: TrainingRosterFilterOptions }>(
-    '/hr/employee-sync/training-roster/filter-options',
+    `/hr/employee-sync/training-roster/filter-options${qs}`,
     { errorMessage: '加载名单筛选选项失败' },
   )
   return res.data || {}
@@ -239,10 +246,13 @@ export async function exportTrainingRoster(params?: {
   keyword?: string
   /** 列头筛选：与列表同一组条件，下载的就是列表当前筛选出的那些人 */
   filters?: TrainingRosterFilters
+  /** 仅名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入（其他页面不要传） */
+  include_no_variety?: boolean
 }): Promise<{ base64: string; filename: string | null }> {
   const qs = new URLSearchParams()
   if (params?.department) qs.set('department', params.department)
   if (params?.keyword) qs.set('keyword', params.keyword)
+  if (params?.include_no_variety) qs.set('include_no_variety', 'true')
   for (const [key, value] of Object.entries(rosterFiltersToParams(params?.filters ?? {}))) {
     qs.set(key, value)
   }
