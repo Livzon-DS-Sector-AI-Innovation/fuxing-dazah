@@ -468,3 +468,75 @@ async def test_import_varieties_from_text_and_excel(
             assert res.status_code == 403, res.text
     finally:
         app.dependency_overrides.pop(get_hr_scope, None)
+
+
+async def test_import_roster_varieties_by_employee_number(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """按工号批量导入名单品种（服务器恢复数据用）：品种/兼任品种写回名单，
+    空白列不动、「——」原样写回、工号不在名单单独列出、出现的品种名自动补进字典；
+    受限管理员 403。"""
+    from app.main import app
+    from app.modules.hr.deps import get_hr_scope
+    from tests.modules.hr.support import scoped_override
+
+    va, vb, vc = _rand("万甲"), _rand("雷乙"), _rand("达丙")
+    hit = await _add_roster(db_session, variety=None, concurrent_variety=None)
+    keep = await _add_roster(db_session, variety="存量旧值")
+    missing_no = f"RX{_rand()}"
+    await db_session.flush()
+
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["工号", "姓名", "部门", "品种", "兼任品种"])
+    ws.append([hit.employee_number, hit.name, hit.department, va, vb])
+    ws.append([keep.employee_number, keep.name, keep.department, "", vc])
+    ws.append([missing_no, "不存在的人", "某部门", va, ""])
+    ws.append(["", "没工号", "某部门", va, ""])
+    buf = BytesIO()
+    wb.save(buf)
+
+    with as_role({"hr:training:manage", "hr:training:read"}):
+        res = await client.post(
+            "/api/v1/hr/employee-sync/training-roster/import-varieties",
+            files={"file": (
+                "roster.xlsx", buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )},
+        )
+        assert res.status_code == 200, res.text
+        result = res.json()["data"]
+        assert result["updated"] == 2
+        assert result["not_found"] == [missing_no]
+        assert sorted(result["varieties_added"]) == sorted([va, vb, vc])
+
+        hit_ref = await _refetch(db_session, TrainingRosterProfile, hit.id)
+        keep_ref = await _refetch(db_session, TrainingRosterProfile, keep.id)
+        assert (hit_ref.variety, hit_ref.concurrent_variety) == (va, vb)
+        # 空白品种列不动旧值，兼任品种照写
+        assert (keep_ref.variety, keep_ref.concurrent_variety) == ("存量旧值", vc)
+
+        # 字典补进品种名（幂等）
+        res = await client.get(_VARIETIES)
+        names = {item["name"] for item in res.json()["data"]}
+        assert {va, vb, vc} <= names
+
+    # 受限管理员 403
+    test_user.department = _rand("受限本部")
+    app.dependency_overrides[get_hr_scope] = scoped_override(
+        test_user, frozenset({test_user.department}),
+    )
+    try:
+        with as_role({"hr:training:manage", "hr:training:read"}):
+            res = await client.post(
+                "/api/v1/hr/employee-sync/training-roster/import-varieties",
+                files={"file": ("r.xlsx", buf.getvalue(),
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            )
+            assert res.status_code == 403, res.text
+    finally:
+        app.dependency_overrides.pop(get_hr_scope, None)

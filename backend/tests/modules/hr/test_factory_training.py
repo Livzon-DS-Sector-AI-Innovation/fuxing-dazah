@@ -34,6 +34,8 @@ from app.modules.hr.models import (
     TrainingRosterProfile,
 )
 from app.modules.hr.service.factory_training import (
+    _batch_response,
+    _record_response,
     apply_extras,
     clean_trainer_text,
     compute_level1_roster,
@@ -3092,3 +3094,48 @@ class TestLevel2DocumentsLeaveScope:
         docs = await build_level2_documents(db_session, batch, full, None, None)
         evaluation = next(b for name, b in docs if name == "培训效果评估表.docx")
         assert self._eval_stat(evaluation, "病假") == "2"
+
+
+@pytest.mark.asyncio
+async def test_responses_mask_people_for_variety_scope(db_session: AsyncSession) -> None:
+    """品种限定下批次响应与二级记录的人员快照按可见工号屏蔽（2026-12-21 口径）：
+    记录本身照常可见、培训师不屏蔽、无品种限定时原样返回全量。"""
+    d = _unique_dept("品种屏蔽")
+    mine = await _add_profile(db_session, name="我方人", department=d)
+    other = await _add_profile(db_session, name="对方人", department=d)
+    batch = FactoryTrainingBatch(
+        year=2026, subject="品种屏蔽批次", initiator_department=d,
+        level1_roster=[
+            {"employee_number": mine.employee_number, "name": mine.name,
+             "department": d, "roles": [], "reasons": []},
+            {"employee_number": other.employee_number, "name": other.name,
+             "department": d, "roles": [], "reasons": []},
+        ],
+    )
+    db_session.add(batch)
+    await db_session.flush()
+    record = FactoryTrainingDeptRecord(
+        batch_id=str(batch.id), department=d,
+        trainer_employee_number=other.employee_number, trainer_name=other.name,
+        trainers=[{"employee_number": other.employee_number, "name": other.name, "role": "培训师"}],
+        trainees=[
+            {"employee_number": mine.employee_number, "name": mine.name},
+            {"employee_number": other.employee_number, "name": other.name},
+        ],
+    )
+    db_session.add(record)
+    await db_session.flush()
+
+    visible = frozenset({str(mine.employee_number)})
+
+    masked_batch = await _batch_response(db_session, batch, visible=visible)
+    assert [r["employee_number"] for r in masked_batch["level1_roster"]] == [str(mine.employee_number)]
+    full_batch = await _batch_response(db_session, batch, visible=None)
+    assert len(full_batch["level1_roster"]) == 2
+
+    masked_rec = _record_response(record, visible=visible)
+    assert [t["employee_number"] for t in masked_rec["trainees"]] == [str(mine.employee_number)]
+    # 培训师不屏蔽（2026-12-21 口径）
+    assert masked_rec["trainers"][0]["employee_number"] == str(other.employee_number)
+    assert masked_rec["trainer_name"] == other.name
+    assert len(_record_response(record, visible=None)["trainees"]) == 2

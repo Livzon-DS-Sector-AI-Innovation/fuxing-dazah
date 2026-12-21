@@ -90,7 +90,7 @@ async def list_batches(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
-    return success_response(data=await svc.list_batches(session, year, plan_item_id))
+    return success_response(data=await svc.list_batches(session, year, plan_item_id, hr_scope))
 
 
 @router.post("/batches", summary="创建厂级培训批次", status_code=201)

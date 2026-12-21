@@ -1999,3 +1999,62 @@ class TestSopQuestionBinding:
         assert "笔试考点1（10分）" in paper
         assert "（0分）" not in paper
         assert "满分：30 分" in paper
+
+
+class TestSopEntryVarietyMasking:
+    """品种限定下二级表列表的人员快照屏蔽（2026-12-21 口径）：记录可见、只屏蔽「对方」的人。"""
+
+    @pytest.mark.asyncio
+    async def test_list_entries_masks_personnel_for_variety_scope(self, db_session: AsyncSession) -> None:
+        from app.modules.hr.deps import HrAccessContext
+        from app.modules.hr.service.sop_training import list_sop_entries
+
+        d = f"屏蔽部{_rand()}"
+        rec = SopTrainingRecord(year="2026", file_name="屏蔽测试文件", initiator_department=d)
+        db_session.add(rec)
+        await db_session.flush()
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department=d,
+            personnel=json.dumps([
+                {"employee_number": "V001", "name": "我方人"},
+                {"employee_number": "V002", "name": "对方人"},
+            ], ensure_ascii=False),
+            manual_personnel=[
+                {"employee_number": "V001", "name": "我方人"},
+                {"employee_number": "V002", "name": "对方人"},
+            ],
+        )
+        db_session.add(e)
+        await db_session.flush()
+
+        class _U:
+            name = "受限员"
+            employee_no = "R001"
+
+        ctx = HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="department",
+            department=d,
+            employee_number="R001",
+            scoped_departments=frozenset({d}),
+            visible_employee_numbers=frozenset({"V001"}),
+        )
+        rows = await list_sop_entries(db_session, ctx, None, None, None)
+        assert len(rows) == 1
+        row = rows[0]
+        # 记录（部门级转训内容）照常可见，快照与人数只算可见工号
+        assert row["file_name"] == "屏蔽测试文件"
+        assert row["personnel_count"] == 1
+        assert [p["employee_number"] for p in row["personnel"]] == ["V001"]
+        assert [p["employee_number"] for p in row["manual_personnel"]] == ["V001"]
+
+        # 没有品种限定的全量范围：原样返回全量
+        full_ctx = HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="all",
+            department=None,
+            employee_number="R001",
+        )
+        full = await list_sop_entries(db_session, full_ctx, None, None, None)
+        assert full[0]["personnel_count"] == 2
+        assert len(full[0]["manual_personnel"]) == 2

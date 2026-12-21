@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, App, Button, DatePicker, Drawer, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip,
+  Alert, App, Button, DatePicker, Drawer, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip, Upload,
 } from 'antd'
-import { DatabaseOutlined, DownloadOutlined, EditOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
+import { DatabaseOutlined, DownloadOutlined, EditOutlined, ImportOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs, { Dayjs } from 'dayjs'
 import {
@@ -31,6 +31,7 @@ import ClassificationManagerDrawer from './training-roster/ClassificationManager
 import RosterFollowSettingsDrawer from './training-roster/RosterFollowSettingsDrawer'
 import { applyRosterColumnFilters, RosterFilterChips } from './training-roster/rosterColumnFilters'
 import { VarietyPanel } from './varieties'
+import { importRosterVarieties } from '@/lib/api/hr'
 
 /** 固定选项（口径与员工档案表单一致） */
 const FIXED_OPTIONS: Record<string, { value: string; label: string }[]> = {
@@ -205,6 +206,13 @@ export default function TrainingRosterClient() {
   const [followOpen, setFollowOpen] = useState(false)
   // 品种字典抽屉（收纳品种管理，见 VarietyPanel）
   const [varietyOpen, setVarietyOpen] = useState(false)
+  // 名单品种批量导入（服务器恢复数据用）：Excel 按工号写回品种/兼任品种
+  const [rosterImportOpen, setRosterImportOpen] = useState(false)
+  const [rosterImportFile, setRosterImportFile] = useState<File | null>(null)
+  const [rosterImporting, setRosterImporting] = useState(false)
+  const [rosterImportResult, setRosterImportResult] = useState<
+    { updated: number; not_found: string[]; invalid: { employee_number: string }[]; varieties_added: string[] } | null
+  >(null)
   // 品种字典改动后 bump 一版：编辑弹窗的品种下拉随版本重取
   const [varietiesVersion, setVarietiesVersion] = useState(0)
 
@@ -639,6 +647,27 @@ export default function TrainingRosterClient() {
   ]
 
   /** 分类管理抽屉里的写操作：改名/删除/增减人员都会改变名单上的标签，清单和当前页一起刷新 */
+  const handleRosterImport = async () => {
+    if (!rosterImportFile) return message.warning('请选择 Excel 文件')
+    setRosterImporting(true)
+    try {
+      const result = await importRosterVarieties(rosterImportFile)
+      setRosterImportResult(result)
+      message.success(`已更新 ${result.updated} 人的品种`)
+      void load(page, pageSize, keyword, tabDepartment, filters)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导入失败')
+    } finally {
+      setRosterImporting(false)
+    }
+  }
+
+  const closeRosterImport = () => {
+    setRosterImportOpen(false)
+    setRosterImportFile(null)
+    setRosterImportResult(null)
+  }
+
   const handleClassificationChanged = useCallback(async () => {
     await loadClassifications()
     void load(page, pageSize, keyword, tabDepartment, filters)
@@ -662,6 +691,9 @@ export default function TrainingRosterClient() {
             )}
             {canManageVarieties && (
               <Button icon={<DatabaseOutlined />} onClick={() => setVarietyOpen(true)}>品种管理</Button>
+            )}
+            {canManageVarieties && (
+              <Button icon={<ImportOutlined />} onClick={() => setRosterImportOpen(true)}>导入品种</Button>
             )}
             {canConfigure && (
               <Button icon={<SettingOutlined />} onClick={() => setFollowOpen(true)}>跟随设置</Button>
@@ -820,6 +852,47 @@ export default function TrainingRosterClient() {
         onClose={() => setClassDrawerOpen(false)}
         onChanged={handleClassificationChanged}
       />
+
+      <Modal
+        title="导入名单品种"
+        open={rosterImportOpen}
+        okText="导入"
+        cancelText="关闭"
+        confirmLoading={rosterImporting}
+        okButtonProps={{ disabled: !!rosterImportResult }}
+        onOk={() => void handleRosterImport()}
+        onCancel={closeRosterImport}
+        destroyOnHidden
+      >
+        <Upload
+          accept=".xlsx"
+          maxCount={1}
+          beforeUpload={(file) => { setRosterImportFile(file); setRosterImportResult(null); return false }}
+          onRemove={() => setRosterImportFile(null)}
+          fileList={rosterImportFile ? [{ uid: 'roster-import', name: rosterImportFile.name }] : []}
+        >
+          <Button icon={<ImportOutlined />}>选择 Excel（.xlsx）</Button>
+        </Upload>
+        <p className="text-xs text-[var(--color-steel)] mt-2 mb-3">
+          按「工号」匹配，写回「品种」「兼任品种」两列：文件里有内容的才更新，空白不动；
+          「——」按没有品种写回。姓名、部门仅供核对，不参与匹配。
+        </p>
+        {rosterImportResult && (
+          <Alert
+            type="success"
+            showIcon
+            title={`已更新 ${rosterImportResult.updated} 人`}
+            description={
+              (rosterImportResult.varieties_added.length
+                ? `品种字典补充：${rosterImportResult.varieties_added.join('、')}；` : '') +
+              (rosterImportResult.not_found.length
+                ? `工号不在名单：${rosterImportResult.not_found.join('、')}；` : '') +
+              (rosterImportResult.invalid.length
+                ? `非法行：${rosterImportResult.invalid.map((i) => i.employee_number).join('、')}` : '')
+            }
+          />
+        )}
+      </Modal>
 
       <Drawer
         title="品种管理"

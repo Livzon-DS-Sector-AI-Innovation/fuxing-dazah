@@ -6,7 +6,7 @@
 import logging
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -206,6 +206,70 @@ async def _roster_visible_numbers(
         hr_scope.scoped_varieties, hr_scope.named_employee_numbers,
     )
     return extended if extended is not None else visible
+
+
+@router.post(
+    "/training-roster/import-varieties",
+    summary="按工号批量导入名单品种（Excel，服务器恢复品种数据用）",
+)
+async def import_roster_varieties_route(
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+    _ctx: HrAccessContext = Depends(require_hr_access("hr:training:manage")),
+) -> JSONResponse:
+    """Excel 至少要有「工号」列，可选「品种」「兼任品种」列（姓名/部门仅供人工核对，不参与匹配）。
+
+    文件里有内容的列才写回（空白不动）；「——」按"没有品种"原样写回；工号不在名单
+    单独列出；品种值超长该行跳过；文件里出现的品种名（顿号拆项、去「——」）自动补进
+    品种字典。品种字典是全局数据，仅数据范围为全部的管理员可操作。
+    """
+    if not hr_scope.is_unrestricted:
+        raise ForbiddenException("品种字典是全局数据：仅数据范围为全部的管理员可操作")
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    try:
+        sheet = load_workbook(BytesIO(await file.read()), read_only=True).active
+        if sheet is None:
+            raise ValueError("没有工作表")
+    except Exception as exc:
+        raise HTTPException(422, f"无法解析 Excel（仅支持 .xlsx）：{exc}") from exc
+    header_row = next(sheet.iter_rows(values_only=True), None)
+    if not header_row:
+        raise HTTPException(422, "Excel 没有表头行")
+    headers = [str(c or "").strip() for c in header_row]
+    if "工号" not in headers:
+        raise HTTPException(422, "Excel 缺少「工号」列")
+    idx = {name: headers.index(name) for name in headers}
+    rows: list[dict[str, str]] = []
+    for values in sheet.iter_rows(min_row=2, values_only=True):
+        number = str(values[idx["工号"]] or "").strip() if idx["工号"] < len(values or []) else ""
+        if not number:
+            continue
+        row: dict[str, str] = {"employee_number": number}
+        for label, key in (("品种", "variety"), ("兼任品种", "concurrent_variety")):
+            if label in idx:
+                cell = values[idx[label]] if idx[label] < len(values or []) else None
+                if cell is not None and str(cell).strip():
+                    row[key] = str(cell).strip()
+        rows.append(row)
+    if not rows:
+        raise HTTPException(422, "Excel 里没有可导入的行（工号列为空）")
+
+    from app.modules.hr.employee_sync.variety_dict import import_roster_varieties
+
+    result = await import_roster_varieties(session, rows, updated_by=hr_scope.user.id)
+    await session.commit()
+    message = (
+        f"已更新 {result['updated']} 人的品种"
+        f"（品种字典补充 {len(result['varieties_added'])} 个新品种"
+        + (f"，工号不在名单 {len(result['not_found'])} 人" if result["not_found"] else "")
+        + (f"，非法行 {len(result['invalid'])}" if result["invalid"] else "")
+        + "）"
+    )
+    return success_response(data=result, message=message)
 
 
 @router.get("/training-roster", summary="培训专用脱敏名单（仅白名单字段，敏感信息不出库）")

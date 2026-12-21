@@ -21,6 +21,7 @@ from sqlalchemy import ColumnElement, and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.employee_sync.variety_scope import mask_person_rows
 from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord, TrainingLedger
 from app.modules.hr.service import classification_people
 from app.modules.hr.service.assessment_questions import unscored_questions
@@ -680,9 +681,18 @@ async def _records_by_ids(session: AsyncSession, ids: list[str]) -> dict[str, So
     return {str(r.id): r for r in rows}
 
 
-def _entry_dict(e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord]) -> dict[str, Any]:
+def _entry_dict(
+    e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord],
+    visible: frozenset[str] | None = None,
+) -> dict[str, Any]:
     rec = record_map.get(e.record_id or "")
     personnel = _json_loads(e.personnel)
+    manual = e.manual_personnel if isinstance(e.manual_personnel, list) else []
+    if visible is not None:
+        # 品种限定下屏蔽「对方」的人（2026-12-21 口径）：记录（部门级转训内容）照常可见，
+        # 快照只留可见工号，人数按屏蔽后的算；培训师列不屏蔽
+        personnel = mask_person_rows(personnel, visible)
+        manual = mask_person_rows(manual, visible)
     return {
         "id": str(e.id),
         "record_id": e.record_id,
@@ -697,7 +707,7 @@ def _entry_dict(e: SopTrainingEntry, record_map: dict[str, SopTrainingRecord]) -
         "training_date": e.training_date.isoformat() if e.training_date else None,
         "classification": e.classification,
         # 单独点选的人员快照（2026-12-18）：场次弹窗回显用；空=没手动选人（JSON 列，读出即列表）
-        "manual_personnel": e.manual_personnel if isinstance(e.manual_personnel, list) else [],
+        "manual_personnel": manual,
         "personnel": personnel,
         "personnel_count": len(personnel),
         # 「满分设置」：这条的问答记录表上恒满分的人
@@ -737,7 +747,9 @@ async def list_sop_entries(
     rows = (await session.execute(stmt.order_by(SopTrainingEntry.created_at.desc()))).scalars().all()
     record_ids = list({e.record_id for e in rows if e.record_id})
     record_map = await _records_by_ids(session, record_ids)
-    return [_entry_dict(e, record_map) for e in rows]
+    return [
+        _entry_dict(e, record_map, visible=hr_scope.visible_employee_numbers) for e in rows
+    ]
 
 
 def _clean_classification(raw: Any) -> str | None:
@@ -881,7 +893,7 @@ async def set_sop_entry_questions(
         select(SopTrainingEntry).where(SopTrainingEntry.id == entry_id)
     )).scalar_one()
     record_map = await _records_by_ids(session, [refreshed.record_id] if refreshed.record_id else [])
-    return _entry_dict(refreshed, record_map)
+    return _entry_dict(refreshed, record_map, visible=hr_scope.visible_employee_numbers)
 
 
 async def set_sop_record_questions(
@@ -1187,7 +1199,10 @@ async def sync_sop_entry_sessions(
     )
     record_map = {str(rec.id): rec}
     return {
-        "entries": [_entry_dict(e, record_map) for e in refreshed],
+        "entries": [
+            _entry_dict(e, record_map, visible=hr_scope.visible_employee_numbers)
+            for e in refreshed
+        ],
         "trainees_dropped": trainees_dropped,
         # 单独点选的工号在该部门全量人员池里找不到（离职/调走）被剔除的数量
         "trainees_missing": trainees_missing,
@@ -2251,7 +2266,11 @@ async def export_sop_entries(
         cell.alignment = Alignment(horizontal="center")
     for e in rows:
         rec = record_map.get(e.record_id or "")
-        names = "、".join(str(p.get("name", "")) for p in _json_loads(e.personnel) if p.get("name"))
+        # 品种限定下分类人员只列可见工号（同列表口径，2026-12-21）
+        visible_personnel = mask_person_rows(
+            _json_loads(e.personnel), hr_scope.visible_employee_numbers,
+        )
+        names = "、".join(str(p.get("name", "")) for p in visible_personnel if p.get("name"))
         ws.append([
             e.department,
             e.session_name or "",

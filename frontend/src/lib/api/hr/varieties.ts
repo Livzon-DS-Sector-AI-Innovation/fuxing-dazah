@@ -69,3 +69,22 @@ export async function importVarieties(params: {
   }>(`${BASE}/import`, fd, '导入品种失败')
   return res.data
 }
+
+/** 名单品种导入结果 */
+export interface RosterVarietyImportResult {
+  updated: number
+  blank: number
+  not_found: string[]
+  invalid: { employee_number: string; reason: string }[]
+  varieties_added: string[]
+}
+
+/** 按工号批量导入名单品种（Excel：工号 / 品种 / 兼任品种 列） */
+export async function importRosterVarieties(file: File): Promise<RosterVarietyImportResult> {
+  const fd = new FormData()
+  fd.append('file', file)
+  const res = await fetchHrUpload<{ data: RosterVarietyImportResult }>(
+    '/hr/employee-sync/training-roster/import-varieties', fd, '导入名单品种失败',
+  )
+  return res.data
+}

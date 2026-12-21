@@ -10,6 +10,9 @@
   「指定人员」。不在名单上的人（档案有、名单没有）同样没有品种信息，按档案部门判：
   落在限定的部门里不可见，落在不受限的范围部门里照常可见；
 - 品种只收窄「人」：部门级对象（年度计划、SOP 目录等）不受影响。
+- 2026-12-21 展示口径补充：二级转训/一级名单/二级表条目的人员快照是部门级产物，记录本身
+  照常可见，但快照按可见工号集屏蔽（mask_person_rows），人数按屏蔽后的算；培训师不屏蔽。
+  只影响展示与导出，不写回快照、不动台账。
 
 2026-12-21 用户口径补充：授权品种限定允许选「——」（= 没填品种的行），但只在
 培训人员名单页的管理口径生效（row_visible / person_visible / visible_employee_numbers
@@ -24,7 +27,8 @@
   （名单查询直接按工号 IN；员工档案查询还要处理「不在名单上的人」）。
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -181,6 +185,26 @@ async def person_visible(
         restrictions=restrictions,
         dash_matches_none=dash_matches_none,
     )
+
+
+def mask_person_rows(
+    rows: Sequence[Mapping[str, Any]] | None,
+    visible: frozenset[str] | None,
+) -> list[dict[str, Any]]:
+    """品种限定下的人员快照屏蔽（展示口径，2026-12-21 用户）：只留可见工号的行。
+
+    二级转训/一级名单/二级表条目的人员快照是部门级产物，记录本身照常可见
+    （部门级转训内容不受品种过滤），只有快照里「对方品种」的人被屏蔽；
+    visible=None（没有品种限定）原样返回。人数统计按屏蔽后的名单算——
+    每个品种互相独立，口径同「不同的部门」。培训师（授课人）不在此列。
+    """
+    if visible is None:
+        return [dict(row) for row in rows or []]
+    return [
+        dict(row)
+        for row in rows or []
+        if str(row.get("employee_number") or "").strip() in visible
+    ]
 
 
 def roster_visible_condition(visible: frozenset[str]) -> ColumnElement[bool]:
