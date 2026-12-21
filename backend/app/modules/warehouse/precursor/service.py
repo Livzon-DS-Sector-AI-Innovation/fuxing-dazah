@@ -39,6 +39,7 @@ from app.modules.warehouse.precursor.feishu_reader import (
     load_material_names,
     resolve_coordinates,
 )
+from app.modules.warehouse.precursor.records import MovementRecord
 from app.modules.warehouse.precursor.schemas import (
     PrecursorReportResponse,
     PrecursorSignoff,
@@ -65,9 +66,13 @@ def validate_period(start_date: date, end_date: date) -> None:
         raise PrecursorPeriodError(f"时间段跨度不能超过 {MAX_PERIOD_DAYS} 天")
 
 
-async def generate_report(start_date: date, end_date: date) -> PrecursorReport:
-    """读飞书入库表/出库表与月度平衡表，生成指定时间段的三表与现存量。
+async def generate_report_with_records(
+    start_date: date, end_date: date
+) -> tuple[PrecursorReport, tuple[MovementRecord, ...], tuple[MovementRecord, ...]]:
+    """读飞书生成三表，并把读到的入库 / 出库流水（全部历史）一并带出来。
 
+    报表里只留时间段内的流水；平衡表出现负数时要回查这批的全部流水找原因
+    （见 ``diagnostics``），这条路径把原始流水一起返回，省得再读一遍飞书。
     平衡表与两张流水表并发读取：平衡表按时间段覆盖的月份取「月份」列匹配的行。
     """
     coordinates = resolve_coordinates()
@@ -77,7 +82,14 @@ async def generate_report(start_date: date, end_date: date) -> PrecursorReport:
     )
     materials = load_material_names()
     balance = read_balance(balance_items, start_date, end_date, materials)
-    return build_report(inbound, outbound, start_date, end_date, materials, balance)
+    report = build_report(inbound, outbound, start_date, end_date, materials, balance)
+    return report, tuple(inbound), tuple(outbound)
+
+
+async def generate_report(start_date: date, end_date: date) -> PrecursorReport:
+    """读飞书入库表/出库表与月度平衡表，生成指定时间段的三表与现存量。"""
+    report, _, _ = await generate_report_with_records(start_date, end_date)
+    return report
 
 
 def _checked_quantity(text: str) -> str:

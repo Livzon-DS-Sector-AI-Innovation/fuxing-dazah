@@ -723,6 +723,59 @@ export async function setSopRecordQuestions(
   return result
 }
 
+/** 登记表一键写台账（12-17 用户）：把登记记录下全部条目的台账行一次写完（查重跳过） */
+export async function writeSopRecordLedgers(
+  recordId: string,
+  trainingDate: string,
+): Promise<WriteResult<{ written: number; skipped: number; entries: number }>> {
+  const result = await writeOp('写入培训台账失败', () =>
+    fetchHrApi<{
+      code: number
+      message: string
+      data: { written: number; skipped: number; entries: number }
+    }>(`/hr/sop-training-records/${encodeURIComponent(recordId)}/write-ledgers`, {
+      method: 'POST',
+      body: JSON.stringify({ training_date: trainingDate }),
+      errorMessage: '写入培训台账失败',
+    }),
+  )
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return result
+}
+
+/** 条目考核题目（12-17 选题赋分）：null=恢复按登记记录编号自动带出；列表=存这套（空=明确清空） */
+export async function setSopEntryQuestions(
+  entryId: string,
+  questions: AssessmentQuestion[] | null,
+): Promise<WriteResult<SopTrainingEntry>> {
+  const result = await writeOp('保存考核题目失败', () =>
+    fetchHrApi<{ code: number; message: string; data: SopTrainingEntry }>(
+      `/hr/sop-training-entries/${encodeURIComponent(entryId)}/questions`,
+      { method: 'PUT', body: JSON.stringify({ questions }), errorMessage: '保存考核题目失败' },
+    ),
+  )
+  if (result.ok) revalidatePath('/hr/training/sop-secondary')
+  return result
+}
+
+/** 登记表考核题目（12-17 生成材料选题赋分）：null=恢复按文件编号自动带出，列表=存这套 */
+export async function setSopRecordQuestions(
+  recordId: string,
+  questions: AssessmentQuestion[] | null,
+): Promise<WriteResult<SopTrainingRecord>> {
+  const result = await writeOp('保存考核题目失败', () =>
+    fetchHrApi<{ code: number; message: string; data: SopTrainingRecord }>(
+      `/hr/sop-training-records/${encodeURIComponent(recordId)}/questions`,
+      { method: 'PUT', body: JSON.stringify({ questions }), errorMessage: '保存考核题目失败' },
+    ),
+  )
+  if (result.ok) {
+    revalidatePath('/hr/training/sop-master')
+    revalidatePath('/hr/training/sop-secondary')
+  }
+  return result
+}
+
 /** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */
 export async function deleteSopTrainingEntry(id: string): Promise<WriteResult<{ message: string }>> {
   const result = await writeOp('删除失败', () =>

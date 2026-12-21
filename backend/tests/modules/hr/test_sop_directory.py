@@ -1855,6 +1855,7 @@ async def test_position_can_mount_sections_from_other_departments(
     assert _position_numbers(detail) == [_sop(1), _sop(2)]
 
 
+
 async def test_position_scoped_admin_and_readonly_permissions(
     client: AsyncClient, test_user: User
 ) -> None:

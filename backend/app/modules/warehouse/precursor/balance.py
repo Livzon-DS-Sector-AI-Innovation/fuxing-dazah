@@ -114,11 +114,21 @@ class Signoff:
     open_ids: tuple[str, ...] = ()
     # 签字列（手写签名图片）里已经有签名：提醒签字时不用再提醒
     has_signature: bool = False
+    # 与 names 一一对应的行 record_id（这个人在飞书平衡表上要签的那一行）：提醒卡片
+    # 据此拼直达链接，不进 API 契约与导出件。不参与相等比较——是不是同一处签名只看人
+    # 和是否已签，与记在哪一行无关
+    record_ids: tuple[str, ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         open_ids = tuple(self.open_ids[: len(self.names)])
         object.__setattr__(
             self, "open_ids", (*open_ids, *[""] * (len(self.names) - len(open_ids)))
+        )
+        record_ids = tuple(self.record_ids[: len(self.names)])
+        object.__setattr__(
+            self,
+            "record_ids",
+            (*record_ids, *[""] * (len(self.names) - len(record_ids))),
         )
 
     @property

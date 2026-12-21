@@ -38,7 +38,11 @@ from app.modules.warehouse.agent import (  # noqa: F401 — pipeline 导入即�
     pipeline,
 )
 from app.modules.warehouse.agent import repository as agent_repository
-from app.modules.warehouse.agent.cards import build_card, render_reply_card
+from app.modules.warehouse.agent.cards import (
+    build_card,
+    render_reply_card,
+    render_text_card,
+)
 from app.modules.warehouse.agent.pipeline import (
     FINISHED_RECEIPT_SCENE,
     align_finished_receipt,
@@ -448,6 +452,13 @@ def _scene_hint(text: str) -> str | None:
     系统提示词约束不足——按关键词把场景提示作为近因消息注入，遵循度高。
     """
     t = text.lower().replace(" ", "").replace("　", "")
+    # 通知签字人排在报表前面判：「提醒易制毒平衡表的签字人签字」里也带着「易制毒」「平衡表」
+    if "签字" in t and ("通知" in t or "提醒" in t) and ("平衡表" in t or "易制毒" in t):
+        return (
+            "【场景提示】用户要通知 / 提醒易制毒平衡表的签字人去签字：调用 "
+            "remind_precursor_signers，month 传 YYYY-MM（没说月份就按刚才发的那份表）；"
+            "这是提醒签字，不要再发平衡表文件。"
+        )
     if "易制毒" in t and (
         "平衡表" in t or "报表" in t or "月报" in t or "三表" in t
     ):
@@ -1086,6 +1097,64 @@ def _is_hardware_inbound_intent(text: str) -> bool:
     return "五金" in t and any(kw in t for kw in ("入库", "模板", "登记"))
 
 
+async def _answer_sign_reminder_offer(
+    *,
+    chat_id: str,
+    chat_type: str,
+    open_id: str,
+    text: str,
+    started: float,
+    session: WarehouseAgentSession,
+) -> bool:
+    """刚发完易制毒平衡表、机器人问过「要不要通知签字人」之后的回答（需要 / 不需要）。
+
+    发表时工具记下过这次追问（tools/precursor），这里取走并直接执行：不经过模型——
+    答「需要」就通知签字人，答「不需要」就收尾。别的回答交给模型正常处理。追问只对
+    这个人紧接着的下一条消息有效（取走即作废），之后别处冒出来的「需要」不会被误当
+    成回答。返回 True 表示这条消息已经处理完。
+    """
+    from app.modules.warehouse.agent.tools import precursor as precursor_tools
+
+    month = precursor_tools.take_sign_reminder_offer(chat_id, open_id)
+    if month is None:
+        return False
+    answer = precursor_tools.parse_sign_reminder_answer(text)
+    if answer is None:
+        return False
+    status = "ok"
+    if not answer:
+        reply = "好的，这次不通知签字人签字。"
+    else:
+        result = await precursor_tools.remind_precursor_signers(
+            month,
+            _ctx={"chat_id": chat_id, "open_id": open_id, "session_id": str(session.id)},
+        )
+        reply = str(result.get("note") or result.get("error") or "")
+        status = "error" if "error" in result else "ok"
+    await _send_card_to(
+        chat_id=chat_id, chat_type=chat_type, open_id=open_id, card=render_text_card(reply)
+    )
+    # 这一轮也进会话历史：模型之后知道提醒发过没有（附带动作，失败不影响已发出的回复）
+    try:
+        async with _db_session() as db:
+            history = dict(session.history or {})
+            messages = list(history.get("messages") or [])
+            messages.append({"role": "user", "content": text})
+            messages.append({"role": "assistant", "content": reply})
+            history["messages"] = messages[-int(runtime_store.get_value("history_max_messages")) :]
+            await agent_repository.update_session_history(db, session.id, history)
+    except Exception:  # noqa: BLE001
+        logger.exception("签字提醒回答写入会话历史失败: chat_id=%s", chat_id)
+    await _record_gateway_audit(
+        started=started,
+        tool_name="precursor_sign_reminder_answer",
+        args_summary={"chat_type": chat_type, "month": month, "answer": bool(answer)},
+        result_status=status,
+        session_id=session.id,
+    )
+    return True
+
+
 async def _handle_text_message(
     *, chat_id: str, chat_type: str, open_id: str, text: str, started: float
 ) -> None:
@@ -1118,6 +1187,12 @@ async def _handle_text_message(
         runner_session = located
         if runner_session is None:  # 理论不可达（get_or_create_session 必返回或抛异常）
             raise RuntimeError("仓库网关会话定位失败")
+        # 刚发完平衡表、问过「要不要通知签字人」：这一句「需要 / 不需要」直接执行，不进模型
+        if await _answer_sign_reminder_offer(
+            chat_id=chat_id, chat_type=chat_type, open_id=open_id, text=text,
+            started=started, session=located,
+        ):
+            return
         # 收到确认由 OK 表情承担（add_reaction）；不再发「正在处理」占位卡片
         # （用户反馈：与表情功能重复，2026-09-08）
         try:
