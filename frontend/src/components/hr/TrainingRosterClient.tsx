@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, App, Button, DatePicker, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip,
+  Alert, App, Button, DatePicker, Drawer, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip,
 } from 'antd'
-import { DownloadOutlined, EditOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
+import { DatabaseOutlined, DownloadOutlined, EditOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs, { Dayjs } from 'dayjs'
 import {
@@ -30,6 +30,7 @@ import RosterTagCell from './training-roster/RosterTagCell'
 import ClassificationManagerDrawer from './training-roster/ClassificationManagerDrawer'
 import RosterFollowSettingsDrawer from './training-roster/RosterFollowSettingsDrawer'
 import { applyRosterColumnFilters, RosterFilterChips } from './training-roster/rosterColumnFilters'
+import { VarietyPanel } from './varieties'
 
 /** 固定选项（口径与员工档案表单一致） */
 const FIXED_OPTIONS: Record<string, { value: string; label: string }[]> = {
@@ -188,6 +189,8 @@ export default function TrainingRosterClient() {
   const seqRef = useRef(0)
   const { hasPermission } = usePermission()
   const canManage = hasPermission('hr:training:manage')
+  // 品种字典：培训管理或独立的品种字典权限都能维护
+  const canManageVarieties = hasPermission('hr:training:manage', 'hr:training:variety:manage')
   // 跟随设置是影响全员的规则，走系统配置权限；订阅 store 的版本做条件渲染（水合安全）
   // 后端 _require_full_scope 只放行全量范围：受限管理员点开会立即 403，按钮按范围隐藏
   const hrDataScope = usePermissionStore((s) => s.dataScopes['hr'])
@@ -199,6 +202,10 @@ export default function TrainingRosterClient() {
   // 都只能在名单维护；实际部门恒跟随（见 LOCKED_FOLLOW_FIELDS），也不在这份清单里
   const [followableFields, setFollowableFields] = useState<string[]>([])
   const [followOpen, setFollowOpen] = useState(false)
+  // 品种字典抽屉（收纳品种管理，见 VarietyPanel）
+  const [varietyOpen, setVarietyOpen] = useState(false)
+  // 品种字典改动后 bump 一版：编辑弹窗的品种下拉随版本重取
+  const [varietiesVersion, setVarietiesVersion] = useState(0)
 
   // ── 人员分类（培训专用，挂在名单上；按创建人隔离） ──
   // 标签本身随名单行下发（row.tags），这里只维护分类清单：它决定胶囊配色与可勾选项
@@ -351,7 +358,7 @@ export default function TrainingRosterClient() {
         .catch(() => showDepartments([]))
     }
     return () => { cancelled = true }
-  }, [canManage])
+  }, [canManage, varietiesVersion])
 
   /** 某人的某字段是否跟随员工档案：按人例外优先于全局字段规则，
    *  但都只作用于可跟随字段——「全部跟随」不代表档案里没有的字段也变只读 */
@@ -619,8 +626,9 @@ export default function TrainingRosterClient() {
   const tabItems = [
     { key: 'all', label: '全部' },
     ...visibleDepartments.map(name => ({ key: name, label: name })),
-    // 部门表里已有「未分类」时不再追加同名兜底页签（此前会出现两个「未分类」，查询结果相同）
-    ...(scopedDepartments || visibleDepartments.includes('未分类')
+    // 「未分类」兜底页签（2026-12-21 起受限管理员也有）：体现部门未分类、实际部门在授权
+    // 范围内的人在这里管理（改体现部门/品种）；部门表里已有「未分类」时不重复追加
+    ...(visibleDepartments.includes('未分类')
       ? []
       : [{ key: 'uncategorized', label: '未分类' }]),
   ]
@@ -646,6 +654,9 @@ export default function TrainingRosterClient() {
             />
             {canManage && (
               <Button icon={<TagsOutlined />} onClick={() => setClassDrawerOpen(true)}>分类管理</Button>
+            )}
+            {canManageVarieties && (
+              <Button icon={<DatabaseOutlined />} onClick={() => setVarietyOpen(true)}>品种管理</Button>
             )}
             {canConfigure && (
               <Button icon={<SettingOutlined />} onClick={() => setFollowOpen(true)}>跟随设置</Button>
@@ -804,6 +815,16 @@ export default function TrainingRosterClient() {
         onClose={() => setClassDrawerOpen(false)}
         onChanged={handleClassificationChanged}
       />
+
+      <Drawer
+        title="品种管理"
+        width={560}
+        open={varietyOpen}
+        onClose={() => setVarietyOpen(false)}
+        destroyOnHidden
+      >
+        <VarietyPanel onChanged={() => setVarietiesVersion(v => v + 1)} />
+      </Drawer>
 
       {followOpen && (
         <RosterFollowSettingsDrawer

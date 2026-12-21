@@ -142,7 +142,8 @@ class TestMapping:
         assert "school" not in patch_data
 
     def test_sensitive_columns_map_for_local_but_not_copy(self) -> None:
-        """源表敏感列照常进本地全量表，但脱敏表白名单不含它们。"""
+        """源表列照常进本地全量表；脱敏白名单含学校/专业（96f48ec2 起名单可编辑），
+        身份证等敏感列仍不复制。"""
         data = convert_source_fields(
             {"工号": "E001", "专业": "药学", "毕业学校": "某大学", "身份证号": "4401..."},
             reset_missing=False,
@@ -150,8 +151,8 @@ class TestMapping:
         assert data["major"] == "药学"
         assert data["school"] == "某大学"
         assert data["id_card"] == "4401..."
-        assert "major" not in sync_config.TRAINING_ROSTER_FIELDS.values()
-        assert "school" not in sync_config.TRAINING_ROSTER_FIELDS.values()
+        assert "major" in sync_config.TRAINING_ROSTER_FIELDS.values()
+        assert "school" in sync_config.TRAINING_ROSTER_FIELDS.values()
         assert "id_card" not in sync_config.TRAINING_ROSTER_FIELDS.values()
 
 
@@ -228,9 +229,11 @@ class TestTrainingRoster:
         assert row["employee_number"] == number
         assert row["name"] == "王五"
         assert row["education"] == "本科"
-        # 敏感字段绝不出接口（整个 key 不存在，而非置空）
-        for key in ("school", "major", "id_card", "phone",
-                    "birth_year", "marital_status",
+        # 学校/专业已随 96f48ec2 进名单白名单（可编辑）；其余敏感字段绝不出接口
+        # （整个 key 不存在，而非置空）
+        assert row["school"] == "某大学"
+        assert row["major"] == "药学"
+        for key in ("id_card", "phone", "birth_year", "marital_status",
                     "emergency_contact_name", "native_place"):
             assert key not in row
 

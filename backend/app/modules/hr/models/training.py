@@ -89,6 +89,33 @@ class TrainingRosterProfile(BaseModel):
     gmp_training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="GMP基础培训时间")
 
 
+class TrainingVariety(BaseModel):
+    """培训品种字典：名单「品种 / 兼任品种」下拉与授权「品种限定」的可选项来源。
+
+    品种只在名单维护（员工档案没有这一列、同步不覆盖），字典是这些选项的维护入口。
+    停用只从下拉里消失，名单上的存量值原样保留；删除仅限无人使用的品种（名单或授权
+    还在引用时报错，引导先改名或停用）。改名连带更新名单品种/兼任品种与授权品种限定。
+    """
+
+    __tablename__ = "training_varieties"
+    __table_args__ = (
+        # 软删后可重加同名（部分唯一索引只约束未删除行），与 user_department_access 同款写法
+        Index(
+            "uq_training_varieties_name_active",
+            "name",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+        ),
+        {"schema": "hr"},
+    )
+
+    name: Mapped[str] = mapped_column(String(64), nullable=False, comment="品种名")
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true",
+        comment="启用中（false=停用，不出现在编辑下拉与授权选项）",
+    )
+
+
 class TrainingLedger(BaseModel):
     __tablename__ = "training_ledgers"
     __table_args__ = (

@@ -132,16 +132,18 @@ def normalize_grant_varieties(values: list[str] | None) -> list[str] | None:
     """把接口传入的品种限定收敛成入库形态：去空白、去重保序，空归一成 None（不限定）。
 
     不校验取值是否在名单现有品种里——品种选项从名单数据长出来，与名单品种编辑同一口径
-    （见 employee_sync/roster_varieties）。「——」表示没填品种、不是品种，选了也匹配不到
-    任何人，作为限定值没有意义，丢弃。与 NO_VARIETY_MARK（variety_scope）同一写法，这里
-    不 import 是为了保持本模块零模型依赖（deps 在模块加载期引入本文件）。
+    （见 employee_sync/roster_varieties）。「——」= 没填品种的行（2026-12-21 用户口径）：
+    允许作为限定值，仅在培训人员名单页的管理口径生效（见 variety_scope 的
+    dash_matches_none），SOP/厂级/花名册等场景的品种取人规则不变。与 NO_VARIETY_MARK
+    （variety_scope）同一写法，这里不 import 是为了保持本模块零模型依赖（deps 在模块
+    加载期引入本文件）。
     """
     if not values:
         return None
     normalized: list[str] = []
     for value in values:
         item = value.strip()
-        if not item or item == "——" or item in normalized:
+        if not item or item in normalized:
             continue
         normalized.append(item)
     return normalized or None

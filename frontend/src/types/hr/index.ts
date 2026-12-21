@@ -1290,6 +1290,14 @@ export interface TrainingNotificationData {
   issuer_department?: string
 }
 
+/** 培训品种字典条目：名单「品种/兼任品种」与授权「品种限定」的选项来源 */
+export interface TrainingVarietyItem {
+  id: string
+  name: string
+  /** false = 停用：不出现在编辑下拉与授权选项，名单存量值不受影响 */
+  is_active: boolean
+}
+
 export interface TrainingLedgerPageRecord {
   id: string
   employee_number: string

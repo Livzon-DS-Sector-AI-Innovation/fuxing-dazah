@@ -209,11 +209,23 @@ async def get_training_roster(
     service = EmployeeSyncService(session)
     scoped = None if hr_scope.is_unrestricted else set(hr_scope.scoped_departments)
     follow_cfg = await load_roster_follow_config(session)
+    # 名单页专用可见集：授权品种限定选了「——」时把没填品种的行也算进来（仅名单页管理口径，
+    # 管理员在页面上改这类人的品种/体现部门；其他场景仍走 hr_scope.visible_employee_numbers 严格口径）
+    visible = hr_scope.visible_employee_numbers
+    if visible is not None:
+        from app.modules.hr.deps import resolve_roster_visible_numbers
+
+        extended = await resolve_roster_visible_numbers(
+            session, frozenset(scoped or set()),
+            hr_scope.scoped_varieties, hr_scope.named_employee_numbers,
+        )
+        if extended is not None:
+            visible = extended
     rows, total = await service.training_roster(
         department=department, keyword=keyword,
         page=max(page, 1), page_size=min(max(page_size, 1), _ROSTER_PAGE_SIZE_CAP),
         scoped_departments=scoped,
-        visible_employee_numbers=hr_scope.visible_employee_numbers,
+        visible_employee_numbers=visible,
         named_employee_numbers=hr_scope.named_employee_numbers,
         named_by_department=hr_scope.named_by_department,
         follow_cfg=follow_cfg,

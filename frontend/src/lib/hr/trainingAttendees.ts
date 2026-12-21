@@ -53,3 +53,36 @@ export function countLeave(
   }
   return counts
 }
+
+/** 数请假人数用的名单行形态：工号/姓名用于跨部门去重，品种两列用于范围筛选 */
+export interface RosterRow {
+  employee_number?: string | null
+  name?: string | null
+  status?: string | null
+  work_status?: string | null
+  variety?: string | null
+  concurrent_variety?: string | null
+}
+
+/**
+ * 按「拉取的人员」归口数请假人数（2026-12-18 用户口径）：
+ * - varietyFilter 非空时只统计命中品种关键词的人——培训范围被品种筛选收窄后，请假人数跟着收窄；
+ * - 同一人（工号，空工号退化姓名）跨部门只算一次，与受训名单的去重口径一致。
+ */
+export function countLeaveScoped(
+  rows: ReadonlyArray<RosterRow> | null | undefined,
+  varietyFilter: ReadonlyArray<string>,
+): LeaveCounts {
+  const seen = new Set<string>()
+  const picked: RosterRow[] = []
+  for (const row of rows ?? []) {
+    if (varietyFilter.length > 0 && !varietyFilter.some((v) =>
+      (row.variety || '').includes(v) || (row.concurrent_variety || '').includes(v)
+    )) continue
+    const key = row.employee_number || `#${row.name || ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    picked.push(row)
+  }
+  return countLeave(picked)
+}

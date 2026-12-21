@@ -5,6 +5,10 @@
 「缺席原因」栏。2026-12-16 用户补充：「员工花名册」不走这里——只剔除离职的人，非在岗的
 照常在册、「备注」列写员工状态（见 training_downloads.download_roster）。
 
+2026-12-18 用户口径（品种/分类收窄后的归口）：培训范围被品种/分类/点选收窄时，请假人数按
+「拉取的人员」统计（query_scoped_leave_counts），厂级二级与 SOP 二级的材料、台账都按快照
+工号再过滤当前请假状态（on_duty_trainees）——保存后转病产假的人既不进名单、也算缺席。
+
 - 能出席 = 名单上的非离职 / 非待审批人员里，员工状态为在岗的；
 - 病假 / 产假 / 事假人数 = 同样范围内员工状态对应的人数（离职的人不算请假）；
 - 评估表「事假」栏 = 名单上标了事假的人 + 应到而未到的人（应到人数里本来就不含请假的人）。
@@ -23,7 +27,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
@@ -173,3 +177,46 @@ async def query_leave_counts(
         logger.warning("统计请假人数失败，文档上按 0 写", exc_info=True)
         return LeaveCounts()
     return leave_counts_by_status({work_status: count for work_status, count in rows})
+
+
+async def query_scoped_leave_counts(
+    session: AsyncSession, department: str | None = None, *,
+    scoped_numbers: list[str] | None = None,
+    hr_scope: HrAccessContext | None = None,
+) -> LeaveCounts:
+    """按「拉取的人员」归口统计请假人数（2026-12-18 用户口径）。
+
+    培训范围被品种/分类/点选收窄时（scoped_numbers 给拉取工号快照），请假人数按快照里的人
+    统计：保存时在岗、之后转病假/产假/事假的人算缺席；保存时就请着假的人本就不在快照里，
+    不算这场培训的缺席。scoped_numbers 为 None（部门全量口径）时维持按部门统计。
+    """
+    if scoped_numbers is not None:
+        return await query_leave_counts(
+            session, employee_numbers=scoped_numbers, hr_scope=hr_scope,
+        )
+    return await query_leave_counts(session, department, hr_scope=hr_scope)
+
+
+async def on_duty_trainees(
+    session: AsyncSession, trainees: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """剔除非在岗（病假/产假/事假）的人：生成材料与写台账共用这一份名单，两边永远是同一批人。
+
+    按工号对培训名单的「员工状态」判（名单上查不到的照留，没工号的人无从判断）。
+    没工号的人写不了台账，调用方自行跳过。SOP 二级与厂级二级共用（原 sop_training._on_duty_trainees）。
+    """
+    numbers = [str(p.get("employee_number") or "").strip() for p in trainees if isinstance(p, dict)]
+    numbers = [n for n in numbers if n]
+    if not numbers:
+        return trainees
+    excluded = {
+        r[0] for r in (await session.execute(text(
+            "SELECT employee_number FROM hr.training_roster_profiles "
+            "WHERE employee_number = ANY(:nos) AND is_deleted = false "
+            f"AND NOT ({attendee_sql()})"
+        ), {"nos": numbers})).fetchall()
+    }
+    return [
+        p for p in trainees
+        if str(p.get("employee_number") or "").strip() not in excluded
+    ]

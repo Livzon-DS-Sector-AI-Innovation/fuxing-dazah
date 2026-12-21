@@ -34,7 +34,9 @@ from app.modules.hr.service.qa_auto_scores import (
 from app.modules.hr.service.training_attendees import (
     LeaveCounts,
     attendee_sql,
+    on_duty_trainees,
     query_leave_counts,
+    query_scoped_leave_counts,
 )
 from app.modules.hr.service.training_department_order import (
     training_department_order_sql,
@@ -1198,24 +1200,9 @@ async def _on_duty_trainees(
 ) -> list[dict[str, Any]]:
     """剔除非在岗（病假/产假/事假）的人：生成材料与写台账共用这一份名单，两边永远是同一批人。
 
-    按工号对培训名单的「员工状态」判（名单上查不到的照留，没工号的人无从判断）。
-    没工号的人写不了台账，调用方自行跳过。
+    实现上移到 training_attendees.on_duty_trainees（SOP 二级与厂级二级共用）。
     """
-    numbers = [str(p.get("employee_number") or "").strip() for p in trainees if isinstance(p, dict)]
-    numbers = [n for n in numbers if n]
-    if not numbers:
-        return trainees
-    excluded = {
-        r[0] for r in (await session.execute(text(
-            "SELECT employee_number FROM hr.training_roster_profiles "
-            "WHERE employee_number = ANY(:nos) AND is_deleted = false "
-            f"AND NOT ({attendee_sql()})"
-        ), {"nos": numbers})).fetchall()
-    }
-    return [
-        p for p in trainees
-        if str(p.get("employee_number") or "").strip() not in excluded
-    ]
+    return await on_duty_trainees(session, trainees)
 
 
 async def _write_entry_ledger_rows(
@@ -1862,7 +1849,20 @@ async def preview_batch_materials(
                 seen.add(key)
                 trainees.append({"name": nm, "employee_number": no})
     dept = str(rows[0].department or "").strip()
-    leave = await query_leave_counts(session, dept, hr_scope=hr_scope) if dept else LeaveCounts()
+    # 弹窗预填的病产假人数与导出同口径：收窄过的场次按拉取快照工号统计，全量按部门
+    narrowed = any(
+        (e.classification or "").strip() or (e.manual_personnel or []) for e in rows
+    )
+    if narrowed:
+        leave = await query_scoped_leave_counts(
+            session, dept, hr_scope=hr_scope,
+            scoped_numbers=[
+                str(p.get("employee_number") or "").strip()
+                for p in trainees if str(p.get("employee_number") or "").strip()
+            ],
+        )
+    else:
+        leave = await query_leave_counts(session, dept, hr_scope=hr_scope) if dept else LeaveCounts()
     record_map = await _records_by_ids(session, [e.record_id for e in rows if e.record_id])
     assessment, _ = _entries_assessment(rows, record_map)
     names = {p["name"] for p in trainees}
@@ -2029,7 +2029,12 @@ async def batch_generate_materials(
         session, [{"employee_number": no, "name": nm} for no, nm in zip(emp_nos, names)],
     )
     names = [str(p.get("name") or "") for p in on_duty]
-    leave = await query_leave_counts(session, dept, hr_scope=hr_scope)
+    # 病假/产假/事假人数按「拉取的人员」归口（2026-12-18 用户口径）：标签/点选收窄过的场次
+    # 按拉取快照的工号统计（保存后转病产假的人算缺席）；全量口径维持按部门统计
+    leave = await query_scoped_leave_counts(
+        session, dept, hr_scope=hr_scope,
+        scoped_numbers=[no for no in emp_nos if no] if groups else None,
+    )
 
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
     from app.modules.hr.service.training_template_store import (

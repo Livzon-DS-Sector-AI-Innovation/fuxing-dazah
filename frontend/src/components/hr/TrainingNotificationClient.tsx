@@ -61,10 +61,12 @@ import {
 import { generateAssessmentQuestions } from '@/lib/api/hr'
 import {
   countLeave,
+  countLeaveScoped,
   downloadBase64File,
   NO_LEAVE,
   sortTrainingDepartments,
   type LeaveCounts,
+  type RosterRow,
   isAttendee,
 } from '@/lib/hr'
 import { evaluationStatsIssue, useEvaluationStats, useUnsavedConfirm } from '@/hooks/hr'
@@ -237,6 +239,8 @@ export default function TrainingNotificationClient() {
   // 受训部门名单里请假的人数（按名单的「员工状态」：病假/产假/事假，评估表「缺席原因」栏用；
   // 这些人不进应出席名单）。厂级一级培训的名单是合成名单（不含请假的人），恒为 0
   const [leaveCounts, setLeaveCounts] = useState<LeaveCounts>(NO_LEAVE)
+  // 完整名单行（含病产假）按部门存下：品种筛选收窄后请假人数按筛选范围内的人重算
+  const fullRosterRef = useRef<Record<string, RosterRow[]>>({})
   const [addingToLedger, setAddingToLedger] = useState(false)
   const [trainerDept, setTrainerDept] = useState<string | undefined>(undefined)
   const [trainerEmployees, setTrainerEmployees] = useState<{ value: string; label: string }[]>([])
@@ -463,21 +467,22 @@ export default function TrainingNotificationClient() {
         if (!isStale()) setLevel1Loading(false)
       }
     } else {
-      const allFull: any[] = []
-      const leave: LeaveCounts = { ...NO_LEAVE }
+      const allFull: RosterRow[] = []
+      const fullRows: RosterRow[] = []
+      fullRosterRef.current = {}
       for (const dept of depts) {
         try {
           const res = await fetchAllTrainingRoster({ department: dept })
-          // 部门口径由名单接口保证（只认体现部门），这里剔除不可出席状态
+          // 部门口径由名单接口保证（只认体现部门），完整行（含病产假）另存一份，
+          // 品种筛选收窄后请假人数从这份里按同一关键词重算（2026-12-18 按拉取的人员归口）
+          fullRosterRef.current[dept] = res.data || []
+          fullRows.push(...(res.data || []))
           allFull.push(...pickTrainees(res.data))
-          const l = countLeave(res.data)
-          leave.sick += l.sick
-          leave.maternity += l.maternity
-          leave.personal += l.personal
         } catch { /* ignore */ }
       }
       if (isStale()) return
-      setLeaveCounts(leave)
+      // 跨部门去重后数请假（兼任多部门的人只算一次），此时品种筛选刚被 applyRoster 清空
+      setLeaveCounts(countLeaveScoped(fullRows, []))
       applyRoster(allFull)
     }
     if (!isStale()) await loadVarieties(depts)
@@ -616,7 +621,12 @@ export default function TrainingNotificationClient() {
               ...factoryTargetField(traineeDepts, values),
               employee_numbers: employeeNumbers.length ? employeeNumbers : undefined,
             }
-          : {}),
+          : {
+              // 非厂级：请假人数按「拉取的人员」归口（品种筛选已收窄 leaveCounts），
+              // 后端收到就不再按部门全量覆盖（2026-12-18）
+              sick_count: leaveCounts.sick,
+              maternity_count: leaveCounts.maternity,
+            }),
         // 落款默认同培训部门（厂级培训即「厂级」），可在「落款部门」另选
         issuer_department: values.issuer_department || docDepartment(traineeDepts, values.department),
       }
@@ -661,7 +671,12 @@ export default function TrainingNotificationClient() {
         employee_names: (values.employee_names || []).map(nameOfKey),
         employee_departments: values.employee_names?.length ? Object.fromEntries(values.employee_names.map((n: string) => [nameOfKey(n), nameToDeptMap[n] || ''])) : {},
         ...factoryTargetField(traineeDepts, values),
-        ...(isFactoryLevel && employeeNumbers.length ? { employee_numbers: employeeNumbers } : {}),
+        ...(isFactoryLevel && employeeNumbers.length ? { employee_numbers: employeeNumbers } : {
+          // 非厂级：请假人数按「拉取的人员」归口（品种筛选已收窄 leaveCounts），
+          // 后端收到就不再按部门全量覆盖（2026-12-18）
+          sick_count: leaveCounts.sick,
+          maternity_count: leaveCounts.maternity,
+        }),
       }
       const r = await generateTrainingSignInSheet(payload)
       downloadBase64File(r.base64, r.filename || '培训签到表.docx')
@@ -1433,6 +1448,9 @@ export default function TrainingNotificationClient() {
                   employee_names: withoutTrainer(names, form.getFieldValue('trainer')),
                   variety_filter: vals,
                 })
+                // 请假人数按「拉取的人员」归口（2026-12-18 用户口径）：品种筛选收窄后，
+                // 病假/产假/事假人数只在命中品种关键词的人里数（跨部门去重），清空筛选恢复部门口径
+                setLeaveCounts(countLeaveScoped(Object.values(fullRosterRef.current).flat(), vals))
               }}
             />
           </Form.Item>

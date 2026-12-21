@@ -3009,3 +3009,86 @@ class TestFullScoreSetting:
             f"{self._BASE}/{batch_id}/level1-full-scores", json={"names": "张三"},
         )
         assert res.status_code == 422, res.text
+
+
+class TestLevel2DocumentsLeaveScope:
+    """二级材料请假人数按「拉取的人员」归口（2026-12-18 用户口径）：标签选人按场次快照统计，
+    全量记录维持部门口径。"""
+
+    @staticmethod
+    def _eval_stat(data: bytes, label: str) -> str:
+        """评估表 docx 里某个标签右侧那格的文字（合并单元格只算一格，同 test_training_attendees 口径）。"""
+        from docx import Document
+
+        table = Document(BytesIO(data)).tables[0]
+        for row in table.rows:
+            cells = [c for i, c in enumerate(row.cells) if i == 0 or c._tc is not row.cells[i - 1]._tc]
+            texts = [c.text.strip() for c in cells]
+            for i, cell in enumerate(texts):
+                if cell.startswith(label) and i + 1 < len(texts):
+                    return texts[i + 1]
+        raise AssertionError(f"评估表里没有「{label}」这一格")
+
+    @staticmethod
+    def _doc_text(data: bytes) -> str:
+        """docx 正文与表格里的全部文字。"""
+        from docx import Document
+
+        doc = Document(BytesIO(data))
+        return "".join(p.text for p in doc.paragraphs) + "".join(
+            cell.text for table in doc.tables for row in table.rows for cell in row.cells
+        )
+
+    async def test_narrowed_record_counts_leave_within_snapshot(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """标签选人：请假人数只数拉取快照里的人（保存后转病假算缺席），同部门快照外的病假不算；
+        没选标签的全量记录维持按部门统计（部门里两个病假都算）。
+        名单同样按当前员工状态剔除（2026-12-18）：保存后转病假的人不进签到表、不占应到。"""
+        from app.modules.hr.service.factory_training_materials import (
+            build_level2_documents,
+        )
+
+        d_train = _unique_dept("二转")
+        batch = FactoryTrainingBatch(
+            year=2026, subject=f"二级请假{_rand()}", initiator_department="QA",
+        )
+        db_session.add(batch)
+        await db_session.flush()
+        attendee = await _add_profile(db_session, name=f"快照在岗{_rand()}", department=d_train)
+        gone_sick = await _add_profile(
+            db_session, name=f"快照病假{_rand()}", department=d_train, work_status="病假",
+        )
+        await _add_profile(db_session, name=f"快照外病假{_rand()}", department=d_train, work_status="病假")
+
+        def _record(**overrides: Any) -> FactoryTrainingDeptRecord:
+            return FactoryTrainingDeptRecord(
+                batch_id=str(batch.id), department=d_train,
+                trainers=[{"employee_number": attendee.employee_number, "name": attendee.name}],
+                training_date=date(2026, 12, 18),
+                trainees=[
+                    {"employee_number": attendee.employee_number, "name": attendee.name},
+                    {"employee_number": gone_sick.employee_number, "name": gone_sick.name},
+                ],
+                **overrides,
+            )
+
+        narrowed = _record(classification_tags=["班组长"], session_name="标签场")
+        db_session.add(narrowed)
+        await db_session.flush()
+        docs = await build_level2_documents(db_session, batch, narrowed, None, None)
+        by_name = dict(docs)
+        evaluation = by_name["培训效果评估表.docx"]
+        assert self._eval_stat(evaluation, "病假") == "1"
+        # 应到人数 = 快照里仍在岗的人（保存后转病假的已从名单剔除）
+        assert self._eval_stat(evaluation, "应到人数") == "1"
+        sign_in = self._doc_text(by_name["培训签到表.docx"])
+        assert attendee.name in sign_in
+        assert gone_sick.name not in sign_in
+
+        full = _record(session_name="全量场")
+        db_session.add(full)
+        await db_session.flush()
+        docs = await build_level2_documents(db_session, batch, full, None, None)
+        evaluation = next(b for name, b in docs if name == "培训效果评估表.docx")
+        assert self._eval_stat(evaluation, "病假") == "2"

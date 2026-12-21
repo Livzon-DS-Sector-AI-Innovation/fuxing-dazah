@@ -55,6 +55,7 @@ from app.modules.hr.api.training_downloads import router as training_downloads_r
 from app.modules.hr.api.training_ledgers import router as training_ledgers_router
 from app.modules.hr.api.training_resources import router as training_resources_router
 from app.modules.hr.api.training_templates import router as training_template_router
+from app.modules.hr.api.training_varieties import router as training_varieties_router
 from app.modules.hr.api.transfers import router as transfers_router
 from app.modules.hr.api.turnover_analysis import router as analysis_router
 from app.modules.hr.api.user_department_access import router as uda_router
@@ -106,6 +107,7 @@ router.include_router(regularization_router)
 router.include_router(analysis_router)
 router.include_router(sop_training_router)
 router.include_router(training_template_router)
+router.include_router(training_varieties_router)
 router.include_router(factory_training_router)
 router.include_router(title_review_router)
 router.include_router(employee_sync_router)

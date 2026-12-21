@@ -1,0 +1,246 @@
+"""培训品种字典：名单「品种 / 兼任品种」下拉与授权「品种限定」的选项维护入口。
+
+品种只在名单维护（员工档案没有这一列、同步不覆盖），名单编辑弹窗的下拉此前只能选
+「名单上出现过的值」——新品种进不来。字典补上这个入口（2026-12-18 用户需求）：
+
+- 选项池 = 启用中的字典名 ∪ 名单上「字典里根本没有」的值（回填迁移 206162149e06 已把
+  存量品种自动收纳进字典，兜底段只剩「——」保留写法与直接改库的异类值）：
+  停用/删除的品种从选项里消失，名单上已填的值原样保留展示。
+- 改名连带更新名单品种/兼任品种（顿号拆项精确替换）与授权品种限定（JSON 列表）；
+- 删除仅限无人使用的品种：名单或授权还在引用时报错，引导先改名或停用；
+- 「——」是名单「没有品种」的既成写法，字典不允许把它当品种名建。
+
+名单筛选/签到表筛选等「描述数据里有什么」的下拉继续用 roster_variety_options
+（数据里没有的品种筛不出人，选项跟着数据走），不并入字典。
+"""
+
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import AppException
+from app.modules.hr.employee_sync.roster_varieties import (
+    roster_variety_options,
+    split_varieties,
+)
+from app.modules.hr.employee_sync.variety_scope import NO_VARIETY_MARK
+from app.modules.hr.models import (
+    HrUserDepartmentAccess,
+    TrainingRosterProfile,
+    TrainingVariety,
+)
+
+
+async def _get(session: AsyncSession, variety_id: UUID) -> TrainingVariety:
+    row = (await session.execute(
+        select(TrainingVariety).where(
+            TrainingVariety.id == variety_id,
+            TrainingVariety.is_deleted.is_(False),
+        )
+    )).scalar_one_or_none()
+    if row is None:
+        raise AppException(status_code=404, message="品种不存在或已删除")
+    return row
+
+
+async def _find_active_by_name(session: AsyncSession, name: str) -> TrainingVariety | None:
+    return (await session.execute(
+        select(TrainingVariety).where(
+            TrainingVariety.name == name,
+            TrainingVariety.is_deleted.is_(False),
+        )
+    )).scalar_one_or_none()
+
+
+async def list_varieties(session: AsyncSession) -> list[TrainingVariety]:
+    """字典全量（含停用），按名称排。"""
+    return list((await session.execute(
+        select(TrainingVariety)
+        .where(TrainingVariety.is_deleted.is_(False))
+        .order_by(TrainingVariety.name)
+    )).scalars().all())
+
+
+def variety_dict(variety: TrainingVariety) -> dict[str, object]:
+    return {
+        "id": str(variety.id),
+        "name": variety.name,
+        "is_active": variety.is_active,
+    }
+
+
+async def create_variety(
+    session: AsyncSession, name: str, updated_by: UUID | None = None,
+) -> TrainingVariety:
+    """新增品种；重名（未删除行）或撞「——」占位报 422。"""
+    clean = name.strip()
+    if not clean:
+        raise AppException(status_code=422, message="品种名不能为空")
+    if len(clean) > 64:
+        raise AppException(status_code=422, message="品种名过长（最多 64 字）")
+    if clean == NO_VARIETY_MARK:
+        raise AppException(
+            status_code=422,
+            message=f"「{NO_VARIETY_MARK}」是「没有品种」的保留写法，不能作为品种名",
+        )
+    if await _find_active_by_name(session, clean):
+        raise AppException(status_code=422, message=f"品种「{clean}」已存在")
+    row = TrainingVariety(name=clean, is_active=True, updated_by=updated_by)
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def _usage_stats(session: AsyncSession, name: str) -> dict[str, int]:
+    """某品种名在名单与授权里的使用情况（改名删除的口径提示用）。"""
+    roster = (await session.execute(
+        select(TrainingRosterProfile.variety, TrainingRosterProfile.concurrent_variety)
+        .where(TrainingRosterProfile.is_deleted.is_(False))
+    )).all()
+    roster_count = sum(
+        1 for variety, concurrent in roster
+        if name in split_varieties(variety, concurrent)
+    )
+    grants = (await session.execute(
+        select(HrUserDepartmentAccess.varieties)
+        .where(HrUserDepartmentAccess.is_deleted.is_(False))
+    )).all()
+    grant_count = sum(
+        1 for (varieties,) in grants
+        if name in (varieties or [])
+    )
+    return {"roster": roster_count, "grants": grant_count}
+
+
+async def rename_variety(
+    session: AsyncSession, variety_id: UUID, new_name: str,
+    updated_by: UUID | None = None,
+) -> tuple[TrainingVariety, dict[str, int]]:
+    """改名并连带更新名单品种/兼任品种与授权品种限定；重名报 422。返回 (行, 受影响行数)。"""
+    clean = new_name.strip()
+    if not clean:
+        raise AppException(status_code=422, message="品种名不能为空")
+    if len(clean) > 64:
+        raise AppException(status_code=422, message="品种名过长（最多 64 字）")
+    if clean == NO_VARIETY_MARK:
+        raise AppException(
+            status_code=422,
+            message=f"「{NO_VARIETY_MARK}」是「没有品种」的保留写法，不能作为品种名",
+        )
+    row = await _get(session, variety_id)
+    if clean == row.name:
+        return row, {"roster": 0, "grants": 0}
+    clash = await _find_active_by_name(session, clean)
+    if clash is not None and clash.id != row.id:
+        raise AppException(status_code=422, message=f"品种「{clean}」已存在")
+
+    # ── 名单：品种列精确匹配，兼任品种按顿号拆项精确替换 ──
+    roster_rows = (await session.execute(
+        select(TrainingRosterProfile)
+        .where(TrainingRosterProfile.is_deleted.is_(False))
+    )).scalars().all()
+    roster_changed = 0
+    for profile in roster_rows:
+        if profile.variety == row.name:
+            profile.variety = clean
+            profile.updated_by = updated_by
+            roster_changed += 1
+        if profile.concurrent_variety:
+            items = split_varieties(profile.concurrent_variety)
+            if row.name in items:
+                profile.concurrent_variety = "、".join(
+                    clean if item == row.name else item for item in items
+                )
+                profile.updated_by = updated_by
+                roster_changed += 1
+
+    # ── 授权品种限定：JSON 列表逐项替换 ──
+    grants = (await session.execute(
+        select(HrUserDepartmentAccess)
+        .where(HrUserDepartmentAccess.is_deleted.is_(False))
+    )).scalars().all()
+    grants_changed = 0
+    for grant in grants:
+        if row.name in (grant.varieties or []):
+            grant.varieties = [
+                clean if item == row.name else item
+                for item in (grant.varieties or [])
+            ]
+            grant.updated_by = updated_by
+            grants_changed += 1
+
+    row.name = clean
+    row.updated_by = updated_by
+    await session.flush()
+    return row, {"roster": roster_changed, "grants": grants_changed}
+
+
+async def set_variety_active(
+    session: AsyncSession, variety_id: UUID, is_active: bool,
+    updated_by: UUID | None = None,
+) -> TrainingVariety:
+    """启用/停用；停用只影响下拉选项，不动名单存量值。"""
+    row = await _get(session, variety_id)
+    if row.is_active != is_active:
+        row.is_active = is_active
+        row.updated_by = updated_by
+        await session.flush()
+    return row
+
+
+async def delete_variety(
+    session: AsyncSession, variety_id: UUID,
+    updated_by: UUID | None = None,
+) -> None:
+    """删除（软删）；名单或授权还在引用时报 422，引导先改名或停用。"""
+    row = await _get(session, variety_id)
+    usage = await _usage_stats(session, row.name)
+    if usage["roster"] or usage["grants"]:
+        raise AppException(
+            status_code=422,
+            message=(
+                f"品种「{row.name}」还在使用（名单 {usage['roster']} 人、"
+                f"授权品种限定 {usage['grants']} 条），不能删除；"
+                "请先改名或停用（停用后不再出现在下拉里）"
+            ),
+        )
+    row.is_deleted = True
+    row.updated_by = updated_by
+    await session.flush()
+
+
+async def variety_option_pool(session: AsyncSession) -> list[str]:
+    """编辑/授权下拉的选项池 = 启用中的字典名 ∪ 名单上字典里没有的存量值，按名称排。
+
+    存量品种已由回填迁移（206162149e06）自动收纳进字典，兜底段只覆盖「字典里根本没有的值」
+    （如「——」保留写法、直接改库的异类值）——字典里停用的品种不会再从兜底路径复活，
+    停用 = 真从下拉消失（名单上已填的人原样保留展示）。
+    """
+    dict_names = set((await session.execute(
+        select(TrainingVariety.name)
+        .where(TrainingVariety.is_deleted.is_(False))
+    )).scalars().all())
+    active_names = set((await session.execute(
+        select(TrainingVariety.name)
+        .where(
+            TrainingVariety.is_deleted.is_(False),
+            TrainingVariety.is_active.is_(True),
+        )
+    )).scalars().all())
+    fallback = {
+        name for name in await roster_variety_options(session)
+        if name and name not in dict_names
+    }
+    return sorted(active_names | fallback)
+
+
+async def variety_scope_options(session: AsyncSession) -> list[str]:
+    """授权「品种限定」下拉：启用字典 ∪ 名单存量，另加「——」（= 没填品种的行）。
+
+    「——」只在培训人员名单页的管理口径生效（见 variety_scope.dash_matches_none）：
+    选了它的管理员可以在名单页看见并修改没填品种的人；SOP/厂级/花名册等场景的
+    品种取人规则不变。
+    """
+    pool = await variety_option_pool(session)
+    return [name for name in pool if name != NO_VARIETY_MARK] + [NO_VARIETY_MARK]

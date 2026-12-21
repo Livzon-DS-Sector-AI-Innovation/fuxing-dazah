@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import replace
 from datetime import date
 from io import BytesIO
 from typing import Any
@@ -24,7 +23,6 @@ from app.modules.hr.config import HR_AI_API_KEY, HR_AI_MODEL
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import (
     Employee,
-    OnboardingRecord,
     PositionTraining,
     TransferRecord,
 )
@@ -286,7 +284,8 @@ async def export_prejob_training_plan(
     """生成并下载岗前培训计划 Word 文档。
 
     人员信息（姓名 / 体现部门 / 岗位 / 入职日期 / 学历 / 毕业时间）取自培训人员名单；
-    「证书」栏（人员分类）优先取入职台账记录，没有再取员工档案。
+    模板的「职称」栏取名单「资格」列（职称／职业资格），与个人培训登记表、员工花名册
+    同口径（2026-12-21 修复：此前误填学习形式）。
     支持 POST 传入前端填写的培训项（含计划完成日期、培训师、培训方式）。
     """
     # 兼容 UUID（旧入口，员工档案主键）与工号（培训名单选人）：统一解析成工号
@@ -309,17 +308,6 @@ async def export_prejob_training_plan(
         raise HTTPException(404, f"培训人员名单里没有工号：{employee_number}")
     ensure_training_person_in_scope(hr_scope, person)
 
-    # 「证书」栏写人员分类：入职台账记录优先，没有入职台账行时取员工档案
-    record = (await session.execute(
-        select(OnboardingRecord).where(
-            OnboardingRecord.employee_number == person.employee_number,
-            OnboardingRecord.is_deleted == False,  # noqa: E712
-        )
-    )).scalar_one_or_none()
-    if record is not None and record.classification:
-        person = replace(
-            person, archive=replace(person.archive, classification=record.classification),
-        )
     emp_no = person.employee_number
     dept = person.department
     pos = person.position
@@ -405,13 +393,17 @@ async def export_training_sign_in_sheet(
 
     超过一页时表格自动续页（表头行每页重复），全部人在同一个 docx 里。
     hr_scope 提供时，这条授权（这个部门）里指定的人员算这个部门的成员，请假人数一并统计。
+    前端已按「拉取的人员」算好请假人数时（品种筛选等收窄口径）原样使用，不再覆盖。
     """
-    leave = await query_leave_counts(
-        session, payload.department, employee_numbers=payload.employee_numbers or None,
-        hr_scope=hr_scope,
-    )
-    payload.sick_count = leave.sick
-    payload.maternity_count = leave.maternity
+    if payload.sick_count is None or payload.maternity_count is None:
+        leave = await query_leave_counts(
+            session, payload.department, employee_numbers=payload.employee_numbers or None,
+            hr_scope=hr_scope,
+        )
+        if payload.sick_count is None:
+            payload.sick_count = leave.sick
+        if payload.maternity_count is None:
+            payload.maternity_count = leave.maternity
     safe_date = str(payload.training_date).replace("-", "")
     try:
         buffer: BytesIO = await render_training_document(
@@ -442,13 +434,17 @@ async def export_training_notification(
     """根据填写的培训信息生成培训通知 Word 文档。培训台账需通过「添加到培训台账」按钮手动录入。
 
     hr_scope 提供时，这条授权（这个部门）里指定的人员算这个部门的成员，请假人数一并统计。
+    前端已按「拉取的人员」算好请假人数时（品种筛选等收窄口径）原样使用，不再覆盖。
     """
-    leave = await query_leave_counts(
-        session, payload.department, employee_numbers=payload.employee_numbers or None,
-        hr_scope=hr_scope,
-    )
-    payload.sick_count = leave.sick
-    payload.maternity_count = leave.maternity
+    if payload.sick_count is None or payload.maternity_count is None:
+        leave = await query_leave_counts(
+            session, payload.department, employee_numbers=payload.employee_numbers or None,
+            hr_scope=hr_scope,
+        )
+        if payload.sick_count is None:
+            payload.sick_count = leave.sick
+        if payload.maternity_count is None:
+            payload.maternity_count = leave.maternity
     try:
         buffer: BytesIO = await render_training_document(
             session, "training_notification",
