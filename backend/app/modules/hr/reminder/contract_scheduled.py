@@ -1,4 +1,4 @@
-"""劳动合同到期提醒：每天 09:10 扫描 N 天内到期的劳动合同（缺省 50 天），飞书卡片提醒 HR。
+"""劳动合同到期提醒：每周一、周五 09:10 扫描 N 天内到期的劳动合同（缺省 50 天），飞书卡片提醒 HR。
 
 到期日有两个来源——不是所有员工都有电子 PDF 劳动合同，所以员工档案的「合同期」也要看：
 - 电子合同档案（hr.labor_contracts）里每位在职人员最新的一份合同；
@@ -16,8 +16,10 @@
 - hr_reminder.contract_expiry.open_ids   接收人（姓名或 open_id，逗号分隔）
 - hr_reminder.contract_expiry.days_ahead 提前天数，缺省 50
 
-未配置接收人只记日志、不推送（与转正提醒一致）。调度器的上次运行时间不跨重启，晚于 09:10
-启动会立即补跑一轮：以 hr_reminder.contract_expiry.last_run_on（最近一次扫描的日期）守卫，
+未配置接收人只记日志、不推送（与转正提醒一致）。调度器按 FIXED_TIME 每天 09:10 触发，
+只有周一、周五放行发送——其他日子即使因服务重启补跑触发也直接跳过，不改 last_run_on。
+调度器的上次运行时间不跨重启，晚于 09:10 启动会立即补跑一轮：以
+hr_reminder.contract_expiry.last_run_on（最近一次扫描的日期）守卫，
 同一天至多扫描一轮——不然每重启一次 HR 就重复收到一张卡。
 """
 
@@ -46,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 REMIND_TIME_OF_DAY = "09:10"
 REMINDER_TYPE = "contract_expiry"
+# 发送提醒的星期（date.weekday()：0=周一，4=周五）；调度仍按每天 09:10 判断触发
+REMIND_WEEKDAYS = (0, 4)
 DEFAULT_DAYS_AHEAD = 50
 MAX_DAYS_AHEAD = 365
 # 卡片里最多列这么多名（到期日从近到远），其余的只报个数。
@@ -74,6 +78,11 @@ def effective_days_ahead(configured: int | None) -> int:
     if configured is not None and 0 < configured <= MAX_DAYS_AHEAD:
         return configured
     return DEFAULT_DAYS_AHEAD
+
+
+def is_reminder_day(day: date) -> bool:
+    """只在周一、周五发送提醒；其余日子调度器即使触发也跳过。"""
+    return day.weekday() in REMIND_WEEKDAYS
 
 
 def pick_expiring(
@@ -229,14 +238,21 @@ async def _remind(
     )
 
 
-async def run_contract_reminder() -> None:
-    """每天 09:10：窗口内有到期合同时给接收人发一张汇总卡片；同一天至多跑一轮。"""
+async def run_contract_reminder(*, today: date | None = None) -> None:
+    """每周一、周五 09:10：窗口内有到期合同时给接收人发一张汇总卡片；同一天至多跑一轮。
+
+    调度器每天 09:10 都会调用，这里只放行周一、周五（其他星期几的 09:10 触发直接返回）。
+    today 仅供测试注入，生产由调度器无参调用。
+    """
+    today = today if today is not None else date.today()
+    if not is_reminder_day(today):
+        logger.info("劳动合同到期提醒只在周一、周五发送，%s 跳过", today)
+        return
     async with async_session_factory() as db:
         config = await load_reminder_config(db, REMINDER_TYPE, default_days_ahead=DEFAULT_DAYS_AHEAD)
         if not config.enabled:
             logger.info("劳动合同到期提醒已停用（hr_reminder.%s.enabled=false）", REMINDER_TYPE)
             return
-        today = date.today()
         if await _last_run_on(db) == today:
             logger.info("劳动合同到期提醒今天已经跑过，跳过（服务重启后的补跑不重发）")
             return

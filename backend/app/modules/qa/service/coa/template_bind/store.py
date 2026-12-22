@@ -32,6 +32,7 @@ from app.modules.qa.service.coa.common import (
 )
 from app.modules.qa.service.coa.template_address import TemplateDoc, TemplateDocError
 from app.modules.qa.service.coa.template_bind.fields import (
+    CONCLUSION_KEY,
     build_fields,
     field_defs,
     field_dict,
@@ -52,7 +53,8 @@ from app.platform.identity.models import User
 # 2：标注里记下确认时的字段清单和各字段的配置（field_set / config），用来发现之后的配置变化
 BINDING_VERSION = 2
 # 确认保存时记下产生提案的提示词版本（AI 提示词演进时便于追溯）
-BIND_PROMPT_VERSION = "coa-template-bind-v1"
+# v2：结论不再是固定文字——结论位（batch:conclusion）绑到结论行写结论句的那一格
+BIND_PROMPT_VERSION = "coa-template-bind-v2"
 
 
 def template_status(standard: CoaStandard, drift: Mapping[str, Any] | None = None) -> str:
@@ -205,6 +207,7 @@ async def save_template_binding(
     fields = await build_fields(db, standard)
     by_key = {f.key: f for f in fields}
     used: dict[str, str] = {}
+    cell_fields: dict[str, set[str]] = {}
     saved: list[dict[str, Any]] = []
     for entry in payload.fields:
         field = by_key.get(entry.field)
@@ -236,6 +239,8 @@ async def save_template_binding(
                 raise AppException(status_code=400, message=str(exc)) from exc
             slots.append({"sid": slot.sid, "mode": mode, "sample": sample, "fmt": fmt})
             cells_here.append(slot.cell)
+            if slot.cell is not None:
+                cell_fields.setdefault(slot.cell, set()).add(entry.field)
         if not slots:
             raise AppException(status_code=400, message=f"字段 {entry.field} 没有绑定任何位置")
         if len(set(cells_here)) < len(cells_here):
@@ -253,6 +258,14 @@ async def save_template_binding(
                 "config": field_config(field),
                 "slots": slots,
             }
+        )
+    # 结论位按整格写入：同一格里再绑别的字段，回填时会被结论句覆盖
+    if any(
+        CONCLUSION_KEY in owners and len(owners) > 1 for owners in cell_fields.values()
+    ):
+        raise AppException(
+            status_code=400,
+            message="结论位按整格写入，不能与其它字段共用同一格：请把其它字段移出这一格",
         )
     static: list[str] = []
     for sid in payload.static_slots:
@@ -272,6 +285,13 @@ async def save_template_binding(
             message="结果列还有未处理的非空格子（可能残留模板旧值）：请绑定到字段，或标记为固定文字",
             detail=unhandled,
         )
+    # 结论位绑定了就必须能写出两句话：缺一句，生成时结论格就是空白或仍是「符合」
+    conclusion_bound = CONCLUSION_KEY in {entry.field for entry in payload.fields}
+    if conclusion_bound and not (payload.conclusion_positive and payload.conclusion_negative):
+        raise AppException(
+            status_code=400,
+            message="结论位已标注：请把「符合」和「不符合」两句结论用语都填好再保存",
+        )
     actor = _actor_id(user)
     standard.template_binding = {
         "version": BINDING_VERSION,
@@ -281,6 +301,8 @@ async def save_template_binding(
         "confirmed_at": datetime.now().isoformat(timespec="seconds"),
         "defaults": dict(DEFAULTS),
         "verdicts": dict(payload.verdicts),
+        "conclusion_positive": payload.conclusion_positive,
+        "conclusion_negative": payload.conclusion_negative,
         # 确认那一刻的字段清单：之后新增的字段还没经过人工过目，要重新核对
         "field_set": sorted(by_key),
         "fields": saved,

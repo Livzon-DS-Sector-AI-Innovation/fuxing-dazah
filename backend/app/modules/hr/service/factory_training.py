@@ -2369,7 +2369,6 @@ async def sync_dept_sessions(
                 "employee_number": number,
                 "name": str(p.get("name") or "").strip(),
             })
-        # 品种限定下的保存不能覆盖对方品种的人（2026-12-21 口径）：已有快照里、
         # 编辑器不可见且仍在部门有效池里的人原样保留（离职/调走的不受限保存本来也会剔除）；
         # 点选快照与最终名单同一口径（2026-12-22）
         if hr_scope.visible_employee_numbers is not None:

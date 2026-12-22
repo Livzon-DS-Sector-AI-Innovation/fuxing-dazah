@@ -1,0 +1,111 @@
+/* 记录「历史」气泡：一条时间线。流水号是出具节点上唯一加粗的东西，
+   其余（操作人、时间、逐格改动）都压在 slate/steel 的次级色上。 */
+/* 尺寸固定：气泡先按「加载中」定位、数据到了再长高的话，会被重新挪位置（屏幕下半部分的行
+   会看到它先出现在按钮左下、再跳到左上）。高度定死，加载/失败/空态在同一块地方居中，
+   时间线长了在框里滚动。 */
+.wrap {
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  height: min(60vh, 460px);
+  overflow-y: auto;
+  padding: 4px 16px 8px 4px;
+}
+
+.state {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-steel);
+}
+
+.errorIcon,
+.errorText {
+  color: var(--color-error);
+}
+
+.node {
+  display: grid;
+  gap: 2px;
+}
+
+.title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--color-ink);
+}
+
+/* 等宽数字位：几个流水号上下对照时数位对齐 */
+.serial {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-deep);
+}
+
+.summary {
+  font-weight: 400;
+  color: var(--color-slate);
+}
+
+/* antd 按钮自带内边距，这里只要它靠右；工具类压不过未分层的 antd 样式，所以写在模块里 */
+.download {
+  margin-inline-start: auto;
+}
+
+.meta {
+  display: flex;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--color-slate);
+}
+
+/* 裸 dl 带 reset 的默认 margin：这里自己定间距 */
+.changes {
+  display: grid;
+  gap: 2px;
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.change {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.change dt {
+  color: var(--color-steel);
+}
+
+.change dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-slate);
+}
+
+.before {
+  text-decoration: line-through;
+  text-decoration-color: var(--color-muted);
+}
+
+.after {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.more {
+  font-size: 12px;
+  color: var(--color-steel);
+}

@@ -29,9 +29,23 @@ const TEMPLATE_STATUS_LABEL: Record<CoaTemplateStatus, string> = {
 }
 
 /** 模板状态标签：标注确认后，这份标准的报告才能生成 COA；确认之后字段配置变了，要重新核对。
- *  列表接口可能还没带状态，按未上传显示。 */
-export function TemplateStatusTag({ status }: { status: CoaTemplateStatus | undefined }) {
-  if (status === 'bound') return <Tag color="success">{TEMPLATE_STATUS_LABEL.bound}</Tag>
+ *  列表接口可能还没带状态，按未上传显示。
+ *  已确认但没绑结论位的（conclusionBound === false）在旁边再标一个：这种模板出了超限数据会被拦。 */
+export function TemplateStatusTag({
+  status,
+  conclusionBound,
+}: {
+  status: CoaTemplateStatus | undefined
+  conclusionBound?: boolean
+}) {
+  if (status === 'bound') {
+    return (
+      <>
+        <Tag color="success">{TEMPLATE_STATUS_LABEL.bound}</Tag>
+        {conclusionBound === false && <Tag color="warning">结论位未标注</Tag>}
+      </>
+    )
+  }
   if (status === 'unbound' || status === 'stale') {
     return <Tag color="warning">{TEMPLATE_STATUS_LABEL[status]}</Tag>
   }

@@ -15,6 +15,7 @@ import type { CoaResultDraft } from './CoaResultInput'
 import { useSettledInput } from './CoaLimitFlag'
 import { collectLimitHits, limitTallyText, specLimitOf } from './coaSpecLimit'
 import { buildCopyCells, pairBatchFields, pairItems } from './coaCopyModel'
+import { firstStandardId, standardPickOptions } from './coaStandardPick'
 import pageStyles from './CoaIssuancePage.module.css'
 import styles from './CoaCopyModal.module.css'
 
@@ -94,7 +95,9 @@ export function CoaCopyModal({
 }) {
   const { message } = App.useApp()
   const others = standards.filter((s) => s.id !== sourceStandard.id)
-  const [targetId, setTargetId] = useState<string | undefined>(others[0]?.id)
+  // 目标下拉与出具页同序（常用的在前），默认目标也跟着落在出得最多的那个上
+  const targetOptions = standardPickOptions(others)
+  const [targetId, setTargetId] = useState<string | undefined>(firstStandardId(targetOptions))
   const [serialNo, setSerialNo] = useState('')
   // 每格选的来源与改过的值（覆盖层，基值派生合并）。换目标模板时在事件回调里清空
   const [picks, setPicks] = useState<Record<string, string | null | undefined>>({})
@@ -499,19 +502,16 @@ export function CoaCopyModal({
                 showSearch={{ optionFilterProp: 'label' }}
                 placeholder="选择目标模板"
                 value={targetId}
-                options={others.map((s) => ({
-                  value: s.id,
-                  label: `${s.code} ${s.name}${s.customer ? ` · ${s.customer}` : ''}`,
-                }))}
+                options={targetOptions}
                 onChange={changeTarget}
               />
             </Form.Item>
-            {/* 流水号选填：登记时往往还没分配 */}
+            {/* 流水号选填：留空则出具前生成 */}
             {creating ? (
               <Form.Item label="流水号" htmlFor="coa-copy-serial" help="选填，不带过来源的">
                 <Input
                   id="coa-copy-serial"
-                  placeholder="还没分配可留空"
+                  placeholder="留空则出具前生成"
                   autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}

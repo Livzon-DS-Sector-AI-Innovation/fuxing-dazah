@@ -918,13 +918,14 @@ async def _record_print(
 
 
 async def render_report_pdf(
-    db: AsyncSession, report_id: uuid.UUID, user: User | None = None
+    db: AsyncSession, report_id: uuid.UUID, user: User | None = None, conclusion: str | None = None
 ) -> tuple[bytes, str]:
     """生成打印版 PDF 及其文件名；有拦截项时抛 422（与下载是同一套预检）。
 
     先拿到 PDF、再留档记日志、最后才返回：留不下来就不出文件，与下载同一口径。
+    conclusion：positive / negative 人工指定结论，不传按系统判定（与下载同一口径）。
     """
-    docx, docx_name, check = await build_report_docx(db, report_id)
+    docx, docx_name, check = await build_report_docx(db, report_id, conclusion)
     pdf = await _pdf_for(docx)
     await _record_print(
         db, report_id, docx=docx, docx_name=docx_name, check=check, user=user
@@ -945,6 +946,8 @@ def print_failure_lines(exc: AppException) -> list[str]:
                 lines.append(
                     f"模板里的旧值「{item.get('sample')}」还会出现在输出里，有位置没标注到"
                 )
+            elif kind == "conclusion" and item.get("message"):
+                lines.append(str(item["message"]))
         return lines
     if isinstance(detail, list):
         return [str(item) for item in detail]

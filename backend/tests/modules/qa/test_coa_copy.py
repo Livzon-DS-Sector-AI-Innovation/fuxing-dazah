@@ -100,10 +100,8 @@ def _values_by_item(detail: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 async def _logs(ac: AsyncClient, report_id: str) -> list[dict[str, Any]]:
-    resp = await ac.get(
-        "/api/v1/qa/operation-logs",
-        params={"resource_type": "qa.coa_report", "report_id": report_id},
-    )
+    """这份登记在记录「历史」里的修改记录（登记/编辑/作废）。"""
+    resp = await ac.get(f"/api/v1/qa/coa/reports/{report_id}/logs")
     assert resp.status_code == 200, resp.text[:200]
     return list(resp.json()["data"])
 
@@ -480,10 +478,9 @@ class TestCopyGuards:
 
 class TestCopyLogs:
     async def test_copy_leaves_normal_create_and_edit_logs(self):
-        """操作日志里就是普通的新建/编辑记录：新建记一条「登记」，覆盖改了值记一条
+        """复制在记录里留下的就是普通的登记/编辑记录：新建记一条「登记」，覆盖改了值记一条
         「编辑」，值没变不记；没有专门的复制动作。"""
-        # 读操作日志要独立的审计读权限
-        async with _client(ISSUE_AND_MANAGE | {"qa:audit:read"}) as (ac, _):
+        async with _client(ISSUE_AND_MANAGE) as (ac, _):
             product, source_std, target_std = await _mk_product_and_standards(ac)
             source = await _mk_report(ac, product["id"], source_std)
             cell = _item_cell(

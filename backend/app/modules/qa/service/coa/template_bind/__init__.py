@@ -15,6 +15,7 @@ from app.modules.qa.service.coa.template_bind.annotate import (
     annotate_template,
 )
 from app.modules.qa.service.coa.template_bind.fields import (
+    CONCLUSION_KEY,
     TEMPLATE_EXCLUDED_BATCH_FIELDS,
     FieldDef,
     build_fields,
@@ -40,6 +41,7 @@ from app.modules.qa.service.coa.template_bind.review import (
     name_matches,
     plan_slot,
     result_residue,
+    suggest_conclusion_negative,
 )
 from app.modules.qa.service.coa.template_bind.store import (
     BIND_PROMPT_VERSION,
@@ -58,6 +60,7 @@ __all__ = [
     "BINDING_VERSION",
     "BIND_PROMPT_VERSION",
     "BUILTIN_VERDICTS",
+    "CONCLUSION_KEY",
     "DEFAULTS",
     "FLAG_LABELS",
     "FieldDef",
@@ -86,6 +89,7 @@ __all__ = [
     "plan_slot",
     "result_residue",
     "save_template_binding",
+    "suggest_conclusion_negative",
     "template_status",
     "template_summary",
     "upload_template",

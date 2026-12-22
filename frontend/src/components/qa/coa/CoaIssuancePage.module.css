@@ -95,7 +95,9 @@
   text-overflow: ellipsis;
 }
 
-.optionCustomer {
+/* 客户与累计登记数：选项尾部的弱化元信息（份数只有登记过的模板才带） */
+.optionCustomer,
+.optionCount {
   flex: none;
   color: var(--color-stone);
   font-size: 11px;
@@ -337,6 +339,30 @@
 
 .emptyCell {
   color: var(--color-muted);
+}
+
+/* 流水号列：最新号在前；重开换过的旧号同样代表这份 COA，弱化放在第二行。
+   旧号不平铺（号一多会把这一列撑宽）：只报个数，悬停看清单 */
+.serialCell {
+  display: grid;
+  justify-items: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 点线下划线 = 悬停有更多，与表头的限度说明是同一种提示 */
+.serialOld {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-steel);
+  text-decoration: underline dotted var(--color-hairline-strong);
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
+/* 旧号清单（Tooltip 里）：一行一个，等宽数字方便上下对照 */
+.serialList {
+  display: grid;
+  font-variant-numeric: tabular-nums;
 }
 
 .rowActions {

@@ -47,6 +47,7 @@ from app.modules.qa.service.coa.render_archive import (
     read_render_file,
     verify_docx,
 )
+from app.modules.qa.service.coa.report_log import list_report_changes
 from app.modules.qa.service.coa.scan_verify import verify_scans
 from app.modules.qa.service.coa.search import search_reports
 from app.modules.qa.service.coa.standards import (
@@ -79,6 +80,7 @@ from app.modules.qa.service.coa.template_render import (
     COA_DOCX_MIME,
     build_report_docx,
     check_report_render,
+    generate_report_serial,
     render_report_docx,
 )
 
@@ -102,6 +104,7 @@ __all__ = [
     "get_render_record_or_404",
     "get_report_detail",
     "import_report_preview",
+    "list_report_changes",
     "list_renders",
     "list_reports",
     "matrix",
@@ -130,6 +133,7 @@ __all__ = [
     "annotate_template",
     "build_report_docx",
     "check_report_render",
+    "generate_report_serial",
     "get_template",
     "print_failure_lines",
     "render_report_docx",
