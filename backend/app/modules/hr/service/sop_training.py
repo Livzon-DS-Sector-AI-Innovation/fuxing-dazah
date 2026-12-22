@@ -1190,6 +1190,8 @@ async def sync_sop_entry_sessions(
             # 人员名单保留原快照（材料已留痕），不按当前口径重算
             continue
         tags = [t for t in str(classification or "").split("；") if t]
+        stored_tags = [t for t in str(entry.classification or "").split("；") if t]
+        current_creator = hr_scope.user.name or hr_scope.user.employee_no or ""
         # 单独点选（2026-12-18）：从该部门全量人员池里解析姓名；池里没有的工号
         # （离职/调走/不在本部门）剔除并计数回报，不与标签口径串
         manual_people: list[dict[str, str]] = []
@@ -1201,14 +1203,52 @@ async def sync_sop_entry_sessions(
                     manual_people.append({"employee_number": number, "name": name})
                 else:
                     trainees_missing += 1
-        if tags:
-            people: list[dict[str, str]] = await classification_people.personnel_by_classifications(
-                session, hr_scope, tags
+        if stored_tags and tags != stored_tags:
+            # 跨账号改标签拦截（2026-12-22）：原标签不是当前账号创建的不能改（含取消勾选落全量）
+            # （分类按创建人隔离；存量行没记 creator 时按「原标签在当前账号拉不到人」兜底判）
+            foreign = (
+                entry.classification_creator is not None
+                and entry.classification_creator != current_creator
             )
-            entry.classification = classification
+            if not foreign and entry.classification_creator is None:
+                resolved_stored = await classification_people.personnel_by_classifications(
+                    session, hr_scope, stored_tags
+                )
+                foreign = not resolved_stored
+            if foreign:
+                raise HTTPException(
+                    400,
+                    f"该场次原标签「{'、'.join(stored_tags)}」由其他账号创建（分类按创建人隔离），"
+                    "当前账号不能修改：请用创建该标签的账号操作，或新增场次重新安排",
+                )
+        if tags:
+            if stored_tags:
+                # 标签未改动（2026-12-22）：保留原标签快照不重新解析——跨账号同名标签
+                # 不会悄悄把名单替换成当前账号标签的人；单独点选仍按本次提交重算
+                stored_manual = (
+                    entry.manual_personnel if isinstance(entry.manual_personnel, list) else []
+                )
+                manual_stored_numbers = {
+                    str(p.get("employee_number") or "").strip() for p in stored_manual
+                }
+                tag_people = [
+                    p for p in _json_loads(entry.personnel)
+                    if isinstance(p, dict)
+                    and str(p.get("employee_number") or "").strip() not in manual_stored_numbers
+                ]
+                people = list(tag_people)
+                entry.classification = classification  # 与存储值相同
+            else:
+                # 新行：按标签正常解析并记下解析账号
+                people = await classification_people.personnel_by_classifications(
+                    session, hr_scope, tags
+                )
+                entry.classification = classification
+                entry.classification_creator = current_creator
         else:
             people = []
             entry.classification = None
+            entry.classification_creator = None
         # 按「请求里有没有选人」分支（2026-12-21 评审修复）：单独点了人但工号全都没解析出来时，
         # 不能静默落成全部门人员——报 400 让管理员知道点选没生效
         if tags or manual_numbers:

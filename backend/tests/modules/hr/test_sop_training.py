@@ -1026,6 +1026,134 @@ class TestSopEntrySessionSync:
         assert saved["personnel"] == []
 
     @pytest.mark.asyncio
+    async def test_sync_blocks_removing_tags_created_by_another_account(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """原标签由其他账号创建（2026-12-22）：当前账号取消勾选（想落成全量）或换成自己的
+        标签都要 400——不能管理别人标签选中的人。"""
+        from app.modules.hr.models import SopTrainingEntry, TrainingRosterProfile
+
+        dept = f"跨账部{uuid4().hex[:6]}"
+        no = f"WL{uuid4().hex[:6]}"
+        db_session.add(TrainingRosterProfile(
+            employee_number=no, name="原标签学员", department=dept, position="操作工",
+        ))
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(
+            record_id=str(rec.id), department=dept,
+            classification="别人白班", classification_creator="别人",
+            personnel=json.dumps([{"employee_number": no, "name": "原标签学员"}]),
+        ))
+        await db_session.flush()
+        entries = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        entry_id = entries[0]["id"]
+
+        removed = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"entry_id": entry_id, "training_date": "2026-12-21"},
+            ]},
+        )
+        assert removed.status_code == 400, removed.text
+        assert "由其他账号创建" in removed.text
+
+        replaced = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"entry_id": entry_id, "training_date": "2026-12-21", "classification": ["我的标签"]},
+            ]},
+        )
+        assert replaced.status_code == 400, replaced.text
+        assert "由其他账号创建" in replaced.text
+
+    @pytest.mark.asyncio
+    async def test_sync_keeps_stored_personnel_when_tags_unchanged(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """同名标签跨账号（2026-12-22）：当前账号有同名标签但人不同，标签未改动保存时
+        保留原快照（不悄悄替换成当前账号标签的人），日期照常更新。"""
+        from app.modules.hr.models import SopTrainingEntry, TrainingRosterProfile
+
+        dept = f"同名部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}", f"WL{uuid4().hex[:6]}"]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"同名学员{i}", department=dept, position="操作工",
+            ))
+        tag = f"白班{uuid4().hex[:4]}"
+        for no in nos:
+            await self._tag(db_session, no, tag)  # 当前账号自己的同名标签（人不同）
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(
+            record_id=str(rec.id), department=dept,
+            classification=tag, classification_creator="别人",
+            personnel=json.dumps([{"employee_number": "GONE1", "name": "原名单甲"}]),
+        ))
+        await db_session.flush()
+        entries = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        entry_id = entries[0]["id"]
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"entry_id": entry_id, "training_date": "2026-12-22", "classification": [tag]},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        refreshed = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        saved = next(e for e in refreshed if e["id"] == entry_id)
+        # 名单仍是别人存的原快照，没有被当前账号的同名标签替换
+        assert [p["employee_number"] for p in saved["personnel"]] == ["GONE1"]
+        assert saved["training_date"] == "2026-12-22"
+
+    @pytest.mark.asyncio
+    async def test_sync_own_tags_can_be_removed_even_when_empty(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """自己的标签（2026-12-22）：就算现在拉不到人了也能改——取消勾选落全量，
+        不受跨账号拦截影响。"""
+        from app.modules.hr.models import SopTrainingEntry, TrainingRosterProfile
+
+        dept = f"自标部{uuid4().hex[:6]}"
+        no = f"WL{uuid4().hex[:6]}"
+        db_session.add(TrainingRosterProfile(
+            employee_number=no, name="自标学员", department=dept, position="操作工",
+        ))
+        tag = f"夜班{uuid4().hex[:4]}"
+        await self._tag(db_session, no, tag)
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(
+            record_id=str(rec.id), department=dept,
+            classification=tag, classification_creator="HR测试员",
+            personnel=json.dumps([{"employee_number": no, "name": "自标学员"}]),
+        ))
+        await db_session.flush()
+        entries = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        entry_id = entries[0]["id"]
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"entry_id": entry_id, "training_date": "2026-12-21"},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        refreshed = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        saved = next(e for e in refreshed if e["id"] == entry_id)
+        assert saved["classification"] is None  # 落成全量
+        assert [p["employee_number"] for p in saved["personnel"]] == [no]
+
+    @pytest.mark.asyncio
     async def test_sync_rows_without_tags_snapshots_all_department(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:

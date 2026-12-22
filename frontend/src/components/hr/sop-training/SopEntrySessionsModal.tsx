@@ -40,6 +40,10 @@ interface SessionRow {
   tags: string[]
   /** 单独点选的工号（2026-12-18）；与标签取并集，都空 = 全量人员 */
   manualNumbers: string[]
+  /** 打开时该场已存的标签（跨账号拦截与人数显示用，2026-12-22） */
+  originalTags: string[]
+  /** 打开时该场已存的点选工号 */
+  originalManualNumbers: string[]
 }
 
 let rowSeq = 0
@@ -52,14 +56,20 @@ export default function SopEntrySessionsModal({
     const times = entries.map((e) => e.updated_at).filter((t): t is string => !!t)
     return times.length ? times.reduce((a, b) => (a > b ? a : b)) : null
   }, [entries])
-  const [rows, setRows] = useState<SessionRow[]>(() => entries.map((e) => ({
-    key: ++rowSeq,
-    entryId: e.id,
-    sessionName: e.session_name,
-    date: e.training_date ? dayjs(e.training_date) : null,
-    tags: (e.classification || '').split('；').map((t) => t.trim()).filter(Boolean),
-    manualNumbers: (e.manual_personnel ?? []).map((p) => p.employee_number),
-  })))
+  const [rows, setRows] = useState<SessionRow[]>(() => entries.map((e) => {
+    const originalTags = (e.classification || '').split('；').map((t) => t.trim()).filter(Boolean)
+    const originalManualNumbers = (e.manual_personnel ?? []).map((p) => p.employee_number)
+    return {
+      key: ++rowSeq,
+      entryId: e.id,
+      sessionName: e.session_name,
+      date: e.training_date ? dayjs(e.training_date) : null,
+      tags: [...originalTags],
+      manualNumbers: [...originalManualNumbers],
+      originalTags,
+      originalManualNumbers,
+    }
+  }))
   const [tagOptions, setTagOptions] = useState<{ tag_name: string; count: number }[]>([])
   /** 部门全量人员（能出席：非离职 / 待审批且员工状态在岗，试用期也算），全量人数与单独点人选项用 */
   const [deptRoster, setDeptRoster] = useState<TrainingRosterRow[]>([])
@@ -109,6 +119,23 @@ export default function SopEntrySessionsModal({
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)))
   }
 
+  /** 两个工号/标签数组是否同一集合（顺序无关） */
+  const sameSet = (a: string[], b: string[]): boolean => {
+    const sa = [...a].sort()
+    const sb = [...b].sort()
+    return sa.length === sb.length && sa.every((v, i) => v === sb[i])
+  }
+
+  /** 该行标签没动过且有原标签：人数/名单显示已存快照（2026-12-22）——其他账号建的标签
+   *  在当前账号拉不到人、同名标签拉到的也不是原名单，显示实时拉取会误导 */
+  const showsStoredSnapshot = (row: SessionRow): boolean =>
+    row.originalTags.length > 0 && sameSet(row.tags, row.originalTags)
+
+  const storedPersonnelOf = (row: SessionRow) => {
+    const entry = entries.find((e) => e.id === row.entryId)
+    return entry?.personnel ?? []
+  }
+
   const deptCount = deptRoster.length
   const manualOptions = deptRoster.map((r) => ({
     label: `${r.name}（${r.employee_number}）`,
@@ -116,6 +143,7 @@ export default function SopEntrySessionsModal({
   }))
 
   const peopleCountOf = (row: SessionRow): number | null => {
+    if (showsStoredSnapshot(row)) return storedPersonnelOf(row).length
     // 标签与点选都没有 = 全量人员（deptRoster 是异步来的，没拉到前是 0 人）
     if (!row.tags.length && !row.manualNumbers.length) return deptCount
     if (row.tags.length) {
@@ -129,6 +157,7 @@ export default function SopEntrySessionsModal({
   }
 
   const peopleNamesOf = (row: SessionRow): string[] => {
+    if (showsStoredSnapshot(row)) return storedPersonnelOf(row).map((p) => p.name)
     const names = new Set<string>()
     if (row.tags.length) {
       (peopleByTags[[...row.tags].sort().join('；')] || []).forEach((p) => names.add(p.name))
@@ -143,8 +172,10 @@ export default function SopEntrySessionsModal({
   const handleSave = async () => {
     // 标签是按创建人隔离的：换了个账号打开别人的场次，标签拉不到人，保存会把标签人清空——拦下
     // （只拦标签口径：单独点选的人不依赖创建人，点选还在就能正常保存）
+    // 标签没动过的行不重新解析（后端保留原快照，跨账号同名标签不会替换名单），不拦
     const emptyTagNames = [...new Set(rows.flatMap((r) => {
       if (!r.tags.length) return []
+      if (sameSet(r.tags, r.originalTags)) return []
       const cached = peopleByTags[[...r.tags].sort().join('；')]
       return cached && cached.length === 0 ? r.tags : []
     }))]
@@ -277,6 +308,8 @@ export default function SopEntrySessionsModal({
             date: null,
             tags: [],
             manualNumbers: [],
+            originalTags: [],
+            originalManualNumbers: [],
           }])}
           icon={<PlusOutlined />}
           block
@@ -284,7 +317,7 @@ export default function SopEntrySessionsModal({
           添加一场
         </Button>
         <p className="text-xs text-gray-400">
-          日期不同就是不同场次，场次名自动按「第一批/第二批」生成；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员），之后名单变化不影响已保存的场次。转训日期会落在生成的材料上，也是「写台账」的默认日期。
+          日期不同就是不同场次，场次名自动按「第一批/第二批」生成；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员），之后名单变化不影响已保存的场次。其他账号创建的标签不能修改（请用建标签的账号操作，或新增场次），标签没动过的场次保存时保留原名单。转训日期会落在生成的材料上，也是「写台账」的默认日期。
         </p>
       </div>
     </Modal>

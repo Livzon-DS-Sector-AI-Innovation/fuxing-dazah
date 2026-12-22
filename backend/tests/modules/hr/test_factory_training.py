@@ -2796,6 +2796,66 @@ class TestDeptSessionSync:
         )
         assert res.status_code == 422, res.text
 
+    async def test_sync_blocks_removing_tags_created_by_another_account(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """原标签由其他账号创建（2026-12-22）：当前账号取消勾选（想落成全量）422——
+        不能管理别人标签选中的人。"""
+        batch_id, record, _trainer, member_a, _member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        rec = await db_session.get(FactoryTrainingDeptRecord, record["id"])
+        assert rec is not None
+        rec.classification_tags = ["别人白班"]
+        rec.classification_creator = "别人"
+        rec.trainees = [{"employee_number": member_a.employee_number, "name": member_a.name}]
+        await db_session.flush()
+
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {"record_id": record["id"], "training_date": "2026-12-20"},
+            ]},
+        )
+        assert res.status_code == 422, res.text
+        assert "由其他账号创建" in res.text
+
+    async def test_sync_keeps_stored_trainees_when_tags_unchanged(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """同名标签跨账号（2026-12-22）：当前账号有同名标签但人不同，标签未改动保存时
+        保留原快照（不悄悄替换成当前账号标签的人），日期照常更新。"""
+        batch_id, record, _trainer, member_a, member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        tag = f"同名{_rand()}"
+        for m in (member_a, member_b):
+            await self._tag(db_session, m, tag)  # 当前账号自己的同名标签（人不同）
+        rec = await db_session.get(FactoryTrainingDeptRecord, record["id"])
+        assert rec is not None
+        rec.classification_tags = [tag]
+        rec.classification_creator = "别人"
+        rec.trainees = [{"employee_number": "GONE1", "name": "原名单甲"}]
+        await db_session.flush()
+
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "record_id": record["id"],
+                    "training_date": "2026-12-22",
+                    "classification_tags": [tag],
+                },
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        row = next(
+            r for r in self._records_for(res.json()["data"], dept) if r["id"] == record["id"]
+        )
+        # 名单仍是别人存的原快照，没有被当前账号的同名标签替换
+        assert [t["employee_number"] for t in row["trainees"]] == ["GONE1"]
+        assert row["training_date"] == "2026-12-22"
+
     async def test_sync_auto_names_sessions_when_multiple_rows(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:

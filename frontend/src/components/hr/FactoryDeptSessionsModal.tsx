@@ -47,6 +47,10 @@ interface SessionRow {
   tags: string[]
   /** 单独点选的工号（2026-12-22）；与标签取并集，都空 = 全量人员 */
   manualNumbers: string[]
+  /** 打开时该场已存的标签（跨账号拦截与人数显示用，2026-12-22） */
+  originalTags: string[]
+  /** 打开时该场已存的点选工号 */
+  originalManualNumbers: string[]
   status: string
 }
 
@@ -66,15 +70,21 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     const times = deptRecords.map((r) => r.updated_at).filter((t): t is string => !!t)
     return times.length ? times.reduce((a, b) => (a > b ? a : b)) : null
   }, [deptRecords])
-  const [rows, setRows] = useState<SessionRow[]>(() => deptRecords.map((r) => ({
-    key: ++rowSeq,
-    recordId: r.id,
-    sessionName: r.session_name,
-    date: r.training_date ? dayjs(r.training_date) : null,
-    tags: [...(r.classification_tags || [])],
-    manualNumbers: (r.manual_personnel || []).map((p) => p.employee_number),
-    status: r.status,
-  })))
+  const [rows, setRows] = useState<SessionRow[]>(() => deptRecords.map((r) => {
+    const originalTags = [...(r.classification_tags || [])]
+    const originalManualNumbers = (r.manual_personnel || []).map((p) => p.employee_number)
+    return {
+      key: ++rowSeq,
+      recordId: r.id,
+      sessionName: r.session_name,
+      date: r.training_date ? dayjs(r.training_date) : null,
+      tags: [...originalTags],
+      manualNumbers: [...originalManualNumbers],
+      originalTags,
+      originalManualNumbers,
+      status: r.status,
+    }
+  }))
   const [trainerNumbers, setTrainerNumbers] = useState<string[]>(
     () => (deptRecords[0]?.trainers || []).map((t) => t.employee_number),
   )
@@ -132,6 +142,23 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)))
   }
 
+  /** 两个工号/标签数组是否同一集合（顺序无关） */
+  const sameSet = (a: string[], b: string[]): boolean => {
+    const sa = [...a].sort()
+    const sb = [...b].sort()
+    return sa.length === sb.length && sa.every((v, i) => v === sb[i])
+  }
+
+  /** 该行标签没动过且有原标签：人数/名单显示已存快照（2026-12-22）——其他账号建的标签
+   *  在当前账号拉不到人、同名标签拉到的也不是原名单，显示实时拉取会误导 */
+  const showsStoredSnapshot = (row: SessionRow): boolean =>
+    row.originalTags.length > 0 && sameSet(row.tags, row.originalTags)
+
+  const storedPersonnelOf = (row: SessionRow) => {
+    const record = deptRecords.find((r) => r.id === row.recordId)
+    return record?.trainees ?? []
+  }
+
   const deptCount = deptRoster.length
   const manualOptions = deptRoster.map((r) => ({
     label: `${r.name}（${r.employee_number}）`,
@@ -139,6 +166,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
   }))
 
   const peopleCountOf = (row: SessionRow): number | null => {
+    if (showsStoredSnapshot(row)) return storedPersonnelOf(row).length
     // 标签与点选都没有 = 全量人员（deptRoster 是异步来的，没拉到前是 0 人）
     if (!row.tags.length && !row.manualNumbers.length) return deptCount || null
     if (row.tags.length) {
@@ -152,6 +180,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
   }
 
   const peopleNamesOf = (row: SessionRow): string[] => {
+    if (showsStoredSnapshot(row)) return storedPersonnelOf(row).map((p) => p.name)
     const names = new Set<string>()
     if (row.tags.length) {
       (peopleByTags[[...row.tags].sort().join('；')] || []).forEach((p) => names.add(p.name))
@@ -171,8 +200,10 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     }
     // 标签是按创建人隔离的：换了个账号打开别人的场次，标签拉不到人，保存会把标签人清空——拦下
     // （只拦标签口径：单独点选的人不依赖创建人，点选还在就能正常保存）
+    // 标签没动过的行不重新解析（后端保留原快照，跨账号同名标签不会替换名单），不拦
     const emptyTagNames = [...new Set(rows.flatMap((r) => {
       if (!r.tags.length) return []
+      if (sameSet(r.tags, r.originalTags)) return []
       const cached = peopleByTags[[...r.tags].sort().join('；')]
       return cached && cached.length === 0 ? r.tags : []
     }))]
@@ -357,6 +388,8 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
                 date: null,
                 tags: [],
                 manualNumbers: [],
+                originalTags: [],
+                originalManualNumbers: [],
                 status: '待转训',
               }])}
               icon={<PlusOutlined />}
@@ -364,7 +397,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
             >
               添加一场
             </Button>
-            <p className="text-xs text-gray-400">{dateExtra}；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员，自动排除已参加一级的人与授课人），之后名单变化不影响已保存的场次</p>
+            <p className="text-xs text-gray-400">{dateExtra}；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员，自动排除已参加一级的人与授课人），之后名单变化不影响已保存的场次。其他账号创建的标签不能修改（请用建标签的账号操作，或新增场次），标签没动过的场次保存时保留原名单</p>
           </div>
         </div>
       </div>

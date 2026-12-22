@@ -2316,19 +2316,60 @@ async def sync_dept_sessions(
         if locked:
             # 名单/分类标签保留原快照（材料与台账已留痕），不按当前名单重算
             continue
-        if tags:
-            people = await personnel_by_classifications(session, hr_scope, tags)
-            # 品种限定兜底：标签带出来的人也必须在可见工号集里（接口本身已过滤，双保险）
-            _ensure_new_numbers_visible(
-                hr_scope,
-                {str(p.get("employee_number") or "").strip() for p in people},
-                {str(t.get("employee_number") or "").strip() for t in record.trainees or []},
-                "按分类带入二级学员",
+        stored_tags = [str(t or "").strip() for t in record.classification_tags or []]
+        stored_tags = [t for t in stored_tags if t]
+        current_creator = hr_scope.user.name or hr_scope.user.employee_no or ""
+        if stored_tags and tags != stored_tags:
+            # 跨账号改标签拦截（2026-12-22）：原标签不是当前账号创建的不能改（含取消勾选落全量）
+            # （分类按创建人隔离；存量行没记 creator 时按「原标签在当前账号拉不到人」兜底判）
+            foreign = (
+                record.classification_creator is not None
+                and record.classification_creator != current_creator
             )
-            record.classification_tags = tags
+            if not foreign and record.classification_creator is None:
+                resolved_stored = await personnel_by_classifications(
+                    session, hr_scope, stored_tags
+                )
+                foreign = not resolved_stored
+            if foreign:
+                raise HTTPException(
+                    422,
+                    f"该场次原标签「{'、'.join(stored_tags)}」由其他账号创建（分类按创建人隔离），"
+                    "当前账号不能修改：请用创建该标签的账号操作，或新增场次重新安排",
+                )
+        if tags:
+            if stored_tags:
+                # 标签未改动（2026-12-22）：保留原标签快照不重新解析——跨账号同名标签
+                # 不会悄悄把名单替换成当前账号标签的人；单独点选仍按本次提交重算
+                stored_manual = (
+                    record.manual_personnel if isinstance(record.manual_personnel, list) else []
+                )
+                manual_stored_numbers = {
+                    str(p.get("employee_number") or "").strip() for p in stored_manual
+                }
+                tag_people = [
+                    p for p in (record.trainees or [])
+                    if isinstance(p, dict)
+                    and str(p.get("employee_number") or "").strip() not in manual_stored_numbers
+                ]
+                people = list(tag_people)
+                record.classification_tags = tags  # 与存储值相同
+            else:
+                # 新行：按标签正常解析并记下解析账号
+                people = await personnel_by_classifications(session, hr_scope, tags)
+                # 品种限定兜底：标签带出来的人也必须在可见工号集里（接口本身已过滤，双保险）
+                _ensure_new_numbers_visible(
+                    hr_scope,
+                    {str(p.get("employee_number") or "").strip() for p in people},
+                    {str(t.get("employee_number") or "").strip() for t in record.trainees or []},
+                    "按分类带入二级学员",
+                )
+                record.classification_tags = tags
+                record.classification_creator = current_creator
         else:
             people = []
             record.classification_tags = None
+            record.classification_creator = None
         # 单独点选（2026-12-22）：从该部门全量人员池里解析姓名；一级∪授课人不可当二级学员，
         # 解析时一并剔除（池里没有的工号——离职/调走/不在本部门/已参加一级——计数回报）
         manual_numbers = [str(n or "").strip() for n in row.manual_employee_numbers or []]
