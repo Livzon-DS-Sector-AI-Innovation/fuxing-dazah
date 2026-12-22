@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { PrecursorReport } from '@/types/warehouse-precursor'
 
 /**
@@ -160,9 +160,19 @@ function parseCurrent(raw: string | null): string | null {
   return raw && PERIOD_PATTERN.test(raw) ? raw : null
 }
 
+/**
+ * 浏览器里记着的「最近查看」（不退回）。
+ *
+ * 同一个存储键只能配这一个解析函数：readJson 按存储键缓存解析结果，换一个解析函数读同一条
+ * 记录，拿到的会是先前那份结果。hook 拿到的快照因此是字符串（按值比较，天然稳定）。
+ */
+function readRemembered(): string | null {
+  return readJson<string | null>(CURRENT_KEY, parseCurrent)
+}
+
 /** 最近查看的时间段；没记过（这一版之前生成的存量）退回最近一次生成的 */
 function readCurrent(): string | null {
-  return readJson<string | null>(CURRENT_KEY, parseCurrent) ?? readIndex()[0] ?? null
+  return readRemembered() ?? readIndex()[0] ?? null
 }
 
 function readSaved(start: string | undefined, end: string | undefined): SavedPrecursorReport | null {
@@ -204,13 +214,9 @@ export function useSavedPrecursorReport(start?: string, end?: string): SavedPrec
  * URL 没带时间段时用它把时间段补到 URL 上（没保存过的会因此自动生成），三张表跳到同一时段。
  */
 export function useRememberedPrecursorPeriod(): [string, string] | null {
-  const read = useCallback((): [string, string] | null => {
-    const current = readJson<string | null>(CURRENT_KEY, parseCurrent)
-    if (!current) return null
-    const [start, end] = current.split('~')
-    return [start, end]
-  }, [])
-  return useSyncExternalStore(subscribe, read, () => null)
+  // 快照必须是「同一份数据同一个引用」：取字符串当快照，拆成数组这一步放进 useMemo
+  const current = useSyncExternalStore(subscribe, readRemembered, () => null)
+  return useMemo(() => (current ? (current.split('~') as [string, string]) : null), [current])
 }
 
 /**
