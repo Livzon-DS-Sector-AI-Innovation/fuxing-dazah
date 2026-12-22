@@ -10,9 +10,14 @@
   「指定人员」。不在名单上的人（档案有、名单没有）同样没有品种信息，按档案部门判：
   落在限定的部门里不可见，落在不受限的范围部门里照常可见；
 - 品种只收窄「人」：部门级对象（年度计划、SOP 目录等）不受影响。
-- 2026-12-21 展示口径补充：二级转训/一级名单/二级表条目的人员快照是部门级产物，记录本身
-  照常可见，但快照按可见工号集屏蔽（mask_person_rows），人数按屏蔽后的算；培训师不屏蔽。
-  只影响展示与导出，不写回快照、不动台账。
+- 2026-12-21 展示口径补充：二级转训/一级名单/二级表条目的人员快照是部门级产物，但快照按可见
+  工号集屏蔽（mask_person_rows），人数按屏蔽后的算；培训师不屏蔽。只影响展示与导出，
+  不写回快照、不动台账。
+- 2026-12-22 口径升级（用户：连场次也要互相看不见，取代 12-21 的「记录本身照常可见」）：
+  二级转训场次与 SOP 二级表条目按 session_visible 整行互相屏蔽——同部门不同品种的管理员
+  看不到对方的场次（日期/培训师/场次名/标签/状态），整批保存不删对方场次、乐观锁只比对
+  可见场次。空壳场次（还没排人）对所有人可见；混品种场次各方都可见，人员行照旧按
+  mask_person_rows 只见自己的。部门级对象（批次/登记记录/年度计划）仍不受品种过滤。
 
 2026-12-21 用户口径补充：授权品种限定允许选「——」（= 没填品种的行），但只在
 培训人员名单页的管理口径生效（row_visible / person_visible / visible_employee_numbers
@@ -186,6 +191,32 @@ async def person_visible(
         restrictions=restrictions,
         dash_matches_none=dash_matches_none,
     )
+
+
+def session_visible(
+    *,
+    trainees: Sequence[Mapping[str, Any]] | Sequence[object] | None,
+    manual_personnel: Sequence[Mapping[str, Any]] | Sequence[object] | None,
+    visible: frozenset[str] | None,
+) -> bool:
+    """一场转训（厂级场次 / SOP 二级表条目）在品种限定下是否可见（2026-12-22 用户口径）。
+
+    场次按它的人员快照归品种：trainees ∪ manual_personnel 的工号集与可见工号集有交集即可见。
+    空壳场次（还没排任何人）没有品种信息可泄露，对所有人可见——谁先排上人就归谁的品种，
+    另一品种从此看不见它。visible=None（没有品种限定）恒可见。快照行不是 dict 的按空跳过。
+    SOP 条目的 personnel 是 JSON 文本，调用方先 _json_loads 再传进来。
+    """
+    if visible is None:
+        return True
+    numbers: set[str] = set()
+    for row in [*(trainees or []), *(manual_personnel or [])]:
+        if isinstance(row, Mapping):
+            number = str(row.get("employee_number") or "").strip()
+            if number:
+                numbers.add(number)
+    if not numbers:
+        return True
+    return bool(numbers & visible)
 
 
 def mask_person_rows(

@@ -15,6 +15,10 @@
 数据范围（2026-12-10）：厂级培训对培训管理员开放——看和出材料（一级材料 / 各部门二级材料）不卡范围；
 发起执行、改场次、调一级名单、选题，有部门范围就能做；二级转训登记、写台账按部门范围校验；
 删除场次、通知各部门培训管理员转训会波及全厂，仅全量数据权限可操作。
+品种限定（2026-12-22「连场次也互相看不见」）：二级转训场次按其参训快照归品种——受限用户在
+批次详情/登记弹窗/材料导出/覆盖核查里只看到自己品种的场次（空壳场次照常），整批保存不删
+对方场次、乐观锁只比对可见场次；直达写接口（单场编辑/题目/满分/写台账/材料）对对方品种的
+场次 403。不限品种的账号（含 HR 全量）零变化。
 """
 import logging
 from datetime import date as date_type
@@ -232,8 +236,12 @@ async def get_batch_coverage(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
-    """在职名单对比 一级名单∪各部门二级名单，返回未覆盖人员（漏训点名）。"""
-    return success_response(data=await svc.get_batch_coverage(session, batch_id))
+    """在职名单对比 一级名单∪各部门二级名单，返回未覆盖人员（漏训点名）。
+
+    品种限定下展示只出可见工号的人（核查计算仍全厂口径，见 svc.get_batch_coverage）。"""
+    return success_response(data=await svc.get_batch_coverage(
+        session, batch_id, visible=hr_scope.visible_employee_numbers,
+    ))
 
 
 @router.get("/classification-options", summary="分类标签选项（按分类分批转训用）")
