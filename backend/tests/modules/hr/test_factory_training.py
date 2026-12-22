@@ -3373,3 +3373,389 @@ async def test_narrowed_score_rows_for_reuses_or_freshens(db_session: AsyncSessi
     fresh = narrowed_score_rows_for(stored, questions, ["新人"], date(2026, 12, 21))
     assert fresh is not None and [r["name"] for r in fresh] == ["新人"]
     assert len(fresh) == 1
+
+
+
+
+class TestFactorySessionVarietyIsolation:
+    """厂级二级转训的场次级品种屏蔽（2026-12-22 口径「连场次也互相看不见」）。
+
+    同部门不同品种的培训管理员：批次详情/登记弹窗只见自己的场次，整批保存删不掉
+    对方场次，乐观锁只比对可见场次，撞名给品种语境提示；直达写接口对对方场次 403。
+    """
+
+    @staticmethod
+    def _ctx(dept: str, visible: frozenset[str]) -> Any:
+        """构造「部门范围 + 品种限定」的手工 HrAccessContext（不走授权数据，直测口径）。"""
+        from app.modules.hr.deps import HrAccessContext
+
+        class _U:
+            name = "受限员"
+            employee_no = "R001"
+
+        return HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="department",
+            department=dept,
+            employee_number="R001",
+            scoped_departments=frozenset({dept}),
+            visible_employee_numbers=visible,
+        )
+
+    async def _setup_two_variety_sessions(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> tuple[str, dict[str, Any], str, dict[str, Any], TrainingRosterProfile, TrainingRosterProfile, str]:
+        """建批次并让「对方品种」占两场：乙品种的账号一次保存建默认场次与「B场」
+        （都只排乙）——对只可见甲的受限账号两场都不可见。
+
+        返回 (批次ID, 默认场次记录, B场记录ID, B场记录, 学员甲, 学员乙, 部门)。
+        """
+        from app.modules.hr.schemas.factory_training import (
+            DeptSessionRow,
+            DeptSessionsSyncBody,
+        )
+        from app.modules.hr.service.factory_training import sync_dept_sessions
+
+        batch_id, record, _trainer, member_a, member_b, dept = (
+            await TestLevel2Sessions._create_batch_with_level2(self, db_session, client)
+        )
+        ctx_b = self._ctx(dept, frozenset({member_b.employee_number}))
+        # 乙的视角一次保存两场（默认场次此时还是空壳，对乙可见）
+        await sync_dept_sessions(db_session, ctx_b, batch_id, DeptSessionsSyncBody(
+            department=dept,
+            sessions=[
+                DeptSessionRow(
+                    record_id=record["id"], training_date=date(2026, 12, 10),
+                    manual_employee_numbers=[member_b.employee_number],
+                ),
+                DeptSessionRow(
+                    session_name="B场", training_date=date(2026, 12, 12),
+                    manual_employee_numbers=[member_b.employee_number],
+                ),
+            ],
+        ))
+        b_row = next(
+            r for r in (await client.get(
+                f"/api/v1/hr/factory-training/batches/{batch_id}"
+            )).json()["data"]["records"]
+            if r["department"] == dept and r["session_name"] == "B场"
+        )
+        return batch_id, record, b_row["id"], b_row, member_a, member_b, dept
+
+    async def test_batch_detail_hides_other_variety_sessions(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """批次详情只出自己品种的场次：受限账号看不到对方登记的两场，无限定账号全都能看。
+
+        业务场景：品种甲的管理员打开批次详情，「二级转训登记」页签里只有自己的场次，
+        对方登记的场次（日期/培训师/名单）完全不出现——看不到也改不了。
+        """
+        from app.modules.hr.service.factory_training import (
+            _batch_detail_response,
+            get_batch_or_404,
+        )
+
+        batch_id, record, _b_id, b_row, member_a, _member_b, dept = (
+            await self._setup_two_variety_sessions(db_session, client)
+        )
+        batch = await get_batch_or_404(db_session, batch_id)
+
+        # 只可见甲（member_a）：对方用乙（member_b）登记的两场都不出列表
+        ctx = self._ctx(dept, frozenset({member_a.employee_number}))
+        data = await _batch_detail_response(db_session, batch, ctx)
+        assert [r["id"] for r in data["records"] if r["department"] == dept] == []
+        # 没有品种限定的全量视角：两场都在（12-21 人员屏蔽口径不变）
+        full = (await client.get(f"/api/v1/hr/factory-training/batches/{batch_id}")).json()["data"]
+        ids = {r["id"] for r in full["records"] if r["department"] == dept}
+        assert {record["id"], b_row["id"]} <= ids
+
+    async def test_sync_keeps_invisible_sessions_intact(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """整批保存不删对方场次：受限账号的提交列表里只有自己的新场次，
+        看不见的场次（日期/名单/状态）原样保留——一次保存绝不能把别人的登记清掉。"""
+        from app.modules.hr.schemas.factory_training import (
+            DeptSessionRow,
+            DeptSessionsSyncBody,
+        )
+        from app.modules.hr.service.factory_training import sync_dept_sessions
+
+        batch_id, record, _b_id, _b_row, member_a, member_b, dept = (
+            await self._setup_two_variety_sessions(db_session, client)
+        )
+        ctx = self._ctx(dept, frozenset({member_a.employee_number}))
+
+        data = await sync_dept_sessions(db_session, ctx, batch_id, DeptSessionsSyncBody(
+            department=dept,
+            sessions=[DeptSessionRow(
+                session_name="A品种场", training_date=date(2026, 12, 15),
+                manual_employee_numbers=[member_a.employee_number],
+            )],
+        ))
+        # 回显只带自己的场次
+        assert [r["session_name"] for r in data["records"] if r["department"] == dept] == ["A品种场"]
+        # 库里：对方两场原样保留 + 自己新场次
+        rows = (await db_session.execute(
+            select(FactoryTrainingDeptRecord).where(
+                FactoryTrainingDeptRecord.batch_id == batch_id,
+                FactoryTrainingDeptRecord.department == dept,
+                FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+        by_name = {r.session_name: r for r in rows}
+        assert set(by_name) == {None, "B场", "A品种场"}
+        # 对方的默认场次：乙的名单与日期分毫未动
+        kept_default = by_name[None]
+        assert [t["employee_number"] for t in kept_default.trainees] == [member_b.employee_number]
+        assert kept_default.training_date == date(2026, 12, 10)
+        assert kept_default.status == "待转训"
+        assert by_name["A品种场"].trainees == [
+            {"employee_number": member_a.employee_number, "name": member_a.name},
+        ]
+
+    async def test_sync_optimistic_lock_ignores_invisible_sessions(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """乐观锁只比对可见场次：对方品种刚保存过的场次不把自己误判成「他处变更」；
+        自己看得见的场次在他处变更后照常 422 拦截。
+
+        业务场景：弹窗基线（opened_at）只从看得见的场次算——对方在你看不见的地方
+        登记，不该把你的保存顶回去；但同品种的人改过，仍然要拦。
+        """
+        from datetime import UTC, datetime
+
+        from fastapi import HTTPException
+
+        from app.modules.hr.schemas.factory_training import (
+            DeptSessionRow,
+            DeptSessionsSyncBody,
+        )
+        from app.modules.hr.service.factory_training import sync_dept_sessions
+
+        batch_id, _record, _b_id, _b_row, member_a, _member_b, dept = (
+            await self._setup_two_variety_sessions(db_session, client)
+        )
+        ctx = self._ctx(dept, frozenset({member_a.employee_number}))
+        # 基线取过去时间：对方两场刚保存过（updated_at=现在），但不可见 → 不拦，保存成功
+        first = await sync_dept_sessions(db_session, ctx, batch_id, DeptSessionsSyncBody(
+            department=dept,
+            sessions=[DeptSessionRow(
+                session_name="A品种场", training_date=date(2026, 12, 15),
+                manual_employee_numbers=[member_a.employee_number],
+            )],
+            opened_at=datetime(2020, 1, 1, tzinfo=UTC),
+        ))
+        mine_id = next(
+            r["id"] for r in first["records"]
+            if r["department"] == dept and r["session_name"] == "A品种场"
+        )
+        # 自己可见的场次在基线之后被他处保存过（上一行刚保存过）→ 422 拦截
+        with pytest.raises(HTTPException) as exc_info:
+            await sync_dept_sessions(db_session, ctx, batch_id, DeptSessionsSyncBody(
+                department=dept,
+                sessions=[DeptSessionRow(
+                    record_id=mine_id, session_name="A品种场", training_date=date(2026, 12, 16),
+                    manual_employee_numbers=[member_a.employee_number],
+                )],
+                opened_at=datetime(2020, 1, 1, tzinfo=UTC),
+            ))
+        assert exc_info.value.status_code == 422
+        assert "他处变更" in str(exc_info.value.detail)
+
+    async def test_sync_default_name_collision_prompts_rename(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """默认场次名被对方占用：受限账号再存默认场次会撞唯一索引——给品种语境的
+        明确提示（而不是无声的 IntegrityError「保存冲突」），引导换个场次名。"""
+        from fastapi import HTTPException
+
+        from app.modules.hr.schemas.factory_training import (
+            DeptSessionRow,
+            DeptSessionsSyncBody,
+        )
+        from app.modules.hr.service.factory_training import sync_dept_sessions
+
+        batch_id, _record, _b_id, _b_row, member_a, _member_b, dept = (
+            await self._setup_two_variety_sessions(db_session, client)
+        )
+        ctx = self._ctx(dept, frozenset({member_a.employee_number}))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await sync_dept_sessions(db_session, ctx, batch_id, DeptSessionsSyncBody(
+                department=dept,
+                sessions=[DeptSessionRow(
+                    training_date=date(2026, 12, 15),
+                    manual_employee_numbers=[member_a.employee_number],
+                )],
+            ))
+        assert exc_info.value.status_code == 422
+        assert "默认场次" in str(exc_info.value.detail)
+        assert "其他品种管理员" in str(exc_info.value.detail)
+
+    async def test_sync_auto_names_yield_to_invisible_taken_names(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """自动编号给看不见的占名让位：对方品种占了「第一批」，自己补名的空名场次
+        顺延成「第二批」——两个品种各自补名不会撞进唯一索引。
+
+        业务场景：甲先用默认场次登记自己品种的人，乙（看不到甲的默认场次）再存一场
+        「第一批」；甲回头加第二场不填名——自动编号跳过被占的「第一批」。
+        """
+        from app.modules.hr.schemas.factory_training import (
+            DeptSessionRow,
+            DeptSessionsSyncBody,
+        )
+        from app.modules.hr.service.factory_training import sync_dept_sessions
+
+        batch_id, record, _trainer, member_a, member_b, dept = (
+            await TestLevel2Sessions._create_batch_with_level2(self, db_session, client)
+        )
+        # 甲先占默认场次（只可见甲的账号自己存）
+        await sync_dept_sessions(db_session, self._ctx(dept, frozenset({member_a.employee_number})),
+            batch_id, DeptSessionsSyncBody(
+                department=dept,
+                sessions=[DeptSessionRow(
+                    record_id=record["id"], training_date=date(2026, 12, 15),
+                    manual_employee_numbers=[member_a.employee_number],
+                )],
+            ))
+        # 乙（只可见乙）看不到甲的默认场次，存一场「第一批」
+        await sync_dept_sessions(db_session, self._ctx(dept, frozenset({member_b.employee_number})),
+            batch_id, DeptSessionsSyncBody(
+                department=dept,
+                sessions=[DeptSessionRow(
+                    session_name="第一批", training_date=date(2026, 12, 12),
+                    manual_employee_numbers=[member_b.employee_number],
+                )],
+            ))
+        # 甲再补一场空名场次：自动编号跳过被乙占住的「第一批」
+        data = await sync_dept_sessions(db_session,
+            self._ctx(dept, frozenset({member_a.employee_number})),
+            batch_id, DeptSessionsSyncBody(
+                department=dept,
+                sessions=[
+                    DeptSessionRow(
+                        record_id=record["id"], training_date=date(2026, 12, 15),
+                        manual_employee_numbers=[member_a.employee_number],
+                    ),
+                    DeptSessionRow(
+                        training_date=date(2026, 12, 16),
+                        manual_employee_numbers=[member_a.employee_number],
+                    ),
+                ],
+            ))
+        names = {r["session_name"] for r in data["records"] if r["department"] == dept}
+        assert names == {None, "第二批"}
+        # 库里三场俱全：甲的默认、乙的第一批（不可见但保留）、甲的第二批
+        stored = (await db_session.execute(
+            select(FactoryTrainingDeptRecord.session_name).where(
+                FactoryTrainingDeptRecord.batch_id == batch_id,
+                FactoryTrainingDeptRecord.department == dept,
+                FactoryTrainingDeptRecord.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+        assert set(stored) == {None, "第一批", "第二批"}
+
+    async def test_direct_write_apis_reject_invisible_session(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """直达写接口的场次可见性守卫：受限账号对排在对方品种名下的场次改名单 → 403
+        （部门范围校验通过，但场次不在授权品种范围内——看不见碰不得）。"""
+        from app.core.exceptions import ForbiddenException
+        from app.modules.hr.schemas.factory_training import FactoryRecordUpdateBody
+        from app.modules.hr.service.factory_training import update_record
+
+        batch_id, record, _b_id, _b_row, member_a, _member_b, dept = (
+            await self._setup_two_variety_sessions(db_session, client)
+        )
+        ctx = self._ctx(dept, frozenset({member_a.employee_number}))
+
+        with pytest.raises(ForbiddenException) as exc_info:
+            await update_record(db_session, ctx, batch_id, record["id"], FactoryRecordUpdateBody(
+                training_date=date(2026, 12, 20),
+                trainees=[{"employee_number": member_a.employee_number, "name": member_a.name}],
+            ))
+        assert "授权品种" in str(exc_info.value)
+
+    async def test_coverage_output_masks_other_variety_people(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """覆盖核查的展示按可见集收口：核查计算保持全厂口径（自己品种的人是否被
+        对方场次覆盖照样算得对），但名单里不出对方品种的人。"""
+        from app.modules.hr.service.factory_training import (
+            compute_coverage,
+            get_batch_or_404,
+        )
+
+        batch_id, _record, _b_id, _b_row, member_a, member_b, dept = (
+            await self._setup_two_variety_sessions(db_session, client)
+        )
+        # 乙被对方场次覆盖了；甲没参加任何场次（未覆盖）
+        batch = await get_batch_or_404(db_session, batch_id)
+
+        # 只可见甲：未覆盖名单里有甲（我的、确实漏训），没有乙（对方的）
+        mine_only = await compute_coverage(
+            db_session, batch, visible=frozenset({member_a.employee_number}),
+        )
+        numbers = {p["employee_number"] for p in mine_only["uncovered"]}
+        assert member_a.employee_number in numbers
+        assert member_b.employee_number not in numbers
+        # 也可见乙：乙仍不在未覆盖名单（对方场次确实覆盖了她——全厂计算口径保持）
+        both = await compute_coverage(
+            db_session, batch,
+            visible=frozenset({member_a.employee_number, member_b.employee_number}),
+        )
+        numbers_both = {p["employee_number"] for p in both["uncovered"]}
+        assert member_a.employee_number in numbers_both
+        assert member_b.employee_number not in numbers_both
+        assert both["covered_count"] >= 1
+
+    async def test_batch_materials_only_export_visible_sessions(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """打包全部材料只含看得见的场次：受限账号导出的 zip 里只有自己品种的场次
+        材料，对方的场次整场跳过（不再被「名单屏蔽后为空」422 炸掉整包）。"""
+        import zipfile as zf_mod
+
+        from app.modules.hr.service.factory_training import export_batch_materials
+
+        batch_id, _record, _b_id, _b_row, member_a, member_b, dept = (
+            await self._setup_two_variety_sessions(db_session, client)
+        )
+        # 自己品种也登记一场（服务级保存：只动自己看得见的场次），避免「全空 422」
+        from app.modules.hr.schemas.factory_training import (
+            DeptSessionRow,
+            DeptSessionsSyncBody,
+        )
+        from app.modules.hr.service.factory_training import sync_dept_sessions
+
+        ctx = self._ctx(dept, frozenset({member_a.employee_number}))
+        await sync_dept_sessions(db_session, ctx, batch_id, DeptSessionsSyncBody(
+            department=dept,
+            sessions=[DeptSessionRow(
+                session_name="A品种场", training_date=date(2026, 12, 15),
+                manual_employee_numbers=[member_a.employee_number],
+            )],
+        ))
+
+        buf, _subject = await export_batch_materials(db_session, batch_id, None, ctx)
+        names = zf_mod.ZipFile(buf).namelist()
+        notices = [n for n in names if n.endswith("培训通知.docx")]
+        # 只剩自己那一场：部门单场 → 不带场次子文件夹，且只出一份通知
+        assert notices == [f"{dept}/培训通知.docx"]
+        assert all(not n.startswith(f"{dept}/B场") for n in names)
+
+        # 无限时量的全量视角：三场都在 zip 里（同部门多场带场次子文件夹）
+        buf_all, _ = await export_batch_materials(db_session, batch_id, None, None)
+        assert len([
+            n for n in zf_mod.ZipFile(buf_all).namelist() if n.endswith("培训通知.docx")
+        ]) == 3
+        # 全部场次都排在对方品种名下 → 明确 422（而不是空 zip）
+        from app.core.exceptions import AppException
+
+        with pytest.raises(AppException) as exc_info:
+            await export_batch_materials(
+                db_session, batch_id, None,
+                self._ctx(dept, frozenset({f"看不见的{_rand()}"})),
+            )
+        assert "授权品种范围" in str(exc_info.value)
