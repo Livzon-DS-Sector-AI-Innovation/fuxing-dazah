@@ -36,13 +36,13 @@ class EmployeeTagRepository:
         return result.fetchall()
 
     async def add_employee_tag(self, *, emp_no: str, tag_name: str, creator: str) -> None:
-        # ON CONFLICT DO NOTHING：与活跃行部分唯一索引配合，并发打标不再 500
-        # （部分索引推断必须显式给出 index_where）
+        # ON CONFLICT DO NOTHING：与活跃行部分唯一索引（employee_number, tag_name, created_by）
+        # 配合，并发/重复打标不再 500；别的创建人的同名标签不冲突（按创建人隔离，2026-12-22）
         await self.session.execute(
             pg_insert(EmployeeTag)
             .values(employee_number=emp_no, tag_name=tag_name, created_by=creator)
             .on_conflict_do_nothing(
-                index_elements=["employee_number", "tag_name"],
+                index_elements=["employee_number", "tag_name", "created_by"],
                 index_where=text("is_deleted = false"),
             ),
         )

@@ -1529,8 +1529,8 @@ async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, 
     }
     if not numbers:
         return
-    # ON CONFLICT DO NOTHING：与活跃行部分唯一索引配合，并发生成/批量打标不 500
-    # （部分索引推断必须显式给出 index_where）
+    # ON CONFLICT DO NOTHING：与活跃行部分唯一索引（employee_number, tag_name, created_by）
+    # 配合，并发生成/批量打标不 500（部分索引推断必须显式给出 index_where）
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     for tag in tags:
         for num in numbers:
@@ -1538,7 +1538,7 @@ async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, 
                 pg_insert(EmployeeTag)
                 .values(employee_number=num, tag_name=tag, created_by=operator)
                 .on_conflict_do_nothing(
-                    index_elements=["employee_number", "tag_name"],
+                    index_elements=["employee_number", "tag_name", "created_by"],
                     index_where=text("is_deleted = false"),
                 ),
             )
