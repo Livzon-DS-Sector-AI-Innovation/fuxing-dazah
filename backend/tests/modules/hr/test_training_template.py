@@ -177,10 +177,9 @@ class TestAutofillMarkers:
         assert new_bytes == _default_bytes("training_signin_sheet")
 
     def test_unplaceable_markers_stay_missing(self) -> None:
-        """无标签可对照的标记（页眉签发日期等）保留在缺失清单里。"""
+        """无标签可对照的标记（培训地点这类表格外标记）保留在缺失清单里。"""
         doc_bytes = self._build_blank_form()
         _p, _placements, missing = store.autofill_markers("training_notification", doc_bytes)
-        assert "{签发日期}" in missing
         assert "{培训地点}" in missing
 
 

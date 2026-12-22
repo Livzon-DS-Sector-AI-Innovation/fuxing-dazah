@@ -26,6 +26,7 @@ from app.modules.hr.service.training_attendees import (
     leave_counts_by_status,
     on_duty_sql,
     query_leave_counts,
+    query_scoped_leave_counts,
 )
 from tests.modules.hr.conftest import _rand
 
@@ -166,6 +167,48 @@ class TestLeaveCountsFromRoster:
         # 部门、工号都没给：不去查，按 0 返回
         assert await query_leave_counts(db_session) == LeaveCounts()
 
+    async def test_scoped_counts_follow_pulled_snapshot(self, db_session: AsyncSession) -> None:
+        """测试目标（2026-12-18 用户口径）：培训范围被品种/分类/点选收窄后，请假人数按
+        拉取工号快照统计——快照里保存后转病产假的人算缺席，同部门快照外的请假不算；
+        快照没给（全量口径）维持按部门统计。"""
+        dept = f"收窄请假部{_rand()}"
+        snap_sick = await _add_person(db_session, name=f"快照病假{_rand()}", department=dept, work_status="病假")
+        snap_ok = await _add_person(db_session, name=f"快照在岗{_rand()}", department=dept)
+        await _add_person(db_session, name=f"快照外病假{_rand()}", department=dept, work_status="病假")
+
+        scoped = await query_scoped_leave_counts(
+            db_session, dept,
+            scoped_numbers=[snap_sick.employee_number, snap_ok.employee_number],
+        )
+        assert scoped == LeaveCounts(sick=1)
+        assert await query_scoped_leave_counts(db_session, dept) == LeaveCounts(sick=2)
+
+    async def test_on_duty_trainees_filters_snapshot_by_current_status(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """测试目标（2026-12-18 厂级二级与 SOP 二级同口径）：快照里的人生成时按当前员工状态
+        再过滤——保存后转病产假的从名单剔除；名单上查不到工号的照留（无从判断）。"""
+        from app.modules.hr.service.training_attendees import on_duty_trainees
+
+        dept = f"剔名单部{_rand()}"
+        ok = await _add_person(db_session, name=f"剔除在岗{_rand()}", department=dept)
+        gone = await _add_person(
+            db_session, name=f"剔除病假{_rand()}", department=dept, work_status="病假",
+        )
+        unknown = {"employee_number": f"U{_rand()}", "name": "外部名单人"}
+
+        kept = await on_duty_trainees(db_session, [
+            {"employee_number": ok.employee_number, "name": ok.name},
+            {"employee_number": gone.employee_number, "name": gone.name},
+            unknown,
+            {"employee_number": "", "name": "没工号的人"},
+        ])
+        assert kept == [
+            {"employee_number": ok.employee_number, "name": ok.name},
+            unknown,
+            {"employee_number": "", "name": "没工号的人"},
+        ]
+
 
 class TestLevel1RosterProfiles:
     async def test_load_active_profiles_keeps_only_on_duty(self, db_session: AsyncSession) -> None:
@@ -218,6 +261,32 @@ class TestDocumentsFollowWorkStatus:
         assert on_duty in text
         for name in (sick, maternity, personal):
             assert name not in text
+
+    async def test_notification_respects_frontend_provided_leave_counts(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """测试目标（2026-12-18 用户口径）：前端按「拉取的人员」算好请假人数后，后端不再
+        按部门全量覆盖——品种筛选收窄过的培训，附注写收窄后的人数（这里传 0，部门里
+        明明有 1 个病假也不该出现 1）。"""
+        dept = f"收窄通知部{_rand()}"
+        tag = _rand()
+        await _add_person(db_session, name=f"收窄在岗{tag}", department=dept)
+        await _add_person(db_session, name=f"收窄病假{tag}", department=dept, work_status="病假")
+
+        res = await client.post("/api/v1/hr/training-notification", json={
+            "department": dept, "training_date": "2026-12-18",
+            "subject": f"收窄请假附注{tag}", "trainee_names": [f"收窄在岗{tag}"],
+            "sick_count": 0, "maternity_count": 0,
+        })
+        assert res.status_code == 200, res.text
+        assert "（病假0人、产假0人除外）" in _text(res.content)
+        # 不传时维持部门全量统计（旧行为不回退）
+        res2 = await client.post("/api/v1/hr/training-notification", json={
+            "department": dept, "training_date": "2026-12-18",
+            "subject": f"收窄请假附注{tag}", "trainee_names": [f"收窄在岗{tag}"],
+        })
+        assert res2.status_code == 200, res2.text
+        assert "（病假1人、产假0人除外）" in _text(res2.content)
 
     async def test_sop_record_materials_list_on_duty_and_write_leave_on_evaluation(
         self, db_session: AsyncSession, client: AsyncClient,
@@ -398,3 +467,20 @@ class TestDocumentsFollowWorkStatus:
         assert _stat(evaluation.content, "实到人数") == "2"
         assert _stat(evaluation.content, "病假") == "1"
         assert _stat(evaluation.content, "产假") == "1"
+
+
+class TestScopedLeaveEmptySnapshot:
+    async def test_empty_snapshot_counts_zero_not_department(
+        self, db_session: AsyncSession,
+    ) -> None:
+        """收窄场次（有分类标签/点选）但快照为空时请假人数为 0，不退化回按部门统计
+        （2026-12-21 评审修复）。"""
+        from app.modules.hr.service.training_attendees import (
+            LeaveCounts,
+            query_scoped_leave_counts,
+        )
+
+        dept = f"空快照部{_rand()}"
+        await _add_person(db_session, name=f"部门病假{_rand()}", department=dept, work_status="病假")
+        counts = await query_scoped_leave_counts(db_session, dept, scoped_numbers=[])
+        assert counts == LeaveCounts()

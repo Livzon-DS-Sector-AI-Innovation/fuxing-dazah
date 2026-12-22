@@ -90,7 +90,7 @@ async def list_batches(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(require_hr_access("hr:training:read", "hr:training:factory")),
 ) -> JSONResponse:
-    return success_response(data=await svc.list_batches(session, year, plan_item_id))
+    return success_response(data=await svc.list_batches(session, year, plan_item_id, hr_scope))
 
 
 @router.post("/batches", summary="创建厂级培训批次", status_code=201)
@@ -437,7 +437,9 @@ async def export_level1_materials(
     培训方式/地点/课时取年度计划明细，考核方式见 resolve_assessment_method，题目取批次上存的
     那套（PUT /batches/{id}/questions）。评估表默认按全员实到预填统计，可传入改过的统计或留空。
     出材料不算改动、不卡数据范围：看得到这场培训就能下。"""
-    buf, subject, level1_date = await svc.export_level1_materials(session, batch_id, payload)
+    buf, subject, level1_date = await svc.export_level1_materials(
+        session, batch_id, payload, hr_scope,
+    )
     return _zip_response(
         buf,
         f"一级培训材料_{_safe_filename(subject)}_{level1_date}.zip",

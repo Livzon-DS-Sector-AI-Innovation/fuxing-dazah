@@ -136,12 +136,47 @@ def test_row_visible_own_department_style_unrestricted_map() -> None:
 
 
 def test_normalize_grant_varieties() -> None:
-    """品种限定入参收敛：去空白、去重保序、空归 None；「——」作为限定值没有意义，丢弃。"""
+    """品种限定入参收敛：去空白、去重保序、空归 None；「——」（没填品种的行）保留，
+    仅在名单页管理口径生效（2026-12-21 用户口径）。"""
     assert normalize_grant_varieties(["达托一期", " 达托一期 ", "万古"]) == ["达托一期", "万古"]
-    assert normalize_grant_varieties(["——"]) is None
+    assert normalize_grant_varieties(["——"]) == ["——"]
+    assert normalize_grant_varieties(["达托一期", "——", "——"]) == ["达托一期", "——"]
     assert normalize_grant_varieties(["", "  "]) is None
     assert normalize_grant_varieties(None) is None
     assert normalize_grant_varieties([]) is None
+
+
+def test_row_visible_dash_grant_matches_no_variety_rows_only_in_roster_mode() -> None:
+    """限定里选了「——」：名单页管理口径（dash_matches_none=True）下没填品种的行可见；
+    严格口径（缺省）下照旧不可见——SOP/厂级/花名册等场景的品种取人规则不变。"""
+    restrictions = {"一部": frozenset({"达托一期", "——"})}
+    scoped = frozenset({"一部"})
+    for variety, concurrent in ((None, None), ("——", None), ("", "——")):
+        assert not row_visible(
+            department="一部", actual_department=None,
+            variety=variety, concurrent_variety=concurrent,
+            scoped_departments=scoped, restrictions=restrictions,
+        )
+        assert row_visible(
+            department="一部", actual_department=None,
+            variety=variety, concurrent_variety=concurrent,
+            scoped_departments=scoped, restrictions=restrictions,
+            dash_matches_none=True,
+        )
+    # 有品种但不命中的人，两种口径都不可见
+    assert not row_visible(
+        department="一部", actual_department=None,
+        variety="万古", concurrent_variety=None,
+        scoped_departments=scoped, restrictions=restrictions,
+        dash_matches_none=True,
+    )
+    # 命中品种的人照常可见
+    assert row_visible(
+        department="一部", actual_department=None,
+        variety="达托一期", concurrent_variety=None,
+        scoped_departments=scoped, restrictions=restrictions,
+        dash_matches_none=True,
+    )
 
 
 # ─── 解析：授权上的品种映射 ───
@@ -271,7 +306,8 @@ async def test_visible_employee_numbers_follows_rule(
 async def test_create_grant_with_varieties_round_trips(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
 ) -> None:
-    """添加授权带品种限定：收敛后入库、列表原样带回，品种选项随 meta 下发且不含「——」。"""
+    """添加授权带品种限定：收敛后入库、列表原样带回；「——」保留（2026-12-21 用户口径：
+    没填品种的行，仅名单页管理口径生效），品种选项随 meta 下发并含「——」。"""
     dept = _rand("授权部")
     db_session.add(TrainingRosterProfile(
         employee_number=f"RX{_rand()}", name="选项来源", department=dept,
@@ -289,11 +325,10 @@ async def test_create_grant_with_varieties_round_trips(
     body = (await client.get("/api/v1/hr/user-department-access?page_size=200")).json()
     mine = [r for r in body["data"] if r["department"] == dept]
     assert len(mine) == 1
-    # 去空白去重保序；「——」与空项丢弃
-    assert mine[0]["varieties"] == ["达托一期", "万古"]
+    # 去空白去重保序；「——」保留、空项丢弃
+    assert mine[0]["varieties"] == ["达托一期", "万古", "——"]
     options = body["meta"]["grant_varieties"]
-    assert {"达托一期", "万古", "雷帕"} <= set(options)
-    assert "——" not in options
+    assert {"达托一期", "万古", "雷帕", "——"} <= set(options)
 
 
 @pytest.mark.asyncio
@@ -711,3 +746,129 @@ async def test_person_visible_on_detached_scope(
     both = frozenset({dept, free})
     assert not await person_visible(db_session, archive_in_restricted, both, restrictions)
     assert await person_visible(db_session, archive_in_free, both, restrictions)
+
+
+@pytest.mark.asyncio
+async def test_dash_grant_shows_no_variety_people_only_in_roster_page(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """「——」限定（2026-12-21 用户口径）：没填品种的人只在名单页可见/可编辑
+    （含体现部门未分类、实际部门命中授权的人）；员工档案等其它场景仍按严格品种口径隐藏。"""
+    own, granted = (_rand(n) for n in ("本部门", "限定部"))
+    uncategorized = await _add_roster_person(
+        db_session, name="未归类丁", department="未分类",
+        actual_department=granted, variety="——", with_archive=True,
+    )
+    none_variety = await _add_roster_person(
+        db_session, name="没填丙", department=granted, variety=None, with_archive=True,
+    )
+    other = await _add_roster_person(
+        db_session, name="万古乙", department=granted, variety="万古", with_archive=True,
+    )
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=granted, varieties=["达托一期", "——"],
+    ))
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        # 严格口径（其他页面同款，不传 include_no_variety）：没填品种的人不可见
+        strict = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
+        strict_numbers = {r["employee_number"] for r in strict}
+        assert uncategorized not in strict_numbers and none_variety not in strict_numbers
+
+        # 名单页（管理口径，传 include_no_variety=true）：没填品种的人可见，
+        # 未分类页签列实际部门命中的未归类人
+        roster = (await client.get(f"{_ROSTER}?page_size=200&include_no_variety=true")).json()["data"]
+        numbers = {r["employee_number"] for r in roster}
+        assert {uncategorized, none_variety} <= numbers
+        assert other not in numbers
+
+        tab = (await client.get(
+            f"{_ROSTER}?page_size=200&department=未分类&include_no_variety=true",
+        )).json()["data"]
+        tab_numbers = {r["employee_number"] for r in tab}
+        assert uncategorized in tab_numbers
+        assert none_variety not in tab_numbers and other not in tab_numbers
+
+        # 员工档案（与 SOP/厂级/花名册同一严格口径）：没填品种的人仍隐藏
+        employees = (await client.get(f"{_HR}/employees?page_size=200")).json()["data"]
+        emp_numbers = {e["employee_number"] for e in employees}
+        assert uncategorized not in emp_numbers and none_variety not in emp_numbers
+
+        # 导出与列表同一份可见集（第 4 条评审）：带参数时没填品种的人进 Excel，
+        # 行数与列表一致；不带参数时不进
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        exp = await client.get(
+            f"{_ROSTER}/export", params={"include_no_variety": "true"},
+        )
+        assert exp.status_code == 200, exp.text
+        ws = load_workbook(BytesIO(exp.content)).worksheets[0]
+        exported = {row[0] for row in ws.iter_rows(min_row=2, values_only=True) if row[0]}
+        assert {uncategorized, none_variety} <= exported
+        exp_strict = await client.get(f"{_ROSTER}/export")
+        ws_strict = load_workbook(BytesIO(exp_strict.content)).worksheets[0]
+        exported_strict = {
+            row[0] for row in ws_strict.iter_rows(min_row=2, values_only=True) if row[0]
+        }
+        assert uncategorized not in exported_strict and none_variety not in exported_strict
+
+        # 名单页编辑放行：把没品种的人改成有品种（这正是管理口径的目的）
+        res = await client.put(f"{_ROSTER}/{uncategorized}", json={"variety": "达托一期"})
+        assert res.status_code == 200, res.text
+
+
+@pytest.mark.asyncio
+async def test_restricted_admin_cannot_write_variety_dict(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """品种字典是全局数据（2026-12-21 评审口径）：数据范围受限的培训管理员
+    即使有培训管理权限，新增/改名/停用/删除也一律 403。"""
+    own = _rand("本部门")
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        res = await client.post("/api/v1/hr/training-varieties", json={"name": "新品种"})
+        assert res.status_code == 403, res.text
+        res = await client.get("/api/v1/hr/training-varieties")
+        assert res.status_code == 200, res.text  # 列表可看
+
+
+def test_preserve_invisible_rows_keeps_only_invisible() -> None:
+    """保存合并口径：只保留「对编辑器不可见」的存量行，可见/已提交/失效池外的不留。"""
+    from app.modules.hr.employee_sync.variety_scope import (
+        mask_person_rows,
+        preserve_invisible_rows,
+    )
+
+    existing = [
+        {"employee_number": "1", "name": "可见"},
+        {"employee_number": "2", "name": "对方"},
+        {"employee_number": "3", "name": "离职"},
+    ]
+    # 有部门池校验：只保留仍在池里的不可见人
+    assert preserve_invisible_rows(
+        existing, new_numbers={"1"}, visible=frozenset({"1"}),
+        valid_numbers=frozenset({"2"}),
+    ) == [{"employee_number": "2", "name": "对方"}]
+    # 无池校验（跨部门补充/移出名单）：不可见的一律保留
+    assert preserve_invisible_rows(
+        existing, {"1"}, frozenset({"1"}), valid_numbers=None,
+    ) == [
+        {"employee_number": "2", "name": "对方"},
+        {"employee_number": "3", "name": "离职"},
+    ]
+    # 没有品种限定：不保留任何东西（原快照就是全量的，由新名单整体替换）
+    assert preserve_invisible_rows(existing, {"1"}, None) == []
+    # 本次提交已包含的工号不算「被覆盖」
+    assert preserve_invisible_rows(
+        existing, {"2"}, frozenset({"1"}), valid_numbers=frozenset({"2"}),
+    ) == []
+    # 屏蔽不改变原行
+    assert mask_person_rows(existing, frozenset({"1"})) == [
+        {"employee_number": "1", "name": "可见"},
+    ]

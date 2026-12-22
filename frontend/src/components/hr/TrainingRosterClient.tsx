@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, App, Button, DatePicker, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip,
+  Alert, App, Button, DatePicker, Drawer, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip, Upload,
 } from 'antd'
-import { DownloadOutlined, EditOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
+import { DatabaseOutlined, DownloadOutlined, EditOutlined, ImportOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs, { Dayjs } from 'dayjs'
 import {
@@ -30,6 +30,8 @@ import RosterTagCell from './training-roster/RosterTagCell'
 import ClassificationManagerDrawer from './training-roster/ClassificationManagerDrawer'
 import RosterFollowSettingsDrawer from './training-roster/RosterFollowSettingsDrawer'
 import { applyRosterColumnFilters, RosterFilterChips } from './training-roster/rosterColumnFilters'
+import { VarietyPanel } from './varieties'
+import { importRosterVarieties } from '@/lib/api/hr'
 
 /** 固定选项（口径与员工档案表单一致） */
 const FIXED_OPTIONS: Record<string, { value: string; label: string }[]> = {
@@ -112,6 +114,9 @@ const EDIT_GROUPS: { title: string; fields: { name: keyof TrainingRosterRow; lab
     fields: [
       { name: 'education', label: '学历', type: 'options' },
       { name: 'graduation_date', label: '毕业时间', type: 'date' },
+      // 学校/专业（2026-12-18 用户口径）：名单独立维护、可编辑；专业可留空（高中学历没有专业）
+      { name: 'school', label: '学校' },
+      { name: 'major', label: '专业' },
     ],
   },
   {
@@ -188,6 +193,9 @@ export default function TrainingRosterClient() {
   // 跟随设置是影响全员的规则，走系统配置权限；订阅 store 的版本做条件渲染（水合安全）
   // 后端 _require_full_scope 只放行全量范围：受限管理员点开会立即 403，按钮按范围隐藏
   const hrDataScope = usePermissionStore((s) => s.dataScopes['hr'])
+  // 品种字典是全局数据（改名/停用/删除影响所有部门）：权限 + 全量数据范围才能维护（2026-12-21 评审口径）
+  const canManageVarieties = hrDataScope === 'all'
+    && hasPermission('hr:training:manage', 'hr:training:variety:manage')
   const canConfigure = useHasPermission('hr:settings:manage') && hrDataScope === 'all'
 
   // ── 跟随员工档案的字段（全局规则）；行上的 follow_mode 是按人例外，优先于全局 ──
@@ -196,6 +204,17 @@ export default function TrainingRosterClient() {
   // 都只能在名单维护；实际部门恒跟随（见 LOCKED_FOLLOW_FIELDS），也不在这份清单里
   const [followableFields, setFollowableFields] = useState<string[]>([])
   const [followOpen, setFollowOpen] = useState(false)
+  // 品种字典抽屉（收纳品种管理，见 VarietyPanel）
+  const [varietyOpen, setVarietyOpen] = useState(false)
+  // 名单品种批量导入（服务器恢复数据用）：Excel 按工号写回品种/兼任品种
+  const [rosterImportOpen, setRosterImportOpen] = useState(false)
+  const [rosterImportFile, setRosterImportFile] = useState<File | null>(null)
+  const [rosterImporting, setRosterImporting] = useState(false)
+  const [rosterImportResult, setRosterImportResult] = useState<
+    { updated: number; not_found: string[]; invalid: { employee_number: string }[]; varieties_added: string[] } | null
+  >(null)
+  // 品种字典改动后 bump 一版：编辑弹窗的品种下拉随版本重取
+  const [varietiesVersion, setVarietiesVersion] = useState(0)
 
   // ── 人员分类（培训专用，挂在名单上；按创建人隔离） ──
   // 标签本身随名单行下发（row.tags），这里只维护分类清单：它决定胶囊配色与可勾选项
@@ -284,6 +303,8 @@ export default function TrainingRosterClient() {
         keyword: kw || undefined,
         department: dept || undefined,
         filters: fieldFilters,
+        // 名单页管理口径：授权品种限定选了「——」时把没填品种的人也纳入
+        include_no_variety: true,
       })
       if (seq !== seqRef.current) return
       setRows(res.data || [])
@@ -308,7 +329,7 @@ export default function TrainingRosterClient() {
   // 不静默——否则筛选用不了却看不出原因
   useEffect(() => {
     let cancelled = false
-    fetchTrainingRosterFilterOptions()
+    fetchTrainingRosterFilterOptions({ include_no_variety: true })
       .then((o) => { if (!cancelled) setFilterOptions(o) })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -348,7 +369,7 @@ export default function TrainingRosterClient() {
         .catch(() => showDepartments([]))
     }
     return () => { cancelled = true }
-  }, [canManage])
+  }, [canManage, varietiesVersion])
 
   /** 某人的某字段是否跟随员工档案：按人例外优先于全局字段规则，
    *  但都只作用于可跟随字段——「全部跟随」不代表档案里没有的字段也变只读 */
@@ -429,6 +450,8 @@ export default function TrainingRosterClient() {
         keyword: keyword || undefined,
         department: tabDepartment || undefined,
         filters,
+        // 与列表同一份可见集（名单页管理口径）
+        include_no_variety: true,
       })
       downloadBase64File(base64, filename || '培训人员名单.xlsx')
       message.success('名单已下载')
@@ -573,6 +596,8 @@ export default function TrainingRosterClient() {
       { title: '兼任品种', dataIndex: 'concurrent_variety', key: 'concurrent_variety', width: 110, ellipsis: true, render: (v: string | null) => v || '-' },
       { title: '学历', dataIndex: 'education', key: 'education', width: 80 },
       { title: '毕业时间', dataIndex: 'graduation_date', key: 'graduation_date', width: 110, render: dateText },
+      { title: '学校', dataIndex: 'school', key: 'school', width: 130, ellipsis: true, render: (v: string | null | undefined) => v || '-' },
+      { title: '专业', dataIndex: 'major', key: 'major', width: 110, ellipsis: true, render: (v: string | null | undefined) => v || '-' },
       { title: '用工性质', dataIndex: 'status_category', key: 'status_category', width: 90 },
       // 「人员状态」（在职/离职/试用期…）不在名单上显示：接口仍带 status（统计靠它），这里不出列
       {
@@ -614,13 +639,35 @@ export default function TrainingRosterClient() {
   const tabItems = [
     { key: 'all', label: '全部' },
     ...visibleDepartments.map(name => ({ key: name, label: name })),
-    // 部门表里已有「未分类」时不再追加同名兜底页签（此前会出现两个「未分类」，查询结果相同）
-    ...(scopedDepartments || visibleDepartments.includes('未分类')
+    // 「未分类」兜底页签（2026-12-21 起受限管理员也有）：体现部门未分类、实际部门在授权
+    // 范围内的人在这里管理（改体现部门/品种）；部门表里已有「未分类」时不重复追加
+    ...(visibleDepartments.includes('未分类')
       ? []
       : [{ key: 'uncategorized', label: '未分类' }]),
   ]
 
   /** 分类管理抽屉里的写操作：改名/删除/增减人员都会改变名单上的标签，清单和当前页一起刷新 */
+  const handleRosterImport = async () => {
+    if (!rosterImportFile) return message.warning('请选择 Excel 文件')
+    setRosterImporting(true)
+    try {
+      const result = await importRosterVarieties(rosterImportFile)
+      setRosterImportResult(result)
+      message.success(`已更新 ${result.updated} 人的品种`)
+      void load(page, pageSize, keyword, tabDepartment, filters)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导入失败')
+    } finally {
+      setRosterImporting(false)
+    }
+  }
+
+  const closeRosterImport = () => {
+    setRosterImportOpen(false)
+    setRosterImportFile(null)
+    setRosterImportResult(null)
+  }
+
   const handleClassificationChanged = useCallback(async () => {
     await loadClassifications()
     void load(page, pageSize, keyword, tabDepartment, filters)
@@ -641,6 +688,12 @@ export default function TrainingRosterClient() {
             />
             {canManage && (
               <Button icon={<TagsOutlined />} onClick={() => setClassDrawerOpen(true)}>分类管理</Button>
+            )}
+            {canManageVarieties && (
+              <Button icon={<DatabaseOutlined />} onClick={() => setVarietyOpen(true)}>品种管理</Button>
+            )}
+            {canManageVarieties && (
+              <Button icon={<ImportOutlined />} onClick={() => setRosterImportOpen(true)}>导入品种</Button>
             )}
             {canConfigure && (
               <Button icon={<SettingOutlined />} onClick={() => setFollowOpen(true)}>跟随设置</Button>
@@ -671,8 +724,8 @@ export default function TrainingRosterClient() {
         title={scopedDepartments ? `独立维护的脱敏名册（当前可见部门：${scopedDepartments.join('、')}）` : '独立维护的脱敏名册'}
         description={<>
           {followedLabels.length
-          ? `人员随员工档案自动增减（总表只管进出）；「${followedLabels.join('、')}」随员工档案自动同步，名单上不可手动修改（个别人员可在「跟随设置」里设例外）；其余字段由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护；名单先按部门顺序，部门内按职位由高到低排，同一个小组（岗位类别）的人排在一起、组长 / 班长在前；标成非在岗的人仍出在「员工花名册」上（「备注」列写的就是员工状态），不出在培训通知、签到表的受训名单里，人数记到培训效果评估表的「缺席原因」栏。`
-          : '独立维护的脱敏名册：人员随员工档案自动增减（总表只管进出）；名单上的信息由培训管理独立编辑，不会被总表同步覆盖。身份证、毕业学校、专业、出生年月、籍贯、政治面貌、婚姻状况、银行卡、手机/邮箱、紧急联系人、合同、级别等个人信息不在此页面出现；「员工状态」（在岗/产假/病假/事假）在行内「编辑」里维护；名单先按部门顺序，部门内按职位由高到低排，同一个小组（岗位类别）的人排在一起、组长 / 班长在前；标成非在岗的人仍出在「员工花名册」上（「备注」列写的就是员工状态），不出在培训通知、签到表的受训名单里，人数记到培训效果评估表的「缺席原因」栏。'}
+          ? `人员随员工档案自动增减；「${followedLabels.join('、')}」跟随档案自动同步、不可手改（跟随设置可调），其余字段由培训管理独立编辑。身份证、联系方式、合同等个人信息不在此出现；「员工状态」在行内「编辑」维护；非在岗的人仍出在「员工花名册」（备注列写员工状态），不出在通知/签到表，人数记入评估表「缺席原因」。`
+          : '独立维护的脱敏名册：人员随员工档案自动增减，名单信息由培训管理独立编辑、不被同步覆盖；身份证、联系方式、合同等个人信息不在此出现；「员工状态」在行内「编辑」维护；非在岗的人仍出在「员工花名册」（备注列写员工状态），不出在通知/签到表，人数记入评估表「缺席原因」。'}
           {/* 姓名、实际部门恒跟随员工档案（2026-12-10）：对谁都不可改，这里说明一句 */}
           {'「姓名」「实际部门」跟随员工档案自动同步，名单上不可修改；要修改请到员工档案维护。'}
           {/* 数据范围受限的培训管理员：只影响能改谁，这里说明一句 */}
@@ -799,6 +852,57 @@ export default function TrainingRosterClient() {
         onClose={() => setClassDrawerOpen(false)}
         onChanged={handleClassificationChanged}
       />
+
+      <Modal
+        title="导入名单品种"
+        open={rosterImportOpen}
+        okText="导入"
+        cancelText="关闭"
+        confirmLoading={rosterImporting}
+        okButtonProps={{ disabled: !!rosterImportResult }}
+        onOk={() => void handleRosterImport()}
+        onCancel={closeRosterImport}
+        destroyOnHidden
+      >
+        <Upload
+          accept=".xlsx"
+          maxCount={1}
+          beforeUpload={(file) => { setRosterImportFile(file); setRosterImportResult(null); return false }}
+          onRemove={() => setRosterImportFile(null)}
+          fileList={rosterImportFile ? [{ uid: 'roster-import', name: rosterImportFile.name }] : []}
+        >
+          <Button icon={<ImportOutlined />}>选择 Excel（.xlsx）</Button>
+        </Upload>
+        <p className="text-xs text-[var(--color-steel)] mt-2 mb-3">
+          按「工号」匹配，写回「品种」「兼任品种」两列：文件里有内容的才更新，空白不动；
+          「——」按没有品种写回。姓名、部门仅供核对，不参与匹配。
+        </p>
+        {rosterImportResult && (
+          <Alert
+            type="success"
+            showIcon
+            title={`已更新 ${rosterImportResult.updated} 人`}
+            description={
+              (rosterImportResult.varieties_added.length
+                ? `品种字典补充：${rosterImportResult.varieties_added.join('、')}；` : '') +
+              (rosterImportResult.not_found.length
+                ? `工号不在名单：${rosterImportResult.not_found.join('、')}；` : '') +
+              (rosterImportResult.invalid.length
+                ? `非法行：${rosterImportResult.invalid.map((i) => i.employee_number).join('、')}` : '')
+            }
+          />
+        )}
+      </Modal>
+
+      <Drawer
+        title="品种管理"
+        size={560}
+        open={varietyOpen}
+        onClose={() => setVarietyOpen(false)}
+        destroyOnHidden
+      >
+        <VarietyPanel onChanged={() => setVarietiesVersion(v => v + 1)} />
+      </Drawer>
 
       {followOpen && (
         <RosterFollowSettingsDrawer

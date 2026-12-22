@@ -450,7 +450,7 @@ export default function DepartureContractLedger() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="离职合同台账"
-        description="离职人员的合同档案、原件与材料单独管理，与在职档案分开；离职人员的合同不再提示到期"
+        description="离职人员的合同档案与原件单独管理，与在职分开；离职合同不再提示到期"
         actions={
           <>
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void handleExport()}>

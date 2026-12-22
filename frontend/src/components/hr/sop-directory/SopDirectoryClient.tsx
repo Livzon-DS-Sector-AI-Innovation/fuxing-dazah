@@ -161,7 +161,7 @@ export default function SopDirectoryClient() {
         <Alert
           type="warning"
           showIcon
-          message="部门列表没有加载出来"
+          title="部门列表没有加载出来"
           description="上传目录文件、新增板块 / 岗位时可以直接输入部门名；也可以刷新页面重试。"
         />
       )}

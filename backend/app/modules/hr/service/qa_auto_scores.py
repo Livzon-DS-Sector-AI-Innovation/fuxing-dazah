@@ -267,6 +267,64 @@ def ensure_stored_score_rows(
     ]}
 
 
+def narrowed_score_rows_for(
+    stored: dict[str, Any] | None,
+    questions: list[dict[str, Any]] | None,
+    trainee_names: list[str] | None,
+    assessed_date: date | None = None,
+    *,
+    full_score_names: list[str] | None = None,
+) -> list[dict[str, Any]] | None:
+    """品种收窄下的成绩行（2026-12-21 用户「不可改动别人的信息」）：只给这批人出分，
+    不改写共享定稿块（调用方不得把结果存回 score_rows——别人的行保持原样）。
+
+    题目没变、且定稿块盖得住这批人（每人都在块里、满分状态与现在的设置一致）→
+    沿用块里的行（纸面一致性）；盖不住 → 只给这批人现随机一份（不含别人）。
+    返回 [{name,total_score,result_text,assessed_date}]（与定稿块行的键一致）；
+    None = 无题或无人，调用方不写成绩。
+    """
+    if not questions:
+        return None
+    names = _unique_names(trainee_names)
+    if not names:
+        return None
+    fixed = set(_unique_names(full_score_names))
+    q_sig = _score_sig(questions, [])["questions"]
+    if stored and stored.get("rows") and (stored.get("sig") or {}).get("questions") == q_sig:
+        by_name = {str(r.get("name")): r for r in stored["rows"]}
+        block_full = set(_unique_names((stored.get("sig") or {}).get("full_score_names")))
+        if (
+            all(n in by_name for n in names)
+            and all((n in block_full) == (n in fixed) for n in names)
+        ):
+            return [
+                {
+                    **by_name[n],
+                    "assessed_date": (
+                        assessed_date.isoformat() if assessed_date else by_name[n].get("assessed_date")
+                    ),
+                }
+                for n in names
+            ]
+    rows = build_auto_score_rows(
+        questions, names, assessed_date, full_score_names=full_score_names,
+    )
+    if not rows:
+        return None
+    return [
+        {
+            "name": r["name"],
+            "total_score": r["total_score"],
+            "result_text": r["result_text"],
+            "assessed_date": (
+                r["assessed_date"].isoformat()
+                if isinstance(r.get("assessed_date"), date) else r.get("assessed_date")
+            ),
+        }
+        for r in rows
+    ]
+
+
 def _refresh_assessed_date(
     block: dict[str, Any], assessed_date: date | None,
 ) -> dict[str, Any]:

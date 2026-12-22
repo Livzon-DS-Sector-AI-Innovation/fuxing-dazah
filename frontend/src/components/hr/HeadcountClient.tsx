@@ -189,7 +189,7 @@ export default function HeadcountClient({ initialData, syncInfo }: HeadcountClie
       {/* 页头：此前本页没有标题（兄弟页都有），进来第一眼是同步状态条 */}
       <PageHeader
         title="编制管理"
-        description="各部门定编与在编对账；定编数随员工档案同步拉取，在编按员工档案实时统计"
+        description="各部门定编与在编对账：定编随同步拉取、在编实时统计"
         actions={<PageGuideButton />}
       />
 

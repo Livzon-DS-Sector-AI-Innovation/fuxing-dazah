@@ -78,6 +78,7 @@ from app.modules.hr.models.training import (
     TrainingLedger,
     TrainingLedgerPage,
     TrainingRosterProfile,
+    TrainingVariety,
 )
 
 # 职称评审子包模型注册到同一 metadata（alembic env 只 import 本文件）
@@ -146,5 +147,6 @@ __all__ = [
     "TrainingLedger",
     "TrainingLedgerPage",
     "TrainingRosterProfile",
+    "TrainingVariety",
     "TransferRecord",
 ]

@@ -78,7 +78,15 @@ const TABLE_WIDTH = 940
 /** 清单表上下方的固定高度（抽屉头尾、清单信息、工具条、表头），列表区吃掉窗口剩下的 */
 const LIST_CHROME_HEIGHT = 470
 
-const newLocalKey = () => `local-${crypto.randomUUID()}`
+// 本地行键（只做 React 列表 key，不上送后端）。crypto.randomUUID 只在安全上下文
+// （HTTPS / localhost）可用——服务器部署走内网 HTTP 时它是 undefined，报
+// 「crypto.randomUUID is not a function」（2026-12-18 服务器报错修复）：
+// 用随机串 + 会话内自增序号兜底，唯一性够 key 用
+let localKeySeq = 0
+const newLocalKey = () => {
+  localKeySeq += 1
+  return `local-${Math.random().toString(36).slice(2, 10)}-${localKeySeq}`
+}
 
 /** 列表区高度：虚拟表格只认数字，按窗口高度算；小窗口保底 320px（多出来的抽屉自己滚） */
 function listHeight(): number {

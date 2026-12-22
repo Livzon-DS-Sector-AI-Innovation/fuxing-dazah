@@ -33,6 +33,10 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from app.core.exceptions import AppException, ForbiddenException, NotFoundException
 from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.employee_sync.variety_scope import (
+    mask_person_rows,
+    preserve_invisible_rows,
+)
 from app.modules.hr.models import (
     AnnualTrainingPlanItem,
     DeptTrainingPersonnel,
@@ -67,8 +71,12 @@ from app.modules.hr.service.classification_people import personnel_by_classifica
 from app.modules.hr.service.qa_auto_scores import (
     ensure_stored_score_rows,
     lock_score_row,
+    narrowed_score_rows_for,
 )
-from app.modules.hr.service.training_attendees import attendee_conditions
+from app.modules.hr.service.training_attendees import (
+    attendee_conditions,
+    on_duty_trainees,
+)
 from app.modules.hr.service.training_department_order import (
     sort_by_training_department,
     sort_training_departments,
@@ -969,16 +977,39 @@ async def write_ledgers_for_record(
     record: FactoryTrainingDeptRecord,
     *,
     operator_id: Any,
+    visible: frozenset[str] | None = None,
 ) -> dict[str, int]:
     """二级转训名单写入培训台账（一人一条，方式取年度计划明细的培训方式——与二级/一级材料
     同一写法、不再写「转训」（12-10 用户），讲师=该部门二级培训师），同工号+同日期+同主题查重跳过。
     问答考核带出与问答实操记录表纸面一致的定稿成绩（12-15 用户）；查重跳过的行不回改成绩——
-    所以先查重再定稿：全部已存在时定稿块原样保留，不出「纸面换了成绩、台账还是旧的」。"""
+    所以先查重再定稿：全部已存在时定稿块原样保留，不出「纸面换了成绩、台账还是旧的」。
+
+    品种限定下（2026-12-21 用户「不可改动别人的信息」）：只写可见工号的台账行，
+    成绩沿用定稿块（盖不住就只给我的人现随机一份），不锁行、不写回 score_rows。"""
     if not record.training_date:
         raise AppException(status_code=422, message="请先填写二级转训日期，再写入培训台账")
-    trainees = record.trainees or []
-    if not trainees:
+    if not record.trainees:
         raise AppException(status_code=422, message="该部门还没有二级参训名单，请先勾选参训人员")
+    raw_trainees = mask_person_rows(record.trainees, visible)
+    if not raw_trainees:
+        raise AppException(
+            status_code=422,
+            message="该场次名单上的人不在您的授权品种范围内，没有可写台账的人员",
+        )
+    # 与二级材料同一批人：生成时已按当前员工状态剔除请假的人，台账同样剔除（2026-12-18，
+    # 名单与缺席原因同一份归口）——保存后转病产假的人既不在纸面上、也不写台账
+    trainees = await on_duty_trainees(
+        session,
+        [{
+            "employee_number": str(t.get("employee_number") or "").strip(),
+            "name": str(t.get("name") or "").strip(),
+        } for t in raw_trainees],
+    )
+    if not trainees:
+        raise AppException(
+            status_code=422,
+            message="该场次名单上的人当前都不在岗（病假/产假/事假），没有可写台账的人员",
+        )
     trainer = "、".join(trainer_names_of(record)) or None
     plan_item = await load_plan_item(session, batch.plan_item_id)
     training_method = clean_trainer_text(plan_item.training_method if plan_item else None)
@@ -993,14 +1024,22 @@ async def write_ledgers_for_record(
     score_by_name: dict[str, int] = {}
     if new_trainees:
         # 只有确实要新写台账时才定稿；成绩按整套参训名单定（与纸面同一份名单）
-        stored, score_by_name = await _qa_scores_for_write(
-            session, batch,
-            FactoryTrainingDeptRecord.id == record.id, FactoryTrainingDeptRecord.score_rows,
-            record_questions(record, batch), [str(t.get("name") or "").strip() for t in trainees],
-            record.training_date, full_score_names=record.full_score_names,
-        )
-        if stored is not None:
-            record.score_rows = stored
+        if visible is not None:
+            narrowed_rows = narrowed_score_rows_for(
+                record.score_rows, record_questions(record, batch),
+                [str(t.get("name") or "").strip() for t in trainees],
+                record.training_date, full_score_names=record.full_score_names,
+            )
+            score_by_name = {r["name"]: r["total_score"] for r in narrowed_rows or []}
+        else:
+            stored, score_by_name = await _qa_scores_for_write(
+                session, batch,
+                FactoryTrainingDeptRecord.id == record.id, FactoryTrainingDeptRecord.score_rows,
+                record_questions(record, batch), [str(t.get("name") or "").strip() for t in trainees],
+                record.training_date, full_score_names=record.full_score_names,
+            )
+            if stored is not None:
+                record.score_rows = stored
     for trainee in new_trainees:
         name = str(trainee.get("name") or "").strip()
         session.add(
@@ -1028,11 +1067,15 @@ async def write_level1_ledgers(
     batch: FactoryTrainingBatch,
     *,
     operator_id: Any,
+    visible: frozenset[str] | None = None,
 ) -> dict[str, int]:
     """一级名单写入培训台账（一人一条，方式取年度计划明细的培训方式，讲师=授课人），
     同工号+同日期+同主题查重跳过。名单=一级学员快照（授课人剔除）+手动补充人员
     （按工号兜底去重，正常情况下 extras 已在刷新名单时并入快照）；授课人不进名单、不写台账。
-    问答考核带出与问答实操记录表纸面一致的定稿成绩（12-15 用户）；查重跳过的行不回改成绩。"""
+    问答考核带出与问答实操记录表纸面一致的定稿成绩（12-15 用户）；查重跳过的行不回改成绩。
+
+    品种限定下（2026-12-21 用户「不可改动别人的信息」）：只写可见工号的台账行，成绩沿用
+    定稿块（盖不住就只给我的人现随机一份），不锁行、不写回 score_rows。"""
     if not batch.level1_date:
         raise HTTPException(422, "请先填写一级培训日期，再写入培训台账")
     trainees: dict[str, dict[str, Any]] = {}
@@ -1040,17 +1083,21 @@ async def write_level1_ledgers(
     # 再并上手动补充人员——此前直接并 level1_roster 快照，授课人会被写成学员
     # 快照学员行留存一份给定稿成绩用：导出纸面的名单就是它（extras 已在刷新时并入快照，
     # 这里不并 extras 定稿，避免与已打印的纸面对不上）
-    level1_rows = await batch_trainees(session, batch)
+    level1_rows = mask_person_rows(await batch_trainees(session, batch), visible)
     for row in level1_rows:
         number = str(row.get("employee_number") or "").strip()
         if number:
             trainees.setdefault(number, row)
-    for row in batch.level1_extras or []:
+    for row in mask_person_rows(batch.level1_extras, visible):
         number = str(row.get("employee_number") or "").strip()
         if number:
             trainees.setdefault(number, row)
     if not trainees:
-        raise HTTPException(422, "该批次还没有一级名单，请先发起执行生成名单")
+        raise HTTPException(
+            422,
+            "该批次一级名单里没有您授权品种范围内的人员" if visible is not None
+            else "该批次还没有一级名单，请先发起执行生成名单",
+        )
     plan_item = await load_plan_item(session, batch.plan_item_id)
     training_method = clean_trainer_text(plan_item.training_method if plan_item else None)
     # factory_training_materials 顶部反向 import 本模块，保持函数内延迟导入（同其他调用点）
@@ -1065,15 +1112,23 @@ async def write_level1_ledgers(
     new_numbers = [n for n in trainees if n not in existing_numbers]
     score_by_name: dict[str, int] = {}
     if new_numbers:
-        stored, score_by_name = await _qa_scores_for_write(
-            session, batch,
-            FactoryTrainingBatch.id == batch.id, FactoryTrainingBatch.level1_score_rows,
-            batch_questions(batch),
-            [str(r.get("name") or "").strip() for r in level1_rows], batch.level1_date,
-            full_score_names=batch.level1_full_score_names,
-        )
-        if stored is not None:
-            batch.level1_score_rows = stored
+        if visible is not None:
+            narrowed_rows = narrowed_score_rows_for(
+                batch.level1_score_rows, batch_questions(batch),
+                [str(r.get("name") or "").strip() for r in level1_rows], batch.level1_date,
+                full_score_names=batch.level1_full_score_names,
+            )
+            score_by_name = {r["name"]: r["total_score"] for r in narrowed_rows or []}
+        else:
+            stored, score_by_name = await _qa_scores_for_write(
+                session, batch,
+                FactoryTrainingBatch.id == batch.id, FactoryTrainingBatch.level1_score_rows,
+                batch_questions(batch),
+                [str(r.get("name") or "").strip() for r in level1_rows], batch.level1_date,
+                full_score_names=batch.level1_full_score_names,
+            )
+            if stored is not None:
+                batch.level1_score_rows = stored
     for number in new_numbers:
         name = str(trainees[number].get("name") or "").strip()
         session.add(
@@ -1178,6 +1233,7 @@ def _ensure_record_in_scope(hr_scope: HrAccessContext, record: FactoryTrainingDe
 
 async def _batch_response(
     session: AsyncSession, batch: FactoryTrainingBatch, plan_items: PlanItemCache | None = None,
+    visible: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
     from app.modules.hr.service.factory_training_materials import (
@@ -1199,12 +1255,14 @@ async def _batch_response(
         "level1_date": batch.level1_date.isoformat() if batch.level1_date else None,
         "level1_all_departments": batch.level1_all_departments or [],
         "level1_include_roles": batch.level1_include_roles or [ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER],
-        # 对外的名单只有学员；授课人单独给（不是学员，二级名单也不带出他）
-        "level1_roster": await batch_trainees(session, batch, plan_items),
+        # 对外的名单只有学员；授课人单独给（不是学员，二级名单也不带出他）。
+        # 品种限定下按可见工号集屏蔽（2026-12-21 口径）：记录可见，只屏蔽「对方」的人
+        "level1_roster": mask_person_rows(await batch_trainees(session, batch, plan_items), visible),
         "level1_meta": batch.level1_meta or {},
-        "level1_extras": batch.level1_extras or [],
+        # 品种限定下屏蔽「对方」的人（2026-12-21 口径）；保存侧对应合并保留，不会丢数据
+        "level1_extras": mask_person_rows(batch.level1_extras, visible),
         # 手动移出的人：不在一级名单里，刷新名单也不会回来，可恢复
-        "level1_exclusions": batch.level1_exclusions or [],
+        "level1_exclusions": mask_person_rows(batch.level1_exclusions, visible),
         "lecturers": await batch_lecturers(session, batch, plan_items),
         "assessment_method_override": batch.assessment_method,
         "plan_assessment_method": await load_plan_assessment_method(
@@ -1227,7 +1285,9 @@ async def _batch_response(
     }
 
 
-def _record_response(record: FactoryTrainingDeptRecord) -> dict[str, Any]:
+def _record_response(
+    record: FactoryTrainingDeptRecord, visible: frozenset[str] | None = None,
+) -> dict[str, Any]:
     trainers = normalize_trainers(record.trainers)
     if not trainers and record.trainer_employee_number:
         # 旧数据只有单人的转训人两列
@@ -1245,7 +1305,8 @@ def _record_response(record: FactoryTrainingDeptRecord) -> dict[str, Any]:
         "trainer_name": record.trainer_name,
         "trainers": trainers,
         "training_date": record.training_date.isoformat() if record.training_date else None,
-        "trainees": record.trainees or [],
+        # 品种限定下屏蔽「对方」的人（2026-12-21 口径）；培训师不屏蔽
+        "trainees": mask_person_rows(record.trainees, visible),
         "classification_tags": record.classification_tags,
         "status": record.status,
         # 这个部门自己选的考核题目（null=用批次那套，空列表=明确清空）；二级材料生成时定
@@ -1357,9 +1418,13 @@ async def preview_level1_roster(
 
 
 async def list_batches(
-    session: AsyncSession, year: int | None, plan_item_id: str | None
+    session: AsyncSession, year: int | None, plan_item_id: str | None,
+    hr_scope: HrAccessContext,
 ) -> list[dict[str, Any]]:
-    """厂级培训批次列表：每个批次带一级名单统计与各部门二级完成数。"""
+    """厂级培训批次列表：每个批次带一级名单统计与各部门二级完成数。
+
+    品种限定下名单与人数按可见工号集屏蔽（2026-12-21 口径，同批次详情）。
+    """
     query = select(FactoryTrainingBatch).where(FactoryTrainingBatch.is_deleted == False)  # noqa: E712
     if year:
         query = query.where(FactoryTrainingBatch.year == year)
@@ -1374,7 +1439,9 @@ async def list_batches(
     plan_items = await PlanItemCache.load(session, [b.plan_item_id for b in batches])
     items = []
     for batch in batches:
-        item = await _batch_response(session, batch, plan_items)
+        item = await _batch_response(
+            session, batch, plan_items, visible=hr_scope.visible_employee_numbers,
+        )
         records = await _list_records(session, str(batch.id))
         item["level2_total"] = len(records)
         item["level2_done"] = sum(1 for r in records if r.status == "已完成")
@@ -1431,7 +1498,7 @@ async def create_batch(
     # 异步会话下响应前必须显式 refresh，否则同步访问触发 MissingGreenlet
     await session.refresh(batch)
     await session.commit()
-    data = await _batch_response(session, batch)
+    data = await _batch_response(session, batch, visible=hr_scope.visible_employee_numbers)
     data.update(result)
     return data
 
@@ -1454,9 +1521,13 @@ async def _batch_detail_response(
     不带 records 的话「二级转训登记」页签会空到重新进入为止。批次级操作 2026-12-10 起对培训管理员开放，
     记录与详情接口同一口径按部门过滤——否则刷新一下名单，页签里就带出别的部门的参训名单。
     """
-    data = await _batch_response(session, batch)
+    data = await _batch_response(
+        session, batch, visible=hr_scope.visible_employee_numbers,
+    )
     records = _records_in_scope(hr_scope, await _list_records(session, str(batch.id)))
-    data["records"] = [_record_response(r) for r in records]
+    data["records"] = [
+        _record_response(r, visible=hr_scope.visible_employee_numbers) for r in records
+    ]
     return data
 
 
@@ -1468,9 +1539,13 @@ async def get_batch(
     records = await _list_records(session, batch_id)
     if not hr_scope.is_unrestricted and not hr_scope.scoped_departments:
         raise ForbiddenException("数据范围限制：仅可访问本人相关数据")
-    data = await _batch_response(session, batch)
+    data = await _batch_response(
+        session, batch, visible=hr_scope.visible_employee_numbers,
+    )
     records = _records_in_scope(hr_scope, records)
-    data["records"] = [_record_response(r) for r in records]
+    data["records"] = [
+        _record_response(r, visible=hr_scope.visible_employee_numbers) for r in records
+    ]
     return data
 
 
@@ -1787,7 +1862,16 @@ async def set_batch_extras(
         {str(e.get("employee_number") or "").strip() for e in batch.level1_extras or []},
         "补充进一级名单",
     )
-    batch.level1_extras = payload.extras
+    # 品种限定下的保存不能覆盖对方品种补进来的人（2026-12-21 口径）：编辑器不可见、
+    # 本次提交里没有的存量补充原样保留（补充名单是跨部门的，不做部门池校验）
+    batch.level1_extras = [
+        *(payload.extras or []),
+        *preserve_invisible_rows(
+            batch.level1_extras,
+            {str(e.get("employee_number") or "").strip() for e in payload.extras},
+            hr_scope.visible_employee_numbers,
+        ),
+    ]
     # 补进来 = 这个人要参加：之前移出过的不再算移出（两个名单互斥，以最后一次操作为准）
     added = {str(e.get("employee_number") or "").strip() for e in payload.extras} - {""}
     if added:
@@ -1820,6 +1904,16 @@ async def set_batch_exclusions(
         {str(x.get("employee_number") or "").strip() for x in batch.level1_exclusions or []},
         "移出一级名单",
     )
+    # 品种限定下的保存不能覆盖对方品种移出的人（2026-12-21 口径）：编辑器不可见的存量
+    # 移出原样保留，否则保存会把对方移出的人「恢复」回名单（改动了别人的信息）
+    exclusions = [
+        *exclusions,
+        *preserve_invisible_rows(
+            batch.level1_exclusions,
+            {x["employee_number"] for x in exclusions},
+            hr_scope.visible_employee_numbers,
+        ),
+    ]
     missing = [x for x in exclusions if not x["name"]]
     if missing:
         profiles = {p.employee_number: p for p in await load_active_profiles(session)}
@@ -1878,7 +1972,17 @@ async def set_batch_full_scores(
     _ensure_batch_manage_scope(hr_scope)
     batch = await get_batch_or_404(session, batch_id)
     allowed = {str(row.get("name") or "").strip() for row in await batch_trainees(session, batch)}
-    batch.level1_full_score_names = _clean_full_score_names(payload.names, allowed)
+    names = _clean_full_score_names(payload.names, allowed)
+    # 品种限定下的保存不能覆盖对方品种的满分名单（2026-12-21 口径）：一级名单里仍存在、
+    # 但编辑器不可见的人的名字原样保留
+    visible_names = {
+        str(row.get("name") or "").strip()
+        for row in mask_person_rows(await batch_trainees(session, batch), hr_scope.visible_employee_numbers)
+    }
+    batch.level1_full_score_names = [
+        *names,
+        *[n for n in batch.level1_full_score_names or [] if n in allowed and n not in visible_names],
+    ]
     await session.commit()
     # UPDATE 后 re-fetch（异步铁律）：updated_at 是 onupdate 列，重新 select 才带回新值
     batch = await get_batch_or_404(session, batch_id)
@@ -1999,11 +2103,11 @@ def _auto_session_names(rows: Sequence[Any]) -> None:
         row.session_name = name
 
 
-async def _department_all_trainees(
+async def _department_roster_rows(
     session: AsyncSession, hr_scope: HrAccessContext, department: str,
 ) -> list[dict[str, str]]:
-    """部门「全量人员」：培训名单该部门在册在岗人员（品种限定下只取可见工号；
-    这条授权里指定的人员算这个部门的成员，一并带上）。
+    """部门「全量人员」池（不按品种过滤）：培训名单该部门在册在岗人员，
+    这条授权里指定的人员算这个部门的成员一并带上。
 
     review 4：不加 status == "在职"——模块统一出席口径 attendee_conditions
     是「非离职、非待审批，且员工状态在岗」，试用期/产假复岗等非「在职」状态的
@@ -2022,14 +2126,24 @@ async def _department_all_trainees(
             )
         )
     ).all()
-    visible = hr_scope.visible_employee_numbers
     out: list[dict[str, str]] = []
     for number, name in rows:
         number = str(number or "").strip()
-        if not number or (visible is not None and number not in visible):
+        if not number:
             continue
         out.append({"employee_number": number, "name": str(name or "").strip()})
     return out
+
+
+async def _department_all_trainees(
+    session: AsyncSession, hr_scope: HrAccessContext, department: str,
+) -> list[dict[str, str]]:
+    """部门「全量人员」（品种限定下只取可见工号）：取人环节的收窄口径，见 _department_roster_rows。"""
+    visible = hr_scope.visible_employee_numbers
+    return [
+        row for row in await _department_roster_rows(session, hr_scope, department)
+        if visible is None or row["employee_number"] in visible
+    ]
 
 
 async def sync_dept_sessions(
@@ -2214,6 +2328,19 @@ async def sync_dept_sessions(
                 "employee_number": number,
                 "name": str(p.get("name") or "").strip(),
             })
+        # 品种限定下的保存不能覆盖对方品种的人（2026-12-21 口径）：已有快照里、
+        # 编辑器不可见且仍在部门有效池里的人原样保留（离职/调走的不受限保存本来也会剔除）
+        if hr_scope.visible_employee_numbers is not None and (record.trainees or []):
+            pool = await _department_roster_rows(session, hr_scope, payload.department)
+            cleaned = [
+                *cleaned,
+                *preserve_invisible_rows(
+                    record.trainees,
+                    {r["employee_number"] for r in cleaned},
+                    hr_scope.visible_employee_numbers,
+                    valid_numbers={r["employee_number"] for r in pool},
+                ),
+            ]
         record.trainees = cleaned
         if tags:
             record.classification_tags = tags
@@ -2306,6 +2433,18 @@ async def update_record(
                 continue
             seen.add(number)
             cleaned.append({"employee_number": number, "name": str(t.get("name") or "").strip()})
+        # 品种限定下的保存不能覆盖对方品种的人（2026-12-21 口径，与分场次整批保存同口径）
+        if hr_scope.visible_employee_numbers is not None and (record.trainees or []):
+            pool = await _department_roster_rows(session, hr_scope, record.department)
+            cleaned = [
+                *cleaned,
+                *preserve_invisible_rows(
+                    record.trainees,
+                    {t["employee_number"] for t in cleaned},
+                    hr_scope.visible_employee_numbers,
+                    valid_numbers={r["employee_number"] for r in pool},
+                ),
+            ]
         updates["trainees"] = cleaned
     for field, value in updates.items():
         setattr(record, field, value)
@@ -2313,7 +2452,7 @@ async def update_record(
     # UPDATE 后 re-fetch（异步铁律）：updated_at 是 onupdate 列，commit 后过期，
     # 直接读会懒加载触发 MissingGreenlet（review 5 新增 updated_at 出参后暴露）
     record = await get_record_or_404(session, batch_id, str(record.id))
-    data = _record_response(record)
+    data = _record_response(record, visible=hr_scope.visible_employee_numbers)
     data["trainees_dropped"] = trainees_dropped
     return data
 
@@ -2353,7 +2492,17 @@ async def set_record_full_scores(
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
     allowed = {str(t.get("name") or "").strip() for t in record.trainees or []}
-    record.full_score_names = _clean_full_score_names(payload.names, allowed)
+    names = _clean_full_score_names(payload.names, allowed)
+    # 品种限定下的保存不能覆盖对方品种的满分名单（2026-12-21 口径）：参训名单里仍存在、
+    # 但编辑器不可见的人的名字原样保留
+    visible_names = {
+        str(t.get("name") or "").strip()
+        for t in mask_person_rows(record.trainees, hr_scope.visible_employee_numbers)
+    }
+    record.full_score_names = [
+        *names,
+        *[n for n in record.full_score_names or [] if n in allowed and n not in visible_names],
+    ]
     await session.commit()
     # UPDATE 后 re-fetch（异步铁律）：详情里各部门记录由 _batch_detail_response 重新查回
     return await _batch_detail_response(session, batch, hr_scope)
@@ -2366,11 +2515,17 @@ async def write_record_ledgers(
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
-    result = await write_ledgers_for_record(session, batch, record, operator_id=hr_scope.user.id)
+    result = await write_ledgers_for_record(
+        session, batch, record, operator_id=hr_scope.user.id,
+        visible=hr_scope.visible_employee_numbers,
+    )
     await session.commit()
     # UPDATE 后 re-fetch（异步铁律，同上）
     record = await get_record_or_404(session, batch_id, record_id)
-    return {**_record_response(record), **result}, result
+    return {
+        **_record_response(record, visible=hr_scope.visible_employee_numbers),
+        **result,
+    }, result
 
 
 async def write_batch_level1_ledgers(
@@ -2379,7 +2534,10 @@ async def write_batch_level1_ledgers(
     """一级名单写入培训台账（批次级动作，权限口径同编辑批次），返回写入结果与最近写入时间。"""
     _ensure_batch_manage_scope(hr_scope)
     batch = await get_batch_or_404(session, batch_id)
-    result = await write_level1_ledgers(session, batch, operator_id=hr_scope.user.id)
+    result = await write_level1_ledgers(
+        session, batch, operator_id=hr_scope.user.id,
+        visible=hr_scope.visible_employee_numbers,
+    )
     await session.commit()
     return {
         "batch_id": str(batch.id),
@@ -2501,7 +2659,8 @@ async def export_record_materials(
 
 
 async def export_level1_materials(
-    session: AsyncSession, batch_id: str, payload: RecordMaterialsBody | None
+    session: AsyncSession, batch_id: str, payload: RecordMaterialsBody | None,
+    hr_scope: HrAccessContext | None = None,
 ) -> tuple[BytesIO, str, date | None]:
     """一级培训的一套材料打包成 zip（根目录平铺），返回 (zip缓冲, 批次主题, 一级培训日期)。"""
     # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
@@ -2516,6 +2675,7 @@ async def export_level1_materials(
             _resolve_stats(
                 bool(payload and payload.blank), payload.evaluation_stats if payload else None
             ),
+            visible=hr_scope.visible_employee_numbers if hr_scope else None,
         ):
             zf.writestr(filename, data)
     return buf, batch.subject, batch.level1_date

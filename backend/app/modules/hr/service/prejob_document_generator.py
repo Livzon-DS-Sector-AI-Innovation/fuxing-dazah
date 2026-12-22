@@ -68,7 +68,7 @@ def generate_prejob_training_plan(
 
     Args:
         person: 人员对象，需有 name, department, position, hire_date,
-                education, school, graduation_date, classification, transfer_history
+                education, school, graduation_date, qualification_text, transfer_history
         training_items: 培训内容列表，每项包含 training_category, trainer, training_method
         training_position: 培训岗位。员工的实际岗位名常与培训岗位不同（如「万古纯化」对「工艺员」），
                 传入时「体现岗位」写培训岗位，否则写员工实际岗位
@@ -96,7 +96,9 @@ def generate_prejob_training_plan(
         "{体现部门}": s(department or getattr(person, "department", None)),
         "{体现岗位}": s(training_position or getattr(person, "position", None)),
         "{入职日期}": s(getattr(person, "hire_date", None)),
-        "{证书}": s(getattr(person, "classification", None)),
+        # 模板这一栏的标题是「职称 / Title」：取名单「资格」列（职称／职业资格），
+        # 与个人培训登记表、员工花名册同口径（2026-12-21 修复：此前误填学习形式）
+        "{证书}": s(getattr(person, "qualification_text", None)),
         "{异动类别}": (
             transfer_type
             or ("岗位变动" if getattr(person, "transfer_history", None) else "新员工")

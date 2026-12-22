@@ -377,7 +377,7 @@ const act = async (fn: () => Promise<unknown>, successText: string) => {
                 type="info"
                 showIcon
                 title={`清退交接审批还没发起：${timing || '还没到建议发起日'}`}
-                description="按公司规定在离职日前 2 天发起。到期后系统自动发起飞书审批；需要提前办就点下面的按钮。"
+                description="离职日前 2 天发起；到期系统自动发起飞书审批，需要提前办就点下面的按钮。"
                 action={canManage ? (
                   <Popconfirm
                     title="提前发起清退交接审批？"

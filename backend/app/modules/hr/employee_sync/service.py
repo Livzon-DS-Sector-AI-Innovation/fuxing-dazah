@@ -62,7 +62,7 @@ from app.modules.hr.employee_sync.roster_filters import (
     roster_filter_conditions,
     roster_filter_options,
 )
-from app.modules.hr.employee_sync.roster_varieties import roster_variety_options
+from app.modules.hr.employee_sync.variety_dict import variety_option_pool
 from app.modules.hr.employee_sync.variety_scope import (
     roster_visible_condition,
     row_visible,
@@ -1333,6 +1333,21 @@ class EmployeeSyncService:
                 profile.employee_number, employee_department,
             )
             rows.append(row)
+        # 学校/专业（迁移只加列不回填，仓库规则）：NULL = 从未填写，按工号回查员工档案
+        # 兜底显示；空串 = 编辑时明确清空，保持空串不回落（2026-12-21 评审口径）
+        if rows:
+            from app.modules.hr.service.training_person import load_archive_supplements
+
+            supplements = await load_archive_supplements(
+                self.session,
+                [str(r.get("employee_number") or "") for r in rows],
+            )
+            for r in rows:
+                sup = supplements.get(str(r.get("employee_number") or ""))
+                if r.get("school") is None:
+                    r["school"] = sup.school if sup else None
+                if r.get("major") is None:
+                    r["major"] = sup.major if sup else None
         return rows, total
 
     async def training_roster_filter_options(
@@ -1423,7 +1438,7 @@ class EmployeeSyncService:
 
     async def training_roster_edit_options(self) -> dict[str, Any]:
         """名单编辑弹窗的选项：部门下拉 = 部门表的全部部门，职位下拉 = SOP 目录「岗位目录」里
-        的全部在用岗位，品种 / 兼任品种下拉 = 名单上出现过的品种（见 roster_varieties）。
+        的全部在用岗位，品种 / 兼任品种下拉 = 启用品种字典 ∪ 名单存量值（见 variety_dict）。
 
         职位读岗位目录、不读人事的职位表（2026-12-17 用户口径：培训独立于人事，培训系统的
         岗位以后都在 SOP 目录「岗位目录」里增删改，与招聘、编制互不相干）；存量职位用
@@ -1460,7 +1475,8 @@ class EmployeeSyncService:
         return {
             "departments": sort_training_departments(department_names),
             "positions": positions,
-            "varieties": await roster_variety_options(self.session),
+            # 品种下拉 = 启用品种字典 ∪ 名单存量值（见 variety_dict）
+            "varieties": await variety_option_pool(self.session),
         }
 
     async def _roster_tags(self, employee_numbers: list[str]) -> dict[str, list[str]]:
@@ -1523,6 +1539,8 @@ class EmployeeSyncService:
                 concurrent_variety=profile.concurrent_variety,
                 scoped_departments=frozenset(scoped_departments or set()),
                 restrictions=scoped_varieties,
+                # 名单页编辑 = 管理口径：限定里选了「——」时没填品种的人也可以被改品种/改体现部门
+                dash_matches_none=True,
             ):
                 raise PermissionError("数据范围限制：仅可操作授权品种关联的人员")
         # status 随总表自动同步，不开放手动编辑（改了也会被下轮对账覆盖）；
@@ -1543,6 +1561,11 @@ class EmployeeSyncService:
             - set(follow_cfg.fields_for(employee_number, employee_department))
         )
         applied = {key: value for key, value in data.items() if key in allowed}
+        # 学校/专业：显式清空 = 明确清空（存空串，显示/导出不回落档案）；
+        # NULL 未提交（exclude_unset 已过滤）才是「从未填写」，读路径按工号回查档案兜底
+        for key in ("school", "major"):
+            if key in applied and applied[key] is None:
+                applied[key] = ""
         # 非空列收到空值（前端把空串转成 null，直接写库会 NotNullViolation）：
         # 库里有值 → 拒绝清空；库里本来就是空（进名单时档案缺职位，_copy_roster_initial
         # 兜底写了空串，如未分类人员）→ 编辑弹窗整行回传时不算改动，跳过即可——

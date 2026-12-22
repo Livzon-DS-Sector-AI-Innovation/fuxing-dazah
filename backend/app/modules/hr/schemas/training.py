@@ -63,7 +63,7 @@ class TrainingNotificationInput(BaseModel):
     trainee_group: str | None = Field(default=None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
     omit_leave_note: bool = Field(default=False, description="省略「（病假x人、产假y人除外）」附注（按标签选人时该口径为全部门统计，不适用）")
     issuer_department: str | None = Field(default=None, max_length=64, description="落款部门")
-    issue_date: date | None = Field(default=None, description="落款日期")
+
     training_purpose: str | None = Field(default=None, max_length=2000, description="培训目的（写入材料；登记表/厂级一级输入，二级复用）")
 
 

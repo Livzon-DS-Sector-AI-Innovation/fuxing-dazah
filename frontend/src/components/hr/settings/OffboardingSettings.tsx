@@ -195,7 +195,7 @@ export default function OffboardingSettings() {
   return (
     <SettingsSection
       title="离职办理"
-      description="离职审批与清退交接走飞书审批还是站内登记，以及各部门的清退清单、发起时限和催办提醒。"
+      description="离职审批与清退交接走飞书还是站内，以及清退清单、发起时限和催办提醒。"
     >
       {!initial ? (
         <div className={`${styles.panel} ${styles.emptyHint}`}>
@@ -259,7 +259,7 @@ export default function OffboardingSettings() {
                   name="director_levels"
                   className={styles.formSpan2}
                   label="总监级职级前缀"
-                  extra="职级以这些前缀开头的员工走「M5 及以上」那一套审批，其余走一般员工那一套；逗号分隔"
+                  extra="职级前缀命中走「M5 及以上」审批，其余走一般员工；逗号分隔"
                 >
                   <Input maxLength={128} placeholder="M5,M6,M7,M8" allowClear autoComplete="off" />
                 </Form.Item>
@@ -362,7 +362,7 @@ export default function OffboardingSettings() {
                 ariaLabel="开始提醒的天数"
                 min={1}
                 max={60}
-                extra="档案已定离职日、但还没发起离职办理的员工，临近应发起日时提醒；已超期的持续提醒"
+                extra="已定离职日还没发起办理的员工，临近应发起日提醒；超期持续提醒"
               />
               <Form.Item name="lead_receivers" label="接收人" extra="部门负责人会一并收到">
                 <ReceiverSelect />
@@ -386,7 +386,7 @@ export default function OffboardingSettings() {
             <Form.Item
               name="clearance_receivers"
               label="接收人"
-              extra="距离职日已不足 2 天、仍停在离职审批或清退会签的办结单会被催办；部门负责人会一并收到"
+              extra="距离职日不足 2 天、仍停在审批或会签的单会催办，部门负责人一并收到"
             >
               <ReceiverSelect />
             </Form.Item>

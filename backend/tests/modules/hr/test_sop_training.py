@@ -13,7 +13,11 @@ from httpx import AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord
+from app.modules.hr.models import (
+    SopTrainingEntry,
+    SopTrainingRecord,
+    TrainingRosterProfile,
+)
 from app.platform.identity.models import User
 
 
@@ -283,6 +287,33 @@ class TestSopRegisterFlow:
         data = res.json()["data"]
         assert data[0] == {"department": dept_a, "trainer": "张培训师"}
         assert data[1] == {"department": dept_b, "trainer": None}
+
+    @pytest.mark.asyncio
+    async def test_dept_trainers_lookup_batch_falls_back_to_trainers_ledger(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """批量查一级培训师的兜底分支（登记表弹窗拿全部名单部门过滤用）：配置表没配的部门
+        取内训师台账 is_level1 的最早一条，同一次请求里两种来源混着来也各自对。"""
+        from app.modules.hr.models import DeptTrainingPersonnel, HrTrainer
+        dept_config = f"配置部{uuid4().hex[:6]}"
+        dept_ledger = f"台账部{uuid4().hex[:6]}"
+        dept_none = f"都没配部{uuid4().hex[:6]}"
+        db_session.add(DeptTrainingPersonnel(
+            display_department=dept_config, department=dept_config, level1_trainer="张培训师"))
+        db_session.add(HrTrainer(
+            name="李培训师", department=dept_ledger, is_level1="一级培训师"))
+        db_session.add(HrTrainer(
+            name="王培训师", department=dept_ledger, is_level1="-"))
+        await db_session.flush()
+        res = await client.get("/api/v1/hr/sop-training-records/dept-trainers", params=[
+            ("departments", dept_config), ("departments", dept_ledger), ("departments", dept_none),
+        ])
+        assert res.status_code == 200, res.text
+        assert res.json()["data"] == [
+            {"department": dept_config, "trainer": "张培训师"},
+            {"department": dept_ledger, "trainer": "李培训师"},
+            {"department": dept_none, "trainer": None},
+        ]
 
     @pytest.mark.asyncio
     async def test_export_records_xlsx(self, db_session: AsyncSession, client: AsyncClient) -> None:
@@ -954,7 +985,48 @@ class TestSopEntrySessionSync:
             assert e["status"] == "待生成"
 
     @pytest.mark.asyncio
-    async def test_sync_row_without_tags_snapshots_all_department(
+    async def test_sync_manual_numbers_all_invalid_does_not_fall_back_to_whole_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """只传无效点选工号（2026-12-21 评审修复）：不能静默落成全部门人员，
+        400 报出、且不写入任何人员。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"点选部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}", f"WL{uuid4().hex[:6]}"]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"在岗学员{i}", department=dept, position="操作工",
+            ))
+        rec = await self._make_record(db_session, [dept])
+        db_session.add(SopTrainingEntry(record_id=str(rec.id), department=dept))
+        await db_session.flush()
+        entries = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        entry_id = entries[0]["id"]
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "entry_id": entry_id,
+                    "training_date": "2026-12-21",
+                    "manual_employee_numbers": [f"WL不存在{uuid4().hex[:6]}"],
+                },
+            ]},
+        )
+        assert res.status_code == 400, res.text
+        assert "都不在部门在岗人员池里" in res.text
+        # 条目没有写进全部门人员
+        refreshed = (await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id), "department": dept},
+        )).json()["data"]
+        saved = next(e for e in refreshed if e["id"] == entry_id)
+        assert saved["personnel"] == []
+
+    @pytest.mark.asyncio
+    async def test_sync_rows_without_tags_snapshots_all_department(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
         """行不带标签 = 全量人员：该部门培训名单在册在职在岗的人快照进条目人员，
@@ -986,6 +1058,102 @@ class TestSopEntrySessionSync:
         assert sorted(p["employee_number"] for p in kept["personnel"]) == sorted(nos)
         assert kept["classification"] is None  # 全量不挂分类
         assert kept["training_date"] == "2026-12-21"
+
+    @pytest.mark.asyncio
+    async def test_sync_manual_personnel_only_picks_specific_people(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """行只单独点人、不选标签（2026-12-18）：该场人员 = 点选的人（不是全量），
+        点选快照存 manual_personnel 供回显，分类为空。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"点选部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}" for _ in range(3)]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"点选学员{i}", department=dept, position="操作工",
+            ))
+        rec = await self._make_record(db_session, [dept])
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"training_date": "2026-12-20", "manual_employee_numbers": [nos[0], nos[1]]},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        entry = self._entries(data)[0]
+        assert sorted(p["employee_number"] for p in entry["personnel"]) == sorted(nos[:2])
+        assert sorted(p["employee_number"] for p in entry["manual_personnel"]) == sorted(nos[:2])
+        assert entry["classification"] is None
+        assert data["trainees_missing"] == 0
+
+    @pytest.mark.asyncio
+    async def test_sync_manual_and_tags_union_with_dedupe(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """标签与单独点选混合（2026-12-18）：人员 = 标签人 ∪ 点选人（重复工号只留一份）。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"混选部{uuid4().hex[:6]}"
+        nos = [f"WL{uuid4().hex[:6]}" for _ in range(3)]
+        for i, no in enumerate(nos):
+            db_session.add(TrainingRosterProfile(
+                employee_number=no, name=f"混选学员{i}", department=dept, position="操作工",
+            ))
+        tag = f"混选组{uuid4().hex[:4]}"
+        for no in nos[:2]:
+            await self._tag(db_session, no, tag)
+        rec = await self._make_record(db_session, [dept])
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "training_date": "2026-12-20",
+                    "classification": [tag],
+                    "manual_employee_numbers": [nos[1], nos[2]],  # nos[1] 与标签重复
+                },
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        entry = self._entries(data)[0]
+        assert sorted(p["employee_number"] for p in entry["personnel"]) == sorted(nos)
+        assert sorted(p["employee_number"] for p in entry["manual_personnel"]) == sorted(nos[1:])
+        assert data["trainees_dropped"] == 1, "标签与点选重复的工号应计一次剔除"
+        assert data["trainees_missing"] == 0
+
+    @pytest.mark.asyncio
+    async def test_sync_manual_number_outside_department_dropped_and_counted(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """点选的工号不在该部门全量人员池里（离职/调走/别的部门）：剔除并计数回报，
+        不塞进该场人员。"""
+        from app.modules.hr.models import TrainingRosterProfile
+
+        dept = f"剔除部{uuid4().hex[:6]}"
+        no = f"WL{uuid4().hex[:6]}"
+        db_session.add(TrainingRosterProfile(
+            employee_number=no, name="在池学员", department=dept, position="操作工",
+        ))
+        rec = await self._make_record(db_session, [dept])
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "training_date": "2026-12-20",
+                    "manual_employee_numbers": [no, f"GONE{uuid4().hex[:6]}"],
+                },
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        entry = self._entries(data)[0]
+        assert [p["employee_number"] for p in entry["personnel"]] == [no]
+        assert data["trainees_missing"] == 1, "池里没有的工号应计数剔除"
 
     @pytest.mark.asyncio
     async def test_sync_auto_names_sessions_when_multiple_rows(
@@ -1835,3 +2003,129 @@ class TestSopQuestionBinding:
         assert "笔试考点1（10分）" in paper
         assert "（0分）" not in paper
         assert "满分：30 分" in paper
+
+
+class TestSopEntryVarietyMasking:
+    """品种限定下二级表列表的人员快照屏蔽（2026-12-21 口径）：记录可见、只屏蔽「对方」的人。"""
+
+    @pytest.mark.asyncio
+    async def test_list_entries_masks_personnel_for_variety_scope(self, db_session: AsyncSession) -> None:
+        from app.modules.hr.deps import HrAccessContext
+        from app.modules.hr.service.sop_training import list_sop_entries
+
+        d = f"屏蔽部{_rand()}"
+        rec = SopTrainingRecord(year="2026", file_name="屏蔽测试文件", initiator_department=d)
+        db_session.add(rec)
+        await db_session.flush()
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department=d,
+            personnel=json.dumps([
+                {"employee_number": "V001", "name": "我方人"},
+                {"employee_number": "V002", "name": "对方人"},
+            ], ensure_ascii=False),
+            manual_personnel=[
+                {"employee_number": "V001", "name": "我方人"},
+                {"employee_number": "V002", "name": "对方人"},
+            ],
+        )
+        db_session.add(e)
+        await db_session.flush()
+
+        class _U:
+            name = "受限员"
+            employee_no = "R001"
+
+        ctx = HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="department",
+            department=d,
+            employee_number="R001",
+            scoped_departments=frozenset({d}),
+            visible_employee_numbers=frozenset({"V001"}),
+        )
+        rows = await list_sop_entries(db_session, ctx, None, None, None)
+        assert len(rows) == 1
+        row = rows[0]
+        # 记录（部门级转训内容）照常可见，快照与人数只算可见工号
+        assert row["file_name"] == "屏蔽测试文件"
+        assert row["personnel_count"] == 1
+        assert [p["employee_number"] for p in row["personnel"]] == ["V001"]
+        assert [p["employee_number"] for p in row["manual_personnel"]] == ["V001"]
+
+        # 没有品种限定的全量范围：原样返回全量
+        full_ctx = HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="all",
+            department=None,
+            employee_number="R001",
+        )
+        full = await list_sop_entries(db_session, full_ctx, None, None, None)
+        assert full[0]["personnel_count"] == 2
+        assert len(full[0]["manual_personnel"]) == 2
+
+
+class TestSopEntryVarietySaveMerge:
+    """品种限定下的分场次保存不能覆盖对方品种的人（2026-12-21 口径）。"""
+
+    @pytest.mark.asyncio
+    async def test_sync_entry_sessions_preserves_invisible_people(self, db_session: AsyncSession) -> None:
+        from app.modules.hr.deps import HrAccessContext
+        from app.modules.hr.service.sop_training import sync_sop_entry_sessions
+
+        d = f"保存合部{_rand()}"
+        mine = TrainingRosterProfile(
+            employee_number="M001", name="我方人", department=d,
+            position="操作工", status="在职", work_status="在岗",
+        )
+        other = TrainingRosterProfile(
+            employee_number="O001", name="对方人", department=d,
+            position="操作工", status="在职", work_status="在岗",
+        )
+        db_session.add_all([mine, other])
+        await db_session.flush()
+        rec = SopTrainingRecord(
+            year="2026", file_name="合并测试", initiator_department=d,
+            involved_departments=json.dumps([d], ensure_ascii=False),
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department=d,
+            personnel=json.dumps([
+                {"employee_number": "M001", "name": "我方人"},
+                {"employee_number": "O001", "name": "对方人"},
+            ], ensure_ascii=False),
+        )
+        db_session.add(e)
+        await db_session.flush()
+
+        class _U:
+            name = "受限员"
+            employee_no = "R001"
+
+        ctx = HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="department",
+            department=d,
+            employee_number="R001",
+            scoped_departments=frozenset({d}),
+            visible_employee_numbers=frozenset({"M001"}),
+        )
+        # 全量行（无标签无点选）：重算只会得到我方的人，对方的人必须被合并保留
+        await sync_sop_entry_sessions(db_session, ctx, str(rec.id), {
+            "department": d,
+            "sessions": [{
+                "entry_id": str(e.id),
+                "session_name": None,
+                "classification": None,
+                "manual_employee_numbers": [],
+            }],
+        })
+        rows = (await db_session.execute(
+            select(SopTrainingEntry).where(
+                SopTrainingEntry.id == e.id, SopTrainingEntry.is_deleted == False,  # noqa: E712
+            )
+        )).scalars().all()
+        assert len(rows) == 1
+        personnel = json.loads(rows[0].personnel)
+        assert {p["employee_number"] for p in personnel} == {"M001", "O001"}

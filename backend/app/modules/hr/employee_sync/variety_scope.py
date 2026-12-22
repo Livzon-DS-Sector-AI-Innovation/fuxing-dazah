@@ -10,6 +10,15 @@
   「指定人员」。不在名单上的人（档案有、名单没有）同样没有品种信息，按档案部门判：
   落在限定的部门里不可见，落在不受限的范围部门里照常可见；
 - 品种只收窄「人」：部门级对象（年度计划、SOP 目录等）不受影响。
+- 2026-12-21 展示口径补充：二级转训/一级名单/二级表条目的人员快照是部门级产物，记录本身
+  照常可见，但快照按可见工号集屏蔽（mask_person_rows），人数按屏蔽后的算；培训师不屏蔽。
+  只影响展示与导出，不写回快照、不动台账。
+
+2026-12-21 用户口径补充：授权品种限定允许选「——」（= 没填品种的行），但只在
+培训人员名单页的管理口径生效（row_visible / person_visible / visible_employee_numbers
+的 dash_matches_none=True 调用方）：管理员在名单页能看见并修改这类人（改品种或改
+体现部门）。SOP 二级、厂级、花名册、通知等其他场景仍走严格口径（dash_matches_none
+缺省 False），没填品种的人在这些场景依旧选不中，直到名单上把品种补上。
 
 - visible_employee_numbers：算「可见工号集」（授权带品种限定时才查库，无限定返回 None，
   调用方据此完全跳过品种过滤）；
@@ -18,7 +27,9 @@
   （名单查询直接按工号 IN；员工档案查询还要处理「不在名单上的人」）。
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,6 +54,7 @@ def row_visible(
     concurrent_variety: str | None,
     scoped_departments: frozenset[str],
     restrictions: Mapping[str, frozenset[str]],
+    dash_matches_none: bool = False,
 ) -> bool:
     """一行名单在品种限定下是否可见。
 
@@ -51,6 +63,11 @@ def row_visible(
     过滤先行，这里兜底保持一致）。再按品种判：任一命中部门不受限定 → 可见；任一命中
     部门的限定品种与本行品种并集有交集 → 可见；命中的部门都带限定且都对不上
     （含本行没填品种）→ 不可见。
+
+    dash_matches_none（2026-12-21 用户口径，仅培训人员名单页的管理口径用）：
+    限定里选了「——」时，没填品种的行（两列空或「——」）也视为命中——名单页上管理员
+    要把这类人改成有品种/改体现部门。其他场景（SOP 二级、厂级、花名册、通知等）不传
+    此参数，品种取人规则不变。
     """
     matched = {d for d in (department, actual_department) if d and d in scoped_departments}
     if not matched:
@@ -58,7 +75,11 @@ def row_visible(
     row_varieties = person_varieties(variety, concurrent_variety)
     for dept in matched:
         allowed = restrictions.get(dept)
-        if allowed is None or row_varieties & allowed:
+        if allowed is None:
+            return True
+        if dash_matches_none and NO_VARIETY_MARK in allowed and not row_varieties:
+            return True
+        if row_varieties & allowed:
             return True
     return False
 
@@ -67,11 +88,13 @@ async def visible_employee_numbers(
     session: AsyncSession,
     scoped_departments: frozenset[str],
     restrictions: Mapping[str, frozenset[str]],
+    dash_matches_none: bool = False,
 ) -> frozenset[str] | None:
     """品种限定下的可见工号集；没有品种限定（或范围为空）返回 None。
 
     只在授权带品种限定时调用：拉范围内名单行（体现部门或实际部门命中），按行可见
     规则算工号集。返回 None 时调用方完全跳过品种过滤，未限定用户零额外开销。
+    dash_matches_none 见 row_visible：仅名单页管理口径传 True。
     """
     if not restrictions or not scoped_departments:
         return None
@@ -100,6 +123,7 @@ async def visible_employee_numbers(
             concurrent_variety=row.concurrent_variety,
             scoped_departments=scoped_departments,
             restrictions=restrictions,
+            dash_matches_none=dash_matches_none,
         )
     })
 
@@ -128,12 +152,13 @@ async def person_visible(
     employee_number: str | None,
     scoped_departments: frozenset[str],
     restrictions: Mapping[str, frozenset[str]],
+    dash_matches_none: bool = False,
 ) -> bool:
     """单个工号在品种限定下是否可见。
 
     没有品种限定、没填工号都恒可见；在名单上按行可见规则判定；名单上没有的人
     （档案有、名单没有）没有品种信息，按档案的体现部门判——落在不受限的范围部门里
-    才可见。
+    才可见。dash_matches_none 见 row_visible：仅名单页管理口径传 True。
     """
     if not restrictions or not employee_number:
         return True
@@ -159,7 +184,55 @@ async def person_visible(
         concurrent_variety=row.concurrent_variety,
         scoped_departments=scoped_departments,
         restrictions=restrictions,
+        dash_matches_none=dash_matches_none,
     )
+
+
+def mask_person_rows(
+    rows: Sequence[Mapping[str, Any]] | None,
+    visible: frozenset[str] | None,
+) -> list[dict[str, Any]]:
+    """品种限定下的人员快照屏蔽（展示口径，2026-12-21 用户）：只留可见工号的行。
+
+    二级转训/一级名单/二级表条目的人员快照是部门级产物，记录本身照常可见
+    （部门级转训内容不受品种过滤），只有快照里「对方品种」的人被屏蔽；
+    visible=None（没有品种限定）原样返回。人数统计按屏蔽后的名单算——
+    每个品种互相独立，口径同「不同的部门」。培训师（授课人）不在此列。
+    """
+    if visible is None:
+        return [dict(row) for row in rows or []]
+    return [
+        dict(row)
+        for row in rows or []
+        if str(row.get("employee_number") or "").strip() in visible
+    ]
+
+
+def preserve_invisible_rows(
+    existing: Sequence[Mapping[str, Any]] | None,
+    new_numbers: set[str],
+    visible: frozenset[str] | None,
+    valid_numbers: AbstractSet[str] | None = None,
+) -> list[dict[str, Any]]:
+    """保存时保留「对方品种」的存量人员（2026-12-21 用户：不可覆盖别人的信息）。
+
+    品种限定下的编辑器看不到这些人（响应里已屏蔽），保存不能把他们覆盖掉：
+    已有快照里、不在本次提交的工号里、且对编辑器不可见的人原样带回去。
+    valid_numbers 给定时只保留仍在有效池里的人（部门在册在岗名单）——与不受限
+    保存的重算口径一致（离职/调走的人不受限保存本来就会剔除）；不给定时
+    （跨部门的补充/移出名单）原样保留。visible=None 返回空列表。
+    """
+    if visible is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for row in existing or []:
+        number = str(row.get("employee_number") or "").strip()
+        if not number or number in visible or number in new_numbers:
+            continue
+        if valid_numbers is not None and number not in valid_numbers:
+            continue
+        out.append(dict(row))
+    return out
 
 
 def roster_visible_condition(visible: frozenset[str]) -> ColumnElement[bool]:

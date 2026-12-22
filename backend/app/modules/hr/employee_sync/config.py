@@ -50,9 +50,12 @@ TRAINING_ROSTER_FIELDS: dict[str, str] = {
     "品种": "variety",
     "兼任部门": "concurrent_departments",
     "兼任品种": "concurrent_variety",
-    # 教育信息（用户确认保留；学校/专业仍脱敏，需要时在系统内使用全量数据）
+    # 教育信息（用户确认保留；2026-12-18 起学校/专业也进名单、培训管理可编辑——专业可留空，
+    # 高中学历没有专业；进名单复制档案初值，此后名单独立维护）
     "学历": "education",
     "毕业时间": "graduation_date",
+    "学校": "school",
+    "专业": "major",
     "用工性质": "status_category",
     "人员状态": "status",
     "员工状态": "work_status",
@@ -97,7 +100,8 @@ ROSTER_ORG_REFRESH_FIELDS: tuple[str, ...] = (
     "work_start_date",
     "hire_date", "departure_date",
 )
-ROSTER_FILL_IF_EMPTY_FIELDS: tuple[str, ...] = ("certificates",)
+# 学校/专业进名单（2026-12-18）：换数据源刷新时与证书一样仅空值补齐，不覆盖培训管理的本地编辑
+ROSTER_FILL_IF_EMPTY_FIELDS: tuple[str, ...] = ("certificates", "school", "major")
 
 # ── 名单字段「跟随档案」规则 ──
 # 可配置为跟随的字段 = 名单列里在员工档案有同名来源的那些。班组/兼任部门·

@@ -1227,7 +1227,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
                     <Alert
                       type="info"
                       showIcon
-                      title="二级培训：各部门参加一级培训的角色人（一级培训师/部门负责人/安全员）回部门转训，默认就是该部门的二级培训师。行内「登记」按场次填转训日期、选参训人员（分类标签或全量人员，已自动排除参加一级的人和授课人，确保一人只参加一次），日期不同即为不同场次，人太多一次训不完就点「+ 添加一场」分批次转训；保存后可生成该部门的材料（培训通知 + 签到表 + 效果评估表），培训完成后写台账。"
+                      title="二级培训：参加一级培训的角色人回部门转训，默认即二级培训师。行内「登记」按场填日期、选参训人员（标签或全量，自动排除已参加一级的人与授课人），日期不同即不同场次；保存后生成该部门材料（通知 + 签到表 + 评估表），完成后写台账。"
                     />
                     <div className="flex justify-end gap-2">
                       <Button
@@ -1405,7 +1405,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           <Form.Item
             name="trainer_text"
             label="培训师（授课人）"
-            extra="从年度计划的「培训师」带出，可以改。名单里的授课人不是学员，不会出现在一级、二级签到表上；多人用顿号分隔，外部机构照写。"
+            extra="从年度计划「培训师」带出，可改；多人用顿号分隔，外部机构照写。授课人不是学员，不进签到表。"
           >
             <Input placeholder="如：吴钰彬、徐媛；或：外部机构" maxLength={256} allowClear />
           </Form.Item>
@@ -1450,7 +1450,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
           <Alert
             type="info"
             showIcon
-            title="创建后系统立即合成一级名单快照：发起部门与勾选部门全员 + 勾选的角色（一级培训师/部门负责人/安全员），按工号去重，授课人不进名单；其余部门自动生成二级转训任务，参加一级培训的角色人就是该部门的二级培训师。"
+            title="创建后立即合成一级名单快照：发起与勾选部门全员 + 勾选的角色，按工号去重，授课人不进名单；其余部门自动生成二级转训任务。"
           />
         </Form>
       </Modal>

@@ -200,3 +200,31 @@ async def test_training_record_export_marks_prejob_completed(
         )
     )).scalars().all()
     assert len(rows2) == 1
+
+
+@pytest.mark.asyncio
+async def test_prejob_plan_title_cell_writes_qualifications_not_study_form() -> None:
+    """岗前培训计划的「职称 / Title」栏写名单「资格」列（职称／职业资格），不写学习形式
+    （2026-12-21 修复：此前误把学习形式 classification 填进职称栏，导出的职称是「全日制」）。"""
+    from app.modules.hr.service.prejob_document_generator import (
+        generate_prejob_training_plan,
+    )
+    from app.modules.hr.service.training_person import ArchiveSupplement, TrainingPerson
+
+    person = TrainingPerson(
+        employee_number=_rand("TP"),
+        name="职称测试",
+        department="岗前测试部",
+        position="工艺员",
+        job_category=None,
+        status="在职",
+        hire_date=date(2026, 12, 21),
+        education="本科",
+        graduation_date=None,
+        qualifications=["助理工程师", "安全员证"],
+        archive=ArchiveSupplement(classification="全日制"),
+    )
+    buf = generate_prejob_training_plan(person, ITEMS)
+    text = _docx_text(buf.getvalue())
+    assert "助理工程师、安全员证" in text
+    assert "全日制" not in text

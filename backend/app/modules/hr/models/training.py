@@ -25,8 +25,9 @@ class TrainingRosterProfile(BaseModel):
     """培训人员名单（脱敏独立数据集）。
 
     人员增减跟随员工档案同步（新增复制初值、离职/删除移除），
-    字段值由培训管理独立维护，不被总表覆盖；只含白名单字段，
-    敏感个人信息（身份证/学校/专业/出生/联系方式等）一律不存在。
+    字段值由培训管理独立维护，不被总表覆盖；只含白名单字段
+    （2026-12-18 起学校/专业也进白名单、培训管理可编辑），
+    敏感个人信息（身份证/出生/联系方式等）一律不存在。
     """
 
     __tablename__ = "training_roster_profiles"
@@ -55,6 +56,11 @@ class TrainingRosterProfile(BaseModel):
     # ─── 教育与用工（白名单镜像） ───
     education: Mapped[str | None] = mapped_column(String(16), nullable=True, comment="学历")
     graduation_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="毕业时间")
+    school: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="学校（名单独立维护，进名单复制档案初值）")
+    major: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="专业（名单独立维护，可留空——高中学历没有专业；进名单复制档案初值）",
+    )
     status_category: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="用工性质")
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="在职", server_default="在职", comment="人员状态",
@@ -81,6 +87,33 @@ class TrainingRosterProfile(BaseModel):
     safety_training_score: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="入职安全培训成绩")
     culture_training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="企业文化培训日期")
     gmp_training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="GMP基础培训时间")
+
+
+class TrainingVariety(BaseModel):
+    """培训品种字典：名单「品种 / 兼任品种」下拉与授权「品种限定」的可选项来源。
+
+    品种只在名单维护（员工档案没有这一列、同步不覆盖），字典是这些选项的维护入口。
+    停用只从下拉里消失，名单上的存量值原样保留；删除仅限无人使用的品种（名单或授权
+    还在引用时报错，引导先改名或停用）。改名连带更新名单品种/兼任品种与授权品种限定。
+    """
+
+    __tablename__ = "training_varieties"
+    __table_args__ = (
+        # 软删后可重加同名（部分唯一索引只约束未删除行），与 user_department_access 同款写法
+        Index(
+            "uq_training_varieties_name_active",
+            "name",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+        ),
+        {"schema": "hr"},
+    )
+
+    name: Mapped[str] = mapped_column(String(64), nullable=False, comment="品种名")
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true",
+        comment="启用中（false=停用，不出现在编辑下拉与授权选项）",
+    )
 
 
 class TrainingLedger(BaseModel):
@@ -720,6 +753,11 @@ class SopTrainingEntry(BaseModel):
     )
     personnel: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="分类人员，JSON 数组：[{\"employee_number\":\"\",\"name\":\"\"}]"
+    )
+    manual_personnel: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该场单独点选的人员快照 [{employee_number,name}]（2026-12-18：与分类标签并列取并集；"
+                "空=没手动选人）。标签也空时才是部门全量人员",
     )
     generated_by: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="生成材料操作人")
     generated_at: Mapped[datetime | None] = mapped_column(

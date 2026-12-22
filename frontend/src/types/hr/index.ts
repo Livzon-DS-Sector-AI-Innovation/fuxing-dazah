@@ -636,6 +636,8 @@ export interface SopTrainingEntry {
   training_date: string | null
   /** 自定义分类，多选按「；」连接（对应创建人员工标签），展示用 splitSopEntryClassifications 拆 */
   classification: string | null
+  /** 单独点选的人员快照（2026-12-18）：与分类标签并列取并集；空=没手动选人 */
+  manual_personnel?: SopTrainingPersonnel[] | null
   personnel: SopTrainingPersonnel[]
   personnel_count: number
   generated_by: string | null
@@ -1286,7 +1288,14 @@ export interface TrainingNotificationData {
   /** 培训对象全文（提供时后端原样写入；厂级一级培训：发起部门、勾选部门全体员工，及其余部门勾选的角色） */
   trainee_target?: string
   issuer_department?: string
-  issue_date?: string
+}
+
+/** 培训品种字典条目：名单「品种/兼任品种」与授权「品种限定」的选项来源 */
+export interface TrainingVarietyItem {
+  id: string
+  name: string
+  /** false = 停用：不出现在编辑下拉与授权选项，名单存量值不受影响 */
+  is_active: boolean
 }
 
 export interface TrainingLedgerPageRecord {

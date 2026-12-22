@@ -50,6 +50,12 @@ PERMISSIONS: list[PermissionDef] = [
         "管理岗位目录（增删改本部门岗位并关联SOP）",
         "hr", "training", "position_manage",
     ),
+    # 品种字典：名单「品种/兼任品种」与授权「品种限定」的选项来源（新品种在此增删改、改名停用）
+    PermissionDef(
+        "hr:training:variety:manage",
+        "管理培训品种字典",
+        "hr", "training", "variety_manage",
+    ),
     # ── 花名册 ──
     PermissionDef("hr:roster:read", "查看员工花名册", "hr", "roster", "read"),
     # ── 组织架构 ──

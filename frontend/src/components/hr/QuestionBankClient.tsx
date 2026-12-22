@@ -128,7 +128,7 @@ export default function QuestionBankClient() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="题库" description="上传题库文档后完善归属板块（年度计划 / 厂级计划 / SOP培训）和主题；培训时自动带出关联的题库" actions={
+      <PageHeader title="题库" description="上传文档后完善归属板块与主题；培训时自动带出关联题库" actions={
         <Space>
           <Upload accept=".docx" showUploadList={false}
             beforeUpload={(file) => {
@@ -229,7 +229,7 @@ export default function QuestionBankClient() {
       <Modal title="手工添加题目" open={addOpen} onCancel={() => setAddOpen(false)} onOk={handleAdd} confirmLoading={adding} width={560}>
         <Form form={addForm} layout="vertical">
           <Form.Item name="topic" label="主题" required rules={[topicRequired]}
-            extra="从厂级培训计划 / 年度培训计划的培训内容里选，选中后这道题就关联那条计划；SOP培训从培训文件登记表里选记录，题目严格绑定那条登记；计划里没有的直接输入">
+            extra="从年度计划 / 厂级计划的培训内容里选，题目关联那条计划；SOP培训从登记表选记录严格绑定；计划里没有的直接输入">
             <QuestionBankTopicSelect />
           </Form.Item>
           <Form.Item name="file_no" label="SOP号 / 文件编号（选填）">
