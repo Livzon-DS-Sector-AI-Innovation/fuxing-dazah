@@ -280,7 +280,7 @@ async def update_record(
     return success_response(data=data, message="更新成功")
 
 
-@router.put("/batches/{batch_id}/dept-sessions", summary="分场次安排：一个部门的场次按「日期+标签」整批保存")
+@router.put("/batches/{batch_id}/dept-sessions", summary="分场次安排：一个部门的场次按「日期+标签/单独点人」整批保存")
 async def sync_dept_sessions(
     batch_id: str,
     payload: DeptSessionsSyncBody,

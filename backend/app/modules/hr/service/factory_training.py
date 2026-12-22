@@ -1308,6 +1308,7 @@ def _record_response(
         # 品种限定下屏蔽「对方」的人（2026-12-21 口径）；培训师不屏蔽
         "trainees": mask_person_rows(record.trainees, visible),
         "classification_tags": record.classification_tags,
+        "manual_personnel": mask_person_rows(record.manual_personnel, visible),
         "status": record.status,
         # 这个部门自己选的考核题目（null=用批次那套，空列表=明确清空）；二级材料生成时定
         "assessment_questions": record.assessment_questions,
@@ -2152,15 +2153,18 @@ async def sync_dept_sessions(
     batch_id: str,
     payload: DeptSessionsSyncBody,
 ) -> dict[str, Any]:
-    """登记弹窗的培训场次整批保存：一个部门的全部场次按「日期 + 标签/全量」行式一次落库（增/改/删）。
+    """登记弹窗的培训场次整批保存：一个部门的全部场次按「日期 + 标签/单独点人/全量」行式一次落库（增/改/删）。
 
     每行一个场次（日期不同即不同场次，场次名留空由服务端自动命名）：带 record_id=改已有场，
     不带=新建（默认培训师同 create_record）；提交列表里没有的已有场次按「待转训 + 没写台账 +
-    无附件」口径软删，删不动的 422 报出场次名。参选人员二选一：行有标签 = personnel_by_
-    classifications 取人；行无标签 = 部门全量人员（在册在职在岗，品种限定取可见工号）——
-    都按二级学员口径清洗（剔一级∪授课人、去重）后快照进 trainees，同保存时快照口径，
-    名单后续变化不影响已保存的场次；标签存进 classification_tags 供回显。日期沿用登记口径：
-    一级日期没填不让填、不得早于一级。返回批次详情 + trainees_dropped（被剔除人数）。
+    无附件」口径软删，删不动的 422 报出场次名。人员三选一（2026-12-22 起标签与单独点人可混合，
+    取并集）：行有标签 = personnel_by_classifications 取人；行有 manual_employee_numbers = 从
+    该部门全量人员（在册在职在岗，品种限定取可见工号）里点选的人，名单外的工号直接剔除并
+    计数回报（trainees_missing；已参加一级/授课人同样不可点选）；两者都有 = 并集去重；两者都空 =
+    部门全量人员——都按二级学员口径清洗（剔一级∪授课人、去重）后快照进 trainees，同保存时快照
+    口径，名单后续变化不影响已保存的场次；标签存进 classification_tags、点选快照存进
+    manual_personnel 供回显。日期沿用登记口径：一级日期没填不让填、不得早于一级。返回批次详情
+    + trainees_dropped（被剔除人数）+ trainees_missing（点选无效人数）。
     """
     batch = await get_batch_or_404(session, batch_id)
     _ensure_department_in_scope(hr_scope, payload.department)
@@ -2236,7 +2240,16 @@ async def sync_dept_sessions(
     # 留下的兄弟记录只有本次要删的（要删的会被清掉、不构成冲突），无需再比对。
 
     trainees_dropped = 0
+    trainees_missing = 0
     excluded = await non_trainee_numbers(session, batch)
+    # 部门全量人员池（全量行、手动点选的解析都要用它）：第一次用到时取一次
+    dept_pool: list[dict[str, str]] | None = None
+
+    async def _pool() -> list[dict[str, str]]:
+        nonlocal dept_pool
+        if dept_pool is None:
+            dept_pool = await _department_all_trainees(session, hr_scope, payload.department)
+        return dept_pool
     default_trainers = cascade_trainers_for(batch.level1_roster or [], payload.department)
     # 二级培训师是部门级字段（弹窗里改一次套用到该部门全部场次）：校验口径同 update_record
     dept_trainers = default_trainers
@@ -2312,10 +2325,38 @@ async def sync_dept_sessions(
                 {str(t.get("employee_number") or "").strip() for t in record.trainees or []},
                 "按分类带入二级学员",
             )
+            record.classification_tags = tags
         else:
-            # 行没选标签 = 全量人员：该部门在册在职在岗（品种限定下只取可见工号）
-            people = await _department_all_trainees(session, hr_scope, payload.department)
+            people = []
             record.classification_tags = None
+        # 单独点选（2026-12-22）：从该部门全量人员池里解析姓名；一级∪授课人不可当二级学员，
+        # 解析时一并剔除（池里没有的工号——离职/调走/不在本部门/已参加一级——计数回报）
+        manual_numbers = [str(n or "").strip() for n in row.manual_employee_numbers or []]
+        manual_numbers = [n for n in manual_numbers if n]
+        manual_people: list[dict[str, Any]] = []
+        if manual_numbers:
+            by_number = {
+                p["employee_number"]: p["name"]
+                for p in await _pool()
+                if p["employee_number"] not in excluded
+            }
+            for number in manual_numbers:
+                name = by_number.get(number)
+                if name:
+                    manual_people.append({"employee_number": number, "name": name})
+                else:
+                    trainees_missing += 1
+        if tags or manual_numbers:
+            people = [*people, *manual_people]
+            if not people:
+                raise HTTPException(
+                    422,
+                    f"该场次点选的 {len(manual_numbers)} 个工号都不在部门在岗人员池里"
+                    "（已离职/调走/不在本部门/已参加一级），未保存任何人员",
+                )
+        else:
+            # 标签和单独点选都没有 = 全量人员：该部门在册在职在岗（品种限定下只取可见工号）
+            people = await _pool()
         seen: set[str] = set()
         cleaned: list[dict[str, Any]] = []
         for p in people:
@@ -2329,21 +2370,35 @@ async def sync_dept_sessions(
                 "name": str(p.get("name") or "").strip(),
             })
         # 品种限定下的保存不能覆盖对方品种的人（2026-12-21 口径）：已有快照里、
-        # 编辑器不可见且仍在部门有效池里的人原样保留（离职/调走的不受限保存本来也会剔除）
-        if hr_scope.visible_employee_numbers is not None and (record.trainees or []):
-            pool = await _department_roster_rows(session, hr_scope, payload.department)
-            cleaned = [
-                *cleaned,
-                *preserve_invisible_rows(
-                    record.trainees,
-                    {r["employee_number"] for r in cleaned},
-                    hr_scope.visible_employee_numbers,
-                    valid_numbers={r["employee_number"] for r in pool},
-                ),
-            ]
+        # 编辑器不可见且仍在部门有效池里的人原样保留（离职/调走的不受限保存本来也会剔除）；
+        # 点选快照与最终名单同一口径（2026-12-22）
+        if hr_scope.visible_employee_numbers is not None:
+            existing_manual = (
+                record.manual_personnel if isinstance(record.manual_personnel, list) else []
+            )
+            if existing_manual or record.trainees:
+                pool = await _department_roster_rows(session, hr_scope, payload.department)
+                manual_people = [
+                    *manual_people,
+                    *preserve_invisible_rows(
+                        existing_manual,
+                        {p["employee_number"] for p in manual_people},
+                        hr_scope.visible_employee_numbers,
+                        valid_numbers={r["employee_number"] for r in pool},
+                    ),
+                ]
+                cleaned = [
+                    *cleaned,
+                    *preserve_invisible_rows(
+                        record.trainees,
+                        {r["employee_number"] for r in cleaned},
+                        hr_scope.visible_employee_numbers,
+                        valid_numbers={r["employee_number"] for r in pool},
+                    ),
+                ]
+        # JSON 列直接存列表（SQLAlchemy 自动序列化），与 trainees/classification_tags 同口径
+        record.manual_personnel = manual_people or None
         record.trainees = cleaned
-        if tags:
-            record.classification_tags = tags
     for r in deletable:
         r.is_deleted = True
     try:
@@ -2354,6 +2409,7 @@ async def sync_dept_sessions(
         raise HTTPException(422, "保存冲突：同部门出现了重名场次（可能与他人同时保存），请刷新后重试")
     data = await _batch_detail_response(session, batch, hr_scope)
     data["trainees_dropped"] = trainees_dropped
+    data["trainees_missing"] = trainees_missing
     return data
 
 

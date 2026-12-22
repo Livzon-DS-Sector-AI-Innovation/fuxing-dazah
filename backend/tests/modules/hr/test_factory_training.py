@@ -2595,8 +2595,9 @@ class TestLevel2Sessions:
 
 
 class TestDeptSessionSync:
-    """分场次安排（日期 + 分类标签选人）：一个部门的场次整批保存——按标签快照名单、
-    无标签不动手动名单、日期不得早于一级、列表外场次按待转训口径删除、删不动报 422。"""
+    """分场次安排（日期 + 分类标签/单独点人选人）：一个部门的场次整批保存——按标签快照名单、
+    单独点选与标签混合取并集、无标签不动手动名单、日期不得早于一级、列表外场次按待转训口径
+    删除、删不动报 422。"""
 
     async def _create_batch_with_level2(
         self, db_session: AsyncSession, client: AsyncClient
@@ -2687,6 +2688,113 @@ class TestDeptSessionSync:
         assert numbers == {member_a.employee_number, member_b.employee_number}
         assert kept["classification_tags"] is None  # 全量不挂标签
         assert kept["training_date"] == "2026-12-21"
+
+    async def test_sync_manual_personnel_only_picks_specific_people(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """行只单独点人、不选标签（2026-12-22）：该场人员 = 点选的人（不是全量），
+        点选快照存 manual_personnel 供回显，分类标签为空。"""
+        batch_id, record, _trainer, member_a, member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "record_id": record["id"],
+                    "training_date": "2026-12-20",
+                    "manual_employee_numbers": [member_a.employee_number, member_b.employee_number],
+                },
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        row = self._records_for(data, dept)[0]
+        assert {t["employee_number"] for t in row["trainees"]} == {
+            member_a.employee_number, member_b.employee_number,
+        }
+        assert {p["employee_number"] for p in row["manual_personnel"]} == {
+            member_a.employee_number, member_b.employee_number,
+        }
+        assert row["classification_tags"] is None
+        assert data["trainees_missing"] == 0
+
+    async def test_sync_manual_and_tags_union_with_dedupe(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """标签与单独点选混合（2026-12-22）：人员 = 标签人 ∪ 点选人（重复工号只留一份）；
+        点选的已参加一级人员不可当二级学员，计 trainees_missing。"""
+        batch_id, record, trainer, member_a, member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        tag = f"混选{_rand()}"
+        for m in (trainer, member_a, member_b):
+            await self._tag(db_session, m, tag)
+
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "record_id": record["id"],
+                    "training_date": "2026-12-20",
+                    "classification_tags": [tag],
+                    # member_b 与标签重复；trainer 已参加一级（点选口径不可选）
+                    "manual_employee_numbers": [member_b.employee_number, trainer.employee_number],
+                },
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        row = self._records_for(data, dept)[0]
+        assert {t["employee_number"] for t in row["trainees"]} == {
+            member_a.employee_number, member_b.employee_number,
+        }
+        assert [p["employee_number"] for p in row["manual_personnel"]] == [member_b.employee_number]
+        assert data["trainees_dropped"] == 2, "标签带入的训师 + 与点选重复的工号各计一次剔除"
+        assert data["trainees_missing"] == 1, "已参加一级的点选工号应计数剔除"
+
+    async def test_sync_manual_number_outside_department_dropped_and_counted(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """点选的工号不在该部门全量人员池里（离职/调走/别的部门）：剔除并计数回报，
+        不塞进该场人员。"""
+        batch_id, record, _trainer, member_a, _member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "record_id": record["id"],
+                    "training_date": "2026-12-20",
+                    "manual_employee_numbers": [member_a.employee_number, f"GONE{_rand()}"],
+                },
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["data"]
+        row = self._records_for(data, dept)[0]
+        assert [t["employee_number"] for t in row["trainees"]] == [member_a.employee_number]
+        assert data["trainees_missing"] == 1, "池里没有的工号应计数剔除"
+
+    async def test_sync_manual_numbers_all_invalid_does_not_fall_back_to_whole_department(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """单独点了人但工号全都没解析出来时不能静默落成全部门人员：422 让管理员知道点选没生效。"""
+        batch_id, record, _trainer, _member_a, _member_b, dept = await self._create_batch_with_level2(
+            db_session, client
+        )
+        res = await client.put(
+            f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
+            json={"department": dept, "sessions": [
+                {
+                    "record_id": record["id"],
+                    "training_date": "2026-12-20",
+                    "manual_employee_numbers": [f"GONE1{_rand()}", f"GONE2{_rand()}"],
+                },
+            ]},
+        )
+        assert res.status_code == 422, res.text
 
     async def test_sync_auto_names_sessions_when_multiple_rows(
         self, db_session: AsyncSession, client: AsyncClient
