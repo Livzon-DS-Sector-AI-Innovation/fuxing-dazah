@@ -1227,7 +1227,12 @@ async def _handle_text_message(
             )
             return
     except Exception as exc:
-        logger.exception("仓库网关文本处理失败: message=%r", text[:50])
+        # 堆栈只留在容器日志里（采集只上报 msg）：错误类型和原因要写进 msg，
+        # 否则线上只能看到一句「处理失败」，查不出是模型密钥被拒还是别的问题
+        logger.exception(
+            "仓库网关文本处理失败: message=%r error=%s: %s",
+            text[:50], type(exc).__name__, str(exc)[:300],
+        )
         try:
             await _send_card_to(
                 chat_id=chat_id, chat_type=chat_type, open_id=open_id,

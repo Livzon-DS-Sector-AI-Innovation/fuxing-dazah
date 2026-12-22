@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Alert, App, Button, DatePicker, Dropdown, Segmented, Skeleton } from 'antd'
 import type { MenuProps } from 'antd'
@@ -33,7 +33,13 @@ import type {
 } from '@/types/warehouse-precursor'
 import { PrecursorStockSummary } from './PrecursorStockSummary'
 import { BalanceSheet, InboundSheet, OutboundSheet } from './PrecursorSheets'
-import { saveGeneratedReport, useHydrated, useSavedPrecursorReport } from './savedReports'
+import {
+  saveGeneratedReport,
+  touchSavedPeriod,
+  useHydrated,
+  useRememberedPrecursorPeriod,
+  useSavedPrecursorReport,
+} from './savedReports'
 
 type Period = [Dayjs, Dayjs]
 
@@ -161,7 +167,8 @@ function errorText(error: unknown): string {
  * 点「生成」= 读飞书：入库表 / 出库表按时间段列出流水，平衡表取飞书「月度平衡表」对应
  * 月份的数据（平台不计算）。结果按时间段保存在本浏览器；之后刷新页面、从菜单重新进入、
  * 在三张表之间切换，都直接显示保存的结果，不再重读飞书（要最新数据点「重新生成」）。
- * URL 上带时间段（?start=&end=）且该时间段还没保存过时，打开即自动生成。
+ * URL 上带时间段（?start=&end=）且该时间段还没保存过时，打开即自动生成；没带（从菜单
+ * 进入）时跳到最近查看的时间段，入库表 / 出库表 / 平衡表因此保持在同一时段。
  */
 export function PrecursorReportBoard({
   sheet,
@@ -181,11 +188,26 @@ export function PrecursorReportBoard({
   const urlPeriod = parsePeriod(startDate, endDate)
   const urlStart = urlPeriod ? urlPeriod[0].format(PRECURSOR_DATE_FORMAT) : undefined
   const urlEnd = urlPeriod ? urlPeriod[1].format(PRECURSOR_DATE_FORMAT) : undefined
-  // 点过「生成」的结果按时间段存在本浏览器；URL 没指定时就显示最近一次生成的
+  // 点过「生成」的结果按时间段存在本浏览器；URL 没指定时就显示最近查看的
   const saved = useSavedPrecursorReport(urlStart, urlEnd)
+  const remembered = useRememberedPrecursorPeriod()
   const shownPeriod = urlPeriod ?? parsePeriod(saved?.report.start_date, saved?.report.end_date)
   const shownStart = shownPeriod ? shownPeriod[0].format(PRECURSOR_DATE_FORMAT) : undefined
   const shownEnd = shownPeriod ? shownPeriod[1].format(PRECURSOR_DATE_FORMAT) : undefined
+
+  // 三张表保持在同一时段：正在看的时间段记为「最近查看」，从菜单进入另外两张表时默认显示它
+  useEffect(() => {
+    if (shownStart && shownEnd) touchSavedPeriod(shownStart, shownEnd)
+  }, [shownStart, shownEnd])
+
+  // URL 没带时间段（从菜单进入）：把最近查看的时间段补到 URL 上。已保存的直接显示；
+  // 没保存的（当时没存上 / 已被清理）按 URL 自动生成——三张表因此都跳到同一时段
+  const hasUrlPeriod = urlPeriod !== null
+  useEffect(() => {
+    if (hydrated && !hasUrlPeriod && remembered) {
+      router.replace(buildPrecursorSheetPath(sheet, remembered[0], remembered[1]))
+    }
+  }, [hydrated, hasUrlPeriod, remembered, sheet, router])
 
   const configQuery = useQuery({
     queryKey: ['warehouse', 'precursor', 'config'],
