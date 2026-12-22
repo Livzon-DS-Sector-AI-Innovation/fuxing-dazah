@@ -1076,3 +1076,27 @@
     transition: none;
   }
 }
+
+/* 结论用语：两句各占一行「名称 + 文本域」，同核对清单的两行结构 */
+.wordingList {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.wordingList dt {
+  color: var(--color-steel);
+  line-height: 1.5;
+}
+
+.wordingList dd {
+  margin: 0;
+  min-inline-size: 0;
+}
+
+/* 摘要行里的缺口：用语没填时用清单里校验标记同系的深橙，不点开也看得到 */
+.verdictMetaMissing {
+  color: #793400;
+}

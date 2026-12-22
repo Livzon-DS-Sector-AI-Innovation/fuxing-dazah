@@ -9,8 +9,9 @@
   批号自适应字号/%列精度+1）源自其「趋势图格式要求」（边框已按需求去除）；
   参考线画哪些由 analysis.resolve_trend_limits 决定（关键工艺参数画标准/
   警戒/行动限、不画 OOT，其余画标准/OOT 限），线色对齐用户提供的样例图；
-  中文回退到仓库
-  自带 Noto Serif SC（服务器无宋体，assets/fonts 随代码打包）。
+  英文/数字优先 Times New Roman（服务器用度量兼容的 Liberation Serif），
+  中文用宋体族（Songti SC/SimSun，服务器用 assets/qa/apr/fonts 里
+  思源宋体 Regular/Bold 静态字重）。
 """
 
 from __future__ import annotations
@@ -41,6 +42,9 @@ from app.modules.qa.service.apr.common import (
 from app.modules.qa.service.apr.snapshot import load_section_config
 
 _TEMPLATE_RELPATH = "qa/apr/templates/pqr_report_template.docx"
+# 趋势图专用字体：思源宋体 Regular/Bold 静态实例（从 assets/fonts 的可变字体生成）。
+# 只注册这个目录，避免把 assets/fonts 里的 Noto Sans SC 带进中文回退链。
+_FONT_RELPATH = "qa/apr/fonts"
 
 # 仓库 assets 根候选：report.py 在 backend/app/modules/qa/service/apr/ 下，
 # parents[5] 即 backend 根；再兜底 cwd 与上级（从任意目录启动都能找到）
@@ -79,10 +83,12 @@ _MATPLOTLIB_READY = False
 
 
 def _setup_matplotlib() -> None:
-    """Agg 后端 + 字体回退链（西文衬线 → 中文逐字回退宋体族）。
+    """Agg 后端 + 字体回退链（英文数字 Times New Roman → 中文宋体族）。
 
-    直接赋 font.family 才能触发逐字回退；服务器无宋体/Times New Roman，
-    注册仓库自带 Noto Serif SC 兜底，本机有真宋体时优先系统字体。
+    直接赋 font.family 才能触发逐字回退。系统有 Times New Roman/Songti SC
+    时优先用它们；服务器没有，则西文用度量兼容的 Liberation Serif，中文用
+    仓库 assets/qa/apr/fonts 里的思源宋体 Regular/Bold 静态字重兜底。
+    matplotlib 不解析可变字重轴，所以不能用 assets/fonts 的 NotoSerifSC.ttf。
     """
     global _MATPLOTLIB_READY
     import logging
@@ -96,8 +102,7 @@ def _setup_matplotlib() -> None:
     logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
     from matplotlib import font_manager
 
-    bundled: list[str] = []
-    for fonts_dir in (root / "fonts" for root in _ASSET_ROOTS):
+    for fonts_dir in (root / _FONT_RELPATH for root in _ASSET_ROOTS):
         if not fonts_dir.is_dir():
             continue
         for font_file in sorted(fonts_dir.iterdir()):
@@ -107,27 +112,19 @@ def _setup_matplotlib() -> None:
                 font_manager.fontManager.addfont(str(font_file))
             except Exception:
                 continue  # 损坏字体不阻断报告，回退链里少一个名字而已
-            bundled.append(
-                font_manager.FontProperties(fname=str(font_file)).get_name()
-            )
         break
     chain = [
         "Times New Roman",
-        "DejaVu Serif",
+        "Liberation Serif",
         "Songti SC",
         "SimSun",
         "NSimSun",
         "STSong",
-        *bundled,
-        "Microsoft YaHei",
-        "PingFang SC",
+        "Noto Serif SC",
+        "DejaVu Serif",
         "DejaVu Sans",
     ]
-    deduped: list[str] = []
-    for name in chain:
-        if name not in deduped:
-            deduped.append(name)
-    matplotlib.rcParams["font.family"] = deduped
+    matplotlib.rcParams["font.family"] = chain
     matplotlib.rcParams["axes.unicode_minus"] = False
     _MATPLOTLIB_READY = True
 

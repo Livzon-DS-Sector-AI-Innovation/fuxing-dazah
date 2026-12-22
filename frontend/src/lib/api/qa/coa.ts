@@ -2,6 +2,7 @@
 
 import { apiFetchPaginated, apiGet, apiPost, apiPut } from '@/lib/http-client'
 import type {
+  CoaConclusionChoice,
   CoaMatrix,
   CoaProduct,
   CoaProductField,
@@ -20,6 +21,7 @@ import type {
   CoaVerifyResult,
   QaPage,
 } from '@/types/qa'
+import { printPath, renderCheckPath, renderDownloadPath } from './coaRenderPaths'
 
 // 浏览器优先走 Next rewrite；服务端调用使用显式后端地址（与 apr 同口径）。
 const API_BASE =
@@ -158,13 +160,20 @@ export async function generateCoaSerial(reportId: string, reissue = false): Prom
 
 /** 生成 COA 的预检：缺项、旧值泄漏（拦截）与警告（缺英文、未标注到模板的项目）。
  *  没有流水号的记录在这里就会被拦（serial_no 为空）：先调 generateCoaSerial。 */
-export async function checkCoaRender(reportId: string): Promise<CoaRenderCheck> {
-  return apiPost<CoaRenderCheck>(`${COA_BASE}/reports/${reportId}/render?dry_run=true`)
+export async function checkCoaRender(
+  reportId: string,
+  conclusion?: CoaConclusionChoice | null
+): Promise<CoaRenderCheck> {
+  return apiPost<CoaRenderCheck>(`${COA_BASE}${renderCheckPath(reportId, conclusion)}`)
 }
 
-/** 生成并取回 COA docx；预检没过时抛 422（error.detail 是预检清单）。用的是记录上现有的流水号。 */
-export async function downloadCoaRender(reportId: string): Promise<Blob> {
-  const res = await fetch(`${COA_BASE}/reports/${reportId}/render`, {
+/** 生成并取回 COA docx；预检没过时抛 422（error.detail 是预检清单）。用的是记录上现有的流水号。
+ *  conclusion 不传时后端按登记结果自动判定结论（判不符合只能出「不符合」）。 */
+export async function downloadCoaRender(
+  reportId: string,
+  conclusion?: CoaConclusionChoice | null
+): Promise<Blob> {
+  const res = await fetch(`${COA_BASE}${renderDownloadPath(reportId, conclusion)}`, {
     method: 'POST',
     credentials: 'include',
   })
@@ -173,8 +182,8 @@ export async function downloadCoaRender(reportId: string): Promise<Blob> {
 }
 
 /** 快速打印的地址：在新标签页里直接打开（导航请求自带登录 cookie），由浏览器 PDF 阅读器显示和打印。 */
-export function coaPrintUrl(reportId: string): string {
-  return `${COA_BASE}/reports/${reportId}/print`
+export function coaPrintUrl(reportId: string, conclusion?: CoaConclusionChoice | null): string {
+  return `${COA_BASE}${printPath(reportId, conclusion)}`
 }
 
 /** 一份登记的修改记录（登记/编辑/作废，新的在前）：出具登记页记录「历史」用；出具与重开看生成留档。 */

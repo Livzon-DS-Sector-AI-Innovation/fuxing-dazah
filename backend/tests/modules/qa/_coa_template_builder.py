@@ -8,11 +8,13 @@
 - P0 检验报告单 / P1 CERTIFICATE OF ANALYSIS <流水号> / P2 No. / P3 起草…
 - T0 批次表：R0 批号 G1、生产日期 G3；R1 包装规格 G1、有效期 G3
 - T1 项目表（结果列=G3）：R1 外观（写死符合规定Conform）、R2 水分、R3 杂质A、R4 杂质C
+- T1 结论行（conclusion= 时才有，R5）：标签「结论 / Conclusion」跨 G0–G1，结论句格跨 G2–G3
 - H.P0 页眉、F.P0 页脚
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from io import BytesIO
 from typing import Any
 
@@ -30,11 +32,16 @@ def _runs(paragraph: Any, *parts: str) -> None:
         paragraph.add_run(part)
 
 
-def build_template(*, filled: bool = True, leak: bool = False) -> bytes:
+def build_template(
+    *, filled: bool = True, leak: bool = False, conclusion: Sequence[str] | None = None
+) -> bytes:
     """filled=False 是空白模板（结果格为空、标题行是 XXXXXXXX）。
 
     leak=True 在正文末尾多加一行没标注到的「Batch No. HAF2607001A」，模拟填过值的
     模板里漏标的位置——回填后旧值泄漏扫描必须抓到它。
+
+    conclusion= 在项目表末尾加一行结论：每个元素是结论句格里的一段（中英分两段就传两个）；
+    传空序列是结论格留空的模板（真实模板九成六是这样）。不传则没有结论行。
     """
     doc = Document()
     doc.add_paragraph("检验报告单")
@@ -84,6 +91,13 @@ def build_template(*, filled: bool = True, leak: bool = False) -> bytes:
     _fill(row[2], "≤1.0%")
     if filled:
         _runs(row[3].paragraphs[0], "0.", "05%")
+
+    if conclusion is not None:
+        row = items.add_row().cells
+        _fill(row[0].merge(row[1]), "结论", "Conclusion")
+        sentence = row[2].merge(row[3])
+        if conclusion:  # 空序列 = 结论格留空
+            _fill(sentence, *conclusion)
 
     doc.add_paragraph("起草(QC):              审核（RA）：              批准（QA):")
     if leak:

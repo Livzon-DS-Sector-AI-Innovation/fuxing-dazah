@@ -1,9 +1,9 @@
 'use client'
 
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'next/navigation'
-import { Alert, App, Button, Modal, Spin, Tag } from 'antd'
+import { Alert, App, Button, Modal, Segmented, Spin, Tag } from 'antd'
 import { DownloadOutlined, LinkOutlined, PrinterOutlined } from '@ant-design/icons'
 import {
   checkCoaRender,
@@ -11,7 +11,18 @@ import {
   downloadCoaRender,
   generateCoaSerial,
 } from '@/lib/api/qa'
-import type { CoaRenderBlocking, CoaReport } from '@/types/qa'
+import type { CoaConclusionChoice, CoaRenderBlocking, CoaRenderConclusion, CoaReport } from '@/types/qa'
+import {
+  autoChoice,
+  blockingMessage,
+  canOfferSwitch,
+  choiceNote,
+  conclusionSegments,
+  markCaption,
+  reasonLead,
+  showCompactRow,
+  wordingPreview,
+} from './coaConclusionModel'
 import { describeSlot } from './coaTemplateBindingModel'
 import styles from './CoaRenderModal.module.css'
 
@@ -41,6 +52,60 @@ const ACTION_TEXT: Record<RenderMode, { verb: string; print: string; download: s
   reissue: { verb: '重开', print: '重开并打印', download: '重开并下载' },
 }
 
+/** 结论二选一：控件上只有「符合 / 不符合」两个短标签，选中的那句用语按纸面段落预览在下面。
+ *  labelledBy 指向说明表里现成的「结论」标签；判定区里没有现成标签，就自己带一个（label）。 */
+function ConclusionChoice({
+  conclusion,
+  choice,
+  onPick,
+  labelledBy,
+  label,
+}: {
+  conclusion: CoaRenderConclusion
+  choice: CoaConclusionChoice
+  onPick: (next: CoaConclusionChoice) => void
+  labelledBy?: string
+  label?: string
+}) {
+  const ownId = useId()
+  const note = choiceNote(conclusion)
+  return (
+    <div className={styles.choice}>
+      <div className={styles.choiceHead}>
+        {label && (
+          <span id={ownId} className={styles.choiceLabel}>
+            {label}
+          </span>
+        )}
+        <Segmented<CoaConclusionChoice>
+          size="small"
+          value={choice}
+          aria-labelledby={labelledBy ?? (label ? ownId : undefined)}
+          options={conclusionSegments(conclusion).map((segment) => ({
+            value: segment.choice,
+            disabled: segment.disabled,
+            label: (
+              // 选了「不符合」：标签用出具页「超标」的深红——这份 COA 写的是不符合
+              <span
+                className={
+                  segment.choice === 'negative' && choice === 'negative'
+                    ? styles.nonconformLabel
+                    : undefined
+                }
+              >
+                {segment.label}
+              </span>
+            ),
+          }))}
+          onChange={(next) => onPick(next)}
+        />
+      </div>
+      {note && <p className={styles.choiceNote}>{note}</p>}
+      <p className={styles.choicePreview}>{wordingPreview(conclusion, choice)}</p>
+    </div>
+  )
+}
+
 export function CoaRenderModal({
   report,
   reissue = false,
@@ -55,9 +120,22 @@ export function CoaRenderModal({
   const { message } = App.useApp()
   const router = useRouter()
   const queryClient = useQueryClient()
+  // 说明表里「结论」标签的 id：分段选择控件用它当可访问名称
+  const conclusionLabelId = useId()
   // 这次弹窗里刚生成出来的流水号：有了它才放出出具按钮
   const [generated, setGenerated] = useState<string | null>(null)
-  const preflight = useMutation({ mutationFn: () => checkCoaRender(report.id) })
+  // 人工指定的结论；null = 按系统判定走（判符合出「符合」用语，判不符合只能出「不符合」）
+  const [picked, setPicked] = useState<CoaConclusionChoice | null>(null)
+  const preflight = useMutation({
+    mutationFn: (conclusion: CoaConclusionChoice | null) => checkCoaRender(report.id, conclusion),
+  })
+  // 结论按登记结果由后端现判；选了哪一项以最新的预检为准
+  const conclusion = preflight.data?.conclusion ?? null
+  const choice: CoaConclusionChoice | null = picked ?? (conclusion ? autoChoice(conclusion) : null)
+  const pick = (next: CoaConclusionChoice) => {
+    setPicked(next)
+    preflight.mutate(next)
+  }
   const generate = useMutation({
     mutationFn: () => generateCoaSerial(report.id, reissue),
     onSuccess: ({ serial_no }) => {
@@ -65,12 +143,12 @@ export function CoaRenderModal({
       // 号已经写回记录：台账那一行的流水号要跟着变；再预检一遍，出文件的按钮才出来
       void queryClient.invalidateQueries({ queryKey: ['qa', 'coa'] })
       message.success(`已${reissue ? '换新' : '生成'}流水号 ${serial_no}`)
-      preflight.mutate()
+      preflight.mutate(picked)
     },
   })
   const download = useMutation({
     mutationFn: async () => ({
-      blob: await downloadCoaRender(report.id),
+      blob: await downloadCoaRender(report.id, choice),
       filename: preflight.data?.filename ?? `${report.batch_no}_COA.docx`,
     }),
     onSuccess: ({ blob, filename }) => {
@@ -93,7 +171,7 @@ export function CoaRenderModal({
   // 新标签页里打开打印版：PDF 由浏览器阅读器显示，用它自带的打印按钮打印。window.open
   // 必须在点击事件里同步调用，否则会被弹窗拦截；返回 null 就是被拦了
   const openPrint = () => {
-    const opened = window.open(coaPrintUrl(report.id), '_blank')
+    const opened = window.open(coaPrintUrl(report.id, choice), '_blank')
     if (!opened) {
       message.warning('浏览器拦截了新窗口，请允许本站弹出窗口后重试')
       return
@@ -105,6 +183,8 @@ export function CoaRenderModal({
 
   const check = preflight.data
   const busy = generate.isPending || download.isPending
+  // 结论被拦时后端给的一句话（去哪里、补什么）；没有结论类拦截为空串
+  const conclusionBlock = blockingMessage(check?.blocking ?? [])
   // 流水号是出具前明确的一步：记录上没有号（重开则是还没换新号）时，先让人点「生成流水号」
   const serial = generated ?? check?.serial_no ?? null
   const needsSerial = check != null && (reissue ? generated == null : serial == null)
@@ -134,7 +214,7 @@ export function CoaRenderModal({
       mask={{ closable: !busy }}
       keyboard={!busy}
       afterOpenChange={(open) => {
-        if (open && !preflight.data && !preflight.isPending) preflight.mutate()
+        if (open && !preflight.data && !preflight.isPending) preflight.mutate(null)
       }}
       footer={
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
@@ -163,13 +243,18 @@ export function CoaRenderModal({
           ) : (
             check?.ok && (
               <>
-                <Button icon={<PrinterOutlined />} onClick={openPrint} disabled={download.isPending}>
+                <Button
+                  icon={<PrinterOutlined />}
+                  onClick={openPrint}
+                  disabled={download.isPending || preflight.isPending}
+                >
                   {action.print}
                 </Button>
                 <Button
                   type="primary"
                   icon={<DownloadOutlined />}
                   loading={download.isPending}
+                  disabled={preflight.isPending}
                   onClick={() => download.mutate()}
                 >
                   {action.download}
@@ -203,6 +288,44 @@ export function CoaRenderModal({
 
       {check && (
         <div style={{ display: 'grid', gap: 12 }}>
+          {/* 系统判不符合：先看到判定和理由，再看到流水号。每条理由以 COA 上实际印出来的写法（@5.6%）开头 */}
+          {conclusion?.judged === 'nonconform' && (
+            <section className={styles.verdict} role="status">
+              <p className={styles.verdictTitle}>系统判定：不符合</p>
+              <ul className={styles.reasons}>
+                {conclusion.reasons.map((reason) => (
+                  <li key={`${reason.item_id}-${reason.kind}`}>
+                    <span className={styles.reasonLead}>{reasonLead(reason, check.writes)}</span>
+                    <span className={styles.reasonItem}>{reason.item}</span>
+                    {reason.detail && <span className={styles.reasonDetail}>{reason.detail}</span>}
+                  </li>
+                ))}
+              </ul>
+              {markCaption(conclusion.reasons, check.writes) && (
+                <p className={styles.verdictNote}>
+                  {markCaption(conclusion.reasons, check.writes)}
+                </p>
+              )}
+              {conclusion.slot_bound && (
+                <div className={styles.verdictChoice}>
+                  <ConclusionChoice
+                    conclusion={conclusion}
+                    choice={choice ?? autoChoice(conclusion)}
+                    onPick={pick}
+                    label="结论"
+                  />
+                </div>
+              )}
+              {conclusionBlock && (
+                <div className={styles.verdictAction}>
+                  <span className={styles.verdictNote}>{conclusionBlock}</span>
+                  <Button size="small" icon={<LinkOutlined />} onClick={goFixTemplate}>
+                    去核对模板标注
+                  </Button>
+                </div>
+              )}
+            </section>
+          )}
           {/* 即将印到 COA 上的流水号：出文件之前先让人看清是哪个号；没有号就先生成 */}
           <div className={styles.serialStrip}>
             <span className={styles.serialLabel}>流水号</span>
@@ -266,6 +389,27 @@ export function CoaRenderModal({
                     ? `${check.written.positions} 个位置（批次信息 ${check.written.batch} 项 · 检测结果 ${check.written.items} 项）`
                     : '按已确认的模板标注'}
                 </dd>
+                {/* 结论位没绑的不出这一行；判不符合的结论在判定区里选，这里不再重复。
+                    能切换才给控件，「不符合」用语没填的只显示将要写的那句 */}
+                {conclusion && showCompactRow(conclusion) && (
+                  <>
+                    <dt id={conclusionLabelId} style={{ color: 'var(--color-steel)' }}>
+                      结论
+                    </dt>
+                    <dd style={{ margin: 0, minWidth: 0 }}>
+                      {canOfferSwitch(conclusion) ? (
+                        <ConclusionChoice
+                          conclusion={conclusion}
+                          choice={choice ?? autoChoice(conclusion)}
+                          onPick={pick}
+                          labelledBy={conclusionLabelId}
+                        />
+                      ) : (
+                        <p className={styles.choicePreview}>{wordingPreview(conclusion, 'positive')}</p>
+                      )}
+                    </dd>
+                  </>
+                )}
                 <dt style={{ color: 'var(--color-steel)' }}>文件</dt>
                 <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{check.filename}</dd>
                 <dt style={{ color: 'var(--color-steel)' }}>打印</dt>
@@ -295,8 +439,15 @@ export function CoaRenderModal({
         </div>
       )}
 
-      {check && !check.ok && (missing.length > 0 || stale.length > 0) && (
+      {check &&
+        !check.ok &&
+        (missing.length > 0 ||
+          stale.length > 0 ||
+          (conclusionBlock !== '' && conclusion?.judged !== 'nonconform')) && (
         <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+          {conclusionBlock && conclusion?.judged !== 'nonconform' && (
+            <Alert type="error" showIcon title={conclusionBlock} />
+          )}
           {missing.length > 0 && (
             <Alert
               type="error"

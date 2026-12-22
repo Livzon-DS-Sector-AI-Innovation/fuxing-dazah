@@ -18,7 +18,7 @@ from typing import Any
 
 from app.modules.qa.schemas.coa import check_date_pattern
 from app.modules.qa.service.coa.template_address import squash
-from app.modules.qa.service.coa.template_bind.fields import FieldDef
+from app.modules.qa.service.coa.template_bind.fields import CONCLUSION_KEY, FieldDef
 
 DEFAULTS: dict[str, Any] = {
     "decimals": 2,
@@ -214,8 +214,14 @@ def binding_drift(
             changed.append({"field": key, "label_cn": field.label_cn, "changes": diffs})
     recorded = binding.get("field_set")
     known = set(str(k) for k in recorded) if recorded is not None else None
+    # 结论位是后来才加进清单的，存量标注没记过：没绑定它不影响生成，不算新增
+    # （绑定它的时候人会在抽屉里确认）
     added = (
-        [{"field": f.key, "label_cn": f.label_cn, "kind": f.kind} for f in fields if f.key not in known]
+        [
+            {"field": f.key, "label_cn": f.label_cn, "kind": f.kind}
+            for f in fields
+            if f.key not in known and f.key != CONCLUSION_KEY
+        ]
         if known is not None
         else []
     )

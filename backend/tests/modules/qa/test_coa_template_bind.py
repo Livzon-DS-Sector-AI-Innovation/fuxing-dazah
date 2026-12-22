@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -609,6 +610,21 @@ class TestBindingDrift:
         ]
         assert bind.binding_drift(renamed, _confirmed(fields, _BOUND)) is None
 
+    def test_conclusion_slot_added_later_is_not_drift(self) -> None:
+        """结论位是后来才加进字段清单的：存量标注没记过它，不算「新增字段」——
+        没绑定的结论位不影响生成，否则所有存量模板都会被拦着重新核对。"""
+        fields = _template_fields()
+        binding = _confirmed(fields, _BOUND)  # field_set 里没有结论位
+        slot = bind.FieldDef(
+            key=bind.CONCLUSION_KEY, kind="batch", label_cn="结论", label_en="Conclusion", field_type="text"
+        )
+        assert bind.binding_drift([*fields, slot], binding) is None
+        # 真正新增的字段照常报出来
+        retest = _field("batch:retest_date", kind="batch", label_cn="复验期", field_type="date")
+        drift = bind.binding_drift([*fields, slot, retest], binding)
+        assert drift is not None
+        assert [row["field"] for row in drift["added"]] == ["batch:retest_date"]
+
 
 class TestFieldDefs:
     def test_batch_fields_skip_product_name_and_storage(self) -> None:
@@ -625,7 +641,31 @@ class TestFieldDefs:
             ("batch:batch_no", "text"),
             ("batch:made_on", "date"),
             ("batch:note", "text"),
+            ("batch:conclusion", "text"),
         ]
+
+    def test_conclusion_slot_is_always_offered_after_the_items(self) -> None:
+        """每份标准都带一个「结论」数据位（排在项目之后，同 COA 上结论行的位置）：
+        值不登记在报告上，生成时按判定写入两句用语之一。"""
+        effective = [{"key": "batch_no", "label_cn": "批号", "label_en": None, "field_type": "text"}]
+        water = SimpleNamespace(
+            id="water", name_cn="水分", name_en=None, unit=None, spec_text=None, value_type="number"
+        )
+        fields = bind.field_defs(effective, [water])  # type: ignore[arg-type]
+        conclusion = fields[-1]
+        assert bind.CONCLUSION_KEY == "batch:conclusion"
+        assert (conclusion.key, conclusion.kind, conclusion.field_type) == ("batch:conclusion", "batch", "text")
+        assert (conclusion.label_cn, conclusion.label_en) == ("结论", "Conclusion")
+        assert [f.key for f in fields] == ["batch:batch_no", "item:water", "batch:conclusion"]
+
+    def test_custom_field_named_conclusion_is_not_duplicated(self) -> None:
+        """有人把「结论」配成了普通批次字段：字段清单只认那个专用的结论位，不重复列出。"""
+        effective = [
+            {"key": "conclusion", "label_cn": "检验结论", "label_en": None, "field_type": "text"},
+            {"key": "verdict", "label_cn": "结论", "label_en": None, "field_type": "text"},
+            {"key": "note", "label_cn": "备注", "label_en": None, "field_type": "text"},
+        ]
+        assert [f.key for f in bind.field_defs(effective, [])] == ["batch:note", "batch:conclusion"]
 
 
 class TestPromptFields:
@@ -636,3 +676,120 @@ class TestPromptFields:
         assert "- item:2：检测项目「水分」，英文 Water，标准 ≤5.0%，单位 %" in text
         assert "- item:4：检测项目「杂质C-RRT约1.86」" in text
         assert ai_keys["item:2"].key == "item:water" and ai_keys["batch:batch_no"].key == "batch:batch_no"
+
+
+_CONCLUSION = bind.FieldDef(
+    key="batch:conclusion", kind="batch", label_cn="结论", label_en="Conclusion", field_type="text"
+)
+
+
+class TestConclusionWording:
+    """结论位的两句用语：「符合」默认取模板结论格的原文，「不符合」只在改写无歧义时预填。"""
+
+    @pytest.mark.parametrize(
+        "positive, expected",
+        [
+            ("本品符合美国药典及企业内控标准。", "本品不符合美国药典及企业内控标准。"),
+            ("本品质量合格。", "本品质量不合格。"),
+            # 中英同句：中文翻过来、英文还是肯定句，整句留给人写
+            ("本品符合企业内控标准。The product complies with In-house Specifications.", ""),
+            ("本品不符合企业内控标准。", ""),  # 已是否定
+            ("仅供研究用途。", ""),  # 没有「符合 / 合格」
+            ("本品符合性良好。", ""),  # 「符合性」不是「符合」
+            ("符合规定，判定合格。", ""),  # 两个词都有，机械替换会自相矛盾
+            ("", ""),
+        ],
+    )
+    def test_negative_wording_is_prefilled_only_when_the_flip_is_unambiguous(
+        self, positive: str, expected: str
+    ) -> None:
+        """「不符合」用语预填：纯中文、只含「符合」或只含「合格」的句子才机械翻转，其余留空让人写。"""
+        assert bind.suggest_conclusion_negative(positive) == expected
+
+
+def _with_conclusion(lines: list[str], bound: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
+    """带结论行的仿真模板 + 把结论位绑到结论句第一段的提案（bound=False 时结论位不绑）。"""
+    doc = TemplateDoc(build_template(conclusion=lines))
+    fields = [*_fields(), _CONCLUSION]
+    payload = _with(
+        _good_payload(),
+        "batch:conclusion",
+        [{"id": "T1.R5.G2.p0", "sample": lines[0] if lines else ""}] if bound else [],
+    )
+    return bind.assemble(doc, fields, {f.key: f for f in fields}, payload), payload
+
+
+class TestConclusionWordingInProposals:
+    def test_template_sentence_is_offered_as_the_positive_wording(self) -> None:
+        """结论位标好后：「符合」用语默认就是模板结论格的原文，「不符合」按规则预填。"""
+        proposal, _ = _with_conclusion(["本品符合企业内控标准。"])
+        assert proposal["conclusion_positive"] == "本品符合企业内控标准。"
+        assert proposal["conclusion_negative"] == "本品不符合企业内控标准。"
+
+    def test_inplace_conclusion_offers_only_the_sampled_sentence(self) -> None:
+        """结论句夹在固定文字里（inplace 只换 sample）：默认用语只能是 sample 本身；
+        取整格文字会让生成时把「检验结论：」这类固定前缀重复一遍。"""
+        doc = TemplateDoc(build_template(conclusion=["检验结论：本品符合企业内控标准。"]))
+        fields = [*_fields(), _CONCLUSION]
+        payload = _with(
+            _good_payload(),
+            "batch:conclusion",
+            [{"id": "T1.R5.G2.p0", "sample": "本品符合企业内控标准。"}],
+        )
+        proposal = bind.assemble(doc, fields, {f.key: f for f in fields}, payload)
+        assert _row(proposal, "batch:conclusion")["slots"][0]["mode"] == "inplace"
+        assert proposal["conclusion_positive"] == "本品符合企业内控标准。"
+
+    def test_two_paragraph_cell_is_joined_with_line_breaks(self) -> None:
+        """中英分两段的结论格：「符合」用语把两段用换行接成一句（生成时再按行写回各段），
+        「不符合」不预填——英文半句翻不了，留给人写整句。"""
+        proposal, _ = _with_conclusion(
+            ["本品符合企业内控标准。", "The product complies with In-house Specifications."]
+        )
+        assert proposal["conclusion_positive"] == (
+            "本品符合企业内控标准。\nThe product complies with In-house Specifications."
+        )
+        assert proposal["conclusion_negative"] == ""
+
+    def test_blank_conclusion_cell_offers_empty_wordings(self) -> None:
+        """结论格留空的模板（真实模板九成六如此）：两句用语都留空，等人填。"""
+        proposal, _ = _with_conclusion([])
+        assert (proposal["conclusion_positive"], proposal["conclusion_negative"]) == ("", "")
+
+    def test_unbound_conclusion_slot_has_no_wordings(self) -> None:
+        """模板有结论行但结论位没绑：不产生用语（生成时这一格保持原样），也不算待核对的标记——
+        结论位本来就可以不绑（模板没有结论行、或这份模板还没标）。"""
+        proposal, _ = _with_conclusion(["本品符合企业内控标准。"], bound=False)
+        assert (proposal["conclusion_positive"], proposal["conclusion_negative"]) == ("", "")
+        row = _row(proposal, "batch:conclusion")
+        assert row["bound"] is False
+        assert row["flags"] == []
+
+    def test_saved_wordings_come_back_verbatim_and_missing_ones_fall_back(self) -> None:
+        """重新打开已保存的标注：用语用存下来的值；早先的标注没存过「不符合」，回退到按原句预填。"""
+        doc = TemplateDoc(build_template(conclusion=["本品符合企业内控标准。"]))
+        fields = [*_fields(), _CONCLUSION]
+        binding: dict[str, Any] = {
+            "field_set": [f.key for f in fields],
+            "fields": [
+                {
+                    "field": "batch:conclusion",
+                    "label_cn": "结论",
+                    "required": False,
+                    "config": {"type": "text"},
+                    "slots": [
+                        {"sid": "T1.R5.G2.p0", "mode": "replace", "sample": "本品符合企业内控标准。", "fmt": {"kind": "text"}}
+                    ],
+                }
+            ],
+            "static_slots": [],
+            "conclusion_positive": "本品符合客户标准。",
+            "conclusion_negative": "本品不符合客户标准，详见偏差报告。",
+        }
+        described = bind.describe_binding(doc, fields, binding)
+        assert described["conclusion_positive"] == "本品符合客户标准。"
+        assert described["conclusion_negative"] == "本品不符合客户标准，详见偏差报告。"
+        binding.pop("conclusion_negative")
+        legacy = bind.describe_binding(doc, fields, binding)
+        assert legacy["conclusion_positive"] == "本品符合客户标准。"
+        assert legacy["conclusion_negative"] == "本品不符合客户标准。"

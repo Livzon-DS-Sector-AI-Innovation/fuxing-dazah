@@ -38,6 +38,7 @@ import {
   describeSlot,
   fieldKindLabel,
   fmtForKind,
+  isConclusionField,
   JOINER_OPTIONS,
   mergeVerdicts,
   needsConfirm,
@@ -66,6 +67,8 @@ export interface CoaTemplateReviewListProps {
   onMarkStatic: (sid: string) => void
   onBindResidue: (sid: string, field: string) => void
   onChangeVerdicts: (verdicts: Record<string, string>) => void
+  /** 结论位的两句用语（「符合」/「不符合」）；结论位没绑定时折叠区不出现 */
+  onChangeConclusion: (patch: Partial<Pick<CoaTemplateBindingView, 'conclusion_positive' | 'conclusion_negative'>>) => void
   /** 让左侧预览滚到这个数据位（点清单上的位置时） */
   onLocate: (sid: string) => void
 }
@@ -89,7 +92,9 @@ function omitKey(record: Record<string, string>, key: string): Record<string, st
 }
 
 const fieldOptionLabel = (field: CoaTemplateField) =>
-  field.kind === 'item' ? field.label_cn : `批次信息 · ${field.label_cn}`
+  field.kind === 'item'
+    ? field.label_cn
+    : `${isConclusionField(field) ? '结论位' : '批次信息'} · ${field.label_cn}`
 
 /** 数据位的格式规则：数值（位数 + 单位后缀）/ 日期（写法）/ 文字（补英文）。 */
 function FmtEditor({
@@ -218,13 +223,15 @@ function SlotRow({
   const position = describeSlot(slot.sid)
   const sample = slot.sample.trim()
   const inplace = slot.mode === 'inplace'
+  // 结论位整格写入用语，没有格式可调：摘要与展开区都只说明这一点
+  const summary = isConclusionField(field) ? '写入结论用语（整格）' : describeFmt(slot.fmt)
   return (
     // 摘要是整行：点行上的空白处展开/收起格式；行里的按钮各管各的（下面的 onClick 里拦掉）
     <details className={`${styles.slot} ${picking ? styles.slotPicking : ''}`}>
       <summary
         className={styles.slotRow}
         // 摘要的可访问名称只说它管的事（这一格的格式），不把整行文字再念一遍
-        aria-label={`${position} 的格式：${describeFmt(slot.fmt)}`}
+        aria-label={`${position} 的格式：${summary}`}
         onClick={(event) => {
           if ((event.target as HTMLElement).closest('button, input, a, label')) event.preventDefault()
         }}
@@ -249,8 +256,8 @@ function SlotRow({
         >
           {sample || '空位'}
         </code>
-        <span className={styles.fmtCell} title="点击这一行修改格式">
-          <span className={styles.fmtText}>{describeFmt(slot.fmt)}</span>
+        <span className={styles.fmtCell} title={isConclusionField(field) ? summary : '点击这一行修改格式'}>
+          <span className={styles.fmtText}>{summary}</span>
           <DownOutlined className={styles.fmtChevron} aria-hidden />
         </span>
         {removable && (
@@ -277,13 +284,19 @@ function SlotRow({
             style={{ width: 240 }}
           />
         )}
-        <FmtEditor
-          field={field}
-          fmt={slot.fmt}
-          defaults={defaults}
-          disabled={disabled}
-          onChange={(fmt) => onChange({ fmt })}
-        />
+        {isConclusionField(field) ? (
+          <p className={styles.cardHint}>
+            生成 COA 时按判定把「符合」或「不符合」用语整格写进这一格；用语在清单下方的「结论用语」里填。
+          </p>
+        ) : (
+          <FmtEditor
+            field={field}
+            fmt={slot.fmt}
+            defaults={defaults}
+            disabled={disabled}
+            onChange={(fmt) => onChange({ fmt })}
+          />
+        )}
       </div>
     </details>
   )
@@ -368,7 +381,7 @@ function FieldRow({
         ))}
         {/* 操作区整块靠右；标记多、一行放不下时整块换行，不把「必填」和按钮挤到折行或切掉 */}
         <span className={styles.cardActions}>
-          {!unbound && (
+          {!unbound && !isConclusionField(field) && (
             <Checkbox
               disabled={disabled}
               checked={field.required}
@@ -406,7 +419,9 @@ function FieldRow({
       )}
       {unbound && (
         <p className={styles.cardHint}>
-          没标注到模板里的位置：不会出现在 COA 上，不影响保存；需要写入就点「标注位置」。
+          {isConclusionField(field)
+            ? '结论位还没标注：生成 COA 时结论格保持模板原样。标注后才能按判定写入「符合 / 不符合」。'
+            : '没标注到模板里的位置：不会出现在 COA 上，不影响保存；需要写入就点「标注位置」。'}
         </p>
       )}
       {!unbound &&
@@ -558,6 +573,66 @@ function AddVerdictRow({
   )
 }
 
+/** 结论位的两句用语：只在结论位已绑定时出现；摘要行直接写明用语填没填，不点开也看得到。 */
+function ConclusionWording({
+  view,
+  disabled,
+  onChange,
+}: {
+  view: CoaTemplateBindingView
+  disabled: boolean
+  onChange: CoaTemplateReviewListProps['onChangeConclusion']
+}) {
+  // 结论位没绑定：这一格生成时保持原样，没有用语可填
+  if (!(view.fields.find(isConclusionField)?.slots.length)) return null
+  const positiveFilled = view.conclusion_positive.trim() !== ''
+  const negativeFilled = view.conclusion_negative.trim() !== ''
+  const missing = [!positiveFilled && '「符合」', !negativeFilled && '「不符合」'].filter(Boolean)
+  return (
+    <details className={styles.verdicts}>
+      <summary className={styles.verdictSummary}>
+        <span>结论用语</span>
+        <span className={`${styles.verdictMeta} ${missing.length ? styles.verdictMetaMissing : ''}`}>
+          {missing.length ? `${missing.join('、')}用语未填，保存前请填好` : '两句用语已填'}
+        </span>
+        <DownOutlined className={styles.fmtChevron} aria-hidden />
+      </summary>
+      <div className={styles.verdictBody}>
+        <dl className={styles.wordingList}>
+          <dt>符合</dt>
+          <dd>
+            <Input.TextArea
+              size="small"
+              autoSize={{ minRows: 1, maxRows: 4 }}
+              maxLength={500}
+              disabled={disabled}
+              value={view.conclusion_positive}
+              onChange={(event) => onChange({ conclusion_positive: event.target.value })}
+              aria-label="结论为「符合」时写入的整句"
+            />
+          </dd>
+          <dt>不符合</dt>
+          <dd>
+            <Input.TextArea
+              size="small"
+              autoSize={{ minRows: 1, maxRows: 4 }}
+              maxLength={500}
+              disabled={disabled}
+              value={view.conclusion_negative}
+              onChange={(event) => onChange({ conclusion_negative: event.target.value })}
+              aria-label="结论为「不符合」时写入的整句"
+            />
+          </dd>
+        </dl>
+        <p className={styles.verdictHint}>
+          生成 COA 时按登记结果判定，写入其中一句。换行会写成这一格里的两段（中英各一段的结论就分两行写）；
+          带英文的结论请写完整整句。超出标准限度的数值，COA 上会在数值前加 @ 标记。
+        </p>
+      </div>
+    </details>
+  )
+}
+
 function EmptyList({
   icon,
   title,
@@ -598,6 +673,7 @@ export function CoaTemplateReviewList({
   onMarkStatic,
   onBindResidue,
   onChangeVerdicts,
+  onChangeConclusion,
   onLocate,
 }: CoaTemplateReviewListProps) {
   const [query, setQuery] = useState('')
@@ -759,6 +835,8 @@ export function CoaTemplateReviewList({
           ))}
         </ul>
       )}
+
+      <ConclusionWording view={view} disabled={disabled} onChange={onChangeConclusion} />
 
       <details className={styles.verdicts}>
         <summary className={styles.verdictSummary}>

@@ -44,6 +44,7 @@ import {
 } from './CoaBatchFieldsEditor'
 import { CoaImportStandardModal, type CoaImportedStandard } from './CoaImportStandardModal'
 import { CoaTemplateBindingDrawer } from './CoaTemplateBindingDrawer'
+import { templateAttention, type ReviewFilter } from './coaTemplateBindingModel'
 import { CoaStandardFieldsSection } from './CoaStandardFieldsSection'
 import { CoaStandardItemsEditor } from './CoaStandardItemsEditor'
 import {
@@ -52,6 +53,12 @@ import {
   STANDARD_CODE_VALIDATE_TRIGGER,
 } from './coaStandardCode'
 import styles from './CoaStandardsPage.module.css'
+
+const TEMPLATE_ACTION_LABEL = {
+  annotate: '去标注模板',
+  review: '去核对模板标注',
+  conclusion: '标注结论位',
+} as const
 
 /** 产品管理弹窗：新增 + 启停（产品删除有标准引用守卫，前端不提供入口）。 */
 function ProductManageModal({
@@ -429,6 +436,8 @@ export function CoaStandardsPage() {
     standardId: string
     label: string
     file: File | null
+    /** 抽屉打开时清单先看哪一页（为「标注结论位」进来时是「未标注」） */
+    filter?: ReviewFilter
   } | null>(null)
   // 导入建标准时没接着标注的那份 docx：留给这个标准之后那次「模板标注」，刷新页面就没了
   const [keptDocx, setKeptDocx] = useState<{ standardId: string; file: File } | null>(null)
@@ -593,12 +602,13 @@ export function CoaStandardsPage() {
   }
 
   /** 打开模板标注抽屉：导入时留着的那份 docx 还在就直接用，不用再传一次。 */
-  const openBinding = (standard: CoaStandard) => {
+  const openBinding = (standard: CoaStandard, filter?: ReviewFilter) => {
     const file = keptDocx?.standardId === standard.id ? keptDocx.file : null
     setBindingTarget({
       standardId: standard.id,
       label: `${standard.code} ${standard.name}`,
       file,
+      filter,
     })
     if (file) setKeptDocx(null)
   }
@@ -610,6 +620,9 @@ export function CoaStandardsPage() {
     { key: 'products', label: '产品管理', icon: <SettingOutlined /> },
   ]
   const templateStatusOf = detail?.template_status ?? currentStandard?.template_status
+  const conclusionBoundOf = detail?.conclusion_bound ?? currentStandard?.conclusion_bound
+  // 还没标注 / 需重新核对 / 没标结论位：这几种都挡着「生成 COA」，把直达按钮提到明面
+  const templateAction = templateAttention(templateStatusOf, conclusionBoundOf)
   const standardMenu: MenuProps['items'] = [
     ...(templateStatusOf === 'bound'
       ? [{ key: 'annotate', label: '模板标注', icon: <AimOutlined /> }]
@@ -735,7 +748,7 @@ export function CoaStandardsPage() {
                     <div className={styles.sheetTopline}>
                       <span className={styles.sheetCode}>模板 {currentStandard.code}</span>
                       <SourcePill source={currentStandard.source} />
-                      <TemplateStatusTag status={templateStatusOf} />
+                      <TemplateStatusTag status={templateStatusOf} conclusionBound={conclusionBoundOf} />
                     </div>
                     <h2 className={styles.sheetTitle} title={currentStandard.name}>
                       {currentStandard.name}
@@ -773,14 +786,19 @@ export function CoaStandardsPage() {
                       )}
                       {canManage && (
                         <>
-                          {/* 还没标注/需重新核对时才把它提到明面：这是挡住"生成 COA"的那一步 */}
-                          {templateStatusOf !== 'bound' && (
+                          {templateAction.action && (
                             <Button
                               size="small"
                               icon={<AimOutlined />}
-                              onClick={() => openBinding(currentStandard)}
+                              onClick={() =>
+                                // 只差结论位没标：清单直接落到「未标注」那一页
+                                openBinding(
+                                  currentStandard,
+                                  templateAction.action === 'conclusion' ? 'unbound' : undefined
+                                )
+                              }
                             >
-                              {templateStatusOf === 'stale' ? '去核对模板标注' : '去标注模板'}
+                              {TEMPLATE_ACTION_LABEL[templateAction.action]}
                             </Button>
                           )}
                           <Button
@@ -906,6 +924,7 @@ export function CoaStandardsPage() {
           standardId={bindingTarget.standardId}
           standardLabel={bindingTarget.label}
           pendingFile={bindingTarget.file}
+          initialFilter={bindingTarget.filter}
           onClose={() => {
             // 抽屉里可能已经把模板文件传上去了（哪怕标注没保存）：列表上的模板状态要跟着刷新
             invalidate()

@@ -1439,3 +1439,76 @@ async def test_section_report_embeds_cpp_chart() -> None:
         from app.modules.qa.service.apr import report
 
         assert _count_pixels(images[0], report._ACTION_COLOR) > 0
+
+
+def test_trend_chart_font_chain_uses_times_and_songti() -> None:
+    """趋势图字体回退链：英文/数字先用 Times New Roman（服务器用
+    Liberation Serif），中文用宋体族；不允许 Noto Sans SC 等无衬线字体
+    排在思源宋体前面抢走中文。
+    """
+    import matplotlib
+    from matplotlib import font_manager
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.ft2font import FT2Font
+
+    from app.modules.qa.service.apr import report
+
+    report._setup_matplotlib()
+    chain = list(matplotlib.rcParams["font.family"])
+    assert chain[:4] == [
+        "Times New Roman",
+        "Liberation Serif",
+        "Songti SC",
+        "SimSun",
+    ]
+    assert "Noto Sans SC" not in chain
+    assert chain.index("Noto Serif SC") > chain.index("Songti SC")
+
+    paths = font_manager.fontManager._find_fonts_by_props(
+        FontProperties(family=chain, size=10)
+    )
+
+    def first_family(char: str) -> str:
+        for path in paths:
+            if ord(char) in FT2Font(path).get_charmap():
+                return FT2Font(path).family_name
+        raise AssertionError(f"没有字体包含 {char!r}")
+
+    assert first_family("趋") in {"Songti SC", "SimSun", "Noto Serif SC"}
+    assert first_family("0") in {
+        "Times New Roman",
+        "Liberation Serif",
+        "Noto Serif SC",
+        "DejaVu Serif",
+    }
+
+
+def test_trend_chart_bundled_serif_fonts_have_regular_and_bold() -> None:
+    """趋势图自带思源宋体必须有 Regular/Bold 两个静态字重：可变字体在
+    matplotlib 里只按默认 ExtraLight 注册，标题的 bold 无法生效。
+    """
+    from matplotlib import font_manager
+    from matplotlib.font_manager import FontProperties
+
+    from app.modules.qa.service.apr import report
+
+    report._setup_matplotlib()
+    font_dir = (
+        Path(report.__file__).resolve().parents[5] / "assets" / report._FONT_RELPATH
+    )
+    entries = [
+        entry
+        for entry in font_manager.fontManager.ttflist
+        if entry.name == "Noto Serif SC"
+        and Path(entry.fname).resolve().parent == font_dir
+    ]
+    assert {entry.weight for entry in entries} == {400, 700}
+    assert {
+        Path(entry.fname).name for entry in entries
+    } == {"NotoSerifSC-Regular.ttf", "NotoSerifSC-Bold.ttf"}
+
+    bold = font_manager.findfont(
+        FontProperties(family="Noto Serif SC", weight=700),
+        fallback_to_default=False,
+    )
+    assert Path(bold).name == "NotoSerifSC-Bold.ttf"

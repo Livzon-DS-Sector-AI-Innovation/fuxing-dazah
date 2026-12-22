@@ -577,6 +577,22 @@ class TemplateDoc:
             return above if above.vmerge == "restart" else None
         return None
 
+    def cell_paragraphs(self, sid: str) -> list[Slot]:
+        """数据位所在格子的全部段落（按原文顺序）；表格外就是它自己。不存在的地址返回空。"""
+        slot = self.by_id.get(sid)
+        if slot is None:
+            return []
+        if slot.table is None or slot.cell is None:
+            return [slot]
+        for table in self.tables:
+            if table.sid != slot.table:
+                continue
+            for row in table.rows:
+                cell = next((c for c in row.cells if c.sid == slot.cell), None)
+                if cell is not None:
+                    return list(cell.paragraphs)
+        return [slot]
+
     # ── 写入 ──
 
     @staticmethod

@@ -9,6 +9,12 @@
 - 必填字段没有登记值 → 拦截并列出缺项：不许带着模板旧值或空白出报告
   （流水号也算必填：出具页先点「生成流水号」写回记录，再出具，见 generate_report_serial）
 
+结论（结论位 = 结论行里写结论句的那一格，标注里配好「符合 / 不符合」两句用语）：
+- 按登记结果现判（judge_conclusion）：任一项确定超出限度或写了否定判定 → 不符合
+- 判符合写「符合」用语；判不符合只能写「不符合」用语，人工也不能改成「符合」
+- 判不符合的数值结果，写入时在前面加 @（NONCONFORMING_MARK），登记值不动
+- 结论位没绑定的模板：判符合照常出（那一格保持原样），判不符合出不了
+
 生成后的扫描：
 - 原模板里的旧批号/旧流水号/旧日期还出现在输出里 → 有位置漏标了，拦截
 
@@ -21,7 +27,8 @@ import asyncio
 import hashlib
 import re
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
@@ -45,6 +52,13 @@ from app.modules.qa.service.coa.report_log import (
     COA_LOG_ACTION_UPDATED,
     record_report_log,
 )
+from app.modules.qa.service.coa.scan_rules import is_non_conforming
+from app.modules.qa.service.coa.spec_limit import (
+    CERTAINTY_DEFINITE,
+    check_spec_limit,
+    limit_hit_message,
+    spec_limit_of,
+)
 from app.modules.qa.service.coa.template_address import (
     TemplateDoc,
     flat_text,
@@ -52,6 +66,7 @@ from app.modules.qa.service.coa.template_address import (
 )
 from app.modules.qa.service.coa.template_bind import (
     BUILTIN_VERDICTS,
+    CONCLUSION_KEY,
     FieldDef,
     binding_drift,
     build_fields,
@@ -66,6 +81,66 @@ _NUMBER_TEXT_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
 # 「＜1」「≥0.25」这类值后面要跟单位；「未检出」「符合规定」后面不能跟
 _NUMBER_LIKE_RE = re.compile(r"^[<＜>＞≤≥＝=]?\s*[+-]?\d")
 _LATIN_RE = re.compile(r"[A-Za-z]")
+
+# 判为不符合的数值结果，写入 COA 时在前面加这个标记，让人一眼看到是哪一项不符合
+NONCONFORMING_MARK = "@"
+CONFORM = "conform"
+NONCONFORM = "nonconform"
+
+
+# ─────────────────────── 结论判定 ───────────────────────
+
+
+@dataclass(frozen=True)
+class Judgment:
+    """按登记结果判出来的结论：judged 是 conform / nonconform。"""
+
+    judged: str
+    # 每条不符合：item_id / item（项目名）/ kind（limit=超出限度，verdict=否定判定词）/
+    # result（结果文字）/ detail（「高于上限 5.0%（标准 ≤5.0%）」，verdict 类为空）
+    reasons: list[dict[str, Any]]
+    marked: frozenset[str]  # 写入 COA 时数值前要加 @ 的项目 id
+
+
+def judge_conclusion(
+    items: Sequence[Any], values: Mapping[str, tuple[float | None, str | None]]
+) -> Judgment:
+    """按登记结果判定结论：任一项确定超出限度，或文字结果是否定判定 → 不符合。
+
+    带比较符、只「可能超限」的结果按符合（出具口径：这类结果通常就是未检出）；
+    单位对不上、没配限度的判不了，不参与。values：项目 id → (数值, 文字)。
+    """
+    reasons: list[dict[str, Any]] = []
+    marked: set[str] = set()
+    for item in items:
+        item_id = str(item.id)
+        num, text = values.get(item_id, (None, None))
+        raw = (text or "").strip() or (str(num) if num is not None else "")
+        if not raw:
+            continue
+        if is_non_conforming(raw):
+            reasons.append(
+                {"item_id": item_id, "item": item.name_cn, "kind": "verdict", "result": raw, "detail": ""}
+            )
+            continue
+        limit = spec_limit_of(item)
+        if limit is None:
+            continue
+        hit = check_spec_limit(limit, num, raw, item.unit)
+        if hit is None or hit.certainty != CERTAINTY_DEFINITE:
+            continue
+        message = limit_hit_message(hit, spec_text=item.spec_text, unit=item.unit)
+        reasons.append(
+            {
+                "item_id": item_id,
+                "item": item.name_cn,
+                "kind": "limit",
+                "result": hit.display,
+                "detail": message.removeprefix(f"结果 {hit.display}，"),
+            }
+        )
+        marked.add(item_id)
+    return Judgment(NONCONFORM if reasons else CONFORM, reasons, frozenset(marked))
 
 
 # ─────────────────────── 格式化 ───────────────────────
@@ -180,9 +255,14 @@ class _Context:
     binding: dict[str, Any]
     fields: dict[str, FieldDef]
     values: dict[str, str]  # 字段键 → 登记的值（没填的不在里面）
+    judgment: Judgment = field(default_factory=lambda: Judgment(CONFORM, [], frozenset()))
+    # 结论怎么出：auto=按系统判定；positive / negative=人工指定
+    choice: str = "auto"
 
 
-async def _prepare(db: AsyncSession, report_id: uuid.UUID) -> _Context:
+async def _prepare(
+    db: AsyncSession, report_id: uuid.UUID, conclusion: str | None = None
+) -> _Context:
     report = await get_report_or_404(db, report_id)
     standard = await get_standard_or_404(db, report.standard_id)
     if not standard.template_key:
@@ -218,13 +298,19 @@ async def _prepare(db: AsyncSession, report_id: uuid.UUID) -> _Context:
             report, effective, product_name=product.name if product else None
         ).items()
     }
-    for row in await repo.list_values_by_report(db, report.id):
+    value_rows = await repo.list_values_by_report(db, report.id)
+    for row in value_rows:
         raw = (row.value_text or "").strip() or (
             str(row.value_num) if row.value_num is not None else ""
         )
         if raw:
             values[f"item:{row.item_id}"] = raw
-    return _Context(standard, report, doc, binding, fields, values)
+    # 结论按登记结果现判（同数据同结论）：全部登记值都参与，不只是印在 COA 上的项目
+    judgment = judge_conclusion(
+        await repo.list_items(db, standard.id),
+        {str(row.item_id): (row.value_num, row.value_text) for row in value_rows},
+    )
+    return _Context(standard, report, doc, binding, fields, values, judgment, conclusion or "auto")
 
 
 def _verify_slots(doc: TemplateDoc, binding: dict[str, Any]) -> None:
@@ -258,18 +344,89 @@ def _filename(ctx: _Context) -> str:
     return file_storage.safe_filename(raw, "COA.docx")
 
 
+def _conclusion_entry(ctx: _Context) -> dict[str, Any] | None:
+    return next(
+        (entry for entry in ctx.binding.get("fields", []) if str(entry.get("field")) == CONCLUSION_KEY),
+        None,
+    )
+
+
+def _block(reason: str, message: str) -> dict[str, Any]:
+    return {"kind": "conclusion", "reason": reason, "message": message}
+
+
+def _resolve_conclusion(ctx: _Context) -> tuple[str | None, list[dict[str, Any]]]:
+    """这次写进结论位的用语（positive / negative；None=不写）和因此产生的拦截项。
+
+    判不符合只能出「不符合」，人工选「符合」也不出；判符合默认出「符合」用语，人工
+    仍可以选「不符合」。结论位没绑时，符合的照常出（那一格保持原样），不符合的出
+    不了——不许带着模板里的「符合」出报告。
+    """
+    bound = _conclusion_entry(ctx) is not None
+    positive = str(ctx.binding.get("conclusion_positive") or "")
+    negative = str(ctx.binding.get("conclusion_negative") or "")
+    nonconforming = ctx.judgment.judged == NONCONFORM
+    if ctx.choice == "positive" and nonconforming:
+        return None, [_block("nonconform_forced", "系统判定为不符合，不能按「符合」出具")]
+    if ctx.choice == "negative" or nonconforming:
+        if not bound:
+            return None, [
+                _block("no_slot", "系统判定为不符合，但这份模板还没有标注结论位置：请先在模板标注里给「结论」挑位置")
+            ]
+        if not negative:
+            return None, [_block("no_wording", "还没有填写「不符合」的结论用语：请先在模板标注里填写")]
+        return "negative", []
+    if bound and not positive:
+        return None, [_block("no_wording", "还没有填写「符合」的结论用语：请先在模板标注里填写")]
+    return ("positive" if bound else None), []
+
+
+def _conclusion_writes(
+    ctx: _Context, entry: dict[str, Any], wording: str
+) -> list[tuple[str, str, str, str]]:
+    """结论用语的写入清单（sid, mode, 被替换的原文, 新文字）。
+
+    整格替换：按行依次写进这一格的各段，多出的行接在最后一段里，剩下的段落清空；
+    结论句夹在固定文字中间（inplace）的只换那一句。
+    """
+    writes: list[tuple[str, str, str, str]] = []
+    lines = wording.split("\n")
+    for slot in entry.get("slots", []):
+        sid = str(slot["sid"])
+        if slot.get("mode") == "inplace":
+            writes.append((sid, "inplace", str(slot.get("sample") or ""), wording))
+            continue
+        paragraphs = ctx.doc.cell_paragraphs(sid)
+        filled = [paragraph for paragraph in paragraphs if paragraph.text.strip()]
+        if filled:  # 与 conclusion_cell_text 同一份段落清单：空段落不占行
+            paragraphs = filled
+        for index, paragraph in enumerate(paragraphs):
+            last = index == len(paragraphs) - 1
+            if last and len(lines) > index:
+                text = "\n".join(lines[index:])
+            else:
+                text = lines[index] if index < len(lines) else ""
+            writes.append((paragraph.sid, "replace", flat_text(paragraph.element), text))
+    return writes
+
+
 def _build(ctx: _Context) -> tuple[bytes | None, dict[str, Any]]:
     """按标注把值写进模板；有任何拦截项就不出文件。"""
     verdicts = {**BUILTIN_VERDICTS, **(ctx.binding.get("verdicts") or {})}
-    blocking: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     writes: list[tuple[str, str, str, str]] = []  # sid, mode, 被替换的原文, 新文字
     owner: dict[str, str] = {}
     valued: set[str] = set()
     positions = 0  # 写入登记值的数据位数（清空旧值的不算）
     written_fields: list[dict[str, Any]] = []  # 字段 → 登记值 → 各数据位写入的文字（留档用）
+    # 结论的拦截排在缺项前面：它是「这份报告能不能这样出」的问题，不是补录能解决的
+    conclusion, blocking = _resolve_conclusion(ctx)
+    # 判不符合的数值结果：写入时在前面加标记（登记值不动），让人一眼看到是哪一项不符合
+    marked = {f"item:{item_id}" for item_id in ctx.judgment.marked}
     for entry in ctx.binding.get("fields", []):
         key = str(entry.get("field"))
+        if key == CONCLUSION_KEY:
+            continue  # 结论位按整格写，见下面
         field = ctx.fields[key]
         raw = ctx.values.get(key, "")
         entry_slots: list[dict[str, str]] = []
@@ -296,6 +453,8 @@ def _build(ctx: _Context) -> tuple[bytes | None, dict[str, Any]]:
             positions += len(entry.get("slots", []))
             for slot in entry.get("slots", []):
                 text, missing_english = format_value(dict(slot.get("fmt") or {}), raw, verdicts)
+                if key in marked:
+                    text = f"{NONCONFORMING_MARK}{text}"
                 if missing_english:
                     warnings.append(
                         {"kind": "no_english", "field": key, "label": field.label_cn, "text": raw}
@@ -312,6 +471,25 @@ def _build(ctx: _Context) -> tuple[bytes | None, dict[str, Any]]:
                 "item": field.kind == "item",
                 "raw": raw,
                 "slots": entry_slots,
+            }
+        )
+    conclusion_entry = _conclusion_entry(ctx)
+    if conclusion and conclusion_entry is not None:
+        wording = str(ctx.binding.get(f"conclusion_{conclusion}") or "")
+        conclusion_slots: list[dict[str, str]] = []
+        for sid, mode, old, text in _conclusion_writes(ctx, conclusion_entry, wording):
+            writes.append((sid, mode, old, text))
+            owner[sid] = CONCLUSION_KEY
+            conclusion_slots.append({"sid": sid, "mode": mode, "text": text})
+        positions += len(conclusion_slots)
+        valued.add(CONCLUSION_KEY)
+        written_fields.append(
+            {
+                "field": CONCLUSION_KEY,
+                "label": "结论",
+                "item": False,
+                "raw": wording,
+                "slots": conclusion_slots,
             }
         )
     # 有登记值、但标注里没有位置的字段：确认标注时人已经认可它不写入模板，
@@ -346,6 +524,15 @@ def _build(ctx: _Context) -> tuple[bytes | None, dict[str, Any]]:
         "warnings": warnings,
         # 记录上现有的流水号；为空说明还没生成，出具页先让人点「生成流水号」
         "serial_no": ctx.report.serial_no,
+        # 结论：系统判定、依据、这次选了哪句用语（留档同时记判定与实际出具）
+        "conclusion": {
+            "judged": ctx.judgment.judged,
+            "reasons": list(ctx.judgment.reasons),
+            "slot_bound": conclusion_entry is not None,
+            "positive": str(ctx.binding.get("conclusion_positive") or ""),
+            "negative": str(ctx.binding.get("conclusion_negative") or ""),
+            "selected": conclusion,
+        },
         # 逐字段写了什么：生成留档存的就是它（验证时逐位比对）
         "writes": written_fields,
     }
@@ -359,7 +546,8 @@ def _build(ctx: _Context) -> tuple[bytes | None, dict[str, Any]]:
     written = {sid: squash(new) for sid, _mode, _old, new in writes}
     for entry in ctx.binding.get("fields", []):
         key = str(entry.get("field"))
-        if not key.startswith("batch:"):
+        # 结论句不是批号/日期，别处再出现一次也不算泄漏
+        if not key.startswith("batch:") or key == CONCLUSION_KEY:
             continue
         for slot in entry.get("slots", []):
             sid = str(slot["sid"])
@@ -381,50 +569,59 @@ def _build(ctx: _Context) -> tuple[bytes | None, dict[str, Any]]:
 
 
 async def check_report_render(
-    db: AsyncSession, report_id: uuid.UUID
+    db: AsyncSession, report_id: uuid.UUID, conclusion: str | None = None
 ) -> dict[str, Any]:
-    """预检：缺项、旧值泄漏（拦截项）与警告（缺英文、没标注到模板的字段）。"""
-    ctx = await _prepare(db, report_id)
+    """预检：缺项、旧值泄漏、结论（拦截项）与警告（缺英文、没标注到模板的字段）。
+
+    conclusion：positive / negative 人工指定结论；不传按系统判定。
+    """
+    ctx = await _prepare(db, report_id, conclusion)
     _data, check = await asyncio.to_thread(_build, ctx)
     return check
 
 
 async def _build_checked(
-    db: AsyncSession, report_id: uuid.UUID
+    db: AsyncSession, report_id: uuid.UUID, conclusion: str | None = None
 ) -> tuple[_Context, bytes, dict[str, Any]]:
     """回填出 docx 字节；有任何拦截项就抛 422，detail 是预检清单。"""
-    ctx = await _prepare(db, report_id)
+    ctx = await _prepare(db, report_id, conclusion)
     data, check = await asyncio.to_thread(_build, ctx)
     if data is None:
-        kinds = {str(item["kind"]) for item in check["blocking"]}
         raise AppException(
-            status_code=422, message=_BLOCK_MESSAGES.get(next(iter(kinds)), _BLOCK_MESSAGES[""])
-            if len(kinds) == 1
-            else _BLOCK_MESSAGES[""],
-            detail=check,
+            status_code=422, message=_blocked_message(check["blocking"]), detail=check
         )
     return ctx, data, check
 
 
+def _blocked_message(blocking: list[dict[str, Any]]) -> str:
+    """被拦时的一句话：只有结论一项拦截时用它自己的说明（去哪里、补什么说得更具体）。"""
+    if len(blocking) == 1 and blocking[0].get("message"):
+        return str(blocking[0]["message"])
+    kinds = {str(item["kind"]) for item in blocking}
+    if len(kinds) == 1:
+        return _BLOCK_MESSAGES.get(next(iter(kinds)), _BLOCK_MESSAGES[""])
+    return _BLOCK_MESSAGES[""]
+
+
 async def build_report_docx(
-    db: AsyncSession, report_id: uuid.UUID
+    db: AsyncSession, report_id: uuid.UUID, conclusion: str | None = None
 ) -> tuple[bytes, str, dict[str, Any]]:
     """只生成 docx 字节，不留档——给「转成 PDF 打印」这类自己负责留档的调用方用。
 
     有拦截项时同样抛 422。
     """
-    _ctx, data, check = await _build_checked(db, report_id)
+    _ctx, data, check = await _build_checked(db, report_id, conclusion)
     return data, str(check["filename"]), check
 
 
 async def render_report_docx(
-    db: AsyncSession, report_id: uuid.UUID, user: User | None = None
+    db: AsyncSession, report_id: uuid.UUID, user: User | None = None, conclusion: str | None = None
 ) -> tuple[bytes, str, dict[str, Any]]:
     """生成 docx 字节并留档；有拦截项时抛 422，detail 是预检清单。
 
     留档失败同样不出文件：送出去的每一份都必须在系统里有底稿。
     """
-    ctx, data, check = await _build_checked(db, report_id)
+    ctx, data, check = await _build_checked(db, report_id, conclusion)
     filename = str(check["filename"])
     await archive_render(
         db,
@@ -441,5 +638,6 @@ async def render_report_docx(
 _BLOCK_MESSAGES = {
     "missing": "有字段没有登记值，不能生成 COA（不许带着模板旧值或空白出报告）",
     "stale": "输出里仍能找到模板的旧批号/旧日期，有位置没标到，不能生成 COA",
+    "conclusion": "结论不能按这种方式出具，请看拦截原因",
     "": "预检未通过，不能生成 COA",
 }

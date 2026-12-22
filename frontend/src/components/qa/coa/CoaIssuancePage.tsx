@@ -2012,7 +2012,12 @@ export function CoaIssuancePage() {
                     {activeStandard.code}
                   </span>
                 )}
-                {activeStandard && <TemplateStatusTag status={templateStatus} />}
+                {activeStandard && (
+                  <TemplateStatusTag
+                    status={templateStatus}
+                    conclusionBound={activeStandard.conclusion_bound}
+                  />
+                )}
               </div>
               <div className={styles.sheetTools}>
                 {activeStandard && (
