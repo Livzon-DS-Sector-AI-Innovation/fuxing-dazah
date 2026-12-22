@@ -232,16 +232,20 @@ def split_glued(
     row_words: Iterable[Word], xs: Sequence[float], chars: Sequence[Char], keep: int | None = None,
     header: bool = False,
 ) -> list[Word]:
-    """把和右边邻格文字粘成一个词的词按字符切开。
+    """把和邻格文字粘成一个词的词按字符切开。
 
     相邻两格的文字有时首尾相接（表头「拖尾因子」「分离度」、合计行的面积和 % 面积），pdfplumber 把它们连成了一个词
-    （7269604 和 100.00 连成 7269604100.00）；整词只能落进一格，另一格就成了空的。这种词在自己格内起头、
-    越过右边的竖线，就在竖线附近切开（切点怎么定见 _cut_at）。
+    （7269604 和 100.00 连成 7269604100.00）；整词只能落进一格（重叠更宽的那格），另一格就成了空的。两种方向都要会切：
+    - 词在自己格内起头、越过右边的竖线：在右竖线附近切（切点怎么定见 _cut_at）；
+    - 词从左边的格子起头、大部分却落在本格（HAF25 报告表头「%面积」的「面积」和右边的「分离度」首尾相接、
+      整词落进「分离度」格就是这种）：在本格左竖线附近切。线左边要先放得下一个整字——只是字头压线的
+      （标签比格子宽、往左溢了一点）不是一个左标签粘在这里，不切。
     是不是两段文字，表头和数据行分开判断：
     - 表头（header）的词都是在自己格里的短标签，越过线就是和邻格粘住了；
     - 数据行要么接缝处的间隙明显比词内字距宽（见 _seam_gap），要么切出来是「整数 + 小数」两个数（见 _two_numbers）；
       纯整数越过线是数字太长、溢到了空的邻格（78997218 被劈成 7899721 和 8，主峰面积会少一位），不切。
-    落在峰名列（keep）的词不切：峰名太长溢出格子的是一个整词，切了反而读不出名字。
+    落在峰名列（keep）里的词不切，起头在峰名列、身子落到右邻格的也不切：峰名太长溢出格子的是一个整词，
+    切了反而读不出名字。
     chars 是这一页的字符；合成数据没有字符，词原样返回。
     """
     out: list[Word] = []
@@ -249,26 +253,36 @@ def split_glued(
         parts: list[Word] = [w]
         if chars:
             home = home_cell(w, xs)
-            if home != keep and float(w["x0"]) >= xs[home] + 1.0:
-                cs = word_chars(w, chars) or []
-                cuts: list[int] = []
-                last = -1
-                for x in xs[home + 1 : -1]:  # 自己格的右竖线以及更右的竖线
-                    k = _cut_at(cs, last, x, xs[home], header)
-                    if k is None:
-                        break  # 没越过这条竖线，或者看不出是两段文字
-                    cuts.append(k)
-                    last = k
-                if cuts:
-                    parts, a = [], 0
-                    for k in cuts + [len(cs) - 1]:
-                        part = cs[a : k + 1]
-                        parts.append({
-                            "text": _text(part),
-                            "x0": part[0]["x0"], "x1": part[-1]["x1"],
-                            "top": w["top"], "bottom": w["bottom"],
-                        })
-                        a = k + 1
+            begin = max((i for i in range(len(xs) - 1) if xs[i] <= float(w["x0"])), default=0)  # 词起头所在的格
+            if home != keep and begin != keep:
+                if begin == home:
+                    crossable = float(w["x0"]) >= xs[home] + 1.0
+                    cell_left, lines = xs[home], xs[home + 1 : -1]
+                else:
+                    char_w = (float(w["x1"]) - float(w["x0"])) / max(len(w["text"]), 1)
+                    crossable = (float(w["x0"]) >= xs[begin] + 1.0
+                                 and xs[begin + 1] - float(w["x0"]) >= char_w)
+                    cell_left, lines = xs[begin], xs[begin + 1 : -1]
+                if crossable:
+                    cs = word_chars(w, chars) or []
+                    cuts: list[int] = []
+                    last = -1
+                    for x in lines:  # 词起头之后遇到的第一条竖线以及更右的竖线
+                        k = _cut_at(cs, last, x, cell_left, header)
+                        if k is None:
+                            break  # 没越过这条竖线，或者看不出是两段文字
+                        cuts.append(k)
+                        last = k
+                    if cuts:
+                        parts, a = [], 0
+                        for k in cuts + [len(cs) - 1]:
+                            part = cs[a : k + 1]
+                            parts.append({
+                                "text": _text(part),
+                                "x0": part[0]["x0"], "x1": part[-1]["x1"],
+                                "top": w["top"], "bottom": w["bottom"],
+                            })
+                            a = k + 1
         out.extend(parts)
     return out
 
