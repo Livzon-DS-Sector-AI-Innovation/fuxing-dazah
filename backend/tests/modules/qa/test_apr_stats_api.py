@@ -1308,20 +1308,21 @@ def _trend_payload(values: list[float], **overrides: Any) -> dict[str, Any]:
 
 def test_chart_limit_specs_follow_category() -> None:
     """Word 图该画的限值线：关键工艺参数是标准（红）/警戒（棕）/行动（橙）
-    三套线、不带 OOT；其余类别是标准（红）/OOT（棕）线；文案带精度与单位，
-    统计推不出的线不出现；OOT 与警戒同色（样例里是同一种棕）。"""
+    三套线、不带 OOT；其余类别是标准（红）/OOT（棕）线；文案带精度、不带单位
+    （单位在 Y 轴标签上），统计推不出的线不出现；OOT 与警戒同色（样例里是
+    同一种棕）。"""
     from app.modules.qa.service.apr import report
 
     stats = {"warn_min": 27.5, "warn_max": 29.5, "action_min": 26.9, "action_max": 30.1}
     cpp = _trend_payload([28.3, 28.6], action_min=27.0, action_max=30.0)
     specs = report.chart_limit_specs(cpp, stats)
     assert [(label, value, color) for label, value, color, _ in specs] == [
-        ("标准上限=30.5℃", 30.5, report._SPEC_COLOR),
-        ("标准下限=26.5℃", 26.5, report._SPEC_COLOR),
-        ("行动上限=30.0℃", 30.0, report._ACTION_COLOR),
-        ("行动下限=27.0℃", 27.0, report._ACTION_COLOR),
-        ("警戒上限=29.5℃", 29.5, report._WARN_COLOR),
-        ("警戒下限=27.5℃", 27.5, report._WARN_COLOR),
+        ("标准上限=30.5", 30.5, report._SPEC_COLOR),
+        ("标准下限=26.5", 26.5, report._SPEC_COLOR),
+        ("行动上限=30.0", 30.0, report._ACTION_COLOR),
+        ("行动下限=27.0", 27.0, report._ACTION_COLOR),
+        ("警戒上限=29.5", 29.5, report._WARN_COLOR),
+        ("警戒下限=27.5", 27.5, report._WARN_COLOR),
     ]
     # 线宽层级：标准线最粗，行动线略粗于警戒线（对齐样例线宽比）
     widths = {label.split("=")[0]: width for label, _, _, width in specs}
@@ -1348,21 +1349,128 @@ def test_chart_limit_specs_follow_category() -> None:
     # 单侧标准限的关键工艺参数：统计推不出、也未配置 → 只画标准上限
     one_sided = _trend_payload([0.2, 0.3], spec_min=None, spec_max=0.5)
     assert report.chart_limit_specs(one_sided, {"count": 2}) == [
-        ("标准上限=0.5℃", 0.5, report._SPEC_COLOR, report._SPEC_LINEWIDTH)
+        ("标准上限=0.5", 0.5, report._SPEC_COLOR, report._SPEC_LINEWIDTH)
     ]
 
 
-def test_zero_floor_follows_lower_cpp_lines() -> None:
-    """y 轴从 0 起的惯例只在「只有上限」时成立：关键工艺参数图画了下侧
-    警戒/行动线时由它兜住轴底，不再从 0 起（否则 pH 这类参数被压成贴顶一条线）。
+def test_trend_chart_fonts_are_production_only() -> None:
+    """趋势图字体链只排 Docker 镜像里一定有的字体（matplotlib 自带 DejaVu +
+    随代码打包的思源宋体），不依赖本机系统字体，本机出图即生产效果；思源宋体
+    按常规/粗体两个静态字重注册——可变字体在 matplotlib 里只按默认的
+    ExtraLight 注册，加粗会静默失效。
     """
-    from app.modules.qa.service.apr.report import _zero_floor_needed
+    import matplotlib
+    from matplotlib import font_manager
+    from matplotlib.font_manager import FontProperties
 
-    none = dict.fromkeys(_CPP_LIMITS, None)
-    assert _zero_floor_needed(None, none) is True          # 只有上限：从 0 起
-    assert _zero_floor_needed(6.4, none) is False          # 有下限：不强制
-    assert _zero_floor_needed(None, {"warn_min": 6.4}) is False
-    assert _zero_floor_needed(None, {"action_min": 6.3}) is False
+    from app.modules.qa.service.apr import report
+
+    report._setup_matplotlib()
+    assert list(matplotlib.rcParams["font.family"]) == list(report._FONT_CHAIN)
+
+    def resolved(weight: int) -> int:
+        """按该字重选中的字体文件在字体管理器里登记的字重。"""
+        path = font_manager.findfont(
+            FontProperties(family="Noto Serif SC", weight=weight),
+            fallback_to_default=False,
+        )
+        return next(
+            entry.weight
+            for entry in font_manager.fontManager.ttflist
+            if entry.fname == path
+        )
+
+    assert resolved(400) == 400
+    assert resolved(700) == 700
+
+
+def test_setup_matplotlib_requires_cjk_font(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """中文字体没随代码打包时，出图前的字体初始化必须直接报错：否则 matplotlib
+    只打一条 UserWarning，整图中文渲染成方块而导出显示成功。
+    """
+    from matplotlib import font_manager
+
+    from app.modules.qa.service.apr import report
+
+    # 字体管理器是进程级的：先摘掉别的用例（或本机系统字体）登记过的思源宋体，
+    # 再把字体目录指到不存在的路径
+    manager = font_manager.fontManager
+    monkeypatch.setattr(
+        manager,
+        "ttflist",
+        [entry for entry in manager.ttflist if entry.name != report._CJK_FONT],
+    )
+    monkeypatch.setattr(report, "_MATPLOTLIB_READY", False)
+    monkeypatch.setattr(report, "_FONT_RELPATH", "fonts-missing")
+    with pytest.raises(FileNotFoundError):
+        report._setup_matplotlib()
+
+
+def test_rendered_chart_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """渲染出来的趋势图版式：只留左、下边框；标题/图例/Y 轴标签加粗；图例在
+    绘图区正右方且相对绘图区上下居中（不随 x 轴批号一起下沉）；y 轴按数据
+    自适应，只有上限的字段也不从 0 起（否则曲线被压在底部一条带里），但整列
+    全 0 时轴底回到 0（否则自适应成 ±0.05、出负刻度）。
+    """
+    import matplotlib.pyplot as plt
+
+    from app.modules.qa.service.apr import report
+    from app.modules.qa.service.apr.analysis import compute_column_stats
+
+    report._setup_matplotlib()
+    closed: list[Any] = []
+    # 拦下 close 拿到图对象：constrained_layout 到绘制时才定稿，画完再量
+    monkeypatch.setattr(plt, "close", closed.append)
+
+    def render(payload: dict[str, Any]) -> Any:
+        report._render_trend_chart(tmp_path / "chart.png", item=payload)
+        fig = closed.pop()
+        fig.canvas.draw()
+        return fig.axes[0]
+
+    values = [0.12, 0.22, 0.09]
+    upper_only = render(
+        _trend_payload(
+            values, spec_min=None, spec_max=0.5,
+            # 统计要按单侧限重算：helper 默认按双侧限算出的统计警戒/行动限
+            # 会把 y 轴撑到 30
+            stats=compute_column_stats(values, spec_max=0.5),
+        )
+    )
+    assert upper_only.get_ylim()[0] > 0
+
+    # 整列全 0（全部未检出）且没有任何限值线：轴底收到 0，不出负刻度
+    zeros = [0.0, 0.0, 0.0]
+    all_zero = render(
+        _trend_payload(
+            zeros, spec_min=None, spec_max=None, spec_text="",
+            stats=compute_column_stats(zeros),
+        )
+    )
+    assert all_zero.get_ylim()[0] == 0
+
+    ax = render(
+        _trend_payload(
+            [28.0, 28.6],
+            warn_min=27.5, warn_max=29.5, action_min=27.0, action_max=30.0,
+        )
+    )
+    assert not ax.spines["top"].get_visible()
+    assert not ax.spines["right"].get_visible()
+    assert ax.title.get_fontweight() == "bold"
+    assert ax.yaxis.label.get_fontweight() == "bold"
+    legend = ax.get_legend()
+    assert legend is not None
+    assert {text.get_fontweight() for text in legend.get_texts()} == {"bold"}
+    axes_box, legend_box = ax.get_window_extent(), legend.get_window_extent()
+    assert legend_box.x0 > axes_box.x1
+    assert abs(
+        (legend_box.y0 + legend_box.y1) / 2 - (axes_box.y0 + axes_box.y1) / 2
+    ) < 1
 
 
 def _count_pixels(image: Image.Image, hex_color: str) -> int:
@@ -1439,76 +1547,3 @@ async def test_section_report_embeds_cpp_chart() -> None:
         from app.modules.qa.service.apr import report
 
         assert _count_pixels(images[0], report._ACTION_COLOR) > 0
-
-
-def test_trend_chart_font_chain_uses_times_and_songti() -> None:
-    """趋势图字体回退链：英文/数字先用 Times New Roman（服务器用
-    Liberation Serif），中文用宋体族；不允许 Noto Sans SC 等无衬线字体
-    排在思源宋体前面抢走中文。
-    """
-    import matplotlib
-    from matplotlib import font_manager
-    from matplotlib.font_manager import FontProperties
-    from matplotlib.ft2font import FT2Font
-
-    from app.modules.qa.service.apr import report
-
-    report._setup_matplotlib()
-    chain = list(matplotlib.rcParams["font.family"])
-    assert chain[:4] == [
-        "Times New Roman",
-        "Liberation Serif",
-        "Songti SC",
-        "SimSun",
-    ]
-    assert "Noto Sans SC" not in chain
-    assert chain.index("Noto Serif SC") > chain.index("Songti SC")
-
-    paths = font_manager.fontManager._find_fonts_by_props(
-        FontProperties(family=chain, size=10)
-    )
-
-    def first_family(char: str) -> str:
-        for path in paths:
-            if ord(char) in FT2Font(path).get_charmap():
-                return FT2Font(path).family_name
-        raise AssertionError(f"没有字体包含 {char!r}")
-
-    assert first_family("趋") in {"Songti SC", "SimSun", "Noto Serif SC"}
-    assert first_family("0") in {
-        "Times New Roman",
-        "Liberation Serif",
-        "Noto Serif SC",
-        "DejaVu Serif",
-    }
-
-
-def test_trend_chart_bundled_serif_fonts_have_regular_and_bold() -> None:
-    """趋势图自带思源宋体必须有 Regular/Bold 两个静态字重：可变字体在
-    matplotlib 里只按默认 ExtraLight 注册，标题的 bold 无法生效。
-    """
-    from matplotlib import font_manager
-    from matplotlib.font_manager import FontProperties
-
-    from app.modules.qa.service.apr import report
-
-    report._setup_matplotlib()
-    font_dir = (
-        Path(report.__file__).resolve().parents[5] / "assets" / report._FONT_RELPATH
-    )
-    entries = [
-        entry
-        for entry in font_manager.fontManager.ttflist
-        if entry.name == "Noto Serif SC"
-        and Path(entry.fname).resolve().parent == font_dir
-    ]
-    assert {entry.weight for entry in entries} == {400, 700}
-    assert {
-        Path(entry.fname).name for entry in entries
-    } == {"NotoSerifSC-Regular.ttf", "NotoSerifSC-Bold.ttf"}
-
-    bold = font_manager.findfont(
-        FontProperties(family="Noto Serif SC", weight=700),
-        fallback_to_default=False,
-    )
-    assert Path(bold).name == "NotoSerifSC-Bold.ttf"

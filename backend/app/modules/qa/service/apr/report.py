@@ -5,13 +5,12 @@
 - 文字项/恒值数值项走 t1 常数结论，变值数值项走 t2（均值+极值+趋势图+
   CPK 结论）；模板结论文案保持原样（列内出现 OOS/OOT 也照写，与既有
   手工流程一致，最终由 QA 人工签核把关）；
-- 趋势图版式（15×8.5cm/300dpi/线宽/右侧图例按限值排序/无边框/
-  批号自适应字号/%列精度+1）源自其「趋势图格式要求」（边框已按需求去除）；
+- 趋势图版式（15×8.5cm/300dpi/线宽/图例在绘图区正右方按限值排序/
+  批号自适应字号/%列精度+1）源自其「趋势图格式要求」；标题、图例、
+  坐标轴标签加粗，只留左、下边框；
   参考线画哪些由 analysis.resolve_trend_limits 决定（关键工艺参数画标准/
   警戒/行动限、不画 OOT，其余画标准/OOT 限），线色对齐用户提供的样例图；
-  英文/数字优先 Times New Roman（服务器用度量兼容的 Liberation Serif），
-  中文用宋体族（Songti SC/SimSun，服务器用 assets/qa/apr/fonts 里
-  思源宋体 Regular/Bold 静态字重）。
+  字体只用 Docker 镜像里一定有的（_FONT_CHAIN），本机与生产渲染一致。
 """
 
 from __future__ import annotations
@@ -42,9 +41,14 @@ from app.modules.qa.service.apr.common import (
 from app.modules.qa.service.apr.snapshot import load_section_config
 
 _TEMPLATE_RELPATH = "qa/apr/templates/pqr_report_template.docx"
-# 趋势图专用字体：思源宋体 Regular/Bold 静态实例（从 assets/fonts 的可变字体生成）。
-# 只注册这个目录，避免把 assets/fonts 里的 Noto Sans SC 带进中文回退链。
-_FONT_RELPATH = "qa/apr/fonts"
+# 趋势图字体与 HR/COA 共用 assets/fonts（静态字重的来历见该目录 README）。matplotlib
+# 不解析可变字重轴，思源宋体必须用静态 Regular/Bold 两个文件，加粗才生效。
+_FONT_RELPATH = "fonts"
+# 回退链只排 Docker 镜像里一定有的字体：matplotlib 自带的 DejaVu（西文/数字）、
+# 随代码打包的思源宋体（中文）。不排任何本机系统字体，本机出图即生产效果。
+# 同目录的 Noto Sans SC 是可变字体（默认 Thin），不进回退链。
+_CJK_FONT = "Noto Serif SC"
+_FONT_CHAIN = ("DejaVu Serif", _CJK_FONT, "DejaVu Sans")
 
 # 仓库 assets 根候选：report.py 在 backend/app/modules/qa/service/apr/ 下，
 # parents[5] 即 backend 根；再兜底 cwd 与上级（从任意目录启动都能找到）
@@ -83,12 +87,11 @@ _MATPLOTLIB_READY = False
 
 
 def _setup_matplotlib() -> None:
-    """Agg 后端 + 字体回退链（英文数字 Times New Roman → 中文宋体族）。
+    """Agg 后端 + 字体回退链（西文/数字 DejaVu Serif → 中文逐字回退思源宋体）。
 
-    直接赋 font.family 才能触发逐字回退。系统有 Times New Roman/Songti SC
-    时优先用它们；服务器没有，则西文用度量兼容的 Liberation Serif，中文用
-    仓库 assets/qa/apr/fonts 里的思源宋体 Regular/Bold 静态字重兜底。
-    matplotlib 不解析可变字重轴，所以不能用 assets/fonts 的 NotoSerifSC.ttf。
+    直接赋 font.family 才能触发逐字回退。链里只放 Docker 镜像里一定有的字体
+    （_FONT_CHAIN），本机渲染与生产一致；思源宋体是 assets/fonts 里的静态
+    Regular/Bold，加粗才真能生效。
     """
     global _MATPLOTLIB_READY
     import logging
@@ -113,18 +116,13 @@ def _setup_matplotlib() -> None:
             except Exception:
                 continue  # 损坏字体不阻断报告，回退链里少一个名字而已
         break
-    chain = [
-        "Times New Roman",
-        "Liberation Serif",
-        "Songti SC",
-        "SimSun",
-        "NSimSun",
-        "STSong",
-        "Noto Serif SC",
-        "DejaVu Serif",
-        "DejaVu Sans",
-    ]
-    matplotlib.rcParams["font.family"] = chain
+    # 缺中文字体时 matplotlib 只打一条 UserWarning、整图中文变方块，导出却显示成功：
+    # 宁可让导出失败
+    if not any(
+        entry.name == _CJK_FONT for entry in font_manager.fontManager.ttflist
+    ):
+        raise FileNotFoundError(f"未找到趋势图中文字体 assets/{_FONT_RELPATH}")
+    matplotlib.rcParams["font.family"] = list(_FONT_CHAIN)
     matplotlib.rcParams["axes.unicode_minus"] = False
     _MATPLOTLIB_READY = True
 
@@ -168,12 +166,11 @@ def chart_limit_specs(
     """趋势图该画的限值线：(图例文案, y 值, 颜色, 线宽)；纯函数，不碰 matplotlib。
 
     画哪些线由 analysis.resolve_trend_limits 决定（关键工艺参数画标准/警戒/
-    行动限、不画 OOT，其余画标准/OOT 限），这里只负责配色与文案；均值线由
-    _render_trend_chart 另画。
+    行动限、不画 OOT，其余画标准/OOT 限），这里只负责配色与文案；数值不带
+    单位（单位已在 Y 轴标签上）；均值线由 _render_trend_chart 另画。
     """
     limits = resolve_trend_limits(item, stats)
     prec = _item_precision(item)
-    unit = str(item.get("unit") or "")
     specs: list[tuple[str, float, str, float]] = []
     for key, label, color, linewidth in (
         ("spec_max", "标准上限", _SPEC_COLOR, _SPEC_LINEWIDTH),
@@ -188,21 +185,8 @@ def chart_limit_specs(
         value = limits[key]
         if value is None:
             continue
-        specs.append((f"{label}={value:.{prec}f}{unit}", value, color, linewidth))
+        specs.append((f"{label}={value:.{prec}f}", value, color, linewidth))
     return specs
-
-
-def _zero_floor_needed(
-    spec_min: float | None, limits: dict[str, float | None]
-) -> bool:
-    """y 轴是否强行从 0 起：只有上限时按杂质类列惯例从 0 起。
-
-    关键工艺参数图不画 OOT 线，但口径仍看标准限；画了下侧警戒/行动线时由它
-    兜住轴底，不再从 0 起（否则 pH 这类参数会被压成贴顶的一条线）。
-    """
-    if spec_min is not None:
-        return False
-    return limits.get("warn_min") is None and limits.get("action_min") is None
 
 
 def build_report_rows(
@@ -342,10 +326,11 @@ def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
         for point in _iter_series_points(series)
         if point.get("nd") and point.get("text")
     ]
-    limits = resolve_trend_limits(item, stats)
     limit_specs = chart_limit_specs(item, stats)
 
     fig, ax = plt.subplots(figsize=_FIG_SIZE, constrained_layout=True)
+    # 只留左、下边框
+    ax.spines[["top", "right"]].set_visible(False)
     for entry in series:
         points = entry.get("points") or []
         values = [
@@ -363,16 +348,23 @@ def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
         )
 
     limit_entries: list[tuple[float, Any, str]] = []
-    # 平均值线：黑 0.25 磅；均值恰为 0 且列有未检出文字时按文字展示
-    avg_s = _fmt(avg, prec, unit) if avg != 0 or not nd_texts else nd_texts[0]
+    # 平均值线：黑 0.25 磅；图例数值同样不带单位。均值恰为 0 且列有未检出文字时
+    # 按文字展示
+    avg_s = _fmt(avg, prec, "") if avg != 0 or not nd_texts else nd_texts[0]
     avg_line = ax.axhline(y=avg, color=_AVG_COLOR, linewidth=0.25)
     limit_entries.append((avg, avg_line, f"平均值={avg_s}"))
     # 限值线：标准限红、OOT/警戒棕、行动橙（关键工艺参数不画 OOT 线）
     for label, y, color, linewidth in limit_specs:
         line = ax.axhline(y=y, color=color, linewidth=linewidth)
         limit_entries.append((y, line, label))
-    # 只有上限时 y 轴从 0 起（杂质类列惯例）
-    if _zero_floor_needed(item.get("spec_min"), limits):
+    # y 轴按数据与参考线自适应，只有上限的字段也不从 0 起（否则曲线被压扁）。
+    # 例外：整列全 0（全部未检出）时自适应会画成 ±0.05、出负刻度，这种列从 0 起。
+    if all(
+        point["value"] == 0
+        for entry in series
+        for point in (entry.get("points") or [])
+        if point is not None
+    ):
         ax.set_ylim(bottom=0)
 
     ax.set_title(f"{name}趋势图", fontsize=18, fontweight="bold")
@@ -390,15 +382,17 @@ def _render_trend_chart(png_path: Path, *, item: dict[str, Any]) -> None:
     # ha=center 让竖排批号中线正对刻度（ha=right 会整体左偏约一个字高）
     ax.set_xticklabels(labels, rotation=90, ha="center")
 
-    # 图例：右侧外置，只列限值/均值；多值的数据线不列「最低/最高」等取值名。
+    # 图例：只列限值/均值（多值的数据线不列「最低/最高」等取值名），锚定绘图区
+    # 正右方、相对绘图区上下居中——挂在 fig 上会连 x 轴批号一起居中而下沉。
     legend_entries = sorted(
         limit_entries, key=lambda entry: entry[0], reverse=True
     )
-    legend = fig.legend(
+    legend = ax.legend(
         [entry[1] for entry in legend_entries],
         [entry[2] for entry in legend_entries],
-        loc="outside right center",
-        fontsize=_LEGEND_FONTSIZE,
+        loc="center left",
+        bbox_to_anchor=(1.02, 0.5),
+        prop={"size": _LEGEND_FONTSIZE, "weight": "bold"},
         frameon=False,
         handlelength=1.2,
         handletextpad=0.4,
