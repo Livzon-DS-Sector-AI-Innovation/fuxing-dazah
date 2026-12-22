@@ -1187,9 +1187,9 @@ async def test_department_options_come_from_sections_and_documents(
 async def test_scoped_admin_only_sees_and_writes_own_departments(
     client: AsyncClient, test_user: User
 ) -> None:
-    """测试目标：数据范围受限的培训管理员只能看到、上传、维护授权部门的板块 / 文件 / 过时记录——
-    列表只出授权部门；往别的部门上传、建板块、引用别的部门的文件、登记别的部门的过时编号、
-    查看别的部门的板块，都是 403。"""
+    """测试目标：数据范围受限的培训管理员在文件与过时记录上仍限授权部门——往别的部门上传、
+    建板块、引用别的部门的文件、登记别的部门的过时编号都是 403；板块内容本身按 2026-12-22
+    口径对培训管理员开放可见（列表、详情跨部门可看、可挂到本部门岗位）。"""
     own, other = _dept(), _dept()
     for department, offset in ((own, 1), (other, 2)):
         await _import(
@@ -1210,7 +1210,11 @@ async def test_scoped_admin_only_sees_and_writes_own_departments(
     res = await client.get(f"{DIRECTORY}/departments")
     assert res.status_code == 200, res.text
     assert res.json()["data"] == [own]
-    assert [p["department"] for p in await _sections(client)] == [own]
+    # 板块开放可见：列表、详情都看得到两个部门的板块（2026-12-22）
+    section_depts = {p["department"] for p in await _sections(client)}
+    assert {own, other} <= section_depts
+    res = await client.get(f"{SECTIONS}/{other_position}")
+    assert res.status_code == 200, res.text
     assert [r["sop_number"] for r in await _documents(client)] == [_sop(1)]
 
     catalog = _catalog("发酵生产（二）：替考拉宁", _standard(_sop(3)))
@@ -1226,10 +1230,18 @@ async def test_scoped_admin_only_sees_and_writes_own_departments(
         f"{SECTIONS}/{own_position}/items", json={"sop_document_ids": [other_document]}
     )
     assert res.status_code == 403, res.text
-    res = await client.get(f"{SECTIONS}/{other_position}")
-    assert res.status_code == 403, res.text
     res = await client.post(OBSOLETE, json={"numbers": [_sop(2)]})
     assert res.status_code == 403, res.text
+
+    # 板块开放可见：别的部门的板块可以挂到本部门岗位（2026-12-22，不再按数据范围拦勾选）
+    own_new_position = await _create_position(client, own, "范围岗位")
+    res = await client.put(
+        f"{DIRECTORY}/{own_new_position['id']}/sections",
+        json={"section_ids": [other_position]},
+    )
+    assert res.status_code == 200, res.text
+    detail = await _position_detail(client, own_new_position["id"])
+    assert [s["id"] for s in detail["sections"]] == [other_position]
 
     # 授权部门内的操作照常
     res = await client.post(OBSOLETE, json={"numbers": [_sop(1)]})
@@ -1860,10 +1872,8 @@ async def test_position_scoped_admin_and_readonly_permissions(
     client: AsyncClient, test_user: User
 ) -> None:
     """测试目标：岗位目录沿用板块的权限口径——数据范围受限的培训管理员只能在自己部门建岗位、
-    勾板块（勾数据范围外的板块 403）；只有培训查看权限的角色能看岗位但不能建、改名、勾板块、删除。
-
-    2026-12-18 口径变更：岗位可挂任意部门的板块（不再限于本部门）；受限管理员勾的板块
-    仍是数据范围内可见的（范围外的 403）。"""
+    改自己部门的岗位；2026-12-22 口径：板块内容对培训管理员开放可见，勾选别的部门的板块
+    也放行（不再按数据范围拦勾选）；只有培训查看权限的角色能看岗位但不能建、改名、勾板块、删除。"""
     own, other = _dept(), _dept()
     await _import(
         client,
@@ -1892,11 +1902,13 @@ async def test_position_scoped_admin_and_readonly_permissions(
     created = await _create_position(client, own, "发酵工")
     res = await client.post(DIRECTORY, json={"department": other, "name": "提炼工"})
     assert res.status_code == 403, res.text
+    # 板块开放可见：别的部门的板块可以挂到本部门岗位（2026-12-22）
     res = await client.put(
         f"{DIRECTORY}/{created['id']}/sections",
         json={"section_ids": [other_section]},
     )
-    assert res.status_code == 403, res.text  # 板块可跨部门挂，但数据范围外的板块 403
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["position"]["file_count"] == 1
     detail = await _set_position_sections(client, created["id"], [own_section])
     assert detail["position"]["file_count"] == 1
 

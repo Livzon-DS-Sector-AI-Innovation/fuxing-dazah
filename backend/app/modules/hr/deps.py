@@ -715,7 +715,9 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
                                     "PUT": ("hr:profile:update", "hr:training:manage"),
                                     "DELETE": ("hr:profile:update", "hr:training:manage")}),
     # SOP 目录（重制）。子串匹配首条命中即止，具体路径必须排在通用规则前面：
-    # 岗位目录 / 文件板块的写操作 = 培训管理 或 独立的岗位目录权限（培训管理员只管自己部门的）；
+    # 岗位目录的写操作 = 培训管理 或 独立的岗位目录权限（培训管理员只管自己部门，
+    # 2026-12-22 用户口径：岗位目录权限 = 岗位的新建/删除/挂载板块，不含板块编辑）；
+    # 文件板块的写操作只认培训管理（板块里的文件增删 = 板块编辑，岗位目录权限不放开）；
     # 上传导入 / 过时文件库仍只认 hr:training:manage；SOP 主数据（documents）没有删除接口。
     (r"/sop-catalog/directory", {
         "GET": "hr:training:read",
@@ -725,9 +727,9 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     }),
     (r"/sop-catalog/sections", {
         "GET": "hr:training:read",
-        "POST": ("hr:training:manage", "hr:training:position:manage"),
-        "PUT": ("hr:training:manage", "hr:training:position:manage"),
-        "DELETE": ("hr:training:manage", "hr:training:position:manage"),
+        "POST": "hr:training:manage",
+        "PUT": "hr:training:manage",
+        "DELETE": "hr:training:manage",
     }),
     (r"/sop-catalog/import", {"GET": "hr:training:read", "POST": "hr:training:manage"}),
     (r"/sop-catalog/obsolete", {"GET": "hr:training:read", "POST": "hr:training:manage"}),

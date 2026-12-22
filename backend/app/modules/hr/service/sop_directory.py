@@ -183,11 +183,12 @@ async def list_sop_sections(
     department: str | None = None,
     keyword: str | None = None,
 ) -> list[dict[str, Any]]:
-    """板块列表（带文件数、分组数）。全部部门视图下先按培训系统的部门顺序、部门内再按板块先后。"""
+    """板块列表（带文件数、分组数）。全部部门视图下先按培训系统的部门顺序、部门内再按板块先后。
+
+    2026-12-22 用户口径：板块内容开放给所有培训管理员可见（跨部门）——列表不再按数据范围
+    收敛，任何培训查看权限的人都能看到全部部门的板块；写操作仍按数据范围（ensure_dept_writable）。
+    """
     stmt = select(SopSection).where(SopSection.is_deleted.is_(False))
-    scoped = visible_departments(hr_scope)
-    if scoped is not None:
-        stmt = stmt.where(SopSection.department.in_(scoped))
     if department:
         stmt = stmt.where(SopSection.department == department)
     for condition in keyword_filter(keyword, SopSection.name):
@@ -413,9 +414,12 @@ async def get_sop_section_detail(
     hr_scope: HrAccessContext,
     section_id: UUID,
 ) -> dict[str, Any]:
-    """板块详情：板块本身 + 分好组的文件。"""
+    """板块详情：板块本身 + 分好组的文件。
+
+    2026-12-22 用户口径：板块内容开放给所有培训管理员可见——详情不再按数据范围拦截
+    （只读内容），写操作仍按数据范围（ensure_dept_writable）。
+    """
     section = await _get_section(session, section_id)
-    hr_scope.ensure_can_access_department(section.department)
     rows = await _load_items(session, section.id)
     return {
         "section": _section_dict(section, len(rows), len(_build_groups(rows))),
@@ -1033,8 +1037,9 @@ async def set_sop_position_sections(
 
     口径（2026-12-18 用户改）：岗位可以挂任意部门的板块，不再局限于本部门——跨部门挂
     会把别的部门上传时重新整理的文件也带进本岗位的清单，这是预期行为。数据范围照旧：
-    受限管理员只能改自己授权部门的岗位（ensure_dept_writable），勾的板块也必须是
-    其数据范围内可见的（visible_departments，与板块列表同一口径）。
+    受限管理员只能改自己授权部门的岗位（ensure_dept_writable）。
+    2026-12-22：板块内容开放给所有培训管理员可见，可勾选的板块不再按数据范围拦截
+    （与板块列表同一口径）。
     """
     position = await _get_position(session, position_id)
     hr_scope.ensure_dept_writable([position.department])
@@ -1056,19 +1061,6 @@ async def set_sop_position_sections(
         missing = [str(sid) for sid in wanted if sid not in sections_by_id]
         if missing:
             raise HTTPException(400, "有板块已被删除或不存在，请刷新后重试")
-        scoped = visible_departments(hr_scope)
-        if scoped is not None:
-            out_of_scope = sorted(
-                {
-                    row.department
-                    for row in sections_by_id.values()
-                    if row.department not in scoped
-                }
-            )
-            if out_of_scope:
-                raise HTTPException(
-                    403, f"数据范围限制：不能勾选数据范围外的板块（{'、'.join(out_of_scope)}）"
-                )
 
     history = await session.execute(
         select(SopPositionSection).where(SopPositionSection.position_id == position.id)
