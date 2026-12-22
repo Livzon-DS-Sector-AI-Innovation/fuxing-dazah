@@ -191,6 +191,53 @@ class TestEmployeeClassifications:
         assert {r[0]: r[1] for r in rows} == {"HR测试员": 1, "别人": 1}
 
     @pytest.mark.asyncio
+    async def test_remove_other_creator_tag_rejected(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """别的创建人打的标签（2026-12-22）：当前账号取消勾选/删除要 400——
+        不同创建人的标签互相不可删除；本人打的照常可删。"""
+        from sqlalchemy import text
+
+        from app.modules.hr.models import EmployeeTag, TrainingRosterProfile
+
+        emp_no = f"RM{uuid4().hex[:6].upper()}"
+        tag = f"外标{uuid4().hex[:4]}"
+        db_session.add(TrainingRosterProfile(
+            employee_number=emp_no, name="外标员工", department="甲部门",
+            position="操作工", status="在职",
+        ))
+        db_session.add(EmployeeTag(employee_number=emp_no, tag_name=tag, created_by="别人"))
+        await db_session.flush()
+
+        res = await client.post("/api/v1/hr/employee-tags", json={
+            "employee_number": emp_no, "tag_name": tag, "action": "remove",
+        })
+        assert res.status_code == 400, res.text
+        assert "由其他账号创建" in res.text
+        remain = (await db_session.execute(
+            text("SELECT count(*) FROM hr.employee_tags "
+                 "WHERE employee_number = :en AND tag_name = :tn AND is_deleted = false"),
+            {"en": emp_no, "tn": tag},
+        )).scalar()
+        assert remain == 1  # 别人的行原样保留
+
+        # 本人打标后再移除：只删本人的行，别人的行保留
+        own_tag = f"自标{uuid4().hex[:4]}"
+        db_session.add(EmployeeTag(employee_number=emp_no, tag_name=own_tag, created_by="别人"))
+        db_session.add(EmployeeTag(employee_number=emp_no, tag_name=own_tag, created_by="HR测试员"))
+        await db_session.flush()
+        res2 = await client.post("/api/v1/hr/employee-tags", json={
+            "employee_number": emp_no, "tag_name": own_tag, "action": "remove",
+        })
+        assert res2.status_code == 200, res2.text
+        rows = (await db_session.execute(
+            text("SELECT created_by FROM hr.employee_tags "
+                 "WHERE employee_number = :en AND tag_name = :tn AND is_deleted = false"),
+            {"en": emp_no, "tn": own_tag},
+        )).all()
+        assert {r[0] for r in rows} == {"别人"}
+
+    @pytest.mark.asyncio
     async def test_rename_onto_existing_tag_keeps_one_active_row(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """改成部分人已有的残留标签名（该名不在分类清单里）：不撞活跃行唯一索引，
         这些人在新名下只留一条有效标签。"""
