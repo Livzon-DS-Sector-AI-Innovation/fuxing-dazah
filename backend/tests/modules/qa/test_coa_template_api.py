@@ -12,13 +12,18 @@ from __future__ import annotations
 import hashlib
 import io
 import zipfile
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient, Response
+from sqlalchemy import select
 
+from app.core import time as app_time
 from app.modules.qa import file_service
+from app.modules.qa.models import CoaRenderRecord
+from app.modules.qa.service.coa import template_bind
 from app.modules.qa.service.coa.template_address import TemplateDoc, flat_text
 from app.modules.qa.service.coa.template_bind import annotate as template_annotate
 from tests.modules.qa._coa_template_builder import build_template
@@ -33,6 +38,7 @@ from tests.modules.qa.test_coa_api import (
 )
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+AUDIT = {"qa:audit:read"}  # 读操作日志要审计读权限
 ITEMS = [
     {"name_cn": "水分", "name_en": "Water", "value_type": "number", "unit": "%", "spec_text": "≤5.0%", "spec_max": 5.0},
     {"name_cn": "杂质A-RRT约0.76", "name_en": "Impurity A (RRT 0.76)", "value_type": "number", "unit": "%", "spec_text": "≤3.0%", "spec_max": 3.0},
@@ -43,6 +49,10 @@ BATCH_FIELDS = [
     {"key": "exp_date", "label_cn": "有效期", "label_en": "Exp. Date", "field_type": "date"},
     {"key": "packaging", "label_cn": "包装规格", "label_en": "Packaging", "field_type": "text"},
 ]
+# 仿真模板结论行里写的那一句，和人工填的「不符合」用语
+CONCLUSION_SENTENCE = "本品符合企业内控标准。"
+CONCLUSION_NEGATIVE = "本品不符合企业内控标准。"
+
 
 
 @pytest.fixture
@@ -82,22 +92,72 @@ def stub_annotation(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     async def _fake(prompt: str) -> dict[str, Any]:
         prompts.append(prompt)
+        return {"bindings": [dict(b) for b in _STUB_BINDINGS], "unmapped": []}
+
+    monkeypatch.setattr(template_annotate, "_chat_json", _fake)
+    return prompts
+
+
+def _conclusion_stub(lines: Sequence[str]) -> Any:
+    """AI 标注打桩（模板带结论行）：标准结果之外，把结论位绑到结论句格的第一段。
+    模板要用 ``build_template(conclusion=lines)`` 传。"""
+
+    async def _fake(prompt: str) -> dict[str, Any]:
         return {
             "bindings": [
-                {"field": "batch:serial_no", "slots": [{"id": "P1", "sample": "26081215"}]},
-                {"field": "batch:batch_no", "slots": [{"id": "T0.R0.G1.p0", "sample": "HAF2607001A"}]},
-                {"field": "batch:mfg_date", "slots": [{"id": "T0.R0.G3.p0", "sample": "2026.07.29"}]},
-                {"field": "batch:packaging", "slots": [{"id": "T0.R1.G1.p0", "sample": "5kg/Tin"}]},
-                {"field": "batch:exp_date", "slots": [{"id": "T0.R1.G3.p0", "sample": "2028.07.28"}]},
-                {"field": "item:1", "slots": [{"id": "T1.R2.G3.p0", "sample": "0.63%"}]},
-                {"field": "item:2", "slots": [{"id": "T1.R3.G3.p0", "sample": "0.23%"}]},
-                {"field": "item:3", "slots": [{"id": "T1.R4.G3.p0", "sample": "0.05%"}]},
+                *[dict(b) for b in _STUB_BINDINGS],
+                {
+                    "field": "batch:conclusion",
+                    "slots": [{"id": "T1.R5.G2.p0", "sample": lines[0] if lines else ""}],
+                },
             ],
             "unmapped": [],
         }
 
-    monkeypatch.setattr(template_annotate, "_chat_json", _fake)
-    return prompts
+    return _fake
+
+
+@pytest.fixture
+def stub_conclusion_annotation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AI 标注打桩（模板带一句结论）：标准结果之外，把结论位绑到结论句格的第一段。"""
+    monkeypatch.setattr(template_annotate, "_chat_json", _conclusion_stub([CONCLUSION_SENTENCE]))
+
+
+async def _bound_standard_with_conclusion(
+    ac: AsyncClient, *, negative: str = CONCLUSION_NEGATIVE
+) -> dict[str, Any]:
+    """建标准 → 传带结论行的模板 → 标注（含结论位）→ 填好两句用语后确认保存。"""
+    standard = await _standard_matching_template(ac)
+    assert (await _upload(ac, standard["id"], conclusion=[CONCLUSION_SENTENCE])).status_code == 200
+    proposal = await _annotate(ac, standard["id"])
+    assert _conclusion_row(proposal)["bound"] is True
+    saved = await _save_binding(ac, standard["id"], proposal, wordings=(CONCLUSION_SENTENCE, negative))
+    assert saved.status_code == 200, saved.text
+    return _check(await ac.get(f"/api/v1/qa/coa/standards/{standard['id']}"))
+
+
+def _report_values(standard: dict[str, Any], water: float | str) -> list[dict[str, Any]]:
+    """三个项目的登记值：水分按参数给（数值或带比较符的文字），其余两项在限度内。"""
+    by_name = {i["name_cn"]: i["id"] for i in standard["items"]}
+    water_value: dict[str, Any] = (
+        {"item_id": by_name["水分"], "value_num": water, "value_text": str(water)}
+        if isinstance(water, float)
+        else {"item_id": by_name["水分"], "value_num": None, "value_text": water}
+    )
+    return [
+        water_value,
+        {"item_id": by_name["杂质A-RRT约0.76"], "value_num": 0.2, "value_text": "0.2"},
+        {"item_id": by_name["杂质C-RRT约1.86"], "value_num": 0.06, "value_text": "0.06"},
+    ]
+
+
+def _conclusion_lines(docx: bytes) -> list[str]:
+    return [p.text for p in TemplateDoc(docx).cell_paragraphs("T1.R5.G2.p0")]
+
+
+def _reason(blocking: dict[str, Any]) -> Any:
+    """拦截项的结论原因；别的拦截项原样返回类型，方便一眼看出多了别的东西。"""
+    return blocking["reason"] if blocking["kind"] == "conclusion" else blocking["kind"]
 
 
 async def _standard_matching_template(ac: AsyncClient) -> dict[str, Any]:
@@ -133,8 +193,20 @@ async def _annotate(ac: AsyncClient, standard_id: str) -> dict[str, Any]:
     return _check(resp)
 
 
-def _binding_payload(proposal: dict[str, Any], *, static: list[str] | None = None) -> dict[str, Any]:
-    """前端「确认标注并保存」时提交的内容：地址与格式规则（原位替换的带上原文）。"""
+def _binding_payload(
+    proposal: dict[str, Any],
+    *,
+    static: list[str] | None = None,
+    wordings: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """前端「确认标注并保存」时提交的内容：地址与格式规则（原位替换的带上原文）。
+
+    wordings=（符合用语, 不符合用语）覆盖提案里的两句结论用语。
+    """
+    positive = proposal.get("conclusion_positive", "")
+    negative = proposal.get("conclusion_negative", "")
+    if wordings is not None:
+        positive, negative = wordings
     return {
         "fields": [
             {
@@ -152,10 +224,14 @@ def _binding_payload(proposal: dict[str, Any], *, static: list[str] | None = Non
         if static is None
         else static,
         "verdicts": proposal["verdicts"],
+        "conclusion_positive": positive,
+        "conclusion_negative": negative,
     }
 
 
-async def _save_binding(ac: AsyncClient, standard_id: str, proposal: dict[str, Any], **options: Any) -> Response:
+async def _save_binding(
+    ac: AsyncClient, standard_id: str, proposal: dict[str, Any], **options: Any
+) -> Response:
     return await ac.put(
         f"/api/v1/qa/coa/standards/{standard_id}/template/binding",
         json=_binding_payload(proposal, **options),
@@ -210,6 +286,23 @@ def _check(response: Response) -> dict[str, Any]:
     return data
 
 
+# 「模型标对了」的绑定：每个字段落在它该在的位置
+_STUB_BINDINGS: list[dict[str, Any]] = [
+    {"field": "batch:serial_no", "slots": [{"id": "P1", "sample": "26081215"}]},
+    {"field": "batch:batch_no", "slots": [{"id": "T0.R0.G1.p0", "sample": "HAF2607001A"}]},
+    {"field": "batch:mfg_date", "slots": [{"id": "T0.R0.G3.p0", "sample": "2026.07.29"}]},
+    {"field": "batch:packaging", "slots": [{"id": "T0.R1.G1.p0", "sample": "5kg/Tin"}]},
+    {"field": "batch:exp_date", "slots": [{"id": "T0.R1.G3.p0", "sample": "2028.07.28"}]},
+    {"field": "item:1", "slots": [{"id": "T1.R2.G3.p0", "sample": "0.63%"}]},
+    {"field": "item:2", "slots": [{"id": "T1.R3.G3.p0", "sample": "0.23%"}]},
+    {"field": "item:3", "slots": [{"id": "T1.R4.G3.p0", "sample": "0.05%"}]},
+]
+
+
+def _conclusion_row(view: dict[str, Any]) -> dict[str, Any]:
+    return next(f for f in view["fields"] if f["field"] == "batch:conclusion")
+
+
 class TestTemplateUpload:
     async def test_upload_requires_manage(self, memory_storage: dict[str, bytes]) -> None:
         async with _client(READ) as (ac, _):
@@ -241,9 +334,10 @@ class TestTemplateUpload:
             tables = [b for section in data["grid"] for b in section["blocks"] if b["type"] == "table"]
             assert [t["sid"] for t in tables] == ["T0", "T1"]
             assert data["result_columns"] == {"T1": 3}  # 结果列：表头写「结果」的那一列
-            # 品名、储存条件不回填，不在字段清单里
+            # 品名、储存条件不回填，不在字段清单里；结论位每份标准都带，排在最后
             assert [f["field"] for f in data["fields"] if f["kind"] == "batch"] == [
                 "batch:batch_no", "batch:serial_no", "batch:mfg_date", "batch:exp_date", "batch:packaging",
+                "batch:conclusion",
             ]
             listed = (await ac.get("/api/v1/qa/coa/standards", params={"product_id": standard["product_id"]})).json()["data"]
             assert next(s for s in listed if s["id"] == standard["id"])["template_status"] == "unbound"
@@ -442,33 +536,38 @@ class TestRender:
             blocked = await ac.post(f"/api/v1/qa/coa/reports/{report['id']}/render")
             assert blocked.status_code == 422 and "没有登记值" in blocked.json()["message"]
 
-    async def test_report_without_serial_cannot_render_until_filled(
+    async def test_report_without_serial_is_blocked_until_one_is_generated(
         self, memory_storage: dict[str, bytes], stub_annotation: list[str]
     ) -> None:
-        """流水号登记时选填，但模板标注默认把它当必填：没填就出不了 COA，补上后能出。"""
+        """流水号登记时可以不填，但出具前要先生成：没有号的记录预检被拦、直接出具也不发号；
+        生成后写回报告，再出具才出文件，文件上印的就是这个号。"""
         async with _client(MANAGE | ISSUE) as (ac, _):
             standard = await _bound_standard(ac)
             report = await _report(ac, standard, serial_no=None)
-            assert report["serial_no"] is None
-            render = f"/api/v1/qa/coa/reports/{report['id']}/render"
-            check = _check(await ac.post(render, params={"dry_run": "true"}))
-            assert check["ok"] is False
-            assert {(b["field"], b["label"]) for b in check["blocking"]} == {
-                ("batch:serial_no", "流水号")
-            }
-            blocked = await ac.post(render)
-            assert blocked.status_code == 422 and "没有登记值" in blocked.json()["message"]
+            base = f"/api/v1/qa/coa/reports/{report['id']}"
+            expected = f"{app_time.today():%y%m%d}01"  # 这个品种今天还没用过号
 
-            # 补上流水号后能出
-            resp = await ac.patch(
-                f"/api/v1/qa/coa/reports/{report['id']}", json={"serial_no": "26081215"}
-            )
-            assert resp.status_code == 200, resp.text
-            assert _check(await ac.post(render, params={"dry_run": "true"}))["ok"] is True
-            resp = await ac.post(render)
+            check = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
+            assert check["ok"] is False
+            assert check["serial_no"] is None
+            assert [(b["kind"], b["field"]) for b in check["blocking"]] == [
+                ("missing", "batch:serial_no")
+            ]
+            # 出具本身不发号：直接出具被拦，报告上仍然是空的
+            blocked = await ac.post(f"{base}/render")
+            assert blocked.status_code == 422 and "没有登记值" in blocked.json()["message"]
+            assert _check(await ac.get(base))["serial_no"] is None
+
+            generated = _check(await ac.post(f"{base}/serial"))
+            assert generated == {"serial_no": expected}
+            assert _check(await ac.get(base))["serial_no"] == expected
+
+            check = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
+            assert (check["ok"], check["serial_no"]) == (True, expected)
+            resp = await ac.post(f"{base}/render")
             assert resp.status_code == 200, resp.text[:200]
             assert TemplateDoc(resp.content).by_id["P1"].text == (
-                "CERTIFICATE OF ANALYSIS   26081215"
+                f"CERTIFICATE OF ANALYSIS   {expected}"
             )
 
     async def test_render_downloads_the_filled_docx(
@@ -727,3 +826,242 @@ class TestBindingDrift:
             assert "config_changed" in row["flags"] and "sample_not_date" in row["flags"]
             assert row["slots"][0]["fmt"]["kind"] == "text"
             assert (await self._dry_run(ac, report)).status_code == 409
+
+
+class TestConclusionBinding:
+    async def test_bound_conclusion_cannot_be_saved_without_both_wordings(
+        self, memory_storage: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """绑定了结论位就必须把两句用语都填好：结论格留空的模板、人还没填「符合」用语时不许保存，
+        免得生成时把结论格写成空白。"""
+        monkeypatch.setattr(template_annotate, "_chat_json", _conclusion_stub([]))
+        async with _client(MANAGE) as (ac, _):
+            standard = await _standard_matching_template(ac)
+            assert (await _upload(ac, standard["id"], conclusion=[])).status_code == 200
+            proposal = await _annotate(ac, standard["id"])
+            assert _conclusion_row(proposal)["bound"] is True
+            assert (proposal["conclusion_positive"], proposal["conclusion_negative"]) == ("", "")
+            rejected = await _save_binding(
+                ac, standard["id"], proposal, wordings=("本品符合企业内控标准。", "")
+            )
+            assert rejected.status_code == 400, rejected.text
+            assert "结论用语" in rejected.json()["message"]
+            saved = await _save_binding(
+                ac,
+                standard["id"],
+                proposal,
+                wordings=("本品符合企业内控标准。", "本品不符合企业内控标准。"),
+            )
+            assert saved.status_code == 200, saved.text
+            binding = (await _get_template(ac, standard["id"]))["binding"]
+            assert (binding["conclusion_positive"], binding["conclusion_negative"]) == (
+                "本品符合企业内控标准。",
+                "本品不符合企业内控标准。",
+            )
+            assert _conclusion_row(binding)["slots"][0]["sid"] == "T1.R5.G2.p0"
+            assert (await ac.get(f"/api/v1/qa/coa/standards/{standard['id']}")).json()["data"][
+                "template_status"
+            ] == "bound"
+
+    async def test_standard_without_conclusion_slot_reports_it(
+        self, memory_storage: dict[str, bytes], stub_annotation: list[str]
+    ) -> None:
+        """已确认但没绑结论位的标注（结论位出现之前的存量模板）：标准和标准列表都标出
+        ``conclusion_bound=False``。这种模板在页面上和普通已确认模板长得一模一样，
+        而有超限数据的批次要等结论位标好才出得了 COA。"""
+        async with _client(MANAGE) as (ac, _):
+            standard = await _bound_standard(ac)
+            assert standard["template_status"] == "bound"
+            assert standard["conclusion_bound"] is False
+            listed = _check(
+                await ac.get(
+                    "/api/v1/qa/coa/standards", params={"product_id": standard["product_id"]}
+                )
+            )
+            assert [s["conclusion_bound"] for s in listed if s["id"] == standard["id"]] == [
+                False
+            ]
+
+    async def test_standard_with_conclusion_slot_reports_it(
+        self, memory_storage: dict[str, bytes], stub_conclusion_annotation: None
+    ) -> None:
+        """绑了结论位的已确认标注：``conclusion_bound=True``，标准页不再提示「结论位未标注」。"""
+        async with _client(MANAGE) as (ac, _):
+            standard = await _bound_standard_with_conclusion(ac)
+            assert standard["conclusion_bound"] is True
+
+    async def test_conclusion_and_another_field_cannot_share_a_cell(
+        self, memory_storage: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """结论位按整格写回，不能和别的字段共用一格：同一格的 p1 绑了水分时保存要被拒绝，
+        否则生成会把水分结果覆盖成结论句。"""
+        lines = ["本品符合企业内控标准。", "The product complies with In-house Specifications."]
+        monkeypatch.setattr(template_annotate, "_chat_json", _conclusion_stub(lines))
+        async with _client(MANAGE) as (ac, _):
+            standard = await _standard_matching_template(ac)
+            assert (await _upload(ac, standard["id"], conclusion=lines)).status_code == 200
+            proposal = await _annotate(ac, standard["id"])
+            water = next(f for f in proposal["fields"] if f["label_cn"] == "水分")
+            water["slots"].append(
+                {
+                    "sid": "T1.R5.G2.p1",
+                    "mode": "replace",
+                    "sample": lines[1],
+                    "fmt": {"kind": "text"},
+                }
+            )
+            saved = await _save_binding(
+                ac, standard["id"], proposal, wordings=(lines[0], "本品不符合企业内控标准。")
+            )
+            assert saved.status_code == 400, saved.text
+            assert "同一格" in saved.json()["message"]
+
+
+class TestConclusionRender:
+    """出具时的结论：按登记结果自动判定、写用语、给超标数值加 @；判不符合不许按「符合」出。"""
+
+    async def test_conforming_report_is_issued_with_the_positive_wording(
+        self, memory_storage: dict[str, bytes], stub_conclusion_annotation: None
+    ) -> None:
+        """限度内的记录不带参数出具：结论位写入「符合」用语，结果不带标记。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            standard = await _bound_standard_with_conclusion(ac)
+            report = await _report(ac, standard)
+            base = f"/api/v1/qa/coa/reports/{report['id']}"
+            check = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
+            assert check["conclusion"]["judged"] == "conform"
+            assert check["conclusion"]["selected"] == "positive"
+            resp = await ac.post(f"{base}/render")
+            assert resp.status_code == 200, resp.text[:200]
+            doc = TemplateDoc(resp.content)
+            assert _conclusion_lines(resp.content) == [CONCLUSION_SENTENCE]
+            assert flat_text(doc.by_id["T1.R2.G3.p0"].element) == "1.50%"
+
+    async def test_out_of_limit_report_is_issued_as_nonconforming_with_marked_values(
+        self, memory_storage: dict[str, bytes], stub_conclusion_annotation: None
+    ) -> None:
+        """超出限度的记录不带参数出具：结论写入「不符合」用语，超标数值前加 @；
+        留档同时记下系统判定与实际出具，登记值原样留在快照里。"""
+        async with _client(MANAGE | ISSUE | AUDIT) as (ac, session):
+            standard = await _bound_standard_with_conclusion(ac)
+            report = await _report(ac, standard, values=_report_values(standard, 5.63))
+            base = f"/api/v1/qa/coa/reports/{report['id']}"
+            check = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
+            assert check["conclusion"]["judged"] == "nonconform"
+            assert check["conclusion"]["selected"] == "negative"
+            assert check["conclusion"]["reasons"] == [
+                {
+                    "item_id": next(i["id"] for i in standard["items"] if i["name_cn"] == "水分"),
+                    "item": "水分",
+                    "kind": "limit",
+                    "result": "5.63%",
+                    "detail": "高于上限 5.0%（标准 ≤5.0%）",
+                }
+            ]
+            resp = await ac.post(f"{base}/render")
+            assert resp.status_code == 200, resp.text[:200]
+            doc = TemplateDoc(resp.content)
+            assert _conclusion_lines(resp.content) == [CONCLUSION_NEGATIVE]
+            assert flat_text(doc.by_id["T1.R2.G3.p0"].element) == "@5.63%"
+            assert flat_text(doc.by_id["T1.R3.G3.p0"].element).strip() == "0.20%"  # 限度内：不带 @
+            record = (
+                await session.execute(
+                    select(CoaRenderRecord).where(CoaRenderRecord.report_id == UUID(report["id"]))
+                )
+            ).scalar_one()
+            assert record.values_snapshot["conclusion"] == {"judged": "nonconform", "selected": "negative"}
+            water = next(f for f in record.values_snapshot["fields"] if f["label"] == "水分")
+            assert (water["raw"], water["slots"][0]["text"]) == ("5.63", "@5.63%")
+            # 操作日志里这次出具也能看出结论：不用去翻快照
+            logs = (
+                await ac.get(
+                    "/api/v1/qa/operation-logs",
+                    params={"resource_type": "qa.coa_report", "report_id": report["id"]},
+                )
+            ).json()["data"]
+            rendered = next(log for log in logs if log["action"] == "report_rendered")
+            assert rendered["new_value"]["结论"] == {"值": "不符合", "备注": "系统判定：不符合"}
+
+    async def test_out_of_limit_report_cannot_be_issued_as_conforming(
+        self, memory_storage: dict[str, bytes], stub_conclusion_annotation: None
+    ) -> None:
+        """系统判不符合的记录：人工指定「符合」，预检和出文件都被拦下。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            standard = await _bound_standard_with_conclusion(ac)
+            report = await _report(ac, standard, values=_report_values(standard, 5.63))
+            base = f"/api/v1/qa/coa/reports/{report['id']}"
+            preflight = _check(
+                await ac.post(f"{base}/render", params={"dry_run": "true", "conclusion": "positive"})
+            )
+            assert preflight["ok"] is False
+            assert preflight["conclusion"]["selected"] is None
+            assert [_reason(b) for b in preflight["blocking"]] == ["nonconform_forced"]
+            blocked = await ac.post(f"{base}/render", params={"conclusion": "positive"})
+            assert blocked.status_code == 422, blocked.text[:200]
+            assert [_reason(b) for b in blocked.json()["detail"]["blocking"]] == ["nonconform_forced"]
+
+    async def test_out_of_limit_report_on_a_template_without_conclusion_slot_is_blocked(
+        self, memory_storage: dict[str, bytes], stub_annotation: list[str]
+    ) -> None:
+        """存量模板（还没绑结论位）上的超限记录：出不了，提示先去标注结论位置——
+        以前是无声地印模板原句，现在拦下来。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            standard = await _bound_standard(ac)
+            report = await _report(ac, standard, values=_report_values(standard, 5.63))
+            base = f"/api/v1/qa/coa/reports/{report['id']}"
+            preflight = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
+            assert preflight["ok"] is False
+            assert [_reason(b) for b in preflight["blocking"]] == ["no_slot"]
+            assert "结论位置" in preflight["blocking"][0]["message"]
+            blocked = await ac.post(f"{base}/render")
+            assert blocked.status_code == 422, blocked.text[:200]
+            assert "结论位置" in blocked.json()["message"]
+
+    async def test_conforming_report_can_be_issued_as_nonconforming_by_choice(
+        self, memory_storage: dict[str, bytes], stub_conclusion_annotation: None
+    ) -> None:
+        """系统判符合的记录，人工选「不符合」：照出「不符合」用语。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            standard = await _bound_standard_with_conclusion(ac)
+            report = await _report(ac, standard)
+            resp = await ac.post(
+                f"/api/v1/qa/coa/reports/{report['id']}/render", params={"conclusion": "negative"}
+            )
+            assert resp.status_code == 200, resp.text[:200]
+            assert _conclusion_lines(resp.content) == [CONCLUSION_NEGATIVE]
+
+    async def test_comparator_result_counts_as_conforming(
+        self, memory_storage: dict[str, bytes], stub_conclusion_annotation: None
+    ) -> None:
+        """「＜5.5」这种带比较符的结果按符合：即使比较符后面的数越过了上限，也不判不符合、不加 @。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            standard = await _bound_standard_with_conclusion(ac)
+            report = await _report(ac, standard, values=_report_values(standard, "<5.5"))
+            check = _check(
+                await ac.post(f"/api/v1/qa/coa/reports/{report['id']}/render", params={"dry_run": "true"})
+            )
+            assert check["conclusion"]["judged"] == "conform"
+            assert check["conclusion"]["selected"] == "positive"
+
+    async def test_prompt_tells_the_model_how_to_bind_the_conclusion(
+        self, memory_storage: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """提示词：结论不再被列为「固定文字」，字段清单里有 batch:conclusion，并有专门一条
+        规则说明绑到结论句那一格；提示词版本随之升到 v2。"""
+        prompts: list[str] = []
+
+        async def _fake(prompt: str) -> dict[str, Any]:
+            prompts.append(prompt)
+            return {"bindings": [], "unmapped": []}
+
+        monkeypatch.setattr(template_annotate, "_chat_json", _fake)
+        async with _client(MANAGE) as (ac, _):
+            standard = await _standard_matching_template(ac)
+            assert (await _upload(ac, standard["id"])).status_code == 200
+            assert (await ac.post(f"/api/v1/qa/coa/standards/{standard['id']}/template/annotate")).status_code == 200
+        prompt = prompts[0]
+        assert "- batch:conclusion：批次信息「结论 / Conclusion」（文字）" in prompt
+        rules = prompt.split("标注规则", 1)[1]
+        assert "结论等是模板里的固定文字" not in rules
+        assert "batch:conclusion" in rules
+        assert template_bind.BIND_PROMPT_VERSION == "coa-template-bind-v2"

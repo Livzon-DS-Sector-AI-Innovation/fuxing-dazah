@@ -3,7 +3,9 @@
 业务口径：
 - 一个批号（一份数据）可被多个模板登记出具：同批号在每个模板下各一条
   报告，所以按批号检索得到的是「该批次登记过的所有模板记录」。
-- 流水号是唯一标识：按流水号检索通常只命中一条。
+- 流水号按品种各自编号（系统号=当天日期+该品种当日序号）：按流水号检索
+  通常只命中一条，但不同品种当天可能重号。重开换过的旧号同样查得到——旧号
+  留在留档快照里，也代表这份 COA。
 - 匹配优先级：批号精确 → 流水号精确 → 批号/流水号包含（相似）。批号优先
   是因为检索的主场景是「这个批号出过哪些模板」；两者字面恰好相同时按批号
   解释，结果集覆盖流水号那一条。
@@ -29,6 +31,7 @@ from app.modules.qa.service.coa.common import (
     report_dict,
     standard_dict,
 )
+from app.modules.qa.service.coa.render_archive import all_serials, serials_of_renders
 
 MODE_BATCH = "batch"
 MODE_SERIAL = "serial"
@@ -90,6 +93,10 @@ async def _build_items(db: AsyncSession, rows: list[CoaReport]) -> list[dict[str
         active_item_ids.append(item.id)
         item_counts[item.standard_id] = item_counts.get(item.standard_id, 0) + 1
     value_counts = await repo.count_values_by_report(db, report_ids, active_item_ids)
+    # 出过的全部流水号：按旧号查到这条记录时，面板上要把新旧号一起显示，才看得出为什么命中
+    issued = serials_of_renders(
+        (await repo.list_render_records(db, report_ids=report_ids))[0]
+    )
 
     items: list[dict[str, Any]] = []
     for row in rows:
@@ -107,6 +114,7 @@ async def _build_items(db: AsyncSession, rows: list[CoaReport]) -> list[dict[str
                 ),
                 "item_count": item_count,
                 "value_count": value_counts.get(row.id, 0),
+                "serial_nos": all_serials(row.serial_no, issued.get(row.id, [])),
             }
         )
     return items

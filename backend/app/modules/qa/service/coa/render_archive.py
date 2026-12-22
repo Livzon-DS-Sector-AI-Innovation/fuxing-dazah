@@ -70,6 +70,21 @@ def _positions_text(written: dict[str, Any]) -> str:
     )
 
 
+def _conclusion_summary(conclusion: Any) -> dict[str, Any] | None:
+    """留档只记两项：系统判定（conform / nonconform）和这次实际出具（positive / negative / 空）。"""
+    if not isinstance(conclusion, dict):
+        return None
+    return {"judged": conclusion.get("judged"), "selected": conclusion.get("selected")}
+
+
+def _conclusion_log_cell(conclusion: Any) -> dict[str, str] | None:
+    """操作日志里的「结论」一格：出了「不符合」才记，写明是系统判的还是人工选的。"""
+    if not isinstance(conclusion, dict) or conclusion.get("selected") != "negative":
+        return None
+    by_system = conclusion.get("judged") == "nonconform"
+    return {"值": "不符合", "备注": "系统判定：不符合" if by_system else "人工选择"}
+
+
 async def archive_render(
     db: AsyncSession,
     *,
@@ -101,12 +116,25 @@ async def archive_render(
             file_key=stored.key,
             file_sha256=stored.sha256,
             template_sha256=standard.template_sha256,
-            values_snapshot={"fields": check.get("writes") or []},
+            values_snapshot={
+                "fields": check.get("writes") or [],
+                # 流水号可能没有绑到模板位置：单独存一份，旧号检索与历史不依赖标注
+                "serial_no": report.serial_no,
+                # 结论：系统判定与这次实际出具各记一份（人工选了「不符合」时两者不同）
+                "conclusion": _conclusion_summary(check.get("conclusion")),
+            },
             created_by=actor,
             updated_by=actor,
         ),
     )
     product = await repo.get_product(db, report.product_id)
+    new_cells: dict[str, dict[str, Any]] = {
+        "COA 文件": {"值": filename, "备注": f"SHA-256 {record.file_sha256}"},
+        "写入位置": {"值": _positions_text(check.get("written") or {})},
+    }
+    conclusion_cell = _conclusion_log_cell(check.get("conclusion"))
+    if conclusion_cell is not None:
+        new_cells["结论"] = conclusion_cell
     await record_report_log(
         db,
         action=COA_LOG_ACTION_RENDERED,
@@ -114,10 +142,7 @@ async def archive_render(
         user=user,
         product_name=product.name if product else None,
         standard_code=standard.code,
-        new_cells={
-            "COA 文件": {"值": filename, "备注": f"SHA-256 {record.file_sha256}"},
-            "写入位置": {"值": _positions_text(check.get("written") or {})},
-        },
+        new_cells=new_cells,
         record_id=str(record.id),
         file_sha256=record.file_sha256,
     )
@@ -188,9 +213,43 @@ async def _record_dicts(
             "actor_id": row.created_by,
             "actor_name": names.get(row.created_by) if row.created_by else None,
             "report_voided": voided.get(row.report_id),
+            "serial_no": _serial_no(row),
         }
         for row in rows
     ]
+
+
+def _serial_no(record: CoaRenderRecord) -> str | None:
+    """这次出具用的流水号：新留档读顶层 serial_no，旧留档回退到值快照的写入字段。"""
+    snapshot = record.values_snapshot or {}
+    if snapshot.get("serial_no"):
+        return str(snapshot["serial_no"])
+    return next(
+        (
+            str(entry.get("raw"))
+            for entry in snapshot.get("fields", [])
+            if entry.get("field") == "batch:serial_no" and entry.get("raw")
+        ),
+        None,
+    )
+
+
+def serials_of_renders(rows: Sequence[CoaRenderRecord]) -> dict[uuid.UUID, list[str]]:
+    """留档行 → 报告 id → 出过的流水号（从旧到新）。重开换号后旧号只在这里，但同样代表这份 COA。"""
+    issued: dict[uuid.UUID, list[str]] = {}
+    for row in sorted(rows, key=lambda record: record.created_at):
+        serial = _serial_no(row)
+        if serial and (not issued.get(row.report_id) or issued[row.report_id][-1] != serial):
+            issued.setdefault(row.report_id, []).append(serial)
+    return issued
+
+
+def all_serials(current: str | None, issued: Sequence[str]) -> list[str]:
+    """一份登记的全部流水号（旧→新）：出过的都算，记录上现存的排最后（已生成还没出具的也在）。"""
+    serials = list(issued)
+    if current and (not serials or serials[-1] != current):
+        serials.append(current)
+    return serials
 
 
 def _positions(record: CoaRenderRecord) -> int:

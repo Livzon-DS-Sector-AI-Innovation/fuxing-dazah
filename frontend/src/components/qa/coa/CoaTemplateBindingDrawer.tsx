@@ -40,6 +40,9 @@ export interface CoaTemplateBindingDrawerProps {
   onClose: () => void
   /** 标注确认保存后（调用方刷新列表） */
   onSaved: () => void
+  /** 打开时清单先看哪一页：从标准页的「标注结论位」进来就直接看「未标注」（那里只有结论位）。
+   *  不传按默认规则（有要确认的先看需确认，否则看全部）。 */
+  initialFilter?: ReviewFilter
 }
 
 const errorText = (error: unknown, fallback: string) =>
@@ -71,6 +74,7 @@ export function CoaTemplateBindingDrawer({
   pendingFile,
   onClose,
   onSaved,
+  initialFilter,
 }: CoaTemplateBindingDrawerProps) {
   const { message, modal } = App.useApp()
   const queryClient = useQueryClient()
@@ -85,7 +89,7 @@ export function CoaTemplateBindingDrawer({
   const [draft, setDraft] = useState<CoaTemplateBindingView | null>(null)
   // 清单看哪一页：null=还没人点过筛选。已保存的标注带着要确认的字段（如确认之后
   // 类型/单位变了）就先看它们，否则直接看全部
-  const [pickedFilter, setFilter] = useState<ReviewFilter | null>(null)
+  const [pickedFilter, setFilter] = useState<ReviewFilter | null>(initialFilter ?? null)
   // 核对清单里正在看的字段：它的位置在预览里高亮
   const [focusField, setFocusField] = useState<string | null>(null)
   // 正在为哪个字段挑位置（null=不在挑）：预览里的段落变成可点
@@ -524,6 +528,7 @@ export function CoaTemplateBindingDrawer({
                   }
                   onBindResidue={bindSlot}
                   onChangeVerdicts={(verdicts) => commit((current) => ({ ...current, verdicts }))}
+                  onChangeConclusion={(patch) => commit((current) => ({ ...current, ...patch }))}
                   onLocate={(sid) => setLocate({ sid, tick: Date.now() })}
                 />
               </div>

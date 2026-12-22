@@ -25,12 +25,23 @@ from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import nsdecls, qn
 from httpx import AsyncClient
 
+from app.core import time as app_time
 from app.core.exceptions import AppException
 from app.modules.qa.service.coa import template_pdf
+from app.modules.qa.service.coa.template_address import TemplateDoc
+from app.modules.qa.service.coa.template_bind import annotate as template_annotate
 from app.modules.qa.service.coa.template_pdf import docx_to_pdf, find_soffice
 from tests.modules.qa._coa_template_builder import build_template
 from tests.modules.qa.test_coa_api import ISSUE, MANAGE, READ, _client
-from tests.modules.qa.test_coa_template_api import _bound_standard, _report
+from tests.modules.qa.test_coa_template_api import (
+    CONCLUSION_NEGATIVE,
+    CONCLUSION_SENTENCE,
+    _bound_standard,
+    _bound_standard_with_conclusion,
+    _conclusion_stub,
+    _report,
+    _report_values,
+)
 from tests.modules.qa.test_coa_template_api import (
     memory_storage as _memory_storage,
 )
@@ -157,6 +168,40 @@ async def test_print_after_download_reuses_the_archive(
         )
         assert len(await _records(ac, report["id"])) == 1
         assert len(await _render_logs(ac, report["id"])) == 2
+
+
+async def test_print_uses_the_serial_on_the_record_and_never_mints_one(
+    print_cache: Path,
+    fake_soffice: list[bytes],
+    memory_storage: dict[str, bytes],
+    stub_annotation: list[str],
+) -> None:
+    """快速打印和下载是同一套规则：没有流水号时被拦、不替人发号；生成后用那个号，
+    重开是先换号再打印，出来的就是新号。"""
+    async with _client(PRINT_PERMS) as (ac, _):
+        standard = await _bound_standard(ac)
+        report = await _report(ac, standard, serial_no=None)
+        url = PRINT.format(report["id"])
+        base = f"/api/v1/qa/coa/reports/{report['id']}"
+        first = f"{app_time.today():%y%m%d}01"
+
+        blocked = await ac.get(url)
+        assert blocked.status_code == 422 and "没有登记值" in blocked.text
+        assert (await ac.get(base)).json()["data"]["serial_no"] is None
+
+        assert (await ac.post(f"{base}/serial")).status_code == 200
+        printed = await ac.get(url)
+        assert printed.status_code == 200, printed.text[:200]
+        assert (await ac.get(base)).json()["data"]["serial_no"] == first
+
+        assert (await ac.post(f"{base}/serial", params={"reissue": "true"})).status_code == 200
+        reopened = await ac.get(url)
+        assert reopened.status_code == 200, reopened.text[:200]
+        assert (await ac.get(base)).json()["data"]["serial_no"] == f"{app_time.today():%y%m%d}02"
+        assert sorted(row["serial_no"] for row in await _records(ac, report["id"])) == [
+            first,
+            f"{app_time.today():%y%m%d}02",
+        ]
 
 
 async def test_print_blocked_without_values_gives_readable_page(
@@ -925,3 +970,36 @@ def test_cache_drops_files_older_than_ttl(print_cache: Path) -> None:
     template_pdf.write_cached_pdf(fresh, FAKE_PDF, now=now)
     assert template_pdf.read_cached_pdf(old) is None
     assert template_pdf.read_cached_pdf(fresh) == FAKE_PDF
+
+
+async def test_print_passes_the_conclusion_choice_to_the_document(
+    print_cache: Path,
+    fake_soffice: list[bytes],
+    memory_storage: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """快速打印带上结论选择：拿去转 PDF 的 docx 里，结论是人工选的「不符合」用语。"""
+    monkeypatch.setattr(template_annotate, "_chat_json", _conclusion_stub([CONCLUSION_SENTENCE]))
+    async with _client(PRINT_PERMS) as (ac, _):
+        standard = await _bound_standard_with_conclusion(ac)
+        report = await _report(ac, standard)
+        printed = await ac.get(PRINT.format(report["id"]), params={"conclusion": "negative"})
+        assert printed.status_code == 200, printed.text[:200]
+        doc = TemplateDoc(fake_soffice[0])
+        assert [p.text for p in doc.cell_paragraphs("T1.R5.G2.p0")] == [CONCLUSION_NEGATIVE]
+
+
+async def test_print_blocked_by_the_conclusion_shows_a_readable_page(
+    print_cache: Path,
+    fake_soffice: list[bytes],
+    memory_storage: dict[str, bytes],
+    stub_annotation: list[str],
+) -> None:
+    """打印地址是在新标签页里直接打开的：被结论拦下时给一页说得清原因的提示，不是一段 JSON。"""
+    async with _client(PRINT_PERMS) as (ac, _):
+        standard = await _bound_standard(ac)  # 没绑结论位的存量模板
+        report = await _report(ac, standard, values=_report_values(standard, 5.63))
+        printed = await ac.get(PRINT.format(report["id"]))
+        assert printed.status_code == 422
+        assert printed.headers["content-type"].startswith("text/html")
+        assert "还没有标注结论位置" in printed.text

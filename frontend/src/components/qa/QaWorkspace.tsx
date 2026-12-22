@@ -401,7 +401,7 @@ function PageIntro({ view }: { view: QaView }) {
       ? 'QA 自有的稳定业务身份；可在登记时关联生产、设备及飞书组织数据。'
       : view === 'documents'
         ? '仅登记外部正式流程已经批准的文件；本模块不替代审批或电子签名。'
-        : '谁在何时改了什么、变更前后的值；当前覆盖 PQR 数据录入与 COA 出具登记。'
+        : '谁在何时改了什么、变更前后的值；当前覆盖 PQR 数据录入，以及 COA 的登记、作废与生成。COA 的编辑记录在出具登记页的记录「历史」里看。'
   return <PageHeading title={title} subtitle={subtitle} />
 }
 
@@ -3008,13 +3008,13 @@ const OPERATION_LOG_SOURCES = [
   { value: 'qa.coa_report', label: 'COA 出具登记' },
 ]
 
-/** 动作显示名：各来源的动作词表；未知动作回退原码。 */
+/** 动作显示名：各来源的动作词表；未知动作回退原码。
+ *  COA 的「编辑」不在这里：它的逐格记录在出具登记页的记录「历史」里看，与后端来源注册表同口径。 */
 const OPERATION_ACTION_META: Partial<Record<string, { label: string; color: string }>> = {
   values_saved: { label: '保存', color: 'blue' },
   values_imported: { label: '导入', color: 'purple' },
   batch_deleted: { label: '删除批次', color: 'red' },
   report_created: { label: '登记', color: 'blue' },
-  report_updated: { label: '编辑', color: 'purple' },
   report_voided: { label: '作废', color: 'red' },
   report_rendered: { label: '生成 COA', color: 'green' },
 }

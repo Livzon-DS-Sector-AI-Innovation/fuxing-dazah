@@ -1,4 +1,4 @@
-"""劳动合同到期提醒（人事提醒框架的 contract_expiry，每天 09:10）。
+"""劳动合同到期提醒（人事提醒框架的 contract_expiry，每周一、周五 09:10）。
 
 到期日有两个来源，按工号合并、每人只报一个：电子合同档案里最新的一份合同（没有更早到期的
 合同时），以及员工档案的「合同期」——不是所有人都有电子 PDF 劳动合同。合并与筛窗口是不碰
@@ -22,6 +22,7 @@ from app.modules.hr.labor_contract import repository as contract_repo
 from app.modules.hr.labor_contract.models import LaborContract
 from app.modules.hr.models import DepartureRecord, Employee, SystemSetting
 from app.modules.hr.reminder import contract_scheduled
+from app.platform.scheduler import ScheduleStrategy
 from tests.modules.hr import labor_contract_fixtures as fx
 
 # 配置键是设置页与定时任务之间的约定，这里写字面量而不引用被测模块的常量
@@ -32,6 +33,8 @@ KEY_DAYS_AHEAD = f"{PREFIX}.days_ahead"
 KEY_LAST_RUN_ON = f"{PREFIX}.last_run_on"
 
 TODAY = date(2026, 12, 10)
+# 任务类用例把「今天」固定成本周一：窗口日期都相对它计算，不依赖测试运行当天是星期几。
+REMIND_DAY = date.today() - timedelta(days=date.today().weekday())
 
 
 # ─── 测试辅助 ───
@@ -264,6 +267,34 @@ def test_window_falls_back_to_fifty_days_when_config_missing_or_unusable(configu
     assert contract_scheduled.effective_days_ahead(configured) == expected
 
 
+# ─── 提醒频率：每周一、周五 09:10 ───
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [
+        (date(2026, 12, 21), True),   # 周一
+        (date(2026, 12, 22), False),  # 周二
+        (date(2026, 12, 23), False),  # 周三
+        (date(2026, 12, 24), False),  # 周四
+        (date(2026, 12, 25), True),   # 周五
+        (date(2026, 12, 26), False),  # 周六
+        (date(2026, 12, 27), False),  # 周日
+    ],
+)
+def test_reminder_days_are_monday_and_friday(day: date, expected: bool) -> None:
+    """提醒只在周一、周五发送；周二至周四与周末都不发送。"""
+    assert contract_scheduled.is_reminder_day(day) is expected
+
+
+def test_reminder_task_keeps_daily_0910_trigger_with_weekday_gate() -> None:
+    """调度仍每天 09:10 判断触发（周一/周五 09:10 后启动能补跑），是否发送由周几守卫决定。"""
+    schedule = contract_scheduled.CONTRACT_REMINDER_TASK.schedule
+    assert schedule.strategy is ScheduleStrategy.FIXED_TIME
+    assert schedule.time_of_day == "09:10"
+    assert contract_scheduled.REMIND_WEEKDAYS == (0, 4)
+
+
 # ─── 卡片正文（纯函数）───
 
 
@@ -320,7 +351,7 @@ def test_card_caps_lines_and_reports_the_rest() -> None:
 @pytest.mark.asyncio
 async def test_task_reminds_only_latest_contract_of_in_service_employees(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """有电子合同的按档案里最新的一份提醒：已被新合同取代的旧合同、离职人员的合同都不提醒。"""
-    today = date.today()
+    today = REMIND_DAY
     soon = today + timedelta(days=20)
     current = await fx.employee(db_session)
     current_contract = await fx.contract(db_session, current, end_date=soon, days=800)
@@ -345,7 +376,7 @@ async def test_task_reminds_only_latest_contract_of_in_service_employees(db_sess
     )
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
     content = _content(sent[0][1])
     assert current.name in content
@@ -357,7 +388,7 @@ async def test_task_reminds_only_latest_contract_of_in_service_employees(db_sess
 async def test_task_reminds_from_employee_archive_when_no_electronic_contract(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """没有电子 PDF 劳动合同的在职员工，按员工档案「合同期」的到期日提醒，并在行里标明出处。"""
     owner = await fx.employee(db_session)
-    owner.contract_end_date = date.today() + timedelta(days=20)
+    owner.contract_end_date = REMIND_DAY + timedelta(days=20)
     await db_session.flush()
 
     await _configure(db_session)
@@ -365,7 +396,7 @@ async def test_task_reminds_from_employee_archive_when_no_electronic_contract(db
     _isolate(monkeypatch, set(), {owner.employee_number})
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
     content = _content(sent[0][1])
     assert f"{owner.name}（" in content
@@ -375,14 +406,14 @@ async def test_task_reminds_from_employee_archive_when_no_electronic_contract(db
 @pytest.mark.asyncio
 async def test_task_skips_departed_employees_with_contract_period(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """离职人员不提醒续签：档案状态已是离职的、或已建离职记录（离职办理中）的，都不在内。"""
-    soon = date.today() + timedelta(days=20)
+    soon = REMIND_DAY + timedelta(days=20)
     left = await fx.employee(db_session, status="离职")
     left.contract_end_date = soon
     leaving = await fx.employee(db_session)
     leaving.contract_end_date = soon
     db_session.add(DepartureRecord(
         name=leaving.name, employee_number=leaving.employee_number, department=leaving.department,
-        position="专员", offboarding_type="个人原因", offboarding_date=date.today(),
+        position="专员", offboarding_type="个人原因", offboarding_date=REMIND_DAY,
     ))
     await db_session.flush()
 
@@ -391,7 +422,7 @@ async def test_task_skips_departed_employees_with_contract_period(db_session: As
     _isolate(monkeypatch, set(), {left.employee_number, leaving.employee_number})
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
     assert sent == []
 
@@ -399,7 +430,7 @@ async def test_task_skips_departed_employees_with_contract_period(db_session: As
 @pytest.mark.asyncio
 async def test_task_follows_days_ahead_saved_in_settings(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """设置页把提前天数改成 10 后，第 11 天到期的不再提醒，第 10 天到期的仍提醒。"""
-    today = date.today()
+    today = REMIND_DAY
     inside = await fx.employee(db_session)
     inside_contract = await fx.contract(
         db_session, inside, end_date=today + timedelta(days=10), days=800,
@@ -414,7 +445,7 @@ async def test_task_follows_days_ahead_saved_in_settings(db_session: AsyncSessio
     _isolate(monkeypatch, {inside_contract.employee_number, outside_contract.employee_number}, set())
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
     content = _content(sent[0][1])
     assert inside.name in content
@@ -425,14 +456,14 @@ async def test_task_follows_days_ahead_saved_in_settings(db_session: AsyncSessio
 async def test_task_sends_to_every_receiver_even_if_one_fails(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """卡片发给每一位接收人；其中一人发送失败不影响其余人收到。"""
     owner = await fx.employee(db_session)
-    owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
+    owner_contract = await fx.contract(db_session, owner, end_date=REMIND_DAY + timedelta(days=20), days=800)
 
     await _configure(db_session, receivers="ou_first,ou_second")
     _use_test_session(monkeypatch, db_session)
     _isolate(monkeypatch, {owner_contract.employee_number}, set())
     sent = _capture_cards(monkeypatch, failing={"ou_first"})
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
     assert [open_id for open_id, _ in sent] == ["ou_second"]
 
@@ -441,18 +472,18 @@ async def test_task_sends_to_every_receiver_even_if_one_fails(db_session: AsyncS
 async def test_task_runs_once_a_day_even_if_service_restarts(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """调度器的上次运行时间不跨重启：当天已经提醒过之后再触发（重启补跑）不重发。"""
     owner = await fx.employee(db_session)
-    owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
+    owner_contract = await fx.contract(db_session, owner, end_date=REMIND_DAY + timedelta(days=20), days=800)
 
     await _configure(db_session)
     _use_test_session(monkeypatch, db_session)
     _isolate(monkeypatch, {owner_contract.employee_number}, set())
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
     assert len(sent) == 1
-    assert await _read_kv(db_session, KEY_LAST_RUN_ON) == date.today().isoformat()
+    assert await _read_kv(db_session, KEY_LAST_RUN_ON) == REMIND_DAY.isoformat()
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
     assert len(sent) == 1
 
 
@@ -460,7 +491,7 @@ async def test_task_runs_once_a_day_even_if_service_restarts(db_session: AsyncSe
 async def test_task_writes_the_run_record_on_its_first_run(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """上线后第一次运行时「最近一次扫描日期」这一行还不存在：要能新建出来，之后的同日守卫才拦得住重发。"""
     owner = await fx.employee(db_session)
-    owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
+    owner_contract = await fx.contract(db_session, owner, end_date=REMIND_DAY + timedelta(days=20), days=800)
 
     await _configure(db_session)
     # 共享库里可能留着真实运行写出的那一行：在测试事务里物理删掉，这一轮一定走「新建」
@@ -470,10 +501,10 @@ async def test_task_writes_the_run_record_on_its_first_run(db_session: AsyncSess
     _isolate(monkeypatch, {owner_contract.employee_number}, set())
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
-    assert await _read_kv(db_session, KEY_LAST_RUN_ON) == date.today().isoformat()
-    await contract_scheduled.run_contract_reminder()
+    assert await _read_kv(db_session, KEY_LAST_RUN_ON) == REMIND_DAY.isoformat()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
     assert len(sent) == 1
 
 
@@ -481,14 +512,14 @@ async def test_task_writes_the_run_record_on_its_first_run(db_session: AsyncSess
 async def test_task_sends_nothing_when_disabled(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """设置页停用后，窗口内有到期合同、也配了接收人，都不发送。"""
     owner = await fx.employee(db_session)
-    owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
+    owner_contract = await fx.contract(db_session, owner, end_date=REMIND_DAY + timedelta(days=20), days=800)
 
     await _configure(db_session, enabled="false")
     _use_test_session(monkeypatch, db_session)
     _isolate(monkeypatch, {owner_contract.employee_number}, set())
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
     assert sent == []
 
@@ -497,17 +528,17 @@ async def test_task_sends_nothing_when_disabled(db_session: AsyncSession, monkey
 async def test_task_sends_nothing_without_receivers(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """接收人留空时不推送；这一轮仍算今天跑过，之后配好接收人也不会因为服务重启突然补发。"""
     owner = await fx.employee(db_session)
-    owner_contract = await fx.contract(db_session, owner, end_date=date.today() + timedelta(days=20), days=800)
+    owner_contract = await fx.contract(db_session, owner, end_date=REMIND_DAY + timedelta(days=20), days=800)
 
     await _configure(db_session, receivers="")
     _use_test_session(monkeypatch, db_session)
     _isolate(monkeypatch, {owner_contract.employee_number}, set())
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
     assert sent == []
-    assert await _read_kv(db_session, KEY_LAST_RUN_ON) == date.today().isoformat()
+    assert await _read_kv(db_session, KEY_LAST_RUN_ON) == REMIND_DAY.isoformat()
 
 
 @pytest.mark.asyncio
@@ -518,6 +549,30 @@ async def test_task_sends_no_card_when_nothing_expires(db_session: AsyncSession,
     _isolate(monkeypatch, set(), set())
     sent = _capture_cards(monkeypatch)
 
-    await contract_scheduled.run_contract_reminder()
+    await contract_scheduled.run_contract_reminder(today=REMIND_DAY)
 
     assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_task_skips_non_reminder_weekdays_until_friday(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """周二被调度器触发时不发卡片、也不写 last_run_on；到周五仍能正常发出本轮提醒。"""
+    owner = await fx.employee(db_session)
+    owner_contract = await fx.contract(
+        db_session, owner, end_date=REMIND_DAY + timedelta(days=20), days=800,
+    )
+
+    await _configure(db_session)
+    _use_test_session(monkeypatch, db_session)
+    _isolate(monkeypatch, {owner_contract.employee_number}, set())
+    sent = _capture_cards(monkeypatch)
+
+    tuesday = REMIND_DAY + timedelta(days=1)
+    await contract_scheduled.run_contract_reminder(today=tuesday)
+    assert sent == []
+    assert await _read_kv(db_session, KEY_LAST_RUN_ON) == "2000-01-01"
+
+    friday = REMIND_DAY + timedelta(days=4)
+    await contract_scheduled.run_contract_reminder(today=friday)
+    assert len(sent) == 1
+    assert await _read_kv(db_session, KEY_LAST_RUN_ON) == friday.isoformat()

@@ -338,6 +338,9 @@ class CoaTemplateBindingIn(BaseModel):
 
     static_slots：结果列里确认「保持模板原文」的格子——填过值的模板上，
     结果列里没绑定又非空的格子必须逐个确认，否则不许保存。
+
+    conclusion_positive / conclusion_negative：结论位的两句用语，生成时按判定写入结论格
+    （换行分行，依次写进这一格的各段）。绑定了结论位时两句都必须有。
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -347,11 +350,20 @@ class CoaTemplateBindingIn(BaseModel):
     verdicts: dict[str, str] = Field(
         default_factory=dict, description="判定词中→英对照（样例里学到的，可增改）"
     )
+    conclusion_positive: str = Field(default="", max_length=500, description="结论「符合」时写入的整句")
+    conclusion_negative: str = Field(default="", max_length=500, description="结论「不符合」时写入的整句")
 
     @field_validator("static_slots")
     @classmethod
     def _clean_sids(cls, value: list[str]) -> list[str]:
         return [sid.strip() for sid in value if sid.strip()]
+
+    @field_validator("conclusion_positive", "conclusion_negative")
+    @classmethod
+    def _clean_wording(cls, value: str) -> str:
+        """两端去空白、换行统一成 \\n（文本域里可能带 \\r\\n）；两行之间不留空行。"""
+        lines = [line.strip() for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+        return "\n".join(line for line in lines if line)
 
     @field_validator("verdicts")
     @classmethod

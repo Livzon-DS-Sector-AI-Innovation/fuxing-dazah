@@ -1,5 +1,7 @@
 // QA COA 域类型，对应后端 app/modules/qa/{models,schemas}/coa（/api/v1/qa/coa）。
 
+import type { QaOperationLog } from './qa'
+
 export type CoaValueType = 'number' | 'text'
 export type CoaSourceType = 'manual' | 'import'
 export type CoaFieldType = 'text' | 'date'
@@ -106,6 +108,8 @@ export interface CoaStandard {
   product_fields?: CoaProductField[]
   /** 模板状态：none=没上传 docx；unbound=已上传未确认标注；bound=标注已确认（可生成 COA）。 */
   template_status?: CoaTemplateStatus
+  /** 已确认的标注里绑没绑结论位：false 时有超限数据的批次出不了 COA，要先去标注结论位。 */
+  conclusion_bound?: boolean
 }
 
 export interface CoaStandardInput {
@@ -167,13 +171,18 @@ export interface CoaReport {
   standard_code?: string | null
   /** 详情/矩阵接口返回：批次信息合成视图（key=生效字段集字段键，含内置 3 键）。 */
   batch_info?: Record<string, string>
+  /** 矩阵接口返回：出具次数（生成留档只增不删，一条就是一次出具；出过才给「重开」入口）。 */
+  issued_count?: number
+  /** 矩阵/检索接口返回：这份登记出过的全部流水号（旧→新，最后一个是当前号）。
+   *  重开换过的旧号同样代表这份 COA：按旧号检索也能查到这条记录。 */
+  serial_nos?: string[]
 }
 
 export interface CoaReportInput {
   product_id: string
   standard_id: string
   batch_no: string
-  /** 流水号：内置批次字段但选填（没填传 null；出 COA 时由模板标注决定要不要拦）。 */
+  /** 流水号：内置批次字段但选填（没填传 null；出具前在出具弹窗里先生成）。 */
   serial_no: string | null
   mfg_date?: string | null
   exp_date?: string | null
@@ -449,6 +458,9 @@ export interface CoaTemplateBindingView {
   }
   /** 判定词中→英对照（模板样例里学到的，可增改；内置常用词之外的部分） */
   verdicts: Record<string, string>
+  /** 结论位的两句用语（生成时按判定写入结论格；结论位没绑时为空）。换行分行，依次写进这一格的各段 */
+  conclusion_positive: string
+  conclusion_negative: string
   fields: CoaTemplateField[]
   /** 确认「保持模板原文」的数据位 */
   static_slots: string[]
@@ -489,6 +501,8 @@ export interface CoaTemplateBindingInput {
   }[]
   static_slots: string[]
   verdicts: Record<string, string>
+  conclusion_positive: string
+  conclusion_negative: string
 }
 
 export type CoaRenderBlocking =
@@ -496,6 +510,8 @@ export type CoaRenderBlocking =
   | { kind: 'missing'; field: string; label: string; item: boolean }
   /** 模板的旧批号/旧日期还留在输出里：有位置没标到 */
   | { kind: 'stale'; sample: string; found_in: string[] }
+  /** 结论不能按这次的方式出具：判不符合不能按「符合」出；结论位没标或用语没填 */
+  | { kind: 'conclusion'; reason: string; message: string }
 
 export type CoaRenderWarning =
   /** 开了补英文但判定词对照里没有 */
@@ -505,6 +521,32 @@ export type CoaRenderWarning =
   /** 有登记值但没标注到模板的批次信息（不会出现在 COA 上） */
   | { kind: 'unbound_batch'; count: number; labels: string[] }
 
+/** 结论怎么出：positive=「符合」用语，negative=「不符合」用语。 */
+export type CoaConclusionChoice = 'positive' | 'negative'
+
+export interface CoaConclusionReason {
+  item_id: string
+  item: string
+  /** limit=确定超出标准限度（COA 上数值前加 @）；verdict=文字结果是否定判定 */
+  kind: 'limit' | 'verdict'
+  /** 结果文字 */
+  result: string
+  /** 「高于上限 5.0%（标准 ≤5.0%）」；verdict 类为空 */
+  detail: string
+}
+
+/** 结论：后端按登记结果现判（任一项确定超标或否定判定 → 不符合），这次按判定或人工选择写哪句用语。 */
+export interface CoaRenderConclusion {
+  judged: 'conform' | 'nonconform'
+  reasons: CoaConclusionReason[]
+  /** 模板是否标了结论位：没标时判符合照常出（那一格保持原样），判不符合出不了 */
+  slot_bound: boolean
+  positive: string
+  negative: string
+  /** 这次会写进结论位的用语；被拦时为 null */
+  selected: CoaConclusionChoice | null
+}
+
 /** 生成 COA 的预检结果：blocking 非空不许生成；warnings 提示后可继续。 */
 export interface CoaRenderCheck {
   ok: boolean
@@ -513,8 +555,23 @@ export interface CoaRenderCheck {
   template?: string | null
   /** 这次写进模板的内容概要（被清空的位置不算） */
   written?: { batch: number; items: number; positions: number }
+  /** 记录上现有的流水号；为空说明还没生成——出具前要先调生成流水号（没有号时预检也会被拦） */
+  serial_no?: string | null
+  /** 结论判定与这次要写的用语 */
+  conclusion?: CoaRenderConclusion | null
+  /** 每个字段实际写进模板的文字：登记值（raw）和按模板格式化后的写法（text），超限数值的 text 带 @ */
+  writes?: CoaRenderWrite[]
   blocking: CoaRenderBlocking[]
   warnings: CoaRenderWarning[]
+}
+
+export interface CoaRenderWrite {
+  /** 批次字段是 batch:<键>，检测项目是 item:<项目 id> */
+  field: string
+  label: string
+  item: boolean
+  raw: string
+  slots: { sid: string; mode: string; text: string }[]
 }
 
 // ─────────────────────── 生成留档与验证 ───────────────────────
@@ -538,7 +595,15 @@ export interface CoaRenderRecord {
   actor_name: string | null
   /** 所属登记此后已被作废（留档仍然保留） */
   report_voided: boolean
+  /** 这次出具写进 COA 的流水号 */
+  serial_no?: string | null
 }
+
+/** 一份登记在记录「历史」里的一条修改记录（登记/编辑/作废）；出具与重开看生成留档。 */
+export type CoaReportLog = Pick<
+  QaOperationLog,
+  'id' | 'created_at' | 'actor_id' | 'actor_name' | 'action' | 'old_value' | 'new_value' | 'extra'
+>
 
 /**
  * 验证结论：

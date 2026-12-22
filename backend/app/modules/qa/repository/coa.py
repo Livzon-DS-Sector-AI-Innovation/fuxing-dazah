@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, tuple_
+from sqlalchemy import cast, delete, func, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -45,6 +47,11 @@ async def get_product(db: AsyncSession, product_id: uuid.UUID) -> CoaProduct | N
         .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
+
+
+async def lock_product(db: AsyncSession, product_id: uuid.UUID) -> None:
+    """锁住品种行到事务结束：同品种的流水号分配串行化（序号按当日出具数算，不能并发各算各的）。"""
+    await db.execute(select(CoaProduct.id).where(CoaProduct.id == product_id).with_for_update())
 
 
 async def list_products_by_ids(
@@ -402,12 +409,39 @@ async def list_reports_by_batch(db: AsyncSession, batch_no: str) -> list[CoaRepo
 
 
 async def list_reports_by_serial(db: AsyncSession, serial_no: str) -> list[CoaReport]:
-    """流水号精确命中（大小写不敏感）；流水号业务上唯一，通常只回一条。"""
+    """流水号精确命中（大小写不敏感）。
+
+    记录上现存的号，加上出过的旧号——重开换号后旧号只留在留档快照里，但它同样代表这份 COA。
+    旧号按留档的 serial_no（新留档）或 fields 里 batch:serial_no 的 raw（旧留档）小写比较。
+    shortcut: 旧号扫 JSONB 留档，留档上万条时再建表达式索引。
+    """
+    fields = (
+        func.jsonb_array_elements(CoaRenderRecord.values_snapshot["fields"])
+        .table_valued("value")
+        .alias("serial_field")
+    )
+    field_value = cast(fields.c.value, JSONB)
+    printed_before = select(CoaRenderRecord.report_id).where(
+        or_(
+            func.lower(CoaRenderRecord.values_snapshot["serial_no"].astext)
+            == serial_no.lower(),
+            select(1)
+            .select_from(fields)
+            .where(
+                field_value["field"].astext == "batch:serial_no",
+                func.lower(field_value["raw"].astext) == serial_no.lower(),
+            )
+            .exists(),
+        )
+    )
     result = await db.execute(
         select(CoaReport)
         .where(
-            func.lower(CoaReport.serial_no) == serial_no.lower(),
             CoaReport.is_deleted.is_(False),
+            or_(
+                func.lower(CoaReport.serial_no) == serial_no.lower(),
+                CoaReport.id.in_(printed_before),
+            ),
         )
         .order_by(CoaReport.created_at.desc())
     )
@@ -547,17 +581,25 @@ async def list_render_records(
     *,
     product_id: uuid.UUID | None = None,
     report_id: uuid.UUID | None = None,
+    report_ids: list[uuid.UUID] | None = None,
     batch_no: str | None = None,
+    since: datetime | None = None,
     ids: list[uuid.UUID] | None = None,
     limit: int | None = None,
     offset: int = 0,
 ) -> tuple[list[CoaRenderRecord], int]:
-    """生成留档列表（新的在前）；batch_no 是模糊包含。"""
+    """生成留档列表（新的在前）；batch_no 是模糊包含，since 是生成时间下限。"""
     conditions: list[ColumnElement[bool]] = []
     if product_id is not None:
         conditions.append(CoaRenderRecord.product_id == product_id)
     if report_id is not None:
         conditions.append(CoaRenderRecord.report_id == report_id)
+    if report_ids is not None:
+        if not report_ids:
+            return [], 0
+        conditions.append(CoaRenderRecord.report_id.in_(report_ids))
+    if since is not None:
+        conditions.append(CoaRenderRecord.created_at >= since)
     keyword = (batch_no or "").strip()
     if keyword:
         conditions.append(

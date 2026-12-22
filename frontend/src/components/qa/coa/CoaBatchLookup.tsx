@@ -212,7 +212,7 @@ export function CoaBatchLookupPanel({
           />
         </div>
         <p className={styles.hint}>
-          跨全部产品与模板：批号查该批次出过的全部模板，流水号唯一、只出一条。
+          跨全部产品与模板：批号查该批次出过的全部模板；流水号按品种各自编号，通常只出一条。
         </p>
       </div>
 
@@ -362,8 +362,9 @@ export function CoaBatchLookupPanel({
                                 {item.serial_no && (
                                   <span className={styles.pillFact}>
                                     <span className={styles.pillLabel}>流水号</span>
+                                    {/* 按旧号也能查到这条记录（重开换过的号都代表这份 COA）：新旧号一起显示 */}
                                     <span className={styles.pillValue}>
-                                      {item.serial_no}
+                                      {(item.serial_nos ?? [item.serial_no]).join('、')}
                                     </span>
                                   </span>
                                 )}

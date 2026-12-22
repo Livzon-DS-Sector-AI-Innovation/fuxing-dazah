@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,15 +26,20 @@ APPEARANCE = bind.FieldDef("item:appearance", "item", "外观", "Appearance", va
 WATER = bind.FieldDef("item:water", "item", "水分", "Water", unit="%", spec_text="≤5.0%")
 IMPURITY_C = bind.FieldDef("item:impurity_c", "item", "杂质C-RRT约1.86", "Impurity C (RRT 1.86)", unit="%", spec_text="≤1.0%")
 UNBOUND = bind.FieldDef("item:impurity_a", "item", "杂质A-RRT约0.76", "Impurity A (RRT 0.76)", unit="%", spec_text="≤3.0%")
-FIELDS = {f.key: f for f in (SERIAL, BATCH_NO, MFG_DATE, APPEARANCE, WATER, IMPURITY_C, UNBOUND)}
+CONCLUSION = bind.FieldDef("batch:conclusion", "batch", "结论", "Conclusion", "text")
+FIELDS = {f.key: f for f in (SERIAL, BATCH_NO, MFG_DATE, APPEARANCE, WATER, IMPURITY_C, UNBOUND, CONCLUSION)}
 
 VERDICT = {"kind": "text", "bilingual": True, "joiner": "", "suffix": ""}
 PERCENT = {"kind": "number", "decimals": 2, "suffix": "%"}
 DOT_DATE = {"kind": "date", "pattern": "%Y.%m.%d"}
 
+POSITIVE = "本品符合企业内控标准。"
+NEGATIVE = "本品不符合企业内控标准。"
+CONCLUSION_SID = "T1.R5.G2.p0"  # 结论句格（跨两列）的第一段
 
-def _data(filled: bool = True, leak: bool = False) -> bytes:
-    return build_template(filled=filled, leak=leak)
+
+def _data(filled: bool = True, leak: bool = False, conclusion: Sequence[str] | None = None) -> bytes:
+    return build_template(filled=filled, leak=leak, conclusion=conclusion)
 
 
 def _binding(data: bytes, **required: bool) -> dict[str, Any]:
@@ -66,6 +73,23 @@ def _binding(data: bytes, **required: bool) -> dict[str, Any]:
     }
 
 
+def _conclusion_bound(
+    data: bytes, *, positive: str = POSITIVE, negative: str = NEGATIVE
+) -> dict[str, Any]:
+    """结论位已绑定的标注：结论句格第一段绑到结论位，两句用语存好。"""
+    binding = _binding(data)
+    binding["fields"].append(
+        {
+            "field": "batch:conclusion",
+            "required": False,
+            "slots": [{"sid": CONCLUSION_SID, "mode": "replace", "sample": flat_text(TemplateDoc(data).by_id[CONCLUSION_SID].element), "fmt": {"kind": "text"}}],
+        }
+    )
+    binding["conclusion_positive"] = positive
+    binding["conclusion_negative"] = negative
+    return binding
+
+
 def _values(**overrides: str) -> dict[str, str]:
     values: dict[str, str] = {
         "batch:serial_no": "26112402",
@@ -80,7 +104,12 @@ def _values(**overrides: str) -> dict[str, str]:
 
 
 def _context(
-    data: bytes, values: dict[str, str], binding: dict[str, Any] | None = None
+    data: bytes,
+    values: dict[str, str],
+    binding: dict[str, Any] | None = None,
+    *,
+    judgment: render.Judgment | None = None,
+    choice: str = "auto",
 ) -> render._Context:
     return render._Context(
         CoaStandard(code="3205-006"),
@@ -89,7 +118,19 @@ def _context(
         binding or _binding(data),
         FIELDS,
         values,
+        judgment or render.Judgment(render.CONFORM, [], frozenset()),
+        choice,
     )
+
+
+_WATER_OUT = {
+    "item_id": "water",
+    "item": "水分",
+    "kind": "limit",
+    "result": "5.63%",
+    "detail": "高于上限 5.0%（标准 ≤5.0%）",
+}
+NONCONFORMING = render.Judgment(render.NONCONFORM, [dict(_WATER_OUT)], frozenset({"water"}))
 
 
 class TestFormatValue:
@@ -224,6 +265,179 @@ class TestBuild:
         assert render._filename(_context(_data(), _values())) == "HAF2607002A_3205-006_COA.docx"
 
 
+def _cell_lines(blob: bytes) -> list[str]:
+    """输出里结论格的各段文字（按原文顺序）。"""
+    doc = TemplateDoc(blob)
+    return [p.text for p in doc.cell_paragraphs(CONCLUSION_SID)]
+
+
+class TestBuildConclusion:
+    """结论位：按判定写入两句用语之一；判不符合的数值结果前面加 @；三种情况拦着不许出。"""
+
+    def test_conforming_report_fills_a_bound_conclusion_cell_with_the_positive_wording(self) -> None:
+        """结论格留空的模板、结论位已绑定：判符合就写入「符合」用语，结论不再留空。"""
+        data = _data(conclusion=[])
+        ctx = _context(data, _values(), _conclusion_bound(data))
+        blob, check = render._build(ctx)
+        assert blob is not None and check["ok"], check
+        assert _cell_lines(blob) == [POSITIVE]
+        assert check["conclusion"] == {
+            "judged": "conform",
+            "reasons": [],
+            "slot_bound": True,
+            "positive": POSITIVE,
+            "negative": NEGATIVE,
+            "selected": "positive",
+        }
+        assert check["written"] == {"batch": 4, "items": 3, "positions": 7}
+
+    def test_two_paragraph_cell_follows_the_wording_line_by_line(self) -> None:
+        """中英分两段的结论格：用语按行依次写进各段，切换成「不符合」时英文半句也跟着换，
+        不会留下模板里原来的肯定句。"""
+        lines = ["本品符合企业内控标准。", "The product complies with In-house Specifications."]
+        data = _data(conclusion=lines)
+        binding = _conclusion_bound(
+            data, positive="\n".join(lines), negative="本品不符合企业内控标准。\nThe product does not comply with In-house Specifications."
+        )
+        blob, check = render._build(_context(data, _values(), binding))
+        assert blob is not None and _cell_lines(blob) == lines
+        negative, check = render._build(_context(data, _values(), binding, choice="negative"))
+        assert negative is not None and check["conclusion"]["selected"] == "negative"
+        assert _cell_lines(negative) == [
+            "本品不符合企业内控标准。",
+            "The product does not comply with In-house Specifications.",
+        ]
+
+    def test_more_lines_than_paragraphs_are_joined_into_the_last_one(self) -> None:
+        """只有一段的空格子写两行用语：两行接在最后一段里（Word 换行符），不凭空加段落。"""
+        data = _data(conclusion=[])
+        two_lines = "本品符合企业内控标准。\nThe product complies with In-house Specifications."
+        ctx = _context(data, _values(), _conclusion_bound(data, positive=two_lines, negative="本品不符合企业内控标准。"))
+        blob, _check = render._build(ctx)
+        assert blob is not None
+        assert _cell_lines(blob) == [two_lines]
+
+    def test_leading_blank_paragraph_keeps_its_place(self) -> None:
+        """结论格开头有空段落：默认用语已经跳过它，写回也要跳过——不能把文字上移到空段落里。"""
+        lines = ["", "本品符合企业内控标准。", "The product complies."]
+        data = _data(conclusion=lines)
+        binding = _conclusion_bound(
+            data, positive="\n".join(lines[1:]), negative="本品不符合企业内控标准。"
+        )
+        blob, check = render._build(_context(data, _values(), binding))
+        assert blob is not None and check["ok"], check
+        assert _cell_lines(blob) == lines
+
+    def test_unbound_conclusion_slot_is_left_untouched(self) -> None:
+        """模板还没绑结论位：这一格保持原样，不算缺项也不清空，照样能出。"""
+        data = _data(conclusion=[POSITIVE])
+        blob, check = render._build(_context(data, _values()))
+        assert blob is not None and check["ok"]
+        assert _cell_lines(blob) == [POSITIVE]
+        assert check["conclusion"] == {
+            "judged": "conform",
+            "reasons": [],
+            "slot_bound": False,
+            "positive": "",
+            "negative": "",
+            "selected": None,
+        }
+
+    def test_inline_conclusion_paragraph_only_swaps_the_sentence(self) -> None:
+        """结论句夹在固定文字中间（「结论：本品符合……」同一段）：只换那一句，固定文字和其他段落不动。"""
+        data = _data()
+        binding = _binding(data)
+        binding["conclusion_negative"] = NEGATIVE
+        binding["fields"].append(
+            {
+                "field": "batch:conclusion",
+                "required": False,
+                "slots": [{"sid": "P2", "mode": "inplace", "sample": "COA-HAF-3205-006", "fmt": {"kind": "text"}}],
+            }
+        )
+        ctx = _context(data, _values(), binding, judgment=NONCONFORMING)
+        blob, check = render._build(ctx)
+        assert blob is not None and check["conclusion"]["selected"] == "negative"
+        assert TemplateDoc(blob).by_id["P2"].text == f"No.:{NEGATIVE}"
+
+    def test_nonconforming_report_writes_the_negative_wording_and_marks_the_values(self) -> None:
+        """判不符合：写入「不符合」用语；确定超标的数值前面加 @，登记值本身不变，其他结果不带 @。"""
+        data = _data(conclusion=[POSITIVE])
+        ctx = _context(data, _values(), _conclusion_bound(data), judgment=NONCONFORMING)
+        blob, check = render._build(ctx)
+        assert blob is not None and check["ok"], check
+        out = TemplateDoc(blob).by_id
+        assert flat_text(out["T1.R2.G3.p0"].element) == "@1.50%"  # 水分：标记的那一项
+        assert flat_text(out["T1.R4.G3.p0"].element) == "0.06%"  # 杂质C：没标记
+        assert flat_text(out["T1.R1.G3.p0"].element) == "符合规定Conform"
+        assert _cell_lines(blob) == [NEGATIVE]
+        assert check["conclusion"]["selected"] == "negative"
+        assert check["conclusion"]["reasons"] == [_WATER_OUT]
+        water = next(f for f in check["writes"] if f["field"] == "item:water")
+        assert (water["raw"], water["slots"][0]["text"]) == ("1.5", "@1.50%")
+
+    def test_nonconforming_report_cannot_be_issued_as_conforming(self) -> None:
+        """系统判不符合的记录，人工选「符合」也不出：口径是不许改回。"""
+        data = _data(conclusion=[POSITIVE])
+        ctx = _context(data, _values(), _conclusion_bound(data), judgment=NONCONFORMING, choice="positive")
+        blob, check = render._build(ctx)
+        assert blob is None
+        assert check["blocking"] == [
+            {
+                "kind": "conclusion",
+                "reason": "nonconform_forced",
+                "message": "系统判定为不符合，不能按「符合」出具",
+            }
+        ]
+        assert check["conclusion"]["selected"] is None
+
+    def test_nonconforming_report_needs_a_bound_conclusion_slot(self) -> None:
+        """判不符合、模板还没绑结论位：出不了，提示先去标注，不许带着模板原句（「符合」）出报告。"""
+        data = _data(conclusion=[POSITIVE])
+        ctx = _context(data, _values(), judgment=NONCONFORMING)
+        blob, check = render._build(ctx)
+        assert blob is None
+        assert [(b["kind"], b["reason"]) for b in check["blocking"]] == [("conclusion", "no_slot")]
+        assert "结论" in check["blocking"][0]["message"] and "标注" in check["blocking"][0]["message"]
+
+    def test_nonconforming_report_needs_the_negative_wording(self) -> None:
+        """判不符合、结论位绑了但「不符合」用语是空的：出不了，提示先去填用语。"""
+        data = _data(conclusion=[POSITIVE])
+        binding = _conclusion_bound(data, negative="")
+        blob, check = render._build(_context(data, _values(), binding, judgment=NONCONFORMING))
+        assert blob is None
+        assert [(b["kind"], b["reason"]) for b in check["blocking"]] == [("conclusion", "no_wording")]
+        assert "用语" in check["blocking"][0]["message"]
+
+    def test_conforming_report_may_be_issued_as_nonconforming_by_choice(self) -> None:
+        """系统判符合的记录，人工仍可以选「不符合」（规则看不到的原因）。"""
+        data = _data(conclusion=[POSITIVE])
+        ctx = _context(data, _values(), _conclusion_bound(data), choice="negative")
+        blob, check = render._build(ctx)
+        assert blob is not None and check["ok"]
+        assert _cell_lines(blob) == [NEGATIVE]
+
+    def test_conclusion_sentence_repeated_elsewhere_is_not_an_old_value_leak(self) -> None:
+        """旧值泄漏扫描只管旧批号/旧日期：模板原句在别的段落里还出现一次（换成「不符合」后
+        那一处仍留着原句），不算泄漏、不拦出具。"""
+        data = _data(conclusion=[POSITIVE])
+        doc = TemplateDoc(data)
+        doc.write("P3", "replace", flat_text(doc.by_id["P3"].element), f"备注：{POSITIVE}")
+        ctx = render._Context(
+            CoaStandard(code="3205-006"),
+            CoaReport(batch_no="HAF2607002A"),
+            doc,
+            _conclusion_bound(data),
+            FIELDS,
+            _values(),
+            NONCONFORMING,
+            "auto",
+        )
+        blob, check = render._build(ctx)
+        assert blob is not None and check["ok"], check["blocking"]
+        assert TemplateDoc(blob).by_id["P3"].text == f"备注：{POSITIVE}"
+
+
 class TestGuards:
     def test_binding_that_no_longer_matches_template_is_rejected(self) -> None:
         doc = TemplateDoc(_data())
@@ -241,3 +455,78 @@ class TestGuards:
         with pytest.raises(AppException) as exc:
             render._verify_slots(doc, binding)
         assert "对不上" in exc.value.message and exc.value.detail_msg == ["T9.R9.G9.p0"]
+
+
+def _item(key: str, name: str, **limits: Any) -> SimpleNamespace:
+    """标准项目：带限度与单位（judge_conclusion 只看这几个属性）。"""
+    return SimpleNamespace(
+        id=key,
+        name_cn=name,
+        unit=limits.get("unit"),
+        spec_text=limits.get("spec_text"),
+        spec_min=limits.get("spec_min"),
+        spec_max=limits.get("spec_max"),
+    )
+
+
+WATER = _item("water", "水分", unit="%", spec_text="≤5.0%", spec_max=5.0)
+APPEARANCE_ITEM = _item("appearance", "外观")
+
+
+class TestJudgeConclusion:
+    """结论判定：任一项确定超标或写了否定判定 → 不符合；可能超限、判不了的不参与。"""
+
+    def test_result_beyond_the_limit_is_nonconforming_and_marked(self) -> None:
+        verdict = render.judge_conclusion([WATER, APPEARANCE_ITEM], {"water": (5.63, None), "appearance": (None, "符合规定")})
+        assert verdict.judged == "nonconform"
+        assert verdict.reasons == [
+            {
+                "item_id": "water",
+                "item": "水分",
+                "kind": "limit",
+                "result": "5.63%",
+                "detail": "高于上限 5.0%（标准 ≤5.0%）",
+            }
+        ]
+        assert verdict.marked == frozenset({"water"})
+
+    def test_results_within_limits_conform(self) -> None:
+        verdict = render.judge_conclusion(
+            [WATER, APPEARANCE_ITEM], {"water": (1.5, None), "appearance": (None, "符合规定")}
+        )
+        assert (verdict.judged, verdict.reasons, verdict.marked) == ("conform", [], frozenset())
+
+    def test_comparator_results_count_as_conforming(self) -> None:
+        """带比较符的结果按符合：出具口径是这类结果通常就是未检出，不算超限，也不加标记——
+        哪怕比较符后面的数越过了上限（规则里只记「可能超限」）。"""
+        below = render.judge_conclusion([WATER], {"water": (None, "<0.5")})
+        possible = render.judge_conclusion([WATER], {"water": (None, "<5.5")})
+        for verdict in (below, possible):
+            assert (verdict.judged, verdict.reasons, verdict.marked) == ("conform", [], frozenset())
+
+    def test_comparator_result_provably_out_of_range_is_nonconforming(self) -> None:
+        """「＜0.5」对下限 ≥2.0：确定低于下限，照常判不符合并标记。"""
+        assay = _item("assay", "含量", unit="%", spec_text="≥2.0%", spec_min=2.0)
+        verdict = render.judge_conclusion([assay], {"assay": (None, "＜0.5")})
+        assert verdict.judged == "nonconform"
+        assert [(r["kind"], r["result"], r["detail"]) for r in verdict.reasons] == [
+            ("limit", "＜0.5", "低于下限 2.0%（标准 ≥2.0%）")
+        ]
+        assert verdict.marked == frozenset({"assay"})
+
+    def test_negative_verdict_word_is_nonconforming_but_not_marked(self) -> None:
+        """文字结果写了否定判定（不符合规定 / 不合格）：结论不符合；它本身已经说明问题，不加 @。"""
+        verdict = render.judge_conclusion([APPEARANCE_ITEM], {"appearance": (None, "不符合规定")})
+        assert verdict.judged == "nonconform"
+        assert verdict.reasons == [
+            {"item_id": "appearance", "item": "外观", "kind": "verdict", "result": "不符合规定", "detail": ""}
+        ]
+        assert verdict.marked == frozenset()
+
+    def test_what_cannot_be_judged_counts_as_conforming(self) -> None:
+        """单位与项目对不上的结果、没配限度又解析不出原文的项目：判不了就不参与，不下不符合的结论。"""
+        cfu = render.judge_conclusion([WATER], {"water": (None, "<1cfu/g")})
+        no_limit = render.judge_conclusion([APPEARANCE_ITEM], {"appearance": (99.0, "99")})
+        unregistered = render.judge_conclusion([WATER], {})
+        for verdict in (cfu, no_limit, unregistered):
+            assert (verdict.judged, verdict.reasons, verdict.marked) == ("conform", [], frozenset())

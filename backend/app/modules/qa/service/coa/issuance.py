@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections import Counter
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -45,6 +46,7 @@ from app.modules.qa.service.coa.common import (
     value_dict,
 )
 from app.modules.qa.service.coa.docx_parse import item_code, parse_date_text
+from app.modules.qa.service.coa.render_archive import all_serials, serials_of_renders
 from app.modules.qa.service.coa.report_log import (
     COA_LOG_ACTION_CREATED,
     COA_LOG_ACTION_UPDATED,
@@ -645,6 +647,12 @@ async def matrix(
     reports = await repo.list_reports(db, product_id)
     if standard_ids is not None:
         reports = [r for r in reports if r.standard_id in set(std_ids)]
+    # 出具次数（出具页据此给「重开」入口）：留档只增不删，一条留档就是一次出具
+    # shortcut: 拉整个品种的留档来数，留档上千条时改成 GROUP BY 计数
+    render_rows, _total = await repo.list_render_records(db, product_id=product_id)
+    issued_count = Counter(row.report_id for row in render_rows)
+    # 出过的流水号：重开换号后旧号只在留档里，但它们同样代表这份 COA，行上要一起给
+    issued_serials = serials_of_renders(render_rows)
     values = await repo.list_values_of_reports(db, [r.id for r in reports])
     value_map: dict[uuid.UUID, dict[str, dict[str, Any]]] = {}
     for v in values:
@@ -672,7 +680,9 @@ async def matrix(
         | {
             "standard_code": std_by_id[r.standard_id].code
             if r.standard_id in std_by_id
-            else None
+            else None,
+            "issued_count": issued_count[r.id],
+            "serial_nos": all_serials(r.serial_no, issued_serials.get(r.id, [])),
         }
         for r in reports
     ]

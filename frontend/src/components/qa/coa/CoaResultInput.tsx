@@ -2,75 +2,26 @@
 
 import { useId } from 'react'
 import { Input, Segmented } from 'antd'
-import type { CoaValueInput, CoaValueType } from '@/types/qa'
 import { CoaLimitMark } from './CoaLimitFlag'
 import { checkSpecLimit, limitHitDetail, limitHitLabel } from './coaSpecLimit'
 import type { CoaSpecLimit } from './coaSpecLimit'
+import {
+  editResultDraft,
+  switchResultMode,
+  type CoaResultDraft,
+} from './coaResultDraft'
 import styles from './CoaResultInput.module.css'
 
-export type CoaResultMode = 'num' | 'text'
-
-/** 结果草稿：mode=输入框当前形态，raw=输入框原文（唯一真值，解析只发生在落库形态上）；
- * num/text=落库形态——未改动的编辑基值原样回传，不给历史报告无声改写。 */
-export interface CoaResultDraft {
-  mode: CoaResultMode
-  raw: string
-  num: number | null
-  text: string | null
-}
-
-/** 数值，以及敲到一半的数值（"4." "-" "1e-5"）；空串不算。 */
-const NUMERIC_LIKE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d*)?$/
-
-function toNum(raw: string): number | null {
-  return NUMERIC_LIKE.test(raw) && Number.isFinite(Number(raw)) ? Number(raw) : null
-}
-
-/** 落库值 → 草稿（编辑回填 / 导入识别值）。有数值即数值形态；原文优先取文字影子，
- * 保留 4.50 这类有效位。 */
-export function toResultDraft(value: {
-  value_num: number | null
-  value_text: string | null
-}): CoaResultDraft {
-  if (value.value_num != null) {
-    return {
-      mode: 'num',
-      raw: value.value_text || String(value.value_num),
-      num: value.value_num,
-      text: value.value_text,
-    }
-  }
-  return { mode: 'text', raw: value.value_text ?? '', num: null, text: value.value_text }
-}
-
-/** 按项目类型建空草稿：数值型项目默认数值形态（模板已声明类型，不必逐行切换）。 */
-export function emptyResultDraft(valueType: CoaValueType): CoaResultDraft {
-  return { mode: valueType === 'number' ? 'num' : 'text', raw: '', num: null, text: null }
-}
-
-/** 输入框改动。数值形态下清空仍是数值形态；敲入非数值内容（如 <0.20）自动转为文字形态。 */
-export function editResultDraft(draft: CoaResultDraft, raw: string): CoaResultDraft {
-  if (!raw.trim()) return { mode: draft.mode, raw: '', num: null, text: null }
-  if (draft.mode === 'num' && NUMERIC_LIKE.test(raw.trim())) {
-    return { mode: 'num', raw, num: toNum(raw.trim()), text: raw }
-  }
-  return { mode: 'text', raw, num: null, text: raw }
-}
-
-/** 切换形态。转文字保留已敲内容（挪到前面补个 < 即可）；转数值能解析的照单全收，
- * 解析不了的（"符合规定"）清空。 */
-export function switchResultMode(draft: CoaResultDraft, mode: CoaResultMode): CoaResultDraft {
-  if (mode === draft.mode) return draft
-  if (mode === 'text') return { mode, raw: draft.raw, num: null, text: draft.raw }
-  const num = toNum(draft.raw.trim())
-  return num == null ? emptyResultDraft('number') : { mode, raw: draft.raw, num, text: draft.raw }
-}
-
-/** 草稿 → 载荷；空结果不落（未填即留空）。 */
-export function draftToValueInput(item_id: string, draft: CoaResultDraft): CoaValueInput | null {
-  if (!draft.raw.trim()) return null
-  return { item_id, value_num: draft.num, value_text: draft.text?.trim() || null }
-}
+// 草稿逻辑在同目录的 coaResultDraft.ts（纯 .ts，Node 能直接跑用例）；
+// 这里原样转出，手工登记 / 导入 / 复制三处的 import 不必改
+export {
+  draftToValueInput,
+  editResultDraft,
+  emptyResultDraft,
+  switchResultMode,
+  toResultDraft,
+} from './coaResultDraft'
+export type { CoaResultDraft, CoaResultMode } from './coaResultDraft'
 
 /** 回车跳到列表里当前输入框的下一个，浏览器顺带把它滚进可视区；列表走完停在原地。 */
 function focusNextOf(inputs: HTMLElement[], current: HTMLElement) {

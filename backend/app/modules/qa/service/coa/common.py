@@ -22,6 +22,11 @@ from app.modules.qa.models import (
 from app.modules.qa.repository import coa as repo
 from app.platform.identity.models import User
 
+# 结论位：模板结论行里写结论句的那一格。值不在报告上登记，生成时按判定写入
+# 「符合 / 不符合」两句用语之一（用语在标注里配置）。常量定义在这里而不是
+# template_bind.fields：字段清单模块依赖本模块，而标准序列化要知道标注里绑没绑它。
+CONCLUSION_KEY = "batch:conclusion"
+
 
 def _actor_id(user: User | None) -> uuid.UUID | None:
     return user.id if user is not None else None
@@ -315,6 +320,16 @@ def template_status_of(
     return "stale" if drift else "bound"
 
 
+def conclusion_bound_of(row: CoaStandard) -> bool:
+    """已确认的标注里绑没绑结论位。
+
+    结论位是后来才有的，存量模板大多没绑：这种模板和普通已确认模板在页面上没有区别，
+    而有超限数据的批次要等它标好才出得了 COA，所以随标准一起告诉前端。
+    """
+    bound = (row.template_binding or {}).get("fields") or []
+    return any(field.get("field") == CONCLUSION_KEY for field in bound)
+
+
 def standard_dict(
     row: CoaStandard,
     *,
@@ -337,6 +352,7 @@ def standard_dict(
         "source": row.source,
         "remark": row.remark,
         "template_status": template_status_of(row, template_drift),
+        "conclusion_bound": conclusion_bound_of(row),
     }
     if item_count is not None:
         data["item_count"] = item_count

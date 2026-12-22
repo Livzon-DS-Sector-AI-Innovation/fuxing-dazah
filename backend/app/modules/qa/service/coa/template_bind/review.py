@@ -24,6 +24,7 @@ from app.modules.qa.service.coa.template_address import (
     squash,
 )
 from app.modules.qa.service.coa.template_bind.fields import (
+    CONCLUSION_KEY,
     TEMPLATE_EXCLUDED_BATCH_FIELDS,
     FieldDef,
     field_dict,
@@ -58,6 +59,33 @@ class _Plan:
     slot: Slot
     mode: str  # replace=整段就是值；inplace=值夹在固定文字中间
     sample: str  # 回填时被替换的原文（整格=整格文字含排版空白；空格=""）
+
+
+def suggest_conclusion_negative(positive: str) -> str:
+    """「不符合」用语预填：纯中文句里的「符合」/「合格」翻成否定；拿不准返回空串让人写。
+
+    带拉丁字母的不碰（中英同句时英文半句翻不了）；已是否定、「符合性」、
+    两个词都有的句子，机械替换会出错或自相矛盾，同样留空。
+    """
+    text = positive.strip()
+    ambiguous = (
+        not text
+        or re.search(r"[A-Za-z]", text)
+        or "不符合" in text
+        or "不合格" in text
+        or "符合性" in text
+    )
+    if ambiguous:
+        return ""
+    has_conform, has_qualified = "符合" in text, "合格" in text
+    if has_conform == has_qualified:  # 两个词都有，或都没有
+        return ""
+    return text.replace("符合", "不符合") if has_conform else text.replace("合格", "不合格")
+
+
+def conclusion_cell_text(doc: TemplateDoc, sid: str) -> str:
+    """结论格的整格文字：各段用换行接起来（生成时再按行写回各段）。"""
+    return "\n".join(p.text.strip() for p in doc.cell_paragraphs(sid) if p.text.strip())
 
 
 def _similarity(a: str, b: str) -> float:
@@ -179,10 +207,13 @@ def assemble(
     static_slots: list[str] | None = None,
     verdicts_override: Mapping[str, str] | None = None,
     extra_flags: Mapping[str, Sequence[str]] | None = None,
+    conclusion_positive: str | None = None,
+    conclusion_negative: str | None = None,
 ) -> dict[str, Any]:
     """标注载荷 → 给人工核对的提案：每个字段的位置、原文、格式规则、校验标记。
 
     extra_flags：位置本身没问题、但要人看一眼的字段级标记（如确认后配置变了）。
+    conclusion_*：已保存的结论用语；None 表示还没存过，按结论格原文给默认值。
     """
     owner: dict[str, FieldDef] = {}
     plans: list[_Plan] = []
@@ -225,7 +256,8 @@ def assemble(
             flags.append("inconsistent_values")
         if any(sum(1 for p in mine if p.slot.cell == cell) >= 2 for cell in cells):
             flags.append("multi_paragraph_cell")
-        if not mine and field.kind == "batch":
+        # 结论位可以不绑（模板没有结论行、或这份模板还没标）：不算「没找到位置」
+        if not mine and field.kind == "batch" and field.key != CONCLUSION_KEY:
             flags.append("batch_unbound")
         slot_rows: list[dict[str, Any]] = []
         for plan in mine:
@@ -281,6 +313,19 @@ def assemble(
         verdicts = {**verdicts, **dict(verdicts_override)}
     static = [s for s in (static_slots or []) if s in doc.by_id]
     residue = result_residue(doc, set(owner))
+    # 结论用语：「符合」默认是结论格原文（空格就是空），「不符合」按原句预填；
+    # 结论位没绑定就没有用语可谈
+    bound_conclusion = next((p for p in plans if p.field.key == CONCLUSION_KEY), None)
+    if bound_conclusion is None:
+        template_text = ""
+    elif bound_conclusion.mode == "inplace":
+        template_text = bound_conclusion.sample
+    else:
+        template_text = conclusion_cell_text(doc, bound_conclusion.slot.sid)
+    positive = template_text if conclusion_positive is None else conclusion_positive
+    negative = (
+        suggest_conclusion_negative(positive) if conclusion_negative is None else conclusion_negative
+    )
     return {
         "defaults": dict(DEFAULTS),
         "verdicts": verdicts,
@@ -291,6 +336,8 @@ def assemble(
         "problems": problems,
         "flag_labels": dict(FLAG_LABELS),
         "needs_review": sum(1 for row in field_rows if row["flags"]),
+        "conclusion_positive": positive,
+        "conclusion_negative": negative,
     }
 
 
@@ -367,4 +414,7 @@ def describe_binding(
         static_slots=list(binding.get("static_slots") or []),
         verdicts_override=binding.get("verdicts") or {},
         extra_flags={str(row["field"]): ["config_changed"] for row in changed},
+        # 没存过的用语交给 assemble 按结论格原文给默认值
+        conclusion_positive=str(binding.get("conclusion_positive") or "") or None,
+        conclusion_negative=str(binding.get("conclusion_negative") or "") or None,
     )

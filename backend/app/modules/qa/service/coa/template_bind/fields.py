@@ -1,10 +1,12 @@
 """COA 模板可回填的字段清单：批次信息字段与标准检测项目。
 
 品名、储存条件是产品级常量：系统里照常登记，COA 上保持模板原文（不进字段清单）。
+结论位（CONCLUSION_KEY）不对应任何登记字段：每份标准恒带一个，生成时按判定写入用语。
 """
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -13,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.qa.models import CoaStandard, CoaStandardItem
 from app.modules.qa.repository import coa as repo
+from app.modules.qa.service.coa import common
 from app.modules.qa.service.coa.common import (
     report_column_key_of,
     resolve_standard_fields,
@@ -20,6 +23,24 @@ from app.modules.qa.service.coa.common import (
 
 # 品名、储存条件是产品级常量：系统里照常登记，COA 上保持模板原文
 TEMPLATE_EXCLUDED_BATCH_FIELDS = frozenset({"product_name", "storage"})
+
+# 结论位常量定义在 common（标准序列化要用它）；这里原样再导出，标注模块内仍从 fields 取
+CONCLUSION_KEY = common.CONCLUSION_KEY
+
+# 有人把结论配成了普通批次字段（键或标签）：字段清单只认专用结论位，不重复列出
+_CONCLUSION_TOKENS = frozenset({"conclusion", "结论", "检验结论", "检定结论"})
+
+
+def _is_conclusion_field(field: Mapping[str, Any]) -> bool:
+    for text in (str(field["key"]), str(field.get("label_cn") or "")):
+        token = "".join(
+            ch
+            for ch in unicodedata.normalize("NFKC", text).casefold()
+            if ch.isalnum()
+        )
+        if token in _CONCLUSION_TOKENS:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -67,7 +88,7 @@ def _batch_column(field: Mapping[str, Any]) -> str | None:
 def field_defs(
     effective: Sequence[Mapping[str, Any]], items: Iterable[CoaStandardItem]
 ) -> list[FieldDef]:
-    """生效批次字段（去品名/储存条件）+ 标准项目 → 可以写进模板的字段（纯函数）。"""
+    """生效批次字段（去品名/储存条件）+ 标准项目 + 结论位 → 可以写进模板的字段（纯函数）。"""
     fields = [
         FieldDef(
             key=f"batch:{f['key']}",
@@ -80,6 +101,7 @@ def field_defs(
         # 品名/储存条件不回填：按「键或标签对应的固定列」排除——产品里这个字段的键
         # 可能叫 storage_conditions，只有标签「储存条件」能认出它是储存条件
         if (report_column_key_of(str(f["key"])) or str(f["key"])) not in TEMPLATE_EXCLUDED_BATCH_FIELDS
+        and not _is_conclusion_field(f)
     ]
     for item in items:
         fields.append(
@@ -93,6 +115,11 @@ def field_defs(
                 value_type=item.value_type,
             )
         )
+    fields.append(
+        FieldDef(
+            key=CONCLUSION_KEY, kind="batch", label_cn="结论", label_en="Conclusion", field_type="text"
+        )
+    )
     return fields
 
 

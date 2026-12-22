@@ -38,7 +38,7 @@ const VERDICT_ICON: Record<VerdictTone, React.ReactNode> = {
 }
 
 /** 下载走 <a download>：File System Access 的保存对话框不是跨浏览器基线（同 CoaRenderModal）。 */
-function saveBlob(blob: Blob, filename: string) {
+export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url

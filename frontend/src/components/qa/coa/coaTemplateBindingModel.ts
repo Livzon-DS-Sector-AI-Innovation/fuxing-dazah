@@ -12,7 +12,15 @@ import type {
   CoaTemplateGridSection,
   CoaTemplateResidue,
   CoaTemplateSlot,
+  CoaTemplateStatus,
 } from '@/types/qa'
+
+/** 结论位的字段键（与后端 template_bind.fields.CONCLUSION_KEY 同值）：值不在报告上登记，
+ *  生成时按判定写入标注里配好的「符合 / 不符合」用语。 */
+export const CONCLUSION_FIELD = 'batch:conclusion'
+
+export const isConclusionField = (field: Pick<CoaTemplateField, 'field'>): boolean =>
+  field.field === CONCLUSION_FIELD
 
 // ─────────────────────── 地址解读 ───────────────────────
 
@@ -472,6 +480,11 @@ export function bindingStatus(view: CoaTemplateBindingView): BindingStatus {
   if (view.fields.length - unbound.length === 0) reasons.push('还没有标注任何位置')
   if (flagged.length) reasons.push(`${flagged.length} 个字段带校验标记，请逐个确认`)
   if (view.residue.length) reasons.push(`${view.residue.length} 个结果列格子待处理`)
+  // 与后端保存校验同一口径：结论位绑了，两句用语都得有，否则生成时结论格写不出东西
+  const conclusion = view.fields.find(isConclusionField)
+  if (conclusion?.slots.length && !(view.conclusion_positive.trim() && view.conclusion_negative.trim())) {
+    reasons.push('结论位已标注：请把「符合」和「不符合」两句结论用语填好')
+  }
   return {
     flagged,
     unbound,
@@ -480,6 +493,20 @@ export function bindingStatus(view: CoaTemplateBindingView): BindingStatus {
     canSave: reasons.length === 0,
     reason: reasons.join('；'),
   }
+}
+
+/** 标准页模板状态旁的提示和直达标注抽屉的按钮。
+ *  已确认但没绑结论位（结论位出现之前的存量模板）要点明：有超限数据的批次被拦时就是往这里引的，
+ *  而这种模板在页面上和普通已确认模板长得一模一样。 */
+export function templateAttention(
+  status: CoaTemplateStatus | undefined,
+  conclusionBound: boolean | undefined
+): { action: 'annotate' | 'review' | 'conclusion' | null } {
+  if (status === 'bound') {
+    // 列表接口没带这个字段（旧后端）时不提示：宁可不说，也不把所有模板都说成缺结论位
+    return conclusionBound === false ? { action: 'conclusion' } : { action: null }
+  }
+  return { action: status === 'stale' ? 'review' : 'annotate' }
 }
 
 export type ReviewFilter = 'review' | 'all' | 'unbound'
@@ -549,9 +576,12 @@ export function toBindingPayload(view: CoaTemplateBindingView): CoaTemplateBindi
     // 重新打开已保存的标注时，之前确认过的固定文字格在 static_slots 里，本轮新确认的在 residue 里
     static_slots: [...new Set([...view.static_slots, ...view.residue.map((r) => r.sid)])],
     verdicts: view.verdicts,
+    conclusion_positive: view.conclusion_positive,
+    conclusion_negative: view.conclusion_negative,
   }
 }
 
 export function fieldKindLabel(field: CoaTemplateField): string {
+  if (isConclusionField(field)) return '结论位'
   return field.kind === 'batch' ? '批次信息' : '检测项目'
 }

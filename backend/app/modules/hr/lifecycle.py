@@ -71,7 +71,7 @@ class HrExtension(ModuleExtension):
             host.scheduler.register_task(TITLE_REVIEW_SYNC_TASK)
         # 员工档案多维表格同步：任务内部读 DB 配置决定是否执行（无需 env 开关）
         host.scheduler.register_task(EMPLOYEE_SYNC_TASK)
-        # 人事提醒任务聚合注册（转正 09:00 / 劳动合同到期 09:10；接收人未配置时仅日志，
+        # 人事提醒任务聚合注册（转正每天 09:00 / 劳动合同到期每周一、周五 09:10；接收人未配置时仅日志，
         # 配置存 hr.system_settings）。转正提醒任务也由它登记，此处不要再单独注册——重名会抛错。
         register_reminder_tasks(host.scheduler)
         # 转正申请与审批都在飞书里办，平台不订阅转正审批事件、也没有审批同步任务

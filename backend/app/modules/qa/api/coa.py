@@ -12,7 +12,7 @@ import asyncio
 import uuid
 from html import escape
 from string import Template
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
@@ -324,13 +324,25 @@ async def search_reports(
         ...,
         min_length=1,
         max_length=64,
-        description="批号或流水号；批号返回该批次全部模板记录，流水号通常只回一条",
+        description="批号或流水号；批号返回该批次全部模板记录，流水号按品种各自编号、通常只回一条",
     ),
     limit: int = Query(
         default=50, ge=1, le=200, description="相似匹配最多返回条数"
     ),
 ) -> Any:
     return success_response(data=await service.search_reports(db, q, limit=limit))
+
+
+@router.get(
+    "/coa/reports/{report_id}/logs",
+    summary="一份 COA 登记的登记/编辑/作废记录（出具与重开看生成留档）",
+)
+async def list_report_logs(
+    report_id: uuid.UUID,
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.list_report_changes(db, report_id))
 
 
 @router.get("/coa/reports/{report_id}", summary="COA 报告详情（含结果值）")
@@ -414,18 +426,36 @@ async def import_report_preview(
 
 
 @router.post(
+    "/coa/reports/{report_id}/serial",
+    summary="生成流水号：系统按「当天日期 + 该品种当日序号」编号并写回报告（出具前的独立一步）",
+)
+async def generate_report_serial(
+    report_id: uuid.UUID,
+    user: User = Depends(coa_issue),
+    db: AsyncSession = Depends(get_db),
+    reissue: bool = Query(default=False, description="true=重开：已有流水号也换新号"),
+) -> Any:
+    return success_response(
+        data={"serial_no": await service.generate_report_serial(db, report_id, user, reissue=reissue)}
+    )
+
+
+@router.post(
     "/coa/reports/{report_id}/render",
-    summary="按模板标注生成 COA docx（dry_run=true 只预检不生成）；出文件即留档",
+    summary="出具 COA：按模板标注生成 docx（dry_run=true 只预检）；出文件即留档；用记录上现有的流水号；结论按登记结果自动判定",
 )
 async def render_report(
     report_id: uuid.UUID,
     user: User = Depends(coa_issue),
     db: AsyncSession = Depends(get_db),
     dry_run: bool = Query(default=False, description="true=只返回预检结果，不生成文件"),
+    conclusion: Literal["positive", "negative"] | None = Query(
+        default=None, description="人工指定结论；不传按系统判定（判不符合时不能指定 positive）"
+    ),
 ) -> Any:
     if dry_run:
-        return success_response(data=await service.check_report_render(db, report_id))
-    data, filename, _check = await service.render_report_docx(db, report_id, user)
+        return success_response(data=await service.check_report_render(db, report_id, conclusion))
+    data, filename, _check = await service.render_report_docx(db, report_id, user, conclusion)
     return StreamingResponse(
         iter([data]),
         media_type=service.COA_DOCX_MIME,
@@ -443,9 +473,12 @@ async def print_report(
     report_id: uuid.UUID,
     user: User = Depends(coa_issue),
     db: AsyncSession = Depends(get_db),
+    conclusion: Literal["positive", "negative"] | None = Query(
+        default=None, description="人工指定结论；不传按系统判定"
+    ),
 ) -> Response:
     try:
-        data, filename = await service.render_report_pdf(db, report_id, user)
+        data, filename = await service.render_report_pdf(db, report_id, user, conclusion)
     except AppException as exc:
         # 这个地址是在新标签页里直接打开的：给人一页看得懂的提示，而不是一段 JSON
         return _print_error_page(exc)
