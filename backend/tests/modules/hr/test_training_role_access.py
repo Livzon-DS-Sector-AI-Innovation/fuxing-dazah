@@ -194,8 +194,9 @@ async def test_factory_permission_alone_still_grants_everything(client: AsyncCli
 
 @pytest.mark.asyncio
 async def test_position_manage_role_manages_directory_but_not_catalog(client: AsyncClient) -> None:
-    """只勾「管理岗位目录」权限的培训管理员：岗位目录和文件板块的增删改放行（数据范围仍限授权部门，
-    范围校验见 test_sop_directory），SOP 目录的上传导入、过时文件库仍要培训管理权限 403；
+    """只勾「管理岗位目录」权限的培训管理员（2026-12-22 口径）：岗位目录的新建/改名/删除/
+    勾选板块放行；文件板块只能看、不能编辑（新增/改名/删除/增删文件都 403）——编辑岗位
+    的权限不包含板块编辑；SOP 目录的上传导入、过时文件库仍要培训管理权限 403；
     SOP 目录主数据本来就没有删除接口。"""
     missing = str(uuid.uuid4())
     with _as_role({"hr:training:position:manage", "hr:training:read"}):
@@ -218,24 +219,23 @@ async def test_position_manage_role_manages_directory_but_not_catalog(client: As
             json={"section_ids": []},
         )
         assert res.status_code == 404, res.text
-        # 文件板块同一口径：查看、新增、改名、删除、给板块添加文件
+        # 文件板块：只能看（2026-12-22 板块内容对培训管理员开放可见），写操作全部 403
         res = await client.get("/api/v1/hr/sop-catalog/sections")
         assert res.status_code == 200, res.text
         res = await client.post(
             "/api/v1/hr/sop-catalog/sections", json={"department": "核对部", "name": "  "},
         )
-        assert res.status_code == 400, res.text
+        assert res.status_code == 403, res.text
         res = await client.put(
             f"/api/v1/hr/sop-catalog/sections/{missing}", json={"name": "x"},
         )
-        assert res.status_code == 404, res.text
+        assert res.status_code == 403, res.text
         res = await client.delete(f"/api/v1/hr/sop-catalog/sections/{missing}")
-        assert res.status_code == 404, res.text
+        assert res.status_code == 403, res.text
         res = await client.post(
             f"/api/v1/hr/sop-catalog/sections/{missing}/items", json={"sop_document_ids": []},
         )
-        # 空文件列表卡在参数校验（422，说明已过权限门禁）
-        assert res.status_code == 422, res.text
+        assert res.status_code == 403, res.text
         # SOP 目录主数据只读；上传导入与过时文件库仍要培训管理权限
         res = await client.get("/api/v1/hr/sop-catalog/documents")
         assert res.status_code == 200, res.text
