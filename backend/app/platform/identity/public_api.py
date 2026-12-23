@@ -258,11 +258,11 @@ async def _current_department_names(
 ) -> dict[uuid.UUID, str | None]:
     """(用户 ID, 账号上的 department, feishu_department_ids) → 每个人的主部门当前名称。
 
-    账号上的 department 只在通讯录同步第一次建号时写入，之后调岗不刷新（sync_members 只在为空时写，
-    SSO 登录也不写）；feishu_department_ids 每次同步都刷新。所以拿它的第一个（主部门）去部门表
-    换当前名称，调岗的人按现在的部门算；换不到（部门表里没有这个 ID、老数据没存 ID、部门已删除）
-    回落到账号上的 department。只认当前有效的部门：已删除的部门不能再代表「现在的部门」，
-    否则主部门撤编的账号照样换出旧部门名，按部门圈人的模块会继续把他算进去。
+    账号上的 department 每轮通讯录同步都写主部门现名（调岗会跟随；2026-12-23 之前只在建号时
+    写一次），但 SSO 登录建号的账号要到下一轮同步才有值；feishu_department_ids 每次同步都刷新。
+    所以拿它的第一个（主部门）去部门表换当前名称；换不到（部门表里没有这个 ID、老数据没存
+    ID、部门已删除）回落到账号上的 department。只认当前有效的部门：已删除的部门不能再代表
+    「现在的部门」，否则主部门撤编的账号照样换出旧部门名，按部门圈人的模块会继续把他算进去。
     """
     result: dict[uuid.UUID, str | None] = {}
     primary: dict[uuid.UUID, str] = {}

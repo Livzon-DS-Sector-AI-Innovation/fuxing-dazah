@@ -44,13 +44,28 @@ class IdentityService:
 
         feishu_open_id = body.open_id or ""
         feishu_user_id = getattr(body, "user_id", "") or ""
+        employee_no = getattr(body, "employee_no", None) or None
 
-        user = await self._user_repo.get_by_feishu_open_id(session, feishu_open_id)
+        # 含软删行：通讯录同步把人停用后，还能完成飞书登录说明人还在（回聘 / 上次
+        # 误删），下面登录即恢复
+        user = await self._user_repo.get_by_feishu_open_id(
+            session, feishu_open_id, include_deleted=True,
+        )
 
         # 换 Feishu App 后 open_id 会变，但 feishu_user_id 不变，
         # 回退按 feishu_user_id 查找已有用户并更新 open_id，避免 UniqueViolationError
         if user is None and feishu_user_id:
-            user = await self._user_repo.get_by_feishu_user_id(session, feishu_user_id)
+            user = await self._user_repo.get_by_feishu_user_id(
+                session, feishu_user_id, include_deleted=True,
+            )
+
+        # 回聘换了飞书账号、工号没变：工号唯一约束含软删行，新建会撞约束，认领旧记录
+        claimed = False
+        if user is None and employee_no:
+            user = await self._user_repo.get_deleted_by_employee_no(
+                session, employee_no,
+            )
+            claimed = user is not None
 
         if user is None:
             user = await self._user_repo.create(
@@ -58,12 +73,16 @@ class IdentityService:
                 name=body.name or "",
                 feishu_user_id=feishu_user_id,
                 feishu_open_id=feishu_open_id,
-                employee_no=getattr(body, "employee_no", None),
+                employee_no=employee_no,
                 email=getattr(body, "email", None),
                 mobile=getattr(body, "mobile", None),
                 avatar_url=getattr(body, "avatar_url", None),
             )
         else:
+            user.is_deleted = False
+            if claimed:
+                # 认领的旧记录还挂着旧飞书账号的身份，换成这次登录的
+                user.feishu_user_id = feishu_user_id or user.feishu_user_id
             user.feishu_open_id = feishu_open_id or user.feishu_open_id
             user.name = body.name or user.name
             user.email = getattr(body, "email", None) or user.email

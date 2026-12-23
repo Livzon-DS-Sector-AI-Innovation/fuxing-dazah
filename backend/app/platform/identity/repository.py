@@ -20,23 +20,34 @@ class UserRepository:
         return result.scalar_one_or_none()
 
     async def get_by_feishu_open_id(
-        self, session: AsyncSession, open_id: str,
+        self, session: AsyncSession, open_id: str, *,
+        include_deleted: bool = False,
     ) -> User | None:
-        result = await session.execute(
-            select(User).where(
-                User.feishu_open_id == open_id,
-                User.is_deleted == False,  # noqa: E712
-            ),
-        )
+        """include_deleted=True 时连软删行一起找（登录回调用它恢复被通讯录同步停用的账号）。"""
+        stmt = select(User).where(User.feishu_open_id == open_id)
+        if not include_deleted:
+            stmt = stmt.where(User.is_deleted == False)  # noqa: E712
+        result = await session.execute(stmt)
         return result.scalar_one_or_none()
 
     async def get_by_feishu_user_id(
-        self, session: AsyncSession, user_id: str,
+        self, session: AsyncSession, user_id: str, *,
+        include_deleted: bool = False,
     ) -> User | None:
+        stmt = select(User).where(User.feishu_user_id == user_id)
+        if not include_deleted:
+            stmt = stmt.where(User.is_deleted == False)  # noqa: E712
+        result = await session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_deleted_by_employee_no(
+        self, session: AsyncSession, employee_no: str,
+    ) -> User | None:
+        """按工号找被停用（软删）的账号：回聘的人换了飞书账号时用来认领旧记录。"""
         result = await session.execute(
             select(User).where(
-                User.feishu_user_id == user_id,
-                User.is_deleted == False,  # noqa: E712
+                User.employee_no == employee_no,
+                User.is_deleted == True,  # noqa: E712
             ),
         )
         return result.scalar_one_or_none()
