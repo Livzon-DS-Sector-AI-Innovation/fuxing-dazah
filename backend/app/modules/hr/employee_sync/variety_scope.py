@@ -25,6 +25,10 @@
 体现部门）。SOP 二级、厂级、花名册、通知等其他场景仍走严格口径（dash_matches_none
 缺省 False），没填品种的人在这些场景依旧选不中，直到名单上把品种补上。
 
+2026-12-22 用户口径再补：体现部门还没归位（「未分类」）的人不受品种限定——品种收窄
+只作用于已归入部门的人，管理员要先把这类人归位（改体现部门/补品种），归位后品种
+限定照常生效。豁免落在 row_visible 一处，名单页/档案/单人校验/各取人场景同口径。
+
 - visible_employee_numbers：算「可见工号集」（授权带品种限定时才查库，无限定返回 None，
   调用方据此完全跳过品种过滤）；
 - person_visible：单个工号的可见性（单人校验用）；
@@ -44,6 +48,7 @@ from app.modules.hr.employee_sync.roster_varieties import split_varieties
 from app.modules.hr.models import Employee, TrainingRosterProfile
 
 NO_VARIETY_MARK = "——"  # 名单上「没有品种」的既成写法，见 roster_varieties
+UNCATEGORIZED_DEPARTMENT = "未分类"  # 体现部门「还没归位」的同步兜底占位（见 employee_sync/service）
 
 
 def person_varieties(*cells: object) -> set[str]:
@@ -65,7 +70,9 @@ def row_visible(
 
     restrictions 是部门 → 限定品种集的映射（只含有限定的部门，缺失 = 不限定）。
     先按部门判：行的体现部门/实际部门与范围的交集为空 → 不可见（正常链路里部门
-    过滤先行，这里兜底保持一致）。再按品种判：任一命中部门不受限定 → 可见；任一命中
+    过滤先行，这里兜底保持一致）。体现部门还没归位（未分类/空，2026-12-22 用户口径）
+    的人不受品种限定，直接可见——品种收窄只作用于已归入部门的人，这类人先归位，
+    归位后照常生效。再按品种判：任一命中部门不受限定 → 可见；任一命中
     部门的限定品种与本行品种并集有交集 → 可见；命中的部门都带限定且都对不上
     （含本行没填品种）→ 不可见。
 
@@ -77,6 +84,8 @@ def row_visible(
     matched = {d for d in (department, actual_department) if d and d in scoped_departments}
     if not matched:
         return False
+    if not department or department == UNCATEGORIZED_DEPARTMENT:
+        return True
     row_varieties = person_varieties(variety, concurrent_variety)
     for dept in matched:
         allowed = restrictions.get(dept)
