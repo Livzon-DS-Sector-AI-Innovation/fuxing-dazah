@@ -35,6 +35,7 @@ import {
   Table,
   Tabs,
   Tag,
+  TimePicker,
   Tooltip,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
@@ -52,6 +53,7 @@ import {
   UserAddOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
+import type { Dayjs } from 'dayjs'
 import {
   createFactoryBatch,
   deleteFactoryBatch,
@@ -250,6 +252,33 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createOpen])
 
+  // ─── 2026-12-23 培训时间规则：发起执行弹窗按计划培训方式条件渲染 ───
+  // 新建批次（没挂计划明细）没有培训方式口径，不展示钟点/自学时间；只有从计划明细「执行」
+  // 进入（createItem 带培训方式）才出现。纯自学不涉及钟点（材料只写日期区间）。
+  const createMethod = (createItem?.training_method || '').trim()
+  const createHasFace = createMethod.includes('面授')
+  const createIsDual = createMethod === '面授+自学' || createMethod === '自学+面授'
+  // 结束时间自动算用的课时：计划没写按 4 小时、上限 12 小时（与后端 face_to_face_range 同口径）
+  const createPlanHours = createItem?.duration_hours && createItem.duration_hours > 0
+    ? Math.min(createItem.duration_hours, 12)
+    : 4
+
+  const handleCreateTimeStart = (val: Dayjs | null) => {
+    // 选了开始时间：结束时间按计划课时的时长自动算出（可手动微调）；清空开始时间一并清掉结束
+    createForm.setFieldsValue({ level1_time_end: val ? val.add(createPlanHours, 'hour') : null })
+  }
+
+  // 面授课时提示：按当前起止钟点折算（半小时取整），与材料上「课时」一格同一口径
+  const faceStart = Form.useWatch('level1_time_start', createForm)
+  const faceEnd = Form.useWatch('level1_time_end', createForm)
+  const faceHoursText = useMemo(() => {
+    if (!faceStart || !faceEnd) return undefined
+    const diffMinutes = faceEnd.diff(faceStart, 'minute', true)
+    if (diffMinutes <= 0) return undefined
+    const hours = Math.round(diffMinutes / 30) / 2
+    return `共 ${Number.isInteger(hours) ? hours : hours.toFixed(1)} 小时`
+  }, [faceStart, faceEnd])
+
   // 手动补人：下拉用全厂能出席的名单（非离职 / 待审批且员工状态在岗，试用期也算——与通知页、
   // 后端各材料同一口径）；已补名单回显也在这里做（Form 随弹窗挂载后才能 setFieldsValue）
   useEffect(() => {
@@ -300,6 +329,16 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         ...(values.trainer_text !== undefined ? { trainer_text: values.trainer_text } : {}),
         initiator_department: values.initiator_department,
         level1_date: values.level1_date ? values.level1_date.format('YYYY-MM-DD') : null,
+        // 2026-12-23 培训时间规则：计划培训方式含面授时才传钟点（结束按课时自动算过，可手改）
+        ...(createHasFace ? {
+          level1_time_start: values.level1_time_start ? values.level1_time_start.format('HH:mm') : null,
+          level1_time_end: values.level1_time_end ? values.level1_time_end.format('HH:mm') : null,
+        } : {}),
+        ...(createIsDual ? {
+          level1_self_study_dates: (values.level1_self_study_dates || [])
+            .filter(Boolean)
+            .map((d: Dayjs) => d.format('YYYY-MM-DD')),
+        } : {}),
         level1_all_departments: values.level1_all_departments || [],
         remark: values.remark?.trim() || null,
       })
@@ -499,14 +538,39 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
 
   // ─── 培训材料（培训通知 + 签到表 + 效果评估表）：二级按部门，一级整套一份 ───
 
+  // 纯自学（2026-12-23 培训时间规则）：培训方式含「自学」且不含「面授」（同后端 is_self_study_only 口径）
+  const isSelfStudyOnly = () => {
+    if (!batch) return false
+    const method = (batch.plan_training_method || '').trim()
+    return method.includes('自学') && !method.includes('面授')
+  }
+
   // 点「生成材料」先弹评估表统计：名单人员默认全部实到（优秀/合格按比例预填），可改、可清空
   const openMaterials = (target: { level: 2; record: FactoryDeptRecord } | { level: 1 }) => {
     if (!batch) return
-    // 请假的人（员工状态非在岗）不在名单里（评估表「缺席原因」栏由服务端按名单另行统计），应到基数就是参训人数
-    const base: SopMaterialsPreview =
+    // 请假的人（员工状态非在岗）不在名单里（评估表「缺席原因」栏由服务端按名单另行统计），应到基数就是参训人数。
+    // 纯自学（2026-12-23 培训时间规则）行内导出出的是该部门整套：后端按部门全部已登记场次的名单
+    // 并集合并出评估表（按工号去重，同 build_level2_self_study_documents），弹窗基数必须按并集算——
+    // 按单场人数预填会让「实到」比合并后的「应到」小，差额被灌进评估表「事假」栏
+    const expectedCount =
       target.level === 2
-        ? { expected_count: (target.record.trainees || []).length, sick_leave: 0, maternity_leave: 0, personal_leave: 0 }
-        : { expected_count: (batch.level1_roster || []).length, sick_leave: 0, maternity_leave: 0, personal_leave: 0 }
+        ? (() => {
+            if (!isSelfStudyOnly()) {
+              return (target.record.trainees || []).length
+            }
+            const seen = new Set<string>()
+            let count = 0
+            for (const r of batch.records || []) {
+              if (r.department !== target.record.department || !isRegistered(r)) continue
+              for (const p of r.trainees || []) {
+                const key = (p.employee_number || '').trim() || `#${(p.name || '').trim()}`
+                if (!seen.has(key)) { seen.add(key); count += 1 }
+              }
+            }
+            return count
+          })()
+        : (batch.level1_roster || []).length
+    const base: SopMaterialsPreview = { expected_count: expectedCount, sick_leave: 0, maternity_leave: 0, personal_leave: 0 }
     setMaterialsTarget(
       target.level === 2
         ? { level: 2, record: target.record, base, initial: base.expected_count > 0 ? randomStats(base) : null }
@@ -528,8 +592,16 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         const record = batch.records?.find((x) => x.id === target.record.id) ?? target.record
         const questions = record.assessment_questions ?? batch.assessment_questions
         const docs = assessmentDocs(batch.assessment_method, questions.length)
-        const label = target.record.session_name ? `${target.record.department}（${target.record.session_name}）` : target.record.department
-        message.success(`已生成「${label}」的二级转训材料（通知 + 签到表 + 评估表${docs.length > 0 ? ` + ${docs.join(' + ')}` : ''}）`)
+        if (isSelfStudyOnly()) {
+          // 自学合并：行内生成出该部门整套（通知/评估各一份、签到表按场次），提示按部门写，别点场次名
+          const signins = (batch.records || []).filter(
+            (x) => x.department === target.record.department && isRegistered(x),
+          ).length
+          message.success(`已生成「${target.record.department}」自学合并材料（通知 + 评估表${docs.length > 0 ? ` + ${docs.join(' + ')}` : ''}各一份，签到表 ${signins} 份）`)
+        } else {
+          const label = target.record.session_name ? `${target.record.department}（${target.record.session_name}）` : target.record.department
+          message.success(`已生成「${label}」的二级转训材料（通知 + 签到表 + 评估表${docs.length > 0 ? ` + ${docs.join(' + ')}` : ''}）`)
+        }
       } else {
         const r = await exportFactoryLevel1Materials(batch.id, stats)
         downloadBase64File(r.base64, r.filename)
@@ -561,11 +633,24 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
       content: (
         <div className="space-y-2">
           <div>
-            将为 <b>{registered.length}</b> 场已登记的二级转训各生成一套材料（培训通知 + 培训签到表 +
-            培训效果评估表
-            {['问答', '笔试'].includes(batch.assessment_method || '')
-              ? `，另出${batch.assessment_method === '问答' ? '问答实操记录表' : '试卷和参考答案'}——没自己选题的场次用一级那套`
-              : ''}），按部门分文件夹打包成一个 zip（同部门多场再按场次分文件夹）。
+            {isSelfStudyOnly() ? (
+              <>
+                自学合并打包：为 <b>{registered.length}</b> 场已登记的二级转训按部门出整套——每个部门
+                通知 + 评估表
+                {['问答', '笔试'].includes(batch.assessment_method || '')
+                  ? ` + ${batch.assessment_method === '问答' ? '问答实操记录表' : '试卷和参考答案'}`
+                  : ''}
+                各一份、签到表按场次每场一份，培训时间写各场日期的最早～最晚，打包成一个 zip。
+              </>
+            ) : (
+              <>
+                将为 <b>{registered.length}</b> 场已登记的二级转训各生成一套材料（培训通知 + 培训签到表 +
+                培训效果评估表
+                {['问答', '笔试'].includes(batch.assessment_method || '')
+                  ? `，另出${batch.assessment_method === '问答' ? '问答实操记录表' : '试卷和参考答案'}——没自己选题的场次用一级那套`
+                  : ''}），按部门分文件夹打包成一个 zip（同部门多场再按场次分文件夹）。
+              </>
+            )}
           </div>
           <div>
             效果评估表按默认口径预填：名单人员全部实到、全部参加考核，优秀/合格按比例填写；
@@ -779,8 +864,10 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
     {
       title: '转训日期',
       dataIndex: 'training_date',
-      width: 110,
-      render: (v: string | null) => v || '—',
+      width: 150,
+      // 2026-12-23 培训时间规则：面授场次排了钟点的连时段一起显示（2026-01-05 16:00-18:00）
+      render: (v: string | null, r: FactoryDeptRecord) =>
+        v ? (r.time_start && r.time_end ? `${v} ${r.time_start}-${r.time_end}` : v) : '—',
     },
     { title: '参训人数', key: 'trainees', width: 90, render: (_: unknown, r: FactoryDeptRecord) => (r.trainees || []).length },
     {
@@ -1395,6 +1482,39 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
               </Form.Item>
             </Col>
           </Row>
+          {createHasFace && (
+            <Row gutter={12}>
+              <Col span={8}>
+                <Form.Item
+                  name="level1_time_start"
+                  label="面授开始时间"
+                  tooltip="2026-12-23 起可自选钟点：选了开始时间，结束时间按计划课时的时长自动算出（可手动微调）；不选则材料按默认 08:00—12:00 排"
+                >
+                  <TimePicker
+                    format="HH:mm"
+                    minuteStep={5}
+                    className="w-full"
+                    allowClear
+                    onChange={handleCreateTimeStart}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={8}>
+                <Form.Item name="level1_time_end" label="面授结束时间" extra={faceHoursText}>
+                  <TimePicker format="HH:mm" minuteStep={5} className="w-full" allowClear />
+                </Form.Item>
+              </Col>
+            </Row>
+          )}
+          {createIsDual && (
+            <Form.Item
+              name="level1_self_study_dates"
+              label="自学时间"
+              tooltip="「面授+自学」培训：除面授外另选自学的起止日期，只写进培训材料（面授时段与自学区间并列），不安排任何场次"
+            >
+              <DatePicker.RangePicker className="w-full" />
+            </Form.Item>
+          )}
           <Form.Item
             name="subject"
             label="培训主题"

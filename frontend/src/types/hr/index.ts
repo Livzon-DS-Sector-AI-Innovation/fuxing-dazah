@@ -629,11 +629,17 @@ export interface SopTrainingEntry {
   file_name: string | null
   file_no: string | null
   method: string | null
+  /** 登记记录的「课时/完成时间」原串（T 场次按它的时长自动算结束时间；条目自己的 complete_time 是该部门的） */
+  record_complete_time?: string | null
   trainer: string | null
   status: string
   complete_time: string | null
   /** 转训日期（安排场次时按场填；生成材料/写台账默认取它，没填按当天） */
   training_date: string | null
+  /** 该场面授开始时间 HH:mm（2026-12-23 培训时间规则：T（面授）场次可选；R（自学）不用） */
+  time_start?: string | null
+  /** 该场面授结束时间 HH:mm（选开始时间时按登记的课时时长自动算出，可手动微调） */
+  time_end?: string | null
   /** 自定义分类，多选按「；」连接（对应创建人员工标签），展示用 splitSopEntryClassifications 拆 */
   classification: string | null
   /** 单独点选的人员快照（2026-12-18）：与分类标签并列取并集；空=没手动选人 */

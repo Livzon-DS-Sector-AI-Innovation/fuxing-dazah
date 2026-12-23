@@ -100,9 +100,11 @@ export default function SopEntryClient() {
   const [materialsInit, setMaterialsInit] = useState<SopEvaluationStats | null>(null)
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
-  // 「安排场次」弹窗（按登记记录 + 部门铺场次行）：null=关着；条件渲染=每次打开全新挂载
+  // 「安排场次」弹窗（按登记记录 + 部门铺场次行）：null=关着；条件渲染=每次打开全新挂载。
+  // 培训方式与登记的课时随条目带出（2026-12-23：T 场次选钟点、按课时自动算结束时间）
   const [sessionsTarget, setSessionsTarget] = useState<{
     recordId: string; recordLabel: string; department: string
+    method: string | null; recordCompleteTime: string | null
   } | null>(null)
   // 写台账弹窗：选培训日期后按分类人员（或部门名单兜底）写入统一培训台账
   const [ledgerTarget, setLedgerTarget] = useState<SopTrainingEntry | null>(null)
@@ -253,6 +255,8 @@ export default function SopEntryClient() {
       recordId: e.record_id,
       recordLabel: e.file_name ?? '（登记记录已删除）',
       department: e.department,
+      method: e.method,
+      recordCompleteTime: e.record_complete_time ?? null,
     })
   }
 
@@ -413,7 +417,11 @@ export default function SopEntryClient() {
       title: '转训日期',
       dataIndex: 'training_date',
       width: 100,
-      render: (v: string | null) => v || <span className={styles.placeholder}>—</span>,
+      // 2026-12-23 培训时间规则：T（面授）场次排了钟点的连时段一起显示（2026.01.05 16:00-18:00）
+      render: (v: string | null, e: SopTrainingEntry) => {
+        if (!v) return <span className={styles.placeholder}>—</span>
+        return e.time_start && e.time_end ? `${v} ${e.time_start}-${e.time_end}` : v
+      },
     },
     {
       title: '参训人员',
@@ -653,6 +661,8 @@ export default function SopEntryClient() {
           recordId={sessionsTarget.recordId}
           recordLabel={sessionsTarget.recordLabel}
           department={sessionsTarget.department}
+          method={sessionsTarget.method}
+          recordCompleteTime={sessionsTarget.recordCompleteTime}
           entries={entries.filter(
             (e) => e.record_id === sessionsTarget.recordId && e.department === sessionsTarget.department,
           )}

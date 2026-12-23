@@ -87,6 +87,16 @@ export interface FactoryTrainingBatch {
   trainer_text: string | null
   initiator_department: string
   level1_date: string | null
+  /** 一级面授开始时间 HH:mm（2026-12-23 培训时间规则：计划培训方式含面授时可选；null=没选） */
+  level1_time_start?: string | null
+  /** 一级面授结束时间 HH:mm（选开始时间时按计划课时自动算出，可手动微调） */
+  level1_time_end?: string | null
+  /** 双模式（面授+自学）的一级自学时间 [开始ISO, 结束ISO]；空=没选 */
+  level1_self_study_dates?: string[]
+  /** 关联计划明细的培训方式（只读带出）：弹窗据此条件渲染钟点/自学时间 */
+  plan_training_method?: string | null
+  /** 关联计划明细的课时（只读带出）：选开始时间时自动算结束时间用 */
+  plan_duration_hours?: number | null
   level1_all_departments: string[]
   level1_include_roles: string[] | null
   /** 一级名单里的学员（授课人不在其中） */
@@ -137,6 +147,12 @@ export interface FactoryDeptRecord {
   /** 该部门的二级培训师（首位同步到上面单人两列） */
   trainers: FactoryLevel2Trainer[]
   training_date: string | null
+  /** 该场面授开始时间 HH:mm（2026-12-23 培训时间规则：面授/双模式可选；纯自学不用） */
+  time_start?: string | null
+  /** 该场面授结束时间 HH:mm（选开始时间时按计划课时自动算出，可手动微调） */
+  time_end?: string | null
+  /** 双模式部门级自学时间 [开始ISO, 结束ISO]（登记弹窗按部门选，套用该部门全部场次） */
+  self_study_dates?: string[]
   trainees: { employee_number: string; name: string }[]
   /** 该场按分类拉人时选的标签（保存时快照，回显用；null=未按标签/手动名单） */
   classification_tags: string[] | null
@@ -159,6 +175,10 @@ export interface FactoryDeptSessionRowInput {
   record_id?: string | null
   session_name?: string | null
   training_date?: string | null
+  /** 该场面授开始时间 HH:mm（2026-12-23：面授/双模式可选；传空串=清除） */
+  time_start?: string | null
+  /** 该场面授结束时间 HH:mm（选开始时间时按计划课时自动算出，可手动微调；传空串=清除） */
+  time_end?: string | null
   classification_tags?: string[] | null
   /** 单独点选的工号（与 classification_tags 取并集；两者都空=全量人员） */
   manual_employee_numbers?: string[] | null
@@ -169,6 +189,11 @@ export interface FactoryDeptSessionsSyncInput {
   department: string
   /** 二级培训师（部门级，套用到提交的全部场次）；须已参加一级培训 */
   trainers?: { employee_number: string; name: string; role?: string }[]
+  /**
+   * 双模式部门级自学时间 [开始ISO, 结束ISO]（2026-12-23）：套用到操作人可见的全部场次，
+   * 只写进材料、不触发任何功能；传空列表=清除
+   */
+  self_study_dates?: string[] | null
   sessions: FactoryDeptSessionRowInput[]
   /** 弹窗打开时该部门场次的最新 updated_at（乐观锁：后端发现之后有变更则 422） */
   opened_at?: string | null
@@ -196,6 +221,12 @@ export interface FactoryBatchCreateInput {
   trainer_text?: string | null
   initiator_department: string
   level1_date?: string | null
+  /** 一级面授开始时间 HH:mm（2026-12-23：计划培训方式含面授时可选） */
+  level1_time_start?: string | null
+  /** 一级面授结束时间 HH:mm（选开始时间时按计划课时自动算出，可手动微调） */
+  level1_time_end?: string | null
+  /** 双模式的一级自学时间 [开始ISO, 结束ISO]；不选不传 */
+  level1_self_study_dates?: string[] | null
   level1_all_departments?: string[]
   remark?: string | null
 }
@@ -207,6 +238,12 @@ export interface FactoryBatchUpdateInput {
   trainer_text?: string | null
   initiator_department?: string
   level1_date?: string | null
+  /** 一级面授开始时间 HH:mm；传空串=清除（2026-12-23 培训时间规则） */
+  level1_time_start?: string | null
+  /** 一级面授结束时间 HH:mm；传空串=清除 */
+  level1_time_end?: string | null
+  /** 双模式的一级自学时间 [开始ISO, 结束ISO]；传空列表=清除 */
+  level1_self_study_dates?: string[] | null
   level1_all_departments?: string[]
   status?: string
   remark?: string | null

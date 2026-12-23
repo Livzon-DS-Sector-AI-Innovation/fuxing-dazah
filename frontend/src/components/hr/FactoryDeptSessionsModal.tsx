@@ -6,8 +6,12 @@
  * 每行 = 转训日期 + 人员来源（分类标签 / 单独点人，可混合取并集；都空 = 全量人员），
  * 行尾「+ 添加一场」虚线按钮加新场（同培训通知添加时段的交互）。保存时整批提交
  * PUT /dept-sessions：按标签/点选把人算好快照进各场名单（保存后名单变化不影响已存的场次）、
- * 场次名留空的由服务端自动命名「第一批…」、列表里删掉的行会删除对应场次（已完成/已写台账的
- * 删不动）。二级培训师是部门级字段，保存时套用到该部门全部场次。
+ * 场次名留空的由服务端自动命名「第一批…」、列表里删掉的行会删除对应场次（2026-12-23 起
+ * 已完成/已写台账的也能删：场次与它写入的二级台账、定稿成绩连带清除，保存前会确认一次）。
+ * 二级培训师是部门级字段，保存时套用到该部门全部场次。
+ * 2026-12-23 培训时间规则：计划培训方式含面授时每场可选钟点（选开始时间后结束按计划课时
+ * 自动算出，可手动微调；纯自学不涉及钟点）；「面授+自学」双模式另按部门选一份自学时间
+ * （套用该部门全部场次的材料，不触发任何场次功能）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -17,6 +21,7 @@ import {
   Select,
   Space,
   Tag,
+  TimePicker,
   Tooltip,
   message,
 } from 'antd'
@@ -43,6 +48,10 @@ interface SessionRow {
   /** 已有场次保留原名；新场留空，由服务端自动命名「第一批…」 */
   sessionName: string | null
   date: Dayjs | null
+  /** 该场面授开始钟点（2026-12-23 培训时间规则：计划方式含面授时可选；纯自学不用） */
+  timeStart: Dayjs | null
+  /** 该场面授结束钟点（选开始时间时按计划课时自动算出，可手动微调） */
+  timeEnd: Dayjs | null
   /** 参训人员来源：分类标签；与单独点选并列取并集，都空 = 全量人员 */
   tags: string[]
   /** 单独点选的工号（2026-12-22）；与标签取并集，都空 = 全量人员 */
@@ -78,6 +87,8 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
       recordId: r.id,
       sessionName: r.session_name,
       date: r.training_date ? dayjs(r.training_date) : null,
+      timeStart: r.time_start ? dayjs(`2000-01-01 ${r.time_start}`) : null,
+      timeEnd: r.time_end ? dayjs(`2000-01-01 ${r.time_end}`) : null,
       tags: [...originalTags],
       manualNumbers: [...originalManualNumbers],
       originalTags,
@@ -88,6 +99,20 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
   const [trainerNumbers, setTrainerNumbers] = useState<string[]>(
     () => (deptRecords[0]?.trainers || []).map((t) => t.employee_number),
   )
+  // 2026-12-23 培训时间规则：批次挂的计划培训方式带出（面授/双模式显示钟点、纯自学只有日期）
+  const planMethod = (batch?.plan_training_method || '').trim()
+  const hasFace = planMethod.includes('面授')
+  const isDual = planMethod === '面授+自学' || planMethod === '自学+面授'
+  // 结束时间自动算用的课时：计划没写按 4 小时、上限 12 小时（与后端 face_to_face_range 同口径）
+  const planHours = batch?.plan_duration_hours && batch.plan_duration_hours > 0
+    ? Math.min(batch.plan_duration_hours, 12)
+    : 4
+  // 双模式部门级自学时间（回显：取该部门首场存的值——同步保存时各场同值）
+  const [selfStudyRange, setSelfStudyRange] = useState<[Dayjs, Dayjs] | null>(() => {
+    const dates = (deptRecords[0]?.self_study_dates || []).map((d) => dayjs(d)).filter(Boolean)
+    if (!dates.length) return null
+    return [dates[0], dates[dates.length - 1]]
+  })
   const [tagOptions, setTagOptions] = useState<{ tag_name: string; count: number }[]>([])
   /** 部门全量人员（能出席：非离职 / 待审批且员工状态在岗，试用期也算；已排除一级名单与授课人） */
   const [deptRoster, setDeptRoster] = useState<{ employee_number: string; name: string }[]>([])
@@ -140,6 +165,14 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
 
   const patchRow = (key: number, patch: Partial<SessionRow>) => {
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)))
+  }
+
+  /** 2026-12-23 培训时间规则：选了开始时间，结束时间按计划课时的时长自动算出（可手动微调）；
+   * 清空开始时间一并清掉结束 */
+  const handleRowTimeStart = (key: number, val: Dayjs | null) => {
+    setRows((prev) => prev.map((r) => (
+      r.key === key ? { ...r, timeStart: val, timeEnd: val ? val.add(planHours, 'hour') : null } : r
+    )))
   }
 
   /** 两个工号/标签数组是否同一集合（顺序无关） */
@@ -214,6 +247,27 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
       )
       return
     }
+    // 2026-12-23 用户：登记错了要能整场删干净——列表里删掉且已写入台账/已完成的场次，
+    // 保存前确认一次（场次、它写入的二级台账与定稿成绩都会连带清除）
+    const removedWritten = deptRecords.filter(
+      (r) => !rows.some((row) => row.recordId === r.id)
+        && (r.ledgers_written_at || r.status === '已完成'),
+    )
+    if (removedWritten.length) {
+      Modal.confirm({
+        title: '删除已写入内容的场次',
+        content: `将从列表里删除 ${removedWritten.length} 个已写入台账或已完成的场次：场次本身、它写入的二级台账与定稿成绩都会一并清除（不可恢复）。确定删除吗？`,
+        okText: '删除',
+        okButtonProps: { danger: true },
+        onOk: () => { void performSave() },
+      })
+      return
+    }
+    await performSave()
+  }
+
+  const performSave = async () => {
+    if (!batch || !department) return
     setSaving(true)
     try {
       const res = await syncFactoryDeptSessions(batch.id, {
@@ -227,21 +281,37 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
           record_id: r.recordId,
           session_name: r.sessionName,
           training_date: r.date ? r.date.format('YYYY-MM-DD') : null,
+          // 2026-12-23 培训时间规则：面授场次钟点（空串=清除；计划方式不含面授时不传）
+          ...(hasFace ? {
+            time_start: r.timeStart ? r.timeStart.format('HH:mm') : '',
+            time_end: r.timeEnd ? r.timeEnd.format('HH:mm') : '',
+          } : {}),
           classification_tags: r.tags.length ? r.tags : null,
           manual_employee_numbers: r.manualNumbers.length ? r.manualNumbers : null,
           status: r.status,
         })),
+        // 双模式部门级自学时间：套用该部门全部场次（空列表=清除；非双模式不传）
+        ...(isDual ? {
+          self_study_dates: selfStudyRange
+            ? [selfStudyRange[0].format('YYYY-MM-DD'), selfStudyRange[1].format('YYYY-MM-DD')]
+            : [],
+        } : {}),
         opened_at: openedAt,
       })
       if (!res.ok) {
         message.error(res.error)
         return
       }
-      const { detail, traineesDropped, traineesMissing } = res.data
+      const { detail, traineesDropped, traineesMissing, deleted } = res.data
       onSaved(detail)
       const parts = [`已保存 ${rows.length} 场`]
       if (traineesDropped > 0) parts.push(`${traineesDropped} 人是已参加一级培训的人或授课人、已剔除`)
       if (traineesMissing > 0) parts.push(`${traineesMissing} 个点选工号不在本部门名单、已剔除`)
+      if (deleted.sessions > 0) {
+        parts.push(deleted.ledgers > 0
+          ? `删除 ${deleted.sessions} 场，连带清除 ${deleted.ledgers} 条已写台账`
+          : `删除 ${deleted.sessions} 场`)
+      }
       message.success(parts.join('，'))
       onClose()
     } catch (err) {
@@ -291,6 +361,22 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
           />
         </div>
 
+        {isDual && (
+          <div>
+            <div className="text-sm mb-1">
+              自学时间（部门级）
+              <span className="text-xs text-gray-400 ml-2">
+                「面授+自学」培训：面授之外另选自学的起止日期，套用该部门全部场次的材料（不安排场次）
+              </span>
+            </div>
+            <DatePicker.RangePicker
+              value={selfStudyRange}
+              onChange={(vals) => setSelfStudyRange(vals as [Dayjs, Dayjs] | null)}
+              className="w-full"
+            />
+          </div>
+        )}
+
         <div>
           <div className="text-sm mb-1">培训场次</div>
           <div className="space-y-2">
@@ -311,6 +397,34 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
                       }
                     />
                   </div>
+                  {hasFace && (
+                    <>
+                      <div>
+                        <div className="text-xs text-gray-400 mb-0.5">面授开始</div>
+                        <TimePicker
+                          value={row.timeStart}
+                          onChange={(t) => handleRowTimeStart(row.key, t)}
+                          format="HH:mm"
+                          minuteStep={5}
+                          placeholder="开始时间"
+                          style={{ width: 104 }}
+                          allowClear
+                        />
+                      </div>
+                      <div>
+                        <div className="text-xs text-gray-400 mb-0.5">面授结束</div>
+                        <TimePicker
+                          value={row.timeEnd}
+                          onChange={(t) => patchRow(row.key, { timeEnd: t })}
+                          format="HH:mm"
+                          minuteStep={5}
+                          placeholder="结束时间"
+                          style={{ width: 104 }}
+                          allowClear
+                        />
+                      </div>
+                    </>
+                  )}
                   <div>
                     <div className="text-xs text-gray-400 mb-0.5">参训人员（不选 = 全量人员）</div>
                     <Select
@@ -365,7 +479,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
                     />
                   </div>
                   {rows.length > 1 && (
-                    <Tooltip title="删除该场次（保存后生效；已完成或已写台账的场次删不动）">
+                    <Tooltip title="删除该场次（保存后生效；该场次已写入的台账与定稿成绩会一并清除）">
                       <Button
                         type="text"
                         aria-label="删除该场次"
@@ -386,6 +500,8 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
                 recordId: null,
                 sessionName: null,
                 date: null,
+                timeStart: null,
+                timeEnd: null,
                 tags: [],
                 manualNumbers: [],
                 originalTags: [],
@@ -397,7 +513,10 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
             >
               添加一场
             </Button>
-            <p className="text-xs text-gray-400">{dateExtra}；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员，自动排除已参加一级的人与授课人），之后名单变化不影响已保存的场次。其他账号创建的标签不能修改（请用建标签的账号操作，或新增场次），标签没动过的场次保存时保留原名单</p>
+            <p className="text-xs text-gray-400">
+              {dateExtra}；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员，自动排除已参加一级的人与授课人），之后名单变化不影响已保存的场次。其他账号创建的标签不能修改（请用建标签的账号操作，或新增场次），标签没动过的场次保存时保留原名单
+              {hasFace && '；面授钟点选了开始时间后按计划课时自动算出结束时间，可手动微调，不选则材料只写日期'}
+            </p>
           </div>
         </div>
       </div>
