@@ -1,7 +1,7 @@
 """仓储模块后台服务声明（接入 main 的模块生命周期契约）。
 
 按 app/platform/module_lifecycle.py 契约把仓储的全部后台服务收敛到模块内部：
-- register：定时任务（主仓 8 项 + 五金 7 项）入调度注册表；飞书事件回调注册
+- register：定时任务（主仓 9 项 + 五金 7 项）入调度注册表；飞书事件回调注册
   （gateway 的 im/card 处理器、approval_ingest 的审批实例四事件处理器——
   均为导入即注册）；通知总闸应用。
 - start：仓储专属飞书 WS 长连接（WAREHOUSE_FEISHU_WS_ENABLED 门控）。
@@ -35,7 +35,7 @@ class WarehouseExtension(ModuleExtension):
             register_hardware_tasks,
         )
 
-        # 主仓定时任务（快照/智能扫描/效期冻结/晨报/推送泵/QC 扫描/分析/直读预热）
+        # 主仓定时任务（快照/智能扫描/效期冻结/晨报/推送泵/QC 扫描/分析/直读预热/易制毒入库提醒）
         for task in (
             wh_scheduled.STOCK_DAILY_SNAPSHOT_TASK,
             wh_scheduled.INTELLIGENCE_SCAN_TASK,
@@ -45,6 +45,7 @@ class WarehouseExtension(ModuleExtension):
             wh_scheduled.QC_SCAN_TASK,
             wh_scheduled.ANALYSIS_REPORT_TASK,
             wh_scheduled.DIRECT_CACHE_WARMUP_TASK,
+            wh_scheduled.PRECURSOR_INBOUND_NOTICE_TASK,
         ):
             host.scheduler.register_task(task)
         # 五金库定时任务（审批轮询/对账/镜像/月度计划/呆滞/温湿度/用量回填/

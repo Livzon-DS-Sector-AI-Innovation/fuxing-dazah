@@ -97,6 +97,21 @@ class TestSignerNames:
         """人员列换成手填的文本列时，整段文本当作一个名字照常显示。"""
         assert names_of("张三") == ("张三",)
 
+    def test_persons_brought_in_by_a_formula_are_read_the_same_way(self) -> None:
+        """平衡表的人员列改成公式、跟着出入库表带人以后，飞书接口给的是 {"users": [...]}（键是驼峰）：
+        名单要和人员字段选的一样读出来。"""
+        value = {"users": [{"id": "ou_1", "name": "张三", "enName": "Zhang San"}, {"id": "ou_2", "name": "李四"}]}
+        assert names_of(value) == ("张三", "李四")
+
+    def test_formula_person_without_chinese_name_falls_back(self) -> None:
+        """公式带出来的人没有 name 时退用 enName，再没有就用 id，签名人不能弄丢。"""
+        assert names_of({"users": [{"id": "ou_1", "enName": "John"}, {"id": "ou_2"}]}) == ("John", "ou_2")
+
+    def test_formula_bringing_nobody_means_unsigned(self) -> None:
+        """公式没带出任何人（出入库里还没人选）：名单为空，表示这一处还没人签。"""
+        assert names_of({"users": []}) == ()
+        assert names_of({}) == ()
+
 
 class TestSignerOpenIds:
     """人员列里的 open_id：提醒签字时机器人按它私聊，必须和姓名一起带出来。"""
@@ -124,6 +139,12 @@ class TestSignerOpenIds:
     def test_person_without_chinese_name_still_has_open_id(self) -> None:
         """人员对象没有 name：姓名退用 en_name，open_id 照带，提醒发得出去。"""
         assert persons_of([{"id": "ou_1", "en_name": "John"}]) == (Person("ou_1", "John"),)
+
+    def test_formula_persons_carry_their_open_ids(self) -> None:
+        """平衡表的人员是公式从出入库表带出来的：每个人的 open_id 照样带出来，机器人才能私聊到人；
+        同一个人出现在两条出库记录上只算一个。"""
+        value = {"users": [{"id": "ou_1", "name": "张三"}, {"id": "ou_1", "name": "张三"}, {"id": "ou_2", "name": "李四"}]}
+        assert persons_of(value) == (Person("ou_1", "张三"), Person("ou_2", "李四"))
 
 
 class TestDatetime:
