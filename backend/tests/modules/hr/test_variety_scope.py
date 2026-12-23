@@ -752,8 +752,8 @@ async def test_person_visible_on_detached_scope(
 async def test_dash_grant_shows_no_variety_people_only_in_roster_page(
     db_session: AsyncSession, client: AsyncClient, test_user: User,
 ) -> None:
-    """「——」限定（2026-12-21 用户口径）：没填品种的人只在名单页可见/可编辑
-    （含体现部门未分类、实际部门命中授权的人）；员工档案等其它场景仍按严格品种口径隐藏。"""
+    """「——」限定（2026-12-21 用户口径）：已归位但没填品种的人只在名单页可见/可编辑；
+    体现部门未分类的人不受品种限定（2026-12-22 口径），名单页与员工档案等严格场景都照常可见。"""
     own, granted = (_rand(n) for n in ("本部门", "限定部"))
     uncategorized = await _add_roster_person(
         db_session, name="未归类丁", department="未分类",
@@ -772,12 +772,14 @@ async def test_dash_grant_shows_no_variety_people_only_in_roster_page(
     await db_session.flush()
 
     with _as_department_scoped_user(test_user):
-        # 严格口径（其他页面同款，不传 include_no_variety）：没填品种的人不可见
+        # 严格口径（其他页面同款，不传 include_no_variety）：未分类的人豁免可见；
+        # 已归位但没填品种的人不可见
         strict = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
         strict_numbers = {r["employee_number"] for r in strict}
-        assert uncategorized not in strict_numbers and none_variety not in strict_numbers
+        assert uncategorized in strict_numbers
+        assert none_variety not in strict_numbers
 
-        # 名单页（管理口径，传 include_no_variety=true）：没填品种的人可见，
+        # 名单页（管理口径，传 include_no_variety=true）：没填品种的人也可见，
         # 未分类页签列实际部门命中的未归类人
         roster = (await client.get(f"{_ROSTER}?page_size=200&include_no_variety=true")).json()["data"]
         numbers = {r["employee_number"] for r in roster}
@@ -791,13 +793,15 @@ async def test_dash_grant_shows_no_variety_people_only_in_roster_page(
         assert uncategorized in tab_numbers
         assert none_variety not in tab_numbers and other not in tab_numbers
 
-        # 员工档案（与 SOP/厂级/花名册同一严格口径）：没填品种的人仍隐藏
+        # 员工档案（与 SOP/厂级/花名册同一严格口径）：未分类的人豁免可见，
+        # 已归位但没填品种的人仍隐藏
         employees = (await client.get(f"{_HR}/employees?page_size=200")).json()["data"]
         emp_numbers = {e["employee_number"] for e in employees}
-        assert uncategorized not in emp_numbers and none_variety not in emp_numbers
+        assert uncategorized in emp_numbers
+        assert none_variety not in emp_numbers
 
         # 导出与列表同一份可见集（第 4 条评审）：带参数时没填品种的人进 Excel，
-        # 行数与列表一致；不带参数时不进
+        # 行数与列表一致；不带参数时未分类的人照进（豁免）、没填品种的不进
         from io import BytesIO
 
         from openpyxl import load_workbook
@@ -814,11 +818,110 @@ async def test_dash_grant_shows_no_variety_people_only_in_roster_page(
         exported_strict = {
             row[0] for row in ws_strict.iter_rows(min_row=2, values_only=True) if row[0]
         }
-        assert uncategorized not in exported_strict and none_variety not in exported_strict
+        assert uncategorized in exported_strict
+        assert none_variety not in exported_strict
 
         # 名单页编辑放行：把没品种的人改成有品种（这正是管理口径的目的）
         res = await client.put(f"{_ROSTER}/{uncategorized}", json={"variety": "达托一期"})
         assert res.status_code == 200, res.text
+
+
+def test_row_visible_uncategorized_department_exempt_from_variety() -> None:
+    """体现部门未归位（未分类）的人不受品种限定（2026-12-22 用户口径「当他有
+    体现部门的时候品种才生效」）：品种不符、没填品种都照常可见；归位成真实
+    部门后照旧按品种判；实际部门是未分类（档案空部门兜底）但体现部门真实的，
+    品种照常生效——豁免只看体现部门。"""
+    restrictions = {"一部": frozenset({"达托一期"})}
+    scoped = frozenset({"一部"})
+    for variety, concurrent in (("万古", None), (None, None), ("——", "——")):
+        # 体现部门未分类、实际部门命中受限部门：豁免，品种对不对都可见
+        assert row_visible(
+            department="未分类", actual_department="一部",
+            variety=variety, concurrent_variety=concurrent,
+            scoped_departments=scoped, restrictions=restrictions,
+        )
+        # 体现部门空（还没归位的另一种形态）同样豁免
+        assert row_visible(
+            department=None, actual_department="一部",
+            variety=variety, concurrent_variety=concurrent,
+            scoped_departments=scoped, restrictions=restrictions,
+        )
+    # 归位成真实部门：品种不符照旧不可见（口径只豁免未归位的人）
+    assert not row_visible(
+        department="一部", actual_department="未分类",
+        variety="万古", concurrent_variety=None,
+        scoped_departments=scoped, restrictions=restrictions,
+    )
+    # 体现部门与实际部门都不在范围里：与豁免无关，照旧不可见
+    assert not row_visible(
+        department="未分类", actual_department="别的部门",
+        variety=None, concurrent_variety=None,
+        scoped_departments=scoped, restrictions=restrictions,
+    )
+
+
+@pytest.mark.asyncio
+async def test_uncategorized_people_exempt_from_variety_limit(
+    db_session: AsyncSession, client: AsyncClient, test_user: User,
+) -> None:
+    """端到端复现「代理培训管理员看未分类页签没人」的口径修复：授权品种限定不含
+    「——」时，体现部门未分类的人（实际部门在授权范围）也照常可见——名单页、未分类
+    页签、员工档案、单人详情都放行，管理员先把人归位；归位成真实部门后同一个人
+    立刻按品种收窄（这就是「有体现部门时品种才生效」）。"""
+    own, granted = (_rand(n) for n in ("本部门", "限定部"))
+    uncat_mismatch = await _add_roster_person(
+        db_session, name="未归类甲", department="未分类",
+        actual_department=granted, variety="达托一期", with_archive=True,
+    )
+    uncat_none = await _add_roster_person(
+        db_session, name="未归类乙", department="未分类",
+        actual_department=granted, variety=None, with_archive=True,
+    )
+    classified_none = await _add_roster_person(
+        db_session, name="已归位没填丙", department=granted, variety=None, with_archive=True,
+    )
+    classified_match = await _add_roster_person(
+        db_session, name="万古丁", department=granted, variety="万古", with_archive=True,
+    )
+    db_session.add(HrUserDepartmentAccess(
+        user_id=test_user.id, department=granted, varieties=["万古"],
+    ))
+    test_user.department = own
+    await db_session.flush()
+
+    with _as_department_scoped_user(test_user):
+        # 名单页（不含「——」的严格限定）：未分类的人豁免可见；已归位没填品种的不可见
+        roster = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
+        numbers = {r["employee_number"] for r in roster}
+        assert {uncat_mismatch, uncat_none, classified_match} <= numbers
+        assert classified_none not in numbers
+
+        # 「未分类」页签：未归位的人都在（这就是之前「没人」的修复点）
+        tab = (await client.get(f"{_ROSTER}?page_size=200&department=未分类")).json()["data"]
+        tab_numbers = {r["employee_number"] for r in tab}
+        assert {uncat_mismatch, uncat_none} <= tab_numbers
+        assert classified_none not in tab_numbers and classified_match not in tab_numbers
+
+        # 员工档案与单人详情同口径：豁免放行、已归位没品种的拦下
+        employees = (await client.get(f"{_HR}/employees?page_size=200")).json()["data"]
+        emp_numbers = {e["employee_number"] for e in employees}
+        assert uncat_mismatch in emp_numbers and uncat_none in emp_numbers
+        assert classified_none not in emp_numbers
+        assert (await client.get(f"{_HR}/employees/by-number/{uncat_mismatch}")).status_code == 200
+        assert (await client.get(f"{_HR}/employees/by-number/{classified_none}")).status_code == 403
+
+        # 归位：把未归类甲的体现部门改成真实部门（豁免放行这次编辑）
+        res = await client.put(
+            f"{_ROSTER}/{uncat_mismatch}", json={"department": granted},
+        )
+        assert res.status_code == 200, res.text
+        # 归位后品种立即生效：达托对不上万古，名单页与未分类页签都不再出现他
+        roster_after = (await client.get(f"{_ROSTER}?page_size=200")).json()["data"]
+        after_numbers = {r["employee_number"] for r in roster_after}
+        assert uncat_mismatch not in after_numbers
+        assert uncat_none in after_numbers and classified_match in after_numbers
+        tab_after = (await client.get(f"{_ROSTER}?page_size=200&department=未分类")).json()["data"]
+        assert uncat_mismatch not in {r["employee_number"] for r in tab_after}
 
 
 @pytest.mark.asyncio
@@ -872,3 +975,34 @@ def test_preserve_invisible_rows_keeps_only_invisible() -> None:
     assert mask_person_rows(existing, frozenset({"1"})) == [
         {"employee_number": "1", "name": "可见"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_session_visible_variety_rule() -> None:
+    """场次级品种屏蔽的判定规则（2026-12-22 口径「连场次也互相看不见」）：
+
+    场次按人员快照归品种——trainees ∪ manual_personnel 的工号集与可见集有交集即可见；
+    没排人的空壳场次对所有人可见；没有品种限定（visible=None）恒可见。
+    业务上：同部门两个品种管理员各自登记的场次互相看不见，谁也覆盖不了谁。
+    """
+    from app.modules.hr.employee_sync.variety_scope import session_visible
+
+    mine = [{"employee_number": "V001", "name": "我方人"}]
+    theirs = [{"employee_number": "O001", "name": "对方人"}]
+    visible = frozenset({"V001"})
+
+    # 没有品种限定：一切照常（HR 全量账号零变化）
+    assert session_visible(trainees=theirs, manual_personnel=None, visible=None) is True
+    # 名单里有一个自己可见的人 → 场次可见
+    assert session_visible(trainees=mine, manual_personnel=None, visible=visible) is True
+    # trainees 全是对方、manual 里也没有自己 → 整场不可见
+    assert session_visible(trainees=theirs, manual_personnel=None, visible=visible) is False
+    # 快照主体是对方的、单独点选里有自己 → 可见（manual_personnel 同样参与归属判定）
+    assert session_visible(trainees=theirs, manual_personnel=mine, visible=visible) is True
+    # 空壳场次（两份快照都没人）：对所有人可见——谁先排上人就归谁的品种
+    assert session_visible(trainees=None, manual_personnel=None, visible=visible) is True
+    assert session_visible(trainees=[], manual_personnel=[], visible=visible) is True
+    # 行不是 dict 的按空跳过（脏数据不炸判定）
+    assert session_visible(trainees=["bad"], manual_personnel=None, visible=visible) is True
+    # 混品种场次（自己的人也在里面）：对每个涉及的品种都可见
+    assert session_visible(trainees=[*mine, *theirs], manual_personnel=None, visible=visible) is True

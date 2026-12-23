@@ -24,6 +24,11 @@ export interface SopSection {
   item_count: number
   /** 板块下的分组数（一个适用对象一组） */
   group_count: number
+  /**
+   * 能否改这块板块（改名 / 删除 / 加移文件）。2026-12-23 起培训管理员看得到全部部门
+   * 的板块，写操作仍限授权部门——行上的操作按钮按它显隐。
+   */
+  can_manage: boolean
 }
 
 /** 板块下的一份文件（板块与 SOP 主数据的关联） */
@@ -228,6 +233,16 @@ export interface SopObsoleteRemoveResult {
   numbers: string[]
   restored_documents: number
   restored_items: number
+}
+
+/**
+ * SOP 目录「部门」下拉的返回（2026-12-23 起双口径）：departments = 页面筛选下拉用的
+ * 可见部门（培训管理员全部可见）；managed = 新建板块 / 岗位可选的部门，恒为授权部门
+ * （全量用户 = 全部部门），写操作按它收口、下拉不给点了必报错的选项。
+ */
+export interface SopDirectoryDepartments {
+  departments: string[]
+  managed: string[]
 }
 
 /** SOP 目录写接口的结果：失败不抛错、带后端给的中文原因 */

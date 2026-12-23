@@ -307,11 +307,13 @@ class EmployeeTag(BaseModel):
     __table_args__ = (
         Index("ix_employee_tags_employee", "employee_number"),
         Index("ix_employee_tags_creator", "created_by"),
-        # 活跃行唯一（与 fix_batch2_manual 迁移一致，防 autogenerate 误删）
+        # 活跃行按创建人唯一（分类按创建人隔离，2026-12-22 迁移 r6f2a9c4d8e1：
+        # 各账号的同名标签互不相干，别的账号打过同名标签不挡当前账号打标）
         Index(
             "uq_employee_tags_active",
             "employee_number",
             "tag_name",
+            "created_by",
             unique=True,
             postgresql_where=text("is_deleted = false"),
         ),

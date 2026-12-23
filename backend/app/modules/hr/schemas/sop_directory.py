@@ -79,6 +79,9 @@ class SopSectionResponse(BaseModel):
     # 下面两项由 service 组装
     item_count: int = 0
     group_count: int = 0
+    # 2026-12-23 起培训管理员看得到全部部门的板块，写操作仍限授权部门——
+    # 行上的「改名 / 删除」、抽屉里的「添加文件 / 移除」按它显隐
+    can_manage: bool = True
 
 
 class SopSectionListResponse(BaseModel):

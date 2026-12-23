@@ -3,11 +3,11 @@
 /**
  * 登记二级转训弹窗（按部门）：培训场次按行列，日期不同即为不同场次。
  *
- * 每行 = 转训日期 + 参训人员来源（选分类标签，或留空 = 全量人员），行尾「+ 添加一场」
- * 虚线按钮加新场（同培训通知添加时段的交互）。保存时整批提交 PUT /dept-sessions：
- * 按标签/全量把人算好快照进各场名单（保存后名单变化不影响已存的场次）、场次名留空的
- * 由服务端自动命名「第一批…」、列表里删掉的行会删除对应场次（已完成/已写台账的删不动）。
- * 二级培训师是部门级字段，保存时套用到该部门全部场次。
+ * 每行 = 转训日期 + 人员来源（分类标签 / 单独点人，可混合取并集；都空 = 全量人员），
+ * 行尾「+ 添加一场」虚线按钮加新场（同培训通知添加时段的交互）。保存时整批提交
+ * PUT /dept-sessions：按标签/点选把人算好快照进各场名单（保存后名单变化不影响已存的场次）、
+ * 场次名留空的由服务端自动命名「第一批…」、列表里删掉的行会删除对应场次（已完成/已写台账的
+ * 删不动）。二级培训师是部门级字段，保存时套用到该部门全部场次。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -43,8 +43,14 @@ interface SessionRow {
   /** 已有场次保留原名；新场留空，由服务端自动命名「第一批…」 */
   sessionName: string | null
   date: Dayjs | null
-  /** 参训人员来源：分类标签；空 = 全量人员 */
+  /** 参训人员来源：分类标签；与单独点选并列取并集，都空 = 全量人员 */
   tags: string[]
+  /** 单独点选的工号（2026-12-22）；与标签取并集，都空 = 全量人员 */
+  manualNumbers: string[]
+  /** 打开时该场已存的标签（跨账号拦截与人数显示用，2026-12-22） */
+  originalTags: string[]
+  /** 打开时该场已存的点选工号 */
+  originalManualNumbers: string[]
   status: string
 }
 
@@ -64,14 +70,21 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     const times = deptRecords.map((r) => r.updated_at).filter((t): t is string => !!t)
     return times.length ? times.reduce((a, b) => (a > b ? a : b)) : null
   }, [deptRecords])
-  const [rows, setRows] = useState<SessionRow[]>(() => deptRecords.map((r) => ({
-    key: ++rowSeq,
-    recordId: r.id,
-    sessionName: r.session_name,
-    date: r.training_date ? dayjs(r.training_date) : null,
-    tags: [...(r.classification_tags || [])],
-    status: r.status,
-  })))
+  const [rows, setRows] = useState<SessionRow[]>(() => deptRecords.map((r) => {
+    const originalTags = [...(r.classification_tags || [])]
+    const originalManualNumbers = (r.manual_personnel || []).map((p) => p.employee_number)
+    return {
+      key: ++rowSeq,
+      recordId: r.id,
+      sessionName: r.session_name,
+      date: r.training_date ? dayjs(r.training_date) : null,
+      tags: [...originalTags],
+      manualNumbers: [...originalManualNumbers],
+      originalTags,
+      originalManualNumbers,
+      status: r.status,
+    }
+  }))
   const [trainerNumbers, setTrainerNumbers] = useState<string[]>(
     () => (deptRecords[0]?.trainers || []).map((t) => t.employee_number),
   )
@@ -129,15 +142,54 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)))
   }
 
+  /** 两个工号/标签数组是否同一集合（顺序无关） */
+  const sameSet = (a: string[], b: string[]): boolean => {
+    const sa = [...a].sort()
+    const sb = [...b].sort()
+    return sa.length === sb.length && sa.every((v, i) => v === sb[i])
+  }
+
+  /** 该行标签没动过且有原标签：人数/名单显示已存快照（2026-12-22）——其他账号建的标签
+   *  在当前账号拉不到人、同名标签拉到的也不是原名单，显示实时拉取会误导 */
+  const showsStoredSnapshot = (row: SessionRow): boolean =>
+    row.originalTags.length > 0 && sameSet(row.tags, row.originalTags)
+
+  const storedPersonnelOf = (row: SessionRow) => {
+    const record = deptRecords.find((r) => r.id === row.recordId)
+    return record?.trainees ?? []
+  }
+
+  const deptCount = deptRoster.length
+  const manualOptions = deptRoster.map((r) => ({
+    label: `${r.name}（${r.employee_number}）`,
+    value: r.employee_number,
+  }))
+
   const peopleCountOf = (row: SessionRow): number | null => {
-    if (!row.tags.length) return deptRoster.length || null
-    const cached = peopleByTags[[...row.tags].sort().join('；')]
-    return cached ? cached.length : null  // 拉到了就显示（0 人也照写），没拉到才是「统计中…」
+    if (showsStoredSnapshot(row)) return storedPersonnelOf(row).length
+    // 标签与点选都没有 = 全量人员（deptRoster 是异步来的，没拉到前是 0 人）
+    if (!row.tags.length && !row.manualNumbers.length) return deptCount || null
+    if (row.tags.length) {
+      const cached = peopleByTags[[...row.tags].sort().join('；')]
+      if (!cached) return null // 拉到了就显示（0 人也照写），没拉到才是「统计中…」
+      const numbers = new Set<string>(row.manualNumbers)
+      cached.forEach((p) => numbers.add(p.employee_number))
+      return numbers.size
+    }
+    return row.manualNumbers.length
   }
 
   const peopleNamesOf = (row: SessionRow): string[] => {
-    if (!row.tags.length) return deptRoster.map((p) => p.name)
-    return (peopleByTags[[...row.tags].sort().join('；')] || []).map((p) => p.name)
+    if (showsStoredSnapshot(row)) return storedPersonnelOf(row).map((p) => p.name)
+    const names = new Set<string>()
+    if (row.tags.length) {
+      (peopleByTags[[...row.tags].sort().join('；')] || []).forEach((p) => names.add(p.name))
+    }
+    for (const number of row.manualNumbers) {
+      const person = deptRoster.find((r) => r.employee_number === number)
+      if (person) names.add(person.name)
+    }
+    return [...names]
   }
 
   const handleSave = async () => {
@@ -146,12 +198,19 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
       message.error('一级培训日期还没填：先在批次上填一级培训日期，才能安排场次日期')
       return
     }
-    // 标签是按创建人隔离的：换了个账号打开别人的场次，标签拉不到人，保存会把该场名单清空——拦下
-    const emptyTagNames = [...new Set(rows.flatMap((r) => (r.tags.length && peopleCountOf(r) === 0 ? r.tags : [])))]
+    // 标签是按创建人隔离的：换了个账号打开别人的场次，标签拉不到人，保存会把标签人清空——拦下
+    // （只拦标签口径：单独点选的人不依赖创建人，点选还在就能正常保存）
+    // 标签没动过的行不重新解析（后端保留原快照，跨账号同名标签不会替换名单），不拦
+    const emptyTagNames = [...new Set(rows.flatMap((r) => {
+      if (!r.tags.length) return []
+      if (sameSet(r.tags, r.originalTags)) return []
+      const cached = peopleByTags[[...r.tags].sort().join('；')]
+      return cached && cached.length === 0 ? r.tags : []
+    }))]
     if (emptyTagNames.length) {
       message.error(
         `标签「${emptyTagNames.join('」、「')}」在当前账号下拉不到人（分类按创建人隔离），`
-        + '保存会清空该场名单。请用建标签的账号操作，或改选自己能拉到人的标签/全量人员',
+        + '保存会清空这些标签的人。请用建标签的账号操作，或改选自己能拉到人的标签/单独点人/全量人员',
       )
       return
     }
@@ -169,6 +228,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
           session_name: r.sessionName,
           training_date: r.date ? r.date.format('YYYY-MM-DD') : null,
           classification_tags: r.tags.length ? r.tags : null,
+          manual_employee_numbers: r.manualNumbers.length ? r.manualNumbers : null,
           status: r.status,
         })),
         opened_at: openedAt,
@@ -177,14 +237,12 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
         message.error(res.error)
         return
       }
-      const { detail, traineesDropped } = res.data
+      const { detail, traineesDropped, traineesMissing } = res.data
       onSaved(detail)
-      const total = rows.reduce((n, r) => n + (peopleCountOf(r) ?? 0), 0)
-      message.success(
-        traineesDropped > 0
-          ? `已保存 ${rows.length} 场（${total} 人次按标签/全量带入，${traineesDropped} 人是已参加一级培训的人或授课人，已剔除）`
-          : `已保存 ${rows.length} 场`,
-      )
+      const parts = [`已保存 ${rows.length} 场`]
+      if (traineesDropped > 0) parts.push(`${traineesDropped} 人是已参加一级培训的人或授课人、已剔除`)
+      if (traineesMissing > 0) parts.push(`${traineesMissing} 个点选工号不在本部门名单、已剔除`)
+      message.success(parts.join('，'))
       onClose()
     } catch (err) {
       message.error(err instanceof Error ? err.message : '保存培训场次失败')
@@ -260,14 +318,29 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
                       showSearch
                       allowClear
                       optionFilterProp="label"
-                      placeholder="按分类标签选人；留空 = 该部门全量人员"
-                      style={{ minWidth: 260 }}
+                      placeholder="按分类标签选人"
+                      style={{ minWidth: 240 }}
                       value={row.tags}
                       onChange={(tags: string[]) => patchRow(row.key, { tags })}
                       options={tagOptions.map((c) => ({
                         label: `${c.tag_name}（${c.count}人）`,
                         value: c.tag_name,
                       }))}
+                    />
+                  </div>
+                  <div>
+                    <div className="text-xs text-gray-400 mb-0.5">单独点人（与标签取并集）</div>
+                    <Select
+                      mode="multiple"
+                      showSearch
+                      allowClear
+                      optionFilterProp="label"
+                      placeholder="从本部门名单点选"
+                      style={{ minWidth: 220 }}
+                      maxTagCount="responsive"
+                      value={row.manualNumbers}
+                      onChange={(numbers: string[]) => patchRow(row.key, { manualNumbers: numbers })}
+                      options={manualOptions}
                     />
                   </div>
                   <div style={{ paddingTop: 22 }}>
@@ -314,6 +387,9 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
                 sessionName: null,
                 date: null,
                 tags: [],
+                manualNumbers: [],
+                originalTags: [],
+                originalManualNumbers: [],
                 status: '待转训',
               }])}
               icon={<PlusOutlined />}
@@ -321,7 +397,7 @@ export default function FactoryDeptSessionsModal({ open, batch, department, onCl
             >
               添加一场
             </Button>
-            <p className="text-xs text-gray-400">{dateExtra}；保存时按各场选的标签/全量把人算好存进名单，之后名单变化不影响已保存的场次</p>
+            <p className="text-xs text-gray-400">{dateExtra}；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员，自动排除已参加一级的人与授课人），之后名单变化不影响已保存的场次。其他账号创建的标签不能修改（请用建标签的账号操作，或新增场次），标签没动过的场次保存时保留原名单</p>
           </div>
         </div>
       </div>

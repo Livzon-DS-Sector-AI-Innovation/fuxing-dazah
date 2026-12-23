@@ -103,6 +103,9 @@ export default function SectionDetailDrawer({
   const shown = detail && detail.section.id === target?.id ? detail : null
   const section = shown?.section ?? null
   const itemTotal = shown ? shown.groups.reduce((sum, group) => sum + group.items.length, 0) : null
+  // 2026-12-23 起培训管理员看得到全部部门的板块，写操作仍限授权部门：
+  // 抽屉里的「改名 / 添加文件 / 移除」按详情下发的 can_manage 收口（undefined 兼容旧响应）
+  const writable = canManage && (section?.can_manage ?? true)
 
   const openAdd = () => {
     setAddKey((k) => k + 1)
@@ -147,7 +150,7 @@ export default function SectionDetailDrawer({
       ),
     },
   ]
-  const columns = canManage ? [...fileColumns, ...actionColumn] : fileColumns
+  const columns = writable ? [...fileColumns, ...actionColumn] : fileColumns
 
   let body: ReactNode
   if (!shown) {
@@ -164,7 +167,7 @@ export default function SectionDetailDrawer({
         image={Empty.PRESENTED_IMAGE_SIMPLE}
         description="这个板块下还没有文件。"
       >
-        {canManage && (
+        {writable && (
           <Button type="primary" icon={<PlusOutlined />} onClick={openAdd}>
             添加文件
           </Button>
@@ -219,7 +222,7 @@ export default function SectionDetailDrawer({
         size="min(1080px, 96vw)"
         destroyOnHidden
         title={title}
-        extra={canManage && section ? (
+        extra={writable && section ? (
           <div className={styles.cellLine}>
             <Button icon={<EditOutlined />} onClick={() => section && onRename(section)}>
               改名

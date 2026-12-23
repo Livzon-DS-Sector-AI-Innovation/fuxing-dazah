@@ -33,7 +33,21 @@ class EmployeeTagService:
             raise HTTPException(400, "员工工号和标签名不能为空")
         await _ensure_ledger_employee_in_scope(self.repo.session, hr_scope, emp_no)
         if action == "remove":
-            await self.repo.remove_employee_tag(emp_no=emp_no, tag_name=tag_name)
+            removed = await self.repo.remove_employee_tag(
+                emp_no=emp_no, tag_name=tag_name, creator=creator,
+            )
+            if removed == 0:
+                # 本人没打过这个标签、但别的创建人打过（2026-12-22 用户口径）：
+                # 不同创建人的标签互相不可删除，报出来而不是静默成功
+                foreign = await self.repo.count_foreign_active_rows(
+                    emp_no=emp_no, tag_name=tag_name, creator=creator,
+                )
+                if foreign:
+                    raise HTTPException(
+                        400,
+                        "该标签由其他账号创建（分类按创建人隔离），当前账号不能移除："
+                        "请用创建该标签的账号操作",
+                    )
         else:
             await self.repo.add_employee_tag(emp_no=emp_no, tag_name=tag_name, creator=creator)
         await self.repo.commit()

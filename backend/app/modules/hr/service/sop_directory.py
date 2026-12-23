@@ -10,7 +10,9 @@
   走过时文件库。
 
 过时文件库、导入分别在 sop_directory_obsolete.py / sop_directory_import.py。
-数据范围：范围受限的用户只能看到、操作授权部门下的板块、岗位和文件。
+数据范围（2026-12-23 用户口径）：看全部、改授权部门——持有培训管理 / 岗位目录管理权限的
+受限用户读目录不再按授权部门卡（板块、文件、部门筛选、岗位勾板块全可见），写操作（板块
+增删改名、加移文件、岗位维护、过时登记）仍按授权部门卡；只有读权限的受限用户维持授权部门口径。
 """
 
 from collections.abc import Sequence
@@ -23,7 +25,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.deps import HrAccessContext, has_any_permission
 from app.modules.hr.models import (
     HrPosition,
     SopDocument,
@@ -67,6 +69,26 @@ def visible_departments(hr_scope: HrAccessContext) -> frozenset[str] | None:
     return frozenset(hr_scope.scoped_departments or ())
 
 
+async def catalog_visible_departments(
+    session: AsyncSession, hr_scope: HrAccessContext
+) -> frozenset[str] | None:
+    """SOP 目录「看」的范围（2026-12-23 用户口径）；None 表示不受限。
+
+    板块是全公司共享的 GMP 文件目录收纳单位，岗位要跨部门勾板块——受限的培训管理员
+    看不到就勾不到。持有培训管理 / 岗位目录管理权限的受限用户读目录（板块列表、板块详情、
+    文件清单、部门筛选、岗位勾板块、过时库列表）不再按授权部门卡；只有读权限的受限用户
+    （部门负责人）维持授权部门口径。写操作不走这里：板块增删改名、加移文件、过时登记
+    仍由 ensure_dept_writable / _ensure_in_scope 按授权部门卡。
+    """
+    if hr_scope.is_unrestricted:
+        return None
+    if await has_any_permission(
+        session, hr_scope.user, "hr:training:manage", "hr:training:position:manage"
+    ):
+        return None
+    return visible_departments(hr_scope)
+
+
 def keyword_filter(keyword: str | None, *columns: Any) -> list[Any]:
     """关键词按字面量匹配（转义 % 和 _），任一列命中即可。"""
     if not (keyword and keyword.strip()):
@@ -82,8 +104,9 @@ async def document_scope_conditions(
 
     同一份文件常出现在几个部门的目录里（QC 的检验规程也列在生产部门的目录中），主数据归第一个
     上传它的部门。只按主数据的部门卡的话，培训管理员把这类文件从板块里移除后就再也加不回来。
+    口径随 catalog_visible_departments：培训管理员看全部部门的文件，只有读权限的受限用户照旧。
     """
-    scoped = visible_departments(hr_scope)
+    scoped = await catalog_visible_departments(session, hr_scope)
     if scoped is None:
         return []
     linked = (
@@ -99,9 +122,14 @@ async def document_scope_conditions(
 
 async def list_sop_directory_departments(
     session: AsyncSession, hr_scope: HrAccessContext
-) -> list[str]:
-    """目录里出现过的部门（板块 ∪ 文件），按培训系统的部门顺序排。"""
-    scoped = visible_departments(hr_scope)
+) -> dict[str, list[str]]:
+    """目录里出现过的部门（板块 ∪ 文件），按培训系统的部门顺序排。
+
+    两个口径（2026-12-23）：departments = 页面筛选下拉用的可见部门（培训管理员全部可见）；
+    managed = 新建板块 / 岗位可选的部门，恒为授权部门（全量用户 = 全部部门）——写操作
+    仍按授权部门卡，下拉不能给出一个点了必 403 的选项。
+    """
+    scoped = await catalog_visible_departments(session, hr_scope)
     names: set[str] = set()
     for model, column in (
         (SopSection, SopSection.department),
@@ -115,14 +143,19 @@ async def list_sop_directory_departments(
         if scoped is not None:
             stmt = stmt.where(column.in_(scoped))
         names.update(row[0] for row in (await session.execute(stmt)).all())
-    return sort_training_departments(names)
+    departments = sort_training_departments(names)
+    if hr_scope.is_unrestricted:
+        managed = departments
+    else:
+        managed = sort_training_departments(hr_scope.scoped_departments or ())
+    return {"departments": departments, "managed": managed}
 
 
 # ── 文件板块 ──
 
 
 def _section_dict(
-    row: SopSection, item_count: int = 0, group_count: int = 0
+    row: SopSection, item_count: int = 0, group_count: int = 0, can_manage: bool = True
 ) -> dict[str, Any]:
     return {
         "id": str(row.id),
@@ -130,6 +163,9 @@ def _section_dict(
         "name": row.name,
         "item_count": item_count,
         "group_count": group_count,
+        # 2026-12-23 起培训管理员看得到全部部门的板块，写操作仍限授权部门——
+        # 行上的「改名 / 删除」、抽屉里的「添加文件 / 移除」按它显隐
+        "can_manage": can_manage,
     }
 
 
@@ -183,9 +219,14 @@ async def list_sop_sections(
     department: str | None = None,
     keyword: str | None = None,
 ) -> list[dict[str, Any]]:
-    """板块列表（带文件数、分组数）。全部部门视图下先按培训系统的部门顺序、部门内再按板块先后。"""
+    """板块列表（带文件数、分组数）。全部部门视图下先按培训系统的部门顺序、部门内再按板块先后。
+
+    2026-12-23 用户口径：持有培训管理 / 岗位目录管理权限的受限用户看得到全部部门的板块
+    （岗位要跨部门勾板块，看不到就勾不到）；只有读权限的受限用户仍按授权部门收。
+    写操作仍按数据范围（ensure_dept_writable），行上的 can_manage 按授权部门下发。
+    """
     stmt = select(SopSection).where(SopSection.is_deleted.is_(False))
-    scoped = visible_departments(hr_scope)
+    scoped = await catalog_visible_departments(session, hr_scope)
     if scoped is not None:
         stmt = stmt.where(SopSection.department.in_(scoped))
     if department:
@@ -205,7 +246,19 @@ async def list_sop_sections(
         # 稳定排序：部门内保持上面查出来的板块先后
         rows = sort_by_training_department(rows, key=lambda row: row.department)
     counts = await _group_counts(session, [row.id for row in rows])
-    return [_section_dict(row, *counts.get(row.id, (0, 0))) for row in rows]
+    writable = (
+        frozenset()
+        if hr_scope.is_unrestricted
+        else frozenset(hr_scope.scoped_departments or ())
+    )
+    return [
+        _section_dict(
+            row,
+            *counts.get(row.id, (0, 0)),
+            can_manage=hr_scope.is_unrestricted or row.department in writable,
+        )
+        for row in rows
+    ]
 
 
 async def _get_section(session: AsyncSession, section_id: UUID) -> SopSection:
@@ -413,12 +466,21 @@ async def get_sop_section_detail(
     hr_scope: HrAccessContext,
     section_id: UUID,
 ) -> dict[str, Any]:
-    """板块详情：板块本身 + 分好组的文件。"""
+    """板块详情：板块本身 + 分好组的文件。培训管理员可看全部部门的板块（写操作按 can_manage 收口）。"""
     section = await _get_section(session, section_id)
-    hr_scope.ensure_can_access_department(section.department)
+    scoped = await catalog_visible_departments(session, hr_scope)
+    if scoped is not None and section.department not in scoped:
+        raise HTTPException(
+            403, f"数据范围限制：仅可查看授权部门的板块（{section.department}）"
+        )
     rows = await _load_items(session, section.id)
+    can_manage = hr_scope.is_unrestricted or (
+        section.department in (hr_scope.scoped_departments or ())
+    )
     return {
-        "section": _section_dict(section, len(rows), len(_build_groups(rows))),
+        "section": _section_dict(
+            section, len(rows), len(_build_groups(rows)), can_manage=can_manage
+        ),
         "groups": _build_groups(rows),
     }
 
@@ -458,8 +520,9 @@ async def add_sop_section_items(
             400,
             f"有 {len(missing)} 份文件不在 SOP 目录里（已剔除或不存在），请刷新后重试",
         )
-    # 受限用户只能引用自己看得到的文件（页面上的可选项也是这个口径）
-    if visible_departments(hr_scope) is not None:
+    # 受限用户只能引用自己看得到的文件（页面上的可选项也是这个口径）；培训管理员
+    # 看得到全部文件，这里不再拦（2026-12-23 口径）
+    if await catalog_visible_departments(session, hr_scope) is not None:
         visible_query = await session.execute(
             select(SopDocument.id).where(
                 SopDocument.id.in_(wanted),
@@ -1033,8 +1096,9 @@ async def set_sop_position_sections(
 
     口径（2026-12-18 用户改）：岗位可以挂任意部门的板块，不再局限于本部门——跨部门挂
     会把别的部门上传时重新整理的文件也带进本岗位的清单，这是预期行为。数据范围照旧：
-    受限管理员只能改自己授权部门的岗位（ensure_dept_writable），勾的板块也必须是
-    其数据范围内可见的（visible_departments，与板块列表同一口径）。
+    受限管理员只能改自己授权部门的岗位（ensure_dept_writable）；勾的板块跟随目录的
+    可见口径（catalog_visible_departments，2026-12-23 起培训管理员全部可见）——
+    之前被授权部门卡住，跨部门勾板块实际勾不到，这次口径才真正落地。
     """
     position = await _get_position(session, position_id)
     hr_scope.ensure_dept_writable([position.department])
@@ -1056,7 +1120,7 @@ async def set_sop_position_sections(
         missing = [str(sid) for sid in wanted if sid not in sections_by_id]
         if missing:
             raise HTTPException(400, "有板块已被删除或不存在，请刷新后重试")
-        scoped = visible_departments(hr_scope)
+        scoped = await catalog_visible_departments(session, hr_scope)
         if scoped is not None:
             out_of_scope = sorted(
                 {

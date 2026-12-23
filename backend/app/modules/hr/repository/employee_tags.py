@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import Row, func, select, text
+from sqlalchemy import CursorResult, Row, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,24 +36,35 @@ class EmployeeTagRepository:
         return result.fetchall()
 
     async def add_employee_tag(self, *, emp_no: str, tag_name: str, creator: str) -> None:
-        # ON CONFLICT DO NOTHING：与活跃行部分唯一索引配合，并发打标不再 500
-        # （部分索引推断必须显式给出 index_where）
+        # ON CONFLICT DO NOTHING：与活跃行部分唯一索引（employee_number, tag_name, created_by）
+        # 配合，并发/重复打标不再 500；别的创建人的同名标签不冲突（按创建人隔离，2026-12-22）
         await self.session.execute(
             pg_insert(EmployeeTag)
             .values(employee_number=emp_no, tag_name=tag_name, created_by=creator)
             .on_conflict_do_nothing(
-                index_elements=["employee_number", "tag_name"],
+                index_elements=["employee_number", "tag_name", "created_by"],
                 index_where=text("is_deleted = false"),
             ),
         )
 
-    async def remove_employee_tag(self, *, emp_no: str, tag_name: str) -> None:
-        # 删除该工号+标签的全部行（不限创建人）：二级表生成材料自动打上的标签
-        # 在员工档案中必须能被移除，否则删了又出现
-        await self.session.execute(
-            text("UPDATE hr.employee_tags SET is_deleted = true WHERE employee_number = :en AND tag_name = :tn AND is_deleted = false"),
-            {"en": emp_no, "tn": tag_name},
+    async def remove_employee_tag(self, *, emp_no: str, tag_name: str, creator: str) -> int:
+        """软删本人创建的该工号+标签活跃行（2026-12-22：按创建人隔离，
+        不同创建人的标签互相不可删除）。返回实际删除的行数（调用方据此判 400）。"""
+        result = await self.session.execute(
+            text("UPDATE hr.employee_tags SET is_deleted = true WHERE employee_number = :en "
+                 "AND tag_name = :tn AND created_by = :cb AND is_deleted = false"),
+            {"en": emp_no, "tn": tag_name, "cb": creator},
         )
+        return result.rowcount if isinstance(result, CursorResult) else 0
+
+    async def count_foreign_active_rows(self, *, emp_no: str, tag_name: str, creator: str) -> int:
+        """其他创建人在这人身上的同名标签活跃行数（判断「标签属于别人」的 400）。"""
+        result = await self.session.execute(
+            text("SELECT count(*) FROM hr.employee_tags WHERE employee_number = :en "
+                 "AND tag_name = :tn AND created_by != :cb AND is_deleted = false"),
+            {"en": emp_no, "tn": tag_name, "cb": creator},
+        )
+        return int(result.scalar() or 0)
 
     async def list_by_employee(self, employee_number: str) -> Sequence[Row[Any]]:
         """查询该员工的全部活跃标签（含创建人）。"""

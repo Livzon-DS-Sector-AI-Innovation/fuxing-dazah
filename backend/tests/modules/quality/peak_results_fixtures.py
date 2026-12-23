@@ -59,6 +59,16 @@ FLUSH_PAGE1 = (
     ("2", "万古霉素B", "17.236", "77692478", "98.27", "0.9", "11.8"),
 )
 FLUSH_PAGE2 = (("Sum", "", "", "78997218", "100.00", "", ""),)
+# HAF25 系报告的表头（照真实报告的毛病画）：「%」和「面积」之间有格间距，文本层里是分开的两个词；
+# 「分离度」左移到贴住「面积」，两段文字连成一个词、整词的大头落进「分离度」列（见 build_haf_glued_header_report_pdf）。
+HAF_HEADERS = ("", "名称", "保留时间\n(分钟)", "面积\n(微伏*秒)", "% 面积", "分离度")
+HAF_COL_WIDTHS = (34, 96, 86, 100, 40, 32)
+HAF_PAGE = (
+    ("1", "Impurity E", "5.700", "4567", "0.07", ""),
+    ("2", "", "7.856", "12073", "1.55", "2.5"),
+    ("3", "万古霉素B", "17.034", "6599988", "98.27", "11.8"),
+    ("Sum", "", "", "6616628", "99.89", ""),
+)
 
 
 def draw_sample_info(page: pymupdf.Page, name: str, acquired: str, y: float) -> None:
@@ -191,5 +201,28 @@ def build_pdf_without_pct_column() -> bytes:
         y=130,
         header=("", "名称", "保留时间\n(分钟)", "面积\n(微伏*秒)"),
         col_widths=(34, 96, 86, 100),
+    )
+    return _pdf_bytes(doc)
+
+
+def build_haf_glued_header_report_pdf() -> bytes:
+    """一页、一个样品的报告，表头照 HAF25 系报告的毛病画：「% 面积」居中、文本层里「%」和「面积」是分开的
+    两个词（中间是真实的空格字符），「分离度」左移到贴住「面积」（隔 2pt，pdfplumber 把它们连成一个词），
+    整词的大头落进「分离度」列。修复前 % 面积列的表头只剩「%」，每个样品都报「没有 % 面积列」。
+    """
+    doc = _new_document()
+    page = doc.new_page()
+    draw_sample_info(page, "SYN-006 HAF表头", "2026/11/19 12:00:00 CST", 60)
+    xs = [X0]
+    for w in HAF_COL_WIDTHS:
+        xs.append(xs[-1] + w)
+
+    def centred(col: int, text: str) -> float:
+        return xs[col] + (HAF_COL_WIDTHS[col] - text_width(text)) / 2
+
+    shift = centred(4, "% 面积") + text_width("% 面积") + 2.0 - centred(5, "分离度")
+    draw_peak_table(
+        page, HAF_PAGE, y=130, header=HAF_HEADERS, col_widths=HAF_COL_WIDTHS,
+        centre_header=True, shifts={(0, 5): shift},
     )
     return _pdf_bytes(doc)

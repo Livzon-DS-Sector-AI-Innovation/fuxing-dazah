@@ -62,11 +62,12 @@ _GRANTS = f"{_HR}/user-department-access"
     (f"{_HR}/training-ledgers/person", "training_ledger"),
     (f"{_HR}/training-ledgers", "training_ledger"),
     (f"{_HR}/ledger-import/training/precheck", "training_ledger"),
-    # SOP 培训与目录
+    # SOP 培训与目录（2026-12-22：岗位目录与文件板块拆成两项可管理内容）
     (f"{_HR}/sop-training-entries", "sop_training"),
     (f"{_HR}/sop-training-records/dept-trainers", "sop_training"),
+    (f"{_HR}/sop-catalog/directory", "sop_position"),
     (f"{_HR}/sop-catalog", "sop_catalog"),
-    (f"{_HR}/position-trainings", "sop_catalog"),
+    (f"{_HR}/position-trainings", "sop_position"),
     # 培训文档：挂在员工路径下，排在泛化的 /employees 之前
     (f"{_HR}/employees/x/training-record", "training_document"),
     (f"{_HR}/employees/x/prejob-training-plan", "training_document"),
@@ -119,6 +120,12 @@ def test_catalog_and_path_table_agree() -> None:
     (["annual_plan"], "training_ledger", False),
     # 名单是基础项，恒生效
     (["training_ledger"], ROSTER_SCOPE, True),
+    # 岗位目录 2026-12-22 从「SOP 目录」拆出：只勾岗位目录覆盖岗位、不覆盖板块；
+    # 存量勾了 sop_catalog 的全量授权继续覆盖岗位目录
+    (["sop_position"], "sop_position", True),
+    (["sop_position"], "sop_catalog", False),
+    (["sop_catalog"], "sop_position", True),
+    (["sop_catalog"], "sop_catalog", True),
 ])
 def test_grant_covers_scopes(
     scopes: list[str] | None, scope_key: str | None, expected: bool,

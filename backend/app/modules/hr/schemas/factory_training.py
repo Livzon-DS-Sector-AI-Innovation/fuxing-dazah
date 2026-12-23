@@ -128,7 +128,8 @@ class FactoryRecordUpdateBody(BaseModel):
 class DeptSessionRow(BaseModel):
     """登记弹窗「培训场次」的一行：一个场次（带 record_id=改已有场，不带=新建）。
 
-    参训人员二选一：classification_tags 非空 = 按标签快照该场名单；为空/缺省 = 全量
+    参训人员来源（2026-12-22 起标签与单独点人可混合，取并集）：classification_tags 非空 =
+    按标签快照该场名单；manual_employee_numbers 非空 = 从该部门名单点选的人；两者都空 = 全量
     （该部门培训名单在册在职在岗人员，剔一级∪授课人）。
     """
 
@@ -139,6 +140,9 @@ class DeptSessionRow(BaseModel):
     training_date: date_type | None = Field(None, description="该场转训日期；不得早于一级培训日期")
     classification_tags: list[str] | None = Field(
         None, description="按分类拉人的标签名列表；非空=按标签快照名单，空=全量人员"
+    )
+    manual_employee_numbers: list[str] | None = Field(
+        None, description="单独点选的工号列表（与 classification_tags 取并集；两者都空=全量人员）"
     )
     status: str | None = Field(None, max_length=16, description="待转训/已完成；空=保持原值（新建=待转训）")
 

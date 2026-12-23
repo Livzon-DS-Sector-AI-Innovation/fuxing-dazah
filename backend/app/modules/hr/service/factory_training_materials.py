@@ -3,6 +3,7 @@
 口径（12-04 用户拍板；12-10 用户改口径）：
 - 先登记再生成——转训日期和参训名单都填了的部门才出材料，材料上的日期与名单以登记为准；
 - 培训对象写「X部门全体员工」（跟一级材料的写法一致，见 level2_trainee_target）；
+  按标签/单独点人选过人就写「X部门 标签、指定人员」（2026-12-22，与 SOP 二级同口径）；
 - 主办/落款=转训部门，培训方式跟一级材料一样取年度计划明细（自学就写自学，不再写「转训」，
   见 resolve_training_method，台账同口径），授课人=转训人；没有起止时间，课时空；
 - 考核方式沿用年度计划明细的考核方式（只取主方式）；病假/产假/事假人数按该部门培训名单的
@@ -200,10 +201,20 @@ async def resolve_training_method(
     return clean_trainer_text(plan_item.training_method if plan_item else None)
 
 
-def level2_trainee_target(department: str) -> str:
-    """二级材料的培训对象：转训部门全体员工（12-10 用户：跟一级材料「…全体员工」同一写法，
-    不再写「部门」转训参训人员（N人））。通知/签到表/评估表/考核材料同一句。"""
-    return f"{department}全体员工"
+def level2_trainee_target(record: FactoryTrainingDeptRecord) -> str:
+    """二级材料的培训对象：默认「X部门全体员工」（12-10 用户：跟一级材料「…全体员工」同一写法，
+    不再写「部门」转训参训人员（N人））；按标签/单独点人选过人就写「X部门 标签、指定人员」
+    （2026-12-22：与 SOP 二级同口径，点选与标签可混合）。通知/签到表/评估表/考核材料同一句。"""
+    groups = list(dict.fromkeys(
+        str(t or "").strip()
+        for t in record.classification_tags or []
+        if str(t or "").strip()
+    ))
+    if isinstance(record.manual_personnel, list) and record.manual_personnel:
+        groups.append("指定人员")
+    if not groups:
+        return f"{record.department}全体员工"
+    return f"{record.department} {'、'.join(groups)}"
 
 
 def batch_questions(batch: FactoryTrainingBatch) -> list[dict[str, Any]]:
@@ -237,7 +248,7 @@ async def build_level2_documents(
     evaluation_stats：评估表统计 {actual_count, exam_count, excellent_count, qualified_count}；
     缺省（None）按默认口径预填（全员实到），传 {} 表示统计区留空。
     hr_scope：请假人数统计带上这条授权（这个部门）里指定的人员，口径同名单取人。
-    培训对象写「部门全体员工」，与同套材料同一句（level2_trainee_target）。
+    培训对象写「部门全体员工」或按标签/点选的群体词，与同套材料同一句（level2_trainee_target）。
     考核材料按这场培训的考核方式出（12-10 用户：二级跟一级一样，问答要可选题目，
     题目只能从一级培训生成的题库里选——批次那套 + 题库里按培训主题关联的题）：
     问答 → 问答实操记录表（题目这个部门自己选过用自己那套，没选过用批次那套）；
@@ -285,7 +296,7 @@ async def build_level2_documents(
         session, record.department, hr_scope=hr_scope,
         scoped_numbers=(
             [str(t.get("employee_number") or "").strip() for t in record.trainees or []]
-            if record.classification_tags else None
+            if record.classification_tags or record.manual_personnel else None
         ),
     )
     stats_fields = evaluation_stats_kwargs(stats, len(names), on_personal_leave=leave.personal)
@@ -307,7 +318,7 @@ async def build_level2_documents(
                 training_method=training_method,
                 assessment_method=assessment_method,
                 trainee_names=names,
-                trainee_target=level2_trainee_target(record.department),
+                trainee_target=level2_trainee_target(record),
                 issuer_department=record.department,
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
@@ -332,7 +343,7 @@ async def build_level2_documents(
                 assessment_method=assessment_method,
                 employee_names=names,
                 employee_departments=departments,
-                trainee_target=level2_trainee_target(record.department),
+                trainee_target=level2_trainee_target(record),
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
                 training_purpose=batch.training_purpose,
@@ -357,7 +368,7 @@ async def build_level2_documents(
                 maternity_leave=leave.maternity,
                 **stats_fields,
                 department=record.department,
-                trainee_target=level2_trainee_target(record.department),
+                trainee_target=level2_trainee_target(record),
                 training_purpose=batch.training_purpose,
             ),
             template_bytes=tb,
@@ -405,7 +416,7 @@ async def build_level2_documents(
         trainee_names=names,
         trainer=trainer,
         # 培训对象写「部门全体员工」，与同套的通知/签到表/评估表同一句
-        trainee_target=level2_trainee_target(record.department),
+        trainee_target=level2_trainee_target(record),
         score_rows=score_rows,
         training_purpose=batch.training_purpose,
     )

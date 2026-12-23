@@ -9,6 +9,7 @@ import { fetchHrBlob } from './_http'
 import { sortTrainingDepartments } from '@/lib/hr'
 import type { SopClassificationOption, SopPersonnelOption } from '@/types/hr'
 import type {
+  SopDirectoryDepartments,
   SopDocument,
   SopDocumentListParams,
   SopImportResult,
@@ -39,12 +40,16 @@ function qs(params: Record<string, string | number | boolean | undefined>): stri
 
 // ─── 部门选项 ───
 
-/** 部门下拉：组织架构里的部门 ∪ 目录里出现过的部门，去重后按培训系统的部门顺序排。
- *  纯培训角色没有组织架构查看权限，那一路会 403——不能整段失败，拿得到就并上。 */
-export async function fetchSopDirectoryDepartmentOptions(): Promise<{ data: string[] }> {
+/** 部门下拉（2026-12-23 起双口径）：data = 页面筛选用的可见部门（培训管理员全部可见），
+ *  managed = 新建板块 / 岗位、上传目录文件可选的授权部门——写操作按它收口，下拉不给点了必报错的选项。
+ *  纯培训角色没有组织架构查看权限，组织架构那一路会 403——不能整段失败，拿得到就并上。 */
+export async function fetchSopDirectoryDepartmentOptions(): Promise<{
+  data: string[]
+  managed: string[]
+}> {
   const [orgRes, dirRes] = await Promise.allSettled([
     apiGet<{ name?: string }[]>('/api/v1/hr/departments?page=1&page_size=200'),
-    apiGet<string[]>('/api/v1/hr/sop-catalog/directory/departments'),
+    apiGet<SopDirectoryDepartments>('/api/v1/hr/sop-catalog/directory/departments'),
   ])
   if (dirRes.status === 'rejected' && orgRes.status === 'rejected') throw dirRes.reason
   const names = new Set<string>()
@@ -52,9 +57,12 @@ export async function fetchSopDirectoryDepartmentOptions(): Promise<{ data: stri
     for (const item of orgRes.value ?? []) if (item?.name) names.add(item.name)
   }
   if (dirRes.status === 'fulfilled') {
-    for (const name of dirRes.value ?? []) if (name) names.add(name)
+    for (const name of dirRes.value?.departments ?? []) if (name) names.add(name)
   }
-  return { data: sortTrainingDepartments(names) }
+  return {
+    data: sortTrainingDepartments(names),
+    managed: dirRes.status === 'fulfilled' ? (dirRes.value?.managed ?? []) : [],
+  }
 }
 
 // ─── 文件板块 ───
