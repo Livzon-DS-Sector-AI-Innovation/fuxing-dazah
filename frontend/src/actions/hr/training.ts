@@ -910,12 +910,15 @@ export async function fetchDeptPersonnelNameOptions(displayDepartment: string): 
 
 // ─── Employee Tags ───
 
-export async function saveEmployeeTag(data: { employee_number: string; tag_name: string; action: 'add' | 'remove' }): Promise<{ code: number; message: string }> {
-  return fetchHrApi('/hr/employee-tags', {
-    method: 'POST',
-    body: JSON.stringify(data),
-    errorMessage: '操作失败',
-  })
+/** 打标 / 移除标签。结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成
+ *  英文 digest，非创建人移除标签的 400（「该标签由其他账号创建…」）要原样带到页面 */
+export async function saveEmployeeTag(data: { employee_number: string; tag_name: string; action: 'add' | 'remove' }): Promise<WriteResult<null>> {
+  return writeOp('操作失败', () =>
+    fetchHrApi<{ code: number; message: string; data: null }>('/hr/employee-tags', {
+      method: 'POST',
+      body: JSON.stringify(data),
+      errorMessage: '操作失败',
+    }))
 }
 
 // ─── 员工分类清单（下拉选项模式） ───

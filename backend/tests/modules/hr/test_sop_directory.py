@@ -1178,18 +1178,20 @@ async def test_department_options_come_from_sections_and_documents(
 
     res = await client.get(f"{DIRECTORY}/departments")
     assert res.status_code == 200, res.text
-    assert {empty, uploaded} <= set(res.json()["data"])
+    # 2026-12-23 起双口径：departments=筛选下拉的可见部门，managed=新建可选的授权部门
+    assert {empty, uploaded} <= set(res.json()["data"]["departments"])
 
 
 # ══ 权限与数据范围 ══
 
 
-async def test_scoped_admin_only_sees_and_writes_own_departments(
+async def test_scoped_admin_sees_all_but_writes_own_departments(
     client: AsyncClient, test_user: User
 ) -> None:
-    """测试目标：数据范围受限的培训管理员在文件与过时记录上仍限授权部门——往别的部门上传、
-    建板块、引用别的部门的文件、登记别的部门的过时编号都是 403；板块内容本身按 2026-12-22
-    口径对培训管理员开放可见（列表、详情跨部门可看、可挂到本部门岗位）。"""
+    """测试目标：数据范围受限的培训管理员看得到全部部门的板块 / 文件 / 过时库（2026-12-23 口径，
+    岗位要跨部门勾板块，看不到就勾不到），但写操作仍限授权部门——往别的部门上传、建板块、
+    改名删除别人的板块、给别人的板块加文件、登记别的部门的过时编号都是 403；别的部门的文件
+    可以引用（部门清单上的操作按钮按 can_manage 收口）。"""
     own, other = _dept(), _dept()
     for department, offset in ((own, 1), (other, 2)):
         await _import(
@@ -1203,20 +1205,29 @@ async def test_scoped_admin_only_sees_and_writes_own_departments(
             ],
         )
     other_document = (await _row(client, _sop(2)))["id"]
-    other_position = (await _sections(client, other))[0]["id"]
-    own_position = (await _sections(client, own))[0]["id"]
+    other_section = (await _sections(client, other))[0]["id"]
+    own_section = (await _sections(client, own))[0]["id"]
     use_scope(app, test_user, frozenset({own}))
 
+    # 看全部：部门下拉给全部部门（managed 只给授权部门），板块列表、文件清单全可见。
+    # 测试库是共享库（还有别的部门的历史数据），断言用「包含」
     res = await client.get(f"{DIRECTORY}/departments")
     assert res.status_code == 200, res.text
-    assert res.json()["data"] == [own]
-    # 板块开放可见：列表、详情都看得到两个部门的板块（2026-12-22）
-    section_depts = {p["department"] for p in await _sections(client)}
-    assert {own, other} <= section_depts
-    res = await client.get(f"{SECTIONS}/{other_position}")
-    assert res.status_code == 200, res.text
-    assert [r["sop_number"] for r in await _documents(client)] == [_sop(1)]
+    payload = res.json()["data"]
+    assert {own, other} <= set(payload["departments"])
+    assert payload["managed"] == [own]
+    rows = await _sections(client)
+    by_department = {r["department"]: r for r in rows if r["department"] in (own, other)}
+    assert set(by_department) == {own, other}
+    assert by_department[own]["can_manage"] is True
+    assert by_department[other]["can_manage"] is False
+    numbers = [r["sop_number"] for r in await _documents(client)]
+    assert {_sop(1), _sop(2)} <= set(numbers)
+    # 别的部门的板块点得开（详情可看，can_manage=False）
+    assert (await _detail(client, other_section))["section"]["can_manage"] is False
+    assert (await _detail(client, own_section))["section"]["can_manage"] is True
 
+    # 写仍限授权部门
     catalog = _catalog("发酵生产（二）：替考拉宁", _standard(_sop(3)))
     res = await client.post(
         IMPORT,
@@ -1226,37 +1237,67 @@ async def test_scoped_admin_only_sees_and_writes_own_departments(
     assert res.status_code == 403, res.text
     res = await client.post(SECTIONS, json={"department": other, "name": "新板块"})
     assert res.status_code == 403, res.text
-    res = await client.post(
-        f"{SECTIONS}/{own_position}/items", json={"sop_document_ids": [other_document]}
-    )
+    res = await client.put(f"{SECTIONS}/{other_section}", json={"name": "改名"})
+    assert res.status_code == 403, res.text
+    res = await client.delete(f"{SECTIONS}/{other_section}")
+    assert res.status_code == 403, res.text
+    res = await client.post(f"{SECTIONS}/{other_section}/items", json={"sop_document_ids": [other_document]})
     assert res.status_code == 403, res.text
     res = await client.post(OBSOLETE, json={"numbers": [_sop(2)]})
     assert res.status_code == 403, res.text
 
-    # 板块开放可见：别的部门的板块可以挂到本部门岗位（2026-12-22，不再按数据范围拦勾选）
-    own_new_position = await _create_position(client, own, "范围岗位")
-    res = await client.put(
-        f"{DIRECTORY}/{own_new_position['id']}/sections",
-        json={"section_ids": [other_position]},
+    # 授权部门内的操作照常；别的部门的文件引用得进来（文件清单对培训管理员全可见）
+    res = await client.post(
+        f"{SECTIONS}/{own_section}/items", json={"sop_document_ids": [other_document]}
     )
     assert res.status_code == 200, res.text
-    detail = await _position_detail(client, own_new_position["id"])
-    assert [s["id"] for s in detail["sections"]] == [other_position]
-
-    # 授权部门内的操作照常
+    assert res.json()["meta"]["added"] == 1
     res = await client.post(OBSOLETE, json={"numbers": [_sop(1)]})
     assert res.status_code == 200, res.text
-    assert [r["sop_number"] for r in await _obsolete(client)] == [_sop(1)]
-    assert await _document(client, _sop(2)) is None  # 范围外的文件看不到，不代表被剔除
-    assert (await _detail(client, own_position))["groups"] == []
+    assert _sop(1) in [r["sop_number"] for r in await _obsolete(client)]
+    assert await _document(client, _sop(2)) is not None  # 别部门的主数据文件也查得到
+
+
+async def test_scoped_read_only_user_still_limited_to_granted_departments(
+    client: AsyncClient, test_user: User
+) -> None:
+    """测试目标：只有培训查看权限（没有培训管理 / 岗位目录管理权限）的受限用户不享受
+    「看全部」——板块、文件、部门下拉仍按授权部门收，别的部门的板块详情 403（2026-12-23
+    口径只对培训管理员放开）。"""
+    own, other = _dept(), _dept()
+    for department, offset in ((own, 1), (other, 2)):
+        await _import(
+            client,
+            department,
+            [
+                (
+                    _filename("发酵生产（二）", "替考拉宁"),
+                    _catalog("发酵生产：替考拉宁", _standard(_sop(offset))),
+                )
+            ],
+        )
+    other_section = (await _sections(client, other))[0]["id"]
+    use_scope(app, test_user, frozenset({own}))
+
+    with as_role({"hr:training:read"}):
+        res = await client.get(f"{DIRECTORY}/departments")
+        assert res.status_code == 200, res.text
+        payload = res.json()["data"]
+        assert set(payload["departments"]) == {own}
+        assert payload["managed"] == [own]
+        assert [p["department"] for p in await _sections(client)] == [own]
+        assert [r["sop_number"] for r in await _documents(client)] == [_sop(1)]
+        res = await client.get(f"{SECTIONS}/{other_section}")
+        assert res.status_code == 403, res.text
+        assert await _document(client, _sop(2)) is None
 
 
 async def test_scoped_admin_keeps_access_to_shared_files_used_by_own_positions(
     client: AsyncClient, test_user: User
 ) -> None:
     """测试目标：同一份文件出现在两个部门的目录里时，主数据归第一个上传的部门。范围受限的培训管理员
-    在 SOP 目录里看得到、也引用得回这类文件——只要它挂在本部门的板块下（包括已移除的关联）；
-    只属于别的部门、本部门没用过的文件，照旧看不到、不能引用。"""
+    看得到全部文件（2026-12-23 起），把共享文件从板块里移除后看得见、加得回来，只属于别的部门
+    的文件也引用得进来——以前「移除后加不回」的死角随「看全部」一起消除。"""
     own, other = _dept(), _dept()
     await _import(
         client,
@@ -1280,14 +1321,17 @@ async def test_scoped_admin_keeps_access_to_shared_files_used_by_own_positions(
     )
     section_id = (await _sections(client, own))[0]["id"]
     shared_id = (await _row(client, _sop(1)))["id"]
-    hidden_id = (await _row(client, _sop(2)))["id"]  # 只在别的部门目录里出现过
+    hidden_id = (await _row(client, _sop(2)))["id"]  # 主数据在别的部门目录里
     use_scope(app, test_user, frozenset({own}))
 
     async def own_numbers() -> list[str]:
-        """受限视角下 SOP 目录里能看到、没按部门筛的文件编号。"""
-        return sorted(row["sop_number"] for row in await _documents(client))
+        """受限视角下 SOP 目录里能看到、没按部门筛的文件编号（共享库里有历史数据，只挑本次造的）。"""
+        wanted = {_sop(1), _sop(2), _sop(3)}
+        return sorted(
+            row["sop_number"] for row in await _documents(client) if row["sop_number"] in wanted
+        )
 
-    assert await own_numbers() == sorted([_sop(1), _sop(3)])
+    assert await own_numbers() == sorted([_sop(1), _sop(2), _sop(3)])
     item_id = next(
         item["id"]
         for group in (await _detail(client, section_id))["groups"]
@@ -1296,7 +1340,7 @@ async def test_scoped_admin_keeps_access_to_shared_files_used_by_own_positions(
     )
     res = await client.delete(f"{SECTIONS}/{section_id}/items/{item_id}")
     assert res.status_code == 200, res.text
-    assert await own_numbers() == sorted([_sop(1), _sop(3)])  # 移除后仍然看得到
+    assert await own_numbers() == sorted([_sop(1), _sop(2), _sop(3)])  # 移除后仍然看得到
 
     res = await client.post(
         f"{SECTIONS}/{section_id}/items", json={"sop_document_ids": [shared_id]}
@@ -1304,10 +1348,52 @@ async def test_scoped_admin_keeps_access_to_shared_files_used_by_own_positions(
     assert res.status_code == 200, res.text
     assert res.json()["meta"]["added"] == 1  # 加得回来
 
+    # 只属于别的部门主数据的文件也加得进来：板块内容本来就跨部门共享
     res = await client.post(
         f"{SECTIONS}/{section_id}/items", json={"sop_document_ids": [hidden_id]}
     )
-    assert res.status_code == 403, res.text
+    assert res.status_code == 200, res.text
+    assert res.json()["meta"]["added"] == 1
+
+
+async def test_scoped_admin_position_list_stays_scoped_but_links_any_sections(
+    client: AsyncClient, test_user: User
+) -> None:
+    """测试目标：岗位目录对培训管理员仍按授权部门收（岗位是各部门自己维护的，看别部门岗位
+    没有意义），但岗位可以跨部门勾板块（2026-12-18 定的口径，2026-12-23 起真正落地——
+    之前板块列表被授权部门卡住，跨部门勾选实际勾不到）。"""
+    own, other = _dept(), _dept()
+    for department in (own, other):
+        await _import(
+            client,
+            department,
+            [
+                (
+                    _filename("发酵生产（二）", "替考拉宁"),
+                    _catalog("发酵生产：替考拉宁", _standard(_sop(1))),
+                )
+            ],
+        )
+        res = await client.post(DIRECTORY, json={"department": department, "name": "操作工"})
+        assert res.status_code == 201, res.text
+    other_section = (await _sections(client, other))[0]["id"]
+    own_position = (await _create_position(client, own, "检验员"))["id"]
+    use_scope(app, test_user, frozenset({own}))
+
+    # 岗位列表仍只见授权部门（own 建了「操作工」「检验员」两个岗位，other 的「操作工」不出现）
+    res = await client.get(DIRECTORY)
+    assert res.status_code == 200, res.text
+    assert sorted(p["department"] for p in res.json()["data"]) == sorted([own, own])
+
+    # 给本部门岗位勾上别的部门的板块：允许（跨部门勾板块）
+    res = await client.put(
+        f"{DIRECTORY}/{own_position}/sections", json={"section_ids": [other_section]}
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["message"] == "已挂上 1 个板块"
+    # 勾完的岗位文件清单带上别的部门板块里的文件
+    detail = await _position_detail(client, own_position)
+    assert detail["sections"][0]["id"] == other_section
 
 
 async def test_read_only_training_role_cannot_write(client: AsyncClient) -> None:
@@ -1872,8 +1958,11 @@ async def test_position_scoped_admin_and_readonly_permissions(
     client: AsyncClient, test_user: User
 ) -> None:
     """测试目标：岗位目录沿用板块的权限口径——数据范围受限的培训管理员只能在自己部门建岗位、
-    改自己部门的岗位；2026-12-22 口径：板块内容对培训管理员开放可见，勾选别的部门的板块
-    也放行（不再按数据范围拦勾选）；只有培训查看权限的角色能看岗位但不能建、改名、勾板块、删除。"""
+    不能在别的部门建；只有培训查看权限的角色能看岗位但不能建、改名、勾板块、删除。
+
+    2026-12-18 口径变更：岗位可挂任意部门的板块（不再限于本部门）；2026-12-23 起板块列表对
+    培训管理员全部可见，跨部门勾板块真正落地——范围外部门的板块也勾得上（以前被授权部门卡住，
+    勾不到）。"""
     own, other = _dept(), _dept()
     await _import(
         client,
@@ -1907,8 +1996,8 @@ async def test_position_scoped_admin_and_readonly_permissions(
         f"{DIRECTORY}/{created['id']}/sections",
         json={"section_ids": [other_section]},
     )
-    assert res.status_code == 200, res.text
-    assert res.json()["data"]["position"]["file_count"] == 1
+    assert res.status_code == 200, res.text  # 培训管理员看得到全部板块，跨部门勾板块放行
+    assert res.json()["message"] == "已挂上 1 个板块"
     detail = await _set_position_sections(client, created["id"], [own_section])
     assert detail["position"]["file_count"] == 1
 

@@ -37,7 +37,10 @@ export default function SopDirectoryClient() {
   const canManagePositions = useHasPermission('hr:training:manage', 'hr:training:position:manage')
 
   const [activeTab, setActiveTab] = useState<TabKey>('sections')
+  // 可见部门（筛选下拉）：2026-12-23 起培训管理员看得到全部部门的板块 / 文件，给全部
   const [departments, setDepartments] = useState<string[]>([])
+  // 可管部门（新建板块 / 岗位、上传目录文件的下拉）：恒为授权部门，写操作按它收口
+  const [managedDepartments, setManagedDepartments] = useState<string[]>([])
   // 部门选项拉不到不阻断页面：上传和新增板块 / 岗位时可以直接输入部门名
   const [departmentsFailed, setDepartmentsFailed] = useState(false)
   const [refreshSeq, setRefreshSeq] = useState(0)
@@ -60,6 +63,7 @@ export default function SopDirectoryClient() {
         const r = await fetchSopDirectoryDepartmentOptions()
         if (cancelled) return
         setDepartments(r.data || [])
+        setManagedDepartments(r.managed || [])
         setDepartmentsFailed(false)
       } catch {
         if (!cancelled) setDepartmentsFailed(true)
@@ -78,7 +82,10 @@ export default function SopDirectoryClient() {
     setActiveTab('sections')
     // 导入的部门可能是首屏下拉里没有的新部门：刷新部门选项，新增板块/岗位、再导入才选得到
     fetchSopDirectoryDepartmentOptions()
-      .then((r) => setDepartments(r.data || []))
+      .then((r) => {
+        setDepartments(r.data || [])
+        setManagedDepartments(r.managed || [])
+      })
       .catch(() => { /* 刷新失败保留现有选项，不阻断导入结果展示 */ })
   }, [])
 
@@ -92,6 +99,7 @@ export default function SopDirectoryClient() {
           active={activeTab === 'sections'}
           canManage={canManage}
           departments={departments}
+          managedDepartments={managedDepartments}
           defaultDepartment={focusDepartment}
           refreshSeq={refreshSeq}
           onChanged={() => setRefreshSeq((n) => n + 1)}
@@ -106,7 +114,7 @@ export default function SopDirectoryClient() {
         <PositionsTab
           active={activeTab === 'positions'}
           canManage={canManagePositions}
-          departments={departments}
+          departments={managedDepartments}
           refreshSeq={refreshSeq}
           onChanged={() => setRefreshSeq((n) => n + 1)}
         />
@@ -180,7 +188,7 @@ export default function SopDirectoryClient() {
         <ImportCatalogModal
           key={importKey}
           open={importOpen}
-          departments={departments}
+          departments={managedDepartments}
           defaultDepartment={focusDepartment}
           onClose={() => setImportOpen(false)}
           onImported={handleImported}
