@@ -196,7 +196,7 @@ function CertificateBody({ row, canManage, onChanged }: {
 
   const state = detail?.sign_state ?? null
   const current = state?.current ?? null
-  // 未开具 / 已过期才能生成；待签署、已签收时后端不让重复发起
+  // 未开具 / 已过期 / 已撤销才能生成；待签署、已签收时后端不让重复发起
   const editable = Boolean(state?.can_initiate)
   const canEdit = Boolean(detail && canManage && detail.can_view_detail && editable)
   const device = current?.device_check ? DEVICE_CHECK[current.device_check] : undefined
@@ -380,6 +380,12 @@ function CertificateBody({ row, canManage, onChanged }: {
             链接过期时员工还没有签署。{canEdit && '核对下面的信息后可以重新生成，会创建新的签署链接。'}
           </p>
         )}
+
+        {state?.status === 'revoked' && current && (
+          <p className={shared.archiveHint}>
+            签署链接已被发起人撤销，员工还没有签署。{canEdit && '核对下面的信息后可以重新生成，会创建新的签署链接。'}
+          </p>
+        )}
       </section>
 
       {editable && canEdit && (
@@ -402,7 +408,7 @@ function CertificateBody({ row, canManage, onChanged }: {
   )
 }
 
-/** 核对表单：按台账预填，生成前可以改。只在能生成的时候挂载（未开具 / 已过期），
+/** 核对表单：按台账预填，生成前可以改。只在能生成的时候挂载（未开具 / 已过期 / 已撤销），
  *  所以 initialValues 就够用——抽屉里点「刷新」不会冲掉已经改过的内容 */
 function CertificateForm({ recordId, initial, onGenerated }: {
   recordId: string
@@ -440,13 +446,13 @@ function CertificateForm({ recordId, initial, onGenerated }: {
     }
   }
 
-  /** 生成并创建签署链接：链接过期前同一人不能再生成，所以先让 HR 确认一眼 */
+  /** 生成并创建签署链接：员工签署前同一人不能再生成，所以先让 HR 确认一眼 */
   const handleGenerate = async () => {
     const values = await readValues()
     if (!values) return
     confirmAsync(modal, {
       title: '生成证明并创建签署链接？',
-      content: '将按上面核对的信息生成《解除劳动关系证明》，并创建一个 7 天内有效的签署链接。员工签署或链接过期前，同一人不能重复生成。',
+      content: '将按上面核对的信息生成《解除劳动关系证明》，并创建一个 7 天内有效的签署链接。员工签署、链接过期或被撤销前，同一人不能重复生成。',
       okText: '生成',
       onOk: async () => {
         setBusy('generate')

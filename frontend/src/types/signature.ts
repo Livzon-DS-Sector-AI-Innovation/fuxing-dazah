@@ -1,5 +1,5 @@
-/** 在线签字的签署状态：待签署 / 已签署 / 已过期（待签署且过了有效期按已过期返回） */
-export type SignatureStatus = 'pending' | 'signed' | 'expired'
+/** 在线签字的签署状态：待签署 / 已签署 / 已过期 / 已撤销（待签署且过了有效期按已过期返回） */
+export type SignatureStatus = 'pending' | 'signed' | 'expired' | 'revoked'
 
 /** 一条签字发起记录（「我发起的签字」列表的一行）；字段与后端 app/platform/signature/api.py 一致 */
 export interface BusinessSignature {
@@ -32,6 +32,7 @@ export const SIGNATURE_STATUS_LABELS: Record<SignatureStatus, string> = {
   pending: '待签署',
   signed: '已签署',
   expired: '已过期',
+  revoked: '已撤销',
 }
 
 /** 设备校验结论：first_binding 首次签署的设备绑定到签署人名下；unmatched 陌生设备，值得人工核实 */

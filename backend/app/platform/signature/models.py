@@ -16,11 +16,14 @@ from app.shared.base_model import BaseModel
 
 
 class SignatureStatus(enum.StrEnum):
-    """签署状态；signed 的证据（签名图/设备结论）随状态一次性落库。"""
+    """签署状态；signed 的证据（签名图/设备结论）随状态一次性落库。
+    signed / expired / revoked 是终态，刷新时不再向签字服务查询。"""
 
     PENDING = "pending"
     SIGNED = "signed"
     EXPIRED = "expired"
+    #: 发起方撤销了签署（签字服务上链接已失效），没签成
+    REVOKED = "revoked"
 
 
 def _status_sql_list() -> str:

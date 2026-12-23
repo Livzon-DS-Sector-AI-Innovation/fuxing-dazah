@@ -276,6 +276,25 @@ def test_apply_results_writes_status_back_to_record() -> None:
     assert receipt.apply_results(legacy, []) == "signed" and legacy.cert_sign_status == "signed"
 
 
+@pytest.mark.asyncio
+async def test_revoked_signature_is_not_reported_as_expired(
+    db_session: AsyncSession, stubs: dict[str, Any],
+) -> None:
+    """发起人撤销待签记录后：离职证明显示“已撤销”且仍可重新发起，不能写成“已过期”。"""
+    record = await _departure(db_session)
+    record.cert_issued_at = NOW
+    stubs["records"] = [_sig(token="revoked", status="revoked")]
+
+    state = await receipt.sign_state(db_session, record)
+
+    assert (state["status"], state["status_label"]) == ("revoked", "已撤销")
+    assert state["can_initiate"] is True
+    assert (state["current"]["status"], state["current"]["status_label"]) == ("revoked", "已撤销")
+    assert state["current"]["sign_url"] == ""
+    assert record.cert_sign_status == "revoked"
+    assert receipt.record_status(record) == "revoked"
+
+
 # ─── 发起签署 ───
 
 

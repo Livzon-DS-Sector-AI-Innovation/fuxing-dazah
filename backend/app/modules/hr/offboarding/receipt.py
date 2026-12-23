@@ -50,12 +50,14 @@ STATUS_ISSUED = "issued"  # 存量：开过证明，但没走线上签署
 STATUS_PENDING = "pending"
 STATUS_SIGNED = "signed"
 STATUS_EXPIRED = "expired"
+STATUS_REVOKED = "revoked"
 STATUS_LABELS = {
     STATUS_NONE: "未开具",
     STATUS_ISSUED: "已开具",
     STATUS_PENDING: "待签署",
     STATUS_SIGNED: "已签收",
     STATUS_EXPIRED: "已过期",
+    STATUS_REVOKED: "已撤销",
 }
 
 # DepartureRecord.cert_sign_channel：这次签收是线上签的（存量是空：当面手写 / 纸质登记）
@@ -66,7 +68,7 @@ SEND_FAILED_MESSAGE = (
     "请复制签署链接，通过其他渠道发给员工"
 )
 NO_OPEN_ID_MESSAGE = "没找到员工的飞书账号（离职后可能已注销）。请复制签署链接，通过其他渠道发给员工"
-LINK_INVALID_MESSAGE = "这条签署链接已失效（员工已签收或链接已过期），不能再用它发送"
+LINK_INVALID_MESSAGE = "这条签署链接已失效（员工已签收、链接已过期或被撤销），不能再用它发送"
 
 # 「我发起的签字」列表按这个名称标明是哪个业务发起的
 signature.register_signature_business(BUSINESS_TYPE, TITLE)
@@ -142,7 +144,7 @@ def employee_card(record: DepartureRecord, *, sign_url: str, expires_at: datetim
 
 def record_status(record: DepartureRecord) -> str:
     """台账行上的证明状态：只看回写的几列（列表、筛选、导出共用这一份口径）。"""
-    if record.cert_sign_status in (STATUS_SIGNED, STATUS_PENDING, STATUS_EXPIRED):
+    if record.cert_sign_status in (STATUS_SIGNED, STATUS_PENDING, STATUS_EXPIRED, STATUS_REVOKED):
         return record.cert_sign_status
     return STATUS_ISSUED if record.cert_issued_at else STATUS_NONE
 
@@ -150,9 +152,9 @@ def record_status(record: DepartureRecord) -> str:
 def apply_results(record: DepartureRecord, records: Sequence[BusinessSignature]) -> str:
     """把签字记录反映的情况回写到台账行，返回状态。
 
-    签过就是已签收；否则有还在等签的是待签署；再否则是已过期。签字服务这边一条记录都
-    没有时，台账上的「待签署 / 已过期」是没有链接可用的陈旧状态（早期线上签字留下的），
-    改回只看开没开过。没有记录、也没等签的行（存量已签收）原样不动。
+    签过就是已签收；否则有还在等签的是待签署；再否则看最近一条的结局（已过期 / 已撤销）。
+    签字服务这边一条记录都没有时，台账上的「待签署 / 已过期 / 已撤销」是没有链接可用的
+    陈旧状态（早期线上签字留下的），改回只看开没开过。没有记录、也没等签的行（存量已签收）原样不动。
     """
     signed = next((item for item in records if item.status == STATUS_SIGNED), None)
     if signed is not None:
@@ -164,15 +166,18 @@ def apply_results(record: DepartureRecord, records: Sequence[BusinessSignature])
         record.cert_sign_status = STATUS_PENDING
         return STATUS_PENDING
     if records:
-        record.cert_sign_status = STATUS_EXPIRED
-        return STATUS_EXPIRED
-    if record.cert_sign_status in (STATUS_PENDING, STATUS_EXPIRED):
+        latest_status = records[0].status
+        if latest_status not in (STATUS_EXPIRED, STATUS_REVOKED):
+            latest_status = STATUS_EXPIRED
+        record.cert_sign_status = latest_status
+        return latest_status
+    if record.cert_sign_status in (STATUS_PENDING, STATUS_EXPIRED, STATUS_REVOKED):
         record.cert_sign_status = None
     return record_status(record)
 
 
 def _current(records: Sequence[BusinessSignature]) -> BusinessSignature | None:
-    """现在要看的那一条：签过的优先，其次还在等签的，再否则是最近一次（已过期）。"""
+    """现在要看的那一条：签过的优先，其次还在等签的，再否则是最近一次（已过期 / 已撤销）。"""
     for status in (STATUS_SIGNED, STATUS_PENDING):
         for item in records:
             if item.status == status:

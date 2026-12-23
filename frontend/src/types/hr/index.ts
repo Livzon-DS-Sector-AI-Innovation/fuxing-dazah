@@ -2020,13 +2020,13 @@ export interface ContractRenewal {
   created_at: string | null
 }
 
-/** 签收确认的状态：由这份合同的签字记录现算（未发送 / 待签署 / 已签收 / 已过期） */
-export type ContractReceiptStatus = 'none' | 'pending' | 'signed' | 'expired'
+/** 签收确认的状态：由这份合同的签字记录现算（未发送 / 待签署 / 已签收 / 已过期 / 已撤销） */
+export type ContractReceiptStatus = 'none' | 'pending' | 'signed' | 'expired' | 'revoked'
 
-/** 一次签收确认的发送记录（外部签字服务上的一条签署） */
+/** 一次签收确认的发送记录（外部签字服务上的一条签署）；已撤销 = 发起人在「我发起的签字」里撤了链接 */
 export interface ContractReceiptRecord {
   token: string
-  status: 'pending' | 'signed' | 'expired'
+  status: 'pending' | 'signed' | 'expired' | 'revoked'
   status_label: string
   created_at: string | null
   expires_at: string
@@ -2404,8 +2404,8 @@ export interface DepartureContractProcedureInput {
 
 // ─── 补开证明（离职证明 PDF + 在线签字确认）───
 
-/** 证明状态：由这条台账行的签字记录现算（未开具 / 已开具 / 待签署 / 已签收 / 已过期） */
-export type DepartureCertificateStatus = 'none' | 'issued' | 'pending' | 'signed' | 'expired'
+/** 证明状态：由这条台账行的签字记录现算（未开具 / 已开具 / 待签署 / 已签收 / 已过期 / 已撤销） */
+export type DepartureCertificateStatus = 'none' | 'issued' | 'pending' | 'signed' | 'expired' | 'revoked'
 
 /** 离职证明模板里要替换的字段（核对表单；日期都是 YYYY-MM-DD） */
 export interface DepartureCertificateFields {
@@ -2423,7 +2423,7 @@ export interface DepartureCertificateFields {
 /** 一次签署的发起记录（外部签字服务上的一条签署） */
 export interface DepartureCertificateRecord {
   token: string
-  status: 'pending' | 'signed' | 'expired'
+  status: 'pending' | 'signed' | 'expired' | 'revoked'
   status_label: string
   created_at: string | null
   expires_at: string

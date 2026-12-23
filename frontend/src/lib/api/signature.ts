@@ -1,6 +1,6 @@
 'use client'
 
-import { apiFetchPaginated } from '@/lib/http-client'
+import { apiDelete, apiFetchPaginated } from '@/lib/http-client'
 import type { BusinessSignature } from '@/types/signature'
 
 // 浏览器优先走 Next rewrite，避免跨端口 / 跨域时 httpOnly auth cookie 丢失；
@@ -23,6 +23,11 @@ export interface SignaturePageParams {
 export function fetchMySignatures(params: SignaturePageParams) {
   const qs = new URLSearchParams({ page: String(params.page), page_size: String(params.page_size) })
   return apiFetchPaginated<BusinessSignature>(`${BASE}/mine?${qs.toString()}`)
+}
+
+/** 撤销我发起的一条待签署签字：签署链接立即失效、不能恢复。只有发起人本人能撤。 */
+export async function revokeMySignature(token: string): Promise<void> {
+  await apiDelete(`${BASE}/mine/${encodeURIComponent(token)}`)
 }
 
 /** 签名图直连后端读取，靠 auth_token cookie 鉴权（与系统反馈的截图同法），可直接作 <img src>。 */

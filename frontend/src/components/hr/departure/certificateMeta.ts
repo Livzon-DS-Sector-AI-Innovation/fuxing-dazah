@@ -4,13 +4,14 @@
 import type { Tone } from '@/components/hr/labor-contract/ContractCells'
 import type { DepartureCertificateRecord, DepartureCertificateStatus, DepartureLedgerRow } from '@/types/hr'
 
-/** 证明状态 → 标签色：未开具是常态用中性色；等员工签是进行中；过期了要重新生成，用警示色；签收完成用完成色 */
+/** 证明状态 → 标签色：未开具是常态用中性色；等员工签是进行中；过期 / 已撤销要重新生成，用警示色；签收完成用完成色 */
 export const CERT_STATUS_TONE: Record<DepartureCertificateStatus, Tone> = {
   none: 'neutral',
   issued: 'neutral',
   pending: 'progress',
   signed: 'done',
   expired: 'warning',
+  revoked: 'warning',
 }
 
 /** 证明状态文案（后端行上带 status_label，这里是取不到时的兜底） */
@@ -20,6 +21,7 @@ export const CERT_STATUS_LABEL: Record<DepartureCertificateStatus, string> = {
   pending: '待签署',
   signed: '已签收',
   expired: '已过期',
+  revoked: '已撤销',
 }
 
 /** 历次记录里单次发起的状态色 */
@@ -27,6 +29,7 @@ export const RECORD_TONE: Record<DepartureCertificateRecord['status'], Tone> = {
   pending: 'progress',
   signed: 'done',
   expired: 'warning',
+  revoked: 'warning',
 }
 
 /** 签署时的设备校验结论：陌生设备值得人工核实，用风险色 */
@@ -49,7 +52,7 @@ export function signChannelLabel(channel?: string | null): string {
   return (channel && SIGN_CHANNEL_LABEL[channel]) || ''
 }
 
-/** 证明入口按状态换说法：没开过 / 过期了是补开，开过了是看签署情况 */
+/** 证明入口按状态换说法：没开过 / 过期或已撤销是补开，开过了是看签署情况 */
 export function certActionLabel(status?: DepartureCertificateStatus | null): string {
   if (status === 'pending') return '签署链接'
   if (status === 'signed') return '签收情况'
@@ -74,7 +77,7 @@ export interface SignStep {
 }
 
 /** 签署进度三步：生成证明 → 员工打开链接 → 签名签收。当前停在哪一步，哪一步就是进行中；
- *  过期没签的最后一步标错。打开次数取不到（null）时不断言员工没打开过 */
+ *  过期或已撤销的最后一步标错。打开次数取不到（null）时不断言员工没打开过 */
 export function signSteps(
   record: Pick<
     DepartureCertificateRecord,
@@ -84,22 +87,24 @@ export function signSteps(
 ): SignStep[] {
   const signed = record.status === 'signed'
   const expired = record.status === 'expired'
+  const revoked = record.status === 'revoked'
+  const ended = expired || revoked
   const count = record.opened_count
   const opened = signed || (count ?? 0) > 0
 
   const openedTitle = !opened
-    ? '等待员工打开'
+    ? revoked ? '未打开链接' : '等待员工打开'
     : count == null ? '已打开链接' : `已打开 ${count} 次`
-  const openedStatus: SignStep['status'] = opened ? 'finish' : expired ? 'wait' : 'process'
+  const openedStatus: SignStep['status'] = opened ? 'finish' : ended ? 'wait' : 'process'
 
   let signTitle = '待签收'
   let signContent = ''
   if (signed) {
     signTitle = '已签收'
     signContent = fmt(record.signed_at)
-  } else if (expired) {
-    signTitle = '已过期'
-    signContent = `${fmt(record.expires_at)} 过期`
+  } else if (ended) {
+    signTitle = revoked ? '已撤销' : '已过期'
+    signContent = revoked ? '签署链接已撤销' : `${fmt(record.expires_at)} 过期`
   } else {
     signContent = `${fmt(record.expires_at)} 前有效`
   }
@@ -111,6 +116,6 @@ export function signSteps(
       content: opened && record.last_opened_at ? `最近 ${fmt(record.last_opened_at)}` : '',
       status: openedStatus,
     },
-    { title: signTitle, content: signContent, status: signed ? 'finish' : expired ? 'error' : opened ? 'process' : 'wait' },
+    { title: signTitle, content: signContent, status: signed ? 'finish' : ended ? 'error' : opened ? 'process' : 'wait' },
   ]
 }

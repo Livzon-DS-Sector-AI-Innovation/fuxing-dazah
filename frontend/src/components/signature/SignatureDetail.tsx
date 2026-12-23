@@ -2,11 +2,13 @@
 
 // 一条签字的签名详情（记录展开后的内容）：时间、链接打开情况、设备校验与签名图。
 // 设备原始信息收进详情内的折叠区，避免 UA 这类长文本把签字信息挤成一片。
+// 待签署的记录可以在这里撤销：只有发起人本人能撤，撤销后链接立即失效、不能恢复。
 
-import { Image } from 'antd'
+import { App, Button, Image } from 'antd'
+import { useQueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import dayjs from 'dayjs'
-import { mySignatureImageUrl } from '@/lib/api/signature'
+import { mySignatureImageUrl, revokeMySignature, signatureKeys } from '@/lib/api/signature'
 import type { BusinessSignature } from '@/types/signature'
 import { SignatureDeviceTag } from './SignatureCells'
 import styles from './signature.module.css'
@@ -67,6 +69,8 @@ function deviceFactsOf(row: BusinessSignature): { key: string; label: string; va
 }
 
 export function SignatureDetail({ row }: { row: BusinessSignature }) {
+  const { message, modal } = App.useApp()
+  const queryClient = useQueryClient()
   const deviceCheck = row.device_check
   const deviceSummary = deviceSummaryOf(row)
   const deviceFacts = deviceFactsOf(row)
@@ -74,6 +78,26 @@ export function SignatureDetail({ row }: { row: BusinessSignature }) {
   const signedText = row.signed_at
     ? fmt(row.signed_at)
     : row.status === 'signed' ? '—' : '尚未签署'
+
+  // 撤销不能恢复：确认框的初始焦点放在「取消」上，连按回车不会顺着就确认掉。
+  // 确认后立即关框、异步结果用轻提示（antd 6 + React 19 下 onOk 返回 promise 时确认框不会自己关）。
+  const handleRevoke = () => {
+    modal.confirm({
+      title: '撤销这条签署？',
+      content: `发给 ${signerText(row)} 的签署链接会立即失效，对方将无法再签；还需要签署得重新发起。`,
+      okText: '撤销',
+      cancelText: '再想想',
+      okButtonProps: { danger: true },
+      focusable: { autoFocusButton: 'cancel' },
+      onOk: () => {
+        revokeMySignature(row.token)
+          .then(() => message.success('已撤销，签署链接已失效'))
+          .catch((e: unknown) => message.error(e instanceof Error ? e.message : '撤销签署失败'))
+          // 成功失败都重取列表：员工恰好在撤销前签完时，列表会刷新成已签署
+          .finally(() => void queryClient.invalidateQueries({ queryKey: signatureKeys.all }))
+      },
+    })
+  }
 
   return (
     <div className={styles.detailGrid}>
@@ -138,11 +162,19 @@ export function SignatureDetail({ row }: { row: BusinessSignature }) {
           <div className={styles.signatureEmpty}>
             <span className={styles.signatureEmptyTitle}>等待签署</span>
             <span className={styles.signatureEmptyText}>签署完成后，这里会显示手写签名。</span>
+            <Button color="danger" variant="text" size="small" className={styles.revoke} onClick={handleRevoke}>
+              撤销签署
+            </Button>
           </div>
         ) : row.status === 'expired' ? (
           <div className={styles.signatureEmpty}>
             <span className={styles.signatureEmptyTitle}>签署链接已过期</span>
             <span className={styles.signatureEmptyText}>未收到签名。</span>
+          </div>
+        ) : row.status === 'revoked' ? (
+          <div className={styles.signatureEmpty}>
+            <span className={styles.signatureEmptyTitle}>签署链接已撤销</span>
+            <span className={styles.signatureEmptyText}>未收到签名。还需要签署请重新发起。</span>
           </div>
         ) : (
           <div className={styles.signatureEmpty}>

@@ -10,11 +10,13 @@ from app.platform.integrations.signature.client import (
     PdfContent,
     SignatureContent,
     SignatureCreated,
+    SignatureRequestClosedError,
     SignatureRequestNotFoundError,
     SignatureServiceError,
     SignatureStatus,
     create_signature_request,
     get_signature_request,
+    revoke_signature_request,
 )
 
 __all__ = [
@@ -23,9 +25,11 @@ __all__ = [
     "PdfContent",
     "SignatureContent",
     "SignatureCreated",
+    "SignatureRequestClosedError",
     "SignatureRequestNotFoundError",
     "SignatureServiceError",
     "SignatureStatus",
     "create_signature_request",
     "get_signature_request",
+    "revoke_signature_request",
 ]

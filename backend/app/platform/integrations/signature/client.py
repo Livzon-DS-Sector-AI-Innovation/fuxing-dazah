@@ -29,6 +29,17 @@ class SignatureRequestNotFoundError(SignatureServiceError):
     """token 在签字服务端不存在（记录未发起过或已被服务端清理）。"""
 
 
+class SignatureRequestClosedError(SignatureServiceError):
+    """撤销时签字服务告知这条已不可撤销：已签署（409）、已过期（410）或没有这条记录（404）。
+
+    ``status`` 是远端当下的状态（signed / expired）；None 表示远端已没有这条记录。
+    """
+
+    def __init__(self, status: str | None, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class MarkdownContent(TypedDict):
     """需要签署人阅读确认的 Markdown 文本块。"""
 
@@ -180,3 +191,22 @@ async def get_signature_request(token: str) -> SignatureStatus:
         )
     _check_error(resp, action="查询签署状态")
     return _parse_response(SignatureStatus, resp, action="查询签署状态")
+
+
+async def revoke_signature_request(token: str) -> None:
+    """撤销签署：签署链接立即失效，不能恢复。已撤销过的再撤销，服务返回 204 不报错。"""
+    base_url, api_key = _service_config()
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            resp = await client.delete(
+                f"{base_url}/api/v1/signature-requests/{token}",
+                headers=_headers(api_key),
+            )
+    except httpx.HTTPError as e:
+        raise SignatureServiceError(f"连接签字服务失败：{e}") from e
+    if resp.status_code in (404, 409, 410):
+        raise SignatureRequestClosedError(
+            {409: "signed", 410: "expired"}.get(resp.status_code),
+            f"撤销签署未生效（HTTP {resp.status_code}）：{_error_detail(resp)}",
+        )
+    _check_error(resp, action="撤销签署")
