@@ -4,9 +4,10 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, ConfigProvider, Drawer, Skeleton, Spin, Tag, Tooltip, Upload } from 'antd'
 import type { ThemeConfig } from 'antd'
-import { FileWordOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
+import { DownloadOutlined, FileWordOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import {
   annotateCoaTemplate,
+  downloadCoaTemplateFile,
   fetchCoaTemplate,
   saveCoaTemplateBinding,
   uploadCoaTemplate,
@@ -19,6 +20,7 @@ import type {
 import { confirmAsync, DANGER_OK_PROPS } from './CoaShared'
 import { CoaTemplateGridPreview, type BoundSlot } from './CoaTemplateGridPreview'
 import { CoaTemplateReviewList } from './CoaTemplateReviewList'
+import { saveBlob } from './CoaVerifyModal'
 import {
   bindingStatus,
   bindSlotToField,
@@ -136,6 +138,11 @@ export function CoaTemplateBindingDrawer({
         : null
 
   const template = templateQuery.data
+  const download = useMutation({
+    mutationFn: () => downloadCoaTemplateFile(standardId),
+    onSuccess: (blob) => saveBlob(blob, template?.template.filename ?? 'coa-template.docx'),
+    onError: (error) => message.error(errorText(error, '下载模板原件失败，请稍后重试')),
+  })
   const grid = template?.grid ?? []
   const gridIndex = indexGrid(grid)
   const resultColumns = template?.result_columns ?? {}
@@ -297,6 +304,18 @@ export function CoaTemplateBindingDrawer({
         }}
         footer={
           <div className={styles.toolbar}>
+            {template?.template.filename && (
+              <Button
+                type="link"
+                size="small"
+                icon={<DownloadOutlined />}
+                loading={download.isPending}
+                disabled={busy !== null}
+                onClick={() => download.mutate()}
+              >
+                下载原件
+              </Button>
+            )}
             {template?.template.status !== 'none' && (
               <Tooltip title="换文件后已保存的标注作废">
                 <Upload

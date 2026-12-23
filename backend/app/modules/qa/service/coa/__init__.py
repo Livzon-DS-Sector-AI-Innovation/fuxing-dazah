@@ -67,6 +67,7 @@ from app.modules.qa.service.coa.standards import (
 )
 from app.modules.qa.service.coa.template_bind import (
     annotate_template,
+    download_template,
     get_template,
     save_template_binding,
     upload_template,
@@ -133,6 +134,7 @@ __all__ = [
     "annotate_template",
     "build_report_docx",
     "check_report_render",
+    "download_template",
     "generate_report_serial",
     "get_template",
     "print_failure_lines",
