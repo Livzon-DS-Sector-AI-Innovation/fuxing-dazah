@@ -2,15 +2,19 @@
 
 // 离职台账「保存视图」：把常用筛选条件（连同导出字段）存成个人视图，一键调用。
 // 视图只属于创建人；同一人只保留一个默认视图，进入页面时自动套用。
-// 筛选条件被改动后，当前视图旁会标「已修改」，提示可以覆盖更新或另存。
+// 页头上只占一个「视图」下拉按钮：菜单里是我的视图，底下是「存为视图 / 管理视图」；
+// 筛选条件被改动后，按钮角上会点一个小红点，提示可以覆盖更新或另存。
 
 import { useState } from 'react'
 import {
-  App as AntdApp, Button, Checkbox, Input, Modal, Popconfirm, Select, Space, Table, Tag,
+  App as AntdApp, Badge, Button, Checkbox, Dropdown, Input, Modal, Popconfirm, Table, Tooltip,
 } from 'antd'
+import type { MenuProps } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { PlusOutlined, SettingOutlined, StarFilled } from '@ant-design/icons'
+import { AppstoreOutlined, DownOutlined, PlusOutlined, SettingOutlined, StarFilled } from '@ant-design/icons'
 import type { DepartureSavedView } from '@/types/hr'
+import shared from '@/components/hr/labor-contract/laborContract.module.css'
+import styles from './departure.module.css'
 
 export default function DepartureViewControls({
   views,
@@ -48,6 +52,8 @@ export default function DepartureViewControls({
   const [renameValue, setRenameValue] = useState('')
 
   const activeView = views.find((view) => view.id === activeViewId) ?? null
+  // 套用了视图、且筛选被改过
+  const modified = dirty && activeView !== null
 
   const openSave = () => {
     setName(activeView && dirty ? `${activeView.name}（修改）` : '')
@@ -81,15 +87,40 @@ export default function DepartureViewControls({
     setRenaming(null)
   }
 
+  const menuItems: MenuProps['items'] = [
+    ...(views.length
+      ? views.map((view) => ({
+        key: view.id,
+        label: (
+          <>
+            {view.name}
+            {view.is_default && (
+              <StarFilled className={styles.defaultStar} aria-label="默认视图" />
+            )}
+          </>
+        ),
+      }))
+      : [{ key: '__empty', label: '还没有保存过视图', disabled: true }]),
+    { type: 'divider' },
+    { key: '__save', icon: <PlusOutlined />, label: '存为视图…' },
+    ...(views.length ? [{ key: '__manage', icon: <SettingOutlined />, label: '管理视图…' }] : []),
+  ]
+
+  const onMenuClick: MenuProps['onClick'] = ({ key }) => {
+    if (key === '__save') openSave()
+    else if (key === '__manage') setManageOpen(true)
+    else onApply(views.find((view) => view.id === key) ?? null)
+  }
+
   const columns: ColumnsType<DepartureSavedView> = [
     {
       title: '名称',
       dataIndex: 'name',
       render: (value: string, row) => (
-        <Space size={4}>
-          <span>{value}</span>
-          {row.is_default && <StarFilled className="text-[var(--color-warning)]" aria-label="默认视图" />}
-        </Space>
+        <>
+          {value}
+          {row.is_default && <StarFilled className={styles.defaultStar} aria-label="默认视图" />}
+        </>
       ),
     },
     { title: '筛选条件', key: 'filters', width: 100, render: (_v: unknown, row) => `${Object.values(row.filters || {}).filter(Boolean).length} 项` },
@@ -97,17 +128,19 @@ export default function DepartureViewControls({
     {
       title: '操作',
       key: 'actions',
-      width: 220,
+      width: 210,
       render: (_v: unknown, row) => (
-        <Space size="small">
+        // 行内操作沿用台账的 button-link 写法
+        <span className={shared.rowLinks}>
           {!row.is_default && (
-            <Button type="link" size="small" onClick={() => void onSetDefault(row)}>
+            <Button type="link" size="small" className={shared.rowAction} onClick={() => void onSetDefault(row)}>
               设为默认
             </Button>
           )}
           <Button
             type="link"
             size="small"
+            className={shared.rowAction}
             onClick={() => {
               setRenaming(row)
               setRenameValue(row.name)
@@ -116,40 +149,41 @@ export default function DepartureViewControls({
             重命名
           </Button>
           <Popconfirm title={`删除视图「${row.name}」？`} okText="删除" cancelText="取消" onConfirm={() => void onDelete(row)}>
-            <Button type="link" size="small" danger>
+            <Button type="link" size="small" className={shared.rowAction} danger>
               删除
             </Button>
           </Popconfirm>
-        </Space>
+        </span>
       ),
     },
   ]
 
   return (
     <>
-      <Space size={8} wrap>
-        <Select
-          placeholder="我的视图"
-          value={activeViewId ?? undefined}
-          // 用 onSelect 而不是 onChange：筛选被改过后，用户会点回「当前已选中的视图」想重新套用，
-          // 而再点同一项不会触发 onChange（实测：条件没还原）
-          onSelect={(value) => onApply(views.find((view) => view.id === value) ?? null)}
-          allowClear
-          onClear={() => onApply(null)}
-          style={{ width: 190 }}
-          options={views.map((view) => ({
-            value: view.id,
-            label: view.is_default ? `${view.name}（默认）` : view.name,
-          }))}
-        />
-        {dirty && activeView && <Tag color="warning">已修改</Tag>}
-        <Button icon={<PlusOutlined />} onClick={openSave}>
-          存为视图
-        </Button>
-        {views.length > 0 && (
-          <Button icon={<SettingOutlined />} aria-label="管理视图" onClick={() => setManageOpen(true)} />
+      <span className={styles.viewTrigger}>
+        <Dropdown
+          trigger={['click']}
+          placement="bottomRight"
+          menu={{
+            items: menuItems,
+            selectable: true,
+            selectedKeys: activeViewId ? [activeViewId] : [],
+            onClick: onMenuClick,
+          }}
+        >
+          {/* 套用了视图时按钮直接显示视图名；再点同一个视图会重新套用（条件被改过后想还原就靠它） */}
+          <Button icon={<AppstoreOutlined />} aria-label="我的视图">
+            {activeView ? <span className={styles.viewName}>{activeView.name}</span> : '视图'}
+            <DownOutlined className={styles.caret} style={{ marginLeft: 6 }} />
+          </Button>
+        </Dropdown>
+        {modified && (
+          // 筛选被改过：在「视图」按钮角上点一个警示色的小点，不另占工具栏的宽度
+          <Tooltip title="筛选条件与这个视图不一致了：打开「视图」菜单可以覆盖更新，或另存为新视图">
+            <Badge dot color="var(--color-warning)" offset={[-8, 10]} />
+          </Tooltip>
         )}
-      </Space>
+      </span>
 
       <Modal
         open={saveOpen}
@@ -158,7 +192,7 @@ export default function DepartureViewControls({
         destroyOnHidden
         width={460}
         footer={
-          <Space wrap>
+          <div className="flex flex-wrap justify-end gap-2">
             <Button onClick={() => setSaveOpen(false)}>取消</Button>
             {activeView && (
               <Button loading={saving} disabled={!dirty} onClick={() => void submitSave(true)}>
@@ -166,9 +200,9 @@ export default function DepartureViewControls({
               </Button>
             )}
             <Button type="primary" loading={saving} onClick={() => void submitSave(false)}>
-              另存为新视图
+              {activeView ? '另存为新视图' : '保存视图'}
             </Button>
-          </Space>
+          </div>
         }
       >
         <div className="space-y-3 pt-2">

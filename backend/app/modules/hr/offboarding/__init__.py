@@ -1,8 +1,11 @@
-"""HR 离职管理子包：离职办结单状态机 + 清退会签 + 证明开具/送达签收闭环。
+"""HR 离职管理子包：离职台账 + 补开证明。
 
-方案见 docs/离职管理-制作方案规划.md。流程主干 = OffboardingCase：
-    draft 申请登记 → approving 离职审批（飞书编排/站内降级）
-    → clearing 清退会签 → cert_issuing 证明开具（HR 核对）
-    → delivering 送达（邮件）→ signed 员工签字确认
-    → closed 办结（档案/证件/花名册/台账四联动）
+离职管理只剩两件事——
+- ledger/       离职台账：飞书离职人员管理表同步来的行（hr.departure_records），筛选 / 导出 / 保存视图
+- certificate   补开证明：按台账行填 docxtpl 模板 → LibreOffice 转 PDF
+- receipt       用这份 PDF 在外部签字服务上发起签署；HR 复制链接或经飞书发给员工本人，
+                签署情况回写台账行
+
+2026-12 之前还有一整条「办结单」流程（发起 → 审批 → 清退会签 → 体检 → 开证 → 送达 → 办结），
+已整体删除；相关表由迁移删除。
 """

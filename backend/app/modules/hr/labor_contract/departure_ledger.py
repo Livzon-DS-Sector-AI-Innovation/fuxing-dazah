@@ -5,14 +5,13 @@
   历史离职人员多不在合同表，此时退回离职记录自带的合同起止日期
 - 终止方式的 SQL 判定表达式与 departure_service.derive_termination_type 同序（测试保证
   一致），人工更正值优先
-- 手续状态：流程单号/证明开具送达以离职办结单为准（有则取），否则取人工补录与台账签字字段
+- 手续状态：流程单号取人工补录；证明开具 / 签收看离职台账行上回写的签署情况
 
 规则常量与建档见 departure_service.py。
 """
 
 from datetime import date
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy import ColumnElement, Select, Subquery, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr import feishu_identity
 from app.modules.hr.labor_contract import repository as repo
 from app.modules.hr.labor_contract.departure_service import (
-    CASE_CANCELED,
     CERT_LABELS,
     EMPLOYER_TYPES,
     EXPIRY_TYPES,
@@ -195,7 +193,7 @@ def _contract_brief(c: LaborContract) -> dict[str, Any]:
 
 
 def build_view(
-    departure: DepartureRecord, termination_type: str, contracts: list[LaborContract], case: Any,
+    departure: DepartureRecord, termination_type: str, contracts: list[LaborContract],
 ) -> dict[str, Any]:
     """单条离职记录的合同台账视图（纯函数，不查库）。"""
     last = contracts[-1] if contracts else None
@@ -222,14 +220,10 @@ def build_view(
         term_label_last = term_label(term_type_last, term_years_last)
         periods = [f"{fallback_start}~{fallback_end or '无固定'}"]
 
-    resignation_instance = getattr(case, "resignation_instance_code", None) if case is not None else None
-    if resignation_instance:
-        approval_refs.append(f"离职审批 {resignation_instance}")
     if departure.contract_approval_ref:
-        approval_refs.insert(0, departure.contract_approval_ref)
+        approval_refs.append(departure.contract_approval_ref)
 
-    case_no = getattr(case, "case_no", None) if case is not None else None
-    certificate_status = derive_certificate_status(departure, case)
+    certificate_status = derive_certificate_status(departure)
     archive_status = last.archive_status if last else LaborContract.ARCHIVE_UNARCHIVED
     return {
         # 人员信息
@@ -262,9 +256,8 @@ def build_view(
         "termination_date": _iso(termination_date),
         "approval_ref": departure.contract_approval_ref,
         "approval_refs": approval_refs,
-        # 手续状态
-        "separation_process_no": case_no or departure.separation_process_no,
-        "process_no_source": "case" if case_no else ("manual" if departure.separation_process_no else None),
+        # 手续状态：流程单号是人工补录的；证明状态看台账行上回写的签署情况
+        "separation_process_no": departure.separation_process_no,
         "certificate_status": certificate_status,
         "certificate_status_label": CERT_LABELS[certificate_status],
         "contract_original_status": departure.contract_original_status,
@@ -290,38 +283,18 @@ def statement_line(index: int, v: dict[str, Any]) -> list[str]:
     ]
 
 
-async def _map_cases(db: AsyncSession, departure_ids: list[UUID]) -> dict[UUID, Any]:
-    """离职记录 → 最新一张未取消的离职办结单（按离职记录 ID 批量）。"""
-    from app.modules.hr.offboarding.models import OffboardingCase
-
-    result: dict[UUID, Any] = {}
-    for chunk in chunks(departure_ids):
-        rows = (await db.execute(
-            select(OffboardingCase).where(
-                OffboardingCase.departure_record_id.in_(chunk),
-                OffboardingCase.is_deleted.is_(False),
-                OffboardingCase.status != CASE_CANCELED,
-            ).order_by(OffboardingCase.created_at.desc())
-        )).scalars().all()
-        for offboarding_case in rows:
-            if offboarding_case.departure_record_id is not None:
-                result.setdefault(offboarding_case.departure_record_id, offboarding_case)
-    return result
-
-
 async def assemble_rows(
     db: AsyncSession, pairs: list[tuple[DepartureRecord, str]],
 ) -> list[dict[str, Any]]:
-    """批量装配（合同、办结单分块 IN 查询，免 N+1）。"""
+    """批量装配（合同分块 IN 查询，免 N+1）。"""
     numbers = list({d.employee_number for d, _ in pairs if d.employee_number})
     contracts_map: dict[str, list[LaborContract]] = {}
     for chunk in chunks(numbers):
         contracts_map.update(await repo.map_contracts_for_numbers(db, chunk))
-    cases_map = await _map_cases(db, [d.id for d, _ in pairs])
     avatars = await feishu_identity.load_feishu_profiles(db, numbers)
     return [
         {
-            **build_view(d, t, contracts_map.get(d.employee_number or "", []), cases_map.get(d.id)),
+            **build_view(d, t, contracts_map.get(d.employee_number or "", [])),
             "avatar_url": feishu_identity.avatar_url_of(avatars, d.employee_number),
         }
         for d, t in pairs

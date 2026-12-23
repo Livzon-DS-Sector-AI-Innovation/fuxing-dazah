@@ -505,6 +505,41 @@
   margin: 4px 0 12px;
 }
 
+/* 文案配置里的占位符：{姓名} {工号} 这样的字面量，等宽字体才看得清有没有多打空格 */
+.placeholderHint {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.placeholder {
+  padding: 1px 5px;
+  border: 1px solid var(--color-hairline-soft);
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+}
+
+/* 文案配置下方的示例：占位符换成一个样例人之后的效果 */
+.sample {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+  color: var(--color-slate);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.sampleLabel {
+  margin-right: 8px;
+  color: var(--color-steel);
+  font-size: 12px;
+}
+
 .noPermission {
   padding: 40px 0;
   text-align: center;

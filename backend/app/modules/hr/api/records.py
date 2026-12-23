@@ -1,11 +1,14 @@
-"""老厂三张台账路由：离职记录、入职台账、离职台账（含导出与离职证明）。"""
+"""老厂三张台账路由：离职记录、入职台账、离职台账（含导出）。
+
+补开离职证明不在 /departure-records 的这几个接口里，见 offboarding/certificate_routes.py。
+"""
 
 from datetime import date
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Form, Query
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -37,7 +40,6 @@ from app.modules.hr.service.records import (
     OffboardingRecordService,
     OnboardingRecordService,
 )
-from app.modules.hr.service.termination_certificate import TerminationCertificateService
 from app.shared.schemas import PageParams
 
 router = APIRouter()
@@ -402,32 +404,3 @@ async def delete_departure_record(
         hr_scope.ensure_dept_writable([record.department])
     await service.delete_record(record_id)
     return success_response(message="离职台账记录删除成功")
-
-
-@router.post("/departure-records/{record_id}/preview-certificate", summary="预览离职证明")
-async def preview_departure_certificate(
-    record_id: UUID,
-    service: DepartureRecordService = Depends(get_departure_service),
-    hr_scope: HrAccessContext = Depends(get_hr_scope),
-) -> HTMLResponse:
-    certificate_service = TerminationCertificateService(service.repo.session)
-    record = await service.get_record(record_id)
-    # 证明正文含完整身份证号：与其它离职台账路由同口径做部门范围校验
-    hr_scope.ensure_dept_writable([record.department])
-    html = await certificate_service.preview_html(record)
-    return HTMLResponse(content=html)
-
-
-@router.post("/departure-records/{record_id}/send-certificate", summary="发送离职证明邮件")
-async def send_departure_certificate(
-    record_id: UUID, employee_email: str = Form(...),
-    service: DepartureRecordService = Depends(get_departure_service),
-    session: AsyncSession = Depends(get_db),
-    hr_scope: HrAccessContext = Depends(get_hr_scope),
-) -> JSONResponse:
-    certificate_service = TerminationCertificateService(session)
-    record = await service.get_record(record_id)
-    # 外发邮件带完整身份证号：与其它离职台账路由同口径做部门范围校验
-    hr_scope.ensure_dept_writable([record.department])
-    await certificate_service.send_certificate(record, employee_email)
-    return success_response(message="离职证明已发送")

@@ -65,6 +65,8 @@ class BusinessSignature:
     device_check: str | None
     device_info: dict[str, Any] | None
     has_signature: bool
+    # 签署链接：业务在发起之后的别的请求里还要把它发给签署人时用（带缺省，构造方不用改）
+    sign_url: str = ""
 
 
 async def initiate_signature(
@@ -119,6 +121,7 @@ async def list_business_signatures(
             device_check=r.device_check,
             device_info=dict(r.device_info) if r.device_info is not None else None,
             has_signature=r.signature_png is not None,
+            sign_url=r.sign_url,
         )
         for r in records
     ]

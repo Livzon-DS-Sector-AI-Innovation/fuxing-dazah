@@ -38,9 +38,9 @@ export async function fetchHrJson<T = unknown>(
   return response.json()
 }
 
-/** 二进制请求（原件预览 / 下载）：返回 Blob。 */
-export async function fetchHrBlob(endpoint: string, errorMessage: string): Promise<Blob> {
-  const response = await request(endpoint, errorMessage)
+/** 二进制请求（原件预览 / 下载）：返回 Blob。init 留给「POST 换文件」的接口（如按表单内容生成 PDF）。 */
+export async function fetchHrBlob(endpoint: string, errorMessage: string, init: RequestInit = {}): Promise<Blob> {
+  const response = await request(endpoint, errorMessage, init)
   return response.blob()
 }
 

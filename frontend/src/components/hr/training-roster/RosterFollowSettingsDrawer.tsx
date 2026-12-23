@@ -359,7 +359,7 @@ export default function RosterFollowSettingsDrawer({
         <section>
           <h4 className="mb-1 text-[14px] font-semibold text-[var(--color-ink)]">字段跟随（对所有人生效）</h4>
           <p className="mb-3 text-[13px] leading-relaxed text-[var(--color-steel)]">
-            打开的字段在每轮员工档案同步（每小时）后用档案值覆盖，名单上不可再手动修改；未打开的字段由培训管理独立维护。
+            打开的字段在每轮员工档案同步（每天 16:00）后用档案值覆盖，名单上不可再手动修改；未打开的字段由培训管理独立维护。
           </p>
           <div className="grid grid-cols-2 gap-x-8">
             {config.followable.map((o) => (

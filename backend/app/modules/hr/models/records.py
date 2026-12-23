@@ -154,23 +154,29 @@ class DepartureRecord(BaseModel):
         Date, nullable=True, comment="上次飞书同步时间"
     )
 
-    # ─── 离职证明签收 ───
-    # 系统只在公司内网可达，员工签收不走外部链接：到人事办公室在公司电脑上手写签名，
-    # 或在纸质件上签字后由 HR 登记；下面几列是签收结果（employee_sync 同步不触碰）。
+    # ─── 离职证明开具与签收 ───
+    # 补开证明：HR 按这一行生成证明 PDF，在外部签字服务上发起签署；下面几列是签署情况
+    # 的回写（offboarding/receipt.py），台账列表 / 筛选 / 导出都读它们。employee_sync 不触碰。
     cert_issued_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, comment="解除劳动关系证明开具时间（离职办理流程回写）"
+        DateTime(timezone=True), nullable=True, comment="解除劳动关系证明开具时间（发起签署时回写）"
     )
     cert_sign_status: Mapped[str | None] = mapped_column(
-        String(16), nullable=True, comment="签收状态: signed（存量数据里可能有早期线上签字留下的 pending）"
+        String(16), nullable=True,
+        comment="签收状态: pending 待签署 / signed 已签收 / expired 已过期；空 = 没发起过线上签署",
     )
     cert_signed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="签收时间"
     )
     cert_sign_image: Mapped[str | None] = mapped_column(
-        Text, nullable=True, comment="手写签名图片 base64（人事办公室电脑上当面手写）"
+        Text, nullable=True,
+        comment="存量：人事办公室电脑上当面手写签名的图片 base64（线上签署的签名图在平台签字记录里）",
     )
     cert_sign_name: Mapped[str | None] = mapped_column(
         String(64), nullable=True, comment="签收人姓名"
+    )
+    cert_sign_channel: Mapped[str | None] = mapped_column(
+        String(16), nullable=True,
+        comment="签收方式: online 线上签字；空 = 存量（有签名图是当面手写，否则纸质登记）",
     )
 
     # ─── 离职合同台账（劳动合同管理 P3）───
@@ -192,8 +198,7 @@ class DepartureRecord(BaseModel):
         String(128), nullable=True, comment="审批依据（审批实例/流程单号，人工补录）"
     )
     separation_process_no: Mapped[str | None] = mapped_column(
-        String(64), nullable=True,
-        comment="离职流程单号（人工补录；有离职办结单时以办结单编号为准）",
+        String(64), nullable=True, comment="离职流程单号（人工补录）",
     )
     contract_original_status: Mapped[str] = mapped_column(
         String(16), nullable=False,

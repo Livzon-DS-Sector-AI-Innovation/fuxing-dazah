@@ -1,4 +1,4 @@
-"""离职台账增强 HTTP 路由：筛选查询 / 字段勾选导出 / 保存视图 / 导出留痕（方案 §3.8）。
+"""离职台账 HTTP 路由：筛选查询 / 字段勾选导出 / 保存视图 / 导出留痕。
 
 挂在 hr 模块路由下，权限复用 hr:departure:read（导出记录入口要 hr:departure:manage），
 映射登记在 deps._HR_PATH_PERMISSIONS 的 /departure-ledger* 条目。
@@ -37,7 +37,7 @@ router = APIRouter(tags=["HR-离职台账"])
 
 # ─── 查询 / 筛选选项 / 字段清单 ───
 
-@router.post("/departure-ledger/query", summary="离职台账查询（十类筛选 + 办理流程信息）")
+@router.post("/departure-ledger/query", summary="离职台账查询（筛选 + 证明状态）")
 async def query_ledger(
     payload: DepartureLedgerQuery,
     db: AsyncSession = Depends(get_db),

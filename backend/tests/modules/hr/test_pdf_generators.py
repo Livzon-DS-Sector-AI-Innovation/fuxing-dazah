@@ -1,4 +1,4 @@
-"""PDF 生成器测试：Offer + 离职证明"""
+"""PDF 生成器测试：Offer（离职证明已改为 docxtpl 模板 + LibreOffice，见 test_departure_certificate）"""
 
 from io import BytesIO
 
@@ -6,11 +6,6 @@ from app.modules.hr.service.offer_generator import (
     _generate_offer_pdf_fallback,
     generate_offer_html,
     generate_offer_pdf,
-)
-from app.modules.hr.service.termination_certificate import (
-    _generate_termination_certificate_pdf_fallback,
-    generate_termination_certificate_html,
-    generate_termination_certificate_pdf,
 )
 
 
@@ -67,48 +62,3 @@ class TestOfferPdf:
         )
         data = buf.read()
         assert len(data) > 1000
-
-
-class TestTerminationCertificate:
-    def test_generate_html_contains_content(self) -> None:
-        """离职证明 HTML 包含关键信息"""
-        html = generate_termination_certificate_html(
-            name="张三", id_number="350100199001011234",
-            department="生产部", position="操作工",
-            entry_date="2020-01-01", leave_date="2026-07-31",
-            leave_reason="个人原因",
-        )
-        assert "张三" in html
-        assert "生产部" in html
-        assert "解除劳动关系" in html
-        assert "NotoSansSC" in html
-
-    def test_generate_pdf_fallback(self) -> None:
-        """fpdf2 兜底离职证明"""
-        buf = _generate_termination_certificate_pdf_fallback(
-            name="李四", id_number="350100199002021234",
-            department="技术部", position="工程师",
-            entry_date="2021-06-01", leave_date="2026-07-31",
-        )
-        data = buf.read()
-        assert data[:5] == b"%PDF-"
-        assert len(data) > 1000
-
-    def test_generate_pdf_main_path(self) -> None:
-        """主路径离职证明"""
-        buf = generate_termination_certificate_pdf(
-            name="王五", id_number="350100199003031234",
-            department="质量部", position="QA",
-            entry_date="2019-03-01", leave_date="2026-07-31",
-        )
-        data = buf.read()
-        assert data[:5] == b"%PDF-"
-        assert len(data) > 1000
-
-    def test_default_leave_reason(self) -> None:
-        """缺省离职原因时使用默认值"""
-        html = generate_termination_certificate_html(
-            name="测试", id_number="123", department="部门",
-            position="岗位", entry_date="2020-01-01", leave_date="2026-01-01",
-        )
-        assert "个人原因" in html

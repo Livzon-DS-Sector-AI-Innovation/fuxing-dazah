@@ -1,5 +1,6 @@
 """培训台账业务逻辑：台账记录、个人台账页、导出、管理员总览与统计。"""
 
+import re
 from collections.abc import Iterable
 from datetime import date
 from io import BytesIO
@@ -475,7 +476,11 @@ async def ledger_admin_stats(
     date_to: date | None,
     source_types: frozenset[str] | None = None,
 ) -> dict[str, Any]:
-    """培训台账统计：合格数按成绩文本统一口径解析。"""
+    """台账页顶部六张统计卡：总记录数、实到人数、合格 / 不合格人数、合格率、平均分。
+
+    「实到」= 填了成绩的记录；合格 = 等级文字「合格 / 优秀」或分数 ≥ 合格线。合格率以填了成绩的
+    记录为分母——没填成绩的不算不合格；平均分只算数字成绩，等级文字不参与。
+    """
     base = select(TrainingLedger.assessment_result).select_from(TrainingLedger).join(TrainingRosterProfile, TrainingLedger.employee_number == TrainingRosterProfile.employee_number).where(TrainingLedger.is_deleted == False, TrainingRosterProfile.is_deleted == False)  # noqa: E712
     if source_types is not None:
         base = base.where(TrainingLedger.source_type.in_(source_types))
@@ -489,26 +494,41 @@ async def ledger_admin_stats(
     if date_to:
         base = base.where(TrainingLedger.training_date <= date_to)
     rows = (await session.execute(base)).all()
-    total = len(rows)
-    qualified = sum(1 for r in rows if r[0] and _parse_score(r[0]) >= 80)
-    return {"total": total, "qualified": qualified, "pass_rate": f"{qualified/max(total,1)*100:.0f}%" if total else "0%"}
+    assessed = [str(r[0]).strip() for r in rows if r[0] and str(r[0]).strip()]
+    qualified = sum(_parse_score(v) >= QUALIFIED_SCORE for v in assessed)
+    numeric = [n for v in assessed if (n := _numeric_score(v)) is not None]
+    return {
+        "total_count": len(rows),
+        "assessed_count": len(assessed),
+        "qualified_count": qualified,
+        "unqualified_count": len(assessed) - qualified,
+        "pass_rate": f"{qualified / len(assessed) * 100:.0f}%" if assessed else "0%",
+        "avg_score": round(sum(numeric) / len(numeric), 1) if numeric else None,
+    }
+
+
+#: 合格线；等级文字按下面的分值折算后比较
+QUALIFIED_SCORE = 80
+_GRADE_SCORES = {
+    "优秀": 90, "优": 90, "excellent": 90,
+    "合格": 80, "qualified": 80, "pass": 80,
+    "不合格": 0, "unqualified": 0, "fail": 0,
+}
+
+
+def _numeric_score(v: str) -> float | None:
+    """成绩开头的数字（「85」「85分」「92.5」都算）；开头不是数字返回 None。"""
+    matched = re.match(r"\d+(?:\.\d+)?", v)
+    return float(matched.group()) if matched else None
 
 
 def _parse_score(v: str | None) -> int:
-    if not v:
-        return 0
-    text = str(v).strip()
-    # 台账成绩是自由文本，等级文字与数字统一口径
-    if text in ("优秀", "优", "excellent"):
-        return 90
-    if text in ("合格", "qualified", "pass"):
-        return 80
-    if text in ("不合格", "unqualified", "fail"):
-        return 0
-    try:
-        return int(float(text))
-    except (ValueError, TypeError):
-        return 0
+    """成绩折成分数：等级文字按固定分值，数字取整数；没填或认不出的算 0。"""
+    text = (v or "").strip()
+    if text in _GRADE_SCORES:
+        return _GRADE_SCORES[text]
+    number = _numeric_score(text)
+    return int(number) if number is not None else 0
 
 
 async def existing_ledger_numbers(

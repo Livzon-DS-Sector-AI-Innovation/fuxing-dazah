@@ -502,12 +502,14 @@ export interface DepartureRecord {
   feishu_synced_at?: string
   created_at?: string
   updated_at?: string
-  /** 解除劳动关系证明开具时间（离职办理流程回写） */
+  /** 解除劳动关系证明开具时间（发起签署时回写） */
   cert_issued_at?: string | null
-  cert_sign_status?: string
-  cert_signed_at?: string
-  cert_sign_name?: string
-  cert_sign_image?: string
+  cert_sign_status?: string | null
+  cert_signed_at?: string | null
+  cert_sign_name?: string | null
+  cert_sign_image?: string | null
+  /** 签署链接的送达渠道：online 在线签署（存量另有 handwriting / paper / mail） */
+  cert_sign_channel?: string | null
 }
 
 export interface DepartureRecordListResponse {
@@ -2369,7 +2371,6 @@ export interface DepartureContractView {
   // 手续状态
   separation_process_no?: string | null
   /** case 离职办结单编号 / manual 人工补录 / null 未登记 */
-  process_no_source?: 'case' | 'manual' | null
   certificate_status: 'pending' | 'issued' | 'delivering' | 'signed'
   certificate_status_label: string
   contract_original_status: 'unrecovered' | 'recovered' | 'waived'
@@ -2401,152 +2402,59 @@ export interface DepartureContractProcedureInput {
   contract_original_status: NonNullable<DepartureContractView['contract_original_status']>
 }
 
-// ─── 离职办理（OffboardingCase 状态机）───
+// ─── 补开证明（离职证明 PDF + 在线签字确认）───
 
-export type OffboardingCaseStatus =
-  | 'draft'
-  | 'approving'
-  | 'clearing'
-  | 'cert_issuing'
-  | 'delivering'
-  | 'signed'
-  | 'closed'
-  | 'canceled'
+/** 证明状态：由这条台账行的签字记录现算（未开具 / 已开具 / 待签署 / 已签收 / 已过期） */
+export type DepartureCertificateStatus = 'none' | 'issued' | 'pending' | 'signed' | 'expired'
 
-export type ClearanceCategory = 'admin' | 'finance' | 'hr' | 'work'
-
-export interface OffboardingClearanceItem {
-  id: string
-  category: ClearanceCategory
-  category_label: string
-  item_name: string
-  status: 'pending' | 'confirmed' | 'deducted'
-  status_label: string
-  deduction_amount?: number | null
-  supplement_amount?: number | null
-  remark?: string | null
-  confirmed_by?: string | null
-  confirmed_at?: string | null
-  /** manual HR 登记 / feishu_form 飞书实例回读 / seed 进入清退时落的默认清单 */
-  source?: 'manual' | 'feishu_form' | 'seed'
-}
-
-export interface OffboardingCase {
-  id: string
-  case_no: string
-  employee_id: string
-  departure_record_id?: string | null
-  employee_number: string
+/** 离职证明模板里要替换的字段（核对表单；日期都是 YYYY-MM-DD） */
+export interface DepartureCertificateFields {
   name: string
+  /** 身份证号；没有「敏感信息」权限时后端不给（null） */
+  id_number: string | null
+  entry_date: string | null
   department: string
-  position?: string | null
-  level?: string | null
-  /** 发起人姓名快照 */
-  initiator_name?: string | null
-  offboarding_date: string
-  offboarding_type: string
-  reason?: string | null
-  employee_category?: string | null
-  application_submitted: boolean
-  status: OffboardingCaseStatus
+  position: string
+  leave_date: string | null
+  leave_reason: string
+  issued_date: string
+}
+
+/** 一次签署的发起记录（外部签字服务上的一条签署） */
+export interface DepartureCertificateRecord {
+  token: string
+  status: 'pending' | 'signed' | 'expired'
   status_label: string
-  approval_track?: 'staff' | 'director' | null
-  resignation_instance_code?: string | null
-  resignation_finished_at?: string | null
-  clearance_instance_code?: string | null
-  clearance_finished_at?: string | null
-  /** 清退交接审批挂起待发起：还没到建议发起日（离职日前 2 天），到期由轮询自动发起 */
-  clearance_pending?: boolean
-  /** 清退交接建议发起日（离职日前 2 天） */
-  clearance_due_date?: string
-  /** 交接人（部门审批后转办） */
-  handover_to?: string | null
-  /** 部门办事员（确认工作交接事项） */
-  dept_clerk?: string | null
-  health_check_required: boolean
-  health_check_done: boolean
-  health_check_date?: string | null
-  health_check_file_name?: string | null
-  has_health_check_file?: boolean
-  /** electronic 电子单张（可邮件发送 PDF）/ paper 纸质两联（含员工签收栏）；
-   *  两种都在员工到人事办公室时签收：公司电脑上手写签名，或纸质件上签字后登记 */
-  cert_template?: 'electronic' | 'paper' | null
-  cert_issued_at?: string | null
-  /** 开具人（HR 经办人姓名快照） */
-  cert_issued_by?: string | null
-  has_cert_file?: boolean
-  mail_recipient?: string | null
-  mail_sent_at?: string | null
-  mail_status?: string | null
-  /** 签收方式：handwriting 当面手写签名 / paper 纸质签收登记（存量 mail 为早期线上签字） */
-  delivery_channel?: string | null
-  paper_signed_at?: string | null
-  paper_signed_by?: string | null
-  account_deactivated: boolean
-  closed_at?: string | null
-  remark?: string | null
-  created_at?: string | null
+  created_at: string | null
+  expires_at: string
+  signed_at: string | null
+  /** 签署链接被员工打开的次数；null = 还没从签字服务刷新到 */
+  opened_count: number | null
+  last_opened_at: string | null
+  /** 签署时的设备校验结论：first_binding / matched / unmatched / unknown */
+  device_check: string | null
+  has_signature: boolean
+  has_pdf: boolean
+  /** 签署链接：只在待签署时下发，其余状态为空串 */
+  sign_url: string
 }
 
-/** 办理详情：含清退明细与台账签收状态 */
-export interface OffboardingCaseDetail extends OffboardingCase {
-  clearance_items?: OffboardingClearanceItem[]
-  /** 两个审批环节是否接了飞书：未接则走站内登记办结 */
-  resignation_feishu?: boolean
-  clearance_feishu?: boolean
-  /** 档案手机号 / 入职台账登记的邮箱：送达缺省值，HR 不必手填 */
-  employee_phone?: string | null
-  employee_email?: string | null
-  contact?: string
-  /** 关联的台账行来自飞书同步：离职日期 / 类型以飞书表为准，平台只读 */
-  ledger_synced?: boolean
-  /** 签收结果（写在离职台账行上；手写签名与纸质登记都会回写） */
-  sign_state?: {
-    cert_sign_status?: string | null
-    cert_signed_at?: string | null
-    cert_sign_name?: string | null
-    has_sign_image?: boolean
-    cert_issued_at?: string | null
-  } | null
+/** 这条台账行的签署情况：状态、现在能不能再发起（不能的原因）、当前那条与历次记录 */
+export interface DepartureCertificateState {
+  status: DepartureCertificateStatus
+  status_label: string
+  can_initiate: boolean
+  blocked_reason: string | null
+  current: DepartureCertificateRecord | null
+  history: DepartureCertificateRecord[]
 }
 
-/** 员工手写签名图（无敏感信息权限时 masked=true、image 为空） */
-export interface OffboardingSignatureImage {
-  masked: boolean
-  image?: string | null
-  signed_at?: string | null
-  signed_name?: string | null
-}
-
-/** 某员工最近的离职办理单（员工档案「离职材料」用）；没有办理单时 case 为 null */
-export interface OffboardingCaseByEmployee {
-  case: OffboardingCase | null
-  /** 还可以发起办理（没有办理单，或最近一张已办结 / 已取消） */
-  startable: boolean
-}
-
-/** 看板页头统计：各状态单数 + 临期单数（审批 / 清退中且距离职日 ≤ 2 天） */
-export interface OffboardingCaseStats {
-  counts: Partial<Record<OffboardingCaseStatus, number>>
-  overdue: number
-  /** 全部有效单（不含已取消之外的历史单都算） */
-  total: number
-  /** 进行中：待发起 ~ 已签字 */
-  active: number
-}
-
-/** 员工手写签名图（无敏感信息权限时 masked=true、image 为空） */
-export interface OffboardingSignatureImage {
-  masked: boolean
-  image?: string | null
-  signed_at?: string | null
-  signed_name?: string | null
-}
-
-/** 当面手写签名的入参：员工在人事办公室的公司电脑上签，签名图随档案留存 */
-export interface OffboardingSignatureInput {
-  signature: string
-  signed_name?: string
+/** 打开补开证明抽屉时的回包：核对表单预填值 + 签署情况 */
+export interface DepartureCertificateDetail {
+  fields: DepartureCertificateFields
+  /** 有「敏感信息」权限：能填身份证号、预览、生成证明和看签名图 */
+  can_view_detail: boolean
+  sign_state: DepartureCertificateState
 }
 
 // ─── 离职台账增强（筛选 / 勾选导出 / 保存视图 / 导出留痕）───
@@ -2563,8 +2471,6 @@ export interface DepartureLedgerFilters {
   employee_category?: string
   offboarding_date_from?: string
   offboarding_date_to?: string
-  /** 办结单状态；'none' = 未发起办理 */
-  approval_status?: string
   cert_issued?: boolean
   cert_signed?: boolean
 }
@@ -2574,34 +2480,15 @@ export interface DepartureLedgerSort {
   sort_order?: 'asc' | 'desc'
 }
 
-/** 台账行 = 离职台账记录 + 办理流程信息（按工号挂最近一张办结单） */
+/** 台账行 = 离职台账记录 + 证明状态（按这条行的签字记录现算） */
 export interface DepartureLedgerRow extends DepartureRecord {
   has_sign_image?: boolean
-  case_id?: string | null
-  case_no?: string | null
-  approval_status?: OffboardingCaseStatus | null
-  approval_status_label?: string
+  cert_status?: DepartureCertificateStatus
+  cert_status_label?: string
   cert_issued?: boolean
   cert_signed?: boolean
-  /** 四部门清退进度与扣补金额（没有办结单时各项为 0） */
-  clearance?: Record<ClearanceCategory, ClearanceSummary>
   /** 该行来自飞书离职表同步：离职日期 / 类型以飞书表为准 */
   ledger_synced?: boolean
-  /** 员工档案 ID（台账里只有工号，关联档案后带出） */
-  employee_id?: string | null
-  /** 能否从这一行直接发起离职办理；不能的话原因在 start_block_reason */
-  startable?: boolean
-  start_block_reason?: string | null
-  /** 证明模板与 HR 负责人（开具人） */
-  cert_template?: 'electronic' | 'paper' | null
-  hr_owner?: string | null
-}
-
-export interface ClearanceSummary {
-  total: number
-  done: number
-  deduction: number
-  supplement: number
 }
 
 export interface DepartureLedgerFilterOptions {
@@ -2612,7 +2499,6 @@ export interface DepartureLedgerFilterOptions {
   educations?: string[]
   employee_categories?: string[]
   offboarding_reasons?: string[]
-  approval_statuses?: { value: string; label: string }[]
 }
 
 export interface DepartureExportColumn {

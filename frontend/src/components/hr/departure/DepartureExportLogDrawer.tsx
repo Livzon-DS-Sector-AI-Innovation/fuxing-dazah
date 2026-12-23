@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from 'react'
 import dayjs from 'dayjs'
-import { Alert, Drawer, Space, Table, Tag, Typography } from 'antd'
+import { Alert, Drawer, Empty, Space, Table, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { fetchDepartureExportLogs } from '@/actions/hr'
 import type { DepartureExportLog } from '@/types/hr'
@@ -91,7 +91,7 @@ export default function DepartureExportLogDrawer({ open, onClose }: { open: bool
         dataSource={logs || []}
         loading={loading}
         pagination={{ pageSize: 20, showTotal: (total) => `共 ${total} 条` }}
-        locale={{ emptyText: '还没有导出记录' }}
+        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有导出记录" /> }}
       />
     </Drawer>
   )

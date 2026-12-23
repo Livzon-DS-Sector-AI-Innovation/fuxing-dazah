@@ -74,8 +74,10 @@ from app.modules.hr.labor_contract.renewal_routes import (
     router as labor_contract_renewal_router,
 )
 from app.modules.hr.labor_contract.routes import router as labor_contract_router
+from app.modules.hr.offboarding.certificate_routes import (
+    router as departure_certificate_router,
+)
 from app.modules.hr.offboarding.ledger.routes import router as departure_ledger_router
-from app.modules.hr.offboarding.routes import router as offboarding_router
 from app.modules.hr.reminder.routes import router as reminder_router
 from app.modules.hr.title_review.routes import router as title_review_router
 from app.shared.module_api import create_module_router
@@ -100,7 +102,7 @@ router.include_router(labor_contract_router)
 router.include_router(labor_contract_archive_router)
 router.include_router(labor_contract_receipt_router)
 router.include_router(departure_contract_router)
-router.include_router(offboarding_router)
+router.include_router(departure_certificate_router)
 router.include_router(departure_ledger_router)
 router.include_router(probation_router)
 router.include_router(regularization_router)

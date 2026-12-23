@@ -153,12 +153,13 @@ class DepartureRecordResponse(DepartureRecordBase):
     feishu_synced_at: date | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    # 离职证明签署
-    cert_issued_at: datetime | None = Field(default=None, description="解除劳动关系证明开具时间（离职办理流程回写）")
+    # 离职证明开具与签收
+    cert_issued_at: datetime | None = Field(default=None, description="解除劳动关系证明开具时间（发起签署时回写）")
     cert_sign_status: str | None = None
     cert_signed_at: datetime | None = None
     cert_sign_name: str | None = None
     cert_sign_image: str | None = None
+    cert_sign_channel: str | None = None
 
 
 class OnboardingRecordBase(BaseModel):
