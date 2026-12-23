@@ -433,3 +433,63 @@ def render_hardware_digest_card(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 register_event_renderer("hardware_digest", render_hardware_digest_card)
+
+
+# ── 易制毒：入库登记提醒（precursor/inbound_notify.py 到点触发；一轮多条合并成一张）──
+
+# 合并卡最多列这么多条，超出的只报个数
+_PRECURSOR_INBOUND_CARD_LIMIT = 20
+
+
+def render_precursor_inbound_entry_card(payload: dict[str, Any]) -> dict[str, Any]:
+    """易制毒入库登记提醒卡：一条记录列七项内容和直达链接；一轮里有多条则合并成清单。"""
+    from app.modules.warehouse.agent.cards import build_card
+
+    records = [r for r in (payload.get("records") or []) if isinstance(r, dict)]
+    table_url = _payload_text(payload, "table_url")
+
+    def _t(record: dict[str, Any], key: str) -> str:
+        return _payload_text(record, key) or "-"
+
+    if len(records) == 1:
+        (record,) = records
+        lines = [
+            f"**物料** {_t(record, 'name')}（{_t(record, 'grade')}）",
+            f"**备案证号** {_t(record, 'cert')}",
+            f"**数量** {_t(record, 'qty')} {_t(record, 'unit')}",
+            f"**入库日期** {_t(record, 'date')}",
+            f"**供应商** {_t(record, 'supplier')}",
+        ]
+        # 「记录ID」列是工作流写进去的别的表的行 id，对看消息的人没有意义，不列
+        batch_no = _payload_text(record, "batch_no")
+        if batch_no:
+            lines.append(f"**物料批号** {batch_no}")
+        link = _payload_text(record, "url") or table_url
+        if link:
+            lines += ["", f"[📋 打开这条入库记录]({link})"]
+        return build_card(
+            title="📝 易制毒入库登记",
+            template="blue",
+            elements=[{"tag": "markdown", "content": "\n".join(lines)}],
+        )
+
+    shown = records[:_PRECURSOR_INBOUND_CARD_LIMIT]
+    lines = [f"入库表有 **{len(records)}** 条新记录已填全：", ""]
+    lines += [
+        f"{index}. {_t(record, 'name')}　{_t(record, 'qty')} {_t(record, 'unit')}　"
+        f"{_t(record, 'supplier')}"
+        for index, record in enumerate(shown, start=1)
+    ]
+    hidden = len(records) - len(shown)
+    if hidden > 0:
+        lines.append(f"……另有 {hidden} 条，请到入库表查看")
+    if table_url:
+        lines += ["", f"[📋 打开入库表]({table_url})"]
+    return build_card(
+        title=f"📝 易制毒入库登记（{len(records)} 条）",
+        template="blue",
+        elements=[{"tag": "markdown", "content": "\n".join(lines)}],
+    )
+
+
+register_event_renderer("precursor_inbound_entry", render_precursor_inbound_entry_card)

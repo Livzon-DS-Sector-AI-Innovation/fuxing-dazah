@@ -627,6 +627,22 @@ _RUNTIME_KEYS: tuple[RuntimeKeyInfo, ...] = (
             "留空 = 使用默认清单"
         ),
     ),
+    RuntimeKeyInfo(
+        key="precursor_inbound_notice_names",
+        label="易制毒入库登记通知人",
+        group="易制毒",
+        value_type="str",
+        default="季志勇,武春霞",
+        env_var="",
+        min_value=None,
+        max_value=None,
+        max_length=256,
+        description=(
+            "入库表的新记录七项（备案证号/物料名称/级别/数量/单位/入库日期/供应商）填全、"
+            "连续 2 分钟没有改动后，仓储机器人私信这些人。填通讯录里的姓名或工号，"
+            "逗号分隔；留空 = 不提醒"
+        ),
+    ),
 )
 
 RUNTIME_REGISTRY: dict[str, RuntimeKeyInfo] = {k.key: k for k in _RUNTIME_KEYS}

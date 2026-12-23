@@ -294,6 +294,46 @@ DIRECT_CACHE_WARMUP_TASK = TaskDefinition(
 )
 
 
+_precursor_notice_running = False
+
+
+async def _run_precursor_inbound_notice() -> None:
+    """易制毒入库登记提醒：读入库表更新每条记录的稳定计时，把到点的新记录发给通知人。
+
+    每 30 秒一轮，一轮没跑完下一轮直接跳过（读表偶发变慢时不叠着跑）。
+    坐标没配置时静默跳过；其它失败记一条告警，不影响下一轮。
+    """
+    global _precursor_notice_running
+    if _precursor_notice_running:
+        return
+    _precursor_notice_running = True
+    try:
+        from app.modules.warehouse.precursor.inbound_notify import (
+            run_inbound_notice_tick,
+        )
+
+        async with async_session_factory() as session:
+            await run_inbound_notice_tick(session)
+            await session.commit()
+    except Exception:
+        logger.warning("warehouse precursor inbound notice tick failed", exc_info=True)
+    finally:
+        _precursor_notice_running = False
+
+
+# 30 秒一轮：最后一次改动后 2～2.5 分钟提醒
+PRECURSOR_INBOUND_NOTICE_TASK = TaskDefinition(
+    name="warehouse.precursor_inbound_notice",
+    schedule=ScheduleConfig(
+        strategy=ScheduleStrategy.INTERVAL,
+        interval_seconds=30,
+    ),
+    coro=_run_precursor_inbound_notice,
+    timeout_seconds=120,
+    module="warehouse",
+)
+
+
 async def bootstrap_direct_cache_warmup() -> None:
     """启动即热一次（延迟数秒避开启动高峰；消除用户首访/首跑 70s 冷启）。"""
     import asyncio

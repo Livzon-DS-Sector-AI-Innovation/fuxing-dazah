@@ -1269,3 +1269,51 @@ class WarehouseQcStatus(BaseModel):
     scanned_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, comment="最近一次扫描时间"
     )
+
+
+class WarehousePrecursorInboundWatch(BaseModel):
+    """易制毒入库登记提醒的进度：飞书入库表每条记录提醒过没有。
+
+    权威数据在飞书「入库表」（2B），本表只记提醒进度：一条记录的内容稳定了多久、
+    发没发过提醒。首次见到一条记录时登记一行；每条记录最多提醒一次。
+    """
+
+    __tablename__ = "precursor_inbound_watches"
+    __table_args__ = (
+        Index(
+            "uq_warehouse_precursor_inbound_watches_record",
+            "record_id",
+            unique=True,
+            postgresql_where=text("is_deleted = false"),
+        ),
+        Index("ix_warehouse_precursor_inbound_watches_status", "status", "stable_since"),
+        {"schema": "warehouse"},
+    )
+
+    record_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, comment="飞书入库表 record_id（唯一）"
+    )
+    fingerprint: Mapped[str] = mapped_column(
+        String(64), nullable=False, comment="手工列的内容指纹（变了就当作刚改过，重新计时）"
+    )
+    stable_since: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        comment="当前内容第一次出现的时间（最后一次改动的近似）",
+    )
+    status: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default="pending",
+        server_default="pending",
+        comment="pending=等待提醒 sent=已提醒 skipped_history=上线前已有的旧记录 expired=超过 24 小时不再提醒",
+    )
+    notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="提醒发出的时间"
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0", comment="发送尝试次数"
+    )
+    last_error: Mapped[str | None] = mapped_column(
+        String(512), nullable=True, comment="最近一次没能发出的原因"
+    )
