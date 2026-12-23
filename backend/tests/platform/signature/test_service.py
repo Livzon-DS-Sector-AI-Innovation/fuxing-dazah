@@ -11,6 +11,7 @@ import asyncio
 import base64
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -38,6 +39,7 @@ async def _seed(
     status: str = "pending",
     expires_at: datetime | None = None,
     signature_png: str | None = None,
+    created_by: uuid.UUID | None = None,
 ) -> SignatureRequest:
     """直接落一条签字记录（绕过外部调用），供刷新/查询类用例做前置。"""
     record = SignatureRequest(
@@ -51,8 +53,14 @@ async def _seed(
         status=status,
         expires_at=expires_at or datetime.now(UTC) + timedelta(days=7),
         signature_png=signature_png,
+        created_by=created_by,
     )
     return await repository.create(db, record)
+
+
+async def _any_user_id(db: AsyncSession) -> uuid.UUID:
+    """created_by 有 identity.users 外键：取开发库里任意一个真实用户当发起人。"""
+    return (await db.execute(select(User.id).order_by(User.id).limit(1))).scalar_one()
 
 
 async def test_initiate_persists_business_record(
@@ -413,3 +421,186 @@ async def test_get_signature_png_requires_signed_evidence(
             token=token,
         )
     assert ei.value.status_code == 404
+
+
+# ─── 撤销 ───
+
+
+async def _seed_initiated(
+    db: AsyncSession, *, status: str = "pending"
+) -> tuple[uuid.UUID, str]:
+    """落一条「有人发起的」签字记录，返回 (发起人, token)。"""
+    user_id = await _any_user_id(db)
+    token = _unique("tok")
+    await _seed(
+        db,
+        business_type="hr_labor_contract",
+        business_id=_unique("biz"),
+        token=token,
+        status=status,
+        created_by=user_id,
+    )
+    return user_id, token
+
+
+async def test_revoke_marks_pending_record_revoked(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """发起人撤销自己发起的待签署记录：签字服务上的链接作废，本地置 revoked；
+    revoked 是终态，之后「我发起的签字」不再向签字服务查这条。"""
+    user_id, token = await _seed_initiated(db_session)
+    revoked: list[str] = []
+
+    async def fake_revoke(t: str) -> None:
+        revoked.append(t)
+
+    async def unexpected_get(t: str) -> client.SignatureStatus:
+        raise AssertionError("终态记录不应再查询签字服务")
+
+    monkeypatch.setattr(client, "revoke_signature_request", fake_revoke)
+    monkeypatch.setattr(client, "get_signature_request", unexpected_get)
+
+    await service.revoke_initiated(db_session, user_id=user_id, token=token)
+
+    assert revoked == [token]
+    records, _total = await service.list_initiated_by(db_session, user_id=user_id)
+    assert {r.token: r.status for r in records}[token] == "revoked"
+
+
+async def test_revoke_refuses_records_no_longer_pending(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """已签署 / 已过期 / 已撤销过的记录不能再撤：不去动签字服务、本地不变，提示说明原因。"""
+    revoke = AsyncMock()
+    monkeypatch.setattr(client, "revoke_signature_request", revoke)
+    cases = {
+        "signed": "员工已签署，不能撤销",
+        "expired": "签署链接已过期，不能撤销",
+        "revoked": "这条签署已经撤销过了",
+    }
+    for status, message in cases.items():
+        user_id, token = await _seed_initiated(db_session, status=status)
+        with pytest.raises(AppException) as ei:
+            await service.revoke_initiated(db_session, user_id=user_id, token=token)
+        assert ei.value.message == message
+        record = await repository.get_initiated_by_token(
+            db_session, user_id=user_id, token=token
+        )
+        assert record is not None and record.status == status
+    revoke.assert_not_awaited()
+
+
+async def test_revoke_refuses_other_peoples_records(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """别人发起的签字撤不了：按不存在处理（404），签字服务不会被调用。"""
+    _user_id, token = await _seed_initiated(db_session)
+    revoke = AsyncMock()
+    monkeypatch.setattr(client, "revoke_signature_request", revoke)
+
+    with pytest.raises(HTTPException) as ei:
+        await service.revoke_initiated(db_session, user_id=uuid.uuid4(), token=token)
+
+    assert ei.value.status_code == 404
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("remote_status", "message"),
+    [
+        ("signed", "员工已签署，不能撤销"),
+        ("expired", "签署链接已过期，不能撤销"),
+        (None, "签字服务上已找不到这条签署记录，不能撤销"),
+    ],
+)
+async def test_revoke_reports_why_remote_refused(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+    remote_status: str | None, message: str,
+) -> None:
+    """本地还是待签署、签字服务却拒绝了（员工刚签完 / 刚过期 / 记录已被清理）：
+    界面拿到一句说得清的原因，本地记录保持原样等下一次刷新跟上。"""
+    user_id, token = await _seed_initiated(db_session)
+
+    async def fake_revoke(t: str) -> None:
+        raise client.SignatureRequestClosedError(
+            remote_status, f"撤销签署未生效（token={t}）"
+        )
+
+    monkeypatch.setattr(client, "revoke_signature_request", fake_revoke)
+
+    with pytest.raises(AppException) as ei:
+        await service.revoke_initiated(db_session, user_id=user_id, token=token)
+
+    assert ei.value.message == message
+    assert ei.value.status_code == 400
+    record = await repository.get_initiated_by_token(db_session, user_id=user_id, token=token)
+    assert record is not None and record.status == "pending"
+
+
+async def test_revoke_translates_service_error_to_502(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """撤销时签字服务连不上：对外统一成 502 的「暂时不可用」，技术原因只进日志，本地不变。"""
+    user_id, token = await _seed_initiated(db_session)
+
+    async def fake_revoke(t: str) -> None:
+        raise client.SignatureServiceError(f"连接签字服务失败：{t}")
+
+    monkeypatch.setattr(client, "revoke_signature_request", fake_revoke)
+    logged: list[str] = []
+
+    class _Logger:
+        def error(self, message: str, *args: object) -> None:
+            logged.append(message % args)
+
+    monkeypatch.setattr(service, "logger", _Logger())
+
+    with pytest.raises(AppException) as ei:
+        await service.revoke_initiated(db_session, user_id=user_id, token=token)
+
+    assert ei.value.status_code == 502
+    assert ei.value.message == service.SERVICE_UNAVAILABLE_MESSAGE
+    assert len(logged) == 1 and token in logged[0]
+
+
+# ─── 每小时定时刷新 ───
+
+
+async def test_refresh_open_records_captures_signatures_nobody_came_to_read(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """定时刷新：没人打开列表，员工签了的待签署记录也在这一轮把签名图 / 签署时间落库；
+    已是终态的记录（已签署 / 已过期 / 已撤销）不再去问签字服务。"""
+    signed_token = _unique("tok-signed")
+    business_id = _unique("biz")
+    await _seed(db_session, business_type="hr_labor_contract", business_id=business_id, token=signed_token)
+    terminal: list[str] = []
+    for status in ("signed", "expired", "revoked"):
+        token = _unique(f"tok-{status}")
+        terminal.append(token)
+        await _seed(
+            db_session, business_type="hr_labor_contract", business_id=business_id,
+            token=token, status=status, signature_png="aWNn" if status == "signed" else None,
+        )
+    queried: list[str] = []
+
+    async def fake_get(t: str) -> client.SignatureStatus:
+        queried.append(t)
+        if t != signed_token:
+            # 共享库里别的待签署记录：当作这次没问到，保持本地快照
+            raise client.SignatureServiceError("连接签字服务失败")
+        return client.SignatureStatus.model_validate({
+            "token": t, "status": "signed", "signedAt": "2026-12-23T08:00:00.000Z",
+            "signature": {"png": "aWNn", "width": 600, "height": 200},
+        })
+
+    monkeypatch.setattr(client, "get_signature_request", fake_get)
+
+    changed = await service.refresh_open_records(db_session)
+
+    assert changed == 1
+    assert signed_token in queried and set(terminal).isdisjoint(queried)
+    png = await service.get_signature_png(
+        db_session, business_type="hr_labor_contract", business_id=business_id, token=signed_token,
+    )
+    assert png == base64.b64decode("aWNn")

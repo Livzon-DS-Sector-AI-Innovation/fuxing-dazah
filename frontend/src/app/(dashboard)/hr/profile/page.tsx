@@ -45,7 +45,7 @@ async function SyncSubtitle() {
   return (
     <>
       档案来自飞书多维表格{syncInfo.source_table_name ? `「${syncInfo.source_table_name}」` : ''}，
-      每小时自动同步，{lastSync}。
+      每天 16:00 自动同步，{lastSync}。
       <SyncSettingsLink />
     </>
   )

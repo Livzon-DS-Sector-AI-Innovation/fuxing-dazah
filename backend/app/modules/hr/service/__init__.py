@@ -38,9 +38,6 @@ from app.modules.hr.service.recruitment import (
 )
 from app.modules.hr.service.resume_screening import ResumeScreeningService
 from app.modules.hr.service.system_settings import SystemSettingService
-from app.modules.hr.service.termination_certificate import (
-    TerminationCertificateService,
-)
 from app.modules.hr.service.training import (
     AnnualTrainingPlanItemService,
     AnnualTrainingPlanService,
@@ -81,7 +78,6 @@ __all__ = [
     "RecruitmentStatsService",
     "ResumeScreeningService",
     "SystemSettingService",
-    "TerminationCertificateService",
     "TrainingLedgerPageService",
     "TrainingLedgerService",
     "TransferService",

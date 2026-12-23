@@ -1,14 +1,14 @@
 'use client'
 
-// 员工完整档案页：页头（姓名 · 工号 · 部门岗位 + 返回 / 通知发起转正 / 发起离职办理）
-// → 身份卡（入职、用工性质、证件脱敏、合同期、转正到期）→ 四个资料页签：
-// 证件档案 / 劳动合同 / 离职材料 / 转正资料。
+// 员工完整档案页：页头（姓名 · 工号 · 部门岗位 + 返回 / 通知发起转正）
+// → 身份卡（入职、用工性质、证件脱敏、合同期、转正到期）→ 三个资料页签：
+// 证件档案 / 劳动合同 / 转正资料。
 // 列表页的「快速查看」只给概览，要看证件原件、合同、转正资料从这里进。
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { App, Button, Empty, Skeleton, Tabs, Tag } from 'antd'
-import { ArrowLeftOutlined, AuditOutlined, PlusOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, AuditOutlined } from '@ant-design/icons'
 import { fetchEmployeeByIdAction } from '@/actions/hr'
 import type { Employee } from '@/types/hr'
 import { EMPLOYEE_STATUS_TAG_COLORS } from '@/lib/hr/status-color'
@@ -20,7 +20,6 @@ import EmployeeCertificatesPanel from './EmployeeCertificatesPanel'
 import ProbationReviewModal from './ProbationReviewModal'
 import RegularizationFilesPanel from './RegularizationFilesPanel'
 import EmployeeContractsPanel from '@/components/hr/labor-contract/EmployeeContractsPanel'
-import EmployeeOffboardingPanel from './EmployeeOffboardingPanel'
 import styles from './employee.module.css'
 
 /** 身份证 / 手机号默认脱敏，点「显示」看明文（纯前端交互；后端本身已按权限对无敏感权限的角色脱敏） */
@@ -57,11 +56,8 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
   const canEditProfile = hasPermission('hr:profile:update')
   // 劳动合同页签按合同读权限显隐
   const canViewContracts = hasPermission('hr:contract:read')
-  // 离职材料页签按离职读权限显隐
-  const canViewDeparture = hasPermission('hr:departure:read')
   // 证件档案页签按证件读权限显隐
   const canViewCertificates = hasPermission('hr:certificate:read')
-  const canStartOffboarding = hasPermission('hr:departure:manage')
   const [employee, setEmployee] = useState<Employee | null>(null)
   const [loading, setLoading] = useState(true)
   const [probationOpen, setProbationOpen] = useState(false)
@@ -123,8 +119,8 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
 
   // 页签按权限显隐；默认选中的「证件档案」可能不存在，activeKey 回落到第一个可用页签
   const tabItems = [
-    // 一人一事一档：证件、合同、离职材料、转正资料在同一个员工的档案下并排
-    // 证件档案同合同 / 离职材料一样按读权限显隐——页签一挂载就发请求，没权限的人一进档案页就吃两条「缺少权限」
+    // 一人一事一档：证件、合同、转正资料在同一个员工的档案下并排
+    // 证件档案同合同一样按读权限显隐——页签一挂载就发请求，没权限的人一进档案页就吃两条「缺少权限」
     ...(canViewCertificates ? [{
       key: 'certs', label: '证件档案', children: <EmployeeCertificatesPanel employeeId={employeeId} />,
     }] : []),
@@ -132,10 +128,6 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
     ...(canViewContracts ? [{
       key: 'contracts', label: '劳动合同',
       children: <EmployeeContractsPanel employeeNumber={employee.employee_number} />,
-    }] : []),
-    ...(canViewDeparture ? [{
-      key: 'offboarding', label: '离职材料',
-      children: <EmployeeOffboardingPanel employee={employee} />,
     }] : []),
     // 转正资料随档案读权限（接口按数据范围把关）：存量员工默认为空，HR 可上传
     { key: 'regularization', label: '转正资料', children: <RegularizationFilesPanel employeeId={employeeId} /> },
@@ -168,12 +160,6 @@ export default function EmployeeDetailClient({ employeeId }: { employeeId: strin
             {canEditProfile && employee.status === '试用期' && (
               <Button type="primary" icon={<AuditOutlined />} onClick={() => setProbationOpen(true)}>
                 通知发起转正
-              </Button>
-            )}
-            {/* 页级操作：在职员工可以直接从这里发起离职（跳到「离职材料」页签） */}
-            {canViewDeparture && canStartOffboarding && ['在职', '试用期'].includes(employee.status) && (
-              <Button danger icon={<PlusOutlined />} onClick={() => setTab('offboarding')}>
-                发起离职办理
               </Button>
             )}
           </div>

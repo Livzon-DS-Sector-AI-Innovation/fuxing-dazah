@@ -208,8 +208,10 @@ export function RoleList({ initialRoles, permissionGroups, apiToken, departmentT
   }
 
   // ── Department assign handlers ──
+  // 卡片上的部门数来自 roles state，revalidatePath 只刷新服务端 props、state 不跟随，所以两份都要重取
   const refreshAssignedDepts = async (roleId: string) => {
     setAssignedDepts(await fetchRoleDepartments(apiToken, roleId))
+    await refreshRoles()
   }
 
   const handleDeptAssignOpen = async (role: Role) => {
@@ -715,7 +717,7 @@ export function RoleList({ initialRoles, permissionGroups, apiToken, departmentT
               label: `${d.name}（${d.member_count ?? 0}人）`,
               value: d.feishu_department_id,
             }))}
-          showSearch
+          showSearch={{ optionFilterProp: 'label' }}
           style={{ width: '100%' }}
         />
       </Modal>

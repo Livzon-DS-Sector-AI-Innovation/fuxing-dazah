@@ -1,8 +1,9 @@
-"""在线签字平台域编排：发起、按业务查询（拉取式刷新）、签名图读取。
+"""在线签字平台域编排：发起、按业务查询（拉取式刷新）、撤销、签名图读取。
 
 外部服务无回调、无业务归属，状态只能拉取：列表查询时对 pending 记录内联
 拉一次远端，见到已签署就把签名图/设备结论一次性落本库（服务不保证留存，
-证据必须自持）。signed/expired 是终态，不再刷新。
+证据必须自持）。没人打开列表时由定时任务 refresh_open_records 每小时兜一轮。
+signed/expired/revoked 是终态，不再刷新。
 """
 
 from __future__ import annotations
@@ -32,6 +33,14 @@ SERVICE_UNAVAILABLE_MESSAGE = "签字服务暂时不可用，请稍后重试或�
 
 # 业务模块登记的签字业务名称（register_business）：「我发起的签字」列表按它标明是哪个业务发起的
 _BUSINESS_LABELS: dict[str, str] = {}
+
+# 撤不了时给界面看的话：本地状态与签字服务的拒绝是同一份口径
+_REVOKE_BLOCKED = {
+    SignatureStatus.SIGNED.value: "员工已签署，不能撤销",
+    SignatureStatus.EXPIRED.value: "签署链接已过期，不能撤销",
+    SignatureStatus.REVOKED.value: "这条签署已经撤销过了",
+}
+_REVOKE_NOT_FOUND_MESSAGE = "签字服务上已找不到这条签署记录，不能撤销"
 
 
 def register_business(business_type: str, label: str) -> None:
@@ -170,6 +179,20 @@ async def list_initiated_by(
     return records, await repository.count_initiated_by(db, user_id=user_id)
 
 
+async def refresh_open_records(db: AsyncSession) -> int:
+    """把库里全部待签署的记录（跨业务）向签字服务刷新一轮，返回状态变了的条数。
+
+    每小时定时任务用：没人打开列表时，员工签了也要在一小时内把签名证据落库
+    （签字服务不保证留存）。已过有效期但还没确认到终态的行也在内——过期前
+    签了的签名图只能靠这一拉取回。
+    shortcut: 全部并发拉取，待签署的记录同时不过几十条；上百条时改分批。
+    """
+    records = await repository.list_pending(db)
+    before = [record.status for record in records]
+    await _refresh_pending(db, records)
+    return sum(record.status != old for record, old in zip(records, before, strict=True))
+
+
 def effective_status(record: SignatureRequest, *, now: datetime | None = None) -> str:
     """对外口径的签署状态：pending 且已过有效期按 expired 呈现（远端不可达
     时的本地兜底；不写库，服务端状态仍是权威）。"""
@@ -205,3 +228,31 @@ async def get_initiated_signature_png(
     if record is None or record.signature_png is None:
         raise NotFoundException("签名图", token)
     return base64.b64decode(record.signature_png)
+
+
+async def revoke_initiated(
+    db: AsyncSession, *, user_id: uuid.UUID, token: str
+) -> None:
+    """撤销自己发起的一条待签署记录：签字服务上的链接立即失效，本地置 revoked。
+
+    远端说这条已经不可撤销（员工刚签完 / 刚过期 / 记录已清理）时本地不动、
+    抛业务提示，状态等下一次刷新跟上（已签署的话签名图一并落库）。
+    """
+    record = await repository.get_initiated_by_token(db, user_id=user_id, token=token)
+    if record is None:
+        raise NotFoundException("签署记录", token)
+    status = effective_status(record)
+    if status != SignatureStatus.PENDING.value:
+        raise AppException(message=_REVOKE_BLOCKED[status])
+    try:
+        await client.revoke_signature_request(record.token)
+    except client.SignatureRequestClosedError as e:
+        logger.warning("撤销签署未生效（token=%s）：%s", token, e)
+        raise AppException(
+            message=_REVOKE_BLOCKED[e.status] if e.status else _REVOKE_NOT_FOUND_MESSAGE
+        ) from e
+    except client.SignatureServiceError as e:
+        logger.error("撤销签署失败（token=%s）：%s", token, e)
+        raise AppException(status_code=502, message=SERVICE_UNAVAILABLE_MESSAGE) from e
+    record.status = SignatureStatus.REVOKED.value
+    await db.flush()

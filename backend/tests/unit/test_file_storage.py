@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -157,3 +159,19 @@ class TestKeysAndHeaders:
     def test_inline_media_type_whitelist(self, mime: str | None, expected: str | None) -> None:
         """HTML/SVG 一律不内联（API 域下的存储型 XSS），图片与 PDF 放行。"""
         assert file_storage.inline_media_type(mime) == expected
+
+
+def test_object_exists_checks_local_storage_without_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """只查对象在不在：本地存储看文件存在，不读内容；不存在的 key / 不安全 key 返回 False。"""
+    monkeypatch.setattr(
+        file_storage, "get_settings", lambda: SimpleNamespace(UPLOAD_DIR=str(tmp_path)),
+    )
+    monkeypatch.setattr(file_storage.object_storage, "is_enabled", lambda: False)
+
+    key = "departure_certificate/row/token.pdf"
+    assert file_storage.object_exists("hr", key) is False
+    file_storage.store_object("hr", key, PDF, "application/pdf")
+    assert file_storage.object_exists("hr", key) is True
+    assert file_storage.object_exists("hr", "../escape.pdf") is False

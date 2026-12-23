@@ -250,6 +250,19 @@ _TASKS: tuple[PushTaskInfo, ...] = (
         default_schedule=None,
         target_env_var="WAREHOUSE_TEST_CHAT_ID",
     ),
+    # ── 易制毒：入库表新记录提醒（precursor/inbound_notify.py 每 30 秒扫一轮，到点才触发）──
+    PushTaskInfo(
+        task_name="precursor_inbound_entry",
+        scene="precursor_inbound_entry",
+        label="易制毒入库登记提醒",
+        description=(
+            "入库表的新记录七项填全且 2 分钟内没有改动后，私信运行参数「易制毒入库登记通知人」里的人；"
+            "这里配了目标则优先发给这里的目标"
+        ),
+        trigger="event",
+        default_schedule=None,
+        target_env_var="",
+    ),
 )
 
 PUSH_REGISTRY: dict[str, PushTaskInfo] = {t.task_name: t for t in _TASKS}

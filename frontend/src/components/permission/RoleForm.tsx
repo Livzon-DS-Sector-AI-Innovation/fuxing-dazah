@@ -220,8 +220,7 @@ export function RoleForm({ open, onClose, onSuccess, role, permissionGroups, dep
             options={groupOptions}
             placeholder="搜索部门名称…"
             allowClear
-            showSearch
-            optionFilterProp="label"
+            showSearch={{ optionFilterProp: 'label' }}
           />
         </Form.Item>
 
@@ -277,7 +276,7 @@ export function RoleForm({ open, onClose, onSuccess, role, permissionGroups, dep
                   (m) => !scopeOverrides.some((o, i) => i !== idx && o.module === m.value),
                 )}
                 style={{ flex: 1 }}
-                showSearch
+                showSearch={{ optionFilterProp: 'label' }}
               />
               <Select
                 value={ov.scope}

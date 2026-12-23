@@ -1,8 +1,9 @@
 'use client'
 
 // 「我发起的签字」公共列表：当前登录用户在各个业务里发起的签字，标明是哪个业务发起的。
-// 点开一行（整行就是 details/summary）看签署详情。待签署的记录在查询时由后端向签字服务
-// 刷新（签字服务没有回调），这里不轮询；要最新状态点「刷新」。
+// 点开一行（整行就是 details/summary）看签署详情；待签署的记录可以在详情里撤销。
+// 待签署的记录在查询时由后端向签字服务刷新（签字服务没有回调，后端另有每小时一轮的
+// 定时刷新），这里不轮询；要最新状态点「刷新」。
 
 import { useState, type ReactNode } from 'react'
 import { Alert, Button, Empty, Pagination, Skeleton } from 'antd'

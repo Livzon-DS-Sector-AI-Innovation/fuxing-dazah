@@ -28,7 +28,7 @@ from app.modules.warehouse.precursor.errors import (
     PrecursorFeishuError,
 )
 from app.modules.warehouse.precursor.records import MovementRecord, parse_record
-from app.platform.integrations.feishu.bitable import list_all_records
+from app.platform.integrations.feishu.bitable import list_all_records, list_fields
 from app.platform.integrations.feishu.http import FeishuAPIError
 
 # 运行参数键（注册见 ops_config/runtime_registry.py 的「易制毒」分组）
@@ -37,6 +37,7 @@ KEY_INBOUND_TABLE = "precursor_inbound_table_id"
 KEY_OUTBOUND_TABLE = "precursor_outbound_table_id"
 KEY_BALANCE_TABLE = "precursor_balance_table_id"
 KEY_MATERIAL_NAMES = "precursor_material_names"
+KEY_NOTICE_NAMES = "precursor_inbound_notice_names"
 
 _PAGE_SIZE = 500
 _URL_APP_TOKEN = re.compile(r"/base/([A-Za-z0-9]+)")
@@ -46,6 +47,7 @@ _APP_TOKEN = re.compile(r"^[A-Za-z0-9]+$")
 _MATERIAL_SEPARATORS = re.compile(r"[,，、;；\n]+")
 
 FetchAll = Callable[..., Awaitable[list[dict[str, Any]]]]
+FetchFields = FetchAll
 
 
 @dataclass(frozen=True)
@@ -167,9 +169,9 @@ def resolve_coordinates() -> BitableCoordinates:
 class PrecursorFeishuReader:
     """读取入库表、出库表全部记录并归一化。
 
-    构造参数 ``app_id``/``app_secret``/``fetch_all`` 为测试接缝；生产不传时凭证取
-    Settings 的 WAREHOUSE_FEISHU_APP_ID/SECRET（缺省回退全局 FEISHU_*），传输走
-    platform ``list_all_records``。
+    构造参数 ``app_id``/``app_secret``/``fetch_all``/``fetch_fields`` 为测试接缝；生产不传时
+    凭证取 Settings 的 WAREHOUSE_FEISHU_APP_ID/SECRET（缺省回退全局 FEISHU_*），传输走
+    platform ``list_all_records`` / ``list_fields``。
     """
 
     def __init__(
@@ -178,6 +180,7 @@ class PrecursorFeishuReader:
         app_id: str | None = None,
         app_secret: str | None = None,
         fetch_all: FetchAll | None = None,
+        fetch_fields: FetchFields | None = None,
     ) -> None:
         if app_id is None and app_secret is None:
             settings = get_settings()
@@ -187,6 +190,7 @@ class PrecursorFeishuReader:
         self._app_id = app_id
         self._app_secret = app_secret
         self._fetch_all: FetchAll = fetch_all or list_all_records
+        self._fetch_fields: FetchFields = fetch_fields or list_fields
 
     async def fetch_items(self, ref: TableRef) -> list[dict[str, Any]]:
         """分页拉取一张表的全部记录，网络/业务码失败统一转 :class:`PrecursorFeishuError`。"""
@@ -201,6 +205,22 @@ class PrecursorFeishuReader:
         except FeishuAPIError as exc:
             raise PrecursorFeishuError(f"读取飞书多维表失败：{exc}"[:400]) from exc
         return [item for item in items if isinstance(item, dict)]
+
+    async def fetch_field_meta(self, ref: TableRef) -> list[dict[str, Any]]:
+        """一张表的字段定义（``field_name`` / ``type`` 等），用来分清哪些列是手工填的。"""
+        try:
+            return [
+                item
+                for item in await self._fetch_fields(
+                    ref.app_token,
+                    ref.table_id,
+                    app_id=self._app_id,
+                    app_secret=self._app_secret,
+                )
+                if isinstance(item, dict)
+            ]
+        except FeishuAPIError as exc:
+            raise PrecursorFeishuError(f"读取飞书多维表字段失败：{exc}"[:400]) from exc
 
     async def fetch_records(
         self, coordinates: BitableCoordinates

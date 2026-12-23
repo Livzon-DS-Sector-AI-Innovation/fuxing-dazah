@@ -150,6 +150,16 @@ export async function saveCoaTemplateBinding(
   return apiPut<CoaTemplateState>(`${COA_BASE}/standards/${standardId}/template/binding`, payload)
 }
 
+/** 下载模板原件（上传时的那份 docx）。 */
+export async function downloadCoaTemplateFile(standardId: string): Promise<Blob> {
+  const res = await fetch(`${COA_BASE}/standards/${standardId}/template/file`, {
+    method: 'GET',
+    credentials: 'include',
+  })
+  if (!res.ok) await throwResponseError(res, '下载模板原件失败')
+  return res.blob()
+}
+
 /** 生成流水号：系统按「当天日期 + 该品种当日序号」编号并写回记录，是出具前独立的一步。
  *  reissue 是重开：已有流水号也换新号。没有号时原样返回记录上现有的（不重开）。 */
 export async function generateCoaSerial(reportId: string, reissue = false): Promise<{ serial_no: string }> {

@@ -60,6 +60,9 @@ from app.platform.module_lifecycle import (  # noqa: E402
     ModuleExtension,
     run_module_lifecycles,
 )
+from app.platform.signature.lifecycle import (  # noqa: E402
+    SIGNATURE_PLATFORM_EXTENSION,
+)
 
 # 平台设施（飞书）作为 0 号扩展排在最前：其 WS 启动先于各模块自管资源，
 # 且此时全部模块的事件回调已注册完毕。
@@ -73,6 +76,7 @@ MODULE_EXTENSIONS: tuple[ModuleExtension, ...] = (
     QA_EXTENSION,
     HR_EXTENSION,
     WAREHOUSE_EXTENSION,
+    SIGNATURE_PLATFORM_EXTENSION,
 )
 
 mcp_middleware = build_mcp_middleware()

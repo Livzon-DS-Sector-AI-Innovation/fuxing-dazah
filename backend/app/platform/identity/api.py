@@ -281,8 +281,9 @@ async def trigger_sync_departments(
 @sync_router.post("/members", summary="触发飞书成员同步（异步）")
 async def trigger_sync_members(
     settings: Settings = Depends(get_settings),
+    dry_run: bool = Query(False, description="只统计不落库：同步执行并返回统计与将被停用的账号"),
 ) -> JSONResponse:
-    """POST 触发一次飞书成员同步，后台执行不阻塞，立即返回。"""
+    """POST 触发一次飞书成员同步，后台执行不阻塞，立即返回；dry_run=true 时同步返回统计。"""
     target_id = settings.FEISHU_SYNC_MEMBER_DEPT_ID
     if not target_id:
         return JSONResponse(
@@ -291,6 +292,14 @@ async def trigger_sync_members(
         )
 
     from app.platform.integrations.feishu.sync import sync_members
+
+    if dry_run:
+        try:
+            stats = await sync_members(target_id, dry_run=True)
+        except Exception as exc:  # noqa: BLE001 — 拉取失败原样告诉调用方，不落库
+            return JSONResponse(status_code=502, content={"message": f"飞书拉取失败：{exc}"})
+        logger.info("Member sync dry-run: %s", stats)
+        return success_response(data=stats)
 
     asyncio.create_task(sync_members(target_id))
     logger.info("Member sync triggered for target=%s", target_id)

@@ -12,6 +12,8 @@ const STATUS_CLASS: Record<SignatureStatus, string> = {
   pending: styles.statusPending,
   signed: styles.statusSigned,
   expired: styles.statusExpired,
+  // 已撤销和已过期一样是「没签成就结束了」：同一个中性样式，靠文字区分
+  revoked: styles.statusExpired,
 }
 
 export function SignatureStatusPill({ status }: { status: SignatureStatus }) {

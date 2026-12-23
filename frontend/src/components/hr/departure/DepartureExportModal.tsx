@@ -1,7 +1,7 @@
 'use client'
 
 // 导出 Excel 的字段勾选弹窗（需求「导出字段可勾选，不必整表带出」）。
-// 字段清单来自后端注册表（EXPORT_COLUMNS），按需求「离职人员台账」分五组；
+// 字段清单来自后端注册表（EXPORT_COLUMNS），按需求「离职人员台账」分三组；
 // 每次导出后端都会写一条导出留痕。
 
 import { useMemo, useState } from 'react'
@@ -9,7 +9,7 @@ import { Button, Checkbox, Empty, Input, Modal, Space, Tag } from 'antd'
 import { SearchOutlined } from '@ant-design/icons'
 import type { DepartureExportColumn } from '@/types/hr'
 
-const GROUP_ORDER = ['人员信息', '离职信息', '证明信息', '清退与结算', '流程信息']
+const GROUP_ORDER = ['人员信息', '离职信息', '证明信息']
 
 export default function DepartureExportModal({
   open,
@@ -79,7 +79,8 @@ export default function DepartureExportModal({
           <span className="text-[13px] text-[var(--color-slate)]">
             按当前筛选条件导出全部匹配记录；身份证号在导出中屏蔽。
           </span>
-          <Space wrap>
+          {/* 三个控件同高：搜索框和小号按钮一高一低，改用文字按钮 */}
+          <Space wrap size={4}>
             <Input
               allowClear
               prefix={<SearchOutlined />}
@@ -88,10 +89,10 @@ export default function DepartureExportModal({
               onChange={(e) => setQuery(e.target.value)}
               style={{ width: 180 }}
             />
-            <Button size="small" onClick={() => onChange(defaultKeys)}>
+            <Button type="text" onClick={() => onChange(defaultKeys)}>
               恢复默认
             </Button>
-            <Button size="small" onClick={() => onChange([])}>
+            <Button type="text" onClick={() => onChange([])}>
               清空
             </Button>
           </Space>

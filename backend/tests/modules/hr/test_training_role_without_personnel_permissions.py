@@ -243,7 +243,7 @@ _PERSONNEL_PAGES: tuple[tuple[str, str], ...] = (
     # 离职管理
     ("GET", f"{_HR}/departure-records"),
     ("POST", f"{_HR}/departure-ledger/query"),
-    ("GET", f"{_HR}/offboarding-cases"),
+    ("GET", f"{_HR}/departure-records/00000000-0000-0000-0000-000000000000/certificate"),
     ("POST", f"{_HR}/departure-records"),
     # 证件资料库
     ("GET", f"{_HR}/certificates"),

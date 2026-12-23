@@ -260,6 +260,25 @@ async def get_template(
     return success_response(data=await service.get_template(db, standard_id))
 
 
+@router.get(
+    "/coa/standards/{standard_id}/template/file",
+    summary="下载 COA 模板原件（上传时的 docx）",
+)
+async def download_template_file(
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    data, filename = await service.download_template(db, standard_id)
+    return StreamingResponse(
+        iter([data]),
+        media_type=service.COA_DOCX_MIME,
+        headers={
+            "Content-Disposition": file_service.content_disposition("attachment", filename)
+        },
+    )
+
+
 @router.post(
     "/coa/standards/{standard_id}/template/annotate",
     summary="AI 标注模板数据位（提案，不落库；保存前须人工确认）",

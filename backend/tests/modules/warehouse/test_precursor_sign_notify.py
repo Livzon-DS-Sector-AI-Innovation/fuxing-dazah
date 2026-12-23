@@ -23,7 +23,9 @@ from app.modules.warehouse.precursor.balance import (
     BalanceLine,
     PrecursorReport,
     Signoff,
+    build_report,
 )
+from app.modules.warehouse.precursor.balance_records import read_balance
 from app.modules.warehouse.precursor.feishu_reader import ConfigView
 from app.modules.warehouse.precursor.sign_notify import (
     SignItem,
@@ -35,6 +37,47 @@ from app.platform.audit import service as audit_service
 TODAY = date(2026, 12, 17)
 TABLE_URL = "https://example.feishu.cn/base/app?table=tblBAL"
 BATCH = "丙酮（批号 H26112004）"
+NOVEMBER = (date(2026, 11, 1), date(2026, 11, 30))
+HCL = frozenset({"盐酸"})
+
+
+def _formula_brought(*names: str) -> dict[str, list[dict[str, str]]]:
+    """平衡表的人员列是公式从出入库表带出来时，飞书接口给的形态：{"users": [...]}。"""
+    return {"users": [{"id": f"ou_{name}", "name": name} for name in names]}
+
+
+def _hcl_row(record_id: str, **persons: Any) -> dict[str, Any]:
+    """2026-11 平衡表的一行：工业级盐酸 10207-261103 当月入库，提炼工程二部领过料；人员列全由公式带出。"""
+
+    def seg(text: str) -> list[dict[str, str]]:
+        """公式列在飞书接口里的形态：文本片段数组。"""
+        return [{"text": text, "type": "text"}]
+
+    fields: dict[str, Any] = {
+        "月份": "2026-11",
+        "序": seg("3020261106"),
+        "组内序": seg("99999|017|提炼工程二部"),
+        "首行": 1,
+        "本月入库": 1,
+        "证号": seg("G35260454655756"),
+        "备案证号": "*G35260454655756",
+        "批号": seg("10207-261103"),
+        "批次": seg("G35260454655756|10207-261103"),
+        "物料名称": seg("盐酸"),
+        "品名": seg("盐酸"),
+        "级别": seg("工业级"),
+        "入库单位": seg("吨"),
+        "上月转存": seg("/"),
+        "入库数量": seg("30.38"),
+        "入库时间": seg("2026-11-06"),
+        "领料部门": "提炼工程二部",
+        "出库单位": seg("吨"),
+        "出库数量": seg("23.545"),
+        "出库时间": seg("2026-11-06"),
+        "本月结余": seg("6.835"),
+    }
+    fields.update(persons)
+    return {"record_id": record_id, "fields": fields}
 
 
 def _signed(*names: str, signed: bool = False) -> Signoff:
@@ -164,6 +207,27 @@ def audit(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 class TestPlan:
     """提醒名单（纯规则）：谁要被提醒、哪些地方不用提醒。"""
+
+    def test_persons_brought_in_by_a_formula_are_reminded(self) -> None:
+        """平衡表的人员列改成公式、跟着出入库表带人（没人在平衡表里手工选）：入库表选了仓管员、
+        出库表选了使用人和领料人，生成当月平衡表后机器人照样知道提醒谁，卡片也直达要签的那一行。"""
+        row = _hcl_row(
+            "recHcl",
+            仓管员人员=_formula_brought("张三"),
+            使用人人员=_formula_brought("王五"),
+            领料人人员=_formula_brought("赵六"),
+        )
+        balance = read_balance([row], *NOVEMBER, HCL)
+        report = build_report([], [], *NOVEMBER, HCL, balance)
+        plan = sign_notify.plan_sign_reminders(report, date(2026, 11, 10))
+        assert plan is not None
+        batch = "盐酸（批号 10207-261103）"
+        assert plan.recipients == (
+            SignRecipient("ou_张三", "张三", (SignItem("keeper", batch, "recHcl"),)),
+            SignRecipient("ou_王五", "王五", (SignItem("user", f"{batch}·提炼工程二部", "recHcl"),)),
+            SignRecipient("ou_赵六", "赵六", (SignItem("picker", f"{batch}·提炼工程二部", "recHcl"),)),
+        )
+        assert plan.unreachable == ()
 
     def test_users_and_pickers_of_each_outbound_line_are_reminded(self) -> None:
         """有出库的行：使用人、领料人各提醒一次，卡片上写明是哪个批次、哪个部门。"""

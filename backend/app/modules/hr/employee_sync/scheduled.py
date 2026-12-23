@@ -1,62 +1,71 @@
-"""员工档案同步定时任务：每小时整点全量对账（手动同步可随时触发）。
+"""员工档案同步定时任务：每天 16:00 全量对账一次（手动同步可随时触发）。
 
-原为每天 02:00 一轮；转正审批/证件缺件/试用期节点都依赖源表数据的
-及时性，改为每小时整点全量对账。任务无条件注册，运行时读 DB 配置：
-未启用直接返回，无需 env 开关。
+员工档案源表、定编数表、离职人员管理表在同一轮里一起对账。任务无条件注册，
+运行时读 DB 配置：未启用时跳过对账，无需 env 开关。
 
-调度器的 last_run 不跨重启：启动晚于整点会立即触发一次，
-由 _synced_recently 守卫按 last_sync_at 去重——距上次同步（含手动）
-不足最小间隔就跳过，服务停机错过整点则下次启动补跑一轮，
-始终每小时至多一轮。对账本身幂等（按 feishu_record_id upsert），
-且带同步锁防并发，重复触发无害。
+调度器的 last_run 不跨重启：启动晚于 16:00 会立即触发一次，
+由 _synced_today 守卫按 last_sync_at 去重——今天 16:00 之后已同步过
+（含手动）就跳过，服务停机错过 16:00 则下次启动补跑一轮，始终每天至多
+一轮。对账本身幂等（按 feishu_record_id upsert），且带同步锁防并发，
+重复触发无害。
+
+对账之后顺带刷新离职证明的签署情况：签字服务没有回调，员工签没签只能拉；
+这是抽屉之外唯一的后台刷新时机（手动「立即同步」也会刷）。飞书同步没启用时
+对账跳过，但签署情况照常刷新——补开证明不依赖飞书配置。
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, time
 
 from app.core.database import async_session_factory
 from app.modules.hr.employee_sync.config import EmployeeSyncConfig, load_config
 from app.modules.hr.employee_sync.service import EmployeeSyncService
+from app.modules.hr.offboarding import receipt
 from app.platform.scheduler import ScheduleConfig, ScheduleStrategy, TaskDefinition
 
 logger = logging.getLogger(__name__)
 
-# 每小时整点；守卫间隔略小于 60 分钟，避免整点抖动导致某轮被跳过
-CRON_EXPRESSION = "0 * * * *"
-MIN_SYNC_INTERVAL_MINUTES = 55
+SYNC_TIME_OF_DAY = "16:00"
 
 
-def _synced_recently(cfg: EmployeeSyncConfig, now: datetime) -> bool:
-    """距上次同步（含手动）不足最小间隔 → 本轮跳过。"""
+def _synced_today(cfg: EmployeeSyncConfig, now: datetime) -> bool:
+    """今天 16:00 之后已同步过（含手动同步）→ 本轮跳过。
+
+    上午的手动同步不算数：16:00 这一轮照常跑，保证每天对一次下班前最新的源表。
+    """
     if not cfg.last_sync_at:
         return False
     try:
         last = datetime.fromisoformat(cfg.last_sync_at)
     except ValueError:
         return False
-    return (now - last).total_seconds() < MIN_SYNC_INTERVAL_MINUTES * 60
+    window_start = datetime.combine(now.date(), time.fromisoformat(SYNC_TIME_OF_DAY))
+    return last >= window_start
 
 
 async def run_employee_sync() -> None:
-    """全量对账（源表 → 本地 → 脱敏名单）。同步进行中时静默跳过本轮。"""
+    """全量对账（源表 → 本地 → 脱敏名单），随后刷新离职证明的签署情况。同步进行中时静默跳过对账。"""
     async with async_session_factory() as db:
         cfg = await load_config(db)
-        if not cfg.is_ready or _synced_recently(cfg, datetime.now()):
+        if _synced_today(cfg, datetime.now()):
             return
-        service = EmployeeSyncService(db)
-        try:
-            stats = await service.reconcile(cfg)
-            if any(stats.get(k) for k in ("created", "updated", "deleted", "errors")):
-                logger.info("员工档案对账完成: %s", stats)
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            logger.exception("员工档案对账失败")
+        if cfg.is_ready:
+            service = EmployeeSyncService(db)
+            try:
+                stats = await service.reconcile(cfg)
+                if any(stats.get(k) for k in ("created", "updated", "deleted", "errors")):
+                    logger.info("员工档案对账完成: %s", stats)
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                logger.exception("员工档案对账失败")
+        # 放在对账提交之后：这里逐行提交，会把同一会话里还没提交的对账结果一并提交
+        await receipt.refresh_open_records_best_effort(db)
 
 
 EMPLOYEE_SYNC_TASK = TaskDefinition(
     name="hr.employee_sync.reconcile",
-    schedule=ScheduleConfig(strategy=ScheduleStrategy.CRON, expression=CRON_EXPRESSION),
+    schedule=ScheduleConfig(strategy=ScheduleStrategy.FIXED_TIME, time_of_day=SYNC_TIME_OF_DAY),
     coro=run_employee_sync,
     timeout_seconds=900,
     module="hr",

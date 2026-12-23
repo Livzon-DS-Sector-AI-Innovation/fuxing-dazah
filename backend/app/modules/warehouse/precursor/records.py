@@ -186,14 +186,19 @@ def persons_of(value: Any) -> tuple[Person, ...]:
 
     人员列的值是 ``[{"id": "ou_…", "name": "张三", "en_name": …}]``，没有 name 的退用
     en_name / id；手填的文本列（一个字符串）当作一个没有 open_id 的人。空值 → 空元组。
+
+    人员是公式从别的表带出来的时候（平衡表的人员列跟着出入库表走），接口给的是
+    ``{"users": [{"id": "ou_…", "name": "张三", "enName": …}]}``：同样读出这些人。
     """
+    if isinstance(value, dict):
+        value = value.get("users")
     items: tuple[Any, ...] = tuple(value) if isinstance(value, (list, tuple)) else (value,)
     persons: list[Person] = []
     seen: set[str] = set()
     for item in items:
         if isinstance(item, dict):
             open_id = text_of(item.get("id"))
-            name = text_of(item.get("name") or item.get("en_name")) or open_id
+            name = text_of(item.get("name") or item.get("en_name") or item.get("enName")) or open_id
         else:
             open_id, name = "", text_of(item)
         key = open_id or name

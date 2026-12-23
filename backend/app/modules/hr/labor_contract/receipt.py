@@ -1,13 +1,14 @@
 """劳动合同签收确认：员工线下签完纸质合同后，HR 发起在线签字，请员工确认已收到合同。
 
 签字在外部签字服务上完成，本模块只经平台封装发起 / 查询（app.platform.signature.public_api）。
-签字服务没有回调，状态只能在打开详情时拉取刷新；本模块不存任何签收字段，一份合同的签收
-情况全部由签字记录现算：
+签字服务没有回调，状态在打开详情时拉取刷新（平台另有每小时一轮的定时刷新）；本模块不存
+任何签收字段，一份合同的签收情况全部由签字记录现算：
 - 发送条件（全部满足才能发）：已归档扫描件（签署页要把合同扫描件给员工看）、员工在职、
   找得到员工的飞书账号（签署链接只经飞书卡片送达）、没有还在等签的确认、还没有签收过
 - 发送：读当前归档的扫描件 → 连同确认语发起签署 → 给员工发飞书卡片（纯文字 + 链接）。
   卡片发不出去就抛错，本次发起的签字记录随请求事务回滚，不留「待签署」却没人收到链接的记录
-- 状态：未发送 / 待签署 / 已签收 / 已过期。过期后可以重发，历次记录都留着
+- 状态：未发送 / 待签署 / 已签收 / 已过期 / 已撤销。撤销是发起人在「我发起的签字」里办的，
+  本模块没有撤销入口；过期或撤销后可以重发，历次记录都留着
 """
 
 import base64
@@ -43,11 +44,13 @@ STATUS_NONE = "none"
 STATUS_PENDING = "pending"
 STATUS_SIGNED = "signed"
 STATUS_EXPIRED = "expired"
+STATUS_REVOKED = "revoked"
 STATUS_LABELS = {
     STATUS_NONE: "未发送",
     STATUS_PENDING: "待签署",
     STATUS_SIGNED: "已签收",
     STATUS_EXPIRED: "已过期",
+    STATUS_REVOKED: "已撤销",
 }
 
 SEND_FAILED_MESSAGE = "飞书卡片发送失败，请稍后重试（机器人不可用，或员工收不到消息）"
@@ -147,14 +150,14 @@ def _record_dict(record: BusinessSignature) -> dict[str, Any]:
 
 def _derive(records: list[BusinessSignature]) -> tuple[str, BusinessSignature | None]:
     """签收状态取自这份合同的签字记录：签过就是已签收；否则有还在等签的就是待签署；
-    再否则是已过期。返回 (状态, 当前要看的那条)。"""
+    再否则是最近一条的结局（已过期 / 已撤销）。返回 (状态, 当前要看的那条)。"""
     for record in records:
         if record.status == STATUS_SIGNED:
             return STATUS_SIGNED, record
     for record in records:
         if record.status == STATUS_PENDING:
             return STATUS_PENDING, record
-    return (STATUS_EXPIRED, records[0]) if records else (STATUS_NONE, None)
+    return (records[0].status, records[0]) if records else (STATUS_NONE, None)
 
 
 async def _check_sendable(

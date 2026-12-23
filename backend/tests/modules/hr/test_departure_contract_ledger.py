@@ -6,7 +6,6 @@
 
 import io
 from datetime import date, timedelta
-from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -81,32 +80,21 @@ def test_term_from_dates() -> None:
     assert service.term_from_dates(date(2026, 1, 1), None) == ("open", None)
 
 
-def test_derive_certificate_status_prefers_offboarding_case() -> None:
-    """证明开具/送达：有办结单以办结单为准，否则看台账签字/开具字段。"""
+def test_derive_certificate_status_reads_record_only() -> None:
+    """证明状态只看离职记录上回写的签署情况：签收 > 待签收 > 开过证明 > 未开具。"""
     def record(sign_status: str | None = None, issued: str | None = None) -> DepartureRecord:
         # 判定只读离职记录的签收 / 开具两个字段：不落库直接造一行
         return DepartureRecord(cert_sign_status=sign_status, cert_issued_at=issued)
 
-    pending_case = SimpleNamespace(status="approving", cert_issued_at=None, paper_signed_at=None)
-    assert departure_service.derive_certificate_status(record(), pending_case) == "pending"
-    issuing = SimpleNamespace(status="cert_issuing", cert_issued_at=None, paper_signed_at=None)
-    assert departure_service.derive_certificate_status(record(), issuing) == "pending"
-    issued = SimpleNamespace(
-        status="cert_issuing", cert_issued_at="2026-11-01 10:00", paper_signed_at=None,
-    )
-    assert departure_service.derive_certificate_status(record(), issued) == "issued"
-    delivering = SimpleNamespace(
-        status="delivering", cert_issued_at="2026-11-01 10:00", paper_signed_at=None,
-    )
-    assert departure_service.derive_certificate_status(record(), delivering) == "delivering"
-    signed = SimpleNamespace(
-        status="signed", cert_issued_at="2026-11-01 10:00", paper_signed_at=None,
-    )
-    assert departure_service.derive_certificate_status(record(), signed) == "signed"
-    # 没有办结单：台账自己的开具/签字字段
     assert departure_service.derive_certificate_status(record()) == "pending"
     assert departure_service.derive_certificate_status(record(issued="x")) == "issued"
     assert departure_service.derive_certificate_status(record(sign_status="signed")) == "signed"
+    assert departure_service.derive_certificate_status(record(sign_status="pending")) == "delivering"
+    # 链接过期没签成：算开过证明
+    assert departure_service.derive_certificate_status(
+        record(sign_status="expired", issued="x"),
+    ) == "issued"
+    assert departure_service.CERT_LABELS["delivering"] == "待签收"
 
 
 # ─── 筛选（SQL 判定）与聚合视图 ───
@@ -185,9 +173,7 @@ async def test_sql_termination_filter_matches_python_rule(db_session: AsyncSessi
 
 @pytest.mark.asyncio
 async def test_build_view_fallback_and_contract_rows(db_session: AsyncSession) -> None:
-    """无合同行退回离职记录自带起止日期；有合同行以合同为准；办结单提供流程单号与证明状态。"""
-    from app.modules.hr.offboarding.models import OffboardingCase
-
+    """无合同行退回离职记录自带起止日期；有合同行以合同为准；流程单号取人工补录、证明状态看签署回写。"""
     department = f"合同台账视图{uuid4().hex[:6]}"
     fallback = await _departure(
         db_session, department=department, offboarding_type="实习结束",
@@ -204,14 +190,10 @@ async def test_build_view_fallback_and_contract_rows(db_session: AsyncSession) -
         start_date=date(2023, 2, 1), end_date=date(2029, 2, 1),
     )
     db_session.add(contract)
-    await db_session.flush()
-    db_session.add(OffboardingCase(
-        case_no=f"LB-TEST-{uuid4().hex[:8].upper()}", employee_id=uuid4(),
-        departure_record_id=with_rows.id, employee_number=with_rows.employee_number,
-        name=with_rows.name, department=with_rows.department,
-        offboarding_date=with_rows.offboarding_date, status="closed",
-        cert_issued_at=None,
-    ))
+    # 人工补录的流程单号 + 补开证明后已在线签收
+    with_rows.separation_process_no = f"LB-TEST-{uuid4().hex[:8].upper()}"
+    with_rows.cert_sign_status = "signed"
+    with_rows.cert_sign_channel = "online"
     await db_session.flush()
 
     _, rows = await ledger.page_rows(db_session, department=department, keyword=fallback.employee_number)
@@ -222,7 +204,7 @@ async def test_build_view_fallback_and_contract_rows(db_session: AsyncSession) -
     assert view["termination_type"] == "expiry" and view["termination_type_overridden"] is False
     assert view["termination_date"] == "2026-02-01"  # 到期终止以合同到期日为准
     assert view["archive_status_label"] == "未归档"
-    assert view["process_no_source"] is None and view["certificate_status"] == "pending"
+    assert view["separation_process_no"] is None and view["certificate_status"] == "pending"
     assert view["contract_original_status_label"] == "未回收"
 
     _, rows = await ledger.page_rows(db_session, department=department, keyword=with_rows.employee_number)
@@ -230,8 +212,8 @@ async def test_build_view_fallback_and_contract_rows(db_session: AsyncSession) -
     assert view["has_contract_rows"] is True and view["contract_count"] == 1
     assert view["contract_periods_text"] == "第1次 2023-02-01~2029-02-01"
     assert view["termination_type"] == "resign" and view["termination_date"] == date.today().isoformat()
-    assert view["separation_process_no"].startswith("LB-TEST-") and view["process_no_source"] == "case"
-    assert view["certificate_status"] == "signed"  # 办结单已办结：签收状态压过空的证明开具时间
+    assert view["separation_process_no"].startswith("LB-TEST-")
+    assert view["certificate_status"] == "signed"  # 已在线签收
     assert ledger.statement_line(1, view)[13] == view["separation_process_no"]
 
 
@@ -319,7 +301,7 @@ async def test_departure_ledger_endpoints(db_session: AsyncSession, client: Asyn
         _, rows = await ledger.page_rows(db_session, department=department)
         assert rows[0]["termination_type_label"] == "公司解除"
         assert rows[0]["termination_type_overridden"] is True
-        assert rows[0]["separation_process_no"] == "LC-001" and rows[0]["process_no_source"] == "manual"
+        assert rows[0]["separation_process_no"] == "LC-001"
         assert rows[0]["approval_refs"] == ["审批单 123"]
         assert rows[0]["contract_original_status_label"] == "已回收"
 

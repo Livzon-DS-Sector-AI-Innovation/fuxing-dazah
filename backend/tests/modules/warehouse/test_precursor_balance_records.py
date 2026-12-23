@@ -29,6 +29,11 @@ def _person(*names: str) -> list[dict[str, str]]:
     return [{"id": f"ou_{name}", "name": name} for name in names]
 
 
+def _brought(*names: str) -> dict[str, list[dict[str, str]]]:
+    """人员列是公式从出入库表带出来时，飞书接口里的形态：{"users": [...]}（键是驼峰）。"""
+    return {"users": [{"id": f"ou_{name}", "name": name} for name in names]}
+
+
 def _row(**overrides: Any) -> dict[str, Any]:
     """一条 2026-11 的飞书月度平衡表记录：沿用上月结存的丙酮批次，提炼工程六部出库一次。"""
     fields: dict[str, Any] = {
@@ -428,3 +433,21 @@ class TestSignatures:
         group = read_balance([row], *NOVEMBER, MATERIALS).groups[0]
         assert group.keeper_sign.record_ids == ("",)
         assert group.lines[0].user_sign.record_ids == ("",)
+
+    def test_persons_brought_in_by_a_formula_are_read_like_selected_ones(self) -> None:
+        """平衡表的人员列改成公式跟着出入库表走（仓管员取自入库表、使用人/领料员取自出库表）：
+        读出的签名人、open_id 和要签的那一行，要和手工在平衡表里选的完全一样。"""
+        rows = _hcl_bought_and_used_rows()
+        # rows[0] 是提炼工程二部，rows[1] 是提炼工程五部；王五在两条出库记录上都领过料
+        rows[0]["fields"].update(
+            仓管员人员=_brought("张三"), 使用人人员=_brought("王五", "王五"), 领料人人员=_brought("赵六")
+        )
+        rows[1]["fields"]["使用人人员"] = _brought("钱七")
+        group = read_balance(rows, *NOVEMBER, MATERIALS).groups[0]
+        assert group.keeper_sign == Signoff(("张三",), ("ou_张三",))
+        by_dept = {line.dept: line for line in group.lines}
+        assert by_dept["提炼工程二部"].user_sign == Signoff(("王五",), ("ou_王五",))
+        assert by_dept["提炼工程二部"].picker_sign == Signoff(("赵六",), ("ou_赵六",))
+        assert by_dept["提炼工程五部"].user_sign == Signoff(("钱七",), ("ou_钱七",))
+        assert group.keeper_sign.record_ids == (rows[0]["record_id"],)
+        assert by_dept["提炼工程二部"].user_sign.record_ids == (rows[0]["record_id"],)
