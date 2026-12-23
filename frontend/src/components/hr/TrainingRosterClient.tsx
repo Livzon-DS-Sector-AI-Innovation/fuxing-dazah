@@ -251,6 +251,8 @@ export default function TrainingRosterClient() {
       setRows((rs) => rs.map((r) => (r.employee_number === employeeNumber ? { ...r, tags } : r)))
     }
     apply(nextTags)
+    // 结构化返回后 action 不再抛错：fulfilled 但 ok:false（如「该标签由其他账号创建，
+    // 当前账号不能移除」）同样算保存失败，还原那几项
     const results = await Promise.allSettled([
       ...added.map((tag_name) =>
         saveEmployeeTag({ employee_number: employeeNumber, tag_name, action: 'add' })),
@@ -264,6 +266,11 @@ export default function TrainingRosterClient() {
       if (res.status !== 'fulfilled') {
         failed += 1
         if (!firstError && res.reason instanceof Error) firstError = res.reason.message
+        return
+      }
+      if (!res.value.ok) {
+        failed += 1
+        if (!firstError) firstError = res.value.error
         return
       }
       if (i < added.length) final = [...final, added[i]]

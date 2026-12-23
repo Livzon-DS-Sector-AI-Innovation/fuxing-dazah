@@ -368,7 +368,12 @@ function MemberPanel({ classification, colorOf, onChanged }: MemberPanelProps) {
       const results = await Promise.allSettled(picked.map((no) =>
         saveEmployeeTag({ employee_number: no, tag_name: classification.name, action: 'add' }),
       ))
-      const okCount = results.filter((r) => r.status === 'fulfilled').length
+      // 结构化返回后 action 不再抛错：fulfilled 但 ok:false 同样算失败（rejected 一并防御），原因带进提示
+      const failedMsgs = results.map((r) => {
+        if (r.status !== 'fulfilled') return r.reason instanceof Error ? r.reason.message : ''
+        return r.value.ok ? '' : r.value.error
+      }).filter(Boolean)
+      const okCount = picked.length - failedMsgs.length
       if (okCount) {
         await reload()
         await onChanged()
@@ -376,7 +381,7 @@ function MemberPanel({ classification, colorOf, onChanged }: MemberPanelProps) {
       }
       setPicked([])
       if (okCount === picked.length) message.success(`已添加 ${okCount} 人`)
-      else message.warning(`已添加 ${okCount} 人，${picked.length - okCount} 人未成功，请重试`)
+      else message.warning(`已添加 ${okCount} 人，${picked.length - okCount} 人未成功${failedMsgs[0] ? `（${failedMsgs[0]}）` : ''}，请重试`)
     } catch (err) {
       message.error(errText(err, '添加失败'))
     } finally {
