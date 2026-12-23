@@ -32,7 +32,8 @@ GRANT_SCOPES: tuple[GrantScope, ...] = (
     GrantScope("factory_training", "厂级培训", "二级转训登记、批次里的部门记录"),
     GrantScope("training_ledger", "培训台账", "台账的查看、登记、查重、导入与导出"),
     GrantScope("sop_training", "SOP 培训", "SOP 培训登记表、二级表、生成材料"),
-    GrantScope("sop_catalog", "SOP 目录与岗位培训内容", "SOP 目录的上传与增删、岗位培训内容新建"),
+    GrantScope("sop_catalog", "SOP 目录·文件板块", "SOP 文件的上传与增删、板块维护、过时文件库"),
+    GrantScope("sop_position", "岗位目录", "岗位的新建、删除与挂载板块"),
     GrantScope("training_document", "培训通知与培训文档", "个人培训记录、上岗证、岗前计划等文档生成"),
     GrantScope("assessment", "问答实操考核与试卷", "考核场次、成绩、导出与笔试试卷"),
     GrantScope("trainers", "内训师台账", "内训师的增删改查"),
@@ -62,8 +63,10 @@ _PATH_SCOPES: tuple[tuple[str, str], ...] = (
     (r"/factory-training", "factory_training"),
     (r"/sop-training-records", "sop_training"),
     (r"/sop-training-entries", "sop_training"),
+    # 岗位目录与文件板块拆成两项可管理内容（2026-12-22 用户口径：赋权只需「编辑岗位」即可）
+    (r"/sop-catalog/directory", "sop_position"),
     (r"/sop-catalog", "sop_catalog"),
-    (r"/position-trainings", "sop_catalog"),
+    (r"/position-trainings", "sop_position"),
     # 培训通知与培训文档（个人文档挂在员工路径下）
     (r"/employees/.*/onboarding-training-record", "training_document"),
     (r"/employees/.*/training-record", "training_document"),
@@ -106,10 +109,18 @@ def grant_covers_scopes(scopes: list[str] | None, scope_key: str | None) -> bool
 
     - 没选内容（全部）：任何功能都生效
     - 选了内容：培训人员名单恒生效，其余只在勾选的功能上生效；没归类的功能不生效
+    - 岗位目录（sop_position）在 2026-12-22 从「SOP 目录」拆出来：存量勾了 sop_catalog 的
+      全量授权继续覆盖岗位目录，新授权可以只勾「岗位目录」
     """
     if not scopes:
         return True
-    return scope_key == ROSTER_SCOPE or (scope_key is not None and scope_key in scopes)
+    if scope_key == ROSTER_SCOPE:
+        return True
+    if scope_key is None:
+        return False
+    if scope_key == "sop_position" and "sop_catalog" in scopes:
+        return True
+    return scope_key in scopes
 
 
 def normalize_scopes(values: list[str] | None) -> list[str] | None:

@@ -219,7 +219,12 @@ async def list_sop_sections(
     department: str | None = None,
     keyword: str | None = None,
 ) -> list[dict[str, Any]]:
-    """板块列表（带文件数、分组数）。全部部门视图下先按培训系统的部门顺序、部门内再按板块先后。"""
+    """板块列表（带文件数、分组数）。全部部门视图下先按培训系统的部门顺序、部门内再按板块先后。
+
+    2026-12-23 用户口径：持有培训管理 / 岗位目录管理权限的受限用户看得到全部部门的板块
+    （岗位要跨部门勾板块，看不到就勾不到）；只有读权限的受限用户仍按授权部门收。
+    写操作仍按数据范围（ensure_dept_writable），行上的 can_manage 按授权部门下发。
+    """
     stmt = select(SopSection).where(SopSection.is_deleted.is_(False))
     scoped = await catalog_visible_departments(session, hr_scope)
     if scoped is not None:

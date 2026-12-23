@@ -1991,6 +1991,7 @@ async def test_position_scoped_admin_and_readonly_permissions(
     created = await _create_position(client, own, "发酵工")
     res = await client.post(DIRECTORY, json={"department": other, "name": "提炼工"})
     assert res.status_code == 403, res.text
+    # 板块开放可见：别的部门的板块可以挂到本部门岗位（2026-12-22）
     res = await client.put(
         f"{DIRECTORY}/{created['id']}/sections",
         json={"section_ids": [other_section]},

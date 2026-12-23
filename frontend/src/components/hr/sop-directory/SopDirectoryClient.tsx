@@ -29,7 +29,9 @@ type TabKey = 'sections' | 'positions' | 'documents' | 'obsolete'
 
 export default function SopDirectoryClient() {
   // 水合安全的权限判断：写操作按钮按它出现。
-  // 文件板块 / 岗位目录的写操作 = 培训管理 或 独立岗位目录权限（培训管理员只管自己部门）；
+  // 文件板块的写操作 = 培训管理（2026-12-22 用户口径：岗位目录权限只管岗位的新建/删除/挂载板块，
+  // 不能编辑板块——板块内容对全部培训管理员可见、可挂载）；
+  // 岗位目录的写操作 = 培训管理 或 独立的岗位目录权限（培训管理员只管自己部门）；
   // 上传导入/过时文件库仍只认培训管理
   const canManage = useHasPermission('hr:training:manage')
   const canManagePositions = useHasPermission('hr:training:manage', 'hr:training:position:manage')
@@ -95,7 +97,7 @@ export default function SopDirectoryClient() {
         <SectionsTab
           key={sectionsKey}
           active={activeTab === 'sections'}
-          canManage={canManagePositions}
+          canManage={canManage}
           departments={departments}
           managedDepartments={managedDepartments}
           defaultDepartment={focusDepartment}
