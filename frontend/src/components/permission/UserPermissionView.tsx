@@ -348,7 +348,7 @@ export function UserPermissionView({ apiToken }: Props) {
           value={departmentId}
           onChange={handleDeptChange}
           options={departments.map((d) => ({ label: d.name, value: d.feishu_department_id }))}
-          showSearch
+          showSearch={{ optionFilterProp: 'label' }}
           style={{ borderRadius: 10 }}
         />
       </div>
@@ -534,7 +534,7 @@ export function UserPermissionView({ apiToken }: Props) {
             label: `${r.name} (${r.code})`,
             value: r.id,
           }))}
-          showSearch
+          showSearch={{ optionFilterProp: 'label' }}
         />
         {rolesLoading ? (
           <p className="text-[13px] text-[var(--color-muted)] mt-3">
