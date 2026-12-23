@@ -29,7 +29,10 @@ interface Props {
   /** 页签是否在前台：只在被看到时取数 */
   active: boolean
   canManage: boolean
+  /** 部门筛选下拉的选项：可见部门（培训管理员看得到全部部门的板块） */
   departments: string[]
+  /** 新建板块可选的部门：恒为授权部门——写操作按它收口 */
+  managedDepartments: string[]
   /** 上传导入完成后定位到这个部门 */
   defaultDepartment?: string
   /** 页面里发生过写操作后的计数：变了就重拉 */
@@ -41,7 +44,7 @@ interface Props {
 }
 
 export default function SectionsTab({
-  active, canManage, departments, defaultDepartment, refreshSeq, onChanged, onUpload,
+  active, canManage, departments, managedDepartments, defaultDepartment, refreshSeq, onChanged, onUpload,
 }: Props) {
   const { message, modal } = App.useApp()
   const [department, setDepartment] = useState<string | undefined>(defaultDepartment || undefined)
@@ -145,31 +148,35 @@ export default function SectionsTab({
     return sections.filter((s) => (state === 'empty' ? isEmpty(s) : !isEmpty(s)))
   }, [sections, state])
 
+  // 2026-12-23 起培训管理员看得到全部部门的板块，写操作仍限授权部门：
+  // 行上的「改名 / 删除」按接口下发的 can_manage 显隐（r.can_manage=undefined 时
+  // 视为可管——兼容没有它的旧响应）
   const actionColumn: ColumnsType<SopSection> = [
     {
       title: '操作',
       key: 'actions',
       width: 132,
-      render: (_, r) => (
-        <Space size={4}>
-          <Button
-            type="text"
-            size="small"
-            onClick={(e) => { e.stopPropagation(); openRename(r) }}
-          >
-            改名
-          </Button>
-          <Button
-            type="text"
-            size="small"
-            danger
-            loading={deletingIds.includes(r.id)}
-            onClick={(e) => { e.stopPropagation(); handleDelete(r) }}
-          >
-            删除
-          </Button>
-        </Space>
-      ),
+      render: (_, r) =>
+        r.can_manage === false ? null : (
+          <Space size={4}>
+            <Button
+              type="text"
+              size="small"
+              onClick={(e) => { e.stopPropagation(); openRename(r) }}
+            >
+              改名
+            </Button>
+            <Button
+              type="text"
+              size="small"
+              danger
+              loading={deletingIds.includes(r.id)}
+              onClick={(e) => { e.stopPropagation(); handleDelete(r) }}
+            >
+              删除
+            </Button>
+          </Space>
+        ),
     },
   ]
 
@@ -330,8 +337,11 @@ export default function SectionsTab({
         open={formOpen}
         mode={formMode}
         section={formSection}
-        defaultDepartment={department}
-        departments={departments}
+        // 默认部门只带授权部门里的（筛选可能停在别人部门的板块上，那不能当新建默认值）
+        defaultDepartment={
+          department && managedDepartments.includes(department) ? department : undefined
+        }
+        departments={managedDepartments}
         onClose={() => setFormOpen(false)}
         onSaved={handleSaved}
       />

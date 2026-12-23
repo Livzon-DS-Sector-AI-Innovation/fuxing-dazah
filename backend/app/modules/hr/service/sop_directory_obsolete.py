@@ -21,6 +21,7 @@ from app.modules.hr.schemas.sop_directory import SopObsoleteAdd, SopObsoleteRemo
 from app.modules.hr.service.sop_directory import (
     RESOURCE_TYPE,
     SOURCE_MANUAL,
+    catalog_visible_departments,
     keyword_filter,
     visible_departments,
 )
@@ -243,9 +244,9 @@ async def list_sop_obsolete(
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[dict[str, Any]], int]:
-    """过时文件库分页列表，最近进库的排前面。"""
+    """过时文件库分页列表，最近进库的排前面。培训管理员看全部部门（2026-12-23 口径）。"""
     conditions: list[Any] = [SopObsoleteDocument.is_deleted.is_(False)]
-    scoped = visible_departments(hr_scope)
+    scoped = await catalog_visible_departments(session, hr_scope)
     if scoped is not None:
         # 登记时目录里找不到的编号没有部门，受限用户看不到也管不着
         conditions.append(SopObsoleteDocument.department.in_(scoped))
