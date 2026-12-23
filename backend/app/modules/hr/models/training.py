@@ -478,6 +478,16 @@ class FactoryTrainingDeptRecord(BaseModel):
         JSON, nullable=True,
         comment="该场按分类拉人时选的标签（保存时快照，回显用；空=未按标签/手动名单）",
     )
+    classification_creator: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="保存该场时解析分类标签的账号（分类按创建人隔离，2026-12-22）：跨账号改标签 422；"
+                "空=该场没按标签选人/存量行",
+    )
+    manual_personnel: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="该场单独点选的人员快照 [{employee_number,name}]（2026-12-22：与分类标签并列取并集；"
+                "空=没手动选人）。标签也空时才是部门全量人员",
+    )
     score_rows: Mapped[dict[str, Any] | None] = mapped_column(
         JSON, nullable=True,
         comment="该场问答记录表的定稿成绩 {sig:{questions,names}, rows:[{name,total_score,…}]}："
@@ -750,6 +760,11 @@ class SopTrainingEntry(BaseModel):
     )
     classification: Mapped[str | None] = mapped_column(
         String(256), nullable=True, comment="自定义分类，多选按「；」连接（对应创建人员工标签）"
+    )
+    classification_creator: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="保存该场时解析分类标签的账号（分类按创建人隔离，2026-12-22）：跨账号改标签 422；"
+                "空=该场没按标签选人/存量行",
     )
     personnel: Mapped[str | None] = mapped_column(
         Text, nullable=True, comment="分类人员，JSON 数组：[{\"employee_number\":\"\",\"name\":\"\"}]"

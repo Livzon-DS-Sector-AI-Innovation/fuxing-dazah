@@ -259,9 +259,11 @@ export default function TrainingRosterClient() {
     ])
     let final = prev
     let failed = 0
+    let firstError = ''
     results.forEach((res, i) => {
       if (res.status !== 'fulfilled') {
         failed += 1
+        if (!firstError && res.reason instanceof Error) firstError = res.reason.message
         return
       }
       if (i < added.length) final = [...final, added[i]]
@@ -269,7 +271,8 @@ export default function TrainingRosterClient() {
     })
     if (failed) {
       apply(final)
-      message.error(`${failed} 项分类保存失败，已还原`)
+      // 失败原因带出来（如「该标签由其他账号创建，当前账号不能移除」），否则只说保存失败
+      message.error(firstError || `${failed} 项分类保存失败，已还原`)
     }
     void loadClassifications()
   }, [loadClassifications, message, rows])

@@ -1227,7 +1227,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
                     <Alert
                       type="info"
                       showIcon
-                      title="二级培训：参加一级培训的角色人回部门转训，默认即二级培训师。行内「登记」按场填日期、选参训人员（标签或全量，自动排除已参加一级的人与授课人），日期不同即不同场次；保存后生成该部门材料（通知 + 签到表 + 评估表），完成后写台账。"
+                      title="二级培训：参加一级培训的角色人回部门转训，默认即二级培训师。行内「登记」按场填日期、选参训人员（标签与单独点人可混合取并集，都空 = 全量，自动排除已参加一级的人与授课人），日期不同即不同场次；保存后生成该部门材料（通知 + 签到表 + 评估表），完成后写台账。"
                     />
                     <div className="flex justify-end gap-2">
                       <Button
@@ -1484,7 +1484,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
         </Form>
       </Modal>
 
-      {/* 登记二级转训弹窗（培训场次行式）：每行=日期+标签/全量选人，「+ 添加一场」分批次转训。
+      {/* 登记二级转训弹窗（培训场次行式）：每行=日期+标签/单独点人选人（可混合），「+ 添加一场」分批次转训。
           条件渲染=每次打开全新挂载，弹窗自己按当前 records 铺行（formNotConnected 告警同款规避） */}
       {recordEdit && (
         <FactoryDeptSessionsModal

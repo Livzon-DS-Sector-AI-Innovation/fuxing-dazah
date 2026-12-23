@@ -121,6 +121,123 @@ class TestEmployeeClassifications:
         assert new in names and old not in names
 
     @pytest.mark.asyncio
+    async def test_add_tag_with_other_creator_same_name_keeps_both(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """别的创建人给同一人打过同名标签时，当前账号再打标也能成功（2026-12-22）：
+        各创建人的标签独立，分类人数统计不再少 1 人。"""
+        from sqlalchemy import text
+
+        from app.modules.hr.models import EmployeeTag, TrainingRosterProfile
+
+        emp_no = f"TAG{uuid4().hex[:6].upper()}"
+        tag = f"同标签{uuid4().hex[:4]}"
+        db_session.add(TrainingRosterProfile(
+            employee_number=emp_no, name="双打员工", department="甲部门",
+            position="操作工", status="在职",
+        ))
+        db_session.add(EmployeeTag(employee_number=emp_no, tag_name=tag, created_by="别人"))
+        await db_session.flush()
+
+        res = await client.post("/api/v1/hr/employee-tags", json={
+            "employee_number": emp_no, "tag_name": tag, "action": "add",
+        })
+        assert res.status_code == 200, res.text
+
+        rows = (await db_session.execute(
+            text("SELECT created_by, count(*) FROM hr.employee_tags "
+                 "WHERE employee_number = :en AND tag_name = :tn AND is_deleted = false "
+                 "GROUP BY created_by"),
+            {"en": emp_no, "tn": tag},
+        )).all()
+        assert {r[0]: r[1] for r in rows} == {"别人": 1, "HR测试员": 1}
+
+        # 当前账号的分类清单里这个标签统计到 1 人（修复前被静默吞掉、少 1）
+        await client.post("/api/v1/hr/employee-classifications", json={"name": tag})
+        counts = {c["name"]: c["count"] for c in (
+            await client.get("/api/v1/hr/employee-classifications")
+        ).json()["data"]}
+        assert counts[tag] == 1
+
+    @pytest.mark.asyncio
+    async def test_rename_keeps_other_creator_same_name_tag(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """改名撞上别的创建人的同名标签（2026-12-22）：只清本人冲突行，
+        别的创建人的标签不受影响。"""
+        from sqlalchemy import text
+
+        from app.modules.hr.models import EmployeeTag
+
+        suffix = uuid4().hex[:4]
+        src, dst = f"改源{suffix}", f"改目标{suffix}"
+        src_id = (await client.post("/api/v1/hr/employee-classifications", json={"name": src})).json()["data"]["id"]
+        emp_no = f"RN{suffix}"
+        db_session.add_all([
+            EmployeeTag(employee_number=emp_no, tag_name=src, created_by="HR测试员"),
+            EmployeeTag(employee_number=emp_no, tag_name=dst, created_by="别人"),
+        ])
+        await db_session.flush()
+
+        res = await client.put(f"/api/v1/hr/employee-classifications/{src_id}", json={"name": dst})
+        assert res.status_code == 200, res.text
+
+        rows = (await db_session.execute(
+            text("SELECT created_by, count(*) FROM hr.employee_tags "
+                 "WHERE employee_number = :en AND tag_name = :tn AND is_deleted = false "
+                 "GROUP BY created_by"),
+            {"en": emp_no, "tn": dst},
+        )).all()
+        assert {r[0]: r[1] for r in rows} == {"HR测试员": 1, "别人": 1}
+
+    @pytest.mark.asyncio
+    async def test_remove_other_creator_tag_rejected(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """别的创建人打的标签（2026-12-22）：当前账号取消勾选/删除要 400——
+        不同创建人的标签互相不可删除；本人打的照常可删。"""
+        from sqlalchemy import text
+
+        from app.modules.hr.models import EmployeeTag, TrainingRosterProfile
+
+        emp_no = f"RM{uuid4().hex[:6].upper()}"
+        tag = f"外标{uuid4().hex[:4]}"
+        db_session.add(TrainingRosterProfile(
+            employee_number=emp_no, name="外标员工", department="甲部门",
+            position="操作工", status="在职",
+        ))
+        db_session.add(EmployeeTag(employee_number=emp_no, tag_name=tag, created_by="别人"))
+        await db_session.flush()
+
+        res = await client.post("/api/v1/hr/employee-tags", json={
+            "employee_number": emp_no, "tag_name": tag, "action": "remove",
+        })
+        assert res.status_code == 400, res.text
+        assert "由其他账号创建" in res.text
+        remain = (await db_session.execute(
+            text("SELECT count(*) FROM hr.employee_tags "
+                 "WHERE employee_number = :en AND tag_name = :tn AND is_deleted = false"),
+            {"en": emp_no, "tn": tag},
+        )).scalar()
+        assert remain == 1  # 别人的行原样保留
+
+        # 本人打标后再移除：只删本人的行，别人的行保留
+        own_tag = f"自标{uuid4().hex[:4]}"
+        db_session.add(EmployeeTag(employee_number=emp_no, tag_name=own_tag, created_by="别人"))
+        db_session.add(EmployeeTag(employee_number=emp_no, tag_name=own_tag, created_by="HR测试员"))
+        await db_session.flush()
+        res2 = await client.post("/api/v1/hr/employee-tags", json={
+            "employee_number": emp_no, "tag_name": own_tag, "action": "remove",
+        })
+        assert res2.status_code == 200, res2.text
+        rows = (await db_session.execute(
+            text("SELECT created_by FROM hr.employee_tags "
+                 "WHERE employee_number = :en AND tag_name = :tn AND is_deleted = false"),
+            {"en": emp_no, "tn": own_tag},
+        )).all()
+        assert {r[0] for r in rows} == {"别人"}
+
+    @pytest.mark.asyncio
     async def test_rename_onto_existing_tag_keeps_one_active_row(self, db_session: AsyncSession, client: AsyncClient) -> None:
         """改成部分人已有的残留标签名（该名不在分类清单里）：不撞活跃行唯一索引，
         这些人在新名下只留一条有效标签。"""

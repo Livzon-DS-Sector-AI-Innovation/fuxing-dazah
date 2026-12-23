@@ -69,14 +69,15 @@ class EmployeeClassificationRepository:
 
     async def soft_delete_conflicting_new_tags(self, *, old: str, new: str, cb: str) -> None:
         params = {"old": old, "new": new, "cb": cb}
-        # 同一人已另有新名标签：先软删那一行，否则改名会撞「活跃行唯一」部分索引
+        # 同一人已另有新名标签：先软删那一行，否则改名会撞「活跃行唯一」部分索引。
+        # 只清本人创建的行（2026-12-22 索引按创建人隔离：别的创建人的同名标签不冲突、不能动）
         await self.session.execute(
             text("""
                 UPDATE hr.employee_tags b SET is_deleted = true
                 FROM hr.employee_tags a
                 WHERE a.tag_name = :old AND a.created_by = :cb AND a.is_deleted = false
                   AND b.employee_number = a.employee_number
-                  AND b.tag_name = :new AND b.is_deleted = false
+                  AND b.tag_name = :new AND b.created_by = :cb AND b.is_deleted = false
             """),
             params,
         )

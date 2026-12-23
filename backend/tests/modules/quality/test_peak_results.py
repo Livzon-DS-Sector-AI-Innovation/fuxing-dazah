@@ -69,6 +69,7 @@ from tests.modules.quality.peak_results_fixtures import (
     SAMPLE1_PAGE2,
     SAMPLE2,
     build_flush_glued_report_pdf,
+    build_haf_glued_header_report_pdf,
     build_narrow_area_report_pdf,
     build_pdf_without_pct_column,
     build_report_pdf,
@@ -384,6 +385,45 @@ def test_flush_glued_continuation_page_with_only_the_totals_row() -> None:
     assert sample.pages == [1, 2], "第 2 页的合计行要并回第 1 页的表"
     assert [p.no for p in sample.peaks] == [1, 2]
     assert (sample.report_total_area, sample.status, sample.notes) == (78997218, "OK", [])
+
+
+def test_haf_style_glued_header_keeps_pct_area_column() -> None:
+    """端到端，照 HAF25 系报告的样子：「%」和「面积」是分开的两个词，「面积」又和「分离度」首尾相接
+    连成一个词、大头落进「分离度」列——% 面积列仍要认得出来，样品照常解析出 % 面积和 RRT
+    （修复前这样的报告每个样品都报「没有 % 面积列」）。"""
+    data = build_haf_glued_header_report_pdf()
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        words = [w["text"] for w in pdf.pages[0].extract_words()]
+    assert "%" in words and "面积分离度" in words, "夹具要真的复现粘连，否则这条用例什么也验不到"
+    samples, failures = summarize([("HAF表头.pdf", data)], "万古霉素B", 3)
+    assert failures == []
+    (sample,) = samples
+    assert [(p.name, p.pct_area) for p in sample.peaks] == [
+        ("Impurity E", 0.07), ("", 1.55), ("万古霉素B", 98.27),
+    ]
+    assert [p.rrt for p in sample.peaks] == [round(5.700 / 17.034, 3), round(7.856 / 17.034, 3), 1.0]
+    assert (sample.report_total_area, sample.status, sample.notes) == (6616628, "OK", [])
+
+
+def test_left_label_glued_into_right_column_is_cut_back() -> None:
+    """「%面积」的「面积」和右边的「分离度」首尾相接连成一个词、整词的大头落在「分离度」列里（HAF25 表头）：
+    词起头在 %面积 列、身子在分离度列，要在分离度列的左竖线附近切开，「面积」才回得到 %面积 列。"""
+    xs = [79.3, 101.2, 157.4, 192.7, 229.3, 259.7, 287.9, 311.9, 354.1]  # 照 HAF25 报告的列线
+    word: Word = {"text": "面积分离度", "x0": 242.04, "x1": 281.16, "top": 471.13, "bottom": 479.0}
+    parts = split_glued([word], xs, chars_from(word["text"], 242.04, 39.12 / 5, 471.13), header=True)
+    assert [p["text"] for p in parts] == ["面积", "分离度"]
+    assert parts[0]["x1"] == parts[1]["x0"], "只切一处，两段相邻"
+    assert parts[0]["x1"] < 259.7, "切点在本格左竖线附近"
+    assert [column_role("% 面积", 4)] == ["pct"], "切开拼回表头以后认得出 %面积 列"
+
+
+def test_label_hanging_over_its_left_line_is_not_two_labels() -> None:
+    """标签比格子宽、居中后字头压过本格左竖线（压过不到一个字宽）的：只是标签往左溢了一点，
+    不是左格粘过来的两段文字，不切（镜像切分要有「线左边放得下一个整字」的证据）。"""
+    xs = [70.0, 110.0, 160.0, 220.0, 254.0, 290.0]
+    word: Word = {"text": "分离度", "x0": 155.0, "x1": 179.0, "top": 54.0, "bottom": 62.0}  # 左竖线 160，字头只出头 5
+    parts = split_glued([word], xs, chars_from(word["text"], 155.0), header=True)
+    assert [p["text"] for p in parts] == ["分离度"]
 
 
 def test_two_character_word_straddling_a_line_is_not_cut() -> None:

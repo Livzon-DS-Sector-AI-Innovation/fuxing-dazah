@@ -1,7 +1,7 @@
 'use client'
 
 // SOP 培训二级表：总表「转培训」后，任务按涉及部门派发到这里，各部门培训管理员在这里安排场次、生成培训材料。
-// 一个部门一张表：部门页签上直接显示待生成数；「安排场次」按场填日期+选人（标签/全量），
+// 一个部门一张表：部门页签上直接显示待生成数；「安排场次」按场填日期+选人（标签/单独点人/全量），
 // 单条生成或勾选多条合并生成一套，生成即完成（带出培训师、状态置已生成）。
 
 import { useEffect, useMemo, useReducer, useState } from 'react'
@@ -235,7 +235,7 @@ export default function SopEntryClient() {
     syncUrl({ record: undefined })
   }
 
-  // 「安排场次」：行按钮打开该登记该部门的场次行弹窗（每行=日期+标签/全量选人）。
+  // 「安排场次」：行按钮打开该登记该部门的场次行弹窗（每行=日期+标签/单独点人/全量选人）。
   // 打开前先重拉一次二级表：弹窗乐观锁基线取自条目 updated_at，撞 400「分场次
   // 安排已在他处变更」后按提示关掉重开，要真换到新基线才能保存成功
   const openSessions = async (e: SopTrainingEntry) => {
@@ -420,9 +420,19 @@ export default function SopEntryClient() {
       key: 'personnel',
       render: (_, e) => {
         const classifications = splitSopEntryClassifications(e.classification)
+        const manual = e.manual_personnel || []
         const names = e.personnel.map((p) => p.name)
         if (!classifications.length) {
-          // 安排场次没选标签 = 全量人员：直接展示人数，不再显示「未设置分类」
+          // 没选标签：单独点选过人 = 指定人员（不是全量）；都没有且有人 = 全量人员
+          if (manual.length) {
+            return (
+              <div className="min-w-0">
+                <div className={`${styles.cellSecondary}`} title={names.join('、')}>
+                  指定人员 {names.slice(0, 3).join('、')}{names.length > 3 ? ` 等 ${names.length} 人` : ''}
+                </div>
+              </div>
+            )
+          }
           return names.length > 0 ? (
             <div className="min-w-0">
               <div className={`${styles.cellSecondary}`} title={names.join('、')}>
@@ -444,6 +454,9 @@ export default function SopEntryClient() {
                   orphan={!chipColors[c]}
                 />
               ))}
+              {manual.length > 0 && (
+                <span className={`${styles.cellSecondary}`}>指定人员</span>
+              )}
             </div>
             <div className={`${styles.cellSecondary} mt-1`} title={names.join('、')}>
               {names.length > 0
@@ -511,7 +524,7 @@ export default function SopEntryClient() {
     <div className="space-y-4">
       <PageHeader
         title="SOP培训二级表"
-        description="总表「转培训」后任务按部门派发到这里；行内「安排场次」填日期、选参训人员（标签或全量），日期不同即不同场次；生成材料即完成，自动带出一级培训师；勾选多条可合并生成一套材料"
+        description="总表「转培训」后任务按部门派发到这里；行内「安排场次」填日期、选参训人员（标签与单独点人可混合，都空 = 全量），日期不同即不同场次；生成材料即完成，自动带出一级培训师；勾选多条可合并生成一套材料"
         actions={
           <Space>
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => { void handleExport() }}>
@@ -633,7 +646,7 @@ export default function SopEntryClient() {
         }}
       />
 
-      {/* 安排场次弹窗（日期+标签/全量选人）：条件渲染=每次打开全新挂载，按当前条目铺行 */}
+      {/* 安排场次弹窗（日期+标签/单独点人/全量选人）：条件渲染=每次打开全新挂载，按当前条目铺行 */}
       {sessionsTarget && (
         <SopEntrySessionsModal
           open

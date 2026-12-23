@@ -24,6 +24,7 @@ from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.employee_sync.variety_scope import (
     mask_person_rows,
     preserve_invisible_rows,
+    session_visible,
 )
 from app.modules.hr.models import SopTrainingEntry, SopTrainingRecord, TrainingLedger
 from app.modules.hr.service import classification_people
@@ -62,6 +63,27 @@ def _ensure_entry_in_scope(hr_scope: HrAccessContext, entry: SopTrainingEntry) -
         raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
     if entry.department not in hr_scope.scoped_departments:
         raise HTTPException(403, f"数据范围限制：仅可操作授权部门记录（{entry.department}）")
+
+
+def _entry_session_visible(
+    e: SopTrainingEntry, visible: frozenset[str] | None,
+) -> bool:
+    """条目（场次）在品种限定下是否可见（2026-12-22 口径，同厂级场次）：人员快照
+    （personnel ∪ manual_personnel）与可见工号集有交集即可见；空壳条目（还没排人）
+    对所有人可见。personnel 是 JSON 文本，这里先解析。"""
+    return session_visible(
+        trainees=_json_loads(e.personnel),
+        manual_personnel=e.manual_personnel if isinstance(e.manual_personnel, list) else [],
+        visible=visible,
+    )
+
+
+def _ensure_entry_session_visible(hr_scope: HrAccessContext, e: SopTrainingEntry) -> None:
+    """直达接口（条目编辑/删除/题目/满分/写台账/材料）的场次可见性守卫：对方品种的条目 403。
+
+    与 _ensure_entry_in_scope 部门守卫配套——部门过了但条目排在其他品种名下同样碰不得。"""
+    if not _entry_session_visible(e, hr_scope.visible_employee_numbers):
+        raise HTTPException(403, "该场次不在您的授权品种范围内")
 
 
 def _json_loads(raw: Any) -> list[Any]:
@@ -749,6 +771,10 @@ async def list_sop_entries(
     if status:
         stmt = stmt.where(SopTrainingEntry.status == status)
     rows = (await session.execute(stmt.order_by(SopTrainingEntry.created_at.desc()))).scalars().all()
+    # 品种限定下整行过滤（2026-12-22 口径）：对方品种的条目不出列表——列表页/二级表/
+    # 「安排场次」弹窗的铺行全走这里，与人员行屏蔽（_entry_dict）配合
+    if hr_scope.visible_employee_numbers is not None:
+        rows = [e for e in rows if _entry_session_visible(e, hr_scope.visible_employee_numbers)]
     record_ids = list({e.record_id for e in rows if e.record_id})
     record_map = await _records_by_ids(session, record_ids)
     return [
@@ -811,6 +837,7 @@ async def update_sop_entry(
     if not e or e.is_deleted:
         raise HTTPException(404, "记录不存在")
     _ensure_entry_in_scope(hr_scope, e)
+    _ensure_entry_session_visible(hr_scope, e)
     # 分类可多选，前端以「；」连接存储；单个名称 ≤64 字，合计 ≤256 字
     if "classification" in payload:
         payload["classification"] = _clean_classification(payload.get("classification"))
@@ -926,6 +953,8 @@ async def set_sop_entry_questions(
         scoped = hr_scope.scoped_departments
         if not scoped or entry.department not in scoped:
             raise HTTPException(403, f"数据范围限制：仅可操作授权部门（{entry.department}）")
+    # 品种限定（2026-12-22）：对方品种的条目不存题——部门过了但场次排在别的品种名下同样碰不得
+    _ensure_entry_session_visible(hr_scope, entry)
     if questions is not None:
         from app.modules.hr.service.assessment_questions import normalize_questions
 
@@ -977,6 +1006,8 @@ async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, ent
     if not e or e.is_deleted:
         raise HTTPException(404, "记录不存在")
     _ensure_entry_in_scope(hr_scope, e)
+    # 品种限定（2026-12-22）：对方品种的场次删不得——看不见但数据要保住
+    _ensure_entry_session_visible(hr_scope, e)
     # 写台账把台账行的 source_id 指到条目上：写完再删，台账里那批人将对不上场次
     if e.status != "待生成" or e.ledgers_written_at is not None:
         raise HTTPException(400, "已生成材料或已写台账，不能删除")
@@ -988,13 +1019,16 @@ _ENTRY_BATCH_NUMERALS = ["一", "二", "三", "四", "五", "六", "七", "八",
                          "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"]
 
 
-def _auto_entry_session_names(rows: list[dict[str, Any]]) -> None:
+def _auto_entry_session_names(rows: list[dict[str, Any]], taken: set[str] | None = None) -> None:
     """多场时自动补场次名（同厂级分场次口径）：最多留第一条空场次名（默认条目），
     其余空名按「第一批/第二批…」顺延补名（跳过已被占用的名字）。
-    「不同日期自动对应不同场次」——弹窗不填场次名，名字只用于展示与导出。"""
+    「不同日期自动对应不同场次」——弹窗不填场次名，名字只用于展示与导出。
+    taken：已被占用的名字（2026-12-22：含看不见的对方品种存活条目——互相看不见但
+    同登记+部门内场次名不让共存，自动编号要让位）。"""
     if len(rows) <= 1:
         return
     used = {n for n in (_clean_entry_session_name(r.get("session_name")) for r in rows) if n}
+    used |= {n for n in (taken or ()) if n}
     first_empty_kept = False
     auto_i = 0
     for row in rows:
@@ -1094,6 +1128,13 @@ async def sync_sop_entry_sessions(
         ).scalars().all()
     )
     by_id = {str(e.id): e for e in existing}
+    # 品种可见性分桶（2026-12-22「连场次也互相看不见」，同厂级分场次口径）：对方品种的
+    # 条目（快照里没有自己可见工号的）看不见也碰不得——提交不能带它们、乐观锁不比对它们、
+    # 删除跳过它们、场次名要给它们让位；空壳条目（还没排人）不算「对方的」，照常可操作
+    visible_ids = {
+        str(e.id) for e in existing
+        if _entry_session_visible(e, hr_scope.visible_employee_numbers)
+    }
     submitted: dict[str, dict[str, Any]] = {}
     for row in rows_payload:
         if not isinstance(row, dict):
@@ -1102,6 +1143,8 @@ async def sync_sop_entry_sessions(
         if entry_id:
             if entry_id not in by_id:
                 raise HTTPException(404, f"场次条目不存在或不属于「{department}」")
+            if entry_id not in visible_ids:
+                raise HTTPException(403, "该场次不在您的授权品种范围内，不能在分场次安排里提交它")
             if entry_id in submitted:
                 raise HTTPException(400, "同一条场次条目在列表里出现了两次")
             submitted[entry_id] = row
@@ -1109,18 +1152,38 @@ async def sync_sop_entry_sessions(
         _clean_classification(row.get("classification"))
         _clean_manual_employee_numbers(row.get("manual_employee_numbers"))
 
-    # 乐观锁（review 5）：弹窗打开后该部门条目被改过（含别人新加的一条）就拒绝
-    opened_at = payload.get("opened_at")
-    if opened_at:
-        opened_dt = datetime.fromisoformat(str(opened_at))
-        for e in existing:
-            if e.updated_at is not None and e.updated_at > opened_dt:
-                raise HTTPException(
-                    400, "分场次安排已在他处变更（有条目被新增或修改），请关闭弹窗重新打开后再保存"
-                )
+    # 删除：不在提交列表里的条目；已生成材料或已写台账的删不动（材料与台账要留痕）。
+    # 整批替换的「列表外即删」只作用于自己看得见的条目——对方品种的条目看不见也删不得，
+    # 原样保留（2026-12-22：一次保存绝不能把别人的登记清掉）。
+    # 报错优先报「已生成」的（保护更强：材料已出）；created_at 同一事务里可能同刻、
+    # id 是随机 UUID——只按它们排会随机报哪条，这里给个确定的先后
+    deletable: list[SopTrainingEntry] = []
+    for e in sorted(
+        existing,
+        key=lambda row: (row.status == "待生成", row.created_at or datetime.min.replace(tzinfo=UTC), row.id),
+    ):
+        if str(e.id) in submitted or str(e.id) not in visible_ids:
+            continue
+        if e.status != "待生成" or e.ledgers_written_at is not None:
+            raise HTTPException(
+                400, f"「{department}」的场次「{e.session_name or '默认条目'}」已生成材料或已写台账，不能在分场次安排里删除"
+            )
+        deletable.append(e)
+    deleted_ids = {str(e.id) for e in deletable}
 
-    # 自动命名（多场时给空名行补「第一批…」），再做提交列表内的场次名唯一性校验
-    _auto_entry_session_names(rows_payload)
+    # 场次名同登记+部门内唯一：新建/改名行不能撞上存活的兄弟条目——含对方品种的存活
+    # 条目（互相看不见但同名不让共存）；本次要删的会被清掉、不构成冲突
+    survivor_names: dict[str, str | None] = {
+        str(e.id): _clean_entry_session_name(e.session_name)
+        for e in existing
+        if str(e.id) not in deleted_ids
+    }
+
+    # 自动命名（多场时给空名行补「第一批…」），再做提交列表内的场次名唯一性校验。
+    # 自动编号要让位给看不见的存活条目的名字——两个品种各自补「第一批」会撞名
+    _auto_entry_session_names(rows_payload, taken={
+        name for rid, name in survivor_names.items() if rid not in submitted and name
+    })
     seen_names: dict[str | None, str] = {}
     for row in rows_payload:
         name = _clean_entry_session_name(row.get("session_name"))
@@ -1129,21 +1192,42 @@ async def sync_sop_entry_sessions(
             raise HTTPException(400, f"「{department}」的场次名称「{label}」在列表里重复了，换一个")
         seen_names[name] = label
 
-    # 删除：不在提交列表里的条目；已生成材料或已写台账的删不动（材料与台账都要留痕）。
-    # 报错优先报「已生成」的（保护更强：材料已出）；created_at 同一事务里可能同刻、
-    # id 是随机 UUID——只按它们排会随机报哪条，这里给个确定的先后
-    deletable: list[SopTrainingEntry] = []
-    for e in sorted(
-        existing,
-        key=lambda row: (row.status == "待生成", row.created_at or datetime.min.replace(tzinfo=UTC), row.id),
-    ):
-        if str(e.id) in submitted:
-            continue
-        if e.status != "待生成" or e.ledgers_written_at is not None:
+    # 撞上存活条目的占名给明确提示（撞的多半是对方品种的场次——看不见但名字不让共存）。
+    # 占名按提交后的视图算：改名行会释放旧名，同批的新增行可以复用
+    names_after: dict[str, str | None] = {
+        rid: name for rid, name in survivor_names.items() if rid not in submitted
+    }
+    for row in rows_payload:
+        if row.get("entry_id"):
+            names_after[str(row["entry_id"])] = _clean_entry_session_name(row.get("session_name"))
+    for row in rows_payload:
+        name = _clean_entry_session_name(row.get("session_name"))
+        own_id = str(row.get("entry_id") or "").strip() or None
+        for rid, other_name in names_after.items():
+            if rid == own_id or other_name != name:
+                continue
+            label = name or "默认条目（空场次名）"
+            if rid in visible_ids:
+                raise HTTPException(400, f"「{department}」已有{label}，换一个场次名称")
             raise HTTPException(
-                400, f"「{department}」的场次「{e.session_name or '默认条目'}」已生成材料或已写台账，不能在分场次安排里删除"
+                400,
+                f"「{department}」已有{label}——可能是其他品种管理员登记的同名场次"
+                "（场次互相不可见），请给您的场次换个名称",
             )
-        deletable.append(e)
+
+    # 乐观锁（review 5）：弹窗打开后该部门条目被改过（含别人新加的一条）就拒绝。
+    # 只比对看得见的条目（2026-12-22）：前端 opened_at 基线只从可见条目算，对方品种的
+    # 保存不该把自己误判成「他处变更」
+    opened_at = payload.get("opened_at")
+    if opened_at:
+        opened_dt = datetime.fromisoformat(str(opened_at))
+        for e in existing:
+            if str(e.id) not in visible_ids:
+                continue
+            if e.updated_at is not None and e.updated_at > opened_dt:
+                raise HTTPException(
+                    400, "分场次安排已在他处变更（有条目被新增或修改），请关闭弹窗重新打开后再保存"
+                )
 
     trainees_dropped = 0
     trainees_missing = 0
@@ -1190,6 +1274,8 @@ async def sync_sop_entry_sessions(
             # 人员名单保留原快照（材料已留痕），不按当前口径重算
             continue
         tags = [t for t in str(classification or "").split("；") if t]
+        stored_tags = [t for t in str(entry.classification or "").split("；") if t]
+        current_creator = hr_scope.user.name or hr_scope.user.employee_no or ""
         # 单独点选（2026-12-18）：从该部门全量人员池里解析姓名；池里没有的工号
         # （离职/调走/不在本部门）剔除并计数回报，不与标签口径串
         manual_people: list[dict[str, str]] = []
@@ -1201,14 +1287,52 @@ async def sync_sop_entry_sessions(
                     manual_people.append({"employee_number": number, "name": name})
                 else:
                     trainees_missing += 1
-        if tags:
-            people: list[dict[str, str]] = await classification_people.personnel_by_classifications(
-                session, hr_scope, tags
+        if stored_tags and tags != stored_tags:
+            # 跨账号改标签拦截（2026-12-22）：原标签不是当前账号创建的不能改（含取消勾选落全量）
+            # （分类按创建人隔离；存量行没记 creator 时按「原标签在当前账号拉不到人」兜底判）
+            foreign = (
+                entry.classification_creator is not None
+                and entry.classification_creator != current_creator
             )
-            entry.classification = classification
+            if not foreign and entry.classification_creator is None:
+                resolved_stored = await classification_people.personnel_by_classifications(
+                    session, hr_scope, stored_tags
+                )
+                foreign = not resolved_stored
+            if foreign:
+                raise HTTPException(
+                    400,
+                    f"该场次原标签「{'、'.join(stored_tags)}」由其他账号创建（分类按创建人隔离），"
+                    "当前账号不能修改：请用创建该标签的账号操作，或新增场次重新安排",
+                )
+        if tags:
+            if stored_tags:
+                # 标签未改动（2026-12-22）：保留原标签快照不重新解析——跨账号同名标签
+                # 不会悄悄把名单替换成当前账号标签的人；单独点选仍按本次提交重算
+                stored_manual = (
+                    entry.manual_personnel if isinstance(entry.manual_personnel, list) else []
+                )
+                manual_stored_numbers = {
+                    str(p.get("employee_number") or "").strip() for p in stored_manual
+                }
+                tag_people = [
+                    p for p in _json_loads(entry.personnel)
+                    if isinstance(p, dict)
+                    and str(p.get("employee_number") or "").strip() not in manual_stored_numbers
+                ]
+                people = list(tag_people)
+                entry.classification = classification  # 与存储值相同
+            else:
+                # 新行：按标签正常解析并记下解析账号
+                people = await classification_people.personnel_by_classifications(
+                    session, hr_scope, tags
+                )
+                entry.classification = classification
+                entry.classification_creator = current_creator
         else:
             people = []
             entry.classification = None
+            entry.classification_creator = None
         # 按「请求里有没有选人」分支（2026-12-21 评审修复）：单独点了人但工号全都没解析出来时，
         # 不能静默落成全部门人员——报 400 让管理员知道点选没生效
         if tags or manual_numbers:
@@ -1283,6 +1407,12 @@ async def sync_sop_entry_sessions(
         ).scalars().all()
     )
     record_map = {str(rec.id): rec}
+    # 返回的条目列表同口径过滤（2026-12-22）：对方品种的条目不出现在保存后的回显里
+    if hr_scope.visible_employee_numbers is not None:
+        refreshed = [
+            e for e in refreshed
+            if _entry_session_visible(e, hr_scope.visible_employee_numbers)
+        ]
     return {
         "entries": [
             _entry_dict(e, record_map, visible=hr_scope.visible_employee_numbers)
@@ -1402,6 +1532,8 @@ async def write_ledgers_for_entry(
     if not e or e.is_deleted:
         raise HTTPException(404, "记录不存在")
     _ensure_entry_in_scope(hr_scope, e)
+    # 品种限定（2026-12-22）：对方品种的场次不写台账——看不见碰不得
+    _ensure_entry_session_visible(hr_scope, e)
     rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
     if rec is None:
         raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
@@ -1437,6 +1569,17 @@ async def write_record_ledgers(
     )).scalars().all())
     if not entries:
         raise HTTPException(422, "该登记记录还没有二级表条目：请先在「SOP培训二级表」安排场次")
+    # 品种限定下只写看得见的条目（2026-12-22 口径）：对方品种的条目整条跳过，
+    # 不再让它们的「屏蔽后名单为空」把整次一键写入 422 掉
+    if hr_scope.visible_employee_numbers is not None:
+        entries = [
+            e for e in entries
+            if _entry_session_visible(e, hr_scope.visible_employee_numbers)
+        ]
+        if not entries:
+            raise HTTPException(
+                422, "该登记记录的二级表条目都不在您的授权品种范围内，没有可写台账的场次"
+            )
     written = skipped = 0
     for e in entries:
         # 一键写台账逐条校验数据范围——_sync_entries 会保留已生成的旧条目，登记把某部门移出
@@ -1489,8 +1632,8 @@ async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, 
     }
     if not numbers:
         return
-    # ON CONFLICT DO NOTHING：与活跃行部分唯一索引配合，并发生成/批量打标不 500
-    # （部分索引推断必须显式给出 index_where）
+    # ON CONFLICT DO NOTHING：与活跃行部分唯一索引（employee_number, tag_name, created_by）
+    # 配合，并发生成/批量打标不 500（部分索引推断必须显式给出 index_where）
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     for tag in tags:
         for num in numbers:
@@ -1498,7 +1641,7 @@ async def _link_classification_tags(session: AsyncSession, e: SopTrainingEntry, 
                 pg_insert(EmployeeTag)
                 .values(employee_number=num, tag_name=tag, created_by=operator)
                 .on_conflict_do_nothing(
-                    index_elements=["employee_number", "tag_name"],
+                    index_elements=["employee_number", "tag_name", "created_by"],
                     index_where=text("is_deleted = false"),
                 ),
             )
@@ -1720,6 +1863,9 @@ async def _pick_entries(
     rows = sorted(rows, key=lambda e: _picked_order.get(e.id, len(_picked_order)))
     for row in rows:
         _ensure_entry_in_scope(hr_scope, row)
+        # 品种限定（2026-12-22）：对方品种的条目不进合并材料/满分名单——预览、合并生成、
+        # 满分设置三条链路都从这里取条目，守在这一处
+        _ensure_entry_session_visible(hr_scope, row)
     return rows
 
 
@@ -2404,6 +2550,9 @@ async def export_sop_entries(
             training_department_order_sql(SopTrainingEntry.department), SopTrainingEntry.created_at
         )
     )).scalars().all()
+    # 品种限定下整行过滤（2026-12-22 口径）：对方品种的条目不进导出清单，与列表同口径
+    if hr_scope.visible_employee_numbers is not None:
+        rows = [e for e in rows if _entry_session_visible(e, hr_scope.visible_employee_numbers)]
     record_map = await _records_by_ids(session, [e.record_id for e in rows if e.record_id])
 
     wb = Workbook()

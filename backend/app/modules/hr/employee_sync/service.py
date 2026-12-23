@@ -1496,7 +1496,9 @@ class EmployeeSyncService:
         )).all()
         tags: dict[str, list[str]] = {}
         for employee_number, tag_name in rows:
-            tags.setdefault(employee_number, []).append(tag_name)
+            # 各创建人的同名标签并存（2026-12-22 索引按创建人隔离）：名单上只显示一次
+            if tag_name not in tags.setdefault(employee_number, []):
+                tags[employee_number].append(tag_name)
         return tags
 
     async def update_roster_entry(

@@ -140,6 +140,8 @@ export interface FactoryDeptRecord {
   trainees: { employee_number: string; name: string }[]
   /** 该场按分类拉人时选的标签（保存时快照，回显用；null=未按标签/手动名单） */
   classification_tags: string[] | null
+  /** 该场单独点选的人员快照（与标签取并集；都空=全量人员）；保存时快照，回显用 */
+  manual_personnel: { employee_number: string; name: string }[] | null
   status: string
   /**
    * 这个部门自己选的考核题目：null=用批次（一级）那套；[] 这个部门明确清空（考题区空白手写/不出试卷）
@@ -158,6 +160,8 @@ export interface FactoryDeptSessionRowInput {
   session_name?: string | null
   training_date?: string | null
   classification_tags?: string[] | null
+  /** 单独点选的工号（与 classification_tags 取并集；两者都空=全量人员） */
+  manual_employee_numbers?: string[] | null
 }
 
 /** 一个部门的场次整批保存（列表=提交后的全量场次，列表外的已有场次会被删除） */
