@@ -7,6 +7,7 @@ JSON；文件编号与版本号的拆分、草案判定、方法编号格式、�
 项目名列多行同名的（三行都叫「鉴别」），项目名要区分开，写法与 COA 提取同一规则：
 标准列开头是序号字母或没有限定语的写成「项目名-区分词」（鉴别-紫外），开头有限定语的
 把限定语合入项目名。派生出来的名字原文里没有，复判按它所在那一行的单元格核对。
+项目格里打上去的序号字母（B.氯化物鉴别）不属于项目名，复判时去掉，与 COA 客户标准的叫法一致。
 结构里的字段全部可空——质量标准文件不一定有这些信息，缺了不报错。
 """
 
@@ -87,6 +88,8 @@ _REMARK_LABEL_RE = re.compile(r"^备注\s*[:：]?\s*")
 _TRAILING_STARS_RE = re.compile(r"\*+$")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _LIST_SPLIT_RE = re.compile(r"[、,，;；/\s]+")
+# 项目格 / 项目名开头的序号字母（B.氯化物鉴别、B、氯化物鉴别）：打上去的文字，不属于项目名
+_SEQUENCE_LETTER_RE = re.compile(r"^([A-Z])[.、．]\s*", re.I)
 
 # build_specification 的返回：(结构化数据, 核对提示, {行号: 提示}, 拒收原因)
 SpecificationBuildResult = tuple[dict[str, Any], list[str], dict[int, str], str | None]
@@ -214,6 +217,12 @@ def _name_cells(
 _SHIFTED_MESSAGE = "项目名与原文该行「检验项目」列对不上，可能串列，请核对"
 
 
+def _sequence_letter(value: str) -> str:
+    """项目格 / 项目名开头的序号字母（B.氯化物鉴别 → B）；没有返回空串。"""
+    match = _SEQUENCE_LETTER_RE.match(value)
+    return match.group(1).upper() if match else ""
+
+
 def _copied_name(cn_tokens: list[str], en_tokens: list[str], cell: str) -> bool:
     """项目名是不是照抄这一格：中英文每个碎片都在格里。
 
@@ -279,7 +288,8 @@ def _row_name_problem(
     合入限定语只可能是项目名列多行同名的行。
     """
     name_cn = str(item.get("name_cn") or "")
-    cell = _compact(name_cell)
+    # 项目格开头的序号字母不属于项目名：比之前去掉，模型自己没抄它也算照抄
+    cell = _SEQUENCE_LETTER_RE.sub("", _compact(name_cell), count=1)
     cn_tokens = _name_tokens(name_cn)
     # 英文名的区分词不核（两种文字各取各的词），只核「-」前面的原名
     en_tokens = [
@@ -587,6 +597,14 @@ def build_specification(payload: dict[str, Any], text: str) -> SpecificationBuil
                 item["row_no"],
                 f"中英文名尾部的星号对不上（{name_cn} / {name_en}），请核对",
             )
+
+    # 项目格里打上去的序号字母不是项目名：「B.氯化物鉴别」→「氯化物鉴别」。CEP 版「鉴别」下
+    # 两行，UPLC 那格的「A.」是 Word 自动编号、读不出来，氯化物那格的「B.」是文字；模型照抄
+    # 成「B.氯化物鉴别」，而 COA 客户标准里这一项叫「氯化物鉴别」，带着字母按名对不上
+    for item, cell in zip(items, name_cells, strict=True):
+        letter = _sequence_letter(cell or "")
+        if letter and letter == _sequence_letter(item["name_cn"] or ""):
+            item["name_cn"] = _SEQUENCE_LETTER_RE.sub("", item["name_cn"], count=1)
 
     # 逐行核对项目名、方法编号是否落在表头对应的列上（模型偶发串列）。
     # 项目名核对通过的行，不必再查「整串在原文里找得到」

@@ -864,6 +864,109 @@ def test_normalize_structure_renumbers_and_uppercases() -> None:
     assert specification_extract.normalize_specification_structure({}) == {}
 
 
+# ───────────────────────── 项目格里打上去的序号字母 ─────────────────────────
+
+
+def _build_lettered_ident_docx() -> bytes:
+    """现搭一份「鉴别」下两行的质量标准（照 CEP 版的真实版式，大类与项目拆成两格）。
+
+    UPLC 那格的「A.」在原件里是 Word 自动编号，读出来只剩文字；氯化物那格的「B.」
+    是打上去的文字——模型看到的原文是「UPLC鉴别」对「B.氯化物鉴别」。
+    """
+    doc = DocxDocument()
+    info = doc.sections[0].header.add_table(rows=1, cols=2, width=Inches(6))
+    _set_cell(info.cell(0, 0), "文件编号")
+    _set_cell(info.cell(0, 1), FILE_NO)
+    table = doc.add_table(rows=3, cols=6)
+    _set_cell(table.cell(0, 0), "序号")
+    _set_cell(table.cell(0, 1).merge(table.cell(0, 2)), "检验项目Test items")
+    for col, value in enumerate(
+        [
+            "合格标准Specifications",
+            "检验方法 / Test method",
+            "方法来源 / Analytical method source",
+        ],
+        start=3,
+    ):
+        _set_cell(table.cell(0, col), value)
+    rows = [
+        [
+            "2",
+            "鉴别 / Identification",
+            "UPLC鉴别\nUPLC Identification",
+            "供试液图谱主峰的保留时间和标准品溶液（a）图谱主峰的保留时间相似。 / The principal peak in the chromatogram obtained with the test solution is similar in retention time to the reference solution (a).",
+            "SOP.03.5276",
+            "Ph.Eur. monograph",
+        ],
+        [
+            "2",
+            "鉴别 / Identification",
+            "B.氯化物鉴别\nChlorides\nIdentification",
+            "呈氯化物鉴别反应 / It gives reaction of chlorides.",
+            "SOP.03.5215",
+            "Ph.Eur. (2.3.1)",
+        ],
+    ]
+    for row, values in enumerate(rows, start=1):
+        for col, value in enumerate(values):
+            _set_cell(table.cell(row, col), value)
+    return _to_bytes(doc)
+
+
+_LETTERED_TEXT = render_docx_text(_build_lettered_ident_docx())
+
+
+def _lettered_payload(chloride_name: str) -> dict[str, Any]:
+    """与上面那份 docx 对应的模型输出；氯化物那一行的中文名由调用方给。"""
+    return _payload(
+        items=[
+            {
+                "seq": "2",
+                "name_cn": "UPLC鉴别",
+                "name_en": "UPLC Identification",
+                "method_code": "SOP.03.5276",
+                "method_source": "Ph.Eur. monograph",
+            },
+            {
+                "seq": "2",
+                "name_cn": chloride_name,
+                "name_en": "Chlorides  Identification",
+                "method_code": "SOP.03.5215",
+                "method_source": "Ph.Eur. (2.3.1)",
+            },
+        ]
+    )
+
+
+def test_build_accepts_name_with_typed_sequence_letter_already_removed() -> None:
+    """模型自己把项目格里的序号字母去掉了（「氯化物鉴别」）：算照抄，不能标成串列。"""
+    structure, flags, row_flags, _ = specification_extract.build_specification(
+        _lettered_payload("氯化物鉴别"), _LETTERED_TEXT
+    )
+    assert flags == [] and row_flags == {}
+    assert structure["items"][1]["name_cn"] == "氯化物鉴别"
+
+
+def test_build_drops_sequence_letter_typed_in_item_cell() -> None:
+    """项目格里打上去的序号字母不是项目名：「B.氯化物鉴别」导入后叫「氯化物鉴别」，不提示。
+
+    CEP / Ph.Eur. 版原件里「鉴别」下两行的字母写法不同：UPLC 那格的「A.」是 Word
+    自动编号、读不出来，氯化物那格的「B.」是文字。模型照抄得到「B.氯化物鉴别」，
+    而 COA 客户标准里这一项叫「氯化物鉴别」，带着字母按名对不上、查不到检验方法。
+    """
+    structure, flags, row_flags, _ = specification_extract.build_specification(
+        _lettered_payload("B.氯化物鉴别"), _LETTERED_TEXT
+    )
+    assert flags == [] and row_flags == {}
+    assert [
+        (item["name_cn"], item["name_en"], item["method_code"])
+        for item in structure["items"]
+    ] == [
+        ("UPLC鉴别", "UPLC Identification", "SOP.03.5276"),
+        ("氯化物鉴别", "Chlorides  Identification", "SOP.03.5215"),
+    ]
+
+
 # ───────────────────────── 提取管线的重试 ─────────────────────────
 
 

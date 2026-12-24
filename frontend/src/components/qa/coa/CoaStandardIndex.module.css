@@ -94,6 +94,31 @@
   color: var(--color-primary-deep);
 }
 
+.filter {
+  flex: none;
+  min-inline-size: 0;
+}
+
+.filter :global(.ant-input-affix-wrapper) {
+  border-color: var(--color-hairline);
+  border-radius: 8px;
+  background: var(--color-canvas);
+  font-size: 12.5px;
+}
+
+.filter :global(.ant-input-affix-wrapper:hover) {
+  border-color: var(--color-hairline-strong);
+}
+
+.filter :global(.ant-input-affix-wrapper-focused) {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px rgba(86, 69, 212, .12);
+}
+
+.filter :global(.ant-input-prefix) {
+  color: var(--color-steel);
+}
+
 .listWrap {
   min-block-size: 0;
   overflow-y: auto;
@@ -227,6 +252,21 @@
   line-height: 19px;
 }
 
+.filterEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 6px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 19px;
+}
+
+.filterEmpty p {
+  margin: 0;
+}
+
 /* 详情收窄后目录从侧栏改成上方的一条可横滑的标准带，不再抢走详情宽度。 */
 @container coa-standards (max-width: 1000px) {
   .index {
@@ -247,6 +287,10 @@
     grid-column: 2;
     align-self: center;
     padding-inline: 0;
+  }
+
+  .filter {
+    grid-column: 1 / -1;
   }
 
   .listWrap {

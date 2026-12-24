@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
-import { Button, Select, Skeleton, Tooltip } from 'antd'
-import { PlusOutlined, SettingOutlined } from '@ant-design/icons'
+import { useEffect, useRef, useState } from 'react'
+import { Button, Input, Select, Skeleton, Tooltip } from 'antd'
+import { PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons'
 import type { CoaProduct, CoaStandard, CoaTemplateStatus } from '@/types/qa'
 import styles from './CoaStandardIndex.module.css'
 
@@ -66,9 +66,34 @@ export function CoaStandardIndex({
   onStandardChange: (id: string) => void
   onManageProducts: () => void
   onCreateStandard: () => void
-}) {
+  }) {
   const listRef = useRef<HTMLElement>(null)
   const didInitialScroll = useRef(false)
+  const [query, setQuery] = useState('')
+
+  // 标准多起来（例如上百套）靠滚动找不现实：按编号、名称、客户、药典、版本做多词筛选。
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const visibleStandards = tokens.length
+    ? standards.filter((standard) => {
+        const haystack = [
+          standard.code,
+          standard.name,
+          standard.customer ?? '',
+          standard.market ?? '',
+          standard.version ?? '',
+        ]
+          .join(' ')
+          .toLowerCase()
+        return tokens.every((token) => haystack.includes(token))
+      })
+    : standards
+  const handleQueryChange = (value: string) => {
+    setQuery(value)
+    if (listRef.current) {
+      listRef.current.scrollTop = 0
+      listRef.current.scrollLeft = 0
+    }
+  }
 
   // 直链打开靠后的标准时，把当前项滚进视口：目录本身可能比窗口还高，
   // 只滚 list 容器不够，交给浏览器找最近的滚动祖先（block: nearest 不会大幅跳页）。
@@ -111,7 +136,10 @@ export function CoaStandardIndex({
             value: product.id,
             label: `${product.code} ${product.name}`,
           }))}
-          onChange={onProductChange}
+          onChange={(id) => {
+            setQuery('')
+            onProductChange(id)
+          }}
         />
       </div>
 
@@ -119,7 +147,11 @@ export function CoaStandardIndex({
         <div className={styles.listHeading}>
           <span className={styles.listTitle}>客户标准</span>
           <span className={styles.listCount}>
-            {standardsLoading ? '…' : `${standards.length} 套`}
+            {standardsLoading
+              ? '…'
+              : tokens.length
+                ? `${visibleStandards.length} / ${standards.length} 套`
+                : `${standards.length} 套`}
           </span>
         </div>
         {canManage && (
@@ -135,6 +167,20 @@ export function CoaStandardIndex({
         )}
       </div>
 
+      {!standardsLoading && standards.length > 0 && (
+        <div className={styles.filter}>
+          <Input
+            allowClear
+            size="small"
+            prefix={<SearchOutlined />}
+            aria-label="筛选客户标准"
+            placeholder={`在 ${standards.length} 套标准中筛选`}
+            value={query}
+            onChange={(event) => handleQueryChange(event.target.value)}
+          />
+        </div>
+      )}
+
       {standardsLoading ? (
         <div className={styles.indexSkeleton} aria-busy="true">
           <Skeleton active title={false} paragraph={{ rows: 4 }} />
@@ -143,38 +189,47 @@ export function CoaStandardIndex({
         <p className={styles.indexEmpty}>这个产品还没有客户标准。</p>
       ) : (
         <nav ref={listRef} className={styles.listWrap} aria-label="客户标准目录">
-          <ul className={styles.list}>
-            {standards.map((standard) => {
-              const status = getCoaStandardStatus(standard)
-              const active = standard.id === activeStandardId
-              const reports = standard.report_count ?? 0
-              const summary = `${standard.code} ${standard.name}，${status.label}${reports > 0 ? `，已登记 COA ${reports} 份` : ''}`
-              return (
-                <li key={standard.id}>
-                  <button
-                    type="button"
-                    className={`${styles.item}${active ? ` ${styles.itemActive}` : ''}`}
-                    aria-current={active ? 'true' : undefined}
-                    aria-label={summary}
-                    title={summary}
-                    onClick={() => onStandardChange(standard.id)}
-                  >
-                    <span className={styles.itemCode} aria-hidden>
-                      {standard.code}
-                    </span>
-                    <span className={styles.itemName} aria-hidden>
-                      {standard.name}
-                    </span>
-                    <span className={styles.itemMeta} aria-hidden>
-                      <span className={`${styles.dot} ${styles[status.tone]}`} />
-                      <span>{status.label}</span>
-                      {reports > 0 && <span className={styles.itemReports}>{reports} 份</span>}
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
+          {visibleStandards.length === 0 ? (
+            <div className={styles.filterEmpty}>
+              <p>没有匹配的标准。</p>
+              <Button type="link" size="small" onClick={() => handleQueryChange('')}>
+                清除筛选
+              </Button>
+            </div>
+          ) : (
+            <ul className={styles.list}>
+              {visibleStandards.map((standard) => {
+                const status = getCoaStandardStatus(standard)
+                const active = standard.id === activeStandardId
+                const reports = standard.report_count ?? 0
+                const summary = `${standard.code} ${standard.name}，${status.label}${reports > 0 ? `，已登记 COA ${reports} 份` : ''}`
+                return (
+                  <li key={standard.id}>
+                    <button
+                      type="button"
+                      className={`${styles.item}${active ? ` ${styles.itemActive}` : ''}`}
+                      aria-current={active ? 'true' : undefined}
+                      aria-label={summary}
+                      title={summary}
+                      onClick={() => onStandardChange(standard.id)}
+                    >
+                      <span className={styles.itemCode} aria-hidden>
+                        {standard.code}
+                      </span>
+                      <span className={styles.itemName} aria-hidden>
+                        {standard.name}
+                      </span>
+                      <span className={styles.itemMeta} aria-hidden>
+                        <span className={`${styles.dot} ${styles[status.tone]}`} />
+                        <span>{status.label}</span>
+                        {reports > 0 && <span className={styles.itemReports}>{reports} 份</span>}
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
         </nav>
       )}
     </aside>
