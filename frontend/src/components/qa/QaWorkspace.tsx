@@ -47,6 +47,7 @@ import {
   FileMarkdownOutlined,
   FileSearchOutlined,
   FileTextOutlined,
+  ImportOutlined,
   LinkOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -57,6 +58,8 @@ import {
 } from '@ant-design/icons'
 import { PageHeading } from '@/components/shared/PageHeading'
 import { QaMarkdownPreview } from './QaMarkdownPreview'
+import { QaAiImportDrawer } from './QaAiImportDrawer'
+import { QaStructuredDataPanel } from './QaStructuredDataPanel'
 import { usePermission } from '@/hooks/usePermission'
 import {
   fetchAprProducts,
@@ -1355,6 +1358,7 @@ function QaDocuments({ initialDocumentId }: { initialDocumentId?: string }) {
   const [departments, setDepartments] = useState<QaDepartmentReference[]>([])
   const [loading, setLoading] = useState(false)
   const [modalOpen, setModalOpen] = useState(false)
+  const [aiImportOpen, setAiImportOpen] = useState(false)
   const [editing, setEditing] = useState<QaDocument | null>(null)
   const [typeManagerOpen, setTypeManagerOpen] = useState(false)
   const [detailId, setDetailId] = useState<string | null>(initialDocumentId || null)
@@ -1431,6 +1435,8 @@ function QaDocuments({ initialDocumentId }: { initialDocumentId?: string }) {
         <div className={styles.toolbarActions}>
           <Button icon={<ReloadOutlined />} onClick={() => { setRefreshKey((value) => value + 1) }}>刷新</Button>
           {canConfig && <Button icon={<SettingOutlined />} onClick={() => setTypeManagerOpen(true)}>文件类型</Button>}
+          {/* AI 导入要同时有建台账和登记版本两个权限（后端同一口径） */}
+          {canCreate && canVersion && <Button icon={<ImportOutlined />} onClick={() => setAiImportOpen(true)}>AI 导入</Button>}
           {canCreate && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); setModalOpen(true) }}>登记文件</Button>}
         </div>
       </div>
@@ -1509,6 +1515,13 @@ function QaDocuments({ initialDocumentId }: { initialDocumentId?: string }) {
 
       <QaDocumentModal open={modalOpen} record={editing} types={types} departments={departments} onClose={() => setModalOpen(false)} onSaved={() => { setModalOpen(false); setRefreshKey((value) => value + 1) }} />
       <QaDocumentTypeManager open={typeManagerOpen} onClose={() => setTypeManagerOpen(false)} onChanged={() => { void fetchQaDocumentTypes({ include_inactive: true }).then(setTypes).catch(() => undefined) }} />
+      <QaAiImportDrawer
+        open={aiImportOpen}
+        departments={departments}
+        canSetCurrent={canCurrent}
+        onClose={() => setAiImportOpen(false)}
+        onSaved={(documentId) => { setAiImportOpen(false); setRefreshKey((value) => value + 1); setDetailId(documentId) }}
+      />
       <QaDocumentDetailDrawer
         documentId={detailId}
         canVersion={canVersion}
@@ -1971,6 +1984,7 @@ function QaDocumentDetailDrawer({
 
         {selected && (
           <VersionPanel
+            key={selected.id}
             version={selected}
             isCurrent={selected.id === document.current_version_id}
             hasCurrent={Boolean(document.current_version_id)}
@@ -2200,6 +2214,11 @@ function VersionPanel({
           return <Tag key={link.id || link.master_object_id}>{code && code !== name ? `${code} · ${name}` : name || code}</Tag>
         })}</div>
         : <p className={styles.relationEmpty}>未关联主数据</p>}
+
+      {/* AI 导入写入的结构化数据（质量标准的文件信息、产品信息、检验项目）；整份数据单独取。 */}
+      {version.structured_kind && (
+        <QaStructuredDataPanel versionId={version.id} canEdit={canRetry} onSaved={onRefresh} />
+      )}
 
       {/* 版本级动作：先跑分析，再改动这一版在链上的位置。 */}
       <div className={styles.versionActions}>

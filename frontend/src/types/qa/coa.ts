@@ -66,6 +66,8 @@ export interface CoaStandardItem {
   /** text 型登记时的预填默认值（number 型恒 null）；项目必然启用（无停用态）。 */
   default_value: string | null
   remark: string | null
+  /** 检验方法 SOP 号（按质量标准对齐后保存）；null = 还没填过。 */
+  method_codes: CoaMethodCodes
 }
 
 /** 项目入参：id 为空=新建；替换场景带 id=保留更新（值引用不断）。 */
@@ -110,6 +112,8 @@ export interface CoaStandard {
   template_status?: CoaTemplateStatus
   /** 已确认的标注里绑没绑结论位：false 时有超限数据的批次出不了 COA，要先去标注结论位。 */
   conclusion_bound?: boolean
+  /** 手工指定的依据质量标准（标准文件台账 id）；空 = 按标准码的数字段自动匹配。 */
+  spec_document_id?: string | null
 }
 
 export interface CoaStandardInput {
@@ -126,6 +130,90 @@ export interface CoaStandardInput {
   batch_fields?: CoaProductFieldInput[] | null
   /** docx 导入草稿的原始提取结果（source=import 留底）。 */
   raw_extract?: Record<string, unknown> | null
+  /** 编辑时传 null = 清除手工指定，改回自动匹配。 */
+  spec_document_id?: string | null
+}
+
+// ───────────────────────── 检验方法 SOP 号（按质量标准对齐） ─────────────────────────
+
+/** 可选的质量标准台账：启用且已设当前版本。 */
+export interface CoaSpecDocument {
+  id: string
+  document_no: string
+  title: string
+  current_version_label: string | null
+  /** 当前版本有没有结构化数据（没有的对齐不出方法） */
+  has_structured_data: boolean
+}
+
+/** 一个检测项目的检验方法 SOP 号（一项可以对应多个）：null = 还没填过；[] = 对过、质量标准里没有。 */
+export type CoaMethodCodes = string[] | null
+
+/** 定到的质量标准台账和它的现行版本。 */
+export interface CoaSpecDocumentBrief {
+  id: string
+  document_no: string
+  title: string
+  version_label: string | null
+  version_id: string | null
+  /** manual=手工指定；auto=按标准码数字段自动匹配 */
+  matched_by: 'manual' | 'auto' | null
+}
+
+export interface CoaSpecMethodRow {
+  item_id: string
+  name_cn: string
+  name_en: string | null
+  spec_text: string | null
+  method_codes: CoaMethodCodes
+}
+
+/** 没法对齐的原因，页面据此给引导文案。 */
+export type CoaSpecMethodsReason =
+  | 'no_match'
+  | 'manual_missing'
+  | 'no_current_version'
+  | 'no_structured_data'
+
+export interface CoaSpecMethods {
+  standard_id: string
+  spec_document_id: string | null
+  spec_document: CoaSpecDocumentBrief | null
+  reason: CoaSpecMethodsReason | null
+  /** 没定到质量标准时的候选（命中多份 = 那几份；否则 = 全部可选） */
+  candidates: { id: string; document_no: string; title: string }[]
+  /** 这批检验方法依据的质量标准版本 id；没填过为 null */
+  method_spec_version_id: string | null
+  /** 这批检验方法依据的质量标准版本号；没填过为 null */
+  method_spec_version_label: string | null
+  /** 填过之后质量标准换过现行版本：存下的编号是按旧版本填的 */
+  stale: boolean
+  /** 质量标准现行版本里出现过的全部方法编号（手工填写时的候选） */
+  method_codes: string[]
+  rows: CoaSpecMethodRow[]
+}
+
+/** 一次对齐的提案：只出结果不落库，人工确认后保存。 */
+export interface CoaSpecMethodProposal {
+  spec_document: CoaSpecDocumentBrief | null
+  /** 这批编号依据的质量标准版本；定不到为 null */
+  spec_version_id: string | null
+  /** 质量标准里出现过的全部方法编号（手工修改时的候选） */
+  method_codes: string[]
+  rows: (CoaSpecMethodRow & {
+    /** name=按项目名对的；ai=模型对的；null=没对上 */
+    source: 'name' | 'ai' | null
+    /** 对到质量标准里的哪几行（项目名），给人核对用 */
+    spec_names: string[]
+  })[]
+  name_matched: number
+  ai_matched: number
+}
+
+export interface CoaSpecMethodsSave {
+  /** 记下这次按质量标准的哪个版本填的；没有质量标准、纯手工填写为 null */
+  spec_version_id: string | null
+  items: { item_id: string; method_codes: string[] }[]
 }
 
 export interface CoaProductInput {

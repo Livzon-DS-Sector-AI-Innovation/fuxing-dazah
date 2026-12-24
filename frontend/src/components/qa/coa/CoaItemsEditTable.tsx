@@ -1,5 +1,6 @@
 'use client'
 
+import type { ReactNode } from 'react'
 import { Button, Input, InputNumber, Popconfirm, Select, Table } from 'antd'
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons'
 import type { CoaItemInput, CoaStandardItem } from '@/types/qa'
@@ -9,6 +10,14 @@ import styles from './CoaDataTable.module.css'
 /** 编辑行：入参形态 + 本地行键（新建行无 id）。 */
 export interface CoaItemRow extends CoaItemInput {
   key: string
+}
+
+/** 「标准要求」后面再挂的一列（标准详情页放检验方法 SOP 号）。编辑项目时照常显示，能不能改由挂入方决定。 */
+export interface CoaItemsExtraColumn {
+  title: ReactNode
+  /** 像素宽：表是 table-layout: fixed，追加的列要给确定的宽度 */
+  width: number
+  render: (row: CoaItemRow) => ReactNode
 }
 
 let rowSeq = 0
@@ -65,7 +74,7 @@ function formatLimit(
 /**
  * 标准项目表：读态是文档（一屏看全 32 项的标准要求），编辑态才展开成表单。
  *
- * 六列而不是十列——中文名/英文名同格两行、类型与单位同格、标准原文与限度同格；
+ * 六列（挂了 extraColumn 七列）而不是十列——中文名/英文名同格两行、类型与单位同格、标准原文与限度同格；
  * 全量替换语义由调用方提交（带 id=保留更新；不在表中的既有项目由后端软删让号）。
  */
 export function CoaItemsEditTable({
@@ -74,6 +83,7 @@ export function CoaItemsEditTable({
   editable,
   scrollY = 460,
   focusRowKey,
+  extraColumn,
 }: {
   rows: CoaItemRow[]
   onChange: (rows: CoaItemRow[]) => void
@@ -82,6 +92,7 @@ export function CoaItemsEditTable({
   scrollY?: number | false
   /** 新增行定位：该行挂载时聚焦中文名输入框，浏览器会把整行滚进可视区 */
   focusRowKey?: string | null
+  extraColumn?: CoaItemsExtraColumn
 }) {
   const updateRow = (key: string, patch: Partial<CoaItemRow>) => {
     onChange(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)))
@@ -109,10 +120,12 @@ export function CoaItemsEditTable({
       // 百分比列宽：读态与编辑态都不再靠横向滚动，窄容器（导入抽屉）自动收窄
       tableLayout="fixed"
       // 编辑态给一版最小宽度：窄屏（1024）字段会摊成 60px，宁可横向滚也不要挤碎输入框；
-      // 读态不加 x，表头 sticky 才能贴住页面滚动
+      // 读态不加 x，表头 sticky 才能贴住页面滚动。
+      // 960 而不是 980：编辑时页面会让目录让出宽度，这里要再扣掉纵向滚动条的 11px gutter，
+      // 否则 1440 屏下全列刚好放得下、却仍多出 7px 的横向滚动。
       scroll={
         editable
-          ? { x: 980, ...(scrollY ? { y: scrollY } : {}) }
+          ? { x: 960 + (extraColumn?.width ?? 0), ...(scrollY ? { y: scrollY } : {}) }
           : scrollY
             ? { y: scrollY }
             : undefined
@@ -126,7 +139,7 @@ export function CoaItemsEditTable({
         },
         {
           title: '项目',
-          width: editable ? '30%' : '34%',
+          width: editable || extraColumn ? '30%' : '34%',
           render: (_v, row) =>
             editable ? (
               <div className={styles.stack}>
@@ -246,6 +259,15 @@ export function CoaItemsEditTable({
               </div>
             ),
         },
+        ...(extraColumn
+          ? [
+              {
+                title: extraColumn.title,
+                width: extraColumn.width,
+                render: (_v: unknown, row: CoaItemRow) => extraColumn.render(row),
+              },
+            ]
+          : []),
         ...(editable
           ? [
               {

@@ -13,6 +13,10 @@ import type {
   CoaScanVerifyResult,
   CoaReportSearchResult,
   CoaRenderCheck,
+  CoaSpecDocument,
+  CoaSpecMethodProposal,
+  CoaSpecMethods,
+  CoaSpecMethodsSave,
   CoaStandard,
   CoaStandardImportPreview,
   CoaTemplateAnnotateResult,
@@ -66,6 +70,38 @@ export async function fetchCoaStandards(
 
 export async function fetchCoaStandardDetail(standardId: string): Promise<CoaStandard> {
   return apiGet<CoaStandard>(`${COA_BASE}/standards/${standardId}`)
+}
+
+/** 可选的质量标准台账（启用且已设当前版本），供客户标准手工指定。 */
+export async function fetchCoaSpecDocuments(): Promise<CoaSpecDocument[]> {
+  return apiGet<CoaSpecDocument[]>(`${COA_BASE}/spec-documents`)
+}
+
+/** 客户标准各项目已保存的检验方法 SOP 号，以及依据的质量标准现状（读取不调模型）。 */
+export async function fetchCoaStandardSpecMethods(standardId: string): Promise<CoaSpecMethods> {
+  return apiGet<CoaSpecMethods>(`${COA_BASE}/standards/${standardId}/spec-methods`)
+}
+
+/** 对齐要等模型（先按项目名对，对不上的交给模型），后端限时 90 秒，客户端放宽到 2 分钟。 */
+const SPEC_ALIGN_TIMEOUT_MS = 120_000
+
+/** 按质量标准给各项目找检验方法：只出提案，不落库，人工确认后另存。 */
+export async function alignCoaStandardSpecMethods(
+  standardId: string,
+): Promise<CoaSpecMethodProposal> {
+  return apiPost<CoaSpecMethodProposal>(
+    `${COA_BASE}/standards/${standardId}/spec-methods/align`,
+    undefined,
+    { signal: AbortSignal.timeout(SPEC_ALIGN_TIMEOUT_MS) },
+  )
+}
+
+/** 保存各项目的检验方法 SOP 号（对齐结果经人工确认，或手工填写）。 */
+export async function saveCoaStandardSpecMethods(
+  standardId: string,
+  payload: CoaSpecMethodsSave,
+): Promise<CoaSpecMethods> {
+  return apiPut<CoaSpecMethods>(`${COA_BASE}/standards/${standardId}/spec-methods`, payload)
 }
 
 export async function fetchCoaReportDetail(reportId: string): Promise<CoaReport> {

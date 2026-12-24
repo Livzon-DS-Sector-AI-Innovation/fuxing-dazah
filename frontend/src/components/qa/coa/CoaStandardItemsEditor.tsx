@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { App, Button } from 'antd'
 import { EditOutlined, PlusOutlined } from '@ant-design/icons'
 import type { CoaItemInput, CoaStandardItem } from '@/types/qa'
@@ -11,6 +12,7 @@ import {
   rowsToItemPayload,
   validateItemRows,
   type CoaItemRow,
+  type CoaItemsExtraColumn,
 } from './CoaItemsEditTable'
 import styles from './CoaStandardItemsEditor.module.css'
 
@@ -27,6 +29,11 @@ export function CoaStandardItemsEditor({
   canManage,
   title,
   hint,
+  lead,
+  lockEditing,
+  editDisabled,
+  extraColumn,
+  onEditingChange,
   onSave,
 }: {
   initialItems: CoaStandardItem[]
@@ -36,6 +43,16 @@ export function CoaStandardItemsEditor({
   title?: string
   /** 读态工具条里的区块说明（数量/顺序），点「编辑项目」前是唯一一行辅助文字 */
   hint?: string
+  /** 标题行和表格之间再放一行（标准详情页放检验方法的依据和操作） */
+  lead?: ReactNode
+  /** 外面另有一份草稿在编辑：藏起「编辑项目」，两份草稿不同时改；表格改为体内滚动，操作留在原位 */
+  lockEditing?: boolean
+  /** 方法对齐等外部动作进行中：暂不允许进入项目编辑，避免提案按旧项目 id 套用 */
+  editDisabled?: boolean
+  /** 「标准要求」后面再挂的一列 */
+  extraColumn?: CoaItemsExtraColumn
+  /** 项目编辑态开了/关了：外面据此收起自己的编辑入口 */
+  onEditingChange?: (editing: boolean) => void
   onSave: (items: CoaItemInput[]) => Promise<boolean>
 }) {
   const { message } = App.useApp()
@@ -65,6 +82,7 @@ export function CoaStandardItemsEditor({
     setRows(standardItemsToRows(initialItems))
     setDirty(false)
     setEditing(true)
+    onEditingChange?.(true)
   }
 
   const cancelEditing = () => {
@@ -72,6 +90,7 @@ export function CoaStandardItemsEditor({
     setDirty(false)
     setEditing(false)
     setFocusRowKey(null)
+    onEditingChange?.(false)
   }
 
   const handleAddRow = () => {
@@ -89,6 +108,7 @@ export function CoaStandardItemsEditor({
     if (await onSave(rowsToItemPayload(rows))) {
       setDirty(false)
       setEditing(false)
+      onEditingChange?.(false)
     }
   }
 
@@ -96,16 +116,25 @@ export function CoaStandardItemsEditor({
     // content-visibility 的 containment 边界：单元格输入突变只重排本区域，
     // 不引发整页 reflow（数据网格 INP 优化，不支持时优雅降级为普通渲染）
     <div
+      data-coa-items-editing={editing ? 'true' : undefined}
       style={{
         contentVisibility: 'auto',
         containIntrinsicSize: 'auto 1200px auto 520px',
       }}
     >
       <div className={styles.header}>
-        {title && <h3 className={styles.title}>{title}</h3>}
+        <div className={styles.heading}>
+          {title && <h3 className={styles.title}>{title}</h3>}
+          {editing
+            ? (
+                <span className={dirty ? styles.dirty : styles.hint}>
+                  {dirty ? '有未保存的修改' : '编辑中'}
+                </span>
+              )
+            : hint && <span className={styles.hint}>{hint}</span>}
+        </div>
         {editing ? (
           <>
-            {dirty && <span className={styles.dirty}>有未保存的修改</span>}
             <div className={styles.actions}>
               <Button size="small" icon={<PlusOutlined />} onClick={handleAddRow}>
                 新增项目
@@ -126,10 +155,14 @@ export function CoaStandardItemsEditor({
           </>
         ) : (
           <>
-            {hint && <span className={styles.hint}>{hint}</span>}
-            {canManage && (
+            {canManage && !lockEditing && (
               <div className={styles.actions}>
-                <Button size="small" icon={<EditOutlined />} onClick={startEditing}>
+                <Button
+                  size="small"
+                  icon={<EditOutlined />}
+                  disabled={editDisabled}
+                  onClick={startEditing}
+                >
                   编辑项目
                 </Button>
               </div>
@@ -137,13 +170,15 @@ export function CoaStandardItemsEditor({
           </>
         )}
       </div>
+      {lead}
       <CoaItemsEditTable
         rows={rows}
         onChange={touch}
         editable={canManage && editing}
-        // 读态交给页面单轴滚动（表头 sticky），编辑态才在自己体内滚，别让页面滚走工具条
-        scrollY={canManage && editing ? 460 : false}
+        // 编辑态（含外面那份草稿在编辑时）才在自己体内滚，别让页面滚走工具条
+        scrollY={canManage && (editing || lockEditing) ? 460 : false}
         focusRowKey={focusRowKey}
+        extraColumn={extraColumn}
       />
     </div>
   )

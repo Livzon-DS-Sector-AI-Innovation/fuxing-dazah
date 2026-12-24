@@ -30,6 +30,7 @@ from app.modules.qa.schemas.coa import (
     CoaProductUpdate,
     CoaReportCreate,
     CoaReportUpdate,
+    CoaSpecMethodsSave,
     CoaStandardCreate,
     CoaStandardFieldsReplace,
     CoaStandardItemsReplace,
@@ -164,6 +165,58 @@ async def delete_standard(
 ) -> Any:
     await service.delete_standard(db, standard_id, user)
     return success_response(data=None)
+
+
+@router.get("/coa/spec-documents", summary="可选的质量标准台账（启用且已设当前版本）")
+async def list_spec_documents(
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.list_spec_documents(db))
+
+
+@router.get(
+    "/coa/standards/{standard_id}/spec-methods",
+    summary="客户标准各项目已保存的检验方法 SOP 号，以及依据的质量标准现状",
+)
+async def get_standard_spec_methods(
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.get_spec_methods(db, standard_id))
+
+
+@router.post(
+    "/coa/standards/{standard_id}/spec-methods/align",
+    summary="按质量标准给各项目找检验方法（先按名字对，其余交给 AI；提案不落库，人工确认后保存）",
+)
+async def align_standard_spec_methods(
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_manage),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.align_spec_methods(db, standard_id))
+
+
+@router.put(
+    "/coa/standards/{standard_id}/spec-methods",
+    summary="保存各项目的检验方法 SOP 号（对齐结果或手工填写）",
+)
+async def save_standard_spec_methods(
+    payload: CoaSpecMethodsSave,
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_manage),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    data = await service.save_spec_methods(
+        db,
+        standard_id,
+        items=[(item.item_id, item.method_codes) for item in payload.items],
+        spec_version_id=payload.spec_version_id,
+        user=user,
+    )
+    return success_response(data=data)
 
 
 @router.put(

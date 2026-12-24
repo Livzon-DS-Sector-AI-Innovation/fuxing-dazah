@@ -3,18 +3,28 @@
 
 .header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  min-block-size: 32px;
-  margin-block: 2px 8px;
+  gap: 4px 10px;
+  min-block-size: 28px;
+  margin-block-end: 10px;
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-inline-size: 0;
 }
 
 .title {
   margin: 0;
   color: var(--color-ink);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 20px;
+  line-height: 22px;
+  letter-spacing: .005em;
 }
 
 .hint {
@@ -32,6 +42,7 @@
 
 .actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-inline-start: auto;

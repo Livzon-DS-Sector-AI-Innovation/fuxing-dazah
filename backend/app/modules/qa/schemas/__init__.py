@@ -38,6 +38,8 @@ from app.modules.qa.schemas.coa import (
     CoaProductUpdate,
     CoaReportCreate,
     CoaReportUpdate,
+    CoaSpecMethodItemIn,
+    CoaSpecMethodsSave,
     CoaStandardCreate,
     CoaStandardFieldsReplace,
     CoaStandardItemsReplace,
@@ -110,6 +112,14 @@ from app.modules.qa.schemas.processing import (
     ProcessingResultView,
     RetryExtractionRequest,
 )
+from app.modules.qa.schemas.structured import (
+    AiImportConfirm,
+    SpecificationFileIn,
+    SpecificationItemIn,
+    SpecificationProductIn,
+    SpecificationStructure,
+    StructuredUpdate,
+)
 
 __all__ = [
     # COA 域
@@ -124,6 +134,8 @@ __all__ = [
     "CoaReportUpdate",
     "CoaStandardCreate",
     "CoaStandardFieldsReplace",
+    "CoaSpecMethodItemIn",
+    "CoaSpecMethodsSave",
     "CoaStandardItemsReplace",
     "CoaStandardUpdate",
     "CoaTemplateBindingIn",
@@ -209,4 +221,11 @@ __all__ = [
     "CapaTransitionIn",
     "DeviationTransitionAction",
     "CapaTransitionAction",
+    # 标准文件 AI 导入与结构化数据
+    "AiImportConfirm",
+    "StructuredUpdate",
+    "SpecificationStructure",
+    "SpecificationFileIn",
+    "SpecificationProductIn",
+    "SpecificationItemIn",
 ]

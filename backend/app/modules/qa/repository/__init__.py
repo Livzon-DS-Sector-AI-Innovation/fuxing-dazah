@@ -76,6 +76,7 @@ from app.modules.qa.repository.deviation import (
 from app.modules.qa.repository.document import (
     DOCUMENT_SORT_COLUMNS,
     get_document,
+    get_document_by_no,
     get_document_type,
     get_file,
     get_file_for_version,
@@ -85,6 +86,7 @@ from app.modules.qa.repository.document import (
     get_versions,
     list_document_types,
     list_documents,
+    list_documents_with_current,
 )
 from app.modules.qa.repository.master import (
     get_aliases,
@@ -163,7 +165,9 @@ __all__ = [
     "get_document_type",
     "list_document_types",
     "get_document",
+    "get_document_by_no",
     "list_documents",
+    "list_documents_with_current",
     "get_versions",
     "get_version",
     "get_file_for_version",

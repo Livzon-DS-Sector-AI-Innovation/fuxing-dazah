@@ -1,0 +1,292 @@
+/* 「客户标准」目录：产品选择 + 标准索引。
+   它是页面的导航列，不是内容卡片——选中的标准用一张白纸靠近右侧详情，
+   其余条目保持安静，让「哪些标准已就绪」比装饰先被看见。 */
+
+.index {
+  position: sticky;
+  inset-block-start: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-inline-size: 0;
+  max-block-size: calc(100dvh - 100px);
+}
+
+.productPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 10px 8px;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: 14px;
+  box-shadow: 0 18px 34px -30px rgba(58, 42, 153, .5);
+}
+
+.productTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 6px;
+}
+
+.productLabel {
+  color: var(--color-slate);
+  font-size: 11.5px;
+  line-height: 18px;
+  letter-spacing: .02em;
+}
+
+.gear:global(.ant-btn) {
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  color: var(--color-steel);
+}
+
+.gear:global(.ant-btn):hover {
+  color: var(--color-primary) !important;
+  background: var(--color-primary-bg) !important;
+}
+
+.productSelect {
+  inline-size: 100%;
+}
+
+.productSelect :global(.ant-select-selector) {
+  padding-inline: 6px !important;
+  font-weight: 600;
+}
+
+.listHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  min-block-size: 24px;
+  padding-inline: 4px;
+}
+
+.listHeading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.listTitle {
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.listCount {
+  color: var(--color-slate);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.newButton:global(.ant-btn) {
+  color: var(--color-primary-deep);
+}
+
+.listWrap {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  inline-size: 100%;
+  padding: 6px 10px 6px 14px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.item:hover {
+  background: rgba(255, 255, 255, .62);
+  border-color: var(--color-hairline-soft);
+}
+
+.item:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.itemActive {
+  background: var(--color-canvas);
+  border-color: var(--color-hairline);
+  box-shadow: 0 14px 30px -24px rgba(58, 42, 153, .55);
+}
+
+.itemActive::before {
+  content: '';
+  position: absolute;
+  inset-block: 12px;
+  inset-inline-start: 4px;
+  inline-size: 3px;
+  border-radius: 999px;
+  background: var(--color-primary);
+}
+
+.itemCode {
+  overflow: hidden;
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 18px;
+  letter-spacing: .005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.itemActive .itemCode {
+  color: var(--color-primary-deep);
+}
+
+.itemName {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-slate);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.itemMeta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-block-start: 3px;
+  color: var(--color-slate);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.dot {
+  flex: none;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+}
+
+.ready {
+  background: var(--color-success);
+}
+
+.attention {
+  background: var(--color-warning);
+}
+
+.idle {
+  background: var(--color-stone);
+}
+
+.itemReports {
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.indexSkeleton {
+  padding: 8px 10px;
+}
+
+.indexEmpty {
+  margin: 0;
+  padding: 12px 6px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 19px;
+}
+
+/* 详情收窄后目录从侧栏改成上方的一条可横滑的标准带，不再抢走详情宽度。 */
+@container coa-standards (max-width: 1000px) {
+  .index {
+    position: static;
+    display: grid;
+    grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
+    align-items: end;
+    gap: 8px 16px;
+    max-block-size: none;
+  }
+
+  .productPanel {
+    grid-column: 1;
+    padding-block: 8px 6px;
+  }
+
+  .listHead {
+    grid-column: 2;
+    align-self: center;
+    padding-inline: 0;
+  }
+
+  .listWrap {
+    grid-column: 1 / -1;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x proximity;
+  }
+
+  .list {
+    flex-direction: row;
+    padding-block-end: 2px;
+  }
+
+  .list > li {
+    flex: 0 0 218px;
+    scroll-snap-align: start;
+  }
+
+  .item {
+    block-size: 100%;
+  }
+
+  .indexSkeleton,
+  .indexEmpty {
+    grid-column: 1 / -1;
+  }
+}
+
+@container coa-standards (max-width: 720px) {
+  .index {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .productPanel,
+  .listHead {
+    grid-column: 1;
+  }
+
+  .listHead {
+    align-self: start;
+  }
+}

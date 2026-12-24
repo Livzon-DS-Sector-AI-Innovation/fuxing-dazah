@@ -178,6 +178,16 @@ class CoaStandard(BaseModel):
         nullable=True,
         comment="人工确认后的模板标注（字段→数据位、格式规则、固定文字格）；未确认为空",
     )
+    spec_document_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+        comment="依据的质量标准文件（逻辑引用 qa.documents.id）；空=按编号段自动匹配",
+    )
+    method_spec_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+        comment="检验方法对齐时依据的质量标准版本（逻辑引用 qa.document_versions.id）",
+    )
     remark: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="备注"
     )
@@ -265,6 +275,11 @@ class CoaStandardItem(BaseModel):
     )
     remark: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="备注"
+    )
+    method_codes: Mapped[list[str] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="检验方法 SOP 号（取自质量标准，AI 对齐后人工确认，可手改）；空=还没对齐，[]=质量标准里没有",
     )
 
 

@@ -54,7 +54,11 @@ from app.modules.qa.service.coa.common import (
     standard_dict,
 )
 from app.modules.qa.service.coa.docx_parse import item_code
+from app.modules.qa.service.coa.spec_methods import validate_spec_document
 from app.platform.identity.models import User
+
+# 编辑标准头时显式传 null 表示「清空」的字段；其余字段的 null 等于不改
+_NULLABLE_FIELDS = {"customer", "market", "version", "remark", "spec_document_id"}
 
 # ───────────────────────── 产品 ─────────────────────────
 
@@ -350,11 +354,10 @@ async def update_standard(
 ) -> dict[str, Any]:
     row = await get_standard_or_404(db, standard_id)
     updates = payload.model_dump(exclude_unset=True)
-    # None 直通 = 不改（schema 口径）：不可空字段的显式 null 直接忽略，避免写 NULL
+    # None 直通 = 不改（schema 口径）：不可空字段的显式 null 直接忽略，避免写 NULL；
+    # 可空字段（含 spec_document_id=清除手工指定）的 null 才落下去
     updates = {
-        k: v
-        for k, v in updates.items()
-        if v is not None or k in {"customer", "market", "version", "remark"}
+        k: v for k, v in updates.items() if v is not None or k in _NULLABLE_FIELDS
     }
     if "code" in updates:
         code = updates["code"].strip()
@@ -363,6 +366,10 @@ async def update_standard(
         ):
             raise AppException(status_code=409, message=f"模板编号 {code} 已存在")
         updates["code"] = code
+    if updates.get("spec_document_id") is not None:
+        updates["spec_document_id"] = await validate_spec_document(
+            db, updates["spec_document_id"]
+        )
     for key, value in updates.items():
         setattr(row, key, value)
     row.updated_by = _actor_id(user)

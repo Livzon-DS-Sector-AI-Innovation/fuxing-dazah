@@ -21,13 +21,15 @@
 
 .strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
 }
 
 .chips {
   display: flex;
+  flex: 1 1 320px;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
@@ -37,21 +39,21 @@
 .badgeDefault,
 .badgeCustom {
   flex: none;
-  padding: 1px 7px;
-  border-radius: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 18px;
 }
 
 .badgeDefault {
-  background: var(--color-surface);
+  background: var(--color-tint-gray);
   color: var(--color-slate);
 }
 
 .badgeCustom {
-  background: var(--color-warning-bg, #fff7e6);
-  color: var(--color-warning);
+  background: var(--color-primary-bg);
+  color: var(--color-primary-deep);
 }
 
 .chip {
@@ -59,8 +61,8 @@
   align-items: center;
   gap: 4px;
   padding: 1px 8px;
-  border: 1px solid var(--color-hairline);
   border-radius: 6px;
+  background: var(--color-surface-soft);
   color: var(--color-charcoal);
   font-size: 12px;
   line-height: 18px;
@@ -84,7 +86,7 @@
 }
 
 .diffNote {
-  color: var(--color-stone);
+  color: var(--color-steel);
   font-size: 12px;
   line-height: 18px;
   font-variant-numeric: tabular-nums;
@@ -95,6 +97,25 @@
   flex: none;
   align-items: center;
   gap: 4px;
+  margin-inline-start: auto;
+}
+
+.chevron {
+  font-size: 10px;
+  transition: transform .2s ease;
+}
+
+.chevronOpen {
+  font-size: 10px;
+  transform: rotate(180deg);
+  transition: transform .2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron,
+  .chevronOpen {
+    transition: none;
+  }
 }
 
 .removed {
@@ -110,4 +131,18 @@
   margin-block-start: 2px;
   padding-block-start: 6px;
   border-block-start: 1px solid var(--color-hairline-soft);
+}
+
+.editBar {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-end: 10px;
+}
+
+.editActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-start: 12px;
 }

@@ -53,6 +53,36 @@ async def get_document(db: AsyncSession, document_id: uuid.UUID) -> Document | N
     return result.scalar_one_or_none()
 
 
+async def get_document_by_no(
+    db: AsyncSession, document_no: str
+) -> Document | None:
+    """按台账编号查（大小写不敏感，与唯一索引 upper(document_no) 同口径）。"""
+    result = await db.execute(
+        select(Document).where(
+            func.upper(Document.document_no) == document_no.upper(),
+            Document.is_deleted.is_(False),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def list_documents_with_current(
+    db: AsyncSession, *, document_type_id: uuid.UUID
+) -> list[Document]:
+    """某文件类型下启用的、已设当前版本的台账，按编号排序。"""
+    result = await db.execute(
+        select(Document)
+        .where(
+            Document.document_type_id == document_type_id,
+            Document.status == "active",
+            Document.current_version_id.is_not(None),
+            Document.is_deleted.is_(False),
+        )
+        .order_by(Document.document_no)
+    )
+    return list(result.scalars())
+
+
 # 台账可排序字段白名单。传白名单外的值回落到编号，不接受任意列名。
 DOCUMENT_SORT_COLUMNS = {
     "document_no": Document.document_no,

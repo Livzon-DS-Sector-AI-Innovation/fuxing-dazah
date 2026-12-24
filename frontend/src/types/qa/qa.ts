@@ -164,6 +164,110 @@ export interface QaDocumentInput {
   responsible_department_name?: string | null
 }
 
+// ───────────────────────── AI 导入与结构化数据 ─────────────────────────
+// 结构化数据按文件类型分派（kind）；字段全部可空——质量标准文件不一定有这些信息。
+
+/** 已支持结构化的文件类型。后端加一种提取器，这里同步加一个 kind。 */
+export type QaStructuredKind = 'specification'
+
+/** 质量标准的一行检验项目：一条表格行一条，同名多行各存各的。
+ *  只收项目名和检验方法——大类、合格标准不进结构。 */
+export interface QaSpecificationItem {
+  row_no?: number | null
+  seq?: string | null
+  /** 原文照抄，尾部星号（溶解度*、EDTA**）保留 */
+  name_cn?: string | null
+  name_en?: string | null
+  /** 检验方法编号，如 SOP.03.5214 */
+  method_code?: string | null
+  method_source?: string | null
+}
+
+export interface QaSpecificationStructure {
+  kind: QaStructuredKind
+  schema_version?: number
+  file: {
+    document_no?: string | null
+    document_no_full?: string | null
+    version?: string | null
+    title?: string | null
+    title_en?: string | null
+    effective_date?: string | null
+    issuing_department?: string | null
+    remark?: string | null
+  }
+  product: {
+    generic_name?: string | null
+    generic_name_en?: string | null
+    cas_no?: string | null
+    product_codes?: string[]
+    product_symbols?: string[]
+    storage?: string | null
+    shelf_life?: string | null
+  }
+  items: QaSpecificationItem[]
+  /** 提取与确认留痕；raw_extract 是模型原始输出 */
+  meta?: {
+    source?: string
+    prompt_version?: string
+    model?: string
+    extracted_at?: string
+    confirmed_by?: string | null
+    confirmed_at?: string
+    edited_by?: string | null
+    edited_at?: string
+    raw_extract?: unknown
+  }
+}
+
+export interface QaAiImportType {
+  document_type_id: string
+  code: string
+  name: string
+  kind: QaStructuredKind
+}
+
+/** 同编号台账的现状：预览据此提示「将登记为新版本」、版本号是否已占用。 */
+export interface QaAiImportExistingLedger {
+  id: string
+  title: string
+  status: string
+  document_type_id: string
+  responsible_department_id: string | null
+  responsible_department_name_snapshot: string | null
+  current_version_label: string | null
+  version_labels: string[]
+}
+
+export interface QaAiImportPreview {
+  draft: QaSpecificationStructure
+  /** 整份草稿的核对提示（编号、版本号、行数对账等） */
+  review_flags: string[]
+  /** 逐行核对提示，键是 items 的 row_no */
+  row_flags: Record<string, string>
+  existing: QaAiImportExistingLedger | null
+  document_type: { id: string; code: string; name: string }
+}
+
+export interface QaAiImportConfirm {
+  document_type_id: string
+  document_no: string
+  title: string
+  responsible_department_id?: string | null
+  responsible_department_name_snapshot?: string | null
+  version_label: string
+  set_current: boolean
+  structure: QaSpecificationStructure
+}
+
+export interface QaStructuredData {
+  version_id: string
+  kind: QaStructuredKind | null
+  /** 登记版本、现行版本可改；历史与停用版本冻结 */
+  editable: boolean
+  data: QaSpecificationStructure | null
+}
+
 export type QaVersionState = 'registered' | 'current' | 'history' | 'inactive' | string
 
 export interface QaDocumentVersion {
@@ -180,6 +284,8 @@ export interface QaDocumentVersion {
   first_locked_at?: string | null
   created_at?: string
   created_by?: string | null
+  /** AI 导入写入的结构化数据类型；整份数据另取 GET /document-versions/{id}/structured */
+  structured_kind?: QaStructuredKind | null
   file?: QaDocumentFile | null
   files?: QaDocumentFile[]
   relations?: QaDocumentMasterLink[]

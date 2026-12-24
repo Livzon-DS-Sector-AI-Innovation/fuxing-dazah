@@ -1,0 +1,137 @@
+/* 质量标准的结构化数据（AI 导入写入）：详情面板与导入抽屉共用。
+   核对提示行 = 底色 + 图标 + 文字三重标识，不只靠颜色。 */
+
+/* ── 读态：一行事实，缺的字段不占位 ── */
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-block-start: 8px;
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.fact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.factLabel {
+  flex: none;
+  color: var(--color-steel);
+  font-size: 12px;
+}
+
+.factValue {
+  min-inline-size: 0;
+  word-break: break-word;
+}
+
+.factMissing {
+  color: var(--color-stone);
+}
+
+.remark {
+  margin: 10px 0 0;
+  color: var(--color-slate);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+/* ── 编辑态：说明字段两列铺开，长句与备注通栏 ── */
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+  margin-block-start: 12px;
+}
+
+.spanAll {
+  grid-column: 1 / -1;
+}
+
+.fieldLabel {
+  display: block;
+  margin-block-end: 4px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.tableWrap {
+  margin-block-start: 10px;
+}
+
+.loading {
+  display: flex;
+  justify-content: center;
+  padding-block: 16px;
+}
+
+/* 读态的单元格：句子换行显示全文。详情抽屉只有 660px 左右，
+   单行省略会把标准原文、英文长句裁掉大半 */
+.readName {
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.readNameEn {
+  margin-block-start: 1px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .formGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── 核对提示 ── */
+
+.flaggedRow:global(.ant-table-row) > td {
+  background: var(--color-tint-peach) !important;
+}
+
+.flagNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin-block-start: 4px;
+  color: var(--color-warning);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.flagList {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+
+.hint {
+  margin: 0;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+/* 导入抽屉：台账信息（必填三项 + 生效日期、责任部门走同一张表） */
+.ledgerForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+.ledgerForm :global(.ant-form-item) {
+  margin-block-end: 12px;
+}
