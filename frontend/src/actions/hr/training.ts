@@ -638,6 +638,10 @@ export async function syncSopEntrySessions(
       entry_id?: string | null
       session_name?: string | null
       training_date?: string | null
+      /** 该场面授开始时间 HH:mm（2026-12-23 培训时间规则：T（面授）场次可选；传空串=清除） */
+      time_start?: string | null
+      /** 该场面授结束时间 HH:mm（选开始时间时按登记的课时时长自动算出，可手动微调） */
+      time_end?: string | null
       /** 分类标签名列表；非空=按标签快照人员，与单独点选取并集，两者都空=全量人员 */
       classification?: string[] | null
       /** 单独点选的工号（2026-12-18）；与标签取并集，都空=全量人员 */

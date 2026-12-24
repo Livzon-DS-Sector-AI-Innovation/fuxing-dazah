@@ -59,11 +59,17 @@ def trainer_cell_text(training_method: str | None, trainer: str | None) -> str:
     return "—" if is_self_study_only(training_method) else _dash(trainer)
 
 
-def _fmt_date(d: date | None, t_start: str | None, t_end: str | None, label: str) -> str:
-    """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」；日期写 2026.12.15."""
+def _fmt_date(
+    d: date | None, t_start: str | None, t_end: str | None, label: str,
+    d_end: date | None = None,
+) -> str:
+    """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」；日期写 2026.12.15.
+    d_end（2026-12-23 自学区间）：与 d 不同日时拼成「最早～最晚」，如「自学：2026.01.01～2026.01.03」."""
     if not d:
         return ""
     ds = format_doc_date(d)
+    if d_end and d_end != d:
+        ds = f"{ds}～{format_doc_date(d_end)}"
     if t_start and t_end:
         return f"{label}：{ds} {t_start}—{t_end}"
     if t_start:
@@ -71,11 +77,14 @@ def _fmt_date(d: date | None, t_start: str | None, t_end: str | None, label: str
     return f"{label}：{ds}"
 
 
-def _fmt_slot(d: str, t_start: str, t_end: str) -> str:
-    """「日期 起止时间」；没有起止时间（自学）时只写日期；时段里的 ISO 日期转成 2026.12.15."""
+def _fmt_slot(d: str, t_start: str, t_end: str, d_end: str = "") -> str:
+    """「日期 起止时间」；没有起止时间（自学）时只写日期；时段里的 ISO 日期转成 2026.12.15.
+    d_end（2026-12-23 自学区间）：与 d 不同日时拼成「最早～最晚」，如 2026.01.01～2026.01.03."""
     if not d:
         return ""
     ds = format_doc_date(d)
+    if d_end and d_end != d:
+        ds = f"{ds}～{format_doc_date(d_end)}"
     if t_start and t_end:
         return f"{ds} {t_start}—{t_end}"
     if t_start:
@@ -93,7 +102,7 @@ def _compute_date_and_hours(data: TrainingNotificationInput) -> tuple[str, str]:
             t_start = s.get("start", "")
             t_end = s.get("end", "")
             if d:
-                slot_parts.append(_fmt_slot(d, t_start, t_end))
+                slot_parts.append(_fmt_slot(d, t_start, t_end, s.get("date_end", "")))
             if t_start and t_end:
                 try:
                     s_dt = datetime.strptime(t_start, "%H:%M")
@@ -116,13 +125,14 @@ def _compute_date_and_hours(data: TrainingNotificationInput) -> tuple[str, str]:
     self_end = getattr(data, "self_study_time_end", None)
     face_date = getattr(data, "face_date", None) or data.training_date
     self_date = getattr(data, "self_study_date", None)
+    self_date_end = getattr(data, "self_study_date_end", None)
     parts = []
     # 格式化中文日期；面授必须有时间才写，自学只选了日期也要写
     face_part = _fmt_date(face_date, face_start, face_end, "面授") if face_start else ""
     if face_part:
         parts.append(face_part)
     if self_date:
-        parts.append(_fmt_date(self_date, self_start, self_end, "自学"))
+        parts.append(_fmt_date(self_date, self_start, self_end, "自学", self_date_end))
     date_text = "；".join(parts) if parts else format_doc_date(data.training_date)
     # 课时仅按面授时间计算
     return date_text, _compute_hours(face_start, face_end)

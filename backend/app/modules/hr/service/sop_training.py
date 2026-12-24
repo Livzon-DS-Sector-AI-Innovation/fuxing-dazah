@@ -9,6 +9,7 @@ HTTP 层（路由、依赖注入、响应构造）见 api/sop_training.py，本�
 """
 import json
 import logging
+import re
 import zipfile
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
@@ -21,6 +22,7 @@ from sqlalchemy import ColumnElement, and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
+from app.modules.hr.docx_dates import format_doc_date
 from app.modules.hr.employee_sync.variety_scope import (
     mask_person_rows,
     preserve_invisible_rows,
@@ -48,6 +50,13 @@ from app.modules.hr.service.training_department_order import (
     training_department_order_sql,
 )
 from app.modules.hr.service.training_ledgers import existing_ledger_numbers
+from app.modules.hr.service.training_time_text import (
+    TrainingTimeValueError,
+    clean_time_of_day,
+    face_time_text,
+    self_study_range_text,
+    validate_time_pair,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -727,10 +736,16 @@ def _entry_dict(
         "file_name": rec.file_name if rec else None,
         "file_no": rec.file_no if rec else None,
         "method": rec.method if rec else None,
+        # 登记记录的「课时/完成时间」原串（2026-12-23 培训时间规则）：T 场次选开始时间后
+        # 前端按它的时长自动算结束时间；条目自己的 complete_time 是该部门的完成时间/课时，两者不同
+        "record_complete_time": rec.complete_time if rec else None,
         "trainer": e.trainer,
         "status": e.status,
         "complete_time": e.complete_time,
         "training_date": e.training_date.isoformat() if e.training_date else None,
+        # 2026-12-23 培训时间规则：T（面授）场次的钟点（R（自学）不用；材料实施日期带上时段）
+        "time_start": e.time_start,
+        "time_end": e.time_end,
         "classification": e.classification,
         # 单独点选的人员快照（2026-12-18）：场次弹窗回显用；空=没手动选人（JSON 列，读出即列表）
         "manual_personnel": manual,
@@ -828,6 +843,56 @@ def _parse_entry_training_date(value: Any) -> date | None:
         return date.fromisoformat(raw)
     except ValueError:
         raise HTTPException(400, "转训日期格式不正确") from None
+
+
+# 登记的「课时/完成时间」存串格式（与前端 SopRecordFormModal 的 COMPLETE_RE 一致）：
+# T（面授）= YYYY.MM.DD(HH:mm-HH:mm)；R（自学）= YYYY.MM.DD。存量可能有手填的自由文本，
+# 认不出来的原样留过、不吞（返回 None 走回落）。
+_COMPLETE_TIME_RE = re.compile(
+    r"^\s*(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})"
+    r"(?:\s*[（(]\s*(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})\s*[）)])?\s*$"
+)
+
+
+def _parse_complete_time(value: str | None) -> tuple[date | None, str | None, str | None]:
+    """解析登记的「课时/完成时间」串 → (日期, 开始 HH:mm, 结束 HH:mm)。
+
+    2026-12-23 用户拍板：总表材料的培训时间优先取这里（T=课时日期+时段、R=完成时间日期），
+    没填回落登记表「培训日期」、再回落当天。认不出的存量自由文本返回 (None, None, None)。
+    """
+    if not value or not str(value).strip():
+        return None, None, None
+    m = _COMPLETE_TIME_RE.match(str(value))
+    if not m:
+        return None, None, None
+    try:
+        parsed_date = date(int(m[1]), int(m[2]), int(m[3]))
+    except ValueError:
+        return None, None, None
+    if m[4]:
+        start = f"{int(m[4]):02d}:{m[5]}"
+        end = f"{int(m[6]):02d}:{m[7]}"
+        return parsed_date, start, end
+    return parsed_date, None, None
+
+
+def _parse_record_training_date(value: str | None, year: str | None) -> date | None:
+    """登记表「培训日期」列解析：新表单存 YYYY-MM-DD，存量有「01.05」两位月日（按登记年份补全）。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        pass
+    m = re.match(r"^(\d{1,2})[.\-/](\d{1,2})$", raw)
+    if not m:
+        return None
+    try:
+        year_value = int(str(year or "")[:4]) if str(year or "").strip() else date.today().year
+        return date(year_value, int(m[1]), int(m[2]))
+    except ValueError:
+        return None
 
 
 async def update_sop_entry(
@@ -1151,6 +1216,16 @@ async def sync_sop_entry_sessions(
         _parse_entry_training_date(row.get("training_date"))
         _clean_classification(row.get("classification"))
         _clean_manual_employee_numbers(row.get("manual_employee_numbers"))
+        # 面授钟点（2026-12-23 培训时间规则）：T（面授）场次可选，结束按登记的课时时长自动算；
+        # R（自学）不用钟点——传了也照存，材料按培训方式决定用不用
+        try:
+            validate_time_pair(
+                clean_time_of_day(row.get("time_start"), f"「{department}」场次的面授开始时间"),
+                clean_time_of_day(row.get("time_end"), f"「{department}」场次的面授结束时间"),
+                f"「{department}」场次的面授",
+            )
+        except TrainingTimeValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     # 删除：不在提交列表里的条目；已生成材料或已写台账的删不动（材料与台账要留痕）。
     # 整批替换的「列表外即删」只作用于自己看得见的条目——对方品种的条目看不见也删不得，
@@ -1268,8 +1343,20 @@ async def sync_sop_entry_sessions(
                     raise HTTPException(
                         400, f"「{department}」的场次「{entry.session_name or '默认条目'}」已生成材料或已写台账，不能修改日期"
                     )
+                # 面授钟点跟日期同属场次安排（2026-12-23）：材料已留痕的条目不许改
+                if (str(row.get("time_start") or "") or None) != (entry.time_start or None) or (
+                    str(row.get("time_end") or "") or None
+                ) != (entry.time_end or None):
+                    raise HTTPException(
+                        400,
+                        f"「{department}」的场次「{entry.session_name or '默认条目'}」"
+                        "已生成材料或已写台账，不能修改面授时间",
+                    )
             entry.session_name = name
         entry.training_date = training_date
+        # 面授钟点（2026-12-23）：空串=清除；R（自学）不参与、纯存字段
+        entry.time_start = str(row.get("time_start") or "") or None
+        entry.time_end = str(row.get("time_end") or "") or None
         if locked:
             # 人员名单保留原快照（材料已留痕），不按当前口径重算
             continue
@@ -1906,6 +1993,23 @@ async def generate_record_materials(
     )
 
     today = date.today()
+    # 培训时间（2026-12-23 用户拍板）：优先取登记时填的「课时/完成时间」（T=课时日期+时段、
+    # R=完成时间日期），没填回落登记表「培训日期」，再回落当天（旧行为——此前材料一直写生成当天）
+    complete_date, complete_start, complete_end = _parse_complete_time(record.complete_time)
+    training_date = (
+        complete_date
+        or _parse_record_training_date(record.training_date, record.year)
+        or today
+    )
+    # T（面授）带钟点：实施日期写「日期 起—止」、课时按时段折算；R（自学）只写日期（自学不记钟点）
+    if complete_start and complete_end:
+        record_time_slots = [{
+            "date": training_date.isoformat(), "start": complete_start, "end": complete_end,
+        }]
+        record_date_text = face_time_text(training_date, complete_start, complete_end)
+    else:
+        record_time_slots = None
+        record_date_text = None
     subject = record.file_name or "SOP培训"
     trainer = record.trainer
     initiator = (record.initiator_department or "").strip()
@@ -1950,7 +2054,7 @@ async def generate_record_materials(
     try:
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             notif_buf = generate_training_notification(TrainingNotificationInput(
-                department=initiator, training_date=today, subject=subject,
+                department=initiator, training_date=training_date, subject=subject,
                 trainer=lead_trainer, content=record.change_note or "",
                 trainee_names=names, issuer_department=initiator,
                 sick_count=leave.sick, maternity_count=leave.maternity,
@@ -1958,15 +2062,17 @@ async def generate_record_materials(
                 assessment_method=assessment,
                 trainee_group=trainee_group,
                 training_purpose=purpose,
+                time_slots=record_time_slots,
             ), template_bytes=tpl_notification)
             sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
-                training_date=today, department=initiator, training_subject=subject,
+                training_date=training_date, department=initiator, training_subject=subject,
                 topic=record.change_note or subject, instructor=lead_trainer,
                 employee_names=names, employee_departments=name_depts,
                 sick_count=leave.sick, maternity_count=leave.maternity,
                 assessment_method=assessment,
                 trainee_group=trainee_group,
                 training_purpose=purpose,
+                time_slots=record_time_slots,
             ), template_bytes=tpl_signin)
             zf.writestr("培训通知.docx", notif_buf.getvalue())
             zf.writestr("培训签到表.docx", sign_buf.getvalue())
@@ -2002,7 +2108,7 @@ async def generate_record_materials(
                 zf.writestr(
                     "问答实操记录表.docx",
                     generate_qa_record(
-                        training_content=subject, training_date=today,
+                        training_content=subject, training_date=training_date,
                         training_method=_method_label(record.method),
                         training_department=initiator,
                         questions=questions, trainee_names=names,
@@ -2010,6 +2116,7 @@ async def generate_record_materials(
                         auto_fill_scores=not score_rows and not missing_scores,
                         trainer_name=lead_trainer or "",
                         trainee_group=trainee_group,
+                        date_text=record_date_text,
                         training_purpose=purpose or "",
                         template_bytes=tpl_qa,
                     ).getvalue(),
@@ -2025,7 +2132,11 @@ async def generate_record_materials(
             zf.writestr(
                 "培训效果评估表.docx",
                 generate_training_evaluation(TrainingEvaluationInput(
-                    subject=subject, training_date=today, department=initiator,
+                    subject=subject, training_date=training_date,
+                    date_text=record_date_text,
+                    training_time_start=complete_start,
+                    training_time_end=complete_end,
+                    department=initiator,
                     trainer=lead_trainer or None,
                     training_method=_method_label(record.method) or None,
                     assessment_method=assessment,
@@ -2303,11 +2414,77 @@ async def batch_generate_materials(
     )
 
     today = date.today()
-    # 培训日期：分场次安排里填过转训日期的条目按它落（多条合并取第一条有值的）；
-    # 没填的按当天（与旧行为一致）
-    training_date = next((e.training_date for e in rows if e.training_date), today)
     # 培训方式/考核方式在登记记录上（二级表无该列），取第一条有值的记录
     assessment, method_val = _entries_assessment(rows, record_map)
+    # 培训时间（2026-12-23 培训时间规则，按培训方式分支）：
+    # - R（自学）：培训时间写区间——所选条目转训日期的最早～最晚（没填的条目按当天，与旧兜底一致），
+    #   通知/评估/问答记录表合并一份、时间同区间；签到表「一场一份」按培训日期分组——同一天的
+    #   条目（含跨文件）合并一份（并集名单）、不同日期各一份，每份签到表时间同区间；
+    # - T（面授）：保持勾选合并一套的现状；实施日期写各条目时段去重后「；」并列
+    #   （如 2026.01.01 16:00—18:00；2026.01.05 09:00—11:00），没选钟点的条目只写日期；
+    entry_effective_dates = [e.training_date or today for e in rows]
+    method_label = _method_label(method_val)
+    date_text: str | None
+    if method_label == "自学":
+        entry_dates = sorted(set(entry_effective_dates))
+        training_date = entry_dates[0]
+        time_slots = [{
+            "date": entry_dates[0].isoformat(),
+            # 单日时渲染退化为单日（_fmt_slot 只在不同日时拼区间）
+            "date_end": entry_dates[-1].isoformat(),
+            "start": "",
+            "end": "",
+        }]
+        date_text = self_study_range_text(entry_dates)
+        # 自学不记课时（评估表课时写「—」）
+        merged_duration_hours = None
+        # 按日期分组的签到名单：每组的条目人员并集（组内去重；人跨组重复出现也归每组——
+        # 各组是各场的签到，同一天的人签同一张表）
+        signin_groups: list[tuple[date, list[tuple[str, str]]]] = []
+        for group_date in entry_dates:
+            group_entries: list[tuple[str, str]] = []
+            group_seen: set[str] = set()
+            for e, effective in zip(rows, entry_effective_dates):
+                if effective != group_date:
+                    continue
+                for p in mask_person_rows(_json_loads(e.personnel), hr_scope.visible_employee_numbers):
+                    number = str(p.get("employee_number") or "").strip() or f"#{p.get('name')}"
+                    if number not in group_seen:
+                        group_seen.add(number)
+                        group_entries.append((number, str(p.get("name") or "")))
+            signin_groups.append((group_date, group_entries))
+    else:
+        # T（面授）或没填方式：首条有值日期（旧行为）
+        training_date = next((e.training_date for e in rows if e.training_date), today)
+        slots_seen: list[tuple[date, str, str]] = []
+        for e in rows:
+            if not e.training_date:
+                continue
+            slot = (e.training_date, e.time_start or "", e.time_end or "")
+            if slot not in slots_seen:
+                slots_seen.append(slot)
+        if not slots_seen:
+            slots_seen = [(training_date, "", "")]
+        time_slots = [
+            {"date": d.isoformat(), "start": s, "end": t} for d, s, t in slots_seen
+        ]
+        date_text = "；".join(
+            face_time_text(d, s or None, t or None) for d, s, t in slots_seen
+        ) if len(slots_seen) > 1 or slots_seen[0][1] else None
+        signin_groups = []
+        # T 的评估表课时：各时段时长合计（通知侧 time_slots 自己算，评估表只有 duration_hours）
+        total_minutes = 0.0
+        for _d, _s, _t in slots_seen:
+            if _s and _t:
+                try:
+                    _diff = (
+                        datetime.strptime(_t, "%H:%M") - datetime.strptime(_s, "%H:%M")
+                    ).total_seconds() / 60
+                    if _diff > 0:
+                        total_minutes += _diff
+                except ValueError:
+                    pass
+        merged_duration_hours = round(total_minutes / 30) / 2 or None
     # 培训目的二级不输入，只读复用登记表（一级）填的：与总表预览同一来源（preview_batch_materials
     # 走 _entries_training_purpose），多条登记按勾选条目顺序取第一条非空的；
     # 四类材料（通知/签到/问答记录/评估）都带上，导出与预览一致
@@ -2363,19 +2540,53 @@ async def batch_generate_materials(
                 trainee_group=trainee_group,
                 omit_leave_note=bool(groups),
                 training_purpose=purpose,
+                time_slots=time_slots,
             ), template_bytes=tpl_notification)
-            sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
-                training_date=training_date, department=dept, training_subject=subject,
-                topic=content, instructor=trainer or "",
-                employee_names=names, employee_departments={n: dept for n in names},
-                sick_count=leave.sick, maternity_count=leave.maternity,
-                assessment_method=assessment,
-                trainee_group=trainee_group,
-                omit_leave_note=bool(groups),
-                training_purpose=purpose,
-            ), template_bytes=tpl_signin)
             zf.writestr("培训通知.docx", notif_buf.getvalue())
-            zf.writestr("培训签到表.docx", sign_buf.getvalue())
+            if method_label == "自学" and signin_groups:
+                # 自学（2026-12-23）：签到表一场一份——按培训日期分组，同一天所选条目
+                # （含跨文件）合并一份（该日人员并集），每份时间与通知同一个区间
+                on_duty_numbers = {
+                    str(p.get("employee_number") or "").strip() for p in on_duty
+                }
+                for group_date, group_people in signin_groups:
+                    group_names = [
+                        name for number, name in group_people
+                        if number and number in on_duty_numbers
+                    ]
+                    if not group_names:
+                        # 这一天的人当前都在病产假：不整包 422（别的日期照出），这天不出签到表
+                        continue
+                    sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
+                        training_date=group_date, department=dept, training_subject=subject,
+                        topic=content, instructor=trainer or "",
+                        employee_names=group_names,
+                        employee_departments={n: dept for n in group_names},
+                        sick_count=leave.sick, maternity_count=leave.maternity,
+                        assessment_method=assessment,
+                        trainee_group=trainee_group,
+                        omit_leave_note=bool(groups),
+                        training_purpose=purpose,
+                        time_slots=time_slots,
+                    ), template_bytes=tpl_signin)
+                    filename = (
+                        f"培训签到表（{format_doc_date(group_date)}）.docx"
+                        if len(signin_groups) > 1 else "培训签到表.docx"
+                    )
+                    zf.writestr(filename, sign_buf.getvalue())
+            else:
+                sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
+                    training_date=training_date, department=dept, training_subject=subject,
+                    topic=content, instructor=trainer or "",
+                    employee_names=names, employee_departments={n: dept for n in names},
+                    sick_count=leave.sick, maternity_count=leave.maternity,
+                    assessment_method=assessment,
+                    trainee_group=trainee_group,
+                    omit_leave_note=bool(groups),
+                    training_purpose=purpose,
+                    time_slots=time_slots,
+                ), template_bytes=tpl_signin)
+                zf.writestr("培训签到表.docx", sign_buf.getvalue())
             # 考核记录按考核方式：问答→问答实操记录表、笔试→试卷（有题才含）。
             # 题目 = 各选中条目各自有效题目（条目快照 → 登记快照 → 按编号题库带出，
             # _effective_entry_questions）按选择顺序去重合并——合并的是哪几条就用哪几条的题，
@@ -2461,6 +2672,7 @@ async def batch_generate_materials(
                         auto_fill_scores=not score_rows,
                         trainer_name=trainer or "",
                         trainee_group=trainee_group,
+                        date_text=date_text,
                         training_purpose=purpose or "",
                         template_bytes=tpl_qa,
                     ).getvalue(),
@@ -2476,7 +2688,10 @@ async def batch_generate_materials(
             zf.writestr(
                 "培训效果评估表.docx",
                 generate_training_evaluation(TrainingEvaluationInput(
-                    subject=subject, training_date=training_date, department=dept,
+                    subject=subject, training_date=training_date,
+                    date_text=date_text,
+                    duration_hours=merged_duration_hours,
+                    department=dept,
                     trainer=trainer or None,
                     training_method=(_method_label(method_val) or None),
                     assessment_method=assessment,

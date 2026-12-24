@@ -26,7 +26,7 @@ from io import BytesIO
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -83,6 +83,12 @@ from app.modules.hr.service.training_department_order import (
     sort_training_departments,
 )
 from app.modules.hr.service.training_ledgers import existing_ledger_numbers
+from app.modules.hr.service.training_time_text import (
+    TrainingTimeValueError,
+    clean_time_of_day,
+    normalize_self_study_dates,
+    validate_time_pair,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1251,16 +1257,26 @@ async def _batch_response(
 
     # 材料上写的考核方式：批次上改过用改的（空串=不出考核材料），没改过跟随年度计划明细
     method, method_source = await resolve_assessment_method(session, batch, plan_items)
+    # 关联计划明细（只读带出培训方式与课时）：弹窗据此决定是否显示钟点/自学时间、按课时自动算结束
+    plan_item = await load_plan_item(session, batch.plan_item_id, plan_items)
     return {
         "id": str(batch.id),
         "year": batch.year,
         "plan_item_id": batch.plan_item_id,
         # 关联的年度计划明细现在的值：页面据此提示培训主题 / 一级培训日期 / 授课人与年度计划不一致
-        "plan_item": plan_item_snapshot(await load_plan_item(session, batch.plan_item_id, plan_items)),
+        "plan_item": plan_item_snapshot(plan_item),
         "subject": batch.subject,
         "trainer_text": await resolve_trainer_text(session, batch, plan_items),
         "initiator_department": batch.initiator_department,
         "level1_date": batch.level1_date.isoformat() if batch.level1_date else None,
+        # 2026-12-23 培训时间规则：一级面授钟点 + 双模式一级自学时间（前端弹窗按培训方式条件渲染）
+        "level1_time_start": batch.level1_time_start,
+        "level1_time_end": batch.level1_time_end,
+        "level1_self_study_dates": batch.level1_self_study_dates or [],
+        "plan_training_method": clean_trainer_text(
+            plan_item.training_method if plan_item else None
+        ),
+        "plan_duration_hours": plan_item.duration_hours if plan_item else None,
         "level1_all_departments": batch.level1_all_departments or [],
         "level1_include_roles": batch.level1_include_roles or [ROLE_HEAD, ROLE_SAFETY, ROLE_TRAINER],
         # 对外的名单只有学员；授课人单独给（不是学员，二级名单也不带出他）。
@@ -1313,6 +1329,10 @@ def _record_response(
         "trainer_name": record.trainer_name,
         "trainers": trainers,
         "training_date": record.training_date.isoformat() if record.training_date else None,
+        # 2026-12-23 培训时间规则：该场面授钟点 + 部门级自学时间（登记弹窗回显/材料用）
+        "time_start": record.time_start,
+        "time_end": record.time_end,
+        "self_study_dates": record.self_study_dates or [],
         # 品种限定下屏蔽「对方」的人（2026-12-21 口径）；培训师不屏蔽
         "trainees": mask_person_rows(record.trainees, visible),
         "classification_tags": record.classification_tags,
@@ -1463,6 +1483,24 @@ async def list_batches(
     return items
 
 
+def _clean_level1_time_fields(
+    time_start: Any, time_end: Any, self_study_dates: Any,
+) -> tuple[str | None, str | None, list[str] | None]:
+    """一级面授钟点与双模式自学时间入参规整（2026-12-23 培训时间规则）→ (开始, 结束, 自学日期ISO列表)。
+
+    空串/空列表视为清除（None）；HH:mm 不合法、结束早于开始、日期不合法直接 422。
+    自学日期入库存升序 ISO 文本（1~2 个：单日或起止区间）。
+    """
+    try:
+        start = clean_time_of_day(time_start, "一级面授开始时间")
+        end = clean_time_of_day(time_end, "一级面授结束时间")
+        validate_time_pair(start, end, "一级面授")
+        dates = normalize_self_study_dates(self_study_dates)
+    except TrainingTimeValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return start, end, [d.isoformat() for d in dates] if dates else None
+
+
 async def create_batch(
     session: AsyncSession, hr_scope: HrAccessContext, payload: FactoryBatchCreateBody
 ) -> dict[str, Any]:
@@ -1489,6 +1527,10 @@ async def create_batch(
         ).scalar_one_or_none()
         if dup:
             raise HTTPException(422, "该计划明细已发起过执行（一个条目对应一个批次）")
+    # 2026-12-23 培训时间规则：一级面授钟点 + 双模式一级自学时间（入参规整/校验后入库）
+    level1_time_start, level1_time_end, level1_self_study_dates = _clean_level1_time_fields(
+        payload.level1_time_start, payload.level1_time_end, payload.level1_self_study_dates
+    )
     batch = FactoryTrainingBatch(
         year=payload.year,
         plan_item_id=payload.plan_item_id,
@@ -1498,6 +1540,10 @@ async def create_batch(
         trainer_text=payload.trainer_text,
         initiator_department=payload.initiator_department,
         level1_date=payload.level1_date,
+        # 2026-12-23 培训时间规则：一级面授钟点（可自选开始、结束按课时自动算）+ 双模式一级自学时间
+        level1_time_start=level1_time_start,
+        level1_time_end=level1_time_end,
+        level1_self_study_dates=level1_self_study_dates,
         level1_all_departments=payload.level1_all_departments,
         level1_roster=[],
         level1_extras=[],
@@ -1610,6 +1656,34 @@ async def update_batch(
         # 请求字段叫 include_roles，列名是 level1_include_roles：直接 setattr 会写到
         # 一个不存在的属性上，勾选的角色类别一直改不动
         updates["level1_include_roles"] = _normalize_include_roles(updates.pop("include_roles"))
+    # 2026-12-23 培训时间规则：一级面授钟点/双模式自学时间——只覆盖提交了的键（exclude_unset
+    # 语义），起止配对校验按「提交值或库里现值」的生效对判，空串/空列表=清除
+    if any(
+        k in updates for k in
+        ("level1_time_start", "level1_time_end", "level1_self_study_dates")
+    ):
+        try:
+            eff_start = clean_time_of_day(
+                updates.get("level1_time_start", batch.level1_time_start),
+                "一级面授开始时间",
+            )
+            eff_end = clean_time_of_day(
+                updates.get("level1_time_end", batch.level1_time_end), "一级面授结束时间",
+            )
+            validate_time_pair(eff_start, eff_end, "一级面授")
+            eff_dates = normalize_self_study_dates(
+                updates.get("level1_self_study_dates", batch.level1_self_study_dates)
+            )
+        except TrainingTimeValueError as e:
+            raise HTTPException(422, str(e)) from e
+        if "level1_time_start" in updates:
+            updates["level1_time_start"] = eff_start
+        if "level1_time_end" in updates:
+            updates["level1_time_end"] = eff_end
+        if "level1_self_study_dates" in updates:
+            updates["level1_self_study_dates"] = (
+                [d.isoformat() for d in eff_dates] if eff_dates else None
+            )
     resync = (
         "level1_all_departments" in updates
         or "initiator_department" in updates
@@ -2264,22 +2338,36 @@ async def sync_dept_sessions(
                 raise HTTPException(
                     422, f"二级转训日期不能早于一级培训日期（{batch.level1_date.isoformat()}）"
                 )
+        # 面授钟点（2026-12-23 培训时间规则）：HH:mm 校验、结束不早于开始；纯自学传了也照存
+        # （材料按培训方式决定用不用，见 build_level2_documents）
+        try:
+            clean_time_of_day(row.time_start, f"「{payload.department}」场次的面授开始时间")
+            clean_time_of_day(row.time_end, f"「{payload.department}」场次的面授结束时间")
+            validate_time_pair(
+                clean_time_of_day(row.time_start, ""), clean_time_of_day(row.time_end, ""),
+                f"「{payload.department}」场次的面授",
+            )
+        except TrainingTimeValueError as e:
+            raise HTTPException(422, str(e)) from e
 
-    # 删除：不在提交列表里的场次；已完成/已写台账/带附件的删不动（材料与台账要留痕）。
+    # 双模式部门级自学时间（2026-12-23）：套用到操作人可见的全部场次行——品种分组间场次
+    # 互不可见、天然 disjoint，各品种管理员各存各的、互不覆盖（12-23 用户口径「按操作人归口」）；
+    # 只写进材料，不触发任何场次功能
+    try:
+        dept_self_study = normalize_self_study_dates(payload.self_study_dates)
+    except TrainingTimeValueError as e:
+        raise HTTPException(422, str(e)) from e
+    dept_self_study_json = [d.isoformat() for d in dept_self_study] if dept_self_study else None
+
+    # 删除：不在提交列表里的场次（2026-12-23 用户：培训师登记错了要能整场删掉，连带已写入的
+    # 二级台账、定稿成绩一并清除——软删留痕；附件字段已无写入路径，不再当删除门槛）。
     # 整批替换的「列表外即删」只作用于自己看得见的场次——对方品种的场次看不见也删不得，
     # 原样保留（2026-12-22：一次保存绝不能把别人的登记清掉）
     deletable: list[FactoryTrainingDeptRecord] = []
     for r in existing:
         if str(r.id) in submitted or str(r.id) not in visible_ids:
             continue
-        if r.status == "待转训" and not r.ledgers_written_at and not r.attachment_key:
-            deletable.append(r)
-        else:
-            raise HTTPException(
-                422,
-                f"「{payload.department}」的场次「{r.session_name or '默认场次'}」已完成或已写台账，"
-                "不能在分场次安排里删除",
-            )
+        deletable.append(r)
     deleted_ids = {str(r.id) for r in deletable}
 
     # 场次名同部门内唯一（DB 部分唯一索引）：新建/改名行不能撞上存活的兄弟场次——含对方
@@ -2404,6 +2492,15 @@ async def sync_dept_sessions(
                         f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
                         "已完成或已写台账，不能修改日期",
                     )
+                # 面授钟点跟日期同属场次安排（2026-12-23）：材料已留痕的场次不许改
+                if (row.time_start or None) != (record.time_start or None) or (
+                    row.time_end or None
+                ) != (record.time_end or None):
+                    raise HTTPException(
+                        422,
+                        f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
+                        "已完成或已写台账，不能修改面授时间",
+                    )
             record.session_name = name
             record.trainers = dept_trainers
             record.trainer_employee_number = (
@@ -2411,6 +2508,10 @@ async def sync_dept_sessions(
             )
             record.trainer_name = dept_trainers[0]["name"] if dept_trainers else None
         record.training_date = row.training_date
+        # 面授钟点（2026-12-23）：空串=清除；部门级自学时间同培训师套用到该部门全部可见场次
+        record.time_start = row.time_start or None
+        record.time_end = row.time_end or None
+        record.self_study_dates = dept_self_study_json
         if row.status:
             record.status = row.status
         if locked:
@@ -2539,8 +2640,23 @@ async def sync_dept_sessions(
         # JSON 列直接存列表（SQLAlchemy 自动序列化），与 trainees/classification_tags 同口径
         record.manual_personnel = manual_people or None
         record.trainees = cleaned
+    # 连带删除（2026-12-23 用户）：场次软删时把它写过的二级台账一并软删（定稿成绩在行上，
+    # 随行软删留痕；台账行 source_id 记的是 record.id 文本，等值匹配即可）
+    deleted_ledgers = 0
     for r in deletable:
         r.is_deleted = True
+        if r.ledgers_written_at:
+            deleted_ledgers += (
+                await session.execute(
+                    update(TrainingLedger)
+                    .where(
+                        TrainingLedger.source_type == "factory_l2",
+                        TrainingLedger.source_id == str(r.id),
+                        TrainingLedger.is_deleted == False,  # noqa: E712
+                    )
+                    .values(is_deleted=True)
+                )
+            ).rowcount or 0
     try:
         await session.commit()
     except IntegrityError:
@@ -2550,6 +2666,7 @@ async def sync_dept_sessions(
     data = await _batch_detail_response(session, batch, hr_scope)
     data["trainees_dropped"] = trainees_dropped
     data["trainees_missing"] = trainees_missing
+    data["deleted"] = {"sessions": len(deletable), "ledgers": deleted_ledgers}
     return data
 
 
@@ -2769,9 +2886,13 @@ async def export_batch_materials(
     # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
     from app.modules.hr.service.factory_training_materials import (
         build_level2_documents,
+        build_level2_self_study_documents,
         is_registered,
         resolve_assessment_method,
         resolve_training_method,
+    )
+    from app.modules.hr.service.notification_document_generator import (
+        is_self_study_only,
     )
 
     batch = await get_batch_or_404(session, batch_id)
@@ -2797,6 +2918,25 @@ async def export_batch_materials(
     assessment_method, _ = await resolve_assessment_method(session, batch)
     training_method = await resolve_training_method(session, batch)
     stats_by_dept = (payload.evaluation_stats if payload else None) or {}
+    # 纯自学（2026-12-23 培训时间规则）：通知/评估/考核材料按「部门 × 操作人可见场次」合并成
+    # 一套（用户口径「按操作人权限归口」），签到表每场一份，培训时间写各场日期的最早～最晚
+    if is_self_study_only(training_method):
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            by_dept: dict[str, list[FactoryTrainingDeptRecord]] = {}
+            for record in records:
+                by_dept.setdefault(record.department, []).append(record)
+            for department, dept_records in by_dept.items():
+                documents = await build_level2_self_study_documents(
+                    session, batch, dept_records, assessment_method, training_method,
+                    _resolve_stats(
+                        bool(payload and payload.blank), stats_by_dept.get(department)
+                    ),
+                    hr_scope,
+                )
+                for filename, data in documents:
+                    zf.writestr(f"{department}/{filename}", data)
+        return buf, batch.subject
     # 同部门多场（分批次转训）时 zip 里加场次子文件夹区分；单场部门保持原目录层级不变
     registered_by_dept: dict[str, int] = {}
     for record in records:
@@ -2833,9 +2973,13 @@ async def export_record_materials(
     # factory_training_materials 顶部反向 import 本模块，顶层导入会循环失败，保持函数内延迟导入
     from app.modules.hr.service.factory_training_materials import (
         build_level2_documents,
+        build_level2_self_study_documents,
         is_registered,
         resolve_assessment_method,
         resolve_training_method,
+    )
+    from app.modules.hr.service.notification_document_generator import (
+        is_self_study_only,
     )
 
     batch = await get_batch_or_404(session, batch_id)
@@ -2857,6 +3001,31 @@ async def export_record_materials(
     # 培训方式：直接取年度计划明细，与一级材料同一写法（12-10 用户：自学就写自学，不再写「转训」）
     assessment_method, _ = await resolve_assessment_method(session, batch)
     training_method = await resolve_training_method(session, batch)
+    # 纯自学（2026-12-23 培训时间规则）：行内「生成材料」也出该部门整套——通知/评估/考核合并
+    # 一份（该部门操作人可见的全部已登记场次）、签到表每场一份，时间区间同打包口径
+    if is_self_study_only(training_method):
+        dept_records = [
+            r for r in await _list_records(session, batch_id)
+            if r.department == record.department and is_registered(r)
+        ]
+        if hr_scope is not None:
+            dept_records = _records_visible_to(dept_records, hr_scope.visible_employee_numbers)
+        if not dept_records:
+            raise AppException(
+                status_code=422,
+                message="该部门没有您授权品种范围内已登记的二级转训场次",
+            )
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for filename, data in await build_level2_self_study_documents(
+                session, batch, dept_records, assessment_method, training_method,
+                _resolve_stats(
+                    bool(payload and payload.blank), payload.evaluation_stats if payload else None
+                ),
+                hr_scope,
+            ):
+                zf.writestr(filename, data)
+        return buf, record.department, record.training_date, record.session_name
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for filename, data in await build_level2_documents(

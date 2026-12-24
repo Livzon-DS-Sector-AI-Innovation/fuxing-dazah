@@ -134,12 +134,16 @@ def generate_qa_record(
     trainer_name: str = "",
     trainee_group: str | None = None,
     trainee_target: str | None = None,
+    date_text: str | None = None,
     template_bytes: bytes | None = None,
 ) -> BytesIO:
     """生成现场问答/实操记录表（marker-based）。
 
     trainee_target：培训对象全文，提供时原样写入（厂级一级培训：发起部门、勾选部门全体员工，
     及其余部门带出的角色），不再按「部门 + 群体词」拼。
+
+    date_text（2026-12-23）：培训时间全文（自学区间/面授钟点/双模式两段），设置时
+    「实施日期」原样写入、与通知/签到表同一份文本；缺省只写培训日期（旧口径）。
 
     auto_fill_scores：没传 scores 时按名单+题目自动随机生成得分情况（口径同考核矩阵
     「随机生成成绩」，见 qa_auto_scores）。本函数不落库——各导出链路首次生成后由调用方
@@ -152,7 +156,7 @@ def generate_qa_record(
     # 「考题表 + 得分表」两张表，受训人行在第二张表
     q_row = _find_marker_row(doc, QUESTION_ANCHOR)
 
-    date_str = format_doc_date(training_date)
+    date_str = (date_text or "").strip() or format_doc_date(training_date)
     questions = questions or []
     trainee_names = trainee_names or []
     # 培训对象与同套材料同口径：调用方给了全文就原样写；否则「x部门 + 群体词」（缺省群体词=全体成员）

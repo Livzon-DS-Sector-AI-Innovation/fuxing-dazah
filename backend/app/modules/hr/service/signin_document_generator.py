@@ -71,11 +71,17 @@ def _dash(text: str | None) -> str:
     return text if text and text.strip() else "—"
 
 
-def _fmt_date(d: date | None, t_start: str | None, t_end: str | None, label: str) -> str:
-    """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」；日期写 2026.12.15."""
+def _fmt_date(
+    d: date | None, t_start: str | None, t_end: str | None, label: str,
+    d_end: date | None = None,
+) -> str:
+    """「标签：日期 起止时间」；没有起止时间（自学）时只写「标签：日期」；日期写 2026.12.15.
+    d_end（2026-12-23 自学区间）：与 d 不同日时拼成「最早～最晚」，如「自学：2026.01.01～2026.01.03」."""
     if not d:
         return ""
     ds = format_doc_date(d)
+    if d_end and d_end != d:
+        ds = f"{ds}～{format_doc_date(d_end)}"
     if t_start and t_end:
         return f"{label}：{ds} {t_start}—{t_end}"
     if t_start:
@@ -83,11 +89,14 @@ def _fmt_date(d: date | None, t_start: str | None, t_end: str | None, label: str
     return f"{label}：{ds}"
 
 
-def _fmt_slot(d: str, t_start: str, t_end: str) -> str:
-    """「日期 起止时间」；没有起止时间（自学）时只写日期；时段里的 ISO 日期转成 2026.12.15."""
+def _fmt_slot(d: str, t_start: str, t_end: str, d_end: str = "") -> str:
+    """「日期 起止时间」；没有起止时间（自学）时只写日期；时段里的 ISO 日期转成 2026.12.15.
+    d_end（2026-12-23 自学区间）：与 d 不同日时拼成「最早～最晚」，如 2026.01.01～2026.01.03."""
     if not d:
         return ""
     ds = format_doc_date(d)
+    if d_end and d_end != d:
+        ds = f"{ds}～{format_doc_date(d_end)}"
     if t_start and t_end:
         return f"{ds} {t_start}—{t_end}"
     if t_start:
@@ -125,10 +134,11 @@ def _compute_date_text(data: TrainingSignInSheetInput) -> str:
         for s in data.time_slots:
             d = s.get("date", "")
             if d:
-                slot_parts.append(_fmt_slot(d, s.get("start", ""), s.get("end", "")))
+                slot_parts.append(_fmt_slot(d, s.get("start", ""), s.get("end", ""), s.get("date_end", "")))
         return "；".join(slot_parts)
     face_date = getattr(data, "face_date", None) or data.training_date
     self_date = getattr(data, "self_study_date", None)
+    self_date_end = getattr(data, "self_study_date_end", None)
     self_start = getattr(data, "self_study_time_start", None)
     self_end = getattr(data, "self_study_time_end", None)
     face_start = getattr(data, "face_to_face_time_start", None) or data.training_time_start
@@ -139,7 +149,7 @@ def _compute_date_text(data: TrainingSignInSheetInput) -> str:
     if face_part:
         parts.append(face_part)
     if self_date:
-        parts.append(_fmt_date(self_date, self_start, self_end, "自学"))
+        parts.append(_fmt_date(self_date, self_start, self_end, "自学", self_date_end))
     date_text = "；".join(parts)
     return date_text or format_doc_date(data.training_date)
 

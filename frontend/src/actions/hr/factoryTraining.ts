@@ -356,21 +356,30 @@ export async function sendFactoryCascadeNotify(planId: string): Promise<FactoryC
 
 // ─── 二级转训记录 ───
 
-/** 登记弹窗的培训场次整批保存（日期 + 标签/单独点人/全量选人）：返回整份批次详情 + trainees_dropped + trainees_missing */
+/** 登记弹窗的培训场次整批保存（日期 + 标签/单独点人/全量选人）：返回整份批次详情 + trainees_dropped + trainees_missing + 删除统计 */
 export async function syncFactoryDeptSessions(
   batchId: string,
   data: FactoryDeptSessionsSyncInput,
-): Promise<WriteResult<{ detail: FactoryBatchDetail; traineesDropped: number; traineesMissing: number }>> {
+): Promise<WriteResult<{
+  detail: FactoryBatchDetail
+  traineesDropped: number
+  traineesMissing: number
+  deleted: { sessions: number; ledgers: number }
+}>> {
   return writeOp('保存培训场次失败', async () => {
     const res = await fetchHrApi<{
       code: number
       message: string
-      data: FactoryBatchDetail & { trainees_dropped?: number; trainees_missing?: number }
+      data: FactoryBatchDetail & {
+        trainees_dropped?: number
+        trainees_missing?: number
+        deleted?: { sessions: number; ledgers: number }
+      }
     }>(
       `/hr/factory-training/batches/${batchId}/dept-sessions`,
       { method: 'PUT', body: JSON.stringify(data), errorMessage: '保存培训场次失败' },
     )
-    const { trainees_dropped, trainees_missing, ...detail } = res.data
+    const { trainees_dropped, trainees_missing, deleted, ...detail } = res.data
     return {
       code: res.code,
       message: res.message,
@@ -378,6 +387,7 @@ export async function syncFactoryDeptSessions(
         detail,
         traineesDropped: trainees_dropped ?? 0,
         traineesMissing: trainees_missing ?? 0,
+        deleted: { sessions: deleted?.sessions ?? 0, ledgers: deleted?.ledgers ?? 0 },
       },
     }
   })
