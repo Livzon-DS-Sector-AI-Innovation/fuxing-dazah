@@ -58,20 +58,14 @@ TRANSFER_TYPES = ("调合成公司", "调动", "转签")
 # ─── 离职证明开具/送达状态 ───
 CERT_PENDING = "pending"
 CERT_ISSUED = "issued"
-CERT_DELIVERING = "delivering"
+CERT_DELIVERING = "delivering"  # 值是接口契约，沿用；意思是「已发起签署、等员工签」
 CERT_SIGNED = "signed"
 CERT_LABELS = {
     CERT_PENDING: "未开具",
     CERT_ISSUED: "已开具",
-    CERT_DELIVERING: "送达中",
+    CERT_DELIVERING: "待签收",
     CERT_SIGNED: "已签收",
 }
-
-# 离职办结单状态字面量（OffboardingCase.STATUS_*；其模型懒导入，避免模块间硬依赖）
-CASE_SIGNED = "signed"
-CASE_CLOSED = "closed"
-CASE_DELIVERING = "delivering"
-CASE_CANCELED = "canceled"
 
 _CHUNK = 500
 
@@ -122,17 +116,17 @@ def term_label(term_type: str | None, term_years: int | None) -> str | None:
     return LaborContract.TERM_LABELS.get(term_type, term_type)
 
 
-def derive_certificate_status(departure: DepartureRecord, case: Any = None) -> str:
-    """离职证明开具/送达状态：有离职办结单以办结单为准（case 为空即没有办结单），否则看台账签收/开具字段。"""
-    case_status = getattr(case, "status", None)
-    # 签收优先于开具：手写签名与纸质登记都会回写台账 cert_sign_status，办结单上另记纸质签收时间
-    if departure.cert_sign_status == "signed" or getattr(case, "paper_signed_at", None):
+def derive_certificate_status(departure: DepartureRecord) -> str:
+    """离职证明开具/送达状态：只看离职台账行上回写的签署情况（补开证明 / 存量签字字段）。
+
+    签过就是已签收；发起过签署还在等的是待签收；开过证明但没签成（链接过期、或存量
+    没走线上签署）是已开具。与 offboarding.receipt.record_status 同序。
+    """
+    if departure.cert_sign_status == "signed":
         return CERT_SIGNED
-    if case_status in (CASE_SIGNED, CASE_CLOSED):
-        return CERT_SIGNED
-    if case_status == CASE_DELIVERING:
+    if departure.cert_sign_status == "pending":
         return CERT_DELIVERING
-    if getattr(case, "cert_issued_at", None) or departure.cert_issued_at:
+    if departure.cert_issued_at:
         return CERT_ISSUED
     return CERT_PENDING
 

@@ -8,9 +8,11 @@
  * PUT /entry-sessions：按标签/点选把人算好快照进各场人员（保存后名单变化不影响已存的
  * 场次）、场次名留空的由服务端自动命名「第一批…」、列表里删掉的行会删除对应条目
  * （已生成材料的删不动）。转训日期会落到生成的材料与写台账的默认日期上。
+ * 2026-12-23 培训时间规则：T（面授）场次每行可选钟点（选开始时间后按登记的课时时长自动算出
+ * 结束时间，可手动微调）；R（自学）不涉及钟点。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, DatePicker, Modal, Select, Space, Tag, Tooltip, message } from 'antd'
+import { Button, DatePicker, Modal, Select, Space, Tag, TimePicker, Tooltip, message } from 'antd'
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import { fetchAllTrainingRoster, fetchSopClassifications, fetchSopPersonnel, syncSopEntrySessions } from '@/actions/hr'
@@ -24,6 +26,10 @@ interface Props {
   /** 弹窗标题用的登记文件名 */
   recordLabel: string
   department: string
+  /** 登记记录的培训方式（R=自学 / T=面授）：T 才显示每场的钟点选择（2026-12-23） */
+  method: string | null
+  /** 登记记录的「课时/完成时间」原串：T 场次选开始时间后按它的时长自动算结束时间 */
+  recordCompleteTime: string | null
   /** 该登记该部门现有条目（接口排序原样），挂载时铺成行 */
   entries: SopTrainingEntry[]
   onClose: () => void
@@ -36,6 +42,10 @@ interface SessionRow {
   /** 已有场次保留原名；新场留空，由服务端自动命名「第一批…」 */
   sessionName: string | null
   date: Dayjs | null
+  /** 该场面授开始钟点（2026-12-23 培训时间规则：T 场次可选；R 不涉及） */
+  timeStart: Dayjs | null
+  /** 该场面授结束钟点（选开始时间时按登记的课时时长自动算出，可手动微调） */
+  timeEnd: Dayjs | null
   /** 人员来源：分类标签；空 = 全量人员（与单独点选并列取并集） */
   tags: string[]
   /** 单独点选的工号（2026-12-18）；与标签取并集，都空 = 全量人员 */
@@ -46,10 +56,14 @@ interface SessionRow {
   originalManualNumbers: string[]
 }
 
+// 登记的「课时/完成时间」串格式（与 SopRecordFormModal 的 COMPLETE_RE 一致）：
+// T（面授）= YYYY.MM.DD(HH:mm-HH:mm)；R（自学）= YYYY.MM.DD
+const COMPLETE_RANGE_RE = /^(\d{4})\.(\d{2})\.(\d{2})\((\d{2}:\d{2})-(\d{2}:\d{2})\)$/
+
 let rowSeq = 0
 
 export default function SopEntrySessionsModal({
-  open, recordId, recordLabel, department, entries, onClose, onSaved,
+  open, recordId, recordLabel, department, method, recordCompleteTime, entries, onClose, onSaved,
 }: Props) {
   // 乐观锁基线（review 5）：打开时该部门条目最新的 updated_at；后端保存时发现之后有变更会 400
   const openedAt = useMemo(() => {
@@ -64,12 +78,23 @@ export default function SopEntrySessionsModal({
       entryId: e.id,
       sessionName: e.session_name,
       date: e.training_date ? dayjs(e.training_date) : null,
+      timeStart: e.time_start ? dayjs(`2000-01-01 ${e.time_start}`) : null,
+      timeEnd: e.time_end ? dayjs(`2000-01-01 ${e.time_end}`) : null,
       tags: [...originalTags],
       manualNumbers: [...originalManualNumbers],
       originalTags,
       originalManualNumbers,
     }
   }))
+  // 2026-12-23 培训时间规则：T（面授）场次才显示钟点；结束时间自动算用的时长取登记的
+  // 「课时」时段（complete_time），没有时段就不自动算、由管理员手动选
+  const isFaceToFace = (method || '').trim() === 'T'
+  const recordHours = useMemo(() => {
+    const m = (recordCompleteTime || '').match(COMPLETE_RANGE_RE)
+    if (!m) return null
+    const diffMinutes = dayjs(`2000-01-01 ${m[5]}`).diff(dayjs(`2000-01-01 ${m[4]}`), 'minute', true)
+    return diffMinutes > 0 ? diffMinutes : null
+  }, [recordCompleteTime])
   const [tagOptions, setTagOptions] = useState<{ tag_name: string; count: number }[]>([])
   /** 部门全量人员（能出席：非离职 / 待审批且员工状态在岗，试用期也算），全量人数与单独点人选项用 */
   const [deptRoster, setDeptRoster] = useState<TrainingRosterRow[]>([])
@@ -117,6 +142,19 @@ export default function SopEntrySessionsModal({
 
   const patchRow = (key: number, patch: Partial<SessionRow>) => {
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)))
+  }
+
+  /** 2026-12-23 培训时间规则：选了开始时间，结束按登记的课时时长自动算出（可手动微调）；
+   * 登记没填时段或清空了开始时间：结束留空由管理员手动选 */
+  const handleRowTimeStart = (key: number, val: Dayjs | null) => {
+    setRows((prev) => prev.map((r) => {
+      if (r.key !== key) return r
+      return {
+        ...r,
+        timeStart: val,
+        timeEnd: val && recordHours != null ? val.add(recordHours, 'minute') : (val ? r.timeEnd : null),
+      }
+    }))
   }
 
   /** 两个工号/标签数组是否同一集合（顺序无关） */
@@ -194,6 +232,11 @@ export default function SopEntrySessionsModal({
           entry_id: r.entryId,
           session_name: r.sessionName,
           training_date: r.date ? r.date.format('YYYY-MM-DD') : null,
+          // 2026-12-23 培训时间规则：T（面授）场次的钟点（空串=清除）；R（自学）不传
+          ...(isFaceToFace ? {
+            time_start: r.timeStart ? r.timeStart.format('HH:mm') : '',
+            time_end: r.timeEnd ? r.timeEnd.format('HH:mm') : '',
+          } : {}),
           classification: r.tags.length ? r.tags : null,
           manual_employee_numbers: r.manualNumbers.length ? r.manualNumbers : null,
         })),
@@ -243,6 +286,34 @@ export default function SopEntrySessionsModal({
                   style={{ width: 150 }}
                 />
               </div>
+              {isFaceToFace && (
+                <>
+                  <div>
+                    <div className="text-xs text-gray-400 mb-0.5">面授开始</div>
+                    <TimePicker
+                      value={row.timeStart}
+                      onChange={(t) => handleRowTimeStart(row.key, t)}
+                      format="HH:mm"
+                      minuteStep={5}
+                      placeholder="开始时间"
+                      style={{ width: 104 }}
+                      allowClear
+                    />
+                  </div>
+                  <div>
+                    <div className="text-xs text-gray-400 mb-0.5">面授结束</div>
+                    <TimePicker
+                      value={row.timeEnd}
+                      onChange={(t) => patchRow(row.key, { timeEnd: t })}
+                      format="HH:mm"
+                      minuteStep={5}
+                      placeholder="结束时间"
+                      style={{ width: 104 }}
+                      allowClear
+                    />
+                  </div>
+                </>
+              )}
               <div>
                 <div className="text-xs text-gray-400 mb-0.5">人员（不选 = 全量人员）</div>
                 <Select
@@ -306,6 +377,8 @@ export default function SopEntrySessionsModal({
             entryId: null,
             sessionName: null,
             date: null,
+            timeStart: null,
+            timeEnd: null,
             tags: [],
             manualNumbers: [],
             originalTags: [],
@@ -318,6 +391,7 @@ export default function SopEntrySessionsModal({
         </Button>
         <p className="text-xs text-gray-400">
           日期不同就是不同场次，场次名自动按「第一批/第二批」生成；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员），之后名单变化不影响已保存的场次。其他账号创建的标签不能修改（请用建标签的账号操作，或新增场次），标签没动过的场次保存时保留原名单。转训日期会落在生成的材料上，也是「写台账」的默认日期。
+          {isFaceToFace && '；面授钟点选了开始时间后按登记的课时时长自动算出结束时间，可手动微调'}
         </p>
       </div>
     </Modal>

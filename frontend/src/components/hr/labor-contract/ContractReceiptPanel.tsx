@@ -2,8 +2,9 @@
 
 // 合同签收确认区：员工线下签完纸质合同后，HR 在这里发起在线签字，请员工确认已收到合同。
 // 签署页上给员工看的是当前归档的扫描件，所以必须先归档才能发；签署链接只经飞书卡片发给员工本人。
-// 状态（未发送 / 待签署 / 已签收 / 已过期）、能不能发和历次记录都由后端按签字记录现算下发，
+// 状态（未发送 / 待签署 / 已签收 / 已过期 / 已撤销）、能不能发和历次记录都由后端按签字记录现算下发，
 // 打开详情时顺手向签字服务刷新——这里只负责展示，把关在后端端点。
+// 撤销不在这里办：发起人在顶栏「我发起的签字」里撤，这里只显示结果（已撤销后可以重新发送）。
 
 import { useEffect, useState } from 'react'
 import { App, Button, Image, Spin, Table, Tooltip } from 'antd'
@@ -25,12 +26,14 @@ const STATUS_TONE: Record<ContractReceiptStatus, Tone> = {
   pending: 'progress',
   signed: 'done',
   expired: 'history',
+  revoked: 'warning',
 }
 
 const RECORD_TONE: Record<ContractReceiptRecord['status'], Tone> = {
   pending: 'progress',
   signed: 'done',
   expired: 'history',
+  revoked: 'warning',
 }
 
 /** 签署时的设备校验结论：陌生设备值得人工核实，用风险色 */
@@ -101,7 +104,7 @@ export default function ContractReceiptPanel({ contractId, employeeName, canMana
   }
 
   const current = receipt?.current ?? null
-  const canResend = receipt?.status === 'none' || receipt?.status === 'expired'
+  const canResend = receipt?.status === 'none' || receipt?.status === 'expired' || receipt?.status === 'revoked'
   const device = current?.device_check ? DEVICE_CHECK[current.device_check] : undefined
 
   return (
@@ -122,7 +125,7 @@ export default function ContractReceiptPanel({ contractId, employeeName, canMana
                   disabled={!receipt.can_send}
                   onClick={handleSend}
                 >
-                  {receipt.status === 'expired' ? '重新发送' : '发送签收确认'}
+                  {receipt.status === 'none' ? '发送签收确认' : '重新发送'}
                 </Button>
               </span>
             </Tooltip>
@@ -142,9 +145,10 @@ export default function ContractReceiptPanel({ contractId, employeeName, canMana
         </p>
       )}
 
-      {receipt?.status === 'expired' && current && (
+      {(receipt?.status === 'expired' || receipt?.status === 'revoked') && current && (
         <p className={styles.archiveHint}>
-          上次发送于 {fmtTime(current.created_at)}，链接已过期，员工没有签署。
+          上次发送于 {fmtTime(current.created_at)}，
+          {receipt.status === 'revoked' ? '签署链接已撤销' : '链接已过期'}，员工没有签署。
           {receipt.can_send ? '可以重新发送。' : receipt.blocked_reason}
         </p>
       )}

@@ -136,6 +136,15 @@ async def upload_template(
     return await get_template(db, standard_id)
 
 
+async def download_template(
+    db: AsyncSession, standard_id: uuid.UUID
+) -> tuple[bytes, str]:
+    """模板原件的字节和上传时的文件名；没上传过、文件已不在存储里，报错口径同读取处。"""
+    standard = await get_standard_or_404(db, standard_id)
+    data = await load_template_data(standard)
+    return data, standard.template_filename or "coa-template.docx"
+
+
 async def get_template(db: AsyncSession, standard_id: uuid.UUID) -> dict[str, Any]:
     """模板状态 + 网格 + 字段清单 + 已确认的标注（没有就是 None）。
 

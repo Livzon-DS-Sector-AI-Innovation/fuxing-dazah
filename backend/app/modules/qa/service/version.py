@@ -151,10 +151,19 @@ async def _get_version_with_document_lock(
             Document.is_deleted.is_(False),
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if document_result.scalar_one_or_none() is None:
         return None
-    version = await get_version(db, version_id)
+    version_result = await db.execute(
+        select(DocumentVersion)
+        .where(
+            DocumentVersion.id == version_id,
+            DocumentVersion.is_deleted.is_(False),
+        )
+        .execution_options(populate_existing=True)
+    )
+    version = version_result.scalar_one_or_none()
     if version is None or version.document_id != candidate.document_id:
         return None
     return version
@@ -465,6 +474,8 @@ async def version_to_dict(db: AsyncSession, version: DocumentVersion) -> dict[st
         "version_no": version.version_sequence,
         "approved_declared": version.approved_declared,
         "is_active": version.status != VersionStatus.INACTIVE.value,
+        # 结构化数据整份单独取（GET /document-versions/{id}/structured），列表只带类型
+        "structured_kind": (version.structured_data or {}).get("kind"),
         "locked_at": version.locked_at,
         "first_locked_at": version.first_locked_at,
         "created_at": version.created_at,

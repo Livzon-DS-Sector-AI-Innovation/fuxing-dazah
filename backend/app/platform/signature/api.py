@@ -1,7 +1,8 @@
 """在线签字 HTTP 路由：当前登录用户发起的签字（跨业务）。
 
 各业务的发起 / 查询仍由业务模块自己包薄端点（权限沿用业务权限码）；这里只有与业务无关的
-「我发起的签字」只读接口——任何登录用户可以看自己发起的记录和签名图，看不到别人发起的。
+「我发起的签字」接口——任何登录用户可以看自己发起的记录和签名图、撤销自己发起的待签署记录，
+看不到也动不了别人发起的。
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.response import paginated_response
+from app.core.response import paginated_response, success_response
 from app.platform.identity.models import User
 from app.platform.permission.deps import require_user
 from app.platform.signature import service
@@ -65,3 +66,14 @@ async def my_signature_png(
 ) -> Response:
     data = await service.get_initiated_signature_png(db, user_id=user.id, token=token)
     return Response(content=data, media_type="image/png")
+
+
+@router.delete("/mine/{token}", summary="撤销我发起的一条待签署签字")
+async def revoke_my_signature(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_user),
+) -> JSONResponse:
+    """撤销后签署链接立即失效、不能恢复；还要签得重新发起。别人发起的按不存在处理。"""
+    await service.revoke_initiated(db, user_id=user.id, token=token)
+    return success_response(message="已撤销，签署链接已失效")

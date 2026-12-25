@@ -36,6 +36,7 @@ from app.modules.hr.employee_sync.service import (
     config_payload,
     roster_follow_payload,
 )
+from app.modules.hr.offboarding import receipt
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,8 @@ async def sync_now(
     except SyncInProgressError as exc:
         raise HTTPException(409, str(exc)) from exc
     await session.commit()
+    # 离职证明的签署情况一并刷新（签字服务没有回调）；出错不影响同步结果，所以放在提交之后
+    await receipt.refresh_open_records_best_effort(session)
     return success_response(data=stats, message="同步完成")
 
 

@@ -1,0 +1,138 @@
+/* 按检验方法录入结果：批号是身份，SOP 号是线索，「将写入哪些模板」是去向，最后才是录入单。 */
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.identity {
+  margin: 0;
+  color: var(--color-slate);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.identity b {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.product {
+  margin-left: 8px;
+}
+
+.searchRow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.label {
+  color: var(--color-charcoal);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.field {
+  width: 100%;
+  max-width: 380px;
+}
+
+.hint {
+  margin: 0;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 去向：检验员全程不选模板，保存前要看见数据会落到哪里。
+   淡紫底是主色的轻量版，与检索带的主色竖条同一家族 */
+.destination {
+  margin: 0;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--color-tint-lavender);
+  color: var(--color-primary-deep);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.destination b {
+  font-weight: 650;
+}
+
+/* 与手工登记弹窗同一个限高机制：行容器限高，录入单在交叉轴上被拉伸，内部自己滚 */
+.sheetArea {
+  display: flex;
+  max-height: min(520px, calc(100dvh - 340px));
+}
+
+/* 录入单容器。没直接用页面录入单的类：那份样式带一条「容器 ≤ 863px 时不再伸缩」的
+   规则（给手工登记弹窗的上下堆叠布局配套的），这个弹窗正好落在那个宽度区间，
+   借用会失去宽度约束、按内容撑出弹窗 */
+.sheet {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-hairline);
+  border-radius: 10px;
+  background: var(--color-canvas);
+}
+
+/* 滚动区补 1px 余量：弹窗垂直居中后落在半像素位置，取整会让「刚好装下」的内容多出 1px，
+   常显滚动条的环境里一两行数据旁就一直挂着一根滚动条。负外边距把补的高度收回去 */
+.scroll {
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+}
+
+.stateRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-slate);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.stateErrorIcon {
+  flex: none;
+  color: var(--color-error);
+}
+
+/* 没有挂这个检验方法的项目：空态要指出下一步该谁做什么 */
+.empty {
+  display: flex;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px dashed var(--color-hairline-strong);
+  border-radius: 10px;
+}
+
+.emptyIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--color-stone);
+  font-size: 16px;
+}
+
+.emptyTitle {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.emptyHint {
+  margin: 2px 0 0;
+  color: var(--color-slate);
+  font-size: 12px;
+  line-height: 1.6;
+}

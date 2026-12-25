@@ -211,6 +211,44 @@ async def test_get_token_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
         await client.get_signature_request("tok-x")
 
 
+async def test_revoke_sends_delete_and_accepts_no_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """撤销：向正确路径发带 Bearer 的 DELETE；签字服务返回 204 空响应时正常返回。"""
+    _configure(monkeypatch)
+    seen = _mock_transport(monkeypatch, lambda r: httpx.Response(204))
+
+    assert await client.revoke_signature_request("tok-revoke") is None
+    assert len(seen) == 1
+    assert seen[0].method == "DELETE"
+    assert seen[0].url.path == "/api/v1/signature-requests/tok-revoke"
+    assert seen[0].headers["Authorization"] == "Bearer test-key"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_status"),
+    [(404, None), (409, "signed"), (410, "expired")],
+)
+async def test_revoke_rejection_exposes_remote_state(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+    expected_status: str | None,
+) -> None:
+    """撤销被拒：404 表示记录已不存在，409 是已签署，410 是已过期；别都当成普通服务故障。"""
+    _configure(monkeypatch)
+    _mock_transport(
+        monkeypatch,
+        lambda r: httpx.Response(
+            status_code, json={"statusCode": status_code, "message": "不能撤销"}
+        ),
+    )
+
+    with pytest.raises(client.SignatureRequestClosedError) as exc:
+        await client.revoke_signature_request("tok-closed")
+
+    assert exc.value.status == expected_status
+
+
 async def test_create_invalid_json_response_raises_service_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

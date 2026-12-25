@@ -11,6 +11,7 @@ raw_extract 是 docx 导入原始留底，不做清洗。
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import date
 from typing import Any, Literal
 from unicodedata import normalize as _nfkc
@@ -228,6 +229,10 @@ class CoaStandardUpdate(BaseModel):
     version: str | None = Field(default=None, max_length=50)
     is_active: bool | None = None
     remark: str | None = Field(default=None, max_length=500)
+    spec_document_id: uuid.UUID | None = Field(
+        default=None,
+        description="依据的质量标准台账；显式 null = 清除（改回按编号段自动匹配）",
+    )
 
     @field_validator("code", "name")
     @classmethod
@@ -244,6 +249,24 @@ class CoaStandardItemsReplace(BaseModel):
     """标准项目全量替换：不在载荷中的既有项目按引用守卫删除/停用。"""
 
     items: list[CoaItemIn] = Field(min_length=0, max_length=500)
+
+
+class CoaSpecMethodItemIn(BaseModel):
+    """一个项目的检验方法 SOP 号：空数组 = 对过、质量标准里没有。"""
+
+    item_id: uuid.UUID
+    method_codes: list[str] = Field(default_factory=list, max_length=10)
+
+
+class CoaSpecMethodsSave(BaseModel):
+    """保存各项目的检验方法 SOP 号：只动载荷里给出的项目。
+
+    spec_version_id 记下这次是按质量标准的哪个版本填的，以后现行版本换了页面据此
+    提示重新对齐；没有质量标准、纯手工填写时为空。
+    """
+
+    spec_version_id: uuid.UUID | None = None
+    items: list[CoaSpecMethodItemIn] = Field(min_length=1, max_length=500)
 
 
 # 日期格式只放行「年月日」类指令：strftime 对未知指令在多数平台上不报错
@@ -474,6 +497,55 @@ class CoaReportUpdate(BaseModel):
     @classmethod
     def _clean_batch_data(cls, value: dict[str, str] | None) -> dict[str, str] | None:
         return _clean_batch_data_dict(value)
+
+
+class CoaSerialSetIn(BaseModel):
+    """人工设置今天的「当前流水号」：全产品共用，下一份出具拿它的下一个号。
+
+    只能是今天的号、且不低于今天已用到的号（格式与高低由服务层校验）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    serial_no: str = Field(min_length=1, max_length=32)
+
+    @field_validator("serial_no")
+    @classmethod
+    def _clean_req(cls, value: str | None) -> str | None:
+        return _clean_required(value)
+
+
+class CoaMethodValueIn(BaseModel):
+    """按检验方法录入的一格结果。项目用合并行的 code 指认——检验员不知道模板，给不出 item_id。"""
+
+    code: str
+    value_num: float | None = None
+    value_text: str | None = Field(default=None, max_length=300)
+
+    @field_validator("code")
+    @classmethod
+    def _clean_req(cls, value: str | None) -> str | None:
+        return _clean_required(value)
+
+    @field_validator("value_text")
+    @classmethod
+    def _clean_opt(cls, value: str | None) -> str | None:
+        return _clean_optional(value)
+
+
+class CoaMethodValuesIn(BaseModel):
+    """检验员按「批号 + 检验方法 SOP 号」提交一批结果，写进该批次所有含这些项目的登记记录。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_no: str = Field(min_length=1, max_length=64)
+    method: str = Field(min_length=1, max_length=32)
+    values: list[CoaMethodValueIn] = Field(min_length=1, max_length=500)
+
+    @field_validator("batch_no", "method")
+    @classmethod
+    def _clean_req(cls, value: str | None) -> str | None:
+        return _clean_required(value)
 
 
 class CoaCopyCellIn(BaseModel):

@@ -1,7 +1,8 @@
-"""「我发起的签字」只读接口测试。
+"""「我发起的签字」接口测试。
 
 覆盖：只列出当前登录用户发起的记录（别人发起的看不到）、业务名称取自业务模块的登记、
-打开列表时向签字服务刷新待签署记录并落签名证据、签名图只认自己发起的记录、未登录 401。
+打开列表时向签字服务刷新待签署记录并落签名证据、签名图只认自己发起的记录、未登录 401；
+撤销只认发起人本人、员工已签的撤不了、每小时刷新任务挂在应用的后台服务清单上。
 外部签字服务全部打桩，不真连；用户与业务键都用随机值，不与共享库里的数据相撞。
 """
 
@@ -12,19 +13,24 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.main import MODULE_EXTENSIONS
 from app.main import app as fastapi_app
 from app.platform.identity.deps import get_current_user
 from app.platform.identity.models import User
 from app.platform.integrations.signature import client
+from app.platform.module_lifecycle import ModuleHost
+from app.platform.scheduler import SchedulerRegistry
 from app.platform.signature import service
+from app.platform.signature.lifecycle import SIGNATURE_PLATFORM_EXTENSION
 from app.platform.signature.models import SignatureRequest
+from app.platform.signature.scheduled import REFRESH_PENDING_TASK, run_refresh_pending
 from tests.conftest import _test_session_factory
 
 BASE = "/api/v1/signature-requests"
@@ -100,7 +106,7 @@ async def _seed(
         token=token,
         sign_url=f"http://sig.test/s/{token}",
         status=status,
-        expires_at=NOW + timedelta(days=7),
+        expires_at=datetime.now(UTC) + timedelta(days=7),
         signature_png=signature_png,
         created_by=user.id,
         created_at=created_at or NOW,
@@ -198,3 +204,84 @@ async def test_mine_requires_login(api: _Harness) -> None:
         assert res.status_code == 401
         res = await ac.get(f"{BASE}/mine/{record.token}/signature.png")
         assert res.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_mine_revoke_invalidates_own_pending_signature(
+    api: _Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """发起人撤销自己发的待签署签字：签字服务上的链接作废，
+    列表里这条变成已撤销、没有签名图，之后也不再向签字服务刷新它。"""
+    me = await api.user("发起人甲")
+    record = await _seed(api, me)
+    revoke = AsyncMock()
+    remote_get = AsyncMock()
+    monkeypatch.setattr(client, "revoke_signature_request", revoke)
+    monkeypatch.setattr(client, "get_signature_request", remote_get)
+
+    async with api.client(me) as ac:
+        res = await ac.delete(f"{BASE}/mine/{record.token}")
+        assert res.status_code == 200, res.text
+        rows = (await ac.get(f"{BASE}/mine")).json()["data"]
+        row = next(r for r in rows if r["token"] == record.token)
+        assert (row["status"], row["has_signature"]) == ("revoked", False)
+        res = await ac.get(f"{BASE}/mine/{record.token}/signature.png")
+
+    assert res.status_code == 404
+    revoke.assert_awaited_once_with(record.token)
+    remote_get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_revoke_only_allowed_for_the_initiator(
+    api: _Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """别人发起的签字撤不了（按不存在处理），没登录也撤不了；两种情况都不会去动签字服务。"""
+    me = await api.user("发起人甲")
+    other = await api.user("发起人乙")
+    record = await _seed(api, me)
+    revoke = AsyncMock()
+    monkeypatch.setattr(client, "revoke_signature_request", revoke)
+
+    async with api.client(other) as ac:
+        res = await ac.delete(f"{BASE}/mine/{record.token}")
+    assert res.status_code == 404
+
+    async with api.client(None) as ac:
+        res = await ac.delete(f"{BASE}/mine/{record.token}")
+    assert res.status_code == 401
+
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_revoke_tells_hr_when_employee_already_signed(
+    api: _Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """员工已经签了还去撤：界面拿到一句能看懂的原因而不是技术报错，记录保持已签署。"""
+    me = await api.user("发起人甲")
+    record = await _seed(api, me, status="signed", signature_png=PNG_B64)
+    revoke = AsyncMock()
+    monkeypatch.setattr(client, "revoke_signature_request", revoke)
+
+    async with api.client(me) as ac:
+        res = await ac.delete(f"{BASE}/mine/{record.token}")
+        assert res.status_code == 400, res.text
+        assert res.json()["message"] == "员工已签署，不能撤销"
+        rows = (await ac.get(f"{BASE}/mine")).json()["data"]
+
+    assert next(r for r in rows if r["token"] == record.token)["status"] == "signed"
+    revoke.assert_not_awaited()
+
+
+def test_hourly_refresh_is_wired_as_background_task() -> None:
+    """每小时刷新任务挂在应用的后台服务清单上：漏登记的话任务定义再对也不会跑，
+    签署状态就只能靠有人打开列表才更新。"""
+    host = ModuleHost(scheduler=SchedulerRegistry())
+
+    SIGNATURE_PLATFORM_EXTENSION.register(host)
+
+    task = host.scheduler.tasks[REFRESH_PENDING_TASK.name]
+    assert task.schedule.expression == "0 * * * *"
+    assert task.coro is run_refresh_pending
+    assert any(ext is SIGNATURE_PLATFORM_EXTENSION for ext in MODULE_EXTENSIONS)

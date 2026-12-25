@@ -1,0 +1,195 @@
+/* 质量标准的结构化数据（AI 导入写入）：详情面板与导入抽屉共用。
+   核对提示行 = 底色 + 图标 + 文字三重标识，不只靠颜色。 */
+
+/* ── 读态：一行事实，缺的字段不占位 ── */
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-block-start: 8px;
+  color: var(--color-charcoal);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.fact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.factLabel {
+  flex: none;
+  color: var(--color-steel);
+  font-size: 12px;
+}
+
+.factValue {
+  min-inline-size: 0;
+  word-break: break-word;
+}
+
+.factMissing {
+  color: var(--color-stone);
+}
+
+.remark {
+  margin: 10px 0 0;
+  color: var(--color-slate);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+/* ── 编辑态：说明字段两列铺开，长句与备注通栏 ── */
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+  margin-block-start: 12px;
+}
+
+.spanAll {
+  grid-column: 1 / -1;
+}
+
+.fieldLabel {
+  display: block;
+  margin-block-end: 4px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.tableWrap {
+  margin-block-start: 10px;
+}
+
+.loading {
+  display: flex;
+  justify-content: center;
+  padding-block: 16px;
+}
+
+/* 读态的单元格：句子换行显示全文。详情抽屉只有 660px 左右，
+   单行省略会把标准原文、英文长句裁掉大半 */
+.readName {
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.readNameEn {
+  margin-block-start: 1px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .formGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── 核对提示 ── */
+
+.flaggedRow:global(.ant-table-row) > td {
+  background: var(--color-tint-peach) !important;
+}
+
+.flagNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin-block-start: 4px;
+  color: var(--color-warning);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.flagList {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+
+.hint {
+  margin: 0;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+/* 导入抽屉：台账信息（必填三项 + 生效日期、责任部门走同一张表） */
+.ledgerForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+.ledgerForm :global(.ant-form-item) {
+  margin-block-end: 12px;
+}
+
+/* ── 导入抽屉的批量布局：添加条 + 文件清单 + 核对区（清单样式取自 COA 批量导入） ── */
+
+/* 撑满抽屉 body：清单与核对区各自滚动，添加条和清单始终可见。
+   百分比高度万一不生效，就退化成抽屉整体滚动，功能不受影响 */
+.importRoot {
+  block-size: 100%;
+}
+
+.addRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 添加条在横排里占满余下宽度；去掉 COA 样式表留给弹窗的下边距（类名写全一级，压过它） */
+.addRow .addRowBar {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  margin-block-end: 0;
+}
+
+/* 一键保存不跟着添加条压缩：文案里的份数变了也不抖 */
+.bulkButton {
+  flex: none;
+}
+
+.importLayout {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 16px;
+  min-block-size: 360px;
+}
+
+/* 核对区自己滚；切到另一份文件时滚回顶部 */
+.stage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+/* 核对区的三段之间与单份时留同样的间距 */
+.review {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* 窄屏放不下并排：清单（定高、内部滚动）在上，核对区在下 */
+@media (max-width: 1100px) {
+  .importLayout {
+    flex-direction: column;
+  }
+}

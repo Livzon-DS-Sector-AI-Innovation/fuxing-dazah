@@ -419,6 +419,14 @@
   color: var(--color-steel);
 }
 
+/* 撤销入口：贴在「等待签署」说明下面，比常规按钮小一号，别压过签署信息 */
+.revoke:global(.ant-btn) {
+  height: 28px;
+  margin-top: 8px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
 /* ===== 状态与语义标签 ===== */
 
 .pill {

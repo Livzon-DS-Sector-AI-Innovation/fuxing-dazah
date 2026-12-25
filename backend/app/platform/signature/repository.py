@@ -12,7 +12,7 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.platform.signature.models import SignatureRequest
+from app.platform.signature.models import SignatureRequest, SignatureStatus
 
 
 async def create(db: AsyncSession, record: SignatureRequest) -> SignatureRequest:
@@ -65,6 +65,19 @@ async def list_initiated_by(
         .limit(limit)
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def list_pending(db: AsyncSession) -> list[SignatureRequest]:
+    """全部待签署的记录（跨业务、含已过有效期但还没确认到终态的），最早的在前。"""
+    stmt = (
+        select(SignatureRequest)
+        .where(
+            SignatureRequest.status == SignatureStatus.PENDING.value,
+            SignatureRequest.is_deleted == False,  # noqa: E712
+        )
+        .order_by(SignatureRequest.created_at)
+    )
+    return list((await db.execute(stmt)).scalars())
 
 
 async def count_initiated_by(db: AsyncSession, *, user_id: uuid.UUID) -> int:

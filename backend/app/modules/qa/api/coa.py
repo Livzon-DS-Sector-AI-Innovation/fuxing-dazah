@@ -25,11 +25,14 @@ from app.modules.qa import file_service
 from app.modules.qa.api._deps import coa_issue, coa_manage, coa_read, coa_verify
 from app.modules.qa.schemas.coa import (
     CoaCopyReportIn,
+    CoaMethodValuesIn,
     CoaProductCreate,
     CoaProductFieldsReplace,
     CoaProductUpdate,
     CoaReportCreate,
     CoaReportUpdate,
+    CoaSerialSetIn,
+    CoaSpecMethodsSave,
     CoaStandardCreate,
     CoaStandardFieldsReplace,
     CoaStandardItemsReplace,
@@ -166,6 +169,58 @@ async def delete_standard(
     return success_response(data=None)
 
 
+@router.get("/coa/spec-documents", summary="可选的质量标准台账（启用且已设当前版本）")
+async def list_spec_documents(
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.list_spec_documents(db))
+
+
+@router.get(
+    "/coa/standards/{standard_id}/spec-methods",
+    summary="客户标准各项目已保存的检验方法 SOP 号，以及依据的质量标准现状",
+)
+async def get_standard_spec_methods(
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.get_spec_methods(db, standard_id))
+
+
+@router.post(
+    "/coa/standards/{standard_id}/spec-methods/align",
+    summary="按质量标准给各项目找检验方法（先按名字对，其余交给 AI；提案不落库，人工确认后保存）",
+)
+async def align_standard_spec_methods(
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_manage),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.align_spec_methods(db, standard_id))
+
+
+@router.put(
+    "/coa/standards/{standard_id}/spec-methods",
+    summary="保存各项目的检验方法 SOP 号（对齐结果或手工填写）",
+)
+async def save_standard_spec_methods(
+    payload: CoaSpecMethodsSave,
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_manage),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    data = await service.save_spec_methods(
+        db,
+        standard_id,
+        items=[(item.item_id, item.method_codes) for item in payload.items],
+        spec_version_id=payload.spec_version_id,
+        user=user,
+    )
+    return success_response(data=data)
+
+
 @router.put(
     "/coa/standards/{standard_id}/fields",
     summary="标准批次信息字段覆盖全量替换（与产品默认解耦）",
@@ -260,6 +315,25 @@ async def get_template(
     return success_response(data=await service.get_template(db, standard_id))
 
 
+@router.get(
+    "/coa/standards/{standard_id}/template/file",
+    summary="下载 COA 模板原件（上传时的 docx）",
+)
+async def download_template_file(
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    data, filename = await service.download_template(db, standard_id)
+    return StreamingResponse(
+        iter([data]),
+        media_type=service.COA_DOCX_MIME,
+        headers={
+            "Content-Disposition": file_service.content_disposition("attachment", filename)
+        },
+    )
+
+
 @router.post(
     "/coa/standards/{standard_id}/template/annotate",
     summary="AI 标注模板数据位（提案，不落库；保存前须人工确认）",
@@ -324,13 +398,40 @@ async def search_reports(
         ...,
         min_length=1,
         max_length=64,
-        description="批号或流水号；批号返回该批次全部模板记录，流水号按品种各自编号、通常只回一条",
+        description="批号或流水号；批号返回该批次全部模板记录，流水号全产品共用、通常只回一条",
     ),
     limit: int = Query(
         default=50, ge=1, le=200, description="相似匹配最多返回条数"
     ),
 ) -> Any:
     return success_response(data=await service.search_reports(db, q, limit=limit))
+
+
+@router.get(
+    "/coa/reports/method-items",
+    summary="按批号 + 检验方法定位要填的项目（该批次所有登记记录里挂这个方法的格）",
+)
+async def method_items(
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+    q: str = Query(..., min_length=1, max_length=64, description="批号"),
+    method: str = Query(
+        ..., min_length=1, max_length=32, description="检验方法 SOP 号，如 5246 或 SOP.03.5246"
+    ),
+) -> Any:
+    return success_response(data=await service.method_items(db, q, method))
+
+
+@router.post(
+    "/coa/reports/method-values",
+    summary="按批号 + 检验方法提交一批结果，写进该批次所有含这些项目的登记记录",
+)
+async def submit_method_values(
+    payload: CoaMethodValuesIn,
+    user: User = Depends(coa_issue),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.submit_method_values(db, payload, user))
 
 
 @router.get(
@@ -425,9 +526,31 @@ async def import_report_preview(
     )
 
 
+@router.get(
+    "/coa/serial/current",
+    summary="当前流水号：全产品共用的当日流水号进度（今天已用到的号、下一份将拿到的号）",
+)
+async def get_serial_current(
+    user: User = Depends(coa_read), db: AsyncSession = Depends(get_db)
+) -> Any:
+    return success_response(data=await service.current_serial_status(db))
+
+
+@router.put(
+    "/coa/serial/current",
+    summary="手动设置当前流水号：今天的号、不低于今天已用到的号；下一份出具拿它的下一个号",
+)
+async def set_serial_current(
+    payload: CoaSerialSetIn,
+    user: User = Depends(coa_issue),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.set_current_serial(db, payload.serial_no, user))
+
+
 @router.post(
     "/coa/reports/{report_id}/serial",
-    summary="生成流水号：系统按「当天日期 + 该品种当日序号」编号并写回报告（出具前的独立一步）",
+    summary="生成流水号：系统按「当天日期 + 全产品当日序号」编号并写回报告（出具前的独立一步）",
 )
 async def generate_report_serial(
     report_id: uuid.UUID,

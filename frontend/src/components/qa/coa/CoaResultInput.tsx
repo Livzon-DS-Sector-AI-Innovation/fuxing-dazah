@@ -73,6 +73,7 @@ export function CoaResultInput({
   specText,
   settled = true,
   onBlur,
+  disabled = false,
 }: {
   /** 行键；同时是回车跳行时定位输入框的 data 键 */
   itemKey: string
@@ -89,6 +90,8 @@ export function CoaResultInput({
   /** 这格是否已输完（见 useSettledInput）：输入途中不显示越界标记 */
   settled?: boolean
   onBlur?: () => void
+  /** 保存请求进行中时锁住结果输入。 */
+  disabled?: boolean
 }) {
   const isNum = draft.mode === 'num'
   const hit =
@@ -109,6 +112,7 @@ export function CoaResultInput({
         <Segmented
           className={styles.typeSwitch}
           size="small"
+          disabled={disabled}
           aria-label={`${label} 的结果类型`}
           value={draft.mode}
           options={[
@@ -127,6 +131,7 @@ export function CoaResultInput({
         aria-describedby={hit ? markId : undefined}
         data-coa-result-input={itemKey}
         data-coa-limit-hit={hit ? '' : undefined}
+        disabled={disabled}
         inputMode={isNum ? 'decimal' : undefined}
         placeholder={isNum ? undefined : '符合规定 / <0.20'}
         value={draft.raw}

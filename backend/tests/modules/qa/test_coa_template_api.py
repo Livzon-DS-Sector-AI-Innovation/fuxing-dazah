@@ -14,6 +14,7 @@ import io
 import zipfile
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import unquote
 from uuid import UUID, uuid4
 
 import pytest
@@ -286,6 +287,12 @@ def _check(response: Response) -> dict[str, Any]:
     return data
 
 
+async def _serial_base(ac: AsyncClient) -> int:
+    """今天全产品已用到的最大序号；共享开发库可能已有占号，写死 01 的断言会挂。"""
+    current = _check(await ac.get("/api/v1/qa/coa/serial/current"))["current"]
+    return int(current[6:]) if current else 0
+
+
 # 「模型标对了」的绑定：每个字段落在它该在的位置
 _STUB_BINDINGS: list[dict[str, Any]] = [
     {"field": "batch:serial_no", "slots": [{"id": "P1", "sample": "26081215"}]},
@@ -341,6 +348,33 @@ class TestTemplateUpload:
             ]
             listed = (await ac.get("/api/v1/qa/coa/standards", params={"product_id": standard["product_id"]})).json()["data"]
             assert next(s for s in listed if s["id"] == standard["id"])["template_status"] == "unbound"
+
+    async def test_uploaded_template_downloads_unchanged(
+        self, memory_storage: dict[str, bytes]
+    ) -> None:
+        """下载模板原件：拿到的是上传的那份文件（字节一致、docx 类型、原文件名）；只读权限就能下；
+        没传过模板的标准下不了。"""
+        data = build_template()
+        async with _client(READ) as (ac, _):
+            # 只读权限过得了权限门，才会走到业务层的「标准不存在」（权限不够是 403）
+            resp = await ac.get(f"/api/v1/qa/coa/standards/{uuid4()}/template/file")
+            assert resp.status_code == 404
+        async with _client(MANAGE) as (ac, _):
+            standard = await _standard_matching_template(ac)
+            base = f"/api/v1/qa/coa/standards/{standard['id']}/template"
+            missing = await ac.get(f"{base}/file")
+            assert missing.status_code == 400 and "尚未上传" in missing.json()["message"]
+            uploaded = await ac.put(base, files={"file": ("3205客户标准.docx", data, DOCX_MIME)})
+            assert uploaded.status_code == 200, uploaded.text
+
+            resp = await ac.get(f"{base}/file")
+            assert resp.status_code == 200
+            assert resp.content == data
+            assert resp.headers["content-type"].startswith(DOCX_MIME)
+            # 中文文件名走 filename*，存下来还是上传时的名字
+            assert resp.headers["content-disposition"].startswith("attachment;")
+            encoded = resp.headers["content-disposition"].split("filename*=UTF-8''", 1)[1]
+            assert unquote(encoded) == "3205客户标准.docx"
 
 
 class TestAnnotate:
@@ -545,7 +579,8 @@ class TestRender:
             standard = await _bound_standard(ac)
             report = await _report(ac, standard, serial_no=None)
             base = f"/api/v1/qa/coa/reports/{report['id']}"
-            expected = f"{app_time.today():%y%m%d}01"  # 这个品种今天还没用过号
+            serial_base = await _serial_base(ac)
+            expected = f"{app_time.today():%y%m%d}{serial_base + 1:02d}"
 
             check = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
             assert check["ok"] is False

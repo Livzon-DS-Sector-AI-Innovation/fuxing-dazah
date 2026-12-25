@@ -178,6 +178,16 @@ class CoaStandard(BaseModel):
         nullable=True,
         comment="人工确认后的模板标注（字段→数据位、格式规则、固定文字格）；未确认为空",
     )
+    spec_document_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+        comment="依据的质量标准文件（逻辑引用 qa.documents.id）；空=按编号段自动匹配",
+    )
+    method_spec_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+        comment="检验方法对齐时依据的质量标准版本（逻辑引用 qa.document_versions.id）",
+    )
     remark: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="备注"
     )
@@ -265,6 +275,11 @@ class CoaStandardItem(BaseModel):
     )
     remark: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="备注"
+    )
+    method_codes: Mapped[list[str] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="检验方法 SOP 号（取自质量标准，AI 对齐后人工确认，可手改）；空=还没对齐，[]=质量标准里没有",
     )
 
 
@@ -575,4 +590,23 @@ class CoaCopyLink(BaseModel):
     )
     target_key: Mapped[str] = mapped_column(
         String(64), nullable=False, comment="目标格：批次字段键 或 目标项目 id"
+    )
+
+
+class CoaSerialSettings(BaseModel):
+    """流水号的人工设置：单行，只留最新一次。
+
+    流水号全产品共用、按天重计（yymmdd + 两位序号），没有计数表——每次发号
+    按「今天已用到的最大序号 + 1」现算。人工设置只是把这一天的起点抬高，
+    所以只对 base_day 那天生效，隔天自然失效。
+    """
+
+    __tablename__ = "coa_serial_settings"
+    __table_args__ = {"schema": "qa"}
+
+    base_day: Mapped[str] = mapped_column(
+        String(6), nullable=False, comment="这次设置针对哪一天（yymmdd）"
+    )
+    base_serial: Mapped[str] = mapped_column(
+        String(32), nullable=False, comment="人工设定的「当前已用到的流水号」，下一份出具 +1"
     )

@@ -1,0 +1,114 @@
+/* 「检测项目」表头上方检验方法那一行：依据的质量标准 + 编辑/填入操作；以及表里检验方法这一列。 */
+
+.lead {
+  display: grid;
+  gap: 8px;
+  margin-block-end: 12px;
+}
+
+.notice:global(.ant-alert) {
+  border-radius: 10px;
+}
+
+.notice :global(.ant-alert-message) {
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+/* 方法依据是这张表的「设置」，收在一条浅底里和表格数据分开：
+   左边的选择/状态读，右边的动作改，不与「编辑项目」那一排抢位置。 */
+.methodsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--color-hairline-soft);
+  border-radius: 10px;
+  background: var(--color-surface-soft);
+}
+
+.methodsBarEditing {
+  border-color: var(--color-tint-peach-deep, #f4cba6);
+  background: #fffbf4;
+}
+
+.label {
+  color: var(--color-slate);
+  font-size: 12px;
+  line-height: 24px;
+  white-space: nowrap;
+}
+
+/* 有富余就伸到 360，窄屏按剩余空间收窄：这一行的操作才不用折到第二行 */
+.picker {
+  flex: 1 1 200px;
+  min-inline-size: 200px;
+  max-inline-size: 360px;
+}
+
+.spec {
+  color: var(--color-ink);
+  font-size: 12.5px;
+  line-height: 24px;
+}
+
+.autoMatched {
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 24px;
+}
+
+.dirty {
+  color: var(--color-warning);
+  font-size: 12px;
+  line-height: 24px;
+}
+
+.actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+/* 读态的编号：一项多个时各占一格，像标准原文里括起来的条款号 */
+.codes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+}
+
+.method {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--color-primary-bg);
+  color: var(--color-primary-deep);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 19px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 对过、质量标准里没有对应项目：中性色说明，不报警 */
+.none {
+  color: var(--color-steel);
+  font-size: 12px;
+}
+
+/* 编辑时这个编号是按什么对出来的（按项目名 / AI 对上哪几行） */
+.note {
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 17px;
+  word-break: break-word;
+}

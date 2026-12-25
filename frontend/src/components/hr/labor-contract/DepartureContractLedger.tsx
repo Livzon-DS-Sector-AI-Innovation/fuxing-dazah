@@ -21,8 +21,6 @@ import {
 import { downloadBase64File } from '@/lib/hr/download'
 import { useDebouncedCallback } from '@/hooks/hr'
 import { usePermission } from '@/hooks/usePermission'
-import PageHeader from '@/components/hr/PageHeader'
-import { PageGuideButton } from '@/components/hr/shared/PageGuideButton'
 import type {
   DepartureContractFilterOptions,
   DepartureContractProcedureInput,
@@ -76,7 +74,8 @@ function DepartureContractCell({ r }: { r: DepartureContractView }) {
   const lines = periodLines(r)
   return (
     <div className={styles.cellStack}>
-      <div className={styles.cellLine}>
+      {/* 「离职台账登记 1 份」+「最后一份 无固定期限」比一格宽：放不下时折行，不压到下一列 */}
+      <div className={`${styles.cellLine} flex-wrap`}>
         <span className={styles.cellMain}>{countText(r)}</span>
         {r.term_label_last && <span className={styles.cellCode}>最后一份 {r.term_label_last}</span>}
       </div>
@@ -146,13 +145,7 @@ function ExpandedFacts({ r }: { r: DepartureContractView }) {
         <Fact label="审批依据" value={r.approval_refs.length ? r.approval_refs.join('；') : '—'} />
         <Fact
           label="离职流程单号"
-          value={
-            <span className={styles.cellLine}>
-              <span>{r.separation_process_no || '—'}</span>
-              {r.process_no_source === 'case' && <ToneTag tone="neutral">来自办结单</ToneTag>}
-              {r.process_no_source === 'manual' && <ToneTag tone="progress">手工补录</ToneTag>}
-            </span>
-          }
+          value={r.separation_process_no || '—'}
         />
       </dl>
     </div>
@@ -172,11 +165,10 @@ function ProcedureModal({ target, terminationTypes, originalStatuses, onClose, o
   const [form] = Form.useForm<ProcedureValues>()
   const [saving, setSaving] = useState(false)
 
-  /** 已有办结单编号时不回填（那是办结单的，不是补录值） */
   const initialValues: ProcedureValues = {
     termination_type: target.termination_type_overridden ? target.termination_type : undefined,
     approval_ref: target.approval_ref || undefined,
-    separation_process_no: target.process_no_source === 'manual' ? (target.separation_process_no ?? undefined) : undefined,
+    separation_process_no: target.separation_process_no ?? undefined,
     contract_original_status: target.contract_original_status,
   }
 
@@ -228,19 +220,11 @@ function ProcedureModal({ target, terminationTypes, originalStatuses, onClose, o
             options={terminationTypes.filter((o) => o.value !== 'none').map((o) => ({ value: o.value, label: o.label }))}
           />
         </Form.Item>
-        <Form.Item name="approval_ref" label="审批依据" extra="审批实例 / 流程单号；有飞书审批实例时系统会自动带出">
+        <Form.Item name="approval_ref" label="审批依据" extra="离职审批单号之类的依据，随合同留存">
           <Input maxLength={128} allowClear placeholder="如：离职审批单号" />
         </Form.Item>
-        <Form.Item
-          name="separation_process_no"
-          label="离职流程单号"
-          extra={
-            target.process_no_source === 'case'
-              ? `已有离职办结单 ${target.separation_process_no}，以办结单编号为准；这里只在没有办结单时补录`
-              : '有离职办结单时以办结单编号为准'
-          }
-        >
-          <Input maxLength={64} allowClear placeholder="历史流程单号可在此补录" />
+        <Form.Item name="separation_process_no" label="离职流程单号">
+          <Input maxLength={64} allowClear placeholder="离职流程单号可在此登记" />
         </Form.Item>
         <Form.Item
           name="contract_original_status"
@@ -418,9 +402,10 @@ export default function DepartureContractLedger() {
         </Tooltip>
       ),
     },
-    { title: '材料与手续', key: 'materials', width: 240, render: (_, r) => <MaterialsCell r={r} /> },
+    { title: '材料与手续', key: 'materials', width: 228, render: (_, r) => <MaterialsCell r={r} /> },
     {
-      title: '操作', key: 'actions', width: 172, fixed: 'right',
+      // 三个行内按钮（上传扫描件 / 维护 / 详情）实际需要约 168px，172 会把「详情」裁掉
+      title: '操作', key: 'actions', width: 184, fixed: 'right',
       render: (_, r) => {
         const contractId = latestContractId(r)
         const archived = r.archive_status === 'archived'
@@ -448,19 +433,7 @@ export default function DepartureContractLedger() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader
-        title="离职合同台账"
-        description="离职人员的合同档案与原件单独管理，与在职分开；离职合同不再提示到期"
-        actions={
-          <>
-            <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void handleExport()}>
-              导出合同情况说明
-            </Button>
-            <PageGuideButton />
-          </>
-        }
-      />
-
+      {/* 页头由 page.tsx 的 PageHeading 统一渲染；这个页签的动作收在工具栏右端 */}
       <div className={styles.toolbar}>
         <Select
           allowClear
@@ -503,6 +476,11 @@ export default function DepartureContractLedger() {
         <Tooltip title="刷新">
           <Button aria-label="刷新" icon={<ReloadOutlined />} onClick={() => setRefreshSeq((n) => n + 1)} />
         </Tooltip>
+        <div className={styles.toolbarActions}>
+          <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void handleExport()}>
+            导出合同情况说明
+          </Button>
+        </div>
       </div>
 
       <div className={styles.table}>

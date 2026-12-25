@@ -55,10 +55,11 @@ def test_register_declares_every_hr_task_exactly_once(
     monkeypatch: pytest.MonkeyPatch,
     stubbed_callbacks: list[str],  # noqa: ARG001 — 夹具只为打桩
 ) -> None:
-    """转正提醒、劳动合同到期提醒只经聚合函数登记一次；员工同步、职称同步、离职管理的任务一个不漏。
+    """转正提醒、劳动合同到期提醒只经聚合函数登记一次；员工同步、职称同步的任务一个不漏。
 
     转正申请与审批都在飞书里办：平台不再登记审批事件回调，也没有审批同步任务
-    （下面清单里不该出现 hr.probation.approval_sync）。
+    （下面清单里不该出现 hr.probation.approval_sync）；离职管理只有补开证明，
+    没有自己的定时任务（签署情况随员工档案同步刷新，下面清单里不该出现 hr.departure.*）。
     """
     monkeypatch.setattr(
         lifecycle, "get_settings", lambda: _settings(title_review_sync=True)
@@ -70,9 +71,6 @@ def test_register_declares_every_hr_task_exactly_once(
     assert sorted(host.scheduler.tasks) == [
         "hr.contract.reminder",
         "hr.employee_sync.reconcile",
-        "hr.offboarding.approval_sync",
-        "hr.offboarding.clearance_due_reminder",
-        "hr.offboarding.lead_reminder",
         "hr.probation.reminder",
         "hr.title_review.reconcile",
     ]

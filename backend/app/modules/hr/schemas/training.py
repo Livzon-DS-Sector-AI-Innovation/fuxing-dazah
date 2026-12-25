@@ -17,7 +17,12 @@ class TrainingSignInSheetInput(BaseModel):
     self_study_time_end: str | None = Field(default=None, max_length=32, description="自学结束时间")
     face_date: date | None = Field(default=None, description="面授日期")
     self_study_date: date | None = Field(default=None, description="自学日期")
-    time_slots: list[dict[str, Any]] | None = Field(default=None, description="多时段列表，每项含 date/start/end")
+    self_study_date_end: date | None = Field(
+        default=None, description="自学日期区间结束（2026-12-23 双模式自学时间可为区间；与 self_study_date 拼成「最早～最晚」）"
+    )
+    time_slots: list[dict[str, Any]] | None = Field(
+        default=None, description="多时段列表，每项含 date/start/end；自学区间传 date_end（最早～最晚）"
+    )
     department: str = Field(..., max_length=64, description="受训部门")
     training_subject: str | None = Field(default=None, max_length=128, description="培训主题")
     topic: str = Field(..., max_length=256, description="培训题目或内容概要")
@@ -49,7 +54,12 @@ class TrainingNotificationInput(BaseModel):
     self_study_time_end: str | None = Field(default=None, max_length=32, description="自学结束时间")
     face_date: date | None = Field(default=None, description="面授日期")
     self_study_date: date | None = Field(default=None, description="自学日期")
-    time_slots: list[dict[str, Any]] | None = Field(default=None, description="多时段列表，每项含 date/start/end")
+    self_study_date_end: date | None = Field(
+        default=None, description="自学日期区间结束（2026-12-23 双模式自学时间可为区间；与 self_study_date 拼成「最早～最晚」）"
+    )
+    time_slots: list[dict[str, Any]] | None = Field(
+        default=None, description="多时段列表，每项含 date/start/end；自学区间传 date_end（最早～最晚）"
+    )
     location: str | None = Field(default=None, max_length=128, description="培训地点")
     trainer: str | None = Field(default=None, max_length=64, description="培训师")
     training_method: str | None = Field(default=None, max_length=32, description="培训方式")
@@ -70,6 +80,10 @@ class TrainingNotificationInput(BaseModel):
 class TrainingEvaluationInput(BaseModel):
     subject: str = Field(..., max_length=256, description="培训主题")
     training_date: date | None = Field(default=None, description="培训日期")
+    date_text: str | None = Field(
+        default=None, max_length=256,
+        description="培训时间全文（2026-12-23：自学区间/面授钟点/双模式两段），设置时「实施日期」原样写入；缺省写培训日期",
+    )
     training_time_start: str | None = Field(default=None, max_length=32)
     training_time_end: str | None = Field(default=None, max_length=32)
     duration_hours: float | None = Field(default=None, description="学时")

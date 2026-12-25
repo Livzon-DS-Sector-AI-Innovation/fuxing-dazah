@@ -5,13 +5,6 @@ export { rosterFiltersToParams } from './rosterFilters'
 export { downloadBase64File, base64ToObjectUrl, downloadBlob } from './download'
 export { copyText } from './clipboard'
 export {
-  NEXT_STEP_HINT,
-  STEPPER_STAGES,
-  clearanceTimingText,
-  signWayLabel,
-  stepperIndex,
-} from './offboardingFlow'
-export {
   contractExpiryNote,
   daysUntilEnd,
   EXPIRING_SOON_DAYS,
@@ -58,9 +51,6 @@ export {
   SOP_CHANGE_TYPE_META,
   SOP_RECORD_STATUS_META,
   SOP_ENTRY_STATUS_META,
-  OFFBOARDING_STATUS_TAG_COLORS,
-  OFFBOARDING_STATUS_LABELS,
-  OFFBOARDING_CASE_TYPE_OPTIONS,
 } from './status-color'
 export { formatDateTime } from './format'
 export {

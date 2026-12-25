@@ -6,7 +6,7 @@ import {
   OnboardingFilterOptions,
   DepartureFilterOptions,
 } from '@/types/hr'
-import { fetchHrApi, fetchHrDownload, fetchHrText } from './_helpers'
+import { fetchHrApi, fetchHrDownload } from './_helpers'
 import { buildQueryString } from './_utils'
 
 // ─── 入职记录 ───
@@ -77,23 +77,6 @@ export async function deleteDepartureRecordAction(id: string): Promise<{ ok: tru
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : '删除离职记录失败' }
   }
-}
-
-/** 预览离职证明（返回 HTML 文本） */
-export async function previewDepartureCertificate(id: string): Promise<string> {
-  return fetchHrText(`/hr/departure-records/${id}/preview-certificate`, {
-    method: 'POST',
-    errorMessage: '预览失败',
-  })
-}
-
-/** 发送离职证明邮件 */
-export async function sendDepartureCertificate(id: string, formData: FormData) {
-  return fetchHrApi(`/hr/departure-records/${id}/send-certificate`, {
-    method: 'POST',
-    body: formData,
-    errorMessage: '发送失败',
-  })
 }
 
 // ─── 入职台账导出（下载类，返回 base64 由客户端落地） ───

@@ -4,9 +4,10 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, ConfigProvider, Drawer, Skeleton, Spin, Tag, Tooltip, Upload } from 'antd'
 import type { ThemeConfig } from 'antd'
-import { FileWordOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
+import { DownloadOutlined, FileWordOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import {
   annotateCoaTemplate,
+  downloadCoaTemplateFile,
   fetchCoaTemplate,
   saveCoaTemplateBinding,
   uploadCoaTemplate,
@@ -19,6 +20,7 @@ import type {
 import { confirmAsync, DANGER_OK_PROPS } from './CoaShared'
 import { CoaTemplateGridPreview, type BoundSlot } from './CoaTemplateGridPreview'
 import { CoaTemplateReviewList } from './CoaTemplateReviewList'
+import { saveBlob } from './CoaVerifyModal'
 import {
   bindingStatus,
   bindSlotToField,
@@ -34,8 +36,9 @@ export interface CoaTemplateBindingDrawerProps {
   standardId: string
   /** 标题用，如「3205 USP 客户标准」 */
   standardLabel: string
-  /** 带过来的 docx（导入建完标准时的那份，包括当时没接着标注、留在页面上的那份）：
-   * 抽屉一挂载就上传成模板，再直接开始标注。标准此时不该已有别的模板。 */
+  /** 带过来的 docx（导入建完标准时勾了「接着标注」的那份）：
+   * 抽屉一挂载就上传成模板，再直接开始标注。标准此时不该已有别的模板。
+   * 没勾的 docx 在导入保存时已经传成模板文件，打开抽屉后点「开始 AI 标注」即可。 */
   pendingFile?: File | null
   onClose: () => void
   /** 标注确认保存后（调用方刷新列表） */
@@ -136,6 +139,11 @@ export function CoaTemplateBindingDrawer({
         : null
 
   const template = templateQuery.data
+  const download = useMutation({
+    mutationFn: () => downloadCoaTemplateFile(standardId),
+    onSuccess: (blob) => saveBlob(blob, template?.template.filename ?? 'coa-template.docx'),
+    onError: (error) => message.error(errorText(error, '下载模板原件失败，请稍后重试')),
+  })
   const grid = template?.grid ?? []
   const gridIndex = indexGrid(grid)
   const resultColumns = template?.result_columns ?? {}
@@ -297,6 +305,18 @@ export function CoaTemplateBindingDrawer({
         }}
         footer={
           <div className={styles.toolbar}>
+            {template?.template.filename && (
+              <Button
+                type="link"
+                size="small"
+                icon={<DownloadOutlined />}
+                loading={download.isPending}
+                disabled={busy !== null}
+                onClick={() => download.mutate()}
+              >
+                下载原件
+              </Button>
+            )}
             {template?.template.status !== 'none' && (
               <Tooltip title="换文件后已保存的标注作废">
                 <Upload

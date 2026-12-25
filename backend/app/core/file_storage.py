@@ -201,6 +201,17 @@ def read_object(module: str, key: str) -> tuple[bytes, str] | None:
     )
 
 
+def object_exists(module: str, key: str) -> bool:
+    """只查对象是否存在、不读文件内容：本地看文件在不在，MinIO 用前缀列表。"""
+    if not is_safe_key(key):
+        return False
+    if object_storage.is_enabled():
+        return key in object_storage.list_objects(module, key, recursive=True)
+    root = local_root(module)
+    path = root / key
+    return path.is_file() and _inside(root, path)
+
+
 def delete_object(module: str, key: str) -> None:
     if not is_safe_key(key):
         return

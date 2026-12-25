@@ -450,3 +450,51 @@ async def test_admin_source_types_filter(db_session: AsyncSession, client: Async
         "source_types": "sop_training",
     })
     assert departments.status_code == 200, departments.text
+
+
+async def _ledger_with_scores(db: AsyncSession, subject: str, results: list[str | None]) -> None:
+    """给同一个培训主题建一批台账记录并填上成绩，同时补上名单行（管理员统计按名单取范围）。"""
+    from app.modules.hr.models import TrainingRosterProfile
+
+    for result in results:
+        rec = await _make_training_ledger(db, training_subject=subject)
+        rec.assessment_result = result
+        db.add(TrainingRosterProfile(
+            employee_number=rec.employee_number, name=f"统计员{_rand()}",
+            department="统计测试部", position="操作工", status="在职", work_status="在岗",
+        ))
+    await db.flush()
+
+
+async def test_admin_stats_cards(db_session: AsyncSession, client: AsyncClient) -> None:
+    """台账统计六张卡的口径：「实到人数」只数填了成绩的记录（空白不算）；合格 = 等级文字
+    「合格 / 优秀」或分数 ≥ 80（带单位的「85分」也按分数算）；合格率以有成绩的记录为分母，
+    没填成绩的不算不合格；平均分只算数字成绩（90、75、85 → 83.3），等级文字不参与。"""
+    subject = f"统计口径{_rand()}"
+    await _ledger_with_scores(db_session, subject, ["90", "合格", "优秀", "75", "不合格", "85分", None, " "])
+
+    res = await client.get("/api/v1/hr/training-ledgers/admin/stats", params={"training_subject": subject})
+
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == {
+        "total_count": 8, "assessed_count": 6, "qualified_count": 4, "unqualified_count": 2,
+        "pass_rate": "67%", "avg_score": 83.3,
+    }
+
+
+async def test_admin_stats_no_numeric_scores(db_session: AsyncSession, client: AsyncClient) -> None:
+    """成绩全是等级文字时平均分为空（不拿折算出的分值去平均）；一条成绩都没填时合格率 0%、
+    不合格人数 0——没填成绩不能被算成不合格。"""
+    grades, blank = f"等级成绩{_rand()}", f"无成绩{_rand()}"
+    await _ledger_with_scores(db_session, grades, ["合格", "不合格"])
+    await _ledger_with_scores(db_session, blank, [None, " "])
+
+    for subject, expected in (
+        (grades, {"total_count": 2, "assessed_count": 2, "qualified_count": 1, "unqualified_count": 1,
+                  "pass_rate": "50%", "avg_score": None}),
+        (blank, {"total_count": 2, "assessed_count": 0, "qualified_count": 0, "unqualified_count": 0,
+                 "pass_rate": "0%", "avg_score": None}),
+    ):
+        res = await client.get("/api/v1/hr/training-ledgers/admin/stats", params={"training_subject": subject})
+        assert res.status_code == 200, res.text
+        assert res.json()["data"] == expected

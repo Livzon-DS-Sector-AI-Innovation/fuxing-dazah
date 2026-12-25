@@ -45,9 +45,6 @@ class HrExtension(ModuleExtension):
         from app.modules.hr.labor_contract.renewal import (
             register_feishu_callbacks as register_renewal_callbacks,
         )
-        from app.modules.hr.offboarding.scheduled import (
-            register_offboarding_tasks,
-        )
         from app.modules.hr.reminder import register_reminder_tasks
         from app.modules.hr.service.employee_info_collection import (
             register_feishu_callbacks as register_eic_callbacks,
@@ -77,8 +74,8 @@ class HrExtension(ModuleExtension):
         # 转正申请与审批都在飞书里办，平台不订阅转正审批事件、也没有审批同步任务
         # 劳动合同只有到期提醒这一个定时任务，已由上面的聚合注册登记；续签流程靠卡片回调推进，
         # 自己没有流转类定时任务
-        # 离职管理（飞书审批结果轮询 15min，办结自动推进状态机）
-        register_offboarding_tasks(host.scheduler)
+        # 离职管理没有自己的定时任务：补开证明的签署情况在打开抽屉时刷新，
+        # 并随员工档案每天 16:00 的同步刷新一轮（挂在 EMPLOYEE_SYNC_TASK 里）
 
         host.add_background_loop("hr:probation_config_warmup", _warm_probation_config)
 

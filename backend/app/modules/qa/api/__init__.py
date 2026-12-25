@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends
 
 from app.modules.qa.api._deps import knowledge_read
 from app.modules.qa.api.ai_analysis import router as ai_analysis_router
+from app.modules.qa.api.ai_import import router as ai_import_router
 from app.modules.qa.api.apr import router as apr_router
 from app.modules.qa.api.coa import router as coa_router
 from app.modules.qa.api.deviations import router as deviations_router
@@ -30,6 +31,8 @@ async def read_module(user: User = Depends(knowledge_read)) -> dict[str, str]:
 # 主数据与引用选择器
 router.include_router(masters_router)
 router.include_router(references_router)
+# AI 导入：必须在 documents 之前，否则 /documents/ai-import/* 被 /documents/{id} 抢匹配
+router.include_router(ai_import_router)
 # 文件类型、台账、版本与关系
 router.include_router(documents_router)
 # AI 分析与提案

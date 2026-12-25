@@ -4,6 +4,9 @@ import { apiFetchPaginated, apiGet, apiPost, apiPut } from '@/lib/http-client'
 import type {
   CoaConclusionChoice,
   CoaMatrix,
+  CoaMethodItems,
+  CoaMethodValuesInput,
+  CoaMethodValuesResult,
   CoaProduct,
   CoaProductField,
   CoaRenderRecord,
@@ -13,6 +16,11 @@ import type {
   CoaScanVerifyResult,
   CoaReportSearchResult,
   CoaRenderCheck,
+  CoaSerialStatus,
+  CoaSpecDocument,
+  CoaSpecMethodProposal,
+  CoaSpecMethods,
+  CoaSpecMethodsSave,
   CoaStandard,
   CoaStandardImportPreview,
   CoaTemplateAnnotateResult,
@@ -68,6 +76,38 @@ export async function fetchCoaStandardDetail(standardId: string): Promise<CoaSta
   return apiGet<CoaStandard>(`${COA_BASE}/standards/${standardId}`)
 }
 
+/** 可选的质量标准台账（启用且已设当前版本），供客户标准手工指定。 */
+export async function fetchCoaSpecDocuments(): Promise<CoaSpecDocument[]> {
+  return apiGet<CoaSpecDocument[]>(`${COA_BASE}/spec-documents`)
+}
+
+/** 客户标准各项目已保存的检验方法 SOP 号，以及依据的质量标准现状（读取不调模型）。 */
+export async function fetchCoaStandardSpecMethods(standardId: string): Promise<CoaSpecMethods> {
+  return apiGet<CoaSpecMethods>(`${COA_BASE}/standards/${standardId}/spec-methods`)
+}
+
+/** 对齐要等模型（先按项目名对，对不上的交给模型），后端限时 90 秒，客户端放宽到 2 分钟。 */
+const SPEC_ALIGN_TIMEOUT_MS = 120_000
+
+/** 按质量标准给各项目找检验方法：只出提案，不落库，人工确认后另存。 */
+export async function alignCoaStandardSpecMethods(
+  standardId: string,
+): Promise<CoaSpecMethodProposal> {
+  return apiPost<CoaSpecMethodProposal>(
+    `${COA_BASE}/standards/${standardId}/spec-methods/align`,
+    undefined,
+    { signal: AbortSignal.timeout(SPEC_ALIGN_TIMEOUT_MS) },
+  )
+}
+
+/** 保存各项目的检验方法 SOP 号（对齐结果经人工确认，或手工填写）。 */
+export async function saveCoaStandardSpecMethods(
+  standardId: string,
+  payload: CoaSpecMethodsSave,
+): Promise<CoaSpecMethods> {
+  return apiPut<CoaSpecMethods>(`${COA_BASE}/standards/${standardId}/spec-methods`, payload)
+}
+
 export async function fetchCoaReportDetail(reportId: string): Promise<CoaReport> {
   return apiGet<CoaReport>(`${COA_BASE}/reports/${reportId}`)
 }
@@ -87,6 +127,23 @@ export async function searchCoaReports(
   limit?: number
 ): Promise<CoaReportSearchResult> {
   return apiGet<CoaReportSearchResult>(`${COA_BASE}/reports/search${qs({ q: keyword, limit })}`)
+}
+
+/** 按批号 + 检验方法定位要填的项目（跨模板合并）与结果会写进哪些登记记录。 */
+export async function fetchCoaMethodItems(
+  batchNo: string,
+  method: string
+): Promise<CoaMethodItems> {
+  return apiGet<CoaMethodItems>(
+    `${COA_BASE}/reports/method-items${qs({ q: batchNo, method })}`
+  )
+}
+
+/** 检验员提交一批结果：写进该批次所有含这些项目的登记记录。 */
+export async function submitCoaMethodValues(
+  input: CoaMethodValuesInput
+): Promise<CoaMethodValuesResult> {
+  return apiPost<CoaMethodValuesResult>(`${COA_BASE}/reports/method-values`, input)
 }
 
 /** docx → 客户标准草稿预览（不落库）。客户端直传 FormData（Server Action 有 1MB 限制）。 */
@@ -150,7 +207,27 @@ export async function saveCoaTemplateBinding(
   return apiPut<CoaTemplateState>(`${COA_BASE}/standards/${standardId}/template/binding`, payload)
 }
 
-/** 生成流水号：系统按「当天日期 + 该品种当日序号」编号并写回记录，是出具前独立的一步。
+/** 下载模板原件（上传时的那份 docx）。 */
+export async function downloadCoaTemplateFile(standardId: string): Promise<Blob> {
+  const res = await fetch(`${COA_BASE}/standards/${standardId}/template/file`, {
+    method: 'GET',
+    credentials: 'include',
+  })
+  if (!res.ok) await throwResponseError(res, '下载模板原件失败')
+  return res.blob()
+}
+
+/** 当前流水号：全产品共用的当日进度（今天已用到的号、下一份将拿到的号）。 */
+export async function fetchCoaSerialStatus(): Promise<CoaSerialStatus> {
+  return apiGet<CoaSerialStatus>(`${COA_BASE}/serial/current`)
+}
+
+/** 手动设置当前流水号：只能设今天的号、且不低于今天已用到的号，由服务端校验。 */
+export async function setCoaSerialCurrent(serialNo: string): Promise<CoaSerialStatus> {
+  return apiPut<CoaSerialStatus>(`${COA_BASE}/serial/current`, { serial_no: serialNo })
+}
+
+/** 生成流水号：系统按「当天日期 + 全产品当日序号」编号并写回记录，是出具前独立的一步。
  *  reissue 是重开：已有流水号也换新号。没有号时原样返回记录上现有的（不重开）。 */
 export async function generateCoaSerial(reportId: string, reissue = false): Promise<{ serial_no: string }> {
   return apiPost<{ serial_no: string }>(

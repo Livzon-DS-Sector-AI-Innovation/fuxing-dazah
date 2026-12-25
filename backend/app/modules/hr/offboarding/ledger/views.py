@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppException, NotFoundException
 from app.modules.hr.offboarding import repository as repo
 from app.modules.hr.offboarding.ledger.export import COLUMN_BY_KEY
+from app.modules.hr.offboarding.ledger.schemas import DepartureLedgerFilters
 from app.modules.hr.offboarding.models import DepartureSavedView
 
 
@@ -20,11 +21,13 @@ def _iso(value: Any) -> str | None:
 
 
 def view_dict(view: DepartureSavedView) -> dict[str, Any]:
+    """视图的接口形态：丢掉改版前存下、现在已经不存在的筛选键与导出字段。"""
+    filters = view.filters if isinstance(view.filters, dict) else {}
     return {
         "id": str(view.id),
         "name": view.name,
-        "filters": view.filters or {},
-        "columns": view.columns or [],
+        "filters": {key: value for key, value in filters.items() if key in DepartureLedgerFilters.model_fields},
+        "columns": _clean_columns(view.columns),
         "is_default": view.is_default,
         "created_at": _iso(view.created_at),
     }

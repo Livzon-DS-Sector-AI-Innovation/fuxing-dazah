@@ -18,6 +18,7 @@ from app.modules.qa.models import (
     CoaRenderRecord,
     CoaReport,
     CoaReportValue,
+    CoaSerialSettings,
     CoaStandard,
     CoaStandardField,
     CoaStandardItem,
@@ -49,9 +50,55 @@ async def get_product(db: AsyncSession, product_id: uuid.UUID) -> CoaProduct | N
     return result.scalar_one_or_none()
 
 
-async def lock_product(db: AsyncSession, product_id: uuid.UUID) -> None:
-    """锁住品种行到事务结束：同品种的流水号分配串行化（序号按当日出具数算，不能并发各算各的）。"""
-    await db.execute(select(CoaProduct.id).where(CoaProduct.id == product_id).with_for_update())
+# ───────────────────────── 流水号 ─────────────────────────
+
+# 流水号不落计数表，没有常驻的行可以锁：用一把具名的事务级咨询锁
+_SERIAL_LOCK_NAME = "qa:coa:serial"
+
+
+async def lock_serial(db: AsyncSession) -> None:
+    """锁到事务结束：流水号按「今天已用到的最大序号 + 1」现算，全产品的发号与人工设置不能并发各算各的。"""
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(_SERIAL_LOCK_NAME))))
+
+
+async def report_serials_with_prefix(db: AsyncSession, prefix: str) -> set[str]:
+    """现存登记上以 prefix 开头的流水号（全产品，不含已作废）。只取号，不把登记行读进内存。"""
+    result = await db.execute(
+        select(CoaReport.serial_no).where(
+            CoaReport.serial_no.like(f"{prefix}%"), CoaReport.is_deleted.is_(False)
+        )
+    )
+    return {serial for (serial,) in result if serial}
+
+
+async def get_serial_settings(db: AsyncSession) -> CoaSerialSettings | None:
+    """流水号的人工设置：按理只有一行，保险起见取最早的那行。"""
+    result = await db.execute(
+        select(CoaSerialSettings)
+        .where(CoaSerialSettings.is_deleted.is_(False))
+        .order_by(CoaSerialSettings.created_at, CoaSerialSettings.id)
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
+async def save_serial_settings(
+    db: AsyncSession, *, day: str, serial: str, actor_id: uuid.UUID | None
+) -> None:
+    """记下某一天的「当前流水号」：有行就改，没有才建（调用方已持锁，不会并发各建一行）。"""
+    settings = await get_serial_settings(db)
+    if settings is None:
+        db.add(
+            CoaSerialSettings(
+                base_day=day, base_serial=serial, created_by=actor_id, updated_by=actor_id
+            )
+        )
+    else:
+        settings.base_day = day
+        settings.base_serial = serial
+        settings.updated_by = actor_id
+    await db.flush()
 
 
 async def list_products_by_ids(
@@ -357,12 +404,17 @@ async def list_reports(db: AsyncSession, product_id: uuid.UUID) -> list[CoaRepor
     return list(result.scalars())
 
 
-async def get_report(db: AsyncSession, report_id: uuid.UUID) -> CoaReport | None:
-    result = await db.execute(
+async def get_report(
+    db: AsyncSession, report_id: uuid.UUID, *, for_update: bool = False
+) -> CoaReport | None:
+    stmt = (
         select(CoaReport)
         .where(CoaReport.id == report_id, CoaReport.is_deleted.is_(False))
         .execution_options(populate_existing=True)
     )
+    if for_update:
+        stmt = stmt.with_for_update()
+    result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 
@@ -395,9 +447,11 @@ async def count_reports_by_product(db: AsyncSession, product_id: uuid.UUID) -> i
     return int(result.scalar_one())
 
 
-async def list_reports_by_batch(db: AsyncSession, batch_no: str) -> list[CoaReport]:
+async def list_reports_by_batch(
+    db: AsyncSession, batch_no: str, *, for_update: bool = False
+) -> list[CoaReport]:
     """批号精确命中（大小写不敏感）：同批号在多个模板下各一份报告。"""
-    result = await db.execute(
+    stmt = (
         select(CoaReport)
         .where(
             func.lower(CoaReport.batch_no) == batch_no.lower(),
@@ -405,6 +459,9 @@ async def list_reports_by_batch(db: AsyncSession, batch_no: str) -> list[CoaRepo
         )
         .order_by(CoaReport.created_at.desc())
     )
+    if for_update:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(stmt)
     return list(result.scalars())
 
 

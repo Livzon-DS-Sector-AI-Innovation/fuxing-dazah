@@ -87,7 +87,7 @@ _GRANTS = f"{_HR}/user-department-access"
     (f"{_HR}/dashboard/stats", "employee_profile"),
     # 没列出来的人事功能：不归类，选了内容的授权在这里不生效
     (f"{_HR}/onboarding-records", None),
-    (f"{_HR}/offboarding-cases", None),
+    (f"{_HR}/departure-records/00000000-0000-0000-0000-000000000000/certificate", None),
     (f"{_HR}/labor-contracts", None),
     (f"{_HR}/candidates", None),
     (f"{_HR}/title/activities", None),

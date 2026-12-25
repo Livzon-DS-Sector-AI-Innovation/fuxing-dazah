@@ -40,6 +40,18 @@ class FactoryBatchCreateBody(BaseModel):
     )
     initiator_department: str = Field(..., max_length=128)
     level1_date: date_type | None = None
+    level1_time_start: str | None = Field(
+        None, max_length=16,
+        description="一级面授开始时间 HH:mm（2026-12-23：计划培训方式含面授时可选；空=材料按默认 08:00 推算）",
+    )
+    level1_time_end: str | None = Field(
+        None, max_length=16,
+        description="一级面授结束时间 HH:mm（选了开始时间时按计划课时自动算出，可手动微调；空=生成时按课时推）",
+    )
+    level1_self_study_dates: list[date_type] | None = Field(
+        None,
+        description="双模式（面授+自学）的一级自学时间 [开始,结束] ISO 日期（2026-12-23）：不触发场次功能，只写进材料",
+    )
     level1_all_departments: list[str] = Field(default_factory=list)
     remark: str | None = Field(None, max_length=512)
 
@@ -53,6 +65,15 @@ class FactoryBatchUpdateBody(BaseModel):
     )
     initiator_department: str | None = Field(None, max_length=128)
     level1_date: date_type | None = None
+    level1_time_start: str | None = Field(
+        None, max_length=16, description="一级面授开始时间 HH:mm；传空串=清除（材料回落默认 08:00 推算）",
+    )
+    level1_time_end: str | None = Field(
+        None, max_length=16, description="一级面授结束时间 HH:mm；传空串=清除（生成时按课时推）",
+    )
+    level1_self_study_dates: list[date_type] | None = Field(
+        None, description="双模式的一级自学时间 [开始,结束] ISO 日期；传空列表=清除",
+    )
     level1_all_departments: list[str] | None = None
     status: str | None = Field(None, max_length=16)
     remark: str | None = Field(None, max_length=512)
@@ -138,6 +159,14 @@ class DeptSessionRow(BaseModel):
         None, max_length=64, description="场次名称；空=默认场次（多场时由服务端自动命名「第一批」…）"
     )
     training_date: date_type | None = Field(None, description="该场转训日期；不得早于一级培训日期")
+    time_start: str | None = Field(
+        None, max_length=16,
+        description="该场面授开始时间 HH:mm（2026-12-23：培训方式含面授时可选；纯自学不用；传空串=清除）",
+    )
+    time_end: str | None = Field(
+        None, max_length=16,
+        description="该场面授结束时间 HH:mm（选了开始时间时按计划课时自动算出，可手动微调；传空串=清除）",
+    )
     classification_tags: list[str] | None = Field(
         None, description="按分类拉人的标签名列表；非空=按标签快照名单，空=全量人员"
     )
@@ -154,6 +183,11 @@ class DeptSessionsSyncBody(BaseModel):
     trainers: list[dict[str, str]] | None = Field(
         None,
         description="二级培训师 [{employee_number,name,role}]（部门级，套用到提交的全部场次）；须已参加一级培训",
+    )
+    self_study_dates: list[date_type] | None = Field(
+        None,
+        description="双模式部门级自学时间 [开始,结束] ISO 日期（2026-12-23）：套用到操作人可见的全部场次；"
+                    "只写进材料、不触发任何功能；传空列表=清除",
     )
     sessions: list[DeptSessionRow] = Field(
         default_factory=list, description="该部门提交后的全量场次列表；列表外已有的场次会被删除"

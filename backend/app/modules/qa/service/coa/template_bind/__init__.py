@@ -46,6 +46,7 @@ from app.modules.qa.service.coa.template_bind.review import (
 from app.modules.qa.service.coa.template_bind.store import (
     BIND_PROMPT_VERSION,
     BINDING_VERSION,
+    download_template,
     drift_by_standard,
     get_template,
     load_template_data,
@@ -75,6 +76,7 @@ __all__ = [
     "build_fields",
     "describe_binding",
     "derive_slot",
+    "download_template",
     "drift_by_standard",
     "field_config",
     "field_defs",

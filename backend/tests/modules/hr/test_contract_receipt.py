@@ -227,6 +227,36 @@ async def test_resend_rules(db_session: AsyncSession, monkeypatch: pytest.Monkey
 
 
 @pytest.mark.asyncio
+async def test_revoked_link_shows_as_revoked_and_can_be_resent(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """发起人在「我发起的签字」里撤销了签收链接：合同显示「已撤销」而不是「已过期」，
+    HR 可以重新发送；撤销之后重发并被签收的，仍按已签收算。"""
+    _employee, contract = await _archived(db_session)
+    try:
+        revoked = _record("tok-revoked", status="revoked")
+        _stub(monkeypatch, [revoked])
+        state = await receipt.state(db_session, contract)
+        assert (state["status"], state["status_label"], state["can_send"], state["blocked_reason"]) == (
+            "revoked", "已撤销", True, None,
+        )
+        assert state["current"]["status_label"] == "已撤销"
+
+        # 撤销后重发：新链接进入待签署，被撤销的那条留在历次记录里
+        await receipt.send(db_session, contract=contract, user_id=None)
+        state = await receipt.state(db_session, contract)
+        assert (state["status"], state["current"]["token"]) == ("pending", TOKEN)
+        assert [r["token"] for r in state["history"]] == ["tok-revoked", TOKEN]
+
+        done = _record("tok-done", status="signed", signed=True)
+        _stub(monkeypatch, [done, revoked])
+        state = await receipt.state(db_session, contract)
+        assert (state["status"], state["can_send"]) == ("signed", False)
+    finally:
+        await fx.cleanup(db_session, [contract.id])
+
+
+@pytest.mark.asyncio
 async def test_send_locks_contract_and_rechecks_after_waiting(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

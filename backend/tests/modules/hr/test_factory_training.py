@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from openpyxl import Workbook
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -2148,29 +2148,60 @@ class TestLevel1Materials:
         assert "一级培训日期" in res2.json()["message"]
 
     def test_time_fields_follow_plan_training_method(self) -> None:
-        """面授按计划课排出时段（没写课时按 08:00—12:00）；纯自学只写日期；双模式面授带时段、自学只写日期。"""
+        """一级时间字段按培训方式组装：面授按课排出时段（没写按 08:00—12:00）、批次选了钟点用选的；
+        纯自学只写日期；双模式面授带时段、自学回落一级日期或用批次选的区间（12-23 培训时间规则）。"""
         batch = FactoryTrainingBatch(
             year=2026, subject="x", initiator_department="d", level1_date=date(2026, 6, 1)
         )
-        slots, start, end = level1_time_fields(
+        slots, start, end, date_text = level1_time_fields(
             batch, AnnualTrainingPlanItem(training_method="面授", duration_hours=1.5)
         )
         assert slots == {"time_slots": [{"date": "2026-06-01", "start": "08:00", "end": "09:30"}]}
         assert (start, end) == ("08:00", "09:30")
+        assert date_text == "2026.06.01 08:00—09:30"
 
-        slots, start, end = level1_time_fields(
+        slots, start, end, date_text = level1_time_fields(
             batch, AnnualTrainingPlanItem(training_method="自学", duration_hours=2)
         )
         assert slots == {"time_slots": [{"date": "2026-06-01", "start": "", "end": ""}]}
         assert start is None and end is None
+        assert date_text is None  # 纯自学与旧口径一致只写日期
 
-        slots, start, end = level1_time_fields(
+        # 批次上选了钟点（2026-12-23：结束按课时自动算、可手动微调）：面授用选的
+        batch_picked = FactoryTrainingBatch(
+            year=2026, subject="x", initiator_department="d", level1_date=date(2026, 6, 1),
+            level1_time_start="16:00", level1_time_end="18:00",
+        )
+        slots, start, end, date_text = level1_time_fields(
+            batch_picked, AnnualTrainingPlanItem(training_method="面授", duration_hours=2)
+        )
+        assert slots == {"time_slots": [{"date": "2026-06-01", "start": "16:00", "end": "18:00"}]}
+        assert date_text == "2026.06.01 16:00—18:00"
+
+        # 双模式：批次选了自学时间用区间；没选回落一级日期（旧口径）
+        slots, start, end, date_text = level1_time_fields(
+            FactoryTrainingBatch(
+                year=2026, subject="x", initiator_department="d", level1_date=date(2026, 6, 1),
+                level1_self_study_dates=["2026-06-02", "2026-06-05"],
+            ),
+            AnnualTrainingPlanItem(training_method="自学+面授", duration_hours=None),
+        )
+        assert slots == {
+            "face_date": date(2026, 6, 1), "face_to_face_time_start": "08:00",
+            "face_to_face_time_end": "12:00",
+            "self_study_date": date(2026, 6, 2), "self_study_date_end": date(2026, 6, 5),
+        }
+        assert date_text == "面授：2026.06.01 08:00—12:00；自学：2026.06.02～2026.06.05"
+
+        slots, start, end, date_text = level1_time_fields(
             batch, AnnualTrainingPlanItem(training_method="自学+面授", duration_hours=None)
         )
         assert slots == {
             "face_date": date(2026, 6, 1), "face_to_face_time_start": "08:00",
             "face_to_face_time_end": "12:00", "self_study_date": date(2026, 6, 1),
+            "self_study_date_end": None,
         }
+        assert date_text == "面授：2026.06.01 08:00—12:00；自学：2026.06.01"
         assert face_to_face_range(None) == ("08:00", "12:00")
         assert face_to_face_range(30) == ("08:00", "12:00")  # 不合理的课时回落默认
 
@@ -2381,12 +2412,12 @@ class TestLevel2Sessions:
     台账按场次日期各写各的、覆盖核查取所有场次名单的并集。"""
 
     async def _create_batch_with_level2(
-        self, db_session: AsyncSession, client: AsyncClient
+        self, db_session: AsyncSession, client: AsyncClient, training_method: str = "自学",
     ) -> tuple[str, dict[str, Any], TrainingRosterProfile, TrainingRosterProfile, TrainingRosterProfile, str]:
         """建一个带二级记录的批次（部门随机唯一值），返回 (批次ID, 默认二级记录, 训师, 学员甲, 学员乙, 主题)。
 
-        批次挂一条计划明细（培训方式=自学）；训师进该部门角色配置（成为二级培训师），
-        学员甲/乙只在培训名单里（不参加一级，可被勾成二级学员）。
+        批次挂一条计划明细（培训方式默认=自学，2026-12-23 起可传「面授」走每场一套的路径）；
+        训师进该部门角色配置（成为二级培训师），学员甲/乙只在培训名单里（不参加一级，可被勾成二级学员）。
         """
         d_train, d_init = _unique_dept("提炼"), _unique_dept("安环")
         trainer = await _add_profile(db_session, name=f"训师{_rand()}", department=d_train)
@@ -2395,7 +2426,7 @@ class TestLevel2Sessions:
         await _add_role_config(db_session, display_department=d_train, trainer=trainer.name)
         subject = f"分批次转训{_rand()}"
         _, item = await _add_plan_item(
-            db_session, content_and_textbook=subject, training_method="自学"
+            db_session, content_and_textbook=subject, training_method=training_method
         )
         res = await client.post("/api/v1/hr/factory-training/batches", json={
             "year": 2026, "subject": subject,
@@ -2521,9 +2552,12 @@ class TestLevel2Sessions:
     async def test_batch_zip_uses_session_subfolders_for_multi_session_department(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """同部门两场都登记后整批打包：zip 里按 部门/场次 分文件夹，两场材料互不覆盖。"""
+        """面授批次同部门两场都登记后整批打包：每场一套、zip 里按 部门/场次 分文件夹，两场材料互不覆盖。
+
+        （2026-12-23 培训时间规则：纯自学改为部门合并一套 + 每场一份签到表，不再按场次分文件夹，
+        见 TestFactorySelfStudyMaterials；面授保持每场一套。）"""
         batch_id, record, _trainer, member_a, member_b, dept = await self._create_batch_with_level2(
-            db_session, client
+            db_session, client, training_method="面授"
         )
         added = await _add_session(client, batch_id, dept, "第一批")
         named_id = next(
@@ -2596,8 +2630,8 @@ class TestLevel2Sessions:
 
 class TestDeptSessionSync:
     """分场次安排（日期 + 分类标签/单独点人选人）：一个部门的场次整批保存——按标签快照名单、
-    单独点选与标签混合取并集、无标签不动手动名单、日期不得早于一级、列表外场次按待转训口径
-    删除、删不动报 422。"""
+    单独点选与标签混合取并集、无标签不动手动名单、日期不得早于一级、列表外场次删除并连带
+    清除它写入的二级台账（2026-12-23 起，已完成/已写台账也照删；对方品种的场次原样保留）。"""
 
     async def _create_batch_with_level2(
         self, db_session: AsyncSession, client: AsyncClient
@@ -2960,7 +2994,8 @@ class TestDeptSessionSync:
     async def test_sync_deletes_removed_untouched_session_and_protects_finished(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """列表里删掉的场次：没登记过的软删；已登记完成/已写台账的删不动并报出场次名。"""
+        """列表里删掉的场次：没登记过的软删；已写台账/已完成的也能删——场次与它写的二级台账
+        连带软删（2026-12-23 用户口径：登记错了要能整场删干净），别的来源台账不受影响。"""
         batch_id, record, _trainer, member_a, _b, dept = await self._create_batch_with_level2(
             db_session, client
         )
@@ -2977,18 +3012,28 @@ class TestDeptSessionSync:
         remaining = self._records_for(res.json()["data"], dept)
         assert [r["id"] for r in remaining] == [record["id"]]
 
-        # 默认场已写台账后再从列表里去掉：删不动 422
+        # 默认场已写台账后再从列表里去掉：照删，场次与其台账连带软删
         await self._register(client, batch_id, record["id"], member_a)
         write = await client.post(
             f"/api/v1/hr/factory-training/batches/{batch_id}/records/{record['id']}/write-ledger"
         )
         assert write.status_code == 200, write.text
-        blocked = await client.put(
+        deleted = await client.put(
             f"/api/v1/hr/factory-training/batches/{batch_id}/dept-sessions",
             json={"department": dept, "sessions": []},
         )
-        assert blocked.status_code == 422, blocked.text
-        assert "默认场次" in blocked.json()["message"] or "已写台账" in blocked.json()["message"]
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["data"]["deleted"]["sessions"] == 1
+        assert deleted.json()["data"]["deleted"]["ledgers"] >= 1
+        assert self._records_for(deleted.json()["data"], dept) == []
+        active_ledgers = (await db_session.execute(
+            select(func.count()).select_from(TrainingLedger).where(
+                TrainingLedger.source_type == "factory_l2",
+                TrainingLedger.source_id == record["id"],
+                TrainingLedger.is_deleted == False,  # noqa: E712
+            )
+        )).scalar_one()
+        assert active_ledgers == 0
 
     async def test_sync_rejects_department_not_in_level2_plan(
         self, db_session: AsyncSession, client: AsyncClient
@@ -3713,8 +3758,12 @@ class TestFactorySessionVarietyIsolation:
     async def test_batch_materials_only_export_visible_sessions(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """打包全部材料只含看得见的场次：受限账号导出的 zip 里只有自己品种的场次
-        材料，对方的场次整场跳过（不再被「名单屏蔽后为空」422 炸掉整包）。"""
+        """打包全部材料只含看得见的场次：受限账号导出的 zip 里只有自己品种的场次材料，
+        对方的场次整场跳过（不再被「名单屏蔽后为空」422 炸掉整包）。
+
+        2026-12-23 培训时间规则（计划方式=自学）：通知按「部门 × 操作人可见场次」合并一份
+        （按操作人权限归口）——受限账号只见自己那一场（签到表不带场次名），全量账号三场合并
+        一套、签到表每场一份（带场次名后缀）。"""
         import zipfile as zf_mod
 
         from app.modules.hr.service.factory_training import export_batch_materials
@@ -3741,15 +3790,20 @@ class TestFactorySessionVarietyIsolation:
         buf, _subject = await export_batch_materials(db_session, batch_id, None, ctx)
         names = zf_mod.ZipFile(buf).namelist()
         notices = [n for n in names if n.endswith("培训通知.docx")]
-        # 只剩自己那一场：部门单场 → 不带场次子文件夹，且只出一份通知
+        # 只剩自己那一场：通知合并一份（单场签到表不带场次名后缀），对方的场次完全不在
         assert notices == [f"{dept}/培训通知.docx"]
-        assert all(not n.startswith(f"{dept}/B场") for n in names)
+        assert f"{dept}/培训签到表.docx" in names
+        assert all("B场" not in n for n in names)
 
-        # 无限时量的全量视角：三场都在 zip 里（同部门多场带场次子文件夹）
+        # 无限时量的全量视角：同部门三场合并一套——通知一份、签到表每场一份（带场次名区分）
         buf_all, _ = await export_batch_materials(db_session, batch_id, None, None)
-        assert len([
-            n for n in zf_mod.ZipFile(buf_all).namelist() if n.endswith("培训通知.docx")
-        ]) == 3
+        names_all = zf_mod.ZipFile(buf_all).namelist()
+        assert [n for n in names_all if n.endswith("培训通知.docx")] == [f"{dept}/培训通知.docx"]
+        assert sorted(n for n in names_all if "培训签到表" in n) == sorted([
+            f"{dept}/培训签到表（默认场次）.docx",
+            f"{dept}/培训签到表（B场）.docx",
+            f"{dept}/培训签到表（A品种场）.docx",
+        ])
         # 全部场次都排在对方品种名下 → 明确 422（而不是空 zip）
         from app.core.exceptions import AppException
 

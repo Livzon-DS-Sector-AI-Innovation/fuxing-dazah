@@ -6,6 +6,7 @@ bitable API 全部 monkeypatch（不真连飞书）；Redis 锁 monkeypatch 放�
 import asyncio
 import uuid
 from datetime import date, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -15,6 +16,7 @@ from sqlalchemy import event, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import redis as core_redis
+from app.core.time import APP_TZ
 from app.modules.hr import models as hr_models
 from app.modules.hr.employee_sync import bitable_client as bc
 from app.modules.hr.employee_sync import config as sync_config
@@ -24,6 +26,7 @@ from app.modules.hr.employee_sync.mapping import convert_source_fields
 from app.modules.hr.models import TrainingRosterProfile
 from app.modules.hr.repository import EmployeeRepository
 from app.modules.hr.service import EmployeeService
+from app.platform.scheduler.strategies import is_due
 from tests.modules.hr.conftest import _rand
 
 
@@ -1359,8 +1362,8 @@ class TestRecordIdMigration:
 # ─── 每日一次守卫（调度器 last_run 不跨重启，靠 last_sync_at 去重） ───
 
 
-class TestSyncedRecentlyGuard:
-    """每小时对账守卫：距上次同步（含手动）不足 55 分钟跳过。"""
+class TestSyncedTodayGuard:
+    """每天 16:00 对账的守卫：今天 16:00 之后同步过（含手动）就跳过，服务重启不会多对一轮。"""
 
     def _cfg(self, last_sync_at: str) -> sync_config.EmployeeSyncConfig:
         return sync_config.EmployeeSyncConfig(
@@ -1368,31 +1371,126 @@ class TestSyncedRecentlyGuard:
             source_table_id="tbl_source", last_sync_at=last_sync_at,
         )
 
+    def test_task_scheduled_at_four_pm(self) -> None:
+        """定时任务定在每天 16:00：上午启动不会立刻对账，到 16:00 才跑第一轮。"""
+        schedule = scheduled.EMPLOYEE_SYNC_TASK.schedule
+        assert is_due(schedule, None, datetime(2026, 11, 11, 10, 0, tzinfo=APP_TZ)) is False
+        assert is_due(schedule, None, datetime(2026, 11, 11, 16, 0, tzinfo=APP_TZ)) is True
+
     def test_never_synced_runs(self) -> None:
         """从未同步过（last_sync_at 为空）：重启触发的对账照常执行。"""
-        assert scheduled._synced_recently(self._cfg(""), datetime(2026, 11, 11, 9, 0)) is False
+        assert scheduled._synced_today(self._cfg(""), datetime(2026, 11, 11, 17, 0)) is False
 
     def test_invalid_last_sync_at_runs(self) -> None:
         """last_sync_at 是坏值时不能卡死对账：视同从未同步，照常执行。"""
-        assert scheduled._synced_recently(self._cfg("not-a-date"), datetime(2026, 11, 11, 9, 0)) is False
+        assert scheduled._synced_today(self._cfg("not-a-date"), datetime(2026, 11, 11, 17, 0)) is False
 
-    def test_synced_recently_skips(self) -> None:
-        """一小时内已自动/手动同步过：重启触发立即跳过。"""
-        assert scheduled._synced_recently(
-            self._cfg("2026-11-11T09:30:00"), datetime(2026, 11, 11, 10, 20),
-        ) is True
+    def test_synced_after_sync_time_skips(self) -> None:
+        """今天 16:00 之后同步过（定时跑过，或之后手动点过）：重启触发的这一轮跳过。"""
+        now = datetime(2026, 11, 11, 18, 0)
+        assert scheduled._synced_today(self._cfg("2026-11-11T16:00:00"), now) is True
+        assert scheduled._synced_today(self._cfg("2026-11-11T17:30:00"), now) is True
 
-    def test_synced_over_interval_runs(self) -> None:
-        """距上次同步超过 55 分钟：照常对账。"""
-        assert scheduled._synced_recently(
-            self._cfg("2026-11-11T09:30:00"), datetime(2026, 11, 11, 10, 30),
-        ) is False
+    def test_morning_manual_sync_keeps_daily_run(self) -> None:
+        """上午手动同步过不算数：16:00 这一轮照常对账，每天对一次下班前最新的源表。"""
+        assert scheduled._synced_today(self._cfg("2026-11-11T10:30:00"), datetime(2026, 11, 11, 16, 0)) is False
 
-    def test_yesterday_sync_runs(self) -> None:
-        """昨天同步过的：今天触发的对账不跳过。"""
-        assert scheduled._synced_recently(
-            self._cfg("2026-11-10T23:00:00"), datetime(2026, 11, 11, 9, 0),
-        ) is False
+    def test_missed_sync_runs_on_restart(self) -> None:
+        """停机错过了 16:00：下次启动（晚于 16:00）补跑一轮，不会一直空着到第二天。"""
+        assert scheduled._synced_today(self._cfg("2026-11-10T16:00:00"), datetime(2026, 11, 11, 17, 0)) is False
+
+
+class TestRunEmployeeSyncRefreshesCertificates:
+    """定时任务的整体编排：飞书对账提交之后刷新离职证明的签署情况（顺序不能反——刷新逐行
+    提交）；飞书同步没启用时跳过对账但照常刷新；今天 16:00 之后同步过则整轮跳过。"""
+
+    class _Session:
+        def __init__(self) -> None:
+            self.events: list[str] = []
+
+        async def commit(self) -> None:
+            self.events.append("commit")
+
+        async def rollback(self) -> None:
+            self.events.append("rollback")
+
+    def _ready(self, last_sync_at: str = "") -> sync_config.EmployeeSyncConfig:
+        return sync_config.EmployeeSyncConfig(
+            enabled=True, app_token="app_test_token",
+            source_table_id="tbl_source", last_sync_at=last_sync_at,
+        )
+
+    @staticmethod
+    def _bind(monkeypatch: pytest.MonkeyPatch, cfg: sync_config.EmployeeSyncConfig, session: "_Session") -> None:
+        class _Ctx:
+            async def __aenter__(self) -> object:
+                return session
+
+            async def __aexit__(self, *exc: object) -> None:
+                return None
+
+        monkeypatch.setattr(scheduled, "async_session_factory", lambda: _Ctx())
+        monkeypatch.setattr(scheduled, "load_config", AsyncMock(return_value=cfg))
+
+    @staticmethod
+    def _wire(monkeypatch: pytest.MonkeyPatch, session: "_Session") -> tuple[SimpleNamespace, AsyncMock]:
+        reconcile = AsyncMock(
+            side_effect=lambda _cfg: session.events.append("reconcile")
+            or {"created": 0, "updated": 0, "deleted": 0, "errors": []},
+        )
+        service = SimpleNamespace(reconcile=reconcile)
+        refresh = AsyncMock(side_effect=lambda _db: session.events.append("refresh") or 0)
+        monkeypatch.setattr(scheduled, "EmployeeSyncService", lambda _db: service)
+        monkeypatch.setattr(scheduled.receipt, "refresh_open_records_best_effort", refresh)
+        return service, refresh
+
+    async def test_reconcile_committed_before_signature_refresh(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """飞书同步就绪：对账 → 提交 → 刷新签署情况。刷新要排在提交之后，否则它逐行提交时
+        会把还没提交的对账结果一并带出去，出错回滚又会把对账撤掉。"""
+        session = self._Session()
+        self._bind(monkeypatch, self._ready(), session)
+        _service, refresh = self._wire(monkeypatch, session)
+
+        await scheduled.run_employee_sync()
+
+        assert session.events == ["reconcile", "commit", "refresh"]
+        refresh.assert_awaited_once_with(session)
+
+    async def test_refreshes_even_when_feishu_sync_is_not_ready(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """飞书同步没启用：不做对账，签署情况照常刷新——补开证明不依赖飞书配置。"""
+        session = self._Session()
+        self._bind(monkeypatch, sync_config.EmployeeSyncConfig(), session)
+        service, refresh = self._wire(monkeypatch, session)
+
+        await scheduled.run_employee_sync()
+
+        service.reconcile.assert_not_awaited()
+        assert session.events == ["refresh"]
+        refresh.assert_awaited_once_with(session)
+
+    @staticmethod
+    def _freeze_now_at_five_pm(monkeypatch: pytest.MonkeyPatch) -> None:
+        """把任务里的「现在」钉在 17:00：守卫按「今天 16:00 之后同步过没」判断，不能随真实时间变。"""
+        class _FivePm(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+                return datetime(2026, 11, 11, 17, 0)
+
+        monkeypatch.setattr(scheduled, "datetime", _FivePm)
+
+    async def test_skips_everything_when_synced_today(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """今天 16:00 之后已自动 / 手动同步过：服务重启触发的这一轮里，对账和签署刷新都不跑，
+        每天至多一轮。"""
+        session = self._Session()
+        self._freeze_now_at_five_pm(monkeypatch)
+        self._bind(monkeypatch, self._ready("2026-11-11T16:00:00"), session)
+        service, refresh = self._wire(monkeypatch, session)
+
+        await scheduled.run_employee_sync()
+
+        service.reconcile.assert_not_awaited()
+        refresh.assert_not_awaited()
+        assert session.events == []
 
 
 # ─── hire_date 兜底只作用于新建分支 ───

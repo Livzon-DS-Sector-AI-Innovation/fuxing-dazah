@@ -18,21 +18,36 @@ export async function copyText(text: string): Promise<boolean> {
   return legacyCopy(text)
 }
 
+/**
+ * `execCommand('copy')` 兜底：把文字放进一个隐藏的 span，用文档选区选中它再复制。
+ *
+ * 不用「临时输入框」：输入框要先拿到焦点才选得中，而弹窗 / 抽屉开着时有焦点陷阱，
+ * 挂在外面的元素一拿到焦点就被拉回去、选区随之丢失——命令照样返回 true，却什么都没复制
+ * （2026-12-23 离职证明抽屉里「复制链接」实测：提示已复制，剪贴板没变）。
+ * 选区不依赖焦点，不受陷阱影响。
+ */
 function legacyCopy(text: string): boolean {
-  const previousFocus = document.activeElement as HTMLElement | null
-  const field = document.createElement('textarea')
-  field.value = text
-  field.setAttribute('readonly', '')
-  field.style.cssText = 'position:fixed;top:0;left:0;opacity:0'
-  document.body.append(field)
-  field.select()
+  const selection = document.getSelection()
+  if (!selection) return false
+  const span = document.createElement('span')
+  span.textContent = text
+  // white-space:pre：否则换行和连续空格会被排版折叠，复制出来的就不是原文
+  span.style.cssText = 'position:fixed;top:0;left:0;opacity:0;white-space:pre'
+  document.body.append(span)
+  // 用户原本的选区先存起来，复制完还原
+  const previous: Range[] = []
+  for (let i = 0; i < selection.rangeCount; i++) previous.push(selection.getRangeAt(i).cloneRange())
   try {
+    const range = document.createRange()
+    range.selectNodeContents(span)
+    selection.removeAllRanges()
+    selection.addRange(range)
     return document.execCommand('copy')
   } catch {
     return false
   } finally {
-    field.remove()
-    // 选中临时输入框可能把焦点挪走：失败也要还原
-    previousFocus?.focus({ preventScroll: true })
+    span.remove()
+    selection.removeAllRanges()
+    for (const range of previous) selection.addRange(range)
   }
 }

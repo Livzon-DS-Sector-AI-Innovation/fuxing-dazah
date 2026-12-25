@@ -353,6 +353,19 @@ class FactoryTrainingBatch(BaseModel):
         String(128), nullable=False, comment="发起（主办）部门"
     )
     level1_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="一级培训日期")
+    level1_time_start: Mapped[str | None] = mapped_column(
+        String(16), nullable=True,
+        comment="一级面授开始时间 HH:mm（2026-12-23：面授可自选钟点；空=按默认 08:00 推算，见 face_to_face_range）",
+    )
+    level1_time_end: Mapped[str | None] = mapped_column(
+        String(16), nullable=True,
+        comment="一级面授结束时间 HH:mm（选开始时间时按计划课时自动算出，可手动微调；空=生成时按课时推）",
+    )
+    level1_self_study_dates: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="双模式（面授+自学）的一级自学时间 [开始ISO日期, 结束ISO日期]（2026-12-23）："
+                "不触发任何场次功能，只写进材料；纯自学/面授不用",
+    )
     level1_all_departments: Mapped[list[Any] | None] = mapped_column(
         JSON, nullable=True, comment="全员参加一级培训的部门（HR 发起时手动勾选）"
     )
@@ -450,6 +463,19 @@ class FactoryTrainingDeptRecord(BaseModel):
     )
     trainer_name: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="转训人姓名")
     training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="二级转训日期")
+    time_start: Mapped[str | None] = mapped_column(
+        String(16), nullable=True,
+        comment="该场面授开始时间 HH:mm（2026-12-23：面授/双模式可选钟点；纯自学不用，空=材料只写日期）",
+    )
+    time_end: Mapped[str | None] = mapped_column(
+        String(16), nullable=True,
+        comment="该场面授结束时间 HH:mm（选开始时间时按计划课时自动算出，可手动微调）",
+    )
+    self_study_dates: Mapped[list[Any] | None] = mapped_column(
+        JSON, nullable=True,
+        comment="双模式部门级自学时间 [开始ISO日期, 结束ISO日期]（2026-12-23）：登记弹窗按部门选、"
+                "同步写到操作人可见的全部场次行（品种分组间互不覆盖）；只写进材料，不触发任何功能",
+    )
     attachment_key: Mapped[str | None] = mapped_column(
         String(255), nullable=True, comment="名单附件对象存储 key"
     )
@@ -757,6 +783,13 @@ class SopTrainingEntry(BaseModel):
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="该部门培训完成时间/课时")
     training_date: Mapped[date | None] = mapped_column(
         Date, nullable=True, comment="转训日期（分场次安排里按场填；空=材料按当天落）"
+    )
+    time_start: Mapped[str | None] = mapped_column(
+        String(16), nullable=True,
+        comment="该场面授开始时间 HH:mm（2026-12-23：T（面授）场次可选钟点，结束按登记的课时时长自动算；R（自学）不用）",
+    )
+    time_end: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, comment="该场面授结束时间 HH:mm（自动算出，可手动微调）",
     )
     classification: Mapped[str | None] = mapped_column(
         String(256), nullable=True, comment="自定义分类，多选按「；」连接（对应创建人员工标签）"

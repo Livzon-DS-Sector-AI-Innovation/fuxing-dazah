@@ -21,6 +21,9 @@ from app.modules.hr.template_utils import find_hr_template_bytes
 class TrainingEvaluationInput(BaseModel):
     subject: str = Field(..., max_length=256, description="培训主题")
     training_date: date | None = Field(default=None)
+    # 培训时间全文（2026-12-23 培训时间规则：自学区间/面授钟点/双模式两段）：设置时
+    # 「实施日期」原样写入、与通知/签到表同一份文本；缺省回落只写培训日期（旧口径）
+    date_text: str | None = Field(default=None, max_length=256)
     training_time_start: str | None = Field(default=None, max_length=32)
     training_time_end: str | None = Field(default=None, max_length=32)
     duration_hours: float | None = Field(default=None)
@@ -94,7 +97,9 @@ def generate_training_evaluation(
     raw = template_bytes or find_hr_template_bytes("training_evaluation")
     doc = Document(BytesIO(raw))
 
-    date_str = format_doc_date(data.training_date)
+    # 实施日期：调用方给了培训时间全文（2026-12-23：自学区间/面授钟点/双模式两段）就原样写，
+    # 与通知/签到表同一份文本；缺省回落只写培训日期（旧口径）
+    date_str = (getattr(data, "date_text", None) or "").strip() or format_doc_date(data.training_date)
     hours_str = _compute_hours(data.training_time_start, data.training_time_end)
     if not hours_str and data.duration_hours:
         h = data.duration_hours

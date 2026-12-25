@@ -14,7 +14,7 @@ _SORT_FIELDS = ("offboarding_date", "name", "department")
 
 
 class DepartureLedgerFilters(BaseModel):
-    """离职台账筛选条件（需求「筛选与导出」十类，可任意组合、可单独使用）。"""
+    """离职台账筛选条件（需求「筛选与导出」里的九类，可任意组合、可单独使用）。"""
 
     keyword: str | None = Field(None, max_length=64, description="姓名/工号/部门/职位关键词")
     department: str | None = Field(None, max_length=64, description="部门")
@@ -26,9 +26,6 @@ class DepartureLedgerFilters(BaseModel):
     employee_category: str | None = Field(None, max_length=64, description="用工类型（员工性质）")
     offboarding_date_from: date | None = Field(None, description="离职日期起")
     offboarding_date_to: date | None = Field(None, description="离职日期止")
-    approval_status: str | None = Field(
-        None, max_length=24, description="办理状态（办结单状态）；none = 未发起办理",
-    )
     cert_issued: bool | None = Field(None, description="是否已开具证明")
     cert_signed: bool | None = Field(None, description="是否已签收证明")
 

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import random
 from datetime import date, datetime, timedelta
+from io import BytesIO
 from typing import Any
 
 from fastapi import HTTPException
@@ -63,6 +64,7 @@ from app.modules.hr.service.factory_training import (
     clean_trainer_text,
     level1_trainee_target,
     load_plan_item,
+    normalize_trainers,
     resolve_trainer_text,
     trainer_names_of,
 )
@@ -73,6 +75,8 @@ from app.modules.hr.service.notification_document_generator import (
 from app.modules.hr.service.qa_auto_scores import (
     ensure_stored_score_rows,
     lock_score_row,
+    lock_score_rows,
+    merge_stored_score_rows,
     narrowed_score_rows_for,
 )
 from app.modules.hr.service.qa_record_generator import generate_qa_record
@@ -84,6 +88,12 @@ from app.modules.hr.service.training_attendees import (
     query_scoped_leave_counts,
 )
 from app.modules.hr.service.training_template_store import render_training_document
+from app.modules.hr.service.training_time_text import (
+    dual_mode_text,
+    face_time_text,
+    normalize_self_study_dates,
+    self_study_range_text,
+)
 
 LEVEL1_DEPARTMENT = "厂级"
 # 年度计划里双模式（面授 + 自学）的两种写法
@@ -232,6 +242,49 @@ def record_questions(
     return batch_questions(batch)
 
 
+def level2_time_fields(
+    record: FactoryTrainingDeptRecord, plan_item: AnnualTrainingPlanItem | None,
+    training_method: str | None,
+) -> tuple[dict[str, Any], str | None]:
+    """二级场次材料的时间字段与「实施日期」全文（2026-12-23 培训时间规则），按培训方式组装。
+
+    返回 (生成器字段 kwargs, date_text)；date_text 给评估表/问答记录表原样写（与通知/签到表
+    同一份文本），None = 与旧口径一致（只写日期）。
+    - 纯面授：场次选了钟点写「日期 起—止」（time_slots，课时按时段折算）；没选保持旧口径只写日期；
+    - 双模式（面授+自学）：面授钟点没选时按计划课时从 08:00 推（与一级同一口径——双模式两段
+      必须都有），自学时间取场次行上的部门级自学时间（登记弹窗按部门选），没选回落该场日期
+      （与一级旧口径一致）；自学时间不触发任何场次功能，只写进材料；
+    - 纯自学：合并材料的区间由 build_level2_self_study_documents 组装，这里兜底只写日期。
+    """
+    training_date = record.training_date
+    assert training_date is not None  # is_registered 已保证
+    method = training_method or ""
+    if "面授" not in method:
+        return {"time_slots": [{"date": training_date.isoformat(), "start": "", "end": ""}]}, None
+    start = record.time_start
+    end = record.time_end
+    if not start and not end:
+        if method in _DUAL_TRAINING_METHODS:
+            start, end = face_to_face_range(
+                getattr(plan_item, "duration_hours", None) if plan_item else None
+            )
+        else:
+            # 纯面授没选钟点：沿用旧口径只写日期（不替管理员虚构时段）
+            return {"time_slots": [{"date": training_date.isoformat(), "start": "", "end": ""}]}, None
+    if method in _DUAL_TRAINING_METHODS:
+        self_dates = normalize_self_study_dates(record.self_study_dates) or [training_date]
+        fields = {
+            "face_date": training_date,
+            "face_to_face_time_start": start,
+            "face_to_face_time_end": end,
+            "self_study_date": self_dates[0],
+            "self_study_date_end": self_dates[-1] if len(self_dates) > 1 else None,
+        }
+        return fields, dual_mode_text(training_date, start, end, self_dates)
+    slots = [{"date": training_date.isoformat(), "start": start or "", "end": end or ""}]
+    return {"time_slots": slots}, face_time_text(training_date, start, end)
+
+
 async def build_level2_documents(
     session: AsyncSession,
     batch: FactoryTrainingBatch,
@@ -300,9 +353,10 @@ async def build_level2_documents(
         ),
     )
     stats_fields = evaluation_stats_kwargs(stats, len(names), on_personal_leave=leave.personal)
-    date_text = training_date.isoformat()
-    # 只写日期：二级转训不登记起止时间，课时空
-    time_slots = [{"date": date_text, "start": "", "end": ""}]
+    # 2026-12-23 培训时间规则：按培训方式组装时间（面授钟点/双模式自学区间），纯自学合并
+    # 链路不走这里；date_text 与通知/签到表同一份文本，给评估表/问答记录表
+    plan_item = await load_plan_item(session, batch.plan_item_id)
+    time_fields, date_text = level2_time_fields(record, plan_item, training_method)
     departments = {name: record.department for name in names}
 
     notification = await render_training_document(
@@ -313,7 +367,6 @@ async def build_level2_documents(
                 department=record.department,
                 training_date=training_date,
                 subject=batch.subject,
-                time_slots=time_slots,
                 trainer=trainer,
                 training_method=training_method,
                 assessment_method=assessment_method,
@@ -323,6 +376,7 @@ async def build_level2_documents(
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
                 training_purpose=batch.training_purpose,
+                **time_fields,
             ),
             template_bytes=tb,
         ),
@@ -333,7 +387,6 @@ async def build_level2_documents(
         lambda tb: generate_training_sign_in_sheet(
             TrainingSignInSheetInput(
                 training_date=training_date,
-                time_slots=time_slots,
                 department=record.department,
                 # training_subject 只作元数据、不参与渲染，超长截断即可
                 training_subject=(batch.subject or "")[:128],
@@ -347,6 +400,7 @@ async def build_level2_documents(
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
                 training_purpose=batch.training_purpose,
+                **time_fields,
             ),
             template_bytes=tb,
         ),
@@ -358,6 +412,9 @@ async def build_level2_documents(
             TrainingEvaluationInput(
                 subject=batch.subject,
                 training_date=training_date,
+                date_text=date_text,
+                training_time_start=time_fields.get("face_to_face_time_start"),
+                training_time_end=time_fields.get("face_to_face_time_end"),
                 training_method=training_method,
                 trainer=trainer,
                 assessment_method=assessment_method,
@@ -418,6 +475,265 @@ async def build_level2_documents(
         # 培训对象写「部门全体员工」，与同套的通知/签到表/评估表同一句
         trainee_target=level2_trainee_target(record),
         score_rows=score_rows,
+        date_text=date_text,
+        training_purpose=batch.training_purpose,
+    )
+    return documents
+
+
+def _merged_self_study_target(records: list[FactoryTrainingDeptRecord]) -> str:
+    """自学合并材料的培训对象：各场标签/点选合并去重（写法同 level2_trainee_target）；
+    任一场是全量人员 → 「X部门全体员工」（全量快照盖住标签选的人，并集就是全量）。"""
+    department = records[0].department
+    if any(
+        not [t for t in (r.classification_tags or []) if str(t or "").strip()]
+        and not (isinstance(r.manual_personnel, list) and r.manual_personnel)
+        for r in records
+    ):
+        return f"{department}全体员工"
+    groups: list[str] = []
+    for r in records:
+        for t in (r.classification_tags or []):
+            text = str(t or "").strip()
+            if text and text not in groups:
+                groups.append(text)
+        if isinstance(r.manual_personnel, list) and r.manual_personnel and "指定人员" not in groups:
+            groups.append("指定人员")
+    if not groups:
+        return f"{department}全体员工"
+    return f"{department} {'、'.join(groups)}"
+
+
+async def build_level2_self_study_documents(
+    session: AsyncSession,
+    batch: FactoryTrainingBatch,
+    records: list[FactoryTrainingDeptRecord],
+    assessment_method: str | None,
+    training_method: str | None = None,
+    evaluation_stats: dict[str, Any] | None = None,
+    hr_scope: HrAccessContext | None = None,
+) -> list[tuple[str, bytes]]:
+    """一个部门的二级转训「纯自学」材料（2026-12-23 培训时间规则）。
+
+    调用方须先确认每条 is_registered；records 是这个部门操作人可见的全部已登记场次
+    （12-23 用户口径「按操作人权限归口」：品种分组间场次互不可见、天然 disjoint，
+    各自合并各自的；不限品种的账号取该部门全部场次）。
+    组成：通知/效果评估表/考核材料各 1 份（人员=各场名单并集，二级培训师不当学员、剔除出
+    名单与统计）+ 签到表每场 1 份
+    （该场自己的名单，同样剔除培训师），全部材料培训时间写同一个区间「最早～最晚」（2026.01.01～2026.01.03，
+    单日只写单日），每份签到表时间一致；组合成一个 zip 目录返回。
+    评估表统计与请假统计口径同 build_level2_documents（有全量场次时按部门统计）。
+    考核题目取首场的生效题目（各场自选不同题时以首场为准——合并出纸只能一套题）。
+    问答记录表得分跨场合并（merge_stored_score_rows）：各场已定稿沿用各自定稿、
+    拼不齐按并集重新定稿，同一份定稿块写回各场（与 SOP 多条合并同一口径，重导/写台账
+    一致）；品种限定下不写回（narrowed 口径，不可改动别人的信息）。定稿块的考核日期
+    按区间最早一天（合并出纸只有一张，考核日期跟纸面区间起点走）。
+    """
+    if len(batch.subject or "") > _SUBJECT_MAX_LEN:
+        raise AppException(
+            status_code=422,
+            message=f"培训主题超过 {_SUBJECT_MAX_LEN} 字，培训通知放不下，请先缩短主题再生成材料",
+        )
+    visible = hr_scope.visible_employee_numbers if hr_scope else None
+    department = records[0].department
+    dates = sorted({r.training_date for r in records if r.training_date})
+    assert dates  # 调用方按 is_registered 过滤过
+    range_text = self_study_range_text(dates)
+    time_slots = [{
+        "date": dates[0].isoformat(),
+        # 单日时 date_end 与 date 相同，渲染退化为单日（_fmt_slot 只在不同日时拼区间）
+        "date_end": dates[-1].isoformat(),
+        "start": "",
+        "end": "",
+    }]
+    # 二级培训师不当自学学员（2026-12-23 用户补充口径）：签到表名单与评估表统计都剔除培训师本人。
+    # 培训师是部门级字段（各场同值），按工号精确剔除；旧数据 trainers 为空时回落到单人转训人工号
+    trainer_numbers: set[str] = set()
+    for r in records:
+        for t in normalize_trainers(r.trainers):
+            trainer_numbers.add(t["employee_number"])
+        if r.trainer_employee_number:
+            trainer_numbers.add(str(r.trainer_employee_number).strip())
+    # 各场名单并集（先品种屏蔽、剔除培训师，再按工号去重），生成时按当前员工状态剔病产假（同 build_level2_documents）
+    union: list[dict[str, str]] = []
+    seen: set[str] = set()
+    per_record_rows: list[tuple[FactoryTrainingDeptRecord, list[dict[str, str]]] | None] = []
+    for record in records:
+        masked = [
+            {
+                "employee_number": str(p.get("employee_number") or "").strip(),
+                "name": str(p.get("name") or "").strip(),
+            }
+            for p in mask_person_rows(record.trainees, visible)
+            if str(p.get("employee_number") or "").strip() not in trainer_numbers
+        ]
+        per_record_rows.append(None if not masked else (record, masked))
+        for person in masked:
+            key = person["employee_number"] or f"#{person['name']}"
+            if key not in seen:
+                seen.add(key)
+                union.append(dict(person))
+    on_duty = await on_duty_trainees(session, union)
+    names = [str(p.get("name") or "").strip() for p in on_duty]
+    names = [name for name in names if name]
+    if not names:
+        raise AppException(
+            status_code=422,
+            message="该部门可见场次名单上的人当前都不在岗（病假/产假/事假），没有可出席人员，无法生成材料",
+        )
+    # 病假/产假/事假统计：有全量场次按部门统计，纯标签/点选场次按并集快照工号统计
+    # （同 build_level2_documents 的归口口径）
+    scoped_numbers = None if _merged_self_study_target(records).endswith("全体员工") else [
+        str(p.get("employee_number") or "").strip() for p in union
+    ]
+    leave = await query_scoped_leave_counts(
+        session, department, hr_scope=hr_scope, scoped_numbers=scoped_numbers,
+    )
+    stats = (
+        default_evaluation_stats(len(names)) if evaluation_stats is None else evaluation_stats
+    )
+    stats_fields = evaluation_stats_kwargs(stats, len(names), on_personal_leave=leave.personal)
+    trainer = "、".join(trainer_names_of(records[0]))[:64] or None
+    trainee_target = _merged_self_study_target(records)
+
+    notification = await render_training_document(
+        session,
+        "training_notification",
+        lambda tb: generate_training_notification(
+            TrainingNotificationInput(
+                department=department,
+                training_date=dates[0],
+                subject=batch.subject,
+                trainer=trainer,
+                training_method=training_method,
+                assessment_method=assessment_method,
+                trainee_names=names,
+                trainee_target=trainee_target,
+                issuer_department=department,
+                sick_count=leave.sick,
+                maternity_count=leave.maternity,
+                training_purpose=batch.training_purpose,
+                time_slots=time_slots,
+            ),
+            template_bytes=tb,
+        ),
+    )
+    # 每场一份签到表（该场自己的名单），时间与通知同一个区间（用户口径「每份签到表的时间一致」）；
+    # 多场时文件名带场次名区分，单场保持「培训签到表.docx」
+    documents: list[tuple[str, bytes]] = [("培训通知.docx", notification.getvalue())]
+    multi = len(records) > 1
+    for record, masked in [row for row in per_record_rows if row]:
+        session_names = [
+            str(p.get("name") or "").strip()
+            for p in await on_duty_trainees(session, masked)
+        ]
+        session_names = [name for name in session_names if name]
+        if not session_names:
+            # 该场的人当前都在病产假：不整包 422（别的场照出），这场不出签到表
+            continue
+        # 循环里重赋值的局部量不做闭包捕获（pyright 的收窄不进闭包），用内嵌函数现取现断言
+        def _signin_factory(template_bytes: bytes | None) -> BytesIO:
+            sign_date = record.training_date
+            assert sign_date is not None
+            return generate_training_sign_in_sheet(
+                TrainingSignInSheetInput(
+                    training_date=sign_date,
+                    department=department,
+                    training_subject=(batch.subject or "")[:128],
+                    topic=batch.subject,
+                    instructor=trainer,
+                    training_method=training_method,
+                    assessment_method=assessment_method,
+                    employee_names=session_names,
+                    employee_departments={name: department for name in session_names},
+                    trainee_target=trainee_target,
+                    sick_count=leave.sick,
+                    maternity_count=leave.maternity,
+                    training_purpose=batch.training_purpose,
+                    time_slots=time_slots,
+                ),
+                template_bytes=template_bytes,
+            )
+        sign_in = await render_training_document(
+            session, "training_signin_sheet", _signin_factory,
+        )
+        documents.append((
+            f"培训签到表（{record.session_name or '默认场次'}）.docx" if multi else "培训签到表.docx",
+            sign_in.getvalue(),
+        ))
+    evaluation = await render_training_document(
+        session,
+        "training_evaluation",
+        lambda tb: generate_training_evaluation(
+            TrainingEvaluationInput(
+                subject=batch.subject,
+                training_date=dates[0],
+                date_text=range_text,
+                training_method=training_method,
+                trainer=trainer,
+                assessment_method=assessment_method,
+                trainee_names=names,
+                expected_count=len(names),
+                sick_leave=leave.sick,
+                maternity_leave=leave.maternity,
+                **stats_fields,
+                department=department,
+                trainee_target=trainee_target,
+                training_purpose=batch.training_purpose,
+            ),
+            template_bytes=tb,
+        ),
+    )
+    documents.append(("培训效果评估表.docx", evaluation.getvalue()))
+    # 考核材料一份：题目取首场的生效题目（各场自选不同题时以首场为准——合并出纸只能一套题）；
+    # 问答的得分跨场合并：各场已定稿沿用各自定稿，拼不齐按并集重新定稿（与 SOP 多条合并同一口径）
+    questions = record_questions(records[0], batch)
+    score_rows = None
+    if assessment_method == "问答":
+        # 选题赋分闸门（12-17）：没赋分的题直接 422，不再默认 10 分
+        missing = unscored_questions(questions)
+        if missing:
+            raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在选题弹窗给每道题赋分")
+        full_names = [n for r in records for n in (r.full_score_names or []) if n in names]
+        if visible is not None:
+            # 品种收窄（不可改动别人的信息）：只给可见并集出分，不锁行、不写回各场定稿块
+            score_rows = merge_stored_score_rows(
+                [r.score_rows for r in records], questions, names, full_names, dates[0],
+            )
+            if score_rows is None:
+                fresh = narrowed_score_rows_for(
+                    None, questions, names, dates[0], full_score_names=full_names,
+                )
+                score_rows = {"rows": fresh} if fresh else None
+        else:
+            # 先锁住各场行、按库里的现值判：两人同时首次导出，后到的沿用先到的定稿；
+            # 同一份定稿块写回各场（SOP 合并出纸同款），重导/写台账都是同一批分数
+            locked = await lock_score_rows(
+                session,
+                FactoryTrainingDeptRecord.id.in_([r.id for r in records]),
+                FactoryTrainingDeptRecord.id,
+                FactoryTrainingDeptRecord.score_rows,
+            )
+            score_rows = merge_stored_score_rows(
+                [locked.get(r.id) for r in records], questions, names, full_names, dates[0],
+            ) or ensure_stored_score_rows(
+                None, questions, names, dates[0], full_score_names=full_names,
+            )
+            for r in records:
+                r.score_rows = score_rows
+    documents += await build_assessment_documents(
+        session,
+        assessment_method=assessment_method,
+        training_method=training_method,
+        training_department=department,
+        subject=batch.subject,
+        training_date=dates[0],
+        questions=questions,
+        trainee_names=names,
+        trainer=trainer,
+        trainee_target=trainee_target,
+        score_rows=score_rows,
+        date_text=range_text,
         training_purpose=batch.training_purpose,
     )
     return documents
@@ -437,34 +753,60 @@ def face_to_face_range(duration_hours: float | None) -> tuple[str, str]:
     return _FACE_START, end
 
 
+def face_end_from_start(start: str, duration_hours: float | None) -> str:
+    """批次/场次选了开始时间、结束时间没存（旧数据或自动算后没落库）时按课时从开始时间推结束；
+    计划没写课时按默认 4 小时（口径同 face_to_face_range）。"""
+    hours = (
+        duration_hours
+        if duration_hours and 0 < duration_hours <= _MAX_FACE_HOURS
+        else _DEFAULT_FACE_HOURS
+    )
+    return (datetime.strptime(start, "%H:%M") + timedelta(hours=hours)).strftime("%H:%M")
+
+
 def level1_time_fields(
     batch: FactoryTrainingBatch, plan_item: AnnualTrainingPlanItem | None
-) -> tuple[dict[str, Any], str | None, str | None]:
-    """一级培训材料的时间字段，按计划的培训方式写；返回 (时间字段, 面授开始, 面授结束)。
+) -> tuple[dict[str, Any], str | None, str | None, str | None]:
+    """一级培训材料的时间字段，按计划的培训方式写；返回 (时间字段, 面授开始, 面授结束, date_text)。
 
-    面授：一个带起止时间的时段；双模式（面授+自学）：面授带时段、自学只写日期——计划里
-    只有一个实施日期，两种方式都按它写；纯自学：只写日期不写时间（自学不记培训时间）。
+    面授（2026-12-23 培训时间规则）：批次上选了钟点（level1_time_start/level1_time_end）用
+    选的，结束没存按课时推；都没选沿用旧口径从 08:00 起按计划课时算。
+    双模式（面授+自学）：面授时段同上；自学时间取批次上选的（level1_self_study_dates），
+    没选回落一级日期（旧口径）；date_text 拼两段全文，给评估表/问答记录表。
+    纯自学：只写日期不写时间（自学不记培训时间），date_text=None（旧口径只写日期）。
     """
     training_date = batch.level1_date
     assert training_date is not None  # 调用方已校验一级培训日期
     method = (getattr(plan_item, "training_method", None) if plan_item else None) or ""
-    start, end = face_to_face_range(
-        getattr(plan_item, "duration_hours", None) if plan_item else None
-    )
+    plan_hours = getattr(plan_item, "duration_hours", None) if plan_item else None
+    if batch.level1_time_start:
+        # 批次选了开始钟点：结束没存按课时从开始时间推（不是从默认 08:00 推）
+        start = batch.level1_time_start
+        end = batch.level1_time_end or face_end_from_start(start, plan_hours)
+    else:
+        start, end = face_to_face_range(plan_hours)
     if "面授" not in method:
-        return {"time_slots": [{"date": training_date.isoformat(), "start": "", "end": ""}]}, None, None
+        return {"time_slots": [{"date": training_date.isoformat(), "start": "", "end": ""}]}, None, None, None
     if method in _DUAL_TRAINING_METHODS:
+        self_dates = normalize_self_study_dates(batch.level1_self_study_dates) or [training_date]
         return (
             {
                 "face_date": training_date,
                 "face_to_face_time_start": start,
                 "face_to_face_time_end": end,
-                "self_study_date": training_date,
+                "self_study_date": self_dates[0],
+                "self_study_date_end": self_dates[-1] if len(self_dates) > 1 else None,
             },
             start,
             end,
+            dual_mode_text(training_date, start, end, self_dates),
         )
-    return {"time_slots": [{"date": training_date.isoformat(), "start": start, "end": end}]}, start, end
+    return (
+        {"time_slots": [{"date": training_date.isoformat(), "start": start, "end": end}]},
+        start,
+        end,
+        face_time_text(training_date, start, end),
+    )
 
 
 async def build_level1_documents(
@@ -512,7 +854,7 @@ async def build_level1_documents(
     )
     assessment_method, _ = await resolve_assessment_method(session, batch)
     location = ((plan_item.location or "")[:128] if plan_item else "") or None
-    time_fields, face_start, face_end = level1_time_fields(batch, plan_item)
+    time_fields, face_start, face_end, date_text = level1_time_fields(batch, plan_item)
     departments = {str(row.get("name")): str(row.get("department") or "") for row in rows}
     # 培训对象三份材料同一句：发起部门、勾选部门全体员工，及其余部门带出的角色（只列勾选的）
     trainee_target = level1_trainee_target(
@@ -575,6 +917,7 @@ async def build_level1_documents(
                 TrainingEvaluationInput(
                     subject=batch.subject,
                     training_date=batch.level1_date,
+                    date_text=date_text,
                     training_time_start=face_start,
                     training_time_end=face_end,
                     training_method=(training_method or "")[:32] or None,
@@ -590,7 +933,7 @@ async def build_level1_documents(
                     training_purpose=batch.training_purpose,
                 ),
                 template_bytes=tb,
-            ),
+            )
         )
     documents = [
         ("培训通知.docx", notification.getvalue()),
@@ -606,6 +949,7 @@ async def build_level1_documents(
         trainee_target=trainee_target,
         trainee_names=names,
         visible=visible,
+        date_text=date_text,
     )
     return documents
 
@@ -620,12 +964,14 @@ async def build_level1_assessment_documents(
     trainee_target: str,
     trainee_names: list[str],
     visible: frozenset[str] | None = None,
+    date_text: str | None = None,
 ) -> list[tuple[str, bytes]]:
     """一级培训的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
 
     问答的得分情况用批次上的定稿成绩（没有就现定稿并存回批次），与写台账同一份；
     「满分设置」选中的人恒满分（12-16 用户），名单存批次上。
     品种限定下（2026-12-21 口径）：只给我的人出分，不锁行、不写回批次定稿块。
+    date_text：培训时间全文（2026-12-23），与通知/签到表同一份文本写进问答记录表。
     """
     score_rows = None
     if assessment_method == "问答":
@@ -666,6 +1012,7 @@ async def build_level1_assessment_documents(
         trainer=trainer,
         trainee_target=trainee_target,
         score_rows=score_rows,
+        date_text=date_text,
         training_purpose=batch.training_purpose,
     )
 
@@ -683,6 +1030,7 @@ async def build_assessment_documents(
     trainer: str | None,
     trainee_target: str | None = None,
     score_rows: dict[str, Any] | None = None,
+    date_text: str | None = None,
     training_purpose: str | None = None,
 ) -> list[tuple[str, bytes]]:
     """一级/二级通用的考核材料，按考核方式出（口径同 SOP 全套材料）；不出的情况返回空列表。
@@ -696,6 +1044,8 @@ async def build_assessment_documents(
       没有题目时不出试卷（没法印空白卷），页面上会提示先设置题目；
     - 其他考核方式、或计划没填也没在批次上改：不出考核材料。
     培训对象写 trainee_target 全文（一级的统一句、二级的「部门全体员工」）。
+    date_text：培训时间全文（2026-12-23 培训时间规则），设置时问答记录表的「实施日期」
+    与通知/签到表同一份文本；缺省只写培训日期（旧口径）。试卷不渲染日期，无此参数。
     """
     if assessment_method not in ("问答", "笔试"):
         return []
@@ -715,6 +1065,7 @@ async def build_assessment_documents(
                 auto_fill_scores=not stored,
                 trainer_name=(trainer or "")[:64],
                 trainee_target=trainee_target,
+                date_text=date_text,
                 training_purpose=training_purpose or "",
                 template_bytes=tb,
             ),

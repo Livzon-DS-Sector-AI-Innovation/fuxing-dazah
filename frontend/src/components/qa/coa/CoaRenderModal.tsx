@@ -342,7 +342,7 @@ export function CoaRenderModal({
           </div>
           {needsSerial && !reissue && (
             <p className={styles.serialNote}>
-              出具前先生成流水号：系统按「当天日期 + 本品种当日序号」编号，生成后写回这条记录。
+              出具前先生成流水号：系统按「当天日期 + 全产品当日序号」编号，生成后写回这条记录。
             </p>
           )}
           {reissue && report.serial_no && (

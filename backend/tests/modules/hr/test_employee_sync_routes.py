@@ -18,6 +18,7 @@ from app.modules.hr.employee_sync.service import (
     SyncInProgressError,
 )
 from app.modules.hr.models import TrainingRosterProfile
+from app.modules.hr.offboarding import receipt
 from app.platform.identity.models import User
 from tests.modules.hr.conftest import _rand
 from tests.modules.hr.support import as_role, scoped_override
@@ -129,6 +130,39 @@ async def test_sync_returns_stats(db_session: AsyncSession, client: AsyncClient)
     assert res.status_code == 200, res.text
     assert res.json()["data"]["created"] == 2
     assert res.json()["data"]["total"] == 3
+
+
+async def test_sync_refreshes_departure_certificates(db_session: AsyncSession, client: AsyncClient) -> None:
+    """手动同步：对账提交后顺带刷新离职证明的签署情况（签字服务没有回调，「同步」也是刷新时机）。"""
+    await _write_ready_config(db_session)
+    refresh = AsyncMock(return_value=0)
+    with (
+        patch.object(
+            EmployeeSyncService, "reconcile",
+            new=AsyncMock(return_value={"created": 0, "updated": 0, "deleted": 0, "total": 3, "errors": []}),
+        ),
+        patch.object(receipt, "refresh_open_records", new=refresh),
+    ):
+        res = await client.post("/api/v1/hr/employee-sync/sync")
+    assert res.status_code == 200, res.text
+    refresh.assert_awaited_once()
+
+
+async def test_sync_still_succeeds_when_signature_refresh_fails(
+    db_session: AsyncSession, client: AsyncClient,
+) -> None:
+    """签字服务出错不拖累手动同步：刷新失败只记日志，对账结果已提交，接口照常返回统计。"""
+    await _write_ready_config(db_session)
+    with (
+        patch.object(
+            EmployeeSyncService, "reconcile",
+            new=AsyncMock(return_value={"created": 2, "updated": 1, "deleted": 0, "total": 3, "errors": []}),
+        ),
+        patch.object(receipt, "refresh_open_records", new=AsyncMock(side_effect=RuntimeError("签字服务不可用"))),
+    ):
+        res = await client.post("/api/v1/hr/employee-sync/sync")
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["created"] == 2 and res.json()["message"] == "同步完成"
 
 
 async def test_sync_conflict_returns_409(db_session: AsyncSession, client: AsyncClient) -> None:

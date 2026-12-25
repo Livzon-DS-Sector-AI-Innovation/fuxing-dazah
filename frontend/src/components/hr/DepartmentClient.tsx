@@ -17,6 +17,7 @@ import { fetchDepartmentsAction, fetchEmployeesAction, deleteDepartment } from '
 import { CLASSIFICATION_CHIP_PALETTE, EMPLOYEE_STATUS_TAG_COLORS } from '@/lib/hr'
 import { useDebouncedCallback } from '@/hooks/hr'
 import { PageHeading } from '@/components/shared/PageHeading'
+import { PageGuideButton } from './shared/PageGuideButton'
 import DepartmentForm from './DepartmentForm'
 import EmployeeAvatar from './employee/EmployeeAvatar'
 import styles from './department.module.css'
@@ -511,8 +512,13 @@ export default function DepartmentClient({
     <div className={styles.page}>
       <PageHeading
         title="部门管理"
-        subtitle="维护组织架构；部门负责人会收到转正前提醒与离职相关提醒，需登录过系统，否则提醒发送不到。收不到提醒的会在姓名旁标出原因"
-        actions={<Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>新增部门</Button>}
+        actions={(
+          // 页面动作在前、「使用手册」在最右（与通知记录、质量标准页同一版式）
+          <div className="flex items-center gap-2">
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>新增部门</Button>
+            <PageGuideButton />
+          </div>
+        )}
       />
 
       <section className={styles.sheet} aria-label="部门列表">

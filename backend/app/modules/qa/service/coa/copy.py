@@ -32,7 +32,11 @@ from app.modules.qa.service.coa.common import (
     get_standard_or_404,
     resolve_standard_fields,
 )
-from app.modules.qa.service.coa.issuance import create_report, update_report
+from app.modules.qa.service.coa.issuance import (
+    create_report,
+    untouched_values,
+    update_report,
+)
 from app.platform.identity.models import User
 
 
@@ -140,26 +144,23 @@ async def copy_report(
         )
         created = True
     else:
-        # 没碰的格原样带回（update 的 values/batch_data 是全量替换语义）；
-        # 模板里已移除的项目带不回去（校验只认现有项目），与手工编辑同口径
+        # 行锁在读取旧值前拿：与按方法录入等并发写串行化，别拿过期快照回填整份结果
+        existing = await get_report_or_404(db, existing.id, for_update=True)
+        # 没碰的格原样带回（update 的 values/batch_data 是全量替换语义）
         old_fields, _ = await resolve_standard_fields(db, existing.standard_id)
         old_batch = compose_batch_info(existing, old_fields)
         merged_batch = {k: v for k, v in old_batch.items() if k in target_keys} | batch_data
         old_values = await repo.list_values_by_report(db, existing.id)
-        kept = [
-            CoaValueIn(
-                item_id=str(v.item_id),
-                value_num=v.value_num,
-                value_text=v.value_text,
-                remark=v.remark,
-            )
-            for v in old_values
-            if v.item_id in target_item_ids and v.item_id not in values
-        ]
         report = await update_report(
             db,
             existing.id,
-            CoaReportUpdate(batch_data=merged_batch or None, values=kept + list(values.values())),
+            CoaReportUpdate(
+                batch_data=merged_batch or None,
+                values=untouched_values(
+                    old_values, valid_item_ids=target_item_ids, replaced=set(values)
+                )
+                + list(values.values()),
+            ),
             user,
         )
         created = False

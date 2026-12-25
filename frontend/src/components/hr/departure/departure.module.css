@@ -1,0 +1,135 @@
+/* 离职台账本模块特有的几块；语义标签、表格单元格、抽屉标题与分区、来源索引条沿用
+   laborContract.module.css（同一套「人事材料」视觉）。 */
+
+/* ===== 工具栏右端的按钮 ===== */
+
+/* 「视图」按钮外面包一层：改过筛选时，小红点叠在按钮右上角 */
+.viewTrigger {
+  position: relative;
+  display: inline-flex;
+}
+
+/* 「视图」按钮里的视图名：名字长了省略，不把工具栏撑宽 */
+.viewName {
+  display: inline-block;
+  max-width: 5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+/* 按钮里的小箭头：比图标小一号 */
+.caret {
+  font-size: 10px;
+}
+
+/* 默认视图的星标，跟在视图名后面 */
+.defaultStar {
+  margin-inline-start: 6px;
+  color: var(--color-warning);
+  font-size: 12px;
+}
+
+/* ===== 筛选 ===== */
+
+/* 筛选栏：常用条件一行，展开的次要条件另起一行 */
+.bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 「更多筛选」展开的一块：浅底、四列网格，八个次要条件排成整齐的两行 */
+.moreRow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding: 12px;
+  border-radius: var(--rounded-lg);
+  background: var(--color-surface);
+}
+
+/* 来源索引条右端的「立即同步」 */
+.legendAction {
+  flex: none;
+  margin-left: auto;
+}
+
+/* 单元格两行：主值在上、补充在下，行高保持紧凑。
+   靠左不起伸：徽标是行内盒，进了 flex 列默认会拉成整格宽 */
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* ===== 补开离职证明抽屉 ===== */
+
+/* 核对表单：两列网格 */
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 20px;
+}
+
+.formGrid :global(.ant-form-item) {
+  min-width: 0;
+}
+
+/* 签署进度：浅底一块，三步一行 */
+.progress {
+  padding: 16px 16px 12px;
+  border-radius: var(--rounded-md);
+  background: var(--color-surface);
+}
+
+/* 员工签名图：收成一张签名卡片那么宽，不把整行铺满 */
+.signature {
+  align-self: flex-start;
+  width: 360px;
+}
+
+/* 签署链接一行：只读输入框 + 复制 / 飞书发送 */
+.linkRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 抽屉正文：抽屉自带的内边距去掉，由这里统一排版——
+   吸底的表单操作条要通栏到边，靠负边距撑出去会多出一条横向滚动条。
+   抽屉正文是纵向 flex 容器，这里撑满它：内容短时操作条落到抽屉底部，内容长时按自然高度滚动 */
+.drawerInner {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: 20px;
+  padding: 20px 24px 0;
+}
+
+/* 「证明内容」这一节和表单撑满抽屉剩余高度：操作条在表单里，
+   父级是纵向 flex 列，margin-top: auto 才能把它推到底部 */
+.formSection,
+.certForm {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+/* 表单底部操作条：吸在抽屉滚动区底部，表单再长滚到哪都能点 */
+.actionsBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding: 12px 0;
+  background: var(--color-canvas);
+  border-top: 1px solid var(--color-hairline);
+}
