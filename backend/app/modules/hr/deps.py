@@ -784,6 +784,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/training-ledgers/batch-scores", "hr:training:manage"),
     (r"/training-ledgers/batch-delete", "hr:training:manage"),
     (r"/training-ledgers/export", "hr:training:read"),
+    # 年度培训总结一键生成（部门×品种 docx 打包）：文档生成导出，同效果评估表导出权限
+    (r"/training-annual-summary/export", "hr:training:export"),
     # 个人培训台账页的表头：与导出同一份数据，同一读权限
     (r"/training-ledgers/person", "hr:training:read"),
     (r"/training-ledgers/pages", {"GET": "hr:training:read", "POST": "hr:training:manage"}),
