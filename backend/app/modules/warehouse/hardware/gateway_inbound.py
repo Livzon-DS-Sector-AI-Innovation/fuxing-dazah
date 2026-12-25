@@ -3,9 +3,10 @@
 复用 warehouse_agent_drafts + confirm_requests 确认门体系（scene=
 hardware_receipt 注册在 draft_flow.SCENE_CONFIG）：图片消息带五金意图
 （用户文本含「五金」）时由 gateway 路由到本链——下载图→OCR 识别→四级
-匹配→hardware_receipts 草稿（不动账）→AgentDraft（aligned 存草稿引用）
+匹配→**重复入库门**（建单前查重，命中即暂停，见 duplicate_guard）→
+hardware_receipts 草稿（不动账）→AgentDraft（aligned 存草稿引用）
 →确认卡。确认后 draft_flow 后台执行 agent_submit.submit_hardware_receipt
-真入账。
+真入账。agent 入口保持两段式确认卡（M9 自动入账仅 Web/ERP 导入）。
 """
 
 from __future__ import annotations
@@ -56,19 +57,53 @@ async def process_hardware_image(
             content_type = f"image/{'jpeg' if fmt == 'jpeg' else 'png'}"
             image_b64 = base64.b64encode(image_bytes).decode()
 
-            # ② 识别→四级匹配→入库草稿（receipt_pipeline；红线：只产 draft）
+            # ② 识别→四级匹配（红线：只产 draft）
+            from app.modules.warehouse.hardware import duplicate_guard
+            from app.modules.warehouse.hardware import service as hw_service
             from app.modules.warehouse.hardware.receipt_pipeline import (
                 ScenarioDisabled,
-                build_ocr_draft,
+                build_ocr_payload,
+                ocr_draft_summary,
+                parse_receipt_image,
             )
 
-            receipt, summary = await build_ocr_draft(
-                db,
-                image_b64=image_b64,
-                content_type=content_type,
-                operator=open_id,
-                auto_accept=False,  # agent 对话入口保持两段式确认卡（M9 auto 仅 Web/ERP 导入）
+            parsed = await parse_receipt_image(
+                db, image_b64=image_b64, content_type=content_type
             )
+            payload = build_ocr_payload(parsed)
+
+            # ③ 重复入库门：建草稿前查重，命中即暂停——不建入库单，改发重复
+            # 提醒卡（「继续入库 / 放弃入库」由用户选）。拍照单号经 OCR 识别、
+            # 可能漏读错读，故始终追加内容比对（供应商+物料+数量）。
+            duplicate = await duplicate_guard.find_duplicate(
+                db,
+                doc_no=parsed.delivery_note_no,
+                items=payload.items,
+                supplier=parsed.supplier,
+                arrived_date=parsed.arrived_date,
+                trust_doc_no=False,
+            )
+            if duplicate is not None:
+                await duplicate_guard.hold_for_duplicate(
+                    db,
+                    payload=payload,
+                    match_rows=parsed.match_summary,
+                    duplicate=duplicate,
+                    extra_fields={"source": "ocr"},
+                    chat_id=chat_id,
+                    open_id=open_id,
+                )
+                logger.info(
+                    "五金图片入库疑似重复已暂停: chat_id=%s doc_no=%s hits=%d cost=%.1fs",
+                    chat_id, parsed.delivery_note_no, len(duplicate["hits"]),
+                    time.monotonic() - started,
+                )
+                return
+
+            # ④ 入库草稿（不动账；ocr_result 随 payload 落库留痕）
+            receipt = await hw_service.create_receipt(db, payload)
+            await db.flush()
+            summary = ocr_draft_summary(receipt, parsed)
 
             # ③ AgentDraft（scene=hardware_receipt，aligned=入库草稿引用）
             draft = await draft_flow.create_dialog_draft(

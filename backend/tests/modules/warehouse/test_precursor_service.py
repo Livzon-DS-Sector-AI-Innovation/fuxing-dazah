@@ -403,3 +403,29 @@ class TestSavedReportExport:
         )
         cell = load_workbook(io.BytesIO(content))["入库表"]["G4"]
         assert cell.value == '=HYPERLINK("http://evil")' and cell.data_type == "s"
+
+
+class TestSavedExportOutboundRowOrder:
+    def test_saved_export_follows_the_outbound_row_order(self) -> None:
+        """浏览器里存的是按旧行序（同一物品内按日期排）保存的报表：导出时出库表仍按现行规则排——
+        同一物品内相同领料部门排在一起。"""
+        report = build_report(
+            [],
+            [
+                _movement("outbound", "G35260510008946", "B1106", "30", date(2026, 11, 6), "提炼工程二部"),
+                _movement("outbound", "G35260510008946", "B1103", "6.835", date(2026, 11, 3), "提炼工程五部"),
+                _movement("outbound", "G35260510008946", "B1128", "22.115", date(2026, 11, 28), "提炼工程二部"),
+            ],
+            date(2026, 11, 1),
+            date(2026, 11, 30),
+            frozenset({"丙酮"}),
+        )
+        payload = PrecursorReportResponse.model_validate(report)
+        payload.outbound_rows.sort(key=lambda row: row.date)  # 旧行序：段内按日期
+        assert [row.dept for row in payload.outbound_rows] == ["提炼工程五部", "提炼工程二部", "提炼工程二部"]
+        content, _ = service.export_saved_report(payload, ("outbound",))
+        ws = load_workbook(io.BytesIO(content))["出库表"]
+        # 明细从第 4 行起，取领料部门
+        assert [row[6] for row in ws.iter_rows(min_row=4, values_only=True)] == [
+            "提炼工程二部", "提炼工程二部", "提炼工程五部",
+        ]

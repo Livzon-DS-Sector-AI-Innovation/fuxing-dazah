@@ -11,6 +11,10 @@ drafts 状态机（warehouse_agent_drafts.status）：
     pending_confirm ──cancel───▶ cancelled
     pending_confirm ──TTL 过期─▶ expired
 回调执行失败保持 pending_confirm（用户可重试），audit 记 error。
+
+场景扩展动作：内置 confirm/cancel 之外的卡片按钮（如五金库重复入库卡的
+dup_continue/dup_cancel）经 register_confirm_action 按 (scene, action) 注册，
+在同一校验链（pending/发起人/TTL）之后分发，草稿状态由处理器自管。
 """
 
 from __future__ import annotations
@@ -73,6 +77,34 @@ class ConfirmOutcome:
     status: str  # confirmed/cancelled/denied/expired/invalid/error
     message: str  # 用户可见提示
     draft: Any | None = None  # execute=False 时携带草稿（gateway 后台执行 submit 用）
+
+
+# 场景扩展动作签名：在同一 db 事务内执行，返回结构化结果（草稿状态由处理器
+# 自管）。pending/发起人/TTL 校验由 handle_action 先行完成，处理器无需重复。
+ConfirmActionHandler = Callable[
+    [AsyncSession, WarehouseAgentDraft, str], Awaitable[ConfirmOutcome]
+]
+
+# (scene, action) → 扩展动作处理器（模块级；register_confirm_action 注册，
+# 重复注册视为配置错误）。confirm/cancel 两个内置动作之外的场景专属按钮。
+_confirm_actions: dict[tuple[str, str], ConfirmActionHandler] = {}
+
+
+def register_confirm_action(
+    scene: str, action: str, handler: ConfirmActionHandler
+) -> None:
+    """注册某 scene 卡片按钮的扩展动作（如五金库重复入库卡的「继续/放弃」）。"""
+    key = (scene, action)
+    if key in _confirm_actions:
+        raise ValueError(
+            f"Confirm action '{action}' for scene '{scene}' is already registered"
+        )
+    _confirm_actions[key] = handler
+
+
+def unregister_confirm_action(scene: str, action: str) -> None:
+    """移除扩展动作（测试清理用；生产不调用）。"""
+    _confirm_actions.pop((scene, action), None)
 
 
 def _generate_draft_no() -> str:
@@ -213,6 +245,19 @@ async def handle_action(
         await agent_repository.set_agent_draft_status(db, draft, "expired")
         await _audit(draft_id, "denied", "expired")
         return ConfirmOutcome(ok=False, status="expired", message="该确认已过期，请重新发起")
+
+    extra = _confirm_actions.get((draft.scene, action))
+    if extra is not None:
+        # 场景扩展动作（如五金库重复入库卡的 dup_continue/dup_cancel）：草稿状态
+        # 由处理器自管；未预期异常不在此改状态，交给处理器决定是否置 failed
+        try:
+            outcome = await extra(db, draft, operator_open_id)
+        except Exception:
+            logger.exception("仓库确认门扩展动作处理失败: draft_no=%s", draft.draft_no)
+            await _audit(draft_id, "error", "action_error")
+            return ConfirmOutcome(ok=False, status="error", message="处理失败，请稍后重试")
+        await _audit(draft_id, "ok" if outcome.ok else "denied")
+        return outcome
 
     if action == "cancel":
         await agent_repository.set_agent_draft_status(db, draft, "cancelled")

@@ -24,7 +24,7 @@ export function ScrapRowActions({
   return (
     <Space wrap size={4}>
       <Button size="small" onClick={() => onDetail(scrap.id)}>
-        明细
+        详情
       </Button>
       {/* 审批人在平台点通过（与飞书审批单任选其一）；资格由后端 can_approve 给出 */}
       {scrap.status === 'pending' && scrap.can_approve && (
