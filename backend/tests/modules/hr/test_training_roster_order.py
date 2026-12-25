@@ -39,6 +39,7 @@ from tests.modules.hr.conftest import _rand
 
 _LIST_URL = "/api/v1/hr/employee-sync/training-roster"
 _EXPORT_URL = "/api/v1/hr/employee-sync/training-roster/export"
+_REORDER_URL = "/api/v1/hr/employee-sync/training-roster/reorder"
 
 
 async def _add_person(
@@ -490,3 +491,97 @@ class TestGroupOrder:
         numbers = [row[number_col] for row in ws.iter_rows(min_row=2, values_only=True)]
 
         assert numbers == [_seed(tag, 2), _seed(tag, 1), _seed(tag, 3)]
+
+
+# ─── 手动顺序（「调整顺序」抽屉保存后） ───
+
+
+async def _reorder(
+    client: AsyncClient, department: str, numbers: list[str],
+) -> None:
+    """调「调整顺序」接口保存整部门手动顺序（名单页抽屉保存走的同一条）。"""
+    res = await client.put(_REORDER_URL, json={
+        "department": department, "employee_numbers": numbers,
+    })
+    assert res.status_code == 200, res.text
+
+
+class TestManualOrder:
+    async def test_manual_order_overrides_position_order(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """测试目标：「调整顺序」保存后，部门内完全按保存的手动顺序排——职级再高也压不过
+        手动顺序（总经理被拖到组员后面也认）。没调过的部门照旧自动序（上一批用例守护）。"""
+        tag = _rand()
+        dept = f"手动排序部{tag}"
+        await _seed_group(db_session, tag, dept, [
+            (1, "S3", "操作工", "生产"),
+            (2, "S12", "主管", "管理"),
+            (3, "M8", "总经理", "管理"),
+        ])
+        # 故意保存成与自动序相反的顺序
+        manual = [_seed(tag, 3), _seed(tag, 1), _seed(tag, 2)]
+        await _reorder(client, dept, manual)
+
+        assert await _numbers(client, {"department": dept}) == manual
+
+    async def test_person_without_manual_order_sorts_last(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """测试目标：保存过顺序的部门里，之后才进名单的人（没有手动顺序号）排部门末尾、
+        彼此再按职位自动序——新来的领导不会凭职级插到中间。"""
+        tag = _rand()
+        dept = f"后来者排序部{tag}"
+        await _seed_group(db_session, tag, dept, [
+            (1, "S3", "操作工", "生产"),
+            (2, "S12", "主管", "管理"),
+        ])
+        await _reorder(client, dept, [_seed(tag, 2), _seed(tag, 1)])
+        # 保存之后才进名单的两个人：职级一个最高、一个最低，都只能排在末尾、彼此自动序
+        await _add_person(
+            db_session, number=_seed(tag, 3), name=f"后来人{tag}3",
+            department=dept, level="M8", duty="总经理", job_category="管理",
+        )
+        await _add_person(
+            db_session, number=_seed(tag, 4), name=f"后来人{tag}4",
+            department=dept, level="S7", duty="操作工", job_category="生产",
+        )
+
+        assert await _numbers(client, {"department": dept}) == [
+            _seed(tag, 2), _seed(tag, 1), _seed(tag, 3), _seed(tag, 4),
+        ]
+
+    async def test_roster_and_registration_word_follow_manual_order(
+        self, db_session: AsyncSession, client: AsyncClient,
+    ) -> None:
+        """测试目标：手动顺序保存后，员工花名册与个人培训登记表（按部门整包）都按它排——
+        HR 调完序，导出的两份文件就是调完的顺序（本需求的核心验收点）。"""
+        tag = _rand()
+        dept = f"手动导出部{tag}"
+        await _seed_group(db_session, tag, dept, [
+            (1, "S3", "操作工", "生产"),
+            (2, "M3", "经理", "管理"),
+            (3, "S12", "主管", "管理"),
+        ])
+        manual = [_seed(tag, 2), _seed(tag, 3), _seed(tag, 1)]
+        await _reorder(client, dept, manual)
+
+        res = await client.get("/api/v1/hr/roster", params={"department": dept})
+        assert res.status_code == 200, res.text
+        table = Document(BytesIO(res.content)).tables[0]
+        header = [cell.text.strip() for cell in table.rows[0].cells]
+        name_col = next(i for i, text in enumerate(header) if text.startswith("姓名"))
+        names = [
+            row.cells[name_col].text.strip()
+            for row in table.rows[1:]
+            if row.cells[name_col].text.strip().startswith(f"小组人{tag}")
+        ]
+        assert names == [f"小组人{tag}2", f"小组人{tag}3", f"小组人{tag}1"]
+
+        res = await client.get("/api/v1/hr/training-registration", params={"department": dept})
+        assert res.status_code == 200, res.text
+        # 登记表一人一页一张表，按文档里出现的先后取每张表的姓名格
+        doc = Document(BytesIO(res.content))
+        assert [t.cell(0, 1).text for t in doc.tables] == [
+            f"小组人{tag}2", f"小组人{tag}3", f"小组人{tag}1",
+        ]

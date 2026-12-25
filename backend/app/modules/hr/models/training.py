@@ -89,6 +89,11 @@ class TrainingRosterProfile(BaseModel):
     culture_training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="企业文化培训日期")
     gmp_training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="GMP基础培训时间")
 
+    # ─── 顺序（名单页「调整顺序」抽屉整部门快照写入） ───
+    # 部门内的手动顺序（1..N）：排序键在部门顺序之后、职位自动序之前，NULL 排部门末尾；
+    # 没调过的部门整列 NULL、维持自动序。改体现部门 / 复活时清空（顺序号只在所属部门内有意义）。
+    sort_order: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="部门内手动顺序")
+
 
 class TrainingVariety(BaseModel):
     """培训品种字典：名单「品种 / 兼任品种」下拉与授权「品种限定」的可选项来源。
