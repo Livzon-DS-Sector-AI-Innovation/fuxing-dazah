@@ -59,7 +59,7 @@ interface ReviewPanelHandle {
 }
 
 /** 提取中 / 不能导入 / 已登记的占位；沿用 COA 批量导入的样式。 */
-function StateBlock({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
+export function StateBlock({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
   return (
     <div className={railStyles.stateBlock} role="status">
       <span className={railStyles.stateIcon}>{icon}</span>

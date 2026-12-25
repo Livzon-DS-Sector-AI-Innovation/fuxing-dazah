@@ -459,8 +459,6 @@ export function CoaStandardsPage() {
     /** 抽屉打开时清单先看哪一页（为「标注结论位」进来时是「未标注」） */
     filter?: ReviewFilter
   } | null>(null)
-  // 导入建标准时没接着标注的那份 docx：留给这个标准之后那次「模板标注」，刷新页面就没了
-  const [keptDocx, setKeptDocx] = useState<{ standardId: string; file: File } | null>(null)
   const [savingCreate, setSavingCreate] = useState(false)
   const [createForm] = Form.useForm()
 
@@ -555,7 +553,8 @@ export function CoaStandardsPage() {
     }
   }
 
-  /** 导入 docx 建完标准：页面落到新建的标准上，勾了「接着标注」就打开标注抽屉。 */
+  /** 导入 docx 建完一份标准：页面落到新建的标准上；勾了「接着标注」的先记下，
+   *  等导入抽屉关了再打开标注抽屉（多份时取最后勾选的那份）。没勾的 docx 已在保存时传成模板文件。 */
   const handleImported = (imported: CoaImportedStandard) => {
     const { product, standard } = imported
     // 顺手新建的产品同样先进缓存
@@ -577,8 +576,6 @@ export function CoaStandardsPage() {
         label: `${standard.code} ${standard.name}`,
         file: imported.file,
       })
-    } else {
-      setKeptDocx({ standardId: standard.id, file: imported.file })
     }
     invalidate()
   }
@@ -639,16 +636,14 @@ export function CoaStandardsPage() {
     )
   }
 
-  /** 打开模板标注抽屉：导入时留着的那份 docx 还在就直接用，不用再传一次。 */
+  /** 打开模板标注抽屉。导入时留下的 docx 已经传成了该标准的模板文件，不用再传。 */
   const openBinding = (standard: CoaStandard, filter?: ReviewFilter) => {
-    const file = keptDocx?.standardId === standard.id ? keptDocx.file : null
     setBindingTarget({
       standardId: standard.id,
       label: `${standard.code} ${standard.name}`,
-      file,
+      file: null,
       filter,
     })
-    if (file) setKeptDocx(null)
   }
 
   const templateStatusOf = detail?.template_status ?? currentStandard?.template_status
@@ -908,7 +903,8 @@ export function CoaStandardsPage() {
         />
       )}
 
-      {bindingTarget && (
+      {/* 导入抽屉还开着时先不挂标注抽屉：整批保存完、导入抽屉关了再打开 */}
+      {bindingTarget && !importOpen && (
         <CoaTemplateBindingDrawer
           key={bindingTarget.standardId}
           standardId={bindingTarget.standardId}

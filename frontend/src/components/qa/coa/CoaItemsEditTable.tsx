@@ -84,6 +84,7 @@ export function CoaItemsEditTable({
   scrollY = 460,
   focusRowKey,
   extraColumn,
+  fitWidth = false,
 }: {
   rows: CoaItemRow[]
   onChange: (rows: CoaItemRow[]) => void
@@ -93,6 +94,8 @@ export function CoaItemsEditTable({
   /** 新增行定位：该行挂载时聚焦中文名输入框，浏览器会把整行滚进可视区 */
   focusRowKey?: string | null
   extraColumn?: CoaItemsExtraColumn
+  /** 编辑态不给最小宽度：按容器宽度铺满，靠百分比列宽收窄、不出横向滚动（批量导入的核对区用） */
+  fitWidth?: boolean
 }) {
   const updateRow = (key: string, patch: Partial<CoaItemRow>) => {
     onChange(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)))
@@ -124,7 +127,7 @@ export function CoaItemsEditTable({
       // 960 而不是 980：编辑时页面会让目录让出宽度，这里要再扣掉纵向滚动条的 11px gutter，
       // 否则 1440 屏下全列刚好放得下、却仍多出 7px 的横向滚动。
       scroll={
-        editable
+        editable && !fitWidth
           ? { x: 960 + (extraColumn?.width ?? 0), ...(scrollY ? { y: scrollY } : {}) }
           : scrollY
             ? { y: scrollY }

@@ -31,6 +31,7 @@ from app.modules.qa.models.coa import (
     CoaRenderRecord,
     CoaReport,
     CoaReportValue,
+    CoaSerialSettings,
     CoaSourceType,
     CoaStandard,
     CoaStandardField,
@@ -159,6 +160,7 @@ __all__ = [
     "CoaReport",
     "CoaReportValue",
     "CoaRenderRecord",
+    "CoaSerialSettings",
     "CoaCopyKind",
     "CoaCopyLink",
 ]

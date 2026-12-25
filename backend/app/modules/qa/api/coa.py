@@ -31,6 +31,7 @@ from app.modules.qa.schemas.coa import (
     CoaProductUpdate,
     CoaReportCreate,
     CoaReportUpdate,
+    CoaSerialSetIn,
     CoaSpecMethodsSave,
     CoaStandardCreate,
     CoaStandardFieldsReplace,
@@ -397,7 +398,7 @@ async def search_reports(
         ...,
         min_length=1,
         max_length=64,
-        description="批号或流水号；批号返回该批次全部模板记录，流水号按品种各自编号、通常只回一条",
+        description="批号或流水号；批号返回该批次全部模板记录，流水号全产品共用、通常只回一条",
     ),
     limit: int = Query(
         default=50, ge=1, le=200, description="相似匹配最多返回条数"
@@ -525,9 +526,31 @@ async def import_report_preview(
     )
 
 
+@router.get(
+    "/coa/serial/current",
+    summary="当前流水号：全产品共用的当日流水号进度（今天已用到的号、下一份将拿到的号）",
+)
+async def get_serial_current(
+    user: User = Depends(coa_read), db: AsyncSession = Depends(get_db)
+) -> Any:
+    return success_response(data=await service.current_serial_status(db))
+
+
+@router.put(
+    "/coa/serial/current",
+    summary="手动设置当前流水号：今天的号、不低于今天已用到的号；下一份出具拿它的下一个号",
+)
+async def set_serial_current(
+    payload: CoaSerialSetIn,
+    user: User = Depends(coa_issue),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.set_current_serial(db, payload.serial_no, user))
+
+
 @router.post(
     "/coa/reports/{report_id}/serial",
-    summary="生成流水号：系统按「当天日期 + 该品种当日序号」编号并写回报告（出具前的独立一步）",
+    summary="生成流水号：系统按「当天日期 + 全产品当日序号」编号并写回报告（出具前的独立一步）",
 )
 async def generate_report_serial(
     report_id: uuid.UUID,

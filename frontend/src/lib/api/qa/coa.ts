@@ -16,6 +16,7 @@ import type {
   CoaScanVerifyResult,
   CoaReportSearchResult,
   CoaRenderCheck,
+  CoaSerialStatus,
   CoaSpecDocument,
   CoaSpecMethodProposal,
   CoaSpecMethods,
@@ -216,7 +217,17 @@ export async function downloadCoaTemplateFile(standardId: string): Promise<Blob>
   return res.blob()
 }
 
-/** 生成流水号：系统按「当天日期 + 该品种当日序号」编号并写回记录，是出具前独立的一步。
+/** 当前流水号：全产品共用的当日进度（今天已用到的号、下一份将拿到的号）。 */
+export async function fetchCoaSerialStatus(): Promise<CoaSerialStatus> {
+  return apiGet<CoaSerialStatus>(`${COA_BASE}/serial/current`)
+}
+
+/** 手动设置当前流水号：只能设今天的号、且不低于今天已用到的号，由服务端校验。 */
+export async function setCoaSerialCurrent(serialNo: string): Promise<CoaSerialStatus> {
+  return apiPut<CoaSerialStatus>(`${COA_BASE}/serial/current`, { serial_no: serialNo })
+}
+
+/** 生成流水号：系统按「当天日期 + 全产品当日序号」编号并写回记录，是出具前独立的一步。
  *  reissue 是重开：已有流水号也换新号。没有号时原样返回记录上现有的（不重开）。 */
 export async function generateCoaSerial(reportId: string, reissue = false): Promise<{ serial_no: string }> {
   return apiPost<{ serial_no: string }>(

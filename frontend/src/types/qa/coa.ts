@@ -689,6 +689,16 @@ export interface CoaRenderConclusion {
   selected: CoaConclusionChoice | null
 }
 
+/** 当前流水号（全产品共用、按天重计）：今天已用到的号，和下一份出具将拿到的号。 */
+export interface CoaSerialStatus {
+  /** 今天的日期段 yymmdd */
+  day: string
+  /** 今天已用到的最大流水号；还没发过时为 null */
+  current: string | null
+  /** 下一份出具将拿到的号 */
+  next: string
+}
+
 /** 生成 COA 的预检结果：blocking 非空不许生成；warnings 提示后可继续。 */
 export interface CoaRenderCheck {
   ok: boolean

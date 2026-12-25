@@ -221,7 +221,7 @@ export function CoaBatchLookupPanel({
           />
         </div>
         <p className={styles.hint}>
-          跨全部产品与模板：批号查该批次出过的全部模板；流水号按品种各自编号，通常只出一条。
+          跨全部产品与模板：批号查该批次出过的全部模板；流水号全产品共用，通常只出一条。
         </p>
       </div>
 

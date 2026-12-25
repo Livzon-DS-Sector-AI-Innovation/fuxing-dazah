@@ -24,63 +24,6 @@
   line-height: 1.4;
 }
 
-/* 来源条：文件名是主信息，匹配结果降为它的状态行 */
-.sourceCard {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-hairline);
-  border-radius: var(--rounded-lg);
-}
-
-.sourceIcon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  inline-size: 36px;
-  block-size: 36px;
-  background: var(--color-tint-sky);
-  border-radius: var(--rounded-md);
-  color: var(--color-link-blue);
-  font-size: 18px;
-}
-
-.sourceBody {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-}
-
-.sourceName {
-  overflow: hidden;
-  color: var(--color-ink);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sourceMeta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  margin-block-start: 1px;
-  color: var(--color-steel);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.sourceMatched {
-  color: var(--color-success-deep);
-}
-
-.unmatchedIcon {
-  color: var(--color-warning);
-}
-
 /* 空态：拖放区是唯一入口，虚线保留「可投放」语义 */
 .dropzone:global(.ant-upload-drag) {
   padding-block: 24px;
@@ -224,6 +167,27 @@
   background: var(--color-primary-bg);
   border-color: var(--color-primary);
   color: var(--color-primary-deep);
+}
+
+/* 核对区的内容层：核对区自己滚动，内容与它的滚动条之间留一段空隙，
+   表格和右侧按钮才不会顶到滚动条上 */
+.stageInner {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 24px;
+  min-inline-size: 0;
+  padding-inline-end: 20px;
+}
+
+/* 窄屏上下堆叠时（借用的样式表在 ≤1100px 切成纵向），清单的 236px 从宽度变成了高度：
+   上面空一大块、核对区只剩二百多像素。压到三行左右，清单内部滚动，高度让给核对区。
+   选择器多带一级 .root，压过借来的 .fileRail */
+@media (max-width: 1100px) {
+  .root .rail {
+    flex: 0 0 auto;
+    max-block-size: 160px;
+  }
 }
 
 /* 三个头部字段横排：文档里的信息本来就是一行的，竖排是在浪费弹窗高度 */

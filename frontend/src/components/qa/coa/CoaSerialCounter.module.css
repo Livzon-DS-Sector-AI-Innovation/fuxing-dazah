@@ -1,0 +1,95 @@
+/* 与出具记录表头的统计小格同款：steel 标签 + charcoal 等宽数字。
+   可改时是一个真按钮（键盘可达），悬停给底色、聚焦给焦点环。 */
+.trigger {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  margin: 0 4px 0 -6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: none;
+  color: var(--color-steel);
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 150ms ease-out;
+}
+
+.trigger b {
+  color: var(--color-charcoal);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.editIcon {
+  color: var(--color-stone);
+  font-size: 11px;
+  transition: color 150ms ease-out;
+}
+
+/* 「下一份」是陪衬：比当前号轻一档 */
+.next {
+  margin-inline-start: 2px;
+  color: var(--color-stone);
+}
+
+.trigger:hover {
+  background: var(--color-surface);
+}
+
+.trigger:hover .editIcon,
+.trigger:focus-visible .editIcon {
+  color: var(--color-primary);
+}
+
+.trigger:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.readonly {
+  margin: 0;
+  padding: 2px 0;
+  cursor: default;
+}
+
+.editor {
+  width: 280px;
+  padding: 14px 16px 12px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 0 0 10px;
+  font-size: 12.5px;
+}
+
+.facts dt {
+  color: var(--color-steel);
+}
+
+.facts dd {
+  margin: 0;
+  color: var(--color-charcoal);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.hint {
+  margin: 8px 0 12px;
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

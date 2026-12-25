@@ -1,15 +1,17 @@
 'use client'
 
-import { useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { App, Button, Checkbox, Drawer, Form, Input, Radio, Upload } from 'antd'
+import { App, Button, Checkbox, Drawer, Form, Input, Radio, Tooltip, Upload } from 'antd'
 import {
   CheckCircleFilled,
+  CloseCircleFilled,
+  ExclamationCircleFilled,
   FileWordOutlined,
   LoadingOutlined,
+  MinusCircleFilled,
   PlusOutlined,
-  UploadOutlined,
-  WarningOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons'
 import { actionError } from '@/components/qa/deviation/shared'
 import {
@@ -17,7 +19,12 @@ import {
   createCoaStandard,
   replaceCoaProductFields,
 } from '@/actions/qa'
-import { fetchCoaProductFields, fetchCoaStandards, importCoaStandardPreview } from '@/lib/api/qa'
+import {
+  fetchCoaProductFields,
+  fetchCoaStandards,
+  importCoaStandardPreview,
+  uploadCoaTemplate,
+} from '@/lib/api/qa'
 import type {
   CoaItemInput,
   CoaProduct,
@@ -25,6 +32,8 @@ import type {
   CoaStandard,
   CoaStandardImportPreview,
 } from '@/types/qa'
+import { StateBlock } from '../QaAiImportDrawer'
+import { nextTodo } from '../QaAiImportModel'
 import {
   focusFirstError,
   standardCodeRule,
@@ -46,6 +55,8 @@ import {
   validateFieldRows,
   type CoaBatchFieldRow,
 } from './CoaBatchFieldsEditor'
+import railStyles from './CoaIssuancePage.module.css'
+import importStyles from '../QaStructuredData.module.css'
 import styles from './CoaImportStandardModal.module.css'
 
 export interface DraftPanelHandle {
@@ -62,6 +73,53 @@ export interface CoaImportedStandard {
   annotate: boolean
 }
 
+/** 草稿面板收集好的一份保存内容。 */
+interface DraftSaveInput {
+  productTarget: string
+  code: string
+  name: string
+  customer: string
+  items: CoaItemInput[]
+  /** 编辑后的批次字段草稿：新产品落产品默认；已有产品由后端与默认对比落覆盖。 */
+  fields: CoaProductFieldInput[]
+}
+
+/** 同时最多解析的份数：每份都要跑一次 OCR + 模型提取（十几秒到一分钟），限并发边解析边核对（与 COA 报告单批量导入同一档）。 */
+const PARSE_CONCURRENCY = 3
+
+const fileKey = (file: File) => `${file.name}|${file.size}|${file.lastModified}`
+
+const describeError = (error: unknown, fallback: string): string =>
+  error instanceof Error && error.message ? error.message : fallback
+
+interface ImportEntry {
+  id: string
+  file: File
+  status: 'parsing' | 'ready' | 'failed' | 'saved'
+  preview: CoaStandardImportPreview | null
+  /** 解析失败的原因（failed），或上次保存没成功的原因（ready） */
+  error?: string
+  /** 保存成功后的标准 */
+  standard?: CoaStandard
+}
+
+interface ParseJob {
+  id: string
+  file: File
+}
+
+/** 清单第二行：解析进度 / 匹配到了哪个产品 / 失败原因 / 已保存。 */
+function railStatus(entry: ImportEntry): { text: string; tone: 'idle' | 'warn' | 'error' } {
+  if (entry.status === 'parsing') return { text: '正在解析…', tone: 'idle' }
+  if (entry.status === 'failed') return { text: entry.error ?? '解析失败', tone: 'error' }
+  if (entry.status === 'saved') return { text: `已保存 ${entry.standard?.code ?? ''}`, tone: 'idle' }
+  if (entry.error) return { text: entry.error, tone: 'error' }
+  if (entry.preview?.product) {
+    return { text: `已匹配 ${entry.preview.product.code} ${entry.preview.product.name}`, tone: 'idle' }
+  }
+  return { text: '未匹配到产品，请选择', tone: 'warn' }
+}
+
 /** 草稿表单面板：useForm 随本组件挂载即连接（解析完成才渲染，避免悬空实例）。 */
 function DraftPanel({
   ref,
@@ -72,15 +130,7 @@ function DraftPanel({
   ref?: Ref<DraftPanelHandle>
   preview: CoaStandardImportPreview
   products: CoaProduct[]
-  onSave: (input: {
-    productTarget: string
-    code: string
-    name: string
-    customer: string
-    items: CoaItemInput[]
-    /** 编辑后的批次字段草稿：新产品落产品默认；已有产品由后端与默认对比落覆盖。 */
-    fields: CoaProductFieldInput[]
-  }) => Promise<void>
+  onSave: (input: DraftSaveInput) => Promise<void>
 }) {
   const { message } = App.useApp()
   const [form] = Form.useForm()
@@ -254,6 +304,7 @@ function DraftPanel({
           onChange={setRows}
           editable
           scrollY={false}
+          fitWidth
           focusRowKey={focusRowKey}
         />
       </section>
@@ -290,69 +341,11 @@ function FieldsDiffNote({
   )
 }
 
-/** 来源条：文件 + 解析状态，匹配结果不再是横幅 */
-function SourceCard({
-  file,
-  preview,
-  parsing,
-  onPick,
-}: {
-  file: File
-  preview: CoaStandardImportPreview | null
-  parsing: boolean
-  onPick: (file: File) => Promise<void>
-}) {
-  return (
-    <div className={styles.sourceCard}>
-      <span className={styles.sourceIcon}>
-        <FileWordOutlined />
-      </span>
-      <div className={styles.sourceBody}>
-        <div className={styles.sourceName} title={file.name}>
-          {file.name}
-        </div>
-        <div
-          className={`${styles.sourceMeta} ${preview?.product ? styles.sourceMatched : ''}`}
-        >
-          {parsing ? (
-            <>
-              <LoadingOutlined spin /> 正在解析检测项目…
-            </>
-          ) : preview?.product ? (
-            <>
-              <CheckCircleFilled />
-              已匹配产品：{preview.product.code} {preview.product.name}
-            </>
-          ) : preview ? (
-            <>
-              <WarningOutlined className={styles.unmatchedIcon} />
-              未匹配到产品（建议：{preview.product_draft.code ?? '—'} /{' '}
-              {preview.product_draft.name ?? '—'}），请选择已有产品或新建
-            </>
-          ) : null}
-        </div>
-      </div>
-      <Upload
-        maxCount={1}
-        accept=".docx"
-        showUploadList={false}
-        beforeUpload={(picked) => {
-          void onPick(picked)
-          return false
-        }}
-      >
-        <Button size="small" icon={<UploadOutlined />} loading={parsing}>
-          重新选择
-        </Button>
-      </Upload>
-    </div>
-  )
-}
-
 /**
- * docx → 客户标准草稿导入：上传解析 → 选产品（匹配已有 / 用建议新建）→
- * 编辑标准头 → 预览项目（只读，落库后走主编辑器调整）→ 保存。
- * 提取只产草稿，人工确认后才落库。父组件条件挂载（开才挂）。
+ * docx → 客户标准草稿导入：一次拖入多份 → 限并发解析（每份十几秒到一分钟）→
+ * 左侧文件清单、右侧逐份核对 → 「保存并下一份」→ 全部保存完自动关闭。
+ * 提取只产草稿，人工确认后才落库。每份的草稿面板各自挂载，切文件时编辑状态不丢。
+ * 父组件条件挂载（开才挂），关闭即清空。
  */
 export function CoaImportStandardModal({
   onClose,
@@ -365,64 +358,176 @@ export function CoaImportStandardModal({
 }) {
   const { message } = App.useApp()
   const queryClient = useQueryClient()
-  const [file, setFile] = useState<File | null>(null)
-  const [preview, setPreview] = useState<CoaStandardImportPreview | null>(null)
-  const [parsing, setParsing] = useState(false)
-  const [saving, setSaving] = useState(false)
-  // 保存后要不要直接进模板标注：默认接着标（导入模板多半是为了生成 COA），不想标就取消勾选
+  const [entries, setEntries] = useState<ImportEntry[]>([])
+  const [currentId, setCurrentId] = useState<string | null>(null)
+  // 正在保存的那份（null = 没在保存）
+  const [savingId, setSavingId] = useState<string | null>(null)
+  // 保存后要不要直接进模板标注：默认接着标（导入模板多半是为了生成 COA），不想标就取消勾选。
+  // 多份时等整个导入抽屉关了，再对最后勾选的那份打开标注抽屉
   const [annotateAfter, setAnnotateAfter] = useState(true)
-  // 重新选文件时整块草稿重挂载（表单 initialValues / 行集都按新解析结果重置）
-  const [previewSeq, setPreviewSeq] = useState(0)
+  // 解析队列（限并发）、条目序号：只在事件回调与异步回调里读写
+  const inflight = useRef(0)
+  const waiting = useRef<ParseJob[]>([])
+  const entrySeq = useRef(0)
+  const pendingBatch = useRef<File[]>([])
+  // 底栏的保存按钮触发当前这份草稿面板的校验与提交
   const draftRef = useRef<DraftPanelHandle>(null)
+  const railRef = useRef<HTMLElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  // 本批刚新建的产品：同草稿编码的后续文件沿用它，不能再「新建」撞产品短码
+  const createdProducts = useRef(new Map<string, CoaProduct>())
 
-  const handleFile = async (picked: File) => {
-    setFile(picked)
-    setParsing(true)
+  const patchEntry = (id: string, patch: Partial<ImportEntry>) =>
+    setEntries((prev) => prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)))
+
+  const parseJob = async (job: ParseJob) => {
     try {
-      setPreview(await importCoaStandardPreview(picked))
-      setPreviewSeq((seq) => seq + 1)
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '解析失败')
-      setFile(null)
-      setPreview(null)
-    } finally {
-      setParsing(false)
+      const preview = await importCoaStandardPreview(job.file)
+      patchEntry(job.id, { status: 'ready', preview, error: undefined })
+    } catch (error) {
+      // 文件不是 docx、模型超时、提取不出结构都在这里：原因留在清单里，可以手动重新解析
+      patchEntry(job.id, {
+        status: 'failed',
+        preview: null,
+        error: describeError(error, '解析失败'),
+      })
     }
   }
 
-  const handleSave = async (input: {
-    productTarget: string
-    code: string
-    name: string
-    customer: string
-    items: CoaItemInput[]
-    fields: CoaProductFieldInput[]
-  }) => {
+  const pump = () => {
+    while (inflight.current < PARSE_CONCURRENCY && waiting.current.length) {
+      const job = waiting.current.shift()
+      if (!job) break
+      inflight.current += 1
+      void parseJob(job).finally(() => {
+        inflight.current -= 1
+        pump()
+      })
+    }
+  }
+
+  const addFiles = (picked: File[]) => {
+    const seen = new Set(entries.map((entry) => fileKey(entry.file)))
+    const fresh = picked.filter((file) => {
+      const key = fileKey(file)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    if (fresh.length < picked.length) {
+      message.info(`已跳过 ${picked.length - fresh.length} 个重复文件`)
+    }
+    if (!fresh.length) return
+    const added: ImportEntry[] = fresh.map((file) => {
+      entrySeq.current += 1
+      return { id: `e${entrySeq.current}`, file, status: 'parsing', preview: null }
+    })
+    setEntries((prev) => [...prev, ...added])
+    setCurrentId((prev) => prev ?? added[0].id)
+    waiting.current.push(...added.map((entry) => ({ id: entry.id, file: entry.file })))
+    pump()
+  }
+
+  /** antd 对这一批里的每个文件各调一次 beforeUpload：先攒着，等这一轮同步调用结束后一次性入队。 */
+  const collectFiles = (picked: File) => {
+    if (pendingBatch.current.length === 0) {
+      queueMicrotask(() => {
+        const batch = pendingBatch.current
+        pendingBatch.current = []
+        addFiles(batch)
+      })
+    }
+    pendingBatch.current.push(picked)
+    return false
+  }
+
+  /** 解析失败的文件重新解析：间歇性的超时、模型失败值得再试一次。 */
+  const retryEntry = (id: string) => {
+    const entry = entries.find((item) => item.id === id)
+    if (!entry) return
+    patchEntry(id, { status: 'parsing', error: undefined })
+    waiting.current.push({ id, file: entry.file })
+    pump()
+  }
+
+  const goTo = (id: string) => {
+    if (id === currentId) return
+    setCurrentId(id)
+    // 核对区是同一个滚动容器：换了一份文件就从顶部看起
+    stageRef.current?.scrollTo({ top: 0 })
+  }
+
+  // 当前项变动时把它滚进文件清单的可视区
+  useEffect(() => {
+    railRef.current
+      ?.querySelector('[aria-current="true"]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [currentId])
+
+  /** 全部处理完：汇总一句、关抽屉。 */
+  const finish = (list: ImportEntry[]) => {
+    const saved = list.filter((entry) => entry.status === 'saved').length
+    const failed = list.length - saved
+    if (failed) message.warning(`本次共创建 ${saved} 份标准，${failed} 份未导入`)
+    else if (saved > 1) message.success(`本次共创建 ${saved} 份标准`)
+    onClose()
+  }
+
+  /** 保存完一份后：没有待处理的了就收尾（返回 true），否则跳到下一份还没保存的。 */
+  const afterSave = (entryId: string, standard: CoaStandard): boolean => {
+    const nextList = entries.map((item) =>
+      item.id === entryId ? { ...item, status: 'saved' as const, standard, error: undefined } : item
+    )
+    const unfinished = nextList.some(
+      (item) => item.status === 'ready' || item.status === 'parsing'
+    )
+    const stuck = nextList.some((item) => item.status === 'failed' || Boolean(item.error))
+    if (!unfinished && !stuck) {
+      finish(nextList)
+      return true
+    }
+    const target = nextTodo(nextList, entryId)
+    if (target) goTo(target.id)
+    return false
+  }
+
+  const handleSave = async (entryId: string, input: DraftSaveInput) => {
+    const entry = entries.find((item) => item.id === entryId)
     // 解析结果存在时文件一定已经选了（file 是它的来源）
-    if (!preview || !file) return
-    setSaving(true)
+    if (!entry?.preview) return
+    setSavingId(entryId)
     try {
       let productId: string
       let product: CoaProduct | null = null
       let batchFields: CoaProductFieldInput[] | null = null
       if (input.productTarget === 'new') {
-        const draft = preview.product_draft
-        const created = await createCoaProduct({
-          code: draft.code ?? input.code,
-          name: draft.name ?? `新产品 ${Date.now()}`,
-          name_en: draft.name_en,
-        })
-        if (!created.success || !created.data) {
-          message.error(actionError(created))
-          return
-        }
-        productId = created.data.id
-        product = created.data
-        // 新产品的第一份字段集=产品默认（草稿直接落默认，标准不再带覆盖）
-        const fieldsResult = await replaceCoaProductFields(productId, input.fields)
-        if (!fieldsResult.success) {
-          message.error(actionError(fieldsResult))
-          return
+        const draft = entry.preview.product_draft
+        const draftCode = (draft.code ?? input.code).trim().toUpperCase()
+        const known = createdProducts.current.get(draftCode)
+        if (known) {
+          productId = known.id
+          product = known
+          // 同批已有产品：字段随标准载荷走，后端与产品默认对比，不同才落该模板的覆盖
+          batchFields = input.fields
+        } else {
+          const created = await createCoaProduct({
+            code: draft.code ?? input.code,
+            name: draft.name ?? `新产品 ${Date.now()}`,
+            name_en: draft.name_en,
+          })
+          if (!created.success || !created.data) {
+            message.error(actionError(created))
+            return
+          }
+          createdProducts.current.set(draftCode, created.data)
+          productId = created.data.id
+          product = created.data
+          // 新产品的第一份字段集=产品默认（草稿直接落默认，标准不再带覆盖）
+          const fieldsResult = await replaceCoaProductFields(productId, input.fields)
+          if (!fieldsResult.success) {
+            message.error(actionError(fieldsResult))
+            return
+          }
         }
       } else {
         productId = input.productTarget
@@ -436,25 +541,66 @@ export function CoaImportStandardModal({
         customer: input.customer || null,
         items: input.items,
         batch_fields: batchFields,
-        raw_extract: preview.raw_extract,
+        raw_extract: entry.preview.raw_extract,
       })
       if (!result.success || !result.data) {
         message.error(actionError(result))
         return
       }
+      const standard = result.data
+      // 每份 docx 都先传成该标准的模板；接着标注的，标注抽屉会再传一次并直接开始标注
+      let templateUploaded = false
+      try {
+        await uploadCoaTemplate(standard.id, entry.file)
+        templateUploaded = true
+      } catch {
+        message.warning(`标准 ${standard.code} 已创建，但模板文件没传上：之后在「模板标注」里重新上传`)
+      }
       message.success(
-        annotateAfter
+        annotateAfter || !templateUploaded
           ? `标准已创建（${input.items.length} 个项目）`
-          : `标准已创建（${input.items.length} 个项目）。要生成 COA 时点「模板标注」，这份 docx 还留着`,
-        annotateAfter ? undefined : 6
+          : `标准已创建（${input.items.length} 个项目），这份 docx 已留作模板`,
+        annotateAfter || !templateUploaded ? undefined : 6
       )
       void queryClient.invalidateQueries({ queryKey: ['qa', 'coa'] })
-      // 这份 docx 接着作为标准的 COA 模板：页面落到新建的标准上，勾了就去标注
-      onSaved({ standard: result.data, product, file, annotate: annotateAfter })
-      onClose()
+      // 页面落到新建的标准上（含地址栏）；勾了「接着标注」的，等这个导入抽屉关了再打开标注抽屉
+      onSaved({ standard, product, file: entry.file, annotate: annotateAfter })
+      patchEntry(entryId, { status: 'saved', standard, error: undefined })
+      afterSave(entryId, standard)
     } finally {
-      setSaving(false)
+      setSavingId(null)
     }
+  }
+
+  const savedCount = entries.filter((entry) => entry.status === 'saved').length
+  const parsingCount = entries.filter((entry) => entry.status === 'parsing').length
+  const failedCount = entries.filter((entry) => entry.status === 'failed').length
+  // 剩下的就是解析完、等人确认（或上次没保存成）的
+  const reviewCount = entries.length - savedCount - parsingCount - failedCount
+  const busy = savingId !== null
+  const current = entries.find((entry) => entry.id === currentId) ?? null
+  const currentReady = current && current.status === 'ready' && current.preview ? current : null
+  const unsaved = entries.filter((entry) => entry.status === 'ready' || entry.status === 'parsing').length
+  const target = current ? nextTodo(entries, current.id) : null
+  // 底栏主按钮按当前这份的状态换动作；只记动作名，读 ref 的调用留给点击回调
+  const primary = (() => {
+    if (currentReady) {
+      return {
+        text: unsaved > 1 ? '保存并下一份' : '保存为标准',
+        loading: savingId === currentReady.id,
+        disabled: busy && savingId !== currentReady.id,
+        act: 'save' as const,
+      }
+    }
+    if (target) return { text: '下一份未确认', loading: false, disabled: busy, act: 'next' as const }
+    if (parsingCount > 0) return { text: '解析中…', loading: false, disabled: true, act: 'none' as const }
+    return { text: '完成', loading: false, disabled: busy, act: 'finish' as const }
+  })()
+
+  const runPrimary = () => {
+    if (primary.act === 'save') draftRef.current?.save()
+    else if (primary.act === 'next' && target) goTo(target.id)
+    else if (primary.act === 'finish') finish(entries)
   }
 
   return (
@@ -463,7 +609,7 @@ export function CoaImportStandardModal({
         <div>
           <div className={styles.modalTitle}>导入 docx 生成客户标准</div>
           <div className={styles.modalSubtitle}>
-            从 COA 模板提取检测项目，确认后保存为标准；这份 docx 可以直接留作模板，不用再上传一次
+            可一次拖入多份：从 COA 模板提取检测项目，逐份确认后保存为标准；每份 docx 都留作该标准的模板
           </div>
         </div>
       }
@@ -480,58 +626,185 @@ export function CoaImportStandardModal({
       }}
       footer={
         <div className={styles.footer}>
-          {preview && (
-            <Checkbox
-              className={styles.footerOption}
-              checked={annotateAfter}
-              disabled={saving}
-              onChange={(e) => setAnnotateAfter(e.target.checked)}
-            >
-              保存后用这份 docx 标注模板
-            </Checkbox>
+          {currentReady && (
+            <Tooltip title="多份时，整批保存完后接着标注最后勾选的那一份">
+              <Checkbox
+                className={styles.footerOption}
+                checked={annotateAfter}
+                disabled={busy}
+                onChange={(e) => setAnnotateAfter(e.target.checked)}
+              >
+                保存后用这份 docx 标注模板
+              </Checkbox>
+            </Tooltip>
           )}
           <Button onClick={onClose}>取消</Button>
-          {preview && (
+          {entries.length > 0 && (
             <Button
               type="primary"
-              loading={saving}
-              onClick={() => draftRef.current?.save()}
+              loading={primary.loading}
+              disabled={primary.disabled}
+              onClick={runPrimary}
             >
-              保存为标准
+              {primary.text}
             </Button>
           )}
         </div>
       }
     >
-      <div className={styles.root}>
-        {file ? (
-          <SourceCard file={file} preview={preview} parsing={parsing} onPick={handleFile} />
-        ) : (
+      <div className={`${styles.root} ${importStyles.importRoot}`}>
+        {entries.length === 0 ? (
           <Upload.Dragger
-            maxCount={1}
+            multiple
             accept=".docx"
             showUploadList={false}
             className={styles.dropzone}
-            beforeUpload={(picked) => {
-              void handleFile(picked)
-              return false
-            }}
+            beforeUpload={collectFiles}
           >
             <FileWordOutlined className={styles.dropIcon} />
-            <span className={styles.dropTitle}>拖入 COA 报告 docx</span>
+            <span className={styles.dropTitle}>拖入 COA 模板 docx，可一次多份</span>
             <span className={styles.dropHint}>
-              或点击选择文件，解析出的检测项目确认后才保存
+              或点击选择文件（.doc 请先另存为 .docx）；解析出的检测项目逐份确认后才保存
             </span>
           </Upload.Dragger>
-        )}
-        {preview && (
-          <DraftPanel
-            key={previewSeq}
-            ref={draftRef}
-            preview={preview}
-            products={products}
-            onSave={handleSave}
-          />
+        ) : (
+          <>
+            {/* 保存期间不能继续添加文件，避免请求返回时用旧列表收尾丢文件 */}
+            <div className={importStyles.addRow}>
+              <Upload.Dragger
+                className={`${railStyles.fileBar} ${importStyles.addRowBar}`}
+                accept=".docx"
+                multiple
+                showUploadList={false}
+                disabled={busy}
+                beforeUpload={collectFiles}
+              >
+                <div className={railStyles.fileRow}>
+                  <PlusOutlined className={railStyles.fileIcon} />
+                  <span className={railStyles.filePrompt}>点击或拖入继续添加 docx，可多选</span>
+                  <span className={railStyles.tally} aria-live="polite">
+                    <span className={railStyles.tallyItem}><b>{entries.length}</b> 份</span>
+                    {savedCount > 0 && <span className={railStyles.tallyItem}><b>{savedCount}</b> 已保存</span>}
+                    {reviewCount > 0 && <span className={railStyles.tallyItem}><b>{reviewCount}</b> 待确认</span>}
+                    {parsingCount > 0 && <span className={railStyles.tallyItem}><b>{parsingCount}</b> 解析中</span>}
+                    {failedCount > 0 && <span className={railStyles.tallyItem}><b>{failedCount}</b> 未导入</span>}
+                  </span>
+                </div>
+              </Upload.Dragger>
+            </div>
+
+            <div className={importStyles.importLayout}>
+              <nav className={`${railStyles.fileRail} ${styles.rail}`} aria-label="导入文件" ref={railRef}>
+                <div className={railStyles.railHead}>
+                  <span className={railStyles.railTitle}>文件</span>
+                  <span className={railStyles.railTally}>已保存 {savedCount} / {entries.length}</span>
+                </div>
+                <div className={railStyles.railList}>
+                  {entries.map((entry, index) => {
+                    const active = entry.id === currentId
+                    const status = railStatus(entry)
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        aria-current={active ? 'true' : undefined}
+                        disabled={busy}
+                        className={`${railStyles.railItem} ${active ? railStyles.railItemActive : ''} ${
+                          entry.status === 'saved' ? railStyles.railItemDone : ''
+                        }`}
+                        onClick={() => goTo(entry.id)}
+                      >
+                        <span className={railStyles.railIndex}>{index + 1}</span>
+                        <span className={railStyles.railText}>
+                          <span className={railStyles.railName} title={entry.file.name}>
+                            {entry.file.name}
+                          </span>
+                          <span
+                            className={`${railStyles.railSub} ${
+                              status.tone === 'error'
+                                ? railStyles.railOvers
+                                : status.tone === 'warn'
+                                  ? railStyles.railPossible
+                                  : ''
+                            }`}
+                            title={status.text}
+                          >
+                            {status.text}
+                          </span>
+                        </span>
+                        <span className={railStyles.railIcon}>
+                          {entry.status === 'parsing' ? (
+                            <LoadingOutlined className={railStyles.railIconSpin} />
+                          ) : status.tone === 'error' ? (
+                            <CloseCircleFilled className={railStyles.railIconError} />
+                          ) : entry.status === 'saved' ? (
+                            <CheckCircleFilled className={railStyles.railIconOk} />
+                          ) : status.tone === 'warn' ? (
+                            <ExclamationCircleFilled className={railStyles.railIconWarn} />
+                          ) : (
+                            <MinusCircleFilled />
+                          )}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </nav>
+
+              <div className={importStyles.stage} ref={stageRef}>
+                <div className={styles.stageInner}>
+                  {current?.status === 'parsing' && (
+                    <StateBlock icon={<LoadingOutlined />} title="正在解析…">
+                      <span>每份通常十几秒到一分钟，请勿关闭</span>
+                    </StateBlock>
+                  )}
+                  {current?.status === 'failed' && (
+                    <StateBlock
+                      icon={<CloseCircleFilled className={railStyles.stateIconError} />}
+                      title="这份文件不能导入"
+                    >
+                      <span>{current.error}</span>
+                      <Button
+                        icon={<ReloadOutlined />}
+                        disabled={busy}
+                        onClick={() => retryEntry(current.id)}
+                      >
+                        重新解析
+                      </Button>
+                    </StateBlock>
+                  )}
+                  {current?.status === 'saved' && (
+                    <StateBlock
+                      icon={<CheckCircleFilled className={railStyles.stateIconOk} />}
+                      title={`已保存为标准 ${current.standard?.code ?? ''}`}
+                    >
+                      <span>
+                        {current.preview
+                          ? `共 ${current.preview.standard_draft.items.length} 个检测项目`
+                          : null}
+                      </span>
+                    </StateBlock>
+                  )}
+                  {/* 每份解析完的草稿面板各自挂载，只露出当前这份：切文件时表单和行集的编辑状态不丢。
+                      外层只负责显隐（hidden），不带布局类，免得 display 压过它 */}
+                  {entries.map((entry) =>
+                    entry.status === 'ready' && entry.preview ? (
+                      <div key={entry.id} hidden={entry.id !== currentId}>
+                        <div className={importStyles.review}>
+                          <DraftPanel
+                            ref={entry.id === currentId ? draftRef : undefined}
+                            preview={entry.preview}
+                            products={products}
+                            onSave={(input) => handleSave(entry.id, input)}
+                          />
+                        </div>
+                      </div>
+                    ) : null
+                  )}
+                </div>
+              </div>
+            </div>
+          </>
         )}
       </div>
     </Drawer>

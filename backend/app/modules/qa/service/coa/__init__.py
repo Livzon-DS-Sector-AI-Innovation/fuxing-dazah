@@ -93,8 +93,10 @@ from app.modules.qa.service.coa.template_render import (
     COA_DOCX_MIME,
     build_report_docx,
     check_report_render,
+    current_serial_status,
     generate_report_serial,
     render_report_docx,
+    set_current_serial,
 )
 
 __all__ = [
@@ -152,6 +154,7 @@ __all__ = [
     "annotate_template",
     "build_report_docx",
     "check_report_render",
+    "current_serial_status",
     "download_template",
     "generate_report_serial",
     "get_template",
@@ -159,5 +162,6 @@ __all__ = [
     "render_report_docx",
     "render_report_pdf",
     "save_template_binding",
+    "set_current_serial",
     "upload_template",
 ]

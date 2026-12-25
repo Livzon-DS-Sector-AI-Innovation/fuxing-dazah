@@ -591,3 +591,22 @@ class CoaCopyLink(BaseModel):
     target_key: Mapped[str] = mapped_column(
         String(64), nullable=False, comment="目标格：批次字段键 或 目标项目 id"
     )
+
+
+class CoaSerialSettings(BaseModel):
+    """流水号的人工设置：单行，只留最新一次。
+
+    流水号全产品共用、按天重计（yymmdd + 两位序号），没有计数表——每次发号
+    按「今天已用到的最大序号 + 1」现算。人工设置只是把这一天的起点抬高，
+    所以只对 base_day 那天生效，隔天自然失效。
+    """
+
+    __tablename__ = "coa_serial_settings"
+    __table_args__ = {"schema": "qa"}
+
+    base_day: Mapped[str] = mapped_column(
+        String(6), nullable=False, comment="这次设置针对哪一天（yymmdd）"
+    )
+    base_serial: Mapped[str] = mapped_column(
+        String(32), nullable=False, comment="人工设定的「当前已用到的流水号」，下一份出具 +1"
+    )

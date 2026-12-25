@@ -499,6 +499,22 @@ class CoaReportUpdate(BaseModel):
         return _clean_batch_data_dict(value)
 
 
+class CoaSerialSetIn(BaseModel):
+    """人工设置今天的「当前流水号」：全产品共用，下一份出具拿它的下一个号。
+
+    只能是今天的号、且不低于今天已用到的号（格式与高低由服务层校验）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    serial_no: str = Field(min_length=1, max_length=32)
+
+    @field_validator("serial_no")
+    @classmethod
+    def _clean_req(cls, value: str | None) -> str | None:
+        return _clean_required(value)
+
+
 class CoaMethodValueIn(BaseModel):
     """按检验方法录入的一格结果。项目用合并行的 code 指认——检验员不知道模板，给不出 item_id。"""
 
