@@ -607,6 +607,8 @@ export interface SopTrainingRecord {
   status: string
   initiator_department: string | null
   created_by: string | null
+  /** 编辑/删除/转培训/转训通知按钮的显示依据（2026-12-24）：创建人本人或全量数据权限 */
+  can_manage?: boolean
   created_at: string
   updated_at: string
   /** 「满分设置」：总表全套材料的问答实操记录表上恒满分、算进优秀人数、不参与随机的人 */

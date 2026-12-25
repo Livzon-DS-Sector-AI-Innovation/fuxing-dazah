@@ -108,6 +108,40 @@ def _json_loads(raw: Any) -> list[Any]:
         return []
 
 
+def is_record_creator(hr_scope: HrAccessContext, record: SopTrainingRecord) -> bool:
+    """当前用户是不是这条登记的创建人（2026-12-24「A 不可以修改 B 创建的登记」）。
+
+    creator_user_id 优先（同名多账号靠它区分）；存量行没有值时按 created_by 姓名兜底比对
+    ——姓名对不上同名账号时按非创建人处理（fail-closed，创建人仍可用全量账号处理）。
+    """
+    if record.creator_user_id is not None:
+        return record.creator_user_id == hr_scope.user.id
+    return bool(record.created_by) and record.created_by == (hr_scope.user.name or "")
+
+
+def _sop_trainee_group(initiator: str, involved: list[Any]) -> str:
+    """培训对象群体词（四份材料统一，2026-12-24 用户口径）：「全体员工及「参训部门」培训师」。
+
+    参训部门 = involved 去掉发起部门（发起部门的人已含在「全体员工」里，避免
+    「QA全体员工及QA、QC培训师」的冗余）；没有其他参训部门时只写「全体员工」。
+    材料生成器拼成「{发起部门}」+ 群体词；前端 SopRecordFormModal 的自动填充是同一
+    写法（sopTraineeText），改这里要同步改。
+    """
+    others: list[str] = []
+    for d in involved:
+        name = str(d).strip()
+        if name and name != initiator and name not in others:
+            others.append(name)
+    if not others:
+        return "全体员工"
+    return f"全体员工及「{'、'.join(others)}」培训师"
+
+
+def _sop_trainee_target(initiator: str, involved: list[Any]) -> str:
+    """登记表 trainees 字段的兜底全文：「发起部门」全体员工及「参训部门」培训师。"""
+    return f"「{initiator}」{_sop_trainee_group(initiator, involved)}"
+
+
 async def _lookup_level1_trainer(session: AsyncSession, department: str) -> str | None:
     """查找部门的一级培训师（当前培训师）。
 
@@ -226,7 +260,7 @@ async def _sync_entries(session: AsyncSession, record: SopTrainingRecord) -> Non
             e.is_deleted = True
 
 
-def _record_dict(r: SopTrainingRecord) -> dict[str, Any]:
+def _record_dict(r: SopTrainingRecord, hr_scope: HrAccessContext | None = None) -> dict[str, Any]:
     return {
         "id": str(r.id),
         "year": r.year,
@@ -250,6 +284,10 @@ def _record_dict(r: SopTrainingRecord) -> dict[str, Any]:
         # 「满分设置」：总表全套材料问答记录表上恒满分的人
         "full_score_names": r.full_score_names or [],
         "created_by": r.created_by,
+        # 编辑/删除/转培训/转训通知按钮的显示依据（2026-12-24）：创建人本人或全量数据权限
+        "can_manage": bool(
+            hr_scope is None or hr_scope.is_unrestricted or is_record_creator(hr_scope, r)
+        ),
         "created_at": str(r.created_at),
         "updated_at": str(r.updated_at),
     }
@@ -437,9 +475,10 @@ async def sop_record_dept_trainers(
 
 
 async def list_sop_records(
-    session: AsyncSession, year: str | None, color: str | None, keyword: str | None,
+    session: AsyncSession, hr_scope: HrAccessContext | None,
+    year: str | None, color: str | None, keyword: str | None,
 ) -> list[dict[str, Any]]:
-    """培训文件登记表列表（年份/颜色/关键词筛选）。"""
+    """培训文件登记表列表（年份/颜色/关键词筛选）；每行带 can_manage（创建人/全量可编辑）。"""
     stmt = select(SopTrainingRecord).where(SopTrainingRecord.is_deleted == False)  # noqa: E712
     if year:
         stmt = stmt.where(SopTrainingRecord.year == year)
@@ -453,7 +492,7 @@ async def list_sop_records(
     rows = (await session.execute(
         stmt.order_by(SopTrainingRecord.training_date, SopTrainingRecord.created_at)
     )).scalars().all()
-    return [_record_dict(r) for r in rows]
+    return [_record_dict(r, hr_scope) for r in rows]
 
 
 async def create_sop_record(
@@ -498,7 +537,9 @@ async def create_sop_record(
         assessment_method=assessment,
         complete_time=payload.get("complete_time"),
         trainer=payload.get("trainer"),
-        trainees=payload.get("trainees") or (f"「{initiator}」全体员工及相关部门培训师" if initiator else None),
+        trainees=payload.get("trainees") or (
+            _sop_trainee_target(initiator, involved) if initiator else None
+        ),
         involved_departments=json.dumps(involved, ensure_ascii=False),
         change_note=payload.get("change_note"),
         color=payload.get("color") or "新增",
@@ -506,6 +547,7 @@ async def create_sop_record(
         status="草稿",
         initiator_department=initiator or None,
         created_by=hr_scope.user.name or "",
+        creator_user_id=hr_scope.user.id,
     )
     session.add(r)
     await session.commit()
@@ -1062,7 +1104,7 @@ async def set_sop_record_questions(
     refreshed = (await session.execute(
         select(SopTrainingRecord).where(SopTrainingRecord.id == record_id)
     )).scalar_one()
-    return _record_dict(refreshed)
+    return _record_dict(refreshed, hr_scope)
 
 
 async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, entry_id: UUID) -> None:
@@ -1647,7 +1689,7 @@ async def write_record_ledgers(
     if record is None:
         raise HTTPException(404, "登记记录不存在")
     departments = _json_loads(record.involved_departments) or []
-    _ensure_departments_in_scope(hr_scope, departments)
+    _ensure_departments_in_scope(hr_scope, record, departments)
     entries = list((await session.execute(
         select(SopTrainingEntry).where(
             SopTrainingEntry.is_deleted == False,  # noqa: E712
@@ -1915,9 +1957,16 @@ async def _record_trainees(
     return list(people.values()), trainer_map
 
 
-def _ensure_departments_in_scope(hr_scope: HrAccessContext, departments: list[Any]) -> None:
-    """登记记录的培训涉及部门必须全部在授权范围内（防止导出/改写其他部门的员工名单相关设置）。"""
-    if hr_scope.is_unrestricted:
+def _ensure_departments_in_scope(
+    hr_scope: HrAccessContext, record: SopTrainingRecord, departments: list[Any],
+) -> None:
+    """登记记录的培训涉及部门必须全部在授权范围内（防止导出/改写其他部门的员工名单相关设置）。
+
+    创建人放行（2026-12-24「参训部门可选任意部门」）：跨部门参训登记后，创建人生成材料/
+    写台账/设满分要能走通；这几条链路取人 = 主办部门名单 ∪ 涉及部门一级培训师
+    （_record_trainees），不会导出其他部门的员工花名册。
+    """
+    if hr_scope.is_unrestricted or is_record_creator(hr_scope, record):
         return
     if not hr_scope.scoped_departments:
         raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
@@ -1962,7 +2011,7 @@ async def generate_record_materials(
 ) -> tuple[BytesIO, str]:
     """按登记表涉及部门生成全套材料 zip：通知+签到表+评估，考核记录按考核方式加（问答→问答实操记录表，笔试→试卷，题库有题才含）。
 
-    培训对象统一写「发起部门 全体成员及相关一级培训师」。
+    培训对象统一写「发起部门 全体员工及「参训部门」培训师」（_sop_trainee_group，四份材料同一句）。
     """
 
     record = (
@@ -1979,7 +2028,7 @@ async def generate_record_materials(
     if not departments:
         raise HTTPException(400, "该记录未配置涉及部门")
     # 数据范围：涉及部门必须全部在授权范围内（防止导出其他部门员工名单）
-    _ensure_departments_in_scope(hr_scope, departments)
+    _ensure_departments_in_scope(hr_scope, record, departments)
 
     from app.modules.hr.schemas import (
         TrainingNotificationInput,
@@ -2039,8 +2088,9 @@ async def generate_record_materials(
     )
     assessment = _effective_assessment(record.assessment_method, record.method)
     purpose = (record.training_purpose or "").strip() or None
-    # 培训对象口径：总表材料 = 发起部门全体成员 + 相关一级培训师（病产假附注按主办部门统计，保留）
-    trainee_group = "全体成员及相关一级培训师"
+    # 培训对象口径（2026-12-24 用户）：总表材料 = 发起部门全体员工 + 参训部门培训师
+    # （写明部门名，不再写「相关一级培训师」）；病产假附注按主办部门统计，保留
+    trainee_group = _sop_trainee_group(initiator, departments)
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）
     from app.modules.hr.service.training_template_store import (
         load_training_template_bytes,
@@ -2186,7 +2236,8 @@ async def preview_record_materials(
     departments = _json_loads(record.involved_departments) or []
     initiator = (record.initiator_department or "").strip() or (str(departments[0]).strip() if departments else "")
     if initiator:
-        if not hr_scope.is_unrestricted:
+        # 创建人放行（与 _ensure_departments_in_scope 同口径，2026-12-24）
+        if not hr_scope.is_unrestricted and not is_record_creator(hr_scope, record):
             if not hr_scope.scoped_departments or initiator not in hr_scope.scoped_departments:
                 raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
     trainees: list[dict[str, str]] = []
@@ -2296,7 +2347,7 @@ async def set_record_full_scores(
     if not record:
         raise HTTPException(404, "登记记录不存在")
     departments = _json_loads(record.involved_departments) or []
-    _ensure_departments_in_scope(hr_scope, departments)
+    _ensure_departments_in_scope(hr_scope, record, departments)
     initiator = (record.initiator_department or "").strip() or (
         str(departments[0]).strip() if departments else ""
     )

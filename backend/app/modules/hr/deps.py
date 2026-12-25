@@ -876,6 +876,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/sop-training-records/export", "hr:training:export"),
     (r"/sop-training-records/.*/submit", "hr:training:manage"),
     (r"/sop-training-records/.*/training-admins", "hr:training:read"),
+    # 转训通知（2026-12-24，对照厂级 cascade-notify）：预览随查看、发送随管理；
+    # 创建人门禁在 handler 内（_ensure_record_manageable）
+    (r"/sop-training-records/.*/transfer-notify-preview", "hr:training:read"),
+    (r"/sop-training-records/.*/transfer-notify", "hr:training:manage"),
     (r"/sop-training-records", {"GET": "hr:training:read", "POST": "hr:training:manage",
                                 "PUT": "hr:training:manage", "DELETE": "hr:training:manage"}),
     # 工伤/纠纷台账

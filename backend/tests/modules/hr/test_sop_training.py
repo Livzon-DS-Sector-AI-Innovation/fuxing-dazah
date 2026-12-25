@@ -75,7 +75,7 @@ class TestSopRegisterFlow:
         # 列表按年查询，培训对象自动生成
         res2 = await client.get("/api/v1/hr/sop-training-records", params={"year": "2026"})
         hit = next(r for r in res2.json()["data"] if r["id"] == data["id"])
-        assert hit["trainees"] == "「QA」全体员工及相关部门培训师"
+        assert hit["trainees"] == "「QA」全体员工及「甲部门、乙部门」培训师"
         assert hit["color"] == "新增"
         assert hit["status"] == "已提交"
 
@@ -2022,18 +2022,22 @@ class TestSopQuestionBinding:
         assert "登记快照题1" in body and "满分考点1" not in body
 
     @pytest.mark.asyncio
-    async def test_record_questions_rejects_out_of_scope(
+    async def test_record_questions_creator_gate(
         self, db_session: AsyncSession, client: AsyncClient, test_user: User,
     ) -> None:
-        """保存登记考核题目按发起部门判数据范围（review 2nd-4 测试补充）：受限培训管理员
-        改不了别的部门发起的登记的题目快照；发起部门为空的记录对受限用户同样拒绝
-        （fail-closed，与编辑/删除登记同一口径）。"""
+        """保存登记考核题目按创建人判（2026-12-24「A 不可以修改 B 创建的登记」，与编辑/删除同口径）：
+        受限培训管理员只能改自己创建的登记的题目快照——同部门别人创建的、别的部门发起的、
+        发起部门为空的记录都拒绝（fail-closed）。"""
         from app.main import app
         from tests.modules.hr.support import use_scope
 
         own, other = f"选题本部{uuid4().hex[:6]}", f"选题他部{uuid4().hex[:6]}"
         rec_own = await _fine_qa_record(db_session, departments=[own])
         rec_own.initiator_department = own
+        rec_own.creator_user_id = test_user.id  # 本人创建
+        rec_peer = await _fine_qa_record(db_session, departments=[own])
+        rec_peer.initiator_department = own
+        rec_peer.created_by = "别的同事"  # 同部门、但不是本人创建
         rec_other = await _fine_qa_record(db_session, departments=[other])
         rec_other.initiator_department = other
         rec_empty = await _fine_qa_record(db_session, departments=["空发起部"])
@@ -2042,13 +2046,17 @@ class TestSopQuestionBinding:
 
         use_scope(app, test_user, frozenset({own}))
         snapshot = [{"type": "qa", "question": "越权题", "answer": "答", "score": 10}]
-        for rec, tip in ((rec_other, "别的部门发起的登记"), (rec_empty, "发起部门为空的登记")):
+        for rec, tip in (
+            (rec_peer, "同部门别人创建的登记"),
+            (rec_other, "别的部门发起的登记"),
+            (rec_empty, "发起部门为空的登记"),
+        ):
             res = await client.put(
                 f"{self._RECORDS}/{rec.id}/questions", json={"questions": snapshot},
             )
             assert res.status_code == 403, f"{tip}应 403：{res.text}"
         assert (await db_session.get(
-            SopTrainingRecord, rec_other.id
+            SopTrainingRecord, rec_peer.id
         )).assessment_questions is None, "越权的保存不能落库"
 
         res = await client.put(

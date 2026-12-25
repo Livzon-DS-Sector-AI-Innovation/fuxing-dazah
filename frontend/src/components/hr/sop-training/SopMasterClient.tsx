@@ -8,13 +8,14 @@
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import Link from 'next/link'
-import { App, Button, DatePicker, Dropdown, Empty, Input, Modal, Segmented, Select, Space, Table, Tooltip } from 'antd'
+import { Alert, App, Button, DatePicker, Dropdown, Empty, Input, Modal, Segmented, Select, Space, Table, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import {
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
+  NotificationOutlined,
   PlusOutlined,
   ReloadOutlined,
   RightOutlined,
@@ -29,10 +30,13 @@ import {
   fetchSopTrainingAdmins,
   fetchSopTrainingEntries,
   fetchSopTrainingRecords,
+  fetchSopTransferNotifyPreview,
   previewSopMasterMaterials,
+  sendSopTransferNotify,
   submitSopTrainingRecord,
   updateSopTrainingRecord,
 } from '@/actions/hr'
+import type { SopTransferNotifyPreview, SopTransferNotifyResult } from '@/actions/hr'
 import { downloadBase64File, SOP_CHANGE_TYPE_META } from '@/lib/hr'
 import { setSopRecordFullScores } from '@/lib/api/hr'
 import { useHasPermission } from '@/hooks/hr'
@@ -134,6 +138,12 @@ export default function SopMasterClient() {
   const [ledgerTarget, setLedgerTarget] = useState<SopTrainingRecord | null>(null)
   const [ledgerDate, setLedgerDate] = useState<dayjs.Dayjs | null>(dayjs())
   const [ledgerWriting, setLedgerWriting] = useState(false)
+  // 通知转训弹窗（2026-12-24，对照厂级 cascade-notify）：预览各部门待转训场次 → 发飞书卡片
+  const [notifyTarget, setNotifyTarget] = useState<SopTrainingRecord | null>(null)
+  const [notifyPreview, setNotifyPreview] = useState<SopTransferNotifyPreview | null>(null)
+  const [notifyLoading, setNotifyLoading] = useState(false)
+  const [notifySending, setNotifySending] = useState(false)
+  const [notifyResult, setNotifyResult] = useState<SopTransferNotifyResult | null>(null)
 
   // 生成材料弹窗内改完题目快照 / 考核方式 / AI 出题入库后重新预览，题数/满分跟着刷新
   const refreshMaterialsPreview = async () => {
@@ -290,6 +300,40 @@ export default function SopMasterClient() {
       message.error(err instanceof Error ? err.message : '写入培训台账失败')
     } finally {
       setLedgerWriting(false)
+    }
+  }
+
+  // 通知转训（2026-12-24）：先拉预览（各部门待转训场次 + 培训管理员），没有待转训内容直接提示
+  const openTransferNotify = async (r: SopTrainingRecord) => {
+    setNotifyLoading(true)
+    try {
+      const res = await fetchSopTransferNotifyPreview(r.id)
+      if (!res.data?.departments?.length) {
+        message.warning('这条登记下各部门的台账都已写完，没有待转训的内容')
+        return
+      }
+      setNotifyTarget(r)
+      setNotifyPreview(res.data)
+      setNotifyResult(null)
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '获取转训通知预览失败')
+    } finally {
+      setNotifyLoading(false)
+    }
+  }
+
+  const handleSendTransferNotify = async () => {
+    if (!notifyTarget) return
+    setNotifySending(true)
+    try {
+      const res = await sendSopTransferNotify(notifyTarget.id)
+      if (!res.ok) {
+        message.error(res.error)
+        return
+      }
+      setNotifyResult(res.data)
+    } finally {
+      setNotifySending(false)
     }
   }
 
@@ -557,7 +601,10 @@ export default function SopMasterClient() {
       width: 268,
       fixed: 'right',
       render: (_, r) => {
-        const moreItems: MenuProps['items'] = canManage
+        // 创建人门禁（2026-12-24）：编辑/删除/转培训/通知转训只有创建人（或全量数据权限）能用；
+        // can_manage 由后端按当前用户算好下发，undefined（旧缓存）按可用处理
+        const rowManageable = canManage && r.can_manage !== false
+        const moreItems: MenuProps['items'] = rowManageable
           ? [
               { key: 'edit', icon: <EditOutlined />, label: '编辑' },
               { type: 'divider' as const },
@@ -566,7 +613,7 @@ export default function SopMasterClient() {
           : []
         return (
           <Space size={4}>
-            {canManage && r.status !== '已提交' && (
+            {rowManageable && r.status !== '已提交' && (
               <Button
                 size="small"
                 color="primary"
@@ -576,6 +623,19 @@ export default function SopMasterClient() {
               >
                 转培训
               </Button>
+            )}
+            {rowManageable && r.status === '已提交' && (
+              <Tooltip title="按部门汇总这条登记下还没写台账的场次，飞书通知各部门培训管理员；可随时重新下发">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<NotificationOutlined />}
+                  loading={notifyLoading && notifyTarget?.id === r.id}
+                  onClick={() => { void openTransferNotify(r) }}
+                >
+                  通知转训
+                </Button>
+              </Tooltip>
             )}
             {canGenerateDoc && (
               <Button
@@ -648,6 +708,132 @@ export default function SopMasterClient() {
           />
         </div>
       </div>
+    </Modal>
+  )
+
+  // 通知转训弹窗：先确认清单（部门/培训管理员/待转训场次），发送后切结果态（照厂级 cascade-notify 弹窗）
+  const notifyModal = (
+    <Modal
+      open={notifyTarget !== null}
+      title={notifyTarget ? `通知转训：${notifyTarget.file_name || notifyTarget.file_no || ''}` : '通知转训'}
+      footer={null}
+      onCancel={() => {
+        if (notifySending) return
+        setNotifyTarget(null)
+        setNotifyPreview(null)
+        setNotifyResult(null)
+      }}
+      width={640}
+      destroyOnHidden
+    >
+      {notifyPreview && (
+        <div className="space-y-3">
+          {!notifyResult ? (
+            <>
+              <div className="text-[13px] text-[var(--color-steel)]">
+                以下 {notifyPreview.departments.length} 个部门还有 {notifyPreview.session_count}{' '}
+                个场次未完成转训（未写台账）。发送后飞书通知各部门的培训管理员安排转训，可随时重新下发。
+              </div>
+              <Table
+                size="small"
+                rowKey="department"
+                pagination={false}
+                dataSource={notifyPreview.departments}
+                columns={[
+                  { title: '部门', dataIndex: 'department', key: 'department' },
+                  {
+                    title: '培训管理员',
+                    dataIndex: 'admins',
+                    key: 'admins',
+                    render: (_, row) =>
+                      row.admins.length ? (
+                        <Space size={4} wrap>
+                          {row.admins.map((a) =>
+                            a.reachable ? (
+                              <span key={a.name}>{a.name}</span>
+                            ) : (
+                              <Tooltip key={a.name} title="飞书里找不到这个人（未登录过系统），发送时会记入「无法送达」">
+                                <span className="text-[var(--color-warning)]">{a.name}（无法送达）</span>
+                              </Tooltip>
+                            ),
+                          )}
+                        </Space>
+                      ) : (
+                        <span className="text-[var(--color-warning)]">未配置</span>
+                      ),
+                  },
+                  {
+                    title: '待转训场次',
+                    dataIndex: 'sessions',
+                    key: 'sessions',
+                    render: (_, row) => (
+                      <span>
+                        {row.sessions.length} 场
+                        <span className="ml-1 text-[12px] text-[var(--color-steel)]">
+                          （{row.sessions.filter((s) => s.status === '已生成').length} 场已出材料）
+                        </span>
+                      </span>
+                    ),
+                  },
+                ]}
+              />
+              {notifyPreview.no_admin_departments.length > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`这些部门还没配置培训管理员，发送时会被跳过：${notifyPreview.no_admin_departments.join('、')}`}
+                />
+              )}
+              <div className="flex justify-end gap-2">
+                <Button disabled={notifySending} onClick={() => setNotifyTarget(null)}>取消</Button>
+                <Button
+                  type="primary"
+                  loading={notifySending}
+                  disabled={!notifyPreview.departments.some((d) => d.admins.length)}
+                  onClick={() => { void handleSendTransferNotify() }}
+                >
+                  发送飞书通知
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              {notifyResult.notified.length > 0 && (
+                <Alert
+                  type="success"
+                  showIcon
+                  message={`已通知 ${notifyResult.notified.length} 位培训管理员：${notifyResult.notified.join('、')}`}
+                  description="卡片按部门汇总了待转训场次，收件人点「去处理转训」直达这条登记的二级表。"
+                />
+              )}
+              {notifyResult.no_admin_departments.length > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`这些部门还没配置培训管理员，未发送：${notifyResult.no_admin_departments.join('、')}`}
+                />
+              )}
+              {notifyResult.unreachable_admins.length > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`飞书里找不到这些人（未登录过系统）：${notifyResult.unreachable_admins.join('、')}`}
+                />
+              )}
+              {notifyResult.failed_admins.length > 0 && (
+                <Alert
+                  type="error"
+                  showIcon
+                  message={`发送失败：${notifyResult.failed_admins.join('、')}（可稍后重新下发）`}
+                />
+              )}
+              <div className="flex justify-end">
+                <Button type="primary" onClick={() => setNotifyTarget(null)}>完成</Button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </Modal>
   )
 
@@ -821,6 +1007,7 @@ export default function SopMasterClient() {
       />
 
       {ledgerModal}
+      {notifyModal}
     </div>
   )
 }

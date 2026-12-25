@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    Uuid,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -730,7 +731,7 @@ class SopTrainingRecord(BaseModel):
     )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="R：培训完成时间；T：培训课时（日期+时段）")
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（集中培训时填写）")
-    trainees: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="培训对象，默认「X部门全体员工及相关部门培训师」")
+    trainees: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="培训对象，默认「X部门全体员工及参训部门培训师」")
     involved_departments: Mapped[str | None] = mapped_column(Text, nullable=True, comment="培训涉及部门，JSON 数组")
     change_note: Mapped[str | None] = mapped_column(Text, nullable=True, comment="变更内容（新制订/修改原因）")
     color: Mapped[str] = mapped_column(String(8), nullable=False, default="新增", server_default="新增", comment="新增/撤销/修改")
@@ -738,6 +739,12 @@ class SopTrainingRecord(BaseModel):
     initiator_department: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="发起部门（主办部门）")
     # 有意覆盖基类的 created_by（UUID 外键列）：本表存登记人姓名字符串，列定义不变
     created_by: Mapped[Any] = mapped_column(String(64), nullable=True, comment="登记人")
+    # 创建人账号（identity.users.id）：编辑/删除/转培训/转训通知仅创建人 + 全量数据权限可操作
+    # （2026-12-24）。created_by 是姓名串、同名多账号区分不了，权限判定以这一列为准；
+    # 存量行没有值时按姓名兜底比对
+    creator_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid, nullable=True, comment="创建人账号 ID（identity.users.id）"
+    )
     score_rows: Mapped[dict[str, Any] | None] = mapped_column(
         JSON, nullable=True,
         comment="总表全套材料里问答记录表的定稿成绩 {sig:{questions,names}, rows:[{name,total_score,…}]}："

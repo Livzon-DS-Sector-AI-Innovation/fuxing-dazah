@@ -12,6 +12,7 @@ import {
   fetchQuestionBankCounts,
   fetchSopDeptTrainers,
   fetchTrainingRosterDepartments,
+  fetchTrainingRosterEditOptions,
   updateSopTrainingRecord,
 } from '@/actions/hr'
 import { useUnsavedConfirm } from '@/hooks/hr'
@@ -79,6 +80,17 @@ const ASSESSMENT_DEFAULT_BY_METHOD: Record<string, string> = { R: '阅读并理�
 const DEPARTMENT_SEARCH = (input: string, option?: { label?: string }) =>
   (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
 
+// 培训对象自动生成（2026-12-24 用户口径）：「发起部门」全体员工及「参训部门」培训师——
+// 参训部门 = 涉及部门去掉发起部门（发起部门的人已含在「全体员工」里）。
+// 与后端 service/sop_training.py 的 _sop_trainee_group / _sop_trainee_target 是同一写法，改这里要同步改后端
+function sopTraineeText(initiator: string | null | undefined, involved: string[]): string | undefined {
+  if (!initiator) return undefined
+  const others = involved.filter((d, i) => d !== initiator && involved.indexOf(d) === i)
+  return others.length
+    ? `「${initiator}」全体员工及「${others.join('、')}」培训师`
+    : `「${initiator}」全体员工`
+}
+
 function toDayjs(raw: string | null | undefined): Dayjs | null {
   return raw && /^\d{4}[-.]\d{2}[-.]\d{2}$/.test(raw) ? dayjs(raw) : null
 }
@@ -125,12 +137,18 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
   const [dirty, setDirty] = useState(false)
   /** 新增多份文件时可选「合并为一条登记」；默认分开（每份一条，维持原行为） */
   const [mergeIntoOne, setMergeIntoOne] = useState(false)
-  const [deptOptions, setDeptOptions] = useState<{ label: string; value: string }[]>([])
+  // 两个部门下拉分家（2026-12-24 用户口径「参训部门可选任意部门」）：
+  // 涉及部门 = 全量名单部门 ∩ 配了一级培训师的部门（+存量已选值保留）——数据范围只管能改谁，
+  // 不管能拉哪个部门一起参训；发起部门 = 数据范围内部门（+存量值保留）——发起部门决定
+  // 主办部门取人，受限账号不该替别的部门发起
+  const [involvedDeptOptions, setInvolvedDeptOptions] = useState<{ label: string; value: string }[]>([])
+  const [initiatorDeptOptions, setInitiatorDeptOptions] = useState<{ label: string; value: string }[]>([])
   // 配置了一级培训师的部门（2026-12-18 用户口径）：没配置的部门（如未分类、还没配培训师的部门）
-  // 不进发起部门/涉及部门下拉；全选也只选这批。deptOptions = 这批 + 存量登记里已选但没培训师的部门
-  // （后者只为编辑老记录时回显值不丢，不在全选范围里）
+  // 不进涉及部门下拉；全选也只选这批（在全量名单口径上过滤）
   const [trainerDeptOptions, setTrainerDeptOptions] = useState<{ label: string; value: string }[]>([])
   const [deptTrainers, setDeptTrainers] = useState<{ department: string; trainer: string | null }[]>([])
+  // 培训对象是不是用户手填的：手填过就不再随发起/涉及部门联动覆盖；编辑存量时已存的值视为手填
+  const [traineesTouched, setTraineesTouched] = useState(Boolean(editing?.trainees))
 
   const initialValues = useMemo(() => toFormValues(editing, year), [editing, year])
   const method = Form.useWatch('method', form)
@@ -186,35 +204,45 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
     return raw && !COMPLETE_RE.test(raw) ? raw : null
   }, [editing])
 
-  // 受训部门选项 = 培训人员名单上的体现部门：二级表按名单的体现部门带人，部门表里的部门名选了带不出人
+  // 受训部门选项：涉及部门取全量名单部门（能拉任何部门一起参训），发起部门按数据范围收敛
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       try {
-        const r = await fetchTrainingRosterDepartments()
+        const [scoped, full] = await Promise.all([
+          fetchTrainingRosterDepartments(),
+          fetchTrainingRosterEditOptions().catch(() => null),
+        ])
         if (cancelled) return
-        const all = (r.data || []).map((d) => ({ label: d.department, value: d.department }))
-        // 没配置一级培训师的部门不进下拉（配置表优先 + 内训师台账兜底，与后端 dept-trainers 同口径）。
+        const scopedAll = (scoped.data || []).map((d) => ({ label: d.department, value: d.department }))
+        // 全量选项拉不到时回落数据范围部门（fail-open，不阻塞登记）
+        const fullNames = full?.data?.departments ?? (scoped.data || []).map((d) => d.department)
+        const fullAll = fullNames.map((d) => ({ label: d, value: d }))
+        // 编辑存量登记：已选但当时没培训师/不在当前范围里的部门保留在选项里，否则回显值会掉出选项
+        const keep = new Set<string>([
+          ...(initialValues.involved_departments ?? []),
+          ...(initialValues.initiator_department ? [initialValues.initiator_department] : []),
+        ])
+        // 没配置一级培训师的部门不进涉及部门下拉（配置表优先 + 内训师台账兜底，与后端 dept-trainers 同口径）。
         // 拉培训师失败时不过滤（fail-open，不阻塞登记）
         try {
-          const t = await fetchSopDeptTrainers(all.map((o) => o.value))
+          const t = await fetchSopDeptTrainers(fullAll.map((o) => o.value))
           if (cancelled) return
           const trainerOf = new Set(
             (t.data ?? []).filter((x) => x.trainer).map((x) => x.department),
           )
-          const withTrainer = all.filter((o) => trainerOf.has(o.value))
-          // 编辑存量登记：已选但当时没培训师的部门保留在选项里，否则回显值会掉出选项
-          const keep = new Set<string>([
-            ...(initialValues.involved_departments ?? []),
-            ...(initialValues.initiator_department ? [initialValues.initiator_department] : []),
-          ])
-          const kept = all.filter((o) => !trainerOf.has(o.value) && keep.has(o.value))
+          const withTrainer = fullAll.filter((o) => trainerOf.has(o.value))
+          const kept = fullAll.filter((o) => !trainerOf.has(o.value) && keep.has(o.value))
           setTrainerDeptOptions(withTrainer)
-          setDeptOptions([...withTrainer, ...kept])
+          setInvolvedDeptOptions([...withTrainer, ...kept])
         } catch {
-          setTrainerDeptOptions(all)
-          setDeptOptions(all)
+          setTrainerDeptOptions(fullAll)
+          setInvolvedDeptOptions(fullAll)
         }
+        setInitiatorDeptOptions([
+          ...scopedAll,
+          ...fullAll.filter((o) => keep.has(o.value) && !scopedAll.some((s) => s.value === o.value)),
+        ])
       } catch {
         if (!cancelled) message.error('加载部门列表失败')
       }
@@ -239,6 +267,12 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
 
   const handleDepartmentsChange = async (depts: string[]) => {
     setDeptTrainers([])
+    // 培训对象没手填过时随涉及部门联动（与后端兜底同一写法）
+    if (!traineesTouched) {
+      form.setFieldsValue({
+        trainees: sopTraineeText(form.getFieldValue('initiator_department'), depts),
+      })
+    }
     if (!depts.length) return
     try {
       setDeptTrainers((await fetchSopDeptTrainers(depts)).data || [])
@@ -264,9 +298,11 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
   }
 
   const handleInitiatorChange = (dept: string | undefined) => {
-    // 培训对象为空时自动生成「X部门全体员工及相关岗位培训师」
-    if (!form.getFieldValue('trainees')) {
-      form.setFieldsValue({ trainees: dept ? `「${dept}」全体员工及相关岗位培训师` : undefined })
+    // 培训对象没手填过时自动生成「X部门全体员工及参训部门培训师」（与后端兜底同一写法）
+    if (!traineesTouched) {
+      form.setFieldsValue({
+        trainees: sopTraineeText(dept, (form.getFieldValue('involved_departments') as string[]) ?? []),
+      })
     }
   }
 
@@ -386,7 +422,10 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
         form={form}
         layout="vertical"
         initialValues={initialValues}
-        onValuesChange={() => setDirty(true)}
+        onValuesChange={(changed) => {
+          if ('trainees' in changed) setTraineesTouched(true)
+          setDirty(true)
+        }}
         className={styles.form}
       >
         <div className={styles.sectionTitle}>培训文件</div>
@@ -528,7 +567,7 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
             <Select
               showSearch
               allowClear
-              options={deptOptions}
+              options={initiatorDeptOptions}
               onChange={handleInitiatorChange}
               filterOption={DEPARTMENT_SEARCH}
             />
@@ -537,12 +576,13 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
             name="involved_departments"
             label="培训涉及部门"
             className="col-span-3"
+            tooltip="可拉任何部门一起参训（全量名单部门，不受数据范围限制）"
             rules={[{ required: true, message: '请选择涉及部门' }]}
           >
             <Select
               mode="multiple"
               showSearch
-              options={deptOptions}
+              options={involvedDeptOptions}
               maxTagCount="responsive"
               onChange={(vals: string[]) => { void handleDepartmentsChange(vals || []) }}
               filterOption={DEPARTMENT_SEARCH}
@@ -587,7 +627,7 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
         <Form.Item
           name="trainees"
           label="培训对象"
-          tooltip="留空自动生成「X部门全体员工及相关岗位培训师」"
+          tooltip="留空自动生成「X部门全体员工及参训部门培训师」；手填过就不再随部门联动覆盖"
         >
           <Input />
         </Form.Item>
