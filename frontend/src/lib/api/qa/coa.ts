@@ -4,6 +4,9 @@ import { apiFetchPaginated, apiGet, apiPost, apiPut } from '@/lib/http-client'
 import type {
   CoaConclusionChoice,
   CoaMatrix,
+  CoaMethodItems,
+  CoaMethodValuesInput,
+  CoaMethodValuesResult,
   CoaProduct,
   CoaProductField,
   CoaRenderRecord,
@@ -123,6 +126,23 @@ export async function searchCoaReports(
   limit?: number
 ): Promise<CoaReportSearchResult> {
   return apiGet<CoaReportSearchResult>(`${COA_BASE}/reports/search${qs({ q: keyword, limit })}`)
+}
+
+/** 按批号 + 检验方法定位要填的项目（跨模板合并）与结果会写进哪些登记记录。 */
+export async function fetchCoaMethodItems(
+  batchNo: string,
+  method: string
+): Promise<CoaMethodItems> {
+  return apiGet<CoaMethodItems>(
+    `${COA_BASE}/reports/method-items${qs({ q: batchNo, method })}`
+  )
+}
+
+/** 检验员提交一批结果：写进该批次所有含这些项目的登记记录。 */
+export async function submitCoaMethodValues(
+  input: CoaMethodValuesInput
+): Promise<CoaMethodValuesResult> {
+  return apiPost<CoaMethodValuesResult>(`${COA_BASE}/reports/method-values`, input)
 }
 
 /** docx → 客户标准草稿预览（不落库）。客户端直传 FormData（Server Action 有 1MB 限制）。 */

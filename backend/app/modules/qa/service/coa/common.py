@@ -55,8 +55,10 @@ async def get_item_or_404(
     return row
 
 
-async def get_report_or_404(db: AsyncSession, report_id: uuid.UUID) -> CoaReport:
-    row = await repo.get_report(db, report_id)
+async def get_report_or_404(
+    db: AsyncSession, report_id: uuid.UUID, *, for_update: bool = False
+) -> CoaReport:
+    row = await repo.get_report(db, report_id, for_update=for_update)
     if row is None:
         raise NotFoundException("COA 报告")
     return row

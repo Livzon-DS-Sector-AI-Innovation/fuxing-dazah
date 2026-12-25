@@ -554,6 +554,54 @@ class TestMatrixMergedColumns:
                 )
                 assert hit is not None and hit["num"] is not None
 
+    async def test_column_carries_saved_method_codes(self):
+        """出具页列头 hover 要带出检验方法 SOP 号：矩阵列带出各项目已保存的编号；
+        合并列里两份标准的编号都列出、相同的只列一次，没保存过的是空列表。"""
+        async with _client(MANAGE) as (ac, _):
+            product = await _mk_product(ac)
+            std1 = await _mk_standard(ac, product["id"], code="3201")
+            std2 = await _mk_standard(
+                ac,
+                product["id"],
+                code="3202",
+                items=[
+                    {"name_cn": "水分", "name_en": "Water", "value_type": "number"},
+                    {"name_cn": "透光率", "value_type": "number"},
+                ],
+            )
+
+            async def save_methods(standard: dict[str, Any], **codes_by_name: list[str]):
+                """给标准项目保存检验方法 SOP 号（「项目名 → 编号列表」）。"""
+                resp = await ac.put(
+                    f"/api/v1/qa/coa/standards/{standard['id']}/spec-methods",
+                    json={
+                        "items": [
+                            {
+                                "item_id": next(
+                                    i["id"] for i in standard["items"] if i["name_cn"] == name
+                                ),
+                                "method_codes": codes,
+                            }
+                            for name, codes in codes_by_name.items()
+                        ]
+                    },
+                )
+                assert resp.status_code == 200, resp.text
+
+            # 同一项目两份标准共用一个编号，std2 另挂一个：合并列两个都列出
+            await save_methods(std1, pH=["SOP.03.8001"], 水分=["SOP.03.5246"])
+            await save_methods(std2, 水分=["SOP.03.5246", "SOP.03.5101"])
+
+            matrix = (
+                await ac.get(f"/api/v1/qa/coa/reports/matrix?product_id={product['id']}")
+            ).json()["data"]
+            codes_by_name = {c["name_cn"]: c["method_codes"] for c in matrix["columns"]}
+            assert codes_by_name["水分"] == ["SOP.03.5246", "SOP.03.5101"]
+            assert codes_by_name["pH"] == ["SOP.03.8001"]
+            # 没保存过检验方法的项目：空列表，列头不出这一行
+            assert codes_by_name["炽灼残渣"] == []
+            assert codes_by_name["透光率"] == []
+
     async def test_replace_rename_recomputes_code(self):
         """跨标准同名允许；改名后 code 同步重算（矩阵合并/docx 匹配依据）。"""
         async with _client(MANAGE) as (ac, _):

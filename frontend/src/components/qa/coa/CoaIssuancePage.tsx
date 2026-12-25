@@ -1815,9 +1815,10 @@ export function CoaIssuancePage() {
         : <span className={styles.emptyCell}>—</span>
     },
   }))
-  // 项目列：单模板下即模板项目原序；列头 tooltip=标准原文
+  // 项目列：单模板下即模板项目原序；列头 tooltip=标准原文 + 检验方法 SOP 号
   const itemColumns = (matrix?.columns ?? []).map((col) => {
     const specs = col.spec_texts.join('；')
+    const methods = col.method_codes.join('、')
     const cellOf = (record: CoaReport) => limitCellOf(record, col.item_ids, limitByKey)
     const header = (
       <span className={styles.itemHeader}>
@@ -1837,6 +1838,7 @@ export function CoaIssuancePage() {
             <div>
               <div className={styles.headerTipName}>{col.name_cn}</div>
               {specs && <div className={styles.headerTipSpec}>{specs}</div>}
+              {methods && <div className={styles.headerTipSpec}>检验方法 {methods}</div>}
             </div>
           }
         >
@@ -1919,8 +1921,10 @@ export function CoaIssuancePage() {
 
       <CoaBatchLookupPanel
         initialQuery={lookupParam}
+        canIssue={canIssue}
         onOpenRecord={openSearchRecord}
         onQueryCommit={(query) => syncUrl({ q: query })}
+        onSaved={invalidate}
       />
 
       {!activeProduct ? (

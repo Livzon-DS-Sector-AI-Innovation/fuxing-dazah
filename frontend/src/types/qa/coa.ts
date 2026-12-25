@@ -375,6 +375,8 @@ export interface CoaMatrixColumn {
   item_ids: string[]
   /** 去重后的非空规格（不同标准规格不同时并列提示） */
   spec_texts: string[]
+  /** 各项目已保存的检验方法 SOP 号（合并列去重）；没保存过为空数组 */
+  method_codes: string[]
 }
 
 export interface CoaMatrix {
@@ -413,6 +415,58 @@ export interface CoaReportSearchResult {
   /** 相似匹配超过 limit：还有更多没显示。 */
   truncated: boolean
   items: CoaReportSearchItem[]
+}
+
+// ─────────────────────── 按检验方法录入结果 ───────────────────────
+
+/** 按批号 + 检验方法定位出的一个检测项目：跨模板同 code 的项目合并成一行，只填一次。 */
+export interface CoaMethodRow {
+  code: string
+  name_cn: string
+  name_en: string | null
+  value_type: CoaValueType
+  unit: string | null
+  /** 各模板的标准要求；不一样时并列（≤3.0% / ≤2.0%） */
+  spec_texts: string[]
+  /** 上下限取各模板里最严的一条，越界提醒按它判 */
+  spec_min: number | null
+  spec_max: number | null
+  /** 这一格已经登记的值（回填用）；没有为 null */
+  current: {
+    item_id: string
+    value_num: number | null
+    value_text: string | null
+    remark: string | null
+  } | null
+}
+
+export interface CoaMethodItems {
+  batch_no: string
+  method: string
+  /** 结果会写进哪些登记记录；这个批次的模板里没有挂该检验方法的项目时为空。
+   *  产品 / 模板被删后登记还在：此时为 null */
+  reports: { id: string; product: CoaProduct | null; standard: CoaStandard | null }[]
+  rows: CoaMethodRow[]
+}
+
+export interface CoaMethodValueInput {
+  code: string
+  value_num?: number | null
+  value_text?: string | null
+}
+
+export interface CoaMethodValuesInput {
+  batch_no: string
+  method: string
+  values: CoaMethodValueInput[]
+}
+
+export interface CoaMethodValuesResult {
+  batch_no: string
+  method: string
+  /** 写进的登记记录数与格数 */
+  reports: number
+  cells: number
 }
 
 // ─────────────────────── 模板标注与回填 ───────────────────────

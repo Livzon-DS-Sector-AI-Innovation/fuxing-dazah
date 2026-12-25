@@ -135,3 +135,61 @@
 .ledgerForm :global(.ant-form-item) {
   margin-block-end: 12px;
 }
+
+/* ── 导入抽屉的批量布局：添加条 + 文件清单 + 核对区（清单样式取自 COA 批量导入） ── */
+
+/* 撑满抽屉 body：清单与核对区各自滚动，添加条和清单始终可见。
+   百分比高度万一不生效，就退化成抽屉整体滚动，功能不受影响 */
+.importRoot {
+  block-size: 100%;
+}
+
+.addRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 添加条在横排里占满余下宽度；去掉 COA 样式表留给弹窗的下边距（类名写全一级，压过它） */
+.addRow .addRowBar {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  margin-block-end: 0;
+}
+
+/* 一键保存不跟着添加条压缩：文案里的份数变了也不抖 */
+.bulkButton {
+  flex: none;
+}
+
+.importLayout {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 16px;
+  min-block-size: 360px;
+}
+
+/* 核对区自己滚；切到另一份文件时滚回顶部 */
+.stage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+/* 核对区的三段之间与单份时留同样的间距 */
+.review {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* 窄屏放不下并排：清单（定高、内部滚动）在上，核对区在下 */
+@media (max-width: 1100px) {
+  .importLayout {
+    flex-direction: column;
+  }
+}

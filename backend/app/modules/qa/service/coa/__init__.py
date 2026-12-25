@@ -4,6 +4,7 @@
 与确定性文本工具）/ common（序列化与 404）/ standards（产品与标准 CRUD）/
 import_standard（docx→标准草稿）/ issuance（报告登记、导入匹配、矩阵）/
 copy（复制到其它模板：同批号登记到另一模板，记每格来源）/
+method_entry（检验员按批号 + 检验方法录入结果，写进该批次所有含该项目的记录）/
 report_log（出具登记操作日志：逐格前后快照）/ template_address（模板编址与
 写入）/ template_bind（AI 标注+确定性校验+人工确认）/ template_render（按
 标注回填登记数据）/ template_pdf（回填结果转 PDF 供快速打印，带缓存）/
@@ -41,6 +42,10 @@ from app.modules.qa.service.coa.issuance import (
     list_reports,
     matrix,
     update_report,
+)
+from app.modules.qa.service.coa.method_entry import (
+    method_items,
+    submit_method_values,
 )
 from app.modules.qa.service.coa.render_archive import (
     get_render_record_or_404,
@@ -116,6 +121,8 @@ __all__ = [
     "list_renders",
     "list_reports",
     "matrix",
+    "method_items",
+    "submit_method_values",
     "read_render_file",
     "search_reports",
     "update_report",

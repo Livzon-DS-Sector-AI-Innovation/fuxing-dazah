@@ -1519,7 +1519,8 @@ function QaDocuments({ initialDocumentId }: { initialDocumentId?: string }) {
         open={aiImportOpen}
         departments={departments}
         canSetCurrent={canCurrent}
-        onClose={() => setAiImportOpen(false)}
+        // 中途关掉时可能已经有登记成功的（批量导入一键保存后还留着未导入的），清单跟着刷新
+        onClose={() => { setAiImportOpen(false); setRefreshKey((value) => value + 1) }}
         onSaved={(documentId) => { setAiImportOpen(false); setRefreshKey((value) => value + 1); setDetailId(documentId) }}
       />
       <QaDocumentDetailDrawer

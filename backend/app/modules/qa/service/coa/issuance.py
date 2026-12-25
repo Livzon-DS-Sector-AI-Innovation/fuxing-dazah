@@ -15,13 +15,19 @@ from __future__ import annotations
 import re
 import uuid
 from collections import Counter
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException, NotFoundException
-from app.modules.qa.models import CoaReport, CoaSourceType, CoaStandardItem
+from app.modules.qa.models import (
+    CoaReport,
+    CoaReportValue,
+    CoaSourceType,
+    CoaStandardItem,
+)
 from app.modules.qa.repository import coa as repo
 from app.modules.qa.schemas.coa import CoaReportCreate, CoaReportUpdate, CoaValueIn
 from app.modules.qa.service.coa import template_bind
@@ -505,13 +511,35 @@ async def create_report(
     return await get_report_detail(db, report.id)
 
 
+def untouched_values(
+    old_values: list[CoaReportValue],
+    *,
+    valid_item_ids: Collection[uuid.UUID],
+    replaced: Collection[uuid.UUID],
+) -> list[CoaValueIn]:
+    """update 的 values 是全量替换语义：只改一部分格时，没碰的格要在这里原样带回。
+
+    模板里已移除的项目带不回去（校验只认现有项目），与手工编辑同口径。
+    """
+    return [
+        CoaValueIn(
+            item_id=str(value.item_id),
+            value_num=value.value_num,
+            value_text=value.value_text,
+            remark=value.remark,
+        )
+        for value in old_values
+        if value.item_id in valid_item_ids and value.item_id not in replaced
+    ]
+
+
 async def update_report(
     db: AsyncSession,
     report_id: uuid.UUID,
     payload: CoaReportUpdate,
     user: Any,
 ) -> dict[str, Any]:
-    report = await get_report_or_404(db, report_id)
+    report = await get_report_or_404(db, report_id, for_update=True)
     product_name, standard_code = await _log_names(db, report)
     old_cells = await _snapshot_cells(db, report, product_name=product_name)
     updates = payload.model_dump(exclude_unset=True)
@@ -581,7 +609,7 @@ async def update_report(
 
 async def delete_report(db: AsyncSession, report_id: uuid.UUID, user: Any) -> None:
     """作废 = 报告软删 + 值硬删；生成留档不动（系统出过的文件要一直查得到）。"""
-    report = await get_report_or_404(db, report_id)
+    report = await get_report_or_404(db, report_id, for_update=True)
     value_count = len(await repo.list_values_by_report(db, report.id))
     product_name, standard_code = await _log_names(db, report)
     async with db.begin_nested():
@@ -636,6 +664,7 @@ async def matrix(
                     "name_cn": it.name_cn,
                     "item_ids": [str(it.id)],
                     "spec_texts": [it.spec_text] if it.spec_text else [],
+                    "method_codes": list(it.method_codes or []),
                 }
                 col_by_code[it.code] = col
                 columns.append(col)
@@ -643,6 +672,9 @@ async def matrix(
                 col["item_ids"].append(str(it.id))
                 if it.spec_text and it.spec_text not in col["spec_texts"]:
                     col["spec_texts"].append(it.spec_text)
+                for code in it.method_codes or []:
+                    if code not in col["method_codes"]:
+                        col["method_codes"].append(code)
 
     reports = await repo.list_reports(db, product_id)
     if standard_ids is not None:

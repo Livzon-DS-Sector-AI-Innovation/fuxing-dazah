@@ -23,6 +23,7 @@ export function QaSpecItemsTable({
   scrollY = 360,
   scrollX = 860,
   focusRowKey,
+  disabled = false,
 }: {
   rows: QaSpecItemRow[]
   onChange?: (rows: QaSpecItemRow[]) => void
@@ -34,6 +35,8 @@ export function QaSpecItemsTable({
   scrollX?: number
   /** 新增行定位：该行挂载时聚焦项目名输入框，浏览器会把整行滚进可视区 */
   focusRowKey?: string | null
+  /** 保存请求进行中时只读，不能再改行或删行。 */
+  disabled?: boolean
 }) {
   const updateRow = (key: string, patch: Partial<QaSpecItemRow>) =>
     onChange?.(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)))
@@ -79,13 +82,14 @@ export function QaSpecItemsTable({
               <div className={tableStyles.stack}>
                 <Input
                   size="small"
+                  disabled={disabled}
                   value={text(row.name_cn)}
                   placeholder="项目名（照抄原文，含尾部星号）"
                   aria-label="项目中文名"
                   autoFocus={row.key === focusRowKey}
                   onChange={(e) => updateRow(row.key, { name_cn: e.target.value })}
                 />
-                <Input size="small" value={text(row.name_en)} placeholder="English" aria-label="项目英文名" onChange={(e) => updateRow(row.key, { name_en: e.target.value })} />
+                <Input size="small" disabled={disabled} value={text(row.name_en)} placeholder="English" aria-label="项目英文名" onChange={(e) => updateRow(row.key, { name_en: e.target.value })} />
               </div>
             ) : (
               <div className={tableStyles.nameCell}>
@@ -105,13 +109,14 @@ export function QaSpecItemsTable({
                   <div className={tableStyles.stack}>
                     <Input
                       size="small"
+                      disabled={disabled}
                       value={text(row.method_code)}
                       placeholder="SOP.03.5214"
                       aria-label="检验方法编号"
                       status={flag && flag.includes('方法编号') ? 'warning' : undefined}
                       onChange={(e) => updateRow(row.key, { method_code: e.target.value })}
                     />
-                    <Input size="small" value={text(row.method_source)} placeholder="方法来源" aria-label="方法来源" onChange={(e) => updateRow(row.key, { method_source: e.target.value })} />
+                    <Input size="small" disabled={disabled} value={text(row.method_source)} placeholder="方法来源" aria-label="方法来源" onChange={(e) => updateRow(row.key, { method_source: e.target.value })} />
                   </div>
                 ) : (
                   <div className={tableStyles.nameCell}>
@@ -137,10 +142,10 @@ export function QaSpecItemsTable({
                 width: 132,
                 render: (_v: unknown, row: QaSpecItemRow) => (
                   <span className={tableStyles.rowOps}>
-                    <Button type="text" size="small" aria-label="上移" icon={<ArrowUpOutlined />} onClick={() => moveRow(row.key, -1)} />
-                    <Button type="text" size="small" aria-label="下移" icon={<ArrowDownOutlined />} onClick={() => moveRow(row.key, 1)} />
-                    <Popconfirm title="删除该行？" onConfirm={() => removeRow(row.key)}>
-                      <Button type="text" size="small" danger>删除</Button>
+                    <Button type="text" size="small" disabled={disabled} aria-label="上移" icon={<ArrowUpOutlined />} onClick={() => moveRow(row.key, -1)} />
+                    <Button type="text" size="small" disabled={disabled} aria-label="下移" icon={<ArrowDownOutlined />} onClick={() => moveRow(row.key, 1)} />
+                    <Popconfirm title="删除该行？" disabled={disabled} onConfirm={() => removeRow(row.key)}>
+                      <Button type="text" size="small" danger disabled={disabled}>删除</Button>
                     </Popconfirm>
                   </span>
                 ),

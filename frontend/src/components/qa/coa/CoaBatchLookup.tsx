@@ -15,6 +15,7 @@ import type {
   CoaReportSearchMode,
   CoaReportSearchResult,
 } from '@/types/qa'
+import { CoaMethodEntryModal } from './CoaMethodEntryModal'
 import styles from './CoaBatchLookup.module.css'
 
 /**
@@ -114,19 +115,27 @@ function TemplatePillTip({
  */
 export function CoaBatchLookupPanel({
   initialQuery = '',
+  canIssue,
   onOpenRecord,
   onQueryCommit,
+  onSaved,
 }: {
   /** URL ?q= 恢复现场；只有首次挂载时生效。 */
   initialQuery?: string
+  /** 没有出具权限只能看，不显示录入入口。 */
+  canIssue: boolean
   /** 点「模板条」：切到该产品+模板并定位那一行。 */
   onOpenRecord: (item: CoaReportSearchItem) => void
   /** 检索词提交/清空时同步到页面 URL（可分享、可刷新）。 */
   onQueryCommit: (query: string | null) => void
+  /** 按检验方法录入结果保存后：检索结果与台账的结果进度都变了，要刷新。 */
+  onSaved: () => void
 }) {
   const [draft, setDraft] = useState(initialQuery.trim())
   // 提交词与输入框分开：改输入不触发查询，回车/点查询才查
   const [submitted, setSubmitted] = useState(initialQuery.trim())
+  // 正在录入检验结果的那个批号（null=弹窗关着）
+  const [entry, setEntry] = useState<BatchGroup | null>(null)
 
   const resultQuery = useQuery({
     queryKey: ['qa', 'coa', 'report-search', submitted],
@@ -315,6 +324,15 @@ export function CoaBatchLookupPanel({
                       <span className={styles.groupCount}>
                         {group.items.length} 个模板
                       </span>
+                      {/* 检验员的入口：只认批号，不必知道模板。
+                          外面包一层放间距：antd 组件自身的样式压得过写在它上面的间距类 */}
+                      {canIssue && (
+                        <span className={styles.entryBtnWrap}>
+                          <Button size="small" onClick={() => setEntry(group)}>
+                            录入检验结果
+                          </Button>
+                        </span>
+                      )}
                     </div>
                     <div className={styles.templates}>
                       {group.items.map((item) => {
@@ -390,6 +408,23 @@ export function CoaBatchLookupPanel({
             </div>
           )}
         </div>
+      )}
+
+      {entry && (
+        <CoaMethodEntryModal
+          key={entry.key}
+          batchNo={entry.batchNo}
+          productLabel={
+            entry.products.length === 1
+              ? `${entry.products[0].code} ${entry.products[0].name}`
+              : undefined
+          }
+          onClose={() => setEntry(null)}
+          onSaved={() => {
+            setEntry(null)
+            onSaved()
+          }}
+        />
       )}
     </section>
   )

@@ -194,7 +194,7 @@ export function CoaStandardItemsSection({
     }
     const codes = itemId ? savedCodes.get(itemId) : undefined
     if (!codes) return <span className={tableStyles.empty}>—</span>
-    if (codes.length === 0) return <span className={styles.none}>质量标准里没有</span>
+    if (codes.length === 0) return <span className={styles.none}>无</span>
     return (
       <div className={styles.codes}>
         {codes.map((code) => (

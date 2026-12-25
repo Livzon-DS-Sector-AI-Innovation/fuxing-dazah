@@ -499,6 +499,39 @@ class CoaReportUpdate(BaseModel):
         return _clean_batch_data_dict(value)
 
 
+class CoaMethodValueIn(BaseModel):
+    """按检验方法录入的一格结果。项目用合并行的 code 指认——检验员不知道模板，给不出 item_id。"""
+
+    code: str
+    value_num: float | None = None
+    value_text: str | None = Field(default=None, max_length=300)
+
+    @field_validator("code")
+    @classmethod
+    def _clean_req(cls, value: str | None) -> str | None:
+        return _clean_required(value)
+
+    @field_validator("value_text")
+    @classmethod
+    def _clean_opt(cls, value: str | None) -> str | None:
+        return _clean_optional(value)
+
+
+class CoaMethodValuesIn(BaseModel):
+    """检验员按「批号 + 检验方法 SOP 号」提交一批结果，写进该批次所有含这些项目的登记记录。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_no: str = Field(min_length=1, max_length=64)
+    method: str = Field(min_length=1, max_length=32)
+    values: list[CoaMethodValueIn] = Field(min_length=1, max_length=500)
+
+    @field_validator("batch_no", "method")
+    @classmethod
+    def _clean_req(cls, value: str | None) -> str | None:
+        return _clean_required(value)
+
+
 class CoaCopyCellIn(BaseModel):
     """复制到其它模板的一格：来源格 + 目标格 + 写入目标的值。
 

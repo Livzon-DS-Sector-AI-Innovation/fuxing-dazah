@@ -357,12 +357,17 @@ async def list_reports(db: AsyncSession, product_id: uuid.UUID) -> list[CoaRepor
     return list(result.scalars())
 
 
-async def get_report(db: AsyncSession, report_id: uuid.UUID) -> CoaReport | None:
-    result = await db.execute(
+async def get_report(
+    db: AsyncSession, report_id: uuid.UUID, *, for_update: bool = False
+) -> CoaReport | None:
+    stmt = (
         select(CoaReport)
         .where(CoaReport.id == report_id, CoaReport.is_deleted.is_(False))
         .execution_options(populate_existing=True)
     )
+    if for_update:
+        stmt = stmt.with_for_update()
+    result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 
@@ -395,9 +400,11 @@ async def count_reports_by_product(db: AsyncSession, product_id: uuid.UUID) -> i
     return int(result.scalar_one())
 
 
-async def list_reports_by_batch(db: AsyncSession, batch_no: str) -> list[CoaReport]:
+async def list_reports_by_batch(
+    db: AsyncSession, batch_no: str, *, for_update: bool = False
+) -> list[CoaReport]:
     """批号精确命中（大小写不敏感）：同批号在多个模板下各一份报告。"""
-    result = await db.execute(
+    stmt = (
         select(CoaReport)
         .where(
             func.lower(CoaReport.batch_no) == batch_no.lower(),
@@ -405,6 +412,9 @@ async def list_reports_by_batch(db: AsyncSession, batch_no: str) -> list[CoaRepo
         )
         .order_by(CoaReport.created_at.desc())
     )
+    if for_update:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(stmt)
     return list(result.scalars())
 
 

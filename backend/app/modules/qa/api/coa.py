@@ -25,6 +25,7 @@ from app.modules.qa import file_service
 from app.modules.qa.api._deps import coa_issue, coa_manage, coa_read, coa_verify
 from app.modules.qa.schemas.coa import (
     CoaCopyReportIn,
+    CoaMethodValuesIn,
     CoaProductCreate,
     CoaProductFieldsReplace,
     CoaProductUpdate,
@@ -403,6 +404,33 @@ async def search_reports(
     ),
 ) -> Any:
     return success_response(data=await service.search_reports(db, q, limit=limit))
+
+
+@router.get(
+    "/coa/reports/method-items",
+    summary="按批号 + 检验方法定位要填的项目（该批次所有登记记录里挂这个方法的格）",
+)
+async def method_items(
+    user: User = Depends(coa_read),
+    db: AsyncSession = Depends(get_db),
+    q: str = Query(..., min_length=1, max_length=64, description="批号"),
+    method: str = Query(
+        ..., min_length=1, max_length=32, description="检验方法 SOP 号，如 5246 或 SOP.03.5246"
+    ),
+) -> Any:
+    return success_response(data=await service.method_items(db, q, method))
+
+
+@router.post(
+    "/coa/reports/method-values",
+    summary="按批号 + 检验方法提交一批结果，写进该批次所有含这些项目的登记记录",
+)
+async def submit_method_values(
+    payload: CoaMethodValuesIn,
+    user: User = Depends(coa_issue),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(data=await service.submit_method_values(db, payload, user))
 
 
 @router.get(
