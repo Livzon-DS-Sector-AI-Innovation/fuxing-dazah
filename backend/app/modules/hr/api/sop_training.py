@@ -3,10 +3,13 @@
 业务逻辑见 service/sop_training.py：登记表增删改查与导出、提交并飞书通知、
 二级表同步与材料生成、分类人员查询等均由 service 层实现。
 
-品种限定（2026-12-22「连场次也互相看不见」）：二级表条目按其人员快照归品种——受限用户
-在条目列表/xlsx 导出/合并材料/满分设置里只看到自己品种的条目（空壳条目照常），分场次整批
-保存不删对方条目、乐观锁只比对可见条目、自动编号给看不见的占名让位；直达接口（条目编辑/
-删除/题目/写台账）对对方品种的条目 403；一键写台账只写可见条目。不限品种的账号零变化。
+登记认领（2026-12-24 口径，取代 12-22 的品种场次互相屏蔽）：二级表条目按登记认领人
+归属——受限管理员看得到授权部门的全部公共条目（空壳/全量账号登记的/存量无归属的）和
+自己登记的，其他受限管理员认领的条目看不见也碰不得（列表/导出/合并材料/满分设置
+同口径），认领人账号软删后条目重归公共；品种限定只收窄「人」（名单屏蔽/选人池/材料
+与台账收窄），不再参与条目可见性。分场次整批保存不删对方条目、乐观锁只比对可见条目、
+自动编号给看不见的占名让位；直达接口（条目编辑/删除/题目/写台账）对别人认领的条目
+403；一键写台账只写可见条目。全量数据权限账号零变化。
 """
 from datetime import date
 from typing import Any
@@ -28,24 +31,23 @@ router = APIRouter(tags=["HR-SOP培训"])
 # ─── 登记表 ───
 
 
-async def _ensure_sop_record_in_scope(
+async def _ensure_record_manageable(
     session: AsyncSession, record_id: UUID, hr_scope: HrAccessContext,
 ) -> None:
-    """登记记录数据范围校验：按发起部门判定，越界抛 403。
+    """登记记录编辑类操作门禁（2026-12-24「A 不可以修改 B 创建的登记」）。
 
-    提交会向所有涉及部门的培训管理员群发通知、删除/编辑会影响各部门二级表，
-    须与创建路由同口径（非全量范围仅可操作本部门发起的记录）。
+    创建人本人或全量数据权限可操作；其余（含同部门其他人）403。适用于编辑、删除、
+    转培训（提交会向所有涉及部门的培训管理员群发通知、影响各部门二级表）、存题、
+    转训通知。生成材料/写台账不属编辑，走各自权限码 + service 里的范围校验。
     """
-    if hr_scope.is_unrestricted:
-        return
+    from app.core.exceptions import ForbiddenException, NotFoundException
     from app.modules.hr.models import SopTrainingRecord
 
     record = await session.get(SopTrainingRecord, record_id)
     if record is None or record.is_deleted:
-        from app.core.exceptions import NotFoundException
-
         raise NotFoundException("培训文件登记记录", str(record_id))
-    hr_scope.ensure_can_access_department(record.initiator_department)
+    if not hr_scope.is_unrestricted and not svc.is_record_creator(hr_scope, record):
+        raise ForbiddenException("只有登记创建人（或全量数据权限账号）可以操作这条登记")
 
 
 
@@ -71,9 +73,10 @@ async def list_sop_records(
     color: str | None = Query(None, description="颜色状态：新增/撤销/修改"),
     keyword: str | None = Query(None, description="文件名称/编号关键词"),
     session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     return success_response(
-        data=await svc.list_sop_records(session, year, color, keyword),
+        data=await svc.list_sop_records(session, hr_scope, year, color, keyword),
     )
 
 
@@ -101,7 +104,7 @@ async def submit_sop_record(
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
     """转培训：自动收录到相关部门二级表，并飞书通知对应培训管理员（返回通知名单）。"""
-    await _ensure_sop_record_in_scope(session, record_id, hr_scope)
+    await _ensure_record_manageable(session, record_id, hr_scope)
     data, message = await svc.submit_sop_record(session, record_id)
     return success_response(data=data, message=message)
 
@@ -115,6 +118,34 @@ async def get_record_training_admins(
     return success_response(data=await svc.get_record_training_admins(session, record_id))
 
 
+@router.get("/sop-training-records/{record_id}/transfer-notify-preview", summary="转训通知预览：各部门待转训内容与培训管理员")
+async def preview_transfer_notify(
+    record_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """「通知转训」确认清单：这条登记下还没写台账的部门/场次 + 各部门培训管理员
+    （含飞书可达性预检）。对照厂级 cascade-notify-preview 同构实现。"""
+    await _ensure_record_manageable(session, record_id, hr_scope)
+    from app.modules.hr.service import sop_training_notify as notify_svc
+
+    return success_response(data=await notify_svc.preview_transfer_notify(session, record_id))
+
+
+@router.post("/sop-training-records/{record_id}/transfer-notify", summary="飞书通知各部门培训管理员转训")
+async def send_transfer_notify(
+    record_id: UUID,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+) -> JSONResponse:
+    """登记创建人随时重新下发转训提醒：按部门汇总待转训场次，飞书卡片通知各部门
+    培训管理员（一人管多部门合并一条）。可重复发送。"""
+    await _ensure_record_manageable(session, record_id, hr_scope)
+    from app.modules.hr.service import sop_training_notify as notify_svc
+
+    return success_response(data=await notify_svc.send_transfer_notify(session, record_id))
+
+
 @router.put("/sop-training-records/{record_id}", summary="编辑登记记录")
 async def update_sop_record(
     record_id: UUID,
@@ -122,7 +153,7 @@ async def update_sop_record(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    await _ensure_sop_record_in_scope(session, record_id, hr_scope)
+    await _ensure_record_manageable(session, record_id, hr_scope)
     await svc.update_sop_record(session, record_id, payload)
     return success_response(message="已更新")
 
@@ -137,9 +168,9 @@ async def set_sop_record_questions(
     """登记表的考核题目与分值按记录存快照：在生成材料弹窗的选题里赋分后保存。
     之后全套材料/二级表材料/写台账优先用这套题与分值（重新定稿按新题目与分值）。
 
-    数据范围与编辑/删除登记同口径（按发起部门判）：受限培训管理员改不了别的部门的
-    登记快照；发起部门为空的记录对受限用户拒绝（fail-closed）。"""
-    await _ensure_sop_record_in_scope(session, record_id, hr_scope)
+    数据范围与编辑/删除登记同口径（2026-12-24 起按创建人判）：只有登记创建人和
+    全量数据权限账号可以改快照。"""
+    await _ensure_record_manageable(session, record_id, hr_scope)
     questions = payload.get("questions")
     if questions is not None and not isinstance(questions, list):
         raise HTTPException(400, "questions 需为题目列表或 null")
@@ -153,7 +184,7 @@ async def delete_sop_record(
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    await _ensure_sop_record_in_scope(session, record_id, hr_scope)
+    await _ensure_record_manageable(session, record_id, hr_scope)
     await svc.delete_sop_record(session, record_id)
     return success_response(message="已删除")
 
@@ -217,7 +248,8 @@ async def sync_sop_entry_sessions(
 ) -> JSONResponse:
     """分场次安排弹窗一次保存：每行一个场次（日期 + 分类标签/单独点选人员，可混合取并集，
     都空 = 该部门全量人员）→ 保存时按标签/点选快照该场人员。带 entry_id=改已有条目、
-    不带=新建；列表里没有的已有条目仅「待生成」可删，已生成的 400 报出条目名。
+    不带=新建；列表里没有的已有条目删除（2026-12-25「做错可纠」：已生成/已写台账的也能删，
+    该场次写的台账行连带软删）。
     返回该部门刷新后的条目列表 + trainees_dropped + trainees_missing。"""
     data = await svc.sync_sop_entry_sessions(session, hr_scope, str(record_id), payload)
     return success_response(data=data, message="分场次安排已保存")
@@ -239,13 +271,14 @@ async def set_sop_entry_questions(
     return success_response(data=data, message="考核题目已保存")
 
 
-@router.delete("/sop-training-entries/{entry_id}", summary="删除场次（仅待生成且未写台账）")
+@router.delete("/sop-training-entries/{entry_id}", summary="删除场次（连带清掉它写的台账行）")
 async def delete_sop_entry(
     entry_id: UUID,
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """删掉手工加的场次条目（软删）：只有「待生成且没写台账」的能删，删了会让已完成培训/台账记录失据。"""
+    """删掉场次条目（软删）。已生成/已写台账的也能删（2026-12-25「做错可纠」）——
+    该场次写进台账的行连带软删，不留对不上场次的旧记录。"""
     await svc.delete_sop_entry(session, hr_scope, entry_id)
     return success_response(message="已删除")
 
@@ -310,7 +343,7 @@ async def generate_record_materials(
 ) -> StreamingResponse:
     """按登记表涉及部门生成全套材料 zip：通知+签到表+评估，考核记录按考核方式加（问答→问答实操记录表，笔试→试卷，题库有题才含）。
 
-    培训对象统一写「发起部门 全体成员及相关一级培训师」。
+    培训对象统一写「发起部门 全体员工及「参训部门」培训师」（service._sop_trainee_group，四份材料同一句）。
     """
     buf, filename = await svc.generate_record_materials(session, hr_scope, record_id, payload)
     return StreamingResponse(

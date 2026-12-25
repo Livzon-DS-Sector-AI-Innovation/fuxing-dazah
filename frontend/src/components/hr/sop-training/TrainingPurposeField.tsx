@@ -2,7 +2,8 @@
 
 // 「生成材料」弹窗里的培训目的（12-17 用户）：一级（SOP 登记表 / 厂级一级）手动输入，
 // 二级（SOP 二级表条目 / 厂级各部门转训）只读复用一级的，不单独输入。
-// 写入四类材料：培训通知、签到表、问答实操记录表、培训效果评估表（模板里的 {培训目的} 标记）。
+// 写入问答实操记录表、培训效果评估表（12-25 口径：这两类模板原本就有该项目的才写；
+// 培训通知书、签到表的模板本身没有培训目的，不写）。
 // 父组件弹窗换 key 重新挂载的约定下，打开即初始状态，不用 effect 复位。
 
 import { useState } from 'react'
@@ -45,7 +46,7 @@ export default function TrainingPurposeField({
         <Text strong>培训目的</Text>
         {!editable && followLabel && <Tag>{followLabel}</Tag>}
         <Text type="secondary" className="text-xs">
-          写入培训通知、签到表、问答实操记录表、效果评估表{editable ? '' : '（由一级填写）'}
+          写入问答实操记录表、效果评估表{editable ? '' : '（由一级填写）'}
         </Text>
       </div>
       {editable ? (

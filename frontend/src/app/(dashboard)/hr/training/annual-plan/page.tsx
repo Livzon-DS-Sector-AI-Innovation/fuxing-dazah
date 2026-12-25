@@ -38,8 +38,8 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
   // 关键词防抖 300ms 后再查（每敲一个字发一次请求）
   const debouncedKeyword = useDebounce(keyword.trim(), 300)
 
-  // 重传 Excel 带到培训执行的结果：有项目没带过去（如新日期晚于已登记的二级场次、没有执行批次的
-  // 管理权限）就弹窗逐条说明——上传提示里只报几项。不说的话，上传的人不知道执行页还停在旧值
+  // 上传（Excel 或 Word 模板）带到培训执行的结果：有项目没带过去（如新日期晚于已登记的二级场次、
+  // 没有执行批次的管理权限）就弹窗逐条说明——上传提示里只报几项。不说的话，上传的人不知道执行页还是旧值
   const notifyUploadSync = (sync: PlanUploadBatchSync | undefined) => {
     if (!sync?.skipped?.length) return
     modal.warning({
@@ -98,7 +98,7 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
         actions={
           <Space>
             <span suppressHydrationWarning>
-              <Upload accept=".xlsx" showUploadList={false} customRequest={async ({ file }) => {
+              <Upload accept=".xlsx,.doc,.docx" showUploadList={false} customRequest={async ({ file }) => {
                 const fd = new FormData(); fd.append('file', file as File)
                 try {
                   const r = await uploadAnnualTrainingPlans(fd)

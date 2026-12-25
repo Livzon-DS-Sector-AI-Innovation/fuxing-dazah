@@ -4,12 +4,15 @@
 部门内分多个小组的（如 QC 分仪器组、理化组等），同一个组的要排在一起，组长排在各组最前面。依次：
 
 1. 培训部门的顺序（training_department_order，不变）；
-2. 报表用职级：总经理级及以上 → 总监级 → 经理级 → 其他人员（部门领导仍在最前）；
-3. 小组（名单「岗位类别」）：同一组连在一起；组与组之间按「组里职位最高的人」排
+2. 部门内手动顺序（sort_order，2026-12-25「调整顺序」抽屉整部门快照写入）：调过的部门
+   按快照 1..N 排，快照之外的人（新同步进名单、改部门过来、复活，都是 NULL）排部门末尾、
+   彼此再按下面的自动序；没调过的部门整列 NULL，落到自动序、与历史行为完全一致；
+3. 报表用职级：总经理级及以上 → 总监级 → 经理级 → 其他人员（部门领导仍在最前）；
+4. 小组（名单「岗位类别」）：同一组连在一起；组与组之间按「组里职位最高的人」排
    （部门领导所在的「管理」组自然靠前），一样高时按组的名称；
-4. 组内：组长 / 班长（副职在后）排最前，其余按职级（M 序列在 S 序列之前，同序列数字大的在前，
+5. 组内：组长 / 班长（副职在后）排最前，其余按职级（M 序列在 S 序列之前，同序列数字大的在前，
    实习生 / 没填的最后）；
-5. 工号。
+6. 工号。
 
 排序在数据库侧做（名单分页）：名单页、下载名单、花名册 / 个人培训登记表取人都走同一个
 名单查询，共用这个顺序。
@@ -82,6 +85,11 @@ def apply_training_roster_order(stmt: Select[Any]) -> Select[Any]:
     )
     return stmt.order_by(
         training_department_order_sql(TrainingRosterProfile.department),
+        # 手动顺序优先于职位自动序：调整是整部门快照（1..N），NULL 的人（快照之后
+        # 新进名单 / 改部门过来 / 复活）排部门末尾、再按自动序；没调过的部门整列
+        # NULL，全部落到自动序、与历史行为一致（PG 的 ASC 本就把 NULL 排最后，
+        # 这里显式声明）
+        TrainingRosterProfile.sort_order.asc().nulls_last(),
         report_level_rank_sql(report_level).desc(),
         func.coalesce(group_rank.c.group_rank, 0).desc(),
         TrainingRosterProfile.job_category.asc(),

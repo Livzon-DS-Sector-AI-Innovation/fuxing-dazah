@@ -1064,6 +1064,9 @@ class EmployeeSyncService:
             ))
         # 员工状态不复制：新进 / 复活（视为全新进入名单）一律回到默认「在岗」
         profile.work_status = DEFAULT_WORK_STATUS
+        # 手动顺序号也不跨名单生命周期带过来（同一语义「视为全新进入名单」；
+        # 存量行的每轮对账是就地更新，不会走到这、顺序不受同步影响）
+        profile.sort_order = None
         # 名单侧 NOT NULL 兜底：员工行部门/职位/姓名缺失时不至于整轮同步崩掉
         if not profile.department:
             profile.department = "未分类"
@@ -1113,6 +1116,9 @@ class EmployeeSyncService:
                     if getattr(profile, attr, None) != new_value:
                         if not dry_run:
                             setattr(profile, attr, new_value)
+                            # 体现部门被刷新：部门内手动顺序号在新部门无意义，作废
+                            if attr == "department":
+                                profile.sort_order = None
                         field_changes[attr] = field_changes.get(attr, 0) + 1
                         row_changed = True
                 for attr in ROSTER_FILL_IF_EMPTY_FIELDS:
@@ -1197,6 +1203,9 @@ class EmployeeSyncService:
                     row_changed = True
                     if not dry_run:
                         setattr(profile, attr, new_value)
+                        # 体现部门被跟随刷新：部门内手动顺序号在新部门无意义，作废
+                        if attr == "department":
+                            profile.sort_order = None
             if row_changed:
                 changed_rows += 1
         if not dry_run and changed_rows:
@@ -1581,9 +1590,82 @@ class EmployeeSyncService:
             )
         # 写入的体现部门值不按数据范围拦：上面已按条目现在的部门校验过「能改谁」，整行回传的
         # 部门值也不能按范围拦——实际部门本来就在授权范围外的人，否则连别的字段都存不了
+        original_department = profile.department
         for key, value in applied.items():
             setattr(profile, key, value)
+        # 改了体现部门：部门内手动顺序号作废（顺序号只在所属部门内有意义），
+        # 这个人在新部门按 NULL 排末尾，由新部门的人再调整
+        if "department" in applied and applied["department"] != original_department:
+            profile.sort_order = None
         if updated_by:
             profile.updated_by = updated_by
         await self.session.flush()
         return profile
+
+    async def reorder_roster_entries(
+        self,
+        department: str,
+        employee_numbers: list[str] | None,
+        *,
+        reset: bool = False,
+        unrestricted: bool = False,
+        updated_by: UUID | None = None,
+    ) -> dict[str, Any]:
+        """保存某个部门的手动顺序（名单页「调整顺序」抽屉），或恢复自动序。
+
+        仅全量数据范围可调：数据范围受限的培训管理员看不到整部门名单，提交的
+        只是子集——快照是整部门 1..N，子集参与会与其余行的旧编号错位。
+        department 是名单页部门页签的体现部门，取人口径与列表一致（前缀匹配）。
+
+        reset=True：该部门所有未软删行的 sort_order 置 NULL，回到职位自动序。
+        否则按提交顺序写 1..N（宽容处理，不因打开抽屉到保存之间的并发变动让
+        用户白拖一场）：
+        - 不属于该部门的工号（已改部门 / 已不在名单）跳过、计入 skipped；
+        - 该部门有而提交列表没有的行（期间新同步进来的）追加在末尾、
+          彼此保持当前查询顺序，计入 appended。
+        返回 {updated, skipped, appended}（reset 时三者皆 0）。
+        """
+        if not unrestricted:
+            raise PermissionError("数据范围限制：调整名单顺序需要人事数据范围为「全部」")
+        if not str(department or "").strip():
+            raise ValueError("请先选择部门")
+        stmt = (
+            select(TrainingRosterProfile)
+            .where(TrainingRosterProfile.is_deleted.is_(False))
+            .where(TrainingRosterProfile.department.ilike(f"{department}%"))
+        )
+        profiles = (await self.session.execute(
+            apply_training_roster_order(stmt)
+        )).scalars().all()
+        if reset:
+            for profile in profiles:
+                profile.sort_order = None
+                if updated_by:
+                    profile.updated_by = updated_by
+            await self.session.flush()
+            return {"updated": 0, "skipped": 0, "appended": 0}
+        if not employee_numbers:
+            raise ValueError("调整顺序至少要包含一名人员")
+        numbers = [n for n in (s.strip() for s in employee_numbers) if n]
+        if len(set(numbers)) != len(numbers):
+            raise ValueError("提交的工号列表里有重复，请刷新后重试")
+        by_number = {p.employee_number: p for p in profiles}
+        ordered: list[TrainingRosterProfile] = []
+        submitted: set[str] = set()
+        for number in numbers:
+            profile = by_number.get(number)
+            if profile is not None:
+                ordered.append(profile)
+                submitted.add(number)
+        appended = [p for p in profiles if p.employee_number not in submitted]
+        ordered.extend(appended)
+        for index, profile in enumerate(ordered, start=1):
+            profile.sort_order = index
+            if updated_by:
+                profile.updated_by = updated_by
+        await self.session.flush()
+        return {
+            "updated": len(ordered) - len(appended),
+            "skipped": len(numbers) - len(ordered) + len(appended),
+            "appended": len(appended),
+        }

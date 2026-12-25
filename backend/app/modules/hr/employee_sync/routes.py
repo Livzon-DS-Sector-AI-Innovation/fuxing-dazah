@@ -585,6 +585,55 @@ class TrainingRosterUpdateInput(BaseModel):
     gmp_training_date: date | None = None
 
 
+class TrainingRosterReorderInput(BaseModel):
+    """调整部门内名单顺序入参：employee_numbers 按目标顺序提交整个部门的工号
+    （整部门快照）；reset=True 恢复自动序（与提交工号列表互斥）。"""
+
+    department: str = Field(..., min_length=1, description="部门页签的体现部门")
+    employee_numbers: list[str] | None = None
+    reset: bool = False
+
+
+# 具体路径必须排在 /training-roster/{employee_number} 之前，否则被路径参数吞掉
+@router.put(
+    "/training-roster/reorder",
+    summary="调整部门内名单顺序（花名册、个人培训登记表导出同序）",
+)
+async def reorder_training_roster(
+    payload: TrainingRosterReorderInput,
+    session: AsyncSession = Depends(get_db),
+    hr_scope: HrAccessContext = Depends(get_hr_scope),
+    _ctx: HrAccessContext = Depends(require_hr_access("hr:training:manage")),
+) -> JSONResponse:
+    """保存「调整顺序」抽屉里拖出的整部门顺序（快照 1..N），reset 恢复自动序。
+
+    仅全量数据范围可调（受限培训管理员看不到整部门名单，局部调序会打乱整部门
+    编号）。名单页、下载名单、花名册、个人培训登记表共用名单查询，保存后同序。
+    """
+    service = EmployeeSyncService(session)
+    try:
+        stats = await service.reorder_roster_entries(
+            payload.department,
+            payload.employee_numbers,
+            reset=payload.reset,
+            unrestricted=hr_scope.is_unrestricted,
+            updated_by=hr_scope.user.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    await session.commit()
+    if payload.reset:
+        return success_response(message="已恢复默认排序")
+    parts = [f"已保存 {stats['updated']} 人的顺序"]
+    if stats["appended"]:
+        parts.append(f"另 {stats['appended']} 人为期间新增、排在其后")
+    if stats["skipped"]:
+        parts.append(f"{stats['skipped']} 人已不在该部门、跳过")
+    return success_response(data=stats, message="；".join(parts))
+
+
 @router.put("/training-roster/{employee_number}", summary="编辑培训人员名单条目")
 async def update_training_roster(
     employee_number: str,

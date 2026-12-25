@@ -58,9 +58,10 @@ _GRANTS = f"{_HR}/user-department-access"
     # 厂级培训：批次操作以 /roster/ 开头，不被名单那条结尾锚定的规则截走
     (f"{_HR}/factory-training/batches/x/roster/refresh", "factory_training"),
     (f"{_HR}/factory-training", "factory_training"),
-    # 培训台账：个人台账页的表头随台账，不随名单
+    # 培训台账：个人台账页的表头随台账，不随名单；年度总结按台账切分、入口也在台账页
     (f"{_HR}/training-ledgers/person", "training_ledger"),
     (f"{_HR}/training-ledgers", "training_ledger"),
+    (f"{_HR}/training-annual-summary/export", "training_ledger"),
     (f"{_HR}/ledger-import/training/precheck", "training_ledger"),
     # SOP 培训与目录（2026-12-22：岗位目录与文件板块拆成两项可管理内容）
     (f"{_HR}/sop-training-entries", "sop_training"),

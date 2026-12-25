@@ -120,7 +120,8 @@ class TestFactoryLedgerRewriteKeepsFinalizedBlock:
     async def test_level2_rewrite_with_everyone_existing_keeps_block(
         self, db_session: AsyncSession, client: AsyncClient,
     ) -> None:
-        """二级：同一场转训再点「写入培训台账」，全部已存在时场次上的定稿块不变。"""
+        """二级：同一场转训再点「写入培训台账」（2026-12-25 全量覆盖口径，名单没动=重写同一批人）：
+        题、人、满分名单都没变时场次上的定稿块原样保留——不重新随机。"""
         batch_id, _trainer, _subject, d_train = await _full_score_batch(db_session, client)
         member = await _add_profile(db_session, name=f"复核员{_unique_dept('')}", department=d_train)
         record_id = (await _batch_record(client, batch_id, d_train))["id"]
@@ -139,9 +140,10 @@ class TestFactoryLedgerRewriteKeepsFinalizedBlock:
         assert record is not None and record.score_rows
         block_before = copy.deepcopy(record.score_rows)
 
+        # 什么都没改再写一次：全量覆盖重写同一批人，定稿块原样保留、不重新随机
         again = await client.post(f"{_FACTORY}/{batch_id}/records/{record_id}/write-ledger")
         assert again.status_code == 200, again.text
-        assert (again.json()["data"]["written"], again.json()["data"]["skipped"]) == (0, 1)
+        assert again.json()["data"]["written"] == 1
         assert record.score_rows == block_before
 
 
@@ -261,7 +263,8 @@ class TestSopLedgerUsesTheSameRosterAsPaper:
     async def test_rewriting_ledger_with_everyone_existing_keeps_block(
         self, db_session: AsyncSession, client: AsyncClient,
     ) -> None:
-        """二级表条目再点「写入台账」、一个人都没新写：条目上的定稿块原样保留。"""
+        """二级表条目再点「写入台账」（2026-12-25 全量覆盖口径：名单没动=重写同一批人）：
+        题、人、满分名单都没变时定稿块原样保留——不重新随机，重写带出的成绩仍是定稿那份。"""
         names = TestSopQaScoreFinalization._names("学员", 3)
         helper = TestSopQaScoreFinalization()
         rec = await helper._qa_record(db_session, departments=["复核部"])
@@ -270,16 +273,24 @@ class TestSopLedgerUsesTheSameRosterAsPaper:
         assert await _ledger_scores(db_session, client, entry, people)
         block_before = copy.deepcopy(entry.score_rows)
 
-        # 改满分名单：指纹变了，下次定稿会换一份成绩
-        set_res = await client.put(f"{_ENTRIES}/full-scores", json={"ids": [str(entry.id)], "names": names[:1]})
-        assert set_res.status_code == 200, set_res.text
-
+        # 什么都没改再写一次：全量覆盖重写同一批人，定稿块（含 sig）原样保留、不重新随机
         again = await client.post(
             f"{_ENTRIES}/{entry.id}/write-ledger", json={"training_date": "2026-12-14"},
         )
         assert again.status_code == 200, again.text
-        assert again.json()["data"] == {"written": 0, "skipped": len(people)}
+        assert again.json()["data"]["written"] == len(people)
+        assert again.json()["data"]["skipped"] == 0
         assert entry.score_rows == block_before
+
+        # 改满分名单：指纹变了，重写时按新设置重新定稿（台账跟新设置走的既有口径）
+        set_res = await client.put(f"{_ENTRIES}/full-scores", json={"ids": [str(entry.id)], "names": names[:1]})
+        assert set_res.status_code == 200, set_res.text
+        third = await client.post(
+            f"{_ENTRIES}/{entry.id}/write-ledger", json={"training_date": "2026-12-14"},
+        )
+        assert third.status_code == 200, third.text
+        assert third.json()["data"]["written"] == len(people)
+        assert entry.score_rows != block_before
 
 
 class TestBatchListLoadsPlanItemsOnce:

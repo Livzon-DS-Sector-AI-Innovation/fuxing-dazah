@@ -575,6 +575,55 @@ export async function fetchSopTrainingAdmins(id: string): Promise<{ data: { admi
   })
 }
 
+/** 转训通知预览：这条登记下还没写台账的部门/场次 + 各部门培训管理员（含飞书可达性预检） */
+export interface SopTransferNotifyPreview {
+  file_name: string
+  file_no: string | null
+  initiator_department: string | null
+  departments: {
+    department: string
+    admins: { name: string; reachable: boolean }[]
+    sessions: { session_name: string | null; training_date: string | null; status: string }[]
+  }[]
+  session_count: number
+  no_admin_departments: string[]
+}
+
+export async function fetchSopTransferNotifyPreview(
+  id: string,
+): Promise<{ data: SopTransferNotifyPreview }> {
+  return fetchHrApi<{ data: SopTransferNotifyPreview }>(
+    `/hr/sop-training-records/${id}/transfer-notify-preview`,
+    { errorMessage: '获取转训通知预览失败' },
+  )
+}
+
+/** 转训通知发送结果：谁收到了、哪些部门和人没发出去 */
+export interface SopTransferNotifyResult {
+  department_count: number
+  session_count: number
+  notified: string[]
+  no_admin_departments: string[]
+  unreachable_admins: string[]
+  failed_admins: string[]
+}
+
+export async function sendSopTransferNotify(
+  id: string,
+): Promise<WriteResult<SopTransferNotifyResult>> {
+  const result = await writeOp('发送转训通知失败', () =>
+    fetchHrApi<{
+      code: number
+      message: string
+      data: SopTransferNotifyResult
+    }>(`/hr/sop-training-records/${id}/transfer-notify`, {
+      method: 'POST',
+      errorMessage: '发送转训通知失败',
+    }),
+  )
+  return result
+}
+
 /** 转培训：自动收录二级表并飞书通知各部门培训管理员（返回通知名单） */
 export async function submitSopTrainingRecord(id: string): Promise<{ ok: true; data: { code: number; message: string; data?: { notified_admins?: string[] } } } | { ok: false; error: string }> {
   // 结构化返回：'use server' 直接 throw 的文案在生产构建会被 Next 脱敏成 digest，用户看不到真实原因
@@ -727,7 +776,7 @@ export async function setSopRecordQuestions(
   return result
 }
 
-/** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */
+/** 删除场次条目（软删）：该场次写进台账的行连带软删，别留对不上场次的旧记录 */
 export async function deleteSopTrainingEntry(id: string): Promise<WriteResult<{ message: string }>> {
   const result = await writeOp('删除失败', () =>
     fetchHrApi<{ code: number; message: string; data: null }>(

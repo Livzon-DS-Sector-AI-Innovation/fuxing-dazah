@@ -21,11 +21,12 @@ from app.modules.hr.schemas.qa_assessments import (
     QaAssessmentCreateBody,
     QaScoreSaveBody,
 )
+from app.modules.hr.service.assessment_questions import format_score
 from app.modules.hr.service.training_attendees import name_lookup_scope
 
 
 def _normalize_qa_lines(
-    full_score: int | None, excellent_line: int | None, pass_line: int | None,
+    full_score: int | float | None, excellent_line: int | None, pass_line: int | None,
 ) -> tuple[int, int]:
     """把优秀/合格线收敛到 [1, 满分] 且合格线 < 优秀线（实现在 qa_auto_scores，导出材料自动生成得分共用一份）。"""
     from app.modules.hr.service.qa_auto_scores import normalize_score_lines
@@ -271,14 +272,15 @@ async def save_qa_scores(
 
     score_updates: list[dict[str, Any]] = []
     score_inserts: list[dict[str, Any]] = []
-    scored_rows: list[tuple[str, str, int]] = []
+    scored_rows: list[tuple[str, str, int | float]] = []
     for s in payload.scores:
         name = str(s.get("employee_name") or "").strip()
         if not name:
             continue
         emp_no = str(s.get("employee_number") or "").strip()
         wrong = [i for i in (s.get("wrong_questions") or []) if isinstance(i, int)]
-        # 根据实际题目分值计算总分
+        # 根据实际题目分值计算总分（题目分值可为 x.5，总分可为小数）
+        score: int | float
         if questions_data:
             deduction = sum(
                 (questions_data[i - 1].get("score", 10) if isinstance(questions_data[i - 1], dict) else 10)
@@ -355,7 +357,7 @@ async def save_qa_scores(
                     grouped.setdefault(nm, []).append(no)
             # 同名多人时不做猜测，跳过该行
             name_to_no = {nm: nos[0] for nm, nos in grouped.items() if len(nos) == 1}
-        resolved: dict[str, int] = {}
+        resolved: dict[str, int | float] = {}
         for name, emp_no, score in scored_rows:
             emp_no = emp_no or name_to_no.get(name, "")
             if emp_no:
@@ -644,15 +646,18 @@ async def sync_qa_to_ledger(
     ledger_updates: list[dict[str, Any]] = []
     ledger_inserts: list[dict[str, Any]] = []
     for emp_no, score in resolved.items():
+        # 成绩文本按分值打印口径（x.5 保留、整数不带 .0）：QaAssessmentScore 转 Float 后
+        # 库里读出来是 95.0，直接 str() 会把「95」写成「95.0」
+        score_text = format_score(score) or str(score)
         if emp_no in existing_ledger:
             ledger_updates.append({
-                "ar": str(score), "tm": method or "", "t": trainer or "",
+                "ar": score_text, "tm": method or "", "t": trainer or "",
                 "id": existing_ledger[emp_no],
             })
         else:
             ledger_inserts.append({
                 "en": emp_no, "td": td, "ts": subj,
-                "tm": method or "", "t": trainer or "", "ar": str(score),
+                "tm": method or "", "t": trainer or "", "ar": score_text,
             })
     if ledger_updates:
         await session.execute(

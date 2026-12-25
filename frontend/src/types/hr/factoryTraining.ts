@@ -132,7 +132,7 @@ export interface FactoryTrainingBatch {
   level1_count?: number
   level2_total?: number
   level2_done?: number
-  /** 培训目的（厂级一级输入，各部门二级复用；写入通知/签到/问答实操/评估四类材料） */
+  /** 培训目的（厂级一级输入，各部门二级复用；写入问答实操/评估材料——通知/签到表模板本身没有这个项目，不写） */
   training_purpose?: string | null
 }
 
@@ -249,7 +249,7 @@ export interface FactoryBatchUpdateInput {
   remark?: string | null
   /** 这场培训实际的考核方式：'问答' / '笔试' / ''（不出考核材料）；null=回到跟随年度计划 */
   assessment_method?: string | null
-  /** 培训目的（厂级一级输入，各部门二级复用；写入通知/签到/问答实操/评估四类材料） */
+  /** 培训目的（厂级一级输入，各部门二级复用；写入问答实操/评估材料——通知/签到表模板本身没有这个项目，不写） */
   training_purpose?: string | null
 }
 

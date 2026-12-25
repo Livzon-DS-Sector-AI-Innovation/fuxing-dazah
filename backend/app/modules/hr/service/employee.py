@@ -1,7 +1,8 @@
 """员工档案服务：增删改查、列表筛选、培训名单联动，以及培训基础数据的 Excel 导入（内训师 / SOP 目录 / 年度培训计划）。"""
 
 import asyncio
-from collections.abc import Sequence, Set
+import re
+from collections.abc import Collection, Mapping, Sequence, Set
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -832,14 +833,20 @@ class EmployeeService:
         col_map: dict[int, str],
         allowed_departments: Set[str],
         fallback_dept: str | None,
+        scoped_varieties: Mapping[str, Collection[str]] | None = None,
     ) -> list[str]:
         """受限用户上传年度计划的整文件预检：返回越权数据行的「第 N 行： 原因」清单。
 
         部门取值与逐行导入同一口径（部门列最后一个非空值，缺列时回落标题行「部门：xxx」）；
         厂级行、授权外部门行、缺部门行都算越权——整份拒绝，不做行级静默跳过。
+        scoped_varieties（部门 → 授权品种集）非空时再校验品种：授权部门带了品种限定的，
+        行里的品种必须都在授权品种内；没写品种、或写「——」（没填品种的标记，与
+        grant_scopes / variety_scope 同一写法）算部门级内容放行——品种只收窄到具体对象，
+        不把整份部门计划拦死（2026-12-25 用户口径）。
         """
         dept_cols = [ci for ci, fn in col_map.items() if fn == "department"]
         audience_cols = [ci for ci, fn in col_map.items() if fn == "target_audience"]
+        variety_cols = [ci for ci, fn in col_map.items() if fn == "variety"]
         violations: list[str] = []
         for row_idx, row in enumerate(rows[data_start:], start=data_start + 1):
             if all(c is None for c in row):
@@ -860,6 +867,21 @@ class EmployeeService:
                 violations.append(f"第{row_idx}行: 厂级行，仅可由全量范围管理员上传")
             elif dept not in allowed_departments:
                 violations.append(f"第{row_idx}行: 部门「{dept}」不在可上传范围")
+            elif variety_cols and scoped_varieties:
+                granted = scoped_varieties.get(dept)
+                if not granted:
+                    continue  # 该部门的授权没带品种限定：整部门可传，品种不收窄
+                raw = ""
+                for ci in variety_cols:
+                    if ci < len(row) and row[ci] is not None and str(row[ci]).strip():
+                        raw = str(row[ci]).strip()
+                        break
+                parts = [p.strip() for p in re.split(r"[、，,;；]", raw) if p.strip()]
+                outside = next((p for p in parts if p != "——" and p not in granted), None)
+                if outside is not None:
+                    violations.append(
+                        f"第{row_idx}行: 部门「{dept}」品种「{outside}」不在授权品种范围"
+                    )
         return violations
 
     @staticmethod
@@ -912,19 +934,26 @@ class EmployeeService:
         allowed_departments: Set[str] | None = None,
         uploader_id: UUID | None = None,
         hr_scope: HrAccessContext | None = None,
+        filename: str | None = None,
+        scoped_varieties: Mapping[str, Collection[str]] | None = None,
     ) -> dict[str, Any]:
-        """从 Excel（.xlsx 或旧版 .xls）批量导入年度培训计划，按年度+部门自动分类。
+        """从 Excel（.xlsx）或 Word 模板（.doc / .docx，2026-12-25 起）批量导入年度培训计划，
+        按年度+部门自动分类。Word 走 annual_plan_word 解析成同一形态的行矩阵，后续同管线。
 
         支持两种 Excel 布局：
         1. 系统导出格式：标题行 → 部门行 → 表头行 → 数据行
         2. 自定义格式：第一行直接为表头，需包含「年度」「部门」列
+        Word 支持两类 QA 表单：TEM.01.1101.004「年度培训计划（年）」（部门归属取抬头
+        「制定部门」）与 TEM.01.1107.003「年厂级培训计划/实施表」（整份归厂级）。
 
         厂级行归入「厂级」计划：部门列（体现部门 / 部门）写了「厂级」，或培训对象是
         公司全员类写法（见 _is_factory_level_row）时，这一行不按「部门」列（主办部门）归，
         整行进同年度的「厂级」计划。
 
-        allowed_departments 非 None 时为受限用户上传，整文件预检（_scan_plan_scope_violations）：
-        出现越权部门行 / 厂级行 / 缺部门行时整份 422 拒绝，不做行级静默跳过；
+        allowed_departments 非 None 时为受限用户上传，整文件预检（_scan_plan_scope_violations，
+        品种限定经 scoped_varieties 传入）：出现越权部门行 / 越权品种行 / 厂级行 / 缺部门行时
+        整份 422 拒绝，不做行级静默跳过；Word 文件先做文件级预检（厂级文件 / 抬头制定部门越权
+        直接整份拒绝，报错比逐行清单直白）。
         计划按「自己名下」（created_by=uploader_id）取/建，与全量用户传的同名计划互不混淆。
         uploader_id 落到新建计划的 created_by 上（全量用户也写，用于上传人展示与可见性）。
         每行使用独立 SAVEPOINT，单行失败不影响其他行。
@@ -939,7 +968,24 @@ class EmployeeService:
         from app.modules.hr.xlsx_utils import read_first_sheet_rows
 
         # factory_training 是函数内导入：避免与厂级培训服务互相顶层导入（命中已有明细时要同步执行批次）
-        rows = await asyncio.to_thread(read_first_sheet_rows, file_bytes)
+        rows: Sequence[Sequence[Any]]
+        if filename and filename.lower().endswith((".doc", ".docx")):
+            from app.modules.hr.service.annual_plan_word import parse_annual_plan_word
+
+            word_plan = await asyncio.to_thread(parse_annual_plan_word, file_bytes, filename)
+            if allowed_departments is not None:
+                # Word 文件级预检：整份文件只有一份数据（抬头一个部门 / 整份厂级），比逐行清单报错直白
+                if word_plan.kind == "factory":
+                    raise HTTPException(422, "厂级培训计划/实施表仅可由全量范围管理员上传")
+                if word_plan.plan_dept not in allowed_departments:
+                    raise HTTPException(
+                        422,
+                        f"上传中止：文档抬头制定部门「{word_plan.plan_dept}」不在可上传范围，"
+                        "仅可上传授权部门的计划内容",
+                    )
+            rows = word_plan.rows
+        else:
+            rows = await asyncio.to_thread(read_first_sheet_rows, file_bytes)
         if not rows:
             raise ValueError("文件为空")
 
@@ -993,7 +1039,8 @@ class EmployeeService:
         data_start = header_row_idx + 1
         if allowed_departments is not None:
             violations = self._scan_plan_scope_violations(
-                rows, data_start, col_map, allowed_departments, plan_dept
+                rows, data_start, col_map, allowed_departments, plan_dept,
+                scoped_varieties=scoped_varieties,
             )
             if violations:
                 shown = violations[:10]

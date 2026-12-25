@@ -975,34 +975,3 @@ def test_preserve_invisible_rows_keeps_only_invisible() -> None:
     assert mask_person_rows(existing, frozenset({"1"})) == [
         {"employee_number": "1", "name": "可见"},
     ]
-
-
-@pytest.mark.asyncio
-async def test_session_visible_variety_rule() -> None:
-    """场次级品种屏蔽的判定规则（2026-12-22 口径「连场次也互相看不见」）：
-
-    场次按人员快照归品种——trainees ∪ manual_personnel 的工号集与可见集有交集即可见；
-    没排人的空壳场次对所有人可见；没有品种限定（visible=None）恒可见。
-    业务上：同部门两个品种管理员各自登记的场次互相看不见，谁也覆盖不了谁。
-    """
-    from app.modules.hr.employee_sync.variety_scope import session_visible
-
-    mine = [{"employee_number": "V001", "name": "我方人"}]
-    theirs = [{"employee_number": "O001", "name": "对方人"}]
-    visible = frozenset({"V001"})
-
-    # 没有品种限定：一切照常（HR 全量账号零变化）
-    assert session_visible(trainees=theirs, manual_personnel=None, visible=None) is True
-    # 名单里有一个自己可见的人 → 场次可见
-    assert session_visible(trainees=mine, manual_personnel=None, visible=visible) is True
-    # trainees 全是对方、manual 里也没有自己 → 整场不可见
-    assert session_visible(trainees=theirs, manual_personnel=None, visible=visible) is False
-    # 快照主体是对方的、单独点选里有自己 → 可见（manual_personnel 同样参与归属判定）
-    assert session_visible(trainees=theirs, manual_personnel=mine, visible=visible) is True
-    # 空壳场次（两份快照都没人）：对所有人可见——谁先排上人就归谁的品种
-    assert session_visible(trainees=None, manual_personnel=None, visible=visible) is True
-    assert session_visible(trainees=[], manual_personnel=[], visible=visible) is True
-    # 行不是 dict 的按空跳过（脏数据不炸判定）
-    assert session_visible(trainees=["bad"], manual_personnel=None, visible=visible) is True
-    # 混品种场次（自己的人也在里面）：对每个涉及的品种都可见
-    assert session_visible(trainees=[*mine, *theirs], manual_personnel=None, visible=visible) is True

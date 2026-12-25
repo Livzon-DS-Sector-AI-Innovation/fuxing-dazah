@@ -8,6 +8,9 @@ from fastapi import Depends
 from app.modules.hr.api.annual_training_plans import (
     router as annual_training_plans_router,
 )
+from app.modules.hr.api.annual_training_summary import (
+    router as annual_training_summary_router,
+)
 from app.modules.hr.api.candidates import router as candidate_router
 from app.modules.hr.api.dashboard import router as dashboard_router
 from app.modules.hr.api.departments import router as departments_router
@@ -134,6 +137,7 @@ router.include_router(question_bank_router)
 router.include_router(qa_assessments_router)
 router.include_router(training_assessment_exports_router)
 router.include_router(annual_training_plans_router)
+router.include_router(annual_training_summary_router)
 router.include_router(training_resources_router)
 router.include_router(sop_directory_router)
 router.include_router(sop_position_catalog_router)

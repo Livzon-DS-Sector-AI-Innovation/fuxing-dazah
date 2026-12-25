@@ -223,3 +223,60 @@ async def on_duty_trainees(
         p for p in trainees
         if str(p.get("employee_number") or "").strip() not in excluded
     ]
+
+
+async def absent_trainees(
+    session: AsyncSession, trainees: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """名单里当前非在岗（病假/产假/事假等员工状态）的人：缺席人员名单用，与 on_duty_trainees 互补。
+
+    按工号查培训名单的员工状态与体现部门（名单上查不到的人无从判断、不列入），
+    离职/待审批的不算这场培训的缺席。返回 [{name, department, reason}]，
+    工号去重、按姓名排序；reason 是员工状态原文（病假/产假/事假等）。
+    """
+    numbers = [str(p.get("employee_number") or "").strip() for p in trainees if isinstance(p, dict)]
+    numbers = [n for n in numbers if n]
+    if not numbers:
+        return []
+    rows = (await session.execute(text(
+        "SELECT employee_number, name, department, work_status FROM hr.training_roster_profiles "
+        "WHERE employee_number = ANY(:nos) AND is_deleted = false "
+        f"AND status NOT IN ({', '.join(f"'{s}'" for s in _NON_ATTENDEE_STATUSES)}) "
+        f"AND NOT ({on_duty_sql()})"
+    ), {"nos": numbers})).fetchall()
+    by_number: dict[str, dict[str, str]] = {}
+    for employee_number, name, department, work_status in rows:
+        key = str(employee_number or "").strip()
+        if not key or key in by_number:
+            continue
+        by_number[key] = {
+            "name": str(name or "").strip(),
+            "department": str(department or "").strip(),
+            "reason": str(work_status or "").strip(),
+        }
+    return sorted(by_number.values(), key=lambda p: p["name"])
+
+
+async def absent_department_members(
+    session: AsyncSession, department: str, hr_scope: HrAccessContext | None,
+) -> list[dict[str, str]]:
+    """部门全量口径的缺席人员（2026-12-24 缺席人员名单）：该部门当前非在岗
+    （病假/产假/事假等）的人。hr_scope 提供时含这条授权里指定的人员、并按可见
+    工号收窄（品种限定），与请假人数的部门口径同一份归口。
+    """
+    if hr_scope is not None:
+        dept_sql, dept_params = hr_scope.department_member_sql(department)
+        visible = hr_scope.visible_employee_numbers
+    else:
+        dept_sql, dept_params = "department = :dept", {"dept": department}
+        visible = None
+    rows = (await session.execute(text(
+        "SELECT employee_number, name FROM hr.training_roster_profiles "
+        f"WHERE {dept_sql} AND is_deleted = false"
+    ), dept_params)).fetchall()
+    pairs = [
+        {"employee_number": str(r[0] or ""), "name": str(r[1] or "")}
+        for r in rows
+        if not (visible is not None and r[0] and str(r[0]) not in visible)
+    ]
+    return await absent_trainees(session, pairs)

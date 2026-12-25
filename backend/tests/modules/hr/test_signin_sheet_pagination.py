@@ -29,8 +29,9 @@ from app.modules.hr.service.signin_document_generator import (
 )
 from app.modules.hr.template_utils import find_hr_template_bytes
 
-# 仓库默认模板：表头 6 行（培训目的行 2026-12-17 起加入）+ 1 行签到模板行 + 1 行培训师签字行
-HEADER_ROW_COUNT = 6
+# 仓库默认模板：表头 5 行（培训目的行 2026-12-17 曾加入、12-25 已撤——模板本身没有这个项目）
+# + 1 行签到模板行 + 1 行培训师签字行
+HEADER_ROW_COUNT = 5
 
 
 class _SheetPayload(TypedDict):
@@ -120,7 +121,7 @@ class TestSigninSheetFlowsAcrossPages:
         assert len(rows) == HEADER_ROW_COUNT + 3 + 1
         assert _row_names(doc, HEADER_ROW_COUNT, HEADER_ROW_COUNT + 3) == ["甲", "乙", "丙"]
         assert "内部程序——部门与岗位职责" in rows[0].cells[1].text
-        assert "自学" in rows[2].cells[3].text
+        assert "自学" in rows[1].cells[3].text
         assert _page_breaks(doc) == 0
 
     def test_no_people_leaves_header_and_trainer_row_only(self) -> None:
@@ -244,7 +245,7 @@ class TestSignInSheetEndpoint:
         rows = doc.tables[0].rows
         assert len(doc.tables) == 1
         assert _page_breaks(doc) == 0
-        # 库里可能存着用户上传的自定义模板（没有 2026-12-17 加的培训目的行）：表头行数
+        # 库里可能存着用户上传的自定义模板（表头行数与仓库默认不一致）：表头行数
         # 按文档里第一个签到行（姓名行）动态取，仓库默认模板和自定义模板都能对上
         header_count = next(
             i for i, row in enumerate(rows) if row.cells[0].text.startswith("姓名")

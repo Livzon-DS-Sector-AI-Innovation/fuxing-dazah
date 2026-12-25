@@ -101,10 +101,11 @@ export default function SopEntryClient() {
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
   // 「安排场次」弹窗（按登记记录 + 部门铺场次行）：null=关着；条件渲染=每次打开全新挂载。
-  // 培训方式与登记的课时随条目带出（2026-12-23：T 场次选钟点、按课时自动算结束时间）
+  // 培训方式与登记的课时随条目带出（2026-12-23：T 场次选钟点、按课时自动算结束时间）；
+  // 一级培训日期带出（2026-12-25：场次日期只能选一级培训之后，对齐厂级二级）
   const [sessionsTarget, setSessionsTarget] = useState<{
     recordId: string; recordLabel: string; department: string
-    method: string | null; recordCompleteTime: string | null
+    method: string | null; recordCompleteTime: string | null; recordLevel1Date: string | null
   } | null>(null)
   // 写台账弹窗：选培训日期后按分类人员（或部门名单兜底）写入统一培训台账
   const [ledgerTarget, setLedgerTarget] = useState<SopTrainingEntry | null>(null)
@@ -257,6 +258,7 @@ export default function SopEntryClient() {
       department: e.department,
       method: e.method,
       recordCompleteTime: e.record_complete_time ?? null,
+      recordLevel1Date: e.record_level1_date ?? null,
     })
   }
 
@@ -505,10 +507,10 @@ export default function SopEntryClient() {
                 </Button>
               </Tooltip>
             )}
-            {canManage && e.session_name && isPending(e) && (
+            {canManage && e.session_name && (
               <Popconfirm
                 title={`删除场次「${e.session_name}」？`}
-                description="只影响这一场，登记记录与其他场次不受影响"
+                description="只影响这一场，登记记录与其他场次不受影响；已写台账的会连带清掉本场写的台账行"
                 onConfirm={() => { void handleDeleteSession(e) }}
               >
                 <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="删除场次" />
@@ -663,6 +665,7 @@ export default function SopEntryClient() {
           department={sessionsTarget.department}
           method={sessionsTarget.method}
           recordCompleteTime={sessionsTarget.recordCompleteTime}
+          recordLevel1Date={sessionsTarget.recordLevel1Date}
           entries={entries.filter(
             (e) => e.record_id === sessionsTarget.recordId && e.department === sessionsTarget.department,
           )}

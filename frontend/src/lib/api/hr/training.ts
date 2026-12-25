@@ -12,7 +12,7 @@ export async function generateAssessmentQuestions(formData: FormData): Promise<{
 }
 
 /**
- * 上传年度计划明细（Excel）
+ * 上传年度计划明细（Excel 或 Word 模板：部门计划 TEM.01.1101.004 / 厂级实施表 TEM.01.1107.003）
  *
  * 失败不抛错而是结构化返回：这条契约定在走 Server Action 的时期（那时抛出的错误在生产构建里
  * 会被 Next 脱敏，后端的中文提示到不了用户眼前）；调用方按 ok 分支，改直连后保持不变。
@@ -56,6 +56,23 @@ export async function exportTrainerDirectory(params?: {
 
 export async function uploadDeptTrainingPersonnel(formData: FormData): Promise<{ code: number; message: string; data: { created: number; updated: number } }> {
   return fetchHrUpload('/hr/dept-training-personnel/upload', formData, '上传失败')
+}
+
+/**
+ * 一键生成年度培训总结（zip：每部门×品种一份，含正文 + 附件两份 docx）。
+ * year 必传；department 可选（只出该部门，仍按品种切分）。文件名在这里拼：
+ * 浏览器直连后端是跨源，响应头 Content-Disposition 里后端给的文件名读不到。
+ */
+export async function exportAnnualTrainingSummary(params: {
+  year: number; department?: string
+}): Promise<{ blob: Blob; filename: string }> {
+  const qs = new URLSearchParams({ year: String(params.year) })
+  if (params.department) qs.set('department', params.department)
+  const blob = await fetchHrBlob(`/hr/training-annual-summary/export?${qs.toString()}`, '生成年度培训总结失败')
+  const today = new Date()
+  const datePart = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`
+  const scopePart = params.department || '全部授权部门'
+  return { blob, filename: `${params.year}年度培训总结_${scopePart}_${datePart}.zip` }
 }
 
 /** 上传向导预检：自动识别 docx 里实际出现的 {占位符}（只识别，不校验） */

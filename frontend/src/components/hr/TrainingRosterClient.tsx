@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert, App, Button, DatePicker, Drawer, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip, Upload,
 } from 'antd'
-import { DatabaseOutlined, DownloadOutlined, EditOutlined, ImportOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
+import { DatabaseOutlined, DownloadOutlined, DragOutlined, EditOutlined, ImportOutlined, ReloadOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs, { Dayjs } from 'dayjs'
 import {
@@ -29,6 +29,7 @@ import { PageGuideButton } from './shared/PageGuideButton'
 import RosterTagCell from './training-roster/RosterTagCell'
 import ClassificationManagerDrawer from './training-roster/ClassificationManagerDrawer'
 import RosterFollowSettingsDrawer from './training-roster/RosterFollowSettingsDrawer'
+import RosterOrderDrawer from './training-roster/RosterOrderDrawer'
 import { applyRosterColumnFilters, RosterFilterChips } from './training-roster/rosterColumnFilters'
 import { VarietyPanel } from './varieties'
 import { importRosterVarieties } from '@/lib/api/hr'
@@ -220,6 +221,9 @@ export default function TrainingRosterClient() {
   // 标签本身随名单行下发（row.tags），这里只维护分类清单：它决定胶囊配色与可勾选项
   const [classifications, setClassifications] = useState<EmployeeClassification[]>([])
   const [classDrawerOpen, setClassDrawerOpen] = useState(false)
+
+  // 「调整顺序」抽屉：打开时才捕获部门（null=关着），抽屉按打开那一刻的页签部门取整部门名单
+  const [orderDept, setOrderDept] = useState<string | null>(null)
 
   const loadClassifications = useCallback(async () => {
     try {
@@ -708,6 +712,19 @@ export default function TrainingRosterClient() {
             {canConfigure && (
               <Button icon={<SettingOutlined />} onClick={() => setFollowOpen(true)}>跟随设置</Button>
             )}
+            {canManage && !restricted && (
+              <Tooltip title={activeTab === 'all' ? '请先选择部门页签，再调整该部门的顺序' : ''}>
+                {/* 顺序是部门级资产（整部门快照），只有看得到全部门的全量账号可调；
+                    「全部」页签跨部门，不支持 */}
+                <Button
+                  icon={<DragOutlined />}
+                  disabled={activeTab === 'all'}
+                  onClick={() => { if (tabDepartment) setOrderDept(tabDepartment) }}
+                >
+                  调整顺序
+                </Button>
+              </Tooltip>
+            )}
             <Button
               icon={<DownloadOutlined />}
               onClick={() => { void handleDownload() }}
@@ -913,6 +930,14 @@ export default function TrainingRosterClient() {
       >
         <VarietyPanel onChanged={() => setVarietiesVersion(v => v + 1)} />
       </Drawer>
+
+      {orderDept && (
+        <RosterOrderDrawer
+          department={orderDept}
+          onClose={() => setOrderDept(null)}
+          onChanged={() => { void load(page, pageSize, keyword, tabDepartment, filters) }}
+        />
+      )}
 
       {followOpen && (
         <RosterFollowSettingsDrawer
