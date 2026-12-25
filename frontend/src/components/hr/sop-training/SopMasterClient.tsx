@@ -15,7 +15,6 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
-  NotificationOutlined,
   PlusOutlined,
   ReloadOutlined,
   RightOutlined,
@@ -598,7 +597,9 @@ export default function SopMasterClient() {
     {
       title: '操作',
       key: 'actions',
-      width: 268,
+      // 264→292：已提交行的「通知+生成材料+写台账+更多」四个按钮放不下会被固定列无声裁剪
+      // （按钮文案见下；去图标缩成「通知」后仍有富余，给 loading 转圈留量）
+      width: 292,
       fixed: 'right',
       render: (_, r) => {
         // 创建人门禁（2026-12-24）：编辑/删除/转培训/通知转训只有创建人（或全量数据权限）能用；
@@ -625,15 +626,14 @@ export default function SopMasterClient() {
               </Button>
             )}
             {rowManageable && r.status === '已提交' && (
-              <Tooltip title="按部门汇总这条登记下还没写台账的场次，飞书通知各部门培训管理员；可随时重新下发">
+              <Tooltip title="通知转训：按部门汇总这条登记下还没写台账的场次，飞书通知各部门培训管理员；可随时重新下发">
                 <Button
                   type="text"
                   size="small"
-                  icon={<NotificationOutlined />}
                   loading={notifyLoading && notifyTarget?.id === r.id}
                   onClick={() => { void openTransferNotify(r) }}
                 >
-                  通知转训
+                  通知
                 </Button>
               </Tooltip>
             )}
@@ -915,7 +915,7 @@ export default function SopMasterClient() {
         loading={loading}
         columns={columns}
         dataSource={visible}
-        scroll={{ x: 1260 }}
+        scroll={{ x: 1284 }}
         rowClassName={(r) => ROW_CLASS[r.color] ?? ''}
         pagination={{
           current: page,
