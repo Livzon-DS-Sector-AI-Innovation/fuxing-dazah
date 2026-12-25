@@ -615,7 +615,7 @@ export interface SopTrainingRecord {
   full_score_names?: string[]
   /** 登记自己选的考核题目快照（12-17 生成材料选题赋分）；null=按文件编号从题库自动带出 */
   assessment_questions?: AssessmentQuestion[] | null
-  /** 培训目的（一级输入，二级复用；写入通知/签到/问答实操/评估四类材料） */
+  /** 培训目的（一级输入，二级复用；写入问答实操/评估材料——通知/签到表模板本身没有这个项目，不写） */
   training_purpose?: string | null
 }
 
@@ -635,6 +635,8 @@ export interface SopTrainingEntry {
   method: string | null
   /** 登记记录的「课时/完成时间」原串（T 场次按它的时长自动算结束时间；条目自己的 complete_time 是该部门的） */
   record_complete_time?: string | null
+  /** 登记记录的一级培训日期（2026-12-25）：二级转训日期不能早于它（课时/完成时间日期优先，回落登记表培训日期） */
+  record_level1_date?: string | null
   trainer: string | null
   status: string
   complete_time: string | null

@@ -776,7 +776,7 @@ export async function setSopRecordQuestions(
   return result
 }
 
-/** 删除场次条目（软删）：只有「待生成」的能删，已生成的后端 400 拒删 */
+/** 删除场次条目（软删）：该场次写进台账的行连带软删，别留对不上场次的旧记录 */
 export async function deleteSopTrainingEntry(id: string): Promise<WriteResult<{ message: string }>> {
   const result = await writeOp('删除失败', () =>
     fetchHrApi<{ code: number; message: string; data: null }>(

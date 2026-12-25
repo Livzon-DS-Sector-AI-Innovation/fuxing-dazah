@@ -27,6 +27,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import ColumnElement, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -36,7 +37,6 @@ from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.employee_sync.variety_scope import (
     mask_person_rows,
     preserve_invisible_rows,
-    session_visible,
 )
 from app.modules.hr.models import (
     AnnualTrainingPlanItem,
@@ -88,6 +88,11 @@ from app.modules.hr.service.training_time_text import (
     clean_time_of_day,
     normalize_self_study_dates,
     validate_time_pair,
+)
+from app.modules.hr.session_claims import (
+    claim_new_session,
+    record_claim_visible,
+    records_claim_visible,
 )
 
 logger = logging.getLogger(__name__)
@@ -785,7 +790,8 @@ async def sync_dept_records(
     手动加的场次是同部门的额外记录，只要部门还在二级计划里就不会被这里动到。
     新记录（或复活的那条）的二级培训师 = 该部门参加一级培训的角色人；已有记录按最新一级名单
     重算默认培训师，人工改过的不动（previous_roster 是重算前的名单快照，用来判断改没改过）。
-    只删除「未认领」的记录（无附件、无名单、仍待转训），已登记过的记录保留。
+    只删除「未认领」的记录（无附件、无名单、仍待转训、created_by 为空），已登记/已被
+    管理员认领过的记录保留。
     撤掉过的部门后来又要开展二级时，把软删的那条记录（最新一条）复活：软删行占着历史数据，
     复活比新插干净。
     返回 {created: [部门], removed: [部门]}。
@@ -854,10 +860,13 @@ async def sync_dept_records(
     for record in existing:
         if record.department in level2_depts:
             continue
+        # 「未认领」= 无附件、无名单、仍待转训、也没人登记认领过（2026-12-24：受限管理员
+        # 排了日期/钟点还没排人的场次是别人的登记，名单刷新不能顺手清掉）
         untouched = (
             not record.attachment_key
             and not (record.trainees or [])
             and record.status == "待转训"
+            and record.created_by is None
         )
         if untouched:
             record.is_deleted = True
@@ -994,11 +1003,13 @@ async def write_ledgers_for_record(
     visible: frozenset[str] | None = None,
 ) -> dict[str, int]:
     """二级转训名单写入培训台账（一人一条，方式取年度计划明细的培训方式——与二级/一级材料
-    同一写法、不再写「转训」（12-10 用户），讲师=该部门二级培训师），同工号+同日期+同主题查重跳过。
-    问答考核带出与问答实操记录表纸面一致的定稿成绩（12-15 用户）；查重跳过的行不回改成绩——
-    所以先查重再定稿：全部已存在时定稿块原样保留，不出「纸面换了成绩、台账还是旧的」。
+    同一写法、不再写「转训」（12-10 用户），讲师=该部门二级培训师）。
+    重写台账=全量覆盖（2026-12-25 用户「做错可纠」，同 SOP 二级口径）：先软删本场
+    上一次写的台账行再按当前名单/日期重写——改了日期或名单后旧行不留成「对不上场次」的
+    脏数据；其他来源（手动/通知/其他场次）同工号+同日期+同主题的行仍查重跳过，防真重复。
+    问答考核带出与问答实操记录表纸面一致的定稿成绩（12-15 用户）。
 
-    品种限定下（2026-12-21 用户「不可改动别人的信息」）：只写可见工号的台账行，
+    品种限定下（2026-12-21 用户「不可改动别人的信息」）：只写/只清可见工号的台账行，
     成绩沿用定稿块（盖不住就只给我的人现随机一份），不锁行、不写回 score_rows。"""
     if not record.training_date:
         raise AppException(status_code=422, message="请先填写二级转训日期，再写入培训台账")
@@ -1030,6 +1041,17 @@ async def write_ledgers_for_record(
     # factory_training_materials 顶部反向 import 本模块，保持函数内延迟导入（同其他调用点）
     from app.modules.hr.service.factory_training_materials import record_questions
 
+    # 先清后写（全量覆盖，2026-12-25）：本场上一次写的行软删掉再重写；品种收窄只清可见工号的行
+    clear_conditions = [
+        TrainingLedger.source_type == "factory_l2",
+        TrainingLedger.source_id == str(record.id),
+        TrainingLedger.is_deleted == False,  # noqa: E712
+    ]
+    if visible:
+        clear_conditions.append(TrainingLedger.employee_number.in_(visible))
+    await session.execute(
+        update(TrainingLedger).where(*clear_conditions).values(is_deleted=True)
+    )
     numbers = [str(t.get("employee_number") or "").strip() for t in trainees]
     existing_numbers = await existing_ledger_numbers(
         session, record.training_date, batch.subject, numbers,
@@ -1471,10 +1493,10 @@ async def list_batches(
         item = await _batch_response(
             session, batch, plan_items, visible=hr_scope.visible_employee_numbers,
         )
-        # 场次计数只数看得见的场次（2026-12-22 口径）：对方品种的场次不进列表页的
-        # 「二级 3/5」统计，与详情 records 同口径
-        records = _records_visible_to(
-            await _list_records(session, str(batch.id)), hr_scope.visible_employee_numbers,
+        # 场次计数只数看得见的场次（2026-12-24 认领口径）：其他受限管理员认领的场次
+        # 不进列表页的「二级 3/5」统计，与详情 records 同口径
+        records = await _records_visible_to(
+            session, hr_scope, await _list_records(session, str(batch.id)),
         )
         item["level2_total"] = len(records)
         item["level2_done"] = sum(1 for r in records if r.status == "已完成")
@@ -1571,29 +1593,39 @@ def _records_in_scope(
     return [r for r in records if r.department in hr_scope.scoped_departments]
 
 
-def _records_visible_to(
-    records: list[FactoryTrainingDeptRecord], visible: frozenset[str] | None,
+def _record_is_placeholder(record: FactoryTrainingDeptRecord) -> bool:
+    """场次是不是还没登记过的空壳（2026-12-24 认领口径）：没排人、没排日期/钟点、
+    没起场次名、状态还是待转训。空壳对所有人公共可见，谁先排上内容就归谁（认领）。"""
+    return not (
+        record.trainees
+        or record.manual_personnel
+        or record.training_date
+        or _clean_session_name(record.session_name)
+        or record.time_start
+        or record.time_end
+        or record.status != "待转训"
+    )
+
+
+async def _records_visible_to(
+    session: AsyncSession, hr_scope: HrAccessContext,
+    records: list[FactoryTrainingDeptRecord],
 ) -> list[FactoryTrainingDeptRecord]:
-    """二级记录按品种可见性过滤（2026-12-22 口径「连场次也互相看不见」）：对方品种的场次
-    （快照里没有自己可见工号的）整行不可见，空壳场次（还没排人）对所有人可见。"""
-    return [
-        r for r in records
-        if session_visible(trainees=r.trainees, manual_personnel=r.manual_personnel, visible=visible)
-    ]
+    """二级记录按登记认领归属过滤（2026-12-24 口径，取代 12-22 的品种场次屏蔽）：
+    受限管理员看得到公共场次（空壳/全量登记的/存量无归属的）和自己认领的，
+    其他受限管理员认领的整行不可见；认领人账号已软删的视为公共。全量范围原样返回。"""
+    return await records_claim_visible(session, hr_scope, records)
 
 
-def _ensure_record_session_visible(
-    hr_scope: HrAccessContext, record: FactoryTrainingDeptRecord,
+async def _ensure_record_session_visible(
+    session: AsyncSession, hr_scope: HrAccessContext, record: FactoryTrainingDeptRecord,
 ) -> None:
-    """直达接口（单场编辑/题目/满分/写台账/材料）的场次可见性守卫：对方品种的场次 403。
+    """直达接口（单场编辑/题目/满分/写台账/材料）的场次可见性守卫：其他受限管理员
+    认领的场次 403。
 
-    与 _ensure_record_in_scope 部门守卫配套——部门过了但场次排在其他品种名下同样碰不得。"""
-    if not session_visible(
-        trainees=record.trainees,
-        manual_personnel=record.manual_personnel,
-        visible=hr_scope.visible_employee_numbers,
-    ):
-        raise ForbiddenException("该场次不在您的授权品种范围内")
+    与 _ensure_record_in_scope 部门守卫配套——部门过了但场次是别的管理员登记的同样碰不得。"""
+    if not await record_claim_visible(session, hr_scope, record):
+        raise ForbiddenException("该场次由其他培训管理员登记，不在您的可见范围内")
 
 
 async def _batch_detail_response(
@@ -1608,9 +1640,9 @@ async def _batch_detail_response(
     data = await _batch_response(
         session, batch, visible=hr_scope.visible_employee_numbers,
     )
-    records = _records_visible_to(
+    records = await _records_visible_to(
+        session, hr_scope,
         _records_in_scope(hr_scope, await _list_records(session, str(batch.id))),
-        hr_scope.visible_employee_numbers,
     )
     data["records"] = [
         _record_response(r, visible=hr_scope.visible_employee_numbers) for r in records
@@ -1629,8 +1661,8 @@ async def get_batch(
     data = await _batch_response(
         session, batch, visible=hr_scope.visible_employee_numbers,
     )
-    records = _records_visible_to(
-        _records_in_scope(hr_scope, records), hr_scope.visible_employee_numbers,
+    records = await _records_visible_to(
+        session, hr_scope, _records_in_scope(hr_scope, records),
     )
     data["records"] = [
         _record_response(r, visible=hr_scope.visible_employee_numbers) for r in records
@@ -2307,16 +2339,12 @@ async def sync_dept_sessions(
         ).scalars().all()
     )
     by_id = {str(r.id): r for r in existing}
-    # 品种可见性分桶（2026-12-22「连场次也互相看不见」）：对方品种的场次（快照里没有自己
-    # 可见工号的）在本接口里看不见也碰不得——提交不能带它们、乐观锁不比对它们、
-    # 删除跳过它们、场次名要给它们让位；空壳场次（还没排人）不算「对方的」，照常可操作
+    # 登记认领分桶（2026-12-24 口径，取代 12-22 的品种场次屏蔽）：其他受限管理员认领的
+    # 场次在本接口里看不见也碰不得——提交不能带它们、乐观锁不比对它们、删除跳过它们、
+    # 场次名要给它们让位；公共场次（空壳/全量登记的/存量无归属的）照常可操作
     visible_ids = {
-        str(r.id) for r in existing
-        if session_visible(
-            trainees=r.trainees,
-            manual_personnel=r.manual_personnel,
-            visible=hr_scope.visible_employee_numbers,
-        )
+        str(r.id)
+        for r in await records_claim_visible(session, hr_scope, existing)
     }
     submitted: dict[str, DeptSessionRow] = {}
     for row in payload.sessions:
@@ -2325,7 +2353,7 @@ async def sync_dept_sessions(
             if rid not in by_id:
                 raise HTTPException(404, f"场次记录不存在或不属于「{payload.department}」")
             if rid not in visible_ids:
-                raise ForbiddenException("该场次不在您的授权品种范围内，不能在分场次安排里提交它")
+                raise ForbiddenException("该场次由其他培训管理员登记，不能在分场次安排里提交它")
             if rid in submitted:
                 raise HTTPException(422, "同一条场次记录在列表里出现了两次")
             submitted[rid] = row
@@ -2350,8 +2378,8 @@ async def sync_dept_sessions(
         except TrainingTimeValueError as e:
             raise HTTPException(422, str(e)) from e
 
-    # 双模式部门级自学时间（2026-12-23）：套用到操作人可见的全部场次行——品种分组间场次
-    # 互不可见、天然 disjoint，各品种管理员各存各的、互不覆盖（12-23 用户口径「按操作人归口」）；
+    # 双模式部门级自学时间（2026-12-23）：套用到操作人可见的全部场次行——各管理员可见的
+    # 场次互不重叠（自己的+公共的），各存各的、互不覆盖（12-23 用户口径「按操作人归口」）；
     # 只写进材料，不触发任何场次功能
     try:
         dept_self_study = normalize_self_study_dates(payload.self_study_dates)
@@ -2361,8 +2389,8 @@ async def sync_dept_sessions(
 
     # 删除：不在提交列表里的场次（2026-12-23 用户：培训师登记错了要能整场删掉，连带已写入的
     # 二级台账、定稿成绩一并清除——软删留痕；附件字段已无写入路径，不再当删除门槛）。
-    # 整批替换的「列表外即删」只作用于自己看得见的场次——对方品种的场次看不见也删不得，
-    # 原样保留（2026-12-22：一次保存绝不能把别人的登记清掉）
+    # 整批替换的「列表外即删」只作用于自己看得见的场次——其他管理员的场次看不见也删不得，
+    # 原样保留（2026-12-22 起的机制，12-24 起判定源换成登记认领：一次保存绝不能把别人的登记清掉）
     deletable: list[FactoryTrainingDeptRecord] = []
     for r in existing:
         if str(r.id) in submitted or str(r.id) not in visible_ids:
@@ -2370,8 +2398,8 @@ async def sync_dept_sessions(
         deletable.append(r)
     deleted_ids = {str(r.id) for r in deletable}
 
-    # 场次名同部门内唯一（DB 部分唯一索引）：新建/改名行不能撞上存活的兄弟场次——含对方
-    # 品种的存活场次（互相看不见但同名不让共存）；本次要删的会被清掉、不构成冲突
+    # 场次名同部门内唯一（DB 部分唯一索引）：新建/改名行不能撞上存活的兄弟场次——含其他
+    # 管理员的存活场次（互相看不见但同名不让共存）；本次要删的会被清掉、不构成冲突
     survivor_names: dict[str, str | None] = {
         str(r.id): _clean_session_name(r.session_name)
         for r in existing
@@ -2379,7 +2407,7 @@ async def sync_dept_sessions(
     }
 
     # 自动命名（多场时给空名行补「第一批…」），再做提交列表内的场次名唯一性校验。
-    # 自动编号要让位给看不见的存活场次的名字——两个品种各自补「第一批」会撞唯一索引
+    # 自动编号要让位给看不见的存活场次的名字——两个管理员各自补「第一批」会撞唯一索引
     _auto_session_names(payload.sessions, taken={
         name for rid, name in survivor_names.items() if rid not in submitted and name
     })
@@ -2391,8 +2419,8 @@ async def sync_dept_sessions(
             raise HTTPException(422, f"「{payload.department}」的场次名称「{label}」在列表里重复了，换一个")
         seen_names[name] = label
 
-    # 撞上存活场次的占名给明确提示，而不是落进唯一索引 IntegrityError（撞的多半是对方
-    # 品种的场次——看不见但名字不让共存，提示里带品种语境）。占名按提交后的视图算：
+    # 撞上存活场次的占名给明确提示，而不是落进唯一索引 IntegrityError（撞的多半是其他
+    # 管理员的场次——看不见但名字不让共存，提示里带语境）。占名按提交后的视图算：
     # 改名行会释放旧名，同批的新增行可以复用
     names_after: dict[str, str | None] = {
         rid: name for rid, name in survivor_names.items() if rid not in submitted
@@ -2411,12 +2439,12 @@ async def sync_dept_sessions(
                 raise HTTPException(422, f"「{payload.department}」已有{label}，换一个场次名称")
             raise HTTPException(
                 422,
-                f"「{payload.department}」已有{label}——可能是其他品种管理员登记的同名场次"
-                "（场次互相不可见），请给您的场次换个名称",
+                f"「{payload.department}」已有{label}——可能是其他培训管理员登记的同名场次"
+                "（登记记录互相独立），请给您的场次换个名称",
             )
 
     # 乐观锁（review 5）：弹窗打开后该部门场次被改过（含别人新加的一场）就拒绝，避免静默覆盖/误删。
-    # 只比对看得见的场次（2026-12-22）：前端 opened_at 基线只从可见场次算，对方品种的保存
+    # 只比对看得见的场次：前端 opened_at 基线只从可见场次算，其他管理员的保存
     # 不该把自己误判成「他处变更」
     if payload.opened_at is not None:
         for r in existing:
@@ -2460,11 +2488,16 @@ async def sync_dept_sessions(
         tags = [str(t or "").strip() for t in row.classification_tags or []]
         tags = [t for t in tags if t]
         record = by_id[str(row.record_id)] if row.record_id else None
-        # review 5：已完成/已写台账/带附件的场次锁住名单与日期/场次名——材料、台账与名单
-        # 已留痕，整批覆盖会三者对不上；这类场次只允许改状态
-        locked = record is not None and (
-            record.status != "待转训" or record.ledgers_written_at or record.attachment_key
+        # 认领判定基线（2026-12-24）：已有行是不是还没登记过的空壳——必须在套用本次改动前取
+        was_placeholder = (
+            record is not None
+            and record.created_by is None
+            and _record_is_placeholder(record)
         )
+        # 2026-12-25 用户「做错可纠」：已完成/已写台账的场次也开放修改（场次名/日期/钟点/名单），
+        # 重写台账时旧台账行按场次全量覆盖（write_ledgers_for_record 先清后写）。
+        # 带附件的场次名单保留原快照不重算（附件是上传的名单证据，重算会与附件对不上）。
+        keep_roster = record is not None and bool(record.attachment_key)
         if record is None:
             record = FactoryTrainingDeptRecord(
                 batch_id=str(batch.id),
@@ -2476,31 +2509,12 @@ async def sync_dept_sessions(
                 ),
                 trainer_name=dept_trainers[0]["name"] if dept_trainers else None,
                 status="待转训",
+                # 弹窗里新增的场次是操作人主动发起的（2026-12-24 认领口径）：受限管理员
+                # 登记的归自己、其他管理员不可见；全量账号登记的恒公共（claim_new_session）
+                created_by=claim_new_session(hr_scope),
             )
             session.add(record)
         else:
-            if locked:
-                if name != _clean_session_name(record.session_name):
-                    raise HTTPException(
-                        422,
-                        f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
-                        "已完成或已写台账，不能修改场次名",
-                    )
-                if row.training_date != record.training_date:
-                    raise HTTPException(
-                        422,
-                        f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
-                        "已完成或已写台账，不能修改日期",
-                    )
-                # 面授钟点跟日期同属场次安排（2026-12-23）：材料已留痕的场次不许改
-                if (row.time_start or None) != (record.time_start or None) or (
-                    row.time_end or None
-                ) != (record.time_end or None):
-                    raise HTTPException(
-                        422,
-                        f"「{payload.department}」的场次「{record.session_name or '默认场次'}」"
-                        "已完成或已写台账，不能修改面授时间",
-                    )
             record.session_name = name
             record.trainers = dept_trainers
             record.trainer_employee_number = (
@@ -2514,8 +2528,8 @@ async def sync_dept_sessions(
         record.self_study_dates = dept_self_study_json
         if row.status:
             record.status = row.status
-        if locked:
-            # 名单/分类标签保留原快照（材料与台账已留痕），不按当前名单重算
+        if keep_roster:
+            # 带名单附件的场次保留名单/分类标签原快照（附件是上传的名单证据，重算会与附件对不上）
             continue
         stored_tags = [str(t or "").strip() for t in record.classification_tags or []]
         stored_tags = [t for t in stored_tags if t]
@@ -2640,23 +2654,27 @@ async def sync_dept_sessions(
         # JSON 列直接存列表（SQLAlchemy 自动序列化），与 trainees/classification_tags 同口径
         record.manual_personnel = manual_people or None
         record.trainees = cleaned
+        # 空壳 → 有内容的首次保存即认领（2026-12-24 口径）：这场从公共变成自己名下的
+        # 登记，其他受限管理员从此看不见它。全量账号登记的不认领（claim_new_session
+        # 返回 None，场次恒公共）；编辑公共已登记场次不夺归属（was_placeholder 只对空壳为真）
+        if was_placeholder and not _record_is_placeholder(record):
+            record.created_by = claim_new_session(hr_scope)
     # 连带删除（2026-12-23 用户）：场次软删时把它写过的二级台账一并软删（定稿成绩在行上，
     # 随行软删留痕；台账行 source_id 记的是 record.id 文本，等值匹配即可）
     deleted_ledgers = 0
     for r in deletable:
         r.is_deleted = True
         if r.ledgers_written_at:
-            deleted_ledgers += (
-                await session.execute(
-                    update(TrainingLedger)
-                    .where(
-                        TrainingLedger.source_type == "factory_l2",
-                        TrainingLedger.source_id == str(r.id),
-                        TrainingLedger.is_deleted == False,  # noqa: E712
-                    )
-                    .values(is_deleted=True)
+            result = await session.execute(
+                update(TrainingLedger)
+                .where(
+                    TrainingLedger.source_type == "factory_l2",
+                    TrainingLedger.source_id == str(r.id),
+                    TrainingLedger.is_deleted == False,  # noqa: E712
                 )
-            ).rowcount or 0
+                .values(is_deleted=True)
+            )
+            deleted_ledgers += result.rowcount if isinstance(result, CursorResult) else 0
     try:
         await session.commit()
     except IntegrityError:
@@ -2682,7 +2700,9 @@ async def update_record(
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
-    _ensure_record_session_visible(hr_scope, record)
+    await _ensure_record_session_visible(session, hr_scope, record)
+    # 认领判定基线（2026-12-24）：单场编辑同样在「空壳 → 有内容」的首次保存时认领
+    was_placeholder = record.created_by is None and _record_is_placeholder(record)
     updates = payload.model_dump(exclude_unset=True)
     if payload.status and payload.status not in ("待转训", "已完成"):
         raise HTTPException(422, "状态仅支持 待转训/已完成")
@@ -2762,6 +2782,10 @@ async def update_record(
         updates["trainees"] = cleaned
     for field, value in updates.items():
         setattr(record, field, value)
+    # 空壳 → 有内容的首次保存即认领（2026-12-24 口径，与分场次整批保存同一写法）：
+    # 受限管理员登记的归自己；全量账号登记的恒公共；编辑公共已登记场次不夺归属
+    if was_placeholder and not _record_is_placeholder(record):
+        record.created_by = claim_new_session(hr_scope)
     await session.commit()
     # UPDATE 后 re-fetch（异步铁律）：updated_at 是 onupdate 列，commit 后过期，
     # 直接读会懒加载触发 MissingGreenlet（review 5 新增 updated_at 出参后暴露）
@@ -2782,7 +2806,7 @@ async def set_record_questions(
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
-    _ensure_record_session_visible(hr_scope, record)
+    await _ensure_record_session_visible(session, hr_scope, record)
     record.assessment_questions = (
         None if payload.questions is None else normalize_questions(payload.questions)
     )
@@ -2806,7 +2830,7 @@ async def set_record_full_scores(
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
-    _ensure_record_session_visible(hr_scope, record)
+    await _ensure_record_session_visible(session, hr_scope, record)
     allowed = {str(t.get("name") or "").strip() for t in record.trainees or []}
     names = _clean_full_score_names(payload.names, allowed)
     # 品种限定下的保存不能覆盖对方品种的满分名单（2026-12-21 口径）：参训名单里仍存在、
@@ -2831,7 +2855,7 @@ async def write_record_ledgers(
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     _ensure_record_in_scope(hr_scope, record)
-    _ensure_record_session_visible(hr_scope, record)
+    await _ensure_record_session_visible(session, hr_scope, record)
     result = await write_ledgers_for_record(
         session, batch, record, operator_id=hr_scope.user.id,
         visible=hr_scope.visible_employee_numbers,
@@ -2897,17 +2921,17 @@ async def export_batch_materials(
 
     batch = await get_batch_or_404(session, batch_id)
     all_records = [r for r in await _list_records(session, batch_id) if is_registered(r)]
-    # 品种限定下只出看得见的场次（2026-12-22 口径）：对方品种的场次整场跳过，
+    # 认领口径下只出看得见的场次（2026-12-24）：其他受限管理员认领的场次整场跳过，
     # 不再让它们的「屏蔽后名单为空」把整包 422 掉
     records = (
-        _records_visible_to(all_records, hr_scope.visible_employee_numbers)
+        await _records_visible_to(session, hr_scope, all_records)
         if hr_scope is not None else list(all_records)
     )
     if not records:
         if all_records:
             raise AppException(
                 status_code=422,
-                message="没有您授权品种范围内的二级转训材料：该批次已登记的场次都排在其他品种名下",
+                message="没有您可打包的二级转训材料：该批次已登记的场次都由其他培训管理员登记",
             )
         raise AppException(
             status_code=422,
@@ -2985,13 +3009,9 @@ async def export_record_materials(
     batch = await get_batch_or_404(session, batch_id)
     record = await get_record_or_404(session, batch_id, record_id)
     if hr_scope is not None:
-        # 品种限定下对方品种的场次不给出材料（2026-12-22 口径）；不限品种的照旧不卡范围
-        if not session_visible(
-            trainees=record.trainees,
-            manual_personnel=record.manual_personnel,
-            visible=hr_scope.visible_employee_numbers,
-        ):
-            raise AppException(422, "该场次不在您的授权品种范围内")
+        # 其他受限管理员认领的场次不给出材料（2026-12-24 认领口径）；全量与公共场次照旧
+        if not await record_claim_visible(session, hr_scope, record):
+            raise AppException(422, "该场次由其他培训管理员登记，不在您的可见范围内")
     if not is_registered(record):
         raise AppException(
             status_code=422,
@@ -3009,11 +3029,11 @@ async def export_record_materials(
             if r.department == record.department and is_registered(r)
         ]
         if hr_scope is not None:
-            dept_records = _records_visible_to(dept_records, hr_scope.visible_employee_numbers)
+            dept_records = await _records_visible_to(session, hr_scope, dept_records)
         if not dept_records:
             raise AppException(
                 status_code=422,
-                message="该部门没有您授权品种范围内已登记的二级转训场次",
+                message="该部门没有您可生成的已登记二级转训场次：已登记场次都由其他培训管理员登记",
             )
         buf = BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

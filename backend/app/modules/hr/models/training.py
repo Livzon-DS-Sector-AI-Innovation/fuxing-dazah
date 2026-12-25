@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -413,7 +414,7 @@ class FactoryTrainingBatch(BaseModel):
     )
     training_purpose: Mapped[str | None] = mapped_column(
         Text, nullable=True,
-        comment="培训目的（厂级一级输入，各部门二级复用）：写入培训通知/签到表/问答实操记录表/效果评估表",
+        comment="培训目的（厂级一级输入，各部门二级复用）：写入问答实操记录表/效果评估表（通知/签到表模板本身没有这个项目，不写）",
     )
     level1_ledgers_written_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
@@ -680,7 +681,7 @@ class QaAssessmentScore(BaseModel):
     employee_name: Mapped[str] = mapped_column(String(64), nullable=False, comment="员工姓名")
     employee_number: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="员工工号")
     wrong_questions: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True, comment="错题序号（1-indexed）")
-    total_score: Mapped[int] = mapped_column(Integer, nullable=False, default=100, server_default="100", comment="总分")
+    total_score: Mapped[float] = mapped_column(Float, nullable=False, default=100, server_default="100", comment="总分（满分固定 100、每题可 x.5，总分可为小数）")
     grade: Mapped[str | None] = mapped_column(String(16), nullable=True, comment="等级：优秀/合格/不合格")
     result_text: Mapped[str | None] = mapped_column(Text, nullable=True, comment="成绩说明（错题多时长文本，不限长）")
     assessed_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="考核日期")
@@ -732,7 +733,7 @@ class SopTrainingRecord(BaseModel):
     )
     training_purpose: Mapped[str | None] = mapped_column(
         Text, nullable=True,
-        comment="培训目的（登记表一级输入，二级自动复用）：写入培训通知/签到表/问答实操记录表/效果评估表",
+        comment="培训目的（登记表一级输入，二级自动复用）：写入问答实操记录表/效果评估表（通知/签到表模板本身没有这个项目，不写）",
     )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="R：培训完成时间；T：培训课时（日期+时段）")
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（集中培训时填写）")

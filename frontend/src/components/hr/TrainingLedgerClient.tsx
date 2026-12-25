@@ -21,6 +21,7 @@ import {
   Tooltip,
 } from 'antd'
 import {
+  ArrowLeftOutlined,
   PrinterOutlined,
   PlusOutlined,
   DeleteOutlined,
@@ -29,8 +30,10 @@ import {
   ExportOutlined,
   ReloadOutlined,
   ImportOutlined,
+  FileZipOutlined,
 } from '@ant-design/icons'
-import { downloadBase64File, sortTrainingDepartments } from '@/lib/hr'
+import { downloadBase64File, downloadBlob, sortTrainingDepartments } from '@/lib/hr'
+import { exportAnnualTrainingSummary } from '@/lib/api/hr/training'
 import Link from 'next/link'
 import dayjs from 'dayjs'
 import { TrainingLedgerRecord } from '@/types/hr'
@@ -115,7 +118,11 @@ export default function TrainingLedgerClient({
   const canImport = hasPermission('hr:training:manage')
   // 员工切换跳转（替代 window.location.href 整页刷新，保持 SPA 体验）
   const goEmployeeLedger = (val: string | undefined) => {
-    if (!val) return
+    // 员工模式下清空搜索框 = 返回台账列表（管理模式 value 恒空，不会触发清空）
+    if (!val) {
+      if (!isAdminMode) router.push(ledgerBasePath)
+      return
+    }
     router.push(`${ledgerBasePath}?employee_number=${val}`)
   }
 
@@ -431,6 +438,26 @@ export default function TrainingLedgerClient({
     }
   }
 
+  // ─── 一键生成年度培训总结（正文 + 附件 zip，按部门×品种切分） ───
+  const handleExportAnnualSummary = () => {
+    const year = dayjs().year()
+    modal.confirm({
+      title: `一键生成 ${year} 年度培训总结？`,
+      content: (
+        <div>
+          <p>按当前账号授权范围生成：每个部门各一份（部门内有品种的按品种再切分），每份含正文与附件两份 Word，生成后打包 zip 下载。</p>
+          <p>统计范围为部门自行组织的培训（二级转训、SOP 登记、部门自行登记）；SOP 培训只计入正文数字，不进附件明细。叙述段落保留模板原文，请在下载后用 Word 按当年实际情况修改。</p>
+        </div>
+      ),
+      okText: '生成',
+      onOk: async () => {
+        const { blob, filename } = await exportAnnualTrainingSummary({ year })
+        downloadBlob(blob, filename)
+        message.success('年度培训总结已生成')
+      },
+    })
+  }
+
   // ─── Employee: CRUD handlers ───
   const handlePrint = () => { window.print() }
 
@@ -653,6 +680,13 @@ export default function TrainingLedgerClient({
             <Button icon={<ExportOutlined />} onClick={handleExportEvaluation} disabled={!filterDept} loading={evalExporting}>
               导出效果评估表
             </Button>
+            {!sourceTypes?.length && (
+              <Tooltip title="按当前账号授权范围，每个部门（品种）各一份正文 + 附件，打包 zip">
+                <Button icon={<FileZipOutlined />} onClick={handleExportAnnualSummary}>
+                  生成年度总结
+                </Button>
+              </Tooltip>
+            )}
           </Space>
         </div>
 
@@ -719,6 +753,9 @@ export default function TrainingLedgerClient({
   if (!person && employeeNumber) {
     return (
       <div className="space-y-4">
+        <Button icon={<ArrowLeftOutlined />} onClick={() => router.push(ledgerBasePath)}>
+          返回台账列表
+        </Button>
         <div className="flex flex-col items-center justify-center py-10 text-gray-400">
           <p>培训人员名单里找不到工号为 {employeeNumber} 的员工，请重新搜索</p>
         </div>
@@ -727,7 +764,7 @@ export default function TrainingLedgerClient({
             value={undefined}
               filterOption={false}
               onSearch={debouncedEmployeeSearch}
-              onChange={(val) => { goEmployeeLedger(val) }}
+            onChange={(val) => { goEmployeeLedger(val) }}
               notFoundContent={searching ? <Spin size="small" /> : null}
             options={searchOptions} />
         </div>
@@ -737,8 +774,11 @@ export default function TrainingLedgerClient({
 
   return (
     <div className="space-y-4">
-      {/* 搜索员工 + 管理员入口 */}
+      {/* 返回台账列表 + 搜索员工 */}
       <div className="flex flex-wrap items-center gap-4">
+        <Button icon={<ArrowLeftOutlined />} onClick={() => router.push(ledgerBasePath)}>
+          返回台账列表
+        </Button>
         <Select
           showSearch
           placeholder="输入工号或姓名搜索员工"

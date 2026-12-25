@@ -584,7 +584,8 @@ class TestRecordWriteLedgers:
     async def test_record_write_ledgers_writes_all_entries_and_dedups(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """两条目一次写完：各按自己的人员写、来源=SOP培训；再点一次全部跳过。"""
+        """两条目一次写完：各按自己的人员写、来源=SOP培训；再点一次=全量覆盖重写
+        （2026-12-25「做错可纠」：旧行软删按现口径重写，同口径下活跃行数不变）。"""
         from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
 
         dept_a, dept_b = f"整表甲部{_rand()}", f"整表乙部{_rand()}"
@@ -623,8 +624,19 @@ class TestRecordWriteLedgers:
             json={"training_date": "2026-12-17"},
         )
         assert again.status_code == 200, again.text
-        assert again.json()["data"]["written"] == 0
-        assert again.json()["data"]["skipped"] == 4
+        assert again.json()["data"]["written"] == 4
+        # 旧的 4 行软删、新的 4 行活跃——活跃行仍是同一批人，不重复
+        active_rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.source_type == "sop_training",
+                TrainingLedger.is_deleted.is_(False),
+            )
+        )).scalars().all()
+        assert {r.employee_number for r in active_rows} == {no for no, _ in people}
+        all_rows = (await db_session.execute(
+            select(TrainingLedger).where(TrainingLedger.source_type == "sop_training")
+        )).scalars().all()
+        assert len(all_rows) == 8  # 旧 4（软删）+ 新 4（活跃）
 
     @pytest.mark.asyncio
     async def test_record_write_ledgers_rejects_without_entries(
@@ -702,11 +714,11 @@ class TestSopEntrySessions:
         assert any(e["session_name"] == "第二批" for e in second_default.json()["data"]["entries"])
 
     @pytest.mark.asyncio
-    async def test_delete_entry_only_pending(
+    async def test_delete_entry_cascades_ledger_rows(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """删除场次：待生成且没写台账的能删（软删）；已生成的、已写台账还没生成材料的（「已写台账、
-        待生成」）都 400 拒删——台账行的 source_id 指着条目，删了那批记录就对不上场次。"""
+        """删除场次（2026-12-25「做错可纠」）：不限「待生成」——已生成/已写台账的也能删（软删），
+        且该场次写进台账的行（source_id 指着条目）连带软删；其他来源/别的条目的台账行不动。"""
         rec, _default = await self._record_with_default_entry(db_session)
         created = await _add_entry(client, str(rec.id), "甲部门", "第一批")
         entry_id = next(e for e in created.json()["data"]["entries"] if e["session_name"] == "第一批")["id"]
@@ -719,21 +731,37 @@ class TestSopEntrySessions:
         )).scalar()
         assert alive == 0
 
+        from app.modules.hr.models import TrainingLedger
         generated = SopTrainingEntry(
             record_id=str(rec.id), department="甲部门", session_name="已生成场", status="已生成",
         )
         db_session.add(generated)
-        ledgers_written = SopTrainingEntry(
-            record_id=str(rec.id), department="甲部门", session_name="已写台账场",
-            status="待生成", ledgers_written_at=datetime.now(),
-        )
-        db_session.add(ledgers_written)
         await db_session.flush()
-        refused = await client.delete(f"/api/v1/hr/sop-training-entries/{generated.id}")
-        assert refused.status_code == 400, refused.text
-        refused_ledger = await client.delete(f"/api/v1/hr/sop-training-entries/{ledgers_written.id}")
-        assert refused_ledger.status_code == 400, refused_ledger.text
-        assert "已写台账" in refused_ledger.json()["message"]
+        # 该场次写进台账的行 + 一条别家来源的同主题行（不该被动）
+        db_session.add_all([
+            TrainingLedger(
+                employee_number="E001", training_date=date(2026, 12, 1),
+                training_subject="某SOP", source_type="sop_training", source_id=str(generated.id),
+            ),
+            TrainingLedger(
+                employee_number="E002", training_date=date(2026, 12, 1),
+                training_subject="某SOP", source_type="sop_training", source_id=str(generated.id),
+            ),
+            TrainingLedger(
+                employee_number="E003", training_date=date(2026, 12, 1),
+                training_subject="某SOP", source_type="manual",
+            ),
+        ])
+        await db_session.flush()
+        ok = await client.delete(f"/api/v1/hr/sop-training-entries/{generated.id}")
+        assert ok.status_code == 200, ok.text
+        counts = (await db_session.execute(
+            text("SELECT source_type, count(*) FROM hr.training_ledgers "
+                 "WHERE training_subject = '某SOP' AND is_deleted = false "
+                 "GROUP BY source_type"),
+        )).fetchall()
+        # 本场写的那批全清，手动来源的行原样保留
+        assert dict(counts) == {("manual"): 1}
 
     @pytest.mark.asyncio
     async def test_update_record_keeps_manual_sessions_of_involved_departments(
@@ -868,8 +896,19 @@ class TestSopWriteLedgers:
             json={"training_date": "2026-12-14"},
         )
         assert res2.status_code == 200
-        assert res2.json()["data"]["written"] == 0
-        assert res2.json()["data"]["skipped"] == 2
+        # 2026-12-25 全量覆盖口径：再写一次=旧行软删、按同口径重写（written=2），
+        # 活跃行仍是这两人、不重复
+        assert res2.json()["data"]["written"] == 2
+        active_rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.source_type == "sop_training",
+                TrainingLedger.source_id == str(e.id),
+                TrainingLedger.is_deleted.is_(False),
+            )
+        )).scalars().all()
+        assert {r.employee_number for r in active_rows} == {
+            p["employee_number"] for p in json.loads(e.personnel or "[]")
+        }
 
     @pytest.mark.asyncio
     async def test_write_ledgers_falls_back_to_department_roster(
@@ -914,10 +953,87 @@ class TestSopWriteLedgers:
         res = await client.post(f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger", json={})
         assert res.status_code == 422
 
+    @pytest.mark.asyncio
+    async def test_rewrite_ledgers_overwrites_previous_rows(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """重写台账=全量覆盖（2026-12-25「做错可纠」）：改了名单/日期再写，本条目上一次写的
+        行全部软删、按新名单新日期重写——不留「对不上场次」的旧行；其他来源同主题的行不动。"""
+        from app.modules.hr.models import TrainingLedger
+
+        file_name = f"重写台账{uuid4().hex[:8]}"
+        e = await self._entry(
+            db_session, department="甲部门", file_name=file_name,
+            personnel=[{"employee_number": "RW001", "name": "旧学员"}],
+        )
+        first = await client.post(
+            f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger",
+            json={"training_date": "2026-12-14"},
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["data"]["written"] == 1
+
+        # 名单换了人（做错可纠），日期也改
+        e.personnel = json.dumps([{"employee_number": "RW002", "name": "新学员"}])
+        await db_session.flush()
+        second = await client.post(
+            f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger",
+            json={"training_date": "2026-12-20"},
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["data"]["written"] == 1
+
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.source_type == "sop_training",
+                TrainingLedger.source_id == str(e.id),
+            )
+        )).scalars().all()
+        # 旧行（RW002 之外）软删，活跃行只有新学员按新日期写的那条
+        active = [r for r in rows if not r.is_deleted]
+        assert [(r.employee_number, r.training_date.isoformat()) for r in active] == [
+            ("RW002", "2026-12-20"),
+        ]
+        soft_deleted = [r for r in rows if r.is_deleted]
+        assert {r.employee_number for r in soft_deleted} == {"RW001"}
+
+    @pytest.mark.asyncio
+    async def test_rewrite_ledgers_keeps_other_sources_dedup(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """重写时其他来源（手动）同工号+同日期+同主题的行保留并查重跳过——不写成真重复。"""
+        from app.modules.hr.models import TrainingLedger
+
+        file_name = f"重写保留{uuid4().hex[:8]}"
+        e = await self._entry(
+            db_session, department="甲部门", file_name=file_name,
+            personnel=[{"employee_number": "RW100", "name": "学员"}],
+        )
+        db_session.add(TrainingLedger(
+            employee_number="RW100", training_date=date(2026, 12, 14),
+            training_subject=file_name, source_type="manual",
+        ))
+        await db_session.flush()
+        res = await client.post(
+            f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger",
+            json={"training_date": "2026-12-14"},
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["data"]["written"] == 0
+        assert res.json()["data"]["skipped"] == 1
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.employee_number == "RW100",
+                TrainingLedger.is_deleted.is_(False),
+            )
+        )).scalars().all()
+        assert len(rows) == 1 and rows[0].source_type == "manual"
+
 
 class TestSopEntrySessionSync:
     """分场次安排（日期 + 分类标签选人）：同登记一个部门的场次整批保存——
-    按标签快照人员并落转训日期、无标签不动手动人员、已生成条目删不动、材料按条目日期落。"""
+    按标签快照人员并落转训日期、无标签不动手动人员、已写台账的场次改得动（做错可纠）、
+    材料按条目日期落。"""
 
     def _rand(self) -> str:
         return uuid4().hex[:8]
@@ -925,11 +1041,15 @@ class TestSopEntrySessionSync:
     async def _make_record(
         self, db_session: AsyncSession, departments: list[str]
     ) -> SopTrainingRecord:
-        """造一条已提交的登记记录（涉及部门=departments）。"""
+        """造一条已提交的登记记录（涉及部门=departments）。
+
+        complete_time 带一级培训日期（2026.01.01）：二级转训日期下限对齐厂级二级
+        （2026-12-25），场次日期必须不早于它。
+        """
         rec = SopTrainingRecord(
             year="2026", file_name=f"分场次{uuid4().hex[:8]}", file_no=f"SOP-SYNC-{uuid4().hex[:8]}",
             involved_departments=json.dumps(departments), status="已提交",
-            initiator_department="QA",
+            initiator_department="QA", complete_time="2026.01.01(14:00-15:00)",
         )
         db_session.add(rec)
         await db_session.flush()
@@ -1306,11 +1426,11 @@ class TestSopEntrySessionSync:
         assert names == ["", "第一批"]
 
     @pytest.mark.asyncio
-    async def test_sync_rejects_duplicate_names_and_protects_generated(
+    async def test_sync_rejects_duplicate_names_and_deletes_cascade_ledger(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """一次保存里场次名重复 400；列表里去掉已生成条目、或去掉「已写台账、待生成」的条目都 400
-        并报出条目名（写完台账再删场，台账里那批人将对不上场次）。"""
+        """一次保存里场次名重复 400；2026-12-25「做错可纠」：列表里去掉已生成/已写台账的
+        条目不再 400——直接删条目并连带软删它写进台账的行。"""
         dept = f"发酵部{uuid4().hex[:6]}"
         rec = await self._make_record(db_session, [dept])
         generated = SopTrainingEntry(
@@ -1333,23 +1453,78 @@ class TestSopEntrySessionSync:
         )
         assert dup.status_code == 400, dup.text
 
+        from app.modules.hr.models import TrainingLedger
+        # 「已生成」的场写进台账的行（删场时该连带清掉）
+        db_session.add(TrainingLedger(
+            employee_number="E100", training_date=date(2026, 12, 1),
+            training_subject="某SOP", source_type="sop_training", source_id=str(generated.id),
+        ))
+        await db_session.flush()
+
+        # 列表只留「第二批」：「第一批」（已生成）被整批删除，台账行连带软删
         drop_generated = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"entry_id": str(ledgers_written.id), "session_name": "第二批"},
+            ]},
+        )
+        assert drop_generated.status_code == 200, drop_generated.text
+        alive = (await db_session.execute(
+            text("SELECT count(*) FROM hr.sop_training_entries "
+                 "WHERE record_id = :rid AND is_deleted = false"),
+            {"rid": str(rec.id)},
+        )).scalar()
+        assert alive == 1
+        ledger_alive = (await db_session.execute(
+            text("SELECT count(*) FROM hr.training_ledgers "
+                 "WHERE source_id = :sid AND is_deleted = false"),
+            {"sid": str(generated.id)},
+        )).scalar()
+        assert ledger_alive == 0
+
+        # 全列表清空：「已写台账、待生成」的也删得掉（此前是 400）
+        drop_all = await client.put(
             f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
             json={"department": dept, "sessions": []},
         )
-        assert drop_generated.status_code == 400, drop_generated.text
-        assert "第一批" in drop_generated.json()["message"]
+        assert drop_all.status_code == 200, drop_all.text
 
-        # 「第一批」原样提交保住（名称/日期都没动，锁不拦），删除循环里就只剩「已写台账」的那条
-        drop_ledgers_written = await client.put(
-            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
-            json={"department": dept, "sessions": [
-                {"entry_id": str(generated.id), "session_name": "第一批"},
-            ]},
+    @pytest.mark.asyncio
+    async def test_sync_allows_editing_ledger_written_entry(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """2026-12-25「做错可纠」：已生成/已写台账的场次，场次名/日期/钟点/人员都能改——
+        改完重写台账即按新口径全量覆盖。此前这些字段被 400 锁死。"""
+        dept = f"纠错部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        from app.modules.hr.models import TrainingRosterProfile
+        db_session.add(TrainingRosterProfile(
+            employee_number="FIX002", name="新名单", department=dept,
+            position="操作工", status="在职", work_status="在岗",
+        ))
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department=dept, session_name="第一批",
+            status="已生成", ledgers_written_at=datetime.now(),
+            training_date=date(2026, 12, 10),
+            personnel=json.dumps([{"employee_number": "FIX001", "name": "旧名单"}]),
         )
-        assert drop_ledgers_written.status_code == 400, drop_ledgers_written.text
-        assert "第二批" in drop_ledgers_written.json()["message"]
-        assert "已写台账" in drop_ledgers_written.json()["message"]
+        db_session.add(e)
+        await db_session.flush()
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [{
+                "entry_id": str(e.id), "session_name": "改名批",
+                "training_date": "2026-12-22", "time_start": "09:00", "time_end": "11:00",
+                "manual_employee_numbers": ["FIX002"],
+            }]},
+        )
+        assert res.status_code == 200, res.text
+        await db_session.refresh(e)
+        assert e.session_name == "改名批"
+        assert e.training_date == date(2026, 12, 22)
+        assert e.time_start == "09:00" and e.time_end == "11:00"
+        assert {p["employee_number"] for p in json.loads(e.personnel)} == {"FIX002"}
 
     @pytest.mark.asyncio
     async def test_generated_materials_use_entry_training_date(
@@ -1648,7 +1823,12 @@ class TestSopQaScoreFinalization:
     async def test_record_materials_use_snapshot_scores_and_training_purpose(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
-        """总表材料：题目用快照（带分值 → 出自动成绩）；培训目的写进通知/签到/评估/问答实操四类材料。"""
+        """总表材料：题目用快照（带分值 → 出自动成绩）；培训目的只写进评估/问答实操两类材料。
+
+        2026-12-25 用户口径：培训通知书、签到表的模板本身没有「培训目的」这个项目，
+        12-17 一并插的行已撤——两类导出不再出现培训目的；效果评估表、问答实操
+        记录表（模板原本就有）照写。
+        """
         from app.modules.hr.models import TrainingRosterProfile
 
         tag = uuid4().hex[:6]
@@ -1684,17 +1864,12 @@ class TestSopQaScoreFinalization:
                     for c in row.cells:
                         texts.append(c.text)
             return "".join(texts)
-        for doc in (notif, qa, eval_doc):
+        for doc in (qa, eval_doc):
             assert rec.training_purpose in _texts(doc), f"培训目的应写入材料：{_texts(doc)[:200]}"
-        # 签到表：开发库里有真实自定义模板版本（无 {培训目的} 标记）时 DB 版本优先，
-        # 目的不会渲染——这是自定义模板的口径（「导出模板」页恢复默认/自行加标记后才会出现），
-        # 这里按模板实际有没有标记断言，避免依赖共享库的自定义版本
-        from app.modules.hr.service.training_template_store import (
-            load_training_template_bytes,
-        )
-        signin_tpl, _ = await load_training_template_bytes(db_session, "training_signin_sheet")
-        if "培训目的".encode() in signin_tpl:
-            assert rec.training_purpose in _texts(signin), "签到表模板带标记时应写入培训目的"
+        # 通知/签到表：模板本身没有培训目的栏（2026-12-25 用户口径），导出不出现——
+        # 不管用的模板是仓库默认还是 DB 自定义版，都不该把目的值写上去
+        assert rec.training_purpose not in _texts(notif), "培训通知书不应出现培训目的"
+        assert rec.training_purpose not in _texts(signin), "培训签到表不应出现培训目的"
         # 快照带分值：问答记录表出自动成绩（每人总分 40），不再是空白手写
         qa_texts = [p.text for p in qa.paragraphs]
         for t in qa.tables:
@@ -2267,45 +2442,67 @@ class TestSopEntryVarietySaveMerge:
         assert {p["employee_number"] for p in personnel} == {"M001", "O001"}
 
 
-class TestSopEntrySessionVarietyIsolation:
-    """二级表条目的场次级品种屏蔽（2026-12-22 口径「连场次也互相看不见」）。
+class TestSopEntrySessionClaimIsolation:
+    """二级表条目的登记认领隔离（2026-12-24 口径，取代 12-22 的品种屏蔽）。
 
-    同部门不同品种的培训管理员：条目列表只见自己的条目（空壳条目照常），
-    分场次整批保存不删对方条目、乐观锁只比对可见条目、自动编号给看不见的占名让位；
-    直达接口（条目编辑/写台账）对对方条目 403，一键写台账只写看得见的条目。
+    同部门的受限培训管理员：条目列表看得到公共条目（空壳/全量登记的）和自己登记的，
+    其他管理员认领的看不见也碰不得——分场次整批保存不删对方条目、乐观锁只比对可见
+    条目、自动编号给看不见的占名让位；直达接口（条目编辑/写台账）对对方条目 403，
+    一键写台账只写看得见的条目。
     """
 
     @staticmethod
-    def _ctx(dept: str, visible: frozenset[str]) -> Any:
-        """构造「部门范围 + 品种限定」的手工 HrAccessContext（不走授权数据，直测口径）。"""
+    async def _ensure_user(db_session: AsyncSession, name: str) -> Any:
+        """造一个真实 identity.users 行：条目 created_by 是外键（认领写入），写台账的
+        created_by 也认它——受限管理员的 ctx.user 直接用这个真实行。"""
+        from app.platform.identity.models import User
+
+        user = User(id=uuid4(), name=name, employee_no=f"E{uuid4().hex[:8]}")
+        db_session.add(user)
+        await db_session.flush()
+        return user
+
+    @staticmethod
+    def _ctx(dept: str, visible: frozenset[str], user: Any) -> Any:
+        """构造「部门范围 + 指定账号」的手工 HrAccessContext：user 是认领归属的比对键，
+        也是写台账时 created_by 外键的落点（直测认领口径，不走授权数据）。"""
         from app.modules.hr.deps import HrAccessContext
 
-        class _U:
-            name = "受限员"
-            employee_no = "R001"
-            id = str(uuid4())  # 台账 operator_id 落库是 UUID 列
-
         return HrAccessContext(
-            user=_U(),  # type: ignore[arg-type]
+            user=user,
             data_scope="department",
             department=dept,
-            employee_number="R001",
+            employee_number=getattr(user, "employee_no", None),
             scoped_departments=frozenset({dept}),
             visible_employee_numbers=visible,
         )
 
     @staticmethod
-    def _ctx_with_user(dept: str, visible: frozenset[str], user: Any) -> Any:
-        """同 _ctx，但换真实用户——台账行 created_by 有外键，操作者须存在于 users 表。"""
-        ctx = TestSopEntrySessionVarietyIsolation._ctx(dept, visible)
-        ctx.user = user
-        return ctx
+    def _full_ctx() -> Any:
+        """全量数据权限的手工上下文：所有范围校验直通、登记不认领（条目恒公共）。"""
+        from app.modules.hr.deps import HrAccessContext
 
-    async def _setup(self, db_session: AsyncSession) -> tuple[str, str, str, SopTrainingEntry, SopTrainingEntry, SopTrainingEntry]:
-        """造一条登记（一个部门）+ 四个条目：甲的「甲场」、乙的默认条目、乙的「第一批」、
-        空壳条目「空壳场」。返回 (部门, 甲工号, 乙工号, 甲场, 乙默认, 乙第一批)。"""
+        class _U:
+            id = uuid4()
+            name = "全量员"
+            employee_no = "R002"
+
+        return HrAccessContext(
+            user=_U(),  # type: ignore[arg-type]
+            data_scope="all", department=None, employee_number="R002",
+        )
+
+    async def _setup(
+        self, db_session: AsyncSession
+    ) -> tuple[str, str, str, SopTrainingEntry, SopTrainingEntry, SopTrainingEntry, Any, Any]:
+        """造一条登记（一个部门）+ 两个受限管理员的账号 + 四个条目：甲认领的「甲场」、
+        乙认领的默认条目、乙认领的「第一批」、公共空壳条目「空壳场」。
+
+        返回 (部门, 甲工号, 乙工号, 甲场, 乙默认, 乙第一批, 甲账号, 乙账号)。"""
         d = f"隔离部{_rand()}"
         mine_no, other_no = f"JM{uuid4().hex[:6]}", f"JO{uuid4().hex[:6]}"
+        user_a = await self._ensure_user(db_session, "管理员甲")
+        user_b = await self._ensure_user(db_session, "管理员乙")
         db_session.add_all([
             TrainingRosterProfile(
                 employee_number=mine_no, name="甲品种人", department=d,
@@ -2319,18 +2516,22 @@ class TestSopEntrySessionVarietyIsolation:
         rec = SopTrainingRecord(
             year="2026", file_name=f"隔离文件{_rand()}", initiator_department=d,
             involved_departments=json.dumps([d], ensure_ascii=False),
+            # 一级培训日期（2026-12-25 二级转训日期下限）：场次日期不能早于它
+            complete_time="2026.01.01(14:00-15:00)",
         )
         db_session.add(rec)
         await db_session.flush()
         e_mine = SopTrainingEntry(
             record_id=str(rec.id), department=d, session_name="甲场",
             training_date=date(2026, 12, 10),
+            created_by=user_a.id,
             personnel=json.dumps(
                 [{"employee_number": mine_no, "name": "甲品种人"}], ensure_ascii=False
             ),
         )
         e_other_default = SopTrainingEntry(
             record_id=str(rec.id), department=d,
+            created_by=user_b.id,
             personnel=json.dumps(
                 [{"employee_number": other_no, "name": "乙品种人"}], ensure_ascii=False
             ),
@@ -2338,6 +2539,7 @@ class TestSopEntrySessionVarietyIsolation:
         e_first = SopTrainingEntry(
             record_id=str(rec.id), department=d, session_name="第一批",
             training_date=date(2026, 12, 12),
+            created_by=user_b.id,
             personnel=json.dumps(
                 [{"employee_number": other_no, "name": "乙品种人"}], ensure_ascii=False
             ),
@@ -2345,65 +2547,63 @@ class TestSopEntrySessionVarietyIsolation:
         e_empty = SopTrainingEntry(record_id=str(rec.id), department=d, session_name="空壳场")
         db_session.add_all([e_mine, e_other_default, e_first, e_empty])
         await db_session.flush()
-        return d, mine_no, other_no, e_mine, e_other_default, e_first
+        return d, mine_no, other_no, e_mine, e_other_default, e_first, user_a, user_b
 
-    async def test_list_entries_filters_other_variety_rows(
+    async def test_list_entries_filters_other_admins_rows(
         self, db_session: AsyncSession
     ) -> None:
-        """条目列表整行过滤：对方品种的条目不出列表，自己的与空壳条目照常；
-        没有品种限定的账号看全量（12-21 人员行屏蔽口径叠加在其上）。"""
+        """条目列表整行过滤：其他管理员认领的条目不出列表，自己的与公共空壳条目照常；
+        全量数据权限账号看全量（12-21 人员行屏蔽口径叠加在其上）。"""
         from app.modules.hr.service.sop_training import list_sop_entries
 
-        d, mine_no, _other_no, e_mine, _e_other, _e_first = await self._setup(db_session)
-        # 空壳条目对所有人可见（谁先排上人就归谁的品种）
+        d, mine_no, _other_no, e_mine, _e_other, _e_first, user_a, _user_b = (
+            await self._setup(db_session)
+        )
+        # 空壳条目对所有人公共可见（谁先排上内容就归谁）
         e_empty = (await db_session.execute(
             select(SopTrainingEntry).where(SopTrainingEntry.session_name == "空壳场")
         )).scalars().one()
 
         rows = await list_sop_entries(
-            db_session, self._ctx(d, frozenset({mine_no})), None, d, None,
+            db_session, self._ctx(d, frozenset({mine_no}), user_a), None, d, None,
         )
         assert {r["id"] for r in rows} == {str(e_mine.id), str(e_empty.id)}
 
-        # 没有品种限定（visible=None）时全量：换用全量上下文
-        from app.modules.hr.deps import HrAccessContext
-
-        class _U:
-            name = "全量员"
-            employee_no = "R002"
-
-        rows_all = await list_sop_entries(db_session, HrAccessContext(
-            user=_U(),  # type: ignore[arg-type]
-            data_scope="all", department=d, employee_number="R002",
-        ), None, d, None)
+        # 全量视角：四条全在
+        rows_all = await list_sop_entries(
+            db_session, self._full_ctx(), None, d, None,
+        )
         assert len(rows_all) == 4
 
     async def test_sync_keeps_invisible_entries_intact(
         self, db_session: AsyncSession
     ) -> None:
         """分场次整批保存不删对方条目：受限账号提交列表里只有自己的条目与新场，
-        看不见的条目（日期/名单/状态）原样保留；自己的空壳条目不提交才会被删。"""
+        看不见的条目（日期/名单/状态）原样保留；自己的公共空壳条目不提交才会被删。"""
         from app.modules.hr.service.sop_training import sync_sop_entry_sessions
 
-        d, mine_no, _other_no, e_mine, e_other, e_first = await self._setup(db_session)
+        d, mine_no, _other_no, e_mine, e_other, e_first, user_a, _user_b = (
+            await self._setup(db_session)
+        )
         rec_id = e_mine.record_id
         assert rec_id is not None
         e_empty = (await db_session.execute(
             select(SopTrainingEntry).where(SopTrainingEntry.session_name == "空壳场")
         )).scalars().one()
 
-        result = await sync_sop_entry_sessions(db_session, self._ctx(d, frozenset({mine_no})), rec_id, {
-            "department": d,
-            "sessions": [
-                {"entry_id": str(e_mine.id), "session_name": "甲场", "training_date": "2026-12-10",
-                 "classification": None, "manual_employee_numbers": [mine_no]},
-                {"session_name": "A2场", "training_date": "2026-12-16",
-                 "classification": None, "manual_employee_numbers": [mine_no]},
-            ],
-        })
+        result = await sync_sop_entry_sessions(
+            db_session, self._ctx(d, frozenset({mine_no}), user_a), rec_id, {
+                "department": d,
+                "sessions": [
+                    {"entry_id": str(e_mine.id), "session_name": "甲场", "training_date": "2026-12-10",
+                     "classification": None, "manual_employee_numbers": [mine_no]},
+                    {"session_name": "A2场", "training_date": "2026-12-16",
+                     "classification": None, "manual_employee_numbers": [mine_no]},
+                ],
+            })
         # 回显只有自己的两条
         assert {r["session_name"] for r in result["entries"]} == {"甲场", "A2场"}
-        # 对方两条原样保留（没被软删、名单与日期分毫未动）；自己的空壳条目未提交 → 按口径删除
+        # 对方两条原样保留（没被软删、名单与日期分毫未动）；公共空壳条目未提交 → 按口径删除
         await db_session.refresh(e_other)
         await db_session.refresh(e_first)
         await db_session.refresh(e_empty)
@@ -2417,7 +2617,7 @@ class TestSopEntrySessionVarietyIsolation:
     async def test_sync_optimistic_lock_ignores_invisible_entries(
         self, db_session: AsyncSession
     ) -> None:
-        """乐观锁只比对可见条目：对方品种刚保存过的条目（时间戳已顶起）不把自己
+        """乐观锁只比对可见条目：其他管理员刚保存过的条目（时间戳已顶起）不把自己
         误判成「他处变更」；自己看得见的条目在他处变更后照常 400 拦截。
 
         注：测试事务里 now() 是事务开始时间，UPDATE 顶不起时间戳——
@@ -2427,72 +2627,81 @@ class TestSopEntrySessionVarietyIsolation:
 
         from app.modules.hr.service.sop_training import sync_sop_entry_sessions
 
-        d, mine_no, _other_no, e_mine, e_other, e_first = await self._setup(db_session)
+        d, mine_no, _other_no, e_mine, e_other, e_first, user_a, _user_b = (
+            await self._setup(db_session)
+        )
         rec_id = e_mine.record_id
         assert rec_id is not None
         assert e_mine.updated_at is not None
         # 弹窗打开时的基线 = 自己可见条目的最新 updated_at（前端就是这么取的）
         baseline = e_mine.updated_at.isoformat()
         future = e_mine.updated_at + timedelta(seconds=1)
-        # 模拟对方品种刚保存过：乙的两条时间戳顶起（对甲不可见）
+        # 模拟乙刚保存过：乙的两条时间戳顶起（对甲不可见）
         e_other.updated_at = future
         e_first.updated_at = future
         await db_session.flush()
 
         # 对方条目 updated_at > 基线，但不可见 → 不拦，保存成功
-        await sync_sop_entry_sessions(db_session, self._ctx(d, frozenset({mine_no})), rec_id, {
-            "department": d,
-            "sessions": [
-                {"entry_id": str(e_mine.id), "session_name": "甲场", "training_date": "2026-12-11",
-                 "classification": None, "manual_employee_numbers": [mine_no]},
-            ],
-            "opened_at": baseline,
-        })
-        # 自己可见的条目在他处变更后（时间戳顶起）→ 400 拦截
-        e_mine.updated_at = future
-        await db_session.flush()
-        with pytest.raises(Exception) as exc_info:
-            await sync_sop_entry_sessions(db_session, self._ctx(d, frozenset({mine_no})), rec_id, {
+        await sync_sop_entry_sessions(
+            db_session, self._ctx(d, frozenset({mine_no}), user_a), rec_id, {
                 "department": d,
                 "sessions": [
-                    {"entry_id": str(e_mine.id), "session_name": "甲场", "training_date": "2026-12-12",
+                    {"entry_id": str(e_mine.id), "session_name": "甲场", "training_date": "2026-12-11",
                      "classification": None, "manual_employee_numbers": [mine_no]},
                 ],
                 "opened_at": baseline,
             })
+        # 自己可见的条目在他处变更后（时间戳顶起）→ 400 拦截
+        e_mine.updated_at = future
+        await db_session.flush()
+        with pytest.raises(Exception) as exc_info:
+            await sync_sop_entry_sessions(
+                db_session, self._ctx(d, frozenset({mine_no}), user_a), rec_id, {
+                    "department": d,
+                    "sessions": [
+                        {"entry_id": str(e_mine.id), "session_name": "甲场", "training_date": "2026-12-12",
+                         "classification": None, "manual_employee_numbers": [mine_no]},
+                    ],
+                    "opened_at": baseline,
+                })
         assert "他处变更" in str(exc_info.value)
 
     async def test_sync_default_name_collision_prompts_rename(
         self, db_session: AsyncSession
     ) -> None:
-        """默认条目名被对方占用：受限账号再存默认名条目给品种语境的明确提示，
+        """默认条目名被对方占用：受限账号再存默认名条目给语境明确的提示，
         引导换名（而不是落进库层同名冲突）。"""
         from app.modules.hr.service.sop_training import sync_sop_entry_sessions
 
-        d, mine_no, _other_no, e_mine, _e_other, _e_first = await self._setup(db_session)
+        d, mine_no, _other_no, e_mine, _e_other, _e_first, user_a, _user_b = (
+            await self._setup(db_session)
+        )
         rec_id = e_mine.record_id
         assert rec_id is not None
 
         with pytest.raises(Exception) as exc_info:
-            await sync_sop_entry_sessions(db_session, self._ctx(d, frozenset({mine_no})), rec_id, {
-                "department": d,
-                "sessions": [
-                    {"session_name": None, "training_date": "2026-12-15",
-                     "classification": None, "manual_employee_numbers": [mine_no]},
-                ],
-            })
+            await sync_sop_entry_sessions(
+                db_session, self._ctx(d, frozenset({mine_no}), user_a), rec_id, {
+                    "department": d,
+                    "sessions": [
+                        {"session_name": None, "training_date": "2026-12-15",
+                         "classification": None, "manual_employee_numbers": [mine_no]},
+                    ],
+                })
         assert "默认条目" in str(exc_info.value)
-        assert "其他品种管理员" in str(exc_info.value)
+        assert "其他培训管理员" in str(exc_info.value)
 
     async def test_sync_auto_names_yield_to_invisible_taken_names(
         self, db_session: AsyncSession
     ) -> None:
-        """自动编号给看不见的占名让位：对方品种占了「第一批」，自己补名的空名条目
-        顺延成「第二批」——两个品种各自补名不会撞名。"""
+        """自动编号给看不见的占名让位：其他管理员占了「第一批」，自己补名的空名条目
+        顺延成「第二批」——两个管理员各自补名不会撞名。"""
         from app.modules.hr.service.sop_training import sync_sop_entry_sessions
 
         d = f"让位部{_rand()}"
         mine_no, other_no = f"YM{uuid4().hex[:6]}", f"YO{uuid4().hex[:6]}"
+        user_a = await self._ensure_user(db_session, "管理员甲")
+        user_b = await self._ensure_user(db_session, "管理员乙")
         db_session.add_all([
             TrainingRosterProfile(
                 employee_number=mine_no, name="甲品种人", department=d,
@@ -2506,6 +2715,8 @@ class TestSopEntrySessionVarietyIsolation:
         rec = SopTrainingRecord(
             year="2026", file_name=f"让位文件{_rand()}", initiator_department=d,
             involved_departments=json.dumps([d], ensure_ascii=False),
+            # 一级培训日期（2026-12-25 二级转训日期下限）：场次日期不能早于它
+            complete_time="2026.01.01(14:00-15:00)",
         )
         db_session.add(rec)
         await db_session.flush()
@@ -2513,28 +2724,31 @@ class TestSopEntrySessionVarietyIsolation:
         db_session.add(default)
         await db_session.flush()
 
-        # 甲先占默认条目（空壳时对所有人可见）
-        await sync_sop_entry_sessions(db_session, self._ctx(d, frozenset({mine_no})), str(rec.id), {
-            "department": d,
-            "sessions": [{"entry_id": str(default.id), "session_name": None,
-                          "classification": None, "manual_employee_numbers": [mine_no]}],
-        })
+        # 甲先占默认条目（空壳时对所有人公共可见，排上人即认领归甲）
+        await sync_sop_entry_sessions(
+            db_session, self._ctx(d, frozenset({mine_no}), user_a), str(rec.id), {
+                "department": d,
+                "sessions": [{"entry_id": str(default.id), "session_name": None,
+                              "classification": None, "manual_employee_numbers": [mine_no]}],
+            })
         # 乙（看不到甲的默认条目）存一场「第一批」
-        await sync_sop_entry_sessions(db_session, self._ctx(d, frozenset({other_no})), str(rec.id), {
-            "department": d,
-            "sessions": [{"session_name": "第一批", "training_date": "2026-12-12",
-                          "classification": None, "manual_employee_numbers": [other_no]}],
-        })
+        await sync_sop_entry_sessions(
+            db_session, self._ctx(d, frozenset({other_no}), user_b), str(rec.id), {
+                "department": d,
+                "sessions": [{"session_name": "第一批", "training_date": "2026-12-12",
+                              "classification": None, "manual_employee_numbers": [other_no]}],
+            })
         # 甲再补一场空名条目：自动编号跳过被乙占住的「第一批」
-        result = await sync_sop_entry_sessions(db_session, self._ctx(d, frozenset({mine_no})), str(rec.id), {
-            "department": d,
-            "sessions": [
-                {"entry_id": str(default.id), "session_name": None,
-                 "classification": None, "manual_employee_numbers": [mine_no]},
-                {"session_name": None, "training_date": "2026-12-16",
-                 "classification": None, "manual_employee_numbers": [mine_no]},
-            ],
-        })
+        result = await sync_sop_entry_sessions(
+            db_session, self._ctx(d, frozenset({mine_no}), user_a), str(rec.id), {
+                "department": d,
+                "sessions": [
+                    {"entry_id": str(default.id), "session_name": None,
+                     "classification": None, "manual_employee_numbers": [mine_no]},
+                    {"session_name": None, "training_date": "2026-12-16",
+                     "classification": None, "manual_employee_numbers": [mine_no]},
+                ],
+            })
         assert {r["session_name"] for r in result["entries"]} == {None, "第二批"}
         stored = (await db_session.execute(
             select(SopTrainingEntry.session_name).where(
@@ -2545,16 +2759,18 @@ class TestSopEntrySessionVarietyIsolation:
         assert set(stored) == {None, "第一批", "第二批"}
 
     async def test_write_record_ledgers_skips_invisible_entries(
-        self, db_session: AsyncSession, test_user: Any
+        self, db_session: AsyncSession
     ) -> None:
-        """一键写台账只写看得见的条目：对方品种的条目整条跳过（不再被它的
-        「屏蔽后名单为空」422 把整次写入炸掉）；全部条目都在对方品种名下才 422。"""
+        """一键写台账只写看得见的条目：其他管理员认领的条目整条跳过（不再被它的
+        「屏蔽后名单为空」422 把整次写入炸掉）；全部条目都被别的管理员认领才 422。"""
         from app.modules.hr.models import TrainingLedger
         from app.modules.hr.service.sop_training import write_record_ledgers
 
-        # 最小场景：一条登记、两个条目（甲的 + 乙的），不带空壳条目（空壳会走部门名单兜底另写）
+        # 最小场景：一条登记、两个条目（甲认领的 + 乙认领的），不带空壳条目（空壳会走部门名单兜底另写）
         d = f"台账隔离部{_rand()}"
         mine_no, other_no = f"LM{uuid4().hex[:6]}", f"LO{uuid4().hex[:6]}"
+        user_a = await self._ensure_user(db_session, "管理员甲")
+        user_b = await self._ensure_user(db_session, "管理员乙")
         db_session.add_all([
             TrainingRosterProfile(
                 employee_number=mine_no, name="甲品种人", department=d,
@@ -2574,6 +2790,7 @@ class TestSopEntrySessionVarietyIsolation:
         e_mine = SopTrainingEntry(
             record_id=str(rec.id), department=d, session_name="甲场",
             training_date=date(2026, 12, 10),
+            created_by=user_a.id,
             personnel=json.dumps(
                 [{"employee_number": mine_no, "name": "甲品种人"}], ensure_ascii=False
             ),
@@ -2581,6 +2798,7 @@ class TestSopEntrySessionVarietyIsolation:
         e_other = SopTrainingEntry(
             record_id=str(rec.id), department=d, session_name="乙场",
             training_date=date(2026, 12, 12),
+            created_by=user_b.id,
             personnel=json.dumps(
                 [{"employee_number": other_no, "name": "乙品种人"}], ensure_ascii=False
             ),
@@ -2589,7 +2807,7 @@ class TestSopEntrySessionVarietyIsolation:
         await db_session.flush()
 
         result = await write_record_ledgers(
-            db_session, self._ctx_with_user(d, frozenset({mine_no}), test_user),
+            db_session, self._ctx(d, frozenset({mine_no}), user_a),
             rec.id, date(2026, 12, 22),
         )
         assert result["entries"] == 1
@@ -2604,7 +2822,7 @@ class TestSopEntrySessionVarietyIsolation:
 
         # 乙的视角重写：只写乙场，甲场被跳过
         result_b = await write_record_ledgers(
-            db_session, self._ctx_with_user(d, frozenset({other_no}), test_user),
+            db_session, self._ctx(d, frozenset({other_no}), user_b),
             rec.id, date(2026, 12, 22),
         )
         assert result_b["entries"] == 1 and result_b["written"] == 1
@@ -2612,24 +2830,141 @@ class TestSopEntrySessionVarietyIsolation:
             select(TrainingLedger).where(TrainingLedger.source_type == "sop_training")
         )).scalars().all()
         assert [r.employee_number for r in rows_b if r.source_id == str(e_other.id)] == [other_no]
-        # 全部条目都不在授权品种范围 → 明确 422（而不是把整次写入炸掉）
+        # 全部条目都被别的管理员认领 → 明确 422（而不是把整次写入炸掉）
+        user_c = await self._ensure_user(db_session, "管理员丙")
         with pytest.raises(Exception) as exc_info:
             await write_record_ledgers(
-                db_session, self._ctx_with_user(d, frozenset({f"谁都不是{uuid4().hex[:6]}"}), test_user),
+                db_session, self._ctx(d, frozenset({mine_no, other_no}), user_c),
                 rec.id, date(2026, 12, 22),
             )
-        assert "授权品种范围" in str(exc_info.value)
+        assert "其他培训管理员" in str(exc_info.value)
 
     async def test_update_entry_rejects_invisible(
         self, db_session: AsyncSession
     ) -> None:
-        """直达条目编辑接口的可见性守卫：受限账号对排在对方品种名下的默认条目
-        改培训师 → 403（部门过了但条目不在授权品种范围内——看不见碰不得）。"""
+        """直达条目编辑接口的可见性守卫：受限账号对其他管理员认领的默认条目
+        改培训师 → 403（部门过了但条目是别人登记的——看不见碰不得）。"""
         from app.modules.hr.service.sop_training import update_sop_entry
 
-        d, mine_no, _other_no, _e_mine, e_other, _e_first = await self._setup(db_session)
+        d, mine_no, _other_no, _e_mine, e_other, _e_first, user_a, _user_b = (
+            await self._setup(db_session)
+        )
         with pytest.raises(Exception) as exc_info:
             await update_sop_entry(
-                db_session, self._ctx(d, frozenset({mine_no})), e_other.id, {"trainer": "甲训师"},
+                db_session, self._ctx(d, frozenset({mine_no}), user_a),
+                e_other.id, {"trainer": "甲训师"},
             )
-        assert "授权品种" in str(exc_info.value)
+        assert "其他培训管理员" in str(exc_info.value)
+
+    async def test_placeholder_claimed_on_first_save(
+        self, db_session: AsyncSession
+    ) -> None:
+        """空壳→有内容的首次保存认领：公共默认条目被受限管理员排上人（分场次保存）
+        或单条编辑填上培训师后归他名下（created_by 落账号 ID），其他管理员从此看不见。"""
+        from app.modules.hr.service.sop_training import (
+            list_sop_entries,
+            sync_sop_entry_sessions,
+            update_sop_entry,
+        )
+
+        d = f"认领部{_rand()}"
+        mine_no, other_no = f"CM{uuid4().hex[:6]}", f"CO{uuid4().hex[:6]}"
+        user_a = await self._ensure_user(db_session, "管理员甲")
+        user_b = await self._ensure_user(db_session, "管理员乙")
+        db_session.add_all([
+            TrainingRosterProfile(
+                employee_number=mine_no, name="甲品种人", department=d,
+                position="操作工", status="在职", work_status="在岗",
+            ),
+        ])
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"认领文件{_rand()}", initiator_department=d,
+            involved_departments=json.dumps([d], ensure_ascii=False),
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        default = SopTrainingEntry(record_id=str(rec.id), department=d)
+        db_session.add(default)
+        await db_session.flush()
+
+        # 分场次保存排上人 → 认领归甲
+        await sync_sop_entry_sessions(
+            db_session, self._ctx(d, frozenset({mine_no}), user_a), str(rec.id), {
+                "department": d,
+                "sessions": [{"entry_id": str(default.id), "session_name": None,
+                              "classification": None, "manual_employee_numbers": [mine_no]}],
+            })
+        await db_session.refresh(default)
+        assert default.created_by == user_a.id
+        # 乙（另一个受限管理员）列表里看不见它了
+        rows_b = await list_sop_entries(
+            db_session, self._ctx(d, frozenset({other_no}), user_b), None, d, None,
+        )
+        assert str(default.id) not in {r["id"] for r in rows_b}
+
+        # 乙再建自己的默认条目、单条编辑填培训师 → 认领归乙
+        own = SopTrainingEntry(record_id=str(rec.id), department=d)
+        db_session.add(own)
+        await db_session.flush()
+        await update_sop_entry(
+            db_session, self._ctx(d, frozenset({other_no}), user_b), own.id,
+            {"trainer": "乙训师"},
+        )
+        await db_session.refresh(own)
+        assert own.created_by == user_b.id
+
+    async def test_unrestricted_register_keeps_entry_public(
+        self, db_session: AsyncSession
+    ) -> None:
+        """全量账号登记不认领：条目恒公共，每个受限管理员都看得到——人员名单仍按
+        各自可见工号集屏蔽（品种只收窄人，2026-12-24 口径）。"""
+        from app.modules.hr.service.sop_training import (
+            list_sop_entries,
+            sync_sop_entry_sessions,
+        )
+
+        d = f"公共部{_rand()}"
+        mine_no, other_no = f"PM{uuid4().hex[:6]}", f"PO{uuid4().hex[:6]}"
+        user_a = await self._ensure_user(db_session, "管理员甲")
+        user_b = await self._ensure_user(db_session, "管理员乙")
+        db_session.add_all([
+            TrainingRosterProfile(
+                employee_number=mine_no, name="甲品种人", department=d,
+                position="操作工", status="在职", work_status="在岗",
+            ),
+            TrainingRosterProfile(
+                employee_number=other_no, name="乙品种人", department=d,
+                position="操作工", status="在职", work_status="在岗",
+            ),
+        ])
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"公共文件{_rand()}", initiator_department=d,
+            involved_departments=json.dumps([d], ensure_ascii=False),
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        default = SopTrainingEntry(record_id=str(rec.id), department=d)
+        db_session.add(default)
+        await db_session.flush()
+
+        # 全量账号给默认条目排上人（甲可见的人 + 乙可见的人）
+        await sync_sop_entry_sessions(db_session, self._full_ctx(), str(rec.id), {
+            "department": d,
+            "sessions": [{"entry_id": str(default.id), "session_name": None,
+                          "classification": None,
+                          "manual_employee_numbers": [mine_no, other_no]}],
+        })
+        await db_session.refresh(default)
+        # 全量登记不认领：created_by 仍为空
+        assert default.created_by is None
+        # 两个受限管理员都看得见这条公共条目，人员各按自己的可见集屏蔽
+        rows_a = await list_sop_entries(
+            db_session, self._ctx(d, frozenset({mine_no}), user_a), None, d, None,
+        )
+        assert [r["id"] for r in rows_a] == [str(default.id)]
+        assert [p["employee_number"] for p in rows_a[0]["personnel"]] == [mine_no]
+        rows_b = await list_sop_entries(
+            db_session, self._ctx(d, frozenset({other_no}), user_b), None, d, None,
+        )
+        assert [r["id"] for r in rows_b] == [str(default.id)]
+        assert [p["employee_number"] for p in rows_b[0]["personnel"]] == [other_no]

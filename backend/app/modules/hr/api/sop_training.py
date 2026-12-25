@@ -248,7 +248,8 @@ async def sync_sop_entry_sessions(
 ) -> JSONResponse:
     """分场次安排弹窗一次保存：每行一个场次（日期 + 分类标签/单独点选人员，可混合取并集，
     都空 = 该部门全量人员）→ 保存时按标签/点选快照该场人员。带 entry_id=改已有条目、
-    不带=新建；列表里没有的已有条目仅「待生成」可删，已生成的 400 报出条目名。
+    不带=新建；列表里没有的已有条目删除（2026-12-25「做错可纠」：已生成/已写台账的也能删，
+    该场次写的台账行连带软删）。
     返回该部门刷新后的条目列表 + trainees_dropped + trainees_missing。"""
     data = await svc.sync_sop_entry_sessions(session, hr_scope, str(record_id), payload)
     return success_response(data=data, message="分场次安排已保存")
@@ -270,13 +271,14 @@ async def set_sop_entry_questions(
     return success_response(data=data, message="考核题目已保存")
 
 
-@router.delete("/sop-training-entries/{entry_id}", summary="删除场次（仅待生成且未写台账）")
+@router.delete("/sop-training-entries/{entry_id}", summary="删除场次（连带清掉它写的台账行）")
 async def delete_sop_entry(
     entry_id: UUID,
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """删掉手工加的场次条目（软删）：只有「待生成且没写台账」的能删，删了会让已完成培训/台账记录失据。"""
+    """删掉场次条目（软删）。已生成/已写台账的也能删（2026-12-25「做错可纠」）——
+    该场次写进台账的行连带软删，不留对不上场次的旧记录。"""
     await svc.delete_sop_entry(session, hr_scope, entry_id)
     return success_response(message="已删除")
 
