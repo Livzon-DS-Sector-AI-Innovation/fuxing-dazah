@@ -1,9 +1,12 @@
 'use client'
 
-import { apiFetchPaginated, apiGet } from '@/lib/http-client'
+import { apiFetchPaginated, apiGet, apiPut, formatApiErrorMessage } from '@/lib/http-client'
 import type {
   QaOperationLog,
   QaAiAnalysisRun,
+  QaAiImportConfirm,
+  QaAiImportPreview,
+  QaAiImportType,
   QaDepartmentReference,
   QaDocument,
   QaDocumentArtifactsResult,
@@ -18,6 +21,8 @@ import type {
   QaSearchResult,
   QaMasterObjectProposal,
   QaSourceReference,
+  QaSpecificationStructure,
+  QaStructuredData,
 } from '@/types/qa'
 
 // 浏览器优先走 Next rewrite，避免跨端口时 httpOnly auth cookie 丢失；
@@ -272,6 +277,71 @@ export async function fetchQaOperationLogs(params: {
 
 export function qaFileContentUrl(fileId: string, download = false): string {
   return `${QA_BASE}/document-files/${fileId}/content${download ? '?download=true' : ''}`
+}
+
+// ─────────────────────── AI 导入与结构化数据 ───────────────────────
+
+/** AI 导入预览要调模型：实测 12～80 秒一份，串列重试时更久，超时放宽到 5 分钟。 */
+const AI_IMPORT_TIMEOUT_MS = 300_000
+
+/** 文件类请求（FormData）不走 http-client：取后端 {message, detail}。 */
+async function uploadErrorMessage(res: Response, fallback: string): Promise<string> {
+  const body = await res.json().catch(() => null)
+  return formatApiErrorMessage(body, res.status) || `${fallback}: ${res.status}`
+}
+
+/** 支持 AI 导入的文件类型（目前只有质量标准）。 */
+export async function fetchQaAiImportTypes(): Promise<QaAiImportType[]> {
+  const result = await apiGet<unknown>(`${QA_BASE}/documents/ai-import/types`)
+  return asArray<QaAiImportType>(result)
+}
+
+/** AI 导入预览：直读 docx 提取草稿，不落库。客户端直传 FormData。 */
+export async function previewQaAiImport(
+  file: File,
+  documentTypeId: string,
+  signal?: AbortSignal,
+): Promise<QaAiImportPreview> {
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('document_type_id', documentTypeId)
+  const deadline = AbortSignal.timeout(AI_IMPORT_TIMEOUT_MS)
+  const res = await fetch(`${QA_BASE}/documents/ai-import/preview`, {
+    method: 'POST',
+    body: formData,
+    credentials: 'include',
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  })
+  if (!res.ok) throw new Error(await uploadErrorMessage(res, '提取失败'))
+  const json = (await res.json()) as { data?: QaAiImportPreview }
+  return json.data as QaAiImportPreview
+}
+
+/** AI 导入确认：人工核对后一步完成建台账、登记版本、存文件、写结构化数据。 */
+export async function confirmQaAiImport(input: QaAiImportConfirm, file: File): Promise<QaDocument> {
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('payload', JSON.stringify(input))
+  const res = await fetch(`${QA_BASE}/documents/ai-import/confirm`, {
+    method: 'POST',
+    body: formData,
+    credentials: 'include',
+  })
+  if (!res.ok) throw new Error(await uploadErrorMessage(res, '保存失败'))
+  const json = (await res.json()) as { data: QaDocument }
+  return json.data
+}
+
+export async function fetchQaVersionStructured(versionId: string): Promise<QaStructuredData> {
+  return apiGet<QaStructuredData>(`${QA_BASE}/document-versions/${versionId}/structured`)
+}
+
+/** 整份替换某版本的结构化数据（登记版本、现行版本可改）。 */
+export async function updateQaVersionStructured(
+  versionId: string,
+  structure: QaSpecificationStructure,
+): Promise<QaStructuredData> {
+  return apiPut<QaStructuredData>(`${QA_BASE}/document-versions/${versionId}/structured`, { structure })
 }
 
 export function qaMasterKindLabel(kind: string | null | undefined): string {

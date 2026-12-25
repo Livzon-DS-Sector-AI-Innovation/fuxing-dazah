@@ -19,6 +19,18 @@ from app.modules.qa.service._shared import (
     normalize_code,
     normalize_text,
 )
+from app.modules.qa.service.ai_import import (
+    EDITABLE_VERSION_STATES,
+    STRUCTURED_EXTRACTORS,
+    StructuredExtraction,
+    StructuredExtractor,
+    confirm_import,
+    extract_structured,
+    get_structured,
+    list_import_types,
+    preview_import,
+    update_structured,
+)
 from app.modules.qa.service.audit import (
     OPERATION_LOG_SOURCES,
     list_operation_logs,
@@ -62,6 +74,11 @@ from app.modules.qa.service.document import (
     update_document,
     update_document_type,
 )
+from app.modules.qa.service.docx_text import (
+    ROW_LINE_RE,
+    iter_table_rows,
+    render_docx_text,
+)
 from app.modules.qa.service.extraction import (
     EXTRACTION_LEASE_MINUTES,
     document_processing_results,
@@ -82,6 +99,18 @@ from app.modules.qa.service.master import (
 )
 from app.modules.qa.service.retrieval import (
     search,
+)
+from app.modules.qa.service.specification_extract import (
+    SPECIFICATION_KIND,
+    SPECIFICATION_PROMPT,
+    SPECIFICATION_PROMPT_VERSION,
+    SPECIFICATION_RETRY_HINT,
+    SPECIFICATION_SCHEMA_VERSION,
+    SPECIFICATION_TYPE_CODE,
+    SpecificationBuildResult,
+    build_specification,
+    draft_reason,
+    normalize_specification_structure,
 )
 from app.modules.qa.service.version import (
     _get_version_with_document_lock,
@@ -170,4 +199,28 @@ __all__ = [
     "apr",
     "coa",
     "file_service",
+    # 标准文件 AI 导入与结构化提取
+    "EDITABLE_VERSION_STATES",
+    "STRUCTURED_EXTRACTORS",
+    "StructuredExtraction",
+    "StructuredExtractor",
+    "ROW_LINE_RE",
+    "SPECIFICATION_KIND",
+    "SPECIFICATION_PROMPT",
+    "SPECIFICATION_PROMPT_VERSION",
+    "SPECIFICATION_RETRY_HINT",
+    "SPECIFICATION_SCHEMA_VERSION",
+    "SPECIFICATION_TYPE_CODE",
+    "SpecificationBuildResult",
+    "iter_table_rows",
+    "render_docx_text",
+    "build_specification",
+    "draft_reason",
+    "normalize_specification_structure",
+    "list_import_types",
+    "preview_import",
+    "confirm_import",
+    "get_structured",
+    "update_structured",
+    "extract_structured",
 ]

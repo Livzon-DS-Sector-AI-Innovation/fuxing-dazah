@@ -1,8 +1,7 @@
-/* COA 客户标准工作台：产品/标准是一条导航行，标准单页占满整行。
-   全宽是必要的——检测项目表要放「标准原文」，分栏会把长句挤成一个词。 */
+/* COA 客户标准工作台：目录 + 标准档案。
+   目录解决「在一堆很长的标准名里找对那套」；右边是一份可读的标准文档，
+   页头讲清「这是哪套标准、现在能不能出 COA」，下面再用两道分节维护字段与检测项目。 */
 
-/* 本页排版基线：正文 13px（12px 中文偏小），数字统一等宽，焦点环用品牌色。
-   控件尺寸/边框收在 CoaDataTable.module.css（表格内），这里只管页面级文本。 */
 .page {
   color: var(--color-ink);
   font-size: 13px;
@@ -14,6 +13,15 @@
 .page :global(.ant-dropdown-trigger:focus-visible) {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
+}
+
+/* PageHeading 的行放不下时允许动作换到标题下方，不让两侧互相挤压。 */
+.pageHeading > div:last-child {
+  flex-wrap: wrap;
+}
+
+.pageHeading > div:last-child > div + div {
+  margin-inline-start: auto;
 }
 
 /* 打印/截图给客户看时：操作与工具条不该出现在纸上 */
@@ -29,90 +37,113 @@
 }
 
 .workspace {
+  container: coa-standards / inline-size;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.indexSlot {
+  min-inline-size: 0;
+}
+
+/* 项目编辑态要同时看到「标准要求・检验方法・默认值・操作」几列：
+   以目录让出宽度，表格不再横向滚动；退出编辑即回到目录。 */
+.workspace:has([data-coa-items-editing]) .layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace:has([data-coa-items-editing]) .indexSlot {
+  display: none;
+}
+
+.detail {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-inline-size: 0;
 }
 
-/* 导航行只负责切换：标准身份（客户/药典/版本/出具数）交给下方单页头，避免重复占高。
-   选择器限宽，剩余空间留给右侧统计，而不是把输入框拉成整行。 */
-.scopeBar {
+/* ===== 标准档案 ===== */
+
+.sheet {
+  min-inline-size: 0;
+  overflow: clip;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-hairline);
+  border-radius: 16px;
+  box-shadow: 0 24px 50px -42px rgba(58, 42, 153, .5);
+}
+
+.sheetHead {
+  padding: 16px 24px 14px;
+  border-block-end: 1px solid var(--color-hairline-soft);
+  background:
+    linear-gradient(120deg, rgba(86, 69, 212, .055), transparent 38%),
+    var(--color-canvas);
+}
+
+.sheetTop {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 8px 10px;
-  background: var(--color-surface);
-  border: 1px solid transparent;
-  border-radius: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
 }
 
-.scopeFieldProduct,
-.scopeFieldStandard {
+.identityLine {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-inline-size: 0;
 }
 
-.scopeFieldProduct {
-  flex: 0 1 230px;
-  min-inline-size: 140px;
-}
-
-.scopeFieldStandard {
-  flex: 1 1 280px;
-  max-inline-size: 420px;
-  min-inline-size: 190px;
-  /* 与产品组拉开一档，避免「产品管理」和「标准」两个词连读 */
-  margin-inline-start: 10px;
-}
-
-.scopeLabel {
-  flex: none;
-  color: var(--color-steel);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.scopeSelect {
-  flex: 1 1 auto;
+.sheetCode {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
   min-inline-size: 0;
 }
 
-.scopeCount {
+.sheetCodePrefix {
   flex: none;
-  color: var(--color-stone);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  color: var(--color-steel);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: .02em;
 }
 
-/* 操作按钮整组贴右 */
-.scopeActions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: auto;
-}
-
-.muted {
-  color: var(--color-stone);
+.sheetCodeValue {
+  color: var(--color-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+  letter-spacing: -.01em;
+  overflow-wrap: anywhere;
 }
 
 .source {
   flex: none;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 17px;
+  white-space: nowrap;
 }
 
 .sourceImport {
   background: var(--color-tint-sky);
-  color: var(--color-link-blue);
+  color: var(--color-link-blue-pressed, #005bab);
 }
 
 .sourceManual {
@@ -120,73 +151,73 @@
   color: var(--color-slate);
 }
 
-/* 标准单页 */
-.sheet {
-  min-inline-size: 0;
-  overflow: clip;
-  background: var(--color-canvas);
-  border: 1px solid var(--color-hairline);
-  border-radius: 12px;
-}
-
-.sheetHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px 16px;
-  padding: 14px 20px 12px;
-  border-block-end: 1px solid var(--color-hairline-soft);
-}
-
-.sheetIdentity {
-  /* 基准设为 0，长标题只在自身换行，不会把右侧按钮挤到下一行 */
-  flex: 1 1 0;
-  min-inline-size: 0;
-}
-
-.sheetTopline {
-  display: flex;
+.statusPill {
+  display: inline-flex;
   align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.statusDot {
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.statusReady {
+  background: #e8f5ec;
+  color: #0f6b24;
+}
+
+.statusAttention {
+  background: #fff2df;
+  color: #8f4300;
+}
+
+.statusIdle {
+  background: var(--color-tint-gray);
+  color: var(--color-slate);
+}
+
+.sheetActions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
-.sheetCode {
-  flex: none;
-  padding: 1px 8px;
-  border-radius: 4px;
-  background: var(--color-primary-bg);
-  color: var(--color-primary-deep);
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 .sheetTitle {
-  margin: 4px 0 0;
-  color: var(--color-ink);
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -.005em;
-  line-height: 24px;
-  white-space: nowrap;
+  display: -webkit-box;
+  max-inline-size: 68ch;
+  margin: 10px 0 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--color-ink);
+  font-family: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", SimSun, serif;
+  font-size: clamp(20px, 2.4cqi, 27px);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -.01em;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
 .sheetMeta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 16px;
-  margin: 6px 0 0;
-}
-
-.metaEmpty {
-  color: var(--color-stone);
-  font-size: 12px;
-  line-height: 18px;
+  gap: 4px 20px;
+  margin: 8px 0 0;
 }
 
 .metaItem {
@@ -197,46 +228,51 @@
 }
 
 .metaItem dt {
-  color: var(--color-stone);
+  color: var(--color-steel);
   font-size: 12px;
+  line-height: 18px;
 }
 
 .metaItem dd {
   margin: 0;
   color: var(--color-charcoal);
   font-size: 13px;
+  line-height: 20px;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
-.sheetActions {
-  display: flex;
-  flex: none;
-  gap: 4px;
+.metaEmpty {
+  color: var(--color-steel);
+  font-size: 12px;
+  line-height: 18px;
 }
+
+/* ===== 两个分节 ===== */
 
 .itemsSection {
-  padding: 14px 20px 18px;
+  padding: 18px 24px 20px;
 }
 
-/* 两个区块相接时只留一道 10px 的缝，首屏才有第 8 行检测项目 */
 .itemsSection + .itemsSection {
-  padding-block-start: 10px;
+  border-block-start: 1px solid var(--color-hairline-soft);
 }
 
 .sectionHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-block-end: 4px;
+  margin-block-end: 10px;
 }
 
 .sectionTitle {
   margin: 0;
   color: var(--color-ink);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 20px;
+  line-height: 22px;
+  letter-spacing: .005em;
 }
 
 .sheetLoading,
@@ -252,21 +288,24 @@
   padding: 24px;
   background: var(--color-canvas);
   border: 1px solid var(--color-hairline);
-  border-radius: 12px;
+  border-radius: 16px;
 }
 
-@media (max-width: 720px) {
-  .scopeFieldProduct,
-  .scopeFieldStandard {
-    flex: 1 1 100%;
-    max-inline-size: none;
+@container coa-standards (max-width: 1000px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 }
 
-@media (max-width: 560px) {
+@container coa-standards (max-width: 720px) {
   .sheetHead,
   .itemsSection {
     padding-inline: 16px;
+  }
+
+  .sheetTitle {
+    font-size: 20px;
   }
 }
 

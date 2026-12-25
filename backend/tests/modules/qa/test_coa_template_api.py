@@ -287,6 +287,12 @@ def _check(response: Response) -> dict[str, Any]:
     return data
 
 
+async def _serial_base(ac: AsyncClient) -> int:
+    """今天全产品已用到的最大序号；共享开发库可能已有占号，写死 01 的断言会挂。"""
+    current = _check(await ac.get("/api/v1/qa/coa/serial/current"))["current"]
+    return int(current[6:]) if current else 0
+
+
 # 「模型标对了」的绑定：每个字段落在它该在的位置
 _STUB_BINDINGS: list[dict[str, Any]] = [
     {"field": "batch:serial_no", "slots": [{"id": "P1", "sample": "26081215"}]},
@@ -573,7 +579,8 @@ class TestRender:
             standard = await _bound_standard(ac)
             report = await _report(ac, standard, serial_no=None)
             base = f"/api/v1/qa/coa/reports/{report['id']}"
-            expected = f"{app_time.today():%y%m%d}01"  # 这个品种今天还没用过号
+            serial_base = await _serial_base(ac)
+            expected = f"{app_time.today():%y%m%d}{serial_base + 1:02d}"
 
             check = _check(await ac.post(f"{base}/render", params={"dry_run": "true"}))
             assert check["ok"] is False

@@ -211,6 +211,12 @@
   white-space: nowrap;
 }
 
+/* 卡片头右端的「录入检验结果」：与模板计数并排。卡片头按基线对齐，按钮自己居中 */
+.entryBtnWrap {
+  margin-left: 10px;
+  align-self: center;
+}
+
 /* ===== 模板条：一个模板一颗，点进台账 ===== */
 
 .templates {

@@ -134,6 +134,42 @@ class TestListRows:
             "G35260000000002",
         ]
 
+    def test_outbound_rows_put_the_same_department_together(self) -> None:
+        """出库表同一物品内相同领料部门排在一起（部门按固定顺序），部门内才按日期排：提炼工程五部
+        11-03 的出库排在提炼工程二部 11-28 的后面，而不是按日期插到二部中间。"""
+        report = _november(
+            [],
+            [
+                _out("G35260000000001", "B1", "盐酸", 30, date(2026, 11, 6), "提炼工程二部"),
+                _out("G35260000000001", "B1", "盐酸", 6.835, date(2026, 11, 3), "提炼工程五部"),
+                _out("G35260000000001", "B1", "盐酸", 22.115, date(2026, 11, 28), "提炼工程二部"),
+                _out("G35260000000001", "B1", "盐酸", 8.385, date(2026, 11, 26), "提炼工程五部"),
+                _out("G35260000000002", "B2", "丙酮", 1.28, date(2026, 11, 14), "提炼工程六部", grade="CP级"),
+            ],
+        )
+        assert [(row.name, row.dept, row.date) for row in report.outbound_rows] == [
+            ("丙酮", "提炼工程六部", "2026-11-14"),
+            ("盐酸", "提炼工程二部", "2026-11-06"),
+            ("盐酸", "提炼工程二部", "2026-11-28"),
+            ("盐酸", "提炼工程五部", "2026-11-03"),
+            ("盐酸", "提炼工程五部", "2026-11-26"),
+        ]
+
+    def test_outbound_department_grouping_stays_inside_its_item_block(self) -> None:
+        """出库表先按物品分段，段内才按领料部门归拢：吨的工业级盐酸和 L 的试剂盐酸是前后两段，
+        同一个部门（提炼工程五部）在两段里各有一行，不因为部门相同而并到一起。"""
+        report = _november(
+            [],
+            [
+                _out("G35260000000005", "B5", "盐酸", 30, date(2026, 11, 1), "提炼工程五部", grade="AR级", unit="L"),
+                _out("G35260000000001", "B1", "盐酸", 6.835, date(2026, 11, 6), "提炼工程五部"),
+            ],
+        )
+        assert [(row.dept, row.unit) for row in report.outbound_rows] == [
+            ("提炼工程五部", "吨"),
+            ("提炼工程五部", "L"),
+        ]
+
     def test_period_label(self) -> None:
         """整月显示为 YYYY-MM，非整月显示起止日期。"""
         assert _november([], []).period_label == "2026-11"

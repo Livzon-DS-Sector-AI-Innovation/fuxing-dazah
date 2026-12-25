@@ -99,8 +99,13 @@ async def create_document(
     db: AsyncSession, payload: Any, user: User | None = None
 ) -> Document:
     document_no = normalize_code(_require_text(payload.document_no, "文件编号"))
+    # 与唯一索引 uq_qa_documents_document_no（WHERE is_deleted = false）同口径：
+    # 软删的编号不再占用，可以重新登记
     duplicate = await db.execute(
-        select(Document).where(func.upper(Document.document_no) == document_no)
+        select(Document).where(
+            func.upper(Document.document_no) == document_no,
+            Document.is_deleted.is_(False),
+        )
     )
     if duplicate.scalar_one_or_none() is not None:
         raise DuplicateException("文件编号", document_no)

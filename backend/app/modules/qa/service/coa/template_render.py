@@ -73,6 +73,7 @@ from app.modules.qa.service.coa.template_bind import (
     load_template_data,
     parse_template,
 )
+from app.platform.audit.service import record_audit_log
 from app.platform.identity.models import User
 
 COA_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -186,28 +187,92 @@ def format_value(
 
 # ─────────────────────── 流水号 ───────────────────────
 
+# 人工设置流水号的审计日志：resource_type 与动作词（不进 QA 操作日志页，在平台审计日志里查）
+SERIAL_SETTINGS_RESOURCE = "qa.coa_serial"
+SERIAL_SET_ACTION = "serial_set"
+# 序号段：至少两位，超 99 自然进位（整号长度上限仍由 schema 的 32 位兜底）
+_SERIAL_SEQ_RE = re.compile(r"[0-9]{2,}")
 
-async def _next_serial(db: AsyncSession, product_id: uuid.UUID) -> str:
-    """系统流水号：北京时间当天 yymmdd + 两位序号（如 26122101），超 99 自然进三位。
 
-    序号 = 当天该品种已用到的最大序号 + 1。「已用到」包括今天出具过的（留档快照里的号，
-    重开后旧号只留在这里）和记录上现存的今天开的号（已生成还没出具的、人工填的）。
+async def _current_seq(db: AsyncSession) -> tuple[str, int]:
+    """北京时间今天（yymmdd）与全产品已用到的最大流水号序号。
+
+    流水号全产品共用、按天重计，没有计数表。「已用到」包括今天出具过的（留档快照里的号，
+    重开后旧号只留在这里）、记录上现存的今天开的号（已生成还没出具的、人工填的），
+    以及出具页人工设置的当前流水号（只对设置的那天生效）。
     生成流水号和出具是两步：只数出具记录的话，还没出具的几份会拿到同一个号。
     """
     day = app_time.today()
     prefix = f"{day:%y%m%d}"
     since = datetime.combine(day, time.min, tzinfo=app_time.APP_TZ)
-    renders, _total = await repo.list_render_records(db, product_id=product_id, since=since)
-    reports = await repo.list_reports(db, product_id)
-    used = {_serial_no(record) for record in renders} | {
-        report.serial_no for report in reports
-    }
+    renders, _total = await repo.list_render_records(db, since=since)
+    settings = await repo.get_serial_settings(db)
+    used = {_serial_no(record) for record in renders} | await repo.report_serials_with_prefix(
+        db, prefix
+    )
+    if settings is not None and settings.base_day == prefix:
+        used.add(settings.base_serial)
     sequences = [
         int(serial[len(prefix) :])
         for serial in used
         if serial and serial.startswith(prefix) and serial[len(prefix) :].isdigit()
     ]
-    return f"{prefix}{max(sequences, default=0) + 1:02d}"
+    return prefix, max(sequences, default=0)
+
+
+def _serial_status(prefix: str, seq: int) -> dict[str, str | None]:
+    """出具页「当前流水号」的读模型：今天还没发过时 current 为 None。"""
+    return {
+        "day": prefix,
+        "current": f"{prefix}{seq:02d}" if seq else None,
+        "next": f"{prefix}{seq + 1:02d}",
+    }
+
+
+async def current_serial_status(db: AsyncSession) -> dict[str, str | None]:
+    """当前流水号（全产品共用）：今天已用到的号，和下一份出具将拿到的号。"""
+    prefix, seq = await _current_seq(db)
+    return _serial_status(prefix, seq)
+
+
+async def set_current_serial(
+    db: AsyncSession, serial_no: str, user: User | None = None
+) -> dict[str, str | None]:
+    """人工设置今天的「当前流水号」：之后下一份出具拿它的下一个号。
+
+    只能设今天的号，且不能低于今天已用到的号——往回调会让后面的出具与已发出的号重号。
+    """
+    await repo.lock_serial(db)
+    prefix, seq = await _current_seq(db)
+    body = serial_no[len(prefix) :]
+    if not serial_no.startswith(prefix) or not _SERIAL_SEQ_RE.fullmatch(body):
+        raise AppException(
+            status_code=400,
+            message=f"流水号要以今天的日期 {prefix} 开头，后接两位以上序号，如 {prefix}01",
+        )
+    if int(body) < 1:
+        raise AppException(status_code=400, message="流水号的序号至少从 01 开始")
+    if int(body) < seq:
+        raise AppException(
+            status_code=409, message=f"不能低于今天已用到的流水号 {prefix}{seq:02d}"
+        )
+    await repo.save_serial_settings(db, day=prefix, serial=serial_no, actor_id=_actor_id(user))
+    await record_audit_log(
+        db,
+        action=SERIAL_SET_ACTION,
+        user=user,
+        resource_type=SERIAL_SETTINGS_RESOURCE,
+        old_value={"serial_no": f"{prefix}{seq:02d}"} if seq else None,
+        new_value={"serial_no": serial_no},
+        extra={"day": prefix},
+    )
+    return _serial_status(prefix, int(body))
+
+
+async def _next_serial(db: AsyncSession) -> str:
+    """下一个系统流水号：今天已用到的最大序号 + 1（如 26122101）。调用方须已持 repo.lock_serial。"""
+    prefix, seq = await _current_seq(db)
+    return f"{prefix}{seq + 1:02d}"
 
 
 async def generate_report_serial(
@@ -216,15 +281,15 @@ async def generate_report_serial(
     """给一份登记生成系统流水号并写回报告——出具前独立的一步，出具本身不发号。
 
     reissue=False：已经有号就原样返回（不动人工填的号）；reissue=True（重开）恒换新号。
-    先锁品种行再定号：同品种的生成串行化；等锁期间这份报告可能已被生成过，锁内重读。
+    先取流水号锁再定号：全产品的生成串行化；等锁期间这份报告可能已被生成过，锁内重读。
     """
     report = await get_report_or_404(db, report_id)
-    await repo.lock_product(db, report.product_id)
+    await repo.lock_serial(db)
     report = await get_report_or_404(db, report_id)
     if report.serial_no and not reissue:
         return report.serial_no
     previous = report.serial_no
-    report.serial_no = await _next_serial(db, report.product_id)
+    report.serial_no = await _next_serial(db)
     report.updated_by = _actor_id(user)
     await db.flush()
     # 换号留痕：记录「历史」里看得到谁在什么时候生成了 / 换掉了流水号

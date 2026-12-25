@@ -28,6 +28,7 @@ from app.modules.warehouse.precursor.balance import (
     Signoff,
     StockItem,
     build_report,
+    sort_outbound_rows,
 )
 from app.modules.warehouse.precursor.balance_records import read_balance
 from app.modules.warehouse.precursor.excel_export import (
@@ -130,7 +131,8 @@ def report_from_payload(payload: PrecursorReportResponse) -> PrecursorReport:
 
     字段同名直取；数量/日期是文本承载的，这里校验合法性，坏数据抛
     :class:`PrecursorPayloadError`（API 回 422）。签名（签的人）只在页面展示、不进导出件，
-    原样带回。
+    原样带回。出库行再按现行行序排一次（同物品内相同领料部门排在一起）：数据是早先按旧行序
+    保存的，导出件也是新行序。
     """
     return PrecursorReport(
         start_date=payload.start_date,
@@ -150,7 +152,7 @@ def report_from_payload(payload: PrecursorReportResponse) -> PrecursorReport:
             )
             for row in payload.inbound_rows
         ),
-        outbound_rows=tuple(
+        outbound_rows=sort_outbound_rows(
             OutboundRow(
                 cert=row.cert,
                 cert_display=row.cert_display,

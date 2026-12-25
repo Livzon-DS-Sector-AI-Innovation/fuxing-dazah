@@ -55,8 +55,10 @@ async def get_item_or_404(
     return row
 
 
-async def get_report_or_404(db: AsyncSession, report_id: uuid.UUID) -> CoaReport:
-    row = await repo.get_report(db, report_id)
+async def get_report_or_404(
+    db: AsyncSession, report_id: uuid.UUID, *, for_update: bool = False
+) -> CoaReport:
+    row = await repo.get_report(db, report_id, for_update=for_update)
     if row is None:
         raise NotFoundException("COA 报告")
     return row
@@ -351,6 +353,9 @@ def standard_dict(
         "is_active": row.is_active,
         "source": row.source,
         "remark": row.remark,
+        "spec_document_id": (
+            str(row.spec_document_id) if row.spec_document_id else None
+        ),
         "template_status": template_status_of(row, template_drift),
         "conclusion_bound": conclusion_bound_of(row),
     }
@@ -379,6 +384,7 @@ def item_dict(row: CoaStandardItem) -> dict[str, Any]:
         "sort_order": row.sort_order,
         "default_value": row.default_value,
         "remark": row.remark,
+        "method_codes": row.method_codes,
     }
 
 

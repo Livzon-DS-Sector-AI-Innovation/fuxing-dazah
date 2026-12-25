@@ -1,6 +1,7 @@
 """易制毒入库表 / 出库表与现存量汇总（纯函数，无 IO）。
 
-- 入库表 / 出库表：按时间段列流水，按物品顺序、日期排序；
+- 入库表 / 出库表：按时间段列流水。入库表按物品顺序、日期排序；出库表同一物品内相同领料部门
+  排在一起（部门按固定顺序），部门内按日期排序；
 - 月度平衡表不在平台计算：直接读飞书「月度平衡表」的数据（见 ``balance_records.py``），
   这里只把它装进报表，并按入库/出库流水给出源数据提示；
 - 现存量汇总 = 各物品在各月末的结存之和，按物品 × 月份列成表
@@ -378,12 +379,10 @@ def build_report(
             key=_inbound_sort_key,
         )
     )
-    outbound_rows = tuple(
+    outbound_rows = sort_outbound_rows(
         _outbound_row(r, batches.get(r.batch_key))
-        for r in sorted(
-            (r for r in usable_out if _in_period(r.day, start_date, end_date)),
-            key=_outbound_sort_key,
-        )
+        for r in usable_out
+        if _in_period(r.day, start_date, end_date)
     )
     _source_warnings(batches, usable_out, start_date, end_date, warnings)
     _balance_warnings(balance, warnings)
@@ -508,17 +507,17 @@ def _inbound_sort_key(r: MovementRecord) -> tuple[int, date, str, str, str]:
     return (item_rank(r.name, r.grade), r.day or date.min, r.cert, r.batch, r.record_id)
 
 
-def _outbound_sort_key(
-    r: MovementRecord,
-) -> tuple[int, date, tuple[int, str], str, str, str]:
-    return (
-        item_rank(r.name, r.grade),
-        r.day or date.min,
-        dept_rank(r.dept),
-        r.cert,
-        r.batch,
-        r.record_id,
-    )
+def _outbound_sort_key(row: OutboundRow) -> tuple[int, tuple[int, str], str, str, str]:
+    """出库行排序键：物品 → 领料部门（固定顺序）→ 日期 → 证号 → 批号。"""
+    return (item_rank(row.name, row.grade), dept_rank(row.dept), row.date, row.cert, row.batch)
+
+
+def sort_outbound_rows(rows: Iterable[OutboundRow]) -> tuple[OutboundRow, ...]:
+    """出库表行序：同一物品内相同领料部门排在一起，部门内才按日期排序。
+
+    同一物品里部门按 :data:`DEPT_ORDER` 的固定顺序，不在表内的排其后，未填的排最后。
+    """
+    return tuple(sorted(rows, key=_outbound_sort_key))
 
 
 def _inbound_row(r: MovementRecord) -> InboundRow:

@@ -99,6 +99,7 @@ import { CoaRenderModal } from './CoaRenderModal'
 import { CoaReportHistory } from './CoaReportHistory'
 import { CoaVerifyModal } from './CoaVerifyModal'
 import { CoaScanVerifyModal } from './CoaScanVerifyModal'
+import { CoaSerialCounter } from './CoaSerialCounter'
 import { reportColumnKeyOf, stripBuiltinFields } from './CoaBatchFieldsEditor'
 import type { CoaReportColumn } from './CoaBatchFieldsEditor'
 import { firstStandardId, standardPickOptions } from './coaStandardPick'
@@ -1815,9 +1816,10 @@ export function CoaIssuancePage() {
         : <span className={styles.emptyCell}>—</span>
     },
   }))
-  // 项目列：单模板下即模板项目原序；列头 tooltip=标准原文
+  // 项目列：单模板下即模板项目原序；列头 tooltip=标准原文 + 检验方法 SOP 号
   const itemColumns = (matrix?.columns ?? []).map((col) => {
     const specs = col.spec_texts.join('；')
+    const methods = col.method_codes.join('、')
     const cellOf = (record: CoaReport) => limitCellOf(record, col.item_ids, limitByKey)
     const header = (
       <span className={styles.itemHeader}>
@@ -1837,6 +1839,7 @@ export function CoaIssuancePage() {
             <div>
               <div className={styles.headerTipName}>{col.name_cn}</div>
               {specs && <div className={styles.headerTipSpec}>{specs}</div>}
+              {methods && <div className={styles.headerTipSpec}>检验方法 {methods}</div>}
             </div>
           }
         >
@@ -1919,8 +1922,10 @@ export function CoaIssuancePage() {
 
       <CoaBatchLookupPanel
         initialQuery={lookupParam}
+        canIssue={canIssue}
         onOpenRecord={openSearchRecord}
         onQueryCommit={(query) => syncUrl({ q: query })}
+        onSaved={invalidate}
       />
 
       {!activeProduct ? (
@@ -2020,28 +2025,32 @@ export function CoaIssuancePage() {
                 )}
               </div>
               <div className={styles.sheetTools}>
-                {activeStandard && (
-                  <div className={styles.sheetStats}>
-                    <span className={styles.stat}><b>{rows.length}</b>份报告</span>
-                    <span className={styles.stat}><b>{items.length}</b>项检测</span>
-                    <span className={styles.stat}><b>{batchFields.length}</b>个批次字段</span>
-                    {noLimitCount > 0 && (
-                      <Tooltip
-                        title={
-                          <>
-                            这些数值型项目没有下限/上限，结果不做超限提醒。
-                            <br />
-                            到「客户标准配置」填写下限或上限即可启用。
-                          </>
-                        }
-                      >
-                        <span className={`${styles.stat} ${styles.statUnset}`}>
-                          {noLimitCount} 项未设限度
-                        </span>
-                      </Tooltip>
-                    )}
-                  </div>
-                )}
+                <div className={styles.sheetStats}>
+                  {/* 流水号全产品共用，不属于当前模板：没选中模板时也显示 */}
+                  <CoaSerialCounter editable={canIssue} />
+                  {activeStandard && (
+                    <>
+                      <span className={styles.stat}><b>{rows.length}</b>份报告</span>
+                      <span className={styles.stat}><b>{items.length}</b>项检测</span>
+                      <span className={styles.stat}><b>{batchFields.length}</b>个批次字段</span>
+                      {noLimitCount > 0 && (
+                        <Tooltip
+                          title={
+                            <>
+                              这些数值型项目没有下限/上限，结果不做超限提醒。
+                              <br />
+                              到「客户标准配置」填写下限或上限即可启用。
+                            </>
+                          }
+                        >
+                          <span className={`${styles.stat} ${styles.statUnset}`}>
+                            {noLimitCount} 项未设限度
+                          </span>
+                        </Tooltip>
+                      )}
+                    </>
+                  )}
+                </div>
                 {canIssue && activeStandard && (
                   <Button
                     size="small"

@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { App, Button } from 'antd'
-import { PlusOutlined } from '@ant-design/icons'
+import { DownOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { actionError } from '@/components/qa/deviation/shared'
 import { replaceCoaStandardFields, restoreCoaStandardFields } from '@/actions/qa'
 import type { CoaProductField } from '@/types/qa'
@@ -165,12 +165,13 @@ export function CoaStandardFieldsSection({
                 size="small"
                 type="text"
                 aria-expanded={showTable}
+                icon={<DownOutlined className={showTable ? styles.chevronOpen : styles.chevron} />}
                 onClick={() => setShowTable((v) => !v)}
               >
                 {showTable ? '收起' : '展开'}
               </Button>
               {canManage && (
-                <Button size="small" onClick={() => setEditing(true)}>
+                <Button size="small" icon={<EditOutlined />} onClick={() => setEditing(true)}>
                   编辑字段
                 </Button>
               )}
@@ -226,7 +227,7 @@ function FieldsEditBlock({
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>
+      <div className={styles.editBar}>
         <Button
           size="small"
           icon={<PlusOutlined />}
@@ -236,7 +237,7 @@ function FieldsEditBlock({
         </Button>
       </div>
       <CoaBatchFieldsEditor rows={rows} onChange={setRows} editable />
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+      <div className={styles.editActions}>
         <Button onClick={onCancel}>取消</Button>
         <Button type="primary" loading={saving} onClick={() => void onSave(rows)}>
           保存（写自定义）

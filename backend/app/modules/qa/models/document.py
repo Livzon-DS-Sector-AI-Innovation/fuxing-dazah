@@ -5,6 +5,7 @@ from __future__ import annotations
 import enum
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.modules.qa.models.master import RecordStatus
@@ -240,6 +242,11 @@ class DocumentVersion(BaseModel):
     )
     first_locked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, comment="首次锁定时间（不可回退）"
+    )
+    structured_data: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="AI 导入并经人工确认的结构化数据（按文件类型分派：kind/schema_version/数据/提取元信息）；未导入为空",
     )
 
 

@@ -36,8 +36,9 @@ export interface CoaTemplateBindingDrawerProps {
   standardId: string
   /** 标题用，如「3205 USP 客户标准」 */
   standardLabel: string
-  /** 带过来的 docx（导入建完标准时的那份，包括当时没接着标注、留在页面上的那份）：
-   * 抽屉一挂载就上传成模板，再直接开始标注。标准此时不该已有别的模板。 */
+  /** 带过来的 docx（导入建完标准时勾了「接着标注」的那份）：
+   * 抽屉一挂载就上传成模板，再直接开始标注。标准此时不该已有别的模板。
+   * 没勾的 docx 在导入保存时已经传成模板文件，打开抽屉后点「开始 AI 标注」即可。 */
   pendingFile?: File | null
   onClose: () => void
   /** 标注确认保存后（调用方刷新列表） */

@@ -41,6 +41,7 @@ from tests.modules.qa.test_coa_template_api import (
     _conclusion_stub,
     _report,
     _report_values,
+    _serial_base,
 )
 from tests.modules.qa.test_coa_template_api import (
     memory_storage as _memory_storage,
@@ -183,7 +184,9 @@ async def test_print_uses_the_serial_on_the_record_and_never_mints_one(
         report = await _report(ac, standard, serial_no=None)
         url = PRINT.format(report["id"])
         base = f"/api/v1/qa/coa/reports/{report['id']}"
-        first = f"{app_time.today():%y%m%d}01"
+        serial_base = await _serial_base(ac)
+        first = f"{app_time.today():%y%m%d}{serial_base + 1:02d}"
+        second = f"{app_time.today():%y%m%d}{serial_base + 2:02d}"
 
         blocked = await ac.get(url)
         assert blocked.status_code == 422 and "没有登记值" in blocked.text
@@ -197,10 +200,10 @@ async def test_print_uses_the_serial_on_the_record_and_never_mints_one(
         assert (await ac.post(f"{base}/serial", params={"reissue": "true"})).status_code == 200
         reopened = await ac.get(url)
         assert reopened.status_code == 200, reopened.text[:200]
-        assert (await ac.get(base)).json()["data"]["serial_no"] == f"{app_time.today():%y%m%d}02"
+        assert (await ac.get(base)).json()["data"]["serial_no"] == second
         assert sorted(row["serial_no"] for row in await _records(ac, report["id"])) == [
             first,
-            f"{app_time.today():%y%m%d}02",
+            second,
         ]
 
 

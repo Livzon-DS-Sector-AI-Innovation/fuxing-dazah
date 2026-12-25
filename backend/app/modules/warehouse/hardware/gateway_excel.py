@@ -7,6 +7,8 @@ scene=hardware_receipt + hardware 确认卡）。
 流程：用户私聊发 ERP 导出的入库流水 Excel → gateway file 路由 →
 process_hardware_excel → 解析+匹配 → **按「入库单号」分组，每张 ERP 单
 一张草稿** → 逐单确认卡（多单时先回汇总卡；核对修正→确认入账）。
+建草稿前逐单过**重复入库门**（duplicate_guard）：同一单号已入账/待确认
+即暂停建单，改发「疑似重复」卡由用户选择继续入库或放弃。
 用户说「五金入库/模板」→ 意图回**指引卡**（双方式：ERP 流水 Excel 直传 +
 送货单照片 OCR，均无人工模板——2026-11-19 用户拍板）。
 """
@@ -193,6 +195,7 @@ async def process_hardware_excel(
                 g["stocked" if mclass == "stocked" else "direct"] += 1
 
             from app.modules.warehouse.agent.pipeline import draft_flow
+            from app.modules.warehouse.hardware import duplicate_guard
 
             if len(groups) > 1:
                 summary = "\n".join(
@@ -206,6 +209,7 @@ async def process_hardware_excel(
                 )
 
             created: list[str] = []
+            held: list[str] = []  # 疑似重复已暂停（等用户在卡片上选择继续/放弃）
             for doc_no, g in groups.items():
                 mode = "direct" if (g["stocked"] == 0 and g["direct"] > 0) else "stocked"
                 payload = ReceiptCreate(
@@ -216,6 +220,32 @@ async def process_hardware_excel(
                     excel_result={**parsed, "excluded_rows": excluded_rows},
                     items=g["items"],
                 )
+                # 重复入库门：建草稿前查重，命中即暂停——不建入库单，改发重复
+                # 提醒卡。入库单号是 ERP 单据的权威标识：有单号未命中即新单。
+                duplicate = await duplicate_guard.find_duplicate(
+                    db,
+                    doc_no=doc_no or None,
+                    items=g["items"],
+                    supplier=payload.supplier_name,
+                    trust_doc_no=True,
+                )
+                if duplicate is not None:
+                    await duplicate_guard.hold_for_duplicate(
+                        db,
+                        payload=payload,
+                        match_rows=g["rows"],
+                        duplicate=duplicate,
+                        extra_fields={
+                            "source": "excel",
+                            "erp_doc_no": doc_no or None,
+                            "errors": parsed["errors"],
+                            "excluded_count": len(excluded_rows),
+                        },
+                        chat_id=chat_id,
+                        open_id=open_id,
+                    )
+                    held.append(doc_no or "（无单号）")
+                    continue
                 receipt = await hw_service.create_receipt(db, payload)
                 draft = await draft_flow.create_dialog_draft(
                     db,
@@ -256,10 +286,10 @@ async def process_hardware_excel(
                 )
             logger.info(
                 "五金Excel入库草稿已回显: receipts=%s rows=%d "
-                "matched=%d excluded=%d errors=%d cost=%.1fs",
+                "matched=%d excluded=%d errors=%d held_duplicate=%s cost=%.1fs",
                 created, len(items),
                 matched_stocked + matched_direct, len(excluded_rows),
-                len(parsed["errors"]), time.monotonic() - started,
+                len(parsed["errors"]), held, time.monotonic() - started,
             )
     except ExcelParseError as exc:
         logger.warning("五金Excel解析失败: chat_id=%s file=%s: %s", chat_id, file_name, exc)
