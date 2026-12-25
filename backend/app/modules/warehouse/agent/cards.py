@@ -138,12 +138,20 @@ def _button_row(buttons: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _confirm_cancel_buttons(
-    value_base: dict[str, Any], *, confirm_label: str, cancel_label: str
+    value_base: dict[str, Any],
+    *,
+    confirm_label: str,
+    cancel_label: str,
+    confirm_action: str = "confirm",
+    cancel_action: str = "cancel",
 ) -> dict[str, Any]:
     """确认门按钮行（value 携带 scene/draft_id/action 供回调路由）。
 
     2.0 按钮回调数据官方字段为 behaviors[type=callback].value（字段表必填），
     旧式 value 官方 Demo 仍在用且发送合法——两处双写同值，回调取哪个都一致。
+    confirm_action / cancel_action 缺省为内置 confirm/cancel；场景扩展动作
+    （如五金库重复入库卡的 dup_continue/dup_cancel）经 confirm.register_confirm_action
+    注册后可替换按钮动作名。
     """
     return _button_row(
         [
@@ -151,17 +159,17 @@ def _confirm_cancel_buttons(
                 "tag": "button",
                 "text": {"tag": "plain_text", "content": confirm_label},
                 "type": "primary",
-                "value": {**value_base, "action": "confirm"},
+                "value": {**value_base, "action": confirm_action},
                 "behaviors": [
-                    {"type": "callback", "value": {**value_base, "action": "confirm"}}
+                    {"type": "callback", "value": {**value_base, "action": confirm_action}}
                 ],
             },
             {
                 "tag": "button",
                 "text": {"tag": "plain_text", "content": cancel_label},
-                "value": {**value_base, "action": "cancel"},
+                "value": {**value_base, "action": cancel_action},
                 "behaviors": [
-                    {"type": "callback", "value": {**value_base, "action": "cancel"}}
+                    {"type": "callback", "value": {**value_base, "action": cancel_action}}
                 ],
             },
         ]
@@ -1242,10 +1250,121 @@ def render_confirm_status_card(
     }
 
 
+# 五金库重复提醒卡按钮文案（测试断言用）
+HARDWARE_DUP_CONTINUE_LABEL = "✅ 继续入库"
+HARDWARE_DUP_CANCEL_LABEL = "❌ 放弃入库"
+
+# 重复提醒卡每张命中单据最多展开的明细行数
+_DUP_HIT_ROWS = 5
+
+# 入库来源中文名（与前端 HARDWARE_RECEIPT_SOURCE_LABEL 同口径）
+_HARDWARE_SOURCE_CN = {
+    "ocr": "拍照OCR",
+    "manual": "手动登记",
+    "excel": "Excel导入",
+    "erp_import": "ERP导入",
+    "stocktake": "盘点盘盈",
+    "return": "退库回加",
+}
+
+
+def _fmt_cn_time(value: Any) -> str:
+    """ISO 时间 → 北京时间「MM-DD HH:mm」；空值/非法值显示 -。"""
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+
+    try:
+        parsed = _dt.fromisoformat(str(value or ""))
+    except ValueError:
+        return "-"
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(ZoneInfo("Asia/Shanghai"))
+    return parsed.strftime("%m-%d %H:%M")
+
+
+def _render_hardware_duplicate_card(draft: Any) -> dict[str, Any]:
+    """五金库重复入库提醒卡：建单已暂停，等用户选择「继续入库 / 放弃入库」。
+
+    aligned 形状（hardware.duplicate_guard.hold_for_duplicate 写入）：
+    ``duplicate``={doc_no, match_kind, has_accepted, hits[{kind, receipt_no,
+    status, source, accepted_at, item_count, items[{name, spec, unit,
+    quantity}]}]}``，``rows``=本次匹配摘要行。渲染防御同其它卡片：缺字段/
+    畸形一律降级，不抛错。
+    """
+    aligned = draft.aligned if isinstance(draft.aligned, dict) else {}
+    raw_duplicate = aligned.get("duplicate")
+    duplicate = raw_duplicate if isinstance(raw_duplicate, dict) else {}
+    hits = [h for h in (duplicate.get("hits") or []) if isinstance(h, dict)]
+    definite = str(duplicate.get("match_kind") or "") == "doc_no"
+    rows = aligned.get("rows") or []
+
+    lines = [
+        f"**草稿**：{_clean(getattr(draft, 'draft_no', ''), 30) or '-'}",
+        f"**入库单号**：{_clean(duplicate.get('doc_no'), 60) if duplicate.get('doc_no') else '未识别'}",
+        f"**供应商**：{aligned.get('supplier') or '-'}",
+        f"**本次识别**：{len(rows)} 行五金物资（尚未生成入库单）",
+        "",
+    ]
+    if definite:
+        lines.append("⚠️ 系统内已有**相同单号**的入库单，本次很可能是重复提交：")
+    else:
+        lines.append("⚠️ 系统内近期有**供应商、物料和数量完全相同**的入库单，请核对是否重复：")
+    for index, hit in enumerate(hits, 1):
+        if hit.get("status") == "accepted":
+            state = f"✅ 已入账 {_fmt_cn_time(hit.get('accepted_at'))}"
+        else:
+            state = "⏳ 待确认草稿"
+        kind_note = "单号一致" if hit.get("kind") == "doc_no" else "内容一致"
+        source = _HARDWARE_SOURCE_CN.get(str(hit.get("source") or ""), "-")
+        lines.append(
+            f"{index}. **{_clean(hit.get('receipt_no'), 40)}** · {state} · {source} · {kind_note}"
+        )
+        shown = [i for i in (hit.get("items") or []) if isinstance(i, dict)][:_DUP_HIT_ROWS]
+        for item in shown:
+            spec = f" {item.get('spec')}" if item.get("spec") else ""
+            lines.append(
+                f"　　- {_clean(item.get('name'), 30)}{spec} × {item.get('quantity')}"
+                f"{item.get('unit') or ''}"
+            )
+        hidden = int(hit.get("item_count") or 0) - len(shown)
+        if hidden > 0:
+            lines.append(f"　　- …另有 {hidden} 行")
+    lines.extend([
+        "",
+        "如确认为重复提交请点「**放弃入库**」（不会生成入库单）；"
+        "如确为新的到货（如分批到货、补发）请点「**继续入库**」，"
+        "系统将生成入库草稿并重新发送确认卡片。",
+    ])
+    value_base = {"scene": HARDWARE_RECEIPT_SCENE, "draft_id": str(getattr(draft, "id", ""))}
+    return build_card(
+        title="⚠️ 五金库入库 · 疑似重复，已暂停",
+        template="red" if duplicate.get("has_accepted") else "orange",
+        elements=[
+            _md("\n".join(lines)),
+            {"tag": "hr"},
+            _confirm_cancel_buttons(
+                value_base,
+                confirm_label=HARDWARE_DUP_CONTINUE_LABEL,
+                cancel_label=HARDWARE_DUP_CANCEL_LABEL,
+                confirm_action="dup_continue",
+                cancel_action="dup_cancel",
+            ),
+        ],
+    )
+
+
 def _render_hardware_receipt_confirm_card(draft: Any) -> dict[str, Any]:
     """五金库入库确认卡（M2）：aligned 存 receipt_id/receipt_no/supplier/
-    rows 摘要（OCR+四级匹配后草稿），低置信行 ⚠ 标注只标记不代改。"""
+    rows 摘要（OCR+四级匹配后草稿），低置信行 ⚠ 标注只标记不代改。
+
+    aligned 带 ``duplicate``（尚未建入库单，等用户选择继续/放弃）时转重复
+    提醒卡；带 ``duplicate_acknowledged``（用户已知晓重复选择继续）时追加
+    一行提示，提醒确认入账的人重点核对。
+    """
     aligned = draft.aligned if isinstance(draft.aligned, dict) else {}
+    raw_duplicate = aligned.get("duplicate")
+    if isinstance(raw_duplicate, dict) and raw_duplicate:
+        return _render_hardware_duplicate_card(draft)
     draft_no = _clean(getattr(draft, "draft_no", ""), 30)
     draft_id = str(getattr(draft, "id", ""))
 
@@ -1257,6 +1376,12 @@ def _render_hardware_receipt_confirm_card(draft: Any) -> dict[str, Any]:
     ]
     if aligned.get("target_dept"):
         lines.append(f"**直发车间**：{aligned.get('target_dept')}")
+    acknowledged = aligned.get("duplicate_acknowledged")
+    if isinstance(acknowledged, list) and acknowledged:
+        lines.append(
+            "⚠️ **疑似重复**：本单与 " + "、".join(_clean(n, 30) for n in acknowledged)
+            + " 内容相同，发起人已确认继续——请重点核对后再入账"
+        )
     lines.append("")
     rows = aligned.get("rows") or []
     # 匹配统计总览（大单场景前 N 行可能恰好全是未匹配——总览先行，2026-11-13）

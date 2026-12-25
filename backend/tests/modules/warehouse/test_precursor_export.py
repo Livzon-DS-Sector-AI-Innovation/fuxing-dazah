@@ -259,6 +259,28 @@ class TestExportSelection:
         assert wb["平衡表"].max_row == 4
 
 
+class TestOutboundSheetRowOrder:
+    def test_exported_outbound_sheet_keeps_one_department_together(self) -> None:
+        """导出的出库表与页面同一行序：同一物品内相同领料部门排在一起，部门内按日期——日期更早的
+        提炼工程五部不会插到提炼工程二部中间。"""
+        outbound = [
+            _record("outbound", "G35260510008946", "B1", "盐酸", 30, date(2026, 11, 6), dept="提炼工程二部"),
+            _record("outbound", "G35260510008946", "B1", "盐酸", 6.835, date(2026, 11, 3), dept="提炼工程五部"),
+            _record("outbound", "G35260510008946", "B1", "盐酸", 22.115, date(2026, 11, 28), dept="提炼工程二部"),
+            _record("outbound", "G35260510008946", "B1", "盐酸", 8.385, date(2026, 11, 26), dept="提炼工程五部"),
+        ]
+        report = build_report([], outbound, date(2026, 11, 1), date(2026, 11, 30), MATERIALS)
+        ws = load_workbook(_load(export_report_workbook(report, ("outbound",))))["出库表"]
+        # 明细从第 4 行起，取 领料部门 / 时间
+        rows = [(row[6], f"{row[4]:%Y-%m-%d}") for row in ws.iter_rows(min_row=4, values_only=True)]
+        assert rows == [
+            ("提炼工程二部", "2026-11-06"),
+            ("提炼工程二部", "2026-11-28"),
+            ("提炼工程五部", "2026-11-03"),
+            ("提炼工程五部", "2026-11-26"),
+        ]
+
+
 def _balance_sheet(content: bytes) -> tuple[list[list[Any]], set[str]]:
     """平衡表 sheet 的逐格内容与合并区域。"""
     ws = load_workbook(_load(content))["平衡表"]

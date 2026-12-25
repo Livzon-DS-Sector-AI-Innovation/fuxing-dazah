@@ -159,6 +159,13 @@ export async function fetchHardwareReceiptsClient(
   return apiFetchPaginated<HardwareReceiptRecord>(`${CLIENT_API}${BASE}/receipts?${sp.toString()}`)
 }
 
+/** 入库单详情（含逐行明细）：「详情」按钮打开时取最新——确认入账后批次号/批次剩余量以最新为准。 */
+export async function fetchHardwareReceiptClient(
+  receiptId: string,
+): Promise<HardwareReceiptRecord> {
+  return apiGet<HardwareReceiptRecord>(`${CLIENT_API}${BASE}/receipts/${receiptId}`)
+}
+
 export async function createHardwareReceiptClient(
   payload: HardwareReceiptCreateInput,
 ): Promise<HardwareReceiptRecord> {

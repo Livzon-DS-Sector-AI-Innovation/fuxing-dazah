@@ -691,7 +691,7 @@ function MyRequisitionsPanel({ focusStatus }: { focusStatus?: string }) {
   const requisitionActionsFor = (r: HardwareRequisitionRecord) => (
     <Space wrap size={4}>
       <Button size="small" onClick={() => setDetail(r)}>
-        明细
+        详情
       </Button>
       {canIssue && (r.status === 'approved' || (r.req_type === 'urgent' && r.status === 'pending')) && (
         <Button size="small" type="primary" onClick={() => setIssuing(r)}>
@@ -934,6 +934,16 @@ function RequisitionDetailModal({
   onClose: () => void
 }) {
   if (!record) return null
+  const issuedTotalByUnit = new Map<string, number>()
+  for (const item of record.items) {
+    if (item.issued_qty != null) {
+      const unit = item.unit || '—'
+      issuedTotalByUnit.set(unit, (issuedTotalByUnit.get(unit) ?? 0) + Number(item.issued_qty))
+    }
+  }
+  const issuedTotal = [...issuedTotalByUnit.entries()]
+    .map(([unit, qty]) => `${formatQty(qty)} ${unit}`)
+    .join(' · ')
   return (
     <Modal
       title={`${record.req_no}（共 ${record.items.length} 项物资）`}
@@ -943,7 +953,14 @@ function RequisitionDetailModal({
       width={740}
     >
       <div className="text-[13px] leading-7">
-        <div>部门：{record.dept_name}　申请人：{record.applicant}　类型：{HARDWARE_REQ_TYPE_LABEL[record.req_type]}</div>
+        <div>
+          状态：
+          <StatusTag
+            tone={REQ_STATUS_TONE[record.status] ?? 'default'}
+            label={HARDWARE_REQ_STATUS_LABEL[record.status] ?? record.status}
+          />
+          　部门：{record.dept_name}　申请人：{record.applicant}　类型：{HARDWARE_REQ_TYPE_LABEL[record.req_type]}
+        </div>
         <div>用途：{record.purpose || '-'}</div>
         {record.approver_name && <div>指定审批人：{record.approver_name}</div>}
         {record.approval_channel && (
@@ -955,6 +972,14 @@ function RequisitionDetailModal({
         {record.approval_note && <div>审批备注：{record.approval_note}</div>}
         {record.rejected_reason && <div>驳回原因：{record.rejected_reason}</div>}
         {record.urgent_reason && <div>紧急原因：{record.urgent_reason}</div>}
+        {/* 已发料的单：这张出库单实际发了多少、谁发的、谁签收的 */}
+        {record.status === 'issued' && (
+          <div>
+            发料：{record.issued_by || '-'}
+            {record.issued_at ? `　${dayjs(record.issued_at).format('YYYY-MM-DD HH:mm')}` : ''}
+            　签收：{record.received_by || '-'}
+          </div>
+        )}
       </div>
       <Table
         size="small"
@@ -989,6 +1014,9 @@ function RequisitionDetailModal({
           },
         ]}
       />
+      {issuedTotal && (
+        <div className="mt-2 text-[13px] text-gray-600">实发合计：{issuedTotal}</div>
+      )}
     </Modal>
   )
 }

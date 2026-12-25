@@ -43,6 +43,7 @@ import {
 import { usePermission } from '@/hooks/usePermission'
 import { HardwareRequisitions } from './HardwareRequisitions'
 import { HardwareReturnPanel } from './HardwareReturnPanel'
+import { ReceiptDetailModal } from './ReceiptDetailModal'
 import { HardwareReceiptErpDocs, docStatusOf, isRowMatched, type ErpDocGroup, type ErpDocGroupStatus, type ErpDocRow } from './HardwareReceiptErpDocs'
 import { erpMatchKey, loadErpMatchMemory, saveErpMatch } from './erpMatchMemory'
 import { formatQty } from './format'
@@ -182,6 +183,7 @@ function InboundPanel() {
   const [entryAutoUpload, setEntryAutoUpload] = useState(false)
   const [ocrUploading, setOcrUploading] = useState(false)
   const [confirming, setConfirming] = useState<HardwareReceiptRecord | null>(null)
+  const [detailing, setDetailing] = useState<HardwareReceiptRecord | null>(null)
 
   const { data: res, isLoading } = useQuery({
     queryKey: ['warehouse', 'hardware', 'receipts', { statusFilter, keyword, page, pageSize }],
@@ -233,10 +235,14 @@ function InboundPanel() {
     },
     {
       title: '操作',
-      width: 150,
+      width: 210,
       fixed: 'right',
       render: (_: unknown, r) => (
         <Space>
+          {/* 任何状态都可查看这张单具体入了什么物品、各多少 */}
+          <Button size="small" onClick={() => setDetailing(r)}>
+            详情
+          </Button>
           {r.status === 'draft' && canConfirm && (
             <>
               <Button size="small" type="primary" onClick={() => setConfirming(r)}>
@@ -258,7 +264,6 @@ function InboundPanel() {
               </Button>
             </>
           )}
-          {r.status !== 'draft' && <span className="text-[12px] text-gray-400">已处理</span>}
         </Space>
       ),
     },
@@ -396,6 +401,7 @@ function InboundPanel() {
         onClose={() => setManualOpen(false)}
       />
       <ReceiptConfirmModal receipt={confirming} onClose={() => setConfirming(null)} />
+      <ReceiptDetailModal receipt={detailing} onClose={() => setDetailing(null)} />
     </SectionCard>
   )
 }

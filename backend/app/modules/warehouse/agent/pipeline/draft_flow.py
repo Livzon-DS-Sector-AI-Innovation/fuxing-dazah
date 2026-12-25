@@ -620,6 +620,27 @@ async def _hardware_receipt_submit_callback(
     return await submit_hardware_receipt(db, draft)
 
 
+async def _hardware_dup_continue_callback(
+    db: AsyncSession, draft: WarehouseAgentDraft, operator_open_id: str
+) -> confirm.ConfirmOutcome:
+    """scene=hardware_receipt 扩展动作 dup_continue（重复入库卡「继续入库」）：
+    延迟 import duplicate_guard——用暂停态草稿暂存的 payload 建入库草稿 +
+    重发标准确认卡（入账仍走第二段确认）。"""
+    from app.modules.warehouse.hardware.duplicate_guard import continue_after_duplicate
+
+    return await continue_after_duplicate(db, draft, operator_open_id=operator_open_id)
+
+
+async def _hardware_dup_cancel_callback(
+    db: AsyncSession, draft: WarehouseAgentDraft, operator_open_id: str
+) -> confirm.ConfirmOutcome:
+    """scene=hardware_receipt 扩展动作 dup_cancel（重复入库卡「放弃入库」）：
+    暂停态草稿置 cancelled，入库单从未创建。"""
+    from app.modules.warehouse.hardware.duplicate_guard import abandon_duplicate
+
+    return await abandon_duplicate(db, draft, operator_open_id=operator_open_id)
+
+
 # 场景配置表（spec Implementation Decisions 1/2/5/6）：scene → 配置。
 # receipt 沿用识别必提集合；gmp_outbound 对话必收四件套 + 可写八字段
 # （物料名称为 lookup 拒写，不在此列——仅确认卡片展示）；finished_outbound
@@ -752,3 +773,11 @@ for _scene, _config in SCENE_CONFIG.items():
     if _config.submit is not None:
         confirm.register_confirm_callback(_scene, _config.submit)
 del _scene, _config
+
+# 五金库重复入库卡的两个扩展动作（同款导入即注册；处理器真身见上方回调）
+for _action, _handler in (
+    ("dup_continue", _hardware_dup_continue_callback),
+    ("dup_cancel", _hardware_dup_cancel_callback),
+):
+    confirm.register_confirm_action(HARDWARE_RECEIPT_SCENE, _action, _handler)
+del _action, _handler

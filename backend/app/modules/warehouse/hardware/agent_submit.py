@@ -2,7 +2,9 @@
 
 确认卡点「确认入账」→ 本模块把 hardware_receipts 草稿 accept（库存唯一
 增点：批次/双流水/direct 领取卡推送全在 service.accept_receipt 内），
-再读回核对 → draft submitted。确认口径（2026-11-20 起取消使用部门双签）：
+再读回核对 → draft submitted。accept 包在 SAVEPOINT 里：护栏中途拦下时
+已写出的半截批次/流水随之回滚，入库单保持干净草稿。
+确认口径（2026-11-20 起取消使用部门双签）：
 - 仓管员 = 卡片确认人（confirm.handle_action 的 operator_open_id，存
   draft.updated 追记不可得——以草稿发起人兜底，卡片确认人落审计）；
 - 草稿发起人（图片上传者）仅写入 inspected_by_dept 留痕，不再要求其确认。
@@ -46,13 +48,18 @@ async def submit_hardware_receipt(
     operator_open_id = creator_open_id
 
     try:
-        await hw_service.accept_receipt(
-            db,
-            receipt.id,
-            inspected_by_warehouse=operator_open_id,
-            inspected_by_dept=creator_open_id,
-            user=None,
-        )
+        # SAVEPOINT：accept 逐行写批次/流水，护栏可能在中途拦下（如共用类行未匹配
+        # 主数据）。保存点回滚丢掉已写出的半截批次/流水，入库单以干净草稿留给
+        # Web 入库台修正——否则它们会随调用方提交的 failed 状态一起落库，修正后
+        # 再入账就重复记账（2026-12-25 开发库实测：第 2 行被拦，第 1 行批次+流水已落）
+        async with db.begin_nested():
+            await hw_service.accept_receipt(
+                db,
+                receipt.id,
+                inspected_by_warehouse=operator_open_id,
+                inspected_by_dept=creator_open_id,
+                user=None,
+            )
     except hw_service.HardwareError as exc:
         # 入账护栏（如「共用类行必须匹配主数据」409）——真实原因必须直达
         # 失败卡（否则用户只看到笼统"登记执行异常"，重发只会再撞同一护栏）

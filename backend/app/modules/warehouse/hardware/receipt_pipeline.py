@@ -213,6 +213,46 @@ async def parse_receipt_image(
     )
 
 
+def build_ocr_payload(
+    parsed: ParsedReceipt, *, source_image_token: str | None = None
+) -> ReceiptCreate:
+    """ParsedReceipt → 入库草稿 payload（build_ocr_draft 与对话链重复入库门共用）。
+
+    ocr_result（原样提取 + 逐行匹配置信度）随 payload 走：create_receipt 直接
+    落库留痕；暂停态草稿 model_dump 后重放建单时同样带得上。
+    """
+    return ReceiptCreate(
+        source="ocr",
+        mode=parsed.mode,
+        supplier_name=parsed.supplier,
+        delivery_note_no=parsed.delivery_note_no,
+        arrived_at=_parse_arrived(parsed.arrived_date) or datetime.now(CN_TZ),
+        target_dept=parsed.target_dept,
+        attachments=(
+            [{"kind": "delivery_note_photo", "file_token": source_image_token}]
+            if source_image_token
+            else None
+        ),
+        items=parsed.items,
+        ocr_result=parsed.ocr_result(),
+    )
+
+
+def ocr_draft_summary(
+    receipt: HardwareReceipt, parsed: ParsedReceipt
+) -> dict[str, Any]:
+    """草稿摘要：逐行匹配置信度（确认卡 rows / 前端标黄依据）+ 匹配统计。"""
+    return {
+        "receipt_id": str(receipt.id),
+        "receipt_no": receipt.receipt_no,
+        "mode": parsed.mode,
+        "matched_stocked": parsed.matched_stocked,
+        "matched_direct": parsed.matched_direct,
+        "unmatched": parsed.unmatched,
+        "rows": parsed.match_summary,
+    }
+
+
 async def build_ocr_draft(
     db: AsyncSession,
     *,
@@ -230,35 +270,12 @@ async def build_ocr_draft(
     """
     parsed = await parse_receipt_image(db, image_b64=image_b64, content_type=content_type)
 
-    payload = ReceiptCreate(
-        source="ocr",
-        mode=parsed.mode,  # type: ignore[arg-type]
-        supplier_name=parsed.supplier,
-        delivery_note_no=parsed.delivery_note_no,
-        arrived_at=_parse_arrived(parsed.arrived_date) or datetime.now(CN_TZ),
-        target_dept=parsed.target_dept,
-        attachments=(
-            [{"kind": "delivery_note_photo", "file_token": source_image_token}]
-            if source_image_token
-            else None
-        ),
-        items=parsed.items,
+    receipt = await hw_service.create_receipt(
+        db, build_ocr_payload(parsed, source_image_token=source_image_token)
     )
-    receipt = await hw_service.create_receipt(db, payload)
-
-    # ocr_result JSON 留痕（原样提取 + 逐行匹配置信度，设计 §2.3）
-    receipt.ocr_result = parsed.ocr_result()
     await db.flush()
 
-    summary = {
-        "receipt_id": str(receipt.id),
-        "receipt_no": receipt.receipt_no,
-        "mode": parsed.mode,
-        "matched_stocked": parsed.matched_stocked,
-        "matched_direct": parsed.matched_direct,
-        "unmatched": parsed.unmatched,
-        "rows": parsed.match_summary,
-    }
+    summary = ocr_draft_summary(receipt, parsed)
 
     # M9：direct 高置信自动入账评估（开关关=短路返回 None，行为逐字节现状；
     # agent 对话入口 auto_accept=False 保持人工确认卡）
