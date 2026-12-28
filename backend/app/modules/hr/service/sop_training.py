@@ -1769,7 +1769,7 @@ async def _write_entry_ledger_rows(
             training_date=training_date,
             training_subject=subject,
             trainer=e.trainer,
-            assessment_result=str(score_by_name[name]) if name in score_by_name else None,
+            assessment_result=format_score(score_by_name[name]) if name in score_by_name else None,
             source_type="sop_training",
             source_id=str(e.id),  # entry 全局唯一，且 source_id 列只有 64 宽
             created_by=hr_scope.user.id,
@@ -1786,12 +1786,18 @@ async def write_ledgers_for_entry(
     e = await session.get(SopTrainingEntry, entry_id)
     if not e or e.is_deleted:
         raise HTTPException(404, "记录不存在")
-    _ensure_entry_in_scope(hr_scope, e)
-    # 登记认领（2026-12-24）：其他管理员认领的场次不写台账——看不见碰不得
-    await _ensure_entry_session_visible(session, hr_scope, e)
     rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
     if rec is None:
         raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
+    # 登记创建人（按账号 ID，review 3/8 同口径）跨部门条目放行——与一键写台账一致；
+    # 认领可见性守卫在下面，不因跳过部门校验而放宽
+    creator_by_id = (
+        rec.creator_user_id is not None and rec.creator_user_id == hr_scope.user.id
+    )
+    if not creator_by_id:
+        _ensure_entry_in_scope(hr_scope, e)
+    # 登记认领（2026-12-24）：其他管理员认领的场次不写台账——看不见碰不得
+    await _ensure_entry_session_visible(session, hr_scope, e)
     result = await _write_entry_ledger_rows(session, hr_scope, e, rec, training_date)
     await session.commit()
     return result
@@ -2094,8 +2100,13 @@ def _ensure_departments_in_scope(
     创建人放行（2026-12-24「参训部门可选任意部门」）：跨部门参训登记后，创建人生成材料/
     写台账/设满分要能走通；这几条链路取人 = 主办部门名单 ∪ 涉及部门一级培训师
     （_record_trainees），不会导出其他部门的员工花名册。
+    创建人按账号 ID 判定（review 8 复核）：存量行（creator_user_id 空）姓名兜底不算强证据，
+    不跳过部门校验。
     """
-    if hr_scope.is_unrestricted or is_record_creator(hr_scope, record):
+    creator_by_id = (
+        record.creator_user_id is not None and record.creator_user_id == hr_scope.user.id
+    )
+    if hr_scope.is_unrestricted or creator_by_id:
         return
     if not hr_scope.scoped_departments:
         raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
@@ -2369,8 +2380,13 @@ async def preview_record_materials(
     departments = _json_loads(record.involved_departments) or []
     initiator = (record.initiator_department or "").strip() or (str(departments[0]).strip() if departments else "")
     if initiator:
-        # 创建人放行（与 _ensure_departments_in_scope 同口径，2026-12-24）
-        if not hr_scope.is_unrestricted and not is_record_creator(hr_scope, record):
+        # 创建人放行（与 _ensure_departments_in_scope 同口径，2026-12-24）——按账号 ID 判定
+        # （review 8 复核：存量行姓名兜底不算强证据，仍按发起部门范围校验）
+        creator_by_id = (
+            record.creator_user_id is not None
+            and record.creator_user_id == hr_scope.user.id
+        )
+        if not hr_scope.is_unrestricted and not creator_by_id:
             if not hr_scope.scoped_departments or initiator not in hr_scope.scoped_departments:
                 raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
     trainees: list[dict[str, str]] = []

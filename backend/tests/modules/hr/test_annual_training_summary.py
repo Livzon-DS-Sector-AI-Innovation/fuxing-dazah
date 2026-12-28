@@ -36,6 +36,7 @@ def _ledger_row(
     source_id: str | None = None,
     department: str = "总结测试一部",
     variety: str | None = "——",
+    concurrent_variety: str | None = None,
     method: str | None = "面授",
     duration: float | None = None,
     result: str | None = None,
@@ -52,12 +53,17 @@ def _ledger_row(
         source_id=source_id,
         department=department,
         variety=variety,
+        concurrent_variety=concurrent_variety,
     )
 
 
-def _profile(number: str, department: str, variety: str | None) -> SimpleNamespace:
+def _profile(
+    number: str, department: str, variety: str | None,
+    concurrent_variety: str | None = None,
+) -> SimpleNamespace:
     return SimpleNamespace(
-        employee_number=number, department=department, variety=variety
+        employee_number=number, department=department, variety=variety,
+        concurrent_variety=concurrent_variety,
     )
 
 
@@ -121,6 +127,72 @@ def test_resolve_scopes_single_department_filter(test_user: User) -> None:
     ]
     scopes = svc._resolve_scopes(_all_scope(test_user), "总结测试一部", profiles)
     assert [s.scope_name for s in scopes] == ["总结测试一部·万古"]
+
+
+def test_resolve_scopes_counts_concurrent_and_multi_variety(test_user: User) -> None:
+    """review 4 回归：兼任品种（concurrent_variety）与多值品种（顿号）都各自成切片——
+    一个人可以落进多个品种切片，不再漏算或并成「甲、乙」一个切片。"""
+    profiles = [
+        _profile("E1", "总结测试一部", "万古", concurrent_variety="替考一期"),
+        _profile("E2", "总结测试一部", "万古、替考一期"),
+        _profile("E3", "总结测试一部", "——"),
+    ]
+    scopes = svc._resolve_scopes(_all_scope(test_user), None, profiles)
+    assert [s.scope_name for s in scopes] == [
+        "总结测试一部·万古",
+        "总结测试一部·替考一期",
+        "总结测试一部·通用",
+    ], [s.scope_name for s in scopes]
+
+
+def test_row_in_slice_matches_person_varieties() -> None:
+    """review 4 回归：台账行按 person_varieties 落切片——兼任/多值品种的行同时落在多个品种切片。"""
+    row = _ledger_row(
+        "E1", date(2026, 6, 1), "某SOP", "sop_training",
+        variety="万古", concurrent_variety="替考一期",
+    )
+    wan_gu = svc.SummarySlice("总结测试一部", "万古", "总结测试一部·万古")
+    ti_kao = svc.SummarySlice("总结测试一部", "替考一期", "总结测试一部·替考一期")
+    general = svc.SummarySlice("总结测试一部", "通用", "总结测试一部·通用")
+    whole = svc.SummarySlice("总结测试一部", None, "总结测试一部")
+    assert svc._row_in_slice(row, wan_gu) and svc._row_in_slice(row, ti_kao)
+    assert not svc._row_in_slice(row, general) and svc._row_in_slice(row, whole)
+    plain = _ledger_row("E2", date(2026, 6, 1), "某SOP", "sop_training", variety="——")
+    assert svc._row_in_slice(plain, general) and not svc._row_in_slice(plain, wan_gu)
+
+
+def test_attribute_named_profiles_assigns_to_naming_dept() -> None:
+    """review 5 回归：指定人员（体现部门在别处）按点名 TA 的授权部门归口；
+    本部门在池内且被点名的，两边都归（与 _department_roster 同一语义）。"""
+    profiles = [
+        _profile("E9", "别处部门", "——"),
+        _profile("E10", "总结测试一部", "——"),
+    ]
+    attributed = svc._attribute_named_profiles(
+        profiles, {"E9": ["总结测试一部"], "E10": ["质量保证部（QA部）"]},
+        ["总结测试一部", "质量保证部（QA部）"],
+    )
+    got = {(p.employee_number, p.department) for p in attributed}
+    assert got == {
+        ("E9", "总结测试一部"),
+        ("E10", "总结测试一部"),
+        ("E10", "质量保证部（QA部）"),
+    }, got
+
+
+def test_attribute_named_ledger_rows_assigns_to_naming_dept() -> None:
+    """review 5 回归：台账行同样按授权部门归口——指定人员的行补归到点名 TA 的部门，
+    切片分组不漏行；体现部门不在目标池的只归点名部门。"""
+    rows = [
+        _ledger_row("E9", date(2026, 6, 1), "某SOP", "sop_training", department="别处部门"),
+    ]
+    attributed = svc._attribute_named_ledger_rows(
+        rows, {"E9": ["总结测试一部"]}, ["总结测试一部"],
+    )
+    assert len(attributed) == 1
+    assert attributed[0].employee_number == "E9"
+    assert attributed[0].department == "总结测试一部"
+    assert attributed[0].training_subject == "某SOP"
 
 
 # ── 场次分组与附件行 ──
