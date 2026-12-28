@@ -8,8 +8,10 @@ warehouse.precursor_inbound_watches 里记每条记录的提醒进度：
 - 手工列的内容指纹变了，就当作这条记录刚被改过，「稳定起始时间」重新计时；
 - 七项（备案证号/物料名称/级别/数量/单位/入库日期/供应商）都有值、内容已稳定满 2 分钟、
   还没提醒过 → 这一轮提醒。每条记录只提醒一次，之后再改不重复提醒；
+- 没填全的记录（备案证号常常是当天新增、过几天才补）不作废，等多久都行：哪天补齐，
+  就从补齐那一刻起算 2 分钟后提醒；
 - 同一轮里有多条要提醒 → 合并成一张卡片（最多列 20 条），批量导入时不刷屏；
-- 稳定超过 24 小时才轮到提醒的不再提醒（停机恢复后不补发旧消息）。
+- 七项已填全、稳定超过 24 小时才轮到提醒的不再提醒（停机恢复后不补发旧消息）。
 
 通知人取运行参数「易制毒入库登记通知人」（姓名/工号，逗号分隔），换成仓储应用作用域的
 open_id 后经推送中心发出：推送日志里有记录，任务可在「推送任务」页整项停用。
@@ -56,7 +58,7 @@ REQUIRED_FIELDS: tuple[str, ...] = (
 BATCH_NO_FIELD = "物料批号"
 # 内容要稳定这么久才提醒
 STABLE_SECONDS = 120
-# 稳定太久（停机、断网）才轮到的不再补发
+# 七项已填全、稳定太久（停机、断网）才轮到的不再补发；没填全的不受这个限制
 EXPIRE_AFTER = timedelta(hours=24)
 # 不参与「有没有改动」比对的列：公式列的值会随别的表变，附件的下载地址每次读都不一样，
 # 关联列是别的表带出来的，创建人/时间/编号类列由飞书自己写——都不是有人在填这条记录
@@ -161,6 +163,7 @@ def plan_tick(
 
     ``existing`` 是状态表里已有的进度（record_id → Watch），传入的 Watch 会被就地更新。
     状态表还是空的时候，表里已有的记录全部记成「历史」——那是服务上线前就在的。
+    没填全的记录不作废：七项哪天补齐（算一次改动），就从那一刻起算 2 分钟后提醒。
     """
     first_run = not existing
     stable_after = timedelta(seconds=stable_seconds)
@@ -180,6 +183,15 @@ def plan_tick(
                 status=STATUS_SKIPPED_HISTORY if first_run else STATUS_PENDING,
             )
             continue
+        complete = is_complete(fields)
+        if watch.status == STATUS_EXPIRED and not complete:
+            # 作废的记录如今没填全（含旧规则下「没填全放满 24 小时」被作废的）：回到等待，
+            # 七项补齐算一次改动，从补齐那一刻重新计 2 分钟
+            watch.status = STATUS_PENDING
+            watch.fingerprint = fingerprint(fields, tracked)
+            watch.stable_since = now
+            changed[record_id] = watch
+            continue
         if watch.status != STATUS_PENDING:
             continue  # 已经提醒过，或是不再提醒的记录
         current = fingerprint(fields, tracked)
@@ -189,10 +201,10 @@ def plan_tick(
             watch.stable_since = now
             changed[record_id] = watch
         age = now - watch.stable_since
-        if age >= expire_after:
+        if complete and age >= expire_after:
             watch.status = STATUS_EXPIRED
             changed[record_id] = watch
-        elif age >= stable_after and is_complete(fields):
+        elif complete and age >= stable_after:
             ready.append((watch, fields))
     ready.sort(key=lambda pair: pair[0].stable_since)
     return TickPlan(changed=list(changed.values()), ready=ready)

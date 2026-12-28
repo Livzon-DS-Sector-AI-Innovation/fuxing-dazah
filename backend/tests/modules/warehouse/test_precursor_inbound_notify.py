@@ -213,6 +213,75 @@ class TestStableTiming:
         assert next_day.ready == []
         assert state["rec1"].status == STATUS_EXPIRED
 
+    def test_cert_number_filled_in_days_later_is_still_reminded(self) -> None:
+        """当天新增的记录没填备案证号，隔了两天才补上：补上之后照样提醒，不因为过了 24 小时就作废。"""
+        state: dict[str, Watch] = {}
+        _merge(state, plan_tick([_item("old")], {}, TRACKED, _at("09:59:00")))
+        items = _with([_item("old")], "rec1", 备案证号=None)
+        _merge(state, plan_tick(items, state, TRACKED, _at("10:00:00")))  # 周一新增，缺备案证号
+        for day in (1, 2):
+            _merge(state, plan_tick(items, state, TRACKED, _at("10:00:00") + timedelta(days=day)))
+        assert state["rec1"].status == STATUS_PENDING
+
+        filled = _with([_item("old")], "rec1")  # 周三下午补上备案证号
+        assert plan_tick(filled, state, TRACKED, _at("15:00:00") + timedelta(days=2)).ready == []
+        ready = plan_tick(filled, state, TRACKED, _at("15:02:30") + timedelta(days=2)).ready
+        assert [watch.record_id for watch, _ in ready] == ["rec1"]
+
+    def test_incomplete_record_waits_however_long_it_takes(self) -> None:
+        """没填全的记录等多久都不作废：一个月后七项仍不齐，就还在等，也不提醒。"""
+        state: dict[str, Watch] = {}
+        _merge(state, plan_tick([_item("old")], {}, TRACKED, _at("09:59:00")))
+        items = _with([_item("old")], "rec1", 级别=None)
+        _merge(state, plan_tick(items, state, TRACKED, _at("10:00:00")))
+
+        later = plan_tick(items, state, TRACKED, _at("10:00:00") + timedelta(days=30))
+        assert (later.ready, later.changed) == ([], [])
+        assert state["rec1"].status == STATUS_PENDING
+
+    def test_expired_records_that_are_incomplete_go_back_to_waiting(self) -> None:
+        """按旧规则已经被作废的缺证号记录：回到等待，之后补上备案证号照样提醒。"""
+        state: dict[str, Watch] = {}
+        _merge(state, plan_tick([_item("old")], {}, TRACKED, _at("09:59:00")))
+        items = _with([_item("old")], "rec1", 备案证号=None)
+        _merge(state, plan_tick(items, state, TRACKED, _at("10:00:00")))
+        state["rec1"].status = STATUS_EXPIRED  # 旧规则：没填全放满 24 小时就作废了
+
+        revived = plan_tick(items, state, TRACKED, _at("09:00:00") + timedelta(days=3))
+        assert [watch.record_id for watch in revived.changed] == ["rec1"]
+        assert revived.ready == []  # 还缺备案证号：只是回到等待，不发
+        assert state["rec1"].status == STATUS_PENDING
+
+        filled = _with([_item("old")], "rec1")
+        assert plan_tick(filled, state, TRACKED, _at("16:00:00") + timedelta(days=3)).ready == []
+        ready = plan_tick(filled, state, TRACKED, _at("16:02:30") + timedelta(days=3)).ready
+        assert [watch.record_id for watch, _ in ready] == ["rec1"]
+
+    def test_expired_complete_records_are_not_dredged_up(self) -> None:
+        """作废的时候七项已经填全的旧记录（停机时错过的那些）：不翻旧账、不补发。"""
+        state: dict[str, Watch] = {}
+        _merge(state, plan_tick([_item("old")], {}, TRACKED, _at("09:59:00")))
+        _merge(state, plan_tick(_with([_item("old")], "rec1"), state, TRACKED, _at("10:00:00")))
+        state["rec1"].status = STATUS_EXPIRED
+
+        later = plan_tick(_with([_item("old")], "rec1"), state, TRACKED, _at("10:02:00") + timedelta(days=1))
+        assert (later.ready, later.changed) == ([], [])
+        assert state["rec1"].status == STATUS_EXPIRED
+
+    def test_reminded_record_does_not_wait_again_when_a_field_is_cleared(self) -> None:
+        """已经提醒过的记录，事后把备案证号清掉再重填：不重复提醒。"""
+        state: dict[str, Watch] = {}
+        _merge(state, plan_tick([_item("old")], {}, TRACKED, _at("09:59:00")))
+        _merge(state, plan_tick(_with([_item("old")], "rec1"), state, TRACKED, _at("10:00:00")))
+        state["rec1"].status = STATUS_SENT
+
+        cleared = _with([_item("old")], "rec1", 备案证号=None)
+        assert plan_tick(cleared, state, TRACKED, _at("11:00:00")).changed == []
+        refilled = _with([_item("old")], "rec1")
+        plan_tick(refilled, state, TRACKED, _at("11:01:00"))
+        assert plan_tick(refilled, state, TRACKED, _at("11:03:00")).ready == []
+        assert state["rec1"].status == STATUS_SENT
+
     def test_records_first_seen_in_an_empty_table_are_also_history(self) -> None:
         """上线时表里一条都没有：之后第一次读到的那些记录仍按上线前的处理，再往后新增的才提醒。"""
         state: dict[str, Watch] = {}
@@ -362,6 +431,23 @@ class TestTick:
 
         await _tick(db, _with(items, "rec1", 数量=1), _at("10:10:00"), push)
         assert len(push.calls) == 1  # 改了也不重复提醒
+
+    async def test_cert_number_filled_in_days_later_goes_out(self) -> None:
+        """周一新增的记录没填备案证号，周三补上：补上 2 分钟后发出去，卡片上带着备案证号。"""
+        db, push = _FakeDb(), _FakePush()
+        await _tick(db, [_item("old")], _at("10:00:00"), push)  # 上线
+        items = _with([_item("old")], "rec1", 备案证号=None)
+        await _tick(db, items, _at("10:00:30"), push)
+        await _tick(db, items, _at("10:00:30") + timedelta(days=2), push)  # 放了两天
+        assert push.calls == []
+
+        items = _with([_item("old")], "rec1")
+        assert await _tick(db, items, _at("14:00:00") + timedelta(days=2), push) == 0
+        assert await _tick(db, items, _at("14:02:30") + timedelta(days=2), push) == 1
+        (payload, _), = push.calls
+        assert payload["records"][0]["cert"] == "*G35260454655756"
+        row = next(row for row in db.rows if row.record_id == "rec1")
+        assert (row.status, row.notified_at) == (STATUS_SENT, _at("14:02:30") + timedelta(days=2))
 
     async def test_many_records_ready_at_once_go_out_as_one_card(self) -> None:
         """一口气录了好几条：合并成一张卡片，一个人只收到一条。"""
