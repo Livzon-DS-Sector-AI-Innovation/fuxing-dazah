@@ -101,7 +101,7 @@ function TemplatePillTip({
         </div>
       )}
       <div className={styles.tipHint}>
-        {openable ? '点击在台账中打开' : '产品或模板已停用，台账里没有它'}
+        {openable ? '点击在台账中打开' : '产品已停用，台账里没有它'}
       </div>
     </div>
   )
@@ -340,7 +340,6 @@ export function CoaBatchLookupPanel({
                         const openable =
                           !!standard &&
                           !!item.product &&
-                          standard.is_active &&
                           item.product.is_active
                         return (
                           <Tooltip

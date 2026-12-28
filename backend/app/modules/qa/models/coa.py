@@ -144,6 +144,11 @@ class CoaStandard(BaseModel):
     version: Mapped[str | None] = mapped_column(
         String(50), nullable=True, comment="版本文字标注（仅展示，不做版本演进）"
     )
+    execution_standard: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        comment="执行标准（如 SOP.02.3205.006）；docx 导入时按模板编号给默认值，可改",
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true", comment="是否启用"
     )
@@ -187,6 +192,12 @@ class CoaStandard(BaseModel):
         Uuid(as_uuid=True),
         nullable=True,
         comment="检验方法对齐时依据的质量标准版本（逻辑引用 qa.document_versions.id）",
+    )
+    superseded_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True,
+        comment="被哪个标准接替（逻辑引用 qa.coa_standards.id）；"
+        "「更新版本」后旧标准停用并指向新版本",
     )
     remark: Mapped[str | None] = mapped_column(
         String(500), nullable=True, comment="备注"

@@ -658,6 +658,147 @@ class TestMatrixMergedColumns:
             assert rows and all(r.is_deleted for r in rows)
 
 
+# ─────────────────────── 停用与执行标准 ───────────────────────
+
+
+class TestStandardLifecycle:
+    """客户标准停用后的边界，以及执行标准字段的读写。"""
+
+    async def _deactivate(self, ac: AsyncClient, standard_id: str) -> None:
+        resp = await ac.patch(
+            f"/api/v1/qa/coa/standards/{standard_id}", json={"is_active": False}
+        )
+        assert resp.status_code == 200, resp.text
+
+    async def test_deactivated_standard_rejects_new_reports_but_allows_edits(self):
+        """停用后不能再登记新记录（409）；已登记的记录照常编辑；重新启用后又能登记。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            product = await _mk_product(ac)
+            std = await _mk_standard(ac, product["id"])
+            existing = await _mk_report(ac, product["id"], std)
+            await self._deactivate(ac, std["id"])
+
+            resp = await ac.post(
+                "/api/v1/qa/coa/reports",
+                json={
+                    "product_id": product["id"],
+                    "standard_id": std["id"],
+                    "batch_no": _uniq("HAF2612"),
+                },
+            )
+            assert resp.status_code == 409, resp.text
+
+            ph = next(i for i in std["items"] if i["name_cn"] == "pH")
+            resp = await ac.patch(
+                f"/api/v1/qa/coa/reports/{existing['id']}",
+                json={
+                    "values": [
+                        {"item_id": ph["id"], "value_num": 3.1, "value_text": "3.1"}
+                    ]
+                },
+            )
+            assert resp.status_code == 200, resp.text
+
+            resp = await ac.patch(
+                f"/api/v1/qa/coa/standards/{std['id']}", json={"is_active": True}
+            )
+            assert resp.status_code == 200, resp.text
+            resp = await ac.post(
+                "/api/v1/qa/coa/reports",
+                json={
+                    "product_id": product["id"],
+                    "standard_id": std["id"],
+                    "batch_no": _uniq("HAF2612"),
+                },
+            )
+            assert resp.status_code == 201, resp.text
+
+    async def test_deactivated_standard_stays_reachable_when_asked_by_name(self):
+        """停用的标准不进启用清单，但不带 active_only 的列表仍给；点名查它的矩阵时
+        记录照样返回——旧版本停用后，它名下已登记的记录还要看得到、改得了。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            product = await _mk_product(ac)
+            std = await _mk_standard(ac, product["id"])
+            report = await _mk_report(ac, product["id"], std)
+            await self._deactivate(ac, std["id"])
+
+            resp = await ac.get(
+                "/api/v1/qa/coa/standards", params={"product_id": product["id"]}
+            )
+            listed = resp.json()["data"]
+            assert [s["id"] for s in listed] == [std["id"]]
+            assert listed[0]["is_active"] is False
+
+            resp = await ac.get(
+                "/api/v1/qa/coa/standards",
+                params={"product_id": product["id"], "active_only": "true"},
+            )
+            assert resp.json()["data"] == []
+
+            resp = await ac.get(
+                "/api/v1/qa/coa/reports/matrix",
+                params={"product_id": product["id"], "standard_id": std["id"]},
+            )
+            assert resp.status_code == 200, resp.text
+            matrix = resp.json()["data"]
+            assert [r["id"] for r in matrix["rows"]] == [report["id"]]
+            assert [s["id"] for s in matrix["standards"]] == [std["id"]]
+
+    async def test_copy_into_deactivated_standard_is_rejected(self):
+        """复制到其它模板的目标是停用标准 → 409：新建目标记录走的是同一条登记校验。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            product = await _mk_product(ac)
+            source_std = await _mk_standard(ac, product["id"])
+            target_std = await _mk_standard(ac, product["id"])
+            source = await _mk_report(ac, product["id"], source_std)
+            await self._deactivate(ac, target_std["id"])
+
+            source_ph = next(i for i in source_std["items"] if i["name_cn"] == "pH")
+            target_ph = next(i for i in target_std["items"] if i["name_cn"] == "pH")
+            resp = await ac.post(
+                f"/api/v1/qa/coa/reports/{source['id']}/copy",
+                json={
+                    "standard_id": target_std["id"],
+                    "cells": [
+                        {
+                            "kind": "item",
+                            "source": source_ph["id"],
+                            "target": target_ph["id"],
+                            "value_num": 2.85,
+                            "value_text": "2.85",
+                        }
+                    ],
+                },
+            )
+            assert resp.status_code == 409, resp.text
+
+    async def test_execution_standard_roundtrip(self):
+        """执行标准默认为空，可在建标准时给、之后改，显式传 null 清空。"""
+        async with _client(MANAGE) as (ac, _):
+            product = await _mk_product(ac)
+            plain = await _mk_standard(ac, product["id"])
+            assert plain["execution_standard"] is None
+
+            std = await _mk_standard(
+                ac, product["id"], execution_standard="SOP.02.3205.006"
+            )
+            assert std["execution_standard"] == "SOP.02.3205.006"
+
+            resp = await ac.patch(
+                f"/api/v1/qa/coa/standards/{std['id']}",
+                json={"execution_standard": "SOP.02.3205.007"},
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["data"]["execution_standard"] == "SOP.02.3205.007"
+
+            resp = await ac.patch(
+                f"/api/v1/qa/coa/standards/{std['id']}",
+                json={"execution_standard": None},
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["data"]["execution_standard"] is None
+
+
 # ─────────────────────── 出具登记 ───────────────────────
 
 
@@ -1030,6 +1171,8 @@ class TestImportStandard:
             data = resp.json()["data"]
             draft = data["standard_draft"]
             assert draft["code"] == "HAF-3205-006"
+            # 执行标准默认取模板编号的 SOP 写法（导入时人还能改）
+            assert draft["execution_standard"] == "SOP.02.3205.006"
             assert draft["name"] == "s"  # 名称默认取上传文件名（去扩展名）
             names = [i["name_cn"] for i in draft["items"]]
             assert "pH" in names
@@ -1478,6 +1621,46 @@ class TestImportReportAndMatrix:
             )
             assert resp.status_code == 200, resp.text
             assert resp.json()["data"]["standard"]["id"] == std["id"]
+
+    async def test_deactivated_standard_is_not_matched_or_candidate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """停用的标准不再被报告导入预览自动匹配，候选里也不列；显式指定则 409。"""
+        async with _client(MANAGE | ISSUE) as (ac, _):
+            product_code = "OFF" + "".join(
+                c for c in uuid4().hex.upper() if c.isalpha()
+            )[:5]
+            product = await _mk_product(ac, code=product_code)
+            std_code = f"{product_code}-3205-006"
+            std = await _mk_standard(ac, product["id"], code=std_code)
+            resp = await ac.patch(
+                f"/api/v1/qa/coa/standards/{std['id']}", json={"is_active": False}
+            )
+            assert resp.status_code == 200, resp.text
+
+            parse = coa_ai_parse._build_parse(
+                {"report_no": f"COA-{std_code}", "items": []}
+            )
+
+            async def _fake(data: bytes, filename: str = "coa.docx", *, mode: str = "values"):
+                return parse
+
+            monkeypatch.setattr(issuance, "parse_docx_ai", _fake)
+            resp = await ac.post(
+                "/api/v1/qa/coa/reports/import-preview",
+                files={"file": ("off.docx", b"docx-bytes", "application/octet-stream")},
+            )
+            assert resp.status_code == 200, resp.text
+            data = resp.json()["data"]
+            assert data["standard"] is None
+            assert data["standard_candidates"] == []
+
+            resp = await ac.post(
+                "/api/v1/qa/coa/reports/import-preview",
+                params={"standard_id": std["id"]},
+                files={"file": ("off.docx", b"docx-bytes", "application/octet-stream")},
+            )
+            assert resp.status_code == 409, resp.text
 
     async def test_import_unmatched_not_merged(self):
         """docx 项目在标准中不存在 → 预览标未命中；确认只录命中值，

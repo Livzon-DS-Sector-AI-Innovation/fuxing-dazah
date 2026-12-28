@@ -46,6 +46,25 @@ export function takenCodeMessage(
  * 不挂上 onBlur 的话失焦根本走不到规则。 */
 export const STANDARD_CODE_VALIDATE_TRIGGER = ['onChange', 'onBlur']
 
+/** 模板编号 → 执行标准的 SOP 写法：去掉首段产品码，其余各段用点接在 SOP.02 之后
+ *  （HAF-3205-006 → SOP.02.3205.006）。只有一段的编号没有产品码可去，返回 null 留给人填。
+ *  与后端 sop_code_of 同一口径。 */
+export function sopCodeOf(code: string | null | undefined): string | null {
+  const parts = (code ?? '').split('-').filter(Boolean)
+  if (parts.length < 2) return null
+  return `SOP.02.${parts.slice(1).join('.')}`
+}
+
+/** 更新版本时的默认新编号：只把末段的数字 +1，位宽保留（HAF-3205-006 → HAF-3205-007），
+ *  末段带括号序号的也认（DAG-3307-007(02) → DAG-3307-008(02)）。
+ *  末段不是这种形态的（如日期段 2025.06.20）推不出下一版，返回 null——宁可不给默认也不猜。 */
+export function bumpVersionCode(code: string): string | null {
+  const match = code.match(/^(.*-)(\d+)(\(\d+\))?$/)
+  if (!match) return null
+  const [, head, digits, tail] = match
+  return `${head}${String(Number(digits) + 1).padStart(digits.length, '0')}${tail ?? ''}`
+}
+
 /**
  * 「模板编号」字段的唯一性规则，要和 STANDARD_CODE_VALIDATE_TRIGGER 搭配使用。
  * 规则随每次渲染重建，表单校验时取的是最新一份，可以直接闭包当前的清单。

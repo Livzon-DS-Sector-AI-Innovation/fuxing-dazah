@@ -2,6 +2,8 @@
 
 守卫口径：
 - 产品/标准头：预检唯一 + SAVEPOINT 兜底转 409（apr/deviation 同模式）。
+- 更新版本（建新标准时带 supersede_standard_id）：旧标准须同产品、仍启用；
+  建成后旧标准停用并记下被谁接替，与建新标准同一保存点。
 - 标准删除：已有出具报告引用 → 409（先处理报告）；删除时项目随之软删，
   模板文件随之清掉（标准是软删行，文件留着就成了没人引用的孤儿）。
 - 项目替换：不在载荷中的既有项目统一软删让号（值行 FK 有效，历史值可解释）；
@@ -58,7 +60,14 @@ from app.modules.qa.service.coa.spec_methods import validate_spec_document
 from app.platform.identity.models import User
 
 # 编辑标准头时显式传 null 表示「清空」的字段；其余字段的 null 等于不改
-_NULLABLE_FIELDS = {"customer", "market", "version", "remark", "spec_document_id"}
+_NULLABLE_FIELDS = {
+    "customer",
+    "market",
+    "version",
+    "execution_standard",
+    "remark",
+    "spec_document_id",
+}
 
 # ───────────────────────── 产品 ─────────────────────────
 
@@ -314,6 +323,7 @@ async def create_standard(
         customer=payload.customer,
         market=payload.market,
         version=payload.version,
+        execution_standard=payload.execution_standard,
         is_active=payload.is_active,
         source=CoaSourceType.IMPORT.value
         if payload.raw_extract
@@ -339,11 +349,35 @@ async def create_standard(
                         db, row.id, _field_rows(payload.batch_fields, user)
                     )
                     row.batch_fields_overridden = True
+            if payload.supersede_standard_id is not None:
+                await _supersede_standard(
+                    db, row, payload.supersede_standard_id, user
+                )
     except IntegrityError as exc:
         raise AppException(
             status_code=409, message="模板编号冲突，请刷新后重试"
         ) from exc
     return await get_standard_detail(db, row.id)
+
+
+async def _supersede_standard(
+    db: AsyncSession, successor: CoaStandard, old_id: uuid.UUID, user: User | None
+) -> None:
+    """「更新版本」：旧标准随之停用并指向新版本。
+
+    和建新标准同一个保存点：新标准没建成，旧标准照旧启用。只能更新还在启用的
+    标准——已经停用的（多半是被接过一次）要先启用才谈得上再更新。
+    """
+    old = await get_standard_or_404(db, old_id)
+    if old.product_id != successor.product_id:
+        raise AppException(status_code=400, message="只能更新同一产品下的标准版本")
+    if not old.is_active:
+        raise AppException(
+            status_code=409, message=f"标准 {old.code} 已停用，不能再更新它的版本"
+        )
+    old.is_active = False
+    old.superseded_by_id = successor.id
+    old.updated_by = _actor_id(user)
 
 
 async def update_standard(

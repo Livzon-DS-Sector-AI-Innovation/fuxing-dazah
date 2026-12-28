@@ -7,6 +7,8 @@ import type {
   CoaMethodItems,
   CoaMethodValuesInput,
   CoaMethodValuesResult,
+  CoaMigrateReportsResult,
+  CoaMigrateSources,
   CoaProduct,
   CoaProductField,
   CoaRenderRecord,
@@ -74,6 +76,18 @@ export async function fetchCoaStandards(
 
 export async function fetchCoaStandardDetail(standardId: string): Promise<CoaStandard> {
   return apiGet<CoaStandard>(`${COA_BASE}/standards/${standardId}`)
+}
+
+/** 更新版本迁入：把新版本接替的旧版本里未出报的登记移过来（旧记录作废）。
+ *  字段对应由前端配好传入；对不上的格不迁。 */
+export async function migrateCoaReports(
+  standardId: string,
+  sources: CoaMigrateSources
+): Promise<CoaMigrateReportsResult> {
+  return apiPost<CoaMigrateReportsResult>(
+    `${COA_BASE}/standards/${standardId}/migrate-reports`,
+    sources
+  )
 }
 
 /** 可选的质量标准台账（启用且已设当前版本），供客户标准手工指定。 */

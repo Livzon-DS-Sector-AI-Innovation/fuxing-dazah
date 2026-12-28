@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -8,12 +8,15 @@ import { Alert, App, Button, Dropdown, Form, Input, Modal, Skeleton, Space, Tabl
 import type { MenuProps } from 'antd'
 import {
   AimOutlined,
+  CheckCircleOutlined,
   DeleteOutlined,
   EditOutlined,
   FileAddOutlined,
   LinkOutlined,
   MoreOutlined,
   PlusOutlined,
+  StopOutlined,
+  UploadOutlined,
 } from '@ant-design/icons'
 import { actionError, EmptyState, qaPageStyle } from '@/components/qa/deviation/shared'
 import { PageHeading } from '@/components/shared/PageHeading'
@@ -26,12 +29,20 @@ import {
   updateCoaStandard,
 } from '@/actions/qa'
 import {
+  fetchCoaMatrix,
   fetchCoaProductFields,
   fetchCoaProducts,
   fetchCoaStandardDetail,
   fetchCoaStandards,
+  migrateCoaReports,
 } from '@/lib/api/qa'
-import type { CoaProduct, CoaProductField, CoaStandard } from '@/types/qa'
+import type {
+  CoaMigrateSources,
+  CoaProduct,
+  CoaProductField,
+  CoaReport,
+  CoaStandard,
+} from '@/types/qa'
 import { confirmAsync, DANGER_OK_PROPS } from './CoaShared'
 import {
   CoaBatchFieldsEditor,
@@ -46,6 +57,8 @@ import { CoaTemplateBindingDrawer } from './CoaTemplateBindingDrawer'
 import { templateAttention, type ReviewFilter } from './coaTemplateBindingModel'
 import { CoaStandardFieldsSection } from './CoaStandardFieldsSection'
 import { CoaStandardItemsSection } from './CoaStandardItemsSection'
+import { CoaVersionMigrateModal } from './CoaVersionMigrateModal'
+import { buildMigratePlan } from './coaVersionMigrateModel'
 import {
   CoaStandardIndex,
   getCoaStandardStatus,
@@ -319,6 +332,7 @@ function StandardInfoModal({
         code: values.code,
         name: values.name,
         customer: values.customer || null,
+        execution_standard: values.execution_standard || null,
         market: values.market || null,
         version: values.version || null,
       })
@@ -358,6 +372,7 @@ function StandardInfoModal({
           code: standard.code,
           name: standard.name,
           customer: standard.customer ?? '',
+          execution_standard: standard.execution_standard ?? '',
           market: standard.market ?? '',
           version: standard.version ?? '',
         }}
@@ -383,7 +398,10 @@ function StandardInfoModal({
         <Form.Item name="customer" label="客户">
           <Input placeholder="可选" />
         </Form.Item>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1fr 1fr', gap: 12 }}>
+          <Form.Item name="execution_standard" label="执行标准">
+            <Input placeholder="如 SOP.02.3205.006" />
+          </Form.Item>
           <Form.Item name="market" label="药典">
             <Input placeholder="USP / EP" />
           </Form.Item>
@@ -459,6 +477,17 @@ export function CoaStandardsPage() {
     /** 抽屉打开时清单先看哪一页（为「标注结论位」进来时是「未标注」） */
     filter?: ReviewFilter
   } | null>(null)
+  // 「更新版本」：正在导入新 docx 的旧标准；导入抽屉关掉即清空
+  const [versionOf, setVersionOf] = useState<CoaStandard | null>(null)
+  // 迁入确认：新旧两版的字段对不齐时要人看一眼。对得齐的直接迁，不进这个状态
+  const [migrating, setMigrating] = useState<{
+    old: CoaStandard
+    next: CoaStandard
+    pendingRows: CoaReport[]
+  } | null>(null)
+  // 点完“迁入”在等详情/计划返回的那一小段时间：按钮 loading，防双击发两次
+  const [migrationStartingId, setMigrationStartingId] = useState<string | null>(null)
+  const migrationStarting = useRef(false)
   const [savingCreate, setSavingCreate] = useState(false)
   const [createForm] = Form.useForm()
 
@@ -509,6 +538,18 @@ export function CoaStandardsPage() {
     enabled: !!currentStandard,
   })
   const detail = detailQuery.data ?? null
+  // 被新版本接替的旧标准：它名下还有几条没出过报的登记没迁过去（页头「迁入」入口带着这个数）
+  const successor = currentStandard?.superseded_by_id
+    ? (standards.find((s) => s.id === currentStandard.superseded_by_id) ?? null)
+    : null
+  const oldMatrixQuery = useQuery({
+    queryKey: ['qa', 'coa', 'matrix', activeProduct?.id, currentStandard?.id],
+    queryFn: () => fetchCoaMatrix(activeProduct!.id, [currentStandard!.id]),
+    enabled: !!activeProduct && !!successor,
+  })
+  const pendingToMigrate = (oldMatrixQuery.data?.rows ?? []).filter(
+    (row) => !(row.issued_count ?? 0)
+  ).length
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['qa', 'coa'] })
@@ -553,8 +594,59 @@ export function CoaStandardsPage() {
     }
   }
 
+  /** 执行迁入并收尾。失败时异常原样抛出，由调用方提示。 */
+  const runMigration = async (next: CoaStandard, sources: CoaMigrateSources) => {
+    const result = await migrateCoaReports(next.id, sources)
+    const kept = result.kept.length ? `，${result.kept.length} 条出过报的留在旧版本` : ''
+    if (result.moved.length) {
+      message.success(`已把 ${result.moved.length} 条未出报的登记迁入 ${next.code}${kept}`, 6)
+    } else {
+      message.info(`没有可迁入的登记${kept}`)
+    }
+    setMigrating(null)
+    invalidate()
+  }
+
+  /** 迁入未出报登记：字段全能自动对应就无感直迁；有对不上/缺失的弹确认，等人在弹窗里定。 */
+  const startMigration = async (old: CoaStandard, next: CoaStandard) => {
+    if (!canManage || migrationStarting.current) return
+    migrationStarting.current = true
+    setMigrationStartingId(old.id)
+    try {
+      const [oldDetail, nextDetail, matrix] = await Promise.all([
+        fetchCoaStandardDetail(old.id),
+        fetchCoaStandardDetail(next.id),
+        fetchCoaMatrix(next.product_id, [old.id]),
+      ])
+      const pendingRows = matrix.rows.filter((row) => !(row.issued_count ?? 0))
+      if (!pendingRows.length) {
+        message.info(`旧版本 ${old.code} 没有未出报的登记，无需迁入`)
+        return
+      }
+      const plan = buildMigratePlan({
+        newItems: nextDetail.items ?? [],
+        newBatchFields: stripBuiltinFields(nextDetail.batch_fields ?? []),
+        oldItems: oldDetail.items ?? [],
+        oldBatchFields: stripBuiltinFields(oldDetail.batch_fields ?? []),
+        pendingRows,
+      })
+      if (plan.needsConfirm) {
+        setMigrating({ old: oldDetail, next: nextDetail, pendingRows })
+        return
+      }
+      await runMigration(next, plan.sources)
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '迁入失败，请稍后重试')
+    } finally {
+      migrationStarting.current = false
+      setMigrationStartingId(null)
+    }
+  }
+
   /** 导入 docx 建完一份标准：页面落到新建的标准上；勾了「接着标注」的先记下，
-   *  等导入抽屉关了再打开标注抽屉（多份时取最后勾选的那份）。没勾的 docx 已在保存时传成模板文件。 */
+   *  等导入抽屉关了再打开标注抽屉（只有单份导入才会要求接着标注，多份导入不标）。
+   *  没勾的 docx 已在保存时传成模板文件。
+   *  「更新版本」保存的：旧版本已随之停用，接着把它的未出报登记迁过来。 */
   const handleImported = (imported: CoaImportedStandard) => {
     const { product, standard } = imported
     // 顺手新建的产品同样先进缓存
@@ -577,6 +669,37 @@ export function CoaStandardsPage() {
         file: imported.file,
       })
     }
+    invalidate()
+    if (imported.superseded) void startMigration(imported.superseded, standard)
+  }
+
+  const handleDeactivateStandard = (standard: CoaStandard) => {
+    confirmAsync(modal, {
+      title: `停用标准「${standard.code} ${standard.name}」？`,
+      content: '停用后不能再登记新的出具记录；已登记的记录仍可修改、出具和重开。之后可以再启用。',
+      okText: '停用',
+      cancelText: '取消',
+      okButtonProps: DANGER_OK_PROPS,
+      onOk: async () => {
+        const result = await updateCoaStandard(standard.id, { is_active: false })
+        if (!result.success) {
+          message.error(actionError(result))
+          return
+        }
+        message.success('标准已停用')
+        invalidate()
+      },
+    })
+  }
+
+  /** 启用是把停用撤回来，没有可误触的后果，直接执行。 */
+  const handleActivateStandard = async (standard: CoaStandard) => {
+    const result = await updateCoaStandard(standard.id, { is_active: true })
+    if (!result.success) {
+      message.error(actionError(result))
+      return
+    }
+    message.success('标准已启用')
     invalidate()
   }
 
@@ -653,14 +776,32 @@ export function CoaStandardsPage() {
   const statusMeta = getCoaStandardStatus({
     template_status: templateStatusOf,
     conclusion_bound: conclusionBoundOf,
+    is_active: currentStandard?.is_active ?? true,
   })
+  const standardActive = currentStandard?.is_active !== false
+  // 有登记记录的标准删不掉（后端会拒）：退役用「停用」；一条记录都没有的才给「删除」
+  const retireItems: MenuProps['items'] = standardActive
+    ? currentStandard?.report_count
+      ? [{ key: 'deactivate', label: '停用', icon: <StopOutlined /> }]
+      : [{ key: 'delete', label: '删除标准', icon: <DeleteOutlined />, danger: true }]
+    : [
+        { key: 'activate', label: '启用', icon: <CheckCircleOutlined /> },
+        ...(currentStandard?.report_count
+          ? []
+          : [
+              { type: 'divider' as const },
+              { key: 'delete', label: '删除标准', icon: <DeleteOutlined />, danger: true },
+            ]),
+      ]
   const standardMenu: MenuProps['items'] = [
     { key: 'edit', label: '编辑标准信息', icon: <EditOutlined /> },
     ...(templateStatusOf === 'bound'
       ? [{ key: 'annotate', label: '模板标注', icon: <AimOutlined /> }]
       : []),
+    // 更新版本只对启用中的标准开放：已停用的多半是被接过一次
+    ...(standardActive ? [{ key: 'upgrade', label: '更新版本', icon: <UploadOutlined /> }] : []),
     { type: 'divider' as const },
-    { key: 'delete', label: '删除标准', icon: <DeleteOutlined />, danger: true },
+    ...retireItems,
   ]
 
   return (
@@ -770,6 +911,12 @@ export function CoaStandardsPage() {
                                 onClick: ({ key }) => {
                                   if (key === 'edit') setEditingStandard(currentStandard)
                                   if (key === 'annotate') openBinding(currentStandard)
+                                  if (key === 'upgrade') {
+                                    setVersionOf(currentStandard)
+                                    setImportOpen(true)
+                                  }
+                                  if (key === 'deactivate') handleDeactivateStandard(currentStandard)
+                                  if (key === 'activate') void handleActivateStandard(currentStandard)
                                   if (key === 'delete') handleDeleteStandard(currentStandard)
                                 },
                               }}
@@ -796,9 +943,12 @@ export function CoaStandardsPage() {
                     </h2>
 
                     <dl className={styles.sheetMeta}>
-                      {/* 三项都没填时收成一句，不再并排三个"未指定" */}
+                      {/* 四项都没填时收成一句，不再并排四个"未指定" */}
                       {currentStandard.customer && (
                         <MetaItem label="客户">{currentStandard.customer}</MetaItem>
+                      )}
+                      {currentStandard.execution_standard && (
+                        <MetaItem label="执行标准">{currentStandard.execution_standard}</MetaItem>
                       )}
                       {currentStandard.market && (
                         <MetaItem label="药典">{currentStandard.market}</MetaItem>
@@ -807,11 +957,39 @@ export function CoaStandardsPage() {
                         <MetaItem label="版本">{currentStandard.version}</MetaItem>
                       )}
                       {!currentStandard.customer &&
+                        !currentStandard.execution_standard &&
                         !currentStandard.market &&
                         !currentStandard.version && (
-                          <span className={styles.metaEmpty}>客户、药典、版本未填写</span>
+                          <span className={styles.metaEmpty}>
+                            客户、执行标准、药典、版本未填写
+                          </span>
                         )}
                       <MetaItem label="已登记 COA">{currentStandard.report_count ?? 0} 份</MetaItem>
+                      {/* 被新版本接替：说清楚去了哪；旧版名下还有没出过报的登记时给迁入入口 */}
+                      {successor && (
+                        <MetaItem label="已被接替">
+                          {successor.code}
+                          {pendingToMigrate > 0 ? (
+                            canManage ? (
+                              <Button
+                                type="link"
+                                size="small"
+                                className={styles.migrateLink}
+                                loading={migrationStartingId === currentStandard.id}
+                                onClick={() => void startMigration(currentStandard, successor)}
+                              >
+                                迁入未出报的登记（{pendingToMigrate}）
+                              </Button>
+                            ) : (
+                              <span className={styles.metaEmpty}>
+                                ，{pendingToMigrate} 条未出报的登记
+                              </span>
+                            )
+                          ) : oldMatrixQuery.isSuccess ? (
+                            <span className={styles.metaEmpty}>，没有未出报的登记</span>
+                          ) : null}
+                        </MetaItem>
+                      )}
                     </dl>
                   </header>
 
@@ -897,14 +1075,19 @@ export function CoaStandardsPage() {
 
       {importOpen && (
         <CoaImportStandardModal
-          onClose={() => setImportOpen(false)}
+          onClose={() => {
+            setImportOpen(false)
+            setVersionOf(null)
+          }}
           products={products}
+          versionOf={versionOf ?? undefined}
           onSaved={handleImported}
         />
       )}
 
-      {/* 导入抽屉还开着时先不挂标注抽屉：整批保存完、导入抽屉关了再打开 */}
-      {bindingTarget && !importOpen && (
+      {/* 导入抽屉还开着时先不挂标注抽屉：整批保存完、导入抽屉关了再打开；
+          迁入要人确认时也排在标注前面——先把旧版本的登记安顿好，再去标新模板 */}
+      {bindingTarget && !importOpen && !migrating && (
         <CoaTemplateBindingDrawer
           key={bindingTarget.standardId}
           standardId={bindingTarget.standardId}
@@ -917,6 +1100,16 @@ export function CoaStandardsPage() {
             setBindingTarget(null)
           }}
           onSaved={invalidate}
+        />
+      )}
+
+      {migrating && (
+        <CoaVersionMigrateModal
+          old={migrating.old}
+          next={migrating.next}
+          pendingRows={migrating.pendingRows}
+          onConfirm={(sources) => runMigration(migrating.next, sources)}
+          onClose={() => setMigrating(null)}
         />
       )}
 

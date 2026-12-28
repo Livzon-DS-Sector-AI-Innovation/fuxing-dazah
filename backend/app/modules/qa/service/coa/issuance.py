@@ -183,24 +183,32 @@ async def import_report_preview(
     standard = None
     if standard_id is not None:
         standard = await get_standard_or_404(db, standard_id)
+        if not standard.is_active:
+            raise AppException(
+                status_code=409, message="该客户标准已停用，不能再登记新的出具记录"
+            )
         product = await repo.get_product(db, standard.product_id)
     elif product is not None and parse.suggested_standard_code:
-        standard = await repo.find_standard_by_code(
-            db, product.id, parse.suggested_standard_code
-        )
+        # 停用的旧版本不能再接新登记：自动匹配跳过它，只认启用中的标准
+        tried = [parse.suggested_standard_code]
         # 存量标准按旧口径建码（3205），新建议是整段（HAF-3205-006）→ 再试一次
-        if standard is None:
-            legacy_code = _legacy_standard_code(parse.report_no)
-            if legacy_code and legacy_code != parse.suggested_standard_code:
-                standard = await repo.find_standard_by_code(
-                    db, product.id, legacy_code
-                )
+        legacy_code = _legacy_standard_code(parse.report_no)
+        if legacy_code and legacy_code != parse.suggested_standard_code:
+            tried.append(legacy_code)
+        for code in tried:
+            candidate = await repo.find_standard_by_code(db, product.id, code)
+            if candidate is not None and candidate.is_active:
+                standard = candidate
+                break
 
     candidates: list[dict[str, Any]] = []
     if standard is None:
         scope = product.id if product is not None else None
         candidates = [
-            standard_dict(r) for r in await repo.list_standards(db, product_id=scope)
+            standard_dict(r)
+            for r in await repo.list_standards(
+                db, product_id=scope, active_only=True
+            )
         ]
 
     result: dict[str, Any] = {
@@ -451,6 +459,11 @@ async def create_report(
     standard = await get_standard_or_404(db, uuid.UUID(payload.standard_id))
     if standard.product_id != product.id:
         raise AppException(status_code=400, message="标准不属于该产品")
+    # 停用的标准只许改已有的登记（编辑、出具、重开都走 update），不许再进新记录
+    if not standard.is_active:
+        raise AppException(
+            status_code=409, message="该客户标准已停用，不能再登记新的出具记录"
+        )
     # 流水号只有手工登记可以不填：导入的是已完成的 COA，纸面上必然印着流水号
     if payload.raw_extract and not (payload.serial_no or "").strip():
         raise AppException(
@@ -640,9 +653,12 @@ async def matrix(
     """产品维度矩阵：列=各标准 active 项目按名称归并（跨标准同 code 同列），
     行=报告，格=值。"""
     product = await get_product_or_404(db, product_id)
+    # 点名查某几个标准时停用的也要给：旧版本停用后，它名下已登记的记录还得看得到、改得了
     standards = [
         s
-        for s in await repo.list_standards(db, product_id=product_id, active_only=True)
+        for s in await repo.list_standards(
+            db, product_id=product_id, active_only=standard_ids is None
+        )
         if standard_ids is None or s.id in standard_ids
     ]
     std_ids = [s.id for s in standards]

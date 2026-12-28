@@ -242,6 +242,15 @@
   overflow-wrap: anywhere;
 }
 
+/* 页头「已被接替」里的迁入入口：和前面的模板码之间留一个字距，行高跟旁边的 13px 文字对齐 */
+.migrateLink:global(.ant-btn) {
+  height: auto;
+  margin-inline-start: 8px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
 .metaEmpty {
   color: var(--color-steel);
   font-size: 12px;

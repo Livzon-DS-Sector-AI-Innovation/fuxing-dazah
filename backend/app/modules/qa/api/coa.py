@@ -26,6 +26,7 @@ from app.modules.qa.api._deps import coa_issue, coa_manage, coa_read, coa_verify
 from app.modules.qa.schemas.coa import (
     CoaCopyReportIn,
     CoaMethodValuesIn,
+    CoaMigrateReportsIn,
     CoaProductCreate,
     CoaProductFieldsReplace,
     CoaProductUpdate,
@@ -504,6 +505,22 @@ async def copy_report(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     return success_response(data=await service.copy_report(db, report_id, payload, user))
+
+
+@router.post(
+    "/coa/standards/{standard_id}/migrate-reports",
+    summary="更新版本迁入：把这个标准接替的旧版本里未出报的登记移过来"
+    "（字段对应由调用方给，对不上的格不迁；旧记录作废）",
+)
+async def migrate_reports(
+    payload: CoaMigrateReportsIn,
+    standard_id: uuid.UUID,
+    user: User = Depends(coa_manage),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return success_response(
+        data=await service.migrate_predecessor_reports(db, standard_id, payload, user)
+    )
 
 
 @router.post(

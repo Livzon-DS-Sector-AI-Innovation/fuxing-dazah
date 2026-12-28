@@ -195,6 +195,7 @@ class CoaStandardCreate(BaseModel):
     customer: str | None = Field(default=None, max_length=200)
     market: str | None = Field(default=None, max_length=16)
     version: str | None = Field(default=None, max_length=50)
+    execution_standard: str | None = Field(default=None, max_length=100)
     is_active: bool = True
     remark: str | None = Field(default=None, max_length=500)
     items: list[CoaItemIn] = Field(default_factory=list, max_length=500)
@@ -207,13 +208,18 @@ class CoaStandardCreate(BaseModel):
     raw_extract: dict[str, Any] | None = Field(
         default=None, description="docx 导入草稿的原始提取结果（source=import 留底）"
     )
+    supersede_standard_id: uuid.UUID | None = Field(
+        default=None,
+        description="「更新版本」：被这份新标准接替的旧标准（须同产品、仍启用）；"
+        "建成功后旧标准停用",
+    )
 
     @field_validator("product_id", "code", "name")
     @classmethod
     def _clean_req(cls, value: str | None) -> str | None:
         return _clean_required(value)
 
-    @field_validator("customer", "market", "version", "remark")
+    @field_validator("customer", "market", "version", "execution_standard", "remark")
     @classmethod
     def _clean_opt(cls, value: str | None) -> str | None:
         return _clean_optional(value)
@@ -227,6 +233,7 @@ class CoaStandardUpdate(BaseModel):
     customer: str | None = Field(default=None, max_length=200)
     market: str | None = Field(default=None, max_length=16)
     version: str | None = Field(default=None, max_length=50)
+    execution_standard: str | None = Field(default=None, max_length=100)
     is_active: bool | None = None
     remark: str | None = Field(default=None, max_length=500)
     spec_document_id: uuid.UUID | None = Field(
@@ -239,7 +246,7 @@ class CoaStandardUpdate(BaseModel):
     def _clean_req(cls, value: str | None) -> str | None:
         return _clean_required(value)
 
-    @field_validator("customer", "market", "version", "remark")
+    @field_validator("customer", "market", "version", "execution_standard", "remark")
     @classmethod
     def _clean_opt(cls, value: str | None) -> str | None:
         return _clean_optional(value)
@@ -602,3 +609,16 @@ class CoaCopyReportIn(BaseModel):
     @classmethod
     def _clean_opt(cls, value: str | None) -> str | None:
         return _clean_optional(value)
+
+
+class CoaMigrateReportsIn(BaseModel):
+    """「更新版本」迁入未出报登记：字段怎么对应（目标 → 来源），与复制同口径由调用方给。
+
+    同名能自动对应的由前端先配好；对不上/缺失的字段经人工确认后一并提交。
+    没出现在映射里的来源格不迁入（旧版有值、新版没有对应字段的，确认过即丢弃）。
+    """
+
+    # 目标项目 id → 来源项目 id
+    item_sources: dict[str, str] = Field(default_factory=dict)
+    # 目标批次字段键 → 来源批次字段键
+    batch_sources: dict[str, str] = Field(default_factory=dict)

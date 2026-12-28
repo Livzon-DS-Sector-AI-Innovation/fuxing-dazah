@@ -99,6 +99,14 @@
   align-items: center;
 }
 
+/* 多份导入时顶替勾选框的说明：同样占住左侧，把按钮推到右边 */
+.footerNote {
+  margin-inline-end: auto;
+  color: var(--color-steel);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
 .sectionHead {
   display: flex;
   flex-wrap: wrap;
@@ -190,11 +198,24 @@
   }
 }
 
-/* 三个头部字段横排：文档里的信息本来就是一行的，竖排是在浪费弹窗高度 */
+/* 四个头部字段横排：文档里的信息本来就是一行的，竖排是在浪费弹窗高度 */
 .form {
   display: grid;
-  grid-template-columns: minmax(150px, .75fr) minmax(240px, 1.9fr) minmax(150px, .8fr);
+  grid-template-columns: minmax(140px, .7fr) minmax(200px, 1.8fr) minmax(170px, 1.05fr) minmax(130px, .7fr);
   gap: 0 12px;
+}
+
+/* 「更新版本」时归属产品跟着旧版本走，不给换：一行只读文字顶替产品单选 */
+.lockedProduct {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 13.5px;
+}
+
+.lockedLabel {
+  color: var(--color-steel);
+  font-size: 12.5px;
 }
 
 .form :global(.ant-form-item) {
