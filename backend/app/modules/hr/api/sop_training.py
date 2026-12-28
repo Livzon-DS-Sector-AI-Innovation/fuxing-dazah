@@ -351,6 +351,7 @@ async def generate_record_materials(
 
     培训对象统一写「发起部门 全体员工及「参训部门」培训师」（service._sop_trainee_group，四份材料同一句）。
     """
+    await _ensure_record_manageable(session, record_id, hr_scope)
     buf, filename = await svc.generate_record_materials(session, hr_scope, record_id, payload)
     return StreamingResponse(
         buf,
@@ -370,6 +371,7 @@ async def preview_record_materials(
     名单与 materials 接口同出一份（_record_trainees）。另带出考核方式、受训人员名单和已设的
     满分名单——生成材料弹窗的「满分设置」用。
     """
+    await _ensure_record_manageable(session, record_id, hr_scope)
     return success_response(data=await svc.preview_record_materials(session, hr_scope, record_id))
 
 
@@ -384,6 +386,7 @@ async def set_record_full_scores(
 
     names 传全量姓名（空列表=清除），不在受训人员里的丢弃。保存时不改已定稿的成绩，
     下一次生成全套材料时按新名单重新定稿。数据范围与生成全套材料同一口径。"""
+    await _ensure_record_manageable(session, record_id, hr_scope)
     data = await svc.set_record_full_scores(session, hr_scope, record_id, (payload or {}).get("names"))
     return success_response(data=data, message="满分名单已保存")
 
