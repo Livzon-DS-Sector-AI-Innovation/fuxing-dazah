@@ -61,15 +61,41 @@ def _clean_options(value: Any) -> list[dict[str, str]]:
     return options
 
 
-def _clean_score(value: Any) -> int:
-    """分值只在选题时赋：没赋过的题按 0 兜底，由生成闸门（ensure_scores_assigned）拦下。"""
+def score_number(value: Any) -> int | float:
+    """分值的数值形态：整数返回 int、x.5 返回 float（打印/求和/指纹共用）；0 与非法值返回 0。"""
+    try:
+        score = float(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    if score <= 0:
+        return 0
+    rounded = round(score, 1)
+    return int(rounded) if rounded.is_integer() else rounded
+
+
+def format_score(value: Any) -> str:
+    """分值打印文本：整数不带小数点（12）、x.5 保留（12.5）、0/空返回空串。"""
+    numeric = score_number(value)
+    return str(numeric) if numeric > 0 else ""
+
+
+def _clean_score(value: Any) -> int | float:
+    """分值只在选题时赋：没赋过的题按 0 兜底，由生成闸门（ensure_scores_assigned）拦下。
+
+    满分固定 100、按题数自动平均（12-24）：分值只允许整数或 x.5，存的时候保留一位小数
+    （如 12.5）；其余小数仍按旧口径取整（题库导入等存量来源不受影响）。
+    """
     if isinstance(value, bool) or value is None:
         return 0
     try:
-        score = int(float(value))
+        raw = float(value)
     except (TypeError, ValueError):
         return 0
-    return score if score > 0 else 0
+    if raw <= 0:
+        return 0
+    if (round(raw, 1) * 2).is_integer():
+        return score_number(raw)
+    return int(raw)
 
 
 def _split_stem_options(question: str, options: list[dict[str, str]]) -> tuple[str, list[dict[str, str]]]:
@@ -155,9 +181,10 @@ def question_text(question: dict[str, Any]) -> str:
     return text
 
 
-def total_score(questions: list[dict[str, Any]]) -> int:
-    """一套题的满分（各题分值之和）。"""
-    return sum(int(q.get("score") or 0) for q in questions)
+def total_score(questions: list[dict[str, Any]]) -> int | float:
+    """一套题的满分（各题分值之和，整数保持整数、x.5 保持一位小数）。"""
+    total = round(sum(float(q.get("score") or 0) for q in questions), 1)
+    return int(total) if total.is_integer() else total
 
 
 def to_record_rows(questions: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -167,7 +194,7 @@ def to_record_rows(questions: list[dict[str, Any]] | None) -> list[dict[str, Any
             "file_no": q.get("file_no") or "",
             "question": question_text(q),
             "answer": str(q.get("answer") or ""),
-            "score": int(q.get("score") or 0),
+            "score": score_number(q.get("score")),
         }
         for q in questions or []
     ]
@@ -178,7 +205,11 @@ def unscored_questions(questions: list[dict[str, Any]] | None) -> list[str]:
     out: list[str] = []
     for q in questions or []:
         score = q.get("score") if isinstance(q, dict) else None
-        if not score or int(score) <= 0:
+        try:
+            numeric = float(score or 0)
+        except (TypeError, ValueError):
+            numeric = 0
+        if numeric <= 0:
             text = str((q or {}).get("question") or "").strip()
             out.append(text[:40] + ("…" if len(text) > 40 else ""))
     return out

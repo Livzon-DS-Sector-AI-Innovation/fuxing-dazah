@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.models import QaScoreBlock
 from app.modules.hr.schemas.training_assessment_exports import QaRecordExportRequest
+from app.modules.hr.service.assessment_questions import format_score
 from app.modules.hr.service.qa_assessments import _ensure_qa_assessment_access
 from app.modules.hr.service.qa_auto_scores import (
     ensure_stored_score_rows,
@@ -369,7 +370,7 @@ async def export_qa_record(
         score_entries.append({
             "name": s[0],
             "employee_number": s[1] or "",
-            "total_score": str(s[3]) if s[3] is not None else "",
+            "total_score": format_score(s[3]),
             "assessed_date": str(s[4]) if s[4] else "",
             "result_text": result_text,
         })
@@ -555,13 +556,13 @@ async def export_qa_scores(
         for emp_no, score in resolved.items():
             if emp_no in existing_ledger:
                 ledger_updates.append({
-                    "ar": str(score), "tm": method, "t": trainer,
+                    "ar": format_score(score), "tm": method, "t": trainer,
                     "id": existing_ledger[emp_no],
                 })
             else:
                 ledger_inserts.append({
                     "en": emp_no, "td": td, "ts": subj,
-                    "tm": method, "t": trainer, "ar": str(score),
+                    "tm": method, "t": trainer, "ar": format_score(score),
                 })
         if ledger_updates:
             await session.execute(

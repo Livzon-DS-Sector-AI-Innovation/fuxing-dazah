@@ -10,7 +10,7 @@
 同一张表里的单表模板照常可用。
 表头里系统该填的项（内容/日期/方式/对象）没内容时写「—」，与培训通知/签到表/效果评估表同口径；
 考题没有 SOP 编号时（多见于年度计划带的题）「文件编号」栏写「——」不留白（2026-12-17 用户）；
-培训目的没有数据来源、签字保持留空。受训人得分：调用方传 scores 写成绩，没传成绩
+培训目的写登记表/厂级一级输入的值（没填留空手写）、签字保持留空。受训人得分：调用方传 scores 写成绩，没传成绩
 但开了 auto_fill_scores（12-10 用户拍板：导出即随机生成）且带题目时按考核矩阵
 随机赋分的口径自动生成（见 qa_auto_scores）；其余情况留空现场手写。
 """
@@ -37,6 +37,7 @@ from app.modules.hr.docx_markers import (
     row_text,
     set_cell_text,
 )
+from app.modules.hr.service.assessment_questions import format_score
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 # 无题目导出时，考题区保留的空白行数（供打印后手写）
@@ -116,7 +117,7 @@ def _trainee_fill_mapping(entry: dict[str, Any]) -> dict[str, str]:
         "{姓名}": entry.get("name") or "",
         "{答题结果}": entry.get("result_text") or "",
         "{考核日期}": format_doc_date(entry.get("assessed_date")),
-        "{总分}": str(entry.get("total_score") or ""),
+        "{总分}": format_score(entry.get("total_score")),
     }
 
 
@@ -171,7 +172,7 @@ def generate_qa_record(
         "{实施日期}": _dash(date_str),
         "{培训方式}": _dash(training_method),
         "{培训对象}": _dash(trainee_text),
-        # 培训目的：系统没有数据来源，留给人手写
+        # 培训目的：登记表/厂级一级输入的值（12-25 口径：问答实操表/评估表保留，通知/签到表不写）
         "{培训目的}": training_purpose or "",
     })
 

@@ -9,11 +9,13 @@ from sqlalchemy import (
     Boolean,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
+    Uuid,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -87,6 +89,11 @@ class TrainingRosterProfile(BaseModel):
     safety_training_score: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="入职安全培训成绩")
     culture_training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="企业文化培训日期")
     gmp_training_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="GMP基础培训时间")
+
+    # ─── 顺序（名单页「调整顺序」抽屉整部门快照写入） ───
+    # 部门内的手动顺序（1..N）：排序键在部门顺序之后、职位自动序之前，NULL 排部门末尾；
+    # 没调过的部门整列 NULL、维持自动序。改体现部门 / 复活时清空（顺序号只在所属部门内有意义）。
+    sort_order: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="部门内手动顺序")
 
 
 class TrainingVariety(BaseModel):
@@ -407,7 +414,7 @@ class FactoryTrainingBatch(BaseModel):
     )
     training_purpose: Mapped[str | None] = mapped_column(
         Text, nullable=True,
-        comment="培训目的（厂级一级输入，各部门二级复用）：写入培训通知/签到表/问答实操记录表/效果评估表",
+        comment="培训目的（厂级一级输入，各部门二级复用）：写入问答实操记录表/效果评估表（通知/签到表模板本身没有这个项目，不写）",
     )
     level1_ledgers_written_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
@@ -674,7 +681,7 @@ class QaAssessmentScore(BaseModel):
     employee_name: Mapped[str] = mapped_column(String(64), nullable=False, comment="员工姓名")
     employee_number: Mapped[str | None] = mapped_column(String(32), nullable=True, comment="员工工号")
     wrong_questions: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True, comment="错题序号（1-indexed）")
-    total_score: Mapped[int] = mapped_column(Integer, nullable=False, default=100, server_default="100", comment="总分")
+    total_score: Mapped[float] = mapped_column(Float, nullable=False, default=100, server_default="100", comment="总分（满分固定 100、每题可 x.5，总分可为小数）")
     grade: Mapped[str | None] = mapped_column(String(16), nullable=True, comment="等级：优秀/合格/不合格")
     result_text: Mapped[str | None] = mapped_column(Text, nullable=True, comment="成绩说明（错题多时长文本，不限长）")
     assessed_date: Mapped[date | None] = mapped_column(Date, nullable=True, comment="考核日期")
@@ -726,11 +733,11 @@ class SopTrainingRecord(BaseModel):
     )
     training_purpose: Mapped[str | None] = mapped_column(
         Text, nullable=True,
-        comment="培训目的（登记表一级输入，二级自动复用）：写入培训通知/签到表/问答实操记录表/效果评估表",
+        comment="培训目的（登记表一级输入，二级自动复用）：写入问答实操记录表/效果评估表（通知/签到表模板本身没有这个项目，不写）",
     )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="R：培训完成时间；T：培训课时（日期+时段）")
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（集中培训时填写）")
-    trainees: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="培训对象，默认「X部门全体员工及相关部门培训师」")
+    trainees: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="培训对象，默认「X部门全体员工及参训部门培训师」")
     involved_departments: Mapped[str | None] = mapped_column(Text, nullable=True, comment="培训涉及部门，JSON 数组")
     change_note: Mapped[str | None] = mapped_column(Text, nullable=True, comment="变更内容（新制订/修改原因）")
     color: Mapped[str] = mapped_column(String(8), nullable=False, default="新增", server_default="新增", comment="新增/撤销/修改")
@@ -738,6 +745,12 @@ class SopTrainingRecord(BaseModel):
     initiator_department: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="发起部门（主办部门）")
     # 有意覆盖基类的 created_by（UUID 外键列）：本表存登记人姓名字符串，列定义不变
     created_by: Mapped[Any] = mapped_column(String(64), nullable=True, comment="登记人")
+    # 创建人账号（identity.users.id）：编辑/删除/转培训/转训通知仅创建人 + 全量数据权限可操作
+    # （2026-12-24）。created_by 是姓名串、同名多账号区分不了，权限判定以这一列为准；
+    # 存量行没有值时按姓名兜底比对
+    creator_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid, nullable=True, comment="创建人账号 ID（identity.users.id）"
+    )
     score_rows: Mapped[dict[str, Any] | None] = mapped_column(
         JSON, nullable=True,
         comment="总表全套材料里问答记录表的定稿成绩 {sig:{questions,names}, rows:[{name,total_score,…}]}："

@@ -54,8 +54,10 @@ _PATH_SCOPES: tuple[tuple[str, str], ...] = (
     (r"/employees/training-candidates", ROSTER_SCOPE),
     (r"/roster$", ROSTER_SCOPE),
     (r"/training-registration", ROSTER_SCOPE),
-    # 培训台账（含台账 Excel 导入；个人台账页的表头随台账）
+    # 培训台账（含台账 Excel 导入；个人台账页的表头随台账；年度总结按台账切分、
+    # 入口也在台账页，与台账同一项可管理内容）
     (r"/training-ledgers", "training_ledger"),
+    (r"/training-annual-summary", "training_ledger"),
     (r"/ledger-import/training/", "training_ledger"),
     # 年度培训计划（部门级）
     (r"/annual-training-plan", "annual_plan"),

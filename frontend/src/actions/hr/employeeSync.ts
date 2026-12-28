@@ -215,6 +215,33 @@ export async function updateTrainingRosterEntry(
   }
 }
 
+/** 保存「调整顺序」抽屉里拖出的整部门顺序（列表、下载名单、花名册、个人培训登记表同序）；
+ * reset=true 恢复默认排序（职位自动序）。结构化返回、不 throw，同 updateTrainingRosterEntry。 */
+export async function reorderTrainingRoster(input: {
+  department: string
+  employeeNumbers?: string[]
+  reset?: boolean
+}): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  try {
+    const res = await fetchHrApi<{ message: string }>(
+      '/hr/employee-sync/training-roster/reorder',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          department: input.department,
+          employee_numbers: input.employeeNumbers,
+          reset: input.reset ?? false,
+        }),
+        errorMessage: '保存顺序失败',
+      },
+    )
+    revalidatePath('/hr/training/personnel')
+    return { ok: true, message: res.message || '已保存' }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '保存顺序失败' }
+  }
+}
+
 export async function fetchTrainingRosterFollowConfig(): Promise<{ data: RosterFollowConfig }> {
   return fetchHrApi('/hr/employee-sync/training-roster/follow-config', {
     errorMessage: '加载名单跟随规则失败',

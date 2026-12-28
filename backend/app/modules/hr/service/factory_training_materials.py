@@ -44,6 +44,7 @@ from app.modules.hr.models import (
     FactoryTrainingDeptRecord,
 )
 from app.modules.hr.schemas import TrainingSignInSheetInput
+from app.modules.hr.service.absence_document_generator import generate_absence_list
 from app.modules.hr.service.assessment_questions import (
     normalize_questions,
     to_record_rows,
@@ -84,6 +85,8 @@ from app.modules.hr.service.signin_document_generator import (
     generate_training_sign_in_sheet,
 )
 from app.modules.hr.service.training_attendees import (
+    absent_department_members,
+    absent_trainees,
     on_duty_trainees,
     query_scoped_leave_counts,
 )
@@ -320,13 +323,11 @@ async def build_level2_documents(
             status_code=422,
             message="该场次名单上的人不在您的授权品种范围内，没有可生成材料的人员",
         )
-    on_duty = await on_duty_trainees(
-        session,
-        [{
-            "employee_number": str(t.get("employee_number") or "").strip(),
-            "name": str(t.get("name") or "").strip(),
-        } for t in mask_person_rows(record.trainees, visible)],
-    )
+    masked_snapshot = [{
+        "employee_number": str(t.get("employee_number") or "").strip(),
+        "name": str(t.get("name") or "").strip(),
+    } for t in mask_person_rows(record.trainees, visible)]
+    on_duty = await on_duty_trainees(session, masked_snapshot)
     names = [str(p.get("name") or "").strip() for p in on_duty]
     names = [name for name in names if name]
     # 授课人 = 该部门全部二级培训师（多位用顿号连写）
@@ -375,7 +376,6 @@ async def build_level2_documents(
                 issuer_department=record.department,
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
-                training_purpose=batch.training_purpose,
                 **time_fields,
             ),
             template_bytes=tb,
@@ -399,7 +399,6 @@ async def build_level2_documents(
                 trainee_target=level2_trainee_target(record),
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
-                training_purpose=batch.training_purpose,
                 **time_fields,
             ),
             template_bytes=tb,
@@ -436,6 +435,22 @@ async def build_level2_documents(
         ("培训签到表.docx", sign_in.getvalue()),
         ("培训效果评估表.docx", evaluation.getvalue()),
     ]
+    # 缺席人员名单（2026-12-24 用户）：与请假人数同一份归口——标签/点选收窄的按场次快照判
+    # （保存后在岗、现在转非在岗的人算缺席），全量口径按部门判；没有缺席人员不出这份材料
+    absent = (
+        await absent_department_members(session, record.department, hr_scope)
+        if not (record.classification_tags or record.manual_personnel)
+        else await absent_trainees(session, masked_snapshot)
+    )
+    if absent:
+        documents.append((
+            "缺席人员名单.docx",
+            (await render_training_document(
+                session,
+                "absence_list",
+                lambda tb: generate_absence_list(batch.subject, absent, template_bytes=tb),
+            )).getvalue(),
+        ))
     # 问答的得分情况用这场次上的定稿成绩（没有就现定稿并存回场次），与写台账同一份；
     # 题目/名单/满分设置变了重新定稿，没题目返回 None（纸面留空手写）。
     # 先锁住场次行、按库里的现值判：两人同时首次导出，后到的等先到的提交后沿用同一份
@@ -612,7 +627,6 @@ async def build_level2_self_study_documents(
                 issuer_department=department,
                 sick_count=leave.sick,
                 maternity_count=leave.maternity,
-                training_purpose=batch.training_purpose,
                 time_slots=time_slots,
             ),
             template_bytes=tb,
@@ -649,7 +663,6 @@ async def build_level2_self_study_documents(
                     trainee_target=trainee_target,
                     sick_count=leave.sick,
                     maternity_count=leave.maternity,
-                    training_purpose=batch.training_purpose,
                     time_slots=time_slots,
                 ),
                 template_bytes=template_bytes,
@@ -685,6 +698,23 @@ async def build_level2_self_study_documents(
         ),
     )
     documents.append(("培训效果评估表.docx", evaluation.getvalue()))
+    # 缺席人员名单（2026-12-24 用户）：与请假人数同一份归口——纯标签/点选场次按各场名单
+    # 并集快照判（保存后在岗、现在转非在岗的人算缺席），有全量场次按部门判；
+    # 没有缺席人员不出这份材料
+    absent = (
+        await absent_department_members(session, department, hr_scope)
+        if _merged_self_study_target(records).endswith("全体员工")
+        else await absent_trainees(session, union)
+    )
+    if absent:
+        documents.append((
+            "缺席人员名单.docx",
+            (await render_training_document(
+                session,
+                "absence_list",
+                lambda tb: generate_absence_list(batch.subject, absent, template_bytes=tb),
+            )).getvalue(),
+        ))
     # 考核材料一份：题目取首场的生效题目（各场自选不同题时以首场为准——合并出纸只能一套题）；
     # 问答的得分跨场合并：各场已定稿沿用各自定稿，拼不齐按并集重新定稿（与 SOP 多条合并同一口径）
     questions = record_questions(records[0], batch)
@@ -880,7 +910,6 @@ async def build_level1_documents(
                 # 一级合成名单本身不含病假/产假
                 sick_count=0,
                 maternity_count=0,
-                training_purpose=batch.training_purpose,
                 **time_fields,
             ),
             template_bytes=tb,
@@ -904,7 +933,6 @@ async def build_level1_documents(
                 trainee_target=trainee_target,
                 sick_count=0,
                 maternity_count=0,
-                training_purpose=batch.training_purpose,
                 **time_fields,
             ),
             template_bytes=tb,
@@ -940,6 +968,18 @@ async def build_level1_documents(
         ("培训签到表.docx", sign_in.getvalue()),
         ("培训效果评估表.docx", evaluation.getvalue()),
     ]
+    # 缺席人员名单（2026-12-24 用户）：一级名单快照里当前非在岗（病假/产假/事假等）的人
+    # 逐行列出（缺席原因=员工状态），没有缺席人员不出这份材料
+    absent = await absent_trainees(session, rows)
+    if absent:
+        documents.append((
+            "缺席人员名单.docx",
+            (await render_training_document(
+                session,
+                "absence_list",
+                lambda tb: generate_absence_list(batch.subject, absent, template_bytes=tb),
+            )).getvalue(),
+        ))
     documents += await build_level1_assessment_documents(
         session,
         batch,
