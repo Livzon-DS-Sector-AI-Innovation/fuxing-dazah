@@ -1332,10 +1332,13 @@ class TestPhotoExcludesUnmatchedRows:
         text = _card_text(chain.sent[-1])
         assert "均不在五金库物资清单内" in text and "ABS 闷盖" in text and "UPVC 板" in text
 
-    async def test_duplicate_hold_carries_excluded_rows_for_continue_card(
+    async def test_duplicate_hold_carries_excluded_rows_through_real_continue(
         self, chain: _ChainHarness, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """验证疑似重复暂停时：暂存 payload 只含匹配行，剔除行清单随草稿带到「继续入库」后的确认卡。"""
+        """验证疑似重复暂停后点「继续入库」：暂停期间不建单；真跑 continue_after_duplicate，
+        建出的单只含匹配行，新发的确认卡仍列出被剔除的行。同一张单重发是常态
+        （卡片过期/点错后重拍），这条路上的剔除提示不能丢。"""
+        _no_row_lock(monkeypatch)
         await self._send_photo(
             chain, monkeypatch,
             [("不锈钢球阀", "DN25", 10), ("UPVC 焊接板", "1000*2000*3", 2)],
@@ -1343,19 +1346,58 @@ class TestPhotoExcludesUnmatchedRows:
             duplicate=_duplicate(_hit("WJK-RK-261224-001"), kind="content"),
         )
 
-        assert chain.created_payloads == []
-        (fields,) = chain.draft_fields
-        assert [i["name"] for i in fields["pending_payload"]["items"]] == ["不锈钢球阀"]
-        assert [r["ocr_name"] for r in fields["excluded_rows"]] == ["UPVC 焊接板"]
-        # 继续入库后的标准确认卡形态：剔除行照样提示
-        continued = _Draft(aligned={
-            "receipt_no": "WJK-RK-261228-003", "supplier": SUPPLIER, "mode": "stocked",
-            "rows": [{"ocr_name": "不锈钢球阀", "ocr_spec": "DN25", "quantity": 10.0,
-                      "matched": "不锈钢球阀", "low_confidence": False}],
-            "excluded_rows": fields["excluded_rows"],
-        })
-        text = _card_text(cards.render_receipt_confirm_card(continued))
+        assert chain.created_payloads == []  # 暂停：点「继续入库」之前不建单
+        held = chain.cards_for[-1]
+        outcome = await dg.continue_after_duplicate(
+            _as_session(chain.db), _as_agent_draft(held), operator_open_id=OWNER
+        )
+
+        assert outcome.ok
+        (payload,) = chain.created_payloads
+        assert [i.name for i in payload.items] == ["不锈钢球阀"]
+        assert "pending_payload" not in held.aligned, "继续入库后应回到标准草稿形态"
+        assert [r["ocr_name"] for r in held.aligned["excluded_rows"]] == ["UPVC 焊接板"]
+        text = _card_text(chain.sent[-1])
+        assert "🔩 五金库入库确认" in _title(chain.sent[-1])
         assert "未纳入本次入库" in text and "UPVC 焊接板" in text and "未匹配" not in text
+
+
+class TestPhotoModelFailure:
+    """拍照对话链的模型故障出口：识别调用超时/报错时，用户必须收到失败卡。"""
+
+    async def test_recognition_failure_replies_failure_card_without_draft(
+        self, chain: _ChainHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """验证模型识别调用失败（线上现状：读超时 120 秒、重试 3 次后抛错，约 6 分钟）
+        时，机器人回红色失败卡、不建入库单——用户在飞书里看得到失败原因，
+        而不是一直停在「正在识别」。反过来说：飞书里连失败卡都没有，就不是
+        普通超时（任务在识别期间随进程重启丢失，或失败卡本身发送失败）。"""
+        from app.modules.warehouse.agent import llm_client
+        from app.modules.warehouse.hardware import recognizer as hw_recognizer
+
+        async def _no_rotate(b64: str, ct: str) -> tuple[str, str]:
+            return b64, ct
+
+        async def _model_gave_up(*_: Any, **__: Any) -> Any:
+            raise llm_client.WarehouseLLMError(
+                "LLM 调用失败（已尝试 3 次）: LLM 网关服务端错误 (status=500)"
+            )
+
+        monkeypatch.setattr(hw_recognizer, "rotate_image_if_needed", _no_rotate)
+        monkeypatch.setattr(hw_recognizer, "recognize_hardware_receipt", _model_gave_up)
+        monkeypatch.setattr(scenario_store, "is_enabled", lambda _: True)
+
+        await gateway_inbound.process_hardware_image(
+            chat_id=CHAT, chat_type="p2p", open_id=OWNER, message_id="om_4",
+            image_key="img_4", user_text="五金入库",
+        )
+
+        assert chain.created_payloads == [] and chain.draft_fields == []
+        failure = [c for c in chain.sent if "五金入库未完成" in _title(c)]
+        assert len(failure) == 1
+        text = _card_text(failure[0])
+        assert "识别失败" in text and "已尝试 3 次" in text
+        assert "Web 端「五金出入库」手动登记" in text
 
 
 class _FakeUpload:
