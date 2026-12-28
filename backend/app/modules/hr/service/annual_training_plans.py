@@ -68,11 +68,15 @@ async def _ensure_annual_plan_in_scope(
 
 async def upload_annual_training_plan(
     hr_scope: HrAccessContext, content: bytes, service: EmployeeService,
+    *, filename: str | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """按年度+部门把上传的 Excel 分类为计划项；厂级行归入「厂级」计划，返回导入结果与厂级提示。
+    """按年度+部门把上传的年度计划分类为计划项；厂级行归入「厂级」计划，返回导入结果与厂级提示。
 
-    受限用户整文件预检（仅授权部门的行、不含厂级行，越权整份 422 拒绝），
-    计划落到自己名下（created_by=上传人，仅自己可见）。
+    支持 Excel（.xlsx）与两类 Word 表单（.doc / .docx，2026-12-25 起：部门计划 TEM.01.1101.004 /
+    厂级实施表 TEM.01.1107.003），Word 由 annual_plan_word 摊平后走同一管线。
+
+    受限用户整文件预检（仅授权部门的行、不含厂级行，品种限定按授权部门带的品种集校验，
+    越权整份 422 拒绝），计划落到自己名下（created_by=上传人，仅自己可见）。
     上传结果里带上带到培训执行的结果：提示里报几项没同步过去，逐项原因（Excel 行号、哪一项、
     为什么）在 data.batch_sync.skipped 里——新日期晚于已登记的二级场次这类跳过，不提示的话
     上传的人完全不知道执行页还是旧值。
@@ -88,6 +92,8 @@ async def upload_annual_training_plan(
         allowed_departments=allowed,
         uploader_id=hr_scope.user.id,
         hr_scope=hr_scope,
+        filename=filename,
+        scoped_varieties=hr_scope.scoped_varieties or None,
     )
     # 「其中 N 条归入厂级」让上传的人一眼看出厂级行有没有被识别出来（受限用户的文件不含厂级行）
     factory_note = f"，其中 {result['factory_level']} 条归入厂级" if result.get('factory_level') else ""

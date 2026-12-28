@@ -39,7 +39,6 @@ class TrainingSignInSheetInput(BaseModel):
     trainee_target: str | None = Field(default=None, max_length=512, description="培训对象全文（提供时原样写入，不拼部门/群体词、不附人数和病产假；厂级一级培训用）")
     omit_leave_note: bool = Field(default=False, description="省略「（病假x人、产假y人除外）」附注（按标签选人时该口径为全部门统计，不适用）")
     remarks: str | None = Field(default=None, max_length=512, description="备注")
-    training_purpose: str | None = Field(default=None, max_length=2000, description="培训目的（写入材料；登记表/厂级一级输入，二级复用）")
 
 
 class TrainingNotificationInput(BaseModel):
@@ -73,8 +72,6 @@ class TrainingNotificationInput(BaseModel):
     trainee_group: str | None = Field(default=None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
     omit_leave_note: bool = Field(default=False, description="省略「（病假x人、产假y人除外）」附注（按标签选人时该口径为全部门统计，不适用）")
     issuer_department: str | None = Field(default=None, max_length=64, description="落款部门")
-
-    training_purpose: str | None = Field(default=None, max_length=2000, description="培训目的（写入材料；登记表/厂级一级输入，二级复用）")
 
 
 class TrainingEvaluationInput(BaseModel):

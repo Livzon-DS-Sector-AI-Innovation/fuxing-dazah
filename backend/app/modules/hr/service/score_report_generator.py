@@ -17,6 +17,7 @@ from app.modules.hr.docx_markers import (
     replace_markers_in_row,
     set_cell_text,
 )
+from app.modules.hr.service.assessment_questions import format_score
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 NAME_ANCHOR = "{姓名}"
@@ -27,7 +28,7 @@ def _score_row_mapping(idx: int, entry: dict[str, Any]) -> dict[str, str]:
         "{序号}": str(idx + 1),
         "{姓名}": entry.get("name", ""),
         "{部门}": entry.get("department", ""),
-        "{总分}": str(entry.get("total_score", "")),
+        "{总分}": format_score(entry.get("total_score")),
     }
 
 

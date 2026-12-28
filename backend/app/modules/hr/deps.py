@@ -784,6 +784,8 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/training-ledgers/batch-scores", "hr:training:manage"),
     (r"/training-ledgers/batch-delete", "hr:training:manage"),
     (r"/training-ledgers/export", "hr:training:read"),
+    # 年度培训总结一键生成（部门×品种 docx 打包）：文档生成导出，同效果评估表导出权限
+    (r"/training-annual-summary/export", "hr:training:export"),
     # 个人培训台账页的表头：与导出同一份数据，同一读权限
     (r"/training-ledgers/person", "hr:training:read"),
     (r"/training-ledgers/pages", {"GET": "hr:training:read", "POST": "hr:training:manage"}),
@@ -876,6 +878,10 @@ _HR_PATH_PERMISSIONS: list[tuple[str, _HrPermRule | None]] = [
     (r"/sop-training-records/export", "hr:training:export"),
     (r"/sop-training-records/.*/submit", "hr:training:manage"),
     (r"/sop-training-records/.*/training-admins", "hr:training:read"),
+    # 转训通知（2026-12-24，对照厂级 cascade-notify）：预览随查看、发送随管理；
+    # 创建人门禁在 handler 内（_ensure_record_manageable）
+    (r"/sop-training-records/.*/transfer-notify-preview", "hr:training:read"),
+    (r"/sop-training-records/.*/transfer-notify", "hr:training:manage"),
     (r"/sop-training-records", {"GET": "hr:training:read", "POST": "hr:training:manage",
                                 "PUT": "hr:training:manage", "DELETE": "hr:training:manage"}),
     # 工伤/纠纷台账

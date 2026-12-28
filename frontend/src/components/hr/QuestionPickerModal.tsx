@@ -2,7 +2,8 @@
 
 // 考核选题弹窗：通知页考核矩阵、厂级「生成一级材料」共用的选题入口。
 // 五个来源——关联题库 / 从题库选择 / 上传题目 / AI 生成 / 手工录入——选完都进下方的「已选题目」，
-// 题干、答案、分值都能改，确认时一次交给调用方。
+// 题干、答案能改；分值固定满分 100、按题数自动平均到每题（12-24 用户定），
+// 平均后只能是整数或 x.5（200 能被题数整除），平均不出的题数确认时报错。
 // 「关联题库」是上传题库时主题选了这场培训的计划（或主题与这场培训一致）的题库，打开即自动带出；
 // 二级转训的受限定模式下题目池（后端算好）里已经含这些题，不单独列。
 // 由父组件换 key 重新挂载（与 SopQaGenerateModal 同款约定），打开即初始状态，不用 effect 复位。
@@ -62,6 +63,9 @@ const SOURCE_TAG_COLORS: Record<AssessmentQuestion['source'], string> = {
 }
 
 const BANK_PAGE_SIZE = 50
+
+// 12-24 满分固定 100：按题目数自动平均单题分值，平均后只能是整数或 x.5
+const FULL_SCORE = 100
 
 // 题库的题没存题型：题干里选项行的样子（「A. 选项内容」）
 const OPTION_LINE = /^[A-H]\s*[.．、:：]\s*\S/
@@ -176,12 +180,13 @@ export default function QuestionPickerModal({
 
   // 已选题目
   const [rows, setRows] = useState<Row[]>(() => initialQuestions.map(newRow))
-  // 12-17 一次赋分给全部题目：每题分值统一，确认时盖到所有题上（已有题目全部同分则沿用）
-  const [uniformScore, setUniformScore] = useState<number | undefined>(() => {
-    const scores = initialQuestions.map((q) => q.score).filter((s): s is number => !!s && s > 0)
-    if (scores.length === 0) return undefined
-    return scores.every((s) => s === scores[0]) ? scores[0] : undefined
-  })
+  // 12-24 满分固定 100：每题分值 = 100 / 题干非空的题目数，平均后只能是整数或 x.5
+  // （即 200 能被题数整除）；确认时按这个数盖到每道题上
+  const validCount = rows.filter((row) => row.question.trim()).length
+  const perQuestion = validCount > 0 ? FULL_SCORE / validCount : 0
+  const scoreValid = validCount > 0 && Number.isInteger((FULL_SCORE * 2) / validCount)
+  // 平均出来的分值文本：合法时 12.5 / 10 原样显示，不合法时保留两位小数提示
+  const perQuestionText = validCount > 0 ? (scoreValid ? String(perQuestion) : perQuestion.toFixed(2)) : '—'
   const [checkedKeys, setCheckedKeys] = useState<Key[]>([])
   // 无 exam 权限（存题库走 POST /exam/sync-qa-to-bank）默认不存，复选框也不显示（review 2nd-9）
   const [saveToBank, setSaveToBank] = useState(canExam)
@@ -326,7 +331,7 @@ export default function QuestionPickerModal({
       .filter((item): item is QuestionBankItem => !!item)
       .map((item) => newRow({
         question: item.question, answer: item.answer || '',
-        // 题库题不带分值（分值在选题时赋，review 22）：带 0 进来会被「确认前必须赋分」拦住
+        // 题库题不带分值：确认时按满分 100 平均盖到每道题上
         source: '题库', file_no: item.file_no, bank_id: item.id, subject: item.subject,
       }))
     const added = appendRows(picked)
@@ -493,12 +498,16 @@ export default function QuestionPickerModal({
       message.warning('请先选题：从题库选、上传题目、AI 生成或手工录入')
       return
     }
-    // 12-17 一次赋分给全部题目：确认前必须填「每题分值」，确认时盖到每道题上
-    if (!uniformScore || uniformScore <= 0) {
-      message.error('请先填「每题分值」：一次赋分应用到全部题目')
+    // 12-24 满分固定 100、按题数自动平均：平均后只能是整数或 x.5（=200 能被题数整除），
+    // 平均不出的题数报错拦住，不静默取整
+    if (!Number.isInteger((FULL_SCORE * 2) / valid.length)) {
+      message.error(
+        `满分 ${FULL_SCORE} 分平均到 ${valid.length} 道题，每题 ${perQuestionText} 分不是整数或 x.5：请增减题目数量后再确认`,
+      )
       return
     }
-    const scored = valid.map((row) => ({ ...row, score: uniformScore }))
+    const perQuestionScore = Math.round(perQuestion * 10) / 10
+    const scored = valid.map((row) => ({ ...row, score: perQuestionScore }))
     const bankable = scored.filter((row) => row.source !== '题库')
     setSaving(true)
     try {
@@ -547,7 +556,6 @@ export default function QuestionPickerModal({
   }
 
   const { Text } = Typography
-  const totalScore = rows.length * (uniformScore || 0)
   const hasBankable = rows.some((row) => row.source !== '题库')
 
   // 受限定模式（二级转训）的题目池表：只勾选，不编辑——要改题去「生成一级材料」弹窗里改
@@ -922,15 +930,16 @@ export default function QuestionPickerModal({
           <Space>
             <Text strong>已选题目</Text>
             <Text type="secondary">{rows.length} 题</Text>
-            <Text type="secondary">每题分值</Text>
-            <InputNumber
-              min={1} max={100}
-              style={{ width: 90 }}
-              value={uniformScore}
-              placeholder="赋分"
-              onChange={(v) => setUniformScore(v ?? undefined)}
-            />
-            <Text type="secondary">满分 {totalScore} 分</Text>
+            <Text type="secondary">
+              {validCount > 0
+                ? `满分 ${FULL_SCORE} 分 · 每题 ${perQuestionText} 分（按题数自动平均）`
+                : `满分 ${FULL_SCORE} 分 · 选题后按题数自动平均每题分值`}
+            </Text>
+            {validCount > 0 && !scoreValid && (
+              <Text type="danger">
+                平均每题 {perQuestionText} 分不是整数或 x.5：请增减题目数量
+              </Text>
+            )}
           </Space>
           <Space>
             <Button

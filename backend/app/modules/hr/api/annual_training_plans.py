@@ -47,12 +47,22 @@ async def upload_annual_training_plan(
     service: EmployeeService = Depends(get_employee_service),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
 ) -> JSONResponse:
-    """上传 Excel 年度培训计划，按年度+部门自动分类为计划项；厂级行（部门写「厂级」或培训对象为公司全员类）归入「厂级」计划。受限用户仅可导入授权部门行。"""
-    if not file.filename or not file.filename.endswith(".xlsx"):
-        raise HTTPException(400, "仅支持 .xlsx 格式；旧版 .xls 请用 Excel 另存为 .xlsx 后上传")
+    """上传年度培训计划（Excel 或 Word 模板），按年度+部门自动分类为计划项；厂级行（部门写「厂级」或培训对象为公司全员类）归入「厂级」计划。
+
+    Word 支持两类 QA 表单（.doc / .docx，2026-12-25 起）：TEM.01.1101.004「年度培训计划（年）」
+    部门归属取抬头「制定部门」；TEM.01.1107.003「年厂级培训计划/实施表」整份归厂级。
+    受限用户仅可导入授权部门的计划，授权部门带品种限定时行品种必须在授权内，越权整份 422。
+    """
+    fname = (file.filename or "").lower()
+    if not fname:
+        raise HTTPException(400, "缺少文件名")
+    if not fname.endswith((".doc", ".docx", ".xlsx")):
+        raise HTTPException(400, "仅支持 .xlsx / .doc / .docx 格式；旧版 .xls 请用 Excel 另存为 .xlsx 后上传")
     try:
         content = await file.read()
-        result, factory_note = await svc.upload_annual_training_plan(hr_scope, content, service)
+        result, factory_note = await svc.upload_annual_training_plan(
+            hr_scope, content, service, filename=file.filename,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
     return success_response(

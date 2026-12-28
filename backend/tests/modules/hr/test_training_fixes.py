@@ -27,7 +27,7 @@ def _ctx(data_scope: str, scoped: set[str] | None = None) -> HrAccessContext:
 
 
 def _row(table, label: str):
-    """按行首标签找表格行：模板加行（培训目的）后行号会挪，按标签定位不跟行号耦合。"""
+    """按行首标签找表格行：模板行有增删时行号会挪，按标签定位不跟行号耦合。"""
     return next(r for r in table.rows if r.cells[0].text.strip().startswith(label))
 
 
@@ -77,11 +77,12 @@ class TestDocumentGenerators:
         assert _row(table, "培训日期").cells[3].text == "—"
         assert _row(table, "培训方式").cells[1].text == "自学"
 
-    def test_training_purpose_written_into_all_three_documents(self) -> None:
-        """培训目的写入通知 / 签到 / 评估三类材料，没填时写横杠（与其它空项同口径）。
+    def test_training_purpose_written_into_evaluation_not_notification_or_signin(self) -> None:
+        """培训目的只写入评估（问答实操表同口径）；通知 / 签到表不再出现（2026-12-25 用户口径）。
 
-        业务场景：SOP 登记表 / 厂级一级填了培训目的，同一包材料里的通知、签到表、评估表
-        都要带上；漏填的按没填处理写「—」，不留空白格。
+        业务场景：SOP 登记表 / 厂级一级填的培训目的写在效果评估表这类模板原本就有该项目的
+        文档里；培训通知书、签到表的模板本身没有培训目的栏，12-17 一并插的行已撤——
+        两类材料的导出全文不再出现「培训目的」，评估表没填时写「—」不留空白格。
         """
         from io import BytesIO
 
@@ -100,50 +101,43 @@ class TestDocumentGenerators:
             generate_training_sign_in_sheet,
         )
 
+        def _full_text(doc: "Document") -> str:
+            parts = [p.text for p in doc.paragraphs]
+            for t in doc.tables:
+                for r in t.rows:
+                    for c in r.cells:
+                        parts.append(c.text)
+            return "".join(parts)
+
         purpose = "全员掌握新版 SOP 的操作要点与变更内容"
         notification = Document(BytesIO(generate_training_notification(
             TrainingNotificationInput(
                 department="甲级", training_date=date(2026, 12, 15), subject="测试培训",
-                training_purpose=purpose,
             ),
-        ).getvalue())).tables[0]
+        ).getvalue()))
         signin = Document(BytesIO(generate_training_sign_in_sheet(
             TrainingSignInSheetInput(
                 training_date=date(2026, 12, 15), department="甲级", topic="测试培训",
-                training_purpose=purpose,
             ),
-        ).getvalue())).tables[0]
+        ).getvalue()))
+        assert "培训目的" not in _full_text(notification), "培训通知书模板本身没有培训目的栏，导出不应出现"
+        assert "培训目的" not in _full_text(signin), "培训签到表模板本身没有培训目的栏，导出不应出现"
+        assert purpose not in _full_text(notification)
+        assert purpose not in _full_text(signin)
+
         evaluation = Document(BytesIO(generate_training_evaluation(
             TrainingEvaluationInput(subject="测试培训", training_purpose=purpose),
         ).getvalue())).tables[0]
-        assert _row(notification, "培训目的").cells[1].text == purpose
-        assert _row(signin, "培训目的").cells[1].text == purpose
         assert _row(evaluation, "培训目的").cells[1].text == purpose
 
-        # 没填：写横杠，不留空白格
-        blank_notification = Document(BytesIO(generate_training_notification(
-            TrainingNotificationInput(
-                department="甲级", training_date=date(2026, 12, 15), subject="测试培训",
-            ),
+        # 没填：评估表写横杠，不留空白格
+        blank_evaluation = Document(BytesIO(generate_training_evaluation(
+            TrainingEvaluationInput(subject="测试培训"),
         ).getvalue())).tables[0]
-        assert _row(blank_notification, "培训目的").cells[1].text == "—"
+        assert _row(blank_evaluation, "培训目的").cells[1].text == "—"
 
-        # 保存入口允许 2000 字（review 11）：生成材料的输入模型不能还卡 512，513 字也要能出材料
+        # 保存入口允许 2000 字（review 11）：评估表的输入模型不能还卡 512，513 字也要能出材料
         long_purpose = "长" * 513
-        long_notification = Document(BytesIO(generate_training_notification(
-            TrainingNotificationInput(
-                department="甲级", training_date=date(2026, 12, 15), subject="测试培训",
-                training_purpose=long_purpose,
-            ),
-        ).getvalue())).tables[0]
-        assert _row(long_notification, "培训目的").cells[1].text == long_purpose
-        long_signin = Document(BytesIO(generate_training_sign_in_sheet(
-            TrainingSignInSheetInput(
-                training_date=date(2026, 12, 15), department="甲级", topic="测试培训",
-                training_purpose=long_purpose,
-            ),
-        ).getvalue())).tables[0]
-        assert _row(long_signin, "培训目的").cells[1].text == long_purpose
         long_evaluation = Document(BytesIO(generate_training_evaluation(
             TrainingEvaluationInput(subject="测试培训", training_purpose=long_purpose),
         ).getvalue())).tables[0]

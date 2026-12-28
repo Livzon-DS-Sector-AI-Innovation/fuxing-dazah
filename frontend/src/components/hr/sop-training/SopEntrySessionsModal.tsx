@@ -7,9 +7,12 @@
  * 行尾「+ 添加一场」虚线按钮加新场（同培训通知添加时段的交互）。保存时整批提交
  * PUT /entry-sessions：按标签/点选把人算好快照进各场人员（保存后名单变化不影响已存的
  * 场次）、场次名留空的由服务端自动命名「第一批…」、列表里删掉的行会删除对应条目
- * （已生成材料的删不动）。转训日期会落到生成的材料与写台账的默认日期上。
+ * （2026-12-25「做错可纠」：已生成/已写台账的场次也能改能删，删的场次连带清掉它写的台账行）。
+ * 转训日期会落到生成的材料与写台账的默认日期上。
  * 2026-12-23 培训时间规则：T（面授）场次每行可选钟点（选开始时间后按登记的课时时长自动算出
  * 结束时间，可手动微调）；R（自学）不涉及钟点。
+ * 2026-12-25 日期下限：场次日期只能选一级培训日期（登记表课时/完成时间日期，回落登记表
+ * 培训日期）之后（含当天），对齐厂级二级；登记表还没填日期时日期不可选、先补一级日期。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, DatePicker, Modal, Select, Space, Tag, TimePicker, Tooltip, message } from 'antd'
@@ -30,6 +33,8 @@ interface Props {
   method: string | null
   /** 登记记录的「课时/完成时间」原串：T 场次选开始时间后按它的时长自动算结束时间 */
   recordCompleteTime: string | null
+  /** 登记记录的一级培训日期（2026-12-25）：场次日期只能选它之后（含当天），对齐厂级二级 */
+  recordLevel1Date: string | null
   /** 该登记该部门现有条目（接口排序原样），挂载时铺成行 */
   entries: SopTrainingEntry[]
   onClose: () => void
@@ -63,7 +68,8 @@ const COMPLETE_RANGE_RE = /^(\d{4})\.(\d{2})\.(\d{2})\((\d{2}:\d{2})-(\d{2}:\d{2
 let rowSeq = 0
 
 export default function SopEntrySessionsModal({
-  open, recordId, recordLabel, department, method, recordCompleteTime, entries, onClose, onSaved,
+  open, recordId, recordLabel, department, method, recordCompleteTime, recordLevel1Date,
+  entries, onClose, onSaved,
 }: Props) {
   // 乐观锁基线（review 5）：打开时该部门条目最新的 updated_at；后端保存时发现之后有变更会 400
   const openedAt = useMemo(() => {
@@ -272,6 +278,11 @@ export default function SopEntrySessionsModal({
       destroyOnHidden
     >
       <div className="mt-2 space-y-2">
+        <div className="text-xs text-gray-400">
+          {recordLevel1Date
+            ? `场次日期只可选一级培训日期（${recordLevel1Date}）之后（含当天）`
+            : '登记表还没填培训日期/完成时间：先在一级登记表补上，才能选场次日期'}
+        </div>
         {rows.map((row, index) => {
           const count = peopleCountOf(row)
           const names = peopleNamesOf(row)
@@ -284,6 +295,9 @@ export default function SopEntrySessionsModal({
                   onChange={(d) => patchRow(row.key, { date: d })}
                   placeholder="选择日期"
                   style={{ width: 150 }}
+                  disabledDate={(d) =>
+                    !recordLevel1Date ? true : d.isBefore(dayjs(recordLevel1Date), 'day')
+                  }
                 />
               </div>
               {isFaceToFace && (
@@ -356,7 +370,7 @@ export default function SopEntrySessionsModal({
                 )}
               </div>
               {rows.length > 1 && (
-                <Tooltip title="删除该场次（保存后生效；已生成材料的场次删不动）">
+                <Tooltip title="删除该场次（保存后生效；删的场次连带清掉它写的台账行）">
                   <Button
                     type="text"
                     aria-label="删除该场次"

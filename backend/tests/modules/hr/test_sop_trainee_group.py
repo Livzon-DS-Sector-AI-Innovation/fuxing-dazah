@@ -1,9 +1,10 @@
 """SOP 培训材料「培训对象」口径测试。
 
-总表材料：培训对象 = 「发起部门」全体成员及相关一级培训师；
+总表材料：培训对象 = 「发起部门」全体员工及「参训部门」培训师（2026-12-24 用户口径，
+四份材料同一句；没有其他参训部门时只写「全体员工」）；
 二级表生成材料：默认「该部门」全体成员（含全部门口径病产假附注）；
 条目按标签选人时写「xx部门 标签名」（如「xx部门 班组长」，多标签「、」连接），
-并省略病产假附注（标签人员已排除病产假，全部门口径不适用）。
+并省略病产假附注（标签人员已排除病假，全部门口径不适用）。
 """
 
 import io
@@ -65,12 +66,16 @@ class TestTraineeTextUnit:
         )
 
     def test_notification_master_group(self) -> None:
-        """总表材料：全体成员及相关一级培训师。"""
+        """总表材料：全体员工及「参训部门」培训师（_sop_trainee_group 生成的群体词直通生成器）。"""
         from app.modules.hr.service.notification_document_generator import (
             _compute_trainee_text,
         )
-        assert _compute_trainee_text(_notif_input(trainee_group="全体成员及相关一级培训师")) == (
-            "「甲部门」全体成员及相关一级培训师（2人）（病假1人、产假2人除外）"
+        from app.modules.hr.service.sop_training import _sop_trainee_group
+
+        group = _sop_trainee_group("甲部门", ["乙部门", "丙部门"])
+        assert group == "全体员工及「乙部门、丙部门」培训师"
+        assert _compute_trainee_text(_notif_input(trainee_group=group)) == (
+            "「甲部门」全体员工及「乙部门、丙部门」培训师（2人）（病假1人、产假2人除外）"
         )
 
     def test_notification_labeled_group_omits_leave_note(self) -> None:
@@ -188,10 +193,11 @@ class TestBatchMaterialsTraineeGroup:
 class TestMasterMaterialsTraineeGroup:
     @pytest.mark.asyncio
     async def test_master_writes_initiator_and_trainers(self, db_session: AsyncSession, client: AsyncClient) -> None:
-        """总表材料：培训对象 = 「发起部门」全体成员及相关一级培训师。"""
+        """总表材料：培训对象 = 「发起部门」全体员工及「参训部门」培训师（四份材料同一句）。"""
         from app.modules.hr.models import SopTrainingRecord, TrainingRosterProfile
 
         dept = f"对象口径部{_rand()}"
+        other = f"参训口径部{_rand()}"
         db_session.add(TrainingRosterProfile(
             name="在册甲", employee_number=f"N{_rand()}", department=dept,
             position="工程师", status="在职",
@@ -199,6 +205,34 @@ class TestMasterMaterialsTraineeGroup:
         await db_session.flush()
         rec = SopTrainingRecord(
             year="2026", file_name=f"总表对象{_rand()}", file_no=f"SOP-TG-{_rand()}",
+            method="T", assessment_method="阅读并理解",
+            involved_departments=json.dumps([dept, other]), status="已提交",
+            initiator_department=dept,
+        )
+        db_session.add(rec)
+        await db_session.flush()
+
+        res = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials")
+        assert res.status_code == 200, res.text
+        notif_text = _docx_text(_zip_files(res.content)["培训通知.docx"])
+        assert f"「{dept}」全体员工及「{other}」培训师" in notif_text
+        # 主办部门在册人员出现在签到表名单里
+        sign_text = _docx_text(_zip_files(res.content)["培训签到表.docx"])
+        assert "在册甲" in sign_text
+
+    @pytest.mark.asyncio
+    async def test_master_single_department_writes_all_employees(self, db_session: AsyncSession, client: AsyncClient) -> None:
+        """总表材料：参训部门只有发起部门自己时，培训对象只写「全体员工」（不带培训师尾巴）。"""
+        from app.modules.hr.models import SopTrainingRecord, TrainingRosterProfile
+
+        dept = f"单部门口径{_rand()}"
+        db_session.add(TrainingRosterProfile(
+            name="在册乙", employee_number=f"N{_rand()}", department=dept,
+            position="工程师", status="在职",
+        ))
+        await db_session.flush()
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"单部门{_rand()}", file_no=f"SOP-TG-{_rand()}",
             method="T", assessment_method="阅读并理解",
             involved_departments=json.dumps([dept]), status="已提交",
             initiator_department=dept,
@@ -209,7 +243,5 @@ class TestMasterMaterialsTraineeGroup:
         res = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials")
         assert res.status_code == 200, res.text
         notif_text = _docx_text(_zip_files(res.content)["培训通知.docx"])
-        assert f"「{dept}」全体成员及相关一级培训师" in notif_text
-        # 主办部门在册人员出现在签到表名单里
-        sign_text = _docx_text(_zip_files(res.content)["培训签到表.docx"])
-        assert "在册甲" in sign_text
+        assert f"「{dept}」全体员工（1人）" in notif_text
+        assert "培训师" not in notif_text

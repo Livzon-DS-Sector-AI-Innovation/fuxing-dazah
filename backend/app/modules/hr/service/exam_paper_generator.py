@@ -11,6 +11,7 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
 
+from app.modules.hr.service.assessment_questions import format_score
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 Question = dict[str, Any]
@@ -117,7 +118,7 @@ def _add_section_heading(doc: DocxDocument, section_no: int, name: str, count: i
 def generate_exam_paper_docx(
     *, subject: str, department: str | None = None,
     training_date: date | None = None, training_method: str | None = None,
-    questions: list[Question] | None = None, full_score: int = 100, pass_line: int = 60,
+    questions: list[Question] | None = None, full_score: int | float = 100, pass_line: int = 60,
     template_bytes: bytes | None = None,
 ) -> BytesIO:
     raw = template_bytes or find_hr_template_bytes("exam_paper")
@@ -177,15 +178,16 @@ def generate_exam_answer_key_docx(
         body.remove(heading._element)
         body.insert(0, heading._element)
 
-    total = sum(int(q.get("score") or 0) for q in questions or [])
-    _add_text(doc.add_paragraph(), f"满分 {total} 分")
+    total = sum(float(q.get("score") or 0) for q in questions or [])
+    _add_text(doc.add_paragraph(), f"满分 {format_score(total)} 分")
     doc.add_paragraph("")
 
     no = 1
     for section_no, (name, qs) in enumerate(exam_sections(questions), start=1):
         _add_section_heading(doc, section_no, name, len(qs))
         for q in qs:
-            run = doc.add_paragraph(f"{no}. {_answer_text(q)}（{int(q.get('score') or 0)}分）").runs[0]
+            score_text = format_score(q.get("score")) or "0"
+            run = doc.add_paragraph(f"{no}. {_answer_text(q)}（{score_text}分）").runs[0]
             run.font.size = Pt(12)
             no += 1
         doc.add_paragraph("")

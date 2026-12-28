@@ -1634,7 +1634,7 @@ export default function FactoryTrainingClient({ year: yearProp, embedded = false
             // 考核方式为空或「阅读并理解」时目的也要能看到（review 10）
             batch ? (
                 <div className="space-y-4">
-                  {/* 培训目的：一级输入、二级只读复用（都写入通知/签到/问答实操/评估四类材料） */}
+                  {/* 培训目的：一级输入、二级只读复用（写入问答实操/评估材料；通知/签到表模板本身没有这个项目） */}
                   <TrainingPurposeField
                     value={batch.training_purpose ?? null}
                     editable={materialsTarget.level === 1}

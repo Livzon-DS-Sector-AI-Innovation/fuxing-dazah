@@ -550,11 +550,16 @@ class TestSopEntryTimeMaterials:
     async def _make_record(
         self, db_session: AsyncSession, *, method: str,
     ) -> SopTrainingRecord:
-        """建一条登记（涉及「甲部门」），返回记录。"""
+        """建一条登记（涉及「甲部门」），返回记录。
+
+        complete_time 带一级培训日期（2026.01.01）：二级转训日期下限对齐厂级二级
+        （2026-12-25），场次日期必须不早于它。
+        """
         rec = SopTrainingRecord(
             year="2026", file_name=f"时间规则{method}{_rand()}",
             file_no=f"SOP-TT-{_rand()}", method=method, status="已提交",
             involved_departments=json.dumps(["甲部门"]), initiator_department="甲部门",
+            complete_time="2026.01.01(14:00-15:00)",
         )
         db_session.add(rec)
         await db_session.flush()

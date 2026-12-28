@@ -32,6 +32,8 @@ from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from app.modules.hr.service.assessment_questions import score_number
+
 
 def _unique_names(values: Iterable[Any] | None) -> list[str]:
     """名单规整：去首尾空格、去空、按出现顺序去重（记录表上的受训人行就这么压掉同名重复）。"""
@@ -39,7 +41,7 @@ def _unique_names(values: Iterable[Any] | None) -> list[str]:
 
 
 def normalize_score_lines(
-    full_score: int | None, excellent_line: int | None, pass_line: int | None
+    full_score: int | float | None, excellent_line: int | None, pass_line: int | None
 ) -> tuple[int, int]:
     """把优秀/合格线收敛到 [1, 满分] 且合格线 < 优秀线（口径同考核矩阵的随机赋分）。
 
@@ -59,14 +61,14 @@ def normalize_score_lines(
 
 
 def pick_wrong_for_band(
-    q_scores: list[int],
-    band_min: int,
-    band_max: int,
+    q_scores: list[int | float],
+    band_min: int | float,
+    band_max: int | float,
     rng: random.Random,
     *,
-    full: int | None = None,
+    full: int | float | None = None,
     prefer_below: bool = False,
-) -> tuple[list[int], int]:
+) -> tuple[list[int], int | float]:
     """随机挑错题，让满分扣完落进 [band_min, band_max]；返回（错题号 1 基列表, 扣分）。
 
     题目分值较粗导致没有组合落进区间时（如 4 题 × 25 分目标 [80,89]），
@@ -78,9 +80,9 @@ def pick_wrong_for_band(
     """
     full = sum(q_scores) if full is None else full
     wrong: list[int] = []
-    deduction = 0
+    deduction: int | float = 0
     fb_wrong: list[int] = []
-    fb_deduction = 0
+    fb_deduction: int | float = 0
     found_fallback = False
     available = list(range(len(q_scores)))
     rng.shuffle(available)
@@ -138,7 +140,7 @@ def build_auto_score_rows(
     seed 供测试固定随机结果；缺省用系统随机。
     """
     q_scores = [
-        int(q.get("score") or 0) if isinstance(q, dict) else 0
+        score_number(q.get("score")) if isinstance(q, dict) else 0
         for q in questions or []
     ]
     full = sum(q_scores)
@@ -214,7 +216,7 @@ def _score_sig(
         "questions": [
             [
                 str(q.get("question") or "") if isinstance(q, dict) else "",
-                int(q.get("score") or 0) if isinstance(q, dict) else 0,
+                score_number(q.get("score")) if isinstance(q, dict) else 0,
             ]
             for q in questions or []
         ],
