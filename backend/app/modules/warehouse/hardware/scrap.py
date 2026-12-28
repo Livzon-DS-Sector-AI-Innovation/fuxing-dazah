@@ -368,15 +368,25 @@ async def reject_scrap(
     return scrap
 
 
-async def cancel_scrap(db: AsyncSession, scrap_id: UUID) -> HardwareScrap:
-    """draft/pending → cancelled：撤回释放预扣，零动账。"""
+async def cancel_scrap(
+    db: AsyncSession, scrap_id: UUID, *, withdraw_instance: bool = True
+) -> HardwareScrap:
+    """draft/pending → cancelled：撤回释放预扣，零动账。
+
+    平台撤回（withdraw_instance=True）尽力撤回飞书待审实例；飞书回流
+    CANCELED 时实例已撤回（withdraw_instance=False）只改本地，不再调撤回
+    接口——否则必返回失败并留下「撤回失败」的假备注（同 cancel_requisition）。
+    """
     from app.modules.warehouse.hardware.approval_channel import cancel_scrap_approval
 
     scrap = await get_scrap(db, scrap_id)
     if scrap.status not in ("draft", "pending"):
         raise hw.HardwareError(f"报废单状态 {scrap.status} 不可撤回（仅草稿/待审批可撤回）")
     if scrap.approval_status == "pending":
-        await cancel_scrap_approval(db, scrap)
+        if withdraw_instance:
+            await cancel_scrap_approval(db, scrap)
+        else:
+            scrap.approval_status = "cancelled"
     scrap.status = "cancelled"
     await db.flush()
     await _mark_scrap_stock_dirty(db, scrap_id)

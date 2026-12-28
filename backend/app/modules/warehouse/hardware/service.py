@@ -1192,6 +1192,13 @@ async def issue_requisition(
         qty = issued_map.get(row.id, row.need_qty)
         if qty <= ZERO:
             raise HardwareError("实发量必须大于 0")
+        if qty > row.need_qty:
+            # 实发量「可改」是让仓管少发；多发等于绕过审批、吃掉未预扣的额度
+            # （2026-12-28：前后端此前都只校验 >0，审批 5 个可实发 50 个）
+            raise HardwareError(
+                f"{material.name} 实发 {fmt_qty(qty)} 超过申请量 {fmt_qty(row.need_qty)}"
+                f"（实发量只能小于等于申请量，超出请重新申领）"
+            )
         lots = await get_fifo_lots(db, row.material_id)
         allocs = _consume_fifo(lots, qty)
         row.issued_qty = qty

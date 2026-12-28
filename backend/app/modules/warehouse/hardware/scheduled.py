@@ -44,11 +44,17 @@ async def _run_scheduled_approval_poll() -> None:
         scrap_stats = await poll_pending_scraps(session)
         return_stats = await poll_pending_returns(session)
         await session.commit()
-    if stats.get("approved") or stats.get("rejected"):
+    if any(stats.get(k) for k in ("approved", "rejected", "cancelled")):
         logger.info("五金领料审批轮询同步: %s", stats)
-    if scrap_stats.get("approved") or stats.get("rejected"):
+    if (
+        scrap_stats.get("approved")
+        or scrap_stats.get("rejected")
+        or scrap_stats.get("cancelled")
+    ):
+        # 2026-12-28 前误写成 stats.get("rejected")（查的是领料的统计），
+        # 报废驳回/撤回从来不记日志
         logger.info("五金报废审批轮询同步: %s", scrap_stats)
-    if return_stats.get("approved") or return_stats.get("rejected"):
+    if any(return_stats.get(k) for k in ("approved", "rejected", "cancelled")):
         logger.info("五金退料审批轮询同步: %s", return_stats)
 
 

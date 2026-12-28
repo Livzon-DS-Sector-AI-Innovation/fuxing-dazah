@@ -1142,8 +1142,14 @@ async def _apply_status(
     status: str,
     *,
     approver: str = "飞书审批",
+    source: str = "事件/对账同步",
 ) -> None:
     """按飞书实例状态对齐领料单状态机（幂等）。
+
+    事件回流与轮询兜底**共用本函数**（2026-12-28）：此前轮询自己写了一套
+    「approved → 只 approve」，与这里的 approve+issue 不一致——事件一丢，仓管
+    已在飞书办理发料，单据却停在 approved、预扣挂着、库存不减。同一触发只能
+    有一种结果，``source`` 只影响备注留痕。
 
     语义（2026-11-19 拍板）：审批定义含仓管员办理节点，实例 APPROVED=终态
     =审批关闭=仓管已在飞书确认发料 → 自动 approve+issue 实扣（镜像三值
@@ -1159,7 +1165,7 @@ async def _apply_status(
     if status == "APPROVED":
         if req.status == "pending":
             await hw_service.approve_requisition(
-                db, req.id, approver=approver, note="飞书审批通过（事件/对账同步）"
+                db, req.id, approver=approver, note=f"飞书审批通过（{source}）"
             )
             req.approval_status = "approved"
         if req.status == "approved":
@@ -1187,7 +1193,7 @@ async def _apply_status(
         elif req.status == "pending":
             if status == "REJECTED":
                 await hw_service.reject_requisition(
-                    db, req.id, approver=approver, reason="飞书审批驳回（事件/对账同步）"
+                    db, req.id, approver=approver, reason=f"飞书审批驳回（{source}）"
                 )
                 req.approval_status = "rejected"
             else:
@@ -1230,7 +1236,8 @@ async def _apply_return_status(
 
                 await return_flow.approve_return(db, ret.id, approved_by=approver)
                 await accept_return(db, ret.id, accepted_by=f"{approver}·仓管办理")
-            elif note not in (ret.remark or ""):
+            elif ret.status not in ("approved", "accepted") and note not in (ret.remark or ""):
+                # 结论一致（已验收/平台已通过）的重复送达静默幂等；只有矛盾才留痕
                 ret.remark = f"{ret.remark or ''}；{note}".strip("；")
         elif status == "REJECTED":
             if ret.status == "pending":
@@ -1240,13 +1247,14 @@ async def _apply_return_status(
                     db, ret.id, rejected_by=approver,
                     reason="飞书审批驳回（事件/对账同步）",
                 )
-            elif ret.status != "pending" and note not in (ret.remark or ""):
+            elif ret.status != "rejected" and note not in (ret.remark or ""):
                 ret.remark = f"{ret.remark or ''}；{note}".strip("；")
         elif status == "CANCELED":
             if ret.status == "pending":
                 from app.modules.warehouse.hardware import return_flow
 
-                await return_flow.cancel_return(db, ret.id)
+                # 实例已由发起人撤回：只改本地，不再调撤回接口（否则必失败并留假备注）
+                await return_flow.cancel_return(db, ret.id, withdraw_instance=False)
         await db.flush()
         return
 
@@ -1294,8 +1302,13 @@ async def _apply_scrap_status(
     实例 APPROVED=终态=审批关闭=仓管已在飞书「办理」节点完成出库（真机验证
     2026-11-25：办理节点即仓管出库动作）→ 自动 approve+execute（预扣转实扣，
     同事务，扣减失败整体回滚保持待审批由轮询重试）；REJECTED→rejected
-    （释放预扣）；CANCELED→cancelled（释放预扣）。单据离开 pending 后
-    （平台先通过/驳回/撤回）不再受实例后续事件影响。
+    （释放预扣）；CANCELED→cancelled（释放预扣，实例已撤回不再调撤回接口）。
+
+    单据离开 pending 后（平台先通过/驳回/撤回）不再受实例后续事件影响；
+    飞书结论**只在与之矛盾时**留痕（平台驳回了、飞书却通过）。结论一致的
+    重复送达（事件+轮询+对账对同一实例会送多次 APPROVED）静默幂等——
+    2026-12-28 前不分青红皂白都加「单据已在平台处理」备注，正常飞书通过的
+    单被对账打上一条自相矛盾的留痕。
     """
     from app.modules.warehouse.hardware import scrap as scrap_service
 
@@ -1310,7 +1323,7 @@ async def _apply_scrap_status(
             await scrap_service.execute_scrap(
                 db, scrap.id, executed_by=f"{approver}·仓管办理"
             )
-        else:
+        elif scrap.status not in ("approved", "issued"):
             _note_late_scrap_result(scrap, "通过")
     elif status == "REJECTED":
         if scrap.status == "pending":
@@ -1319,11 +1332,11 @@ async def _apply_scrap_status(
                 rejected_by=approver,
                 reason="飞书审批驳回（事件/对账同步）",
             )
-        else:
+        elif scrap.status != "rejected":
             _note_late_scrap_result(scrap, "驳回")
     elif status == "CANCELED":
         if scrap.status == "pending":
-            await scrap_service.cancel_scrap(db, scrap.id)
+            await scrap_service.cancel_scrap(db, scrap.id, withdraw_instance=False)
     await db.flush()
 
 
@@ -1380,10 +1393,12 @@ async def _cancel_feishu_instance(instance_code: str, inst: dict[str, Any]) -> N
         logger.info("[摄取] 缺料退回跳过（缺 user_id/approval_code）: %s", instance_code)
         return
     try:
-        from app.platform.integrations.feishu.approval import cancel_instance
+        from app.modules.warehouse.hardware.approval_channel import (
+            cancel_approval_instance,
+        )
 
         app_id, app_secret = _credentials()
-        ok = await cancel_instance(
+        ok = await cancel_approval_instance(
             approval_code, instance_code, user_id, app_id=app_id, app_secret=app_secret
         )
         if ok:
