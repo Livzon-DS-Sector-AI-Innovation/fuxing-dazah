@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.platform.identity.models import User
 from app.platform.signature.models import SignatureRequest, SignatureStatus
 
 
@@ -50,6 +51,24 @@ async def get_by_token(
     return (await db.execute(stmt)).scalar_one_or_none()
 
 
+async def get_by_callback_key(db: AsyncSession, *, key: str) -> SignatureRequest | None:
+    """按回调地址里的 key 查单条；回调入口没有业务范围，靠 key 的随机性定位记录。"""
+    stmt = select(SignatureRequest).where(
+        SignatureRequest.callback_key == key,
+        SignatureRequest.is_deleted == False,  # noqa: E712
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def get_initiator_open_id(db: AsyncSession, user_id: uuid.UUID) -> str | None:
+    """发起人的飞书账号（签完后通知他）；账号停用或没有返回 None。"""
+    stmt = select(User.feishu_open_id).where(
+        User.id == user_id,
+        User.is_deleted == False,  # noqa: E712
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
 async def list_initiated_by(
     db: AsyncSession, *, user_id: uuid.UUID, offset: int = 0, limit: int = 20,
 ) -> list[SignatureRequest]:
@@ -67,17 +86,21 @@ async def list_initiated_by(
     return list((await db.execute(stmt)).scalars().all())
 
 
-async def list_pending(db: AsyncSession) -> list[SignatureRequest]:
-    """全部待签署的记录（跨业务、含已过有效期但还没确认到终态的），最早的在前。"""
-    stmt = (
-        select(SignatureRequest)
+async def claim_signed(db: AsyncSession, record_id: uuid.UUID) -> int:
+    """认领「待签署 → 已签署」这次变化：返回 1 = 这次认领到，0 = 已经被别的会话认领过。
+
+    带条件的 UPDATE 在并发下只有一个事务能改到这一行；另一个会等到它提交后看到 0 行。
+    """
+    result = await db.execute(
+        update(SignatureRequest)
         .where(
-            SignatureRequest.status == SignatureStatus.PENDING.value,
-            SignatureRequest.is_deleted == False,  # noqa: E712
+            SignatureRequest.id == record_id,
+            SignatureRequest.status != SignatureStatus.SIGNED.value,
         )
-        .order_by(SignatureRequest.created_at)
+        .values(status=SignatureStatus.SIGNED.value)
+        .execution_options(synchronize_session=False)
     )
-    return list((await db.execute(stmt)).scalars())
+    return result.rowcount  # type: ignore[attr-defined,no-any-return]
 
 
 async def count_initiated_by(db: AsyncSession, *, user_id: uuid.UUID) -> int:

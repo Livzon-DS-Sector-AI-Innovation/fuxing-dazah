@@ -195,6 +195,9 @@ class Settings(BaseSettings):
     # 留空 = 未配置，调用签字接口时报错，不影响启动
     SIGNATURE_SERVICE_BASE_URL: str = ""
     SIGNATURE_SERVICE_API_KEY: str = ""
+    # 本系统后端对签字服务可达的地址（协议 + 主机 + 端口）：签完 / 撤销后签字服务向它回调。
+    # 留空 = 未配置，发起签字时报错（没有回调地址的记录等不到状态变化）
+    SIGNATURE_CALLBACK_BASE_URL: str = ""
 
     # JWT
     JWT_EXPIRE_SECONDS: int = 86400  # 24 hours

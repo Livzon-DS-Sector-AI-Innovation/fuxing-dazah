@@ -150,8 +150,13 @@ async def create_signature_request(
     signer_name: str,
     signer_id: str | None = None,
     content: Sequence[SignatureContent],
+    callback_url: str | None = None,
 ) -> SignatureCreated:
-    """发起签署：传内容拿 token 与签署链接。链接有效期用服务默认（7 天）。"""
+    """发起签署：传内容拿 token 与签署链接。链接有效期用服务默认（7 天）。
+
+    callback_url：签完 / 撤销后服务向它 POST 通知。通知不带凭证、请求体里也没有 token
+    和签名图，只当「凭 token 查一次」的信号。
+    """
     base_url, api_key = _service_config()
     body: dict[str, Any] = {
         "title": title,
@@ -161,6 +166,8 @@ async def create_signature_request(
     if signer_id is not None:
         # signerId 是设备校验/绑定的开关：不传则服务不做设备核对
         body["signerId"] = signer_id
+    if callback_url is not None:
+        body["callbackUrl"] = callback_url
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.post(

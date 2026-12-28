@@ -2,8 +2,8 @@
 
 覆盖：模板回填与转义、签字确认文案（系统配置 + 占位符）、核对表单预填（入职日期从员工档案兜底、
 无敏感权限不给身份证号）、发起签署（条件、PDF 存档、台账回写、失败不留半截）、飞书发送签署链接
-（发不出去只报错、不改状态）、签署情况回写（随员工档案同步刷新一轮、出错不拖累同步）、
-接口权限与全链路。
+（发不出去只报错、不改状态）、签署情况回写（签字服务回调经平台钩子当场回写、随员工档案同步
+只读本库回写一轮、出错不拖累同步）、接口权限与全链路。
 外部签字服务、飞书发送与账号解析、LibreOffice 转换一律打桩，绝不外呼、不给真人发卡。
 """
 
@@ -18,9 +18,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import AppException, NotFoundException
 from app.main import app
 from app.modules.hr import deps as hr_deps
@@ -29,12 +30,18 @@ from app.modules.hr.offboarding import certificate, docx_pdf, receipt
 from app.modules.hr.offboarding import settings as offboarding_settings
 from app.platform.integrations.signature import client as signature_client
 from app.platform.signature import public_api as signature
+from app.platform.signature import service as platform_service
 from app.platform.signature.models import SignatureRequest
 from tests.modules.hr.conftest import _rand
 
 # 夹具会把 initiate_signature 换成打桩；「失败不留半截」那个用例要走真实的那一个
 _REAL_INITIATE = signature.initiate_signature
 _REAL_LIST = signature.list_business_signatures
+
+
+def _configure_callback_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    """真实的平台发起要求配好签字服务回调地址；用例不依赖 env，显式给一个。"""
+    monkeypatch.setattr(get_settings(), "SIGNATURE_CALLBACK_BASE_URL", "http://dazah.test")
 
 TOKEN = "tok-departure-1"
 SIGN_URL = "http://sig.test/s/tok-departure-1?lk_mobile_jump_to_browser=true"
@@ -370,6 +377,7 @@ async def test_initiate_leaves_nothing_behind_on_failure(
 
     # 走真实的平台发起：HTTP 客户端打桩成「服务已受理」，存档一步失败
     monkeypatch.setattr(signature, "initiate_signature", _REAL_INITIATE)
+    _configure_callback_address(monkeypatch)
     monkeypatch.setattr(
         signature_client, "create_signature_request",
         AsyncMock(return_value=signature_client.SignatureCreated(
@@ -413,6 +421,7 @@ async def test_concurrent_initiate_serialized_by_row_lock(
 
     monkeypatch.setattr(signature, "initiate_signature", _REAL_INITIATE)
     monkeypatch.setattr(signature, "list_business_signatures", _REAL_LIST)
+    _configure_callback_address(monkeypatch)
     monkeypatch.setattr(signature_client, "create_signature_request", create_signature_request)
     monkeypatch.setattr(signature_client, "get_signature_request", AsyncMock(return_value=None))
 
@@ -514,54 +523,73 @@ async def test_sign_state_refreshes_pending_record(db_session: AsyncSession, stu
         await receipt.ensure_signature(db_session, record, "not-mine")
 
 
-# ─── 随员工档案同步刷新全部待签署的行 ───
+# ─── 签署情况回写：签字服务回调 / 随员工档案同步 ───
 
 
-async def test_refresh_open_records_only_pending_rows_and_stops_when_service_is_slow(
+async def test_callback_write_back_hook_updates_ledger_row(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """一轮刷新只碰「待签署」的行并回写：签了的变已签收；签字服务响应很慢时本轮到此为止，
-    不逐行干等；没有待签署的行时不碰签字服务。"""
-    # 刷新按全表扫「待签署」行，共享库里也可能有别的数据；先在本事务里把存量挪走，
-    # 否则先刷到谁取决于库里还有什么（teardown 回滚，不影响别人）。
-    await db_session.execute(
-        update(DepartureRecord)
-        .where(DepartureRecord.cert_sign_status == "pending")
-        .values(cert_sign_status=None)
+    """签字服务回调落库后平台调离职证明登记的回写钩子：员工签了，台账行当场变「已签收」
+    并写上签署时间和姓名——不用等有人打开抽屉，也不靠每日同步。"""
+    record = await _departure(db_session)
+    record.cert_sign_status, record.cert_issued_at, record.cert_sign_channel = "pending", NOW, "online"
+    request = SignatureRequest(
+        business_type=receipt.BUSINESS_TYPE, business_id=str(record.id),
+        title=receipt.signature_title(record, "张梅梅"), signer_name="张梅梅",
+        signer_id=record.employee_number, token=_rand("tok"), callback_key=_rand("cb"),
+        sign_url=SIGN_URL, status="pending", expires_at=EXPIRES, created_by=None,
     )
-    first = await _departure(db_session)
-    second = await _departure(db_session)
-    third = await _departure(db_session)
+    db_session.add(request)
+    await db_session.flush()
+    monkeypatch.setattr(signature_client, "get_signature_request", AsyncMock(return_value=signature_client.SignatureStatus.model_validate({
+        "token": request.token, "status": "signed", "signedAt": "2026-12-23T03:00:00.000Z",
+        "deviceCheck": "matched", "signature": {"png": "aWNn", "width": 600, "height": 200},
+    })))
+
+    result = await platform_service.handle_callback(db_session, key=request.callback_key)  # type: ignore[arg-type]
+    await platform_service.finish_callback(db_session, result)  # 生产里这两步之间由路由提交
+
+    assert record.cert_sign_status == "signed" and record.cert_sign_channel == "online"
+    assert record.cert_signed_at == datetime(2026, 12, 23, 3, 0, tzinfo=UTC)
+    assert record.cert_sign_name == "张梅梅"
+    assert request.status == "signed" and request.signature_png == "aWNn"
+
+
+async def test_refresh_open_records_reads_local_records_only(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """随员工档案同步跑的那轮回写只读本库、不向签字服务查询：签了的行变已签收，还在等签的
+    和没发起过的行不碰。过期没有回调，台账里的「待签署 → 已过期」靠它翻过来。"""
+    signed = await _departure(db_session)
+    waiting = await _departure(db_session)
     untouched = await _departure(db_session)  # 没发起过：不该被碰
-    for rec in (first, second, third):
+    for rec in (signed, waiting):
         rec.cert_sign_status, rec.cert_issued_at = "pending", NOW
     await db_session.flush()
+    # 回写函数最后会提交；用例里换成 flush，teardown 统一回滚，不给共享库留数据
+    monkeypatch.setattr(db_session, "commit", db_session.flush)
 
-    calls = 0
+    calls: list[dict[str, Any]] = []
 
     async def list_signatures(*args: Any, **kwargs: Any) -> list[signature.BusinessSignature]:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return [_sig(status="signed", signed=True)]  # 最先查的这个人已经签了
-        await asyncio.sleep(0.05)  # 下一个响应很慢
-        return [_sig()]  # 还在等签
+        calls.append(kwargs)
+        if kwargs["business_id"] == str(signed.id):
+            return [_sig(status="signed", signed=True)]  # 这个人已经签了
+        # 还在等签的行、以及共享库里别的待签署行（一律当作仍在等签）：不变
+        return [_sig()] if kwargs["business_id"] in (str(waiting.id), str(untouched.id)) else []
 
     monkeypatch.setattr(signature, "list_business_signatures", list_signatures)
-    changed = await receipt.refresh_open_records(db_session, slow_call_seconds=0.02)
+    remote_get = AsyncMock()
+    monkeypatch.setattr(signature_client, "get_signature_request", remote_get)
 
-    # 创建时间在同一事务里相同，刷新先碰到谁不确定：总之第二次响应很慢就收工，留一行到下一轮
-    assert changed == 1 and calls == 2
-    signed = [rec for rec in (first, second, third) if rec.cert_sign_status == "signed"]
-    assert len(signed) == 1
-    assert sum(rec.cert_sign_status == "pending" for rec in (first, second, third)) == 2
-    assert untouched.cert_sign_status is None
+    changed = await receipt.refresh_open_records(db_session)
 
-    for rec in (first, second, third):
-        rec.cert_sign_status = "signed"
-    await db_session.flush()
-    calls = 0
-    assert await receipt.refresh_open_records(db_session) == 0 and calls == 0  # 没有待签署的行：不碰签字服务
+    assert changed == 1
+    assert signed.cert_sign_status == "signed" and signed.cert_sign_name == "张梅梅"
+    assert waiting.cert_sign_status == "pending" and untouched.cert_sign_status is None
+    # 每一行的查询都是只读本库的，签字服务一次都没被问
+    assert calls and all(kwargs.get("refresh") is False for kwargs in calls)
+    remote_get.assert_not_awaited()
 
 
 async def test_refresh_best_effort_never_breaks_employee_sync(monkeypatch: pytest.MonkeyPatch) -> None:

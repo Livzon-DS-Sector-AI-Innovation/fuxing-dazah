@@ -99,12 +99,16 @@ async def initiate_signature(
 
 
 async def list_business_signatures(
-    db: AsyncSession, *, business_type: str, business_id: str
+    db: AsyncSession, *, business_type: str, business_id: str, refresh: bool = True,
 ) -> list[BusinessSignature]:
-    """查询某业务下全部签字发起的签署情况；pending 记录会内联拉远端刷新，
-    见到已签署时把签名证据落本库。"""
+    """查询某业务下全部签字发起的签署情况。
+
+    refresh=True（默认）时 pending 记录会内联拉远端刷新，见到已签署时把签名证据落本库
+    ——给用户正在看的页面用。refresh=False 只读本库：签字状态平时由签字服务回调落库，
+    给不该外呼的后台任务用。
+    """
     records = await service.list_for_business(
-        db, business_type=business_type, business_id=business_id
+        db, business_type=business_type, business_id=business_id, refresh=refresh,
     )
     return [
         BusinessSignature(
@@ -136,9 +140,16 @@ async def get_signature_png(
     )
 
 
-def register_signature_business(business_type: str, label: str) -> None:
+def register_signature_business(
+    business_type: str,
+    label: str,
+    *,
+    on_changed: service.SignatureChangeHook | None = None,
+) -> None:
     """业务模块登记自己的签字业务名称（模块加载时调一次）。
 
     「我发起的签字」公共列表按这个名称标明是哪个业务发起的，平台不认识各业务。
+    on_changed: ``async def hook(db, business_id: str) -> None``。签字服务回调落库并提交后调用，
+    业务把变化抄到自己的表上；状态读时现算的业务不用传。
     """
-    service.register_business(business_type, label)
+    service.register_business(business_type, label, on_changed=on_changed)

@@ -9,9 +9,9 @@
 一轮。对账本身幂等（按 feishu_record_id upsert），且带同步锁防并发，
 重复触发无害。
 
-对账之后顺带刷新离职证明的签署情况：签字服务没有回调，员工签没签只能拉；
-这是抽屉之外唯一的后台刷新时机（手动「立即同步」也会刷）。飞书同步没启用时
-对账跳过，但签署情况照常刷新——补开证明不依赖飞书配置。
+对账之后顺带把离职证明签署情况的变化抄到台账行：签没签平时由签字服务回调落库，
+这一步只读本库的签字记录、不向签字服务查询，主要补上到期（过期没有回调）；手动
+「立即同步」也会跑。飞书同步没启用时对账跳过，但这一步照常跑——补开证明不依赖飞书配置。
 """
 
 import logging
@@ -44,7 +44,7 @@ def _synced_today(cfg: EmployeeSyncConfig, now: datetime) -> bool:
 
 
 async def run_employee_sync() -> None:
-    """全量对账（源表 → 本地 → 脱敏名单），随后刷新离职证明的签署情况。同步进行中时静默跳过对账。"""
+    """全量对账（源表 → 本地 → 脱敏名单），随后把离职证明签署情况的变化回写到台账行。同步进行中时静默跳过对账。"""
     async with async_session_factory() as db:
         cfg = await load_config(db)
         if _synced_today(cfg, datetime.now()):
@@ -59,7 +59,7 @@ async def run_employee_sync() -> None:
             except Exception:
                 await db.rollback()
                 logger.exception("员工档案对账失败")
-        # 放在对账提交之后：这里逐行提交，会把同一会话里还没提交的对账结果一并提交
+        # 放在对账提交之后：这里的回写最后会提交，会把同一会话里还没提交的对账结果一并提交
         await receipt.refresh_open_records_best_effort(db)
 
 
