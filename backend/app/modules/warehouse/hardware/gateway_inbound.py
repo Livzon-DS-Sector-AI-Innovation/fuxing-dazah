@@ -3,10 +3,12 @@
 复用 warehouse_agent_drafts + confirm_requests 确认门体系（scene=
 hardware_receipt 注册在 draft_flow.SCENE_CONFIG）：图片消息带五金意图
 （用户文本含「五金」）时由 gateway 路由到本链——下载图→OCR 识别→四级
-匹配→**重复入库门**（建单前查重，命中即暂停，见 duplicate_guard）→
-hardware_receipts 草稿（不动账）→AgentDraft（aligned 存草稿引用）
-→确认卡。确认后 draft_flow 后台执行 agent_submit.submit_hardware_receipt
-真入账。agent 入口保持两段式确认卡（M9 自动入账仅 Web/ERP 导入）。
+匹配→**剔除清单外行**（未匹配行不建单，对话内无人能修正；与 Excel 链
+同口径）→**重复入库门**（建单前查重，命中即暂停，见 duplicate_guard）→
+hardware_receipts 草稿（不动账）→AgentDraft（aligned 存草稿引用 + 剔除行
+清单供确认卡提示）→确认卡。确认后 draft_flow 后台执行
+agent_submit.submit_hardware_receipt 真入账。agent 入口保持两段式确认卡
+（M9 自动入账仅 Web/ERP 导入）。
 """
 
 from __future__ import annotations
@@ -57,7 +59,11 @@ async def process_hardware_image(
             content_type = f"image/{'jpeg' if fmt == 'jpeg' else 'png'}"
             image_b64 = base64.b64encode(image_bytes).decode()
 
-            # ② 识别→四级匹配（红线：只产 draft）
+            # ② 识别→四级匹配（红线：只产 draft）。清单外行在解析段统一剔除
+            #    （2026-11-13 用户拍板：物资清单=入库范围；Web 拍照/对话拍照/
+            #    Excel 三链同口径）：对话里没人能修正行，未匹配行留在草稿里，
+            #    确认入账必被「共用类行必须匹配主数据」409 拦下——真机实测
+            #    送货单 31 行匹配 16 行，点确认即失败、重发再撞同一护栏。
             from app.modules.warehouse.hardware import duplicate_guard
             from app.modules.warehouse.hardware import service as hw_service
             from app.modules.warehouse.hardware.receipt_pipeline import (
@@ -70,7 +76,20 @@ async def process_hardware_image(
             parsed = await parse_receipt_image(
                 db, image_b64=image_b64, content_type=content_type
             )
+            if not parsed.items:
+                # 全部清单外：不建空草稿，直接告知原因与去处（Web 端同场景报 422）
+                excluded = parsed.excluded_rows
+                await _reply_failure(
+                    chat_id, open_id,
+                    f"送货单识别到 {len(excluded)} 行，均不在五金库物资清单内，"
+                    "未建入库单："
+                    + "、".join(str(r.get("ocr_name") or "-") for r in excluded[:8])
+                    + ("…" if len(excluded) > 8 else "")
+                    + "。\n清单外物资请到 Web 端「五金出入库」按车间单独需求登记。",
+                )
+                return
             payload = build_ocr_payload(parsed)
+            excluded_rows = list(parsed.excluded_rows)
 
             # ③ 重复入库门：建草稿前查重，命中即暂停——不建入库单，改发重复
             # 提醒卡（「继续入库 / 放弃入库」由用户选）。拍照单号经 OCR 识别、
@@ -89,7 +108,7 @@ async def process_hardware_image(
                     payload=payload,
                     match_rows=parsed.match_summary,
                     duplicate=duplicate,
-                    extra_fields={"source": "ocr"},
+                    extra_fields={"source": "ocr", "excluded_rows": excluded_rows},
                     chat_id=chat_id,
                     open_id=open_id,
                 )
@@ -116,6 +135,7 @@ async def process_hardware_image(
                     "mode": receipt.mode,
                     "target_dept": receipt.target_dept,
                     "rows": summary["rows"],
+                    "excluded_rows": excluded_rows,
                 },
                 open_id=open_id,
                 chat_id=chat_id,

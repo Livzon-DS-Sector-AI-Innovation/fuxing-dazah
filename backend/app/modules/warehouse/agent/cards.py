@@ -1388,9 +1388,10 @@ def _render_hardware_receipt_confirm_card(draft: Any) -> dict[str, Any]:
     matched_rows = [r for r in rows if r.get("matched")]
     unmatched_count = len(rows) - len(matched_rows)
     if rows:
-        lines.append(
-            f"**匹配统计**：✅ 已匹配 {len(matched_rows)} 行 / ⚠️ 未匹配 {unmatched_count} 行（共 {len(rows)} 行）"
-        )
+        stat = f"✅ 已匹配 {len(matched_rows)} 行"
+        if unmatched_count:
+            stat += f" / ⚠️ 未匹配 {unmatched_count} 行"
+        lines.append(f"**匹配统计**：{stat}（共 {len(rows)} 行）")
         lines.append("")
     # 已匹配行优先展示（未匹配行淹没匹配行是反直觉的——用户要看的就是对上的）
     shown = matched_rows[:10]
@@ -1409,10 +1410,20 @@ def _render_hardware_receipt_confirm_card(draft: Any) -> dict[str, Any]:
         )
     if tail_parts:
         lines.append(f"…{'；'.join(tail_parts)}")
-    lines.extend([
-        "",
-        "确认前请核对实物与单据一致；低置信/未匹配行可在 Web 入库台修正后再确认。",
-    ])
+    # 对话链/Excel 链建单前已剔除的清单外行（不在本单内，仅告知去哪登记）
+    excluded = aligned.get("excluded_rows") or []
+    if isinstance(excluded, list) and excluded:
+        names = "、".join(
+            _clean(str(r.get("ocr_name") or "-"), 20) for r in excluded[:5] if isinstance(r, dict)
+        )
+        more = f" 等 {len(excluded)} 行" if len(excluded) > 5 else ""
+        lines.append(
+            f"⚠️ **未纳入本次入库**：{names}{more} 不在五金库物资清单内，"
+            "如需入库请到 Web 入库台按车间单独需求登记"
+        )
+    tips = "确认前请核对实物与单据一致"
+    tips += "；低置信/未匹配行可在 Web 入库台修正后再确认。" if unmatched_count else "；低置信行可在 Web 入库台修正后再确认。"
+    lines.extend(["", tips])
 
     value_base = {"scene": HARDWARE_RECEIPT_SCENE, "draft_id": draft_id}
     return build_card(

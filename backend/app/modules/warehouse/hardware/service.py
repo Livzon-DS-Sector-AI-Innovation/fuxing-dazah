@@ -507,8 +507,8 @@ async def create_receipt(
     """入库草稿：OCR/manual 共用；只建 draft，不动库存（AI 永不自动动账红线）。"""
     # 2026-11-20 拍板：Web Excel 解析通道（source=excel）未匹配行不可建单——
     # 须人工匹配（或删行）后再提交。机器人通道同 source 已只回传匹配行
-    # （清单外剔除）；erp_import/ocr/manual 不受此守卫约束（manual 依赖
-    # accept 门兜底，ocr 草稿允许未匹配行进确认卡人工处理）。
+    # （清单外剔除）；ocr 链 2026-12-28 起同口径（解析段剔除清单外行，草稿
+    # 行必挂主数据）；erp_import/manual 不受此守卫约束（依赖 accept 门兜底）。
     if payload.source == "excel":
         bad = [it.name for it in payload.items if not it.material_id]
         if bad:

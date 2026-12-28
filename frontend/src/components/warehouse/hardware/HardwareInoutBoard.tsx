@@ -309,8 +309,14 @@ function InboundPanel() {
                   })
                   const json = await resp.json().catch(() => null)
                   if (!resp.ok) throw new Error(json?.message || `识别失败 (${resp.status})`)
+                  // 清单外行建单前已剔除（与 ERP 导入/飞书机器人同口径）：只提示行数，不进草稿
+                  const data = json?.data
+                  const drafted = (data?.matched_stocked ?? 0) + (data?.matched_direct ?? 0)
+                  const excluded = data?.excluded_count ?? 0
                   message.success(
-                    `识别完成：${json.data?.matched_stocked ?? 0} 行匹配 / ${json.data?.unmatched ?? 0} 行待人工，请在列表中确认`,
+                    `识别完成：${drafted} 行已生成草稿` +
+                      (excluded ? `（另有 ${excluded} 行不在五金库物资清单内，未建单）` : '') +
+                      '，请在列表中确认入账',
                   )
                   setStatusFilter('draft')
                   queryClient.invalidateQueries({ queryKey: ['warehouse', 'hardware', 'receipts'] })
