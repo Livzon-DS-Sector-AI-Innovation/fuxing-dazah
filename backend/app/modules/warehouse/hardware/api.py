@@ -593,9 +593,13 @@ async def ocr_receipt(
         logger.exception("五金送货单 OCR 失败")
         raise HTTPException(status_code=502, detail=f"识别失败，请用手动登记兜底: {exc}") from exc
     payload = await _receipt_with_items(db, receipt)
+    # excluded_count：识别到但不在五金库物资清单内、未建单的行数（前端据此提示）
     return success_response(
         {"receipt": payload.model_dump(mode="json"), "match_summary": summary["rows"],
-         "matched_stocked": summary["matched_stocked"], "unmatched": summary["unmatched"]},
+         "matched_stocked": summary["matched_stocked"],
+         "matched_direct": summary["matched_direct"],
+         "unmatched": summary["unmatched"],
+         "excluded_count": summary["excluded_count"]},
         status_code=201,
     )
 

@@ -27,12 +27,15 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 
 import app.core.database as core_database
 from app.modules.warehouse.agent import cards, confirm
 from app.modules.warehouse.agent import repository as agent_repository
 from app.modules.warehouse.agent.pipeline import draft_flow
+from app.modules.warehouse.ai_config.scenario_store import scenario_store
 from app.modules.warehouse.feishu import media, notification
+from app.modules.warehouse.hardware import api as hw_api
 from app.modules.warehouse.hardware import duplicate_guard as dg
 from app.modules.warehouse.hardware import (
     excel_io,
@@ -1221,3 +1224,236 @@ class TestDetailPayloadContract:
         assert data["req_no"] == "WJK-LY-261225-001"
         assert (item["material_name"], item["spec"], item["unit"]) == ("不锈钢球阀", "DN25", "个")
         assert (item["need_qty"], item["issued_qty"]) == ("6", "6")
+
+
+def _patch_photo_recognition(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str, float]],
+    *,
+    unmatched: set[str],
+) -> None:
+    """让真实的 parse_receipt_image 跑起来：只替身旋图、识别器与匹配器。
+
+    rows 为 (品名, 规格, 数量)；品名在 unmatched 里的行视为清单外（四级匹配
+    都对不上物资清单）。
+    """
+    from app.modules.warehouse.hardware import recognizer as hw_recognizer
+    from app.modules.warehouse.hardware.recognizer import (
+        HardwareRecognizedReceipt,
+        RecognizedRow,
+    )
+
+    recognized = HardwareRecognizedReceipt(
+        supplier=SUPPLIER, delivery_note_no="RK-EXCL-1", arrived_date="2026-12-28",
+        rows=[RecognizedRow(name=n, spec=s, quantity=q, unit="个") for n, s, q in rows],
+    )
+
+    async def _no_rotate(b64: str, ct: str) -> tuple[str, str]:
+        return b64, ct
+
+    async def _recognize(b64: str, ct: str) -> HardwareRecognizedReceipt:
+        return recognized
+
+    def match_one(*, name: str, spec: str | None, materials: list[Any], **_: Any) -> _Match:
+        if name in unmatched:
+            return _Match(material=None, method="unmatched", score=Decimal("0"), low_confidence=True)
+        return _Match(material=_Material(), method="name_spec", score=Decimal("98"))
+
+    monkeypatch.setattr(hw_recognizer, "rotate_image_if_needed", _no_rotate)
+    monkeypatch.setattr(hw_recognizer, "recognize_hardware_receipt", _recognize)
+    monkeypatch.setattr(scenario_store, "is_enabled", lambda _: True)
+    monkeypatch.setattr(hw_matcher, "match_one", match_one)
+
+
+class TestPhotoExcludesUnmatchedRows:
+    """拍照对话链：清单外行不建单。
+
+    真机（2026-12-28）：送货单 31 行匹配 16 行，确认卡上 15 行「未匹配」一起
+    建进了草稿，点「确认入账」即被「共用类行必须匹配主数据：UPVC 焊接板」409
+    拦下，重发再撞同一护栏。Excel 链早已剔除清单外行，拍照链的 exclude_unmatched
+    参数却没有任何调用方传过 True。本组让真实的 parse_receipt_image 跑起来，
+    只替身识别器与匹配器。
+    """
+
+    async def _send_photo(
+        self,
+        chain: _ChainHarness,
+        monkeypatch: pytest.MonkeyPatch,
+        rows: list[tuple[str, str, float]],
+        *,
+        unmatched: set[str],
+        duplicate: dict[str, Any] | None = None,
+    ) -> None:
+        _patch_photo_recognition(monkeypatch, rows, unmatched=unmatched)
+        chain.set_duplicate(monkeypatch, duplicate)
+        await gateway_inbound.process_hardware_image(
+            chat_id=CHAT, chat_type="p2p", open_id=OWNER, message_id="om_3",
+            image_key="img_3", user_text="五金入库",
+        )
+
+    async def test_only_matched_rows_are_drafted_and_excluded_rows_are_reported(
+        self, chain: _ChainHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """验证 3 行里 1 行清单外：草稿只含 2 行匹配行（每行都挂主数据，确认入账不再 409），
+        确认卡列出被剔除的行并告知去哪登记。"""
+        await self._send_photo(
+            chain, monkeypatch,
+            [("不锈钢球阀", "DN25", 10), ("UPVC 焊接板", "1000*2000*3", 2), ("不锈钢弯头", "DN32", 4)],
+            unmatched={"UPVC 焊接板"},
+        )
+
+        (payload,) = chain.created_payloads
+        # 匹配行的 name 取主数据名；按 OCR 留痕核对哪些行进了单
+        assert len(payload.items) == 2
+        assert payload.ocr_result is not None
+        assert [r["ocr_name"] for r in payload.ocr_result["match_summary"]] == ["不锈钢球阀", "不锈钢弯头"]
+        assert all(i.material_id for i in payload.items), "清单外行进草稿就会被 accept 的共用类护栏拦下"
+        (fields,) = chain.draft_fields
+        assert [r["ocr_name"] for r in fields["rows"]] == ["不锈钢球阀", "不锈钢弯头"]
+        assert [r["ocr_name"] for r in fields["excluded_rows"]] == ["UPVC 焊接板"]
+        text = _card_text(chain.sent[-1])
+        assert "未纳入本次入库" in text and "UPVC 焊接板" in text
+        # 清单外行已不在本单内：不再提示「未匹配行可修正后再确认」
+        assert "未匹配" not in text and "低置信行可在 Web 入库台修正后再确认" in text
+        assert not any("五金入库未完成" in _title(c) for c in chain.sent)
+
+    async def test_all_rows_unmatched_replies_without_creating_draft(
+        self, chain: _ChainHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """验证整张单都是清单外物料：不建空草稿，直接回复原因与去处。"""
+        await self._send_photo(
+            chain, monkeypatch,
+            [("ABS 闷盖", "DN80", 10), ("UPVC 板", "1300*2000*3", 1)],
+            unmatched={"ABS 闷盖", "UPVC 板"},
+        )
+
+        assert chain.created_payloads == [] and chain.draft_fields == []
+        assert any("五金入库未完成" in _title(c) for c in chain.sent)
+        text = _card_text(chain.sent[-1])
+        assert "均不在五金库物资清单内" in text and "ABS 闷盖" in text and "UPVC 板" in text
+
+    async def test_duplicate_hold_carries_excluded_rows_for_continue_card(
+        self, chain: _ChainHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """验证疑似重复暂停时：暂存 payload 只含匹配行，剔除行清单随草稿带到「继续入库」后的确认卡。"""
+        await self._send_photo(
+            chain, monkeypatch,
+            [("不锈钢球阀", "DN25", 10), ("UPVC 焊接板", "1000*2000*3", 2)],
+            unmatched={"UPVC 焊接板"},
+            duplicate=_duplicate(_hit("WJK-RK-261224-001"), kind="content"),
+        )
+
+        assert chain.created_payloads == []
+        (fields,) = chain.draft_fields
+        assert [i["name"] for i in fields["pending_payload"]["items"]] == ["不锈钢球阀"]
+        assert [r["ocr_name"] for r in fields["excluded_rows"]] == ["UPVC 焊接板"]
+        # 继续入库后的标准确认卡形态：剔除行照样提示
+        continued = _Draft(aligned={
+            "receipt_no": "WJK-RK-261228-003", "supplier": SUPPLIER, "mode": "stocked",
+            "rows": [{"ocr_name": "不锈钢球阀", "ocr_spec": "DN25", "quantity": 10.0,
+                      "matched": "不锈钢球阀", "low_confidence": False}],
+            "excluded_rows": fields["excluded_rows"],
+        })
+        text = _card_text(cards.render_receipt_confirm_card(continued))
+        assert "未纳入本次入库" in text and "UPVC 焊接板" in text and "未匹配" not in text
+
+
+class _FakeUpload:
+    """UploadFile 替身：接口只用到 read() 与 content_type。"""
+
+    content_type = "image/jpeg"
+
+    async def read(self) -> bytes:
+        return b"\xff\xd8\xff-e0-not-a-real-image"
+
+
+class TestWebOcrExcludesUnmatchedRows:
+    """Web「拍照 OCR 入库」（POST /receipts/ocr）：清单外行同样不进草稿。
+
+    对话链修完后这条链还在把未匹配行留进草稿：Web 确认弹窗只能从清单里改选
+    物料、删不了行，清单里真没有的行（UPVC 焊接板…）让整单永远入不了账。
+    本组让 parse_receipt_image → build_ocr_draft → ocr_receipt 接口函数全程
+    真跑，只替身识别器、匹配器与建单。
+    """
+
+    def _setup(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        rows: list[tuple[str, str, float]],
+        *,
+        unmatched: set[str],
+    ) -> list[ReceiptCreate]:
+        """替身识别/匹配/建单，返回建单捕获列表（接口真跑，建没建单一目了然）。"""
+        _patch_photo_recognition(monkeypatch, rows, unmatched=unmatched)
+        created: list[ReceiptCreate] = []
+
+        async def fake_create(
+            db: Any, payload: ReceiptCreate, *, user: Any = None
+        ) -> HardwareReceipt:
+            created.append(payload)
+            return HardwareReceipt(
+                id=uuid4(), receipt_no="WJK-RK-261228-009", source="ocr", mode=payload.mode,
+                status="draft", supplier_name=payload.supplier_name,
+                delivery_note_no=payload.delivery_note_no,
+                reconcile_status="none", auto_accepted=False,
+                created_at=datetime.now(UTC),  # 真实单据由 ORM 默认值补，替身得自己给
+            )
+
+        monkeypatch.setattr(hw_service, "create_receipt", fake_create)
+
+        # M9 自动入账评估与清单外行无关，且读运行时开关：替身成「不自动入账」
+        # （生产默认开关关即返回 None），本组只验草稿行构成
+        async def _no_auto_accept(db: Any, receipt_id: Any, *, operator: str | None = None) -> None:
+            return None
+
+        monkeypatch.setattr(hw_service, "try_auto_accept_direct", _no_auto_accept)
+        return created
+
+    async def _ocr(self) -> Any:
+        """按真实调用形态打接口：会话按序回放「清单 → 明细 → 物料」。"""
+        return await hw_api.ocr_receipt(
+            _FakeUpload(),  # type: ignore[arg-type]
+            _as_session(_QueueDB([[_Material()]])),
+            user=None,  # type: ignore[arg-type]
+        )
+
+    async def test_only_matched_rows_are_drafted_and_excluded_count_is_returned(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """验证 3 行里 1 行清单外：草稿只含 2 行且每行挂主数据（确认入账不再被
+        「共用类行必须匹配主数据」拦下），接口回传剔除行数供前端提示，入库单
+        留痕里查得到被剔除的行。"""
+        created = self._setup(
+            monkeypatch,
+            [("不锈钢球阀", "DN25", 10), ("UPVC 焊接板", "1000*2000*3", 2), ("不锈钢弯头", "DN32", 4)],
+            unmatched={"UPVC 焊接板"},
+        )
+
+        response = await self._ocr()
+
+        data = json.loads(response.body)["data"]
+        assert (data["matched_stocked"], data["matched_direct"], data["excluded_count"]) == (2, 0, 1)
+        (payload,) = created
+        assert len(payload.items) == 2 and all(i.material_id for i in payload.items)
+        assert payload.ocr_result is not None
+        assert [r["ocr_name"] for r in payload.ocr_result["excluded_rows"]] == ["UPVC 焊接板"]
+        assert [r["ocr_name"] for r in payload.ocr_result["match_summary"]] == ["不锈钢球阀", "不锈钢弯头"]
+
+    async def test_all_rows_unmatched_is_rejected_without_creating_draft(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """验证整张单都是清单外物料：接口报 422 并说明原因与去处，不建空草稿
+        （空草稿/带清单外行的草稿在 Web 上删不了行也选不到物料，只能一直挂着）。"""
+        created = self._setup(
+            monkeypatch,
+            [("ABS 闷盖", "DN80", 10), ("UPVC 板", "1300*2000*3", 1)],
+            unmatched={"ABS 闷盖", "UPVC 板"},
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._ocr()
+
+        assert exc_info.value.status_code == 422
+        assert "均不在五金库物资清单内" in str(exc_info.value.detail)
+        assert "ABS 闷盖" in str(exc_info.value.detail) and "手动登记" in str(exc_info.value.detail)
+        assert created == []

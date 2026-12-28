@@ -1,8 +1,9 @@
 """五金库 OCR 入库编排管线（M2 主通道，设计 §四 4.1）。
 
 拍照 → 识别（recognizer，场景开关/审计全继承）→ 四级匹配（matcher，
-低置信标黄只标记不代改）→ 入库草稿（hardware_receipts draft，红线：OCR
-永不自动动账）→ 确认入账（service.accept_receipt 仓管员审核入账 / reject 拒收）。
+低置信标黄只标记不代改）→ 剔除清单外行（未匹配行不建单，与 Excel 链
+同口径）→ 入库草稿（hardware_receipts draft，红线：OCR 永不自动动账）
+→ 确认入账（service.accept_receipt 仓管员审核入账 / reject 拒收）。
 
 Web 工作台与 agent 对话共用本管线；agent 侧另行走 warehouse_agent_drafts
 两段式确认门（草稿回显卡片 → 确认卡）。
@@ -106,7 +107,11 @@ class ParsedReceipt:
         self.excluded_rows = excluded_rows or []
 
     def ocr_result(self) -> dict[str, Any]:
-        """留痕 JSON（与 build_ocr_draft 直落草稿口径逐字段一致）。"""
+        """留痕 JSON（与 build_ocr_draft 直落草稿口径逐字段一致）。
+
+        excluded_rows：建单前剔除的清单外行（与 Excel 链 excel_result 同键），
+        入库单上查得到「哪些行没进单」，而不只是卡片/提示里的一句话。
+        """
         return {
             "supplier": self.supplier,
             "delivery_note_no": self.delivery_note_no,
@@ -114,6 +119,7 @@ class ParsedReceipt:
             "remark": self.remark,
             "rows": self.rows_raw,
             "match_summary": self.match_summary,
+            "excluded_rows": self.excluded_rows,
         }
 
 
@@ -122,12 +128,15 @@ async def parse_receipt_image(
     *,
     image_b64: str,
     content_type: str = "image/jpeg",
-    exclude_unmatched: bool = False,
 ) -> ParsedReceipt:
     """图片 → 识别 → 四级匹配 → 结构化解析结果（**不写任何库表**）。
 
-    供「上传截图自动填写单据」预填表单；异常口径与 build_ocr_draft 一致
-    （ScenarioDisabled / ValueError 空行 / LLM 失败原样上抛）。
+    清单外行（四级匹配都对不上物资清单的）一律剔除不进 items，只在
+    excluded_rows 里带出去——Web 拍照、对话拍照、Excel 三条链同口径
+    （2026-11-13 用户拍板：物资清单=入库范围）。未匹配行留在单里，确认
+    入账必被「共用类行必须匹配主数据」拦下，而对话里无人能修正行。
+    异常口径与 build_ocr_draft 一致（ScenarioDisabled / ValueError 空行 /
+    LLM 失败原样上抛）。
     """
     if not scenario_store.is_enabled(HARDWARE_SCENARIO):
         raise ScenarioDisabled("五金库送货单识别场景已停用")
@@ -154,10 +163,8 @@ async def parse_receipt_image(
         result = hw_matcher.match_one(
             code=row.code, name=row.name, spec=row.spec, materials=materials
         )
-        if result.material is None and exclude_unmatched:
-            # 对话链口径（2026-11-19 对齐 Excel 链）：未匹配/清单外行剔除不建单
-            # ——留在草稿里确认时必被「共用类行必须匹配主数据」409 拦截，
-            # 而对话内无人能修正行（Web 端可修，故 Web 路径不剔除）。
+        if result.material is None:
+            # 清单外行剔除不建单（三链同口径，见函数 docstring）
             excluded_rows.append(
                 {"ocr_name": row.name, "ocr_spec": row.spec or "", "quantity": str(row.quantity)}
             )
@@ -192,7 +199,11 @@ async def parse_receipt_image(
             }
         )
 
-    # ④ 单头 mode 预判：全部行清单外=direct（直发单），否则 stocked
+    # ④ 单头 mode 预判：清单外行已剔除、unmatched 恒为 0，拍照单恒为 stocked。
+    #    Excel 链「全是直发类物料→direct」的口径没套到这里：拍照单的直发车间
+    #    只能靠备注猜，猜不出时 direct 单确认前必须指定车间，而草稿没有补录
+    #    车间的入口，会卡成死草稿。direct 分支与 _guess_dept 先留着，等草稿
+    #    能补录车间后再对齐。
     mode = "direct" if (unmatched == len(recognized.rows) and matched_stocked == 0) else "stocked"
 
     return ParsedReceipt(
@@ -210,6 +221,8 @@ async def parse_receipt_image(
         matched_stocked=matched_stocked,
         matched_direct=matched_direct,
         unmatched=unmatched,
+        # 剔除行随解析结果带出去：确认卡提示 / Web 接口回传 / 入库单留痕
+        excluded_rows=excluded_rows,
     )
 
 
@@ -241,7 +254,8 @@ def build_ocr_payload(
 def ocr_draft_summary(
     receipt: HardwareReceipt, parsed: ParsedReceipt
 ) -> dict[str, Any]:
-    """草稿摘要：逐行匹配置信度（确认卡 rows / 前端标黄依据）+ 匹配统计。"""
+    """草稿摘要：逐行匹配置信度（确认卡 rows / 前端标黄依据）+ 匹配统计
+    + 剔除行数（Web OCR 接口回传，前端提示「另有 N 行未建单」）。"""
     return {
         "receipt_id": str(receipt.id),
         "receipt_no": receipt.receipt_no,
@@ -249,6 +263,7 @@ def ocr_draft_summary(
         "matched_stocked": parsed.matched_stocked,
         "matched_direct": parsed.matched_direct,
         "unmatched": parsed.unmatched,
+        "excluded_count": len(parsed.excluded_rows),
         "rows": parsed.match_summary,
     }
 
@@ -262,13 +277,24 @@ async def build_ocr_draft(
     operator: str | None = None,
     auto_accept: bool = True,
 ) -> tuple[HardwareReceipt, dict[str, Any]]:
-    """图片 → 识别 → 匹配 → 入库草稿（不动账）。
+    """图片 → 识别 → 匹配 → 剔除清单外行 → 入库草稿（不动账）。
 
-    返回 (receipt, summary)；summary 含逐行匹配置信度（前端标黄依据）。
+    返回 (receipt, summary)；summary 含逐行匹配置信度（前端标黄依据）与
+    剔除行数 excluded_count。整张单都是清单外时抛 ValueError（API 层转 422
+    直达前端）——不建空草稿，否则确认入账必被「共用类行必须匹配主数据」
+    拦下，而 Web 确认弹窗既删不了行、也选不到清单里没有的物料。
     auto_accept=False 供 agent 对话入口（gateway_inbound）禁用 M9 自动
     入账评估——对话入库保持两段式确认卡人工红线。
     """
     parsed = await parse_receipt_image(db, image_b64=image_b64, content_type=content_type)
+    if not parsed.items:
+        raise ValueError(
+            f"送货单识别到 {len(parsed.excluded_rows)} 行，均不在五金库物资清单内，"
+            "未建入库单："
+            + "、".join(str(r.get("ocr_name") or "-") for r in parsed.excluded_rows[:8])
+            + ("…" if len(parsed.excluded_rows) > 8 else "")
+            + "。如确需入库，请用「手动登记」按车间单独需求登记，或先在物资清单新增该物料。"
+        )
 
     receipt = await hw_service.create_receipt(
         db, build_ocr_payload(parsed, source_image_token=source_image_token)
