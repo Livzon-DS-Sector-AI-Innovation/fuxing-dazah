@@ -17,11 +17,14 @@ from app.platform.integrations.signature import client
 def _wire_created(token: str = "tok-abc") -> dict[str, Any]:
     """发起签署的线上响应样例（camelCase 字段与真服务一致）。"""
     return {
+        "id": 1,
         "token": token,
         "url": f"http://192.168.100.7:3010/s/{token}?lk_mobile_jump_to_browser=true",
         "status": "pending",
         "createdAt": "2026-12-15T10:23:45.000Z",
         "expiresAt": "2026-12-22T10:23:45.000Z",
+        "reference": None,
+        "callbackUrl": "http://dazah.test/api/v1/signature-requests/callback/k",
     }
 
 
@@ -143,6 +146,25 @@ async def test_create_without_signer_id_omits_field(
     )
 
     assert "signerId" not in _request_json(seen[0])
+
+
+@pytest.mark.parametrize("callback_url", ["http://dazah.test/api/v1/signature-requests/callback/k", None])
+async def test_create_callback_url_is_passed_through_only_when_given(
+    monkeypatch: pytest.MonkeyPatch, callback_url: str | None,
+) -> None:
+    """发起时留了回调地址就按 callbackUrl 原样交给签字服务（签完 / 撤销后它向这个地址 POST）；
+    不传时请求体里不出现这个键，服务端按「不留回调」处理。"""
+    _configure(monkeypatch)
+    seen = _mock_transport(
+        monkeypatch, lambda r: httpx.Response(201, json=_wire_created())
+    )
+
+    await client.create_signature_request(
+        title="t", signer_name="n", content=[{"type": "markdown", "markdown": "m"}],
+        callback_url=callback_url,
+    )
+
+    assert _request_json(seen[0]).get("callbackUrl") == callback_url
 
 
 async def test_get_parses_signed_result_and_ignores_extras(

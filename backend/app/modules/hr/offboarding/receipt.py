@@ -4,12 +4,13 @@
 HR 把签署链接复制走，或经飞书卡片发给员工本人。员工离职后飞书账号可能已注销，
 卡片发不出去不算失败：链接已经在了，HR 可以通过别的渠道发。
 
-本模块只经平台封装发起 / 查询（app.platform.signature.public_api）。签字服务没有回调，
-状态只能拉取：打开补开证明抽屉（以及抽屉里点「刷新」、生成、发送）时刷新这一条；另外每天 16:00
-随员工档案的飞书同步刷新一轮全部待签署的行（refresh_open_records_best_effort，由
-employee_sync 的定时任务和「立即同步」调用），没有单独的轮询任务。刷新到的结果回写到
-离职台账行（DepartureRecord.cert_*），台账列表、筛选、导出都读这几列——不然列表要
-逐行去问签字服务。
+本模块只经平台封装发起 / 查询（app.platform.signature.public_api）。签没签由签字服务回调
+落库，平台处理完回调后调 _write_back 把结果回写到离职台账行（DepartureRecord.cert_*）；
+台账列表、筛选、导出都读这几列——不然列表要逐行去问签字服务。用户打开补开证明抽屉
+（以及抽屉里点「刷新」、生成、发送）时还会向签字服务刷新这一条作为兜底。另外每天 16:00
+随员工档案的飞书同步把本库签字记录的变化抄到台账列上（refresh_open_records_best_effort，
+由 employee_sync 的定时任务和「立即同步」调用）：只读本库、不外呼，主要补上到期——过期
+没有回调。
 """
 
 import base64
@@ -69,9 +70,6 @@ SEND_FAILED_MESSAGE = (
 )
 NO_OPEN_ID_MESSAGE = "没找到员工的飞书账号（离职后可能已注销）。请复制签署链接，通过其他渠道发给员工"
 LINK_INVALID_MESSAGE = "这条签署链接已失效（员工已签收、链接已过期或被撤销），不能再用它发送"
-
-# 「我发起的签字」列表按这个名称标明是哪个业务发起的
-signature.register_signature_business(BUSINESS_TYPE, TITLE)
 
 
 # ─── 证明字段与签署文案（纯函数）───
@@ -261,16 +259,28 @@ async def sign_state(
     return state
 
 
-async def refresh_one(db: AsyncSession, record: DepartureRecord) -> str:
-    """向签字服务刷新这一行并回写；返回刷新后的状态。逐行串行调用——同一个会话不能并发使用。"""
-    return (await _refreshed(db, record))[1]
+async def _write_back(db: AsyncSession, business_id: str) -> None:
+    """平台处理完这条台账行的签字回调后调用：把签字记录反映的情况回写到台账行。
+
+    回调在平台层处理，平台不认识离职台账；台账行已经不在就什么都不做。
+    """
+    record = await repo.get_departure_record(db, UUID(business_id))
+    if record is None:
+        return
+    await _refreshed(db, record)
 
 
-async def refresh_open_records(db: AsyncSession, *, slow_call_seconds: float = 4.5) -> int:
-    """把全部「待签署」的行向签字服务刷新并回写，返回状态变了的行数。
+# 「我发起的签字」列表按这个名称标明是哪个业务发起的
+signature.register_signature_business(BUSINESS_TYPE, TITLE, on_changed=_write_back)
 
-    没有待签署的行时不碰签字服务。有一行等了很久（签字服务不可达时每行要等到超时）
-    就本轮到此为止：剩下的等下一轮，别让一轮卡上几分钟。
+
+async def refresh_open_records(db: AsyncSession) -> int:
+    """把全部「待签署」的行按本库的签字记录回写一遍，返回状态变了的行数，最后提交。
+
+    随员工档案飞书同步（每天 16:00 的任务、手动「立即同步」）跑。签没签平时由签字服务
+    回调落库（_write_back），这里不向签字服务查询，只把本库的变化抄到台账列上——主要是
+    到期：过期没有回调，不抄的话台账一直显示待签署。提交会把同一会话里还没提交的东西
+    一并提交，所以调用方要排在自己的提交之后。
     """
     records = (await db.execute(
         select(DepartureRecord).where(
@@ -281,21 +291,18 @@ async def refresh_open_records(db: AsyncSession, *, slow_call_seconds: float = 4
     changed = 0
     for record in records:
         before = record_status(record)
-        started = datetime.now(UTC)
-        after = await refresh_one(db, record)
-        await db.commit()
-        changed += after != before
-        if (datetime.now(UTC) - started).total_seconds() >= slow_call_seconds:
-            logger.warning("签字服务响应慢，本轮签署状态刷新到此为止，其余等下一轮")
-            break
+        items = await signature.list_business_signatures(
+            db, business_type=BUSINESS_TYPE, business_id=str(record.id), refresh=False,
+        )
+        changed += apply_results(record, items) != before
+    await db.commit()
     return changed
 
 
 async def refresh_open_records_best_effort(db: AsyncSession) -> int:
-    """随员工档案飞书同步（每天 16:00 的任务、手动「立即同步」）跑的一轮刷新。
+    """随员工档案飞书同步（每天 16:00 的任务、手动「立即同步」）跑的一轮回写。
 
-    签字服务出问题不该拖累飞书同步：出错只回滚、记日志，返回 0。
-    要在飞书对账提交之后调用——这里逐行提交，会把同一会话里还没提交的对账结果一并提交。
+    出错不该拖累飞书同步：只回滚、记日志，返回 0。
     """
     try:
         return await refresh_open_records(db)

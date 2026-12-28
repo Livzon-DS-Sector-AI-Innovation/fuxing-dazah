@@ -1,8 +1,9 @@
-"""「我发起的签字」接口测试。
+"""「我发起的签字」接口与签字服务回调入口测试。
 
 覆盖：只列出当前登录用户发起的记录（别人发起的看不到）、业务名称取自业务模块的登记、
 打开列表时向签字服务刷新待签署记录并落签名证据、签名图只认自己发起的记录、未登录 401；
-撤销只认发起人本人、员工已签的撤不了、每小时刷新任务挂在应用的后台服务清单上。
+撤销只认发起人本人、员工已签的撤不了；回调入口不用登录，收到后凭 token 核实再落库，
+认不出的 key 404、核实不了 503，伪造的「已签署」不改变任何状态。
 外部签字服务全部打桩，不真连；用户与业务键都用随机值，不与共享库里的数据相撞。
 """
 
@@ -20,17 +21,12 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.main import MODULE_EXTENSIONS
 from app.main import app as fastapi_app
 from app.platform.identity.deps import get_current_user
 from app.platform.identity.models import User
 from app.platform.integrations.signature import client
-from app.platform.module_lifecycle import ModuleHost
-from app.platform.scheduler import SchedulerRegistry
 from app.platform.signature import service
-from app.platform.signature.lifecycle import SIGNATURE_PLATFORM_EXTENSION
 from app.platform.signature.models import SignatureRequest
-from app.platform.signature.scheduled import REFRESH_PENDING_TASK, run_refresh_pending
 from tests.conftest import _test_session_factory
 
 BASE = "/api/v1/signature-requests"
@@ -81,8 +77,11 @@ class _Harness:
 
 
 @pytest.fixture
-async def api() -> AsyncIterator[_Harness]:
+async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Harness]:
     async with _test_session_factory() as session:
+        # 回调路由会中途提交（先落定签字行，再通知、回写）；用例里换成 flush，
+        # teardown 统一回滚，不给共享库留数据
+        monkeypatch.setattr(session, "commit", session.flush)
         try:
             yield _Harness(session)
         finally:
@@ -93,7 +92,7 @@ async def api() -> AsyncIterator[_Harness]:
 async def _seed(
     api: _Harness, user: User, *, status: str = "pending",
     business_type: str | None = None, created_at: datetime | None = None,
-    signature_png: str | None = None,
+    signature_png: str | None = None, with_callback_key: bool = False,
 ) -> SignatureRequest:
     """直接落一条 user 发起的签字记录。"""
     token = f"tok-{uuid.uuid4().hex[:12]}"
@@ -104,6 +103,7 @@ async def _seed(
         signer_name="张三",
         signer_id="100001",
         token=token,
+        callback_key=f"cb-{uuid.uuid4().hex[:16]}" if with_callback_key else None,
         sign_url=f"http://sig.test/s/{token}",
         status=status,
         expires_at=datetime.now(UTC) + timedelta(days=7),
@@ -274,14 +274,114 @@ async def test_revoke_tells_hr_when_employee_already_signed(
     revoke.assert_not_awaited()
 
 
-def test_hourly_refresh_is_wired_as_background_task() -> None:
-    """每小时刷新任务挂在应用的后台服务清单上：漏登记的话任务定义再对也不会跑，
-    签署状态就只能靠有人打开列表才更新。"""
-    host = ModuleHost(scheduler=SchedulerRegistry())
+# ─── 签字服务回调入口 ───
 
-    SIGNATURE_PLATFORM_EXTENSION.register(host)
 
-    task = host.scheduler.tasks[REFRESH_PENDING_TASK.name]
-    assert task.schedule.expression == "0 * * * *"
-    assert task.coro is run_refresh_pending
-    assert any(ext is SIGNATURE_PLATFORM_EXTENSION for ext in MODULE_EXTENSIONS)
+def _signed(token: str) -> client.SignatureStatus:
+    """签字服务查询接口在「已签署」时的返回。"""
+    return client.SignatureStatus.model_validate({
+        "token": token, "status": "signed", "deviceCheck": "matched",
+        "signedAt": "2026-12-17T02:00:00.000Z",
+        "openedCount": 3, "lastOpenedAt": "2026-12-17T01:55:00.000Z",
+        "device": {"deviceId": "d1", "summary": "iPhone · Safari"},
+        "signature": {"png": PNG_B64, "width": 600, "height": 200},
+    })
+
+
+@pytest.mark.asyncio
+async def test_callback_needs_no_login_and_serves_signature(
+    api: _Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回调入口不用登录（签字服务不带凭证）：收到后凭 token 核实，已签署就落签名图；
+    随后发起人在「我发起的签字」里看到已签署、能取到签名图，且列表不再去问签字服务。"""
+    me = await api.user("发起人甲")
+    record = await _seed(api, me, with_callback_key=True)
+    get = AsyncMock(return_value=_signed(record.token))
+    monkeypatch.setattr(client, "get_signature_request", get)
+
+    async with api.client(None) as ac:
+        res = await ac.post(f"{service.CALLBACK_PATH}/{record.callback_key}", json={"event": "signed", "id": 7})
+    assert res.status_code == 200, res.text
+
+    async with api.client(me) as ac:
+        rows = (await ac.get(f"{BASE}/mine")).json()["data"]
+        row = next(r for r in rows if r["token"] == record.token)
+        assert (row["status"], row["has_signature"], row["device_check"]) == ("signed", True, "matched")
+        png = await ac.get(f"{BASE}/mine/{record.token}/signature.png")
+    assert png.status_code == 200 and png.content == base64.b64decode(PNG_B64)
+    get.assert_awaited_once_with(record.token)
+
+
+@pytest.mark.asyncio
+async def test_forged_signed_callback_changes_nothing(api: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """伪造的「已签署」回调：签字服务查回来仍是待签署，界面照旧显示待签署——
+    以最新一次查询结果为准，回调本身不采信。"""
+    me = await api.user("发起人甲")
+    record = await _seed(api, me, with_callback_key=True)
+    monkeypatch.setattr(
+        client, "get_signature_request",
+        AsyncMock(return_value=client.SignatureStatus.model_validate(
+            {"token": record.token, "status": "pending", "openedCount": 5},
+        )),
+    )
+
+    async with api.client(None) as ac:
+        res = await ac.post(f"{service.CALLBACK_PATH}/{record.callback_key}", json={"event": "signed"})
+    assert res.status_code == 200, res.text
+
+    async with api.client(me) as ac:
+        row = next(r for r in (await ac.get(f"{BASE}/mine")).json()["data"] if r["token"] == record.token)
+    assert (row["status"], row["has_signature"]) == ("pending", False)
+    assert row["opened_count"] == 5
+
+
+@pytest.mark.asyncio
+async def test_callback_unverifiable_answers_503_so_service_retries(
+    api: _Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """核实不了时回 503 而不是 2xx：签字服务据此按间隔重试；记录保持待签署。"""
+    me = await api.user("发起人甲")
+    record = await _seed(api, me, with_callback_key=True)
+    monkeypatch.setattr(
+        client, "get_signature_request", AsyncMock(side_effect=client.SignatureServiceError("down")),
+    )
+
+    async with api.client(None) as ac:
+        res = await ac.post(f"{service.CALLBACK_PATH}/{record.callback_key}", json={})
+    assert res.status_code == 503, res.text
+
+    async with api.client(me) as ac:
+        row = next(r for r in (await ac.get(f"{BASE}/mine")).json()["data"] if r["token"] == record.token)
+    assert (row["status"], row["has_signature"]) == ("pending", False)
+
+
+@pytest.mark.asyncio
+async def test_callback_with_unknown_key_answers_404_without_querying(
+    api: _Harness, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """认不出的回调 key：404，且不去问签字服务（伪造的回调不能借我们的手去查别人的记录）。"""
+    get = AsyncMock()
+    monkeypatch.setattr(client, "get_signature_request", get)
+
+    async with api.client(None) as ac:
+        res = await ac.post(f"{service.CALLBACK_PATH}/cb-{uuid.uuid4().hex[:16]}", json={"event": "signed"})
+
+    assert res.status_code == 404
+    get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_callback_route_runs_business_hook(api: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """业务登记了回写钩子：回调接口处理完会带着 (会话, business_id) 调它——离职证明台账靠它当场回写。"""
+    me = await api.user("发起人甲")
+    hooked = f"biz-{uuid.uuid4().hex[:8]}"
+    hook = AsyncMock()
+    service.register_business(hooked, "测试业务签收", on_changed=hook)
+    record = await _seed(api, me, business_type=hooked, with_callback_key=True)
+    monkeypatch.setattr(client, "get_signature_request", AsyncMock(return_value=_signed(record.token)))
+
+    async with api.client(None) as ac:
+        res = await ac.post(f"{service.CALLBACK_PATH}/{record.callback_key}", json={"event": "signed"})
+
+    assert res.status_code == 200, res.text
+    hook.assert_awaited_once_with(api.session, record.business_id)

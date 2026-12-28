@@ -1,15 +1,15 @@
-"""在线签字 HTTP 路由：当前登录用户发起的签字（跨业务）。
+"""在线签字 HTTP 路由：签字服务回调 + 当前登录用户发起的签字（跨业务）。
 
-各业务的发起 / 查询仍由业务模块自己包薄端点（权限沿用业务权限码）；这里只有与业务无关的
-「我发起的签字」接口——任何登录用户可以看自己发起的记录和签名图、撤销自己发起的待签署记录，
-看不到也动不了别人发起的。
+各业务的发起 / 查询仍由业务模块自己包薄端点（权限沿用业务权限码）；这里只有两类与业务
+无关的接口——签字服务签完 / 撤销后的回调入口，以及「我发起的签字」：任何登录用户可以看
+自己发起的记录和签名图、撤销自己发起的待签署记录，看不到也动不了别人发起的。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,6 +44,22 @@ def _out(record: SignatureRequest) -> dict[str, Any]:
     }
 
 
+@router.post("/callback/{key}", summary="签字服务回调：签署完成 / 撤销后通知（无鉴权）")
+async def signature_callback(key: str, db: AsyncSession = Depends(get_db)) -> JSONResponse:
+    """签字服务调这里，不带凭证：请求体不采信，只当「凭 token 查一次」的信号。
+
+    key 不认识回 404；查询没成功回 503，签字服务会按它的间隔重试（约 12 小时）。
+    """
+    try:
+        result = await service.handle_callback(db, key=key)
+    except service.CallbackUnverifiedError as e:
+        raise HTTPException(status_code=503, detail="签署状态暂时无法核实，请稍后重试") from e
+    # 签字行先提交、放开行锁，再通知发起人和做业务回写（原因见 service.finish_callback）
+    await db.commit()
+    await service.finish_callback(db, result)
+    return success_response(message="已处理")
+
+
 @router.get("/mine", summary="我发起的签字（全部业务，最新在前）")
 async def list_my_signatures(
     db: AsyncSession = Depends(get_db),
@@ -51,7 +67,8 @@ async def list_my_signatures(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
 ) -> JSONResponse:
-    """打开列表时顺手向签字服务刷新待签署的记录（签字服务没有回调）。"""
+    """打开列表时顺手向签字服务刷新待签署的记录：签完 / 撤销平时由回调落库，这里是
+    用户主动查看时的兜底，签了就把签名图取回来。"""
     records, total = await service.list_initiated_by(
         db, user_id=user.id, offset=(page - 1) * page_size, limit=page_size,
     )

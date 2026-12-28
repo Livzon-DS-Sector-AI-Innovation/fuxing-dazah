@@ -47,6 +47,7 @@ class SignatureRequest(BaseModel):
             "created_at",
         ),
         Index("uq_signature_signature_requests_token", "token", unique=True),
+        Index("uq_signature_signature_requests_callback_key", "callback_key", unique=True),
         {"schema": "signature"},
     )
 
@@ -56,6 +57,9 @@ class SignatureRequest(BaseModel):
     signer_name: Mapped[str] = mapped_column(String(100), nullable=False)
     signer_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     token: Mapped[str] = mapped_column(String(100), nullable=False)
+    # 回调地址里的路由键（随机生成）：回调请求体里没有 token，按它找到记录再凭 token 查询。
+    # None = 签字服务有回调之前发起的，那边没留回调地址
+    callback_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     sign_url: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
