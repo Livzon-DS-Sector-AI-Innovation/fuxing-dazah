@@ -177,6 +177,12 @@
   flex-wrap: wrap;
 }
 
+/* 禁用的「手工登记」外面垫的壳：只为了接住悬停事件，大小随按钮 */
+.disabledHint {
+  display: inline-flex;
+  cursor: not-allowed;
+}
+
 .sheetStats {
   display: flex;
   align-items: center;

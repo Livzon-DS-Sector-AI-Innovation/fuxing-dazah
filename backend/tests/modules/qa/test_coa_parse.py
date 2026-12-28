@@ -31,6 +31,7 @@ from app.modules.qa.service.coa.docx_parse import (
     item_code,
     parse_number,
     parse_spec,
+    sop_code_of,
     split_bilingual,
     strip_result_affixes,
 )
@@ -509,6 +510,22 @@ class TestHelpers:
         assert parse_spec("2.5～4.5") == (2.5, 4.5)
         assert parse_spec("白色粉末") == (None, None)
         assert parse_spec("≤5000ppm") == (None, 5000.0)
+
+    def test_sop_code_of_drops_product_segment(self):
+        """模板编号 → 执行标准：去掉首段产品码，其余各段用点接在 SOP.02 之后；
+        带括号后缀的编号照这个规则拼，不替人改写。"""
+        assert sop_code_of("HAF-3205-006") == "SOP.02.3205.006"
+        assert sop_code_of("HAF-3205-007") == "SOP.02.3205.007"
+        assert sop_code_of("DAG-3307-007(02)") == "SOP.02.3307.007(02)"
+        assert sop_code_of("DT-3358-001") == "SOP.02.3358.001"
+
+    def test_sop_code_of_needs_a_product_segment(self):
+        """只有一段的编号没有产品码可去，推导不出执行标准：返回 None 留给人填，
+        空值与空白同样不报错。"""
+        assert sop_code_of("3205") is None
+        assert sop_code_of("") is None
+        assert sop_code_of(None) is None
+        assert sop_code_of("  ") is None
 
 
 class TestOcrEndpoint:

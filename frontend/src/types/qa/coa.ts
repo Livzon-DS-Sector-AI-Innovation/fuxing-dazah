@@ -96,6 +96,9 @@ export interface CoaStandard {
   customer: string | null
   market: string | null
   version: string | null
+  /** 执行标准（如 SOP.02.3205.006）：docx 导入时按模板编号给默认值，可改 */
+  execution_standard: string | null
+  /** false = 已停用：不能再登记新记录，已登记的照常改 */
   is_active: boolean
   source: CoaSourceType
   remark: string | null
@@ -114,6 +117,8 @@ export interface CoaStandard {
   conclusion_bound?: boolean
   /** 手工指定的依据质量标准（标准文件台账 id）；空 = 按标准码的数字段自动匹配。 */
   spec_document_id?: string | null
+  /** 「更新版本」后被哪个新版本接替（新标准 id）；没有接替关系为空 */
+  superseded_by_id?: string | null
 }
 
 export interface CoaStandardInput {
@@ -123,6 +128,7 @@ export interface CoaStandardInput {
   customer?: string | null
   market?: string | null
   version?: string | null
+  execution_standard?: string | null
   is_active?: boolean
   remark?: string | null
   items?: CoaItemInput[]
@@ -132,6 +138,8 @@ export interface CoaStandardInput {
   raw_extract?: Record<string, unknown> | null
   /** 编辑时传 null = 清除手工指定，改回自动匹配。 */
   spec_document_id?: string | null
+  /** 「更新版本」：被这份新标准接替的旧标准 id（建成功后旧标准停用）。 */
+  supersede_standard_id?: string | null
 }
 
 // ───────────────────────── 检验方法 SOP 号（按质量标准对齐） ─────────────────────────
@@ -315,6 +323,23 @@ export interface CoaCopyReportResult extends CoaReport {
   created: boolean
 }
 
+// ─────────────────────── 更新版本：迁入未出报登记 ───────────────────────
+
+/** 字段怎么对应（目标 → 来源），与复制同口径由前端配好；没在映射里的来源格不迁。 */
+export interface CoaMigrateSources {
+  /** 目标项目 id → 来源项目 id */
+  item_sources: Record<string, string>
+  /** 目标批次字段键 → 来源批次字段键 */
+  batch_sources: Record<string, string>
+}
+
+export interface CoaMigrateReportsResult {
+  /** 迁入新版本的批号（旧版本下对应记录已作废） */
+  moved: string[]
+  /** 出过报、留在旧版本的批号 */
+  kept: string[]
+}
+
 // ─────────────────────── docx 导入预览 ───────────────────────
 
 export interface CoaStandardImportPreview {
@@ -328,6 +353,8 @@ export interface CoaStandardImportPreview {
     customer: string | null
     market: string | null
     version: string | null
+    /** 执行标准默认值：模板编号的 SOP 写法（HAF-3205-006 → SOP.02.3205.006） */
+    execution_standard?: string | null
     items: CoaItemInput[]
   }
   raw_extract: Record<string, unknown>

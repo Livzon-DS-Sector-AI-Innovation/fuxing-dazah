@@ -675,6 +675,8 @@ async def build_report_docx(
 
     有拦截项时同样抛 422。
     """
+    # 出报/打印要拿这份报告的行锁：和「更新版本」的迁入互斥，不能拿旧快照抢在作废后出文件
+    await get_report_or_404(db, report_id, for_update=True)
     _ctx, data, check = await _build_checked(db, report_id, conclusion)
     return data, str(check["filename"]), check
 
@@ -686,6 +688,8 @@ async def render_report_docx(
 
     留档失败同样不出文件：送出去的每一份都必须在系统里有底稿。
     """
+    # 同 build_report_docx：出文件与迁入互斥
+    await get_report_or_404(db, report_id, for_update=True)
     ctx, data, check = await _build_checked(db, report_id, conclusion)
     filename = str(check["filename"])
     await archive_render(

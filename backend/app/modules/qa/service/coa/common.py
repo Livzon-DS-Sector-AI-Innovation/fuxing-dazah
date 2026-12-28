@@ -350,11 +350,15 @@ def standard_dict(
         "customer": row.customer,
         "market": row.market,
         "version": row.version,
+        "execution_standard": row.execution_standard,
         "is_active": row.is_active,
         "source": row.source,
         "remark": row.remark,
         "spec_document_id": (
             str(row.spec_document_id) if row.spec_document_id else None
+        ),
+        "superseded_by_id": (
+            str(row.superseded_by_id) if row.superseded_by_id else None
         ),
         "template_status": template_status_of(row, template_drift),
         "conclusion_bound": conclusion_bound_of(row),

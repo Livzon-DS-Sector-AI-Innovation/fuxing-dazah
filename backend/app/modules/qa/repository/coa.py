@@ -276,6 +276,19 @@ async def list_standards_by_code(db: AsyncSession, code: str) -> list[CoaStandar
     return list(result.scalars())
 
 
+async def find_standard_superseded_by(
+    db: AsyncSession, successor_id: uuid.UUID
+) -> CoaStandard | None:
+    """被这个标准接替的旧版本（「更新版本」迁入未出报登记时找来源标准）。"""
+    result = await db.execute(
+        select(CoaStandard).where(
+            CoaStandard.superseded_by_id == successor_id,
+            CoaStandard.is_deleted.is_(False),
+        )
+    )
+    return result.scalars().first()
+
+
 async def count_items_by_standard(db: AsyncSession) -> dict[uuid.UUID, int]:
     result = await db.execute(
         select(CoaStandardItem.standard_id, func.count())

@@ -2,7 +2,7 @@
 
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { App, Button, Checkbox, Drawer, Form, Input, Radio, Tooltip, Upload } from 'antd'
+import { App, Button, Checkbox, Drawer, Form, Input, Radio, Upload } from 'antd'
 import {
   CheckCircleFilled,
   CloseCircleFilled,
@@ -35,7 +35,9 @@ import type {
 import { StateBlock } from '../QaAiImportDrawer'
 import { nextTodo } from '../QaAiImportModel'
 import {
+  bumpVersionCode,
   focusFirstError,
+  sopCodeOf,
   standardCodeRule,
   STANDARD_CODE_VALIDATE_TRIGGER,
   takenCodeMessage,
@@ -69,8 +71,10 @@ export interface CoaImportedStandard {
   /** 导入时新建的产品；选的是已有产品时为 null */
   product: CoaProduct | null
   file: File
-  /** 勾了「保存后用这份 docx 标注模板」 */
+  /** 单份导入时勾了「保存后用这份 docx 标注模板」；多份导入恒为 false（整批保存完不自动标注） */
   annotate: boolean
+  /** 「更新版本」时被它接替的旧标准（保存时已随之停用） */
+  superseded?: CoaStandard
 }
 
 /** 草稿面板收集好的一份保存内容。 */
@@ -79,6 +83,8 @@ interface DraftSaveInput {
   code: string
   name: string
   customer: string
+  /** 执行标准；没填传空串，落库时转 null */
+  executionStandard: string
   items: CoaItemInput[]
   /** 编辑后的批次字段草稿：新产品落产品默认；已有产品由后端与默认对比落覆盖。 */
   fields: CoaProductFieldInput[]
@@ -125,19 +131,24 @@ function DraftPanel({
   ref,
   preview,
   products,
+  versionOf,
   onSave,
 }: {
   ref?: Ref<DraftPanelHandle>
   preview: CoaStandardImportPreview
   products: CoaProduct[]
+  /** 「更新版本」时的旧标准：归属产品锁定，编号默认把旧版本的末段 +1 */
+  versionOf?: CoaStandard
   onSave: (input: DraftSaveInput) => Promise<void>
 }) {
   const { message } = App.useApp()
   const [form] = Form.useForm()
   // 产品去向存在表单里（已有产品 id，或 'new' 用解析建议建品）：
   // 模板编号只在产品内唯一，编号字段依赖它，换产品时表单会自己重查
-  const productTarget = Form.useWatch('productTarget', form)
+  const watchedTarget = Form.useWatch('productTarget', form)
+  const productTarget = versionOf?.product_id ?? watchedTarget
   const product = products.find((p) => p.id === productTarget)
+  const lockedProduct = versionOf ? products.find((p) => p.id === versionOf.product_id) : undefined
   const standardsQuery = useQuery({
     queryKey: ['qa', 'coa', 'standards', product?.id],
     queryFn: () => fetchCoaStandards(product!.id),
@@ -145,13 +156,19 @@ function DraftPanel({
   })
   const uniqueness = {
     productCode: product?.code,
-    fix: '换个编号或改选产品',
+    fix: versionOf ? '新版编号通常只把末段版本号 +1' : '换个编号或改选产品',
   }
   // 编号栏被动过就交给常规校验（失焦/提交）。没动过时先把撞号的事实摆出来：
   // AI 建议的编号常常就是已有标准的编号，不该等填完几十项、点了保存才知道
   const [codeEdited, setCodeEdited] = useState(false)
   const code = Form.useWatch('code', form)
   const takenHint = codeEdited ? undefined : takenCodeMessage(code, standardsQuery.data, uniqueness)
+  // 更新版本：docx 没印新编号（或 AI 读成了旧编号）时，默认把旧编号的末段版本号 +1
+  const suggestedCode = preview.standard_draft.code?.trim() || ''
+  const initialCode =
+    versionOf && (!suggestedCode || suggestedCode === versionOf.code)
+      ? (bumpVersionCode(versionOf.code) || suggestedCode)
+      : suggestedCode
   // 解析结果可编辑：行集本地态，保存时整体提交（增删改/排序都在预览里完成）
   const [rows, setRows] = useState<CoaItemRow[]>(() =>
     preview.standard_draft.items.map(toItemRow)
@@ -191,10 +208,12 @@ function DraftPanel({
       return
     }
     await onSave({
-      productTarget: values.productTarget,
+      // 更新版本时产品单选不渲染（归属产品跟着旧版本走），表单里没有这一项
+      productTarget: versionOf?.product_id ?? values.productTarget,
       code: values.code,
       name: values.name,
       customer: values.customer ?? '',
+      executionStandard: (values.execution_standard ?? '').trim(),
       items: rowsToItemPayload(rows),
       fields: rowsToFieldPayload(fieldRows),
     })
@@ -202,6 +221,15 @@ function DraftPanel({
 
   // 保存动作固定在弹窗底栏，这里只暴露触发入口
   useImperativeHandle(ref, () => ({ save: () => void handleSave() }))
+
+  /** 编号改了，执行标准跟着重算——前提是它没被手改过（为空，或还是上一个编号的推导值）。 */
+  const handleCodeChange = (nextCode: string) => {
+    setCodeEdited(true)
+    const current = (form.getFieldValue('execution_standard') ?? '') as string
+    if (!current || current === sopCodeOf(code ?? '')) {
+      form.setFieldValue('execution_standard', sopCodeOf(nextCode) ?? '')
+    }
+  }
 
   return (
     <>
@@ -218,30 +246,45 @@ function DraftPanel({
           className={styles.formBody}
           initialValues={{
             // 已有产品 / 用解析建议建品 / 都没有（要人选）
-            productTarget: preview.product?.id ?? (preview.product_draft.code ? 'new' : undefined),
-            code: preview.standard_draft.code ?? '',
+            productTarget:
+              versionOf?.product_id ??
+              (preview.product?.id ?? (preview.product_draft.code ? 'new' : undefined)),
+            code: initialCode,
             name: preview.standard_draft.name,
             customer: preview.standard_draft.customer ?? '',
+            // 执行标准默认取模板编号的 SOP 写法（HAF-3205-006 → SOP.02.3205.006）
+            execution_standard: sopCodeOf(initialCode) ?? '',
           }}
         >
-          <Form.Item
-            name="productTarget"
-            className={styles.productItem}
-            rules={[{ required: true, message: '请选择归属产品' }]}
-          >
-            <Radio.Group className={styles.productGroup}>
-              {products.map((option) => (
-                <Radio.Button key={option.id} value={option.id}>
-                  {option.code} {option.name}
-                </Radio.Button>
-              ))}
-              {preview.product_draft.code && (
-                <Radio.Button value="new">
-                  <PlusOutlined /> 新建 {preview.product_draft.code} {preview.product_draft.name}
-                </Radio.Button>
-              )}
-            </Radio.Group>
-          </Form.Item>
+          {versionOf ? (
+            <div className={styles.lockedProduct}>
+              <span className={styles.lockedLabel}>归属产品</span>
+              <span>
+                {lockedProduct
+                  ? `${lockedProduct.code} ${lockedProduct.name}`
+                  : '沿用旧版本的产品'}
+              </span>
+            </div>
+          ) : (
+            <Form.Item
+              name="productTarget"
+              className={styles.productItem}
+              rules={[{ required: true, message: '请选择归属产品' }]}
+            >
+              <Radio.Group className={styles.productGroup}>
+                {products.map((option) => (
+                  <Radio.Button key={option.id} value={option.id}>
+                    {option.code} {option.name}
+                  </Radio.Button>
+                ))}
+                {preview.product_draft.code && (
+                  <Radio.Button value="new">
+                    <PlusOutlined /> 新建 {preview.product_draft.code} {preview.product_draft.name}
+                  </Radio.Button>
+                )}
+              </Radio.Group>
+            </Form.Item>
+          )}
           <div className={styles.form}>
             <Form.Item
               name="code"
@@ -254,10 +297,17 @@ function DraftPanel({
                 standardCodeRule(standardsQuery.data, uniqueness),
               ]}
             >
-              <Input placeholder="如 3205" onChange={() => setCodeEdited(true)} />
+              <Input placeholder="如 3205" onChange={(event) => handleCodeChange(event.target.value)} />
             </Form.Item>
             <Form.Item name="name" label="标准名称" rules={[{ required: true }]}>
               <Input />
+            </Form.Item>
+            <Form.Item
+              name="execution_standard"
+              label="执行标准"
+              help="默认取模板编号的 SOP 写法，可改"
+            >
+              <Input placeholder="如 SOP.02.3205.006" />
             </Form.Item>
             <Form.Item name="customer" label="客户">
               <Input placeholder="可选" />
@@ -346,15 +396,21 @@ function FieldsDiffNote({
  * 左侧文件清单、右侧逐份核对 → 「保存并下一份」→ 全部保存完自动关闭。
  * 提取只产草稿，人工确认后才落库。每份的草稿面板各自挂载，切文件时编辑状态不丢。
  * 父组件条件挂载（开才挂），关闭即清空。
+ *
+ * 带 versionOf 是「更新版本」：只收一份新 docx，归属产品跟着旧版本走，保存时
+ * 顺带把旧版本停用（后端在同一事务里做），没出过报的登记随后迁入新版本。
  */
 export function CoaImportStandardModal({
   onClose,
   products,
   onSaved,
+  versionOf,
 }: {
   onClose: () => void
   products: CoaProduct[]
   onSaved: (imported: CoaImportedStandard) => void
+  /** 「更新版本」时要被接替的旧标准 */
+  versionOf?: CoaStandard
 }) {
   const { message } = App.useApp()
   const queryClient = useQueryClient()
@@ -363,7 +419,7 @@ export function CoaImportStandardModal({
   // 正在保存的那份（null = 没在保存）
   const [savingId, setSavingId] = useState<string | null>(null)
   // 保存后要不要直接进模板标注：默认接着标（导入模板多半是为了生成 COA），不想标就取消勾选。
-  // 多份时等整个导入抽屉关了，再对最后勾选的那份打开标注抽屉
+  // 只对单份导入生效：多份时每份都回传一次「接着标注」，页面只留得住最后一份，所以整批保存完一律不标
   const [annotateAfter, setAnnotateAfter] = useState(true)
   // 解析队列（限并发）、条目序号：只在事件回调与异步回调里读写
   const inflight = useRef(0)
@@ -407,14 +463,23 @@ export function CoaImportStandardModal({
   }
 
   const addFiles = (picked: File[]) => {
+    // 更新版本一次只认一份：已经有一份（解析中或待确认）就不再收，多选只取第一份
+    if (versionOf && entries.length) {
+      message.info('更新版本一次只处理一份 docx，请先保存或关闭当前这份')
+      return
+    }
+    const accepted = versionOf ? picked.slice(0, 1) : picked
+    if (versionOf && accepted.length < picked.length) {
+      message.info('更新版本只取第一份 docx')
+    }
     const seen = new Set(entries.map((entry) => fileKey(entry.file)))
-    const fresh = picked.filter((file) => {
+    const fresh = accepted.filter((file) => {
       const key = fileKey(file)
       if (seen.has(key)) return false
       seen.add(key)
       return true
     })
-    if (fresh.length < picked.length) {
+    if (fresh.length < accepted.length) {
       message.info(`已跳过 ${picked.length - fresh.length} 个重复文件`)
     }
     if (!fresh.length) return
@@ -539,15 +604,20 @@ export function CoaImportStandardModal({
         code: input.code,
         name: input.name,
         customer: input.customer || null,
+        execution_standard: input.executionStandard || null,
         items: input.items,
         batch_fields: batchFields,
         raw_extract: entry.preview.raw_extract,
+        // 更新版本：后端在同一事务里把旧版本停用并指向这份新标准
+        supersede_standard_id: versionOf?.id,
       })
       if (!result.success || !result.data) {
         message.error(actionError(result))
         return
       }
       const standard = result.data
+      // 只有一份时才接着标注：多份整批保存完不自动标注，之后在各标准页点「去标注模板」
+      const willAnnotate = annotateAfter && entries.length === 1
       // 每份 docx 都先传成该标准的模板；接着标注的，标注抽屉会再传一次并直接开始标注
       let templateUploaded = false
       try {
@@ -556,15 +626,24 @@ export function CoaImportStandardModal({
       } catch {
         message.warning(`标准 ${standard.code} 已创建，但模板文件没传上：之后在「模板标注」里重新上传`)
       }
+      const created = versionOf
+        ? `新版本 ${standard.code} 已创建，旧版本 ${versionOf.code} 已停用`
+        : '标准已创建'
       message.success(
-        annotateAfter || !templateUploaded
-          ? `标准已创建（${input.items.length} 个项目）`
-          : `标准已创建（${input.items.length} 个项目），这份 docx 已留作模板`,
-        annotateAfter || !templateUploaded ? undefined : 6
+        willAnnotate || !templateUploaded
+          ? `${created}（${input.items.length} 个项目）`
+          : `${created}（${input.items.length} 个项目），这份 docx 已留作模板`,
+        willAnnotate || !templateUploaded ? undefined : 6
       )
       void queryClient.invalidateQueries({ queryKey: ['qa', 'coa'] })
-      // 页面落到新建的标准上（含地址栏）；勾了「接着标注」的，等这个导入抽屉关了再打开标注抽屉
-      onSaved({ standard, product, file: entry.file, annotate: annotateAfter })
+      // 页面落到新建的标准上（含地址栏）；接着标注的，等这个导入抽屉关了再打开标注抽屉
+      onSaved({
+        standard,
+        product,
+        file: entry.file,
+        annotate: willAnnotate,
+        superseded: versionOf,
+      })
       patchEntry(entryId, { status: 'saved', standard, error: undefined })
       afterSave(entryId, standard)
     } finally {
@@ -581,12 +660,14 @@ export function CoaImportStandardModal({
   const current = entries.find((entry) => entry.id === currentId) ?? null
   const currentReady = current && current.status === 'ready' && current.preview ? current : null
   const unsaved = entries.filter((entry) => entry.status === 'ready' || entry.status === 'parsing').length
+  // 只有单份导入才给「保存后接着标注」；多份时整批保存完不标，这个勾选框也就不出现
+  const singleImport = entries.length === 1
   const target = current ? nextTodo(entries, current.id) : null
   // 底栏主按钮按当前这份的状态换动作；只记动作名，读 ref 的调用留给点击回调
   const primary = (() => {
     if (currentReady) {
       return {
-        text: unsaved > 1 ? '保存并下一份' : '保存为标准',
+        text: versionOf ? '保存为新版本' : unsaved > 1 ? '保存并下一份' : '保存为标准',
         loading: savingId === currentReady.id,
         disabled: busy && savingId !== currentReady.id,
         act: 'save' as const,
@@ -607,9 +688,13 @@ export function CoaImportStandardModal({
     <Drawer
       title={
         <div>
-          <div className={styles.modalTitle}>导入 docx 生成客户标准</div>
+          <div className={styles.modalTitle}>
+            {versionOf ? `更新版本：${versionOf.code}` : '导入 docx 生成客户标准'}
+          </div>
           <div className={styles.modalSubtitle}>
-            可一次拖入多份：从 COA 模板提取检测项目，逐份确认后保存为标准；每份 docx 都留作该标准的模板
+            {versionOf
+              ? '导入新版 docx，核对后保存为新标准：旧版本随之停用，它名下没出过报的登记迁入新版本'
+              : '可一次拖入多份：从 COA 模板提取检测项目，逐份确认后保存为标准；每份 docx 都留作该标准的模板'}
           </div>
         </div>
       }
@@ -626,8 +711,8 @@ export function CoaImportStandardModal({
       }}
       footer={
         <div className={styles.footer}>
-          {currentReady && (
-            <Tooltip title="多份时，整批保存完后接着标注最后勾选的那一份">
+          {currentReady &&
+            (singleImport ? (
               <Checkbox
                 className={styles.footerOption}
                 checked={annotateAfter}
@@ -636,9 +721,12 @@ export function CoaImportStandardModal({
               >
                 保存后用这份 docx 标注模板
               </Checkbox>
-            </Tooltip>
-          )}
-          <Button onClick={onClose}>取消</Button>
+            ) : (
+              <span className={styles.footerNote}>
+                多份一起导入，保存后不自动标注模板；之后在标准页点「去标注模板」
+              </span>
+            ))}
+          <Button onClick={onClose}>返回</Button>
           {entries.length > 0 && (
             <Button
               type="primary"
@@ -655,43 +743,47 @@ export function CoaImportStandardModal({
       <div className={`${styles.root} ${importStyles.importRoot}`}>
         {entries.length === 0 ? (
           <Upload.Dragger
-            multiple
+            multiple={!versionOf}
             accept=".docx"
             showUploadList={false}
             className={styles.dropzone}
             beforeUpload={collectFiles}
           >
             <FileWordOutlined className={styles.dropIcon} />
-            <span className={styles.dropTitle}>拖入 COA 模板 docx，可一次多份</span>
+            <span className={styles.dropTitle}>
+              {versionOf ? '拖入新版的 COA 模板 docx' : '拖入 COA 模板 docx，可一次多份'}
+            </span>
             <span className={styles.dropHint}>
               或点击选择文件（.doc 请先另存为 .docx）；解析出的检测项目逐份确认后才保存
             </span>
           </Upload.Dragger>
         ) : (
           <>
-            {/* 保存期间不能继续添加文件，避免请求返回时用旧列表收尾丢文件 */}
-            <div className={importStyles.addRow}>
-              <Upload.Dragger
-                className={`${railStyles.fileBar} ${importStyles.addRowBar}`}
-                accept=".docx"
-                multiple
-                showUploadList={false}
-                disabled={busy}
-                beforeUpload={collectFiles}
-              >
-                <div className={railStyles.fileRow}>
-                  <PlusOutlined className={railStyles.fileIcon} />
-                  <span className={railStyles.filePrompt}>点击或拖入继续添加 docx，可多选</span>
-                  <span className={railStyles.tally} aria-live="polite">
-                    <span className={railStyles.tallyItem}><b>{entries.length}</b> 份</span>
-                    {savedCount > 0 && <span className={railStyles.tallyItem}><b>{savedCount}</b> 已保存</span>}
-                    {reviewCount > 0 && <span className={railStyles.tallyItem}><b>{reviewCount}</b> 待确认</span>}
-                    {parsingCount > 0 && <span className={railStyles.tallyItem}><b>{parsingCount}</b> 解析中</span>}
-                    {failedCount > 0 && <span className={railStyles.tallyItem}><b>{failedCount}</b> 未导入</span>}
-                  </span>
-                </div>
-              </Upload.Dragger>
-            </div>
+            {/* 保存期间不能继续添加文件，避免请求返回时用旧列表收尾丢文件；更新版本只收一份，不给继续添加 */}
+            {!versionOf && (
+              <div className={importStyles.addRow}>
+                <Upload.Dragger
+                  className={`${railStyles.fileBar} ${importStyles.addRowBar}`}
+                  accept=".docx"
+                  multiple
+                  showUploadList={false}
+                  disabled={busy}
+                  beforeUpload={collectFiles}
+                >
+                  <div className={railStyles.fileRow}>
+                    <PlusOutlined className={railStyles.fileIcon} />
+                    <span className={railStyles.filePrompt}>点击或拖入继续添加 docx，可多选</span>
+                    <span className={railStyles.tally} aria-live="polite">
+                      <span className={railStyles.tallyItem}><b>{entries.length}</b> 份</span>
+                      {savedCount > 0 && <span className={railStyles.tallyItem}><b>{savedCount}</b> 已保存</span>}
+                      {reviewCount > 0 && <span className={railStyles.tallyItem}><b>{reviewCount}</b> 待确认</span>}
+                      {parsingCount > 0 && <span className={railStyles.tallyItem}><b>{parsingCount}</b> 解析中</span>}
+                      {failedCount > 0 && <span className={railStyles.tallyItem}><b>{failedCount}</b> 未导入</span>}
+                    </span>
+                  </div>
+                </Upload.Dragger>
+              </div>
+            )}
 
             <div className={importStyles.importLayout}>
               <nav className={`${railStyles.fileRail} ${styles.rail}`} aria-label="导入文件" ref={railRef}>
@@ -795,6 +887,7 @@ export function CoaImportStandardModal({
                             ref={entry.id === currentId ? draftRef : undefined}
                             preview={entry.preview}
                             products={products}
+                            versionOf={versionOf}
                             onSave={(input) => handleSave(entry.id, input)}
                           />
                         </div>

@@ -23,11 +23,13 @@ const TEMPLATE_STATUS_LABEL: Record<CoaTemplateStatus, string> = {
 
 /**
  * 目录条目和详情页状态胶囊共用的一份判定。
+ * 停用的标准只说「已停用」：模板标没标注是启用中的模板才关心的事。
  * 「已绑定但结论位未标注」不算可生成——有超限数据的批次会被拦，标出来让人先补齐。
  */
 export function getCoaStandardStatus(
-  standard: Pick<CoaStandard, 'template_status' | 'conclusion_bound'>
+  standard: Pick<CoaStandard, 'template_status' | 'conclusion_bound' | 'is_active'>
 ): CoaStandardStatusMeta {
+  if (!standard.is_active) return { label: '已停用', tone: 'idle' }
   const status = standard.template_status ?? 'none'
   if (status === 'bound' && standard.conclusion_bound === false) {
     return { label: '结论位未标注', tone: 'attention' }
@@ -71,7 +73,7 @@ export function CoaStandardIndex({
   const didInitialScroll = useRef(false)
   const [query, setQuery] = useState('')
 
-  // 标准多起来（例如上百套）靠滚动找不现实：按编号、名称、客户、药典、版本做多词筛选。
+  // 标准多起来（例如上百套）靠滚动找不现实：按编号、名称、客户、药典、版本、执行标准做多词筛选。
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const visibleStandards = tokens.length
     ? standards.filter((standard) => {
@@ -81,6 +83,7 @@ export function CoaStandardIndex({
           standard.customer ?? '',
           standard.market ?? '',
           standard.version ?? '',
+          standard.execution_standard ?? '',
         ]
           .join(' ')
           .toLowerCase()

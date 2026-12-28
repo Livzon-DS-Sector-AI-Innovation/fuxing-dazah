@@ -17,6 +17,7 @@ from app.modules.qa.service.coa.ai_parse import (
     parse_docx_ai,
 )
 from app.modules.qa.service.coa.common import builtin_key_of, product_dict
+from app.modules.qa.service.coa.docx_parse import sop_code_of
 
 
 def _parse_to_raw(parse: Any) -> dict[str, Any]:
@@ -99,6 +100,8 @@ async def import_standard_preview(
             "customer": None,
             "market": None,
             "version": None,
+            # 执行标准默认取模板编号的 SOP 写法（HAF-3205-006 → SOP.02.3205.006）
+            "execution_standard": sop_code_of(parse.suggested_standard_code),
             "items": items,
         },
         "raw_extract": _parse_to_raw(parse),

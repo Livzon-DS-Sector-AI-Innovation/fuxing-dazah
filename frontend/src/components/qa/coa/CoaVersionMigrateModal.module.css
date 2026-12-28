@@ -1,0 +1,107 @@
+/* 迁入确认弹窗：沿用出具页的紧凑表（sheetTable / itemCell / entryName），这里只放本弹窗特有的。 */
+
+.lead {
+  margin: 0 0 4px;
+  color: var(--color-ink);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.lead b {
+  color: var(--color-charcoal);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.batches {
+  color: var(--color-slate);
+}
+
+/* 一句话说明对应情况：有待确认项时用正文色加一枚警示色图标（警示色做小字对比度不够），全部对上后归于安静 */
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+  color: var(--color-steel);
+  font-size: 12.5px;
+}
+
+.statusIcon {
+  color: var(--color-warning);
+  font-size: 13px;
+}
+
+.statusIconOk {
+  color: var(--color-success);
+}
+
+.statusAttention {
+  color: var(--color-charcoal);
+}
+
+.groupRow.groupRow:hover > :global(td.ant-table-cell) {
+  background: var(--color-canvas) !important;
+}
+
+.groupLabel {
+  display: block;
+  padding: 6px 0 2px 6px;
+  color: var(--color-steel);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.sourceSelect {
+  width: 100%;
+}
+
+/* 来源下拉的选项：左边字段名，右边有几条记录在这一格上有值 */
+.sourceOption {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sourceName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sourceValue {
+  flex: none;
+  color: var(--color-stone);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 待确认的字段常常有二三十个：表格区自己滚动（表头吸顶），标题、汇总和底栏留在视口里 */
+.tableScroll {
+  max-block-size: min(52vh, 520px);
+  overflow: auto;
+}
+
+/* 待确认的行：左边一道警示色细线，不靠底色大块提醒 */
+.attention {
+  box-shadow: inset 3px 0 0 var(--color-warning);
+}
+
+.droppedNote {
+  color: var(--color-charcoal);
+}
+
+.droppedBatches {
+  display: block;
+  color: var(--color-stone);
+  font-size: 12px;
+}
+
+.resolved {
+  padding: 18px 0 6px;
+  color: var(--color-steel);
+  font-size: 12.5px;
+  text-align: center;
+}

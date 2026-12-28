@@ -13,6 +13,7 @@ import {
   Select,
   Spin,
   Table,
+  Tag,
   Tooltip,
   Upload,
 } from 'antd'
@@ -1649,13 +1650,16 @@ export function CoaIssuancePage() {
   const activeProductId = pickedProduct ?? urlProductId ?? products[0]?.id ?? null
   const activeProduct = products.find((p) => p.id === activeProductId) ?? null
 
+  // 连停用的一起拉：旧版本停用后，它名下已登记的记录还要看得到、改得了（能不能进新记录在按钮上拦）
   const standardsQuery = useQuery({
-    queryKey: ['qa', 'coa', 'standards', activeProduct?.id, 'active'],
-    queryFn: () => fetchCoaStandards(activeProduct!.id, true),
+    queryKey: ['qa', 'coa', 'standards', activeProduct?.id, 'all'],
+    queryFn: () => fetchCoaStandards(activeProduct!.id),
     enabled: !!activeProduct,
   })
   const standards = standardsQuery.data ?? []
-  // 模板下拉的选项：累计登记最多的前几个置顶成「常用」（口径见 coaStandardPick）
+  // 启用中的才能进新记录：手工登记、批量导入、复制到其它模板的目标都只认这些
+  const activeStandards = standards.filter((s) => s.is_active !== false)
+  // 模板下拉的选项：累计登记最多的前几个置顶成「常用」（口径见 coaStandardPick）；停用的收在末尾一组
   const pickOptions = standardPickOptions(standards)
   // 模板记忆选择：显式切换 > URL 模板码（仅在本产品的标准列表内解析）> 第一个（常用里登记最多的）
   const pickedStandard = standards.some((s) => s.id === pickedStandardId) ? pickedStandardId : null
@@ -1664,6 +1668,10 @@ export function CoaIssuancePage() {
     : null
   const activeStandardId = pickedStandard ?? urlStandardId ?? firstStandardId(pickOptions) ?? null
   const activeStandard = standards.find((s) => s.id === activeStandardId) ?? null
+  // 停用的标准只许改已有的登记：手工登记按钮禁用，原因在按钮旁的状态标记和提示里说
+  const standardInactive = activeStandard?.is_active === false
+  // 产品还有别的启用模板才能复制过去；没有的话不出这个按钮
+  const hasCopyTarget = activeStandards.some((s) => s.id !== activeStandard?.id)
 
   // 单模板矩阵：列=该模板项目，行=该模板报告；standards[0] 带项目与生效批次字段集
   const matrixQuery = useQuery({
@@ -1911,7 +1919,7 @@ export function CoaIssuancePage() {
                 </Button>
               </>
             )}
-            {canIssue && activeStandard ? (
+            {canIssue && activeStandards.length > 0 ? (
               <Button type="primary" icon={<FileAddOutlined />} onClick={() => setImportOpen(true)}>
                 批量导入
               </Button>
@@ -1979,7 +1987,7 @@ export function CoaIssuancePage() {
                     ? '正在加载客户标准…'
                     : standards.length
                       ? '搜索模板代码或名称'
-                      : '该产品还没有启用的客户标准'
+                      : '该产品还没有客户标准'
                 }
                 value={activeStandard?.id}
                 loading={standardsQuery.isLoading}
@@ -2023,6 +2031,8 @@ export function CoaIssuancePage() {
                     conclusionBound={activeStandard.conclusion_bound}
                   />
                 )}
+                {/* 停用不是模板就绪状态，单独一枚：说明为什么下面不能登记新记录 */}
+                {standardInactive && <Tag>已停用</Tag>}
               </div>
               <div className={styles.sheetTools}>
                 <div className={styles.sheetStats}>
@@ -2051,16 +2061,26 @@ export function CoaIssuancePage() {
                     </>
                   )}
                 </div>
-                {canIssue && activeStandard && (
-                  <Button
-                    size="small"
-                    icon={<PlusOutlined />}
-                    disabled={!matrixStandard}
-                    onClick={() => setCreateOpen(true)}
-                  >
-                    手工登记
-                  </Button>
-                )}
+                {canIssue && activeStandard &&
+                  (standardInactive ? (
+                    // 禁用的按钮自己收不到鼠标事件（antd v6 不再代包一层），垫个壳才悬停得出原因
+                    <Tooltip title="该标准已停用，不能再登记新记录；已登记的仍可修改、出具">
+                      <span className={styles.disabledHint}>
+                        <Button size="small" icon={<PlusOutlined />} disabled>
+                          手工登记
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <Button
+                      size="small"
+                      icon={<PlusOutlined />}
+                      disabled={!matrixStandard}
+                      onClick={() => setCreateOpen(true)}
+                    >
+                      手工登记
+                    </Button>
+                  ))}
                 {canOpenStandards && activeStandard && activeProduct && (
                   <Button size="small" icon={<LinkOutlined />} onClick={openStandards}>
                     {openStandardsLabel}
@@ -2288,8 +2308,8 @@ export function CoaIssuancePage() {
                               onClick={() => setEditing(record)}
                             />
                           </Tooltip>
-                          {/* 产品还有别的模板才能复制；同产品只有一个模板时不出这个按钮 */}
-                          {standards.length > 1 && (
+                          {/* 产品还有别的启用模板才能复制；同产品只有一个可用的模板时不出这个按钮 */}
+                          {hasCopyTarget && (
                             <Tooltip title="复制到其它模板">
                               <Button
                                 type="text"
@@ -2368,7 +2388,8 @@ export function CoaIssuancePage() {
               source={copying}
               product={activeProduct}
               sourceStandard={matrixStandard ?? activeStandard}
-              standards={standards}
+              // 目标只给启用中的模板：停用的不能再进新记录（来源可以是停用的）
+              standards={activeStandards}
               onSaved={invalidate}
               onClose={() => setCopying(null)}
             />
@@ -2376,7 +2397,7 @@ export function CoaIssuancePage() {
           <CoaImportReportModal
             open={importOpen}
             onClose={() => setImportOpen(false)}
-            standards={standards}
+            standards={activeStandards}
             onSaved={invalidate}
           />
           {(createOpen || editing) && (

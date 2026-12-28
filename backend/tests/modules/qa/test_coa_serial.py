@@ -500,9 +500,13 @@ class TestCurrentSerial:
             report = await _report(ac, standard, serial_no=None)
             assert await _generate(ac, report["id"]) == _serial(base + 1)
 
-            resp = await ac.put(SERIAL_URL, json={"serial_no": _serial(base)})
+            # 先正常往调高，再回拨到二者之间：base 可能为 0（今天还没发过号），
+            # 那时「base」的 00 是非法格式、走不到 409 的低号分支
+            raised = _serial(base + 20)
+            assert (await ac.put(SERIAL_URL, json={"serial_no": raised})).status_code == 200
+            resp = await ac.put(SERIAL_URL, json={"serial_no": _serial(base + 10)})
             assert resp.status_code == 409, resp.text[:200]
-            assert _check(await ac.get(SERIAL_URL))["current"] == _serial(base + 1)
+            assert _check(await ac.get(SERIAL_URL))["current"] == raised
 
     async def test_setting_must_be_a_number_of_today(
         self, memory_storage: dict[str, bytes], stub_annotation: list[str]

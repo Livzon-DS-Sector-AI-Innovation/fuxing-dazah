@@ -1,12 +1,16 @@
-"""COA 复制到其它模板：把一条出具记录的若干格登记到同产品另一模板的同批号记录。
+"""COA 复制到其它模板 / 更新版本迁入：都是把一条登记的若干格登记到同产品另一
+模板的同批号记录。
 
-口径：
+复制口径：
 - 目标模板下没有这个批号 → 新建：流水号选填；没被复制覆盖、配了默认值的检测
   项目自动填默认值（与手工登记同口径）。
 - 已有 → 只覆盖载荷里的格，其余结果（含备注）、批次字段、流水号原样保留。
 - 写入的值由调用方给（原样复制的，或就地改过的），这里只认格的归属；每格的
   来源记进 coa_copy_links（同一目标格只留最新一条）。
 - 操作日志就是普通的新建 / 编辑记录，没有专门的复制动作。
+
+迁入（更新版本）口径：旧版本里没出过报的登记逐条走复制这条路，再把旧记录
+作废；出过报的留在旧版本。字段对应由调用方给，对不上的格不迁。
 """
 
 from __future__ import annotations
@@ -17,10 +21,12 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
-from app.modules.qa.models import CoaCopyKind
+from app.modules.qa.models import CoaCopyKind, CoaReport
 from app.modules.qa.repository import coa as repo
 from app.modules.qa.schemas.coa import (
+    CoaCopyCellIn,
     CoaCopyReportIn,
+    CoaMigrateReportsIn,
     CoaReportCreate,
     CoaReportUpdate,
     CoaValueIn,
@@ -34,6 +40,7 @@ from app.modules.qa.service.coa.common import (
 )
 from app.modules.qa.service.coa.issuance import (
     create_report,
+    delete_report,
     untouched_values,
     update_report,
 )
@@ -81,7 +88,7 @@ async def copy_report(
         if slot in seen:
             raise AppException(status_code=400, message="复制的内容里目标格重复")
         seen.add(slot)
-        if cell.kind == CoaCopyKind.ITEM:
+        if cell.kind == CoaCopyKind.ITEM.value:
             source_id = _cell_uuid(cell.source, "来源项目")
             target_id = _cell_uuid(cell.target, "目标项目")
             if source_id not in source_item_ids:
@@ -175,3 +182,114 @@ async def copy_report(
         ],
     )
     return report | {"created": created}
+
+
+async def migrate_predecessor_reports(
+    db: AsyncSession,
+    standard_id: uuid.UUID,
+    payload: CoaMigrateReportsIn,
+    user: User | None,
+) -> dict[str, Any]:
+    """「更新版本」：把被接替的旧版本里没出过报的登记移到新版本。
+
+    未出报 = 一份生成留档都没有；出过报的留在旧版本（旧版已停用，仍可出具、重开）。
+    字段怎么对应由调用方给（目标 → 来源）：没对应上的格不迁。每条记录走复制到
+    其它模板的同一条路（新版本下已有这个批号就并进去），再把旧记录作废——数据上
+    表现为 新版本一条登记 + 旧版本一条作废。整个请求一个事务，中途失败全部回滚。
+    """
+    new = await get_standard_or_404(db, standard_id)
+    old = await repo.find_standard_superseded_by(db, new.id)
+    if old is None:
+        raise AppException(
+            status_code=404, message="这个标准不是「更新版本」产生的，没有可迁入的旧版本"
+        )
+    reports = [
+        r
+        for r in await repo.list_reports(db, old.product_id)
+        if r.standard_id == old.id
+    ]
+    # 先锁住旧版这些登记，再数留档/读值：并发的出具、编辑也拿同一行锁，
+    # 不会在「未出报」判定之后才写留档或被旧快照覆盖
+    locked: list[CoaReport] = []
+    for report in sorted(reports, key=lambda r: str(r.id)):
+        row = await repo.get_report(db, report.id, for_update=True)
+        if row is not None:
+            locked.append(row)
+    reports = locked
+    render_rows, _total = await repo.list_render_records(
+        db, report_ids=[r.id for r in reports]
+    )
+    issued = {row.report_id for row in render_rows}
+    old_fields, _custom = await resolve_standard_fields(db, old.id)
+    # 映射给的是「目标 → 来源」，这里按来源格查落点，倒过来用
+    if len(set(payload.item_sources.values())) != len(payload.item_sources):
+        raise AppException(status_code=400, message="同一个旧项目不能配给多个新项目")
+    if len(set(payload.batch_sources.values())) != len(payload.batch_sources):
+        raise AppException(status_code=400, message="同一个旧批次字段不能配给多个新字段")
+    item_targets = {
+        _cell_uuid(source, "来源项目"): _cell_uuid(target, "目标项目")
+        for target, source in payload.item_sources.items()
+    }
+    batch_targets = {
+        source: target for target, source in payload.batch_sources.items()
+    }
+
+    moved: list[str] = []
+    kept: list[str] = []
+    for report in reports:
+        if report.id in issued:
+            kept.append(report.batch_no)
+            continue
+        cells: list[CoaCopyCellIn] = []
+        for value in await repo.list_values_by_report(db, report.id):
+            target = item_targets.get(value.item_id)
+            if target is None:
+                continue
+            if value.value_num is None and not (value.value_text or "").strip():
+                continue
+            cells.append(
+                CoaCopyCellIn(
+                    kind=CoaCopyKind.ITEM.value,
+                    source=str(value.item_id),
+                    target=str(target),
+                    value_num=value.value_num,
+                    value_text=value.value_text,
+                    remark=value.remark,
+                )
+            )
+        for key, text in compose_batch_info(report, old_fields).items():
+            target_key = batch_targets.get(key)
+            if target_key and text:
+                cells.append(
+                    CoaCopyCellIn(
+                        kind=CoaCopyKind.BATCH.value, source=key, target=target_key, value=text
+                    )
+                )
+        existing = await repo.find_report_by_batch(
+            db, report.product_id, new.id, report.batch_no
+        )
+        if cells:
+            # 流水号跟着这份 COA 走（复制到其它模板是各记各的，迁入不是）
+            await copy_report(
+                db,
+                report.id,
+                CoaCopyReportIn(
+                    standard_id=str(new.id), serial_no=report.serial_no, cells=cells
+                ),
+                user,
+            )
+        elif existing is None:
+            # 只登记了批号、一格结果都还没录的：新版本下照建一条空记录
+            await create_report(
+                db,
+                CoaReportCreate(
+                    product_id=str(new.product_id),
+                    standard_id=str(new.id),
+                    batch_no=report.batch_no,
+                    serial_no=report.serial_no,
+                ),
+                user,
+            )
+        await delete_report(db, report.id, user)
+        moved.append(report.batch_no)
+    return {"moved": moved, "kept": kept}

@@ -3,7 +3,8 @@
 子模块：ai_parse（DeepSeek 文档解析+提取，版式无关）/ docx_parse（域模型
 与确定性文本工具）/ common（序列化与 404）/ standards（产品与标准 CRUD）/
 import_standard（docx→标准草稿）/ issuance（报告登记、导入匹配、矩阵）/
-copy（复制到其它模板：同批号登记到另一模板，记每格来源）/
+copy（复制到其它模板：同批号登记到另一模板，记每格来源；更新版本时按同一
+条路把旧版本的未出报登记迁过来）/
 method_entry（检验员按批号 + 检验方法录入结果，写进该批次所有含该项目的记录）/
 report_log（出具登记操作日志：逐格前后快照）/ template_address（模板编址与
 写入）/ template_bind（AI 标注+确定性校验+人工确认）/ template_render（按
@@ -21,7 +22,7 @@ from app.modules.qa.service.coa.ai_parse import (
     parse_docx_ai,
 )
 from app.modules.qa.service.coa.common import resolve_standard_fields
-from app.modules.qa.service.coa.copy import copy_report
+from app.modules.qa.service.coa.copy import copy_report, migrate_predecessor_reports
 from app.modules.qa.service.coa.docx_parse import (
     CoaDocxParse,
     CoaParsedField,
@@ -31,6 +32,7 @@ from app.modules.qa.service.coa.docx_parse import (
     parse_date_text,
     parse_number,
     parse_spec,
+    sop_code_of,
     split_bilingual,
 )
 from app.modules.qa.service.coa.import_standard import import_standard_preview
@@ -111,6 +113,7 @@ __all__ = [
     "parse_docx_ai",
     "parse_number",
     "parse_spec",
+    "sop_code_of",
     "split_bilingual",
     "import_standard_preview",
     "create_report",
@@ -123,6 +126,7 @@ __all__ = [
     "list_renders",
     "list_reports",
     "matrix",
+    "migrate_predecessor_reports",
     "method_items",
     "submit_method_values",
     "read_render_file",

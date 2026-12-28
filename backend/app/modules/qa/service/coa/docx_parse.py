@@ -119,6 +119,18 @@ def item_code(name_cn: str, name_en: str | None = None) -> str:
     return f"{code[:_CODE_HEAD_LENGTH]}{digest}"
 
 
+def sop_code_of(code: str | None) -> str | None:
+    """模板编号 → 执行标准的 SOP 写法：HAF-3205-006 → SOP.02.3205.006。
+
+    去掉首段产品码，其余各段用点连起来接在前缀 SOP.02 之后（前缀通常是固定写法）。
+    没有产品码段（只有一段）时推导不出来，返回 None 留给人填。
+    """
+    parts = [part for part in (code or "").split("-") if part]
+    if len(parts) < 2:
+        return None
+    return f"SOP.02.{'.'.join(parts[1:])}"
+
+
 def split_bilingual(text: str | None) -> tuple[str, str | None]:
     """中英拆分：多行按行判定（含 CJK=中文行）；单行混排按英文译名词起点拆。
 
