@@ -100,6 +100,9 @@ class EmployeeService:
             setattr(profile, attr, getattr(employee, attr, None))
         # 员工状态不复制（档案没有这一列）：新进 / 复活一律回到默认「在岗」
         profile.work_status = DEFAULT_WORK_STATUS
+        # review 16：复活行不清掉旧部门的手动顺序号，新部门排序会错位——与
+        # employee_sync 的「改体现部门即清空」同一口径（新行本来就是 NULL，无副作用）
+        profile.sort_order = None
         if not profile.department:
             profile.department = "未分类"
         if not profile.position:

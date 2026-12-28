@@ -971,7 +971,7 @@ export default function SopMasterClient() {
           <div className="space-y-4">
             <TrainingPurposeField
               value={materialsTarget.training_purpose ?? materialsBase?.training_purpose ?? null}
-              editable={canManage}
+              editable={canManage && materialsTarget?.can_manage !== false}
               saving={purposeSaving}
               onSave={async (purpose) => {
                 setPurposeSaving(true)
@@ -986,13 +986,13 @@ export default function SopMasterClient() {
             <SopRecordAssessmentSection
               record={materialsTarget}
               preview={materialsBase}
-              canManage={canManage}
+              canManage={canManage && materialsTarget?.can_manage !== false}
               onRecordChange={setMaterialsTarget}
               onPreviewRefresh={() => { void refreshMaterialsPreview() }}
             />
             {materialsBase?.assessment_method === '问答' && (
               <FullScoreSetting
-                canEdit={canManage}
+                canEdit={canManage && materialsTarget?.can_manage !== false}
                 candidates={materialsBase.trainees ?? []}
                 value={materialsBase.full_score_names ?? []}
                 onSave={async (names) => {

@@ -116,6 +116,8 @@ export default function TrainingLedgerClient({
   // 导入是写操作，按培训台账写权限显隐（只读用户点了只会得到 403）
   const { hasPermission } = usePermission()
   const canImport = hasPermission('hr:training:manage')
+  // review 15：生成年度总结导出走 hr:training:export（后端同权限），只读账号不显示按钮
+  const canExportSummary = hasPermission('hr:training:export')
   // 员工切换跳转（替代 window.location.href 整页刷新，保持 SPA 体验）
   const goEmployeeLedger = (val: string | undefined) => {
     // 员工模式下清空搜索框 = 返回台账列表（管理模式 value 恒空，不会触发清空）
@@ -451,9 +453,14 @@ export default function TrainingLedgerClient({
       ),
       okText: '生成',
       onOk: async () => {
-        const { blob, filename } = await exportAnnualTrainingSummary({ year })
-        downloadBlob(blob, filename)
-        message.success('年度培训总结已生成')
+        try {
+          const { blob, filename } = await exportAnnualTrainingSummary({ year })
+          downloadBlob(blob, filename)
+          message.success('年度培训总结已生成')
+        } catch (err: any) {
+          // review 15：无导出权限 / 后端 400（如没有可生成人员）要给到错误提示，别让确认框挂住
+          message.error(err?.message || '生成年度培训总结失败')
+        }
       },
     })
   }
@@ -680,7 +687,7 @@ export default function TrainingLedgerClient({
             <Button icon={<ExportOutlined />} onClick={handleExportEvaluation} disabled={!filterDept} loading={evalExporting}>
               导出效果评估表
             </Button>
-            {!sourceTypes?.length && (
+            {!sourceTypes?.length && canExportSummary && (
               <Tooltip title="按当前账号授权范围，每个部门（品种）各一份正文 + 附件，打包 zip">
                 <Button icon={<FileZipOutlined />} onClick={handleExportAnnualSummary}>
                   生成年度总结

@@ -37,6 +37,7 @@ from app.modules.hr.docx_markers import (
     row_text,
     set_cell_text,
 )
+from app.modules.hr.service.assessment_questions import format_score
 from app.modules.hr.template_utils import find_hr_template_bytes
 
 # 无题目导出时，考题区保留的空白行数（供打印后手写）
@@ -116,7 +117,7 @@ def _trainee_fill_mapping(entry: dict[str, Any]) -> dict[str, str]:
         "{姓名}": entry.get("name") or "",
         "{答题结果}": entry.get("result_text") or "",
         "{考核日期}": format_doc_date(entry.get("assessed_date")),
-        "{总分}": str(entry.get("total_score") or ""),
+        "{总分}": format_score(entry.get("total_score")),
     }
 
 

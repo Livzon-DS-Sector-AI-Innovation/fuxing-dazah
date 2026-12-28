@@ -1029,6 +1029,105 @@ class TestSopWriteLedgers:
         )).scalars().all()
         assert len(rows) == 1 and rows[0].source_type == "manual"
 
+    @pytest.mark.asyncio
+    async def test_rewrite_ledgers_keeps_on_leave_person_rows(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """review 1 回归：已入账、后来请假的名单成员，重写台账时旧行保留——
+        只因当前病假被在岗过滤的人不是「名单移除」，不能把人家写过的培训记录删掉。"""
+        from app.modules.hr.models import TrainingLedger, TrainingRosterProfile
+
+        file_name = f"重写请假{uuid4().hex[:8]}"
+        numbers = [f"LV{uuid4().hex[:6]}" for _ in range(2)]
+        db_session.add_all([
+            TrainingRosterProfile(
+                employee_number=numbers[0], name="在岗甲", department="甲部门",
+                position="操作工", status="在职", work_status="在岗",
+            ),
+            TrainingRosterProfile(
+                employee_number=numbers[1], name="请假乙", department="甲部门",
+                position="操作工", status="在职", work_status="在岗",
+            ),
+        ])
+        await db_session.flush()
+        e = await self._entry(
+            db_session, department="甲部门", file_name=file_name,
+            personnel=[
+                {"employee_number": numbers[0], "name": "在岗甲"},
+                {"employee_number": numbers[1], "name": "请假乙"},
+            ],
+        )
+        first = await client.post(
+            f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger",
+            json={"training_date": "2026-12-14"},
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["data"]["written"] == 2
+
+        # 乙转病假后重写台账：乙不进新名单（written=1），但乙的旧行必须还在
+        profile_b = (await db_session.execute(
+            select(TrainingRosterProfile).where(
+                TrainingRosterProfile.employee_number == numbers[1],
+            )
+        )).scalar_one()
+        profile_b.work_status = "病假"
+        await db_session.flush()
+        second = await client.post(
+            f"/api/v1/hr/sop-training-entries/{e.id}/write-ledger",
+            json={"training_date": "2026-12-14"},
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["data"]["written"] == 1
+
+        rows = (await db_session.execute(
+            select(TrainingLedger).where(
+                TrainingLedger.source_type == "sop_training",
+                TrainingLedger.source_id == str(e.id),
+            )
+        )).scalars().all()
+        active = [r for r in rows if not r.is_deleted]
+        # 乙的旧行保留（active），甲重写了一条新的（active）；甲旧行软删
+        assert sorted(r.employee_number for r in active) == sorted(numbers)
+        soft_deleted = [r for r in rows if r.is_deleted]
+        assert {r.employee_number for r in soft_deleted} == {numbers[0]}
+
+
+class TestSopRecordDateFloorOnUpdate:
+    """review 7：二级转训日期下限的反向守卫——改一级培训日期不能绕过下限。"""
+
+    @pytest.mark.asyncio
+    async def test_update_record_rejects_later_level1_date_with_earlier_entries(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """一级日期 12-05、场次 12-06（合法）之后把登记培训日期改到 12-10：
+        场次早于新一级日期，保存 400；改回不晚于场次的日期照常放行。"""
+        rec = SopTrainingRecord(
+            year="2026", file_name=f"日期下限{uuid4().hex[:8]}",
+            involved_departments=json.dumps(["甲部门"]), status="已提交",
+            initiator_department="QA", training_date="2026-12-05",
+        )
+        db_session.add(rec)
+        await db_session.flush()
+        e = SopTrainingEntry(
+            record_id=str(rec.id), department="甲部门",
+            training_date=date(2026, 12, 6),
+        )
+        db_session.add(e)
+        await db_session.flush()
+
+        bad = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}",
+            json={"training_date": "2026-12-10"},
+        )
+        assert bad.status_code == 400, bad.text
+        assert "早于" in bad.json().get("detail", bad.text)
+
+        ok = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}",
+            json={"training_date": "2026-12-06"},
+        )
+        assert ok.status_code == 200, ok.text
+
 
 class TestSopEntrySessionSync:
     """分场次安排（日期 + 分类标签选人）：同登记一个部门的场次整批保存——

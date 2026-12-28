@@ -665,6 +665,24 @@ async def update_sop_record(
                 "change_note", "color", "initiator_department", "training_purpose"):
         if key in payload:
             setattr(r, key, payload[key])
+    # 二级转训日期下限的反向守卫（review 7）：一级培训日期（课时/完成时间优先、回落培训日期）
+    # 变晚后，已有场次的转训日期可能早于新的一级日期——与安排场次同一口径拦下，不让下限被绕过
+    if "training_date" in payload or "complete_time" in payload:
+        new_level1 = _record_level1_date(r)
+        if new_level1 is not None:
+            early = list((await session.execute(
+                select(SopTrainingEntry).where(
+                    SopTrainingEntry.is_deleted == False,  # noqa: E712
+                    SopTrainingEntry.record_id == str(record_id),
+                    SopTrainingEntry.training_date < new_level1,
+                )
+            )).scalars().all())
+            if early:
+                raise HTTPException(
+                    400,
+                    f"一级培训日期改为 {new_level1.isoformat()} 后，已有 {len(early)} 个二级场次早于它："
+                    "请先调整这些场次的转训日期，再修改一级培训日期",
+                )
     # status 由提交/生成材料流程控制，不允许客户端直接改写
     added_departments: list[str] = []
     if "involved_departments" in payload:
@@ -1170,6 +1188,7 @@ async def set_sop_record_questions(
 async def _soft_delete_entry_ledger_rows(
     session: AsyncSession, e: SopTrainingEntry,
     only_numbers: frozenset[str] | set[str] | None = None,
+    keep_numbers: set[str] | None = None,
 ) -> int:
     """软删该条目写进台账的全部活跃行（source_type='sop_training' 且 source_id=条目id）。
 
@@ -1178,7 +1197,9 @@ async def _soft_delete_entry_ledger_rows(
     其他来源（手动/通知/厂级）的同主题行不碰。
 
     only_numbers（品种收窄账号传可见工号集）：只删这些人写的行，对方品种的行原样保留
-    （2026-12-21 口径「不可改动别人的信息」）；None（全量账号）= 全删。"""
+    （2026-12-21 口径「不可改动别人的信息」）；None（全量账号）= 全删。
+    keep_numbers（重写台账时传）：这些工号的行原样保留——只在名单里、只因当前病假/产假
+    被 _on_duty_trainees 过滤掉的人，重写不应把人家已经写过的培训记录删掉（review 1）。"""
     conditions = [
         TrainingLedger.source_type == "sop_training",
         TrainingLedger.source_id == str(e.id),
@@ -1188,6 +1209,8 @@ async def _soft_delete_entry_ledger_rows(
         if not only_numbers:
             return 0
         conditions.append(TrainingLedger.employee_number.in_(only_numbers))
+    if keep_numbers:
+        conditions.append(TrainingLedger.employee_number.notin_(keep_numbers))
     rows = list((await session.execute(
         select(TrainingLedger).where(*conditions)
     )).scalars().all())
@@ -1207,7 +1230,10 @@ async def delete_sop_entry(session: AsyncSession, hr_scope: HrAccessContext, ent
     # 登记认领（2026-12-24）：其他管理员认领的场次删不得——看不见但数据要保住
     await _ensure_entry_session_visible(session, hr_scope, e)
     e.is_deleted = True
-    await _soft_delete_entry_ledger_rows(session, e)
+    # 品种收窄账号只清自己可见工号的台账行（review 2）：看不见品种的人写过的台账原样保留
+    await _soft_delete_entry_ledger_rows(
+        session, e, only_numbers=hr_scope.visible_employee_numbers,
+    )
     await session.commit()
 
 
@@ -1603,8 +1629,11 @@ async def sync_sop_entry_sessions(
             entry.created_by = claim_new_session(hr_scope)
     for e in deletable:
         e.is_deleted = True
-        # 删场次连带清掉它写进台账的行（source_id 指着条目）——别的来源（手动/通知）的行不动
-        await _soft_delete_entry_ledger_rows(session, e)
+        # 删场次连带清掉它写进台账的行（source_id 指着条目）——别的来源（手动/通知）的行不动；
+        # 品种收窄账号只清自己可见工号的行（review 2，与 delete_sop_entry 同口径）
+        await _soft_delete_entry_ledger_rows(
+            session, e, only_numbers=hr_scope.visible_employee_numbers,
+        )
     await session.commit()
 
     refreshed = list(
@@ -1678,10 +1707,20 @@ async def _write_entry_ledger_rows(
         # 这条授权（这个部门）里指定的人员算这个部门的成员，兜底名单一并带上
         # （品种限定下只取可见工号，与 _department_all_personnel 同口径）
         trainees = await _department_all_personnel(session, hr_scope, e.department)
+    # 在岗过滤前的名单（review 1）：只因当前病假/产假被过滤的人保留原台账行——重写台账
+    # 不该把人家已经写过的培训记录静默删掉；名单上确实移除的人旧行照删（日期/主题变了重写）
+    pre_duty_numbers = {
+        str(p.get("employee_number") or "").strip()
+        for p in trainees if str(p.get("employee_number") or "").strip()
+    }
     trainees = await _on_duty_trainees(session, trainees)
-    # 先清后写（全量覆盖）：本条目上一次写的行软删掉再重写；品种收窄只清自己可见工号的行
+    # 先清后写（全量覆盖）：本条目上一次写的行软删掉再重写；品种收窄只清自己可见工号的行；
+    # 在岗过滤掉的请假人（pre_duty - 在岗）的行原样保留
     await _soft_delete_entry_ledger_rows(
         session, e, only_numbers=hr_scope.visible_employee_numbers,
+        keep_numbers=pre_duty_numbers - {
+            str(p.get("employee_number") or "").strip() for p in trainees
+        },
     )
     subject = (rec.file_name or "")[:256]
     numbers = [str(p.get("employee_number") or "").strip() for p in trainees]
@@ -1793,10 +1832,17 @@ async def write_record_ledgers(
             422, "该登记记录的二级表条目都由其他培训管理员登记，没有您可写台账的场次"
         )
     written = skipped = 0
+    # 创建人（按账号 ID 判定，review 3/8：存量行姓名兜底不算强证据）已由 _ensure_departments_in_scope
+    # 放行跨部门登记——逐条目的部门校验同样跳过，否则跨部门参训的一键写台账先碰到越界部门就 403。
+    # 认领可见性过滤（records_claim_visible）已经在上面的可见条目集里做过了。
+    creator_by_id = (
+        record.creator_user_id is not None and record.creator_user_id == hr_scope.user.id
+    )
     for e in entries:
         # 一键写台账逐条校验数据范围——_sync_entries 会保留已生成的旧条目，登记把某部门移出
         # 涉及部门后该部门的条目还在，只按登记的涉及部门拦不住它们
-        _ensure_entry_in_scope(hr_scope, e)
+        if not creator_by_id:
+            _ensure_entry_in_scope(hr_scope, e)
         entry_date = e.training_date or training_date
         result = await _write_entry_ledger_rows(session, hr_scope, e, record, entry_date)
         written += result["written"]
@@ -2645,9 +2691,10 @@ async def batch_generate_materials(
     trainer = next((e.trainer for e in rows if e.trainer), None) or await _lookup_level1_trainer(session, dept)
     # 分类人员并集（过滤非在岗 / 离职 / 待审批：病假/产假/事假的人不进名单）——
     # 与写台账共用 _on_duty_trainees：两边永远是同一批人，台账带出的成绩才对得上纸面
-    on_duty = await _on_duty_trainees(
-        session, [{"employee_number": no, "name": nm} for no, nm in zip(emp_nos, names)],
-    )
+    personnel_snapshot = [
+        {"employee_number": no, "name": nm} for no, nm in zip(emp_nos, names)
+    ]
+    on_duty = await _on_duty_trainees(session, personnel_snapshot)
     names = [str(p.get("name") or "") for p in on_duty]
     # 病假/产假/事假人数按「拉取的人员」归口（2026-12-18 用户口径）：标签/点选收窄过的场次
     # 按拉取快照的工号统计（保存后转病产假的人算缺席）；全量口径维持按部门统计
@@ -2660,9 +2707,7 @@ async def batch_generate_materials(
     # 本就不在快照里，不算这场培训的缺席）
     absent = (
         await absent_department_members(session, dept, hr_scope)
-        if not groups else await absent_trainees(
-            session, [{"employee_number": no, "name": nm} for no, nm in zip(emp_nos, names)],
-        )
+        if not groups else await absent_trainees(session, personnel_snapshot)
     )
 
     # 模板字节一次取齐（DB 自定义版优先，无则回退仓库默认模板）

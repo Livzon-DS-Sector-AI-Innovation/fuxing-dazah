@@ -46,8 +46,14 @@ async def _ensure_record_manageable(
     record = await session.get(SopTrainingRecord, record_id)
     if record is None or record.is_deleted:
         raise NotFoundException("培训文件登记记录", str(record_id))
-    if not hr_scope.is_unrestricted and not svc.is_record_creator(hr_scope, record):
+    if hr_scope.is_unrestricted:
+        return
+    if not svc.is_record_creator(hr_scope, record):
         raise ForbiddenException("只有登记创建人（或全量数据权限账号）可以操作这条登记")
+    if record.creator_user_id is None:
+        # 存量行没有认领人、按 created_by 姓名兜底比对（review 8）：同名多账号可能误判为
+        # 创建人，姓名兜底只作放行辅助——这类行同时保留原来的发起部门范围校验，不替代范围门禁
+        hr_scope.ensure_can_access_department(record.initiator_department)
 
 
 
@@ -129,7 +135,7 @@ async def preview_transfer_notify(
     await _ensure_record_manageable(session, record_id, hr_scope)
     from app.modules.hr.service import sop_training_notify as notify_svc
 
-    return success_response(data=await notify_svc.preview_transfer_notify(session, record_id))
+    return success_response(data=await notify_svc.preview_transfer_notify(session, record_id, hr_scope))
 
 
 @router.post("/sop-training-records/{record_id}/transfer-notify", summary="飞书通知各部门培训管理员转训")
@@ -143,7 +149,7 @@ async def send_transfer_notify(
     await _ensure_record_manageable(session, record_id, hr_scope)
     from app.modules.hr.service import sop_training_notify as notify_svc
 
-    return success_response(data=await notify_svc.send_transfer_notify(session, record_id))
+    return success_response(data=await notify_svc.send_transfer_notify(session, record_id, hr_scope))
 
 
 @router.put("/sop-training-records/{record_id}", summary="编辑登记记录")

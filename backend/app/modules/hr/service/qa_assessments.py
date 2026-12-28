@@ -378,12 +378,12 @@ async def save_qa_scores(
         for emp_no, score in resolved.items():
             if emp_no in existing_ledger:
                 ledger_updates.append({
-                    "ar": str(score), "tm": method, "t": trainer, "id": existing_ledger[emp_no],
+                    "ar": format_score(score), "tm": method, "t": trainer, "id": existing_ledger[emp_no],
                 })
             else:
                 ledger_inserts.append({
                     "en": emp_no, "td": ledger_date, "ts": subj,
-                    "tm": method, "t": trainer, "ar": str(score),
+                    "tm": method, "t": trainer, "ar": format_score(score),
                 })
         if ledger_updates:
             await session.execute(

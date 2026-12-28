@@ -17,7 +17,7 @@ _ZIP_MIME = "application/zip"
 
 @router.get("/training-annual-summary/export", summary="一键生成年度培训总结")
 async def export_annual_training_summary(
-    year: int = Query(..., description="总结年度，如 2026"),
+    year: int = Query(..., ge=1900, le=2100, description="总结年度，如 2026"),
     department: str | None = Query(
         None, description="只生成该部门（仍按品种切分）；不传按账号授权范围"
     ),

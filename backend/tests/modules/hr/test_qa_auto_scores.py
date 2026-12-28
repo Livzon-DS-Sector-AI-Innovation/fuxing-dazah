@@ -720,3 +720,53 @@ async def test_lock_score_row_serializes_concurrent_first_finalize() -> None:
         async with _test_session_factory() as cleanup:
             await cleanup.execute(delete(QaScoreBlock).where(QaScoreBlock.id == row_id))
             await cleanup.commit()
+
+
+# ─── review 9/11：x.5 分值（满分固定 100 按题数平均）的算分与印表回归 ───
+
+HALF_QUESTIONS = [
+    {"file_no": "SOP-X5", "question": f"第{i}题考点", "answer": "答案", "score": 12.5}
+    for i in range(1, 9)  # 8 题 × 12.5 = 满分 100（200 能被题数整除）
+]
+
+
+def test_x5_scores_sum_to_100_and_auto_rows_have_no_dot_zero() -> None:
+    """8 题 × 12.5：满分 100、自动赋分总分只可能是整数或 x.5，印表文本不带 .0 尾巴。"""
+    from app.modules.hr.service.assessment_questions import (
+        format_score,
+        score_number,
+        total_score,
+    )
+
+    assert total_score(HALF_QUESTIONS) == 100.0
+    assert score_number("12.5") == 12.5
+    assert score_number(12) == 12
+    assert format_score(95.0) == "95"       # Float 改造后的整数分值不再印成 95.0
+    assert format_score(87.5) == "87.5"
+    assert format_score(100.0) == "100"
+    assert format_score(0) == "" and format_score(None) == ""
+
+    rows = build_auto_score_rows(HALF_QUESTIONS, ["甲", "乙", "丙", "丁"], ASSESSED, seed=3)
+    assert rows
+    for row in rows:
+        text = format_score(row["total_score"])
+        assert text, f"总分应有值：{row}"
+        assert ".0" not in text, f"总分印表不应带 .0 尾巴：{row['total_score']}"
+    assert len({row["total_score"] for row in rows}) >= 2  # 成绩有区分度
+
+
+def test_qa_record_with_float_scores_prints_plain_integers() -> None:
+    """库里 Float 总分（95.0 / 87.5）印到问答实操记录表：整数不带小数点、x.5 保留。"""
+    from app.modules.hr.service.qa_record_generator import generate_qa_record
+
+    buf = generate_qa_record(
+        training_content="GMPs 培训", training_date=ASSESSED,
+        training_department="质量控制部（QC部）", questions=QUESTIONS,
+        trainee_names=["沈娜", "何恩翔"],
+        scores=[
+            {"name": "沈娜", "total_score": 95.0, "result_text": "全对", "assessed_date": ASSESSED},
+            {"name": "何恩翔", "total_score": 87.5, "result_text": "第2题错误", "assessed_date": ASSESSED},
+        ],
+    )
+    assert _trainee_row(buf.getvalue(), "沈娜")[3].strip() == "95"
+    assert _trainee_row(buf.getvalue(), "何恩翔")[3].strip() == "87.5"

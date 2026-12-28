@@ -100,7 +100,13 @@ def parse_annual_plan_word(content: bytes, filename: str) -> ParsedWordPlan:
     from app.modules.hr.legacy_word import is_legacy_word
 
     if is_legacy_word(content):
-        content = _doc_to_docx(content)
+        try:
+            content = _doc_to_docx(content)
+        except Exception as exc:
+            # review 13：损坏的 .doc 转换失败应回 400，而不是 500
+            raise ValueError(
+                "Word 文档转换失败（文件可能已损坏），请用 Word 另存为 .docx 后上传"
+            ) from exc
     if not _is_docx(content):
         raise ValueError(
             "仅支持年度培训计划的 Word 文档（.doc / .docx）："
@@ -203,7 +209,14 @@ def _read_document(content: bytes) -> tuple[list[str], list[list[list[str]]]]:
     """
     from docx import Document
 
-    doc = Document(BytesIO(content))
+    try:
+        doc = Document(BytesIO(content))
+    except Exception as exc:
+        # review 13：损坏的 .docx（zip 坏 / XML 坏 / 缺部件）解析抛 KeyError / XMLSyntaxError 等，
+        # 包成 ValueError 让路由回 400，不落 500
+        raise ValueError(
+            "Word 文档无法解析（文件可能已损坏），请重新导出后上传"
+        ) from exc
     paragraphs = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
     tables = [
         [[cell.text.strip() for cell in row.cells] for row in table.rows]

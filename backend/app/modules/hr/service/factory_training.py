@@ -64,6 +64,7 @@ from app.modules.hr.schemas.factory_training import (
     RecordQuestionsBody,
 )
 from app.modules.hr.service.assessment_questions import (
+    format_score,
     normalize_question,
     normalize_questions,
     question_text,
@@ -1041,7 +1042,15 @@ async def write_ledgers_for_record(
     # factory_training_materials 顶部反向 import 本模块，保持函数内延迟导入（同其他调用点）
     from app.modules.hr.service.factory_training_materials import record_questions
 
-    # 先清后写（全量覆盖，2026-12-25）：本场上一次写的行软删掉再重写；品种收窄只清可见工号的行
+    # 先清后写（全量覆盖，2026-12-25）：本场上一次写的行软删掉再重写；品种收窄只清可见工号的行。
+    # review 1：在岗过滤掉的请假人（保存时在名单、当前病假/产假）的原台账行保留——重写不该
+    # 把人家已写过的培训记录静默删掉；名单上确实移除的人旧行照删（日期/主题变了重写）
+    keep_numbers = {
+        str(t.get("employee_number") or "").strip() for t in raw_trainees
+        if str(t.get("employee_number") or "").strip()
+    } - {
+        str(t.get("employee_number") or "").strip() for t in trainees
+    }
     clear_conditions = [
         TrainingLedger.source_type == "factory_l2",
         TrainingLedger.source_id == str(record.id),
@@ -1049,6 +1058,8 @@ async def write_ledgers_for_record(
     ]
     if visible:
         clear_conditions.append(TrainingLedger.employee_number.in_(visible))
+    if keep_numbers:
+        clear_conditions.append(TrainingLedger.employee_number.notin_(keep_numbers))
     await session.execute(
         update(TrainingLedger).where(*clear_conditions).values(is_deleted=True)
     )
@@ -1086,7 +1097,7 @@ async def write_ledgers_for_record(
                 training_method=training_method,
                 trainer=trainer,
                 assessment_result=(
-                    str(score_by_name[name]) if name in score_by_name else None
+                    format_score(score_by_name[name]) if name in score_by_name else None
                 ),
                 source_type="factory_l2",
                 source_id=str(record.id),  # record 全局唯一，且 source_id 列只有 64 宽
@@ -1175,7 +1186,7 @@ async def write_level1_ledgers(
                 training_method=training_method,
                 trainer=clean_trainer_text(batch.trainer_text),
                 assessment_result=(
-                    str(score_by_name[name]) if name in score_by_name else None
+                    format_score(score_by_name[name]) if name in score_by_name else None
                 ),
                 source_type="factory_l1",
                 source_id=str(batch.id),  # batch 全局唯一，且 source_id 列只有 64 宽

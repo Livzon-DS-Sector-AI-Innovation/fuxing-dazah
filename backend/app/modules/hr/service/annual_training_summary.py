@@ -4,8 +4,9 @@
 - 部门总结只算部门自行组织的培训：二级转训（factory_l2）+ SOP 登记（sop_training）
   + 部门自行登记（manual）；厂级一级、培训通知、岗前培训不进部门总结。
 - SOP 培训只计入正文数字，不进附件明细表。
-- 品种切分：名单 variety 非空且非「——」的每个品种一份 + 「部门通用」一份（品种为
-  「——」或空的人员）；部门没有任何品种人员时只有一份（不带后缀）。
+- 品种切分：每人按 person_varieties（variety + concurrent_variety，顿号拆多项）落切片——
+  有真实品种的每个品种一份，一个人可进多个切片；无真实品种的人员归「部门通用」一份；
+  部门没有任何品种人员时只有一份（不带后缀）。
 - 台账按人员归口到名单的（体现部门, 品种）；名单外的工号 join 不到、不进任何部门总结。
 - 人员可见性沿用 hr_scope 现成语义（visible_employee_numbers 品种限定 + 指定人员放行），
   与其它导出同一口径，不另立规则。
@@ -21,16 +22,18 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from io import BytesIO
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.hr.deps import HrAccessContext
 from app.modules.hr.docx_dates import format_doc_date
+from app.modules.hr.employee_sync.variety_scope import person_varieties
 from app.modules.hr.models import (
     AnnualTrainingPlan,
     AnnualTrainingPlanItem,
@@ -185,9 +188,17 @@ def _resolve_scopes(
     for profile in profiles:
         if not _person_visible(hr_scope, profile.employee_number):
             continue
+        # review 4：品种集合用 person_varieties（variety + concurrent_variety，顿号拆多项）——
+        # 一个人可以落进多个品种切片，兼任品种 / 多值品种不再被漏算或并成「甲、乙」一个切片
+        buckets = {
+            v for v in person_varieties(
+                getattr(profile, "variety", None),
+                getattr(profile, "concurrent_variety", None),
+            ) if not _is_no_variety(v)
+        }
         varieties = by_dept_variety.setdefault(profile.department, {})
-        key = "通用" if _is_no_variety(profile.variety) else profile.variety.strip()
-        varieties[key] = varieties.get(key, 0) + 1
+        for key in buckets or {"通用"}:
+            varieties[key] = varieties.get(key, 0) + 1
 
     scopes: list[SummarySlice] = []
     for dept in sort_training_departments(by_dept_variety):
@@ -207,14 +218,76 @@ def _resolve_scopes(
 
 
 def _row_in_slice(row: Any, slice_: SummarySlice) -> bool:
-    """台账行是否落在切片内：部门相等，品种桶匹配（通用 = 名单品种为「——」/空）。"""
+    """台账行是否落在切片内：部门相等，品种桶匹配（通用 = 无真实品种）。
+    review 4：一个人多品种（顿号多值 / 兼任）时行同时落在多个品种切片。"""
     if row.department != slice_.department:
         return False
     if slice_.variety is None:
         return True
+    real = {
+        v for v in person_varieties(
+            getattr(row, "variety", None),
+            getattr(row, "concurrent_variety", None),
+        ) if not _is_no_variety(v)
+    }
     if slice_.variety == "通用":
-        return _is_no_variety(row.variety)
-    return (row.variety or "").strip() == slice_.variety
+        return not real
+    return slice_.variety in real
+
+
+def _attribute_named_profiles(
+    profiles: Sequence[Any], named_map: dict[str, list[str]],
+    departments_pool: list[str] | None,
+) -> list[Any]:
+    """名单行归口到授权部门（review 5）：本部门行归体现部门；指定人员行再补归到点名
+    TA 的授权部门——一个人可能进多个部门的切片（与 _department_roster 同一语义）。"""
+    out: list[Any] = []
+    for p in profiles:
+        depts: list[str] = (
+            [p.department]
+            if departments_pool is None or p.department in departments_pool else []
+        )
+        depts.extend(d for d in named_map.get(p.employee_number, []) if d not in depts)
+        for dept in depts:
+            out.append(SimpleNamespace(
+                employee_number=p.employee_number,
+                department=dept,
+                variety=p.variety,
+                concurrent_variety=p.concurrent_variety,
+            ))
+    return out
+
+
+def _ledger_ns(row: Any, department: str) -> Any:
+    """台账行转轻量对象并归口部门（review 5：指定人员行补归到点名 TA 的授权部门）。"""
+    return SimpleNamespace(
+        employee_number=row.employee_number,
+        training_date=row.training_date,
+        training_subject=row.training_subject,
+        training_method=row.training_method,
+        duration_hours=row.duration_hours,
+        assessment_result=row.assessment_result,
+        source_type=row.source_type,
+        source_id=row.source_id,
+        department=department,
+        variety=row.variety,
+        concurrent_variety=row.concurrent_variety,
+    )
+
+
+def _attribute_named_ledger_rows(
+    rows: Sequence[Any], named_map: dict[str, list[str]], target_departments: list[str],
+) -> list[Any]:
+    """台账行按授权部门归口：体现部门在目标池的归体现部门；指定人员行再补归到
+    点名 TA 的部门——与名单枚举同一份归口，切片分组才不漏行。"""
+    out: list[Any] = []
+    for r in rows:
+        if r.department in target_departments:
+            out.append(_ledger_ns(r, r.department))
+        for dept in named_map.get(r.employee_number, []):
+            if dept in target_departments and dept != r.department:
+                out.append(_ledger_ns(r, dept))
+    return out
 
 
 def _completion_rate_text(items: list[AnnualTrainingPlanItem]) -> str:
@@ -222,7 +295,9 @@ def _completion_rate_text(items: list[AnnualTrainingPlanItem]) -> str:
     完成数 / 总数；没有部门计划写「——」。"""
     unique: dict[str, bool] = {}
     for item in items:
-        key = _normalize_subject(item.content_and_textbook)
+        # review 18：去重键用 _match_key（剥「分类——」前缀）——同一主题以「专业基础——药品法规」
+        # 和「药品法规」出现在两个上传桶时只算一条，完成率才对得上对比表
+        key = _match_key(item.content_and_textbook)
         done = (item.tracking_status or "").strip() == "完成"
         unique[key] = unique.get(key, False) or done
     if not unique:
@@ -468,27 +543,38 @@ async def export_annual_training_summaries(
             if departments_pool is None or department in departments_pool
             else None
         )
+    # review 5：授权里的「指定人员」（体现部门在别处、这条授权把 TA 算进该部门）——
+    # 名单与台账查询按授权部门归口并入，否则只有指定人员的部门总结会缺人
+    named_map: dict[str, list[str]] = {}
+    if departments_pool is not None:
+        for dept, numbers in (hr_scope.named_by_department or {}).items():
+            if dept in departments_pool:
+                for number in numbers:
+                    named_map.setdefault(str(number), []).append(dept)
 
-    # 名单人员（切片枚举用）：部门在目标池内的全部名单行
-    profile_conditions = [
+    # 名单人员（切片枚举用）：部门在目标池内的全部名单行 + 点名到目标池部门的指定人员
+    profile_conditions: list[Any] = [
         TrainingRosterProfile.is_deleted.is_(False),
         TrainingRosterProfile.employee_number.isnot(None),
     ]
     if departments_pool is not None:
-        profile_conditions.append(
-            TrainingRosterProfile.department.in_(departments_pool)
-        )
+        profile_conditions.append(or_(
+            TrainingRosterProfile.department.in_(departments_pool),
+            TrainingRosterProfile.employee_number.in_(named_map),
+        ))
     profiles = (
         await session.execute(
             select(
                 TrainingRosterProfile.employee_number,
                 TrainingRosterProfile.department,
                 TrainingRosterProfile.variety,
+                TrainingRosterProfile.concurrent_variety,
             ).where(*profile_conditions)
         )
     ).all()
     if not profiles:
         raise HTTPException(400, "培训人员名单上没有目标部门的人员，未生成")
+    profiles = _attribute_named_profiles(profiles, named_map, departments_pool)
 
     scopes = _resolve_scopes(hr_scope, department, profiles)
     if not scopes:
@@ -496,6 +582,12 @@ async def export_annual_training_summaries(
 
     target_departments = sort_training_departments({s.department for s in scopes})
     prev_year = year - 1
+    # review 5：台账行也把点名到目标部门的指定人员并进来（体现部门 join 不到目标部门）
+    named_for_target = {
+        number
+        for number, depts in named_map.items()
+        if any(d in target_departments for d in depts)
+    }
 
     # 两年台账（部门归口）：一次取回，Python 侧按切片分组
     ledger_conditions = [
@@ -504,7 +596,10 @@ async def export_annual_training_summaries(
         TrainingLedger.source_type.in_(SUMMARY_SOURCE_TYPES),
         TrainingLedger.training_date >= date(prev_year, 1, 1),
         TrainingLedger.training_date <= date(year, 12, 31),
-        TrainingRosterProfile.department.in_(target_departments),
+        or_(
+            TrainingRosterProfile.department.in_(target_departments),
+            TrainingLedger.employee_number.in_(named_for_target),
+        ),
     ]
     ledger_rows = (
         await session.execute(
@@ -519,6 +614,7 @@ async def export_annual_training_summaries(
                 TrainingLedger.source_id,
                 TrainingRosterProfile.department,
                 TrainingRosterProfile.variety,
+                TrainingRosterProfile.concurrent_variety,
             )
             .join(
                 TrainingRosterProfile,
@@ -527,7 +623,8 @@ async def export_annual_training_summaries(
             .where(*ledger_conditions)
         )
     ).all()
-    # 可见性过滤（品种限定 / 指定人员），与切片枚举同一套判定
+    # 归口到授权部门后过可见性（品种限定 / 指定人员），与切片枚举同一套判定
+    ledger_rows = _attribute_named_ledger_rows(ledger_rows, named_map, target_departments)
     ledger_rows = [
         r for r in ledger_rows if _person_visible(hr_scope, r.employee_number)
     ]

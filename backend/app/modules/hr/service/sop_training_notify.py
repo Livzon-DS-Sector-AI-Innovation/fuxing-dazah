@@ -48,7 +48,12 @@ async def _get_record(session: AsyncSession, record_id: UUID) -> SopTrainingReco
 
 
 async def _admins_by_department(session: AsyncSession, departments: list[str]) -> dict[str, list[str]]:
-    """涉及部门 → 培训管理员姓名（部门培训人员配置表 training_admin 逗号拆分，去重排序）。"""
+    """涉及部门 → 培训管理员姓名（部门培训人员配置表 training_admin 逗号拆分，去重排序）。
+
+    review 12：拆分复用 split_role_names——历史配置里「张三、李四」「张三，李四」这类
+    顿号/中文逗号写法一并拆开，只按英文逗号拆会当成一个人、飞书里查不到。"""
+    from app.modules.hr.service.factory_training import split_role_names
+
     rows = (await session.execute(
         select(DeptTrainingPersonnel).where(
             DeptTrainingPersonnel.is_deleted == False,  # noqa: E712
@@ -57,22 +62,22 @@ async def _admins_by_department(session: AsyncSession, departments: list[str]) -
     )).scalars().all()
     by_dept: dict[str, set[str]] = {}
     for row in rows:
-        if row.training_admin and row.display_department:
-            for name in row.training_admin.split(","):
-                name = name.strip()
-                if name:
-                    by_dept.setdefault(row.display_department, set()).add(name)
+        if row.display_department:
+            for name in split_role_names(row.training_admin):
+                by_dept.setdefault(row.display_department, set()).add(name)
     return {dept: sorted(names) for dept, names in by_dept.items()}
 
 
 async def collect_transfer_tasks(
-    session: AsyncSession, record: SopTrainingRecord
+    session: AsyncSession, record: SopTrainingRecord, hr_scope: Any = None,
 ) -> list[dict[str, Any]]:
     """这条登记下各部门的待转训任务：还没写台账的场次条目，按部门分组。
 
     返回 [{department, admins: [培训管理员姓名], sessions: [{session_name, training_date,
     status}]}]。台账已写完的条目不再出现（重新下发时内容随进度更新）。
-    """
+
+    review 17：条目先过登记认领过滤（records_claim_visible）——受限创建人预览/卡片里
+    不再看到其他管理员认领的场次名、日期、状态（列表和材料里这些本来就隐藏）。"""
     entries = (await session.execute(
         select(SopTrainingEntry)
         .where(
@@ -82,6 +87,10 @@ async def collect_transfer_tasks(
         )
         .order_by(SopTrainingEntry.created_at)
     )).scalars().all()
+    if hr_scope is not None:
+        from app.modules.hr.session_claims import records_claim_visible
+
+        entries = await records_claim_visible(session, hr_scope, entries)
     sessions_by_dept: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
         sessions_by_dept.setdefault(entry.department, []).append({
@@ -154,12 +163,14 @@ def _record_link(record_id: UUID) -> str | None:
     return f"{frontend_url}/hr/training/sop-secondary?record={record_id}" if frontend_url else None
 
 
-async def preview_transfer_notify(session: AsyncSession, record_id: UUID) -> dict[str, Any]:
+async def preview_transfer_notify(
+    session: AsyncSession, record_id: UUID, hr_scope: Any = None,
+) -> dict[str, Any]:
     """发送前的确认清单：各部门的待转训场次、培训管理员，以及每个人能不能在飞书找到。"""
     from app.modules.hr.feishu_review_service import _lookup_open_id
 
     record = await _get_record(session, record_id)
-    tasks = await collect_transfer_tasks(session, record)
+    tasks = await collect_transfer_tasks(session, record, hr_scope)
     if not tasks:
         raise AppException(status_code=422, message="这条登记下各部门的台账都已写完，没有待转训的内容")
     reachable: dict[str, bool] = {}
@@ -184,12 +195,14 @@ async def preview_transfer_notify(session: AsyncSession, record_id: UUID) -> dic
     }
 
 
-async def send_transfer_notify(session: AsyncSession, record_id: UUID) -> dict[str, Any]:
+async def send_transfer_notify(
+    session: AsyncSession, record_id: UUID, hr_scope: Any = None,
+) -> dict[str, Any]:
     """给每位培训管理员发一条飞书卡片，返回谁收到了、哪些部门和人没发出去。"""
     from app.modules.hr.feishu_review_service import _lookup_open_id, _send_card
 
     record = await _get_record(session, record_id)
-    tasks = await collect_transfer_tasks(session, record)
+    tasks = await collect_transfer_tasks(session, record, hr_scope)
     if not tasks:
         raise AppException(status_code=422, message="这条登记下各部门的台账都已写完，没有待转训的内容")
     by_admin: dict[str, list[dict[str, Any]]] = {}
