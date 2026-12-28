@@ -513,15 +513,25 @@ async def reject_return(
     return ret
 
 
-async def cancel_return(db: AsyncSession, return_id: UUID) -> HardwareReturn:
-    """draft/pending → cancelled：发起人撤回（尽力撤回飞书实例）。"""
+async def cancel_return(
+    db: AsyncSession, return_id: UUID, *, withdraw_instance: bool = True
+) -> HardwareReturn:
+    """draft/pending → cancelled：发起人撤回（尽力撤回飞书实例）。
+
+    平台撤回（withdraw_instance=True）尽力撤回飞书待审实例；飞书回流
+    CANCELED 时实例已撤回（withdraw_instance=False）只改本地，不再调撤回
+    接口——否则必返回失败并留下「撤回失败」的假备注（同 cancel_scrap）。
+    """
     from app.modules.warehouse.hardware.approval_channel import cancel_return_approval
 
     ret = await get_return(db, return_id)
     if ret.status not in ("draft", "pending"):
         raise hw.HardwareError(f"退料单状态 {ret.status} 不可撤回")
     if ret.approval_status == "pending":
-        await cancel_return_approval(db, ret)
+        if withdraw_instance:
+            await cancel_return_approval(db, ret)
+        else:
+            ret.approval_status = "cancelled"
     ret.status = "cancelled"
     await db.flush()
     return ret

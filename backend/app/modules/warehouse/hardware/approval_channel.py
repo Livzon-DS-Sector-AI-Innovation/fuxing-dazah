@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 import uuid as _uuid
 from abc import ABC, abstractmethod
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -49,6 +49,58 @@ logger = logging.getLogger(__name__)
 
 class ApprovalChannelError(Exception):
     """审批通道错误（提交/轮询失败）。"""
+
+
+# ── 平台 approval 客户端缺口的本地补位（2026-12-28）──
+# 领料/退料/报废三个 cancel_*_approval 与摄取层 _cancel_feishu_instance 都
+# `from app.platform.integrations.feishu.approval import cancel_instance`，
+# 但平台模块里从来没有这个函数（feature/warehouse-yhb 的 ef925628 定义过，
+# 未合入 main / yhb_warehouse）。import 写在函数体内，启动不报错，调用时
+# ImportError：待审批报废单的 Web 通过/驳回/撤回全部 500；飞书里撤回报废
+# 申请走同一条路 → 事务回滚 → 单据永远卡 pending、库存预扣不释放。
+# 按 mirror_sync 的先例不改平台公共模块，在仓储侧用其 http 底层件拼同链路。
+
+APPROVAL_BASE = "https://open.feishu.cn/open-apis/approval/v4"
+
+
+async def cancel_approval_instance(
+    approval_code: str,
+    instance_code: str,
+    user_id: str,
+    *,
+    app_id: str | None = None,
+    app_secret: str | None = None,
+) -> bool:
+    """撤回审批实例（以提交人身份，body.user_id=提交人 user_id）。
+
+    仅「审批中」实例会直接结束；已通过的实例撤回会退回审批中（REVERTED），
+    调用方须自行把关只在未决时撤。返回 True=撤回成功；False=失败（不抛，
+    调用方 best-effort 留痕）。
+    """
+    from app.platform.integrations.feishu.http import (
+        FeishuAPIError,
+        feishu_request,
+        get_tenant_token,
+    )
+
+    try:
+        token = await get_tenant_token(app_id=app_id, app_secret=app_secret)
+        await feishu_request(
+            "POST",
+            f"{APPROVAL_BASE}/instances/cancel",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"user_id_type": "user_id"},
+            json_body={
+                "approval_code": approval_code,
+                "instance_code": instance_code,
+                "user_id": user_id,
+            },
+        )
+    except FeishuAPIError as exc:
+        logger.warning("飞书审批实例撤回失败: instance=%s err=%s", instance_code, exc)
+        return False
+    logger.info("飞书审批实例已撤回: instance=%s user=%s", instance_code, user_id)
+    return True
 
 
 # ── 审批配置读取（2026-11-26 由 env 迁系统配置；runtime_configs > env > 默认）──
@@ -547,6 +599,8 @@ class FeishuApprovalChannel(ApprovalChannel):
             return "approved"
         if status == "REJECTED":
             return "rejected"
+        if status == "CANCELED":
+            return "canceled"
         return None
 
 
@@ -832,6 +886,8 @@ class _ScrapFeishuApprovalChannel(FeishuApprovalChannel):
             return "approved"
         if status == "REJECTED":
             return "rejected"
+        if status == "CANCELED":
+            return "canceled"
         return None
 
 
@@ -1088,6 +1144,8 @@ class _ReturnFeishuApprovalChannel(FeishuApprovalChannel):
             return "approved"
         if status == "REJECTED":
             return "rejected"
+        if status == "CANCELED":
+            return "canceled"
         return None
 
 
@@ -1150,8 +1208,6 @@ async def cancel_return_approval(db: AsyncSession, ret: Any) -> bool:
     只对 feishu 通道且审批未决（approval_status 空/pending）的单生效；撤回
     失败不阻断本地操作，只留备注。调用方在之后按业务结论覆写 approval_status。
     """
-    from app.platform.integrations.feishu.approval import cancel_instance
-
     if getattr(ret, "approval_channel", None) != "feishu":
         return False
     if str(getattr(ret, "approval_status", "") or "") not in ("", "pending"):
@@ -1164,7 +1220,7 @@ async def cancel_return_approval(db: AsyncSession, ret: Any) -> bool:
     user_id = await _resolve_return_starter_user_id(db, ret)
     if not user_id:
         return False
-    ok = await cancel_instance(
+    ok = await cancel_approval_instance(
         approval_code, code, user_id, app_id=app_id, app_secret=app_secret
     )
     ret.approval_status = "cancelled"
@@ -1255,8 +1311,6 @@ async def cancel_approval(db: AsyncSession, req: HardwareRequisition) -> bool:
             "".join(traceback.format_stack(limit=10)),
         )
 
-    from app.platform.integrations.feishu.approval import cancel_instance
-
     if getattr(req, "approval_channel", None) != "feishu":
         return False
     if str(getattr(req, "approval_status", "") or "") not in ("", "pending"):
@@ -1269,7 +1323,7 @@ async def cancel_approval(db: AsyncSession, req: HardwareRequisition) -> bool:
     user_id = await _resolve_starter_user_id(db, req)
     if not user_id:
         return False
-    ok = await cancel_instance(
+    ok = await cancel_approval_instance(
         approval_code, code, user_id, app_id=app_id, app_secret=app_secret
     )
     req.approval_status = "cancelled"
@@ -1285,47 +1339,74 @@ async def cancel_approval(db: AsyncSession, req: HardwareRequisition) -> bool:
 
 
 async def poll_pending_approvals(db: AsyncSession, *, now: datetime | None = None) -> dict[str, int]:
-    """增量拉取 feishu 通道 pending 单的审批结果并同步状态机。
+    """增量拉取 feishu 通道待审批领料单的审批结果并同步状态机。
 
-    只处理 approval_channel=feishu 且 status=pending 的单（manual 通道
-    结果由人直写，不在此列）；approved → service.approve（预扣保持）；
-    rejected → service.reject（释放预扣）。
+    只处理 approval_channel=feishu 的单（manual 通道结果由人直写，不在此列）。
+    状态迁移**委托事件回流同一个 ``approval_ingest._apply_status``**（2026-12-28）：
+    此前这里自己写了一套「approved → 只 approve」，而事件路径是 approve+issue
+    实扣（2026-11-19 拍板：实例 APPROVED=仓管已在飞书办理发料）。事件一丢走
+    轮询，货发出去了单据却停在 approved、预扣挂着、库存不减。同一触发只能有
+    一种结果；轮询与事件只差备注留痕（source）。
+
+    轮询范围除 pending 外，还包括**紧急单先发后批**已发料但审批未闭环的
+    （issued + urgent + approval_status=pending）——此前只查 pending，这类单
+    的审批闭环只能靠事件，事件一丢就永远挂「待审批」。
+
+    逐单 SAVEPOINT 隔离：一张单出库失败只回滚它自己、下轮重试，不拖累同轮
+    其它单据。
     """
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
 
-    from app.modules.warehouse.hardware import service as hw_service
+    from app.modules.warehouse.hardware import (
+        approval_ingest as ai,  # 延迟导入：ingest 模块级 import 本模块
+    )
 
-    now = now or datetime.now(UTC)
+    channel = get_approval_channel()
+    if not isinstance(channel, FeishuApprovalChannel):
+        return {"checked": 0, "approved": 0, "rejected": 0, "cancelled": 0}  # 未配置 feishu 通道
     pending = (
         await db.execute(
             select(HardwareRequisition).where(
                 HardwareRequisition.approval_channel == "feishu",
-                HardwareRequisition.status == "pending",
                 HardwareRequisition.is_deleted.is_(False),
+                or_(
+                    HardwareRequisition.status == "pending",
+                    (
+                        (HardwareRequisition.status == "issued")
+                        & (HardwareRequisition.req_type == "urgent")
+                        & (HardwareRequisition.approval_status == "pending")
+                    ),
+                ),
             )
         )
     ).scalars().all()
-    stats = {"checked": len(pending), "approved": 0, "rejected": 0}
-    channel = get_approval_channel()
-    if not isinstance(channel, FeishuApprovalChannel):
-        return stats  # 未配置 feishu 通道，无轮询对象
+    stats = {"checked": len(pending), "approved": 0, "rejected": 0, "cancelled": 0}
     for req in pending:
         result = await channel.poll_result(db, req)
-        if result == "approved":
-            await hw_service.approve_requisition(
-                db, req.id,
-                approver=req.approved_by or "飞书审批",
-                note="飞书审批通过（轮询同步）",
+        if result is None:
+            continue
+        try:
+            async with db.begin_nested():  # savepoint：失败只回滚本单
+                inst_status, stat_key = _POLL_RESULT[result]
+                await ai._apply_status(
+                    db, req, inst_status,
+                    approver="飞书审批", source="轮询同步",
+                )
+                stats[stat_key] += 1
+        except Exception:  # noqa: BLE001 — 单据原状态保留，下轮重试；不拖累同轮其它单
+            logger.exception(
+                "五金领料审批轮诔回写失败，下轮重试: req=%s result=%s", req.req_no, result,
             )
-            stats["approved"] += 1
-        elif result == "rejected":
-            await hw_service.reject_requisition(
-                db, req.id,
-                approver="飞书审批",
-                reason="飞书审批驳回（轮询同步）",
-            )
-            stats["rejected"] += 1
     return stats
+
+
+#: 轮询结果 → (飞书实例状态, 统计键)。飞书拼 canceled、统计键沿用 cancelled，
+#: 不能拿 result 直接当 stats 的键（单测实测 KeyError 被 except 吞掉、撤回计数恒 0）
+_POLL_RESULT = {
+    "approved": ("APPROVED", "approved"),
+    "rejected": ("REJECTED", "rejected"),
+    "canceled": ("CANCELED", "cancelled"),
+}
 
 
 # ── 报废审批：feishu 结果轮询兜底 + 平台通过/驳回/撤回 → 撤回实例（best-effort）──
@@ -1335,8 +1416,14 @@ async def poll_pending_scraps(db: AsyncSession) -> dict[str, int]:
     """拉取 feishu 通道待审批报废单的审批结果并同步状态机。
 
     approved → approve_scrap + execute_scrap（与事件回流同口径：实例 APPROVED
-    =仓管已在飞书办理节点完成出库，预扣转实扣）；rejected → reject_scrap
-    （释放预扣）。manual 通道单不在此列（审批人在平台点通过）。
+    =仓管已在飞书办理节点完成出库，预扣转实扣）；rejected → reject_scrap；
+    canceled → cancel_scrap（实例已被发起人撤回，释放预扣——2026-12-28 前轮询
+    不认 CANCELED，撤回事件一丢单据就永远 pending、额度被白占）。manual 通道
+    单不在此列（审批人在平台点通过）。
+
+    逐单 SAVEPOINT 隔离：一张单扣减失败（指定批次失效等）只回滚它自己、保持
+    待审批等下轮重试；此前异常直接冲出循环，同轮已处理的其它报废单跟着回滚、
+    退料轮询不再执行，一张坏单就能把整条审批轮询冻结。
     """
     from sqlalchemy import select
 
@@ -1344,7 +1431,7 @@ async def poll_pending_scraps(db: AsyncSession) -> dict[str, int]:
 
     channel = get_scrap_approval_channel()
     if channel is None:
-        return {"checked": 0, "approved": 0, "rejected": 0}
+        return {"checked": 0, "approved": 0, "rejected": 0, "cancelled": 0}
     pending = (
         await db.execute(
             select(HardwareScrap).where(
@@ -1354,45 +1441,61 @@ async def poll_pending_scraps(db: AsyncSession) -> dict[str, int]:
             )
         )
     ).scalars().all()
-    stats = {"checked": len(pending), "approved": 0, "rejected": 0}
+    stats = {"checked": len(pending), "approved": 0, "rejected": 0, "cancelled": 0}
     for scrap in pending:
         result = await channel.poll_scrap_result(db, scrap)
-        if result == "approved":
-            await scrap_service.approve_scrap(
-                db, scrap.id,
-                approved_by=scrap.approver_name or "飞书审批",
+        if result is None:
+            continue
+        try:
+            async with db.begin_nested():  # savepoint：失败只回滚本单
+                if result == "approved":
+                    await scrap_service.approve_scrap(
+                        db, scrap.id,
+                        approved_by=scrap.approver_name or "飞书审批",
+                    )
+                    await scrap_service.execute_scrap(
+                        db, scrap.id, executed_by="飞书审批·仓管办理"
+                    )
+                    stats["approved"] += 1
+                elif result == "rejected":
+                    await scrap_service.reject_scrap(
+                        db, scrap.id,
+                        rejected_by=scrap.approver_name or "飞书审批",
+                        reason="飞书审批驳回（轮询同步）",
+                    )
+                    stats["rejected"] += 1
+                elif result == "canceled":
+                    await scrap_service.cancel_scrap(
+                        db, scrap.id, withdraw_instance=False
+                    )
+                    stats["cancelled"] += 1
+        except Exception:  # noqa: BLE001 — 单据留在 pending，下轮重试；不拖累同轮其它单
+            logger.exception(
+                "五金报废审批轮诔回写失败，保持待审批下轮重试: scrap=%s result=%s",
+                scrap.scrap_no, result,
             )
-            await scrap_service.execute_scrap(
-                db, scrap.id, executed_by="飞书审批·仓管办理"
-            )
-            stats["approved"] += 1
-        elif result == "rejected":
-            await scrap_service.reject_scrap(
-                db, scrap.id,
-                rejected_by=scrap.approver_name or "飞书审批",
-                reason="飞书审批驳回（轮询同步）",
-            )
-            stats["rejected"] += 1
     return stats
 
 
 async def poll_pending_returns(db: AsyncSession) -> dict[str, int]:
     """拉取 feishu 通道待审批退料单的审批结果并同步状态机。
 
-    approved → approve_return + accept_return（与事件回流同口径：实例
-    APPROVED=仓管已在飞书「办理」节点完成收料，自动回加库存；2026-11-27
-    真机证实主管同意后任务流转到办理节点，办理完成实例才 APPROVED）；
-    rejected → reject_return（留证不动账）。manual 通道单不在此列
-    （审批人在平台点通过）；飞书自建退料（channel 空）不在此列。
+    状态迁移委托事件回流同一个 ``approval_ingest._apply_return_status``
+    （2026-12-28）：APPROVED=仓管已在飞书「办理」节点完成收料 → approve +
+    accept 回加库存（2026-11-27 真机证实主管同意后任务流转到办理节点，办理
+    完成实例才 APPROVED）；REJECTED → rejected；CANCELED → cancelled（实例已
+    撤回，只改本地不调撤回接口）。manual 通道单不在此列（审批人在平台点通过）；
+    飞书自建退料（channel 空）不在此列。逐单 SAVEPOINT 隔离，同领料轮询。
     """
     from sqlalchemy import select
 
-    from app.modules.warehouse.hardware import return_flow
-    from app.modules.warehouse.hardware.stocktake import accept_return
+    from app.modules.warehouse.hardware import (
+        approval_ingest as ai,  # 延迟导入：ingest 模块级 import 本模块
+    )
 
     channel = get_return_approval_channel()
     if channel is None:
-        return {"checked": 0, "approved": 0, "rejected": 0}
+        return {"checked": 0, "approved": 0, "rejected": 0, "cancelled": 0}
     pending = (
         await db.execute(
             select(HardwareReturn).where(
@@ -1402,22 +1505,21 @@ async def poll_pending_returns(db: AsyncSession) -> dict[str, int]:
             )
         )
     ).scalars().all()
-    stats = {"checked": len(pending), "approved": 0, "rejected": 0}
+    stats = {"checked": len(pending), "approved": 0, "rejected": 0, "cancelled": 0}
     for ret in pending:
         result = await channel.poll_return_result(db, ret)
-        if result == "approved":
-            await return_flow.approve_return(
-                db, ret.id, approved_by=ret.approver_name or "飞书审批"
+        if result is None:
+            continue
+        try:
+            async with db.begin_nested():  # savepoint：失败只回滚本单
+                inst_status, stat_key = _POLL_RESULT[result]
+                await ai._apply_return_status(db, ret, inst_status)
+                stats[stat_key] += 1
+        except Exception:  # noqa: BLE001 — 单据留在 pending，下轮重试；不拖累同轮其它单
+            logger.exception(
+                "五金退料审批轮诔回写失败，保持待审批下轮重试: return=%s result=%s",
+                ret.return_no, result,
             )
-            await accept_return(db, ret.id, accepted_by="飞书审批·仓管办理")
-            stats["approved"] += 1
-        elif result == "rejected":
-            await return_flow.reject_return(
-                db, ret.id,
-                rejected_by=ret.approver_name or "飞书审批",
-                reason="飞书审批驳回（轮询同步）",
-            )
-            stats["rejected"] += 1
     return stats
 
 
@@ -1428,8 +1530,6 @@ async def cancel_scrap_approval(db: AsyncSession, scrap: HardwareScrap) -> bool:
     失败（定义未开「允许撤销」/已审批）不阻断本地操作，只留备注。调用方在
     之后按业务结论覆写 approval_status（通过/驳回），撤回路径保留 cancelled。
     """
-    from app.platform.integrations.feishu.approval import cancel_instance
-
     if getattr(scrap, "approval_channel", None) != "feishu":
         return False
     if str(getattr(scrap, "approval_status", "") or "") not in ("", "pending"):
@@ -1442,7 +1542,7 @@ async def cancel_scrap_approval(db: AsyncSession, scrap: HardwareScrap) -> bool:
     user_id = await _resolve_scrap_starter_user_id(db, scrap)
     if not user_id:
         return False
-    ok = await cancel_instance(
+    ok = await cancel_approval_instance(
         approval_code, code, user_id, app_id=app_id, app_secret=app_secret
     )
     scrap.approval_status = "cancelled"
