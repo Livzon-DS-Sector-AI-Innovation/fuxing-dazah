@@ -364,19 +364,40 @@ def _method_label(method: str | None) -> str:
     return {"R": "自学", "T": "面授"}.get(m, m)
 
 
+def _entry_effective_method(e: SopTrainingEntry, rec: SopTrainingRecord | None) -> str:
+    """条目的生效培训方式（2026-12-29 场次可自选）：条目自己选的（own_method）优先，
+    空跟随登记记录（一级）。列表展示、生成材料、写台账、导出统一取这个生效值。"""
+    own = (e.method or "").strip()
+    if own:
+        return own
+    return (rec.method or "").strip() if rec else ""
+
+
+def _clean_entry_method(raw: Any) -> str | None:
+    """场次培训方式入参规整：R / T；空 = 跟随登记记录（一级）。非法值 400。"""
+    val = str(raw or "").strip().upper()
+    if not val:
+        return None
+    if val not in ("R", "T"):
+        raise HTTPException(400, "培训方式应为 R（自学）/ T（面授），留空跟随一级")
+    return val
+
+
 def _entries_assessment(
     rows: Sequence[SopTrainingEntry], record_map: dict[str, SopTrainingRecord],
 ) -> tuple[str, str]:
-    """多条二级表条目合并出一套材料时的 (考核方式, 培训方式原始值)。
+    """多条二级表条目合并出一套材料时的 (考核方式, 培训方式生效值)。
 
-    培训方式/考核方式都在登记记录上（二级表无该列）：各取第一条有值的记录，
-    考核方式没填按培训方式取默认。生成材料与弹窗预览共用，两边看到的考核方式才一致。
+    培训方式按场次可自选（2026-12-29）：逐条取生效值（条目自己的优先、空跟随登记记录），
+    取第一条有值的；考核方式仍在登记记录上，各取第一条有值的记录，没填按培训方式取默认。
+    生成材料与弹窗预览共用，两边看到的考核方式才一致。R/T 混勾的拦截在
+    batch_generate_materials（一套材料只能有一种培训方式的排版）。
     """
     method_val = ""
     for e in rows:
-        rec = record_map.get(e.record_id or "")
-        if rec and rec.method:
-            method_val = rec.method
+        val = _entry_effective_method(e, record_map.get(e.record_id or ""))
+        if val:
+            method_val = val
             break
     assessment_val = ""
     for e in rows:
@@ -854,7 +875,13 @@ def _entry_dict(
         "session_name": e.session_name,
         "file_name": rec.file_name if rec else None,
         "file_no": rec.file_no if rec else None,
-        "method": rec.method if rec else None,
+        # 培训方式（2026-12-29 场次可自选）生效值：条目自己选的优先，空跟随登记记录（一级）。
+        # 列表/材料/台账消费的都是这个生效值，展示侧零改动即正确
+        "method": e.method or (rec.method if rec else None),
+        # 条目自选的培训方式（null=跟随一级）：分场次弹窗回显/提交用
+        "own_method": e.method,
+        # 登记记录（一级）的培训方式：「跟随一级」的基准，别拿生效值当基准
+        "record_method": rec.method if rec else None,
         # 登记记录的「课时/完成时间」原串（2026-12-23 培训时间规则）：T 场次选开始时间后
         # 前端按它的时长自动算结束时间；条目自己的 complete_time 是该部门的完成时间/课时，两者不同
         "record_complete_time": rec.complete_time if rec else None,
@@ -1040,6 +1067,9 @@ async def update_sop_entry(
     # 分类可多选，前端以「；」连接存储；单个名称 ≤64 字，合计 ≤256 字
     if "classification" in payload:
         payload["classification"] = _clean_classification(payload.get("classification"))
+    # 培训方式按场次自选（2026-12-29）：R/T 覆盖一级，空=跟随一级；与分场次整批保存同口径
+    if "method" in payload:
+        payload["method"] = _clean_entry_method(payload.get("method"))
     if "training_date" in payload:
         payload["training_date"] = _parse_entry_training_date(payload.get("training_date"))
         # 二级转训日期不能早于一级培训日期（2026-12-25 对齐厂级二级，同分场次安排口径）
@@ -1058,7 +1088,7 @@ async def update_sop_entry(
         payload["session_name"] = await _ensure_entry_session_available(
             session, e.record_id, e.department, payload.get("session_name"), exclude_entry_id=e.id,
         )
-    for key in ("classification", "trainer", "complete_time", "training_date", "session_name"):
+    for key in ("classification", "trainer", "complete_time", "training_date", "session_name", "method"):
         if key in payload:
             setattr(e, key, payload[key])
     if "personnel" in payload:
@@ -1346,6 +1376,8 @@ async def sync_sop_entry_sessions(
     - 两者都有 = 并集去重；两者都空 = 部门全量人员。
     人员都去重后快照写进 personnel（同保存时快照口径，名单后续变化不影响已保存场次）。
     日期存进 training_date，生成材料/写台账默认取它（没填按当天，行为不变）。
+    培训方式按场次自选（2026-12-29）：行带 method=R/T 覆盖一级，空=跟随一级（key 缺省
+    不动现值）；生成材料/导出取「条目值优先，空回落一级」的生效值。
     返回该部门刷新后的条目列表 + trainees_dropped/trainees_missing。
     """
     department = str(payload.get("department") or "").strip()
@@ -1415,6 +1447,9 @@ async def sync_sop_entry_sessions(
                 )
         _clean_classification(row.get("classification"))
         _clean_manual_employee_numbers(row.get("manual_employee_numbers"))
+        # 培训方式按场次自选（2026-12-29）：R/T 或空=跟随一级；key 缺省=不动条目现值（旧客户端兼容）
+        if "method" in row:
+            _clean_entry_method(row.get("method"))
         # 面授钟点（2026-12-23 培训时间规则）：T（面授）场次可选，结束按登记的课时时长自动算；
         # R（自学）不用钟点——传了也照存，材料按培训方式决定用不用
         try:
@@ -1534,6 +1569,11 @@ async def sync_sop_entry_sessions(
         # 面授钟点（2026-12-23）：空串=清除；R（自学）不参与、纯存字段
         entry.time_start = str(row.get("time_start") or "") or None
         entry.time_end = str(row.get("time_end") or "") or None
+        # 培训方式按场次自选（2026-12-29）：R/T 覆盖一级，空=跟随一级（清除自选）；
+        # key 缺省不动现值（旧客户端兼容）。钟点沿用「传了也照存」口径——R 场次的旧钟点
+        # 留着不删，改回 T 时还在
+        if "method" in row:
+            entry.method = _clean_entry_method(row.get("method"))
         tags = [t for t in str(classification or "").split("；") if t]
         stored_tags = [t for t in str(entry.classification or "").split("；") if t]
         current_creator = hr_scope.user.name or hr_scope.user.employee_no or ""
@@ -1753,14 +1793,17 @@ async def _write_entry_ledger_rows(
         },
     )
     subject = (rec.file_name or "")[:256]
+    # 生效培训方式（2026-12-29 场次可自选）：条目自己的优先、空跟随登记记录——
+    # 考核方式没填时的按方式默认跟着生效值走
+    effective_method = _entry_effective_method(e, rec)
     numbers = [str(p.get("employee_number") or "").strip() for p in trainees]
     existing_numbers = await existing_ledger_numbers(session, training_date, subject, numbers)
     new_trainees = [p for p, n in zip(trainees, numbers) if n and n not in existing_numbers]
     score_by_name: dict[str, int] = {}
-    if new_trainees and _effective_assessment(rec.assessment_method, rec.method) == "问答":
+    if new_trainees and _effective_assessment(rec.assessment_method, effective_method) == "问答":
         names = [str(p.get("name") or "").strip() for p in trainees]
         questions = await _effective_entry_questions(session, e, rec)
-        if questions and _effective_assessment(rec.assessment_method, rec.method) == "问答":
+        if questions and _effective_assessment(rec.assessment_method, effective_method) == "问答":
             missing = unscored_questions(questions)
             if missing:
                 raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在该条目的生成材料弹窗里选题赋分")
@@ -2588,6 +2631,8 @@ async def batch_generate_materials(
 
     生成即完成：成功生成后条目状态置「已生成」，自动带出本部门一级培训师并关联分类标签
     （重复生成幂等，状态不回退）。
+    培训方式按场次自选（2026-12-29）：取各条目生效值（条目自己的优先、空跟随登记记录），
+    R 与 T 混勾 422 拦下——一套材料只能有一种培训方式的排版，请分开勾选生成。
     人员 = 各选中条目「分类人员」的并集（条目未选分类人员时直接 400 提示先选人）；
     选中多条时培训内容并列体现多个文件名称，共用同一套通知/签到表/考核记录/评估表
     （考核记录按登记的考核方式：问答→问答实操记录表、笔试→试卷（有题才含）、阅读并理解→无）。
@@ -2596,6 +2641,16 @@ async def batch_generate_materials(
     """
     rows = await _pick_entries(session, hr_scope, payload.get("ids"))
     record_map = await _records_by_ids(session, [e.record_id for e in rows if e.record_id])
+    # 培训方式按场次自选（2026-12-29）：一套材料只能有一种培训方式的排版——
+    # R（自学区间 + 按日期分组签到表）与 T（面授时段并列）混勾直接拦下
+    effective_methods = {
+        _entry_effective_method(e, record_map.get(e.record_id or "")) for e in rows
+    } - {""}
+    if {"R", "T"} <= effective_methods:
+        raise HTTPException(
+            422,
+            "勾选的场次培训方式不一致（R·自学 / T·面授），不能合并生成一套材料，请分开勾选生成",
+        )
 
     # 每条记录必须先选好分类人员（材料人员口径 = 分类人员）
     file_names: list[str] = []
@@ -2644,7 +2699,7 @@ async def batch_generate_materials(
     )
 
     today = date.today()
-    # 培训方式/考核方式在登记记录上（二级表无该列），取第一条有值的记录
+    # 考核方式在登记记录上；培训方式按场次可自选（2026-12-29），取第一条有值的生效值
     assessment, method_val = _entries_assessment(rows, record_map)
     # 培训时间（2026-12-23 培训时间规则，按培训方式分支）：
     # - R（自学）：培训时间写区间——所选条目转训日期的最早～最晚（没填的条目按当天，与旧兜底一致），
@@ -3032,7 +3087,8 @@ async def export_sop_entries(
             e.session_name or "",
             rec.file_name if rec else "",
             rec.file_no if rec else "",
-            rec.method if rec else "",
+            # 培训方式（2026-12-29 场次可自选）：条目自己的优先，空跟随登记记录（一级）
+            _entry_effective_method(e, rec),
             e.trainer or "", e.status,
             e.training_date.isoformat() if e.training_date else "",
             e.complete_time or "",

@@ -1768,6 +1768,202 @@ class TestSopEntrySessionSync:
         row = [c.value for c in ws[2]]
         assert row[headers.index("转训日期")] == "2026-12-22"
 
+    @pytest.mark.asyncio
+    async def test_sync_sets_per_session_method(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """培训方式按场次自选（2026-12-29）：行带 method=T 落条目自己的值（own_method）、
+        method 字段返回生效值；不带/传空=跟随一级（own_method=null）；
+        已覆盖的行再传空清回跟随。"""
+        dept = f"质检部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        rec.method = "R"
+        await db_session.flush()
+
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"training_date": "2026-12-20", "method": "T"},
+                {"session_name": "自学场", "training_date": "2026-12-21", "method": None},
+            ]},
+        )
+        assert res.status_code == 200, res.text
+        entries = self._entries(res.json()["data"])
+        face = next(e for e in entries if e["session_name"] is None)
+        follow = next(e for e in entries if e["session_name"] == "自学场")
+        # 自选 T 的行：own_method 落库、生效值=T、一级基准仍是 R
+        assert face["own_method"] == "T"
+        assert face["method"] == "T"
+        assert face["record_method"] == "R"
+        # 跟随的行：own_method=null、生效值取一级的 R
+        assert follow["own_method"] is None
+        assert follow["method"] == "R"
+        assert follow["record_method"] == "R"
+
+        # 已覆盖的行再传空 = 清回跟随一级
+        res_clear = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [
+                {"entry_id": face["id"], "training_date": "2026-12-20", "method": None},
+                {"entry_id": follow["id"], "session_name": "自学场",
+                 "training_date": "2026-12-21", "method": None},
+            ]},
+        )
+        assert res_clear.status_code == 200, res_clear.text
+        cleared = next(
+            e for e in self._entries(res_clear.json()["data"]) if e["id"] == face["id"]
+        )
+        assert cleared["own_method"] is None
+        assert cleared["method"] == "R"
+
+    @pytest.mark.asyncio
+    async def test_sync_method_key_absent_keeps_existing(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """分场次保存的行不带 method 键：不动条目现值（旧客户端兼容）——
+        已自选 T 的条目再按不带 key 的载荷保存后仍是 T。"""
+        dept = f"生产部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        rec.method = "R"
+        await db_session.flush()
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [{"method": "T"}]},
+        )
+        assert res.status_code == 200, res.text
+        entry = self._entries(res.json()["data"])[0]
+
+        res_keep = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [{"entry_id": entry["id"]}]},
+        )
+        assert res_keep.status_code == 200, res_keep.text
+        kept = self._entries(res_keep.json()["data"])[0]
+        assert kept["own_method"] == "T"
+        assert kept["method"] == "T"
+
+    @pytest.mark.asyncio
+    async def test_sync_rejects_invalid_method(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """场次培训方式非法值 400：只认 R / T / 空（跟随一级）。"""
+        dept = f"工程部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        res = await client.put(
+            f"/api/v1/hr/sop-training-records/{rec.id}/entry-sessions",
+            json={"department": dept, "sessions": [{"method": "X"}]},
+        )
+        assert res.status_code == 400
+        assert "培训方式" in res.json()["message"]
+
+    @pytest.mark.asyncio
+    async def test_update_entry_method_override(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """条目编辑接口也能改培训方式（与分场次整批保存同口径）：T 覆盖、空清回跟随。"""
+        dept = f"安环部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        rec.method = "T"
+        await db_session.flush()
+        e = SopTrainingEntry(record_id=str(rec.id), department=dept)
+        db_session.add(e)
+        await db_session.flush()
+
+        res = await client.put(f"/api/v1/hr/sop-training-entries/{e.id}", json={"method": "R"})
+        assert res.status_code == 200, res.text
+        res_list = await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id)},
+        )
+        hit = next(x for x in res_list.json()["data"] if x["id"] == str(e.id))
+        assert hit["own_method"] == "R"
+        assert hit["method"] == "R"
+        assert hit["record_method"] == "T"
+
+        res_clear = await client.put(
+            f"/api/v1/hr/sop-training-entries/{e.id}", json={"method": None},
+        )
+        assert res_clear.status_code == 200, res_clear.text
+        res_list2 = await client.get(
+            "/api/v1/hr/sop-training-entries", params={"record_id": str(rec.id)},
+        )
+        hit2 = next(x for x in res_list2.json()["data"] if x["id"] == str(e.id))
+        assert hit2["own_method"] is None
+        assert hit2["method"] == "T"
+
+    @pytest.mark.asyncio
+    async def test_batch_materials_rejects_mixed_methods(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """勾选的场次培训方式生效值不一致（R 与 T 混合）→ 422 拦下，
+        提示分开勾选生成（一套材料只能有一种培训方式的排版）。"""
+        dept = f"研发部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        rec.method = "R"
+        await db_session.flush()
+        e1 = SopTrainingEntry(
+            record_id=str(rec.id), department=dept,
+            personnel=json.dumps([{"employee_number": f"M1{uuid4().hex[:6]}", "name": "学员一"}]),
+        )
+        e2 = SopTrainingEntry(
+            record_id=str(rec.id), department=dept, method="T",
+            personnel=json.dumps([{"employee_number": f"M2{uuid4().hex[:6]}", "name": "学员二"}]),
+        )
+        db_session.add_all([e1, e2])
+        await db_session.flush()
+
+        res = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials",
+            json={"ids": [str(e1.id), str(e2.id)]},
+        )
+        assert res.status_code == 422, res.text
+        assert "培训方式不一致" in res.json()["message"]
+
+        # 都归 R 后不拦：一条显式 R、一条清回跟随一级（一级是 R）
+        e1.method = "R"
+        e2.method = None
+        await db_session.flush()
+        res_ok = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials",
+            json={"ids": [str(e1.id), str(e2.id)]},
+        )
+        assert res_ok.status_code == 200, res_ok.text
+
+    @pytest.mark.asyncio
+    async def test_export_entries_shows_effective_method(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """导出培训清单的「培训方式」列写生效值：条目自选 T（一级是 R）导出 T；
+        跟随的行导出一级的 R。"""
+        from io import BytesIO as _BytesIO
+
+        from openpyxl import load_workbook
+
+        dept = f"质量部{uuid4().hex[:6]}"
+        rec = await self._make_record(db_session, [dept])
+        rec.method = "R"
+        await db_session.flush()
+        e_override = SopTrainingEntry(
+            record_id=str(rec.id), department=dept, method="T",
+            session_name="面授场",
+        )
+        e_follow = SopTrainingEntry(record_id=str(rec.id), department=dept)
+        db_session.add_all([e_override, e_follow])
+        await db_session.flush()
+
+        res = await client.get("/api/v1/hr/sop-training-entries/export", params={"department": dept})
+        assert res.status_code == 200, res.text
+        wb = load_workbook(_BytesIO(res.content))
+        ws = wb.active
+        assert ws is not None
+        headers = [c.value for c in ws[1]]
+        method_col = headers.index("培训方式")
+        by_session = {
+            (row[headers.index("场次")] or "默认"): row[method_col]
+            for row in ([c.value for c in r] for r in ws.iter_rows(min_row=2))
+        }
+        assert by_session["面授场"] == "T"
+        assert by_session["默认"] == "R"
+
 
 class TestSopQaScoreFinalization:
     """SOP 问答实操记录表成绩定稿（12-15 用户：与厂级同口径）。

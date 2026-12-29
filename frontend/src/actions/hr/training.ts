@@ -687,7 +687,9 @@ export async function syncSopEntrySessions(
       entry_id?: string | null
       session_name?: string | null
       training_date?: string | null
-      /** 该场面授开始时间 HH:mm（2026-12-23 培训时间规则：T（面授）场次可选；传空串=清除） */
+      /** 该场培训方式（2026-12-29 场次自选）：R/T；null=跟随一级（缺省不动条目现值） */
+      method?: string | null
+      /** 该场面授开始时间 HH:mm（2026-12-23 培训时间规则：生效方式为 T 的场次可选；传空串=清除） */
       time_start?: string | null
       /** 该场面授结束时间 HH:mm（选开始时间时按登记的课时时长自动算出，可手动微调） */
       time_end?: string | null

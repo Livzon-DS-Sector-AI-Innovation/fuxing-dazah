@@ -101,8 +101,9 @@ export default function SopEntryClient() {
   // 每次打开弹窗换 key：统计弹窗整体重新挂载，初值不用靠 effect 复位
   const [materialsSeq, setMaterialsSeq] = useState(0)
   // 「安排场次」弹窗（按登记记录 + 部门铺场次行）：null=关着；条件渲染=每次打开全新挂载。
-  // 培训方式与登记的课时随条目带出（2026-12-23：T 场次选钟点、按课时自动算结束时间）；
-  // 一级培训日期带出（2026-12-25：场次日期只能选一级培训之后，对齐厂级二级）
+  // method 传一级（登记记录）的培训方式（2026-12-29 场次自选的「跟随一级」基准；
+  // 2026-12-23：T 场次选钟点、按课时自动算结束时间）；登记的课时与一级培训日期随条目带出
+  // （2026-12-25：场次日期只能选一级培训之后，对齐厂级二级）
   const [sessionsTarget, setSessionsTarget] = useState<{
     recordId: string; recordLabel: string; department: string
     method: string | null; recordCompleteTime: string | null; recordLevel1Date: string | null
@@ -256,7 +257,8 @@ export default function SopEntryClient() {
       recordId: e.record_id,
       recordLabel: e.file_name ?? '（登记记录已删除）',
       department: e.department,
-      method: e.method,
+      // 一级（登记记录）的培训方式：「跟随一级」的基准——e.method 是条目生效值（可能已自选覆盖）
+      method: e.record_method ?? e.method ?? null,
       recordCompleteTime: e.record_complete_time ?? null,
       recordLevel1Date: e.record_level1_date ?? null,
     })

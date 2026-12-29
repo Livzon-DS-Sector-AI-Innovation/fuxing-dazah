@@ -256,6 +256,7 @@ async def sync_sop_entry_sessions(
     都空 = 该部门全量人员）→ 保存时按标签/点选快照该场人员。带 entry_id=改已有条目、
     不带=新建；列表里没有的已有条目删除（2026-12-25「做错可纠」：已生成/已写台账的也能删，
     该场次写的台账行连带软删）。
+    每行可带 method 自选培训方式（2026-12-29）：R/T 覆盖一级，空=跟随一级（key 缺省不动现值）。
     返回该部门刷新后的条目列表 + trainees_dropped + trainees_missing。"""
     data = await svc.sync_sop_entry_sessions(session, hr_scope, str(record_id), payload)
     return success_response(data=data, message="分场次安排已保存")
@@ -306,7 +307,7 @@ async def set_entries_full_scores(
     return success_response(data=data, message="满分名单已保存")
 
 
-@router.put("/sop-training-entries/{entry_id}", summary="编辑二级表（分类/人员/培训师/完成时间/场次名）")
+@router.put("/sop-training-entries/{entry_id}", summary="编辑二级表（分类/人员/培训师/完成时间/场次名/培训方式）")
 async def update_sop_entry(
     entry_id: UUID,
     payload: dict[str, Any],

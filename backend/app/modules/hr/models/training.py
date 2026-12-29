@@ -796,6 +796,11 @@ class SopTrainingEntry(BaseModel):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="待生成", server_default="待生成", comment="待生成/已生成"
     )
+    method: Mapped[str | None] = mapped_column(
+        String(4), nullable=True,
+        comment="培训方式：R（按完成时间）/ T（按课时）；空=跟随登记记录（一级）"
+                "（2026-12-29 二级培训管理员可按场次自选）",
+    )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="该部门培训完成时间/课时")
     training_date: Mapped[date | None] = mapped_column(
         Date, nullable=True, comment="转训日期（分场次安排里按场填；空=材料按当天落）"

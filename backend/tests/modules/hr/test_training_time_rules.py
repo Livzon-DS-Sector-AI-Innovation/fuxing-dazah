@@ -568,13 +568,13 @@ class TestSopEntryTimeMaterials:
     async def _add_entry(
         self, db_session: AsyncSession, record_id: str, *, training_date: str | None = None,
         time_start: str | None = None, time_end: str | None = None, person_name: str | None = None,
-        record_id_override: str | None = None,
+        record_id_override: str | None = None, method: str | None = None,
     ) -> SopTrainingEntry:
-        """给某条登记的「甲部门」加一个场次条目（可带日期/钟点/人员）。"""
+        """给某条登记的「甲部门」加一个场次条目（可带日期/钟点/人员/培训方式）。"""
         entry = SopTrainingEntry(
             record_id=record_id_override or record_id, department="甲部门",
             training_date=date.fromisoformat(training_date) if training_date else None,
-            time_start=time_start, time_end=time_end,
+            time_start=time_start, time_end=time_end, method=method,
             personnel=json.dumps([{
                 "name": person_name or f"学员{_rand()}", "employee_number": f"N{_rand()}",
             }]),
@@ -667,6 +667,41 @@ class TestSopEntryTimeMaterials:
         notif = texts["培训通知.docx"]
         assert "2026.01.05 16:00—18:00；2026.01.08 09:00—11:00" in notif
         assert "4小时" in notif  # 两个时段合计 4 小时
+
+    @pytest.mark.asyncio
+    async def test_t_override_on_r_record_generates_face_materials(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """培训方式按场次自选（2026-12-29）：登记是 R（自学），场次覆盖成 T（面授）后
+        按面授分支出材料——签到表单份不按日期拆、实施日期写时段；与跟随 R 的场次
+        混选合并生成被 422 拦下。"""
+        rec = await self._make_record(db_session, method="R")
+        e_face = await self._add_entry(
+            db_session, str(rec.id), training_date="2026-01-05",
+            time_start="16:00", time_end="18:00", person_name="面授员", method="T",
+        )
+        res = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials",
+            json={"ids": [str(e_face.id)]},
+        )
+        assert res.status_code == 200, res.text
+        files = _zip_files(res.content)
+        texts = _docx_texts(files)
+        # T（面授）分支：签到表单份（不按日期拆成「培训签到表（日期）」）、通知写时段
+        assert "培训签到表.docx" in files
+        assert not any(name.startswith("培训签到表（") for name in files)
+        assert "2026.01.05 16:00—18:00" in texts["培训通知.docx"]
+
+        # 混选（覆盖 T 的 + 跟随 R 的）→ 422 拦下，提示分开勾选
+        e_self = await self._add_entry(
+            db_session, str(rec.id), training_date="2026-01-08", person_name="自学员",
+        )
+        mixed = await client.post(
+            "/api/v1/hr/sop-training-entries/batch-materials",
+            json={"ids": [str(e_face.id), str(e_self.id)]},
+        )
+        assert mixed.status_code == 422, mixed.text
+        assert "培训方式不一致" in mixed.json()["message"]
 
     @pytest.mark.asyncio
     async def test_entry_sessions_persist_and_validate_clock_time(
