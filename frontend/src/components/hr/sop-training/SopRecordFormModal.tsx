@@ -33,7 +33,8 @@ interface RecordFormValues {
   complete_range?: [Dayjs, Dayjs] | null
   trainer?: string | null
   initiator_department?: string | null
-  color: string
+  /** 变更类型多选（2026-12-29）：表单里是数组，提交时按「；」连接成串 */
+  color: string[]
   involved_departments: string[]
   trainees?: string | null
   change_note?: string | null
@@ -102,7 +103,7 @@ function formatDate(value: Dayjs | null | undefined): string | null {
 function toFormValues(editing: SopTrainingRecord | null, year: string): RecordFormValues {
   if (!editing) {
     return {
-      year, method: 'R', assessment_method: '阅读并理解', color: '新增',
+      year, method: 'R', assessment_method: '阅读并理解', color: ['新增'],
       involved_departments: [], files: [{ file_name: '', file_no: '' }],
     }
   }
@@ -123,7 +124,7 @@ function toFormValues(editing: SopTrainingRecord | null, year: string): RecordFo
     complete_range: parsed?.[4] ? [dayjs(parsed[5], 'HH:mm'), dayjs(parsed[6], 'HH:mm')] : null,
     trainer: editing.trainer,
     initiator_department: editing.initiator_department,
-    color: editing.color,
+    color: editing.color ? editing.color.split('；').map((t) => t.trim()).filter(Boolean) : ['新增'],
     involved_departments: editing.involved_departments ?? [],
     trainees: editing.trainees,
     change_note: editing.change_note,
@@ -355,7 +356,8 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
       trainees: v.trainees?.trim() || null,
       involved_departments: v.involved_departments,
       change_note: v.change_note?.trim() || null,
-      color: v.color,
+      // 变更类型多选（2026-12-29）：提交时按「；」连接成串，后端按固定顺序归一化
+      color: v.color.join('；'),
       initiator_department: v.initiator_department ?? null,
     }
     setSaving(true)
@@ -499,9 +501,10 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
           <Form.Item
             name="color"
             label="变更类型"
-            tooltip="对应纸质登记表的颜色标注：黄=新增、红=修改、灰=撤销"
+            tooltip="对应纸质登记表的颜色标注：黄=新增、红=修改、灰=撤销；可多选（一条登记含多种变更的文件时）"
+            rules={[{ required: true, message: '请选择变更类型' }]}
           >
-            <Select options={CHANGE_OPTIONS} />
+            <Select mode="multiple" options={CHANGE_OPTIONS} maxTagCount="responsive" />
           </Form.Item>
           <Form.Item
             name="year"

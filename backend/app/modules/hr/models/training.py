@@ -740,7 +740,10 @@ class SopTrainingRecord(BaseModel):
     trainees: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="培训对象，默认「X部门全体员工及参训部门培训师」")
     involved_departments: Mapped[str | None] = mapped_column(Text, nullable=True, comment="培训涉及部门，JSON 数组")
     change_note: Mapped[str | None] = mapped_column(Text, nullable=True, comment="变更内容（新制订/修改原因）")
-    color: Mapped[str] = mapped_column(String(8), nullable=False, default="新增", server_default="新增", comment="新增/撤销/修改")
+    color: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="新增", server_default="新增",
+        comment="变更类型：新增/撤销/修改，多选按「；」连接（2026-12-29）",
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="草稿", server_default="草稿", comment="草稿/已提交")
     initiator_department: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="发起部门（主办部门）")
     # 有意覆盖基类的 created_by（UUID 外键列）：本表存登记人姓名字符串，列定义不变

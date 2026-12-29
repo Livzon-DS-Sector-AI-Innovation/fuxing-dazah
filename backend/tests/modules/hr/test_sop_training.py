@@ -105,6 +105,93 @@ class TestSopRegisterFlow:
         )).scalar()
         assert deleted == 1
 
+    @pytest.mark.asyncio
+    async def test_create_record_multi_change_type(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """变更类型可多选（2026-12-29）：数组入参按固定顺序归一化成「新增；修改」；
+        列表按单值包含匹配能筛出多选行；非法值 400。"""
+        res = await client.post("/api/v1/hr/sop-training-records", json={
+            "year": "2026",
+            "file_name": "多选变更类型文件",
+            "file_no": "SOP.00.0000.002",
+            "color": ["修改", "新增"],
+            "involved_departments": ["甲部门"],
+        })
+        assert res.status_code == 201, res.text
+        rid = res.json()["data"]["id"]
+        stored = (await db_session.execute(
+            text("SELECT color FROM hr.sop_training_records WHERE id = :rid"),
+            {"rid": rid},
+        )).scalar()
+        assert stored == "新增；修改"
+
+        # 勾「新增」能筛出「新增；修改」的行（包含匹配，不要求整串相等）
+        res_list = await client.get(
+            "/api/v1/hr/sop-training-records", params={"year": "2026", "color": "新增"},
+        )
+        hits = [r for r in res_list.json()["data"] if r["id"] == rid]
+        assert len(hits) == 1
+
+        # 「；」连接串入参同样兼容（前端编辑回显后按串提交）
+        res_str = await client.post("/api/v1/hr/sop-training-records", json={
+            "year": "2026",
+            "file_name": "串式多选变更类型",
+            "color": "撤销；新增",
+        })
+        assert res_str.status_code == 201, res_str.text
+        stored_str = (await db_session.execute(
+            text("SELECT color FROM hr.sop_training_records WHERE id = :rid"),
+            {"rid": res_str.json()["data"]["id"]},
+        )).scalar()
+        assert stored_str == "新增；撤销"
+
+        # 非法值 400（不是静默吞掉）
+        res_bad = await client.post("/api/v1/hr/sop-training-records", json={
+            "year": "2026",
+            "file_name": "非法变更类型",
+            "color": ["换版"],
+        })
+        assert res_bad.status_code == 400
+        assert "变更类型" in res_bad.json()["message"]
+
+    @pytest.mark.asyncio
+    async def test_update_record_multi_change_type(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """编辑变更类型：多选更新归一化存储；空/清空不改历史值（color 非空列）。"""
+        r = SopTrainingRecord(
+            year="2026", file_name="改多选前文件", color="新增",
+            involved_departments='["甲部门"]',
+        )
+        db_session.add(r)
+        await db_session.flush()
+
+        res = await client.put(f"/api/v1/hr/sop-training-records/{r.id}", json={
+            "color": ["撤销", "修改"],
+        })
+        assert res.status_code == 200, res.text
+        stored = (await db_session.execute(
+            text("SELECT color FROM hr.sop_training_records WHERE id = :rid"),
+            {"rid": str(r.id)},
+        )).scalar()
+        assert stored == "修改；撤销"
+
+        # 空/清空不改历史数据
+        res_empty = await client.put(f"/api/v1/hr/sop-training-records/{r.id}", json={"color": []})
+        assert res_empty.status_code == 200, res_empty.text
+        kept = (await db_session.execute(
+            text("SELECT color FROM hr.sop_training_records WHERE id = :rid"),
+            {"rid": str(r.id)},
+        )).scalar()
+        assert kept == "修改；撤销"
+
+        # 非法值 400
+        res_bad = await client.put(f"/api/v1/hr/sop-training-records/{r.id}", json={
+            "color": ["作废"],
+        })
+        assert res_bad.status_code == 400
+
     async def _make_generation_entry(
         self, db_session: AsyncSession, department: str, classification: str | None = None
     ) -> SopTrainingEntry:

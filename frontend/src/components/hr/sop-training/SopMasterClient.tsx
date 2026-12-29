@@ -59,6 +59,7 @@ import {
   changeTagMeta,
   formatCnDate,
   recordStatusTagMeta,
+  splitChangeTypes,
 } from './cells'
 import styles from './sop-training.module.css'
 
@@ -232,7 +233,10 @@ export default function SopMasterClient() {
     const byChange: Record<string, number> = {}
     let pending = 0
     for (const r of records) {
-      byChange[r.color] = (byChange[r.color] ?? 0) + 1
+      // 变更类型可多选（2026-12-29）：一条登记可能命中多个类型，计数逐个累计
+      for (const name of splitChangeTypes(r.color)) {
+        byChange[name] = (byChange[name] ?? 0) + 1
+      }
       if (r.status !== '已提交') pending += 1
     }
     return { total: records.length, pending, done: records.length - pending, byChange }
@@ -242,7 +246,8 @@ export default function SopMasterClient() {
   const visible = useMemo(
     () =>
       records.filter((r) => {
-        if (changeFilter && r.color !== changeFilter) return false
+        // 变更类型可多选：勾一个类型时「新增；修改」这类多选行也算命中
+        if (changeFilter && !splitChangeTypes(r.color).includes(changeFilter)) return false
         if (progress === 'pending' && r.status === '已提交') return false
         if (progress === 'done' && r.status !== '已提交') return false
         if (kw && !`${r.file_name}\n${r.file_no ?? ''}`.toLowerCase().includes(kw)) return false
@@ -502,7 +507,12 @@ export default function SopMasterClient() {
       width: 132,
       render: (_, r) => (
         <div className="min-w-0">
-          <SoftTag meta={changeTagMeta(r.color)}>{r.color}</SoftTag>
+          {/* 变更类型可多选（2026-12-29）：逐个渲染同色系标签 */}
+          <div className="flex flex-wrap items-center gap-1">
+            {splitChangeTypes(r.color).map((name) => (
+              <SoftTag key={name} meta={changeTagMeta(name)}>{name}</SoftTag>
+            ))}
+          </div>
           {r.change_note && (
             <div className={styles.cellSecondary} title={r.change_note}>
               {r.change_note}
@@ -916,7 +926,8 @@ export default function SopMasterClient() {
         columns={columns}
         dataSource={visible}
         scroll={{ x: 1284 }}
-        rowClassName={(r) => ROW_CLASS[r.color] ?? ''}
+        // 变更类型可多选：行首色条取存储顺序的第一个（后端已按 新增→修改→撤销 归一化）
+        rowClassName={(r) => ROW_CLASS[splitChangeTypes(r.color)[0]] ?? ''}
         pagination={{
           current: page,
           pageSize: PAGE_SIZE,

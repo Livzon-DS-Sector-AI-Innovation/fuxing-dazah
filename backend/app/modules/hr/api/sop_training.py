@@ -76,7 +76,7 @@ async def sop_record_dept_trainers(
 @router.get("/sop-training-records", summary="培训文件登记表列表")
 async def list_sop_records(
     year: str | None = Query(None, description="年份筛选"),
-    color: str | None = Query(None, description="颜色状态：新增/撤销/修改"),
+    color: str | None = Query(None, description="变更类型筛选：新增/撤销/修改（多选行按包含匹配）"),
     keyword: str | None = Query(None, description="文件名称/编号关键词"),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),

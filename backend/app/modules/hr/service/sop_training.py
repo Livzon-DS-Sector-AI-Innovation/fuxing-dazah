@@ -321,6 +321,27 @@ def _record_dict(r: SopTrainingRecord, hr_scope: HrAccessContext | None = None) 
     }
 
 
+# ─── 变更类型（登记表颜色标注） ───
+
+# 变更类型可多选（2026-12-29）：库里以「；」连接存储，按固定顺序归一化——
+# 列表筛选按包含匹配、导出填充色取第一个，顺序稳定两边才不会一版一个样
+CHANGE_TYPE_ORDER = ("新增", "修改", "撤销")
+
+
+def _clean_change_type(raw: Any) -> str | None:
+    """变更类型多选规整：兼容列表与「；」连接串，逐个校验合法值（非法 400），
+    按 新增→修改→撤销 固定顺序去重连接；空 = None。"""
+    if isinstance(raw, (list, tuple)):
+        parts = [str(p or "").strip() for p in raw]
+    else:
+        parts = [p.strip() for p in str(raw or "").split("；")]
+    parts = [p for p in parts if p]
+    for p in parts:
+        if p not in CHANGE_TYPE_ORDER:
+            raise HTTPException(400, "变更类型应为 新增 / 撤销 / 修改")
+    return "；".join(t for t in CHANGE_TYPE_ORDER if t in parts) or None
+
+
 # ─── 考核方式 ───
 # 决定「生成一套材料」打包哪些文件：阅读并理解→通知+签到+评估；
 # 问答→通知+签到+问答实操记录+评估；笔试→通知+签到+试卷（题库有题才含）+评估
@@ -511,7 +532,8 @@ async def list_sop_records(
     if year:
         stmt = stmt.where(SopTrainingRecord.year == year)
     if color:
-        stmt = stmt.where(SopTrainingRecord.color == color)
+        # 变更类型多选「；」连接存储：按单值包含匹配——勾「新增」也能看到「新增；修改」的行
+        stmt = stmt.where(SopTrainingRecord.color.ilike(f"%{color}%"))
     if keyword:
         stmt = stmt.where(
             SopTrainingRecord.file_name.ilike(f"%{keyword}%")
@@ -543,8 +565,8 @@ async def create_sop_record(
     assessment = str(payload.get("assessment_method") or "").strip() or None
     if assessment and assessment not in SOP_ASSESSMENT_METHODS:
         raise HTTPException(400, "考核方式应为 阅读并理解 / 问答 / 笔试")
-    if payload.get("color") and len(str(payload["color"]).strip()) > 8:
-        raise HTTPException(400, "标记颜色值过长")
+    # 变更类型可多选（2026-12-29）：兼容多选数组与「；」连接串，按固定顺序归一化存储
+    color_val = _clean_change_type(payload.get("color"))
     if not files:
         files = [{"file_name": str(payload["file_name"]).strip(), "file_no": payload.get("file_no")}]
     file_name, file_no = _joined_file_fields(files)
@@ -570,7 +592,7 @@ async def create_sop_record(
         ),
         involved_departments=json.dumps(involved, ensure_ascii=False),
         change_note=payload.get("change_note"),
-        color=payload.get("color") or "新增",
+        color=color_val or "新增",
         # 状态由提交流程控制：创建一律草稿，不允许客户端直接指定状态绕过状态机
         status="草稿",
         initiator_department=initiator or None,
@@ -638,8 +660,14 @@ async def update_sop_record(
             payload["file_no"] = joined_no
         else:
             payload.pop("files")  # 空 files 不清历史数据
-    if "color" in payload and not payload.get("color"):
-        payload.pop("color")
+    # 变更类型可多选（2026-12-29）：兼容多选数组与「；」连接串，按固定顺序归一化；
+    # 空/清空不改历史数据（color 非空列，与旧行为一致）
+    if "color" in payload:
+        cleaned_color = _clean_change_type(payload.get("color"))
+        if cleaned_color is None:
+            payload.pop("color")
+        else:
+            payload["color"] = cleaned_color
     # 列宽校验：非法值直接 400，而不是落库时 PG DataError 500
     if "year" in payload:
         year_val = str(payload["year"]).strip()
@@ -653,8 +681,6 @@ async def update_sop_record(
         if assessment and assessment not in SOP_ASSESSMENT_METHODS:
             raise HTTPException(400, "考核方式应为 阅读并理解 / 问答 / 笔试")
         payload["assessment_method"] = assessment
-    if payload.get("color") and len(str(payload["color"]).strip()) > 8:
-        raise HTTPException(400, "标记颜色值过长")
     if "training_purpose" in payload:
         purpose = str(payload.get("training_purpose") or "").strip() or None
         if purpose and len(purpose) > 2000:
@@ -730,7 +756,8 @@ async def delete_sop_record(
 async def export_sop_records(
     session: AsyncSession, year: str | None,
 ) -> tuple[BytesIO, str]:
-    """导出对齐 010版 登记表版式的 Excel（含颜色标注：黄=新增/灰=撤销/红=修改）。"""
+    """导出对齐 010版 登记表版式的 Excel（含颜色标注：黄=新增/灰=撤销/红=修改；
+    变更类型多选的行按存储顺序取第一个类型填色）。"""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -774,7 +801,10 @@ async def export_sop_records(
             _fmt_dot(r.effective_date), r.method or "", r.complete_time or "",
             r.trainer or "", r.trainees or "", depts, r.change_note or "",
         ])
-        fill = fills.get(r.color)
+        # 变更类型可多选：导出无文字列、一行只能填一种色，按存储顺序取第一个
+        # （存储已按 新增→修改→撤销 归一化，第一个即最高优先级）
+        color_parts = [p for p in (r.color or "").split("；") if p]
+        fill = fills.get(color_parts[0]) if color_parts else None
         if fill:
             for cell in ws[ws.max_row]:
                 cell.fill = fill
