@@ -600,6 +600,9 @@ export interface SopTrainingRecord {
   files?: { file_name: string; file_no: string | null }[] | null
   complete_time: string | null
   trainer: string | null
+  /** 考核人（考核方式=问答时可设置）：默认发起部门一级培训师、可改；
+   * 问答考核材料里作为普通签到行印在签到表上（无「考核人」标注）、不出现在问答实操记录表 */
+  assessor?: string | null
   trainees: string | null
   involved_departments: string[]
   change_note: string | null

@@ -737,6 +737,12 @@ class SopTrainingRecord(BaseModel):
     )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="R：培训完成时间；T：培训课时（日期+时段）")
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（集中培训时填写）")
+    assessor: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="考核人（考核方式=问答时可设置）：默认发起部门一级培训师、登记人可改；"
+                "问答考核材料：签到表上以普通签到行出现（无「考核人」标注）、"
+                "不出现在问答实操记录表（2026-12-29）",
+    )
     trainees: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="培训对象，默认「X部门全体员工及参训部门培训师」")
     involved_departments: Mapped[str | None] = mapped_column(Text, nullable=True, comment="培训涉及部门，JSON 数组")
     change_note: Mapped[str | None] = mapped_column(Text, nullable=True, comment="变更内容（新制订/修改原因）")
