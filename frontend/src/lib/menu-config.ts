@@ -234,7 +234,8 @@ export const moduleMenus: ModuleMenu[] = [
     label: "人事管理",
     icon: "users",
     path: "/hr",
-    permissions: ["hr:*:read", "hr:title:judge"],
+    // hr:training:sop_catalog:manage：SOP 文件管理员不勾培训查看，靠它进模块和 SOP目录页
+    permissions: ["hr:*:read", "hr:title:judge", "hr:training:sop_catalog:manage"],
     children: [
       // 权限码与后端 hr/deps.py 路由映射对齐；未声明的项对能进 HR 模块的人恒可见（点入后端 403），
       // 因此每个页面都要声明，才能支持"只给培训权限、其余页面全屏蔽"这类纯角色
@@ -312,7 +313,7 @@ export const moduleMenus: ModuleMenu[] = [
             children: [
               { key: "trainers", label: "内训师", path: "/hr/training/trainers", permissions: ["hr:trainer:read"] },
               { key: "training-personnel", label: "培训人员名单", path: "/hr/training/personnel", permissions: ["hr:training:read"] },
-              { key: "sop-catalog", label: "SOP目录", path: "/hr/training/sop-catalog", permissions: ["hr:training:read"] },
+              { key: "sop-catalog", label: "SOP目录", path: "/hr/training/sop-catalog", permissions: ["hr:training:read", "hr:training:sop_catalog:manage"] },
               { key: "training-export-templates", label: "导出模板", path: "/hr/training/templates", permissions: ["hr:training:template"] },
             ],
           },

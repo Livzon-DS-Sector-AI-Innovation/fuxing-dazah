@@ -193,10 +193,12 @@ async def test_factory_permission_alone_still_grants_everything(client: AsyncCli
 
 
 @pytest.mark.asyncio
-async def test_position_manage_role_manages_directory_but_not_catalog(client: AsyncClient) -> None:
+async def test_position_manage_role_manages_directory_but_not_catalog(
+    client: AsyncClient,
+) -> None:
     """只勾「管理岗位目录」权限的培训管理员（2026-12-22 口径）：岗位目录的新建/改名/删除/
     勾选板块放行；文件板块只能看、不能编辑（新增/改名/删除/增删文件都 403）——编辑岗位
-    的权限不包含板块编辑；SOP 目录的上传导入、过时文件库仍要培训管理权限 403；
+    的权限不包含板块编辑；SOP 目录的上传导入、过时文件库归 SOP 文件管理员权限，同样 403；
     SOP 目录主数据本来就没有删除接口。"""
     missing = str(uuid.uuid4())
     with _as_role({"hr:training:position:manage", "hr:training:read"}):
@@ -254,6 +256,104 @@ async def test_position_manage_role_manages_directory_but_not_catalog(client: As
             "/api/v1/hr/sop-catalog/sections", json={"department": "核对部", "name": "x"},
         )
         assert res.status_code == 403, res.text
+
+
+@pytest.mark.asyncio
+async def test_sop_file_manager_role_manages_catalog_files_only(
+    client: AsyncClient,
+) -> None:
+    """测试目标：只有「管理SOP文件目录」权限的专职人员（2026-12-29 口径）——SOP 目录
+    页面打得开（四块的读接口都不再要求培训查看），文件侧写得进去（板块新增过了门禁后
+    卡在业务校验、上传导入过了门禁后卡在表单校验、过时登记过了门禁后卡在编号校验）；
+    但岗位目录写 403（归培训管理员）、其他培训功能一概 403（这个权限不可操作其他内容）。"""
+    missing = str(uuid.uuid4())
+    with _as_role({"hr:training:sop_catalog:manage"}):
+        # 页面四块的读接口都放行：板块 / 岗位 / SOP 主数据 / 过时库 / 部门下拉
+        for path in (
+            "/api/v1/hr/sop-catalog/sections",
+            "/api/v1/hr/sop-catalog/directory",
+            "/api/v1/hr/sop-catalog/directory/departments",
+            "/api/v1/hr/sop-catalog/documents",
+            "/api/v1/hr/sop-catalog/obsolete",
+        ):
+            res = await client.get(path)
+            assert res.status_code == 200, f"{path} → {res.status_code} {res.text[:200]}"
+        # 文件侧写过了门禁：空板块名卡在业务 400、上传/过时登记缺参数卡在表单 422
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/sections", json={"department": "核对部", "name": "  "},
+        )
+        assert res.status_code == 400, res.text
+        res = await client.post("/api/v1/hr/sop-catalog/import")
+        assert res.status_code == 422, res.text
+        res = await client.post("/api/v1/hr/sop-catalog/obsolete", json={"numbers": []})
+        assert res.status_code == 422, res.text
+        # 岗位目录是培训管理员的地盘：新建/挂板块都 403
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/directory", json={"department": "核对部", "name": "x"},
+        )
+        assert res.status_code == 403, res.text
+        res = await client.put(
+            f"/api/v1/hr/sop-catalog/directory/{missing}/sections", json={"section_ids": []},
+        )
+        assert res.status_code == 403, res.text
+        # 「不可操作其他任何内容」：培训台账读写、部门培训人员名单写一概 403
+        res = await client.get("/api/v1/hr/training-ledgers")
+        assert res.status_code == 403, res.text
+        res = await client.post("/api/v1/hr/training-ledgers")
+        assert res.status_code == 403, res.text
+        res = await client.post("/api/v1/hr/dept-training-personnel")
+        assert res.status_code == 403, res.text
+
+
+@pytest.mark.asyncio
+async def test_training_admin_loses_catalog_file_writes_but_keeps_positions(
+    client: AsyncClient,
+) -> None:
+    """测试目标：培训管理员（2026-12-29 起）——文件板块 / 上传导入 / 过时文件库的写操作
+    整体收回（有本部门授权也一样 403，不再走数据范围那一道），岗位目录的增删改照旧归他
+    （过了门禁后卡在业务校验，不是 403）；培训台账等其它培训管理功能不受影响。"""
+    missing = str(uuid.uuid4())
+    with _as_role({"hr:training:manage", "hr:training:read"}):
+        # 文件侧读照常：板块列表还能看（岗位勾板块要用）
+        res = await client.get("/api/v1/hr/sop-catalog/sections")
+        assert res.status_code == 200, res.text
+        # 文件侧写全部 403：板块增删改 / 板块文件增删 / 上传导入 / 过时登记与移出
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/sections", json={"department": "核对部", "name": "x"},
+        )
+        assert res.status_code == 403, res.text
+        res = await client.put(
+            f"/api/v1/hr/sop-catalog/sections/{missing}", json={"name": "x"},
+        )
+        assert res.status_code == 403, res.text
+        res = await client.delete(f"/api/v1/hr/sop-catalog/sections/{missing}")
+        assert res.status_code == 403, res.text
+        res = await client.post(
+            f"/api/v1/hr/sop-catalog/sections/{missing}/items", json={"sop_document_ids": []},
+        )
+        assert res.status_code == 403, res.text
+        res = await client.post("/api/v1/hr/sop-catalog/import")
+        assert res.status_code == 403, res.text
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/obsolete", json={"numbers": ["X-SOP-001"]},
+        )
+        assert res.status_code == 403, res.text
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/obsolete/remove", json={"ids": []},
+        )
+        assert res.status_code == 403, res.text
+        # 岗位目录仍归培训管理员：门禁已过（空名卡业务 400、不存在的 id 卡业务 404）
+        res = await client.post(
+            "/api/v1/hr/sop-catalog/directory", json={"department": "核对部", "name": "  "},
+        )
+        assert res.status_code == 400, res.text
+        res = await client.put(
+            f"/api/v1/hr/sop-catalog/directory/{missing}", json={"name": "x"},
+        )
+        assert res.status_code == 404, res.text
+        # 培训管理权限在其它培训功能上照常有效：台账新增过了门禁（空体卡 422）
+        res = await client.post("/api/v1/hr/training-ledgers")
+        assert res.status_code == 422, res.text
 
 
 # ─── 厂级计划页：本部门范围的培训管理员看得全、改不了 ───

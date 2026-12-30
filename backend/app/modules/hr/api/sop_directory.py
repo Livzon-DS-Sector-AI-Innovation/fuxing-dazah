@@ -1,9 +1,10 @@
 """SOP 目录（重制）路由：文件板块、岗位目录、SOP 主数据、导入、过时文件库（HTTP 层）。
 
 业务逻辑见 service/sop_directory*.py，这里只做入参解析、依赖注入和响应封装。
-路径都挂在 /sop-catalog 下，沿用 deps._HR_PATH_PERMISSIONS 里的规则（GET 培训读、写培训管理
-或独立的岗位目录权限）和部门数据权限的 sop_catalog 项。岗位路径刻意不叫 /positions：权限规则
-是子串匹配、首条命中即止，带上它会先撞上组织架构的岗位管理规则。
+路径都挂在 /sop-catalog 下，沿用 deps._HR_PATH_PERMISSIONS 里的规则（GET 培训读或
+SOP 文件权限、文件侧写 SOP 文件权限、岗位侧写培训管理或岗位目录权限）和部门数据权限
+的 sop_catalog 项。岗位路径刻意不叫 /positions：权限规则是子串匹配、首条命中即止，
+带上它会先撞上组织架构的岗位管理规则。
 
 两层结构：板块（sop-catalog/sections）= QA 文件目录的收纳单位，上传自动建；岗位
 （sop-catalog/directory）= 检验员这类真岗位，勾选若干板块，文件清单 = 板块并集。

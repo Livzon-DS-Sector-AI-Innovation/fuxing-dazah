@@ -105,7 +105,7 @@ def test_nested_routes_get_their_own_permission() -> None:
         # （2026-12-09 线上：纯培训角色没有 hr:org:read，下拉接口 403、页面显示「暂无数据」）
         # 名单部门下拉不设权限码（与名单页一致），只要任意 hr: 权限
         ("GET", "/api/v1/hr/employee-sync/training-roster/departments", None),
-        ("GET", "/api/v1/hr/sop-catalog/departments", "hr:training:read"),
+        ("GET", "/api/v1/hr/sop-catalog/departments", ("hr:training:read", "hr:training:sop_catalog:manage")),
         ("GET", "/api/v1/hr/training-ledgers/admin/departments", "hr:training:read"),
         ("GET", "/api/v1/hr/position-trainings/departments", "hr:training:read"),
         ("GET", "/api/v1/hr/positions/departments", "hr:position:read"),
@@ -118,35 +118,37 @@ def test_nested_routes_get_their_own_permission() -> None:
         ("PUT", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
         ("DELETE", "/api/v1/hr/labor-contracts/x1", "hr:contract:manage"),
         ("POST", "/api/v1/hr/labor-contracts/batch-import/commit", "hr:contract:manage"),
-        # SOP 目录（重制）：都挂在 /sop-catalog 下，查看是培训读权限。
-        # 岗位管理目录的写操作 = 培训管理 或 独立岗位目录权限（培训管理员只管自己部门岗位）；
-        # 上传导入 / 过时文件库仍只认培训管理。岗位路径刻意不叫 positions，免得撞组织架构规则
-        ("GET", "/api/v1/hr/sop-catalog/directory/departments", "hr:training:read"),
-        ("GET", "/api/v1/hr/sop-catalog/directory", "hr:training:read"),
+        # SOP 目录（重制）：都挂在 /sop-catalog 下，读 = 培训读 或 SOP 文件权限
+        # （纯 SOP 文件管理员不勾培训查看也能打开页面）。
+        # 2026-12-29 口径：文件侧三块（板块 / 上传导入 / 过时文件库）只认 SOP 文件权限，
+        # 培训管理员整体收回（连本部门也不能改）；岗位目录仍 = 培训管理 或 独立岗位目录权限。
+        # 岗位路径刻意不叫 positions，免得撞组织架构规则
+        ("GET", "/api/v1/hr/sop-catalog/directory/departments", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        ("GET", "/api/v1/hr/sop-catalog/directory", ("hr:training:read", "hr:training:sop_catalog:manage")),
         ("POST", "/api/v1/hr/sop-catalog/directory", ("hr:training:manage", "hr:training:position:manage")),
-        ("GET", "/api/v1/hr/sop-catalog/directory/x1", "hr:training:read"),
+        ("GET", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:read", "hr:training:sop_catalog:manage")),
         ("PUT", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:manage", "hr:training:position:manage")),
         ("DELETE", "/api/v1/hr/sop-catalog/directory/x1", ("hr:training:manage", "hr:training:position:manage")),
-        # 岗位目录清单：看 / 导出 / 批量导出是培训读权限，保存走岗位目录的写权限
-        ("GET", "/api/v1/hr/sop-catalog/directory/catalog-list/batch-export", "hr:training:read"),
-        ("GET", "/api/v1/hr/sop-catalog/directory/catalog-list/training-categories", "hr:training:read"),
-        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list", "hr:training:read"),
-        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list/draft", "hr:training:read"),
+        # 岗位目录清单：看 / 导出 / 批量导出是目录读权限，保存走岗位目录的写权限
+        ("GET", "/api/v1/hr/sop-catalog/directory/catalog-list/batch-export", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        ("GET", "/api/v1/hr/sop-catalog/directory/catalog-list/training-categories", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list/draft", ("hr:training:read", "hr:training:sop_catalog:manage")),
         ("PUT", "/api/v1/hr/sop-catalog/directory/x1/catalog-list", ("hr:training:manage", "hr:training:position:manage")),
-        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list/export", "hr:training:read"),
-        # 2026-12-22：板块写接口只认培训管理——岗位目录权限只管岗位（新建/删除/挂载板块），不能编辑板块
-        ("GET", "/api/v1/hr/sop-catalog/sections", "hr:training:read"),
-        ("POST", "/api/v1/hr/sop-catalog/sections", "hr:training:manage"),
-        ("GET", "/api/v1/hr/sop-catalog/sections/x1", "hr:training:read"),
-        ("PUT", "/api/v1/hr/sop-catalog/sections/x1", "hr:training:manage"),
-        ("DELETE", "/api/v1/hr/sop-catalog/sections/x1", "hr:training:manage"),
-        ("POST", "/api/v1/hr/sop-catalog/sections/x1/items", "hr:training:manage"),
-        ("DELETE", "/api/v1/hr/sop-catalog/sections/x1/items/x2", "hr:training:manage"),
-        ("GET", "/api/v1/hr/sop-catalog/documents", "hr:training:read"),
-        ("POST", "/api/v1/hr/sop-catalog/import", "hr:training:manage"),
-        ("GET", "/api/v1/hr/sop-catalog/obsolete", "hr:training:read"),
-        ("POST", "/api/v1/hr/sop-catalog/obsolete", "hr:training:manage"),
-        ("POST", "/api/v1/hr/sop-catalog/obsolete/remove", "hr:training:manage"),
+        ("GET", "/api/v1/hr/sop-catalog/directory/x1/catalog-list/export", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        # 2026-12-29：板块写接口只认 SOP 文件管理员权限（培训管理员收回，岗位目录权限照旧不能编辑板块）
+        ("GET", "/api/v1/hr/sop-catalog/sections", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        ("POST", "/api/v1/hr/sop-catalog/sections", "hr:training:sop_catalog:manage"),
+        ("GET", "/api/v1/hr/sop-catalog/sections/x1", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        ("PUT", "/api/v1/hr/sop-catalog/sections/x1", "hr:training:sop_catalog:manage"),
+        ("DELETE", "/api/v1/hr/sop-catalog/sections/x1", "hr:training:sop_catalog:manage"),
+        ("POST", "/api/v1/hr/sop-catalog/sections/x1/items", "hr:training:sop_catalog:manage"),
+        ("DELETE", "/api/v1/hr/sop-catalog/sections/x1/items/x2", "hr:training:sop_catalog:manage"),
+        ("GET", "/api/v1/hr/sop-catalog/documents", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        ("POST", "/api/v1/hr/sop-catalog/import", "hr:training:sop_catalog:manage"),
+        ("GET", "/api/v1/hr/sop-catalog/obsolete", ("hr:training:read", "hr:training:sop_catalog:manage")),
+        ("POST", "/api/v1/hr/sop-catalog/obsolete", "hr:training:sop_catalog:manage"),
+        ("POST", "/api/v1/hr/sop-catalog/obsolete/remove", "hr:training:sop_catalog:manage"),
         # SOP 二级表：写台账 / 评估表统计基数预览是培训管理——通用 /sop-training-entries
         # 规则里的 POST 随整条新增接口删除后，这两个存活的写子路径各立一条规则，
         # 不能落到「任意 hr: 权限」兜底上

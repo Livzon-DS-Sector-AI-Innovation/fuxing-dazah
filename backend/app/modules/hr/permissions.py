@@ -44,11 +44,21 @@ PERMISSIONS: list[PermissionDef] = [
     PermissionDef("hr:training:template", "维护培训导出模板", "hr", "training", "template"),
     PermissionDef("hr:training:factory", "管理厂级培训（批次/一级名单/二级转训）", "hr", "training", "factory"),
     # 岗位管理目录（SOP目录）：培训管理员只放开自己部门的岗位增删改与 SOP 关联，
-    # SOP 目录主数据本身没有删除接口（只能引用），上传导入与过时文件库仍要 hr:training:manage
+    # SOP 目录主数据本身没有删除接口（只能引用），上传导入与过时文件库归 SOP 文件管理员（下一条）
     PermissionDef(
         "hr:training:position:manage",
         "管理岗位目录（增删改本部门岗位并关联SOP）",
         "hr", "training", "position_manage",
+    ),
+    # SOP 文件管理员（2026-12-29 口径）：专职上传更新 SOP 目录的人员只放开文件侧——
+    # 上传目录文件、文件板块维护、过时文件库登记/移出；不含岗位目录（仍归培训管理员，
+    # 见 hr:training:position:manage 与 hr:training:manage）。培训管理员不再能改文件板块
+    PermissionDef(
+        "hr:training:sop_catalog:manage",
+        "管理SOP文件目录（上传目录文件/板块维护/过时文件库）",
+        "hr", "training", "sop_catalog_manage",
+        description="专职 SOP 文件管理员：上传 QA 目录文件、维护文件板块、登记/移出过时编号。"
+        "不含岗位目录；培训管理员不能改文件板块（2026-12-29 起收回）",
     ),
     # 品种字典：名单「品种/兼任品种」与授权「品种限定」的选项来源（新品种在此增删改、改名停用）
     PermissionDef(
