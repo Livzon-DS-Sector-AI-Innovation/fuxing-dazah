@@ -35,7 +35,7 @@ class TrainingSignInSheetInput(BaseModel):
     employee_departments: dict[str, str] = Field(default_factory=dict, description="员工姓名→部门映射")
     sick_count: int | None = Field(default=None, description="病假人数（无则0，后端自动统计）")
     maternity_count: int | None = Field(default=None, description="产假人数（无则0，后端自动统计）")
-    trainee_group: str | None = Field(default=None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
+    trainee_group: str | None = Field(default=None, max_length=512, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」；SOP 总表材料传「全体员工及「参训部门」培训师」拼接文案，2026-12-24 口径下 20+ 部门可超百字）")
     trainee_target: str | None = Field(default=None, max_length=512, description="培训对象全文（提供时原样写入，不拼部门/群体词、不附人数和病产假；厂级一级培训用）")
     omit_leave_note: bool = Field(default=False, description="省略「（病假x人、产假y人除外）」附注（按标签选人时该口径为全部门统计，不适用）")
     remarks: str | None = Field(default=None, max_length=512, description="备注")
@@ -69,7 +69,7 @@ class TrainingNotificationInput(BaseModel):
     trainee_target: str | None = Field(default=None, max_length=512, description="培训对象全文（提供时原样写入，不拼部门/群体词、不附人数和病产假；厂级一级培训用）")
     sick_count: int | None = Field(default=None, description="病假人数（无则0，后端自动统计）")
     maternity_count: int | None = Field(default=None, description="产假人数（无则0，后端自动统计）")
-    trainee_group: str | None = Field(default=None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
+    trainee_group: str | None = Field(default=None, max_length=512, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」；SOP 总表材料传「全体员工及「参训部门」培训师」拼接文案，2026-12-24 口径下 20+ 部门可超百字）")
     omit_leave_note: bool = Field(default=False, description="省略「（病假x人、产假y人除外）」附注（按标签选人时该口径为全部门统计，不适用）")
     issuer_department: str | None = Field(default=None, max_length=64, description="落款部门")
 
@@ -89,7 +89,7 @@ class TrainingEvaluationInput(BaseModel):
     trainee_names: list[str] = Field(default_factory=list)
     assessment_method: str | None = Field(default=None, max_length=32)
     department: str | None = Field(default=None, max_length=64, description="培训部门")
-    trainee_group: str | None = Field(default=None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
+    trainee_group: str | None = Field(default=None, max_length=512, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」；SOP 总表材料传「全体员工及「参训部门」培训师」拼接文案，2026-12-24 口径下 20+ 部门可超百字）")
     # 训后统计区（通知页「导出效果评估表」按页面预览的数字传入；都不传 = 统计区留空）
     expected_count: int | None = Field(default=None, description="应到人数")
     actual_count: int | None = Field(default=None, description="实到人数")

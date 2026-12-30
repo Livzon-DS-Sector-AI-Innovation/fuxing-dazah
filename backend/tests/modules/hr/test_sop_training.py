@@ -2264,6 +2264,50 @@ class TestSopQaScoreFinalization:
         assert rec.score_rows is not None
 
     @pytest.mark.asyncio
+    async def test_record_materials_long_trainee_group_many_departments(
+        self, db_session: AsyncSession, client: AsyncClient
+    ) -> None:
+        """总表全套材料·培训对象拼接超长不再 500（2026-12-29 生产修复）。
+
+        12-24 口径下群体词按「全体员工及「参训部门」培训师」拼全部参训部门，
+        生产实测 22 个参训部门拼出 166 字，撞上四个材料输入模型 trainee_group
+        旧限长 64 → pydantic 校验炸成未捕获 500（生成材料弹英文报错）。
+        本用例造同规模登记：生成材料应 200，且四份材料的培训对象都写完整拼接文案。
+        """
+        from app.modules.hr.models import TrainingRosterProfile
+
+        tag = uuid4().hex[:6]
+        dept = f"长培训对象发起部{tag}"
+        names = [f"长对象员{tag}{i}" for i in range(1, 3)]
+        db_session.add_all([
+            TrainingRosterProfile(
+                employee_number=f"FZ{uuid4().hex[:6]}", name=n, department=dept,
+                position="操作工", status="在职", work_status="在岗",
+            )
+            for n in names
+        ])
+        # 发起部门之外再勾 22 个参训部门，拼接文案远超旧限 64 字
+        others = [f"参训部{tag}第{i}部" for i in range(1, 23)]
+        rec = await self._qa_record(db_session, departments=[dept] + others)
+        rec.initiator_department = dept
+        await db_session.flush()
+
+        expected = f"全体员工及「{'、'.join(others)}」培训师"
+        assert len(expected) > 64, "回归前提：拼接文案确实超出旧限长 64"
+
+        res = await client.post(f"/api/v1/hr/sop-training-records/{rec.id}/materials", json={})
+        assert res.status_code == 200, res.text
+        with zipfile.ZipFile(io.BytesIO(res.content)) as zf:
+            for name in ("培训通知.docx", "培训签到表.docx", "问答实操记录表.docx", "培训效果评估表.docx"):
+                doc = Document(io.BytesIO(zf.read(name)))
+                texts = [p.text for p in doc.paragraphs]
+                for t in doc.tables:
+                    for row in t.rows:
+                        for c in row.cells:
+                            texts.append(c.text)
+                assert expected in "".join(texts), f"{name} 应写入完整培训对象拼接文案"
+
+    @pytest.mark.asyncio
     async def test_written_exam_and_missing_questions_carry_no_scores(
         self, db_session: AsyncSession, client: AsyncClient
     ) -> None:
