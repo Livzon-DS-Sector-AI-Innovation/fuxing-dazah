@@ -16,31 +16,13 @@ import {
   toResultDraft,
 } from './CoaResultInput'
 import type { CoaResultDraft } from './CoaResultInput'
-import { checkSpecLimit, limitCountsText, specLimitOf } from './coaSpecLimit'
+import { limitCountsText, mergedRowLimitCounts, specLimitOf } from './coaSpecLimit'
 import pageStyles from './CoaIssuancePage.module.css'
 import styles from './CoaMethodEntryModal.module.css'
 
 /** 表里的一行：合并行 + 给越界判定用的标准要求（各模板的写法并列成一句）。 */
 interface EntryRow extends CoaMethodRow {
   spec_text: string | null
-}
-
-/** 越界计数，口径同 coaSpecLimit.collectLimitHits：合并行按最严的限度判。 */
-function limitCounts(rows: EntryRow[], draftOf: (row: EntryRow) => CoaResultDraft) {
-  let overs = 0
-  let possible = 0
-  for (const row of rows) {
-    const limit = specLimitOf(row)
-    const draft = draftOf(row)
-    const hit =
-      limit && draft.raw.trim()
-        ? checkSpecLimit(limit, { num: draft.num, text: draft.raw }, row.unit)
-        : null
-    if (!hit) continue
-    if (hit.certainty === 'definite') overs += 1
-    else possible += 1
-  }
-  return { overs, possible }
 }
 
 /**
@@ -117,7 +99,12 @@ export function CoaMethodEntryModal({
       return
     }
     // 越界只提醒不拦：存完了再点名有几项超出标准限度
-    const tally = limitCountsText(limitCounts(rows, draftOf))
+    const tally = limitCountsText(
+      mergedRowLimitCounts(rows, (row) => {
+        const draft = draftOf(row)
+        return draft.raw.trim() ? draft : undefined
+      }),
+    )
     setSaving(true)
     try {
       const result = await submitCoaMethodValues({

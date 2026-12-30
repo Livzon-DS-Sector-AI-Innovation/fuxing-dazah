@@ -28,8 +28,8 @@ function focusNextOf(inputs: HTMLElement[], current: HTMLElement) {
   inputs[inputs.indexOf(current) + 1]?.focus()
 }
 
-/** 检测结果格回车：同一张表内按 DOM 顺序找下一个结果框。 */
-function focusNextResultInput(current: HTMLElement) {
+/** 检测结果格回车：同一张表内按 DOM 顺序找下一个结果框（移动端录入单也用）。 */
+export function focusNextResultInput(current: HTMLElement) {
   const scope = current.closest<HTMLElement>('[data-coa-result-scope]') ?? document
   focusNextOf(
     Array.from(scope.querySelectorAll<HTMLElement>('[data-coa-result-input]')),

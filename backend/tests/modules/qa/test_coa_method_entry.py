@@ -6,7 +6,8 @@
 - 一个检验方法测出的值对所有含该项目的 COA 都一样 → 填一次，写进全部含该项目的记录；
 - 跨模板同 code 的项目合并成一行；项目绑了别的检验方法的记录不写；
 - 只改命中的格，记录里已有的其它结果不能丢（update 的 values 是全量替换语义）；
-- 载荷里有定位不到的项目就整单拒收，一个格都不写。
+- 载荷里有定位不到的项目就整单拒收，一个格都不写；
+- 检验方法可不给（移动端列出整批）：此时就是该批次全部项目，每行带出挂的检验方法编号。
 
 沿用 test_coa_api 的 harness（整条用例共用一个最终回滚的会话）；批号带随机前缀，
 避免共享开发库里已有数据干扰断言。
@@ -223,6 +224,72 @@ class TestMethodItems:
             current = data["rows"][0]["current"]
             assert current is not None and current["value_num"] == 2.3
 
+    async def test_no_method_lists_every_item_with_method_codes(self) -> None:
+        """不给检验方法时列出该批次的全部项目，每行带出各模板挂的检验方法编号。
+
+        检验员在手机上只给批号：没绑方法的「pH」、绑了 5246 的「水分」、在两份模板里
+        绑了不同方法的「炽灼残渣」都要列出来；行的编号是各模板的并集，前端按它分组。
+        """
+        async with _client(ALL_PERMS) as (ac, _):
+            product = await _mk_product(ac)
+            first = await _mk_standard(ac, product["id"])
+            second = await _mk_standard(ac, product["id"], name=_uniq("第二模板 "))
+            batch = _uniq("MTH")
+            await _mk_report(ac, product["id"], first, batch_no=batch, values=[])
+            await _mk_report(ac, product["id"], second, batch_no=batch, values=[])
+            await _bind_methods(ac, first, 水分=HPLC, 炽灼残渣="SOP.03.5218")
+            await _bind_methods(ac, second, 水分=HPLC, 炽灼残渣="SOP.03.5270")
+
+            resp = await ac.get(ITEMS_URL, params={"q": batch})
+            assert resp.status_code == 200, resp.text
+            data: dict[str, Any] = resp.json()["data"]
+
+            assert data["method"] is None
+            rows = {row["name_cn"]: row for row in data["rows"]}
+            assert set(rows) == {"pH", "水分", "炽灼残渣"}
+            assert rows["pH"]["method_codes"] == []
+            assert rows["水分"]["method_codes"] == [HPLC]
+            # 同一项目在不同模板里挂的方法不同：并集都给出，归哪一组由前端定
+            assert set(rows["炽灼残渣"]["method_codes"]) == {
+                "SOP.03.5218",
+                "SOP.03.5270",
+            }
+            assert {report["standard"]["code"] for report in data["reports"]} == {
+                first["code"],
+                second["code"],
+            }
+
+    async def test_blank_method_is_treated_as_absent(self) -> None:
+        """检验方法传空串与不传一样：前端把清空的输入框原样发过来也不该报错。"""
+        async with _client(ALL_PERMS) as (ac, _):
+            product = await _mk_product(ac)
+            standard = await _mk_standard(ac, product["id"])
+            batch = _uniq("MTH")
+            report = await _mk_report(
+                ac, product["id"], standard, batch_no=batch, values=[]
+            )
+            await _bind_methods(ac, standard, 水分=HPLC)
+
+            omitted = await ac.get(ITEMS_URL, params={"q": batch})
+            blank = await ac.get(ITEMS_URL, params={"q": batch, "method": ""})
+            assert blank.status_code == 200, blank.text
+            assert [row["code"] for row in blank.json()["data"]["rows"]] == [
+                row["code"] for row in omitted.json()["data"]["rows"]
+            ]
+            resp = await ac.post(
+                VALUES_URL,
+                json={
+                    "batch_no": batch,
+                    "method": "",
+                    "values": [
+                        {"code": _item(standard, "水分")["code"], "value_num": 2.3}
+                    ],
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            water = await _value_of(ac, standard, report, "水分")
+            assert water is not None and water["value_num"] == 2.3
+
 
 class TestSubmitMethodValues:
     async def test_submit_writes_every_record_and_keeps_untouched_values(self) -> None:
@@ -268,6 +335,50 @@ class TestSubmitMethodValues:
             for standard, report in ((first, first_report), (second, second_report)):
                 water = await _value_of(ac, standard, report, "水分")
                 assert water is not None and water["value_num"] == 2.3
+
+    async def test_submit_without_method_writes_every_matching_record(self) -> None:
+        """不给检验方法提交：项目写进该批次所有含它的记录，记录里无关的已有值不丢。
+
+        手机上一次列出整批、分几次保存，每次只带改过的项目。不给方法时同名项目
+        不再按方法挑记录——一个项目测的是这批货的事实，两边都写。
+        """
+        async with _client(ALL_PERMS) as (ac, _):
+            product = await _mk_product(ac)
+            first = await _mk_standard(ac, product["id"])
+            second = await _mk_standard(ac, product["id"], name=_uniq("第二模板 "))
+            batch = _uniq("MTH")
+            first_report = await _mk_report(
+                ac,
+                product["id"],
+                first,
+                batch_no=batch,
+                values=[{"item_id": _item(first, "pH")["id"], "value_num": 3.1}],
+            )
+            second_report = await _mk_report(
+                ac, product["id"], second, batch_no=batch, values=[]
+            )
+            await _bind_methods(ac, first, 水分=HPLC)
+            await _bind_methods(ac, second, 水分="SOP.03.5270")
+
+            resp = await ac.post(
+                VALUES_URL,
+                json={
+                    "batch_no": batch,
+                    "values": [
+                        {"code": _item(first, "水分")["code"], "value_num": 2.3},
+                        {"code": _item(first, "pH")["code"], "value_num": 3.2},
+                    ],
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            data: dict[str, Any] = resp.json()["data"]
+
+            assert (data["method"], data["reports"], data["cells"]) == (None, 2, 4)
+            for standard, report in ((first, first_report), (second, second_report)):
+                water = await _value_of(ac, standard, report, "水分")
+                assert water is not None and water["value_num"] == 2.3
+            ph = await _value_of(ac, first, first_report, "pH")
+            assert ph is not None and ph["value_num"] == 3.2
 
     async def test_submit_skips_record_whose_item_is_bound_to_another_method(
         self,
@@ -386,6 +497,34 @@ class TestSubmitRejected:
                 resp = await _post(ac, batch, "5246", values)
                 assert resp.status_code == 422, f"{label}: {resp.text[:200]}"
                 assert await _value_of(ac, standard, report, "水分") is None, label
+
+    async def test_submit_without_method_rejects_code_outside_the_batch(
+        self,
+    ) -> None:
+        """不给方法时载荷里有不属于该批次的项目：整单拒收，提示里不再提「检验方法」。"""
+        async with _client(ALL_PERMS) as (ac, _):
+            product = await _mk_product(ac)
+            standard = await _mk_standard(ac, product["id"])
+            batch = _uniq("MTH")
+            report = await _mk_report(
+                ac, product["id"], standard, batch_no=batch, values=[]
+            )
+            await _bind_methods(ac, standard, 水分=HPLC)
+
+            resp = await ac.post(
+                VALUES_URL,
+                json={
+                    "batch_no": batch,
+                    "values": [
+                        {"code": _item(standard, "水分")["code"], "value_num": 2.3},
+                        {"code": "not-a-row-of-this-batch", "value_num": 1.0},
+                    ],
+                },
+            )
+
+            assert resp.status_code == 422, resp.text
+            assert "检验方法" not in resp.json()["message"]
+            assert await _value_of(ac, standard, report, "水分") is None
 
     async def test_batch_without_records_is_rejected(self) -> None:
         """批号还没登记记录时不收：顺序是接单员先登记，检验员后录入。"""

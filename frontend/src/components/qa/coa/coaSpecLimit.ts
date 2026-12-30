@@ -5,7 +5,7 @@
 // 判定词/描述性文字、单位与项目对不上的结果都不给结论。
 // 边界值算合格，与同模块 APR 域 classify_point 同口径。
 
-import type { CoaStandardItem } from '@/types/qa'
+import type { CoaMethodRow, CoaStandardItem } from '@/types/qa'
 
 /** 待判定的结果：数值走 num；带比较符或单位的结果只在 text 里。 */
 export interface CoaLimitValue {
@@ -196,6 +196,37 @@ export function collectLimitHits(
     if (hit) hits.push({ item, hit })
   }
   return hits
+}
+
+/** 合并行（跨模板同一个项目合成的一行）：标准要求是各模板并列的几条，上下限取最严的一对。 */
+type MergedSpecRow = Pick<CoaMethodRow, 'spec_min' | 'spec_max' | 'spec_texts' | 'unit'>
+
+/** 合并行的一项结果是否越界；没填、或判不了返回 null。桌面录入单、移动端结果单与底部计数都走这一条。 */
+export function mergedRowLimitHit(row: MergedSpecRow, value: CoaLimitValue): CoaLimitHit | null {
+  if (value.num == null && !value.text?.trim()) return null
+  const limit = specLimitOf({
+    spec_min: row.spec_min,
+    spec_max: row.spec_max,
+    spec_text: row.spec_texts.join(' / ') || null,
+  })
+  return limit ? checkSpecLimit(limit, value, row.unit) : null
+}
+
+/** 一批合并行的越界计数；valueOf 返回 undefined 表示这项不判（没填 / 还在输入）。 */
+export function mergedRowLimitCounts<T extends MergedSpecRow>(
+  rows: readonly T[],
+  valueOf: (row: T) => CoaLimitValue | undefined,
+): { overs: number; possible: number } {
+  let overs = 0
+  let possible = 0
+  for (const row of rows) {
+    const value = valueOf(row)
+    const hit = value ? mergedRowLimitHit(row, value) : null
+    if (!hit) continue
+    if (hit.certainty === 'definite') overs += 1
+    else possible += 1
+  }
+  return { overs, possible }
 }
 
 // ─────────────────────── 文案 ───────────────────────

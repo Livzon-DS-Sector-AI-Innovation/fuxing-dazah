@@ -541,18 +541,26 @@ class CoaMethodValueIn(BaseModel):
 
 
 class CoaMethodValuesIn(BaseModel):
-    """检验员按「批号 + 检验方法 SOP 号」提交一批结果，写进该批次所有含这些项目的登记记录。"""
+    """检验员提交一批结果，写进该批次所有含这些项目的登记记录。
+
+    检验方法 SOP 号可不给（移动端列出该批次全部项目）：给了只认挂这个方法的项目，不给就是全部。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     batch_no: str = Field(min_length=1, max_length=64)
-    method: str = Field(min_length=1, max_length=32)
+    method: str | None = Field(default=None, max_length=32)
     values: list[CoaMethodValueIn] = Field(min_length=1, max_length=500)
 
-    @field_validator("batch_no", "method")
+    @field_validator("batch_no")
     @classmethod
     def _clean_req(cls, value: str | None) -> str | None:
         return _clean_required(value)
+
+    @field_validator("method")
+    @classmethod
+    def _clean_opt(cls, value: str | None) -> str | None:
+        return _clean_optional(value)
 
 
 class CoaCopyCellIn(BaseModel):

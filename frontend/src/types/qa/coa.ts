@@ -458,6 +458,8 @@ export interface CoaMethodRow {
   /** 上下限取各模板里最严的一条，越界提醒按它判 */
   spec_min: number | null
   spec_max: number | null
+  /** 这一行的项目在各模板里挂的检验方法 SOP 号（并集）；不给检验方法时前端按它分组 */
+  method_codes: string[]
   /** 这一格已经登记的值（回填用）；没有为 null */
   current: {
     item_id: string
@@ -469,7 +471,8 @@ export interface CoaMethodRow {
 
 export interface CoaMethodItems {
   batch_no: string
-  method: string
+  /** 定位时给的检验方法；没给（列出该批次全部项目）为 null */
+  method: string | null
   /** 结果会写进哪些登记记录；这个批次的模板里没有挂该检验方法的项目时为空。
    *  产品 / 模板被删后登记还在：此时为 null */
   reports: { id: string; product: CoaProduct | null; standard: CoaStandard | null }[]
@@ -484,13 +487,14 @@ export interface CoaMethodValueInput {
 
 export interface CoaMethodValuesInput {
   batch_no: string
-  method: string
+  /** 不给 = 写进该批次所有含这些项目的记录 */
+  method?: string | null
   values: CoaMethodValueInput[]
 }
 
 export interface CoaMethodValuesResult {
   batch_no: string
-  method: string
+  method: string | null
   /** 写进的登记记录数与格数 */
   reports: number
   cells: number

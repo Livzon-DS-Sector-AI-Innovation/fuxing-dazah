@@ -410,14 +410,16 @@ async def search_reports(
 
 @router.get(
     "/coa/reports/method-items",
-    summary="按批号 + 检验方法定位要填的项目（该批次所有登记记录里挂这个方法的格）",
+    summary="按批号定位要填的项目（该批次所有登记记录里的格；给了检验方法就只认挂这个方法的）",
 )
 async def method_items(
     user: User = Depends(coa_read),
     db: AsyncSession = Depends(get_db),
     q: str = Query(..., min_length=1, max_length=64, description="批号"),
-    method: str = Query(
-        ..., min_length=1, max_length=32, description="检验方法 SOP 号，如 5246 或 SOP.03.5246"
+    method: str | None = Query(
+        default=None,
+        max_length=32,
+        description="检验方法 SOP 号，如 5246 或 SOP.03.5246；不传=该批次的全部项目",
     ),
 ) -> Any:
     return success_response(data=await service.method_items(db, q, method))
@@ -425,7 +427,7 @@ async def method_items(
 
 @router.post(
     "/coa/reports/method-values",
-    summary="按批号 + 检验方法提交一批结果，写进该批次所有含这些项目的登记记录",
+    summary="提交一批结果，写进该批次所有含这些项目的登记记录（给了检验方法就只认挂这个方法的）",
 )
 async def submit_method_values(
     payload: CoaMethodValuesIn,

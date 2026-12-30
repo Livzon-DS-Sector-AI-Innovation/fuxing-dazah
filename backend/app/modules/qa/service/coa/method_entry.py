@@ -8,6 +8,8 @@
   记录按各自的标准判结论。
 - 跨模板同 code 的项目合并成一行（与矩阵并列同一约定），一行只填一次。
 - 只写已经登记的记录：批号还没登记就不收（顺序是接单登记在前）。
+- 检验方法可不给（移动端一次列出整批）：给了只认挂这个方法的格，不给就是全部项目的格；
+  行里带出各模板挂的检验方法编号，前端按它分组。
 """
 
 from __future__ import annotations
@@ -55,9 +57,9 @@ class _Located:
 
 
 async def _locate(
-    db: AsyncSession, batch_no: str, method: str, *, for_update: bool = False
+    db: AsyncSession, batch_no: str, method: str | None, *, for_update: bool = False
 ) -> _Located:
-    """该批次的登记记录里，项目挂着这个检验方法的格。批号没有记录 → 404。"""
+    """该批次的登记记录里，项目挂着这个检验方法的格；method 为空就是全部项目的格。批号没有记录 → 404。"""
     reports = await repo.list_reports_by_batch(db, batch_no, for_update=for_update)
     if not reports:
         raise AppException(status_code=404, message="该批号还没有登记记录")
@@ -66,8 +68,8 @@ async def _locate(
         raise AppException(
             status_code=422, message="这个批号登记在多个产品下，请先核对登记记录"
         )
-    method_no = _method_no(method)
-    if method_no is None:
+    method_no = _method_no(method) if method else None
+    if method and method_no is None:
         raise AppException(
             status_code=422, message="检验方法编号里没有数字，请填写如 5246 或 SOP.03.5246"
         )
@@ -80,7 +82,7 @@ async def _locate(
     }
     for item in await repo.list_items_of_standards(db, list(report_of_standard)):
         item_ids[item.standard_id].add(item.id)
-        if not any(
+        if method_no is not None and not any(
             _method_no(code) == method_no for code in item.method_codes or []
         ):
             continue
@@ -96,9 +98,14 @@ async def _locate(
                 "spec_min": item.spec_min,
                 "spec_max": item.spec_max,
                 "current": None,
+                # 这一行的项目在各模板里挂的检验方法（并集）：不给方法时前端按它分组
+                "method_codes": [],
             }
             rows.append(row_of_code[item.code])
         row = row_of_code[item.code]
+        for code in item.method_codes or []:
+            if code not in row["method_codes"]:
+                row["method_codes"].append(code)
         if item.spec_text and item.spec_text not in row["spec_texts"]:
             row["spec_texts"].append(item.spec_text)
         mins = [v for v in (row["spec_min"], item.spec_min) if v is not None]
@@ -133,9 +140,11 @@ async def _locate(
     )
 
 
-async def method_items(db: AsyncSession, batch_no: str, method: str) -> dict[str, Any]:
-    """批号 + 检验方法 → 要填的项目（跨模板合并）与结果会写进哪些记录。读取不写库。"""
-    batch_no, method = clean_text(batch_no), clean_text(method)
+async def method_items(
+    db: AsyncSession, batch_no: str, method: str | None
+) -> dict[str, Any]:
+    """批号（+ 可选的检验方法）→ 要填的项目（跨模板合并）与结果会写进哪些记录。读取不写库。"""
+    batch_no, method = clean_text(batch_no), clean_text(method) if method else None
     located = await _locate(db, batch_no, method)
     standards = {
         row.id: row
@@ -181,7 +190,7 @@ async def submit_method_values(
     载荷里有定位不到的项目就整单拒收——一个格都不写。每条记录只改命中的格，
     没碰的已有值原样带回（update 的 values 是全量替换语义）。
     """
-    batch_no, method = clean_text(payload.batch_no), clean_text(payload.method)
+    batch_no, method = clean_text(payload.batch_no), clean_text(payload.method) if payload.method else None
     located = await _locate(db, batch_no, method, for_update=True)
     rows = {row["code"]: row for row in located.rows}
     incoming: dict[str, CoaMethodValueIn] = {}
@@ -189,7 +198,11 @@ async def submit_method_values(
         if value.code not in rows:
             raise AppException(
                 status_code=422,
-                message=f"项目 {value.code} 不在检验方法 {method} 的项目里，请刷新后重填",
+                message=(
+                    f"项目 {value.code} 不在检验方法 {method} 的项目里，请刷新后重填"
+                    if method
+                    else f"项目 {value.code} 不在这个批次的登记里，请刷新后重填"
+                ),
             )
         if value.code in incoming:
             raise AppException(status_code=422, message="结果里项目重复")

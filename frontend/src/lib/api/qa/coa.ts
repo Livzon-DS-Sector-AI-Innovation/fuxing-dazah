@@ -14,6 +14,7 @@ import type {
   CoaRenderRecord,
   CoaReport,
   CoaReportImportPreview,
+  CoaReportInput,
   CoaReportLog,
   CoaScanVerifyResult,
   CoaReportSearchResult,
@@ -143,21 +144,26 @@ export async function searchCoaReports(
   return apiGet<CoaReportSearchResult>(`${COA_BASE}/reports/search${qs({ q: keyword, limit })}`)
 }
 
-/** 按批号 + 检验方法定位要填的项目（跨模板合并）与结果会写进哪些登记记录。 */
+/** 按批号定位要填的项目（跨模板合并）与结果会写进哪些登记记录；给了检验方法就只认挂它的。 */
 export async function fetchCoaMethodItems(
   batchNo: string,
-  method: string
+  method?: string
 ): Promise<CoaMethodItems> {
   return apiGet<CoaMethodItems>(
     `${COA_BASE}/reports/method-items${qs({ q: batchNo, method })}`
   )
 }
 
-/** 检验员提交一批结果：写进该批次所有含这些项目的登记记录。 */
+/** 检验员提交一批结果：写进该批次所有含这些项目的登记记录（给了检验方法就只认挂它的）。 */
 export async function submitCoaMethodValues(
   input: CoaMethodValuesInput
 ): Promise<CoaMethodValuesResult> {
   return apiPost<CoaMethodValuesResult>(`${COA_BASE}/reports/method-values`, input)
+}
+
+/** 手工登记一份 COA。移动端直连后端（网关不放行 Server Action）；桌面端仍走 actions/qa。 */
+export async function createCoaReport(input: CoaReportInput): Promise<CoaReport> {
+  return apiPost<CoaReport>(`${COA_BASE}/reports`, input)
 }
 
 /** docx → 客户标准草稿预览（不落库）。客户端直传 FormData（Server Action 有 1MB 限制）。 */
