@@ -2,7 +2,7 @@ import datetime
 import json
 from uuid import UUID
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class TokenResponse(BaseModel):
@@ -112,6 +112,34 @@ class PersonnelListResponse(BaseModel):
     total: int
     offset: int
     limit: int
+
+
+# ── 移动端网关冒烟测试 ─────────────────────────────────────────────
+
+
+class StaffOption(BaseModel):
+    """员工下拉选项：只放下拉要用的字段，不带手机号、邮箱"""
+    employee_no: str | None = None
+    name: str
+    department: str | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class SmokeTestRequest(BaseModel):
+    employee_no: str
+    note: str = Field(min_length=1, max_length=200)
+
+
+class SmokeTestActor(BaseModel):
+    name: str
+    employee_no: str | None = None
+
+
+class SmokeTestResponse(BaseModel):
+    received: SmokeTestRequest
+    user: SmokeTestActor
+    server_time: str
 
 
 # ── Impersonation ─────────────────────────────────────────────────────

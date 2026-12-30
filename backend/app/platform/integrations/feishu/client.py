@@ -24,12 +24,12 @@ class FeishuClient:
             .build()
         )
 
-    def build_authorize_url(self, state: str) -> str:
+    def build_authorize_url(self, state: str, redirect_uri: str | None = None) -> str:
         host = "https://open.feishu.cn"
         return (
             f"{host}/open-apis/authen/v1/authorize"
             f"?app_id={self._settings.FEISHU_APP_ID}"
-            f"&redirect_uri={self._settings.FEISHU_REDIRECT_URI}"
+            f"&redirect_uri={redirect_uri or self._settings.FEISHU_REDIRECT_URI}"
             f"&state={state}"
         )
 

@@ -18,3 +18,5 @@ docs
 .scratch/
 # DSH 本地 profile 插件/bundle 源码（本机开发工具，勿入库）
 .dsh/
+# 移动端网关是独立仓库（推集团发布平台），不随 dazah 入库
+mobile-gateway/

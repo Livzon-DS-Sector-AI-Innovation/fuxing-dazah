@@ -28,8 +28,15 @@ ENV SHARP_DIST_BASE_URL=https://npmmirror.com/mirrors/sharp
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile
 
-# API 地址（构建时 bake 进 JS + rewrite 代理），默认值可通过 docker compose build --build-arg 覆盖
-ARG NEXT_PUBLIC_API_BASE_URL=http://192.168.133.3:8000
+# 子路径部署时的应用前缀（如集团发布平台的 /apps/<slug>）：next.config 的 basePath 和
+# 手写根路径的补前缀（src/lib/base-path.ts）都读它。内网构建留空
+ARG NEXT_PUBLIC_BASE_PATH=""
+ENV NEXT_PUBLIC_BASE_PATH=${NEXT_PUBLIC_BASE_PATH}
+
+# 浏览器端 API 地址（构建时 bake 进 JS），默认值可通过 docker build --build-arg 覆盖。
+# 带前缀部署时默认取前缀本身：相对路径，浏览器按当前站点解析，镜像不绑定入口的主机和端口，
+# NodePort 和正式域名用同一份。前端对它只有字符串拼接、没有 new URL()，服务端代码也不读它，所以相对路径可用
+ARG NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_BASE_PATH:-http://192.168.133.3:8000}
 ENV NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
 ARG API_BASE_URL=http://192.168.133.3:8000
 ENV API_BASE_URL=${API_BASE_URL}
@@ -72,6 +79,10 @@ COPY --from=builder /app/public ./public
 USER nextjs
 
 EXPOSE 3000
+
+# 子路径部署时的应用前缀，要与构建阶段传入的一致（Server Action 里删 cookie 时按它拼 path）
+ARG NEXT_PUBLIC_BASE_PATH=""
+ENV NEXT_PUBLIC_BASE_PATH=${NEXT_PUBLIC_BASE_PATH}
 
 # API_BASE_URL 是服务端变量，运行时通过 docker run -e 或 docker-compose environment 覆盖
 ENV API_BASE_URL=http://192.168.133.3:8000

@@ -1,8 +1,19 @@
+# app / init 共用的构建配置。BUILD_NETWORK / BUILD_PROXY / BUILD_NO_PROXY 仅在需要走代理
+# 构建时设置（例：服务器上经 ssh -R 转发本机代理 → BUILD_NETWORK=host、
+# BUILD_PROXY=http://127.0.0.1:10808），不设置时不注入任何代理。
+x-build: &backend-build
+  context: .
+  network: ${BUILD_NETWORK:-default}
+  args:
+    HTTP_PROXY: ${BUILD_PROXY:-}
+    HTTPS_PROXY: ${BUILD_PROXY:-}
+    NO_PROXY: ${BUILD_NO_PROXY:-}
+
 services:
   app:
     profiles:
       - app
-    build: .
+    build: *backend-build
     ports:
       - "8000:8000"
     env_file: .env.production
@@ -25,7 +36,7 @@ services:
   init:
     profiles:
       - init
-    build: .
+    build: *backend-build
     env_file: .env.production
     depends_on:
       db:

@@ -26,3 +26,23 @@ export interface ImpersonationStatus {
   target_user: ImpersonateUserInfo | null
   expires_at: string | null
 }
+
+/** 员工下拉选项：只有下拉要用的字段，不带联系方式 */
+export interface StaffOption {
+  employee_no: string | null
+  name: string
+  department: string | null
+}
+
+/** 移动端访问测试页提交的表单 */
+export interface SmokeTestPayload {
+  employee_no: string
+  note: string
+}
+
+/** 后端对冒烟测试表单的回显 */
+export interface SmokeTestResult {
+  received: SmokeTestPayload
+  user: { name: string; employee_no: string | null }
+  server_time: string
+}

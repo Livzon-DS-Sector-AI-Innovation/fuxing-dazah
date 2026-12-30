@@ -25,8 +25,8 @@ class IdentityService:
         self._feishu = feishu_client
         self._user_repo = user_repo
 
-    def build_login_url(self, state: str) -> str:
-        return self._feishu.build_authorize_url(state)
+    def build_login_url(self, state: str, redirect_uri: str | None = None) -> str:
+        return self._feishu.build_authorize_url(state, redirect_uri)
 
     async def handle_callback(
         self, session: AsyncSession, code: str,

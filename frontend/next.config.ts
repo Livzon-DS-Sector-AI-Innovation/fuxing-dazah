@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  // 子路径部署（集团发布平台的 /apps/<slug>）时由构建参数注入；内网构建留空，行为不变。
+  // 手写根路径的补前缀见 src/lib/base-path.ts，与这里取同一个构建参数
+  basePath: process.env.NEXT_PUBLIC_BASE_PATH || '',
   turbopack: {
     root: __dirname,
   },

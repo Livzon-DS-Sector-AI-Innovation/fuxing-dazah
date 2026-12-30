@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     FEISHU_APP_SECRET: str = ""
     FEISHU_REDIRECT_URI: str = ""
     FRONTEND_URL: str = ""
+    # 移动端网关的公网入口地址（如 https://apps.xxx.cn/apps/<slug>）。经网关进来的飞书登录
+    # 用它拼回调地址和回跳地址；留空时这些请求仍用上面两个内网地址
+    PUBLIC_BASE_URL: str = ""
 
     # Feishu 设备部
     FEISHU_EQUIPMENT_DEPT_ID: str = ""

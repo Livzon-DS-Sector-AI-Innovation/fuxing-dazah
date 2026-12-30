@@ -3,6 +3,7 @@ import datetime
 import logging
 import secrets
 from typing import Any
+from urllib.parse import urlparse
 
 import jwt
 from fastapi import APIRouter, Depends, Query, Request
@@ -24,6 +25,10 @@ from app.platform.identity.schemas import (
     ImpersonateUserInfo,
     PersonnelItem,
     PersonnelListResponse,
+    SmokeTestActor,
+    SmokeTestRequest,
+    SmokeTestResponse,
+    StaffOption,
     UserResponse,
 )
 from app.platform.identity.service import IdentityService
@@ -59,8 +64,24 @@ def get_identity_service(
 # ── SSO ─────────────────────────────────────────────────────────────
 
 
+# 移动端网关（mobile-gateway）转发每个请求时都带这个头
+_MOBILE_GATEWAY_HEADER = "x-mobile-gateway"
+
+
+def _public_base_url(request: Request, settings: Settings) -> str:
+    """经移动端网关进来、且配了公网入口时，返回去掉尾部斜杠的公网入口地址，否则返回空串。
+
+    地址只取自服务端配置，请求头只当开关：头可以伪造，按请求头去拼回调地址，
+    等于让飞书把授权码送到别人指定的域名。
+    """
+    if not settings.PUBLIC_BASE_URL or not request.headers.get(_MOBILE_GATEWAY_HEADER):
+        return ""
+    return settings.PUBLIC_BASE_URL.rstrip("/")
+
+
 @router.get("/login", summary="飞书 SSO 登录")
 async def sso_login(
+    request: Request,
     service: IdentityService = Depends(get_identity_service),
     settings: Settings = Depends(get_settings),
 ) -> RedirectResponse:
@@ -72,12 +93,20 @@ async def sso_login(
         + datetime.timedelta(minutes=5),
     }
     state = jwt.encode(state_payload, settings.SECRET_KEY, algorithm="HS256")
-    url = service.build_login_url(state)
+    # 经移动端网关进来的，回调地址换成「公网入口 + 原回调的路径」
+    public_base = _public_base_url(request, settings)
+    redirect_uri = (
+        f"{public_base}{urlparse(settings.FEISHU_REDIRECT_URI).path}"
+        if public_base
+        else None
+    )
+    url = service.build_login_url(state, redirect_uri)
     return RedirectResponse(url, status_code=302)
 
 
 @router.get("/callback", summary="飞书 SSO 回调")
 async def sso_callback(
+    request: Request,
     code: str = Query(...),
     state: str = Query(...),
     db: AsyncSession = Depends(get_db),
@@ -85,11 +114,14 @@ async def sso_callback(
     settings: Settings = Depends(get_settings),
 ) -> RedirectResponse:
     """Handle Feishu OAuth callback: exchange code, upsert user, issue JWT."""
+    # 回跳到前端：经移动端网关进来的落到公网入口，否则落到内网前端
+    frontend_base = _public_base_url(request, settings) or settings.FRONTEND_URL
+
     try:
         jwt.decode(state, settings.SECRET_KEY, algorithms=["HS256"])
     except jwt.InvalidTokenError:
         return RedirectResponse(
-            f"{settings.FRONTEND_URL}/login?error=invalid_state",
+            f"{frontend_base}/login?error=invalid_state",
             status_code=302,
         )
 
@@ -101,12 +133,12 @@ async def sso_callback(
         logger = logging.getLogger(__name__)
         logger.exception("Feishu callback failed")
         return RedirectResponse(
-            f"{settings.FRONTEND_URL}/login?error=auth_failed&detail={exc}",
+            f"{frontend_base}/login?error=auth_failed&detail={exc}",
             status_code=302,
         )
 
     return RedirectResponse(
-        f"{settings.FRONTEND_URL}/auth/callback?token={token}",
+        f"{frontend_base}/auth/callback?token={token}",
         status_code=302,
     )
 
@@ -145,6 +177,39 @@ async def get_current_user_info(
         "roles": role_codes,
         "data_scopes": data_scopes,
     }
+
+
+# ── 移动端网关冒烟测试 ─────────────────────────────────────────────
+# 下面两个端点经 mobile-gateway 暴露到公网，所以都要求登录。/personnel 不要求登录，不能放行。
+
+
+@user_router.get("/staff-options", summary="员工下拉选项（需登录）")
+async def list_staff_options(
+    user: RequireUser,
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    """返回全体在职员工的工号、姓名、部门，供移动端页面的员工下拉使用。"""
+    repo = UserRepository()
+    users, _total = await repo.list_all(db, offset=0, limit=10_000)
+    items = [StaffOption.model_validate(u).model_dump() for u in users]
+    return success_response(data=items)
+
+
+@user_router.post("/smoke-test", summary="移动端表单冒烟测试（需登录）")
+async def smoke_test(
+    payload: SmokeTestRequest,
+    user: RequireUser,
+) -> JSONResponse:
+    """把收到的表单原样回显，带上当前登录用户和服务器时间；不落库。
+
+    只用来验证移动端经网关到后端的写请求走得通。
+    """
+    result = SmokeTestResponse(
+        received=payload,
+        user=SmokeTestActor(name=user.name, employee_no=user.employee_no),
+        server_time=datetime.datetime.now(tz=datetime.UTC).isoformat(timespec="seconds"),
+    )
+    return success_response(data=result.model_dump(mode="json"))
 
 
 # ── Departments ─────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { withBasePath } from '@/lib/base-path'
 
 const PUBLIC_PATHS = ['/login', '/auth/callback', '/api']
 
@@ -24,7 +25,7 @@ export function proxy(request: NextRequest) {
 
   if (!token?.value) {
     const origin = getOrigin(request)
-    const loginUrl = new URL('/login', origin)
+    const loginUrl = new URL(withBasePath('/login'), origin)
     return NextResponse.redirect(loginUrl)
   }
 

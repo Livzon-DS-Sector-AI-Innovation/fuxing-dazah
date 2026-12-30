@@ -4,6 +4,7 @@ import { cookies, headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import type { User, ImpersonationStatus } from '@/types/user'
+import { withBasePath } from '@/lib/base-path'
 
 const API_BASE = process.env.API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000'
 
@@ -33,7 +34,8 @@ export async function getCurrentUser(): Promise<User | null> {
 
 export async function logout() {
   const cookieStore = await cookies()
-  cookieStore.delete('auth_token')
+  // path 要和写入时完全一致才删得掉（写入见 app/auth/callback/route.ts）
+  cookieStore.delete({ name: 'auth_token', path: withBasePath('/') })
   revalidatePath('/')
   redirect('/login')
 }
@@ -72,14 +74,14 @@ export async function startImpersonate(targetUserId: string): Promise<void> {
     httpOnly: true,
     secure: isHttps,
     sameSite: 'lax',
-    path: '/',
+    path: withBasePath('/'),
     maxAge: 60 * 60 * 2, // 2 hours
   })
 }
 
 export async function stopImpersonate(): Promise<void> {
   const cookieStore = await cookies()
-  cookieStore.delete('impersonate_token')
+  cookieStore.delete({ name: 'impersonate_token', path: withBasePath('/') })
 }
 
 const NO_IMPERSONATION: ImpersonationStatus = { is_impersonating: false, real_user: null, target_user: null, expires_at: null }

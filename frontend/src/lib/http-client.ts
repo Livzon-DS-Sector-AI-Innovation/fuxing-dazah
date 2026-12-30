@@ -3,6 +3,7 @@
 //  惰性 token 注入，兼容 Server Component 和 Client Component
 // ═══════════════════════════════════════════════════════════════
 import { cache } from 'react'
+import { withBasePath } from '@/lib/base-path'
 
 // ── 惰性 token 管理 ──
 let _tokenGetter: (() => Promise<{ token?: string; cookieHeader?: string }>) | undefined
@@ -76,7 +77,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     // ponytail: client-side 401 → redirect login, re-auth clears expired cookie
     if (typeof window !== 'undefined' && res.status === 401) {
-      window.location.href = '/login'
+      window.location.href = withBasePath('/login')
       throw new Error('登录已过期，正在跳转...')
     }
     const body = await res.text().catch(() => '')
