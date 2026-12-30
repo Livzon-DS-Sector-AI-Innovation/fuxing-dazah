@@ -45,6 +45,8 @@ _ALL_HR_PERMS: set[str] = {
     "hr:training:exam", "hr:training:document", "hr:training:manage",
     "hr:training:factory",
     "hr:training:export", "hr:profile:export", "hr:profile:transfer",
+    # 2026-12-29 起 SOP 目录文件侧写操作只认 SOP 文件管理员权限（培训管理已收回）
+    "hr:training:sop_catalog:manage",
     "hr:recruitment:manage",
     "hr:performance:read", "hr:performance:manage",
     "hr:title:read", "hr:title:manage", "hr:title:scores:read", "hr:title:judge",

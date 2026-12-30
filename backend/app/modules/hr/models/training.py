@@ -737,10 +737,19 @@ class SopTrainingRecord(BaseModel):
     )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="R：培训完成时间；T：培训课时（日期+时段）")
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（集中培训时填写）")
+    assessor: Mapped[str | None] = mapped_column(
+        String(64), nullable=True,
+        comment="考核人（考核方式=问答时可设置）：默认发起部门一级培训师、登记人可改；"
+                "问答考核材料：签到表上以普通签到行出现（无「考核人」标注）、"
+                "不出现在问答实操记录表（2026-12-29）",
+    )
     trainees: Mapped[str | None] = mapped_column(String(256), nullable=True, comment="培训对象，默认「X部门全体员工及参训部门培训师」")
     involved_departments: Mapped[str | None] = mapped_column(Text, nullable=True, comment="培训涉及部门，JSON 数组")
     change_note: Mapped[str | None] = mapped_column(Text, nullable=True, comment="变更内容（新制订/修改原因）")
-    color: Mapped[str] = mapped_column(String(8), nullable=False, default="新增", server_default="新增", comment="新增/撤销/修改")
+    color: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="新增", server_default="新增",
+        comment="变更类型：新增/撤销/修改，多选按「；」连接（2026-12-29）",
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="草稿", server_default="草稿", comment="草稿/已提交")
     initiator_department: Mapped[str | None] = mapped_column(String(128), nullable=True, comment="发起部门（主办部门）")
     # 有意覆盖基类的 created_by（UUID 外键列）：本表存登记人姓名字符串，列定义不变
@@ -792,6 +801,11 @@ class SopTrainingEntry(BaseModel):
     trainer: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="培训师（生成材料时自动带出当前培训师）")
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="待生成", server_default="待生成", comment="待生成/已生成"
+    )
+    method: Mapped[str | None] = mapped_column(
+        String(4), nullable=True,
+        comment="培训方式：R（按完成时间）/ T（按课时）；空=跟随登记记录（一级）"
+                "（2026-12-29 二级培训管理员可按场次自选）",
     )
     complete_time: Mapped[str | None] = mapped_column(String(64), nullable=True, comment="该部门培训完成时间/课时")
     training_date: Mapped[date | None] = mapped_column(

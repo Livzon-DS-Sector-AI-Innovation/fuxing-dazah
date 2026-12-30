@@ -1,7 +1,8 @@
 'use client'
 
 // SOP 目录（重制）：页签外壳 + 上传导入。四个页签各管各的数据，切走的页签保持挂载。
-// - 文件板块：QA 文件目录的收纳单位（管理制度、物料检验…），上传目录文件自动建；
+// - 文件板块：QA 文件目录的收纳单位（管理制度、物料检验…），上传目录文件自动建，
+//   写操作归 SOP 文件管理员（2026-12-29 起培训管理员只读）；
 // - 岗位目录：检验员这类真岗位，勾选文件板块得到培训文件清单（培训管理员可增删岗位）；
 // - SOP 目录：全公司的文件清单，只由上传目录文件写入；
 // - 过时文件库：已作废的编号，上传时自动剔除。
@@ -28,16 +29,15 @@ import { useSopDirectoryCounts } from './useSopDirectoryCounts'
 type TabKey = 'sections' | 'positions' | 'documents' | 'obsolete'
 
 export default function SopDirectoryClient() {
-  // 水合安全的权限判断：写操作按钮按它出现。
-  // 文件板块的写操作 = 培训管理（2026-12-22 用户口径：岗位目录权限只管岗位的新建/删除/挂载板块，
-  // 不能编辑板块——板块内容对全部培训管理员可见、可挂载）；
-  // 岗位目录的写操作 = 培训管理 或 独立的岗位目录权限（培训管理员只管自己部门）；
-  // 上传导入/过时文件库仍只认培训管理
-  const canManage = useHasPermission('hr:training:manage')
+  // 水合安全的权限判断：写操作按钮按它出现（2026-12-29 口径）。
+  // 文件侧三块（文件板块增删改名/板块文件增删、上传导入、过时文件库）只归 SOP 文件管理员
+  // （hr:training:sop_catalog:manage）——培训管理员整体收回，只有查看；
+  // 岗位目录的写操作仍 = 培训管理 或 独立的岗位目录权限（培训管理员只管自己部门）
+  const canManage = useHasPermission('hr:training:sop_catalog:manage')
   const canManagePositions = useHasPermission('hr:training:manage', 'hr:training:position:manage')
 
   const [activeTab, setActiveTab] = useState<TabKey>('sections')
-  // 可见部门（筛选下拉）：2026-12-23 起培训管理员看得到全部部门的板块 / 文件，给全部
+  // 可见部门（筛选下拉）：2026-12-23 起管理员看得到全部部门的板块 / 文件，给全部
   const [departments, setDepartments] = useState<string[]>([])
   // 可管部门（新建板块 / 岗位、上传目录文件的下拉）：恒为授权部门，写操作按它收口
   const [managedDepartments, setManagedDepartments] = useState<string[]>([])

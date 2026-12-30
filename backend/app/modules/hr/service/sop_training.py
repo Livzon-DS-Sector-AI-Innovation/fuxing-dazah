@@ -193,6 +193,25 @@ async def _lookup_level1_trainer(session: AsyncSession, department: str) -> str 
     return trainer.name if trainer else None
 
 
+async def _lookup_person_department(session: AsyncSession, name: str, fallback: str) -> str:
+    """按姓名查培训人员名单的体现部门（同名取发起部门优先），查不到回落 fallback。
+
+    考核人签到行的部门列用（2026-12-29）：默认考核人就是发起部门一级培训师，
+    回落口径与默认带出一致；名单外手输的考核人查不到时也写发起部门。
+    """
+    from app.modules.hr.models import TrainingRosterProfile
+    rows = (await session.execute(
+        select(TrainingRosterProfile).where(
+            TrainingRosterProfile.is_deleted == False,  # noqa: E712
+            TrainingRosterProfile.name == name,
+        )
+    )).scalars().all()
+    for p in rows:
+        if p.department == fallback:
+            return fallback
+    return rows[0].department if rows else fallback
+
+
 async def _resolve_training_admins(
     session: AsyncSession, record: SopTrainingRecord, departments: list[str]
 ) -> list[str]:
@@ -299,6 +318,8 @@ def _record_dict(r: SopTrainingRecord, hr_scope: HrAccessContext | None = None) 
         "method": r.method,
         "complete_time": r.complete_time,
         "trainer": r.trainer,
+        # 考核人（2026-12-29）：问答考核时印在签到表上；编辑弹窗回显 + 默认带出用
+        "assessor": r.assessor,
         "trainees": r.trainees,
         "involved_departments": _json_loads(r.involved_departments),
         "change_note": r.change_note,
@@ -321,12 +342,41 @@ def _record_dict(r: SopTrainingRecord, hr_scope: HrAccessContext | None = None) 
     }
 
 
+# ─── 变更类型（登记表颜色标注） ───
+
+# 变更类型可多选（2026-12-29）：库里以「；」连接存储，按固定顺序归一化——
+# 列表筛选按包含匹配、导出填充色取第一个，顺序稳定两边才不会一版一个样
+CHANGE_TYPE_ORDER = ("新增", "修改", "撤销")
+
+
+def _clean_change_type(raw: Any) -> str | None:
+    """变更类型多选规整：兼容列表与「；」连接串，逐个校验合法值（非法 400），
+    按 新增→修改→撤销 固定顺序去重连接；空 = None。"""
+    if isinstance(raw, (list, tuple)):
+        parts = [str(p or "").strip() for p in raw]
+    else:
+        parts = [p.strip() for p in str(raw or "").split("；")]
+    parts = [p for p in parts if p]
+    for p in parts:
+        if p not in CHANGE_TYPE_ORDER:
+            raise HTTPException(400, "变更类型应为 新增 / 撤销 / 修改")
+    return "；".join(t for t in CHANGE_TYPE_ORDER if t in parts) or None
+
+
 # ─── 考核方式 ───
 # 决定「生成一套材料」打包哪些文件：阅读并理解→通知+签到+评估；
 # 问答→通知+签到+问答实操记录+评估；笔试→通知+签到+试卷（题库有题才含）+评估
 SOP_ASSESSMENT_METHODS = ("阅读并理解", "问答", "笔试")
 # 考核方式未填时按培训方式取默认（R=自学 / T=面授）
 ASSESSMENT_DEFAULT_BY_METHOD = {"R": "阅读并理解", "T": "问答"}
+
+
+def _clean_assessor(raw: Any) -> str | None:
+    """考核人规整（2026-12-29）：strip、空转 None；超列宽 64 直接 400，不落库报 DataError。"""
+    val = str(raw or "").strip() or None
+    if val and len(val) > 64:
+        raise HTTPException(400, "考核人姓名过长（最多 64 字）")
+    return val
 
 
 def _effective_assessment(stored: str | None, method: str | None) -> str:
@@ -343,19 +393,40 @@ def _method_label(method: str | None) -> str:
     return {"R": "自学", "T": "面授"}.get(m, m)
 
 
+def _entry_effective_method(e: SopTrainingEntry, rec: SopTrainingRecord | None) -> str:
+    """条目的生效培训方式（2026-12-29 场次可自选）：条目自己选的（own_method）优先，
+    空跟随登记记录（一级）。列表展示、生成材料、写台账、导出统一取这个生效值。"""
+    own = (e.method or "").strip()
+    if own:
+        return own
+    return (rec.method or "").strip() if rec else ""
+
+
+def _clean_entry_method(raw: Any) -> str | None:
+    """场次培训方式入参规整：R / T；空 = 跟随登记记录（一级）。非法值 400。"""
+    val = str(raw or "").strip().upper()
+    if not val:
+        return None
+    if val not in ("R", "T"):
+        raise HTTPException(400, "培训方式应为 R（自学）/ T（面授），留空跟随一级")
+    return val
+
+
 def _entries_assessment(
     rows: Sequence[SopTrainingEntry], record_map: dict[str, SopTrainingRecord],
 ) -> tuple[str, str]:
-    """多条二级表条目合并出一套材料时的 (考核方式, 培训方式原始值)。
+    """多条二级表条目合并出一套材料时的 (考核方式, 培训方式生效值)。
 
-    培训方式/考核方式都在登记记录上（二级表无该列）：各取第一条有值的记录，
-    考核方式没填按培训方式取默认。生成材料与弹窗预览共用，两边看到的考核方式才一致。
+    培训方式按场次可自选（2026-12-29）：逐条取生效值（条目自己的优先、空跟随登记记录），
+    取第一条有值的；考核方式仍在登记记录上，各取第一条有值的记录，没填按培训方式取默认。
+    生成材料与弹窗预览共用，两边看到的考核方式才一致。R/T 混勾的拦截在
+    batch_generate_materials（一套材料只能有一种培训方式的排版）。
     """
     method_val = ""
     for e in rows:
-        rec = record_map.get(e.record_id or "")
-        if rec and rec.method:
-            method_val = rec.method
+        val = _entry_effective_method(e, record_map.get(e.record_id or ""))
+        if val:
+            method_val = val
             break
     assessment_val = ""
     for e in rows:
@@ -511,7 +582,8 @@ async def list_sop_records(
     if year:
         stmt = stmt.where(SopTrainingRecord.year == year)
     if color:
-        stmt = stmt.where(SopTrainingRecord.color == color)
+        # 变更类型多选「；」连接存储：按单值包含匹配——勾「新增」也能看到「新增；修改」的行
+        stmt = stmt.where(SopTrainingRecord.color.ilike(f"%{color}%"))
     if keyword:
         stmt = stmt.where(
             SopTrainingRecord.file_name.ilike(f"%{keyword}%")
@@ -543,8 +615,10 @@ async def create_sop_record(
     assessment = str(payload.get("assessment_method") or "").strip() or None
     if assessment and assessment not in SOP_ASSESSMENT_METHODS:
         raise HTTPException(400, "考核方式应为 阅读并理解 / 问答 / 笔试")
-    if payload.get("color") and len(str(payload["color"]).strip()) > 8:
-        raise HTTPException(400, "标记颜色值过长")
+    # 考核人（2026-12-29）：问答考核的考核人，默认发起部门一级培训师（前端带出），登记人可改
+    assessor = _clean_assessor(payload.get("assessor"))
+    # 变更类型可多选（2026-12-29）：兼容多选数组与「；」连接串，按固定顺序归一化存储
+    color_val = _clean_change_type(payload.get("color"))
     if not files:
         files = [{"file_name": str(payload["file_name"]).strip(), "file_no": payload.get("file_no")}]
     file_name, file_no = _joined_file_fields(files)
@@ -565,12 +639,13 @@ async def create_sop_record(
         assessment_method=assessment,
         complete_time=payload.get("complete_time"),
         trainer=payload.get("trainer"),
+        assessor=assessor,
         trainees=payload.get("trainees") or (
             _sop_trainee_target(initiator, involved) if initiator else None
         ),
         involved_departments=json.dumps(involved, ensure_ascii=False),
         change_note=payload.get("change_note"),
-        color=payload.get("color") or "新增",
+        color=color_val or "新增",
         # 状态由提交流程控制：创建一律草稿，不允许客户端直接指定状态绕过状态机
         status="草稿",
         initiator_department=initiator or None,
@@ -638,8 +713,14 @@ async def update_sop_record(
             payload["file_no"] = joined_no
         else:
             payload.pop("files")  # 空 files 不清历史数据
-    if "color" in payload and not payload.get("color"):
-        payload.pop("color")
+    # 变更类型可多选（2026-12-29）：兼容多选数组与「；」连接串，按固定顺序归一化；
+    # 空/清空不改历史数据（color 非空列，与旧行为一致）
+    if "color" in payload:
+        cleaned_color = _clean_change_type(payload.get("color"))
+        if cleaned_color is None:
+            payload.pop("color")
+        else:
+            payload["color"] = cleaned_color
     # 列宽校验：非法值直接 400，而不是落库时 PG DataError 500
     if "year" in payload:
         year_val = str(payload["year"]).strip()
@@ -653,16 +734,17 @@ async def update_sop_record(
         if assessment and assessment not in SOP_ASSESSMENT_METHODS:
             raise HTTPException(400, "考核方式应为 阅读并理解 / 问答 / 笔试")
         payload["assessment_method"] = assessment
-    if payload.get("color") and len(str(payload["color"]).strip()) > 8:
-        raise HTTPException(400, "标记颜色值过长")
+    # 考核人（2026-12-29）：前端整表回传，空 = 清空该登记的考核人
+    if "assessor" in payload:
+        payload["assessor"] = _clean_assessor(payload.get("assessor"))
     if "training_purpose" in payload:
         purpose = str(payload.get("training_purpose") or "").strip() or None
         if purpose and len(purpose) > 2000:
             raise HTTPException(400, "培训目的过长（最多 2000 字）")
         payload["training_purpose"] = purpose
     for key in ("year", "training_date", "file_name", "file_no", "files", "effective_date",
-                "method", "assessment_method", "complete_time", "trainer", "trainees",
-                "change_note", "color", "initiator_department", "training_purpose"):
+                "method", "assessment_method", "complete_time", "trainer", "assessor",
+                "trainees", "change_note", "color", "initiator_department", "training_purpose"):
         if key in payload:
             setattr(r, key, payload[key])
     # 二级转训日期下限的反向守卫（review 7）：一级培训日期（课时/完成时间优先、回落培训日期）
@@ -730,7 +812,8 @@ async def delete_sop_record(
 async def export_sop_records(
     session: AsyncSession, year: str | None,
 ) -> tuple[BytesIO, str]:
-    """导出对齐 010版 登记表版式的 Excel（含颜色标注：黄=新增/灰=撤销/红=修改）。"""
+    """导出对齐 010版 登记表版式的 Excel（含颜色标注：黄=新增/灰=撤销/红=修改；
+    变更类型多选的行按存储顺序取第一个类型填色）。"""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -774,7 +857,10 @@ async def export_sop_records(
             _fmt_dot(r.effective_date), r.method or "", r.complete_time or "",
             r.trainer or "", r.trainees or "", depts, r.change_note or "",
         ])
-        fill = fills.get(r.color)
+        # 变更类型可多选：导出无文字列、一行只能填一种色，按存储顺序取第一个
+        # （存储已按 新增→修改→撤销 归一化，第一个即最高优先级）
+        color_parts = [p for p in (r.color or "").split("；") if p]
+        fill = fills.get(color_parts[0]) if color_parts else None
         if fill:
             for cell in ws[ws.max_row]:
                 cell.fill = fill
@@ -824,7 +910,13 @@ def _entry_dict(
         "session_name": e.session_name,
         "file_name": rec.file_name if rec else None,
         "file_no": rec.file_no if rec else None,
-        "method": rec.method if rec else None,
+        # 培训方式（2026-12-29 场次可自选）生效值：条目自己选的优先，空跟随登记记录（一级）。
+        # 列表/材料/台账消费的都是这个生效值，展示侧零改动即正确
+        "method": e.method or (rec.method if rec else None),
+        # 条目自选的培训方式（null=跟随一级）：分场次弹窗回显/提交用
+        "own_method": e.method,
+        # 登记记录（一级）的培训方式：「跟随一级」的基准，别拿生效值当基准
+        "record_method": rec.method if rec else None,
         # 登记记录的「课时/完成时间」原串（2026-12-23 培训时间规则）：T 场次选开始时间后
         # 前端按它的时长自动算结束时间；条目自己的 complete_time 是该部门的完成时间/课时，两者不同
         "record_complete_time": rec.complete_time if rec else None,
@@ -1010,6 +1102,9 @@ async def update_sop_entry(
     # 分类可多选，前端以「；」连接存储；单个名称 ≤64 字，合计 ≤256 字
     if "classification" in payload:
         payload["classification"] = _clean_classification(payload.get("classification"))
+    # 培训方式按场次自选（2026-12-29）：R/T 覆盖一级，空=跟随一级；与分场次整批保存同口径
+    if "method" in payload:
+        payload["method"] = _clean_entry_method(payload.get("method"))
     if "training_date" in payload:
         payload["training_date"] = _parse_entry_training_date(payload.get("training_date"))
         # 二级转训日期不能早于一级培训日期（2026-12-25 对齐厂级二级，同分场次安排口径）
@@ -1028,7 +1123,7 @@ async def update_sop_entry(
         payload["session_name"] = await _ensure_entry_session_available(
             session, e.record_id, e.department, payload.get("session_name"), exclude_entry_id=e.id,
         )
-    for key in ("classification", "trainer", "complete_time", "training_date", "session_name"):
+    for key in ("classification", "trainer", "complete_time", "training_date", "session_name", "method"):
         if key in payload:
             setattr(e, key, payload[key])
     if "personnel" in payload:
@@ -1316,6 +1411,8 @@ async def sync_sop_entry_sessions(
     - 两者都有 = 并集去重；两者都空 = 部门全量人员。
     人员都去重后快照写进 personnel（同保存时快照口径，名单后续变化不影响已保存场次）。
     日期存进 training_date，生成材料/写台账默认取它（没填按当天，行为不变）。
+    培训方式按场次自选（2026-12-29）：行带 method=R/T 覆盖一级，空=跟随一级（key 缺省
+    不动现值）；生成材料/导出取「条目值优先，空回落一级」的生效值。
     返回该部门刷新后的条目列表 + trainees_dropped/trainees_missing。
     """
     department = str(payload.get("department") or "").strip()
@@ -1385,6 +1482,9 @@ async def sync_sop_entry_sessions(
                 )
         _clean_classification(row.get("classification"))
         _clean_manual_employee_numbers(row.get("manual_employee_numbers"))
+        # 培训方式按场次自选（2026-12-29）：R/T 或空=跟随一级；key 缺省=不动条目现值（旧客户端兼容）
+        if "method" in row:
+            _clean_entry_method(row.get("method"))
         # 面授钟点（2026-12-23 培训时间规则）：T（面授）场次可选，结束按登记的课时时长自动算；
         # R（自学）不用钟点——传了也照存，材料按培训方式决定用不用
         try:
@@ -1504,6 +1604,11 @@ async def sync_sop_entry_sessions(
         # 面授钟点（2026-12-23）：空串=清除；R（自学）不参与、纯存字段
         entry.time_start = str(row.get("time_start") or "") or None
         entry.time_end = str(row.get("time_end") or "") or None
+        # 培训方式按场次自选（2026-12-29）：R/T 覆盖一级，空=跟随一级（清除自选）；
+        # key 缺省不动现值（旧客户端兼容）。钟点沿用「传了也照存」口径——R 场次的旧钟点
+        # 留着不删，改回 T 时还在
+        if "method" in row:
+            entry.method = _clean_entry_method(row.get("method"))
         tags = [t for t in str(classification or "").split("；") if t]
         stored_tags = [t for t in str(entry.classification or "").split("；") if t]
         current_creator = hr_scope.user.name or hr_scope.user.employee_no or ""
@@ -1723,14 +1828,17 @@ async def _write_entry_ledger_rows(
         },
     )
     subject = (rec.file_name or "")[:256]
+    # 生效培训方式（2026-12-29 场次可自选）：条目自己的优先、空跟随登记记录——
+    # 考核方式没填时的按方式默认跟着生效值走
+    effective_method = _entry_effective_method(e, rec)
     numbers = [str(p.get("employee_number") or "").strip() for p in trainees]
     existing_numbers = await existing_ledger_numbers(session, training_date, subject, numbers)
     new_trainees = [p for p, n in zip(trainees, numbers) if n and n not in existing_numbers]
     score_by_name: dict[str, int] = {}
-    if new_trainees and _effective_assessment(rec.assessment_method, rec.method) == "问答":
+    if new_trainees and _effective_assessment(rec.assessment_method, effective_method) == "问答":
         names = [str(p.get("name") or "").strip() for p in trainees]
         questions = await _effective_entry_questions(session, e, rec)
-        if questions and _effective_assessment(rec.assessment_method, rec.method) == "问答":
+        if questions and _effective_assessment(rec.assessment_method, effective_method) == "问答":
             missing = unscored_questions(questions)
             if missing:
                 raise HTTPException(422, f"题目「{missing[0]}」还没有分值：请先在该条目的生成材料弹窗里选题赋分")
@@ -1769,7 +1877,7 @@ async def _write_entry_ledger_rows(
             training_date=training_date,
             training_subject=subject,
             trainer=e.trainer,
-            assessment_result=str(score_by_name[name]) if name in score_by_name else None,
+            assessment_result=format_score(score_by_name[name]) if name in score_by_name else None,
             source_type="sop_training",
             source_id=str(e.id),  # entry 全局唯一，且 source_id 列只有 64 宽
             created_by=hr_scope.user.id,
@@ -1786,12 +1894,18 @@ async def write_ledgers_for_entry(
     e = await session.get(SopTrainingEntry, entry_id)
     if not e or e.is_deleted:
         raise HTTPException(404, "记录不存在")
-    _ensure_entry_in_scope(hr_scope, e)
-    # 登记认领（2026-12-24）：其他管理员认领的场次不写台账——看不见碰不得
-    await _ensure_entry_session_visible(session, hr_scope, e)
     rec = await session.get(SopTrainingRecord, UUID(e.record_id)) if e.record_id else None
     if rec is None:
         raise HTTPException(422, "该条目关联的登记记录不存在，无法写入培训台账")
+    # 登记创建人（按账号 ID，review 3/8 同口径）跨部门条目放行——与一键写台账一致；
+    # 认领可见性守卫在下面，不因跳过部门校验而放宽
+    creator_by_id = (
+        rec.creator_user_id is not None and rec.creator_user_id == hr_scope.user.id
+    )
+    if not creator_by_id:
+        _ensure_entry_in_scope(hr_scope, e)
+    # 登记认领（2026-12-24）：其他管理员认领的场次不写台账——看不见碰不得
+    await _ensure_entry_session_visible(session, hr_scope, e)
     result = await _write_entry_ledger_rows(session, hr_scope, e, rec, training_date)
     await session.commit()
     return result
@@ -2094,8 +2208,13 @@ def _ensure_departments_in_scope(
     创建人放行（2026-12-24「参训部门可选任意部门」）：跨部门参训登记后，创建人生成材料/
     写台账/设满分要能走通；这几条链路取人 = 主办部门名单 ∪ 涉及部门一级培训师
     （_record_trainees），不会导出其他部门的员工花名册。
+    创建人按账号 ID 判定（review 8 复核）：存量行（creator_user_id 空）姓名兜底不算强证据，
+    不跳过部门校验。
     """
-    if hr_scope.is_unrestricted or is_record_creator(hr_scope, record):
+    creator_by_id = (
+        record.creator_user_id is not None and record.creator_user_id == hr_scope.user.id
+    )
+    if hr_scope.is_unrestricted or creator_by_id:
         return
     if not hr_scope.scoped_departments:
         raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
@@ -2215,6 +2334,17 @@ async def generate_record_materials(
         else await _lookup_exam_questions(session, _record_file_nos(record), [str(record.id)])
     )
     assessment = _effective_assessment(record.assessment_method, record.method)
+    # 考核人（2026-12-29 用户口径）：只在考核方式=问答时生效——签到表上有名字但
+    # 不带任何「考核人」标注（就是一条普通签到行），问答实操记录表上不出现
+    # （考核人不被自己考核）：参训名单里的考核人从记录表受训人/得分行剔除；
+    # 不在名单里的考核人补一条签到行。未设考核人时材料与原来完全一致。
+    assessor = (record.assessor or "").strip() if assessment == "问答" else ""
+    signin_names = list(names)
+    signin_depts = dict(name_depts)
+    qa_names = [n for n in names if n != assessor] if assessor else names
+    if assessor and assessor not in signin_depts:
+        signin_names.append(assessor)
+        signin_depts[assessor] = await _lookup_person_department(session, assessor, initiator)
     purpose = (record.training_purpose or "").strip() or None
     # 培训对象口径（2026-12-24 用户）：总表材料 = 发起部门全体员工 + 参训部门培训师
     # （写明部门名，不再写「相关一级培训师」）；病产假附注按主办部门统计，保留
@@ -2245,7 +2375,8 @@ async def generate_record_materials(
             sign_buf = generate_training_sign_in_sheet(TrainingSignInSheetInput(
                 training_date=training_date, department=initiator, training_subject=subject,
                 topic=record.change_note or subject, instructor=lead_trainer,
-                employee_names=names, employee_departments=name_depts,
+                # 签到名单 = 参训人员 + 考核人（问答考核；作为普通签到行，无标注）
+                employee_names=signin_names, employee_departments=signin_depts,
                 sick_count=leave.sick, maternity_count=leave.maternity,
                 assessment_method=assessment,
                 trainee_group=trainee_group,
@@ -2264,9 +2395,9 @@ async def generate_record_materials(
                     # 品种收窄（2026-12-21 用户「不可改动别人的信息」）：只给我的人出分，
                     # 不锁行、不写回登记定稿块——别人的行保持原样
                     rows = narrowed_score_rows_for(
-                        record.score_rows, questions, names, today,
+                        record.score_rows, questions, qa_names, today,
                         full_score_names=[
-                            n for n in record.full_score_names or [] if n in names
+                            n for n in record.full_score_names or [] if n in qa_names
                         ],
                     )
                     score_rows = {"rows": rows} if rows else None
@@ -2276,7 +2407,7 @@ async def generate_record_materials(
                         session, SopTrainingRecord.id == record.id, SopTrainingRecord.score_rows,
                     )
                     score_rows = ensure_stored_score_rows(
-                        stored, questions, names, today,
+                        stored, questions, qa_names, today,
                         full_score_names=record.full_score_names,
                     )
                     record.score_rows = score_rows
@@ -2288,7 +2419,8 @@ async def generate_record_materials(
                         training_content=subject, training_date=training_date,
                         training_method=_method_label(record.method),
                         training_department=initiator,
-                        questions=questions, trainee_names=names,
+                        # 记录表受训人 = 参训人员 - 考核人（考核人不被自己考核）
+                        questions=questions, trainee_names=qa_names,
                         scores=(score_rows or {}).get("rows") or None,
                         auto_fill_scores=not score_rows and not missing_scores,
                         trainer_name=lead_trainer or "",
@@ -2369,8 +2501,13 @@ async def preview_record_materials(
     departments = _json_loads(record.involved_departments) or []
     initiator = (record.initiator_department or "").strip() or (str(departments[0]).strip() if departments else "")
     if initiator:
-        # 创建人放行（与 _ensure_departments_in_scope 同口径，2026-12-24）
-        if not hr_scope.is_unrestricted and not is_record_creator(hr_scope, record):
+        # 创建人放行（与 _ensure_departments_in_scope 同口径，2026-12-24）——按账号 ID 判定
+        # （review 8 复核：存量行姓名兜底不算强证据，仍按发起部门范围校验）
+        creator_by_id = (
+            record.creator_user_id is not None
+            and record.creator_user_id == hr_scope.user.id
+        )
+        if not hr_scope.is_unrestricted and not creator_by_id:
             if not hr_scope.scoped_departments or initiator not in hr_scope.scoped_departments:
                 raise HTTPException(403, "数据范围限制：仅可访问本人相关数据")
     trainees: list[dict[str, str]] = []
@@ -2542,6 +2679,8 @@ async def batch_generate_materials(
 
     生成即完成：成功生成后条目状态置「已生成」，自动带出本部门一级培训师并关联分类标签
     （重复生成幂等，状态不回退）。
+    培训方式按场次自选（2026-12-29）：取各条目生效值（条目自己的优先、空跟随登记记录），
+    R 与 T 混勾 422 拦下——一套材料只能有一种培训方式的排版，请分开勾选生成。
     人员 = 各选中条目「分类人员」的并集（条目未选分类人员时直接 400 提示先选人）；
     选中多条时培训内容并列体现多个文件名称，共用同一套通知/签到表/考核记录/评估表
     （考核记录按登记的考核方式：问答→问答实操记录表、笔试→试卷（有题才含）、阅读并理解→无）。
@@ -2550,6 +2689,16 @@ async def batch_generate_materials(
     """
     rows = await _pick_entries(session, hr_scope, payload.get("ids"))
     record_map = await _records_by_ids(session, [e.record_id for e in rows if e.record_id])
+    # 培训方式按场次自选（2026-12-29）：一套材料只能有一种培训方式的排版——
+    # R（自学区间 + 按日期分组签到表）与 T（面授时段并列）混勾直接拦下
+    effective_methods = {
+        _entry_effective_method(e, record_map.get(e.record_id or "")) for e in rows
+    } - {""}
+    if {"R", "T"} <= effective_methods:
+        raise HTTPException(
+            422,
+            "勾选的场次培训方式不一致（R·自学 / T·面授），不能合并生成一套材料，请分开勾选生成",
+        )
 
     # 每条记录必须先选好分类人员（材料人员口径 = 分类人员）
     file_names: list[str] = []
@@ -2598,7 +2747,7 @@ async def batch_generate_materials(
     )
 
     today = date.today()
-    # 培训方式/考核方式在登记记录上（二级表无该列），取第一条有值的记录
+    # 考核方式在登记记录上；培训方式按场次可自选（2026-12-29），取第一条有值的生效值
     assessment, method_val = _entries_assessment(rows, record_map)
     # 培训时间（2026-12-23 培训时间规则，按培训方式分支）：
     # - R（自学）：培训时间写区间——所选条目转训日期的最早～最晚（没填的条目按当天，与旧兜底一致），
@@ -2986,7 +3135,8 @@ async def export_sop_entries(
             e.session_name or "",
             rec.file_name if rec else "",
             rec.file_no if rec else "",
-            rec.method if rec else "",
+            # 培训方式（2026-12-29 场次可自选）：条目自己的优先，空跟随登记记录（一级）
+            _entry_effective_method(e, rec),
             e.trainer or "", e.status,
             e.training_date.isoformat() if e.training_date else "",
             e.complete_time or "",

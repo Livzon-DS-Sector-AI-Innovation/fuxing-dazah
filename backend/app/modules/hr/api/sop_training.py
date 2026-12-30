@@ -76,7 +76,7 @@ async def sop_record_dept_trainers(
 @router.get("/sop-training-records", summary="培训文件登记表列表")
 async def list_sop_records(
     year: str | None = Query(None, description="年份筛选"),
-    color: str | None = Query(None, description="颜色状态：新增/撤销/修改"),
+    color: str | None = Query(None, description="变更类型筛选：新增/撤销/修改（多选行按包含匹配）"),
     keyword: str | None = Query(None, description="文件名称/编号关键词"),
     session: AsyncSession = Depends(get_db),
     hr_scope: HrAccessContext = Depends(get_hr_scope),
@@ -256,6 +256,7 @@ async def sync_sop_entry_sessions(
     都空 = 该部门全量人员）→ 保存时按标签/点选快照该场人员。带 entry_id=改已有条目、
     不带=新建；列表里没有的已有条目删除（2026-12-25「做错可纠」：已生成/已写台账的也能删，
     该场次写的台账行连带软删）。
+    每行可带 method 自选培训方式（2026-12-29）：R/T 覆盖一级，空=跟随一级（key 缺省不动现值）。
     返回该部门刷新后的条目列表 + trainees_dropped + trainees_missing。"""
     data = await svc.sync_sop_entry_sessions(session, hr_scope, str(record_id), payload)
     return success_response(data=data, message="分场次安排已保存")
@@ -306,7 +307,7 @@ async def set_entries_full_scores(
     return success_response(data=data, message="满分名单已保存")
 
 
-@router.put("/sop-training-entries/{entry_id}", summary="编辑二级表（分类/人员/培训师/完成时间/场次名）")
+@router.put("/sop-training-entries/{entry_id}", summary="编辑二级表（分类/人员/培训师/完成时间/场次名/培训方式）")
 async def update_sop_entry(
     entry_id: UUID,
     payload: dict[str, Any],
@@ -351,6 +352,7 @@ async def generate_record_materials(
 
     培训对象统一写「发起部门 全体员工及「参训部门」培训师」（service._sop_trainee_group，四份材料同一句）。
     """
+    await _ensure_record_manageable(session, record_id, hr_scope)
     buf, filename = await svc.generate_record_materials(session, hr_scope, record_id, payload)
     return StreamingResponse(
         buf,
@@ -370,6 +372,7 @@ async def preview_record_materials(
     名单与 materials 接口同出一份（_record_trainees）。另带出考核方式、受训人员名单和已设的
     满分名单——生成材料弹窗的「满分设置」用。
     """
+    await _ensure_record_manageable(session, record_id, hr_scope)
     return success_response(data=await svc.preview_record_materials(session, hr_scope, record_id))
 
 
@@ -384,6 +387,7 @@ async def set_record_full_scores(
 
     names 传全量姓名（空列表=清除），不在受训人员里的丢弃。保存时不改已定稿的成绩，
     下一次生成全套材料时按新名单重新定稿。数据范围与生成全套材料同一口径。"""
+    await _ensure_record_manageable(session, record_id, hr_scope)
     data = await svc.set_record_full_scores(session, hr_scope, record_id, (payload or {}).get("names"))
     return success_response(data=data, message="满分名单已保存")
 

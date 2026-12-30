@@ -11,6 +11,11 @@ export function splitSopEntryClassifications(raw: string | null | undefined): st
   return (raw || '').split('；').map((t) => t.trim()).filter(Boolean)
 }
 
+/** 登记表变更类型多选（2026-12-29），库里以「；」连接存储——统一从这里拆 */
+export function splitChangeTypes(raw: string | null | undefined): string[] {
+  return (raw || '').split('；').map((t) => t.trim()).filter(Boolean)
+}
+
 type TagMeta = { bg: string; text: string }
 type ChangeMeta = TagMeta & { dot: string }
 

@@ -1,7 +1,8 @@
 """SOP 目录（重制）：文件板块、岗位目录、SOP 主数据的查询与手工维护。
 
-- 文件板块：QA 文件目录的收纳单位（管理制度、物料检验…），上传目录文件自动建，培训管理员可以
-  改名 / 删除、手工增删板块下的文件。文件只能从 SOP 主数据里挑，不能在板块下新建或改写；
+- 文件板块：QA 文件目录的收纳单位（管理制度、物料检验…），上传目录文件自动建，SOP 文件管理员
+  可以改名 / 删除、手工增删板块下的文件（2026-12-29 起培训管理员收回，只读）。文件只能从
+  SOP 主数据里挑，不能在板块下新建或改写；
 - 岗位目录：检验员这类真岗位，勾选若干板块。岗位的培训文件清单 = 所挂板块文件的并集（同一份
   文件只出现一次）；板块文件变了，岗位清单跟着变。岗位目录同时是培训系统的岗位主数据：
   培训人员名单编辑弹窗的「职位」下拉从这里取（2026-12-17 起不再读人事的职位表），存量职位
@@ -10,9 +11,10 @@
   走过时文件库。
 
 过时文件库、导入分别在 sop_directory_obsolete.py / sop_directory_import.py。
-数据范围（2026-12-23 用户口径）：看全部、改授权部门——持有培训管理 / 岗位目录管理权限的
-受限用户读目录不再按授权部门卡（板块、文件、部门筛选、岗位勾板块全可见），写操作（板块
-增删改名、加移文件、岗位维护、过时登记）仍按授权部门卡；只有读权限的受限用户维持授权部门口径。
+数据范围：看全部、改授权部门——持有培训管理 / 岗位目录管理 / SOP 文件目录管理权限的
+受限用户读目录不再按授权部门卡（2026-12-23 口径，板块、文件、部门筛选、岗位勾板块全可见），
+写操作（板块增删改名、加移文件、岗位维护、过时登记）仍按授权部门卡；只有读权限的
+受限用户维持授权部门口径。
 """
 
 from collections.abc import Sequence
@@ -75,15 +77,21 @@ async def catalog_visible_departments(
     """SOP 目录「看」的范围（2026-12-23 用户口径）；None 表示不受限。
 
     板块是全公司共享的 GMP 文件目录收纳单位，岗位要跨部门勾板块——受限的培训管理员
-    看不到就勾不到。持有培训管理 / 岗位目录管理权限的受限用户读目录（板块列表、板块详情、
-    文件清单、部门筛选、岗位勾板块、过时库列表）不再按授权部门卡；只有读权限的受限用户
-    （部门负责人）维持授权部门口径。写操作不走这里：板块增删改名、加移文件、过时登记
-    仍由 ensure_dept_writable / _ensure_in_scope 按授权部门卡。
+    看不到就勾不到。持有培训管理 / 岗位目录管理 / SOP 文件目录管理权限的受限用户读目录
+    （板块列表、板块详情、文件清单、部门筛选、岗位勾板块、过时库列表）不再按授权部门卡；
+    只有读权限的受限用户（部门负责人）维持授权部门口径。写操作不走这里：板块增删改名、
+    加移文件、过时登记仍由 ensure_dept_writable / _ensure_in_scope 按授权部门卡。
+    2026-12-29 起培训管理员不能改文件板块（收回），但读全部的口径不变——岗位勾板块
+    跨部门，看不见就没法维护岗位；SOP 文件管理员同样看全部。
     """
     if hr_scope.is_unrestricted:
         return None
     if await has_any_permission(
-        session, hr_scope.user, "hr:training:manage", "hr:training:position:manage"
+        session,
+        hr_scope.user,
+        "hr:training:manage",
+        "hr:training:position:manage",
+        "hr:training:sop_catalog:manage",
     ):
         return None
     return visible_departments(hr_scope)
@@ -163,8 +171,8 @@ def _section_dict(
         "name": row.name,
         "item_count": item_count,
         "group_count": group_count,
-        # 2026-12-23 起培训管理员看得到全部部门的板块，写操作仍限授权部门——
-        # 行上的「改名 / 删除」、抽屉里的「添加文件 / 移除」按它显隐
+        # 2026-12-23 起管理员看得到全部部门的板块，写操作限授权部门；2026-12-29 起
+        # 板块改名 / 删除、添加 / 移除文件只归 SOP 文件管理员——行上的按钮按它显隐
         "can_manage": can_manage,
     }
 
@@ -466,7 +474,7 @@ async def get_sop_section_detail(
     hr_scope: HrAccessContext,
     section_id: UUID,
 ) -> dict[str, Any]:
-    """板块详情：板块本身 + 分好组的文件。培训管理员可看全部部门的板块（写操作按 can_manage 收口）。"""
+    """板块详情：板块本身 + 分好组的文件。管理员可看全部部门的板块（行上写操作按 can_manage 收口）。"""
     section = await _get_section(session, section_id)
     scoped = await catalog_visible_departments(session, hr_scope)
     if scoped is not None and section.department not in scoped:

@@ -11,6 +11,8 @@
  * 转训日期会落到生成的材料与写台账的默认日期上。
  * 2026-12-23 培训时间规则：T（面授）场次每行可选钟点（选开始时间后按登记的课时时长自动算出
  * 结束时间，可手动微调）；R（自学）不涉及钟点。
+ * 2026-12-29 培训方式按场次自选：每行可把培训方式改成 R（自学）/ T（面授），默认跟随一级
+ * （登记记录的值）；钟点选择跟着该行生效方式走——改了 T 的行才显示钟点。
  * 2026-12-25 日期下限：场次日期只能选一级培训日期（登记表课时/完成时间日期，回落登记表
  * 培训日期）之后（含当天），对齐厂级二级；登记表还没填日期时日期不可选、先补一级日期。
  */
@@ -29,7 +31,8 @@ interface Props {
   /** 弹窗标题用的登记文件名 */
   recordLabel: string
   department: string
-  /** 登记记录的培训方式（R=自学 / T=面授）：T 才显示每场的钟点选择（2026-12-23） */
+  /** 登记记录（一级）的培训方式（R=自学 / T=面授）：「跟随一级」的默认值与钟点自动算时长
+   *  都以它为基准——别传条目的生效值（那是自选覆盖后的结果） */
   method: string | null
   /** 登记记录的「课时/完成时间」原串：T 场次选开始时间后按它的时长自动算结束时间 */
   recordCompleteTime: string | null
@@ -47,7 +50,9 @@ interface SessionRow {
   /** 已有场次保留原名；新场留空，由服务端自动命名「第一批…」 */
   sessionName: string | null
   date: Dayjs | null
-  /** 该场面授开始钟点（2026-12-23 培训时间规则：T 场次可选；R 不涉及） */
+  /** 该场培训方式（2026-12-29 自选）：R/T 覆盖一级；null=跟随一级（默认） */
+  method: string | null
+  /** 该场面授开始钟点（2026-12-23 培训时间规则：生效方式为 T 的场次可选；R 不涉及） */
   timeStart: Dayjs | null
   /** 该场面授结束钟点（选开始时间时按登记的课时时长自动算出，可手动微调） */
   timeEnd: Dayjs | null
@@ -64,6 +69,9 @@ interface SessionRow {
 // 登记的「课时/完成时间」串格式（与 SopRecordFormModal 的 COMPLETE_RE 一致）：
 // T（面授）= YYYY.MM.DD(HH:mm-HH:mm)；R（自学）= YYYY.MM.DD
 const COMPLETE_RANGE_RE = /^(\d{4})\.(\d{2})\.(\d{2})\((\d{2}:\d{2})-(\d{2}:\d{2})\)$/
+
+// 「跟随一级」选项的哨兵值（2026-12-29 培训方式按场次自选）：不落库，提交时转回 null
+const METHOD_FOLLOW = '__follow__'
 
 let rowSeq = 0
 
@@ -84,6 +92,8 @@ export default function SopEntrySessionsModal({
       entryId: e.id,
       sessionName: e.session_name,
       date: e.training_date ? dayjs(e.training_date) : null,
+      // 2026-12-29 场次自选：own_method 是条目自己选的（null=跟随一级）
+      method: e.own_method ?? null,
       timeStart: e.time_start ? dayjs(`2000-01-01 ${e.time_start}`) : null,
       timeEnd: e.time_end ? dayjs(`2000-01-01 ${e.time_end}`) : null,
       tags: [...originalTags],
@@ -95,6 +105,18 @@ export default function SopEntrySessionsModal({
   // 2026-12-23 培训时间规则：T（面授）场次才显示钟点；结束时间自动算用的时长取登记的
   // 「课时」时段（complete_time），没有时段就不自动算、由管理员手动选
   const isFaceToFace = (method || '').trim() === 'T'
+  // 2026-12-29 培训方式按场次自选：该行生效方式 = 行自己选的（null=跟随一级登记的值）；
+  // 钟点选择跟着生效方式走，一级改了方式后「跟随一级」的行自动跟着变
+  const rowIsFaceToFace = (row: SessionRow): boolean =>
+    ((row.method ?? method) || '').trim() === 'T'
+  const methodOptions = [
+    {
+      value: METHOD_FOLLOW,
+      label: `跟随一级（${isFaceToFace ? 'T·面授' : 'R·自学'}）`,
+    },
+    { value: 'R', label: 'R·自学（记完成时间）' },
+    { value: 'T', label: 'T·面授（记课时）' },
+  ]
   const recordHours = useMemo(() => {
     const m = (recordCompleteTime || '').match(COMPLETE_RANGE_RE)
     if (!m) return null
@@ -238,8 +260,11 @@ export default function SopEntrySessionsModal({
           entry_id: r.entryId,
           session_name: r.sessionName,
           training_date: r.date ? r.date.format('YYYY-MM-DD') : null,
-          // 2026-12-23 培训时间规则：T（面授）场次的钟点（空串=清除）；R（自学）不传
-          ...(isFaceToFace ? {
+          // 培训方式按场次自选（2026-12-29）：null=跟随一级（清除自选）
+          method: r.method ?? null,
+          // 2026-12-23 培训时间规则：生效方式为 T（面授）的场次才传钟点（空串=清除）；
+          // R（自学）行不传，存过的旧钟点留库不改
+          ...(rowIsFaceToFace(r) ? {
             time_start: r.timeStart ? r.timeStart.format('HH:mm') : '',
             time_end: r.timeEnd ? r.timeEnd.format('HH:mm') : '',
           } : {}),
@@ -286,6 +311,8 @@ export default function SopEntrySessionsModal({
         {rows.map((row, index) => {
           const count = peopleCountOf(row)
           const names = peopleNamesOf(row)
+          // 2026-12-29 场次自选：该行生效方式为 T（面授）才显示钟点
+          const faceToFace = rowIsFaceToFace(row)
           return (
             <Space key={row.key} align="start" wrap className="w-full">
               <div>
@@ -300,7 +327,16 @@ export default function SopEntrySessionsModal({
                   }
                 />
               </div>
-              {isFaceToFace && (
+              <div>
+                <div className="text-xs text-gray-400 mb-0.5">培训方式</div>
+                <Select
+                  value={row.method ?? METHOD_FOLLOW}
+                  onChange={(m) => patchRow(row.key, { method: m === METHOD_FOLLOW ? null : m })}
+                  options={methodOptions}
+                  style={{ width: 168 }}
+                />
+              </div>
+              {faceToFace && (
                 <>
                   <div>
                     <div className="text-xs text-gray-400 mb-0.5">面授开始</div>
@@ -391,6 +427,7 @@ export default function SopEntrySessionsModal({
             entryId: null,
             sessionName: null,
             date: null,
+            method: null,
             timeStart: null,
             timeEnd: null,
             tags: [],
@@ -404,7 +441,7 @@ export default function SopEntrySessionsModal({
           添加一场
         </Button>
         <p className="text-xs text-gray-400">
-          日期不同就是不同场次，场次名自动按「第一批/第二批」生成；保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员），之后名单变化不影响已保存的场次。其他账号创建的标签不能修改（请用建标签的账号操作，或新增场次），标签没动过的场次保存时保留原名单。转训日期会落在生成的材料上，也是「写台账」的默认日期。
+          日期不同就是不同场次，场次名自动按「第一批/第二批」生成；每场培训方式默认跟随一级登记（R=自学 / T=面授），需要时可在该行改成 R 或 T，生成材料按各场自己的方式出。保存时按各场选的标签/单独点选把人算好存进名单（两者取并集，都空 = 该部门全量人员），之后名单变化不影响已保存的场次。其他账号创建的标签不能修改（请用建标签的账号操作，或新增场次），标签没动过的场次保存时保留原名单。转训日期会落在生成的材料上，也是「写台账」的默认日期。
           {isFaceToFace && '；面授钟点选了开始时间后按登记的课时时长自动算出结束时间，可手动微调'}
         </p>
       </div>

@@ -32,7 +32,7 @@ class TrainingEvaluationInput(BaseModel):
     trainee_names: list[str] = Field(default_factory=list)
     assessment_method: str | None = Field(default=None, max_length=32)
     department: str | None = Field(default=None, max_length=64, description="培训部门（培训对象以「x部门 + 群体词」展示）")
-    trainee_group: str | None = Field(default=None, max_length=64, description="培训对象群体词（缺省「全体成员」；按标签选人时传标签名，如「班组长」）")
+    trainee_group: str | None = Field(default=None, max_length=512, description="培训对象群体词（缺省「全体成员」；SOP 总表材料传「全体员工及「参训部门」培训师」拼接文案，可超百字）")
     # 培训对象全文：提供时原样写入，不再按「部门 + 群体词」拼、不附人数
     # （厂级一级培训：发起部门、勾选部门全体员工，及其余部门带出的角色）
     trainee_target: str | None = Field(default=None, max_length=512)

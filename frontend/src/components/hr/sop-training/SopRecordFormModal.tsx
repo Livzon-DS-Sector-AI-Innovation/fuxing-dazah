@@ -3,8 +3,8 @@
 // SOP 培训文件登记表的新增/编辑弹窗。
 // 每次打开由父组件换 key 重新挂载：表单初值走 initialValues，不用 effect 把 props 拷进 state。
 
-import { useEffect, useMemo, useState } from 'react'
-import { App, Button, Checkbox, DatePicker, Form, Input, Modal, Select, TimePicker, Tooltip } from 'antd'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { App, AutoComplete, Button, Checkbox, DatePicker, Form, Input, Modal, Select, TimePicker, Tooltip } from 'antd'
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
@@ -32,8 +32,10 @@ interface RecordFormValues {
   complete_date?: Dayjs | null
   complete_range?: [Dayjs, Dayjs] | null
   trainer?: string | null
+  assessor?: string | null
   initiator_department?: string | null
-  color: string
+  /** 变更类型多选（2026-12-29）：表单里是数组，提交时按「；」连接成串 */
+  color: string[]
   involved_departments: string[]
   trainees?: string | null
   change_note?: string | null
@@ -102,7 +104,7 @@ function formatDate(value: Dayjs | null | undefined): string | null {
 function toFormValues(editing: SopTrainingRecord | null, year: string): RecordFormValues {
   if (!editing) {
     return {
-      year, method: 'R', assessment_method: '阅读并理解', color: '新增',
+      year, method: 'R', assessment_method: '阅读并理解', color: ['新增'],
       involved_departments: [], files: [{ file_name: '', file_no: '' }],
     }
   }
@@ -122,8 +124,9 @@ function toFormValues(editing: SopTrainingRecord | null, year: string): RecordFo
     complete_date: parsed ? dayjs(`${parsed[1]}-${parsed[2]}-${parsed[3]}`) : null,
     complete_range: parsed?.[4] ? [dayjs(parsed[5], 'HH:mm'), dayjs(parsed[6], 'HH:mm')] : null,
     trainer: editing.trainer,
+    assessor: editing.assessor,
     initiator_department: editing.initiator_department,
-    color: editing.color,
+    color: editing.color ? editing.color.split('；').map((t) => t.trim()).filter(Boolean) : ['新增'],
     involved_departments: editing.involved_departments ?? [],
     trainees: editing.trainees,
     change_note: editing.change_note,
@@ -149,6 +152,11 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
   const [deptTrainers, setDeptTrainers] = useState<{ department: string; trainer: string | null }[]>([])
   // 培训对象是不是用户手填的：手填过就不再随发起/涉及部门联动覆盖；编辑存量时已存的值视为手填
   const [traineesTouched, setTraineesTouched] = useState(Boolean(editing?.trainees))
+  // 考核人是不是手填/已存过的（2026-12-29）：是就不再随发起部门自动带出覆盖；
+  // 用 ref——自动带出是异步的，await 回来后要再核一次，防止竞态覆盖用户刚敲的字
+  const assessorTouchedRef = useRef(Boolean(editing?.assessor))
+  // 发起部门一级培训师：考核人的默认值，也是建议项之一
+  const [initiatorTrainer, setInitiatorTrainer] = useState<string | null>(null)
 
   const initialValues = useMemo(() => toFormValues(editing, year), [editing, year])
   const method = Form.useWatch('method', form)
@@ -304,6 +312,37 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
         trainees: sopTraineeText(dept, (form.getFieldValue('involved_departments') as string[]) ?? []),
       })
     }
+    // 考核人没手填过时带出新发起部门的一级培训师（考核方式=问答才生效）
+    void applyDefaultAssessor()
+  }
+
+  // 考核人默认带出（2026-12-29 用户口径）：考核方式=问答且没手填过时取发起部门一级培训师
+  // （部门培训人员表优先、内训师台账兜底，与涉及部门培训师提示同一接口）；
+  // 没选发起部门/拉不到培训师不阻塞登记，留空手填。触发点：打开弹窗、换发起部门、
+  // 考核方式切到问答（含培训方式 R/T 联动出的默认值）。
+  const applyDefaultAssessor = async () => {
+    if (assessorTouchedRef.current) return
+    const assessment =
+      form.getFieldValue('assessment_method') ||
+      ASSESSMENT_DEFAULT_BY_METHOD[form.getFieldValue('method') ?? ''] ||
+      '阅读并理解'
+    if (assessment !== '问答') return
+    const dept = form.getFieldValue('initiator_department') as string | undefined
+    if (!dept) {
+      setInitiatorTrainer(null)
+      form.setFieldsValue({ assessor: undefined })
+      return
+    }
+    try {
+      const res = await fetchSopDeptTrainers([dept])
+      const trainer = res.data?.[0]?.trainer ?? null
+      setInitiatorTrainer(trainer)
+      if (!assessorTouchedRef.current) {
+        form.setFieldsValue({ assessor: trainer ?? undefined })
+      }
+    } catch {
+      // 拉不到培训师不阻塞登记，留空手填
+    }
   }
 
   const handleMethodChange = (val: string) => {
@@ -311,7 +350,24 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
     if (!form.isFieldTouched('assessment_method')) {
       form.setFieldsValue({ assessment_method: ASSESSMENT_DEFAULT_BY_METHOD[val] ?? '阅读并理解' })
     }
+    // 联动把考核方式带成「问答」时，考核人默认值也要跟上
+    void applyDefaultAssessor()
   }
+
+  // 考核人建议项：发起部门 + 涉及部门的一级培训师（页面已有的数据），名录外可自由手输
+  const assessorOptions = useMemo(() => {
+    const names = new Set<string>()
+    if (initiatorTrainer) names.add(initiatorTrainer)
+    for (const t of deptTrainers) if (t.trainer) names.add(t.trainer)
+    return [...names].map((v) => ({ value: v }))
+  }, [initiatorTrainer, deptTrainers])
+
+  // 打开弹窗时带出一次默认考核人（编辑存量问答登记、还没存过考核人的场景）
+  useEffect(() => {
+    void applyDefaultAssessor()
+    // 弹窗每次打开按 formSeq 重挂载（父组件 key），挂载时 editing 即当次的初始值
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // 弹窗关闭后组件仍挂着（下次打开换 key 重建），所以：
   // ① 放弃/保存成功时把 dirty 复位，② 只在弹窗打开时才拦 beforeunload——
@@ -352,10 +408,12 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
       assessment_method: v.assessment_method ?? null,
       complete_time: timeUntouched && legacyTime ? legacyTime : completeTime,
       trainer: v.trainer?.trim() || null,
+      assessor: v.assessor?.trim() || null,
       trainees: v.trainees?.trim() || null,
       involved_departments: v.involved_departments,
       change_note: v.change_note?.trim() || null,
-      color: v.color,
+      // 变更类型多选（2026-12-29）：提交时按「；」连接成串，后端按固定顺序归一化
+      color: v.color.join('；'),
       initiator_department: v.initiator_department ?? null,
     }
     setSaving(true)
@@ -424,6 +482,8 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
         initialValues={initialValues}
         onValuesChange={(changed) => {
           if ('trainees' in changed) setTraineesTouched(true)
+          // setFieldsValue 不触发 onValuesChange：这里进来的一定是用户手输/手选/手清
+          if ('assessor' in changed) assessorTouchedRef.current = true
           setDirty(true)
         }}
         className={styles.form}
@@ -499,9 +559,10 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
           <Form.Item
             name="color"
             label="变更类型"
-            tooltip="对应纸质登记表的颜色标注：黄=新增、红=修改、灰=撤销"
+            tooltip="对应纸质登记表的颜色标注：黄=新增、红=修改、灰=撤销；可多选（一条登记含多种变更的文件时）"
+            rules={[{ required: true, message: '请选择变更类型' }]}
           >
-            <Select options={CHANGE_OPTIONS} />
+            <Select mode="multiple" options={CHANGE_OPTIONS} maxTagCount="responsive" />
           </Form.Item>
           <Form.Item
             name="year"
@@ -535,7 +596,10 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
             label="考核方式"
             tooltip="决定「生成一套材料」的内容：阅读并理解→通知/签到/评估；问答→另有问答实操记录；笔试→另有试卷（题库按文件编号出题）。默认随培训方式带出：自学(R)=阅读并理解、面授(T)=问答，可手动修改"
           >
-            <Select options={ASSESSMENT_OPTIONS} />
+            <Select
+              options={ASSESSMENT_OPTIONS}
+              onChange={(val) => { if (val === '问答') void applyDefaultAssessor() }}
+            />
           </Form.Item>
           <Form.Item name="complete_date" label={method === 'T' ? '课时（日期）' : '完成时间（日期）'}>
             <DatePicker className="w-full" format="YYYY-MM-DD" />
@@ -546,6 +610,22 @@ export default function SopRecordFormModal({ open, editing, year, onClose, onSav
           <Form.Item name="trainer" label="培训师">
             <Input placeholder="集中培训时填写" />
           </Form.Item>
+          {effectiveAssessment === '问答' && (
+            <Form.Item
+              name="assessor"
+              label="考核人"
+              className="col-span-2"
+              tooltip="考核方式=问答时可设置：默认带出发起部门的一级培训师，可修改。生成的签到表上会作为一条普通签到行出现（不带「考核人」标注），不出现在问答实操记录表上"
+            >
+              <AutoComplete
+                options={assessorOptions}
+                filterOption={(input, option) =>
+                  (option?.value ?? '').toLowerCase().includes(input.toLowerCase())
+                }
+                placeholder="默认取发起部门一级培训师，可修改"
+              />
+            </Form.Item>
+          )}
         </div>
         {effectiveAssessment === '问答' && qaHint && (
           <div className="mb-[14px] rounded-[var(--rounded-md)] bg-[var(--color-surface)] px-3 py-2.5 text-[12px] text-[var(--color-steel)]">

@@ -600,6 +600,9 @@ export interface SopTrainingRecord {
   files?: { file_name: string; file_no: string | null }[] | null
   complete_time: string | null
   trainer: string | null
+  /** 考核人（考核方式=问答时可设置）：默认发起部门一级培训师、可改；
+   * 问答考核材料里作为普通签到行印在签到表上（无「考核人」标注）、不出现在问答实操记录表 */
+  assessor?: string | null
   trainees: string | null
   involved_departments: string[]
   change_note: string | null
@@ -632,7 +635,12 @@ export interface SopTrainingEntry {
   session_name: string | null
   file_name: string | null
   file_no: string | null
+  /** 培训方式生效值（2026-12-29 场次可自选）：条目自己选的优先，空跟随登记记录（一级） */
   method: string | null
+  /** 条目自选的培训方式（2026-12-29）：null=跟随一级；分场次弹窗回显用 */
+  own_method?: string | null
+  /** 登记记录（一级）的培训方式：「跟随一级」的基准，别拿生效值当基准 */
+  record_method?: string | null
   /** 登记记录的「课时/完成时间」原串（T 场次按它的时长自动算结束时间；条目自己的 complete_time 是该部门的） */
   record_complete_time?: string | null
   /** 登记记录的一级培训日期（2026-12-25）：二级转训日期不能早于它（课时/完成时间日期优先，回落登记表培训日期） */
