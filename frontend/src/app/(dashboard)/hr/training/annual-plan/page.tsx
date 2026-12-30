@@ -122,7 +122,7 @@ function PlanListView({ year, keyword, reloadKey, onYearChange, onKeywordChange,
 
       <div className="flex gap-3 items-center">
         <Select value={year} onChange={onYearChange} style={{ width: 100 }}
-          options={[2024, 2025, 2026, 2027, 2028].map(y => ({ label: `${y}年`, value: y }))} />
+          options={(() => { const cy = dayjs().year(); return [cy - 2, cy - 1, cy, cy + 1, cy + 2].map(y => ({ label: `${y}年`, value: y })) })()} />
         <Input prefix={<SearchOutlined />} placeholder="搜索培训内容" value={keyword}
           onChange={e => onKeywordChange(e.target.value)} onPressEnter={onReload} style={{ width: 250 }} allowClear />
         <span className="text-gray-400 text-sm">共 {plans.length} 个部门计划</span>
@@ -511,7 +511,8 @@ function PlanDetailView({ planId }: { planId: string }) {
 function AnnualPlanContent() {
   const searchParams = useSearchParams()
   const planId = searchParams.get('id')
-  const [year, setYear] = useState(2026)
+  // 默认跟随当前年，跨年自动切（选项在 PlanListView 里按当前年 ±2 延伸，不写死年份表）
+  const [year, setYear] = useState(() => dayjs().year())
   const [keyword, setKeyword] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
 
