@@ -17,6 +17,8 @@
 """
 
 import asyncio
+import json
+import logging
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -49,6 +51,8 @@ from app.modules.hr.service.annual_training_summary_generator import (
 from app.modules.hr.service.training_department_order import sort_training_departments
 from app.modules.hr.service.training_ledgers import QUALIFIED_SCORE, _parse_score
 from app.modules.hr.service.training_template_store import load_training_template_bytes
+
+logger = logging.getLogger(__name__)
 
 #: 进部门总结的台账来源；厂级一级 / 通知 / 岗前培训一律不进
 SUMMARY_SOURCE_TYPES = ("factory_l2", "sop_training", "manual")
@@ -492,17 +496,18 @@ def _comparison_rows(
 def _zip_summaries(
     main_template: bytes,
     attachment_template: bytes,
-    jobs: Sequence[tuple[SummarySlice, dict[str, Any], dict[str, Any], int]],
+    jobs: Sequence[tuple[SummarySlice, dict[str, Any], dict[str, Any], int, dict[str, list[str]]]],
 ) -> BytesIO:
     """同步打包：每切片正文 + 附件两份 docx 进一个 zip（放线程跑不卡事件循环）。"""
     buffer = BytesIO()
     with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
-        for scope, main_data, attachment_data, job_year in jobs:
+        for scope, main_data, attachment_data, job_year, narrative in jobs:
             base = f"{job_year}年度培训总结"
             archive.writestr(
                 f"{base}-{scope.file_scope}.docx",
                 generate_annual_summary_main_sync(
-                    main_data, template_bytes=main_template
+                    {**main_data, "narrative": narrative},
+                    template_bytes=main_template,
                 ).read(),
             )
             archive.writestr(
@@ -589,6 +594,12 @@ async def export_annual_training_summaries(
         if any(d in target_departments for d in depts)
     }
 
+    # ─── AI 叙述段占位：台账取回后在下方生成（失败静默回退固定文案） ───
+    narrative_by_scope: dict[str, dict[str, list[str]]] = {}
+
+    def _scope_key(s: SummarySlice) -> str:
+        return f"{s.department}::{s.variety or ''}"
+
     # 两年台账（部门归口）：一次取回，Python 侧按切片分组
     ledger_conditions = [
         TrainingLedger.is_deleted.is_(False),
@@ -628,6 +639,103 @@ async def export_annual_training_summaries(
     ledger_rows = [
         r for r in ledger_rows if _person_visible(hr_scope, r.employee_number)
     ]
+
+    # ─── AI 叙述段：一次汇总调用，按小节返回各切片的行文；失败静默回退固定文案 ───
+    try:
+        from app.modules.hr.ai_service import AiChatService
+        from app.modules.hr.config import HR_AI_API_KEY, HR_AI_MODEL
+
+        if HR_AI_API_KEY:
+            # 收集全部切片的事实包：AI prompt 用的轻量事实，数字全部来自真实台账
+            fact_payload: list[dict[str, Any]] = []
+            for scope in scopes:
+                dept_rows = [r for r in ledger_rows if _row_in_slice(r, scope)]
+                year_rows_f = [r for r in dept_rows if r.training_date.year == year]
+                year_sessions_f = _group_sessions(year_rows_f)
+                fact_payload.append({
+                    "scope": scope.scope_name,
+                    "l2": sum(1 for s in year_sessions_f if s.first.source_type == "factory_l2"),
+                    "sop": sum(1 for s in year_sessions_f if s.first.source_type == "sop_training"),
+                    "manual": sum(1 for s in year_sessions_f if s.first.source_type == "manual"),
+                    "people": len({r.employee_number for r in year_rows_f}),
+                    "subjects": [s.subject for s in year_sessions_f if s.subject][:40],
+                })
+            summary_prompt = (
+                "你是药厂培训管理助手，为公司撰写年度培训总结报告的正文叙述段。\n"
+                f"以下是{year}年各部门/品种切片的真实培训统计（全部来自培训台账系统，"
+                "是唯一允许使用的事实来源）：\n"
+                f"{json.dumps(fact_payload, ensure_ascii=False, indent=1)}\n\n"
+                "要求：\n"
+                "1. 为每个切片生成四个小节的正文：overview（概述）、detail（培训详情及分析）、"
+                "summary（培训总结）、improvement（改进提升回顾）。\n"
+                "2. 行文风格参考公司正式总结报告：概述段引用《员工培训管理程序》（SOP.01.1102）"
+                "和年度培训总计划（TEM.01.1107）及部门年度培训计划（TEM.01.1101.004）；"
+                "详情段写总场数与各类培训场次占比并列举培训主题；总结段按 A培训时长、"
+                "B.培训完成情况及效果 分条；改进提升回顾按条目列出。\n"
+                "3. 严禁编造任何数字、培训主题、人名或事实。所有数字必须与给定统计一致；"
+                "统计里没有的信息不要写。summary 小节只写 A、B 两条（C/D/E 留给人工）。\n"
+                "4. 每段 2-4 句，正式书面语，不要出现 markdown 符号。\n"
+                '5. 以 JSON 返回：{"sections": {"<scope名>": {"overview": ["段落"], '
+                '"detail": ["段落"], "summary": ["段落"], "improvement": ["段落"]}}}'
+            )
+            ai_result = await AiChatService.call_json(
+                summary_prompt,
+                system_prompt=(
+                    "你是培训管理助手。严格基于给定统计撰写总结，只输出合法 JSON，"
+                    "禁止编造统计中没有的数字或培训主题。"
+                ),
+                model=HR_AI_MODEL or None,
+            )
+            sections = ai_result.get("sections") or {}
+            if isinstance(sections, dict):
+                # 校验：AI 文本里出现的数字必须都来自我们喂给它的统计（防编造），
+                # 按切片允许的数字集合 = 场次/人数/年份本身
+                allowed_by_scope: dict[str, set[str]] = {}
+                for fact, scope in zip(fact_payload, scopes, strict=False):
+                    nums = {str(year), str(fact["l2"]), str(fact["sop"]), str(fact["manual"]),
+                            str(fact["people"])}
+                    nums.discard("0")
+                    allowed_by_scope[scope.scope_name] = nums
+                for scope in scopes:
+                    text_by_sec = sections.get(scope.scope_name)
+                    if not isinstance(text_by_sec, dict):
+                        continue
+                    allowed = allowed_by_scope[scope.scope_name]
+                    ok = True
+                    for sec_key in ("overview", "detail", "summary", "improvement"):
+                        paras = text_by_sec.get(sec_key)
+                        if not isinstance(paras, list):
+                            ok = False
+                            break
+                        for para in paras:
+                            if not isinstance(para, str) or not para.strip():
+                                ok = False
+                                break
+                            # 数字校验：段落里的独立数字都要在允许集里
+                            for num in re.findall(r"\d+", para):
+                                if num not in allowed:
+                                    ok = False
+                                    break
+                            if not ok:
+                                break
+                        if not ok:
+                            break
+                    if ok:
+                        merged = {
+                            k: [str(p).strip() for p in text_by_sec[k] if isinstance(p, str) and p.strip()]
+                            for k in ("overview", "detail", "summary", "improvement")
+                            if isinstance(text_by_sec.get(k), list)
+                        }
+                        if merged:
+                            narrative_by_scope[_scope_key(scope)] = merged
+            logger.info(
+                "年度总结 AI 叙述段：成功 %d/%d 切片",
+                len(narrative_by_scope), len(scopes),
+            )
+        else:
+            logger.info("年度总结 AI 叙述段：未配置 HR_AI_API_KEY，使用固定文案")
+    except Exception as exc:  # noqa: BLE001 — AI 失败不阻断导出，回退固定文案
+        logger.warning("年度总结 AI 叙述段生成失败，回退固定文案：%s", exc)
 
     # 两年部门年度计划明细（完成率 + 对比表内容列用）：明细对象上没有年份和部门，
     # 单独查 plan 映射后归档到 (部门, 年)
@@ -674,8 +782,75 @@ async def export_annual_training_summaries(
     # 二级转训场次的考核方式（批次 assessment_method）
     assessment_methods = await _assessment_methods_for_l2(session, ledger_rows)
 
+    def _narrative_for(scope: SummarySlice, main_data: dict[str, Any],
+                       year_sessions: list[_SessionRows]) -> dict[str, list[str]]:
+        """四个小节的叙述文本：数字与主题全部来自该切片的真实台账，不编内容。
+
+        C/E 战略评价句、次年计划是当年经营层面的事，系统只给数据句和留白提示，
+        不替人下结论——生成后在 Word 里补当年实际项目即可。
+        """
+        year = main_data["year"]
+        scope_label = scope.scope_name
+        subjects = "、".join(s.subject for s in year_sessions if s.subject) or "——"
+
+        overview = [
+            f"{scope_label}根据《员工培训管理程序》（SOP.01.1102）和（{year}年）公司年度培训"
+            f"总计划（TEM.01.1107）及{year}年部门年度培训计划（TEM.01.1101.004），通过对{year}年"
+            f"所进行的所有培训活动进行分析及回顾，从中总结经验及改进方向，以确保公司所进行的所有"
+            f"培训活动能使员工本人明确自己的岗位任务、职责和目标，提高人员素质，改进工作质量，"
+            f"保证产品质量，也为今后培训工作的持续改进提供数据支持。",
+        ]
+
+        detail: list[str] = [
+            f"{year}年{scope_label}培训工作开展情况：截至总结编制时，共举办培训"
+            f"{main_data['total_sessions']}场（其中二级转训{main_data['l2_sessions']}场、"
+            f"SOP培训{main_data['sop_sessions']}场、部门自行组织{main_data['dept_sessions']}场），"
+            f"参训{main_data['attendee_rows']}人次。主要培训内容包括：{subjects}。",
+        ]
+        if main_data["completion_rate"] != "——":
+            detail.append(
+                f"部门年度培训计划共{main_data['plan_total']}项，已完成{main_data['plan_done']}项，"
+                f"完成率{main_data['completion_rate']}。"
+            )
+        else:
+            detail.append("本年度无部门年度培训计划，完成率以「——」计。")
+
+        avg_hours = main_data["avg_hours"]
+        summary_lines = [
+            f"A培训时长方面：{year}年{scope_label}单人平均培训时长"
+            + (
+                f"达到了 {avg_hours} 小时"
+                if avg_hours != "——"
+                else "因台账课时未录全暂不统计"
+            )
+            + "（自学类培训按培训内容多少，每次培训按8-24小时计算时长），通过合理安排各类型培训"
+            "课程的时长及频次，使得不同岗位、不同层级的员工都能在规定时间内系统地接受培训。",
+            f"B.培训完成情况及效果：{year}年部门年度培训计划完成率{main_data['completion_rate']}，"
+            f"参训员工考核合格率{main_data['qualified_rate']}。因事假、病假、产假等原因未参训人员"
+            f"于返岗后由部门培训师补训，保障培训覆盖与效果。",
+            f"C.培训内容调整与战略适配性：（请结合当年实际填写，如与上年相比新增或调整的培训及原因；"
+            f"系统按台账口径统计，本年度{main_data['l2_sessions']}场二级转训、"
+            f"{main_data['dept_sessions']}场部门自行组织培训的主题与上年对比见附件表2。）",
+            "D.适应行业及员工个人发展：（请结合当年实际填写，如组织员工参加的外部培训、"
+            "新技能类培训项目及对员工知识面与技能范畴的拓展。）",
+            "E.培训时间灵活调整：公司重视培训内容的及时更新，根据各部门工作安排调整培训时间"
+            "以确保员工能够全员参与，并取得良好的培训效果。",
+        ]
+
+        improvement = [
+            f"{year}年度改进回顾：（请结合当年实际填写，如基于法规政策更新、贴合企业战略需求、"
+            f"关注员工发展需求、教学方法探索、引入外部资源等方面的改进；本年度培训明细见附件。）",
+        ]
+
+        return {
+            "overview": overview,
+            "detail": detail,
+            "summary": summary_lines,
+            "improvement": improvement,
+        }
+
     # 逐切片组装
-    jobs: list[tuple[SummarySlice, dict[str, Any], dict[str, Any], int]] = []
+    jobs: list[tuple[SummarySlice, dict[str, Any], dict[str, Any], int, dict[str, list[str]]]] = []
     for scope in scopes:
         dept_rows = [r for r in ledger_rows if _row_in_slice(r, scope)]
         year_rows = [r for r in dept_rows if r.training_date.year == year]
@@ -696,6 +871,15 @@ async def export_annual_training_summaries(
             for y in (prev_year, year)
         }
 
+        # 计划完成数（去重口径与 _completion_rate_text 一致）：叙述段引用
+        plan_unique: dict[str, bool] = {}
+        for item in plan_for_year:
+            key = _match_key(item.content_and_textbook)
+            done = (item.tracking_status or "").strip() == "完成"
+            plan_unique[key] = plan_unique.get(key, False) or done
+        plan_total = len(plan_unique)
+        plan_done = sum(1 for done in plan_unique.values() if done)
+
         main_data = {
             "year": year,
             "prev_year": prev_year,
@@ -709,6 +893,8 @@ async def export_annual_training_summaries(
             "avg_hours": _avg_hours_text(year_rows, people_count),
             "completion_rate": _completion_rate_text(plan_for_year),
             "qualified_rate": _qualified_rate_text(year_rows),
+            "plan_total": plan_total,
+            "plan_done": plan_done,
         }
         attachment_data = {
             "year": year,
@@ -721,7 +907,11 @@ async def export_annual_training_summaries(
                 plan_items_by_year,
             ),
         }
-        jobs.append((scope, main_data, attachment_data, year))
+        jobs.append((
+            scope, main_data, attachment_data, year,
+            narrative_by_scope.get(_scope_key(scope))
+            or _narrative_for(scope, main_data, year_sessions),
+        ))
 
     main_template, _ = await load_training_template_bytes(
         session, "annual_training_summary"

@@ -96,6 +96,87 @@ def _fill_loop_rows(
         replace_markers_in_row(table.rows[tpl_idx + offset], mapping)
 
 
+# ─── 正文叙述段重建（按小节标题定位，整段替换为台账真实数据生成的文本） ───
+# 模板里找不到对应小节标题时静默跳过：旧模板/自定义模板只换数字标记，行为不变。
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+NARRATIVE_HEADINGS = ("一、概述", "二、培训详情及分析", "三、培训总结", "四、改进提升")
+SECTION_KEYS = {
+    "一、概述": "overview",
+    "二、培训详情及分析": "detail",
+    "三、培训总结": "summary",
+    "四、改进提升": "improvement",
+}
+
+
+def _paragraph_text(el: Any) -> str:
+    return "".join(t.text or "" for t in el.iter(f"{_W}t")).strip()
+
+
+def _narrative_paragraph(ref_el: Any, text: str) -> Any:
+    """克隆参考段落保留段落/字符样式，正文替换为单行文本。"""
+    new_p = copy.deepcopy(ref_el)
+    runs = new_p.findall(f"{_W}r")
+    first_rpr = runs[0].find(f"{_W}rPr") if runs else None
+    for r in runs:
+        new_p.remove(r)
+    run = new_p.makeelement(f"{_W}r", {})
+    if first_rpr is not None:
+        run.append(copy.deepcopy(first_rpr))
+    t = new_p.makeelement(f"{_W}t", {})
+    t.text = text
+    t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    run.append(t)
+    new_p.append(run)
+    return new_p
+
+
+def _rebuild_narrative(doc: DocumentObject, sections: dict[str, list[str]]) -> None:
+    """按标题定位叙述段并用生成文本重建。
+
+    「四、改进提升」删到含「提升计划」的段落为止——次年计划的模板原文保留给人手改。
+    """
+    if not sections:
+        return
+    body = doc.element.body
+    heading_els: dict[str, Any] = {}
+    for el in list(body):
+        if not el.tag.endswith("}p"):
+            continue
+        text = _paragraph_text(el)
+        for heading in NARRATIVE_HEADINGS:
+            if text.startswith(heading) and heading not in heading_els:
+                heading_els[heading] = el
+    for heading in NARRATIVE_HEADINGS:
+        lines = sections.get(SECTION_KEYS[heading])
+        el = heading_els.get(heading)
+        if el is None or not lines:
+            continue
+        to_remove: list[Any] = []
+        cur = el.getnext()
+        while cur is not None:
+            tag = cur.tag
+            if tag.endswith("}tbl") or tag.endswith("}sectPr"):
+                break
+            if tag.endswith("}p"):
+                text = _paragraph_text(cur)
+                if any(text.startswith(h) for h in NARRATIVE_HEADINGS):
+                    break
+                if heading == "四、改进提升" and "提升计划" in text:
+                    break
+                to_remove.append(cur)
+            cur = cur.getnext()
+        ref = to_remove[0] if to_remove else el
+        anchor = el
+        for line in lines:
+            new_p = _narrative_paragraph(ref, line)
+            anchor.addnext(new_p)
+            anchor = new_p
+        for old in to_remove:
+            old.getparent().remove(old)
+
+
 def generate_annual_summary_main_sync(
     data: dict[str, Any],
     template_bytes: bytes | None = None,
@@ -104,6 +185,8 @@ def generate_annual_summary_main_sync(
     raw = template_bytes or find_hr_template_bytes("annual_training_summary")
     doc = Document(BytesIO(raw))
     replace_markers(doc, _mapping_main(data))
+    # 叙述段整段重建（service 层按台账真实数据生成传入）；空 dict = 旧调用方口径不变
+    _rebuild_narrative(doc, data.get("narrative") or {})
     clear_unused_markers(doc)
 
     buf = BytesIO()
