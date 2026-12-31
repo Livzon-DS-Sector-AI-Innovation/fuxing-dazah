@@ -9,6 +9,10 @@ const nextConfig: NextConfig = {
     root: __dirname,
   },
   reactCompiler: true,
+  // 部署脚本已先执行一次 next typegen + tsc --noEmit；镜像构建显式传入该变量时跳过 Next 内置的重复类型检查
+  typescript: {
+    ignoreBuildErrors: process.env.NEXT_SKIP_TYPECHECK === '1',
+  },
   // dev 模式跨源白名单：只认精确 hostname 和 *.domain 前缀通配，写 '*' 不生效（曾导致 LAN IP 访问时 hydration 失败、antd 运行时样式缺失）
   // 本机局域网 IP 若变化（DHCP），需同步更新
   allowedDevOrigins: ['127.0.0.1', '192.168.100.7'],

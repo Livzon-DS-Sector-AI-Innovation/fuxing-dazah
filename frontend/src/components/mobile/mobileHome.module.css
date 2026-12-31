@@ -1,0 +1,832 @@
+/* 移动端导航页：浅色实验记录纸底 + 深墨蓝的 COA 单据卡。
+   紫/薄荷/桃色只做功能强调；大字号 COA、条码、刻度环和表单式角色栏承担“检验记录”的识别度。 */
+
+.page {
+  --page-pad: 20px;
+  --paper: #f3f5f1;
+  --violet-label: #c8bdff;
+  --mint-tag: #bfeec9;
+  --peach-tag: #ffd4b8;
+  --hairline-on-dark: rgb(255 255 255 / 0.14);
+
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  max-inline-size: 520px;
+  min-block-size: 100vh;
+  min-block-size: 100dvh;
+  margin-inline: auto;
+  padding-block-start: calc(18px + env(safe-area-inset-top, 0px));
+  padding-block-end: calc(18px + env(safe-area-inset-bottom, 0px));
+  padding-inline-start: max(var(--page-pad), env(safe-area-inset-left, 0px));
+  padding-inline-end: max(var(--page-pad), env(safe-area-inset-right, 0px));
+  overflow: clip;
+  background: var(--paper);
+  color: var(--color-ink);
+  font-family: "Notion Sans", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Microsoft YaHei", "Segoe UI", Helvetica, sans-serif;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* ─────────────────────── 背景刻度环 ─────────────────────── */
+
+.dial {
+  position: absolute;
+  z-index: 0;
+  inset-block-start: calc(-116px + env(safe-area-inset-top, 0px));
+  inset-inline-end: -116px;
+  inline-size: 288px;
+  aspect-ratio: 1;
+  border: 1px solid rgb(10 21 48 / 0.08);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: dial-turn 80s linear infinite;
+}
+
+.dial::before {
+  content: "";
+  position: absolute;
+  inset: 44px;
+  border: 1px dashed rgb(10 21 48 / 0.12);
+  border-radius: 50%;
+}
+
+.dial::after {
+  content: "";
+  position: absolute;
+  inset-block-start: -3px;
+  inset-inline-start: 50%;
+  inline-size: 5px;
+  block-size: 5px;
+  margin-inline-start: -2.5px;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+
+/* ─────────────────────── 刊头 ─────────────────────── */
+
+.masthead {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+/* 与登录页的「API」方块同一个记号，右下角加一个紫色信号点区分移动工作台 */
+.brandMark {
+  position: relative;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 7px;
+  background: var(--color-ink);
+  color: var(--color-on-dark);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.04em;
+}
+
+.brandMark::after {
+  content: "";
+  position: absolute;
+  inset-block-end: 3px;
+  inset-inline-end: 3px;
+  inline-size: 6px;
+  block-size: 6px;
+  background: #8d7eff;
+}
+
+.brandName {
+  min-inline-size: 0;
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--color-slate);
+  overflow-wrap: anywhere;
+}
+
+.context {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--color-slate);
+  white-space: nowrap;
+}
+
+.context::before {
+  content: "";
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+
+/* ─────────────────────── 问候 ─────────────────────── */
+
+.main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.intro {
+  min-block-size: 6.9rem;
+  margin-block-start: clamp(32px, 6.4dvh, 58px);
+}
+
+.heading {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+}
+
+.welcome {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--color-slate);
+}
+
+.greeting {
+  display: block;
+  min-block-size: 1.08em;
+  margin: 2px 0 0;
+  font-size: clamp(2.5rem, 12.2vw, 3.375rem);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: -0.045em;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+/* ─────────────────────── 入口单据 ─────────────────────── */
+
+.apps {
+  margin-block-start: clamp(26px, 4.4dvh, 40px);
+}
+
+.deck {
+  --deck-peek: 56px;
+  --deck-gap: 10px;
+
+  position: relative;
+  display: flex;
+  gap: var(--deck-gap);
+  margin: 0;
+  padding: 10px 0 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  list-style: none;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.deck::-webkit-scrollbar {
+  display: none;
+}
+
+/* 尾部留出与 peek 等宽的空白，最后一张卡才能停在起点；否则最后一张会被吸附位卡住 */
+.deck::after {
+  content: "";
+  flex: 0 0 calc(var(--deck-peek) - var(--deck-gap));
+}
+
+.deckSingle {
+  --deck-peek: 0px;
+  --deck-gap: 0px;
+
+  padding-block: 0;
+  overflow: visible;
+  scroll-snap-type: none;
+}
+
+.deckSingle::after {
+  display: none;
+}
+
+.slide {
+  --focus: 0;
+
+  display: flex;
+  flex: 0 0 calc(100% - var(--deck-peek));
+  min-inline-size: 0;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+.slide[data-active] {
+  --focus: 1;
+}
+
+.deckSingle .slide {
+  flex-basis: 100%;
+}
+
+.indexGlass,
+.indexGlassPlaceholder {
+  margin-block-start: -4px;
+}
+
+.indexGlassPlaceholder {
+  block-size: 48px;
+  border-radius: var(--rounded-full);
+  background: rgb(255 255 255 / 0.42);
+}
+
+/* 与 GlassSurface 的内容框同宽同高：按钮网格和透镜里的文字副本必须一一重合 */
+.index {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  grid-auto-rows: 1fr;
+  gap: 4px;
+  inline-size: 100%;
+  block-size: 100%;
+  padding: 2px;
+}
+
+.indexButton,
+.indexCopyItem {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 0 2px;
+  border: 0;
+  color: var(--color-slate);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.indexButton {
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 180ms ease;
+}
+
+.indexButton[aria-current="true"] {
+  color: var(--color-ink);
+}
+
+.indexButton:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+  border-radius: var(--rounded-full);
+}
+
+.indexCopyItem {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+@media (hover: hover) {
+  .indexButton:hover {
+    color: var(--color-ink);
+  }
+}
+
+.srOnly {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  overflow: hidden;
+  border-radius: var(--rounded-lg);
+  background: var(--color-brand-navy);
+  color: var(--color-on-dark);
+  text-decoration: none;
+  box-shadow: 0 18px 36px -26px rgb(7 15 36 / 0.55);
+  transition:
+    transform 180ms ease,
+    box-shadow 180ms ease;
+}
+
+/* 焦点缩放放在链接卡上，不放到滚动吸附目标本身，否则 Chrome 会按变形后的边缘重新吸附；
+   用独立的 translate/rotate/scale 属性，和下方 hover 用的 transform 可以同时叠加。 */
+.slide .card {
+  opacity: calc(0.68 + 0.32 * var(--focus));
+  translate: 0 calc(8px * (1 - var(--focus)));
+  rotate: calc(1deg * (1 - var(--focus)));
+  scale: calc(0.95 + 0.05 * var(--focus));
+  transform-origin: center;
+  will-change: translate, rotate, scale, opacity;
+}
+
+.deckSingle .slide .card {
+  will-change: auto;
+}
+
+/* 左侧紫色书脊：把入口做得像一本装订起来的检验记录 */
+.card::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 5px;
+  background: var(--color-primary);
+  transform-origin: bottom;
+  transition: inline-size 180ms ease;
+  animation: spine-grow 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
+}
+
+/* 极淡的记录纸网格：只在上半部显出来，避免和文字抢重心 */
+.card::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  background-image:
+    linear-gradient(rgb(255 255 255 / 0.42) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.42) 1px, transparent 1px);
+  background-size: 24px 24px;
+  opacity: 0.1;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, transparent 70%);
+  mask-image: linear-gradient(to bottom, #000 0%, transparent 70%);
+}
+
+.cardBody {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: clamp(328px, 50dvh, 430px);
+  padding: 22px 20px 20px 27px;
+}
+
+.cardHead {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kicker {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  color: rgb(255 255 255 / 0.64);
+}
+
+.kicker::before {
+  content: "";
+  inline-size: 5px;
+  block-size: 5px;
+  background: var(--violet-label);
+}
+
+/* 条码是装饰，不携带业务数据；入场时按印刷节奏自适应宽度 */
+.barcode {
+  flex: 0 0 auto;
+  inline-size: 56px;
+  block-size: 18px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgb(255 255 255 / 0.56) 0 1px,
+    transparent 1px 3px,
+    rgb(255 255 255 / 0.56) 3px 5px,
+    transparent 5px 8px
+  );
+  clip-path: inset(0 0 0 0);
+  animation: barcode-print 0.55s steps(6, end) 0.56s both;
+}
+
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: flex-end;
+  margin: 24px 0 0;
+}
+
+.titleClip {
+  display: inline-block;
+  overflow: hidden;
+  padding-block: 0.04em 0.01em;
+  margin-block: -0.04em 0;
+}
+
+.titleMark {
+  display: block;
+  font-size: clamp(4.25rem, 22vw, 5.75rem);
+  font-weight: 600;
+  line-height: 0.82;
+  letter-spacing: -0.065em;
+  color: var(--color-on-dark);
+  transform: translateY(112%);
+  animation: title-rise 0.82s cubic-bezier(0.16, 1, 0.3, 1) 0.2s both;
+}
+
+/* 卡片组里当前卡要让出一段 peek 给下一张，字标跟着卡宽收一点，避免短屏把「填报」挤换行 */
+.deck:not(.deckSingle) .titleMark {
+  font-size: clamp(4rem, 20vw, 5.5rem);
+}
+
+.titleLabel {
+  display: block;
+  padding-block-end: 0.12em;
+  font-size: 1.625rem;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--violet-label);
+  transform: translateY(112%);
+  animation: title-rise 0.82s cubic-bezier(0.16, 1, 0.3, 1) 0.32s both;
+}
+
+.rule {
+  display: block;
+  block-size: 1px;
+  margin-block-start: 24px;
+  background: var(--hairline-on-dark);
+  transform-origin: left;
+  animation: rule-draw 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.38s both;
+}
+
+.roles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 20px 16px;
+  margin: 22px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.role {
+  min-inline-size: 0;
+  animation: role-in 0.5s ease-out both;
+}
+
+.role:nth-child(1) {
+  animation-delay: 0.46s;
+}
+
+.role:nth-child(2) {
+  animation-delay: 0.54s;
+}
+
+.role:nth-child(n + 3) {
+  animation-delay: 0.6s;
+}
+
+.roleTag {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 24px;
+  padding: 2px 8px;
+  border-radius: var(--rounded-full);
+  color: var(--color-brand-navy);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.roleMint .roleTag {
+  background: var(--mint-tag);
+}
+
+.rolePeach .roleTag {
+  background: var(--peach-tag);
+}
+
+.roleDoes {
+  display: block;
+  margin-block-start: 8px;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: rgb(255 255 255 / 0.9);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.cardFoot {
+  margin-block-start: auto;
+  padding-block-start: 28px;
+}
+
+/* 整张卡都是链接；这里画成矩形 CTA 只负责说明去哪，不单独设置点击目标 */
+.cardAction {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: 52px;
+  padding: 5px 9px 5px 16px;
+  border-radius: var(--rounded-md);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.4;
+  transition: background-color 180ms ease;
+  animation: action-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.58s both;
+}
+
+.actionArrow {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.16);
+  transition: transform 180ms ease;
+}
+
+/* ─────────────────────── 页脚 ─────────────────────── */
+
+.colophon {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin-block-start: 24px;
+  padding-block-start: 14px;
+  border-block-start: 1px solid rgb(10 21 48 / 0.12);
+  color: var(--color-slate);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  animation: colophon-in 0.5s ease-out 0.62s both;
+}
+
+/* ─────────────────────── 交互 ─────────────────────── */
+
+.card:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 4px;
+}
+
+.card:focus-visible .cardAction {
+  background: #6352e3;
+}
+
+.card:focus-visible .actionArrow {
+  transform: translate(2px, -2px);
+}
+
+/* 卡片组的滚动容器会裁掉外扩焦点环：改用卡内白色焦点环，保证键盘可见 */
+.deck:not(.deckSingle) .card:focus-visible {
+  outline: 3px solid var(--color-on-dark);
+  outline-offset: -6px;
+}
+
+.card:active {
+  transform: translateY(0) scale(0.992);
+  box-shadow: 0 10px 20px -18px rgb(7 15 36 / 0.5);
+}
+
+.card:active .actionArrow {
+  transform: translate(1px, -1px);
+}
+
+@media (hover: hover) {
+  .card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 26px 46px -28px rgb(7 15 36 / 0.62);
+  }
+
+  .card:hover::before {
+    inline-size: 7px;
+  }
+
+  .card:hover .cardAction {
+    background: #6352e3;
+  }
+
+  .card:hover .actionArrow {
+    transform: translate(2px, -2px);
+  }
+}
+
+/* ─────────────────────── 适配 ─────────────────────── */
+
+@media (max-width: 350px) {
+  .deck {
+    --deck-peek: 0px;
+    --deck-gap: 0px;
+  }
+
+  .deck::after {
+    display: none;
+  }
+}
+
+@media (max-height: 640px) {
+  .page {
+    padding-block-start: calc(16px + env(safe-area-inset-top, 0px));
+    padding-block-end: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .intro {
+    min-block-size: 4.75rem;
+    margin-block-start: 18px;
+  }
+
+  .greeting {
+    font-size: clamp(2.125rem, 11vw, 2.75rem);
+  }
+
+  .apps {
+    margin-block-start: 12px;
+  }
+
+  .deck:not(.deckSingle) {
+    padding-block: 8px 10px;
+  }
+
+  .cardBody {
+    min-block-size: 304px;
+    padding-block-start: 18px;
+    padding-block-end: 16px;
+  }
+
+  .title {
+    margin-block-start: 18px;
+  }
+
+  .rule {
+    margin-block-start: 18px;
+  }
+
+  .roles {
+    margin-block-start: 16px;
+  }
+
+  .cardFoot {
+    padding-block-start: 20px;
+  }
+
+  .colophon {
+    margin-block-start: 10px;
+    padding-block-start: 10px;
+  }
+}
+
+/* 宽屏（平板 / 桌面）：让 520 宽的单列页面有清晰边界 */
+@media (min-width: 521px) {
+  .page {
+    border-inline: 1px solid rgb(10 21 48 / 0.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page,
+  .page *,
+  .page *::before,
+  .page *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .slide {
+    --focus: 1;
+  }
+
+  .slide .card {
+    opacity: 1 !important;
+    rotate: none !important;
+    scale: none !important;
+    translate: none !important;
+  }
+}
+
+/* ─────────────────────── 关键帧 ─────────────────────── */
+
+@keyframes dial-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes spine-grow {
+  from {
+    transform: scaleY(0);
+  }
+
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes title-rise {
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes rule-draw {
+  from {
+    transform: scaleX(0);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes barcode-print {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes role-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes action-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes colophon-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}

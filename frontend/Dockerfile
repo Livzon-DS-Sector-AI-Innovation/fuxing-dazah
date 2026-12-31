@@ -45,6 +45,10 @@ ENV API_BASE_URL=${API_BASE_URL}
 ARG ENABLE_SOURCEMAPS=true
 ENV ENABLE_SOURCEMAPS=${ENABLE_SOURCEMAPS}
 
+# 部署脚本已在本机执行一次 next typegen + tsc --noEmit；镜像构建显式传入 1 时跳过 Next 内置的重复类型检查
+ARG NEXT_SKIP_TYPECHECK=0
+ENV NEXT_SKIP_TYPECHECK=${NEXT_SKIP_TYPECHECK}
+
 # 复制源码（.env.production 中的值会被 ARG/ENV 覆盖）
 COPY . .
 
