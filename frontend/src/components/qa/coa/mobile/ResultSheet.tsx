@@ -8,7 +8,7 @@ import { focusNextResultInput } from '../CoaResultInput'
 import { editResultDraft, switchResultMode } from '../coaResultDraft'
 import type { CoaResultDraft, CoaResultMode } from '../coaResultDraft'
 import { limitHitDetail, limitHitLabel, mergedRowLimitHit } from '../coaSpecLimit'
-import { groupRowsByMethod, resultDraftOf, sopShortLabel } from './coaMobileModel'
+import { groupRowsByMethod, resultDraftOf, sopLabels } from './coaMobileModel'
 import styles from './coaMobile.module.css'
 
 /**
@@ -35,22 +35,12 @@ export function ResultSheet({
   const settling = useSettledInput()
   const baseId = useId()
   const groups = groupRowsByMethod(rows)
-  // 导航和分组表头只显示 SOP 号末四位；末四位撞号时退回完整编号，避免选错
-  const shortLabels = groups.map((group) =>
-    group.key ? (sopShortLabel(group.key) ?? group.key) : null,
-  )
-  const shortLabelTotals = new Map<string, number>()
-  shortLabels.forEach((label) => {
-    if (label !== null) shortLabelTotals.set(label, (shortLabelTotals.get(label) ?? 0) + 1)
-  })
-  const groupLabels = groups.map((group, index) => {
-    const short = shortLabels[index]
-    const unique = short !== null && (shortLabelTotals.get(short) ?? 0) === 1
-    return {
-      nav: group.key ? (unique ? short : group.key) : '未标注',
-      heading: group.key ? (unique ? short : group.key) : '未标注检验方法',
-    }
-  })
+  // 导航和分组表头只显示 SOP 号末四位（规则见 sopLabels）
+  const labels = sopLabels(groups.map((group) => group.key))
+  const groupLabels = groups.map((_group, index) => ({
+    nav: labels[index] ?? '未标注',
+    heading: labels[index] ?? '未标注检验方法',
+  }))
   const showSopNav = groups.length > 1
   const [activeIndex, setActiveIndex] = useState(0)
   const navRef = useRef<HTMLElement | null>(null)

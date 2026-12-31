@@ -7,6 +7,7 @@ import type {
   CoaProductField,
   CoaReportInput,
   CoaReportSearchItem,
+  CoaStandardItem,
   CoaStandard,
 } from '@/types/qa'
 import {
@@ -42,6 +43,20 @@ export function sopSortNumber(code: string): number | null {
   return digits === null ? null : Number(digits)
 }
 
+/** 检验方法编号之间怎么排：末段数字升序，取不到数字的排在其后（再按文字）。 */
+function compareSopKeys(a: string, b: string): number {
+  const numberA = sopSortNumber(a)
+  const numberB = sopSortNumber(b)
+  if (numberA !== null && numberB !== null) {
+    if (numberA !== numberB) return numberA - numberB
+  } else if (numberA !== null) {
+    return -1
+  } else if (numberB !== null) {
+    return 1
+  }
+  return a.localeCompare(b, 'en', { numeric: true })
+}
+
 /** 按检验方法分组：组按 SOP 号末段数字升序，一行挂多个方法时归首个，没标方法的放最后一组。
  *  同一个方法两种写法（SOP.03.5246 / 5246）归一组——拆成两组的话，检验员填了一组就漏另一组。 */
 export function groupRowsByMethod(rows: readonly CoaMethodRow[]): MethodGroup[] {
@@ -58,20 +73,44 @@ export function groupRowsByMethod(rows: readonly CoaMethodRow[]): MethodGroup[] 
     if (group) group.rows.push(row)
     else groups.set(bucket, { key: code, rows: [row] })
   }
-  const sorted: MethodGroup[] = [...groups.values()].sort((a, b) => {
-    const numberA = sopSortNumber(a.key)
-    const numberB = sopSortNumber(b.key)
-    if (numberA !== null && numberB !== null) {
-      if (numberA !== numberB) return numberA - numberB
-    } else if (numberA !== null) {
-      return -1
-    } else if (numberB !== null) {
-      return 1
-    }
-    return a.key.localeCompare(b.key, 'en', { numeric: true })
-  })
+  const sorted: MethodGroup[] = [...groups.values()].sort((a, b) => compareSopKeys(a.key, b.key))
   if (unaligned.length) sorted.push({ key: null, rows: unaligned })
   return sorted
+}
+
+/** 几个检验方法编号各自显示成什么：末尾恰为 4 位数字就只显示这 4 位，否则显示完整编号。
+ *  入参是按末段数字分过桶的编号（见 groupRowsByMethod / methodSetOf）：不同的方法末四位必然不同，不用处理撞号。
+ *  「检验结果」的分组表头和登记时的方法集合共用这一条，两边看到的编号一致。 */
+export function sopLabels(keys: readonly (string | null)[]): (string | null)[] {
+  return keys.map((key) => (key ? (sopShortLabel(key) ?? key) : null))
+}
+
+export interface MethodSet {
+  /** 去重、排好序的检验方法编号，显示规则见 sopLabels */
+  methods: string[]
+  /** 没挂检验方法的项目数（没填过，或对过但质量标准里没有） */
+  untagged: number
+}
+
+/** 一个执行标准里的检验方法集合：各项目挂的编号按末段数字归并去重，顺序与「检验结果」的分组一致。
+ *  一个项目挂了多个编号时全部计入——这些方法这个标准都用得上，不管检验员录入时它归在哪一组。 */
+export function methodSetOf(items: readonly Pick<CoaStandardItem, 'method_codes'>[]): MethodSet {
+  const buckets = new Map<string, string>()
+  let untagged = 0
+  for (const item of items) {
+    const codes = (item.method_codes ?? []).filter((code) => code.trim())
+    if (codes.length === 0) untagged += 1
+    for (const code of codes) {
+      const bucket = sopTailDigits(code) ?? code
+      if (!buckets.has(bucket)) buckets.set(bucket, code)
+    }
+  }
+  const keys = [...buckets.values()].sort(compareSopKeys)
+  const labels = sopLabels(keys)
+  return {
+    methods: keys.map((key, index) => labels[index] ?? key),
+    untagged,
+  }
 }
 
 export interface BatchCandidate {

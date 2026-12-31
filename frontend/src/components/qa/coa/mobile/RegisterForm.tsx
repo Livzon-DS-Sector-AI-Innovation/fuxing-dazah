@@ -7,7 +7,13 @@ import { App, Button, Input, Select } from 'antd'
 import { ExclamationCircleFilled } from '@ant-design/icons'
 import { createCoaReport, fetchCoaStandardDetail, fetchCoaStandards } from '@/lib/api/qa'
 import type { CoaReport, CoaReportInput, CoaStandard } from '@/types/qa'
-import { buildRegisterInput, customFieldsOf, matchStandard, standardPickOptions } from './coaMobileModel'
+import {
+  buildRegisterInput,
+  customFieldsOf,
+  matchStandard,
+  methodSetOf,
+  standardPickOptions,
+} from './coaMobileModel'
 import type { StandardOption } from './coaMobileModel'
 import styles from './coaMobile.module.css'
 
@@ -47,6 +53,9 @@ export function RegisterForm({
   const selected = options.find((option) => option.value === standardId)?.standard
   const selectedOption = options.find((option) => option.value === standardId)
   const fields = customFieldsOf(detailQuery.data?.batch_fields ?? [])
+  const items = detailQuery.data?.items ?? []
+  // 选中标准后把它挂的检验方法列出来：详情里带了各项目的方法编号，不必再请求
+  const methodSet = detailQuery.data ? methodSetOf(items) : null
   const detailLoading = standardId !== undefined && detailQuery.isPending
 
   const register = useMutation({
@@ -172,6 +181,28 @@ export function RegisterForm({
               <span className={styles.selectedStandardText}>{describe(selected)}</span>
             </div>
           )}
+          {methodSet && methodSet.methods.length > 0 && (
+            <div className={styles.methodSet}>
+              <p className={styles.methodSetLabel} id={`${id}-methods`}>
+                {methodSet.methods.length} 个检验方法
+              </p>
+              <ul className={styles.methodList} aria-labelledby={`${id}-methods`}>
+                {methodSet.methods.map((label) => (
+                  <li key={label} className={`${styles.methodChip} ${styles.methodChipDense}`}>
+                    {label}
+                  </li>
+                ))}
+              </ul>
+              {methodSet.untagged > 0 && (
+                <p className={styles.fieldHint}>
+                  另有 {methodSet.untagged} 个项目未标注检验方法
+                </p>
+              )}
+            </div>
+          )}
+          {methodSet && items.length > 0 && methodSet.methods.length === 0 && (
+            <p className={styles.fieldHint}>还没有标注检验方法，可在电脑端的客户标准里补上。</p>
+          )}
         </div>
 
         <div className={styles.field}>
@@ -197,7 +228,7 @@ export function RegisterForm({
 
         {detailLoading && (
           <p className={styles.formStatus} role="status">
-            正在读取模板字段…
+            正在读取模板信息…
           </p>
         )}
         {detailQuery.isError && (
